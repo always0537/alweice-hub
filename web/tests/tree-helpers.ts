@@ -1,6 +1,3 @@
-// What the tests of the tree's menu and its actions (PRD-38 S6a) share: a conversation in `/w/p`
-// on this machine or on machine m1, its folder's pages, finding rows and the menu, a paste job, and
-// dragging rows.
 import type { MachineView, Session } from '../src/api'
 import type { DirEntry } from '../src/files/api'
 import type { Job } from '../src/files/jobs'
@@ -69,7 +66,6 @@ export const m1: MachineView = {
   features: ['files', 'files-manage'],
 }
 
-/** Signed in, conversation S1 in `/w/p` here, `machines` known; the watch says nothing changed. */
 export function signedIn(sessions: Session[] = [S1], machines: MachineView[] = []) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
@@ -79,7 +75,6 @@ export function signedIn(sessions: Session[] = [S1], machines: MachineView[] = [
   answer('POST /api/files/stat', stat({ path: '/w/p', kind: 'dir', mtime: 1 }))
 }
 
-/** Machine m1 as `over` says, holding conversation S9 in `/r/x`. */
 export function remote(over: Partial<MachineView> = {}) {
   signedIn([S1], [{ ...m1, ...over }])
   answer('GET /api/machines/m1/api/sessions', {
@@ -95,7 +90,6 @@ export function remote(over: Partial<MachineView> = {}) {
   )
 }
 
-/** The event socket open, as the core says hello. */
 export async function hello(machines: Record<string, string> = { m1: 'Ra' }) {
   lastSocket().serverOpen()
   lastSocket().serverSend({
@@ -114,17 +108,14 @@ export async function openPanel(path = '/sessions/S1') {
   await settle()
 }
 
-/** File list `id` as the files panel draws it, from its left edge to its own bottom. */
 export const listOf = (id: string) => wrapper.get(`[data-test=file-pane][data-pane="${id}"]`)
 export type List = ReturnType<typeof listOf>
 
-/** The name of a button that is only an icon. */
 export const iconName = (b: Pick<List, 'text' | 'find' | 'attributes'>) => {
   if (b.text() !== '' || !b.find('svg').exists()) throw new Error(`not an icon: ${b.text()}`)
   return b.attributes('aria-label')
 }
 
-/** The buttons of a row at the top of a list: not the machine's, nor those in what drops down. */
 export const topIcons = (row: Pick<List, 'findAll'>) =>
   row
     .findAll('button')
@@ -144,7 +135,6 @@ export const menu = () => wrapper.get('[data-test=row-menu]')
 export const menuOpen = () => wrapper.find('[data-test=row-menu]').attributes('data-open') === 'true'
 export const menuItems = () =>
   wrapper.findAll('[data-test=row-menu] [role=menuitem]').map((i) => i.text())
-/** The lines of the open menu that say why items are missing. */
 export const menuNotes = () =>
   wrapper.findAll('[data-test=row-menu] [data-test=row-menu-note]').map((n) => n.text())
 export const menuItem = (label: string) => {
@@ -165,7 +155,6 @@ export async function pick(label: string) {
   await settle()
 }
 
-/** A paste job just started. */
 export const job = (over: Partial<Job> = {}): Job => ({
   id: 'J1',
   op: 'move',
@@ -183,16 +172,14 @@ export const job = (over: Partial<Job> = {}): Job => ({
   ...over,
 })
 
-/** The type rows dragged in a file list carry. */
 export const DRAGGED = 'application/x-alweice-paths'
 
-/** A browser's DataTransfer, which jsdom does not have: not readable while dragged over something. */
+/** jsdom has no DataTransfer. A real one cannot be read while dragged over something. */
 export class Carried {
   data = new Map<string, string>()
   readable = true
   effectAllowed = 'uninitialized'
   dropEffect = 'none'
-  // No files: the upload, given what is dragged as `Files`, finds nothing to send.
   items = []
   files = []
   get types() {
@@ -206,7 +193,6 @@ export class Carried {
   }
 }
 
-/** The drag event `type` on `el`, carrying `carried`. */
 export function fire(el: Element, type: string, carried: Carried, over: MouseEventInit = {}) {
   const e = new MouseEvent(type, { bubbles: true, cancelable: true, ...over })
   carried.readable = type === 'dragstart' || type === 'drop'

@@ -1,5 +1,3 @@
-// The file management client (PRD-38 I16): the requests it makes, how it batches long lists, and
-// what it makes of the answers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type MachineView } from '../src/api'
 import { startEvents, stopEvents } from '../src/events'

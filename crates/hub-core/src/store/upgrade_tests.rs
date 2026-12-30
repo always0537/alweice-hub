@@ -1,7 +1,5 @@
-//! An installed Hub's database keeps upgrading: the upgrades of 0.18.0 never change.
-//!
-//! The hashes come from the tag, in Git Bash (a Windows checkout has CR LF):
-//! `for f in $(git ls-tree --name-only v0.18.0 crates/hub-core/migrations/); do git show v0.18.0:$f | sha256sum; done`
+//! The upgrades of 0.18.0 never change: installed databases have run them. The hashes are of the
+//! files as `git show v0.18.0:<file>` gives them (a Windows checkout has CR LF).
 
 use rusqlite::types::Value;
 use sha2::{Digest, Sha256};
@@ -55,7 +53,6 @@ fn the_first_29_migrations_are_those_of_0_18_0() {
     }
 }
 
-/// Every table but `schema_version`, with the names of its columns.
 fn tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
     let names = |sql: &str, of: &[&str]| -> Vec<String> {
         let mut stmt = conn.prepare(sql).unwrap();
@@ -76,7 +73,6 @@ fn tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
     tables.into_iter().map(with_columns).collect()
 }
 
-/// The rows of each of `tables` as text, with these columns only.
 fn rows(conn: &Connection, tables: &[(String, Vec<String>)]) -> Vec<Vec<String>> {
     let rows_of = |(table, columns): &(String, Vec<String>)| {
         let names = columns.join(", ");
@@ -94,7 +90,6 @@ fn rows(conn: &Connection, tables: &[(String, Vec<String>)]) -> Vec<Vec<String>>
     tables.iter().map(rows_of).collect()
 }
 
-/// A new folder with the database of 0.18.0.
 fn folder_of_0_18_0() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let fixture = include_bytes!("../../tests/fixtures/hub-0.18.0/hub.db");

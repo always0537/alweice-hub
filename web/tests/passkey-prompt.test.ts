@@ -1,5 +1,3 @@
-// The question right after signing in (PRD-27 decision 9): set up fingerprint unlock now? The
-// browser's passkeys are tests/credentials.ts' stand-in.
 import { describe, expect, it } from 'vitest'
 import { API_VERSION, type DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
@@ -25,7 +23,6 @@ const signedIn = (device: Partial<DeviceInfo> = {}) =>
   state(true, true, API_VERSION, { device: { ...DEVICE, ...device } })
 const OPTIONS = { status: 200, body: { publicKey: REGISTER_OPTIONS } }
 
-/** Signs in through /login on a device described by `device`. */
 async function signInOn(device: Partial<DeviceInfo> = {}) {
   answer('GET /api/auth/state', state(true, false), signedIn(device), signedIn({ ...device, passkey: true }))
   answer('POST /api/auth/login', { status: 204 })
@@ -47,7 +44,6 @@ describe('the question after signing in', () => {
     expect(title()).toBe('Unlock with fingerprint or face next time?')
     expect(setUpButton().text()).toBe('Set up')
     expect(wrapper.get('[data-test=passkey-not-now]').text()).toBe('Not now')
-    // Nothing asked of the core or the browser yet.
     expect(sent('/api/passkey/register/options')).toHaveLength(0)
     expect(credentials.create).not.toHaveBeenCalled()
   })
@@ -73,7 +69,6 @@ describe('the question after signing in', () => {
     expect(dialog().exists()).toBe(false)
     expect(sent('/api/passkey/register/options')).toHaveLength(0)
 
-    // Loading the page again, still signed in without a passkey: not asked.
     wrapper.unmount()
     resetSession()
     resetSessions()
@@ -94,13 +89,11 @@ describe('the question after signing in', () => {
     expect(credentials.create).toHaveBeenCalledTimes(1)
     expect(bodyOf('/api/passkey/register')).toEqual({ credential: CREATED_JSON })
     expect(dialog().exists()).toBe(false)
-    // The auth state read again after saving it: the device has a passkey now.
     const order = calls.map((c) => `${c.method} ${c.path}`)
     expect(order.lastIndexOf('GET /api/auth/state')).toBeGreaterThan(
       order.indexOf('POST /api/passkey/register'),
     )
     expect(lockState.device?.passkey).toBe(true)
-    // Still the app, not "Can't reach" or /login.
     expect(wrapper.find('[data-test=sidebar]').exists()).toBe(true)
   })
 
@@ -121,7 +114,6 @@ describe('the question after signing in', () => {
     expect(input.attributes('autocomplete')).toBe('off')
     expect(document.activeElement).toBe(input.element)
     expect(wrapper.get('label[for=passkey-prompt-password]').text()).toBe('Password')
-    // The core's PASSWORD_REQUIRED is not shown as an error: the title says it.
     expect(shown()).toBe('')
 
     await input.setValue('the password')
@@ -146,7 +138,6 @@ describe('the question after signing in', () => {
     expect(sent('/api/passkey/register')).toHaveLength(0)
     expect(setUpButton().attributes('disabled')).toBeUndefined()
 
-    // Any failure of the browser's window says the same.
     await setUpButton().trigger('click')
     await settle()
     expect(shown()).toBe(texts.passkeySetupFailed)
@@ -173,7 +164,6 @@ describe('the question after signing in', () => {
       expect(dialog().exists()).toBe(true)
     }
 
-    // With the password: a wrong one says how many tries are left, and empties the field.
     answer(
       'POST /api/passkey/register/options',
       error(400, 'PASSWORD_REQUIRED', 'Enter your password to set up fingerprint unlock.'),
@@ -187,7 +177,6 @@ describe('the question after signing in', () => {
     await settle()
     expect(shown()).toBe('Wrong password. 4 attempts left.')
     expect((input.element as HTMLInputElement).value).toBe('')
-    // Still signed in.
     expect(wrapper.find('[data-test=sidebar]').exists()).toBe(true)
   })
 })

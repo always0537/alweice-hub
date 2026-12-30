@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// A round "i" that tells more about something, in a panel over the page. A mouse opens it by being
-// over it, and closes it by leaving both; a press, a tap or a key opens it until the next one, a
-// press elsewhere or Escape. One is open at a time. The focus stays on the button, and Tab goes
-// from there into the panel.
 import { onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
 import { useAnchoredPopover } from './anchoredPopover'
 import Icon from './Icon.vue'
@@ -10,7 +6,6 @@ import { closed, opened } from './infoTips'
 
 const { label, caution = false } = defineProps<{
   label: string
-  /** It warns of something. */
   caution?: boolean
 }>()
 defineSlots<{ default(props: { close: () => void }): unknown }>()
@@ -18,7 +13,6 @@ defineSlots<{ default(props: { close: () => void }): unknown }>()
 const GAP = 6
 const EDGE = 8
 const WIDTH = 360
-/** Time for the mouse to cross the gap. */
 const LEAVE_MS = 150
 
 const id = useId()
@@ -32,7 +26,6 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   undefined,
   true,
 )
-/** Opened by more than the mouse being over it. */
 const isPinned = ref(false)
 
 function placeFor(anchor: DOMRect): Record<string, string> {
@@ -81,8 +74,6 @@ function press() {
   void show()
 }
 
-// On the document: opened by the mouse, the focus can be anywhere, and Escape would close the
-// dialog around it.
 const onKey = (e: KeyboardEvent) => void onEscape(e)
 document.addEventListener('keydown', onKey, true)
 onBeforeUnmount(() => {

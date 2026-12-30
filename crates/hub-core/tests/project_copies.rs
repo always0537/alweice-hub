@@ -1,8 +1,3 @@
-//! The plugins an agent has for one project only (PRD-64): listing them, and moving them to the
-//! Hub. The projects are real Git repositories in the test's folder; the agents' plugins are in
-//! memory (`common::plugins`), but what is written to a project is written as the real adapters do.
-//! No real CLI and no real account is ever touched.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -23,13 +18,11 @@ use hub_agent::plugins::{Found, ProjectCopy};
 use hub_platform::dir_key;
 use serde_json::{Value, json};
 
-/// The only kind a project's plugin can be moved in.
 const CLAUDE: &str = "claude";
 const KINDS: [&str; 3] = [CLAUDE, "codex", "agy"];
 const LOCAL: &str = ".claude/settings.local.json";
 const TEAM: &str = ".claude/settings.json";
 
-/// The user's own plugin `name` from `market`, installed for one project as `files` say.
 fn copy(name: &str, market: &str, enabled: bool, files: &[&str]) -> ProjectCopy {
     ProjectCopy {
         found: own(name, Some(market), "1.0.0", enabled),
@@ -37,13 +30,11 @@ fn copy(name: &str, market: &str, enabled: bool, files: &[&str]) -> ProjectCopy 
     }
 }
 
-/// A repository, by the path the core goes by.
 fn new_repo(c: &TestCore, name: &str) -> PathBuf {
     let dir = Repo::new(c, name, &[("a.txt", "a")]).dir;
     as_git_says(&dir, "--show-toplevel")
 }
 
-/// The key of the project at `root`.
 fn key(root: &Path) -> String {
     match root.join(".git").exists() {
         true => dir_key(&root.join(".git")),
@@ -51,20 +42,16 @@ fn key(root: &Path) -> String {
     }
 }
 
-/// `key` as it goes into an address.
 fn encoded(key: &str) -> String {
     let bytes = key.bytes().map(|byte| format!("%{byte:02X}"));
     bytes.collect()
 }
 
-/// An agent of each of [`KINDS`], the marketplace `qa`, which offers `jira` and `wiki`, and the
-/// project `root` with a session. Nothing is installed.
 struct Hub {
     c: TestCore,
     cookie: String,
     fake: FakePlugins,
     ids: Vec<String>,
-    /// The id of the marketplace.
     market: String,
     git: NotedGit,
     root: PathBuf,
@@ -77,7 +64,6 @@ impl Hub {
             let noted = NotedGit::new(c);
             c.git = Some(noted.path.clone());
             git = Some(noted);
-            // On a busy machine git can take too long, and is asked again only some looks later.
             c.folders_poll = Some(Duration::from_millis(200));
         });
         fake.turn_on_copies("codex");
@@ -101,7 +87,6 @@ impl Hub {
         hub
     }
 
-    /// Has a session in each of `folders`.
     fn work_in(&mut self, folders: &[&Path]) {
         self.c.stop();
         for folder in folders {
@@ -127,7 +112,6 @@ impl Hub {
         wait_until("the project to be listed", || self.project(root).is_some());
     }
 
-    /// The project at `root` in the Hub's list.
     fn project(&self, root: &Path) -> Option<Value> {
         let projects = self.get(LIST).json()["projects"].clone();
         let mut projects = projects.as_array().unwrap().iter();
@@ -144,7 +128,6 @@ impl Hub {
         self.get(&format!("/api/plugins/outside/{id}?project={key}"))
     }
 
-    /// Everything that is listed for the project at `root`, each with either `move` or `blocked`.
     fn listed(&self, agent: usize, root: &Path) -> Vec<Value> {
         let r = self.ask(agent, root);
         assert_eq!(r.status, 200, "{}", r.body);
@@ -159,7 +142,6 @@ impl Hub {
         rows
     }
 
-    /// `name: blocked` of each plugin only the project at `root` has, or `name: move`.
     fn blocked_in(&self, agent: usize, root: &Path) -> Vec<String> {
         let rows = self.listed(agent, root).into_iter();
         let rows = rows.filter(|row| row["project"] == true);
@@ -179,7 +161,6 @@ impl Hub {
         browser(&self.c, &self.cookie, "POST", path, Some(&body.to_string()))
     }
 
-    /// What moves `plugin` of the project at `root`.
     fn body(&self, plugin: &str, root: &Path) -> Value {
         json!({ "marketplace": self.market, "plugin": plugin, "agents": [self.ids[0]],
                 "project": key(root) })
@@ -223,7 +204,6 @@ fn lists_the_projects_own() {
     assert_eq!(hub.listed(0, &hub.root), [of_account.clone(), jira, wiki]);
     assert_eq!(ls_files(runs), 1);
 
-    // Both lists are asked for at once.
     let lists = ["list", "list_project"].map(|method| (method, hub.fake.hold(CLAUDE, method)));
     std::thread::scope(|s| {
         let slow = s.spawn(|| hub.listed(0, &hub.root));
@@ -234,14 +214,12 @@ fn lists_the_projects_own() {
         assert_eq!(slow.join().unwrap().len(), 3);
     });
 
-    // What the store has is what the project would get, and nobody else gets it.
     put_in_store(&hub.c, &hub.market, "jira", &[("skills/a/SKILL.md", SKILL)]);
     hub.fake.put(CLAUDE, found("jira", true, false));
     let rows = hub.listed(0, &hub.root);
     assert_eq!(rows[1]["move"]["alsoHub"], true);
     assert_eq!(rows[1]["move"]["others"], json!([]));
 
-    // Nothing is there for this one: git is not asked.
     hub.fake.clear_project(CLAUDE, &hub.root);
     let runs = hub.git.runs().len();
     assert_eq!(hub.listed(0, &hub.root), [of_account]);
@@ -265,7 +243,6 @@ fn why_a_projects_copy_cannot_be_moved() {
     of_market.sort();
     assert_eq!(hub.blocked(), of_market);
 
-    // What is in the way in the project goes before that, or after it.
     write(&hub.root, TEAM, "{}");
     sh(&hub.root, &["add", TEAM]);
     hub.fake.clear_project(CLAUDE, &hub.root);
@@ -313,12 +290,10 @@ fn why_a_projects_copy_cannot_be_moved() {
     hub.put(copy("jira", "qa", true, &[TEAM]));
     assert_eq!(hub.blocked(), ["jira: tracked"]);
     sh(&hub.root, &["rm", "-q", "--cached", TEAM]);
-    // The Hub would write to the other file.
     assert_eq!(hub.blocked(), ["jira: tracked"]);
     sh(&hub.root, &["rm", "-q", "--cached", LOCAL]);
     assert_eq!(hub.blocked(), ["jira: move"]);
 
-    // The Hub's own is there: the user's in the account is in nobody's way.
     hub.fake
         .put(CLAUDE, own("jira", Some("elsewhere"), "1.0.0", true));
     assert_eq!(hub.blocked(), ["jira: own_copy"]);
@@ -326,7 +301,6 @@ fn why_a_projects_copy_cannot_be_moved() {
     hub.fake.put(CLAUDE, found("jira", true, false));
     assert_eq!(hub.blocked(), ["jira: move"]);
 
-    // What a folder of the project is for an agent that reads those.
     let folder = ProjectCopy {
         found: Found {
             marketplace: None,
@@ -337,7 +311,6 @@ fn why_a_projects_copy_cannot_be_moved() {
     hub.fake.put_in_project("agy", &hub.root, folder);
     assert_eq!(hub.blocked_in(2, &hub.root), ["jira: agent_folder"]);
 
-    // Someone works in their home folder; and one whose folder is away.
     let home = hub.c.home();
     let away = hub.c.dir.path().join("away");
     fs::create_dir(&away).unwrap();
@@ -355,7 +328,6 @@ fn why_a_projects_copy_cannot_be_moved() {
     let r = hub.get(&format!("/api/plugins/outside/{}?project={id}", hub.ids[0]));
     assert_eq!(r.json()["plugins"][0]["blocked"], "missing", "{}", r.body);
 
-    // The agent would not load it.
     let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
     let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", mcp)];
     put_in_store(&hub.c, &hub.market, "wiki", &files);
@@ -373,7 +345,6 @@ fn only_a_listed_project() {
     let calls = hub.fake.calls();
     assert_error(&hub.ask(0, &nobodys), 404, "NOT_FOUND");
     let id = &hub.ids[0];
-    // Its folder is not its key.
     let root = encoded(&dir_key(&hub.root));
     for project in [root.as_str(), ""] {
         let r = hub.get(&format!("/api/plugins/outside/{id}?project={project}"));
@@ -394,7 +365,6 @@ fn moves_that_are_refused() {
             .put_in_project(CLAUDE, root, copy("wiki", "qa", true, &[LOCAL]));
     }
     hub.put(copy("jira", "elsewhere", true, &[LOCAL]));
-    // The account's own can be moved, but not as the project's.
     hub.fake.put(CLAUDE, own("jira", Some("qa"), "1.0.0", true));
     offer_what_cannot(&hub.c, &hub.cookie);
     let more = marketplaces(&hub.c)[1]["id"].clone();
@@ -447,7 +417,6 @@ fn moves_that_are_refused() {
     refuses(&[(hub.body("wiki", &hub.root), 409, "NOTHING_TO_MOVE")]);
     fs::remove_file(hub.root.join(TEAM)).unwrap();
 
-    // The Hub's is on its way out.
     let skill = [("skills/a/SKILL.md", SKILL)];
     put_in_store(&hub.c, &hub.market, "wiki", &skill);
     let mark = "INSERT INTO plugin_removals (plugin) VALUES ('wiki')";
@@ -458,7 +427,6 @@ fn moves_that_are_refused() {
     let calls = hub.fake.calls();
     let changes = calls.iter().filter(|call| !call.contains(" list"));
     assert_eq!(changes.count(), 0, "{calls:?}");
-    // Git's own index has changed.
     let is_ours = |file: &&PathBuf| !file.starts_with(hub.root.join(".git"));
     let now = files_under(&hub.root);
     assert_eq!(
@@ -471,12 +439,9 @@ fn moves_that_are_refused() {
     assert_eq!(rows, 0);
 }
 
-/// What the user has in the project's file, beside what is said of plugins.
 const MINE: &str = r#"{"model":"opus","enabledPlugins":{"jira@qa":true}}"#;
 
 impl Hub {
-    /// With a `jira` of the user's own in the project, on or off, and a second project that has it
-    /// too.
     fn with_own(on: bool) -> (Hub, PathBuf) {
         let mut hub = Hub::new();
         let other = new_repo(&hub.c, "two");
@@ -489,7 +454,6 @@ impl Hub {
         (hub, other)
     }
 
-    /// Asks for `jira` to be moved in the project; the job.
     fn start(&self) -> String {
         started(&self.post(&self.body("jira", &self.root)))
     }
@@ -498,7 +462,6 @@ impl Hub {
         ended(&self.c, &self.cookie, job)
     }
 
-    /// Each failure of a job in an agent: its place in [`KINDS`], and why.
     fn failures(&self, failed: &Value) -> Vec<(usize, String)> {
         assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
         let failures = failed["failures"].as_array().unwrap().iter();
@@ -513,7 +476,6 @@ impl Hub {
         failures.map(failure).collect()
     }
 
-    /// Why the job, which failed in Claude Code alone, did.
     fn why(&self, job: &str) -> String {
         let failed = self.ended(job).expect("it to fail");
         let mut failures = self.failures(&failed);
@@ -522,7 +484,6 @@ impl Hub {
         failures.remove(0).1
     }
 
-    /// The first column of what `sql` finds, as text.
     fn rows(&self, sql: &str) -> Vec<String> {
         let db = self.c.db();
         let mut rows = db.prepare(sql).unwrap();
@@ -530,7 +491,6 @@ impl Hub {
         rows.map(Result::unwrap).collect()
     }
 
-    /// `kind project plugin is_on` of everything set for a project.
     fn set(&self) -> Vec<String> {
         self.rows(
             "SELECT kind || ' ' || project_key || ' ' || plugin || ' ' || is_on
@@ -538,8 +498,6 @@ impl Hub {
         )
     }
 
-    /// Whether `jira` is set to be on in each agent, in the order of [`KINDS`]; `-` when nothing
-    /// is set.
     fn settings(&self) -> Vec<String> {
         self.rows(
             "SELECT coalesce((SELECT CAST(is_on AS TEXT) FROM plugin_settings
@@ -556,7 +514,6 @@ impl Hub {
         format!("{CLAUDE} {} jira 1", key(&self.root))
     }
 
-    /// Whether the project's file says that the Hub's `jira` is on; `None` when it says nothing.
     fn in_file(&self) -> Option<bool> {
         let text = fs::read_to_string(self.root.join(LOCAL)).ok()?;
         let file: Value = serde_json::from_str(&text).unwrap();
@@ -571,19 +528,16 @@ impl Hub {
         !self.fake.in_project(CLAUDE, &self.root).is_empty()
     }
 
-    /// The user has one in the project that works: their own, or the Hub's.
     fn assert_one(&self, when: &str) {
         let has_ours = self.fake.ours(CLAUDE, "jira").is_some() && self.in_file() == Some(true);
         assert!(self.has_own() || has_ours, "{when}");
     }
 
-    /// The Hub's `jira` is in the place of the user's own in the project, and off everywhere else.
     fn assert_moved(&self, other: &Path, when: &str) {
         assert!(!self.has_own(), "{when}");
         assert_eq!(self.set(), [self.jira_on()], "{when}");
         assert_eq!(self.in_file(), Some(true), "{when}");
         let has = KINDS.map(|kind| self.fake.ours(kind, "jira"));
-        // Off is not installed in the last one.
         assert_eq!(has, [Some(false), Some(false), None], "{when}");
         assert_eq!(self.settings(), ["0", "0", "0"], "{when}");
         assert_eq!(self.pending(), [""; 0], "{when}");
@@ -595,7 +549,6 @@ impl Hub {
 #[test]
 fn a_job_says_its_project() {
     let (hub, other) = Hub::with_own(true);
-    // Another job: nothing in it is about a project.
     let nowhere = json!({ "url": file_url(&hub.c.dir.path().join("none")) }).to_string();
     let r = browser(&hub.c, &hub.cookie, "POST", MARKETPLACES, Some(&nowhere));
     let failed = hub.ended(&started(&r)).unwrap();
@@ -605,7 +558,6 @@ fn a_job_says_its_project() {
     let id = hub.start();
     wait_until("the job", || hub.fake.has_waited(CLAUDE, "install_copy"));
     assert_eq!(hub.start(), id);
-    // Another project is another job, and so is the account.
     let of_other = started(&hub.post(&hub.body("jira", &other)));
     assert_ne!(of_other, id);
     let mut everywhere = hub.body("jira", &hub.root);
@@ -639,7 +591,6 @@ fn moves_a_projects_copy() {
     wait_until("the removal", || {
         hub.fake.has_waited(CLAUDE, "remove_project")
     });
-    // The user's own goes last.
     assert!(hub.has_own());
     assert_eq!(hub.in_file(), Some(true));
     assert_eq!(hub.fake.ours(CLAUDE, "jira"), Some(false));
@@ -672,7 +623,6 @@ fn one_that_is_off_stays_off() {
 
 #[test]
 fn one_the_hub_has_already() {
-    // On in Codex, and in Claude Code: missing, though it is set, or as it is set.
     for claude in [None, Some(false), Some(true)] {
         let (hub, other) = Hub::with_own(true);
         let skill = [("skills/a/SKILL.md", SKILL)];
@@ -692,7 +642,6 @@ fn one_the_hub_has_already() {
         for (id, on) in [(&hub.ids[0], on), (&hub.ids[1], true)] {
             hub.c.db().execute(set, (id, on)).unwrap();
         }
-        // Another project's setting is none of its business.
         let elsewhere = format!("codex {} jira 0", key(&other));
         let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                    VALUES ('codex', ?1, 'jira', 0)";
@@ -725,7 +674,6 @@ fn a_project_that_cannot_be_written() {
     assert_eq!(hub.set(), [""; 0]);
     assert_eq!(hub.in_file(), None);
 
-    // What was set before is again.
     let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                VALUES ('claude', ?1, 'jira', 0)";
     hub.c.db().execute(sql, [key(&hub.root)]).unwrap();
@@ -734,7 +682,6 @@ fn a_project_that_cannot_be_written() {
     assert!(hub.has_own());
     hub.fake.mend(CLAUDE, "busy");
 
-    // It changed while the job waited, before anything is set.
     let held = hub.fake.hold(CLAUDE, "list_project");
     let started = std::thread::scope(|s| {
         let asked = s.spawn(|| hub.start());
@@ -754,8 +701,6 @@ fn a_project_that_cannot_be_written() {
     assert!(!calls.iter().any(is_removal), "{calls:?}");
 }
 
-/// Where a move can be cut off: after it is in the store, after it is installed in Claude Code, on
-/// and off, after the file is written and before the user's own is removed, and after that.
 const STEPS: [(&str, &str); 5] = [
     (CLAUDE, "install_copy"),
     (CLAUDE, "install_copy done"),
@@ -805,7 +750,6 @@ fn goes_on_after_a_failure() {
                 hub.fake.fail(CLAUDE, method, "claude said no");
                 assert_eq!(hub.why(&hub.start()), "claude said no", "{method}");
                 hub.assert_one(method);
-                // The others have it all the same.
                 assert_eq!(hub.fake.ours("codex", "jira"), Some(false), "{method}");
                 hub.fake.mend(CLAUDE, method);
                 press_again(&hub, method);
@@ -815,7 +759,6 @@ fn goes_on_after_a_failure() {
     });
 }
 
-/// Moves what is still to be moved.
 fn press_again(hub: &Hub, when: &str) {
     let r = hub.post(&hub.body("jira", &hub.root));
     if hub.has_own() {
@@ -841,14 +784,12 @@ fn one_that_is_switched_meanwhile() {
         assert_eq!(hub.set(), [""; 0]);
         assert_eq!(hub.in_file(), None);
 
-        // It goes by how it is now.
         press_again(&hub, "switched");
         assert!(!hub.has_own());
         assert_eq!(hub.in_file(), (!was_on).then_some(true));
     }
 }
 
-/// Outside Git, a link to a folder is a project of its own, and only one of the two writes there.
 #[test]
 fn a_folder_another_project_writes_to() {
     let mut hub = Hub::new();
@@ -862,7 +803,6 @@ fn a_folder_another_project_writes_to() {
     hub.put(copy("jira", "qa", true, &[LOCAL]));
     assert_eq!(hub.blocked(), ["jira: move"]);
 
-    // The other one gets to be the one that writes while the job installs.
     let held = hub.fake.hold(CLAUDE, "install_copy");
     let id = hub.start();
     wait_until("the job", || hub.fake.has_waited(CLAUDE, "install_copy"));
@@ -881,7 +821,6 @@ fn a_folder_another_project_writes_to() {
     assert_error(&r, 409, "NOTHING_TO_MOVE");
     assert!(hub.has_own());
 
-    // Once nothing is set there, this one writes.
     let path = "/api/plugins/project";
     let unset = json!({ "project": key(&folder), "kind": CLAUDE, "plugin": "jira", "on": null });
     let r = browser(&hub.c, &hub.cookie, "PUT", path, Some(&unset.to_string()));

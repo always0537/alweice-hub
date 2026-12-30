@@ -1,7 +1,5 @@
 #![cfg(feature = "test-hooks")]
 
-//! An outside service (PRD-72) that is off for an agent, or for one kind of agent in a project.
-
 mod common;
 
 use std::fs;
@@ -29,7 +27,6 @@ fn set_agent(hub: &Hub, agent: &str, on: bool) {
     switch(hub, json!({ "machine": "local", "agent": agent, "on": on }));
 }
 
-/// Sets it for the Claude Code agents.
 fn set_project(hub: &Hub, project: &str, on: Value) {
     let body = json!({ "machine": "local", "project": project, "kind": "claude", "on": on });
     switch(hub, body);
@@ -96,7 +93,6 @@ fn turned_off_while_it_runs() {
     let (repo, key) = repo(&hub);
     let here = start_in(&hub, &hub.agent, &repo);
     let of_codex = start_in(&hub, &codex, &repo);
-    // A call the service already has ends as it does; the next one is not made.
     let held = fake.hold(Step::Call);
     let under_way = Call::start(&hub, &here, "jira_write");
     held.reached();
@@ -124,7 +120,6 @@ fn off_ends_the_question() {
     }];
     let mut socket = cli(&hub.c);
     for turn_off in turn_off {
-        // The first round leaves the agent off.
         set_agent(&hub, &hub.agent, true);
         let call = Call::start(&hub, &session, "jira_write");
         let request = asked(&hub, &session, 1);

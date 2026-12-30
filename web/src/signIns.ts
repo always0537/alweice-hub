@@ -1,12 +1,4 @@
-// The sign-ins to the agents' accounts (PRD-45), as Agent settings shows them. While Agent settings
-// is open, its machine's core is asked every second as long as one goes on (ADR-45-2: no events);
-// what is shown is the last answer, but for what no answer can tell: the machine was lost, its Hub
-// started again, the agent was removed.
-//
-// Kept outside the dialog, as locking and "Can't reach" unmount it: a sign-in goes on in the core
-// meanwhile, and is shown again after. Only signing out forgets (`resetSignIns`, called by App.vue
-// and not by `resetSessions`, which also runs on locking). In memory only: the link and the code
-// let whoever has them sign in.
+// In memory only: the link and the code let whoever has them sign in.
 
 import { reactive } from 'vue'
 import {
@@ -23,65 +15,45 @@ import {
 } from './api'
 import type { texts } from './texts'
 
-/** How long after an answer the core is asked again. */
 export const ASK_MS = 1000
-/** This many `MACHINE_UNREACHABLE` in a row mean the machine is lost. */
 export const MISSES = 5
 
 export type SignInFailure = keyof typeof texts.signInReason
 
-/** What an agent's row shows of its sign-in. */
 export interface SignInView {
   state: Exclude<SignInState, 'cancelled'>
   url: string | null
   code: string | null
   incomplete: boolean
-  /** Why it `failed`. */
   reason: SignInFailure | null
 }
 
-/** An agent removed while it was being signed in to. */
 export interface RemovedAgent {
   agentId: string
   name: string
 }
 
 interface Row {
-  /** `null` until the core said it, also of one that failed to start. */
   attempt: string | null
-  /** The core's run it was last seen in. */
   run: string | null
-  /**
-   * `starting`: the core has not answered yet. `going`: asked about every second. `gone`: the
-   * core has it no more; the next list of agents says whether its agent was removed.
-   */
   phase: 'starting' | 'going' | 'gone' | 'over'
-  /** A failure this page tells, shown instead of `answer`. */
   said: 'lost' | 'restarted' | 'stopped' | null
   answer: AgentSignIn | null
-  /** The core refused the code sent last; its answers do not say so. */
   refused: boolean
-  /** Cancel was pressed while `starting`. */
   cancel: boolean
-  /** When it was started, found or became `gone`: a list of agents asked for earlier says nothing. */
   since: number
 }
 
 interface MachineSignIns {
-  /** The run the core named last. */
   run: string | null
   rows: Map<string, Row>
-  /** Every agent's name as last read, also of those removed since. */
   names: Map<string, string>
-  /** The attempts not to show (again): results seen, and those of removed agents. */
   seen: Set<string>
   removed: RemovedAgent[]
 }
 
 interface Watcher {
-  /** Asks at once, or right after the question under way. */
   askNow(): void
-  /** Drops the answer under way, sent before something this page just did, and asks on. */
   changed(): void
   reload(): void
   stop(): void
@@ -124,7 +96,6 @@ const rowOf = (over: Partial<Row>): Row => ({
   ...over,
 })
 
-/** What the row of agent `id` on machine `m` shows; `null`: no sign-in. */
 export function signInOf(m: MachineId, id: string): SignInView | null {
   const row = machines.get(m)?.rows.get(id)
   if (!row) return null
@@ -142,12 +113,10 @@ export function signInOf(m: MachineId, id: string): SignInView | null {
   }
 }
 
-/** The agents of machine `m` removed while being signed in to, until Agent settings is closed. */
 export function removedAgents(m: MachineId): readonly RemovedAgent[] {
   return machines.get(m)?.removed ?? []
 }
 
-/** Takes the core's answer; whether the agents are to be read again. */
 function take(st: MachineSignIns, list: AgentSignIns): boolean {
   let reload = false
   st.run = list.run
@@ -171,14 +140,11 @@ function take(st: MachineSignIns, list: AgentSignIns): boolean {
       if (row.phase !== 'going') continue
       row.run = list.run
       if (isOver(s.state)) row.phase = 'over'
-      // Lost, its link is not used any more, even once the machine is back: only having got
-      // through changes what is said.
       if (row.said === 'lost' && s.state !== 'succeeded') continue
       row.said = null
       row.answer = s
       if (s.state !== 'paste_code') row.refused = false
     } else {
-      // One without an attempt is being started, or just failed to: `s` is an older one.
       if ((row && row.attempt === null) || s.state === 'cancelled') continue
       const phase = isOver(s.state) ? 'over' : 'going'
       st.rows.set(s.agentId, rowOf({ attempt: s.attempt, run: list.run, phase, answer: s }))
@@ -188,7 +154,6 @@ function take(st: MachineSignIns, list: AgentSignIns): boolean {
   return reload
 }
 
-/** Whether an error says that the machine is not there: `once` is enough, or it has to go on. */
 function lostBy(e: unknown): 'once' | 'often' | null {
   if (!(e instanceof ApiError)) return null
   switch (e.code) {
@@ -211,11 +176,6 @@ function lose(st: MachineSignIns) {
   }
 }
 
-/**
- * Follows the sign-ins of machine `m` while its Agent settings is open; `reload` reads its agents
- * again. Returns how to stop: `closed` when the user closed Agent settings, which forgets the
- * results seen, and not when it is only hidden (locked, "Can't reach").
- */
 export function watchSignIns(m: MachineId, reload: () => void): (closed: boolean) => void {
   watchers.get(m)?.stop()
   const st = signInsOf(m)
@@ -225,7 +185,6 @@ export function watchSignIns(m: MachineId, reload: () => void): (closed: boolean
   let again = false
   let answered = false
   let misses = 0
-  // Bumped when this page changed something: an answer asked for earlier does not know of it.
   let changes = 0
 
   const goesOn = () => [...st.rows.values()].some((row) => row.phase === 'going')
@@ -234,7 +193,6 @@ export function watchSignIns(m: MachineId, reload: () => void): (closed: boolean
     clearTimeout(timer)
     timer = setTimeout(() => {
       timer = undefined
-      // An agent found removed meanwhile may have been the last one signed in to.
       if (always || goesOn()) void ask()
     }, ASK_MS)
   }
@@ -267,7 +225,6 @@ export function watchSignIns(m: MachineId, reload: () => void): (closed: boolean
         const lost = lostBy(error)
         if (lost === 'often') misses++
         if (lost === 'once' || misses >= MISSES) lose(st)
-        // Nothing is known yet: there may be one going on.
         retry =
           !answered && (lost === 'often' ? misses < MISSES : !(error instanceof ApiError))
       }
@@ -304,7 +261,6 @@ export function watchSignIns(m: MachineId, reload: () => void): (closed: boolean
     if (!closed) return
     st.removed = []
     for (const [id, row] of [...st.rows]) {
-      // Not shown yet: its agent's row was not there.
       if (!st.names.has(id)) continue
       if (row.phase === 'over' && row.attempt !== null) st.seen.add(row.attempt)
       if (row.phase === 'over' || row.phase === 'gone' || row.said) st.rows.delete(id)
@@ -312,17 +268,14 @@ export function watchSignIns(m: MachineId, reload: () => void): (closed: boolean
   }
 }
 
-/** Signs in to agent `id`, or tries again. */
 export async function startSignIn(m: MachineId, id: string): Promise<void> {
   const st = signInsOf(m)
   const before = st.rows.get(id)
   if (before?.phase === 'starting') return
   if (before?.phase === 'going' && before.said === null && !isCancelled(before)) return
-  // The core keeps the old result when the new one cannot start: it was seen.
   if (before?.phase === 'over' && before.attempt !== null) st.seen.add(before.attempt)
   st.rows.set(id, rowOf({}))
   const row = st.rows.get(id)!
-  // Signed out meanwhile: whatever comes back is nobody's.
   const forgotten = () => machines.get(m) !== st
   const restore = () => {
     if (before) st.rows.set(id, before)
@@ -331,7 +284,6 @@ export async function startSignIn(m: MachineId, id: string): Promise<void> {
   }
 
   if (before?.said === 'lost' && before.attempt !== null) {
-    // Without this the core would go on with the old link (PRD-45 decision 11).
     try {
       await cancelAgentSignIn(id, before.attempt, m)
     } catch {
@@ -349,7 +301,6 @@ export async function startSignIn(m: MachineId, id: string): Promise<void> {
     if (!(e instanceof ApiError) || e.status === 401 || e.status === 423) return restore()
     if (e.code === 'CANNOT_SIGN_IN' || e.code === 'NOT_FOUND') {
       if (e.code === 'NOT_FOUND' && before?.said === 'lost' && before.phase !== 'over') {
-        // The agents read next say that it was removed.
         st.rows.set(id, { ...before, phase: 'gone', said: null, answer: null })
       } else {
         st.rows.delete(id)
@@ -371,14 +322,12 @@ export async function startSignIn(m: MachineId, id: string): Promise<void> {
   if (row.cancel) await cancelSignIn(m, id)
 }
 
-/** The row of agent `id` that goes on, and its attempt. */
 function goingOn(m: MachineId, id: string) {
   const row = machines.get(m)?.rows.get(id)
   if (!row || row.phase !== 'going' || row.said || !row.answer || row.attempt === null) return null
   return { row, attempt: row.attempt, answer: row.answer }
 }
 
-/** Shows what the core will answer from now on, and asks it. */
 function assume(m: MachineId, id: string, attempt: string, state: SignInState) {
   const now = goingOn(m, id)
   if (now?.attempt === attempt && !isOver(now.answer.state)) {
@@ -388,10 +337,6 @@ function assume(m: MachineId, id: string, attempt: string, state: SignInState) {
   watchers.get(m)?.askNow()
 }
 
-/**
- * Sends the code pasted for agent `id`. `unanswered`: nothing is known of it, so what was typed
- * stays; `refused`: it cannot be a whole code.
- */
 export async function submitCode(
   m: MachineId,
   id: string,
@@ -420,7 +365,6 @@ export async function submitCode(
   return 'taken'
 }
 
-/** Cancels the sign-in of agent `id`. When the core cannot be asked it goes on, and is shown so. */
 export async function cancelSignIn(m: MachineId, id: string): Promise<void> {
   const row = machines.get(m)?.rows.get(id)
   if (row?.phase === 'starting') {
@@ -438,12 +382,10 @@ export async function cancelSignIn(m: MachineId, id: string): Promise<void> {
   assume(m, id, now.attempt, 'cancelled')
 }
 
-/** Notes that machine `m`'s agents are being asked for; what to give `agentsRead`. */
 export function agentsAsked(): number {
   return ++ticks
 }
 
-/** Takes the agents of machine `m`, asked for at `asked`: their names, and who was removed. */
 export function agentsRead(m: MachineId, agents: readonly Agent[], asked: number): void {
   const st = signInsOf(m)
   const there = new Set(agents.map((a) => a.id))
@@ -463,7 +405,6 @@ export function agentsRead(m: MachineId, agents: readonly Agent[], asked: number
   for (const a of agents) st.names.set(a.id, a.name)
 }
 
-/** Forgets every sign-in, as on signing out. */
 export function resetSignIns(): void {
   for (const watcher of [...watchers.values()]) watcher.stop()
   machines.clear()

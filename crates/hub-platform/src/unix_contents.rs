@@ -1,5 +1,3 @@
-//! Linux: a new file takes the old one's owner, mode and extended attributes, then its name.
-
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, Metadata, Permissions};
 use std::io;
@@ -18,8 +16,7 @@ fn create_with_mode(path: &Path, mode: u32) -> io::Result<File> {
         .open(path)
 }
 
-/// Never open to more than the file it is a copy of. Its group and others get nothing: the copy
-/// is this user's, whose group may be another.
+/// Its group and others get nothing: the copy is this user's, whose group may be another.
 pub(crate) fn create_copy(path: &Path, of: &Metadata) -> io::Result<File> {
     create_with_mode(path, of.mode() & 0o600)
 }
@@ -64,8 +61,6 @@ pub(crate) fn swap_in(
     swapped
 }
 
-/// Gives `new` the owner, group, mode and extended attributes (ACLs are some of them) of `old`;
-/// `false` when one of them did not stick.
 fn make_alike(old: &File, meta: &Metadata, new: &File) -> io::Result<bool> {
     let is_now = |now: &Metadata| {
         (now.uid(), now.gid(), now.mode()) == (meta.uid(), meta.gid(), meta.mode())
@@ -130,7 +125,6 @@ fn attribute(file: &File, name: &CStr) -> io::Result<Vec<u8>> {
     })
 }
 
-/// Asks `read` for the size, then for that many bytes.
 fn sized(read: impl Fn(*mut u8, usize) -> isize) -> io::Result<Vec<u8>> {
     let checked = |n: isize| usize::try_from(n).map_err(|_| io::Error::last_os_error());
     let mut buf = vec![0; checked(read(std::ptr::null_mut(), 0))?];

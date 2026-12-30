@@ -1,6 +1,3 @@
-// The page's own lock (PRD-27): the clock, what counts as use, reporting use, the other tabs, and
-// phones leaving the page. lock.ts is driven directly here, on a fake clock; the lock screen is
-// lock-screen.test.ts.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, type EffectScope } from 'vue'
 import { API_VERSION, listSessions, type AuthState } from '../src/api'
@@ -44,12 +41,10 @@ afterEach(() => {
   setVisibility('visible')
 })
 
-/** Lets the requests under way settle, on the fake clock without moving it. */
 async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
 
-/** The page loaded, signed in and not locked (unless `over` says otherwise), on a fake clock. */
 async function load(over: Partial<AuthState> = {}) {
   vi.useFakeTimers()
   answer('GET /api/auth/state', state(true, true, API_VERSION, over))
@@ -62,7 +57,6 @@ const posts = (path: string) => calls.filter((c) => c.method === 'POST' && c.pat
 const key = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
 const minutes = (n: number) => n * 60_000
 
-/** Another tab of this address, as the test plays it: what it received, and how to post. */
 function otherTab() {
   const channel = new FakeBroadcastChannel(CHANNEL)
   const received: LockMessage[] = []
@@ -79,7 +73,6 @@ describe('the lock state', () => {
     answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await loadState()
     expect(lockState.locked).toBe(true)
-    // The core said so: it is not told back.
     expect(posts('/api/lock')).toHaveLength(0)
 
     answer('GET /api/auth/state', state(true, false))
@@ -108,7 +101,6 @@ describe('the clock', () => {
       key()
     }
     expect(lockState.locked).toBe(false)
-    // Each kind of use counts.
     for (const e of [
       new PointerEvent('pointerdown'),
       new WheelEvent('wheel'),
@@ -128,8 +120,6 @@ describe('the clock', () => {
     startEvents(0, 'R')
     lastSocket().serverOpen()
     vi.advanceTimersByTime(minutes(4))
-    // A session event, a read in the background, the page scrolling itself, the mouse moving,
-    // focus, a picture's frame posting.
     lastSocket().serverSend({ seq: 0, type: 'hello', session: null, data: { run: 'R' } })
     lastSocket().serverSend({ seq: 1, type: 'session.text', session: 'S1', data: {} })
     await listSessions()
@@ -149,7 +139,6 @@ describe('the clock', () => {
   ] as const) {
     it(`recomputes at once on return (${name})`, async () => {
       await load()
-      // Asleep: the clock moves, no timer runs.
       vi.setSystemTime(Date.now() + minutes(6))
       fire()
       expect(lockState.locked).toBe(true)
@@ -180,7 +169,6 @@ describe('before the page locks itself (PRD-40)', () => {
   afterEach(() => {
     for (const stop of stops.splice(0)) stop()
   })
-  /** What `onBeforeLock` calls: whether the page was locked and the core told by then. */
   function watched() {
     const seen: { locked: boolean; told: number }[] = []
     stops.push(
@@ -250,12 +238,10 @@ describe('reporting use', () => {
     expect(posts('/api/activity')).toHaveLength(1)
     vi.advanceTimersByTime(9_999)
     expect(posts('/api/activity')).toHaveLength(1)
-    // Fifteen seconds after the first: the last use is sent.
     vi.advanceTimersByTime(1)
     expect(posts('/api/activity')).toHaveLength(2)
     vi.advanceTimersByTime(minutes(1))
     expect(posts('/api/activity')).toHaveLength(2)
-    // A use long after the last report goes at once.
     key()
     expect(posts('/api/activity')).toHaveLength(3)
     expect(posts('/api/activity')[0].body).toBeUndefined()
@@ -271,7 +257,6 @@ describe('reporting use', () => {
     expect(posts('/api/activity')).toHaveLength(1)
     vi.advanceTimersByTime(1)
     expect(posts('/api/activity')).toHaveLength(2)
-    // And the page locks six seconds after the last use (at the next tick of the clock).
     vi.advanceTimersByTime(5_799)
     expect(lockState.locked).toBe(false)
     vi.advanceTimersByTime(1000)
@@ -308,12 +293,10 @@ describe('tabs', () => {
   it('tabs share actions', async () => {
     await load()
     const b = otherTab()
-    // Used here: the other tab hears of it.
     vi.advanceTimersByTime(minutes(1))
     key()
     expect(b.received).toEqual([{ type: 'activity', at: Date.now() }])
 
-    // Used in the other tab: counted here, not reported from here.
     vi.advanceTimersByTime(minutes(3))
     const reports = posts('/api/activity').length
     b.post({ type: 'activity', at: Date.now() })
@@ -331,7 +314,6 @@ describe('tabs', () => {
     lockNow()
     expect(b.received).toContainEqual({ type: 'lock' })
 
-    // Locked in the other tab: locked here, without telling the core again.
     answer('GET /api/auth/state', state(true, true))
     await markUnlocked()
     const locks = posts('/api/lock').length
@@ -352,10 +334,8 @@ describe('tabs', () => {
     expect(lockState.locked).toBe(false)
     expect(lockState.returnedFromLock).toBe(true)
     expect(calls.filter((c) => c.path === '/api/auth/state')).toHaveLength(reads + 1)
-    // Not told on.
     expect(b.received).not.toContainEqual({ type: 'unlock' })
 
-    // Unlocked here: the other tab is told.
     lockNow()
     await markUnlocked()
     expect(b.received).toContainEqual({ type: 'unlock' })
@@ -383,13 +363,11 @@ describe('leaving the page', () => {
     let init = vi.mocked(fetch).mock.calls.at(-1)![1]!
     expect(init.keepalive).toBe(true)
 
-    // Back: told again, still locked.
     setVisibility('visible')
     expect(posts('/api/lock')).toHaveLength(2)
     init = vi.mocked(fetch).mock.calls.at(-1)![1]!
     expect(init.keepalive).toBeFalsy()
     expect(lockState.locked).toBe(true)
-    // Only once.
     setVisibility('visible')
     expect(posts('/api/lock')).toHaveLength(2)
   })
@@ -423,7 +401,6 @@ describe('leaving the page', () => {
     const init = vi.mocked(fetch).mock.calls.at(-1)![1]!
     expect(init.keepalive).toBe(true)
     expect(b.received).toEqual([{ type: 'lock' }])
-    // Already locked: nothing more.
     lockNow()
     expect(posts('/api/lock')).toHaveLength(1)
   })

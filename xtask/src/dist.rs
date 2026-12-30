@@ -1,6 +1,3 @@
-//! `cargo xtask dist [--debug]`: builds the web app and the executable, and puts the web app in
-//! `alweice-web/` next to the executable, where the core looks for it.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,8 +7,6 @@ use crate::repo_root;
 
 pub const WEB_DIR_NAME: &str = "alweice-web";
 
-/// Where cargo puts its output: `CARGO_TARGET_DIR` when set (relative to the repo root), else
-/// `<repo>/target`.
 pub fn target_dir() -> PathBuf {
     match std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
         Some(dir) => repo_root().join(dir),
@@ -19,7 +14,6 @@ pub fn target_dir() -> PathBuf {
     }
 }
 
-/// `<target>/debug` or `<target>/release`.
 pub fn profile_dir(debug: bool) -> PathBuf {
     target_dir().join(if debug { "debug" } else { "release" })
 }
@@ -42,7 +36,6 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The `cargo build` arguments of `run`; `cargo xtask warm` builds with the same ones.
 pub(crate) fn build_args(debug: bool, test_hooks: bool) -> Vec<&'static str> {
     let mut args = vec!["build", "-p", "hub-cli"];
     if !debug {
@@ -54,8 +47,6 @@ pub(crate) fn build_args(debug: bool, test_hooks: bool) -> Vec<&'static str> {
     args
 }
 
-/// `test_hooks` builds with the `test-hooks` feature (for `cargo xtask e2e`); `dist` itself never
-/// does.
 pub fn run(debug: bool, test_hooks: bool) -> bool {
     let root = repo_root();
     let web = root.join("web");

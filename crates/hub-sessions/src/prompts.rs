@@ -1,10 +1,4 @@
-//! `GET /api/agents/prompts` and `PUT /api/agents/{id}/prompt`: the file each agent reads its
-//! standing instructions from at the start of every conversation (PRD-65), such as
-//! `~/.claude/CLAUDE.md`. A write is made only over the content the browser last saw
-//! ([`hub_files::write`]).
-//!
-//! Only for a browser ([`hub_base::auth::allow_browser`]). No route here takes a path: a file is only
-//! ever the one its agent's folder and kind come to. What is in one is never logged or cached.
+//! What is in a prompt is never logged or cached.
 
 use std::fs::{self, File, Metadata};
 use std::future::Future;
@@ -42,12 +36,10 @@ mod tests;
 pub(crate) const PROMPTS_PATH: &str = "/api/agents/prompts";
 pub(crate) const PROMPT_PATH: &str = "/api/agents/{id}/prompt";
 
-/// The most bytes a prompt may hold to be read or written.
 const MAX_PROMPT: u64 = 512 * 1024;
 const TOO_LARGE: &str = "it is larger than 512 KiB";
 const NOT_TEXT: &str = "it is not a text file";
-/// How long one agent's files may take: a hung network drive must not keep the others waiting.
-/// Below the 10 s the web app waits for this Hub.
+/// A network drive can hang. Below the 10 s the web app waits for this Hub.
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
 const READING: &str = "read the agents' prompts";
@@ -63,13 +55,12 @@ pub(crate) fn routes() -> Router<SessionsState> {
         ))
 }
 
-/// Where an agent's prompt is, told without the file system.
 #[derive(Debug, Clone)]
 struct Place {
     id: String,
     name: String,
     dir: PathBuf,
-    /// Whether the user picked `dir`. The kind's default one may be missing: the CLI makes it.
+    /// The kind's default folder may be missing: the CLI makes it.
     picked: bool,
     path: PathBuf,
     instead: Option<PathBuf>,
@@ -77,7 +68,6 @@ struct Place {
 }
 
 impl Place {
-    /// `None` for a kind this version does not know.
     fn of(record: Record, home: &FilePath, kinds: &Kinds) -> Option<Place> {
         let kind = kinds.find(&record.kind)?;
         let file = kind.prompt_file();
@@ -115,7 +105,6 @@ impl Place {
         let Ok(target) = Target::of(&self.path) else {
             return RealFile::default();
         };
-        // A resolved path is absolute, so no home folder comes into it.
         let real = target.path.to_string_lossy();
         let real = hub_platform::normalize_dir(&real, FilePath::new("")).unwrap_or(target.path);
         let key = hub_platform::dir_key(&real);
@@ -125,18 +114,16 @@ impl Place {
         }
     }
 
-    /// Whether the file the CLI reads instead says anything.
     fn overridden(&self) -> bool {
         let Some(path) = &self.instead else {
             return false;
         };
-        // Looked at before it is opened: opening a FIFO waits for a writer.
+        // Opening a FIFO waits for a writer.
         if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
             return false;
         }
         match File::open(path).and_then(|mut file| read_at_most(&mut file, MAX_PROMPT)) {
             Ok(Some(bytes)) => !String::from_utf8_lossy(&bytes).trim().is_empty(),
-            // Nobody has that much white space.
             Ok(None) => true,
             Err(_) => false,
         }
@@ -174,7 +161,6 @@ impl Place {
     }
 }
 
-/// The agent's folder, spelled one way.
 pub(crate) fn agent_folder(kind: &dyn AgentKind, record: &Record, home: &FilePath) -> PathBuf {
     let dir = dir_path(kind, home, record.dir.as_deref().map(FilePath::new));
     hub_platform::normalize_dir(&dir.to_string_lossy(), home).unwrap_or(dir)
@@ -184,12 +170,9 @@ fn shown(path: &FilePath) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The file a prompt's path leads to, every link followed.
 #[derive(Debug, Default)]
 struct RealFile {
-    /// Its path when that is not the prompt's own.
     link_to: Option<String>,
-    /// Equal for two agents that read the same file; `None` when it could not be found.
     key: Option<String>,
 }
 
@@ -202,11 +185,9 @@ enum ReadState {
     FolderMissing,
 }
 
-/// The default is what a file that is not there has.
 #[derive(Debug, Default, Serialize)]
 struct Contents {
     state: ReadState,
-    /// The web app shows it after `Couldn't read this file: `.
     error: Option<String>,
     size: Option<u64>,
     mtime: Option<i64>,
@@ -224,8 +205,6 @@ impl Contents {
     }
 
     fn read(path: &FilePath) -> Contents {
-        // Before the content: the web app reads again when a later look at the file differs, so
-        // a change in between must not come with the newer time.
         let meta = match fs::metadata(path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Contents::default(),
@@ -240,7 +219,6 @@ impl Contents {
             Err(error) => Contents::unreadable(error),
         };
         Contents {
-            // As `/api/files/stat` gives them: a folder has no size.
             size: (!meta.is_dir()).then_some(meta.len()),
             mtime: Some(millis(meta.modified())),
             ..read
@@ -248,9 +226,8 @@ impl Contents {
     }
 }
 
-/// The text of the file at `path`, every byte of it, or why there is none.
 fn read_text(path: &FilePath, meta: &Metadata) -> Result<String, String> {
-    // Looked at before it is opened: opening a FIFO waits for a writer.
+    // Opening a FIFO waits for a writer.
     if !meta.is_file() {
         return Err("it is not a file".into());
     }
@@ -271,7 +248,6 @@ struct Looked {
     overridden: bool,
 }
 
-/// One agent's prompt as the API shows it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Prompt {
@@ -287,8 +263,6 @@ struct Prompt {
     shared_with: Vec<String>,
 }
 
-/// What `looking` finds, or an unreadable file when it takes longer than [`READ_LIMIT`]. The
-/// blocking thread finishes on its own; only its answer is no longer waited for.
 async fn in_time(
     looking: impl Future<Output = Result<Looked, JoinError>>,
 ) -> Result<Looked, JoinError> {
@@ -302,8 +276,6 @@ async fn in_time(
         })
 }
 
-/// The ids of the other agents whose file is the one of agent `at`. `keys` has one
-/// [`RealFile::key`] for each of `places`.
 fn shared_with(places: &[Place], keys: &[Option<String>], at: usize) -> Vec<String> {
     let others = places.iter().zip(keys).enumerate();
     others
@@ -312,7 +284,6 @@ fn shared_with(places: &[Place], keys: &[Option<String>], at: usize) -> Vec<Stri
         .collect()
 }
 
-/// The registered agents of the kinds this version knows, in the order of `GET /api/agents`.
 async fn places(state: &SessionsState, context: &str) -> Result<Vec<Place>, Response> {
     let home = state.agent_env()?.home;
     let records = state.with_db(context, |c| registry::records(c)).await?;
@@ -322,8 +293,6 @@ async fn places(state: &SessionsState, context: &str) -> Result<Vec<Place>, Resp
         .collect())
 }
 
-/// `GET /api/agents/prompts`: `{"prompts": [...]}`, one [`Prompt`] for each agent. A file that
-/// cannot be read is told in its own entry and fails nothing else.
 async fn read(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -336,10 +305,10 @@ async fn read(
         Ok(places) => places,
         Err(refused) => return refused,
     };
-    let looking = places.iter().cloned().map(|place| {
-        // Started here, so all of them run at once.
-        in_time(spawn_blocking(move || place.look()))
-    });
+    let looking = places
+        .iter()
+        .cloned()
+        .map(|place| in_time(spawn_blocking(move || place.look())));
     let looked = match try_join_all(looking).await {
         Ok(looked) => looked,
         Err(e) => return state.internal(READING, e).into_response(),
@@ -354,11 +323,8 @@ async fn read(
     Json(json!({ "prompts": prompts })).into_response()
 }
 
-/// What a `PUT` asks for.
 struct Change {
-    /// The hash of the content the browser saw; `None` when it saw no file.
     base: Option<String>,
-    /// The whole new file; `None` deletes it.
     content: Option<String>,
 }
 
@@ -381,12 +347,8 @@ impl Change {
         }
     }
 
-    /// Makes the change; what the file is then. The answer is told from what was written, not
-    /// read again: the browser takes its hash as the base of an undo, which must not be made over
-    /// what someone else wrote right after.
     fn make(self, ctx: &Ctx, target: &Target) -> Result<Contents, ApiError> {
         let Some(content) = self.content else {
-            // `parse` lets no deletion without a base through.
             let base = self.base.unwrap_or_default();
             write::remove(ctx, target, &base).map_err(not_as_seen)?;
             return Ok(Contents::default());
@@ -405,7 +367,6 @@ impl Change {
     }
 }
 
-/// The key must be there: leaving it out is not the same as `null`.
 pub(crate) fn text_or_null(
     body: &mut Map<String, Value>,
     key: &str,
@@ -419,8 +380,6 @@ pub(crate) fn text_or_null(
     }
 }
 
-/// `base` came from a file that could be read, so one that is gone, has grown too big or is no
-/// file any more has changed since.
 fn not_as_seen(e: ApiError) -> ApiError {
     match e.code {
         "ITEM_GONE" | "TOO_BIG" | "NOT_A_FILE" => write::changed(),
@@ -428,8 +387,6 @@ fn not_as_seen(e: ApiError) -> ApiError {
     }
 }
 
-/// `PUT /api/agents/{id}/prompt` with `{"base": "<hash>" | null, "content": "<text>" | null}`:
-/// `{"prompt": {...}}`, the agent's [`Prompt`] as this write left it.
 async fn save(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -442,8 +399,8 @@ async fn save(
         Ok(change) => change,
         Err(e) => return e.into_response(),
     };
-    // A task of its own: when the browser goes away this handler is dropped, while the writing
-    // goes on, and the next write of the file must still wait for it.
+    // A task of its own: this handler is dropped when the browser goes away, while the writing
+    // must go on.
     let state_there = state.clone();
     match tokio::spawn(async move { save_in_turn(&state_there, &id, change).await }).await {
         Ok(answer) => answer.unwrap_or_else(|refused| refused),
@@ -487,7 +444,6 @@ async fn save_in_turn(
         .turn(hub_platform::dir_key(&target.path))
         .await;
     let contents = blocking(state, move || {
-        // Again, after the wait: making the file would make the folder too.
         place.check_folder()?;
         change.make(&ctx, &target)
     })
@@ -498,7 +454,6 @@ async fn save_in_turn(
         let looking = spawn_blocking(move || (place.real_file(), i == at && place.overridden()));
         tokio::time::timeout(READ_LIMIT, looking)
     });
-    // The write is done: what cannot be told about the files now fails nothing.
     let mut found: Vec<(RealFile, bool)> = join_all(looking)
         .await
         .into_iter()

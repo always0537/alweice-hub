@@ -1,21 +1,7 @@
-//! Two source checks `cargo xtask ci` runs:
-//!
-//! - `check-kinds`: outside the adapters, no code branches on an agent kind. Any string literal
-//!   that is exactly a kind name (the names come from `hub_agent::adapters::ALL`) (`"claude"`, `'agy'`, `` `Claude` ``, ...) is reported. Scanned:
-//!   `crates/*/src/**/*.rs` except the adapters ([`KINDS_ALLOWED`]) and files named `tests.rs`,
-//!   and `web/src/**/*.{ts,vue}` except `*.test.ts`. A sentence that mentions a product
-//!   ("Install Claude Code ...") is not a literal equal to a kind name, so it passes.
-//! - `check-cli-core`: in `crates/hub-cli/src`, each file may use only the `hub_core` paths
-//!   [`CORE_ALLOWED`] gives it: `serve.rs` (it is the core) and `password.rs` (a password must
-//!   be settable while the core is not running) anything, `config.rs` (settings must be
-//!   changeable while the core is not running) only `hub_core::config`; every other file none,
-//!   because every other command goes through `hub_client`.
-
 use std::path::{Path, PathBuf};
 
 use crate::repo_root;
 
-/// Every kind name the adapters register, from the adapters themselves.
 pub fn kind_names() -> Vec<&'static str> {
     hub_agent::adapters::ALL.iter().map(|k| k.kind()).collect()
 }
@@ -29,7 +15,6 @@ pub struct Found {
     pub text: String,
 }
 
-/// Lines of `content` holding a string literal that is exactly a kind name, ignoring case.
 pub fn kind_literals(path: &str, content: &str) -> Vec<Found> {
     let names = kind_names();
     let mut found = Vec::new();
@@ -51,16 +36,12 @@ pub fn kind_literals(path: &str, content: &str) -> Vec<Found> {
     found
 }
 
-/// What a file may use of `hub_core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreUse {
     Any,
-    /// Only paths starting with one of these (`hub_core::config`, ...).
     Only(&'static [&'static str]),
 }
 
-/// The `crates/hub-cli/src` files that may use `hub_core`, and how much; any other file may not
-/// use it at all.
 pub const CORE_ALLOWED: &[(&str, CoreUse)] = &[
     ("crates/hub-cli/src/serve.rs", CoreUse::Any),
     ("crates/hub-cli/src/password.rs", CoreUse::Any),
@@ -78,7 +59,6 @@ pub const CORE_ALLOWED: &[(&str, CoreUse)] = &[
     ),
 ];
 
-/// What `path` may use of `hub_core`; `Only(&[])` is nothing.
 pub fn core_use(path: &str) -> CoreUse {
     CORE_ALLOWED
         .iter()
@@ -90,7 +70,6 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Every `hub_core` in `line` is one of `prefixes`, as a whole path segment.
 fn only_allowed_paths(line: &str, prefixes: &[&str]) -> bool {
     line.match_indices("hub_core").all(|(i, _)| {
         let rest = &line[i..];
@@ -100,7 +79,6 @@ fn only_allowed_paths(line: &str, prefixes: &[&str]) -> bool {
     })
 }
 
-/// Lines of `content` that use more of `hub_core` than `path` may.
 pub fn core_uses(path: &str, content: &str) -> Vec<Found> {
     let prefixes = match core_use(path) {
         CoreUse::Any => return Vec::new(),
@@ -148,7 +126,6 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Where kinds may be named: the list of the kinds, the helpers of the adapters, and the adapters.
 const KINDS_ALLOWED: &[&str] = &[
     "crates/hub-agent/src/adapters/",
     "crates/hub-agent-base/src/adapters/",
@@ -157,7 +134,6 @@ const KINDS_ALLOWED: &[&str] = &[
     "crates/hub-agent-agy/src/",
 ];
 
-/// Whether the kind check reads this file (`path` relative to the repo, with `/`).
 pub fn kind_check_covers(path: &str) -> bool {
     let name = file_name(path);
     if path.starts_with("crates/") {
@@ -370,7 +346,6 @@ mod tests {
             found[0].text,
             "use hub_core::store; (allowed here: hub_core::config)"
         );
-        // The rule is per file: another file may not use even that.
         assert_eq!(
             core_uses("crates/hub-cli/src/manage.rs", "use hub_core::config;\n").len(),
             1

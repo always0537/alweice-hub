@@ -1,6 +1,3 @@
-// The content of the parts of the main area (PRD-42): each drawn from its tab, and several of them
-// on the page together without getting in each other's way. A component of this file draws them all,
-// without the rest of the app (split-view.test.ts has that).
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -66,8 +63,7 @@ import {
 
 useFakeCore()
 
-// The test runner blanks CSS imports, so it is read from the disk (this project has no Node types,
-// hence the cast).
+// vitest blanks CSS imports, so the text is read from the disk.
 const fs = (await import('node:fs' as string)) as {
   readFileSync(path: URL, encoding: 'utf8'): string
 }
@@ -98,7 +94,6 @@ const allParts = () =>
     h(PartContent, { key: p.id, part: p, current: p.id === currentPart.value }),
   )
 
-/** Signed in at `path` with `draw` on the page (every part), and what App starts running. */
 async function openPage(path: string, draw: () => VNodeChild = allParts, connected = true) {
   resetConversationCache()
   router = makeRouter(createMemoryHistory())
@@ -131,13 +126,11 @@ async function openPage(path: string, draw: () => VNodeChild = allParts, connect
 
 const u = (text: string): Item => ({ type: 'user', text })
 
-/** Answers the list with these conversations, each running and saying its own name. */
 function serveSessions(ids: string[], over: Record<string, Partial<Session>> = {}) {
   const list = ids.map((id) => sessionOf(id, { state: 'running', ...over[id] }))
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
   answer('GET /api/sessions', { status: 200, body: { sessions: list, seq: 0, run: 'R' } })
-  // A code of its own for each file's address, in the order they are asked for.
   answer(
     'POST /api/files/link',
     ...['c1', 'c2', 'c3', 'c4'].map((code) => ({ status: 200, body: { code } })),
@@ -181,7 +174,6 @@ const all = (name: string, within: Element = page.element.parentElement!) => [
 const sessionKey = (id: string) => tabKey({ kind: 'session', machine: 'local', id })
 const fileKey = (path: string) => tabKey({ kind: 'file', machine: 'local', path })
 
-/** The root of the part that shows the tab `key`. */
 function partShowing(key: string): HTMLElement {
   const view = parts.value.find((p) => p.active !== null && tabKey(p.active) === key)
   if (!view) throw new Error(`no part shows ${key}`)
@@ -190,7 +182,6 @@ function partShowing(key: string): HTMLElement {
 const partEl = (id: string) => document.querySelector<HTMLElement>(`[data-part="${id}"]`)!
 const contentOf = (part: Element) => part.querySelector<HTMLElement>('[data-part-content]')!
 
-/** S1 and S2 side by side, S2's part the current one. */
 async function twoConversations(over: Record<string, Partial<Session>> = {}) {
   serveSessions(['S1', 'S2', 'S3'], over)
   await openPage('/sessions/S1')
@@ -199,7 +190,6 @@ async function twoConversations(over: Record<string, Partial<Session>> = {}) {
   await settle()
 }
 
-/** The editor of the file on the page. */
 const editorOf = (path: string) =>
   EditorView.findFromDOM(
     all('text-editor', partShowing(fileKey(path)))[0]!.shadowRoot!.querySelector<HTMLElement>(
@@ -229,10 +219,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/**
- * Lays conversations out as a browser would: the scrolled area is 200 px high, and each turn 100
- * px at 800 px wide, higher as it gets narrower.
- */
 function layConversationsOut() {
   const size = { width: 800, height: 200, scrollbar: 0 }
   const tops = new WeakMap<Element, number>()
@@ -275,7 +261,6 @@ function layConversationsOut() {
   define('getBoundingClientRect', {
     value(this: HTMLElement) {
       const scroller = this.closest('[data-test=scroller]')
-      // What is in a turn is as high as all of it.
       const turn = this.closest('[data-turn-key]')
       const at = scroller && turn ? turnsOf(scroller).indexOf(turn) : -1
       return at < 0
@@ -393,7 +378,6 @@ describe('what a part shows', () => {
     expect(all('link-gone').map((e) => mine.contains(e))).toEqual([true])
     expect(all('items', other)).toHaveLength(1)
 
-    // Above a conversation too.
     await router.push('/sessions/S2')
     showGoneAt('/sessions/S2')
     await settle()
@@ -482,7 +466,6 @@ describe('what a part shows', () => {
   })
 })
 
-/** Press a key as the page gets it; whether the page took it from the browser. */
 function press(key: string, on: Element = document.body) {
   const e = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true })
   on.dispatchEvent(e)
@@ -521,7 +504,6 @@ describe('the focus, with several parts', () => {
     saveDraft('local/S1', 'one')
     const list = document.body.appendChild(document.createElement('button'))
     list.focus()
-    // S1's part gets a new view for it, the current part staying S2's.
     const target = partShowing(sessionKey('S1')).dataset.part as PartId
     openSession('local', 'S3')
     moveTab(sessionKey('S3'), { part: target })
@@ -534,7 +516,6 @@ describe('the focus, with several parts', () => {
     list.remove()
   })
 
-  /** What is waited for in S1's part, begun with a press there and answered later. */
   const waits = {
     async compact() {
       const sent = later()
@@ -626,7 +607,6 @@ describe('the keys of the page, with several parts', () => {
     await settle()
     expect(bars()).toEqual([1, 0])
 
-    // A field outside every part: the browser's.
     const outside = document.body.appendChild(document.createElement('input'))
     expect(press('f', outside)).toBe(false)
     outside.remove()
@@ -664,7 +644,6 @@ describe('the keys of the page, with several parts', () => {
     await settle()
     expect(found()).toEqual(['says S1'])
 
-    // The one closed before goes: another conversation takes its place, then its part goes.
     openSession('local', 'S3')
     moveTab(sessionKey('S3'), { part: partShowing(sessionKey('S2')).dataset.part as PartId })
     await settle()
@@ -692,7 +671,6 @@ describe('the keys of the page, with several parts', () => {
 
     openSession('local', 'S1')
     await settle()
-    // The view of b.txt saved as it went; a.txt is not to be saved from a conversation.
     expect(press('s')).toBe(false)
     await settle()
     expect(a.text).toBe('one')
@@ -757,13 +735,11 @@ describe('a file picked in a part (V14)', () => {
 })
 
 describe('a tab moved to another part (V15)', () => {
-  // The parts are drawn in the order they were made, so one way the part it goes to is first.
   it.each([
     ['made later', 0, 1],
     ['made earlier', 1, 0],
   ])('goes on as it was left, in a part %s', async (_, from, to) => {
     layConversationsOut()
-    // What is above is drawn a few ms at a time: a slow machine would not be done with it here.
     vi.spyOn(performance, 'now').mockReturnValue(0)
     serveSessions(['S1', 'S2', 'S3'])
     serveItems('S1', [
@@ -799,7 +775,6 @@ describe('a tab moved to another part (V15)', () => {
     type(inputOf('S1'), 'just typed')
 
     moveTab(sessionKey('S1'), { part: ids[to]! })
-    // One update: nothing is left for a frame to show in between.
     await nextTick()
     expect(view().dataset.part).toBe(ids[to])
     expect(all('conversation', view())).toHaveLength(1)
@@ -826,7 +801,7 @@ describe('a tab moved to another part (V15)', () => {
     moveTab(fileKey('/w/a.txt'), { part: ids[from]! })
     await settle()
     const editor = editorOf('/w/a.txt')
-    // Measures the lines, which the place is worked out from.
+    // Makes CodeMirror measure the lines.
     editor.lineBlockAtHeight(0)
     editor.scrollDOM.scrollTop = editor.lineBlockAt(editor.state.doc.line(101).from).top + 5
     const scrolls = vi.spyOn(EditorView, 'scrollIntoView')
@@ -912,7 +887,6 @@ describe('what is seen, with several parts', () => {
     finished('S2', 'done')
     await settle()
     expect(seen().sort()).toEqual(['/api/sessions/S1/seen', '/api/sessions/S2/seen'])
-    // Only the one that changed.
     finished('S1', 'failed')
     await settle()
     expect(seen()).toHaveLength(3)
@@ -986,7 +960,6 @@ describe('a conversation whose width changes (V20)', () => {
     await openPage('/sessions/S1')
     resized()
     const scroller = all('scroller')[0]!
-    /** How far the turn `key` is from the top of what shows. */
     const topOf = (key: number) =>
       scroller.querySelector(`[data-turn-key="${key}"]`)!.getBoundingClientRect().top
     const atBottom = () =>
@@ -1013,7 +986,7 @@ describe('a conversation whose width changes (V20)', () => {
     expect(topOf(3)).toBe(-30)
     for (const width of [400, 500, 450, 800]) {
       size.width = width
-      // As the browser may, before the change of width is told.
+      // The browser may move the scroll place before a ResizeObserver hears of the new width.
       scrollTo(scroller, scroller.scrollTop + 40)
       frame()
       resized()
@@ -1034,7 +1007,6 @@ describe('a conversation whose width changes (V20)', () => {
       scrollTo(scroller, scroller.scrollTop)
       frame()
     }
-    // Wider, 30 px would be past all of it.
     size.width = 1600
     resized()
     expect(topOf(3)).toBe(-15)
@@ -1049,7 +1021,6 @@ describe('a conversation whose width changes (V20)', () => {
     scrollTo(scroller, scroller.scrollTop)
     frame()
     const line = scroller.querySelector('[data-turn-key="3"]')!
-    // As git's answer for the folder of a conversation just added: it changes nothing shown.
     lastSocket().serverSend({
       machine: 'local',
       seq: 6,
@@ -1077,7 +1048,6 @@ describe('a conversation whose width changes (V20)', () => {
 
   it('scrolls nothing when only a scrollbar comes, as a group is opened', async () => {
     const { size, resized, scroller } = await opened()
-    // Near enough to the bottom to be followed there.
     scrollTo(scroller, scroller.scrollTop - 50)
     const top = scroller.scrollTop
     size.scrollbar = 7
@@ -1120,7 +1090,6 @@ describe('a part laid out by its own width (V22)', () => {
     expect(classesOf('find-bar')).toContain('part-narrow:right-2')
     expect(classesOf('find-input')).toContain('part-narrow:w-36')
     expect(document.querySelectorAll('.part-narrow\\:max-w-\\[92\\%\\]')).toHaveLength(2)
-    // Nothing in a part goes by the width of the window.
     expect(page.element.parentElement!.innerHTML).not.toMatch(/[" ](max-)?md:/)
   })
 

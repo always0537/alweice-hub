@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// This device, of Settings (PRD-62): what is set for this browser alone, and signing out.
-// Notifications (PRD-25) and fingerprint unlock (PRD-27) go by the device list; while it is read, or
-// cannot be, the theme and Sign out work all the same.
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDeviceList } from '../../deviceList'
@@ -24,7 +21,6 @@ const THEMES: { id: Theme; icon: IconName }[] = [
 const { devices, loadFailed, load } = useDeviceList()
 const mine = computed(() => devices.value?.find((d) => d.thisDevice) ?? null)
 
-/** The rows that wait for the device list. */
 const LISTED = [
   { id: 'notifications', label: texts.notifications },
   { id: 'fingerprint', label: texts.fingerprintUnlock },

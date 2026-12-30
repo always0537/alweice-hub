@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The switch of a marketplace or a plugin that has it update itself, with its name beside it, which
-// can be pressed too.
 import { texts } from '../../texts'
 import Switch from '../ui/Switch.vue'
 

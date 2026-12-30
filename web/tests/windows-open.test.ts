@@ -1,5 +1,3 @@
-// Opening a detached window and bringing one to the front (PRD-42 I8), as far as it goes without a
-// real browser: the record, the name, where it opens, and what is made of what the browser gives.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFakeCore } from './harness'
 import {
@@ -25,7 +23,6 @@ const bounds = { x: -1200, y: 40, width: 900, height: 600 }
 
 const openMain = () => openWindow({ name: `alweice.${G}.main` })
 const openDetached = () => openWindow({ name: `alweice.${G}.${ID}`, path: '/sessions/S1' })
-/** The browser gives `found` for any name. */
 const gives = (w: Win, found: object | null) => w.ctx.open.mockImplementation(() => found)
 
 describe('openWindow', () => {

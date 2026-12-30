@@ -1,4 +1,3 @@
-// The file lists beside the main one (PRD-43 I7): added, closed, each with its own place and width.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
@@ -81,7 +80,6 @@ function signedInWith(sessions: Session[] = LOCAL, machines: MachineView[] = [m1
   answer('GET /api/machines/m1/api/agents', { status: 200, body: { agents: [] } })
 }
 
-/** The page loaded on S1's conversation, whose folder is `/w/p`, with the panel open. */
 async function start() {
   signedInWith()
   await open('/sessions/S1')
@@ -96,7 +94,6 @@ const loc = (root: string, expanded: string[] = [], machine = 'local'): PanelLoc
   expanded,
 })
 const ids = () => panes.extra.map((p) => p.id)
-/** The added list at `i`, from the left. */
 const extra = (i: number) => panes.extra[i]!
 const drawn = () => wrapper.findAll('[data-test=file-pane]').map((p) => p.attributes('data-pane'))
 const cols = () =>
@@ -194,7 +191,6 @@ describe('each list is on its own (V6)', () => {
       fire('pointerdown', 500)
       fire('pointermove', 500 + by)
       fire('pointerup', 500 + by)
-      // Let go: nothing more is dragged.
       fire('pointermove', 0)
       await settle()
     }
@@ -229,7 +225,6 @@ describe('Close panel (V7, V8)', () => {
     await press(p1, 'panel-close')
     expect(drawn()).toEqual(['main'])
     expect(document.activeElement).toBe(byTest('panel-new').element)
-    // An id is not used again.
     await newPanel()
     expect([p1, p2, p3]).not.toContain(ids()[0])
   })
@@ -237,7 +232,6 @@ describe('Close panel (V7, V8)', () => {
   it('the last one closed narrows the main one to fit, and leaves the sidebar', async () => {
     setWidth(1000)
     await start()
-    // Opening the panel alone closed the sidebar; with a list more, both fit.
     await newPanel()
     await wrapper.get('[data-test=show-sidebar]').trigger('click')
     await settle()
@@ -328,7 +322,6 @@ describe('the buttons of a list (V9)', () => {
         expect(b.text()).toBe('')
         expect(b.attributes('data-tip')).toBe(b.attributes('aria-label'))
       }
-      // Upload's arrow does the same as Upload.
       const icons = buttons.map((b) => b.get('svg').element.innerHTML)
       expect(new Set(icons).size).toBe(buttons.length)
     }
@@ -339,7 +332,6 @@ const both = () => [sessionStorage.getItem(PANES_KEY), localStorage.getItem(PANE
 const kept = (...extra: unknown[]) => JSON.stringify({ pinned: null, extra, active: 0 })
 const places = () => panes.extra.map((p) => ({ ...p.location, width: paneWidth(p.id) }))
 
-/** The page loaded again: the storage stays, what the page knew goes. */
 async function reload() {
   wrapper.unmount()
   resetSession()
@@ -424,7 +416,6 @@ describe('kept for the window (V10, V11)', () => {
     localStorage.setItem(PANES_LAST_KEY, kept(X, R))
     await start()
     expect(places()).toEqual([X, R])
-    // The other window closes one.
     localStorage.setItem(PANES_LAST_KEY, kept(R))
     await reload()
     expect(places()).toEqual([X, R])
@@ -553,7 +544,6 @@ describe('how far a list is scrolled (V14)', () => {
 
     await lockAndUnlock()
     expect([0, PAGE].map((at) => listed(LIST('/w/x/big', at)))).toEqual([1, 1])
-    // On the way back what the browser shows is not yet the list's place.
     treeOf(id).scrollTop = 5000
     treeOf(id).dispatchEvent(new Event('scroll'))
     expect(extra(0).scrollTop).toBe(top)
@@ -603,7 +593,6 @@ describe('a folder link (V15, V16, V17)', () => {
     focused.focus()
     for (const pin of [unpinMain, pinMain]) {
       pin()
-      // Also the folder the main list is at.
       openFolderLink('local', pin === pinMain ? '/w/p' : '/w/docs')
       await settle()
       expect(panes.main.location).toEqual(loc('/w/p', ['/w/p/a']))
@@ -632,7 +621,6 @@ describe('a folder link (V15, V16, V17)', () => {
       expect(lit()).toEqual([here])
       expect(trashOpen(here)).toBe(false)
       vi.advanceTimersByTime(700)
-      // Asked for again: a whole second from here.
       openFolderLink('local', '/w/docs')
       vi.advanceTimersByTime(700)
       await settle()

@@ -1,6 +1,3 @@
-// The conversation drawn as turns (PRD-11, PRD-18): an ended turn shows everything in order,
-// consecutive tool calls fold into a group, the running turn shows the same, and every item
-// carries its place.
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Item, Session } from '../src/api'
 import ConversationView from '../src/components/conversation/ConversationView.vue'
@@ -37,7 +34,6 @@ const agent = {
   hint: null,
 }
 
-/** What `GET /api/sessions/S1/items` answers. */
 const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = {}) => ({
   items: [],
   unavailable: false,
@@ -53,7 +49,6 @@ const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = 
   ...over,
 })
 
-/** Signed in with S1 open (ended unless `session` says otherwise), the events connected. */
 async function openS1(items: Item[], session: Partial<Session> = { state: 'ended' }, over = {}) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -71,7 +66,6 @@ async function openS1(items: Item[], session: Partial<Session> = { state: 'ended
   await settle()
 }
 
-// Items by their letter in the SPEC: user, assistant, tool, request, notice.
 const u = (text = 'do it'): Item => ({ type: 'user', text })
 const a = (text = 'ok'): Item => ({ type: 'assistant', text })
 const t = (over: Record<string, unknown> = {}): Item =>
@@ -92,7 +86,6 @@ const r = (): Item =>
 const n = (text = 'Interrupted.'): Item => ({ type: 'notice', text })
 const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm0' })
 
-/** An event of S1. */
 const ev = (seq: number, type: string, data: unknown = {}) => ({
   machine: 'local',
   seq,
@@ -109,8 +102,6 @@ async function send(...events: unknown[]) {
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const allByTest = (name: string) => wrapper.findAll(`[data-test=${name}]`)
 
-/** What the conversation shows, top to bottom: each item's `data-index`, `G<key>` for a group's
- * summary row. */
 const seq = () =>
   wrapper.findAll('[data-test=item], [data-test=group-summary]').map((el) => {
     if (el.attributes('data-test') === 'group-summary') {
@@ -119,14 +110,12 @@ const seq = () =>
     return el.attributes('data-index')
   })
 
-/** The conversation's `FoldControl` (only the test reaches into Vue's internals for it). */
 function foldControl(): FoldControl {
   const view = wrapper.findComponent(ConversationView)
   const provides = (view.vm.$ as unknown as { provides: Record<symbol, FoldControl> }).provides
   return provides[foldControlKey as symbol]!
 }
 
-// [u0, a1, t2, t3, r4, a5, t6, a7, a8]
 const ended9 = () => [
   u(),
   a('first'),
@@ -150,7 +139,6 @@ describe('turns', () => {
     expect(group.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[data-index="2"]').exists()).toBe(false)
     expect(wrapper.find('[data-index="3"]').exists()).toBe(false)
-    // Every item shown carries its place.
     expect(allByTest('item').every((li) => li.attributes('data-index') !== undefined)).toBe(true)
   })
 
@@ -159,13 +147,11 @@ describe('turns', () => {
     expect(seq()).toEqual(['0', '1'])
     wrapper.unmount()
 
-    // Ending with a tool, then the next turn.
     sessionsState.sessions = null
     await openS1([u(), a(), t(), u('next'), a()])
     expect(seq()).toEqual(['0', '1', '2', '3', '4'])
     wrapper.unmount()
 
-    // A notice follows the group.
     sessionsState.sessions = null
     await openS1([u(), t(), t(), n()])
     expect(seq()).toEqual(['0', 'G1', '3'])
@@ -194,7 +180,6 @@ describe('turns', () => {
     expect(groupSummary.attributes('aria-expanded')).toBe('false')
     expect(byTest('group-text').text()).toBe('1 command · 1 read')
     expect(byTest('group').findAll('[data-test=tool]')).toHaveLength(0)
-    // The tool on its own is a card, outside any group.
     const single = wrapper.find('[data-index="4"]')
     expect(single.find('[data-test=tool]').exists()).toBe(true)
     expect(single.element.closest('[data-test=group]')).toBeNull()
@@ -221,7 +206,6 @@ describe('turns', () => {
     const write = t({ kind: 'write', target: 'flow.html' })
     const read = () => t({ kind: 'read', target: 'a.txt' })
     await openS1([u(), write, pic, read(), read()])
-    // Without unfolding: the write alone, the picture alone, the reads folded into one group.
     expect(seq()).toEqual(['0', '1', '2', 'G3'])
     expect(allByTest('group-summary')).toHaveLength(1)
     expect(byTest('group-text').text()).toBe('2 reads')
@@ -247,7 +231,6 @@ describe('turns', () => {
     expect(byTest('group-failed').classes()).toContain('text-error')
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('false')
     expect(byTest('group').findAll('[data-test=tool]')).toHaveLength(0)
-    // The failed call on its own is a card, opened as before.
     const single = wrapper.find('[data-index="4"] [data-test=tool]')
     expect(single.attributes('data-state')).toBe('failed')
     expect(single.find('[data-test=tool-body]').exists()).toBe(true)
@@ -261,7 +244,6 @@ describe('turns', () => {
     }
     wrapper.unmount()
 
-    // Nothing failed: no "failed" anywhere.
     sessionsState.sessions = null
     await openS1([u(), t(), t(), a(), t(), a()])
     await unfold()
@@ -284,7 +266,6 @@ describe('turns', () => {
     expect(mark.attributes('role')).toBe('img')
     expect(mark.attributes('aria-label')).toBe('Running')
 
-    // The count follows the calls; the running one is on the right until its result.
     await send(ev(6, 'tool_result', { toolCallId: 'c2', ok: true, output: 'fine' }))
     expect(byTest('group-current').exists()).toBe(false)
     await send(
@@ -315,7 +296,6 @@ describe('turns', () => {
   })
 })
 
-// A turn whose middle is one group has its group row like any other (PRD-18 decision 5).
 describe('a turn of one group', () => {
   it('a turn of one group has its group row', async () => {
     await openS1([u(), t({ ok: false, output: 'boom' }), r(), t(), a()])
@@ -326,7 +306,6 @@ describe('a turn of one group', () => {
 
     await byTest('group-summary').trigger('click')
     expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4'])
-    // The failed card opens itself, as always.
     const failed = wrapper.find('[data-index="1"] [data-test=tool]')
     expect(failed.attributes('data-state')).toBe('failed')
     expect(failed.find('[data-test=tool-body]').exists()).toBe(true)
@@ -340,27 +319,23 @@ describe('a turn of one group', () => {
       for (const row of rows) expect(row.attributes('aria-expanded')).toBe('false')
     }
 
-    // Two groups.
     await openS1([u(), t(), t(), a('mid'), t(), t(), a('end')])
     expect(seq()).toEqual(['0', 'G1', '3', 'G4', '6'])
     shut()
     wrapper.unmount()
 
-    // A group and text.
     sessionsState.sessions = null
     await openS1([u(), a('first'), t(), t(), a('end')])
     expect(seq()).toEqual(['0', '1', 'G2', '4'])
     shut()
     wrapper.unmount()
 
-    // A group and a request outside it.
     sessionsState.sessions = null
     await openS1([u(), r(), t(), t(), a()])
     expect(seq()).toEqual(['0', '1', 'G2', '4'])
     shut()
     wrapper.unmount()
 
-    // The running turn.
     sessionsState.sessions = null
     await openS1([u(), t(), t()], { state: 'running' }, { turnRunning: true })
     expect(seq()).toEqual(['0', 'G1'])
@@ -372,7 +347,6 @@ describe('a turn of one group', () => {
     })
     expect(seq()).toEqual(['0', 'G1'])
 
-    // It runs again, with no new message: its group keeps its row.
     await send(ev(6, 'turn_started'))
     expect(seq()).toEqual(['0', 'G1'])
     await send(ev(7, 'tool_call', { toolCallId: 'c3', title: 'c', kind: 'execute', target: 'c' }))
@@ -382,7 +356,6 @@ describe('a turn of one group', () => {
 })
 
 describe('fold state', () => {
-  /** Sets where the reader is (jsdom has no layout) and lets the conversation see it. */
   async function scrollTo(scrollTop: number) {
     const scroller = byTest('scroller').element as HTMLElement
     Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
@@ -395,7 +368,6 @@ describe('fold state', () => {
   const down = () => scrollTo(500)
   const toggles = () => allByTest('thinking-toggle')
 
-  /** A new turn with two tool calls, still running. */
   async function runTurn(seq: number, id: string) {
     await send(
       ev(seq, 'turn_started'),
@@ -407,7 +379,6 @@ describe('fold state', () => {
     )
   }
 
-  /** A new turn of thinking and an answer, still running. */
   async function thinkTurn(seq: number, id: string) {
     await send(
       ev(seq, 'turn_started'),
@@ -427,13 +398,11 @@ describe('fold state', () => {
     await byTest('group-summary').trigger('click')
     expect(seq()).toEqual(['0', '1', 'G2', '2', '3'])
 
-    // At the bottom: nothing goes, nothing moves, the group stays open.
     await send(ev(6, 'turn_ended', { reason: 'done' }))
     expect(seq()).toEqual(['0', '1', 'G2', '2', '3'])
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     expect(allByTest('turn-summary')).toHaveLength(0)
 
-    // Scrolled up: the same, and Jump to latest shows.
     await runTurn(10, 'd')
     await up()
     let before = seq()
@@ -442,7 +411,6 @@ describe('fold state', () => {
     expect(byTest('jump-latest').exists()).toBe(true)
     await down()
 
-    // The session ends mid-turn: the same.
     await runTurn(20, 'g')
     await up()
     before = seq()
@@ -457,11 +425,9 @@ describe('fold state', () => {
     await openS1([u(), thinking, t({ toolCallId: 'c1' })], running, { turnRunning: true })
     expect(toggles()).toHaveLength(1)
 
-    // At the bottom as it ends: the thinking goes at once.
     await send(ev(6, 'turn_ended', { reason: 'done' }))
     expect(toggles()).toHaveLength(0)
 
-    // Scrolled up as it ends: it stays until the reader is back at the bottom.
     await thinkTurn(10, 'b')
     await up()
     await send(ev(14, 'turn_ended', { reason: 'done' }))
@@ -470,7 +436,6 @@ describe('fold state', () => {
     await down()
     expect(toggles()).toHaveLength(0)
 
-    // Scrolled up again: Jump to latest takes it away.
     await thinkTurn(20, 'c')
     await up()
     await send(ev(24, 'turn_ended', { reason: 'done' }))
@@ -479,7 +444,6 @@ describe('fold state', () => {
     await settle()
     expect(toggles()).toHaveLength(0)
 
-    // The session ends mid-turn: the same.
     await thinkTurn(30, 'd')
     await up()
     await send(ev(34, 'updated', sessionOf('S1', { state: 'ended' })))
@@ -487,7 +451,6 @@ describe('fold state', () => {
     await down()
     expect(toggles()).toHaveLength(0)
 
-    // The answers stay.
     const shown = byTest('items').text()
     for (const id of ['b', 'c', 'd']) expect(shown).toContain(`Seen ${id}.`)
   })
@@ -495,7 +458,6 @@ describe('fold state', () => {
   it('a re-read that ends the turn keeps its thinking while scrolled up', async () => {
     const running = { state: 'running' as const }
     const list = () => [u(), th(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })]
-    /** Read again (missed too much); the turn ended meanwhile. */
     async function reread() {
       answer('GET /api/sessions/S1/items', {
         status: 200,
@@ -506,7 +468,6 @@ describe('fold state', () => {
 
     await openS1(list(), running, { turnRunning: true })
     expect(toggles()).toHaveLength(1)
-    // Scrolled up: the thinking stays, nothing else changes, until the reader is back down.
     await up()
     await reread()
     expect(toggles()).toHaveLength(1)
@@ -515,7 +476,6 @@ describe('fold state', () => {
     expect(toggles()).toHaveLength(0)
     wrapper.unmount()
 
-    // At the bottom: it goes at once.
     sessionsState.sessions = null
     await openS1(list(), running, { turnRunning: true })
     expect(toggles()).toHaveLength(1)
@@ -534,13 +494,11 @@ describe('fold state', () => {
     expect(seq()).toEqual(opened)
     const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
 
-    // Missed too much: read again, still open.
     const before = reads()
     await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
     expect(reads()).toBe(before + 1)
     expect(seq()).toEqual(opened)
 
-    // Resumed elsewhere: read again, still open.
     await send(ev(31, 'updated', sessionOf('S1', { state: 'running' })))
     expect(reads()).toBe(before + 2)
     expect(seq()).toEqual(opened)
@@ -561,7 +519,6 @@ describe('fold control', () => {
   })
 
   it('fold control reveals an item', async () => {
-    // [u0, a1, t2, t3, a4, t5(failed), t6, a7, a8]: 5 is in the group 5–6, which fails.
     await openS1([
       u(),
       a(),
@@ -574,7 +531,6 @@ describe('fold control', () => {
       a('more'),
     ])
     const view = wrapper.findComponent(ConversationView)
-    // Only the test reaches into Vue's internals for it; the app injects it.
     const provides = (view.vm.$ as unknown as { provides: Record<symbol, FoldControl> }).provides
     const fold = provides[foldControlKey as symbol]!
 
@@ -582,30 +538,25 @@ describe('fold control', () => {
     await fold.reveal(5)
     const group = wrapper.find('[data-test=group][data-group-key="5"]')
     expect(group.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('true')
-    // The other group stays shut.
     const other = wrapper.find('[data-test=group][data-group-key="2"]')
     expect(other.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('false')
     const element = fold.elementOf(5)!
     expect(element).toBe(wrapper.find('[data-index="5"]').element)
     expect(element.getAttribute('data-index')).toBe('5')
-    // The card itself is not opened (a failed one opens itself, as always).
     const six = fold.elementOf(6)!
     expect(six.querySelector('[data-test=tool]')!.getAttribute('data-state')).toBe('done')
     expect(six.querySelector('[data-test=tool-body]')).toBeNull()
     await fold.reveal(6)
     expect(six.querySelector('[data-test=tool-body]')).toBeNull()
 
-    // Something already visible (text in the middle too): nothing changes.
     const before = seq()
     await fold.reveal(7)
     await fold.reveal(1)
     await fold.reveal(0)
     expect(seq()).toEqual(before)
-    // Out of range: nothing, no error.
     await fold.reveal(99)
     expect(seq()).toEqual(before)
 
-    // As if the reader had opened it: its summary row shuts it again.
     await group.find('[data-test=group-summary]').trigger('click')
     expect(seq()).toEqual(['0', '1', 'G2', '4', 'G5', '7', '8'])
     expect(fold.elementOf(5)).toBeNull()
@@ -627,14 +578,12 @@ describe('thinking', () => {
     expect(byTest('thinking-text').exists()).toBe(false)
     await row.trigger('click')
 
-    // More of it: the same row, still open, grown.
     await send(ev(7, 'thinking', { messageId: 'm1', delta: 'B' }))
     expect(toggles()).toHaveLength(1)
     expect(toggles()[0].element).toBe(row.element)
     expect(row.attributes('aria-expanded')).toBe('true')
     expect(byTest('thinking-text').element.textContent).toBe('AB')
 
-    // The answer starts: the thinking is done.
     await send(ev(8, 'text', { messageId: 'm2', delta: 'Done.' }))
     expect(toggles()[0].element).toBe(row.element)
     expect(row.text()).toBe('Thinking')
@@ -646,20 +595,16 @@ describe('thinking', () => {
     expect(wrapper.find('[data-index="4"] [data-test=thinking-toggle]').text()).toBe(
       'Thinking…',
     )
-    // In the group, opened: between the two calls.
     await byTest('group-summary').trigger('click')
     expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4'])
     expect(wrapper.find('[data-index="2"] [data-test=thinking-toggle]').text()).toBe('Thinking')
 
-    // Ended with the reader at the bottom: the thinking is gone, in the group and out of it; the
-    // group stays open.
     await send(ev(6, 'turn_ended', { reason: 'done' }))
     expect(seq()).toEqual(['0', 'G1', '1', '3'])
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     expect(toggles()).toHaveLength(0)
     wrapper.unmount()
 
-    // Read when not running: no thinking.
     sessionsState.sessions = null
     await openS1([u(), th(), a('The answer.')])
     expect(toggles()).toHaveLength(0)
@@ -681,7 +626,6 @@ describe('compaction (PRD-21)', () => {
     const divider = li[0]!.find('[data-test=compaction-divider]')
     expect(divider.text()).toBe('Conversation compacted · manual')
     expect(divider.attributes('role')).toBe('separator')
-    // Not searched: neither it nor anything in it is marked.
     expect(li[0]!.attributes('data-find')).toBeUndefined()
     expect(li[0]!.findAll('[data-find]')).toHaveLength(0)
     expect(allByTest('notice')).toHaveLength(0)

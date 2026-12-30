@@ -1,7 +1,3 @@
-//! The session marks over real HTTP: pinning, marking a result seen, and the marks surviving a
-//! restart. Every agent runs on the script driver (`Hooks::session_script`), never on a real
-//! CLI. Which `session.patch` goes out is tested in `src/sessions/marks/tests.rs`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -18,7 +14,6 @@ fn seen_path(id: &str) -> String {
     format!("/api/sessions/{id}/seen")
 }
 
-/// The session `id` of `GET /api/sessions`.
 fn listed(c: &TestCore, id: &str) -> Value {
     list(c)
         .into_iter()
@@ -26,12 +21,10 @@ fn listed(c: &TestCore, id: &str) -> Value {
         .unwrap_or_else(|| panic!("{id} is not listed"))
 }
 
-/// A script whose sessions each get a new agent id; prompts make turns with `steps`.
 fn new_ids(steps: Value) -> Value {
     live(json!({"agentSessionId": null}), on_prompt(steps))
 }
 
-/// A session whose turn ended with an error: its `attention` is `failed`.
 fn failed_session(c: &TestCore, agent: &str) -> String {
     write_script(
         c,
@@ -61,7 +54,6 @@ fn pin_route() {
     assert_eq!(pinned["pinnedAt"], START);
     assert_eq!(listed(&c, &id)["pinnedAt"], START);
 
-    // Pinned again later: it keeps its time.
     c.clock.advance(10);
     let r = send(&c, "PUT", &path, Some(r#"{"pinned":true}"#));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -164,7 +156,6 @@ fn marks_need_sign_in_and_same_origin() {
         let r = c.req(method, path, &[("Authorization", &c.bearer())], Some(body));
         assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
     }
-    // Nothing got through.
     let after = listed(&c, &id);
     for key in ["attention", "pinnedAt", "lastSentAt"] {
         assert_eq!(after[key], before[key], "{key}");

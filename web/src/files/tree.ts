@@ -1,11 +1,3 @@
-// The folders the files panel's trees have read (PRD-37 C5), of any machine and shared by every
-// file list (ADR-43-1), and a tree as the rows it shows. A folder is read a page at a time (I1,
-// 2000 items): the next page is asked for as the tree scrolls to it, and a page whose folder
-// changed meanwhile (another `mtime`) starts it over.
-//
-// Every request of a folder takes a number; an answer that is not the folder's latest, or comes
-// once the folder was forgotten, is dropped, so an old answer never replaces what was asked for
-// since.
 import { markRaw, reactive, shallowReactive } from 'vue'
 import { ApiError, Unreachable, type MachineId } from '../api'
 import { listDir, type DirEntry, type DirPage, type Lock } from './api'
@@ -23,12 +15,9 @@ export type FolderState =
       total: number
       mtime: number
       loadingMore: boolean
-      /** `inside`: nothing may be put in this folder; `null` too from an older remote Hub. */
       lock: 'inside' | null
-      /** Why the folder itself may not be changed; `null` when it may. */
       selfLock: Lock | null
     }
-  /** `retry`: a forward that timed out (`MACHINE_UNREACHABLE`), tried again only when asked. */
   | { status: 'error'; code: string; message: string; retry: boolean }
 
 export type TreeRow =
@@ -41,9 +30,7 @@ export type TreeRow =
       hidden: boolean
       depth: number
       expanded: boolean
-      /** Why the item may not be changed; `null` when it may (or an older remote Hub). */
       lock: Lock | null
-      /** A folder's: `true` when nothing may be put in it; `undefined` for a file or an older Hub. */
       inside: boolean | undefined
     }
   | { kind: 'loading' | 'empty' | 'more'; key: string; folder: string; depth: number }
@@ -51,7 +38,6 @@ export type TreeRow =
 
 type Ready = FolderState & { status: 'ready' }
 
-/** The folders read, by `pathKey` of the path they were asked for. */
 export const treeState = reactive({
   folders: new Map<string, FolderState>(),
 })
@@ -63,13 +49,8 @@ export function folderOf(m: MachineId, path: string): FolderState | undefined {
 const asked = new Map<string, number>()
 let counter = 0
 
-/**
- * Why the next page of a folder could not be read, for the very state it was asked from: the
- * tree shows it with Retry in place of the page, and any newer state of the folder forgets it.
- */
 const moreFailed = shallowReactive(new Map<string, { state: FolderState; message: string }>())
 
-/** A new number for folder `key`; its answers before this one are dropped. */
 function ask(key: string): number {
   const n = ++counter
   asked.set(key, n)
@@ -83,7 +64,7 @@ const readyOf = (page: DirPage, entries: DirEntry[]): Ready => ({
   path: page.path,
   parent: page.parent,
   roots: page.roots,
-  // Thousands of items, replaced whole, never changed in place: not made reactive one by one.
+  // Thousands of items: Vue would make each one reactive.
   entries: markRaw(entries),
   total: page.total,
   mtime: page.mtime,
@@ -92,7 +73,6 @@ const readyOf = (page: DirPage, entries: DirEntry[]): Ready => ({
   selfLock: page.selfLock ?? null,
 })
 
-/** Folder `path` of machine `m` from its first page; the page, or `null` when not read. */
 export async function loadFolder(m: MachineId, path: string): Promise<DirPage | null> {
   const key = pathKey(m, path)
   const n = ask(key)
@@ -112,7 +92,6 @@ export async function loadFolder(m: MachineId, path: string): Promise<DirPage | 
         retry: e.code === 'MACHINE_UNREACHABLE',
       })
     } else {
-      // Can't reach this machine's core: the app says so, and the folder is read once it is back.
       asked.delete(key)
       treeState.folders.delete(key)
       if (!(e instanceof Unreachable)) console.error(e)
@@ -121,12 +100,6 @@ export async function loadFolder(m: MachineId, path: string): Promise<DirPage | 
   }
 }
 
-/**
- * The folder of machine `m` read as `from`, kept as `to` (the root's spelling once read, or the
- * folder renamed or moved in the Hub), not read again. A new spelling of the same path (a Windows
- * folder whose name changed only in case) keeps its key and takes the spelling its rows are made
- * from.
- */
 export function rekeyFolder(m: MachineId, from: string, to: string): void {
   const a = pathKey(m, from)
   const b = pathKey(m, to)
@@ -138,17 +111,12 @@ export function rekeyFolder(m: MachineId, from: string, to: string): void {
   }
   if (treeState.folders.has(b)) return
   treeState.folders.delete(a)
-  // Its rows are made from the path it holds.
   treeState.folders.set(b, state.status === 'ready' ? { ...state, path: to } : state)
   const n = asked.get(a)
   asked.delete(a)
   if (n !== undefined) asked.set(b, n)
 }
 
-/**
- * The folders read of machine `m` once `from` became `to` (renamed or moved in the Hub): those at
- * or in it are kept under their new paths.
- */
 export function retargetFolders(m: MachineId, from: string, to: string): void {
   const ofMachine = pathKey(m, '')
   for (const [key, state] of [...treeState.folders]) {
@@ -158,7 +126,6 @@ export function retargetFolders(m: MachineId, from: string, to: string): void {
   }
 }
 
-/** The next page of folder `path` of machine `m`, when there is one and it is not on its way. */
 export async function loadMore(m: MachineId, path: string): Promise<void> {
   const key = pathKey(m, path)
   const state = treeState.folders.get(key)
@@ -173,13 +140,10 @@ export async function loadMore(m: MachineId, path: string): Promise<void> {
       treeState.folders.set(key, readyOf(page, [...state.entries, ...page.entries]))
       return
     }
-    // Changed since the first page: the pages no longer fit together.
     const first = await listDir(m, path, 0)
     if (!current(key, n)) return
     treeState.folders.set(key, readyOf(first, first.entries))
   } catch (e) {
-    // Kept as it was, the very same state: the tree asks again only for a folder read anew, not
-    // over and over for one that fails. Can't reach the core: the app says so.
     if (!current(key, n)) return
     treeState.folders.set(key, state)
     if (e instanceof ApiError) moreFailed.set(key, { state, message: e.message })
@@ -187,18 +151,12 @@ export async function loadMore(m: MachineId, path: string): Promise<void> {
   }
 }
 
-/**
- * Reads folder `path` of machine `m` again, as many items as it showed, and shows it once all of
- * them are back. Not ready yet: read from the start. A machine that cannot be reached keeps it as
- * it was.
- */
 export function refreshFolder(m: MachineId, path: string): Promise<void> {
   const key = pathKey(m, path)
   const state = treeState.folders.get(key)
   if (state?.status !== 'ready') {
     return loadFolder(m, path).then(() => {})
   }
-  // Already on its way (a machine back says so twice: its state, and the watch): that one.
   const running = refreshing.get(key)
   if (running && current(key, running.n)) return running.done
   const n = ask(key)
@@ -259,7 +217,6 @@ async function readAgain(
   }
 }
 
-/** What the machine's state says, not the folder: the panel shows those itself. */
 export const MACHINE_CODES = new Set([
   'MACHINE_OFFLINE',
   'MACHINE_INCOMPATIBLE',
@@ -267,7 +224,6 @@ export const MACHINE_CODES = new Set([
   'NOT_FOUND',
 ])
 
-/** The tree at `loc` as rows, from the root down through every open folder. */
 export function rowsOf(loc: PanelLocation): TreeRow[] {
   const m = loc.machine
   const open = new Set(loc.expanded.map((e) => pathKey(m, e)))
@@ -332,7 +288,6 @@ export function rowsOf(loc: PanelLocation): TreeRow[] {
   return rows
 }
 
-/** Forgets every folder but the roots and the open ones of `locations`. */
 export function dropFoldersOutside(locations: PanelLocation[]): void {
   const keep = new Set(
     locations.flatMap((loc) => [loc.root, ...loc.expanded].map((p) => pathKey(loc.machine, p))),
@@ -345,7 +300,6 @@ export function dropFoldersOutside(locations: PanelLocation[]): void {
   }
 }
 
-/** Forgets every folder; answers on their way are dropped (locking, signing out, tests). */
 export function resetTree(): void {
   treeState.folders.clear()
   asked.clear()

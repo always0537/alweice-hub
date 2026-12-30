@@ -13,9 +13,7 @@ import {
   writeScript,
 } from './helpers'
 
-// A group of real windows that was closed comes back (PRD-42 S7): the browser says when a page is
-// left, closes the detached windows with the main one and opens them again by itself. That it may
-// block them is not here: Playwright's Chromium never does.
+// A browser may block the windows opened again; Playwright's Chromium never does.
 const AGENT = 'e2e restore'
 const updatedAt = Math.floor(Date.now() / 1000) + 3600
 const EXISTING = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'].map((title, i) => ({
@@ -35,7 +33,6 @@ const tabOf = (page: Page, title: string) => page.getByTestId('tab').filter({ ha
 const partsOf = (page: Page) => page.locator('[data-part-box]')
 const lockedIn = (page: Page) => page.getByText('Alweice Hub is locked')
 
-/** Signs in and adds the conversations, each of which opens as a tab. */
 async function mainWindow(page: Page, titles: string[]) {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
@@ -53,7 +50,6 @@ async function toNewWindow(page: Page, title: string): Promise<Page> {
   return opened
 }
 
-/** Drags the tab to the right of the only part. */
 async function splitWith(page: Page, title: string) {
   const area = (await page.locator('[data-part-content]').boundingBox())!
   await tabOf(page, title).hover()
@@ -66,7 +62,6 @@ async function splitWith(page: Page, title: string) {
   await expect(partsOf(page)).toHaveCount(2)
 }
 
-/** The titles in each part, in the order the parts were made. */
 const expectParts = async (page: Page, ...parts: string[][]) => {
   await expect(partsOf(page)).toHaveCount(parts.length)
   for (const [i, titles] of parts.entries()) {
@@ -77,7 +72,6 @@ const expectParts = async (page: Page, ...parts: string[][]) => {
 const recordsIn = (page: Page) =>
   page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('alweice-hub-win.')))
 
-/** Closes the main window, and waits until the detached ones closed with it. */
 async function closeGroup(context: BrowserContext, main: Page) {
   await main.close()
   await expect.poll(() => context.pages().length, { timeout: 5000 }).toBe(0)
@@ -105,7 +99,6 @@ test('the next day the group closed last is there again, but not a window closed
 
   await expect.poll(() => recordsIn(page)).toHaveLength(3)
   await closedBefore.close()
-  // The main window clears its record away a few seconds later (life.ts).
   await expect.poll(() => recordsIn(page), { timeout: 10_000 }).toHaveLength(2)
   await closeGroup(context, page)
 
@@ -116,7 +109,6 @@ test('the next day the group closed last is there again, but not a window closed
   const back = await popup
   await expectParts(back, ['Beta'], ['Gamma'])
   await expect(sidebarOf(back)).toHaveCount(0)
-  // That no other one opens shows only by waiting: they all open in the same moment.
   await again.waitForTimeout(1000)
   expect(context.pages()).toHaveLength(2)
 })
@@ -144,7 +136,6 @@ test('locked, only the main window is there until it is unlocked; signed out, no
   const again = await context.newPage()
   await again.goto('/')
   await expect(lockedIn(again)).toBeVisible()
-  // Longer than the windows are asked whether they are open (restore.ts).
   await again.waitForTimeout(2000)
   expect(context.pages()).toHaveLength(1)
   const popup = again.waitForEvent('popup')
@@ -160,7 +151,6 @@ test('locked, only the main window is there until it is unlocked; signed out, no
   expect(await recordsIn(again)).toEqual([])
   await signIn(again)
   await expect(rowsOf(again).filter({ hasText: 'Alpha' })).toBeVisible()
-  // That nothing comes back shows only by waiting, again for longer than the windows are asked.
   await again.waitForTimeout(2000)
   await expect(tabsOf(again)).toHaveCount(0)
   expect(context.pages()).toHaveLength(1)

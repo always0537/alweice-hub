@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The files panel (PRD-37): the third column on a wide screen, as wide as its file lists
-// (FilesArea) where they fit, and a drawer over the whole screen on a narrow one, with Close at its
-// top. Not drawn at all while closed both ways.
 import { texts } from '../../texts'
 import { setRightDrawer, ui } from '../../ui'
 import { rightPanel } from '../../workspace/layout'

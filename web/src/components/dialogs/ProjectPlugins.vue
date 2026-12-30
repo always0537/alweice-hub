@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The Project plugins dialog (PRD-54): which of the installed plugins the agent of one conversation
-// uses in the project it works in. A machine that cannot be asked says why instead, and is read
-// once it can be. Closes when the conversation is gone. Below the list, out of its way, is the
-// button that restarts the conversation when it runs with other switches than are set now.
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { machineOf, machinesState } from '../../machines'
@@ -58,11 +54,9 @@ const place = computed(() =>
 
 const restarted = computed(() => restartState(machine, sessionId))
 onBeforeUnmount(() => {
-  // Also taken off the page by locking, which does not close it.
   const isOpen = ui.dialog === 'projectPlugins' && ui.session === sessionId && ui.machine === machine
   if (!isOpen) clearNote(machine, sessionId)
 })
-/** What is below the list: the button, and what is said beside it; `null` for nothing. */
 const footer = computed(() => {
   if (notice.value !== null || conversation.value === null) return null
   const { restarting, error, note } = restarted.value
@@ -70,7 +64,6 @@ const footer = computed(() => {
     return { button: texts.restarting, text: '', error: '', why: null, disabled: false }
   }
   if (!isRunning.value) {
-    // Only what a restart left ended is resumed from here.
     if (error === '') return null
     return { button: texts.tryAgain, text: '', error, why: null, disabled: false }
   }
@@ -89,7 +82,6 @@ const footer = computed(() => {
 
 const modal = useTemplateRef('modal')
 const restartEl = useTemplateRef<InstanceType<typeof Btn>>('restart')
-// The button goes with the focus: before the page is updated, while it still has it.
 watch(
   () => !footer.value?.button,
   async (isGone) => {

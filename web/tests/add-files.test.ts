@@ -1,6 +1,3 @@
-// Rows of a file list dropped on a conversation (PRD-70): pictures are read from their machine and
-// added as pictures, other files of the conversation's machine are named at the end of the message.
-// Making a picture ready is stood in for here: any is sent as it is.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../src/api'
 import { lockedByCore } from '../src/lock'
@@ -87,7 +84,6 @@ const notAdded = () => all('not-added').map((n) => n.text())
 const FOLDERS = "Folders can't be added to a message."
 const ELSEWHERE = "The agent can't read files on another machine."
 
-/** Drops rows of a file list on the conversation. */
 async function drop(paths: string[], { machine = 'local', dirs = [] as string[] } = {}) {
   const carried = new Carried()
   carried.setData(DRAGGED, JSON.stringify({ machine, paths, ...(dirs.length ? { dirs } : {}) }))

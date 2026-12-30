@@ -1,10 +1,4 @@
 <script setup lang="ts">
-// The files panel's top (PRD-37 C5), in three rows: which machine; up one level and the root's
-// path to type over; Places and what is done in the root. Below them the drives of a machine with
-// more than one. The main list's also has its pin and, on a wide screen, New panel and the
-// transfers between machines (PaneTabs has those two on a narrow one); one added has its Close. A
-// typed path that is a file opens it and makes its folder the root (decision 33); one that cannot
-// be opened says why (`fail`) and leaves the panel where it was.
 import { computed, ref, useId, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
@@ -49,7 +43,6 @@ const options = computed<SelectOption[]>(() =>
   }),
 )
 
-// Every move the user makes here closes the transfers list: what moves is the tree it hides.
 const picked = computed({
   get: () => machine.value,
   set: (id: string) => {
@@ -70,13 +63,11 @@ function pickDrive(r: string) {
   setRoot(pane, r, false)
 }
 
-/** The root as read: its folder, or an error reading it. */
 const root = computed(() => {
   const l = loc.value
   return l ? folderOf(l.machine, l.root) : undefined
 })
 
-/** One level up from the root: as the machine says, or worked out when the root cannot be read. */
 const up = computed(() => {
   const l = loc.value
   const r = root.value
@@ -91,8 +82,6 @@ const drives = computed(() =>
 )
 
 const typed = ref(loc.value?.root ?? '')
-// Moved, the field shows the new root. The root read as the machine spells it (`~` becoming the
-// home folder) is no move: it replaces only the root shown, not what is being typed.
 let shownAt = pane.moves
 watch(
   () => loc.value && `${loc.value.machine}\u0000${loc.value.root}`,
@@ -104,8 +93,6 @@ watch(
   },
 )
 
-// Each Enter takes a number: an answer for an earlier one, or one after the panel moved meanwhile
-// (to another folder, machine or conversation), is dropped.
 let generation = 0
 
 async function go() {
@@ -136,7 +123,6 @@ async function go() {
       openFile(m, item.path)
       return
     }
-    // Not there when asked, or not a full path: the folder's own answer says which.
     const page = await listDir(m, text, 0)
     if (stale()) return
     emit('fail', null)
@@ -145,7 +131,6 @@ async function go() {
     void recordRoot(m, page.path)
   } catch (e) {
     if (stale()) return
-    // Can't reach the core: the app says so.
     if (e instanceof ApiError) emit('fail', e.message)
     else if (!(e instanceof Unreachable)) console.error(e)
   }
@@ -153,7 +138,6 @@ async function go() {
 
 const pinLabel = computed(() => (pinned.value ? texts.unpinPanel : texts.pinPanel))
 
-/** Closes this list; the focus goes to the one right of it, else left, else New panel. */
 function closeList() {
   const at = panes.extra.findIndex((p) => p.id === pane.id)
   closePane(pane.id)
@@ -183,8 +167,7 @@ const pathId = `panel-path-${uid}`
           :options="options"
         />
       </div>
-      <!-- `aria-disabled`, not `disabled`: unpinned, the list may wait for its place, and a button
-      disabled then would lose the focus. -->
+      <!-- `aria-disabled`, not `disabled`: a button disabled then would lose the focus. -->
       <button
         v-if="pane.id === MAIN"
         type="button"

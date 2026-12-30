@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The small arrow beside a top button of the files panel (PRD-38 decision 28): its other ways of
-// doing the same, in a list that drops down from it.
 import { useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
 import { usePane } from '../../files/panes'
@@ -38,7 +36,6 @@ const onKey = (e: KeyboardEvent) => void onEscape(e)
 
 function pick(run: (ctx: TopContext) => void) {
   hide(true)
-  // As the button beside it: the tree, where it shows, comes back from under the transfers list.
   closeTransfers()
   run({ machine, root, pane: pane.id })
 }

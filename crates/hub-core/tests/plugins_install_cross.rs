@@ -1,6 +1,3 @@
-//! Installing, switching and removing plugins (PRD-53) on another machine. The other tests of
-//! `/api/plugins/installed*` are in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -14,14 +11,12 @@ use serde_json::{Value, json};
 
 const JIRA: (&str, &str) = ("jira/skills/a/SKILL.md", SKILL);
 
-/// A marketplace called `name` offering each of `plugins` from the folder of its name.
 fn offering(name: &str, plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "name": name, "plugins": plugins })
 }
 
-/// Every call so far that changes an agent.
 fn changes(fake: &FakePlugins) -> Vec<String> {
     let mut calls = fake.calls();
     calls.retain(|call| !call.ends_with(" list"));
@@ -45,7 +40,6 @@ fn on_another_machine() {
     connect_to(&a, "m1", &b);
     while next(&mut socket)["type"] != "machine.resync" {}
 
-    // Each through `a`: the job is `b`'s, and its end is heard at `a`.
     let mut run = |method: &str, path: &str, body: Option<Value>| {
         let body = body.map(|body| body.to_string());
         let there = format!("/api/machines/m1/api/plugins/installed{path}");

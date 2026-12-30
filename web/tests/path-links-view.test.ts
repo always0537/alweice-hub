@@ -1,5 +1,3 @@
-// Paths in an agent's answers and plans that exist on the conversation's machine become links
-// (PRD-37 C7): checked only once on screen, the text left as it is, followed on a click or Enter.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
 import { openFolderLink } from '../src/files/extraPanes'
@@ -74,7 +72,6 @@ const view = (items: Item[], session: Partial<Session> = {}) => ({
   },
 })
 
-/** Signed in with S1 open (ended unless `session` says otherwise), the events connected. */
 async function openS1(items: Item[], session: Partial<Session> = { state: 'ended' }) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -105,7 +102,6 @@ const box = {
 }
 const remote = (path: string) => `/api/machines/m1/api${path}`
 
-/** Signed in with machine m1 (`machine` over it), whose S1 (running, in `/r`) is open. */
 async function openRemote(items: Item[], machine: Record<string, unknown> = {}) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/machines', {
@@ -188,12 +184,10 @@ describe('paths in an answer (V6, V7)', () => {
     )
     intersectAll()
     await settle()
-    // Neither the code block nor the code in a link was asked about.
     expect(statPaths(0)).toHaveLength(3)
 
     await codeOf('src/a.ts:42').trigger('click')
     expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', 42, currentPart.value)
-    // The transfers list open over the tree closes: the folder shows.
     transfersView.open = true
     await codeOf('docs/').trigger('click')
     expect(openFolderLink).toHaveBeenCalledWith('local', '/w/docs')
@@ -257,7 +251,6 @@ describe('what is checked (V8, V9)', () => {
     await settle()
     expect(links().map((l) => l.text())).toEqual(['a.ts', 'dir/'])
 
-    // The answer draws again with every piece: the links stay, nothing is asked again.
     await text(' More: ')
     await text('`a.ts` and `b.ts`')
     expect(links().map((l) => l.text())).toEqual(['a.ts', 'dir/', 'a.ts'])
@@ -265,7 +258,6 @@ describe('what is checked (V8, V9)', () => {
     await settle()
     expect(stats()).toHaveLength(1)
 
-    // Another conversation, then back: what was missing is asked again, and only that.
     answer('GET /api/sessions/S2/items', view([u(), a('Nothing here.')]))
     await router.push('/sessions/S2')
     await settle()
@@ -289,7 +281,6 @@ describe('a check that failed', () => {
     await settle()
     expect(stats()).toHaveLength(1)
     expect(links()).toHaveLength(0)
-    // Still on screen: not asked again at once.
     intersectAll()
     await settle()
     expect(stats()).toHaveLength(1)

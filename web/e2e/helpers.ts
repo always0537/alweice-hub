@@ -1,13 +1,3 @@
-// What the session specs share. `cargo xtask e2e` starts one core for each Playwright worker and
-// passes, in HUB_E2E_CORES, the path of a JSON array whose element i is the core of the worker
-// with parallelIndex i; the specs of a worker use its core alone, through what this file exports.
-// Each core has a session script (`sessionScript`) that it reads again on every call, so
-// rewriting the file changes what the agents' histories hold and how their live sessions answer;
-// a home folder (`home`) with a signed-in `.claude-e2e` next to the default `.claude`, which is
-// not signed in; an empty working folder (`workDir`); and a quota script (`quotaScript`) the core
-// reads instead of the agents' real quota, again on every read: by agent id, a quota or an error
-// (an agent not in it reads as unavailable). The specs of a worker share its core,
-// so each leaves no agent and no sign-in to the service behind, and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -20,7 +10,6 @@ import {
   type Page,
 } from '@playwright/test'
 
-/** One element of the cores file (`cargo xtask e2e` writes it). */
 interface Core {
   url: string
   password: string
@@ -28,16 +17,11 @@ interface Core {
   quotaScript: string
   workDir: string
   home: string
-  /** The core's data folder (the remote-machine spec puts the core's SSH key there). */
   dataDir: string
-  /** Where the core looks for the service Fake. */
   servicesPort: string
 }
 
-/**
- * The core of this worker: element `TEST_PARALLEL_INDEX` of the cores file. The main process
- * loads this file too, to list the tests, without TEST_PARALLEL_INDEX; it takes element 0.
- */
+/** Playwright's main process loads this file too, without TEST_PARALLEL_INDEX. */
 function ownCore(): Core {
   const file = process.env.HUB_E2E_CORES
   if (!file) throw new Error('HUB_E2E_CORES is not set; run the end-to-end tests with cargo xtask e2e')
@@ -55,7 +39,6 @@ function ownCore(): Core {
 
 const core = ownCore()
 
-/** Playwright's `test` with `baseURL` set to this worker's core; every spec takes `test` here. */
 export const test = base.extend({
   baseURL: async ({}, use) => {
     await use(core.url)
@@ -63,7 +46,6 @@ export const test = base.extend({
 })
 export { expect }
 
-/** This worker's core, `http://127.0.0.1:<port>` (the specs' `baseURL`). */
 export const coreUrl = core.url
 export const password = core.password
 export const scriptPath = core.sessionScript
@@ -77,12 +59,10 @@ export function writeScript(script: Record<string, unknown>) {
   writeFileSync(scriptPath, JSON.stringify(script))
 }
 
-/** Writes the quota script: `{"<agentId>": {"quota": …} | {"error": …}}`. */
 export function writeQuotaScript(script: Record<string, unknown>) {
   writeFileSync(quotaScriptPath, JSON.stringify(script))
 }
 
-/** The id of the agent named `name`, asked with the page's own sign-in. */
 export async function agentIdOf(page: Page, name: string): Promise<string> {
   const res = await page.request.get('/api/agents')
   await expectOk(res, 'GET /api/agents')
@@ -92,17 +72,12 @@ export async function agentIdOf(page: Page, name: string): Promise<string> {
   return agent.id
 }
 
-/**
- * The file the script driver logs its calls to for the test `name` (top-level `"log"`), next to
- * the script. Emptied when asked for, so each test reads only its own calls.
- */
 export function freshLog(name: string): string {
   const path = join(dirname(scriptPath), `calls-${name}.jsonl`)
   rmSync(path, { force: true })
   return path
 }
 
-/** The calls the script driver logged to `path`, oldest first. */
 export function callsIn(path: string): { call: string; [key: string]: unknown }[] {
   if (!existsSync(path)) return []
   return readFileSync(path, 'utf8')
@@ -121,10 +96,6 @@ export async function signIn(page: Page) {
 export const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
 export const rowsOf = (page: Page) => sidebarOf(page).getByTestId('session')
 
-/**
- * Opens the details ("⋯", Conversation details) of the conversation shown; answers the panel with
- * the agent, the session id and Copy, the working folder, and End while it runs.
- */
 export async function openDetails(page: Page) {
   await page.getByTestId('content').getByRole('button', { name: 'Conversation details' }).click()
   const details = page.getByTestId('more-menu')
@@ -132,7 +103,6 @@ export async function openDetails(page: Page) {
   return details
 }
 
-/** Ends the conversation shown, with End in its details. */
 export async function endShown(page: Page) {
   const details = await openDetails(page)
   await details.getByTestId('end-session').click()
@@ -176,7 +146,6 @@ export async function setTheme(page: Page, name: 'Dark' | 'Light') {
   await closeSettings(page)
 }
 
-/** Presses Tab until `stop` has the focus; then the focus must be seen on it. */
 export async function tabTo(page: Page, stop: Locator) {
   let reached = false
   for (let i = 0; i < 40 && !reached; i++) {
@@ -191,10 +160,6 @@ export async function tabTo(page: Page, stop: Locator) {
   expect(shown, `focus shows on ${stop}`).toBe(true)
 }
 
-/**
- * Registers a Claude agent in Agents of Settings (opened with the sidebar's button), then closes
- * it; an empty folder is the default one.
- */
 export async function addAgent(page: Page, folder: string, name: string) {
   const dialog = await openAgentSettings(page)
   const form = dialog.getByTestId('add-form')
@@ -206,7 +171,6 @@ export async function addAgent(page: Page, folder: string, name: string) {
   await closeSettings(page)
 }
 
-/** Opens New conversation with the sidebar's + (or `opener`); answers the dialog. */
 export async function openNewConversation(page: Page, opener = sidebarOf(page).getByTestId('new-session')) {
   await opener.click()
   const dialog = page.getByRole('dialog', { name: 'New conversation' })
@@ -214,12 +178,6 @@ export async function openNewConversation(page: Page, opener = sidebarOf(page).g
   return dialog
 }
 
-/**
- * Waits until New conversation, open with an agent that is ready, has filled in the folder that
- * agent used last (nothing, when it has none), as the core says it. Call it before typing a folder:
- * the dialog reads the folder after it opens, and one that comes just as another is typed leaves
- * both in the field.
- */
 export async function lastFolderFilledIn(page: Page, dialog: Locator) {
   const agent = await dialog.locator('#new-conversation-agent').innerText()
   const path = `/api/agents/${await agentIdOf(page, agent.trim())}/recent-folders`
@@ -229,11 +187,6 @@ export async function lastFolderFilledIn(page: Page, dialog: Locator) {
   await expect(dialog.getByLabel('Working folder')).toHaveValue(folders[0]?.path ?? '')
 }
 
-/**
- * Puts the earlier conversation titled `title` ("New conversation": one without a title) that the
- * default agent (or the first ready one) has in `folder` on Hub's list, and opens it. It is ended:
- * `/resume` would go back to it at once, so this asks the core directly.
- */
 export async function addExisting(page: Page, title: string, folder = work) {
   const list = await page.request.get('/api/agents')
   await expectOk(list, 'GET /api/agents')
@@ -259,15 +212,10 @@ export async function addExisting(page: Page, title: string, folder = work) {
   })
   await expectOk(imported, 'POST /api/sessions/import')
   const { id } = (await imported.json()) as { id: string }
-  // By address: two rows can have the same title.
   await sidebarOf(page).locator(`a[href="/sessions/${id}"]`).click()
   await expect(page).toHaveURL(`/sessions/${id}`)
 }
 
-/**
- * Starts a new conversation with the selected agent in `folder`, then sends `text` from the
- * composer (New conversation asks for no first message).
- */
 export async function startConversation(page: Page, folder: string, text: string) {
   const dialog = await openNewConversation(page)
   const field = dialog.getByLabel('Working folder')
@@ -282,15 +230,12 @@ export async function startConversation(page: Page, folder: string, text: string
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/** Throws, with what the core answered, unless `res` is a 2xx. */
 export async function expectOk(res: APIResponse, what: string) {
   if (!res.ok()) throw new Error(`${what}: ${res.status()} ${await res.text()}`)
 }
 
 /**
- * Runs `work` signed in on a request context of its own. Signing in again ends the sign-in this
- * context already had, so a page sharing it (`page.request`) could get a 401 that clears the cookie
- * `work` needs; a context of its own shares no cookie with any page.
+ * `page.request` shares its cookies with the page: a 401 there could clear the cookie `work` needs.
  */
 export async function withOwnSignIn(work: (api: APIRequestContext) => Promise<void>) {
   const api = await request.newContext({ baseURL: core.url })
@@ -308,11 +253,6 @@ export async function withOwnSignIn(work: (api: APIRequestContext) => Promise<vo
   }
 }
 
-/**
- * Removes the agents whose names `remove` picks (which ends their running sessions first),
- * signed in on its own (`withOwnSignIn`). A request that fails throws, so a test fails here instead
- * of leaving an agent behind.
- */
 export async function removeAgents(remove: (name: string) => boolean) {
   await withOwnSignIn(async (api) => {
     const res = await api.get('/api/agents')
@@ -331,12 +271,6 @@ export async function removeAgents(remove: (name: string) => boolean) {
   })
 }
 
-/**
- * Waits until the conversation shown is read and no turn runs in it, then opens every folded group
- * of tool calls in it, so that every item is on the page (consecutive tool calls fold into a group,
- * PRD-11). Until the conversation is read (right after a reload, say), neither its groups nor its
- * running turn are on the page: counting the groups then would find none and open nothing.
- */
 export async function unfold(page: Page) {
   const content = page.getByTestId('content')
   await expect(content.getByTestId('conversation-body')).toBeVisible()
@@ -347,10 +281,8 @@ export async function unfold(page: Page) {
 }
 
 /**
- * Waits until git has answered for the working folder of the conversation shown (its `folder` is
- * no longer `unknown`, or says why git could not be read), asked with the page's own sign-in. The
- * core runs `git -C <folder>` as soon as a conversation is put in a new folder, and on Windows a
- * folder that is a running process's working folder cannot be removed (EPERM) until it ends.
+ * Windows cannot remove a folder that is a running process's working folder (EPERM), and the core
+ * runs git in a new conversation's folder.
  */
 export async function gitAnsweredFor(page: Page) {
   const id = decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))

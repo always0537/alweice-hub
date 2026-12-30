@@ -1,6 +1,3 @@
-// The agent's to-do list on screen (PRD-11): the conversation's to-do state, worked out once and
-// provided to its parts; each to-do call's line saying what it changed; and the Tasks card above
-// the composer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item, Session, TodoStatus, ToolItem, ToolTodos } from '../src/api'
@@ -41,7 +38,6 @@ const agent = {
   hint: null,
 }
 
-/** What `GET /api/sessions/S1/items` answers. */
 const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = {}) => ({
   items: [],
   unavailable: false,
@@ -57,7 +53,6 @@ const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = 
   ...over,
 })
 
-/** Signed in with S1 (running unless `session` says otherwise) open, the events connected. */
 async function openS1(view: unknown = viewOf(), session: Partial<Session> = { state: 'running' }) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -72,7 +67,6 @@ async function openS1(view: unknown = viewOf(), session: Partial<Session> = { st
   await settle()
 }
 
-/** An event of S1. */
 const ev = (seq: number, type: string, data: unknown = {}) => ({
   machine: 'local',
   seq,
@@ -89,7 +83,6 @@ async function send(...events: unknown[]) {
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const allByTest = (name: string) => wrapper.findAll(`[data-test=${name}]`)
 
-/** Opens every folded group of tool calls. */
 async function unfold() {
   for (const row of allByTest('group-summary')) {
     if (row.attributes('aria-expanded') === 'false') await row.trigger('click')
@@ -98,7 +91,6 @@ async function unfold() {
 
 const u = (text = 'plan it'): Item => ({ type: 'user', text })
 
-/** A to-do call with a result. */
 const todo = (todos: ToolTodos | null, over: Partial<ToolItem> = {}): ToolItem => ({
   type: 'tool',
   title: 'TodoWrite',
@@ -113,16 +105,12 @@ const todo = (todos: ToolTodos | null, over: Partial<ToolItem> = {}): ToolItem =
   truncated: false,
   ...over,
 })
-/** A whole list written (TodoWrite). */
 const write = (...entries: [string, TodoStatus][]) =>
   todo({ op: 'replace', items: entries.map(([text, status]) => ({ id: null, text, status })) })
-/** A task added (TaskCreate). */
 const add = (id: string, text: string) =>
   todo({ op: 'add', items: [{ id, text, status: 'pending' }] }, { title: 'TaskCreate' })
-/** The list read (TaskList). */
 const check = () => todo({ op: 'read', items: [] }, { title: 'TaskList' })
 
-/** A whole list written (TodoWrite), as the call's and its result's events from `seq` on. */
 function called(seq: number, id: string, ...entries: [string, TodoStatus][]) {
   const todos: ToolTodos = {
     op: 'replace',
@@ -155,7 +143,6 @@ function called(seq: number, id: string, ...entries: [string, TodoStatus][]) {
 
 describe('to-do calls', () => {
   it('todo state is provided once', async () => {
-    // On its own (nothing provided): no warning, the verb as before.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const alone = mount(ToolCard, {
       props: { tool: write(['A', 'pending']), live: true, index: 1 },
@@ -167,7 +154,6 @@ describe('to-do calls', () => {
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
 
-    // In a conversation the same card says what it changed.
     await openS1(viewOf({ items: [u(), write(['A', 'pending'])] }))
     await unfold()
     const card = byTest('tool')
@@ -183,7 +169,6 @@ describe('to-do calls', () => {
       check(),
     ]
     await openS1(viewOf({ items }))
-    // The turn ended: the three calls are a group: opened, it shows the cards.
     expect(byTest('tool').exists()).toBe(false)
     await byTest('group-summary').trigger('click')
     const cards = allByTest('tool')
@@ -194,7 +179,6 @@ describe('to-do calls', () => {
       'Checked tasks',
     ])
     expect(wrapper.text()).not.toContain('Check to-dos')
-    // Opening one shows its input as before.
     await cards[0]!.get('button').trigger('click')
     expect(cards[0]!.get('[data-test=tool-body]').text()).toContain('"todos": []')
   })
@@ -228,14 +212,11 @@ describe('the Tasks card', () => {
 
   it('the dock shows while tasks are open', async () => {
     await openS1(viewOf({ items: [u(), write(['A', 'completed'], ['B', 'pending'])] }))
-    // Above the composer, one only.
     expect(allByTest('task-dock')).toHaveLength(1)
     const composer = byTest('chat').element
     expect(dock().element.nextElementSibling).toBe(composer)
-    // All completed: gone.
     await send(...called(6, 't2', ['A', 'completed'], ['B', 'completed']))
     expect(dock().exists()).toBe(false)
-    // Open again: back.
     await send(...called(8, 't3', ['A', 'completed'], ['B', 'pending']))
     expect(allByTest('task-dock')).toHaveLength(1)
   })

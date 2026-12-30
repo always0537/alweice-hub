@@ -19,16 +19,8 @@ import {
   writeScript,
 } from './helpers'
 
-// The fonts the web app draws with, read through the Chrome DevTools Protocol
-// (CSS.getPlatformFontsForNode): Chinese in the system font (Microsoft JhengHei on Windows, the
-// system's pick elsewhere), code in the bundled JetBrains Mono, other English in IBM Plex Sans,
-// and neither Noto Sans TC nor IBM Plex Mono downloaded or built. The interface texts are all
-// English, so Chinese comes in through the data: conversation titles, folders, agent names,
-// requests, answers and tool calls. Each test leaves without its agents and folders, with the
-// script empty.
 const AGENT = '字型代理'
 const SPARE = '字型備用'
-// A working folder inside the shared one, and a config folder for the agent that is not signed in.
 const cnFolder = join(work, '中文資料夾')
 const cnConfig = join(home, '中文設定')
 
@@ -114,7 +106,6 @@ const toolSteps = [
 
 type PlatformFont = { familyName: string; postScriptName: string; isCustomFont: boolean; glyphCount: number }
 
-/** The fonts Chromium drew `target`'s text with, including every element inside it. */
 async function fontsOf(target: Locator): Promise<PlatformFont[]> {
   const page = target.page()
   await expect(target).toBeVisible()
@@ -138,12 +129,11 @@ async function fontsOf(target: Locator): Promise<PlatformFont[]> {
   }
 }
 
-/** On Windows, whether Chromium draws Chinese with Microsoft JhengHei on this machine. */
 async function hasJhengHei(page: Page): Promise<boolean> {
   await page.evaluate(() => {
     const probe = document.createElement('span')
     probe.id = 'jhenghei-probe'
-    probe.textContent = '中文探針' // Chinese only, weight 400 (inherits body's --font-sans)
+    probe.textContent = '中文探針'
     document.body.append(probe)
   })
   const probe = page.locator('#jhenghei-probe')
@@ -154,7 +144,6 @@ async function hasJhengHei(page: Page): Promise<boolean> {
 
 const NO_JHENGHEI = 'Microsoft JhengHei is not installed on this machine; the Windows-only font checks were not run'
 
-/** Whether to run the Windows-only checks; records why not when on Windows without JhengHei. */
 async function windowsFontChecks(page: Page): Promise<boolean> {
   if (process.platform !== 'win32') return false
   if (await hasJhengHei(page)) return true
@@ -165,7 +154,6 @@ async function windowsFontChecks(page: Page): Promise<boolean> {
 
 const names = (fonts: PlatformFont[]) => fonts.map((f) => f.postScriptName)
 
-/** Only Chinese: drawn with system fonts only; with JhengHei's `face` where its checks run. */
 async function expectChinese(target: Locator, face: 'Regular' | 'Bold', jhengHei: boolean) {
   const fonts = await fontsOf(target)
   expect(fonts.length).toBeGreaterThan(0)
@@ -175,10 +163,6 @@ async function expectChinese(target: Locator, face: 'Regular' | 'Bold', jhengHei
   }
 }
 
-/**
- * In the code font: English in JetBrains Mono; Chinese, when there is some, in a system font
- * (JhengHei Regular where its checks run), and otherwise nothing in a system font.
- */
 async function expectCode(target: Locator, { chinese }: { chinese: boolean }, jhengHei: boolean) {
   const fonts = await fontsOf(target)
   const custom = fonts.filter((f) => f.isCustomFont)
@@ -195,7 +179,6 @@ async function expectCode(target: Locator, { chinese }: { chinese: boolean }, jh
   }
 }
 
-/** Only English, not code: all in IBM Plex Sans. */
 async function expectPlexSans(target: Locator) {
   const fonts = await fontsOf(target)
   expect(fonts.length).toBeGreaterThan(0)
@@ -205,19 +188,16 @@ async function expectPlexSans(target: Locator) {
   ).toEqual([])
 }
 
-/** Records every URL the page asks for, from now on. */
 function requestsOf(page: Page): string[] {
   const urls: string[] = []
   page.on('request', (r) => urls.push(r.url()))
   return urls
 }
 
-/** JetBrains Mono was downloaded. */
 function expectFontRequests(urls: string[]) {
   expect(urls.some((u) => u.includes('jetbrains-mono'))).toBe(true)
 }
 
-/** Presses Escape until `dialog` is closed (a first Escape may only close a menu inside it). */
 async function escapeFrom(page: Page, dialog: Locator) {
   await expect(async () => {
     await page.keyboard.press('Escape')
@@ -228,7 +208,6 @@ async function escapeFrom(page: Page, dialog: Locator) {
 const contentOf = (page: Page) => page.getByTestId('content')
 const cardOf = (page: Page, title: string) => rowsOf(page).filter({ hasText: title })
 
-/** Starts a conversation in the work folder and sends `first` from the composer. */
 async function newSession(page: Page, first: string) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -268,7 +247,6 @@ test.describe('in the browser', () => {
     await addAgent(page, '~/.claude-e2e', AGENT)
     await addAgent(page, cnConfig, SPARE)
 
-    // 甲 waits for an answer; 乙, in the Chinese folder, is shown.
     await addExisting(page, '甲對話', work)
     await page.getByTestId('resume').click()
     await expect(page.getByTestId('chat-input')).toBeVisible()
@@ -279,7 +257,6 @@ test.describe('in the browser', () => {
     await expect(cardOf(page, '乙對話')).toHaveAttribute('aria-current', 'page')
     await expect(cardOf(page, '甲對話')).toHaveAttribute('data-status', 'waiting')
 
-    // The sidebar. (乙 was just clicked, so its time is hidden; 甲's is not.)
     await expectChinese(cardOf(page, '乙對話').getByTestId('session-title'), 'Regular', jhengHei)
     await expectChinese(cardOf(page, '甲對話').getByTestId('session-title'), 'Regular', jhengHei)
     const cnToggle = sidebarOf(page).getByTestId('project-toggle').filter({ hasText: '中文資料夾' })
@@ -290,12 +267,10 @@ test.describe('in the browser', () => {
     await cnToggle.click()
     await expect(cardOf(page, '乙對話')).toBeVisible()
 
-    // The narrow screen's title.
     await page.setViewportSize({ width: 760, height: 700 })
     await expectChinese(page.getByTestId('narrow-title'), 'Regular', jhengHei)
     await page.setViewportSize({ width: 1280, height: 720 })
 
-    // The details of 乙.
     const details = await openDetails(page)
     await expectChinese(details.getByTestId('session-agent'), 'Regular', jhengHei)
     await expectCode(details.getByTestId('session-cwd'), { chinese: true }, jhengHei)
@@ -303,7 +278,6 @@ test.describe('in the browser', () => {
     await page.keyboard.press('Escape')
     await expect(details).toBeHidden()
 
-    // 甲's request, then its answered label.
     await cardOf(page, '甲對話').click()
     const card = contentOf(page).getByTestId('request')
     await expectChinese(card.getByTestId('request-title'), 'Bold', jhengHei)
@@ -317,7 +291,6 @@ test.describe('in the browser', () => {
       jhengHei,
     )
 
-    // Agent settings.
     const settings = await openAgentSettings(page)
     const agents = settings.getByTestId('agent')
     await expectChinese(agents.filter({ hasText: AGENT }).getByTestId('name'), 'Regular', jhengHei)
@@ -332,7 +305,6 @@ test.describe('in the browser', () => {
     await expectCode(configFolder, { chinese: true }, jhengHei)
     await escapeFrom(page, settings)
 
-    // New conversation: the agent menu and the working folder, which keeps what is typed.
     const dialog = await openNewConversation(page)
     await page.locator('#new-conversation-agent').click()
     await expectChinese(
@@ -350,7 +322,6 @@ test.describe('in the browser', () => {
     await folder.fill('中文資料夾 abc')
     await expectCode(folder, { chinese: true }, jhengHei)
 
-    // The folder picker, opened at the work folder.
     await folder.fill(work)
     await dialog.getByTestId('browse-working-folder').click()
     const picker = page.getByRole('dialog', { name: 'Choose a folder' })
@@ -381,7 +352,6 @@ test.describe('in the browser', () => {
     await addAgent(page, '~/.claude-e2e', AGENT)
     await newSession(page, 'go')
 
-    // The answer, once all of it is shown (the changed files card comes once the turn ended).
     await expect(contentOf(page).getByTestId('changed-files')).toBeVisible()
     await unfold(page)
     const reply = contentOf(page).locator('[data-item=assistant]')
@@ -396,7 +366,6 @@ test.describe('in the browser', () => {
     await expectCode(reply.locator('.code-lang'), { chinese: false }, jhengHei)
     await expectPlexSans(english)
 
-    // The tool cards.
     const tools = contentOf(page).getByTestId('tool')
     await expect(tools).toHaveCount(2)
     const [edit, run] = [tools.nth(0), tools.nth(1)]
@@ -408,7 +377,6 @@ test.describe('in the browser', () => {
     await run.getByRole('button', { expanded: false }).click()
     await expectCode(run.getByTestId('tool-body').locator('pre'), { chinese: true }, jhengHei)
 
-    // Ligatures only change how code looks: copying gives the characters as written.
     await reply.getByRole('button', { name: 'Copy code' }).click()
     await expect(reply.locator('.code-block button')).toContainText('Copied')
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CODE)
@@ -443,7 +411,6 @@ test.describe('in the browser', () => {
 })
 
 test('the build ships JetBrains Mono and no Noto Sans TC or IBM Plex Mono', () => {
-  // cargo xtask e2e builds web/dist before it runs these tests.
   const files = readdirSync(new URL('../dist/assets', import.meta.url))
   expect(files.some((f) => f.includes('jetbrains-mono') && f.endsWith('.woff2'))).toBe(true)
 })

@@ -18,7 +18,6 @@ fn counting() -> (Arc<AtomicUsize>, Coalesced) {
     (reads, coalesced)
 }
 
-/// Lets the spawned task run what it can without the clock moving.
 async fn settle() {
     for _ in 0..10 {
         tokio::task::yield_now().await;
@@ -31,12 +30,10 @@ async fn a_burst_of_changes_is_one_read_every_two_seconds() {
     settle().await;
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 
-    // The first change is read at once.
     coalesced.poke();
     settle().await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 
-    // Ten more within the two seconds: one more read, when they are up.
     for _ in 0..10 {
         coalesced.poke();
         tokio::time::advance(Duration::from_millis(100)).await;
@@ -47,12 +44,10 @@ async fn a_burst_of_changes_is_one_read_every_two_seconds() {
     settle().await;
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 
-    // Nothing new: no more reads.
     tokio::time::advance(Duration::from_secs(10)).await;
     settle().await;
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 
-    // A change long after is read at once again.
     coalesced.poke();
     settle().await;
     assert_eq!(reads.load(Ordering::SeqCst), 3);
@@ -94,7 +89,6 @@ async fn a_launch_that_comes_while_the_list_is_read_stays() {
     let machines = h.machines.clone();
     machines.launches().keep(&m1(), "ended:old").await;
     machines.launches().keep(&m1(), "resumed:old").await;
-    // The machine makes its list, then gives two launches, and the list arrives last.
     let giving = machines.clone();
     let app = axum::Router::new().route(
         "/api/sessions",

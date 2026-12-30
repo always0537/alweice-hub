@@ -5,7 +5,6 @@ use crate::store;
 
 pub(crate) type Said = Arc<Mutex<Vec<String>>>;
 
-/// Launches over a database with the machines `m1` and `m2`.
 pub(crate) fn launches() -> (tempfile::TempDir, Launches, Said) {
     let dir = tempfile::tempdir().unwrap();
     let conn = store::open(dir.path()).unwrap();
@@ -78,7 +77,6 @@ async fn a_change_is_said_once_and_nothing_changed_is_not() {
     launches.keep(&m1, "s:two").await;
     launches.keep(&m1, "t:three").await;
     assert_eq!(count(), 3);
-    // Both go at once.
     let before = launches.of_machine(&m1).await;
     launches.settle(&m1, before, &HashMap::new()).await;
     assert_eq!(count(), 4);
@@ -135,7 +133,6 @@ async fn a_launch_let_go_counts_for_the_notices_for_a_minute() {
     launches.settle(&m1, before, &owners).await;
     assert_eq!(launches.delete_machine(&m2).await, Ok(1));
 
-    // Nothing is asked of a session with them, and the browsers are not told of them.
     assert_eq!(launches.get(&m1, "ended").await, None);
     assert_eq!(launches.get(&m1, "replaced").await.as_deref(), Some("d"));
     assert_eq!(launches.get(&m2, "removed").await, None);

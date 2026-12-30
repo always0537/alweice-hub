@@ -1,7 +1,3 @@
-//! `/api/machines/{id}/api/files/*` (PRD-37 I8): a remote machine's files, read only for a
-//! browser signed in here, with the marker that tells the remote so. The remote is a fake
-//! (`common::remote`) or another core in this process (`connect_to`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,7 +12,6 @@ use serde_json::json;
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -30,7 +25,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -38,7 +32,6 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// The routes that read files, as `(route, method, query, body)`.
 fn reads() -> [(
     &'static str,
     &'static str,

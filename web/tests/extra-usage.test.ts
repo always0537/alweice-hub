@@ -1,5 +1,3 @@
-// An agent held back before it spends extra usage (PRD-58): what the notice says, when it goes,
-// and letting the agent go on. It is the same in the usage panel and above the composer.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ExtraUsageNotice from '../src/components/ui/ExtraUsageNotice.vue'

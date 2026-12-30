@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// A value as it is, line breaks too, or why it could not be shown.
 import { texts } from '../../texts'
 import type { AskedValue } from '../../variableView'
 

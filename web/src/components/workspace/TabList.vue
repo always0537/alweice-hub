@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// Tabs in a list that drops down from a button (a disclosure, not a dialog): "⋯" (All tabs) at the
-// end of a part's tab bar, with the tabs of that part, and the button with the number of tabs on the
-// narrow-screen bar, with those of every part. A row goes to its tab and
-// closes the list; its × or a middle click closes the tab and leaves the list open. Rows cannot be
-// dragged: the order is changed on the tab bar.
 import { computed, useId, useTemplateRef } from 'vue'
 import { closeQuestion, isStuck } from '../../files/edit/tabEdits'
 import { sessionsOf, kindOf } from '../../sessions'
@@ -24,7 +19,6 @@ import StuckDot from './StuckDot.vue'
 const { variant, tabs, active } = defineProps<{
   variant: 'more' | 'count'
   tabs: readonly Tab[]
-  /** The current one of them. */
   active: Tab | null
 }>()
 
@@ -32,7 +26,6 @@ const panelId = `tab-list-${useId()}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
 
-/** Below the button, its right edge under the button's, inside the window. */
 function placeFor(r: DOMRect): Record<string, string> {
   const width = Math.min(320, window.innerWidth - 16)
   const left = Math.max(8, Math.min(r.right - width, window.innerWidth - 8 - width))
@@ -49,7 +42,6 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   panelEl,
   placeFor,
   () => null,
-  // Asked about a tab closed in here: the focus goes back to it if the tab stays.
   () => closeQuestion.value !== null,
 )
 const onKey = (e: KeyboardEvent) => void onEscape(e)

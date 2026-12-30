@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The plugins of one conversation's project, read for as long as this is mounted. As in the
-// Plugins dialog, a row never moves: what a later reading adds goes to the end.
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
@@ -32,7 +30,6 @@ watch(
     return s !== undefined && s.state !== 'ended'
   },
   (isRunning) => followed.runChanged(isRunning),
-  // Ending and running again at once must not pass for no change.
   { flush: 'sync' },
 )
 

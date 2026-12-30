@@ -1,5 +1,3 @@
-//! What the parts of the core need of each other, handed to them as they are made.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
@@ -32,8 +30,6 @@ use crate::rules::path_rules;
 use crate::server::AppState;
 use crate::sessions::{self, Caller, SessionError, Sessions};
 
-/// The files of the machines. The files are made before the machines, so it gets them once those
-/// are made, before anything is served.
 #[derive(Default)]
 pub(crate) struct MachineFiles(OnceLock<Arc<Machines>>);
 
@@ -74,8 +70,6 @@ impl RemoteFiles for MachineFiles {
     }
 }
 
-/// What an agent added or removed means to the sessions, the sign-ins and the plugins. The agents
-/// are made before them, so it gets the state once that is made.
 #[derive(Default)]
 pub(crate) struct AgentParts(OnceLock<Weak<AppState>>);
 
@@ -84,7 +78,6 @@ impl AgentParts {
         let _ = self.0.set(Arc::downgrade(state));
     }
 
-    /// `None` when the core is stopping.
     fn state(&self) -> Option<Arc<AppState>> {
         self.0.get()?.upgrade()
     }
@@ -133,7 +126,6 @@ impl SessionPlaces for PluginSessions {
         self.0.place_of(id).await.map_err(|e| match e {
             SessionError::SessionNotFound => PlaceError::NotFound,
             SessionError::Internal(detail) => PlaceError::Internal(detail),
-            // `Sessions::place_of` gives no other.
             other => PlaceError::Internal(other.to_string()),
         })
     }
@@ -152,20 +144,15 @@ impl LaunchPlugins for PluginsOfLaunch {
     }
 }
 
-/// The tools of the services for the sessions on this machine. Those of another Hub's have the ones
-/// it gave, and their calls go to it: its user decides about them, not this one's.
 pub(crate) struct ToolsOfServices {
-    /// Weak: the sessions hold this.
     pub sessions: Weak<Sessions>,
     pub services: Services,
     pub elsewhere: Arc<ServiceTools>,
     pub messages: Arc<Messages>,
     pub log: Log,
-    /// Goes up with those of `services` and of `elsewhere` ([`changes_of_both`]).
     pub changes: watch::Receiver<u64>,
 }
 
-/// A number that goes up when either of the two does.
 pub(crate) fn changes_of_both(
     mut one: watch::Receiver<u64>,
     mut other: watch::Receiver<u64>,
@@ -186,11 +173,9 @@ pub(crate) fn changes_of_both(
     both
 }
 
-/// What this machine is called where the services keep what the user allowed.
 const HERE: &str = "local";
 
 impl ToolsOfServices {
-    /// The tools of the list `number` for `asker`, whose session another Hub starts.
     async fn given(&self, asker: &Asker, number: &str) -> Vec<ToolDef> {
         let Some(services) = self.elsewhere.list(number) else {
             self.log.error(&format!(
@@ -200,7 +185,6 @@ impl ToolsOfServices {
             ));
             return Vec::new();
         };
-        // By the list, not by what this Hub has set: the switches are the owner's.
         let by_project = services.iter().any(|s| !s.switches.projects.is_empty());
         let place = if by_project {
             self.place(asker).await
@@ -216,7 +200,6 @@ impl ToolsOfServices {
         sessions.is_some_and(|sessions| sessions.is_owner(session, &Caller::Here))
     }
 
-    /// Where `asker` works now: a folder may become part of another project while its agent runs.
     async fn place(&self, asker: &Asker) -> Place {
         Place {
             project: self.project_of(&asker.cwd).await,
@@ -257,8 +240,6 @@ impl ToolSource for ToolsOfServices {
                 None => Vec::new(),
             };
         }
-        // Git is asked about a folder that is not followed yet: starting takes no longer for it when
-        // no project has anything set.
         let place = if self.services.has_project_switches(HERE) {
             self.place(asker).await
         } else {
@@ -275,8 +256,6 @@ impl ToolSource for ToolsOfServices {
         approved: Option<Approved>,
     ) -> Called {
         let session = &asker.session;
-        // Also while no project has anything set: the first may be set while this call is on its way.
-        // Before looking at whose session it is, as that may change while git is asked.
         let place = self.place(asker).await;
         if !self.is_own(session) {
             let owner = &self.messages;
@@ -307,7 +286,6 @@ impl ToolSource for ToolsOfServices {
     }
 }
 
-/// The services as this Hub's sessions on other machines use them.
 pub(crate) struct ServicesForMachines(pub Services);
 
 #[async_trait]
@@ -340,7 +318,6 @@ impl ServiceCalls for ServicesForMachines {
 }
 
 struct NotesOfSessions {
-    /// Weak: the sessions hold the sender of their notices, and must not be kept by who reads them.
     sessions: Weak<Sessions>,
     stopping: watch::Receiver<bool>,
 }
@@ -358,9 +335,6 @@ impl SessionNotes for NotesOfSessions {
     }
 }
 
-/// What the push notifier needs of `sessions`: their `notices` as it takes them, and what it asks
-/// of them. The task that hands the notices on ends when the core stops or the sessions are gone.
-/// Not over the bus, which cuts off who falls behind: a notice would be lost.
 pub(crate) fn notices_for_push(
     sessions: &Arc<Sessions>,
     mut notices: UnboundedReceiver<sessions::Notice>,
@@ -371,7 +345,6 @@ pub(crate) fn notices_for_push(
     });
     let (sender, receiver) = unbounded_channel();
     let sessions = Arc::downgrade(sessions);
-    // The notifier holds the notes weakly: they are gone once this task ends.
     let kept = notes.clone();
     tokio::spawn(async move {
         let mut stopping = kept.stopping();
@@ -404,7 +377,6 @@ fn push_notice(notice: sessions::Notice) -> push::Notice {
     }
 }
 
-/// The sessions as the messages use them; without them the core is stopping.
 pub(crate) struct SessionMails(pub Weak<Sessions>);
 
 impl SessionMails {

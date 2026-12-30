@@ -1,10 +1,7 @@
-//! Time as unix seconds, injectable so tests can move it.
-
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait Clock: Send + Sync {
-    /// Seconds since the unix epoch (UTC).
     fn now(&self) -> i64;
 }
 
@@ -19,7 +16,6 @@ impl Clock for SystemClock {
     }
 }
 
-/// A clock that only moves when told to.
 pub struct ManualClock(AtomicI64);
 
 impl ManualClock {

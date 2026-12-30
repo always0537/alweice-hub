@@ -1,5 +1,3 @@
-// One conversation or file in one place of a group of Hub windows (PRD-42 I8): asked for in another
-// window, it is gone to where it is; what an address asks for is brought here with its words.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ToolItem } from '../src/api'
 import { loadDraft } from '../src/draft'
@@ -67,7 +65,6 @@ describe('between windows', () => {
     vi.restoreAllMocks()
   })
 
-  /** Also what IndexedDB does. */
   async function arrive() {
     for (let i = 0; i < 3; i++) await arriveOnce()
   }
@@ -79,7 +76,6 @@ describe('between windows', () => {
   const openIn = (id: string, more: Opening = {}, group = G) =>
     openWindow({ name: `alweice.${group}.${id}`, moves: true, finds: true, ...more })
   const openMain = (more: Opening = {}) => openIn('main', more)
-  /** The detached window `id` with `tabs`, the last one current. */
   async function openDetached(tabs: Tab[], id = ID, more: Opening = {}): Promise<Win> {
     return openIn(id, { setup: (t) => tabs.forEach((x) => t.insertTab(x, null)), ...more })
   }
@@ -102,11 +98,9 @@ describe('between windows', () => {
   const addressOf = (w: Win) => w.router.currentRoute.value.fullPath
   const closed = (w: Win) => w.ctx.close.mock.calls.length > 0
   const focused = (w: Win) => vi.mocked(w.ref.focus!).mock.calls.length
-  /** The browser finds no window by its name. */
   const findsNone = (w: Win) =>
     w.ctx.open.mockImplementation(() => ({ location: { href: 'about:blank' }, close: vi.fn() }))
 
-  /** What is said in the group; `answers`: someone is there for whoever asks for `OTHER`. */
   function listen(answers = false) {
     const heard: Record<string, unknown>[] = []
     const channel = new FakeBroadcastChannel('alweice-windows')
@@ -128,7 +122,6 @@ describe('between windows', () => {
   const leaveRecord = (w: Win, ...tabs: Tab[]) =>
     w.run(() => w.putRecord(OTHER, { v: 1, at: 1, layout: layoutOf(...tabs), bounds: null }))
 
-  /** The file typed into, which cannot be saved. */
   async function typeWords(w: Win, words = 'WORDS') {
     const doc = w.run(() => w.openEdit('local', PATH))
     await arrive()
@@ -239,7 +232,6 @@ describe('between windows', () => {
   })
 
   describe('its window did not open again yet (V24)', () => {
-    /** The main window loads; the detached one, with `tabs`, is to open a second later. */
     async function loadMain(tabs: Tab[], settle = true) {
       const before = await openMain()
       await show(before, S(1))
@@ -522,7 +514,6 @@ describe('everything that opens a tab, in the app', () => {
   beforeEach(resetPathLinks)
 
   let focus: ReturnType<typeof vi.fn>
-  /** This is the main window with S1 and S2; the other one has `tab`, and comes to the front. */
   async function start(tab: Tab) {
     await app.inWindow('main', part('a1', S(1)), part('a2', S(2)))
     putRecord(app.OTHER, { v: 1, at: 1, layout: layoutOf(tab), bounds: null })
@@ -548,7 +539,6 @@ describe('everything that opens a tab, in the app', () => {
     diff: { path: '/w/src/a.ts', oldText: 'old\n', newText: 'new\n' },
     truncated: false,
   }
-  /** The answer of S1 names the file it changed. */
   async function openAnswer() {
     kinds['/w/src/a.ts'] = 'file'
     serveItems('S1', [

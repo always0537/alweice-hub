@@ -3,7 +3,6 @@ use std::fs;
 use super::smoke::{has_console_policy, host_and_path, version_matches};
 use super::*;
 
-/// A repo root holding only the two version files, at `version`.
 fn root_at(version: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("web")).unwrap();
@@ -82,14 +81,12 @@ fn latest_only_when_larger_than_every_published_version() {
     assert!(is_latest("0.3.1", &published(&["v0.1.0", "v0.3.0"])).unwrap());
     assert!(!is_latest("0.3.1", &published(&["v0.1.0", "v0.4.0"])).unwrap());
     assert!(!is_latest("0.3.1", &published(&["v1.0.0"])).unwrap());
-    // Numbers, not text.
     assert!(is_latest("0.10.0", &published(&["v0.9.9"])).unwrap());
     assert!(!is_latest("0.9.9", &published(&["v0.10.0"])).unwrap());
 }
 
 #[test]
 fn latest_ignores_its_own_tag_and_other_tags() {
-    // Its own tag: a re-run after the Release was published.
     assert!(is_latest("0.3.1", &published(&["v0.3.1", "v0.1.0"])).unwrap());
     assert!(
         is_latest(
@@ -117,7 +114,6 @@ fn sha256sums_leave_out_the_sums_and_its_signature() {
          ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  alweice-web.tar.gz\n\
          3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d  install.sh\n"
     );
-    // What install and the scripts read back.
     let sums = hub_client::release::parse_sha256sums(&text).unwrap();
     assert_eq!(sums.len(), 3);
 }
@@ -131,7 +127,6 @@ fn sha256sums_of_an_empty_folder_fail() {
 const SUMS: &[u8] =
     b"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  install.sh\n";
 
-/// A test key from a fixed seed, and its public key.
 fn test_key(seed: u8) -> (SigningKey, [u8; 32]) {
     let key = SigningKey::from_bytes(&[seed; 32]);
     let public = key.verifying_key().to_bytes();
@@ -205,7 +200,6 @@ fn sign_fails_when_the_key_does_not_match() {
     let (_, other_public) = test_key(8);
     let err = sign("0.4.0", SUMS, &pem_v2(&key), &other_public).unwrap_err();
     assert!(err.contains("does not verify"), "{err}");
-    // A public key that is not a valid point does not verify either.
     let not_a_point = (0..=255u8)
         .map(|b| {
             let mut bytes = [0u8; 32];
@@ -312,7 +306,6 @@ fn pages_site_holds_the_two_scripts_an_index_and_latest_json() {
             .unwrap()
             .contains(README_URL)
     );
-    // Not into a folder that already holds something.
     assert!(pages_site(scripts.path(), &site, "0.4.0").is_err());
 }
 
@@ -356,7 +349,6 @@ fn workflow_text(name: &str) -> String {
     fs::read_to_string(repo_root().join(".github").join("workflows").join(name)).unwrap()
 }
 
-/// The pages job gives pages-site the tag's version, without the v.
 #[test]
 fn release_yml_gives_pages_site_the_version() {
     let text = workflow_text("release.yml");
@@ -400,8 +392,6 @@ fn run_text(step: &yaml_rust2::Yaml) -> &str {
     step["run"].as_str().unwrap_or("")
 }
 
-/// The signing key reaches one step only: the publish step that runs the xtask built before it,
-/// with no action and no cargo.
 #[test]
 fn only_the_sign_step_gets_the_signing_key() {
     let text = workflow_text("release.yml");
@@ -438,8 +428,6 @@ fn only_the_sign_step_gets_the_signing_key() {
     assert!(!workflow_text("ci.yml").contains("UPDATE_SIGNING_KEY"));
 }
 
-/// SHA256SUMS.sig is one of the files a published Release must hold, and every run uploads it
-/// again.
 #[test]
 fn release_yml_publishes_the_signature() {
     let doc = workflow_yaml("release.yml");

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// A 16×16 line icon from icons.ts. v-html is allowed here only because the paths are constants.
+// v-html is allowed here only because the paths are constants.
 import { iconPaths, type IconName } from './icons'
 
 const { name, size = 16 } = defineProps<{ name: IconName; size?: number }>()

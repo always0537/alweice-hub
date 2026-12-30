@@ -44,7 +44,6 @@ const agentOf = (id = 'A1', over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-/** Signed in, with one agent and these sessions on the list. */
 function signedInWith(...sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agentOf()] } })
@@ -69,7 +68,6 @@ describe('sidebar', () => {
 
 const hello = { machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } }
 
-/** An event of session `id`. */
 const ev = (seq: number, type: string, data: unknown = {}, id = 'S1') => ({
   machine: 'local',
   seq,
@@ -78,7 +76,6 @@ const ev = (seq: number, type: string, data: unknown = {}, id = 'S1') => ({
   data,
 })
 
-/** What `GET /api/sessions/S1/items` answers for a running session. */
 const liveView = (over: Record<string, unknown> = {}, session: Partial<Session> = {}) => ({
   items: [],
   unavailable: false,
@@ -94,7 +91,6 @@ const liveView = (over: Record<string, unknown> = {}, session: Partial<Session> 
   ...over,
 })
 
-/** Signed in, S1 running and open, the events connected. */
 async function openLive(view: unknown = liveView(), session: Partial<Session> = {}) {
   signedInWith(sessionOf('S1', { state: 'running', ...session }), sessionOf('S2'))
   answer('GET /api/sessions/S1/items', view === 'pending' ? 'pending' : { status: 200, body: view })
@@ -113,7 +109,6 @@ const shown = () =>
   wrapper.findAll('[data-test=item]').map((i) => {
     const kind = i.attributes('data-item')
     if (kind === 'tool') {
-      // The card's state (running, done, failed), and the word it shows (only Failed).
       const status = i.find('[data-test=tool-status]')
       const state = i.find('[data-test=tool]').attributes('data-state')
       return `tool:${i.find('[data-test=tool-title]').text()}:${state}${status.exists() ? `:${status.text()}` : ''}`
@@ -131,8 +126,6 @@ const shown = () =>
   })
 
 describe('a live session', () => {
-  // The first read is the one this test answers: since PRD-14, coming back to a conversation
-  // does not read it again.
   it('live items follow events', async () => {
     const items = later()
     signedInWith(sessionOf('S1', { state: 'running' }), sessionOf('S2'))
@@ -143,7 +136,6 @@ describe('a live session', () => {
     await settle()
     expect(wrapper.find('[data-test=items-loading]').exists()).toBe(true)
 
-    // Before the snapshot: kept, and only those after its seq count.
     await send(
       ev(4, 'text', { messageId: 'm0', delta: 'old' }),
       ev(5, 'turn_started'),
@@ -155,13 +147,11 @@ describe('a live session', () => {
     )
     items.give({ status: 200, body: liveView({ items: [{ type: 'user', text: 'hi' }] }) })
     await settle()
-    // The turn ended in the snapshot: its groups opened to see every item.
     await unfold()
     expect(shown()).toEqual(['user:hi', 'assistant:Hello', 'tool:Read <b>a</b>:running', 'assistant:More'])
     expect(wrapper.find('[data-test=items] b').exists()).toBe(false)
     expect(wrapper.find('[data-test=stop]').exists()).toBe(false)
 
-    // After: applied as they come; again an old one changes nothing.
     await send(ev(11, 'tool_result', { toolCallId: 't1', ok: true }))
     expect(shown()[2]).toBe('tool:Read <b>a</b>:done')
     await send(
@@ -186,7 +176,6 @@ describe('a live session', () => {
     await send(ev(6, 'turn_started'), ev(7, 'text', { messageId: 'm1', delta: '**Hel**' }))
     expect(streaming()).toHaveLength(1)
     expect(streaming()[0]!.find('strong').text()).toBe('Hel')
-    // Only the last entry is still being written.
     await send(ev(8, 'tool_call', { toolCallId: 't1', title: 'Run', kind: 'execute' }))
     expect(streaming()).toHaveLength(0)
     await send(ev(9, 'text', { messageId: 'm2', delta: 'lo' }))
@@ -215,7 +204,6 @@ describe('a live session', () => {
     await settle()
     expect(posts()).toHaveLength(0)
 
-    // Shift+Enter is a new line, not a send.
     await input.setValue(' two\nlines ')
     await input.trigger('keydown', { key: 'Enter', shiftKey: true })
     await settle()
@@ -227,7 +215,6 @@ describe('a live session', () => {
     expect(JSON.parse(posts()[0]!.body!)).toEqual({ text: ' two\nlines ' })
     expect((input.element as HTMLTextAreaElement).value).toBe('')
 
-    // Refused: what was typed stays.
     await input.setValue('again')
     await sendButton().trigger('click')
     await settle()
@@ -254,7 +241,6 @@ describe('a live session', () => {
       'queued:later:Queued',
       'queued:more:Queued',
     ])
-    // The same one twice is shown once.
     await send(ev(7, 'prompt_queued', { queueId: 'p4', text: 'more' }))
     expect(shown()).toHaveLength(4)
 
@@ -311,7 +297,6 @@ describe('a live session', () => {
       await openLive(
         liveView({ turnRunning: true, queued: [{ queueId: 'p2', text: 'theirs' }] }),
       )
-      // Theirs is refused while this window sends its own.
       await enter('mine')
       await send(
         ev(6, 'prompt_queued', { queueId: 'p3', text: 'mine' }),
@@ -348,7 +333,6 @@ describe('a live session', () => {
     })
 
     it('stop and stopping', async () => {
-      // Taken by the agent, yet the turn goes on until it ends.
       const ok = { status: 202, body: {} }
       answer('POST /api/sessions/S1/interrupt', ok, ok, ok, error(424, 'AGENT_ERROR', 'busy'), ok)
       await openLive(liveView({ turnRunning: true }))
@@ -365,12 +349,10 @@ describe('a live session', () => {
       expect(JSON.parse(interrupts()[0]!.body!)).toEqual({})
       expect(stop().attributes('aria-label')).toBe('Stopping…')
       expect(stop().attributes('disabled')).toBeDefined()
-      // The turn ended: no Stop.
       lastSocket().serverSend(ev(6, 'turn_ended', { reason: 'done' }))
       await tick(0)
       expect(stop().exists()).toBe(false)
 
-      // No end of the turn within 10 seconds: Stop can be pressed again.
       lastSocket().serverSend(ev(7, 'turn_started'))
       await tick(0)
       await stop().trigger('click')
@@ -379,14 +361,12 @@ describe('a live session', () => {
       await tick(1)
       expect(stop().attributes('aria-label')).toBe('Stop')
       expect(stop().attributes('disabled')).toBeUndefined()
-      // Pressed again: counted from then.
       await stop().trigger('click')
       await tick(9_999)
       expect(stop().attributes('aria-label')).toBe('Stopping…')
       await tick(1)
       expect(stop().attributes('aria-label')).toBe('Stop')
 
-      // The agent refused: Stop at once, and why.
       await stop().trigger('click')
       await tick(0)
       expect(stop().attributes('aria-label')).toBe('Stop')
@@ -397,7 +377,6 @@ describe('a live session', () => {
       expect(wrapper.find('[data-test=stop-error]').exists()).toBe(false)
       expect(interrupts()).toHaveLength(5)
 
-      // How the turn ended shows in the conversation.
       lastSocket().serverSend(ev(8, 'turn_ended', { reason: 'interrupted' }))
       await tick(0)
       expect(stop().exists()).toBe(false)
@@ -431,14 +410,12 @@ describe('a live session', () => {
     expect(cards()).toHaveLength(1)
     const options = cards()[0]!.findAll('[data-test=request-option]')
 
-    // Answered in another window first: the events tell.
     await options[0]!.trigger('click')
     await settle()
     await send(ev(7, 'request_closed', { requestId: 'g1-r1', outcome: 'answered', label: 'Allow' }))
     expect(cards()).toHaveLength(0)
     expect(shown()).toEqual(['request:Run <b>ls</b>:Allow'])
 
-    // A plan, then cancelled.
     await send(
       ev(8, 'request', {
         requestId: 'g1-r2',
@@ -518,11 +495,9 @@ describe('a live session', () => {
       }),
     )
 
-    // Switched in another window.
     await send(ev(6, 'model_changed', { model: 'm1' }))
     expect(wrapper.find('[id$=session-model]').text()).toContain('Small')
 
-    // The lists may come later (the agent got ready).
     await send(
       ev(7, 'state', {
         state: 'running',
@@ -553,7 +528,6 @@ describe('ending and resuming', () => {
     await send(ev(6, 'updated', ended()))
     expect(wrapper.find('[data-test=resume]').exists()).toBe(true)
     expect(compact()).toHaveLength(0)
-    // Resumed: running again, the button back.
     await send(ev(7, 'updated', sessionOf('S1', { state: 'running' })))
     expect(wrapper.find('[data-test=chat-input]').exists()).toBe(true)
     expect(compact()).toHaveLength(1)
@@ -581,7 +555,6 @@ describe('ending and resuming', () => {
 
     await send(ev(6, 'updated', ended()))
 
-    // Resuming, then running again: its content is read again.
     const resumed = later()
     answer(
       'POST /api/sessions/S1/resume',
@@ -603,7 +576,6 @@ describe('ending and resuming', () => {
     expect(wrapper.find('[data-test=end-session]').exists()).toBe(true)
     expect(shown()).toEqual(['user:before'])
 
-    // Refused: why, and Retry asks again.
     await send(ev(21, 'updated', ended()))
     await resume().trigger('click')
     await settle()
@@ -687,13 +659,11 @@ describe('Hub commands', () => {
     expect(posts('prompts')).toHaveLength(0)
     expect(typed()).toBe('')
 
-    // Not on the list: a message, as typed.
     await enter('/plan go')
     expect(posts('prompts').map((c) => JSON.parse(c.body!))).toEqual([{ text: '/plan go' }])
     expect(posts('commands')).toHaveLength(1)
     expect(typed()).toBe('')
 
-    // Refused: the core's reason, and what was typed stays.
     answer(
       'POST /api/sessions/S1/commands',
       error(409, 'COMMAND_PENDING', 'A compaction is already queued or running'),
@@ -713,7 +683,6 @@ describe('Hub commands', () => {
     const reads = () => calls.filter((c) => c.path === '/api/commands')
     expect(reads()).toHaveLength(1)
     await enter('/compact')
-    // Read again, failed again: nothing sent, the reason shown, the text kept.
     expect(reads()).toHaveLength(2)
     expect(posts('prompts')).toHaveLength(0)
     expect(posts('commands')).toHaveLength(0)
@@ -724,7 +693,6 @@ describe('Hub commands', () => {
   it('slash commands go to the command route: an unreachable list shows Can\'t reach', async () => {
     answer('GET /api/commands', { status: 500 })
     await openLive()
-    // The read on signing in is quiet.
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
     await enter('/compact')
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
@@ -744,18 +712,15 @@ describe('Hub commands', () => {
     await input().setValue('a draft')
     await compactButton().trigger('click')
     await settle()
-    // On its way: the button cannot be pressed again.
     expect(compactButton().attributes('disabled')).toBeDefined()
     first.give({ status: 202, body: { queueId: 'p3' } })
     await settle()
     expect(posts('commands').map((c) => c.body)).toEqual(['{"name":"compact"}'])
     expect(posts('prompts')).toHaveLength(0)
-    // What was typed is left alone; the field to write in has the focus.
     expect(typed()).toBe('a draft')
     expect((document.activeElement as HTMLElement).dataset.test).toBe('chat-input')
     expect(compactButton().attributes('disabled')).toBeUndefined()
 
-    // Refused: the core's reason.
     await input().setValue('')
     await compactButton().trigger('click')
     await settle()
@@ -818,7 +783,6 @@ describe('Hub commands', () => {
       'user:first',
       'queued:Compact: keep x:Queued',
       'queued:/compact as text:Queued',
-      // A command the list does not have shows as typed.
       'queued:/review:Queued',
       'queued:Compact:Queued',
     ])
@@ -832,7 +796,6 @@ describe('Hub commands', () => {
     expect(rows[1]!.find('[data-test=cancel-queued]').exists()).toBe(false)
     expect(rows[2]!.find('[data-test=cancel-queued]').exists()).toBe(false)
 
-    // Cancelled: the row goes once the core says it was dropped.
     answer('DELETE /api/sessions/S1/queue/p3', { status: 204 })
     await cancels[0]!.trigger('click')
     await settle()
@@ -849,7 +812,6 @@ describe('Hub commands', () => {
       'queued:Compact:Queued',
     ])
 
-    // Started already: no error shown, the events tell.
     answer('DELETE /api/sessions/S1/queue/p6', error(404, 'NOT_QUEUED', 'Not queued'))
     await wrapper.find('[data-test=cancel-queued]').trigger('click')
     await settle()
@@ -901,7 +863,6 @@ describe('/plugins', () => {
     await openLive()
     await type(text)
     expect(isOpen()).toBe(false)
-    // Nor the list of earlier conversations.
     expect(byTest('earlier-menu').exists()).toBe(false)
     expect(calls.some((c) => c.path.includes('/existing-sessions'))).toBe(false)
     saveDraft('local/S1', text)
@@ -1006,7 +967,6 @@ describe('/resume', () => {
     added: false,
   })
   const found = (...sessions: unknown[]) => ({ status: 200, body: { sessions } })
-  // As the core gives them: S1 is the one shown, S2 on the list under another name.
   const FOUND = found(
     row('x1', 'Login page'),
     row('agent-S1', 'This one'),
@@ -1045,7 +1005,6 @@ describe('/resume', () => {
     await input().trigger('keydown', { key })
     await settle()
   }
-  /** What picking a conversation not on the list yet asks for; it goes on being resumed. */
   function added(id = 'S9', agentSessionId = 'x1') {
     answer(IMPORT, { status: 201, body: sessionOf(id, { agentSessionId }) })
     answer(`POST /api/sessions/${id}/resume`, 'pending')
@@ -1067,7 +1026,6 @@ describe('/resume', () => {
     expect(byTest('slash-menu').exists()).toBe(false)
     expect(reads()).toHaveLength(1)
 
-    // Closed and opened again: read again.
     await type('')
     expect(menu().exists()).toBe(false)
     await type('/resume')
@@ -1133,7 +1091,6 @@ describe('/resume', () => {
     expect(byTest('earlier-status').text()).toBe(says)
     expect(byTest('earlier-status').attributes('role') === 'alert').toBe(isError)
     expect(options()).toHaveLength(0)
-    // Nothing to pick: Enter does nothing either.
     await press('Enter')
     expect(posts()).toEqual([])
     expect(typed()).toBe(text)
@@ -1253,7 +1210,6 @@ describe('/resume', () => {
     await type('/resume')
     await router.push('/sessions/S2')
     await settle()
-    // Its own draft opens its own list.
     expect(reads()).toHaveLength(2)
     slow.give(FOUND)
     await settle()

@@ -1,14 +1,4 @@
-//! `cargo xtask check-e2e-imports`: every Playwright spec takes `test` from `./helpers`.
-//!
-//! `cargo xtask e2e` gives each Playwright worker a core of its own, and only the helpers' `test`
-//! points `baseURL` at it. A spec in `web/e2e/` (`*.spec.ts`, not recursive) fails when an
-//! `import` statement from `@playwright/test` (not `import type`) gets the value `test`: a named
-//! `test` without a `type` prefix (also `test as x`, and `default as x`), a default import (the
-//! module's default export is `test`), or a namespace import (`x.test` gets around the rule).
-//! `expect` and types may still come from `@playwright/test`.
-//!
-//! Only statements whose `import` keyword starts a line are read, so comments and type
-//! expressions like `import('@playwright/test').Browser` are not; a statement may span lines.
+//! The default export of `@playwright/test` is `test`.
 
 use std::path::Path;
 
@@ -16,7 +6,6 @@ use crate::repo_root;
 
 const MODULE: &str = "@playwright/test";
 
-/// The problems of one spec; `file` is its file name in `web/e2e/`.
 pub fn check(file: &str, text: &str) -> Vec<String> {
     let mut problems = Vec::new();
     let mut offset = 0;
@@ -45,9 +34,6 @@ pub fn check(file: &str, text: &str) -> Vec<String> {
     problems
 }
 
-/// The clause (between `import` and `from`, comments removed) and the module of the statement
-/// that `text` (what follows the `import` keyword) holds; `None` for a side-effect import or one
-/// that does not end in a module.
 fn statement(text: &str) -> Option<(String, String)> {
     let quote_at = text.find(['\'', '"'])?;
     let quote = text[quote_at..].chars().next()?;
@@ -76,7 +62,6 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
-/// Whether an import clause gets the value `test` from `@playwright/test`.
 fn gets_test(clause: &str) -> bool {
     if let Some(after) = clause.strip_prefix("type")
         && after.starts_with(|c: char| c.is_whitespace() || c == '{' || c == '*')
@@ -108,7 +93,6 @@ fn gets_test(clause: &str) -> bool {
     })
 }
 
-/// Checks every `*.spec.ts` in `dir` (not its subfolders).
 pub fn check_dir(dir: &Path) -> Result<Vec<String>, String> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("Cannot read {}: {e}", dir.display()))?

@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// Asks about the name conflicts of the paste jobs of the file lists' machines (PRD-38 I13): each job
-// that is `asking` is asked about once in this window, one job at a time whichever machine it is
-// on. Only while the panel shows: a job asking
-// meanwhile waits, and is asked about once the panel opens. Another window may answer first; the
-// question then goes away without calling the job off.
 import { computed, onBeforeUnmount, type Ref, shallowRef, watch } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../../api'
 import { askConflicts } from '../../files/conflicts'
@@ -22,7 +17,6 @@ const machines = computed(() =>
     : [],
 )
 
-// Each machine's shared list, taken outside the computed: the first take reads it from the core.
 const sources = shallowRef<{ machine: MachineId; list: Ref<Job[]> }[]>([])
 watch(
   () => machines.value.join('\u0000'),
@@ -37,7 +31,6 @@ const waiting = computed(() =>
   ),
 )
 
-/** The jobs asked about in this window, by machine and id. */
 const asked = new Set<string>()
 let asking: { machine: MachineId; key: string; stop: AbortController } | null = null
 let unmounted = false
@@ -72,8 +65,6 @@ async function ask(m: MachineId, job: Job) {
     if (answers === null) await cancelJob(m, job.id)
     else await answerJob(m, job.id, answers)
   } catch (e) {
-    // A job that stopped asking or is gone says nothing: its list was read again, which shows
-    // what became of it.
     const behind =
       e instanceof ApiError && (e.code === 'JOB_NOT_FOUND' || e.code === 'JOB_NOT_ASKING')
     if (!behind && (e instanceof ApiError || e instanceof Unreachable)) {
@@ -85,7 +76,6 @@ async function ask(m: MachineId, job: Job) {
         action: job.op === 'move' ? 'Moved' : 'Copied',
         items: [{ name: baseName(m, job.dest), error }],
       })
-      // Asked again once its list, read anew, says it still waits for answers.
       await refreshJobs(m)
       asked.delete(key)
     }
@@ -98,7 +88,6 @@ function check() {
   if (asking) {
     const { machine, key, stop } = asking
     if (!sources.value.some((s) => s.machine === machine)) {
-      // Not shown any more: asked again once it is.
       asked.delete(key)
       stop.abort()
     } else if (!waiting.value.some((w) => keyOf(w.machine, w.job.id) === key)) stop.abort()

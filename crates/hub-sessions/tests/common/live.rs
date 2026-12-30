@@ -1,7 +1,3 @@
-//! Live sessions over HTTP: a core whose agents all run on the script driver
-//! (`Hooks::session_script`) and its call log, and the helpers of
-//! `hub_sessions::testing::live`.
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -13,10 +9,6 @@ use serde_json::{Value, json};
 
 use super::TestCore;
 
-/// A core with a password, a signed-in `~/.claude` (an empty `.credentials.json`), a
-/// signed-out `~/.claude-off`, a `claude` CLI, a `work` folder, and the script driver reading
-/// `script.json` (holding [`live`] with no rules). `configure` may change the core before it
-/// is served again with the script.
 pub fn core_with(configure: impl FnOnce(&mut TestCore)) -> TestCore {
     let mut c = super::start();
     c.set_password(PASSWORD);
@@ -45,13 +37,11 @@ pub fn log_path(c: &TestCore) -> PathBuf {
     c.dir.path().join("script.log")
 }
 
-/// Writes the script, with `log` pointing at [`log_path`].
 pub fn write_script(c: &TestCore, mut script: Value) {
     script["log"] = json!(log_path(c));
     fs::write(script_path(c), script.to_string()).unwrap();
 }
 
-/// The calls the script driver logged, in order.
 pub fn calls(c: &TestCore) -> Vec<Value> {
     fs::read_to_string(log_path(c))
         .unwrap_or_default()
@@ -60,7 +50,6 @@ pub fn calls(c: &TestCore) -> Vec<Value> {
         .collect()
 }
 
-/// The names of the calls the script driver logged, in order.
 pub fn call_names(c: &TestCore) -> Vec<String> {
     calls(c)
         .iter()
@@ -76,12 +65,10 @@ pub fn work_text(c: &TestCore) -> String {
     work(c).display().to_string()
 }
 
-/// Adds a Claude Code agent; `dir: None` is `~/.claude`. Returns its id.
 pub fn add_agent(c: &TestCore, dir: Option<&str>, name: &str) -> String {
     shared::add_agent(c, "claude", dir, name)
 }
 
-/// Starts a session in the work folder; returns it.
 pub fn create(c: &TestCore, agent_id: &str, text: &str) -> Value {
     let body = create_body(agent_id, &work_text(c), text);
     let r = send(c, "POST", "/api/sessions", Some(&body));

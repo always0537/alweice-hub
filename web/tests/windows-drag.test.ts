@@ -1,6 +1,3 @@
-// Tabs dragged between Hub windows and out of them (PRD-42), in the whole app: what the window a tab
-// is dragged from does, and what one it is dragged into does. That a real mouse carries it from one
-// window to another is the browser's part.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { groupRecords, putRecord } from '../src/windows/records'
 import { oneEmptyPart } from '../src/workspace/parts'
@@ -31,7 +28,6 @@ const S2 = conversation('S2')
 const S3 = conversation('S3')
 const TYPE = `application/x-alweice-tab.${G}`
 
-/** Where the window is on the screens, the browser's own bars with it. */
 const FRAME = { screenX: 100, screenY: 50, outerWidth: 1200, outerHeight: 900 }
 const SCREEN = { availLeft: 0, availTop: 0, width: 2560, height: 1440, isExtended: true }
 beforeEach(async () => {
@@ -120,18 +116,15 @@ describe('no new window opens (V20)', () => {
   })
 })
 
-/** What a tab `key` of window `from` carries. */
 function carry(data: unknown = { from: OTHER, key: 'k' }, type = TYPE) {
   carried = new Carried()
   carried.setData(type, typeof data === 'string' ? data : JSON.stringify(data))
 }
 const area = (id: string) => all('part-area', boxOf(id))[0]!
-/** The middle of the bottom edge of part `id`. */
 function bottomEdge(id: string) {
   const { left, width, bottom } = area(id).getBoundingClientRect()
   return { clientX: left + width / 2, clientY: bottom - 5 }
 }
-/** The other window sends S4 for what was asked last. */
 const give = () =>
   say('pack', {
     to: 'main',
@@ -248,7 +241,6 @@ describe('another screen (V24)', () => {
     Reflect.deleteProperty(navigator, 'permissions')
   })
   const permission = { state: 'prompt' }
-  /** The page is loaded in a browser that says `state` when asked; `null`: it does not know that. */
   async function loadWith(state: string | null, id = 'main') {
     wrapper.unmount()
     stopWindow()
@@ -258,7 +250,6 @@ describe('another screen (V24)', () => {
     await openApp(id)
     expect(query).toHaveBeenCalledExactlyOnceWith({ name: 'window-management' })
   }
-  /** Another window of the group is at `x`. */
   const placeOther = (x: number, more: object = {}) =>
     putRecord(OTHER, {
       v: 1,

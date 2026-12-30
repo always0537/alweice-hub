@@ -1,4 +1,3 @@
-// The entries of a conversation and the request cards, mounted on their own.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { Item, Request, ToolItem, ToolKind } from '../src/api'
@@ -47,7 +46,6 @@ const card = (tool: ToolItem, live = true) =>
 const item = (it: Item, live = true, streaming = false) =>
   track(mount(ConversationItem, { props: { item: it, live, streaming }, attachTo: document.body }))
 
-/** The icon a card shows. */
 const iconOf = (w: VueWrapper) => w.get('button svg').attributes('data-icon')
 
 const row = (w: VueWrapper) => w.get('button')
@@ -86,7 +84,6 @@ describe('tool cards', () => {
       expect(w.find('[data-test=tool-target]').exists(), kind).toBe(false)
     }
 
-    // An older item: its title, a bolt, and nothing to open even with an output.
     w = card(toolOf({ kind: null, target: null, title: 'Read <b>a</b>', output: 'x' }))
     expect(iconOf(w)).toBe('bolt')
     expect(w.get('[data-test=tool-title]').text()).toBe('Read <b>a</b>')
@@ -95,7 +92,6 @@ describe('tool cards', () => {
     await row(w).trigger('click')
     expect(w.find('[data-test=tool-body]').exists()).toBe(false)
 
-    // Without the new fields at all (an older core): the same.
     w = card({ type: 'tool', title: 'Search', ok: true } as ToolItem)
     expect(iconOf(w)).toBe('bolt')
     expect(w.get('[data-test=tool-title]').text()).toBe('Search')
@@ -121,12 +117,10 @@ describe('tool cards', () => {
     expect(row(w).attributes('aria-expanded')).toBe('true')
     expect(w.get('[data-test=tool-body] pre').text()).toBe('no such file')
 
-    // Failing while on screen opens it too.
     w = card(toolOf({ ok: null, kind: 'execute', target: 'ls' }))
     await w.setProps({ tool: toolOf({ ok: false, kind: 'execute', target: 'ls', output: 'boom' }) })
     expect(row(w).attributes('aria-expanded')).toBe('true')
 
-    // In an ended conversation a call without a result is not running, nor failed.
     w = card(toolOf({ ok: null }), false)
     expect(tool().attributes('data-state')).toBe('done')
     expect(w.find('.mark-working').exists()).toBe(false)
@@ -140,7 +134,6 @@ describe('tool cards', () => {
     const stat = w.get('[data-test=tool-diffstat]')
     expect(stat.findAll('span').map((s) => s.text())).toEqual(['+1', '−1'])
     expect(stat.attributes('aria-label')).toBe('1 lines added, 1 removed')
-    // Closed until opened.
     expect(row(w).attributes('aria-expanded')).toBe('false')
     expect(w.find('[data-test=tool-body]').exists()).toBe(false)
     await row(w).trigger('click')
@@ -159,7 +152,6 @@ describe('tool cards', () => {
     await row(w).trigger('click')
     expect(w.find('[data-test=tool-body]').exists()).toBe(false)
 
-    // A new file: all added.
     w = card(toolOf({ kind: 'write', diff: { path: 'n.rs', oldText: null, newText: 'a\nb\n' } }))
     expect(w.get('[data-test=tool-diffstat]').text()).toBe('+2')
     expect(w.get('[data-test=tool-diffstat]').attributes('aria-label')).toBe(
@@ -168,7 +160,6 @@ describe('tool cards', () => {
     await row(w).trigger('click')
     expect(w.findAll('[data-row]').map((r) => r.attributes('data-row'))).toEqual(['add', 'add'])
 
-    // A failed edit did not happen: its output, no diff and no counts.
     w = card(toolOf({ ok: false, diff, output: 'old_string not found' }))
     expect(w.find('[data-test=tool-diffstat]').exists()).toBe(false)
     expect(w.find('[data-row]').exists()).toBe(false)
@@ -190,24 +181,20 @@ describe('tool cards', () => {
     await flushPromises()
     expect(writeText).toHaveBeenCalledWith('test result: ok')
 
-    // A read's output opens too.
     w = card(toolOf({ kind: 'read', target: 'a.rs', output: 'fn main() {}' }))
     await row(w).trigger('click')
     expect(w.get('[data-test=tool-body] pre').text()).toBe('fn main() {}')
 
-    // No output and no diff: the input.
     const input = '{\n  "command": "ls"\n}'
     w = card(toolOf({ kind: 'execute', target: 'ls', input }))
     await row(w).trigger('click')
     expect(w.get('[data-test=tool-body] pre').element.textContent).toBe(input)
 
-    // Nothing at all: nothing to open.
     w = card(toolOf({ kind: 'execute', target: 'ls' }))
     expect(row(w).attributes('aria-expanded')).toBeUndefined()
     await row(w).trigger('click')
     expect(w.find('[data-test=tool-body]').exists()).toBe(false)
 
-    // Colors taken out, HTML as text, cut short said so.
     w = card(
       toolOf({
         kind: 'execute',
@@ -322,10 +309,8 @@ describe('request cards', () => {
     await flushPromises()
     expect(posts('r1')).toHaveLength(1)
     expect(JSON.parse(posts('r1')[0]!.body!)).toEqual({ optionId: 'allow' })
-    // Answered elsewhere first: no error.
     expect(w.find('[data-test=request-error]').exists()).toBe(false)
 
-    // A plan: Markdown that keeps HTML as text, in a box that scrolls; another error shows.
     answer('POST /api/sessions/S1/requests/r2', error(400, 'BAD_ANSWER', 'Not an option.'))
     w = requestCard(
       requestOf({

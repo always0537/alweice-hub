@@ -1,5 +1,3 @@
-// The Open file button of a changed file's row and of a tool card that reads or writes one file
-// (PRD-37 C7): its place kept until the file is found to exist, beside the row's own button.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { Item, Session, ToolDiff, ToolItem } from '../src/api'
@@ -71,7 +69,6 @@ const view = (items: Item[], session: Partial<Session> = {}) => ({
   },
 })
 
-/** Signed in with S1 (ended unless `session` says otherwise) open, the events connected. */
 async function openS1(items: Item[], session: Partial<Session> = { state: 'ended' }) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -102,7 +99,6 @@ const box = {
 }
 const remote = (path: string) => `/api/machines/m1/api${path}`
 
-/** Signed in with machine m1 (`machine` over it), whose S1 (running, in `/r`) is open. */
 async function openRemote(items: Item[], machine: Record<string, unknown> = {}) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/machines', {
@@ -175,7 +171,6 @@ describe('changed files (V12)', () => {
           'group-focus-within/file:opacity-100',
         ]),
       )
-      // Beside the row's own button, not inside it.
       expect(btn.element.closest('[data-test=changed-file-toggle]')).toBeNull()
     }
     expect(stats()).toHaveLength(0)
@@ -257,7 +252,6 @@ describe('tool cards (V13)', () => {
       }),
       a(),
     ])
-    // Folded away: nothing on screen to check.
     expect(cards().some((c) => c.text().includes('src/r.ts'))).toBe(false)
     intersectAll()
     await settle()
@@ -358,7 +352,6 @@ describe('tool cards (V13)', () => {
     intersectAll()
     await settle()
     expect(stats()).toHaveLength(1)
-    // The card draws again with its result: still not asked again while it stays on screen.
     event(8, 'tool_result', { toolCallId: 't1', ok: true, output: 'x' })
     await settle()
     intersectAll()

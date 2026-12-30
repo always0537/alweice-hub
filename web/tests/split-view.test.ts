@@ -1,6 +1,3 @@
-// The main area split into parts, in the whole app (PRD-42): where each part is drawn, its own tab
-// bar, which part is the current one, the narrow screen, the focus as a part goes, and the lines
-// between the parts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventsState } from '../src/events'
 import { resetDrafts } from '../src/files/edit/drafts'
@@ -65,7 +62,6 @@ const currentIn = (id: string) =>
   tabsOf(id)
     .filter((b) => b.getAttribute('aria-current') === 'page')
     .map((b) => b.dataset.key)
-/** Where the page draws each part. */
 const drawn = () => Object.fromEntries(boxes().map((id) => [id, placeOf(boxOf(id!))]))
 
 describe('the least width of the main area (V2)', () => {
@@ -85,7 +81,6 @@ describe('the least width of the main area (V2)', () => {
     const cols = () =>
       wrapper.get('[data-test=sidebar]').element.parentElement!.style.getPropertyValue('--rail-cols')
     expect(cols()).toBe('280px minmax(0,1fr)')
-    // 720 px are left: enough for two, not for three.
     moveTab(tabKey(S2), { part: 'a1', side: 'right' })
     await settle()
     expect(cols()).toBe('280px minmax(0,1fr)')
@@ -112,7 +107,6 @@ describe('the parts on the page (V4)', () => {
     await resizeMain(900, 500)
     expect(drawn()).toEqual(places())
     expect(drawn().a3).toEqual({ x: 450, y: 250, width: 450, height: 250 })
-    // Smaller than what they need: all of them shrink, and none goes.
     await resizeMain(320, 200)
     expect(drawn()).toEqual(places())
     expect(drawn().a2).toEqual({ x: 160, y: 0, width: 160, height: 100 })
@@ -127,7 +121,6 @@ describe('the parts on the page (V4)', () => {
 })
 
 describe('the parts nothing happened to (V5)', () => {
-  /** Every element put in or taken out of the page while `change` is made, but for `made`. */
   async function movedBy(kept: Element[], change: () => void) {
     const seen: Node[] = []
     const watcher = new MutationObserver((records) => {
@@ -150,7 +143,6 @@ describe('the parts nothing happened to (V5)', () => {
     const [one, two] = ['a1', 'a2'].map(boxOf) as [HTMLElement, HTMLElement]
     const kept = [one, two, ...frames]
 
-    // A third part, on the left of both; then one between them.
     expect(await movedBy(kept, () => moveTab(tabKey(S3), { part: 'a1', side: 'left' }))).toEqual([])
     const third = currentPart.value
     expect(boxes()).toEqual(['a1', 'a2', third])
@@ -163,7 +155,6 @@ describe('the parts nothing happened to (V5)', () => {
 
     expect(await movedBy(kept, () => void closeTab(tabKey(S3)))).toEqual([])
     expect(boxes()).toEqual(['a1', 'a2', fourth])
-    // The first of them goes: the rest stays.
     expect(await movedBy([two, frames[1]!], () => void closeTab(tabKey(S1)))).toEqual([])
     expect(boxes()).toEqual(['a2', fourth])
     expect(boxOf('a2')).toBe(two)
@@ -207,7 +198,6 @@ describe('the tab bar of a part (V6)', () => {
     expect(boxes()).toEqual(['a1'])
     expect(boxOf('a1').style.width).toBe('')
     expect(path()).toBe('/sessions/S1')
-    // The only part stays, empty.
     await click(closerOf(S1))
     expect(boxes()).toEqual(['a1'])
     expect(has('tab')).toBe(false)
@@ -249,7 +239,6 @@ describe('the current part (V7, V8)', () => {
     expect(path()).toBe('/sessions/S2')
     expect(replace).toHaveBeenCalledTimes(1)
     expect(push).not.toHaveBeenCalled()
-    // What was pressed is still there for the click.
     expect(target.isConnected).toBe(true)
 
     contentOf('a1').focus()
@@ -269,7 +258,6 @@ describe('the current part (V7, V8)', () => {
       expect(currentPart.value).toBe('a2')
       expect(path()).toBe('/sessions/S1')
       press('pointerup')
-      // With touch the click comes later.
       await vi.advanceTimersByTimeAsync(200)
       await settle()
       expect(path()).toBe('/sessions/S1')
@@ -301,7 +289,7 @@ describe('the current part (V7, V8)', () => {
       const frameIn = (id: string) => {
         const frame = document.createElement('iframe')
         contentOf(id).append(frame)
-        // The browser tells the page around it nothing but the window's `blur`.
+        // Of the focus in an iframe the page around it hears only the window's `blur`.
         const quiet = (e: Event) => e.stopImmediatePropagation()
         frame.addEventListener('focusin', quiet)
         return frame
@@ -318,7 +306,6 @@ describe('the current part (V7, V8)', () => {
       three.focus()
       vi.advanceTimersByTime(500)
       expect(currentPart.value).toBe('a3')
-      // Another part made current meanwhile stays so.
       usePart('a1')
       vi.advanceTimersByTime(500)
       expect(currentPart.value).toBe('a1')
@@ -460,7 +447,6 @@ describe('the focus as a part goes (V11)', () => {
     await settle()
     expect(boxes()).toEqual(['a1'])
     expect(document.activeElement).toBe(elsewhere)
-    // In the part that stays.
     openSession('local', 'S2')
     moveTab(tabKey(S2), { part: 'a1', side: 'right' })
     await settle()
@@ -529,7 +515,6 @@ describe('the line between two parts (V12)', () => {
     expect(widths()).toEqual([430, 370, 400])
     await pointer(line, 'pointermove', 900)
     expect(widths()).toEqual([480, 320, 400])
-    // The pointer has to come back to the line before the line follows again.
     await pointer(line, 'pointermove', 590)
     expect(widths()).toEqual([480, 320, 400])
     await pointer(line, 'pointermove', 100)
@@ -603,7 +588,6 @@ describe('the Hub cannot be reached (V21)', () => {
     expect(boxes()).toEqual(['a1', 'a2'])
     expect(has('reconnecting')).toBe(false)
 
-    // Not on the page: it says nothing to anybody.
     await windowWide(700)
     expect(has('unreachable')).toBe(true)
     await windowWide(1024)

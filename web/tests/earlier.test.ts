@@ -1,5 +1,3 @@
-// Going back to an earlier conversation from another one (`/resume`, PRD-48): what is asked of the
-// core, in what order, and which tabs are open after.
 import { describe, expect, it, vi } from 'vitest'
 import type { ItemsView, MachineView, Session } from '../src/api'
 import { loadDraft, saveDraft } from '../src/draft'
@@ -45,7 +43,6 @@ const viewOf = (session: Session, over: Partial<ItemsView> = {}) => ({
   ...over,
 })
 
-/** Signed in, `current` running and shown with `view`, and `others` on the list. */
 async function shows(current: Session, view: Partial<ItemsView> = {}, ...others: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', ok({ sessions: [current, ...others], seq: 0, run: 'R' }))
@@ -83,7 +80,6 @@ describe('openEarlier', () => {
     })
     const done = openEarlier('local', EMPTY, 'old', clearInput)
     await settle()
-    // Nothing is cleared before it is on the list.
     expect(clearInput).not.toHaveBeenCalled()
     expect(loadDraft('local/S1')).toBe('/resume old')
 
@@ -102,7 +98,6 @@ describe('openEarlier', () => {
     resumed.give(ok(RUNNING))
     await settle()
     await vi.waitFor(() => expect(has('resumed-notice')).toBe(true))
-    // Removing the empty one is the core's.
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
   })
 
@@ -152,7 +147,6 @@ describe('openEarlier', () => {
   })
 
   it('on the list and ended: resumed and opened, not added', async () => {
-    // The same id in another agent's history is another conversation.
     const other = sessionOf('S8', { agentId: 'A2', agentSessionId: 'old' })
     await shows(EMPTY, {}, other, EARLIER)
     answer(RESUME, 'pending')
@@ -197,7 +191,6 @@ describe('openEarlier', () => {
       ['S9/resume', { replaces: 'S1' }],
     ])
     expect(shown()).toEqual(['S9'])
-    // As the first one has it.
     expect(resumeState('local', 'S9')).toEqual({ resuming: true, error: '' })
     first.give(ok(RUNNING))
     await settle()
@@ -219,7 +212,6 @@ describe('openEarlier', () => {
   it.each([
     ['SESSION_NOT_IN_FOLDER', error(404, 'SESSION_NOT_IN_FOLDER', 'Not there.')],
     ['LIST_FAILED', error(424, 'LIST_FAILED', 'boom')],
-    // Not on the list read again either.
     ['ALREADY_ADDED', error(409, 'ALREADY_ADDED', 'Already added.')],
   ])('refused with %s: thrown, and nothing changes', async (code, reply) => {
     await shows(EMPTY)

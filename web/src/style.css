@@ -1,8 +1,6 @@
 @import 'tailwindcss';
 
-/* A part of the main area narrower or wider than this lays itself out by its own width, whatever the
-   window's (PRD-42; PartContent.vue is the container). The same width as PART_WIDE_MIN in
-   src/workspace/layout.ts: change both. */
+/* The same as PART_WIDE_MIN in src/workspace/layout.ts. */
 @custom-variant part-narrow {
   @container part (width < 768px) {
     @slot;
@@ -14,12 +12,6 @@
   }
 }
 
-/* The V1 themes. New components use only the semantic colors below; waiting (amber) is
-   reserved for "needs you"; caution (the same amber) warns, as when the context usage
-   nears its limit. Themes only swap the raw variables. Tailwind's built-in palette
-   and shadows are off (see @theme). */
-
-/* ---------- Raw values, one set per theme ---------- */
 :root,
 [data-theme='monokai'] {
   color-scheme: dark;
@@ -161,14 +153,12 @@
   --scrollbar-thumb-hover: rgba(91, 101, 119, 0.42);
 }
 
-/* ---------- Tailwind tokens ---------- */
 @theme {
   --color-*: initial;
   --shadow-*: initial;
   --breakpoint-*: initial;
 
-  /* md: sidebar stays visible (one more than NARROW_MAX in src/workspace/layout.ts: change both);
-     lg: room for a right panel */
+  /* md: one more than NARROW_MAX in src/workspace/layout.ts. */
   --breakpoint-md: 768px;
   --breakpoint-lg: 1101px;
 
@@ -251,7 +241,6 @@
   --shadow-rail: var(--sh-rail);
 }
 
-/* ---------- Global ---------- */
 @layer base {
   html,
   body,
@@ -282,7 +271,6 @@
   }
 }
 
-/* ---------- Styles utilities can't express ---------- */
 @layer components {
   .scroll-thin::-webkit-scrollbar {
     width: 7px;
@@ -299,7 +287,6 @@
     background: var(--scrollbar-thumb-hover);
   }
 
-  /* Status marks: shape and color, so they read without color vision */
   .mark {
     display: inline-block;
     flex-shrink: 0;
@@ -317,14 +304,12 @@
     border-radius: 2px;
     transform: rotate(45deg);
   }
-  /* Background work between turns: the working color, dashed, still */
   .mark-background {
     border: 2px dashed var(--working);
   }
   .mark-idle {
     border: 2px solid var(--idle);
   }
-  /* A result not seen yet: a filled square when it failed, a filled dot when it is done */
   .mark-error,
   .mark-failed {
     background: var(--error);
@@ -346,7 +331,6 @@
     }
   }
 
-  /* Cursor after streaming text */
   .is-streaming .md > :last-child::after {
     content: '';
     display: inline-block;
@@ -363,7 +347,6 @@
     }
   }
 
-  /* Markdown: generated HTML, so only descendant selectors work */
   .md > :first-child {
     margin-top: 0;
   }
@@ -452,7 +435,6 @@
     border-radius: 4px;
     background: var(--code-inline-bg);
     color: var(--code-inline);
-    /* Wrapped lines each get a full box; otherwise a break looks like two unclosed spans */
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
     overflow-wrap: anywhere;
@@ -507,7 +489,6 @@
     line-height: 1.55;
   }
 
-  /* Markdown files: table alignment, details, code blocks */
   .md th[align='center'],
   .md td[align='center'] {
     text-align: center;
@@ -529,7 +510,6 @@
     border-radius: 8px;
   }
 
-  /* Copy button inside markdown (built as a string) */
   .md .copy-btn {
     display: inline-flex;
     align-items: center;
@@ -553,7 +533,6 @@
     height: 12px;
   }
 
-  /* File paths in answers that exist on the machine */
   .md code.path-link {
     cursor: pointer;
     text-underline-offset: 2px;
@@ -573,7 +552,6 @@
     }
   }
 
-  /* Syntax highlighting */
   .hljs-keyword,
   .hljs-built_in,
   .hljs-selector-tag {
@@ -607,7 +585,6 @@
   }
 }
 
-/* Find in the conversation: every match on the page, and the current one on top. */
 ::highlight(find-all) {
   background-color: var(--waiting-border);
 }

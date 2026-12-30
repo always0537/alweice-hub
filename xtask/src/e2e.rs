@@ -1,21 +1,3 @@
-//! `cargo xtask e2e [--workers N] [--all]`, when the changes affect it (`changes.rs`) or with
-//! `--all`: `dist --debug` with the test hooks, then N cores (1 when not
-//! given), one for each Playwright worker, then the Playwright tests in `web/e2e/` against them.
-//! Each core `i` has a folder of its own, `w<i>/` in a temporary folder: its data folder with a
-//! password of its own, a free port, a home folder and a PATH holding only a fake `claude`.
-//! Never touches the default data folder or port, or this machine's agent CLIs.
-//!
-//! For the session tests each fake home also has `.claude-e2e`, an account folder that counts as
-//! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
-//! working folder `work/`, and the core reads every agent's sessions from the script file
-//! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`) and their quota from
-//! `quota-script.json`. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
-//! whose element `i` is for the worker with `parallelIndex` `i`, with the core's `url` and
-//! `password`, and the paths of its `sessionScript` (the tests rewrite it), `quotaScript`,
-//! `workDir` and `home` (a test takes the signed-in account's `.credentials.json` away to see the
-//! agent as not signed in, then puts it back), its data folder `dataDir` (the remote-machine
-//! test gives the core its own SSH key there), and `servicesPort`, the port of `Fake`.
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -46,19 +28,15 @@ impl Drop for Core {
     }
 }
 
-/// The folder each run's temporary folder is made in: `<target>/e2e`.
 fn e2e_root() -> PathBuf {
     dist::target_dir().join("e2e")
 }
 
-/// Playwright's JSON report (`web/playwright.config.ts` writes it): `target/e2e-report.json`
-/// under the repo root, like vitest's report, whatever `CARGO_TARGET_DIR` says.
 fn report_path() -> PathBuf {
     repo_root().join("target").join("e2e-report.json")
 }
 
-/// Git stops looking for a repo at [`e2e_root`]: the target folder is inside this repo's
-/// checkout, and the tests' plain folders must not count as part of it.
+/// Git stops looking for a repo here: the target folder is inside this repo's checkout.
 const GIT_CEILING: &str = "GIT_CEILING_DIRECTORIES";
 
 fn hub(data: &Path) -> Command {
@@ -98,25 +76,15 @@ fn set_password(data: &Path, password: &str) -> bool {
     wrote && child.wait().is_ok_and(|s| s.success())
 }
 
-/// The folders and files `fake_machine` prepares.
 struct FakeMachine {
     home: PathBuf,
     bin: PathBuf,
-    /// The session script the core reads (`HUB_TEST_SESSION_SCRIPT`).
     script: PathBuf,
-    /// The quota script the core reads instead of the agents' real quota
-    /// (`HUB_TEST_QUOTA_SCRIPT`).
     quota_script: PathBuf,
-    /// An empty folder the session tests use as their working folder.
     work: PathBuf,
     services: PathBuf,
 }
 
-/// A home folder with an empty `.claude` and a signed-in `.claude-e2e`, a folder holding only
-/// a fake `claude` that prints a version, an empty working folder, an empty session script and
-/// an empty quota script, and a service at `services_port`: the core sees these instead of this
-/// machine's, so real CLIs, histories and accounts never show up, and no quota or service is read
-/// over the network.
 fn fake_machine(root: &Path, services_port: u16) -> std::io::Result<FakeMachine> {
     let home = root.join("home");
     let bin = root.join("bin");
@@ -176,9 +144,6 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts the core on a free port, with the fake machine's home folder, PATH, session script,
-/// quota script and service, and uploads slowed down (through the test hooks), and returns it with
-/// its address.
 fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     let web_dir = dist::profile_dir(true).join(WEB_DIR_NAME);
     let mut child = hub(data)
@@ -189,8 +154,6 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
         .env("HUB_TEST_SESSION_SCRIPT", &machine.script)
         .env("HUB_TEST_QUOTA_SCRIPT", &machine.quota_script)
         .env("HUB_TEST_SERVICES", &machine.services)
-        // Uploads and pastes are the only things these two slow, so their progress can be seen
-        // moving: uploads to 4 MiB/s, pastes by 40 ms an item.
         .env("HUB_TEST_UPLOAD_THROTTLE", "4194304")
         .env("HUB_TEST_JOB_ITEM_DELAY_MS", "40")
         .stdout(Stdio::piped())
@@ -219,8 +182,6 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     }
 }
 
-/// The number of cores (and Playwright workers) the arguments after `e2e` ask for: none is 1,
-/// `--workers <N>` is N when N is an integer of 1 or more. Anything else is `None`.
 pub fn parse_args(args: &[String]) -> Option<usize> {
     match args {
         [] => Some(1),
@@ -231,8 +192,6 @@ pub fn parse_args(args: &[String]) -> Option<usize> {
     }
 }
 
-/// Starts `n` cores one after another with `start` (given the index). When one does not start,
-/// says which, drops (stops) the ones already started, starts no more, and answers its index.
 fn start_cores<C>(n: usize, mut start: impl FnMut(usize) -> Option<C>) -> Result<Vec<C>, usize> {
     let mut cores = Vec::with_capacity(n);
     for i in 0..n {
@@ -247,7 +206,6 @@ fn start_cores<C>(n: usize, mut start: impl FnMut(usize) -> Option<C>) -> Result
     Ok(cores)
 }
 
-/// What the tests of one Playwright worker need about its core.
 struct CoreInfo {
     url: String,
     password: String,
@@ -259,7 +217,6 @@ struct CoreInfo {
     services_port: u16,
 }
 
-/// `cores.json`: element `i` for the worker with `parallelIndex` `i`.
 fn cores_json(cores: &[CoreInfo]) -> String {
     let path = |p: &Path| serde_json::Value::String(p.to_string_lossy().into_owned());
     let array: Vec<_> = cores
@@ -280,7 +237,6 @@ fn cores_json(cores: &[CoreInfo]) -> String {
     serde_json::to_string_pretty(&array).unwrap_or_default()
 }
 
-/// `n` free ports, taken until the listeners are dropped.
 fn free_ports(n: usize) -> std::io::Result<(Vec<TcpListener>, Vec<u16>)> {
     let listeners = (0..n).map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)));
     let listeners = listeners.collect::<Result<Vec<_>, _>>()?;
@@ -289,7 +245,6 @@ fn free_ports(n: usize) -> std::io::Result<(Vec<TcpListener>, Vec<u16>)> {
     Ok((listeners, ports))
 }
 
-/// The data folder of core `i`'s folder `dir` set up with `password`, and its fake machine.
 fn prepare_worker(i: usize, dir: &Path, password: &str, port: u16) -> Option<FakeMachine> {
     if !set_password(&dir.join("data"), password) {
         eprintln!("password set failed for w{i}");
@@ -304,7 +259,6 @@ fn e2e_not_affected_line(reasons: &str) -> String {
     format!("e2e: not affected ({reasons})")
 }
 
-/// `cargo xtask e2e` with `workers` cores, one for each Playwright worker; `all` is `--all`.
 pub fn run(workers: usize, all: bool) -> bool {
     let selection = changes::read(&repo_root(), all);
     if !selection.e2e {
@@ -329,11 +283,8 @@ pub fn run(workers: usize, all: bool) -> bool {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    // Under the build's target folder rather than the system temp folder: on GitHub's Windows
-    // runners the system temp folder is on C:, which Defender's signature update keeps busy for
-    // the first minutes of a job, and every database write of the core then waits on it; the
-    // target folder is on D: with the build. The process id and the time keep two runs at once
-    // apart.
+    // Not the system temp folder: on GitHub's Windows runners it is on C:, which Defender's
+    // signature update keeps busy for the first minutes of a job; the target folder is on D:.
     let root = e2e_root();
     let temp = TempDir(root.join(format!("alweice-e2e-{}-{stamp}", std::process::id())));
     let dirs: Vec<PathBuf> = (0..workers).map(|i| temp.0.join(format!("w{i}"))).collect();
@@ -341,7 +292,6 @@ pub fn run(workers: usize, all: bool) -> bool {
         .map(|i| format!("e2e-{stamp:x}-w{i}"))
         .collect();
 
-    // Held until every core has a port of its own, so that none gets one of these.
     let (held, ports) = match free_ports(workers) {
         Ok(ports) => ports,
         Err(e) => {
@@ -387,7 +337,6 @@ pub fn run(workers: usize, all: bool) -> bool {
     }
     let urls: Vec<&str> = infos.iter().map(|c| c.url.as_str()).collect();
     println!("==> playwright test against {}", urls.join(", "));
-    // A report left by an earlier run must not be read as this run's.
     let report = report_path();
     let _ = std::fs::remove_file(&report);
     let ok = status_ok(
@@ -397,8 +346,6 @@ pub fn run(workers: usize, all: bool) -> bool {
             .env(GIT_CEILING, &root)
             .current_dir(&web),
     );
-    // The report, passed or not, before the cores stop; it never changes the result. The only
-    // place the report's environment is read.
     let env = e2e_report::Env::read();
     let summary = e2e_report::summary_path();
     e2e_report::show(&report, ok, &env, summary.as_deref());
@@ -458,7 +405,6 @@ mod tests {
         );
     }
 
-    /// A stand-in core that counts its drops.
     struct Counted<'a>(&'a Cell<usize>);
 
     impl Drop for Counted<'_> {

@@ -10,7 +10,6 @@ struct Setup {
     bin: PathBuf,
 }
 
-/// A fake home with the given start files (name, contents), and a data folder.
 fn setup(files: &[(&str, &str)]) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -87,7 +86,6 @@ fn adding_twice_adds_once() {
 #[test]
 fn removing_deletes_only_the_marked_line_and_env() {
     let s = setup(&[(".profile", "a\nb\n"), (".bashrc", "c"), (".zshenv", "z\n")]);
-    // Another data folder's line is another line, and stays.
     let other = s.data.with_file_name("other");
     add(&other.join("bin"), &other, &s.home).unwrap();
     add(&s.bin, &s.data, &s.home).unwrap();
@@ -107,11 +105,9 @@ fn removing_deletes_only_the_marked_line_and_env() {
     );
     assert!(!env_file(&s.data).exists());
     assert!(!contains(&s.bin, &s.data, &s.home));
-    // Again, with nothing left to remove: fine.
     remove(&s.data, &s.home).unwrap();
 }
 
-/// Linux paths (on Windows `join` would add a `\`).
 #[cfg(unix)]
 #[test]
 fn the_line_and_env_quote_the_path() {

@@ -1,6 +1,3 @@
-//! `POST /mcp`, the agents' MCP endpoint, with the tools of the whole core and next to its web app.
-//! The other tests of it are in hub-sessions.
-
 mod common;
 
 use common::{JSON, TestCore};
@@ -48,13 +45,11 @@ fn mcp_answers_what_claude_and_agy_send() {
             };
             assert_eq!(r.status, 200, "{method}: {}", r.body);
             let answer = r.json();
-            // The id comes back with its own type, string or number.
             assert_eq!(&answer["id"], id, "{method}");
             match method {
                 "server/discover" => assert_eq!(answer["error"]["code"], -32601),
                 "initialize" => assert_eq!(answer["result"], initialize_result("2025-11-25")),
                 "tools/list" => {
-                    // The tools themselves are checked in their own tests (`tests/pictures_cross.rs`).
                     let tools = answer["result"]["tools"].as_array().unwrap();
                     let names: Vec<&str> =
                         tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -87,7 +82,6 @@ fn mcp_methods_and_guard() {
     );
     assert_eq!(r.status, 421);
 
-    // No Origin check: a page has no key.
     let r = core.req(
         "POST",
         "/mcp",
@@ -100,7 +94,6 @@ fn mcp_methods_and_guard() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
 
-    // No Content-Type check: the body is always read as JSON.
     let r = core.req("POST", "/mcp", &[("Authorization", &auth)], Some(ping));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["result"], json!({}));

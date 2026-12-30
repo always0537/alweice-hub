@@ -1,8 +1,3 @@
-//! Adding a machine (PRD-33 C9): `POST /api/machines/probe` and `POST /api/machines`. The tests
-//! that need a machine run against the sshd container (`common::machines`; needs
-//! `HUB_TEST_SSHD_IMAGE`), those that put a hub on it on Linux only. A job is followed on the
-//! event socket (`machine.add`) until it ends, never for a fixed time.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -23,10 +18,8 @@ use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-/// The longest a job may take: deploying (300 s) and connecting (60 s).
 const JOB_WITHIN: Duration = Duration::from_secs(360);
 
-/// A core with a password and an empty ssh config of its own.
 fn core() -> TestCore {
     let mut c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -38,8 +31,6 @@ fn core() -> TestCore {
     c
 }
 
-/// Gives the rig's core the container's client key as its own, a password, and `ssh_config`;
-/// restarts it and signs in. The cookie.
 fn ready(r: &mut Rig, ssh_config: &str) -> String {
     r.sshd.put_hub_key(&r.c.data_dir());
     std::fs::write(r.c.dir.path().join("ssh_config"), ssh_config).unwrap();
@@ -52,7 +43,6 @@ fn probe_body(target: &str) -> String {
     json!({ "target": target }).to_string()
 }
 
-/// `POST /api/machines/probe` for `target`, which must answer 200; its body.
 fn probe(c: &TestCore, cookie: &str, target: &str) -> Value {
     let r = browser(
         c,
@@ -65,7 +55,6 @@ fn probe(c: &TestCore, cookie: &str, target: &str) -> Value {
     r.json()
 }
 
-/// `Host dev-box` going to the container as `keyuser`.
 fn dev_box_config(sshd: &Sshd) -> String {
     format!(
         "Host dev-box\n  HostName 127.0.0.1\n  Port {}\n  User keyuser\n",
@@ -81,7 +70,6 @@ fn add_body(probe: &str, name: &str, password: Option<&str>) -> String {
     body.to_string()
 }
 
-/// `POST /api/machines`, which must answer 202; the job's id.
 fn start(c: &TestCore, cookie: &str, probe: &str, name: &str, password: Option<&str>) -> String {
     let body = add_body(probe, name, password);
     let r = browser(c, cookie, "POST", "/api/machines", Some(&body));
@@ -91,7 +79,6 @@ fn start(c: &TestCore, cookie: &str, probe: &str, name: &str, password: Option<&
     job
 }
 
-/// An event socket that gets only what comes from now on.
 fn watch(c: &TestCore) -> Socket {
     let mut socket =
         try_connect(c, "since=999999999999", &[("Authorization", &c.bearer())]).unwrap();
@@ -99,8 +86,6 @@ fn watch(c: &TestCore) -> Socket {
     socket
 }
 
-/// The `machine.add` events of `job` and every `machine.added`, read until `until` holds for
-/// one of them (which is the last); read timeouts in between are waited out up to `within`.
 fn read_job(
     socket: &mut Socket,
     job: &str,
@@ -139,12 +124,10 @@ fn ended(event: &Value) -> bool {
     event["type"] == "machine.add" && event["data"]["status"] != "running"
 }
 
-/// The job's events up to its end.
 fn until_end(socket: &mut Socket, job: &str) -> Vec<Value> {
     read_job(socket, job, JOB_WITHIN, ended)
 }
 
-/// The job's events up to `step` running (it must get there).
 fn until_step(socket: &mut Socket, job: &str, step: &str) -> Vec<Value> {
     let events = read_job(socket, job, JOB_WITHIN, |e| {
         ended(e) || e["data"]["step"] == step
@@ -154,7 +137,6 @@ fn until_step(socket: &mut Socket, job: &str, step: &str) -> Vec<Value> {
     events
 }
 
-/// The `data` of the job's last event, which must be `failed` with `code`.
 fn assert_failed(events: &[Value], code: &str) -> Value {
     let last = &events.last().unwrap()["data"];
     assert_eq!(last["status"], "failed", "{events:?}");
@@ -168,7 +150,6 @@ fn rows(c: &TestCore) -> i64 {
         .unwrap()
 }
 
-/// The lines of the hub's `known_hosts` (none when there is no file).
 fn host_key_lines(c: &TestCore) -> Vec<String> {
     std::fs::read_to_string(c.data_dir().join("ssh").join("known_hosts"))
         .unwrap_or_default()
@@ -178,7 +159,6 @@ fn host_key_lines(c: &TestCore) -> Vec<String> {
         .collect()
 }
 
-/// The hash of every file under this user's `~/.ssh`.
 fn own_ssh_files() -> BTreeMap<PathBuf, u64> {
     let home = hub_platform::native().home_dir().unwrap();
     files_under(&home.join(".ssh"))
@@ -191,7 +171,6 @@ fn own_ssh_files() -> BTreeMap<PathBuf, u64> {
         .collect()
 }
 
-/// No file under the core's folder (the database, the log, the ssh files) holds `secret`.
 fn nowhere_on_disk(c: &TestCore, secret: &str) {
     for file in files_under(c.dir.path()) {
         let bytes = std::fs::read(&file).unwrap_or_default();
@@ -203,7 +182,6 @@ fn nowhere_on_disk(c: &TestCore, secret: &str) {
     }
 }
 
-/// The key part (type and base64) of the hub's public key.
 fn hub_public_key(c: &TestCore) -> String {
     let text = std::fs::read_to_string(c.data_dir().join("ssh").join("id_ed25519.pub")).unwrap();
     text.split_whitespace()
@@ -225,8 +203,6 @@ fn sh_ok(sshd: &Sshd, a: Account, script: &str) -> String {
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
-
-// ---- probing ----
 
 #[test]
 fn probing_shows_the_host_key_and_whether_the_keys_work() {
@@ -262,7 +238,6 @@ fn probing_shows_the_host_key_and_whether_the_keys_work() {
     let password_only = probe(&r.c, &cookie, &r.sshd.target(Account::Password));
     assert_eq!(password_only["keyWorks"], false);
     assert_eq!(password_only["resolved"]["user"], "pwuser");
-    // Probing trusts nothing.
     assert!(host_key_lines(&r.c).is_empty());
 }
 
@@ -347,8 +322,6 @@ fn the_writes_take_a_browser() {
     }
 }
 
-// ---- starting a job ----
-
 #[test]
 fn a_probe_nobody_made_is_probe_expired() {
     let c = core();
@@ -395,14 +368,11 @@ fn a_probe_older_than_ten_minutes_is_probe_expired() {
     let cookie = ready(&mut r, "");
     let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
     r.c.clock.advance(601);
-    // A browser idle that long is locked.
     let cookie = sign_in(&r.c);
     let body = add_body(probed["probe"].as_str().unwrap(), "box", None);
     let resp = browser(&r.c, &cookie, "POST", "/api/machines", Some(&body));
     assert_eq!((resp.status, resp.code()), (404, "PROBE_EXPIRED".into()));
 }
-
-// ---- connect and system ----
 
 #[test]
 fn keys_that_do_not_work_need_the_password_then_a_wrong_one_is_auth_failed() {
@@ -425,7 +395,6 @@ fn keys_that_do_not_work_need_the_password_then_a_wrong_one_is_auth_failed() {
     assert_eq!(rows(&r.c), 0);
     assert!(host_key_lines(&r.c).is_empty(), "the pin is gone");
 
-    // The probe is still good.
     let wrong = "not-the-password";
     let job = start(&r.c, &cookie, probe_id, "box", Some(wrong));
     let events = until_end(&mut socket, &job);
@@ -438,7 +407,6 @@ fn keys_that_do_not_work_need_the_password_then_a_wrong_one_is_auth_failed() {
     assert_eq!(rows(&r.c), 0);
     assert!(host_key_lines(&r.c).is_empty());
 
-    // Used up now.
     let body = add_body(probe_id, "box", None);
     let resp = browser(&r.c, &cookie, "POST", "/api/machines", Some(&body));
     assert_eq!(resp.code(), "PROBE_EXPIRED");
@@ -448,14 +416,11 @@ fn keys_that_do_not_work_need_the_password_then_a_wrong_one_is_auth_failed() {
 
 #[test]
 fn the_password_puts_the_hubs_key_there_and_keeps_the_others() {
-    // Installs for pwuser where a Linux hub is at hand; elsewhere the install has nowhere to
-    // download from and fails, after the key was put there.
     let release = Release::start();
     let Some(mut r) = rig(false) else {
         return;
     };
     let before = own_ssh_files();
-    // The hub makes a key of its own for this account.
     std::fs::write(r.c.dir.path().join("ssh_config"), "").unwrap();
     if let Some(release) = &release {
         r.c.hooks_mut().install_base = Some(release.base.clone());
@@ -491,7 +456,6 @@ fn the_password_puts_the_hubs_key_there_and_keeps_the_others() {
         return;
     }
     let id = done(&events);
-    // From now on the key logs in.
     r.c.restart();
     r.wait_state(&id, MachineState::Connected, CONNECT_WITHIN);
     nowhere_on_disk(&r.c, PASSWORD);
@@ -549,17 +513,12 @@ fn a_machine_gone_quiet_after_the_probe_is_timeout() {
     assert!(host_key_lines(&r.c).is_empty());
 }
 
-// ---- install ----
-
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LINUX_ASSETS: [&str; 2] = [
     "alweice-hub-x86_64-unknown-linux-musl",
     "alweice-hub-aarch64-unknown-linux-musl",
 ];
 
-/// A fake Release the container installs from: this build's Linux `alweice-hub` under the
-/// release's Linux asset names, their `SHA256SUMS`, and `install.sh` rendered to download from
-/// it, at `<base>/install.sh` as on the Pages site.
 struct Release {
     server: FakeRelease,
     base: String,
@@ -567,7 +526,6 @@ struct Release {
 }
 
 impl Release {
-    /// `None` (said why) without a Linux `alweice-hub` for the container.
     fn start() -> Option<Release> {
         let Some(exe) = Sshd::linux_exe() else {
             eprintln!("skipped: no Linux alweice-hub for the container");
@@ -592,7 +550,6 @@ impl Release {
         })
     }
 
-    /// Every download of the executable fails its checksum.
     fn break_checksum(&self) {
         let sums: String = LINUX_ASSETS
             .iter()
@@ -601,7 +558,6 @@ impl Release {
         self.server.put(VERSION, "SHA256SUMS", sums.as_bytes());
     }
 
-    /// Every download of the executable hangs.
     fn hang(&self) {
         for name in LINUX_ASSETS {
             self.server.hang(VERSION, name);
@@ -609,7 +565,6 @@ impl Release {
     }
 }
 
-/// A rig with no hub in the container, whose core installs from `release`; signed in.
 fn deploy_rig(release: &Release) -> Option<(Rig, String)> {
     let mut r = rig(false)?;
     r.c.hooks_mut().install_base = Some(release.base.clone());
@@ -617,7 +572,6 @@ fn deploy_rig(release: &Release) -> Option<(Rig, String)> {
     Some((r, cookie))
 }
 
-/// Whether anything of an install runs in the container: the script, or its pid file.
 fn installing(sshd: &Sshd) -> bool {
     // `[.]`: the pattern must not find the shell running pgrep.
     sshd.exec(Account::Key, "pgrep -f 'install[.]sh'")
@@ -629,7 +583,6 @@ fn installing(sshd: &Sshd) -> bool {
             .success()
 }
 
-/// The remote hub of `keyuser` runs: its `status --json` says so.
 fn remote_hub_runs(sshd: &Sshd) -> bool {
     let out = sshd.exec(
         Account::Key,
@@ -656,7 +609,6 @@ fn deploying_installs_the_hub_listening_on_this_machine_only() {
         None,
     );
     let mut events = until_step(&mut socket, &job, "hub");
-    // ssh said the install was over only once it was.
     assert!(!installing(&r.sshd));
     events.extend(until_end(&mut socket, &job));
     assert_eq!(
@@ -739,9 +691,6 @@ fn the_same_machine_is_added_once_at_a_time() {
     assert_failed(&until_end(&mut socket, &job), "CANCELLED");
 }
 
-// ---- hub and connect_hub ----
-
-/// The steps the job said it was running, in order.
 fn running_steps(events: &[Value]) -> Vec<&str> {
     events
         .iter()
@@ -750,7 +699,6 @@ fn running_steps(events: &[Value]) -> Vec<&str> {
         .collect()
 }
 
-/// The machine the job added: its last event is `done`, and `machine.added` came before it.
 fn done(events: &[Value]) -> String {
     let last = &events.last().unwrap()["data"];
     assert_eq!(last["status"], "done", "{events:?}");
@@ -769,7 +717,6 @@ fn done(events: &[Value]) -> String {
     id
 }
 
-/// `remote_hub_id`, `dedupe_key`, `os` and `target` of the machine's row.
 fn row(c: &TestCore, id: &str) -> (Option<String>, String, String, String) {
     c.db()
         .query_row(
@@ -780,8 +727,6 @@ fn row(c: &TestCore, id: &str) -> (Option<String>, String, String, String) {
         .unwrap()
 }
 
-/// Adds the container's account `a` (with `password` when given), which must be done; the
-/// machine's id.
 fn add_ok(r: &Rig, cookie: &str, target: &str, name: &str, password: Option<&str>) -> String {
     let probed = probe(&r.c, cookie, target);
     let mut socket = watch(&r.c);
@@ -798,7 +743,6 @@ fn add_ok(r: &Rig, cookie: &str, target: &str, name: &str, password: Option<&str
     id
 }
 
-/// What `GET /api/sessions` of `keyuser`'s remote hub answers, asked in the container.
 fn remote_sessions(sshd: &Sshd) -> Value {
     let status = sshd.hub_status(Account::Key);
     let port = status["port"].as_u64().unwrap();
@@ -833,7 +777,6 @@ fn a_hub_already_there_is_used_as_it_is_and_added_once() {
         None,
     );
     let events = until_end(&mut socket, &job);
-    // No install step at all when a hub is there.
     assert_eq!(
         running_steps(&events),
         ["connect", "system", "hub", "connect_hub"]
@@ -853,7 +796,6 @@ fn a_hub_already_there_is_used_as_it_is_and_added_once() {
     assert_eq!(r.sshd.hub_status(Account::Key)["pid"], before["pid"]);
     assert_eq!(host_key_lines(&r.c).len(), 1);
 
-    // The same hub through a config Host: refused once its id is read.
     let probed = probe(&r.c, &cookie, "dev-box");
     let job = start(
         &r.c,
@@ -904,11 +846,9 @@ fn this_hub_itself_is_refused() {
     );
     assert_eq!(rows(&r.c), 0);
     assert!(host_key_lines(&r.c).is_empty());
-    // A hub that was there before is left as it was.
     assert_eq!(r.sshd.hub_status(Account::Key)["pid"], remote["pid"]);
 }
 
-/// [`Sshd::install_hub`] with `--port auto`: another account's hub holds the default port.
 fn install_hub_auto(sshd: &Sshd, a: Account) {
     let exe = Sshd::linux_exe().unwrap();
     let copy = format!("/tmp/alweice-hub-{}", sshd.user(a));
@@ -991,8 +931,6 @@ fn a_hub_installed_by_a_job_that_fails_later_is_removed() {
     let Some((mut r, _)) = deploy_rig(&release) else {
         return;
     };
-    // The hub the job installs has an id nobody knows beforehand: it reads this one instead,
-    // which a machine on the list has.
     r.c.db()
         .execute(
             "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key,
@@ -1025,8 +963,6 @@ fn a_hub_installed_by_a_job_that_fails_later_is_removed() {
     assert!(host_key_lines(&r.c).is_empty());
     sh_ok(&r.sshd, Account::Key, "test ! -e ~/.alweice-hub");
 }
-
-// ---- cancelling and redeploying ----
 
 fn cancel(c: &TestCore, cookie: &str, job: &str) {
     let path = format!("/api/machines/jobs/{job}");
@@ -1087,7 +1023,6 @@ fn a_job_cancelled_at_once_leaves_nothing() {
     assert_eq!(failed["error"]["message"], "Cancelled.");
     assert_eq!(rows(&r.c), 0);
     assert!(host_key_lines(&r.c).is_empty());
-    // Gone: cancelling it again finds nothing.
     let path = format!("/api/machines/jobs/{job}");
     assert_eq!(browser(&r.c, &cookie, "DELETE", &path, None).status, 404);
 }
@@ -1111,7 +1046,6 @@ fn a_cancelled_install_is_ended_and_removed() {
         None,
     );
     until_step(&mut socket, &job, "install");
-    // The download hangs: the install is under way.
     let deadline = Instant::now() + Duration::from_secs(60);
     while !r.sshd.exec(Account::Key, "pgrep -x curl").status.success() {
         assert!(Instant::now() < deadline, "no download");
@@ -1146,7 +1080,6 @@ fn cancelling_leaves_a_hub_that_was_there_running() {
         None,
     );
     until_step(&mut socket, &job, "hub");
-    // The job's forward is open (its remote command waits): the job holds after the hubId.
     let deadline = Instant::now() + Duration::from_secs(60);
     while !r.remote_cat() {
         assert!(Instant::now() < deadline, "no forward");
@@ -1205,17 +1138,13 @@ fn redeploying_installs_the_missing_hub_and_connects() {
     assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
 }
 
-/// Makes the container stop answering, as a machine dropping off the network does. Elsewhere
-/// the container's network goes down; on Linux that is refused at once ("No route to host"),
-/// so there the core runs an `ssh` that, from [`Quiet::now`] on, does what ssh does when
-/// nothing answers: it waits out its `ConnectTimeout` (10 s) and says the connection timed out.
-/// `ssh -G` (reading the config) connects nowhere and runs as it is.
+/// With the container's network down, Linux refuses at once ("No route to host"), so there an
+/// `ssh` stands in that waits out its `ConnectTimeout` as ssh does when nothing answers.
 struct Quiet {
     flag: Option<PathBuf>,
 }
 
 impl Quiet {
-    /// Before the core's next restart.
     fn new(r: &mut Rig) -> Quiet {
         if hub_platform::host_os() != hub_platform::HostOs::Linux {
             return Quiet { flag: None };
@@ -1261,7 +1190,6 @@ fn a_data_folder_that_was_there_is_kept_when_a_job_fails_after_installing() {
     let Some(mut r) = rig(true) else {
         return;
     };
-    // Uninstalled without --purge: the data stays, the machine has no hub.
     sh_ok(
         &r.sshd,
         Account::Key,
@@ -1292,7 +1220,6 @@ fn a_data_folder_that_was_there_is_kept_when_a_job_fails_after_installing() {
     let events = until_end(&mut socket, &job);
     assert!(running_steps(&events).contains(&"install"), "{events:?}");
     assert_failed(&events, "DUPLICATE");
-    // The hub the job installed is gone again; the data it found is not.
     sh_ok(
         &r.sshd,
         Account::Key,
@@ -1301,8 +1228,6 @@ fn a_data_folder_that_was_there_is_kept_when_a_job_fails_after_installing() {
     assert!(!remote_hub_runs(&r.sshd));
 }
 
-/// PRD-59, over real SSH: a hub that is no official release is added offline, connects once the
-/// user chose its program, and needs no choice when its program is the official one.
 #[test]
 fn a_hub_that_is_no_official_release_is_added_offline() {
     let Some(mut r) = rig(true) else {
@@ -1338,11 +1263,9 @@ fn a_hub_that_is_no_official_release_is_added_offline() {
         view.warnings.iter().any(|w| w["kind"] == "unofficial")
     };
     assert!(connected(&r));
-    // The choice is kept.
     r.c.restart();
     assert!(connected(&r));
 
-    // Another account's program on the same port at another address is not the hub.
     let port = r.sshd.hub_status(Account::Key)["port"].as_u64().unwrap();
     let other = format!("/usr/sbin/sshd -o ListenAddress=$(hostname -i | cut -d' ' -f1):{port}");
     sh_ok(&r.sshd, Account::Root, &other);

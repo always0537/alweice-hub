@@ -2,7 +2,6 @@ use super::*;
 
 const INSTALL: &str = "install it with: cargo install cargo-hakari --locked --version 0.9.39";
 
-/// Lines `cargo tree` printed, with other paths.
 const TREE: &str = "\
 hub-cli v0.18.0 (F:\\my repo\\crates\\hub-cli) 
 hub-platform v0.18.0 (F:\\my repo\\crates\\hub-platform) process

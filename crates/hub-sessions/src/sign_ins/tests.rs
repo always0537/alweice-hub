@@ -1,6 +1,3 @@
-//! The rules of the sign-in service, with a fake kind whose sign-ins the test plays: no CLI
-//! runs, and the time is Tokio's paused one.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,7 +12,6 @@ use super::*;
 
 const URL: &str = "https://example.com/authorize?state=1";
 
-/// The CLI's side of one sign-in of [`FakeKind`].
 struct Played {
     io: SignInIo,
     end: oneshot::Sender<Result<(), SignInError>>,
@@ -34,7 +30,6 @@ impl Played {
 struct FakeKind {
     started: mpsc::UnboundedSender<Played>,
     calls: AtomicUsize,
-    /// How often the kept sign-in state was to be forgotten.
     changed: AtomicUsize,
 }
 
@@ -104,7 +99,6 @@ struct Rig {
     sign_ins: SignIns,
     kind: &'static FakeKind,
     started: mpsc::UnboundedReceiver<Played>,
-    /// The agent of each success told, with what the service showed at that moment.
     told: Arc<Mutex<Vec<(String, SignInState)>>>,
 }
 
@@ -156,7 +150,6 @@ impl Rig {
         self.sign_ins.start(account).unwrap()
     }
 
-    /// Starts one and gets it to `paste_code`.
     async fn waiting(&mut self, agent_id: &str) -> (String, Played) {
         let attempt = self.start(agent_id).attempt;
         let played = self.started.recv().await.unwrap();
@@ -171,7 +164,6 @@ impl Rig {
             .send_code(agent_id, attempt, "a-code".to_string())
     }
 
-    /// The agent's sign-in as the API shows it; `null` without one.
     fn shown(&self, agent_id: &str) -> Value {
         let views = self.sign_ins.list();
         let view = views.iter().find(|s| s.agent_id == agent_id);
@@ -186,8 +178,6 @@ impl Rig {
     }
 }
 
-/// Lets the sign-ins take everything sent so far: with the time paused, a sleep ends only once
-/// no task has anything left to do.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(1)).await;
 }
@@ -273,7 +263,6 @@ async fn two_starts_at_once_are_one() {
     settle().await;
     assert_eq!(rig.kind.calls.load(Ordering::SeqCst), 1);
 
-    // Another agent has one of its own.
     let other = rig.start("B");
     assert_ne!(other.attempt, first.attempt);
     settle().await;
@@ -342,7 +331,6 @@ async fn a_cancelled_one_stays_cancelled() {
     rig.sign_ins.cancel("A", "another");
     assert_eq!(rig.shown("A")["state"], "paste_code");
 
-    // It succeeds in the same moment: whichever comes first is what happened.
     rig.sign_ins.cancel("A", &attempt);
     let _ = played.end.send(Ok(()));
     settle().await;

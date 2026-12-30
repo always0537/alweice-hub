@@ -1,6 +1,3 @@
-//! A core whose agents send each other messages (PRD-57): its sessions, what each agent was given
-//! to read, and the tools as an agent calls them.
-
 use serde_json::{Value, json};
 
 use super::live::{
@@ -12,14 +9,12 @@ use super::{JSON, Resp, TestCore, sign_in};
 
 const LONG_TURN: u64 = 1_000_000;
 
-/// A core on the script driver, with a signed-in browser and an agent.
 pub struct Hub {
     pub c: TestCore,
     pub cookie: String,
     pub agent: String,
 }
 
-/// A prompt with `long` in it starts a turn that does not end; any other ends at once.
 pub fn hub() -> Hub {
     hub_with(|_| {})
 }
@@ -34,8 +29,6 @@ pub fn hub_with(configure: impl FnOnce(&mut TestCore)) -> Hub {
 }
 
 impl Hub {
-    /// Writes the script: `start` and `rest` as of [`live`], every new session with an id of its
-    /// own, and a history for the sessions of `resumable`.
     pub fn script(&self, mut start: Value, mut rest: Value, resumable: &[&Value]) {
         start["agentSessionId"] = Value::Null;
         if rest.get("prompts").is_none() {
@@ -56,12 +49,10 @@ impl Hub {
         browser(&self.c, &self.cookie, method, path, Some(body))
     }
 
-    /// Starts a session of the Hub's own.
     pub fn start(&self, text: &str) -> Value {
         self.start_in(&self.agent, &work_text(&self.c), text)
     }
 
-    /// The same with another agent, or in another folder.
     pub fn start_in(&self, agent: &str, cwd: &str, text: &str) -> Value {
         let body = create_body(agent, cwd, text);
         let r = self.page("POST", "/api/sessions", &body);
@@ -86,12 +77,10 @@ impl Hub {
         });
     }
 
-    /// Waits until a turn runs, or none.
     pub fn turn(&self, session: &Value, runs: bool) {
         wait_until("the turn", || self.listed(session)["turnRunning"] == runs);
     }
 
-    /// The calls that gave the session's agent something to read: the call and its text.
     pub fn given(&self, session: &Value) -> Vec<(String, String)> {
         calls(&self.c)
             .iter()
@@ -108,12 +97,10 @@ impl Hub {
         call_names(&self.c).iter().filter(|c| *c == "start").count()
     }
 
-    /// Starts a session with the token; it and its launch.
     pub fn start_launched(&self) -> (Value, String) {
         self.start_given(None)
     }
 
-    /// The same, naming the list of the services' tools it gets.
     pub fn start_given(&self, list: Option<&str>) -> (Value, String) {
         let bearer = self.c.bearer();
         let mut headers = vec![("Authorization", bearer.as_str()), JSON];
@@ -125,7 +112,6 @@ impl Hub {
         (r.json(), launch)
     }
 
-    /// The key the session's agent was started with last.
     pub fn key(&self, session: &Value) -> String {
         let guide = format!("{}.md", id(session));
         let calls = calls(&self.c);
@@ -157,7 +143,6 @@ impl Hub {
         r.json()["result"].take()
     }
 
-    /// Calls a tool as the session's agent; its text, and whether it is an error.
     pub fn tool(&self, session: &Value, name: &str, args: Value) -> Result<String, String> {
         let params = json!({"name": name, "arguments": args});
         let result = self.mcp(session, "tools/call", params);
@@ -179,13 +164,11 @@ pub fn id(session: &Value) -> &str {
     session["id"].as_str().unwrap()
 }
 
-/// The launch an answer gives.
 pub fn launch_of(r: &Resp) -> Option<String> {
     let (_, launch) = r.header("x-alweice-launch")?.split_once(':')?;
     Some(launch.to_string())
 }
 
-/// The status and error code of an answer.
 pub fn code(r: &Resp) -> (u16, String) {
     (r.status, r.code())
 }

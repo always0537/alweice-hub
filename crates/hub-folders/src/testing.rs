@@ -1,5 +1,3 @@
-//! What the tests of this crate and of those that use it share.
-
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -8,13 +6,11 @@ use hub_base::store::Migration;
 
 use crate::probe::CLEARED_VARS;
 
-/// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
     [hub_base::store::MIGRATIONS, crate::MIGRATIONS].concat()
 }
 
-/// A link at `at` to `target`. Where this Windows user may not make one, a folder gets a
-/// junction, which needs no right; for a file it is `false`, and says so.
+/// A Windows junction needs no right, unlike a symbolic link, but cannot lead to a file.
 pub fn link(target: &Path, at: &Path) -> bool {
     fs::create_dir_all(at.parent().unwrap()).unwrap();
     match hub_platform::make_link(&target.to_string_lossy(), at) {
@@ -36,14 +32,11 @@ pub fn link(target: &Path, at: &Path) -> bool {
     }
 }
 
-/// The machine's git (CI has one).
 pub fn git() -> PathBuf {
     hub_platform::find_executable("git", std::env::var_os("PATH").as_deref())
         .unwrap_or_else(|| panic!("git is not on PATH"))
 }
 
-/// Runs git with `args` (no repo settings of the machine's needed) and returns its first line
-/// of output; fails the test when git fails.
 pub fn sh(args: &[&str]) -> String {
     let mut cmd = std::process::Command::new(git());
     cmd.args(args);
@@ -68,12 +61,10 @@ fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-/// `git init -b main <dir>`.
 pub fn init(dir: &Path) {
     sh(&["init", "-q", "-b", "main", s(dir)]);
 }
 
-/// An empty commit in `dir`.
 pub fn commit(dir: &Path) {
     sh(&[
         "-C",
@@ -93,13 +84,11 @@ pub fn commit(dir: &Path) {
     ]);
 }
 
-/// A repo with one commit at `dir`.
 pub fn repo(dir: &Path) {
     init(dir);
     commit(dir);
 }
 
-/// `git -C <main> worktree add <path> -b <branch>`.
 pub fn worktree(main: &Path, path: &Path, branch: &str) {
     sh(&[
         "-C",

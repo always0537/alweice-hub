@@ -1,5 +1,3 @@
-// What the main window says when the browser did not let it open the detached windows again (PRD-42):
-// the words, where they are, and that nothing on the page moves by more than their height.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventsState } from '../src/events'
 import { me } from '../src/windows/me'
@@ -24,7 +22,6 @@ afterEach(() => {
   eventsState.reconnecting = false
 })
 
-/** The page of window `id`, loaded with a detached window for each of `tabs` still to open. */
 async function load(id: string, ...tabs: Tab[]) {
   await loadParts(id, ...tabs)
   await reopen()
@@ -93,7 +90,6 @@ describe('as the message comes and goes (V18)', () => {
   const tops = new WeakMap<Element, number>()
   const undo: (() => void)[] = []
 
-  /** Conversations `LONG` px long, in parts as high as the message leaves them. */
   beforeEach(() => {
     const proto = HTMLElement.prototype
     const define = (name: string, own: PropertyDescriptor) => {

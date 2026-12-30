@@ -10,8 +10,6 @@ fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-/// `probe` with the machine's git, asked again when it took too long: on a busy machine it can
-/// miss the limit, which `probe_gives_up_after_5_seconds` tests with a fake one.
 async fn probe_git(cwd: &Path) -> Probe {
     let git = git();
     for _ in 0..4 {
@@ -30,7 +28,6 @@ async fn repo_probe(cwd: &Path) -> RepoProbe {
     }
 }
 
-/// A repo `r` with a commit, its folder `web`, and its worktree `wt` on `feat-x`.
 fn main_and_worktree(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let (r, wt) = (tmp.join("r"), tmp.join("wt"));
     repo(&r);
@@ -98,7 +95,6 @@ async fn bare_submodule_and_nested() {
     let (r, web, _) = main_and_worktree(tmp.path());
     let main = repo_probe(&r).await;
 
-    // A bare clone and its worktree: absolute paths everywhere.
     let (x, bw) = (tmp.path().join("x.git"), tmp.path().join("bw"));
     sh(&["clone", "-q", "--bare", s(&r), s(&x)]);
     sh(&["-C", s(&x), "worktree", "add", "-q", s(&bw), "main"]);
@@ -108,7 +104,6 @@ async fn bare_submodule_and_nested() {
     assert_eq!(bare.branch.as_deref(), Some("main"));
     assert_ne!(bare.repo.key, main.repo.key);
 
-    // A submodule is a repo of its own.
     let source = tmp.path().join("source");
     repo(&source);
     sh(&[
@@ -128,7 +123,6 @@ async fn bare_submodule_and_nested() {
     assert_eq!(sub.subpath, None);
     assert_ne!(sub.repo.key, main.repo.key);
 
-    // A repo inside another's folder.
     let n = web.join("n");
     init(&n);
     let nested = repo_probe(&n).await;
@@ -153,7 +147,6 @@ async fn plain_and_unreadable() {
         Probe::Unreadable("git not found".into())
     );
 
-    // A worktree whose main checkout moved away.
     let (r, _, wt) = main_and_worktree(tmp.path());
     std::fs::rename(&r, tmp.path().join("r-moved")).unwrap();
     assert!(wt.join(".git").is_file());
@@ -166,12 +159,10 @@ async fn plain_and_unreadable() {
         other => panic!("{other:?}"),
     }
 
-    // An empty `.git` folder.
     let p = tmp.path().join("p");
     std::fs::create_dir_all(p.join(".git")).unwrap();
     assert!(matches!(probe_git(&p).await, Probe::Unreadable(_)));
 
-    // git refuses the repo: its first line of errors.
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     // Without PowerShell: on a busy machine it can take seconds to start.

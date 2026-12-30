@@ -1,6 +1,3 @@
-//! A fake remote hub: a small HTTP server in the core's runtime that notes every request it
-//! gets and answers as the test says, for the forwarding and relay tests.
-
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -44,7 +41,6 @@ impl Answer {
         }
     }
 
-    /// None at all: the connection ends once the request was read.
     pub fn cut_off() -> Answer {
         Answer {
             status: 0,
@@ -54,19 +50,16 @@ impl Answer {
     }
 }
 
-/// How the fake answers: the request, and how many requests to the same path came before it.
 pub type Respond = Arc<dyn Fn(&Seen, usize) -> Answer + Send + Sync>;
 
 pub struct FakeRemote {
     pub port: u16,
     pub token: String,
     seen: Arc<Mutex<Vec<Seen>>>,
-    /// One permit lets one held answer go.
     gate: Arc<Semaphore>,
 }
 
 impl FakeRemote {
-    /// Lets one held request have its answer ([`fake_remote_holding`]).
     pub fn let_one_go(&self) {
         self.gate.add_permits(1);
     }
@@ -75,19 +68,15 @@ impl FakeRemote {
         self.seen.lock().unwrap().clone()
     }
 
-    /// The requests so far to `path`.
     pub fn seen_at(&self, path: &str) -> Vec<Seen> {
         self.seen().into_iter().filter(|s| s.path == path).collect()
     }
 }
 
-/// Starts a fake remote in `c`'s runtime.
 pub fn fake_remote<C: MachinesCore>(c: &C, respond: Respond) -> FakeRemote {
     fake_remote_holding(c, |_| false, respond)
 }
 
-/// [`fake_remote`], where a request for which `held` is true is noted at once but answered only
-/// when the test lets it go ([`FakeRemote::let_one_go`]).
 pub fn fake_remote_holding<C: MachinesCore>(
     c: &C,
     held: fn(&Seen) -> bool,
@@ -128,7 +117,7 @@ pub fn fake_remote_holding<C: MachinesCore>(
             }
             let answer = respond(&seen, before);
             if answer.status == 0 {
-                // Ends the connection's task, and prints nothing.
+                // Unlike `panic!`, prints nothing.
                 std::panic::resume_unwind(Box::new("cut off"));
             }
             let mut resp = Response::new(Body::from(answer.body));
@@ -158,7 +147,6 @@ pub fn fake_remote_holding<C: MachinesCore>(
     }
 }
 
-/// A fake that answers every request `200 {}`.
 pub fn ok_remote<C: MachinesCore>(c: &C) -> FakeRemote {
     fake_remote(c, Arc::new(|_, _| Answer::json(200, "{}")))
 }

@@ -1,22 +1,4 @@
 <script setup lang="ts">
-// A file's tab (PRD-37 C6): reads the file's first piece to know what it is, then hands a text to
-// the editor (EditTab, PRD-40) and anything else to the viewer of its kind (files/viewers.ts). The
-// tab itself shows every state without content (loading, empty, cannot be read, the machine
-// offline or too old), and the notices above a content shown that may be out of date: the file
-// gone, the machine offline. Those notices sit outside the viewer, so the viewer is never mounted
-// again for them and keeps where it was scrolled to.
-//
-// Once a file has an `EditDoc` it is that one's to read, and the tab does not wait for a first
-// piece: words not saved show although the machine is offline or the file is gone. What the tab
-// goes by then is its watch alone, as `entry` is a new one after unlocking, or when the file came
-// back from its draft, and nothing was read into it. Notices about unsaved words take the place of
-// the tab's own. Only when the file turns out to be no text (`not-text`) is it the tab's again.
-//
-// The file is watched (files/watch.ts): a change of its time or size makes `version` go up and
-// the viewer reloads; the file gone and back, or a machine back online, reads the first piece
-// again. A forward that timed out (`MACHINE_UNREACHABLE` while the machine is still connected)
-// is not taken as the machine offline and is not tried again by itself: only Retry, or the
-// machine really going offline and coming back, reads again.
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { ApiError, type MachineId } from '../../api'
 import { filesSupport, readChunk } from '../../files/api'
@@ -43,25 +25,20 @@ const remoteVersion = computed(
 )
 
 const doc = computed(() => editOf(props.machine, props.path))
-/** The tab itself read what the file is. */
 const isRead = () => entry.status === 'ready' || entry.status === 'empty'
-/** What it is, as last read; an empty one goes by its name. */
 const kind = computed(() => {
   if (entry.status === 'empty') return viewerKindOf(props.path, 'text')
   return entry.status === 'ready' ? entry.kind : null
 })
 const isText = () => kind.value !== null && ['text', 'markdown', 'html'].includes(kind.value)
-/** The editor shows it. */
 const editing = computed(() => (doc.value ? doc.value.phase !== 'not-text' : isText()))
 
 const support = computed(() => filesSupport(props.machine))
 const offline = computed(() => {
   if (!editing.value) return isRead() && (support.value !== 'ok' || entry.watchOffline)
-  // Right after unlocking the machines are not read yet; of a Hub too old the editor says so.
   if (reachOf(props.machine) === 'unknown' || support.value === 'outdated') return false
   return support.value !== 'ok' || entry.watchOffline
 })
-/** What the editor tells about unsaved words says it all. */
 const told = computed(() => editing.value && !!doc.value?.notice)
 const stale = computed(() => offline.value && !told.value)
 const gone = computed(() => (editing.value || isRead()) && entry.gone && !told.value)
@@ -71,7 +48,6 @@ const staleText = computed(() =>
     : texts.filesOfflineStale(name.value),
 )
 
-/** Offline, or connected to a Hub whose API is not this one's. */
 function unavailable(): 'offline' | 'incompatible' {
   const m = machineOf(props.machine)
   return m?.state === 'connected' && m.compatible === false ? 'incompatible' : 'offline'
@@ -104,14 +80,12 @@ async function readFirst() {
     if (entry.status === 'ready' && entry.kind === kind) {
       entry.version++
     } else {
-      // Read for the first time, a place there already came with the tab from another window.
       if (entry.kind !== null) {
         entry.scroll = null
         entry.rendered = null
       }
       entry.kind = kind
       entry.text = null
-      // Only the text viewer starts from this piece; the others read the file themselves.
       keepFirst(entry, kind === 'text' ? chunk : null)
     }
     entry.status = 'ready'
@@ -145,14 +119,11 @@ function failed(e: unknown, had: boolean) {
   } else if (code === 'NOT_FOUND') {
     entry.status = 'outdated'
   } else if (had && (code === null || code === 'MACHINE_UNREACHABLE')) {
-    // A forward that timed out or a connection cut while reading: what is shown stays, and the
-    // next change the watch hears reads again.
   } else {
     entry.status = 'failed'
   }
 }
 
-/** Reads the file unless the machine cannot be asked; says why when it cannot. */
 function load() {
   const s = filesSupport(props.machine)
   if (s === 'outdated') entry.status = 'outdated'
@@ -162,7 +133,6 @@ function load() {
 
 function onChange(c: WatchChange) {
   if (c.type === 'offline') {
-    // Not known yet is told the same way.
     if (reachOf(props.machine) !== 'unknown') entry.watchOffline = true
     return
   }
@@ -172,7 +142,6 @@ function onChange(c: WatchChange) {
     if (entry.status === 'offline' || entry.status === 'failed') void readFirst()
     return
   }
-  // The watch only passes on a stat while the machine answers.
   entry.watchOffline = false
   const item = c.item
   if (item.kind === 'missing' || (item.kind === 'dir' && editing.value)) {
@@ -195,7 +164,6 @@ function onChange(c: WatchChange) {
     entry.gone = false
     if (!changed) return
     entry.version++
-    // Not taken yet, with the editor there: a viewer mounted later must not start from it.
     keepFirst(entry, null)
     return
   }
@@ -208,7 +176,6 @@ function onChange(c: WatchChange) {
     entry.gone = false
     void readFirst()
   } else if ((entry.status === 'empty' && size > 0) || (entry.status === 'ready' && size === 0)) {
-    // What it is may have changed with it.
     void readFirst()
   } else if (entry.status === 'ready' && changed) {
     entry.mtime = mtime
@@ -217,7 +184,6 @@ function onChange(c: WatchChange) {
   }
 }
 
-/** Reads what the file is now that it is no text: what was read before says it is one. */
 function readAsOther() {
   entry.status = 'loading'
   load()
@@ -230,21 +196,16 @@ watch(isOther, (other) => {
   if (other) readAsOther()
   else if (doc.value) void readFirst()
 })
-// The user settled what was told of the file: made again or not, only the disk says. The watch
-// would take a while to; a new one is told at once.
 watch(told, (now) => {
   if (now || !entry.gone) return
   entry.gone = false
   stopWatching()
   stopWatching = watchStat(props.machine, [props.path], onChange)
 })
-// What the last watch heard of the machine: a new one tells `offline` again when it still is,
-// and never `online` for a machine back while this tab was not shown.
 entry.watchOffline = false
 let stopWatching = watchStat(props.machine, [props.path], onChange)
 
 watch(support, (s, before) => {
-  // Nothing is watched on a Hub without file routes: once updated, it is.
   if (before === 'outdated' && s !== 'outdated') {
     stopWatching()
     stopWatching = watchStat(props.machine, [props.path], onChange)

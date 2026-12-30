@@ -1,6 +1,3 @@
-// Dragging rows from one file list to another (PRD-43): moved on the same machine, copied with Ctrl
-// or to another machine, refused where the two cannot send to each other, what a drop takes from
-// rows dragged in from another window, and what the pointer says meanwhile.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import { endDragging } from '../src/files/dragging'
@@ -50,7 +47,6 @@ afterEach(() => {
 const JOBS = 'POST /api/files/jobs'
 const PLAN = 'POST /api/transfers/plan'
 
-/** The main list at `/w/p` here, and one added at `path` of machine `m`; the added one's id. */
 async function two(path = '/w/q', m = 'local', over: Partial<MachineView> = {}) {
   signedIn([S1], [{ ...m1, features: ['files', 'files-manage', 'files-transfer'], ...over }])
   answer('GET /api/machines/m1/api/sessions', {
@@ -80,7 +76,6 @@ function drag(id: string, path: string) {
   return carried
 }
 
-/** Rows as another window's list carries them, or `raw` as it is. */
 function fromElsewhere(what: unknown, raw = false) {
   const carried = new Carried()
   carried.setData(DRAGGED, raw ? String(what) : JSON.stringify(what))
@@ -137,7 +132,6 @@ describe('where the two cannot send to each other (V11)', () => {
     expect(await dropOn(treeOf(MAIN), drag(id, '/r/r.txt'))).toBe(false)
     expect(sent(PLAN)).toEqual([])
     expect(noticeState.notice).toBe(null)
-    // Within its own list all the same.
     expect(await dropOn(rowIn(MAIN, '/w/p/docs'), drag(MAIN, '/w/p/a.txt'))).toBe(true)
   })
 })

@@ -1,8 +1,3 @@
-// The usage panel in the sidebar: where it sits, the title row that folds and opens it, which
-// agents it draws for the address, the logos, the windows and their bars, the short words, the
-// faded windows, the countdowns, the hovers and the account e-mails; with other machines
-// (PRD-34), their labels, the blocks merged, offline and incompatible machines, Current across
-// machines and which e-mails are asked. Heights and widths are e2e's: jsdom has no layout.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -18,7 +13,6 @@ import { answer, calls, error, lastSocket, sessionOf, useFakeCore } from './harn
 
 useFakeCore()
 
-// 2026-12-11T06:00:00Z
 const NOW = 1796968800
 
 const KEY = 'alweice-hub-usage-panel'
@@ -92,7 +86,6 @@ async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
 }
 
-/** The sidebar alone at `path`, with these sessions on the list and these quotas known. */
 async function mountSidebar(
   sessions: Session[] | null,
   quotas: AgentQuota[] = [],
@@ -113,7 +106,6 @@ async function mountSidebar(
   await settle()
 }
 
-/** Goes to `path` and lets the sidebar follow. */
 async function go(path: string) {
   await router.push(path)
   await settle()
@@ -139,23 +131,16 @@ const R1S = () => sessionOf('S9', { agentId: 'R1', agentName: 'remote' })
 const R2S = () => sessionOf('S8', { agentId: 'R2', agentName: 'far' })
 const ok = (body: unknown) => ({ status: 200, body })
 
-/** The fields of machine `x` a `machine.state` event carries. */
 const stateOf = (x: MachineView) => {
   const { name: _name, target: _target, os: _os, ...rest } = x
   return rest
 }
 
 let eventSeq = 100
-/** A `machine.*` event of the local core. */
 function machineEvent(type: string, data: object) {
   lastSocket().serverSend({ machine: 'local', seq: ++eventSeq, type, session: null, data })
 }
 
-/**
- * Signs in with these machines, each one's conversations, agents (this one's `AGENTS` unless
- * given) and quotas (none unless given) as said, connects the events and mounts the sidebar at
- * `path`.
- */
 async function mountWithMachines(
   machines: MachineView[],
   lists: Record<string, Session[]>,
@@ -181,7 +166,6 @@ async function mountWithMachines(
         incompatible: !m.compatible,
       }),
     )
-    // Kept by the core from when it could read them.
     answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: agents[m.id] ?? [] }))
     answer(
       `GET /api/machines/${m.id}/api/quotas`,
@@ -209,7 +193,6 @@ async function mountWithMachines(
   await settle()
 }
 
-/** The panel open from the start, as this browser left it. */
 const leftOpen = () => localStorage.setItem(KEY, '{"expanded":true}')
 
 const panel = () => w!.find('[data-test=usage-panel]')
@@ -270,13 +253,11 @@ describe('usage panel', () => {
     expect(drawnAgents()).toEqual([])
     w!.unmount()
 
-    // Left open: open as soon as it is drawn.
     leftOpen()
     await mountSidebar([S1()], [quotaOf('A1', CLAUDE)])
     expect(toggle().attributes('aria-expanded')).toBe('true')
     expect(drawnAgents()).toEqual(['A1'])
 
-    // The search does not take a row away.
     await w!.get('[data-test=search]').setValue('nothing like it')
     expect(w!.find('[data-test=no-matching]').exists()).toBe(true)
     expect(drawnAgents()).toEqual(['A1'])
@@ -342,7 +323,6 @@ describe('usage panel', () => {
     expect(logo.getAttribute('height')).toBe('13')
     expect(logo.querySelector('path')!.getAttribute('fill')).toBe(agentLogos.claude!.color)
 
-    // A kind with no brand mark: the terminal icon.
     const other = rowOf('A2').get('[data-test=usage-name]').element.previousElementSibling!
     expect(other.tagName.toLowerCase()).toBe('svg')
     expect(other.querySelector('path[fill]')).toBeNull()
@@ -367,7 +347,6 @@ describe('usage panel', () => {
     expect(row.findAll('[data-test=usage-group-label]')).toHaveLength(0)
     w!.unmount()
 
-    // Only 5h and 7d: two windows, no empty third.
     const two: Quota = {
       groups: [{ ...CLAUDE.groups[0]!, windows: CLAUDE.groups[0]!.windows.slice(0, 2) }],
     }
@@ -415,7 +394,6 @@ describe('usage panel', () => {
     expect(textsIn(row, 'usage-window-label')).toEqual(['5h', '7d', '5h', '7d'])
     expect(textsIn(row, 'usage-percent')).toEqual(['0%', '5%', '0%', '0%'])
     expect(textsIn(row, 'usage-reset').slice(2)).toEqual(['—', '—'])
-    // The windows follow their group's label, in the order they are in.
     const order = row
       .findAll('[data-test=usage-group-label], [data-test=usage-window]')
       .map((n) => (n.attributes('data-test') === 'usage-window' ? 'w' : n.text()))
@@ -461,7 +439,6 @@ describe('usage panel', () => {
       expect(short().attributes('data-tip'), text).toBe(tip)
       expect(short().classes()).toContain('text-rail-faint')
       expect(short().attributes('tabindex')).toBe('0')
-      // Under the name, in the agent's block.
       const children = [...rowOf('A1').element.children]
       const nameAt = children.findIndex((c) => c.querySelector('[data-test=usage-name]'))
       expect(children.indexOf(short().element)).toBeGreaterThan(nameAt)
@@ -548,10 +525,8 @@ describe('usage panel', () => {
     await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
     expect(windowOf('A1', '5h').attributes('data-tip')).toBe(formatClock(1796979600))
     expect(windowOf('A1', '7d').attributes('data-tip')).toBe(formatClock(1797109200))
-    // No reset: no hover.
     const third = rowOf('A2').findAll('[data-test=usage-window]').slice(2)
     expect(third.map((x) => x.attributes('data-tip'))).toEqual([undefined, undefined])
-    // Claude's kind first, then the other.
     expect(drawnAgents()).toEqual(['A1', 'A2'])
   })
 
@@ -563,14 +538,12 @@ describe('usage panel', () => {
     await nextTick()
     expect(w!.findAll('[data-test=usage-row]')).toHaveLength(1)
     expect(Object.keys(usageState.quotas.local!)).toEqual(['A1'])
-    // While the list loads, nothing is forgotten.
     sessionsState.sessions = null
     await nextTick()
     expect(Object.keys(usageState.quotas.local!)).toEqual(['A1'])
     expect(panel().exists()).toBe(false)
     w!.unmount()
 
-    // Folded, the agents not drawn keep their numbers.
     localStorage.removeItem(KEY)
     await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/')
     expect(drawnAgents()).toEqual([])
@@ -612,11 +585,9 @@ describe('usage panel e-mails', () => {
     expect(children.indexOf(email.element)).toBe(nameAt + 1)
     expect(firstWindow).toBeGreaterThan(nameAt + 1)
     expect(children[nameAt]!.contains(email.element)).toBe(false)
-    // A2 has no e-mail: no line.
     expect(emailOf('A2').exists()).toBe(false)
     w!.unmount()
 
-    // Markup in the e-mail is text.
     answer('GET /api/agents/A1/account', mail('<b>a</b>@example.com'))
     resetUsage()
     await mountSidebar([S1()], [], '/sessions/S1')
@@ -664,7 +635,6 @@ describe('usage panel e-mails', () => {
       }
       w!.unmount()
     }
-    // The last case did fade its windows.
     await mountSidebar([S1()], cases[3]![1], '/sessions/S1')
     expect(rowOf('A1').findAll('.opacity-45').length).toBeGreaterThan(0)
   })
@@ -687,7 +657,6 @@ describe('usage panel e-mails', () => {
       '/api/machines/a/api/agents/R1/account',
     ])
 
-    // Opening and folding again asks nothing more.
     for (let i = 0; i < 2; i++) {
       await toggle().trigger('click')
       await settle()
@@ -774,7 +743,6 @@ describe('usage panel of every machine (PRD-34)', () => {
     w!.findAll('[data-test=usage-row]').map(
       (r) => `${r.attributes('data-machine')}/${r.attributes('data-agent')}`,
     )
-  /** A session event of machine `m`. */
   function sessionEvent(m: string, type: string, s: Session) {
     lastSocket().serverSend({ machine: m, seq: ++eventSeq, type, session: s.id, data: s })
   }
@@ -852,7 +820,6 @@ describe('usage panel of every machine (PRD-34)', () => {
     const name = block.get('[data-test=usage-name]')
     expect(name.text()).toBe('work / remote')
     expect(name.attributes('data-tip')).toBe('work / remote')
-    // The labels on a line of their own, under the name's.
     expect(name.element.parentElement!.querySelector('[data-test=usage-machine]')).toBeNull()
     const labels = block.get('[data-test=usage-machines]')
     expect(machineLabels(labels)).toEqual(['This computer', 'dev-box'])
@@ -860,7 +827,6 @@ describe('usage panel of every machine (PRD-34)', () => {
     const nameAt = children.indexOf(name.element.parentElement!)
     expect(children.indexOf(labels.element)).toBe(nameAt + 1)
     expect(children.indexOf(block.get('[data-test=usage-email]').element)).toBe(nameAt + 2)
-    // a's numbers, read last.
     expect(textsIn(block, 'usage-group-label')).toEqual(['Gemini', 'Claude/GPT'])
     expect(block.get('[data-test=usage-email]').text()).toBe('x@e.com')
   })
@@ -910,7 +876,6 @@ describe('usage panel of every machine (PRD-34)', () => {
     await go('/sessions/S1')
     expect(currents()).toEqual(['local/X'])
 
-    // Folded: only the current block.
     await toggle().trigger('click')
     await go('/m/a/sessions/S7')
     expect(drawnBlocks()).toEqual(['a/X'])
@@ -931,7 +896,6 @@ describe('usage panel of every machine (PRD-34)', () => {
       { a: [R1_AGENT] },
       '/m/a/sessions/S9',
     )
-    // Folded: the merged block, for a's conversation.
     expect(drawnBlocks()).toEqual(['local/A1'])
     expect(w!.get('[data-test=usage-name]').text()).toBe('work / remote')
     await toggle().trigger('click')
@@ -1009,7 +973,6 @@ describe('usage panel of every machine (PRD-34)', () => {
       '/m/a/sessions/S9',
       { a: [quotaOf('R1', CLAUDE, { kind: 'unavailable', message: 'rate limited' })] },
     )
-    /** Every element of the panel whose own text or hover has the e-mail. */
     const showing = () =>
       [panel().element, ...panel().element.querySelectorAll('*')]
         .filter((el) => {
@@ -1022,7 +985,6 @@ describe('usage panel of every machine (PRD-34)', () => {
         .map((el) => el.getAttribute('data-test'))
     expect(showing()).toEqual(['usage-email'])
 
-    // The machine's quotas can't be read now.
     answer(
       'GET /api/machines/a/api/quotas',
       error(424, 'MACHINE_UNREACHABLE', 'Lost the connection to this machine.'),
@@ -1031,7 +993,6 @@ describe('usage panel of every machine (PRD-34)', () => {
     await settle()
     expect(showing()).toEqual(['usage-email'])
     expect(document.body.textContent).not.toContain('Lost the connection')
-    // Nor with no numbers at all.
     usageState.quotas = {
       ...usageState.quotas,
       a: { R1: quotaOf('R1', null, { kind: 'unavailable', message: 'rate limited' }) },
@@ -1046,7 +1007,6 @@ describe('usage panel of every machine (PRD-34)', () => {
     leftOpen()
     await mountWithMachines(
       [DEV_BOX],
-      // This machine's A1 is a claude agent; a's R1 is not, and a has an R1 here too.
       { local: [S1()], a: [R1S()] },
       { local: [...AGENTS, agentOf('R1', 'claude', 'mine')], a: [agentOf('R1', 'agy', 'remote')] },
     )

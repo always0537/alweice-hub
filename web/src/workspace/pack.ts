@@ -1,10 +1,3 @@
-// A tab with everything it shows, as plain data that can be sent to another window (PRD-42): where
-// it is scrolled to, what is unfolded, View or Edit, and of a file being edited the words not
-// saved and the undo history. What is typed in a conversation and not sent is in `localStorage`,
-// which the windows share.
-//
-// The tab goes out of this window first and is packed then: its views store how they look only as
-// they go. Whoever packed it says how it ended: `forget`, once the other window has it, or `keep`.
 import { markRaw, nextTick } from 'vue'
 import {
   type CachedConversation,
@@ -37,9 +30,7 @@ import {
 
 export type FilePlace = { line: number; offset: number } | null
 interface PackedFile {
-  /** Of the text; its lines count from 0. */
   scroll: FilePlace
-  /** Of a Markdown file laid out; its lines count from 1. */
   rendered: FilePlace
   lineShown: number | null
   encoding: string | null
@@ -55,28 +46,20 @@ export interface TabPack {
 
 export interface Packed {
   pack: TabPack
-  /** Puts the tab back where it was. Only the first of `keep` and `forget` counts. */
   keep(): void
-  /** The other window has the tab. */
   forget(): void
 }
 
 type FileOf = Tab & { kind: 'file' }
 
-/** How long the page may take to leave a conversation before it is packed as it looked last. */
 const LEAVE_MS = 1000
 
 const plain = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
 
-/** The tabs packed and not settled yet, as they are by now: a file may be renamed meanwhile. */
 const out = new Set<{ tab: Tab }>()
 const sameKey = (tab: Tab) => (tab.kind === 'file' ? pathKey(tab.machine, tab.path) : tabKey(tab))
 const isIn = (list: readonly Tab[], tab: Tab) => list.some((t) => sameKey(t) === sameKey(tab))
 
-/**
- * Takes the tab out of this window and packs it. `null`, with nothing changed, when it is not open,
- * or was packed before and that is not settled yet.
- */
 export async function packTab(key: string): Promise<Packed | null> {
   const tab = tabs.value.find((t) => tabKey(t) === key)
   if (!tab || isIn([...out].map((o) => o.tab), tab)) return null
@@ -109,7 +92,6 @@ export async function packTab(key: string): Promise<Packed | null> {
   return {
     pack,
     keep: once(() => {
-      // Signing out closed every tab, this one too.
       if (!session.signedIn) return
       parts.keep()
       if (layout.value !== after || isIn(tabs.value, mine.tab)) insertTab(mine.tab, null)
@@ -120,17 +102,14 @@ export async function packTab(key: string): Promise<Packed | null> {
 }
 
 interface Parts {
-  /** Settles once its view is gone. */
   gone: Promise<void>
   pack(): Partial<TabPack>
-  /** The file is at `path` by now. */
   moved(path: string): void
   keep(): void
   forget(): void
 }
 
 function conversationParts({ id, machine }: Tab & { kind: 'session' }): Parts {
-  // Closed, one that has ended may go from the cache.
   const entry: CachedConversation | null = peekConversation(id, machine)
   let timer: ReturnType<typeof setTimeout>
   const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, LEAVE_MS)))
@@ -146,7 +125,6 @@ function conversationParts({ id, machine }: Tab & { kind: 'session' }): Parts {
   }
 }
 
-/** Whether the tab of the file shows it laid out. */
 const isRendered = (tab: FileOf) =>
   viewerKindOf(tab.path, 'text') === 'markdown' && tab.mode !== 'edit'
 
@@ -163,7 +141,6 @@ function fileParts(tab: FileOf): Parts {
       const file: PackedFile = {
         scroll,
         rendered: place?.scroll ?? null,
-        // Each view has its own; the one of the view shown is what must not go to the line again.
         lineShown: (isRendered(tab) ? place?.lineShown : entry.lineShown) ?? null,
         encoding,
       }
@@ -174,7 +151,6 @@ function fileParts(tab: FileOf): Parts {
       held.moved(to)
     },
     keep() {
-      // Locking forgets what was read of every file.
       if (!lockState.locked) putBackEntry(entry)
       held.keep()
     },
@@ -185,7 +161,6 @@ function fileParts(tab: FileOf): Parts {
 const isNumbers = (x: unknown): x is number[] =>
   Array.isArray(x) && x.every((n) => typeof n === 'number')
 
-/** `x` as a place whose lines count from `first`. */
 function asPlace(x: unknown, first: number): FilePlace {
   const { line, offset } = fieldsOf(x) ?? {}
   if (!Number.isInteger(line) || (line as number) < first || !Number.isFinite(offset)) return null
@@ -216,10 +191,6 @@ function asUi(x: unknown): ConversationUi | null {
   }
 }
 
-/**
- * What another window sent, which may be of another version: `null` when it says no tab that can be
- * opened; of the rest, what cannot be read is left out.
- */
 function readPack(x: unknown): TabPack | null {
   const p = fieldsOf(x)
   const tab = asTab(p?.tab)
@@ -233,10 +204,6 @@ function readPack(x: unknown): TabPack | null {
   }
 }
 
-/**
- * Opens a tab packed by another window at `to` (`null`: in the current part), as it was there. One
- * that is open here already is gone to, and stays as it is. Does nothing with what is no packed tab.
- */
 export function unpackTab(sent: TabPack, to: Target | null): void {
   const pack = readPack(sent)
   if (pack === null) return
@@ -245,7 +212,6 @@ export function unpackTab(sent: TabPack, to: Target | null): void {
     if (tab.kind === 'file') unpackFile(tab, pack)
     else if (pack.conversation) rememberUi(tab.id, tab.machine, pack.conversation)
   }
-  // At once: what is kept of files without a tab is dropped with the next tick.
   insertTab(tab, to)
 }
 

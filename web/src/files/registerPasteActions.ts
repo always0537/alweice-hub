@@ -1,6 +1,3 @@
-// Cut, copy and paste in the files panel's tree (PRD-38 C6b), registered on the tree's extension
-// point; App imports it once. What was cut or copied on another machine is pasted as a transfer
-// between the two (PRD-39 S7).
 import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
@@ -32,12 +29,9 @@ import {
   type EntryRow,
   type RowContext,
 } from './treeActions'
-// Provides the question about a chat's working folder, also asked by S6a's Delete and Rename:
-// imported here so it is provided before any of them runs.
 import './workFolders'
 
 addPanelFooter('paste', 20, PasteProgress, 'area')
-// With the panel's bottom, which shows also while Recently deleted hides the tree.
 addPanelFooter('work-folders-ask', 95, WorkFoldersAsk, 'area')
 
 function keep(op: 'copy' | 'move', rows: EntryRow[], ctx: RowContext) {
@@ -45,10 +39,6 @@ function keep(op: 'copy' | 'move', rows: EntryRow[], ctx: RowContext) {
   clearSelection()
 }
 
-/**
- * Starts copying or moving `chosen` into `dest` on machine `m`, asking first about a chat's
- * working folder for a move; whether the job started. Why it did not is the notice's.
- */
 export async function sendItems(
   m: MachineId,
   op: 'copy' | 'move',
@@ -67,7 +57,6 @@ export async function sendItems(
   }
 }
 
-/** Says in the notice that `paths` of machine `m` were not copied or moved, and why. */
 function notifyFailed(m: MachineId, op: 'copy' | 'move', paths: string[], e: unknown) {
   let error: { code: string; message: string }
   if (e instanceof ApiError) error = { code: e.code, message: e.message }
@@ -80,10 +69,6 @@ function notifyFailed(m: MachineId, op: 'copy' | 'move', paths: string[], e: unk
   })
 }
 
-/**
- * Copies or moves `chosen` of machine `from` into `dest` on machine `to`, the transfer asking
- * first all it needs; whether it started. Why it did not is the notice's, or the page's top.
- */
 async function sendAcross(
   op: 'copy' | 'move',
   from: MachineId,
@@ -99,10 +84,6 @@ async function sendAcross(
   }
 }
 
-/**
- * Whether what was cut or copied can be pasted on machine `m`: of `m` itself, or of another
- * machine when both can be ends of a transfer.
- */
 function canPasteOn(m: MachineId): boolean {
   const clip = clipboard.value
   if (!clip) return false
@@ -110,7 +91,6 @@ function canPasteOn(m: MachineId): boolean {
   return filesTransfer(clip.machine) === 'ok' && filesTransfer(m) === 'ok'
 }
 
-/** What was cut and is being pasted, which can take a while to start: not pasted twice meanwhile. */
 let moving: Clip | null = null
 
 async function paste(m: MachineId, dest: string) {
@@ -122,7 +102,6 @@ async function paste(m: MachineId, dest: string) {
       clip.machine === m
         ? await sendItems(m, clip.op, clip.paths, dest)
         : await sendAcross(clip.op, clip.machine, clip.paths, m, dest)
-    // What was cut is pasted once; what was copied can be pasted again.
     if (started && clip.op === 'move' && clipboard.value === clip) setClipboard(null)
   } finally {
     if (moving === clip) moving = null
@@ -151,9 +130,6 @@ registerRowAction({
   run: (rows, ctx) => keep('move', rows, ctx),
 })
 
-// Not `mutates`: that hides it on a protected folder, and the folders above Hub's own folder are
-// protected yet take items. Whether this one does is `canPutInto`; whether the machine can change
-// files is asked here instead.
 registerRowAction({
   id: 'paste',
   label: () => texts.paste,
@@ -167,7 +143,6 @@ registerRowAction({
   run: (rows, ctx) => paste(ctx.machine, rows[0]!.path),
 })
 
-// Also when the machine it was cut or copied on cannot send it now: pressed, it says why.
 registerTopAction({
   id: 'paste-root',
   label: () => texts.paste,
@@ -188,7 +163,6 @@ onRowDrag((rows, e, machine) => {
   startDragging(dragged)
 })
 
-/** Why one of `machines` cannot be an end of a transfer now; `null` when all can. */
 function transferError(...machines: MachineId[]): ApiError | null {
   for (const m of machines) {
     const why = filesTransfer(m)
@@ -199,13 +173,11 @@ function transferError(...machines: MachineId[]): ApiError | null {
   return null
 }
 
-// On its own machine moved, or copied with Ctrl (PRD-38 decision 9); to another machine always
-// copied (PRD-43 decision 33).
 onDropOnFolder({
   accepts: carriesRows,
   effect: ({ machine }, e) => {
     const from = dragSource()?.machine
-    // From another window, which machine's is not known before the drop: anything goes until then.
+    // Rows from another window: a browser gives their data only on the drop.
     if (from === undefined || from === machine) return e.ctrlKey ? 'copy' : 'move'
     return transferError(from, machine) === null ? 'copy' : null
   },

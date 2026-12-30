@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The pictures (PRD-51) and files (PRD-70) added to the message being written, over the field: each
-// picture on a tile, with a mark while it is uploaded, each file by its name, and all with a button
-// that takes it off. Why one could not be added is below
-// them, with Retry when that can help. Taken off with the keyboard or not, the focus stays here:
-// on the next such button, or, once none is left, wherever `emptied` puts it.
 import { nextTick, useTemplateRef } from 'vue'
 import type { PendingPicture } from '../../pendingPictures'
 import { texts } from '../../texts'
@@ -12,7 +7,6 @@ import MessageFile from './MessageFile.vue'
 
 const props = defineProps<{
   pictures: readonly PendingPicture[]
-  /** The full paths of the files. */
   files: readonly string[]
 }>()
 const emit = defineEmits<{
@@ -36,7 +30,6 @@ function removeFile(path: string) {
   void focusNext(at)
 }
 
-/** `at`: which of the buttons was pressed. */
 async function focusNext(at: number) {
   await nextTick()
   const left = tiles.value?.querySelectorAll<HTMLElement>('[data-remove]') ?? []

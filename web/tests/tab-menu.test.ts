@@ -1,5 +1,3 @@
-// The menu of a tab (PRD-42 decision 14), in the whole app: how it is asked for, used and closed,
-// what it has in each kind of window, and what it does when the browser does not go along.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { groupRecords } from '../src/windows/records'
@@ -14,7 +12,6 @@ useWindowApp()
 
 const S1 = conversation('S1')
 const S2 = conversation('S2')
-/** The app in window `id` of the group, S1 and S2 in one part each. */
 const openIn = (id: string) => inWindow(id, part('a1', S1), part('a2', S2))
 
 const menu = () => {
@@ -52,7 +49,7 @@ describe('in the main window (V16)', () => {
     buttonOf(S2).focus()
     await key(buttonOf(S2), init)
     expect(labels()).toEqual(['Move to new window'])
-    // On some systems the browser asks for a menu as the key goes up, by then in this one.
+    // On some systems the browser asks for a menu as the key goes up.
     const own = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
     items()[0]!.dispatchEvent(own)
     expect(own.defaultPrevented).toBe(true)
@@ -120,11 +117,9 @@ describe('in the main window (V16)', () => {
 
 describe('in a detached window', () => {
   const taken = () => saidOf('take')
-  /** Picks Move to main window for S2. */
   async function toMain() {
     await rightClick(buttonOf(S2))
     await click(items()[1]!)
-    // The main window is asked whether it is there, twice at most.
     await wait(200)
     await wait(200)
   }

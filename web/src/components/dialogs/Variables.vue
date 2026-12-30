@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// Variables of Settings (PRD-68): the environment variables the agents of a machine get. Which machine
-// is `ui.machine`; the picker stays while the rest is mounted anew for each machine. A machine that
-// cannot be asked says why instead, and is read once it can be.
 import { computed } from 'vue'
 import { insteadOfAgents } from '../../pluginView'
 import { ui } from '../../ui'

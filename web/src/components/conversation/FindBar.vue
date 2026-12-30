@@ -1,21 +1,9 @@
 <script lang="ts">
-/** The bar the page's highlights are of, which there is one set of: closed by the next to open. */
+/** The page has one set of highlights: the bar they are of is closed by the next to open. */
 let highlighting: { close: () => void } | null = null
 </script>
 
 <script setup lang="ts">
-// Find in the conversation (PRD-11): Ctrl+F (Cmd+F on a Mac) opens this bar at the top of the
-// conversation instead of the browser's own search, which cannot see folded groups. The query is
-// matched against the items' text (`find.ts`), folded or not; going to a match opens its group
-// (`FoldControl`) and scrolls to it. Matches are highlighted with the CSS Custom Highlight
-// API (`find-all` for those on the page, `find-current` for the current one); without it there is
-// only the jump and the scroll.
-//
-// The bar is mounted with the conversation and listens for Ctrl+F on the window while mounted, so
-// without an open conversation the browser keeps the key. With several parts (PRD-42) the bar of
-// the current one takes it, wherever in them the focus is, and only one bar is open at a time. It
-// stays open, with its query, when the conversation is read again; another session closes it and
-// clears the query.
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { Item } from '../../api'
 import { texts } from '../../texts'
@@ -26,13 +14,9 @@ import { foldControlKey } from './fold'
 import { todoState, todoStateKey } from './todos'
 
 const props = defineProps<{
-  /** The session shown: another one closes the bar and clears the query. */
   sessionId: string
-  /** The conversation's items; `null` while it is read. */
   items: Item[] | null
-  /** Whether its history cannot be read. */
   unavailable: boolean
-  /** The conversation's own element: Ctrl+F in a field outside it and the parts is the browser's. */
   root: HTMLElement | null
 }>()
 
@@ -47,19 +31,16 @@ const query = ref('')
 const input = useTemplateRef<HTMLInputElement>('input')
 const bar = useTemplateRef<HTMLElement>('bar')
 
-/** The items searched; `null` while the conversation is read. */
 const searched = computed(() => (props.unavailable ? [] : props.items))
 const matches = computed(() =>
   shown.value && searched.value ? findMatches(searched.value, todos.value.changes, query.value) : [],
 )
-// The current match, by its item and its number in that item, so it stays put as items arrive.
 const current = ref<MatchKey | null>(null)
 const position = computed(() => {
   const c = current.value
   return c === null ? -1 : matches.value.findIndex((m) => m.index === c.index && m.nth === c.nth)
 })
 
-/** What the count says: nothing for an empty query, unless there is nothing to search. */
 const count = computed(() => {
   const list = searched.value
   if (list === null || list.length === 0) return texts.noResults
@@ -74,7 +55,6 @@ watch(
   [query, matches],
   ([q], [before]) => {
     if (!shown.value) return
-    // A new query: the first match, gone to.
     if (q !== before) {
       const first = matches.value[0] ?? null
       current.value = first && keyOf(first)
@@ -82,9 +62,7 @@ watch(
       else paint()
       return
     }
-    // Being read again: the current match is kept until the items are back.
     if (searched.value === null) return
-    // New items: the same match when it is still there, without scrolling.
     const kept = keepCurrent(current.value, matches.value)
     current.value = kept && keyOf(kept)
     paint()
@@ -92,11 +70,9 @@ watch(
   { flush: 'post' },
 )
 
-// Highlighting, where the browser has it.
 const canHighlight = () =>
   typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined'
 
-/** Highlights the matches the page shows, and the current one. */
 function paint() {
   if (!canHighlight() || highlighting !== me || !fold) return
   const all: Range[] = []
@@ -121,7 +97,6 @@ function paint() {
   }
 }
 
-// Going to a match: its turn and group open, then it is highlighted and scrolled to the middle.
 let jumping = 0
 async function jump(m: Match) {
   const mine = ++jumping
@@ -134,7 +109,6 @@ async function jump(m: Match) {
   ;(range?.startContainer.parentElement ?? el)?.scrollIntoView({ block: 'center' })
 }
 
-/** One match on (`1`) or back (`-1`), going round at either end. */
 function step(by: 1 | -1) {
   const list = matches.value
   if (list.length === 0) return
@@ -145,9 +119,7 @@ function step(by: 1 | -1) {
   void jump(m)
 }
 
-// What the page shows changes while the bar is open (the reader opens a turn, an answer
-// streams, the conversation is read again): the highlights are drawn again, once per frame.
-// Highlights do not change the page, so drawing them does not set this off again.
+// Highlights do not change the page, so drawing them does not set the observer off again.
 let observer: MutationObserver | null = null
 let frame: number | null = null
 function watchPage() {
@@ -181,7 +153,6 @@ async function openBar() {
   input.value?.select()
 }
 
-/** Closes the bar and takes the highlights away; the query stays for next time. */
 function close() {
   shown.value = false
   jumping++
@@ -205,14 +176,11 @@ function onInputKey(e: KeyboardEvent) {
   }
 }
 
-// Ctrl+F (Cmd+F on a Mac), taken from the browser unless the focus is in a field outside the
-// parts or a dialog is open.
 function isMac(): boolean {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
   return /mac|iphone|ipad/i.test(nav.userAgentData?.platform ?? navigator.platform)
 }
 
-/** Whether a dialog is on screen: an open <dialog>, or a dialog popover that is shown. */
 function dialogShown(): boolean {
   if (document.querySelector('dialog[open]')) return true
   try {
@@ -251,7 +219,6 @@ onBeforeUnmount(() => {
   close()
 })
 
-// Another session: closed, and the query is gone.
 watch(
   () => props.sessionId,
   () => {

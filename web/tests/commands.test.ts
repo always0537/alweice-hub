@@ -1,5 +1,3 @@
-// The Hub's command list (PRD-21): how text typed is read as a command by the list, and when the
-// list is read.
 import { describe, expect, it } from 'vitest'
 import { Unreachable, type CommandSpec } from '../src/api'
 import { parseCommand, parseWebCommand, resetCommands, useCommands } from '../src/commands'
@@ -24,7 +22,6 @@ describe('parseCommand', () => {
     expect(parseCommand('/compact', [])).toBeNull()
     expect(parseCommand('/compact', null)).toBeNull()
 
-    // The rule is the list's, not any one command's.
     const plan: CommandSpec = { ...COMPACT, name: 'plan', label: 'Plan', noun: 'plan' }
     expect(parseCommand('/plan x', [plan])).toStrictEqual({ name: 'plan', args: 'x' })
     expect(parseCommand('/compact x', [plan])).toBeNull()
@@ -60,7 +57,6 @@ describe('useCommands', () => {
     expect(reads()[0]!.method).toBe('GET')
     expect(commands.value).toEqual([COMPACT])
     expect(error.value).toBe('')
-    // Kept: not read again.
     expect(await load()).toEqual([COMPACT])
     expect(reads()).toHaveLength(1)
 
@@ -78,7 +74,6 @@ describe('useCommands', () => {
       expect(reads()).toHaveLength(1)
       expect(commands.value).toBeNull()
       expect(error.value).not.toBe('')
-      // Read quietly: the app does not show "Can't reach".
       expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
 
       expect(await load()).toEqual([COMPACT])
@@ -115,7 +110,6 @@ describe('useCommands', () => {
 })
 
 describe('/plugins', () => {
-  // The Hub of another machine can be too old to list it.
   it.each([
     ['listed', [COMPACT, RESUME, PLUGINS]],
     ['not listed', [COMPACT]],
@@ -125,7 +119,6 @@ describe('/plugins', () => {
       expect(parse('/plugins  jira \n', list)).toEqual({ name: 'plugins', args: 'jira' })
       expect(parse('/pluginsx', list)).toBeNull()
       expect(parse(' /plugins', list)).toBeNull()
-      // Not before the list is read: whether it is the web app's is not asked then.
       expect(parse('/plugins', null)).toBeNull()
     }
   })

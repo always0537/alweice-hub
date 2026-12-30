@@ -1,10 +1,3 @@
-//! `cargo xtask render-scripts`: the install scripts of a release, from the templates in
-//! `scripts/` (`install.ps1.in`, `install.sh.in`).
-//!
-//! The templates hold `@VERSION@`, `@BASE@` and, as their last line, `@MAIN@`. `@MAIN@` becomes
-//! the call of the main function, or an empty line with `--no-main`, which only the tests use to
-//! load the functions alone. A rendered script holds no test switch.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -42,7 +35,6 @@ impl Script {
     }
 }
 
-/// Whether `text` still holds an `@NAME@` placeholder (capital letters, digits, `_`).
 fn leftover_placeholder(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -63,7 +55,6 @@ fn leftover_placeholder(text: &str) -> Option<&str> {
     None
 }
 
-/// Checks a download base: an `http(s)://` address that fits inside the scripts' quotes.
 fn check_base(base: &str) -> Result<&str, String> {
     let base = base.trim_end_matches('/');
     let rest = base
@@ -80,8 +71,6 @@ fn check_base(base: &str) -> Result<&str, String> {
     Ok(base)
 }
 
-/// Fills a template. Fails when a placeholder is missing, `@MAIN@` is not the last line, or an
-/// unknown `@...@` is left.
 pub fn render(
     template: &str,
     script: Script,
@@ -121,7 +110,6 @@ pub fn render(
     Ok(out)
 }
 
-/// Renders both scripts into `out`.
 pub fn render_to(version: &str, base: &str, out: &Path, with_main: bool) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| format!("Cannot create {}: {e}", out.display()))?;
     for script in SCRIPTS {

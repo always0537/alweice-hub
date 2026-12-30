@@ -1,6 +1,3 @@
-//! `hub_core::push_testing` is there in `test-hooks` builds for the integration tests: a test
-//! browser's keys have the shape a real subscription gives.
-
 #![cfg(feature = "test-hooks")]
 
 use hub_core::push_testing::TestBrowser;

@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// A plugin a marketplace offers, or one that is installed: Install, or the agents' switches,
-// Update when there is a newer one, whether that goes by itself, and Remove, which asks first, under
-// the row. The button pressed says what its job does; the row stays in its place whatever becomes of
-// the plugin (PluginManager).
-// All there is to read about the plugin is behind its "i"; what failed is under the row.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { viewAgent } from '../../agentView'
 import { useKeptFocus } from '../../keptFocus'
@@ -47,7 +42,6 @@ useKeptFocus(rowEl)
 
 const facts = computed(() => pluginFacts(plugin, context))
 
-/** The last job that changes it. */
 const job = computed(() =>
   jobsOf(context, plugin)
     .filter((job) => isChange(job.kind))
@@ -57,9 +51,7 @@ const { busy, refused, run } = usePluginRequest(
   () => context,
   () => plugin.name,
 )
-/** What was asked for last, but for updates. */
 const asked = ref<'install' | 'remove'>('install')
-/** What goes on with it; `null` when nothing does. */
 const doing = computed<{ kind: Change; text: string } | null>(() => {
   const last = job.value
   if (last && isChange(last.kind) && isUnfinished(last)) {
@@ -69,11 +61,8 @@ const doing = computed<{ kind: Change; text: string } | null>(() => {
   if (context.updates.asking.has(keyOf(plugin))) return { kind: 'update', text }
   return busy.value ? { kind: asked.value, text } : null
 })
-/** What the button for `kind` says while that goes on. */
 const doingOf = (kind: Change) => (doing.value?.kind === kind ? doing.value.text : null)
-/** The same for the last button of the row, which is Install or Remove. */
 const doingLast = computed(() => doingOf('install') ?? doingOf('remove'))
-/** The user removed it, and that did not work everywhere: only that, or keeping it, is left to do. */
 const isHalfRemoved = computed(
   () => plugin.installed && plugin.removing !== null && doing.value?.kind !== 'remove',
 )
@@ -89,7 +78,6 @@ const {
   (on) => setPluginAutoUpdate(context.machine, plugin.name, on),
 )
 
-/** One of the agents is brought to what the Hub has. */
 const isSettling = computed(() =>
   jobsOf(context, plugin).some((job) => job.kind === 'settle' && isUnfinished(job)),
 )
@@ -102,7 +90,6 @@ const agents = computed(() => {
 const withNotes = computed(() => agents.value.filter((one) => one.hasNotes))
 
 const whyNot = computed(() => (plugin.installed ? null : whyNotInstalled(plugin, context)))
-/** What is behind the "i", but for the description. */
 const about = computed(() => {
   const isNewer = plugin.installed && canUpdate(plugin)
   const adds = isNewer ? plugin.update!.addsMcpServers : 0
@@ -117,7 +104,6 @@ const about = computed(() => {
   ]
   return lines.flatMap(([test, text]) => (text ? [{ test, text }] : []))
 })
-/** Of its agents: why a switch takes no press, or that one has a copy of its own. */
 const hints = computed<(SwitchHint & { id: string })[]>(() => {
   if (plugin.installed) {
     return agents.value.flatMap(({ id, hint }) => (hint === null ? [] : [{ id, ...hint }]))
@@ -131,7 +117,6 @@ const hasMore = computed(
   () => !!plugin.description || about.value.length > 0 || hints.value.length > 0,
 )
 
-/** Before something is asked for: whether it can be. What was refused before is over then. */
 function begin(kind: Change): boolean {
   if (doing.value !== null) return false
   if (kind === 'install' || kind === 'remove') asked.value = kind
@@ -155,7 +140,6 @@ function remove() {
 }
 
 const isAsking = ref(false)
-// Another page may have changed it: what was asked or refused here is about what it was.
 watch(
   [() => plugin.installed, () => plugin.removing !== null],
   () => {
@@ -167,7 +151,6 @@ watch(
   () => plugin.installed,
   () => (refused.value = null),
 )
-// What was refused is said until something is asked for later: by Update all, or on another page.
 watch(
   () => context.updates.asking.has(keyOf(plugin)),
   (isUpdating) => {
@@ -199,7 +182,6 @@ async function answer(isYes: boolean) {
   removeEl.value?.$el.focus()
 }
 
-/** The agent has a copy of its own to move, in whose row it is said why that failed. */
 function isToldOutside(agent: string): boolean {
   const outside = context.followed.state.outside.get(agent)
   if (outside === undefined || (outside.read !== null && outside.read.error !== null)) return false
@@ -210,13 +192,10 @@ const jobFailure = computed(() => {
   const failed = job.value
   if (!failed?.error) return null
   const { error, failures, kind } = failed
-  // The row says why by itself.
   if (error.code === 'CANT_INSTALL' || error.code === 'NO_AGENTS') return null
   if (error.code === 'SAME_NAME' && plugin.install === 'same_name') return null
   if (kind === 'move' && failures.length === 0) return null
-  // Of a project's own: said there. Try again here would turn the Hub's on for all projects.
   if (failed.project) return null
-  // Of what an update or a move left undone the agents say why themselves.
   const told = failures.filter(({ agent }) => {
     if (kind === 'move' && isToldOutside(agent)) return false
     return (kind !== 'update' && kind !== 'move') || !inAgent(plugin, agent)?.pending
@@ -235,13 +214,11 @@ const jobFailure = computed(() => {
   if (kind === 'update') return { ...said, retry: canUpdate(plugin) ? update : undefined }
   if (kind === 'remove') return { ...said, retry: remove }
   if (!plugin.installed) return { ...said, retry: kind === 'install' ? install : undefined }
-  // It is installed all the same: what is left is to turn it on where that failed.
   const turnOn = () => {
     for (const { agent } of told) context.turns.turn(plugin, agent, true)
   }
   return { ...said, retry: told.length > 0 ? turnOn : undefined }
 })
-/** Why it did not update itself, unless an update asked for or tried since says how that goes. */
 const autoFailure = computed(() => {
   if (!plugin.autoError) return null
   if (job.value?.kind === 'update' || doing.value?.kind === 'update') return null
@@ -250,10 +227,8 @@ const autoFailure = computed(() => {
     retry: canUpdate(plugin) ? update : undefined,
   }
 })
-/** A refused request is later than the job that failed. */
 const failure = computed(() => {
   if (refused.value && isHalfRemoved.value) {
-    // The line that says so has its own Try again.
     return { ...refused.value, retry: asked.value === 'install' ? install : undefined }
   }
   if (isHalfRemoved.value) return null
@@ -276,7 +251,6 @@ const failure = computed(() => {
     :data-name="plugin.name"
     :data-marketplace="plugin.marketplace"
   >
-    <!-- The last column is as wide in every row, so that the switches are in one place. -->
     <div
       class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2"
       :class="agents.length > 0 && '@min-[640px]:grid-cols-[minmax(0,1fr)_auto_160px] @min-[640px]:gap-x-2.5'"

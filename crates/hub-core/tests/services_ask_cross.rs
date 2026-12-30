@@ -1,7 +1,5 @@
 #![cfg(feature = "test-hooks")]
 
-//! The user is asked before an agent uses a tool of an outside service (PRD-72).
-
 mod common;
 
 use std::net::Shutdown;
@@ -15,7 +13,6 @@ use serde_json::{Value, json};
 
 const SAID_NO: &str = "The user said no.";
 
-/// A core signed in to a fake Jira with the tools `read` and `write`, which are asked about.
 fn hub(tool_wait: Option<Duration>) -> (Hub, FakeService) {
     let (hub, fake) = hub_with_jira(|c| c.tool_wait = tool_wait);
     set(&hub, "read", "ask");
@@ -142,7 +139,6 @@ fn allowed_after_a_resume() {
     assert_eq!(fake.calls().len(), 2);
 }
 
-/// An agent that waits half a second for the user, and is told to go on.
 #[test]
 fn answered_after_the_call() {
     let (hub, fake) = hub(Some(Duration::from_millis(75_500)));

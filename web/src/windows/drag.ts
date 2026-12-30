@@ -1,8 +1,4 @@
-// Dragging a tab out of this window (PRD-42 decision 14): into another window of the group, which
-// then asks for it (move.ts), or to where nobody takes it, which opens a new window there.
-//
-// While it goes, a browser tells the other windows only of what kind it is: so the kind has the group
-// in it, and a window takes nothing of another group.
+// While dragging, a browser tells other windows only the type, so the type has the group in it.
 import { effectScope, type EffectScope, onScopeDispose } from 'vue'
 import { fieldsOf } from '../workspace/parts'
 import { coverParts, setTabDragHooks, TAB_TYPE } from '../workspace/tabDrag'
@@ -13,9 +9,7 @@ import { askFor, moveToNewWindow } from './move'
 import { groupRecords } from './records'
 import { canOpenAt } from './screens'
 
-/** How often the window dragged from says that it goes on. */
 const TELL_MS = 3000
-/** Without a word from it for this long, it is gone. */
 const SILENT_MS = 10_000
 
 /** In lower case, as the browser gives it back. */
@@ -46,15 +40,12 @@ function isOutside({ screenX: x, screenY: y }: DragEvent): boolean {
 }
 
 /**
- * Also called after a drop in this window, and for a tab that went meanwhile: neither is a `dragend`
- * of the browser's. Esc is one that cannot be told from letting go. After a drag of more than about
- * 5 seconds the browser no longer counts it as a click and blocks the window: the tab then stays, and
- * the user is told. There is no other moment to open it in.
+ * Esc cannot be told from letting go. After a drag of more than about 5 seconds the browser no
+ * longer counts it as a click and blocks the window.
  */
 function end(e: DragEvent, key: string): void {
   const goesOn = dragged !== null
   over()
-  // `none`: nobody took it. Another window that did has asked for it, or is about to.
   if (!goesOn || e.type !== 'dragend' || e.dataTransfer?.dropEffect !== 'none') return
   if (!isOutside(e)) return
   const { screenX: x, screenY: y } = e
@@ -82,7 +73,6 @@ function drop(e: DragEvent, to: Target): void {
 
 let scope: EffectScope | null = null
 
-/** Tabs can be dragged from and to other windows from now on. */
 export async function startDrags(): Promise<void> {
   await settled
   if (me.value === null || scope) return
@@ -97,7 +87,7 @@ export async function startDrags(): Promise<void> {
         coverParts(on)
         if (on) silence = setTimeout(() => coverParts(false), SILENT_MS)
       }),
-      // The tab goes before the browser tells that the drag ended, and then it does not tell.
+      // A tab button removed while dragged gets no `dragend`.
       onMessage('want', ({ key }) => {
         if (key === dragged?.key) over()
       }),
@@ -112,7 +102,6 @@ export async function startDrags(): Promise<void> {
   })
 }
 
-/** As a page that is closed (tests). */
 export function stopDrags(): void {
   scope?.stop()
   scope = null

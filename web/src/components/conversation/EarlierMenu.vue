@@ -1,19 +1,12 @@
 <script setup lang="ts">
-// The earlier conversations `/resume` offers (PRD-48), over the field to write in as `SlashMenu`
-// is: it takes no room from the conversation, the focus stays in the field, and `Composer` holds
-// which one is selected and handles the keys. It is never taller than the room its part has above
-// the field, as what sticks out of the main area is cut off and could not be scrolled to.
 import { nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
 import type { EarlierRow, EarlierStatus } from '../../earlier'
 import { texts } from '../../texts'
 
 const props = defineProps<{
   rows: EarlierRow[]
-  /** Said instead of the rows; `null` when there are some. */
   status: EarlierStatus | null
-  /** The index of the selected one. */
   active: number
-  /** One is being opened: none can be picked. */
   busy: boolean
   listId: string
   optionId: (index: number) => string
@@ -23,7 +16,6 @@ const emit = defineEmits<{ pick: [row: EarlierRow] }>()
 const root = useTemplateRef<HTMLElement>('root')
 
 const MAX_HEIGHT = 320
-// One row, in a part too low for more.
 const MIN_HEIGHT = 56
 const GAP = 8
 const maxHeight = ref(MAX_HEIGHT)
@@ -33,7 +25,6 @@ function fit() {
   const el = root.value
   const part = partOf(el)
   if (!el || !part) return
-  // Its bottom is what is fixed, on top of the field.
   const room = el.getBoundingClientRect().bottom - part.getBoundingClientRect().top - GAP
   maxHeight.value = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, room))
 }
@@ -43,12 +34,9 @@ onMounted(() => {
   const part = partOf(root.value)
   if (part) resizes.observe(part)
 })
-// An error that came or went under the field moves it.
 onUpdated(fit)
 onBeforeUnmount(() => resizes.disconnect())
 
-// By what is in it: the rows are made anew whenever any conversation changes, and a reader who
-// scrolled the list would be taken back.
 watch([() => props.active, () => props.rows.map((row) => row.id).join('\n')], async () => {
   await nextTick()
   root.value?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })

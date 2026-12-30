@@ -11,10 +11,6 @@ import {
   writeScript,
 } from './helpers'
 
-// The three areas and the tabs (PRD-37) in a real browser against a real core: the columns'
-// actual widths, the tabs restored on loading the page again, a file's address opened in another
-// browser, the tab bar scrolling sideways, and the narrow-screen files drawer covering the main
-// area. Each test leaves without its agent and with the script empty.
 const AGENT = 'e2e workspace'
 
 const S_ONE = 'f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1'
@@ -32,7 +28,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** A new signed-in browser, closed after the test. */
 async function otherBrowser(browser: Browser) {
   const context = await browser.newContext()
   contexts.push(context)
@@ -41,7 +36,6 @@ async function otherBrowser(browser: Browser) {
   return page
 }
 
-/** The code a file's address holds for `path` on this machine, as the core gives it. */
 async function codeOf(page: Page, path: string): Promise<string> {
   const res = await page.request.post('/api/files/link', {
     data: { machine: 'local', path },
@@ -84,46 +78,39 @@ test('three areas, tabs kept and file addresses', async ({ page, browser }) => {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
 
-  // 1. Two conversations, each a tab; the one added last is current.
   await addExisting(page, 'Tab one')
   await addExisting(page, 'Tab two')
   await expect(tabsOf(page)).toHaveCount(2)
   await expect(tabsOf(page).nth(1)).toHaveAttribute('aria-current', 'page')
   await expect(tabsOf(page).nth(1)).toContainText('Tab two')
 
-  // 2. The files panel opens as a third column; the main area stays at least 480px wide.
   await page.getByTestId('files-button').click()
   await expect(panelOf(page)).toBeVisible()
   await expect(sidebarOf(page)).toBeVisible()
   expect(await widthOf(page, 'content')).toBeGreaterThanOrEqual(480)
 
-  // 3. A file's address: its tab opens, and the address has no file name in it.
   const notes = await codeOf(page, `${work}/notes.md`)
   await page.goto(`/files/${notes}`)
   await expect(tabsOf(page)).toHaveCount(3)
   await expect(currentTabOf(page)).toContainText('notes.md')
   expect(page.url()).not.toContain('notes')
 
-  // 4. Loading the page again restores the tabs, their order, the current one and the panel.
   await page.reload()
   await expect(tabsOf(page)).toHaveCount(3)
   await expect(tabsOf(page)).toContainText(['Tab one', 'Tab two', 'notes.md'])
   await expect(currentTabOf(page)).toContainText('notes.md')
   await expect(panelOf(page)).toBeVisible()
 
-  // 5. The same address in another browser shows the same file.
   const other = await otherBrowser(browser)
   await other.goto(`/files/${notes}`)
   await expect(currentTabOf(other)).toContainText('notes.md')
 
-  // 6. A narrower window closes the files panel first.
   await page.bringToFront()
   await page.setViewportSize({ width: 1000, height: 800 })
   await expect(panelOf(page)).toHaveCount(0)
   await expect(sidebarOf(page)).toBeVisible()
   expect(await widthOf(page, 'content')).toBeGreaterThanOrEqual(480)
 
-  // 7. More tabs than fit: the tab bar scrolls sideways, with the current tab in view.
   await page.setViewportSize({ width: 1280, height: 800 })
   for (let i = 1; i <= 12; i++) {
     const name = `f${String(i).padStart(2, '0')}.md`
@@ -148,7 +135,6 @@ test('three areas, tabs kept and file addresses', async ({ page, browser }) => {
       return el.scrollLeft
     }),
   ).toBeGreaterThan(0)
-  // The mouse wheel scrolls it too, up to the left and down to the right.
   const scrolled = () => strip.evaluate((el) => el.scrollLeft)
   const atEnd = await scrolled()
   await strip.hover()
@@ -158,7 +144,6 @@ test('three areas, tabs kept and file addresses', async ({ page, browser }) => {
   await page.mouse.wheel(0, 50)
   await expect.poll(scrolled).toBeGreaterThan(left)
 
-  // 8. On a narrow screen the files drawer covers the main area until it is closed.
   await page.setViewportSize({ width: 375, height: 700 })
   await page.getByTestId('narrow-files').click()
   await expect(panelOf(page)).toBeVisible()

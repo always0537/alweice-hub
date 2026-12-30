@@ -13,14 +13,7 @@ import {
   writeScript,
 } from './helpers'
 
-// The background card above the composer (PRD-20), against the core's script driver (see
-// helpers.ts): the script sends what runs in the background and plays the agent's answer to
-// Stop; no real agent is needed. The card's title and rows, Stop and its answers, two cards
-// above the composer, other windows and reloads, its height, and the reader's place as the card
-// changes the conversation's height. Each test leaves without its agent,
-// with the script empty and its extra windows closed.
 const AGENT = 'e2e background'
-// Changes within 2 seconds (PRD-19 decision 27).
 const soon = expect.configure({ timeout: 2000 })
 
 const delay = (delayMs: number) => ({ delayMs })
@@ -28,7 +21,6 @@ const text = (messageId: string, delta: string) => ({ type: 'text', data: { mess
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const exited = (reason: string | null) => ({ type: 'exited', data: { reason } })
 const background = (...items: object[]) => ({ type: 'background', data: { items } })
-/** One piece of background work as the script sends it. */
 const bg = (
   id: string,
   kind: string,
@@ -36,7 +28,6 @@ const bg = (
   startedAt: number | null,
   stoppable: boolean,
 ) => ({ id, kind, description, startedAt, stoppable })
-/** `ms` before now (when the script is written: the elapsed times count from it). */
 const ago = (ms: number) => Date.now() - ms
 const sub = (id: string) => bg(id, 'subagent', `wait ${id}`, ago(10_000), true)
 
@@ -48,10 +39,8 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** The card of the conversation at `url` (`/sessions/<id>`). */
 const cardAt = (page: Page, url: string) => rowsOf(page).and(page.locator(`[href="${url}"]`))
 
-/** A new signed-in window, closed after the test. */
 async function otherWindow(browser: Browser) {
   const context = await browser.newContext()
   contexts.push(context)
@@ -65,7 +54,6 @@ async function say(page: Page, words: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/** Signed in with the agent, a conversation started saying `words`; answers its address. */
 async function started(page: Page, words: string) {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
@@ -79,13 +67,11 @@ const toggleOf = (page: Page) => page.getByTestId('background-dock-toggle')
 const titleOf = (page: Page) => page.getByTestId('background-dock-title')
 const rowsIn = (page: Page) => page.getByTestId('background-item')
 const namesIn = (page: Page) => page.getByTestId('background-name')
-/** The row whose name is `name`. */
 const rowNamed = (page: Page, name: string) =>
   rowsIn(page).filter({ has: page.getByTestId('background-name').getByText(name, { exact: true }) })
 const stopIn = (page: Page, name: string) => rowNamed(page, name).getByTestId('background-stop')
 const errorIn = (page: Page, name: string) =>
   rowNamed(page, name).getByTestId('background-stop-error')
-/** What the element with the test id after the card's own is. */
 const nextOf = (page: Page, testId: string) =>
   page
     .getByTestId(testId)
@@ -98,14 +84,12 @@ async function openCard(page: Page) {
 
 test('background work above the composer', async ({ page }) => {
   const mixed = [
-    // Shown in seconds up to a minute, which the test's own time limit does not reach.
     bg('a1', 'subagent', 'wait 2 minutes', ago(10_000), true),
     bg('b1', 'shell', 'sleep 120', ago(3 * 60_000), true),
     bg('m1', 'monitor', 'watch the log', ago(65 * 60_000), true),
     bg('c1', 'scheduled', 'reply tick', null, false),
     bg('d1', 'shell', 'sleep 60; echo done', ago(10_000), false),
   ]
-  // A name far wider than the card, on two lines.
   const wordy = bg('w1', 'shell', `${'build every package '.repeat(12)}\nthen test`, ago(1000), true)
   writeScript({
     log: freshLog('background-dock'),
@@ -120,13 +104,11 @@ test('background work above the composer', async ({ page }) => {
   })
   await started(page, 'mixed')
 
-  // Closed: the count by kind, no rows.
   await expect(titleOf(page)).toHaveText('1 subagent · 2 shells · 1 monitor · 1 scheduled')
   await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'false')
   await expect(toggleOf(page)).toHaveAttribute('aria-label', 'Show background tasks')
   await expect(rowsIn(page)).toHaveCount(0)
 
-  // Open: one row each, in the agent's order.
   await openCard(page)
   await expect(toggleOf(page)).toHaveAttribute('aria-label', 'Hide background tasks')
   await expect(namesIn(page)).toHaveText([
@@ -149,21 +131,17 @@ test('background work above the composer', async ({ page }) => {
   await expect(elapsedOf(2)).toHaveText(/^1h [56]m$/)
   await expect(elapsedOf(3)).toHaveCount(0)
   await expect(elapsedOf(4)).toHaveText(/^\d+s$/)
-  // It counts on.
   const seconds = async () => Number.parseInt((await elapsedOf(0).textContent()) ?? '', 10)
   const first = await seconds()
   await expect.poll(seconds, { timeout: 4000 }).toBeGreaterThanOrEqual(first + 2)
-  // Stop only where the agent can stop it.
   const stops = [0, 1, 2, 3, 4].map((i) => rowsIn(page).nth(i).getByTestId('background-stop'))
   for (const i of [0, 1, 2]) await expect(stops[i]!).toHaveText('Stop')
   for (const i of [3, 4]) await expect(stops[i]!).toHaveCount(0)
 
-  // Fewer: the others go.
   await say(page, 'less')
   await expect(namesIn(page)).toHaveText(['sleep 120'])
   await expect(titleOf(page)).toHaveText('1 shell')
 
-  // A long name: cut to one line in the row, the whole of it (its line break a space) on hover.
   await say(page, 'wordy')
   const name = namesIn(page)
   await expect(name).toHaveCount(1)
@@ -179,7 +157,6 @@ test('background work above the composer', async ({ page }) => {
   await name.hover()
   await expect(page.getByRole('tooltip')).toHaveText(wordy.description.replace('\n', ' ').trim())
 
-  // None: no card.
   await say(page, 'none')
   await expect(dockOf(page)).toHaveCount(0)
 })
@@ -209,7 +186,6 @@ test('stopping one piece of work', async ({ page }) => {
   const count = cardAt(page, url).getByTestId('background-count')
   await expect(count).toHaveText('3')
 
-  // Stopped: the row goes, the others stay; the sidebar counts one less.
   await stopIn(page, 'sleep b1').click()
   await soon(rowNamed(page, 'sleep b1')).toHaveCount(0)
   await expect(namesIn(page)).toHaveText(['wait a1', 'watch m1'])
@@ -218,7 +194,6 @@ test('stopping one piece of work', async ({ page }) => {
   expect(stopCalls()).toHaveLength(1)
   expect(stopCalls()[0]!.taskId).toBe('b1')
 
-  // Taken but still listed: Stopping…, then Stop again after the wait, with no error.
   const pressed = Date.now()
   await stopIn(page, 'watch m1').click()
   await expect(stopIn(page, 'watch m1')).toHaveText('Stopping…')
@@ -229,14 +204,12 @@ test('stopping one piece of work', async ({ page }) => {
   expect(waited).toBeLessThanOrEqual(15_000)
   await expect(page.getByTestId('background-stop-error')).toHaveCount(0)
 
-  // Refused: why, under that row only.
   await stopIn(page, 'wait a1').click()
   await expect(errorIn(page, 'wait a1')).toHaveText("Couldn't stop: busy")
   await expect(errorIn(page, 'wait a1')).toHaveAttribute('role', 'alert')
   await expect(page.getByTestId('background-stop-error')).toHaveCount(1)
   await expect(stopIn(page, 'wait a1')).toHaveText('Stop')
 
-  // No answer: the line goes at the press; the core gives up after 8 seconds.
   writeScript(script({ reply: 'hang' }))
   await stopIn(page, 'wait a1').click()
   await expect(errorIn(page, 'wait a1')).toHaveCount(0)
@@ -252,7 +225,6 @@ test('stopping a foreground subagent leaves the turn', async ({ page }) => {
   writeScript({
     log: freshLog('background-dock-turn'),
     live: {
-      // No end: the turn runs on.
       prompts: [{ steps: [background(a1, a2, a3)] }],
       stopTask: [{ match: 'a2', reply: 'ok', steps: [background(a1, a3)] }],
     },
@@ -268,7 +240,6 @@ test('stopping a foreground subagent leaves the turn', async ({ page }) => {
   await expect(page.getByTestId('stop')).toBeVisible()
 })
 
-/** A to-do call and its result (as in task-dock.spec.ts). */
 function todoCall(id: string, title: string, call: unknown) {
   const noChange = { output: null, diff: null, title: null, kind: null, target: null, truncated: false }
   return [
@@ -311,15 +282,12 @@ test('two cards above the composer', async ({ page }) => {
   expect(await nextOf(page, 'background-dock')).toBe('task-dock')
   expect(await nextOf(page, 'task-dock')).toBe('chat')
 
-  // Each opens by itself.
   const tasksToggle = page.getByTestId('task-dock-toggle')
   await openCard(page)
   await expect(tasksToggle).toHaveAttribute('aria-expanded', 'false')
   await tasksToggle.click()
   await expect(tasksToggle).toHaveAttribute('aria-expanded', 'true')
   await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
-  // Both open, laid out on screen as stacked boxes: the background card, then the Tasks card,
-  // then the composer, none over another, all in the window, the conversation still above them.
   await expect(rowsIn(page)).toHaveCount(1)
   await expect(page.getByTestId('task-item')).toHaveCount(2)
   const boxes = await page.evaluate(() =>
@@ -362,7 +330,6 @@ test('the card follows other windows and reloads', async ({ page, browser }) => 
   const url = await started(page, 'go')
   await expect(titleOf(page)).toHaveText('1 subagent')
 
-  // Another window, open on the same conversation, follows within 2 seconds.
   const b = await otherWindow(browser)
   await b.goto(url)
   await openCard(b)
@@ -372,7 +339,6 @@ test('the card follows other windows and reloads', async ({ page, browser }) => 
   await soon(rowsIn(b)).toHaveCount(2)
   await soon(rowNamed(b, 'long build')).toHaveCount(1)
 
-  // Loaded again: closed, and the elapsed time still counts from when it started.
   await b.reload()
   await expect(toggleOf(b)).toHaveAttribute('aria-expanded', 'false')
   await openCard(b)
@@ -415,13 +381,11 @@ test('five rows fit, the sixth scrolls', async ({ page }) => {
   expect(Math.abs(six.height - 148)).toBeLessThanOrEqual(0.5)
 })
 
-// The reader's place as the cards change the height of the conversation (DESIGN-20 D7).
 const S_LONG = '77777777-7777-4777-8777-777777777771'
 const S_A = '77777777-7777-4777-8777-77777777777a'
 const S_B = '77777777-7777-4777-8777-77777777777b'
 const later = Math.floor(Date.now() / 1000) + 3600
 
-/** A history of `n` exchanges, long enough to scroll (as in conversation.spec.ts). */
 const longHistory = (n: number, title = 'Long talk') => ({
   items: Array.from({ length: n }, (_, i) => [
     { type: 'user', text: `Question ${i + 1}` },
@@ -432,7 +396,6 @@ const longHistory = (n: number, title = 'Long talk') => ({
 })
 
 const scrollerOf = (page: Page) => page.getByTestId('scroller')
-/** The first turn whose bottom is below the top of the scroller, and how far its top is from it. */
 const topTurn = (page: Page) =>
   scrollerOf(page).evaluate((el) => {
     const top = el.getBoundingClientRect().top
@@ -444,14 +407,12 @@ const topTurn = (page: Page) =>
 const scrollTopOf = (page: Page) => scrollerOf(page).evaluate((el) => el.scrollTop)
 const distanceOf = (page: Page) =>
   scrollerOf(page).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
-/** The test id of the focused element, or its tag when it has none. */
 const focusedOf = (page: Page) =>
   page.evaluate(() => {
     const el = document.activeElement
     return el?.getAttribute('data-test') ?? el?.id ?? el?.tagName ?? null
   })
 
-/** Signed in with the agent and the earlier conversation titled `title` added and resumed. */
 async function resumed(page: Page, title: string) {
   await addExisting(page, title)
   await page.getByRole('button', { name: 'Resume conversation' }).click()
@@ -459,7 +420,6 @@ async function resumed(page: Page, title: string) {
   return new URL(page.url()).pathname
 }
 
-/** Scrolls to the top until all of a long conversation is drawn (its first item shows). */
 async function toTop(page: Page) {
   const scroller = scrollerOf(page)
   await expect
@@ -505,12 +465,10 @@ test('the reader keeps their place while the card changes', async ({ page }) => 
   await say(page, 'One more')
   expect(await focusedOf(page)).toBe('chat-input')
 
-  // The card comes: nothing moves, the focus stays.
   await expect(dockOf(page)).toBeVisible()
   expect(await scrollTopOf(page)).toBe(0)
   expect(await focusedOf(page)).toBe('chat-input')
 
-  // Opened by the reader (the focus on its button), then a row more and a row less.
   await openCard(page)
   expect(await focusedOf(page)).toBe('background-dock-toggle')
   await expect(rowsIn(page)).toHaveCount(2, { timeout: 5000 })
@@ -520,7 +478,6 @@ test('the reader keeps their place while the card changes', async ({ page }) => 
   expect(await scrollTopOf(page)).toBe(0)
   expect(await focusedOf(page)).toBe('background-dock-toggle')
 
-  // Back in the field, then the card goes: still nothing moves.
   await page.getByTestId('chat-input').click()
   expect(await focusedOf(page)).toBe('chat-input')
   expect(await scrollTopOf(page)).toBe(0)
@@ -586,7 +543,6 @@ test('the place comes back when the card appeared meanwhile', async ({ page }) =
   await expect(page).toHaveURL(b)
   await expect(dockOf(page)).toHaveCount(0)
 
-  // The card came in Alpha meanwhile: its place comes back all the same.
   await expect(cardAt(page, a).getByTestId('background-count')).toHaveText('1', {
     timeout: 10_000,
   })

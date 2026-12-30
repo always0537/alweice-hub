@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// Asked before a file's tab is closed whose words cannot be saved (PRD-40 decision 20): they go
-// with it, or it stays.
 import { nextTick, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { closeQuestion, dropGoneQuestions, setAsking } from '../../files/edit/tabEdits'
 import { texts } from '../../texts'

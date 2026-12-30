@@ -12,12 +12,8 @@ import {
   writeScript,
 } from './helpers'
 
-// The context meter beside Send (PRD-12), against the core's script driver (see helpers.ts). No
-// text of the script or of the messages holds "tokens" or a percent, so a search for them can
-// only hit the meter. Each test leaves without its agent and with the script empty.
 const AGENT = 'e2e meter'
 
-// Steps of the script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
@@ -38,7 +34,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a session in the work folder; waits for the composer. */
 async function newSession(page: Page) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -76,10 +71,8 @@ test('the context meter follows the agent', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page)
 
-  // The first report, beside Send, the tokens on hover.
   await expect(meterOf(page)).toBeVisible()
   await expect(percentOf(page)).toHaveText('Ctx 23%')
-  // A pill with a border; the ring in the accent color while under 80%.
   await expect(meterOf(page)).toHaveCSS('border-top-width', '1px')
   const accent = await page.evaluate(() => {
     const probe = document.createElement('span')
@@ -95,12 +88,10 @@ test('the context meter follows the agent', async ({ page }) => {
   await meterOf(page).hover()
   await expect(page.getByRole('tooltip')).toHaveText('46k / 200k tokens')
 
-  // Read again, the core still has the last report.
   await page.reload()
   await expect(page.getByTestId('chat-input')).toBeVisible()
   await expect(percentOf(page)).toHaveText('Ctx 23%')
 
-  // Each report of the turn; another model keeps the last one.
   await sendMessage(page, 'Look around')
   await expect(percentOf(page)).toHaveText('Ctx 80%')
   await expect(meterOf(page)).toHaveClass(/text-caution/)
@@ -110,7 +101,6 @@ test('the context meter follows the agent', async ({ page }) => {
   await expect(meterOf(page)).toHaveAttribute('data-tip', '190k / 200k tokens')
   await expect(percentOf(page)).toHaveText('Ctx 95%')
 
-  // Find does not see the meter.
   const answer = contentOf(page).getByText('Looking around.', { exact: true })
   await expect(answer).toBeVisible()
   await answer.click()
@@ -119,7 +109,6 @@ test('the context meter follows the agent', async ({ page }) => {
   await expect(input).toBeFocused()
   const count = page.getByTestId('find-count')
   await input.fill('around')
-  // The message and the answer.
   await expect(count).toHaveText(/^[12]\/2$/)
   await input.fill('tokens')
   await expect(count).toHaveText('No results')
@@ -128,7 +117,6 @@ test('the context meter follows the agent', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('find-bar')).toBeHidden()
 
-  // Ended: no meter.
   await endShown(page)
   await expect(meterOf(page)).toHaveCount(0)
 })

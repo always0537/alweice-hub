@@ -1,13 +1,8 @@
-//! `cargo xtask warm`: builds, without running any check or test, what `cargo xtask ci` and
-//! `cargo xtask e2e` compile, so that CI's `cache` job can save the Rust cache. Every step uses
-//! the same arguments as `ci` and `dist`; stops at the first failure.
-
 use crate::ci::{
     RELEASE_CLIPPY, RELEASE_TEST, cargo_command, clippy_args, status_ok, workspace_test_args,
 };
 use crate::{dist, repo_root};
 
-/// The steps, in order: (name, cargo arguments).
 pub(crate) fn steps() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("cargo clippy", clippy_args()),
@@ -20,7 +15,6 @@ pub(crate) fn steps() -> Vec<(&'static str, Vec<&'static str>)> {
             "cargo test --no-run (release build)",
             [&["test", "--no-run"][..], RELEASE_TEST].concat(),
         ),
-        // What `cargo xtask e2e` builds (`dist --debug` with test hooks), without the web app.
         ("cargo build (e2e)", dist::build_args(true, true)),
     ]
 }

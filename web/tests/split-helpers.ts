@@ -1,5 +1,3 @@
-// The whole app with its main area split into parts (PRD-42): what jsdom does not do, the size of
-// the main area and of what is in it, and the tabs a test starts from.
 import { afterEach, beforeEach, vi } from 'vitest'
 import type { Item } from '../src/api'
 import { resetFileTabs } from '../src/files/fileTabs'
@@ -19,13 +17,11 @@ import { layout, parts, tabKey, TABS_KEY, type Tab } from '../src/workspace/tabs
 import { fakeResizes } from './resize-helpers'
 import { answer, lastSocket, open, sessionOf, settle, state, wrapper } from './harness'
 
-/** Where the main area is on the page. */
 export const AT = { x: 100, y: 50 }
 const BAR = 36
 const size = { width: 1200, height: 800 }
 let resized: () => void
 
-/** The parts and what is in them measure as their styles say, in a main area of 1200×800. */
 export function useSplitApp(): void {
   beforeEach(() => {
     Object.assign(size, { width: 1200, height: 800 })
@@ -51,7 +47,6 @@ export function useSplitApp(): void {
   })
 }
 
-/** The size the main area has once the app is opened. */
 export function setMain(width: number, height: number): void {
   Object.assign(size, { width, height })
 }
@@ -61,7 +56,6 @@ export async function resizeMain(width: number, height: number): Promise<void> {
   await settle()
 }
 
-/** Before the app is opened; `windowWide` once it is. */
 export function setWindow(px: number): void {
   Object.defineProperty(window, 'innerWidth', { value: px, configurable: true })
   window.dispatchEvent(new Event('resize'))
@@ -71,7 +65,6 @@ export async function windowWide(px: number): Promise<void> {
   await settle()
 }
 
-/** Where the styles put it in the main area. */
 export function placeOf(el: HTMLElement): Rect {
   if (el.style.width === '') return { x: 0, y: 0, ...size }
   const [x, y, width, height] = (['left', 'top', 'width', 'height'] as const).map((name) =>
@@ -83,7 +76,6 @@ export function placeOf(el: HTMLElement): Rect {
 export const conversation = (id: string): Tab => ({ kind: 'session', machine: 'local', id })
 export const file = (path: string): Tab => ({ kind: 'file', machine: 'local', path })
 
-/** A part whose current tab is the first one. */
 export const part = (id: PartId, ...tabs: Tab[]): PartBox => ({
   kind: 'part',
   id,
@@ -111,7 +103,6 @@ const agent = {
 }
 const IDS = ['S1', 'S2', 'S3', 'S4', 'S5']
 
-/** The page loaded in a window that kept `root`, its part `current` the current one, at `path`. */
 export async function start(root: Box, current: PartId = 'a1', path = '/sessions/S1'): Promise<void> {
   const kept: Layout = { root, current }
   sessionStorage.setItem(TABS_KEY, JSON.stringify({ v: 2, layout: kept, window: '' }))
@@ -180,12 +171,10 @@ export const tabsOf = (id: PartId) => all('tab', boxOf(id))
 export const buttonOf = (tab: Tab) => all('tab').find((b) => b.dataset.key === tabKey(tab))!
 export const closerOf = (tab: Tab) => all('tab-close', buttonOf(tab).parentElement!)[0]!
 
-/** The names of the tabs in each part, in the order the parts were made. */
 export const names = () =>
   Object.fromEntries(
     parts.value.map((p) => [p.id, p.tabs.map((t) => (t.kind === 'session' ? t.id : t.path))]),
   )
-/** Where the layout puts each part. */
 export const places = () => Object.fromEntries(rectsOf(layout.value.root, size).parts)
 export const partIds = () => partsIn(layout.value.root).map((p) => p.id)
 

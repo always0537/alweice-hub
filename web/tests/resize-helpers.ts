@@ -1,6 +1,3 @@
-// What a browser does as the size of things changes, played by the test, as jsdom lays nothing out:
-// `resized` tells every ResizeObserver once a test made the elements measure otherwise, `frame`
-// draws the next frame.
 import { vi } from 'vitest'
 
 export function fakeResizes() {

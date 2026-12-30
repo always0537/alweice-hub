@@ -12,15 +12,10 @@ import {
   writeScript,
 } from './helpers'
 
-// Find in the conversation (PRD-11), against the core's script driver (see helpers.ts): Ctrl+F
-// (Cmd+F on a Mac) opens the conversation's own find bar where it should, and search reaches
-// folded text but not what it skips. Each test leaves without its agent and with the script
-// empty.
 const AGENT = 'e2e find'
 
 const S_OLD = '99999999-9999-4999-8999-999999999991'
 
-// Steps of the script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const failed = (message: string) => ({ type: 'turn_ended', data: { reason: 'error', message } })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
@@ -46,7 +41,6 @@ const permission = {
   },
 }
 
-// Items of a history.
 const user = (t: string) => ({ type: 'user', text: t })
 const assistant = (t: string, messageId: string) => ({ type: 'assistant', text: t, messageId })
 const tool = (
@@ -82,7 +76,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a session in the work folder and sends `first` from the composer. */
 async function newSession(page: Page, first: string) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -95,10 +88,7 @@ async function newSession(page: Page, first: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/**
- * Starts recording whether each keydown was taken from the browser. Registered on the window
- * after the page's own listener (the find bar is mounted by now), so it sees the page's verdict.
- */
+/** Registered after the page's own listener, so it sees whether the page took the key. */
 async function watchKeys(page: Page) {
   await page.evaluate(() =>
     window.addEventListener('keydown', (e) => {
@@ -107,7 +97,6 @@ async function watchKeys(page: Page) {
   )
 }
 
-/** Presses `key` and answers whether the page took it from the browser. */
 async function pressed(page: Page, key: string): Promise<boolean> {
   await page.evaluate(() => {
     ;(window as unknown as { __lastPrevented: boolean | null }).__lastPrevented = null
@@ -116,14 +105,9 @@ async function pressed(page: Page, key: string): Promise<boolean> {
   return page.evaluate(() => (window as unknown as { __lastPrevented: boolean }).__lastPrevented)
 }
 
-/** How many ranges the highlight `name` has; `null` when it is not set. */
 const highlighted = (page: Page, name: string) =>
   page.evaluate((name) => CSS.highlights.get(name)?.size ?? null, name)
 
-/**
- * How many times `query` (any case) is in the searched text on the page: the elements marked
- * `data-find`, without the code blocks' heads.
- */
 const onPage = (page: Page, query: string) =>
   contentOf(page).evaluate((root, query) => {
     let n = 0
@@ -151,7 +135,6 @@ test('ctrl+f opens the find bar', async ({ page }) => {
   await expect(page.getByTestId('working')).toHaveCount(0)
   await watchKeys(page)
 
-  // In the conversation: the find bar, not the browser's.
   expect(await pressed(page, 'Control+F')).toBe(true)
   await expect(barOf(page)).toBeVisible()
   await expect(page.getByTestId('find-input')).toBeFocused()
@@ -172,7 +155,6 @@ test('ctrl+f opens the find bar', async ({ page }) => {
   expect(await highlighted(page, 'find-all')).toBeNull()
   expect(await highlighted(page, 'find-current')).toBeNull()
 
-  // A field outside the conversation: the browser's.
   await page.evaluate(() => {
     const input = document.createElement('input')
     input.id = 'outside'
@@ -183,7 +165,6 @@ test('ctrl+f opens the find bar', async ({ page }) => {
   await expect(barOf(page)).toHaveCount(0)
   await page.evaluate(() => document.getElementById('outside')?.remove())
 
-  // The ⋯ panel open: the browser's; closed again: the find bar's.
   await page.getByTestId('more').click()
   await expect(page.getByTestId('more-menu')).toBeVisible()
   expect(await pressed(page, 'Control+F')).toBe(false)
@@ -192,13 +173,11 @@ test('ctrl+f opens the find bar', async ({ page }) => {
   await expect(page.getByTestId('more-menu')).toBeHidden()
   expect(await pressed(page, 'Control+F')).toBe(true)
   await expect(barOf(page)).toBeVisible()
-  // The query stays, selected.
   await expect(page.getByTestId('find-input')).toHaveValue('needle')
   expect(
     await page.getByTestId('find-input').evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]),
   ).toEqual([0, 6])
 
-  // No conversation open: the browser's.
   await page.goto('/')
   await expect(contentOf(page)).toBeVisible()
   await expect(page.getByTestId('conversation')).toHaveCount(0)
@@ -230,8 +209,6 @@ test('cmd+f on a mac', async ({ page }) => {
 })
 
 test('find reaches text in a shut group and skips what it should', async ({ page }) => {
-  // One ended turn: a message, a command with output and an edit with a diff (a shut group), and
-  // a final answer with Markdown, a link and a code block.
   const later = Math.floor(Date.now() / 1000) + 3600
   const items = [
     user('Look at the zebrafish'),
@@ -257,22 +234,17 @@ test('find reaches text in a shut group and skips what it should', async ({ page
   await page.keyboard.press('Control+F')
   await expect(barOf(page)).toBeVisible()
 
-  // Three, all on the page: nothing opens.
   await find(page, 'zebrafish')
   await expect(countOf(page)).toHaveText('1/3')
   expect(await onPage(page, 'zebrafish')).toBe(3)
   await expect.poll(() => highlighted(page, 'find-all')).toBe(3)
   await expect.poll(() => highlighted(page, 'find-current')).toBe(1)
 
-  // The next one.
   await page.keyboard.press('Enter')
   await expect(countOf(page)).toHaveText('2/3')
   await expect(contentOf(page).getByText('Reading the zebrafish module first.')).toBeInViewport()
   await expect(group).toHaveAttribute('aria-expanded', 'false')
 
-  // A tool's target in the shut group: the group opens to show it. A code block's text is found;
-  // a command's output, a diff and the Markdown itself (its marks, a link's address, the code
-  // block's head) are not.
   await find(page, 'release')
   await expect(countOf(page)).toHaveText('1/1')
   await expect(group).toHaveAttribute('aria-expanded', 'true')
@@ -284,13 +256,11 @@ test('find reaches text in a shut group and skips what it should', async ({ page
     await expect(countOf(page), skipped).toHaveText('No results')
   }
 
-  // Closed: what it opened stays open.
   await page.keyboard.press('Escape')
   await expect(group).toHaveAttribute('aria-expanded', 'true')
 })
 
 test('find reaches answered requests and notices', async ({ page }) => {
-  // Answered requests are not in a history, so these come from a live session.
   writeScript({
     log: freshLog('find-live'),
     live: {
@@ -319,8 +289,6 @@ test('find reaches answered requests and notices', async ({ page }) => {
   }
 })
 
-// A turn whose middle is one group has its group row (PRD-18 decision 5): a match in it opens
-// the group and shows it.
 test('find opens a shut group to reach a match', async ({ page }) => {
   writeScript({
     log: freshLog('find-one-group'),
@@ -334,7 +302,6 @@ test('find opens a shut group to reach a match', async ({ page }) => {
   const card = contentOf(page).getByTestId('request')
   await card.getByRole('button', { name: 'Allow once' }).click()
   await expect(card).toHaveCount(0)
-  // Ended with the reader at the bottom: the group shut.
   await expect(page.getByTestId('working')).toHaveCount(0)
   const group = contentOf(page).getByTestId('group-summary')
   await expect(group).toHaveAttribute('aria-expanded', 'false')
@@ -345,13 +312,11 @@ test('find opens a shut group to reach a match', async ({ page }) => {
   await page.keyboard.press('Control+F')
   await expect(barOf(page)).toBeVisible()
 
-  // A tool's target.
   await find(page, 'clippy')
   await expect(countOf(page)).toHaveText('1/1')
   await expect(group).toHaveAttribute('aria-expanded', 'true')
   await expect(contentOf(page).getByText('cargo clippy', { exact: true }).first()).toBeVisible()
 
-  // An answered request between the calls, once the group is shut again.
   await page.keyboard.press('Escape')
   await group.click()
   await expect(group).toHaveAttribute('aria-expanded', 'false')

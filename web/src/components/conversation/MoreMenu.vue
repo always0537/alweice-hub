@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The "⋯" button and what it opens: the conversation's agent, its session id with Copy (for the
-// agent's own CLI), its working folder, and End while it runs. The same button sits on the
-// composer's toolbar and on the ended bar (there without End). The panel is a popover so the
-// ended bar, which clips its progress line, can't clip it. Escape and a click elsewhere close it;
-// Escape gives the focus back to the button (anchoredPopover.ts).
 import { useId, useTemplateRef } from 'vue'
 import type { Session } from '../../api'
 import { texts } from '../../texts'
@@ -14,7 +9,6 @@ import Icon from '../ui/Icon.vue'
 
 const props = defineProps<{
   session: Session
-  /** Offers End (a conversation that runs). */
   canEnd: boolean
   ending?: boolean
   endError?: string
@@ -25,7 +19,6 @@ const panelId = `more-${useId()}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
 
-/** Above the button when there is more room there, else below. */
 function placeFor(r: DOMRect): Record<string, string> {
   const width = Math.min(360, window.innerWidth - 16)
   const left = Math.max(8, Math.min(r.left, window.innerWidth - 8 - width))

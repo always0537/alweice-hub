@@ -1,4 +1,3 @@
-// A system prompt's file and what is shown of it (PRD-65), and what is typed and not saved yet.
 import { Chunk } from '@codemirror/merge'
 import { diffArrays } from 'diff'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,7 +52,6 @@ describe('the line endings of a file', () => {
     let seed = 7
     const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
     for (let round = 0; round < 300; round++) {
-      // Lines much like one another, as those of a list are, but never the same twice.
       const before = Array.from({ length: 1 + random(40) }, (_, i) => ({
         text: `- line ${i} of ${random(3)}`,
         end: random(2) === 0 ? '\r\n' : '\n',
@@ -117,7 +115,6 @@ describe('what is typed and not saved', () => {
   it('is kept for each agent of each machine, and only that one is changed (V8)', () => {
     savePromptDraft('local', 'A1', { text: 'one', base: 'h1' })
     savePromptDraft('m1', 'A1', { text: 'two', base: null })
-    // As another window writes it.
     const other = { ...(stored() as object), 'local/A2': { text: 'other', base: 'h2' } }
     localStorage.setItem(PROMPT_DRAFTS_KEY, JSON.stringify(other))
     savePromptDraft('local', 'A1', { text: 'one!', base: 'h1' })

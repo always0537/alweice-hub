@@ -14,8 +14,6 @@ import {
   writeScript,
 } from './helpers'
 
-// Files really dragged from the file list into a message (PRD-70), with a real browser and a real
-// core. The rest is in tests/add-files.test.ts.
 const AGENT = 'e2e drag files'
 
 let folder = ''

@@ -1,5 +1,3 @@
-//! Helpers shared by the implementations.
-
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -15,7 +13,6 @@ pub(crate) fn home_from(value: Option<OsString>) -> io::Result<PathBuf> {
     }
 }
 
-/// `<name>.<pid>.<n>.tmp` next to `path`.
 fn temp_path(path: &Path) -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = path
@@ -30,9 +27,6 @@ fn temp_path(path: &Path) -> io::Result<PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
-/// Writes `bytes` into a new temporary file made by `create_tmp` (which must create it, with its
-/// final permissions, and fail when it exists), then renames it over `path`. A reader never sees
-/// half a file; on failure the temporary file is removed.
 pub(crate) fn replace_file(
     path: &Path,
     bytes: &[u8],
@@ -47,8 +41,7 @@ fn replace_file_via(
     bytes: &[u8],
     create_tmp: impl FnOnce(&Path) -> io::Result<File>,
 ) -> io::Result<()> {
-    // The name holds this process's pid and an in-process counter, so an existing file was left
-    // by a crashed process that had the same pid.
+    // Left by a crashed process that had the same pid.
     let _ = fs::remove_file(tmp);
     let result = (|| {
         let mut file = create_tmp(tmp)?;

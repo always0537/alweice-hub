@@ -1,21 +1,9 @@
-//! Tests that change real OS settings: a Run value (Windows), a systemd user unit and linger
-//! (Linux), and a process a user service starts outside itself (Linux). They are `#[ignore]` and
-//! do nothing unless `HUB_TEST_REAL_OS=1`; CI runs them with `cargo xtask real-os`.
-//! Every name is a random test name, never the product's, and everything is removed afterwards.
-//!
-//! For the last one the test executable is its own helper, as in `spawn_detached_pipe.rs`: the
-//! user service runs it with `HUB_TEST_HELPER=spawn-outside` and the filter
-//! `helper_spawn_outside`, which starts it once more (filter `helper_sleep600`) with
-//! `spawn_outside_service`. Without the variable both helpers return at once.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn real_os() -> bool {
     std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
 }
 
-/// Unique per test: tests in one process can start within the same clock tick, so a counter tells
-/// them apart.
 fn suffix() -> String {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
@@ -44,7 +32,6 @@ fn run_value_round_trip() {
     assert_eq!(read.as_deref(), Some(command));
     assert!(!disabled);
     assert_eq!(p.run_value_get(&name).unwrap(), None);
-    // Removing what is not there is fine.
     p.run_value_remove(&name).unwrap();
 }
 
@@ -97,8 +84,6 @@ fn linger_for_the_current_user() {
     assert!(p.linger_enabled(&user));
 }
 
-/// The user's PATH under a test value name: added once, removed alone, the rest and the value's
-/// type kept.
 #[cfg(windows)]
 #[test]
 #[ignore]
@@ -125,7 +110,6 @@ fn user_path_in_a_test_value() {
     let data = Path::new(r"C:\Users\x\.alweice-test");
     let bin = data.join("bin");
 
-    // A value that does not exist is created as REG_EXPAND_SZ.
     assert!(!p.user_path_contains(&bin, data, &names));
     assert!(p.user_path_add(&bin, data, &names).unwrap());
     assert_eq!(
@@ -135,7 +119,6 @@ fn user_path_in_a_test_value() {
     p.user_path_remove(&bin, data, &names).unwrap();
     assert_eq!(env_value(&name).unwrap(), None, "an empty value is removed");
 
-    // An existing REG_EXPAND_SZ with other entries.
     let before = r"%USERPROFILE%\tools;C:\Other";
     set_env_value(&name, before, true).unwrap();
     assert!(p.user_path_add(&bin, data, &names).unwrap());
@@ -145,7 +128,6 @@ fn user_path_in_a_test_value() {
     assert!(expand);
     assert_eq!(text.matches(&*bin.display().to_string()).count(), 1);
     assert!(p.user_path_contains(&bin, data, &names));
-    // The same folder spelled differently counts as there.
     let upper = std::path::PathBuf::from(format!("{}\\", bin.display()).to_uppercase());
     assert!(!p.user_path_add(&upper, data, &names).unwrap());
 
@@ -153,7 +135,6 @@ fn user_path_in_a_test_value() {
     assert_eq!(env_value(&name).unwrap(), Some((before.to_string(), true)));
     assert!(!p.user_path_contains(&bin, data, &names));
 
-    // A REG_SZ stays REG_SZ.
     set_env_value(&name, r"C:\A", false).unwrap();
     p.user_path_add(&bin, data, &names).unwrap();
     assert_eq!(
@@ -187,8 +168,6 @@ fn helper_action() -> Option<String> {
     std::env::var(HELPER_ENV).ok().filter(|v| !v.is_empty())
 }
 
-/// In the user service: starts `helper_sleep600` outside it, writes its pid to
-/// `HUB_TEST_SPAWN_PID_FILE`, then stays, as the core stays in its service.
 #[cfg(target_os = "linux")]
 #[test]
 fn helper_spawn_outside() {
@@ -219,8 +198,6 @@ fn helper_sleep600() {
     std::thread::sleep(std::time::Duration::from_secs(600));
 }
 
-/// A process the user service started with `spawn_outside_service` outlives the service: not in
-/// its cgroup, with the service's environment.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore]
@@ -237,7 +214,6 @@ fn a_process_started_outside_the_service_outlives_it() {
     let name = format!("alweice-hub-test-{}", suffix());
     let unit_file = format!("{name}.service");
 
-    /// Ends the helper and removes the unit, also when the test fails.
     struct Cleanup {
         name: String,
         pid: Option<u32>,

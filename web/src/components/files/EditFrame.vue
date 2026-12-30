@@ -1,10 +1,4 @@
 <script setup lang="ts">
-// The frame of a text file's tab (PRD-40): on top what is to be told about the file and its
-// controls, below them the editor, or what else the file can only be shown with.
-//
-// Slots, each given the file's `doc`: `bars` for the notices, `mode` for the View and Edit
-// buttons, and the default one for what is shown in place of the editor. A slot given counts as
-// filled: leave it out (`v-if` on its template) for the frame's own.
 import { undoDepth } from '@codemirror/commands'
 import {
   computed,
@@ -41,10 +35,6 @@ const doc = openEdit(props.machine, props.path)
 const entry = fileTabEntry(props.machine, props.path)
 const prefs = useWrap()
 
-/**
- * `none`: there is no text to show. `viewer`: too big, or on a Hub that cannot edit; the text is
- * then read piece by piece by the viewer, which has its own encoding and wrapping.
- */
 const content = computed<'none' | 'viewer' | 'editor'>(() => {
   if (doc.phase === 'too-big') return 'viewer'
   if (doc.phase !== 'ready') return 'none'
@@ -57,7 +47,6 @@ const STATUS = {
   'not-saved': texts.editNotSaved,
 }
 
-/** Why the file cannot be edited. */
 const note = computed(() => {
   if (doc.phase === 'too-big') return texts.editTooBig
   switch (doc.readonly) {
@@ -90,7 +79,6 @@ const canUndo = computed(
   () => doc.state !== null && doc.readonly === null && undoDepth(doc.state) > 0,
 )
 
-// What is above the middle pushes it down as it gets higher.
 const aboveRef = useTemplateRef('above')
 const shifted = new Set<(delta: number) => void>()
 provide(onBarsShiftKey, (fn) => {
@@ -110,7 +98,6 @@ const aboveObserver = new ResizeObserver(() => {
   knownHeight = now
   if (delta !== 0) for (const fn of shifted) fn(delta)
 })
-/** What was just put in the middle starts from the height there is now. */
 function startMiddle() {
   if (middle === shownInMiddle()) return
   middle = shownInMiddle()
@@ -120,7 +107,6 @@ onUpdated(startMiddle)
 
 const inCurrentPart = useInCurrentPart()
 
-// On the window: a file just opened leaves the focus outside the editor.
 function onKeydown(e: KeyboardEvent) {
   if (!inCurrentPart.value) return
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return

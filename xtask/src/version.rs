@@ -1,24 +1,17 @@
-//! Release version numbers: `<major>.<minor>.<patch>`, digits only, never a leading `v`; and
-//! `cargo xtask check-versions` (the Cargo workspace and `web/package.json` agree).
-
 use std::path::Path;
 
 use hub_client::version::Version;
 
 use crate::repo_root;
 
-/// `(major, minor, patch)` of `<x>.<y>.<z>`; `None` for anything else (`v0.3.1`, `0.3`,
-/// `0.3.1-rc1`, `01.2.3`). The rule is hub-client's `Version::parse`.
 pub fn parse(s: &str) -> Option<(u64, u64, u64)> {
     Version::parse(s).map(|v| (v.major, v.minor, v.patch))
 }
 
-/// The version of a `v<x>.<y>.<z>` tag.
 pub fn from_tag(tag: &str) -> Option<(u64, u64, u64)> {
     parse(tag.strip_prefix('v')?)
 }
 
-/// Checks a `--version` value: `<x>.<y>.<z>` without `v`.
 pub fn check_arg(version: &str) -> Result<(), String> {
     if parse(version).is_some() {
         Ok(())
@@ -33,7 +26,6 @@ pub fn check_arg(version: &str) -> Result<(), String> {
     }
 }
 
-/// `version = "..."` in the `[workspace.package]` table of a workspace `Cargo.toml`.
 pub fn workspace_version(cargo_toml: &str) -> Option<String> {
     let mut in_table = false;
     for line in cargo_toml.lines() {
@@ -54,13 +46,11 @@ pub fn workspace_version(cargo_toml: &str) -> Option<String> {
     None
 }
 
-/// `"version"` of a `package.json`.
 pub fn package_version(package_json: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(package_json).ok()?;
     value["version"].as_str().map(str::to_string)
 }
 
-/// The version the Cargo workspace and `web/package.json` under `root` both have.
 pub fn check_versions(root: &Path) -> Result<String, String> {
     let read = |path: &Path| {
         std::fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))
@@ -116,8 +106,6 @@ mod tests {
         assert_eq!(workspace_version("[package]\nversion = \"1.0.0\"\n"), None);
     }
 
-    /// A copy of the two files in a temporary folder: equal passes, a changed
-    /// `web/package.json` fails.
     #[test]
     fn check_versions_on_a_copy() {
         let root = repo_root();

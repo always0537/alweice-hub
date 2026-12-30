@@ -1,5 +1,3 @@
-// Search in a conversation (PRD-11): what text is searched, how a query matches it, and which
-// match stays current as the conversation grows.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
 import {
@@ -54,16 +52,13 @@ const at = (m: Match) => [m.index, m.segment, m.start, m.end, m.nth]
 describe('searchable text', () => {
   it('searchable text follows decision 15', () => {
     expect(segmentsOf(u('hello there'), null)).toEqual(['hello there'])
-    // Not sent: only the text, never the Not sent label.
     expect(segmentsOf(u('hello there', false), null)).toEqual(['hello there'])
 
-    // The names of the files, not their paths; another session's message as it came.
     const named = 'Look\n\n[File: C:\\app\\a.log]\n[File: /srv/b.log]'
     expect(segmentsOf(u(named), null)).toEqual(['a.log', 'b.log', 'Look'])
     expect(findMatches([u(named)], none, 'app')).toEqual([])
     expect(segmentsOf({ ...u(named), mail: MAIL } as Item, null)).toEqual([named])
 
-    // What the page shows, not the Markdown; not trimmed (the rendered paragraph ends in \n).
     expect(segmentsOf(a('Some **bold** [link](https://x.test) words.'), null)).toEqual([
       'Some bold link words.\n',
     ])
@@ -73,7 +68,6 @@ describe('searchable text', () => {
     expect(code[0]).not.toContain('rust')
     expect(code[0]).not.toContain('Copy code')
 
-    // A tool with a kind: its whole target only.
     const long = 'x'.repeat(200)
     expect(segmentsOf(tool({ target: long }), null)).toEqual([long])
     const shown = segmentsOf(tool(), null)
@@ -82,11 +76,9 @@ describe('searchable text', () => {
       expect(shown.join('|')).not.toContain(hidden)
     }
     expect(segmentsOf(tool({ target: null }), null)).toEqual([])
-    // Without a kind (an older item): its title.
     expect(segmentsOf(tool({ kind: null }), null)).toEqual(['Run cargo test'])
     expect(segmentsOf(tool({ kind: undefined }), null)).toEqual(['Run cargo test'])
 
-    // A to-do call with a known change: the change row.
     const change: TodoChange = { type: 'one', verb: 'added', text: 'Write tests' }
     const todos = tool({ kind: 'todos', target: null, ok: true, diff: null })
     expect(segmentsOf(todos, change)).toEqual([todoChangeText(change)])
@@ -98,7 +90,6 @@ describe('searchable text', () => {
   })
 
   it('compaction is not searched', () => {
-    // A fixed text (PRD-21 decision 21); the instructions are searched in the message.
     expect(segmentsOf({ type: 'compaction', trigger: 'manual' }, null)).toEqual([])
     expect(segmentsOf({ type: 'compaction', trigger: 'auto', state: 'pending' }, null)).toEqual([])
     expect(segmentsOf(u('/compact keep the API design'), null)).toEqual([
@@ -120,11 +111,9 @@ describe('matching', () => {
     expect(new RegExp(escapeForRegExp('a-b c'), 'giu').test('A-B C')).toBe(true)
     expect(findMatches([u('abc')], none, '')).toEqual([])
 
-    // Not across segments, nor across items.
     expect(findMatches([req('ab', 'cd')], none, 'bc')).toEqual([])
     expect(findMatches([u('ab'), u('cd')], none, 'bc')).toEqual([])
 
-    // Ordered by item, segment and place; numbered within the item.
     const items = [u('x'), req('one ONE', 'one'), n('xone'), u('none'), a('One')]
     expect(findMatches(items, none, 'one').map(at)).toEqual([
       [1, 0, 0, 3, 0],
@@ -135,7 +124,7 @@ describe('matching', () => {
       [4, 0, 0, 3, 0],
     ])
 
-    // Places are in the original string, also where lower-casing would change its length.
+    // Lower-casing `İ` changes its length.
     expect(findMatches([u('İx ix')], none, 'ix').map(at)).toEqual([[0, 0, 3, 5, 0]])
   })
 })
@@ -148,7 +137,6 @@ describe('the cache', () => {
     expect(segmentsOf(item, null)).toEqual(['one two\n'])
     expect(render).toHaveBeenCalledTimes(1)
 
-    // The same answer as it grows: worked out again, only it.
     const other = a('other')
     segmentsOf(other, null)
     expect(render).toHaveBeenCalledTimes(2)
@@ -156,7 +144,6 @@ describe('the cache', () => {
     expect(findMatches([item, other], none, 'three').map(at)).toEqual([[0, 0, 8, 13, 0]])
     expect(render).toHaveBeenCalledTimes(3)
 
-    // Another object with the same text is another item.
     segmentsOf(a('one **two** three'), null)
     expect(render).toHaveBeenCalledTimes(4)
   })
@@ -166,32 +153,26 @@ describe('the current match', () => {
   it('the current match stays put', () => {
     const items: Item[] = [u('x'), u('x'), u('x'), u('x'), u('x'), u('find find'), u('find')]
     const first = findMatches(items, none, 'find')
-    // Current: item 5, its second match (nth 1), the 2nd of 3.
     const current = first[1]!
     expect([current.index, current.nth]).toEqual([5, 1])
 
-    // More items, one before it with a match: still the same, its number in the list moves.
     const more: Item[] = [u('find'), ...items, u('find again')]
     const shifted = findMatches(more, none, 'find')
     const shiftedKey = { index: 6, nth: 1 }
     expect(keepCurrent(shiftedKey, shifted)).toBe(shifted[2])
 
-    // Items appended after: same match, same i.
     const appended = findMatches([...items, u('find')], none, 'find')
     const kept = keepCurrent(current, appended)
     expect(kept && [kept.index, kept.nth]).toEqual([5, 1])
     expect(appended.indexOf(kept!)).toBe(1)
 
-    // Gone: the first one after where it was.
     const fewer = [...items]
     fewer[5] = u('find only once')
     const after = keepCurrent(current, findMatches(fewer, none, 'find'))
     expect(after && [after.index, after.nth]).toEqual([6, 0])
-    // Nothing after it: the first of all.
     const last = findMatches([u('find'), u('x')], none, 'find')
     const wrapped = keepCurrent({ index: 1, nth: 0 }, last)
     expect(wrapped && [wrapped.index, wrapped.nth]).toEqual([0, 0])
-    // Nothing matches: none.
     expect(keepCurrent(current, [])).toBeNull()
   })
 })
@@ -207,7 +188,6 @@ const agent = {
   hint: null,
 }
 
-/** Signed in with S1 open, its items `items` (running, a turn running, unless `over` says otherwise). */
 async function openS1(items: Item[], over: Record<string, unknown> = {}, session: Partial<Session> = {}) {
   const s = sessionOf('S1', { state: 'running', ...session })
   answer('GET /api/auth/state', state(true, true))
@@ -236,7 +216,6 @@ async function openS1(items: Item[], over: Record<string, unknown> = {}, session
   await settle()
 }
 
-/** A to-do call writing a whole list. */
 const todoWrite = (...names: string[]): Item =>
   tool({
     title: 'TodoWrite',
@@ -249,7 +228,6 @@ const todoWrite = (...names: string[]): Item =>
     todos: { op: 'replace', items: names.map((text) => ({ id: null, text, status: 'pending' })) },
   })
 
-/** One of everything search looks at or skips: an ended turn, then a running one. */
 const everything: Item[] = [
   u('Fix the build\n\n[File: /w/app.log]'),
   u('and this one never went out', false),
@@ -284,9 +262,7 @@ describe('on the page', () => {
       const found = [...page.querySelectorAll(`[data-test=${name}]`)]
       expect(found.length, name).toBeGreaterThan(0)
       for (const el of found) {
-        // The queued message is not searched; an answer's segment is the Markdown inside it.
         if (el.closest('[data-item=queued]')) continue
-        // A cancelled request's title is not searched either.
         if (el.closest('[data-index="8"]')) {
           expect(el.hasAttribute('data-find'), name).toBe(false)
           continue
@@ -302,7 +278,6 @@ describe('on the page', () => {
     expect(legacy.textContent).toBe('Legacy tool')
     expect(legacy.hasAttribute('data-find')).toBe(true)
 
-    // None of these, nor anything in them.
     for (const name of [
       'not-sent',
       'request-cancelled',
@@ -321,12 +296,10 @@ describe('on the page', () => {
       }
     }
     expect(page.querySelector('[data-item=queued] [data-find]')).toBeNull()
-    // The verbs.
     for (const target of page.querySelectorAll('[data-test=tool-target]')) {
       expect(target.previousElementSibling?.hasAttribute('data-find')).toBe(false)
     }
 
-    // Each item's marked text, in order, is what search reads.
     const changes = todoState(everything).changes
     const shown = [...page.querySelectorAll<HTMLElement>('[data-test=item][data-index]')]
     expect(shown).toHaveLength(everything.length)
@@ -347,7 +320,6 @@ describe('thinking', () => {
     const thinking: Item = { type: 'thinking', text: 'zebra', messageId: 'm1' }
     expect(segmentsOf(thinking, null)).toEqual([])
 
-    // On the page, folded and opened: nothing in the row is marked.
     await openS1([u('Go'), thinking])
     const row = wrapper.find('[data-index="1"]')
     const toggle = row.find('[data-test=thinking-toggle]')

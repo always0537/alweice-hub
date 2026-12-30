@@ -1,6 +1,3 @@
-//! Copying in the background (PRD-38 I12) on another machine, through the forward. The other tests
-//! of the jobs are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -17,7 +14,6 @@ use serde_json::{Value, json};
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const JOBS: &str = "/api/files/jobs";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -43,7 +39,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// `home/src/a.txt` and `home/dest/`.
 fn one_file(c: &TestCore) -> (std::path::PathBuf, std::path::PathBuf) {
     let (src, dest) = (c.home().join("src"), c.home().join("dest"));
     fs::create_dir_all(&src).unwrap();
@@ -52,7 +47,6 @@ fn one_file(c: &TestCore) -> (std::path::PathBuf, std::path::PathBuf) {
     (src.join("a.txt"), dest)
 }
 
-/// The five routes, by method and path, for job `id`.
 fn routes(id: &str) -> Vec<(&'static str, String, Option<String>)> {
     let body = Some(json!({"answers": {}}).to_string());
     vec![

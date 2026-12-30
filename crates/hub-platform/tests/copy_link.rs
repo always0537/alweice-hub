@@ -1,6 +1,3 @@
-//! `copy_link` on a real file system: the new link holds the same target, and what it points
-//! to is not copied.
-
 use std::fs;
 
 use hub_platform::copy_link;

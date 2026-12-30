@@ -1,5 +1,3 @@
-//! The machine tests' rig (`hub_machines::testing::rig`) with a core with the machines only.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,7 +32,6 @@ impl MachinesCore for TestCore {
     }
 }
 
-/// A core and a container ([`container`]).
 pub fn rig(remote_hub: bool) -> Option<Rig> {
     let sshd = container(remote_hub)?;
     let mut c = super::start();

@@ -1,5 +1,3 @@
-// Recently deleted (PRD-38 C8): opening it from Places and going back, the list and its states,
-// following `files.trash`, restoring, deleting for good and emptying, and when it cannot be used.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import type { DirEntry } from '../src/files/api'
@@ -96,7 +94,6 @@ function signedInWith(sessions: Session[], machines: MachineView[] = []) {
   answer(LIST('/w/p'), page('/w/p', [file('a.txt')]))
 }
 
-/** Machine m1 as `over` says, holding conversation S9 in `/r/x`. */
 function remote(over: Partial<MachineView> = {}) {
   signedInWith([S1], [{ ...m1, ...over }])
   answer('GET /api/machines/m1/api/sessions', {
@@ -172,7 +169,6 @@ describe('the way in and out (V1)', () => {
     answer(TRASH(), 'pending')
     await openPanel()
     await openPlaces()
-    // Still there while the recent folders load.
     expect(byTest('places-loading').exists()).toBe(true)
     const menu = wrapper.get('[data-test=places-menu]')
     const last = menu.findAll('[role=listitem]').at(-1)!
@@ -383,7 +379,6 @@ describe('following the trash (V9)', () => {
     list.dispatchEvent(new Event('scroll'))
     await settle()
     await trashEvent()
-    // Row 21 was the first fully in view, 42px down; two rows came above it.
     expect(list.scrollTop).toBe(20 * ROW + 10 + 2 * ROW)
   })
 })
@@ -540,7 +535,6 @@ describe('the way out, more', () => {
     answer(TRASH(), trash())
     await openPanel()
     await openTrash()
-    // The home folder is the root shown here (the stat of `~` answers `/w/p`).
     await openPlaces()
     await wrapper.get('[data-test=place-home]').trigger('click')
     await settle()

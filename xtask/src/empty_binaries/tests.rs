@@ -1,7 +1,6 @@
 use super::*;
 
-/// What `cargo nextest list -p hub-platform --test user_path --test volume --message-format json`
-/// printed with 0.9.154 on Windows, without the paths and `rust-build-meta`.
+/// Printed by cargo-nextest 0.9.154 on Windows; the paths are cut out.
 const LIST: &str = include_str!("../../testdata/nextest-list.json");
 
 fn binaries(tests: &[&str]) -> Binaries {
@@ -34,7 +33,6 @@ fn empty_binaries_fail_unless_listed() {
         check(&["user_path"], "[user_path]\nareas = [\"files\"]\n"),
         [no_tests("user_path")]
     );
-    // Not in the list at all.
     assert_eq!(check(&["gone"], ""), [no_tests("gone")]);
 
     let ignored = LIST.replace("\"ignored\": false", "\"ignored\": true");

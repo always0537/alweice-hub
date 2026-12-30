@@ -4,19 +4,6 @@ import type { APIResponse, Page } from '@playwright/test'
 import { coreUrl, dataDir, expect, signIn, test } from './helpers'
 import { containerUnavailable, REMOTE_E2E, REMOTE_WORK, Sshd } from './sshd'
 
-// A conversation of another machine (PRD-33), used in a real browser against a real Hub in the
-// sshd container (sshd.ts): what only the two cores and the browser together show — the requests
-// of the conversation are handled by the container's core, not this one. How the web app routes
-// calls, events and read-only states is in tests/machines.test.ts, tests/conversation-view.test.ts
-// and the other vitest files. Linux only, with HUB_TEST_SSHD_IMAGE (CI's e2e job builds it).
-//
-// Slow on purpose: it starts a container, installs a Hub in it and adds it over SSH (up to a few
-// minutes for the add job), so it gets a timeout of its own.
-//
-// Setting up goes through the API this machine forwards, not the screens: the machine is added
-// through the add flow's endpoints, and the conversation is started and the container's folders
-// read through the forward. Adding a machine in the browser, and New conversation from its
-// sidebar row reading its folders, are in remote-sidebar.spec.ts.
 const AGENT = 'e2e remote'
 const REPLY = 'Answered in the container.'
 const PICTURE = '<body style="margin:0;background:#fff;color:#111"><div style="height:200px">Hi</div></body>'
@@ -24,7 +11,6 @@ const PICTURE = '<body style="margin:0;background:#fff;color:#111"><div style="h
 let sshd: Sshd | null = null
 let machineId: string | null = null
 
-/** What every write to this core carries: it takes a browser's own origin only. */
 const write = { headers: { Origin: coreUrl, 'Content-Type': 'application/json' } }
 
 async function json<T>(res: APIResponse, what: string): Promise<T> {
@@ -51,7 +37,6 @@ test.afterEach(async ({ page }, testInfo) => {
   sshd = null
 })
 
-/** Adds the container as `box` and waits until it is connected; its id. */
 async function addBox(page: Page, box: Sshd): Promise<string> {
   const probed = await json<{ probe: string; keyWorks: boolean }>(
     await page.request.post('/api/machines/probe', { data: { target: box.target }, ...write, timeout: 60_000 }),
@@ -64,7 +49,6 @@ async function addBox(page: Page, box: Sshd): Promise<string> {
   await expect
     .poll(
       async () => {
-        // Polling is no use of the page: without this the device locks after 5 minutes.
         await page.request.post('/api/activity', write)
         const { machines } = await json<{ machines: { id: string; name: string; state: string }[] }>(
           await page.request.get('/api/machines'),
@@ -91,7 +75,6 @@ test("another machine's conversation is used through its own Hub", async ({ page
   machineId = id
   const there = (path: string) => `/api/machines/${id}/api${path}`
 
-  // The container's core finds its fake CLI through the switches it got over SSH: Ready.
   const agent = await json<{ id: string; status: string }>(
     await page.request.post(there('/agents'), {
       data: { kind: 'claude', dir: '~/.claude-e2e', name: AGENT },
@@ -101,7 +84,6 @@ test("another machine's conversation is used through its own Hub", async ({ page
   )
   expect(agent.status).toBe('ok')
 
-  // Its folders are the container's.
   const home = await json<{ path: string }>(await page.request.get(there('/dirs?path=')), 'GET dirs')
   expect(home.path.startsWith(`${REMOTE_E2E}/`)).toBe(true)
   const e2e = await json<{ path: string; dirs: string[] }>(
@@ -111,7 +93,6 @@ test("another machine's conversation is used through its own Hub", async ({ page
   expect(e2e.path).toBe(REMOTE_E2E)
   expect(e2e.dirs).toContain('work')
 
-  // A picture kept by the container's core, and how its agent answers.
   const picture = await json<{ id: string }>(
     await page.request.post(there('/test/pictures'), {
       data: { session: 'e2e', path: `${REMOTE_WORK}/flow.html`, title: 'Flow', html: PICTURE, createdAt: null },
@@ -159,7 +140,6 @@ test("another machine's conversation is used through its own Hub", async ({ page
     'POST sessions',
   )
 
-  // A narrow window: its top bar renames the conversation shown.
   await page.setViewportSize({ width: 700, height: 900 })
   await page.goto(`/m/${id}/sessions/${session.id}`)
   const content = page.getByTestId('content')
@@ -179,7 +159,6 @@ test("another machine's conversation is used through its own Hub", async ({ page
   await page.getByTestId('rename-input').press('Enter')
   await expect(page.getByTestId('narrow-title')).toHaveText('Remote work')
 
-  // The container's core has the conversation and the message; this one does not.
   const theirs = sshd.remoteGet('/api/sessions') as { sessions: { id: string; title: string }[] }
   expect(theirs.sessions).toContainEqual(expect.objectContaining({ id: session.id, title: 'Remote work' }))
   const items = sshd.remoteGet(`/api/sessions/${session.id}/items`) as { items: { type: string; text?: string }[] }

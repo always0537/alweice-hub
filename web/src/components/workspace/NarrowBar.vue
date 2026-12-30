@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The bar above the main area on a narrow screen (PRD-37), in place of the tab bar: the button
-// that opens the conversation list, then what the current tab is (a conversation's status mark
-// and title, which renames it when pressed; a file's name), the number of tabs in all parts, which
-// lists them, and Files. A rename's error shows under the bar.
 import { computed, useTemplateRef, watch } from 'vue'
 import { baseName } from '../../files/path'
 import { isShown, sessionsOf, statusOf, titleOf } from '../../sessions'
@@ -18,12 +14,10 @@ import TabList from './TabList.vue'
 
 const sessionTab = computed(() => (activeTab.value?.kind === 'session' ? activeTab.value : null))
 const fileTab = computed(() => (activeTab.value?.kind === 'file' ? activeTab.value : null))
-// The conversation of the current tab, once it is on its machine's list.
 const current = computed(() => {
   const t = sessionTab.value
   return t === null ? null : (sessionsOf(t.machine).sessions?.find((s) => s.id === t.id) ?? null)
 })
-// Its status mark: a result counts as seen while the conversation is shown.
 const status = computed(() => {
   const t = sessionTab.value
   if (t === null || current.value === null) return null

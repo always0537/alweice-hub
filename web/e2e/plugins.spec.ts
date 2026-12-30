@@ -1,11 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect, openSettings, signIn, test } from './helpers'
 
-// The plugins page (PRD-53, PRD-55, PRD-63, PRD-64): that nothing in it is wider than the screen, that
-// every control can be reached and is in the same place in every row, and what a mouse, a finger and the
-// keyboard do with the "i", only a real browser tells. What there is to show is fixed: the page is given
-// it in place of the core's (`page.route`), so nothing is downloaded and no agent is asked.
-
 const long = (word: string) => Array(12).fill(word).join('-')
 const agents = ['A1', 'A2', 'A3'].map((id) => ({
   id,
@@ -15,7 +10,6 @@ const agents = ['A1', 'A2', 'A3'].map((id) => ({
   available: true,
   reason: null,
 }))
-/** 1,700 characters, some of them a word wider than the screen. */
 const longText = `${long('unbroken')} ${'Reads tickets and writes them. '.repeat(60)}`.slice(0, 1700)
 const newer = { version: long('9'), blocked: null, extras: [], addsMcpServers: 2 }
 type State = [state: string, pending?: { error: string | null }]
@@ -128,7 +122,6 @@ const NARROW = { width: 320, height: 640 }
 const PHONE = { width: 390, height: 844 }
 const DESKTOP = { width: 1280, height: 800 }
 
-/** The page open on `shown`, on a screen of this size. */
 async function open(page: Page, size: typeof NARROW, shown = list): Promise<Locator> {
   await page.setViewportSize(DESKTOP)
   await page.route('**/api/plugins/hub', (route) => route.fulfill({ json: shown }))
@@ -158,7 +151,6 @@ async function expectNoSideways(dialog: Locator) {
 
 const boxOf = async (el: Locator) => (await el.boundingBox())!
 const boxesOf = async (all: Locator) => Promise.all((await all.all()).map(boxOf))
-/** The words in `all` that go on in another line. */
 const brokenIn = (all: Locator) =>
   all.evaluateAll((els) =>
     els.flatMap((el) => {
@@ -171,7 +163,6 @@ const brokenIn = (all: Locator) =>
       })
     }),
   )
-/** All of `values` are the same, but for parts of a pixel. */
 function expectSame(values: number[]) {
   expect(values.length).toBeGreaterThan(1)
   for (const value of values) expect(Math.abs(value - values[0]!)).toBeLessThan(1)
@@ -181,7 +172,6 @@ for (const size of [NARROW, DESKTOP]) {
   test(`everything fits, can be pressed and is in line: ${size.width}px wide`, async ({ page }) => {
     const dialog = await open(page, size)
     const at = (test: string) => dialog.getByTestId(test).filter({ visible: true })
-    /** Each can be pressed, and all end at the same place. */
     async function expectInLine(test: string) {
       for (const one of await at(test).all()) await one.click({ trial: true })
       expectSame((await boxesOf(at(test))).map((box) => box.x + box.width))
@@ -198,7 +188,6 @@ for (const size of [NARROW, DESKTOP]) {
     expectSame(boxes.map((box) => box.width))
     for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(32)
     for (const i of [0, 1, 2]) expectSame([0, 3, 6].map((row) => boxes[row + i]!.x))
-    // The last of the first column.
     const auto = await boxOf(at('plugin-auto-update').first())
     const isBeside = boxes[0]!.y < auto.y + auto.height
     expect(isBeside).toBe(size === DESKTOP)
@@ -250,9 +239,7 @@ for (const size of [NARROW, DESKTOP]) {
   test(`the keyboard reaches everything: ${size.width}px wide`, async ({ page }) => {
     const dialog = await open(page, size)
     await page.route('**/api/plugins/installed/*/agents/*', () => {
-      // Never answered: what a press shows does not wait for it.
     })
-    /** What shows the focus: the "i" does so inside its larger place to press. */
     const ring = (el: Locator) =>
       el.evaluate((e) =>
         [e, e.firstElementChild ?? e]
@@ -260,7 +247,6 @@ for (const size of [NARROW, DESKTOP]) {
           .map(({ boxShadow, outline }) => `${boxShadow} ${outline}`)
           .join(),
       )
-    /** Goes on with Tab until `el` has the focus, which has to show. */
     async function tabTo(el: Locator) {
       const before = await ring(el)
       for (let i = 0; i < 30; i++) {
@@ -287,7 +273,6 @@ for (const size of [NARROW, DESKTOP]) {
       await expect(dialog.getByRole('tabpanel')).toHaveCount(1)
     }
 
-    // The second row says that an agent has a copy of its own.
     const row = dialog.getByTestId('plugin').nth(1)
     const tip = row.getByTestId('info-tip')
     const panel = row.getByTestId('info-panel')
@@ -309,7 +294,6 @@ for (const size of [NARROW, DESKTOP]) {
     await expect(switches.nth(0)).toHaveAttribute('aria-checked', 'false')
     await expect(switches.nth(0)).toHaveAttribute('aria-busy', 'true')
     await expect(switches.nth(0)).toBeFocused()
-    // The ones after it do not move.
     expect(await switches.nth(1).boundingBox()).toEqual(place)
     await page.keyboard.press('Space')
     await expect(switches.nth(0)).toHaveAttribute('aria-checked', 'true')
@@ -370,7 +354,6 @@ test('a mouse opens the "i" by being over it, and can go into it', async ({ page
   await dialog.getByTestId('plugin-search').hover()
   await expect(panel).toBeHidden()
 
-  // Nothing in it has the focus, and Escape closes only it.
   await row.getByTestId('info-tip').hover()
   await expect(panel).toBeVisible()
   await page.keyboard.press('Escape')
@@ -392,7 +375,6 @@ test.describe('with a finger', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(NARROW.width)
     expect(box.y).toBeGreaterThanOrEqual(0)
     expect(box.y + box.height).toBeLessThanOrEqual(NARROW.height)
-    // A tap in it is not one elsewhere.
     await panel.tap({ position: { x: 10, y: 10 } })
     await expect(panel).toBeVisible()
     await dialog.getByTestId('settings-heading').tap()
@@ -494,7 +476,6 @@ test.describe('one project', () => {
       await dialog.getByRole('option', { name: 'alweice-hub' }).click()
       const kinds = dialog.getByTestId('plugin-kind').locator('button')
       await expect(kinds).toHaveCount(6)
-      // On and set, a name is at its widest.
       const agy = kinds.filter({ hasText: 'Antigravity CLI' })
       for (const one of await agy.all()) await one.click()
       await agy.first().click()
@@ -511,7 +492,7 @@ test.describe('one project', () => {
       marketplaces: [{ ...list.marketplaces[0]!, name: 'qa-agent-skills' }],
       plugins: [installed('jira', { version: '1.13.0', agents: states('on', 'on', 'on', 'on') })],
     })
-    // The scrollbar of a longer list, which a headless browser does not show.
+    // A headless browser does not show the scrollbar of a longer list.
     await at('plugin-manager').evaluate((el) => (el.style.paddingRight = '7px'))
     const facts = at('plugin-facts')
     await expect(facts).toHaveText('qa-agent-skills · 1.13.0')
@@ -537,7 +518,6 @@ test.describe('one project', () => {
       await expect(at('project-switches')).toHaveCount(4)
       await expectNoSideways(dialog)
 
-      // Before anything scrolls, which closes it.
       const problems = dialog.getByRole('button', { name: 'Problems in this project' })
       await problems.click()
       const panel = dialog.getByRole('group', { name: 'Problems in this project' })
@@ -608,7 +588,6 @@ test.describe('one project', () => {
       await expect(row.getByTestId('plugin-use-default')).toBeHidden()
       await expect(row).toBeFocused()
 
-      // The accounts are not alike: a press turns it on.
       const mixed = dialog.getByTestId('project-switches').nth(1).locator('[data-kind=claude] button')
       await tabTo(mixed)
       await page.keyboard.press('Space')

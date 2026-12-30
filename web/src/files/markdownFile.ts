@@ -1,7 +1,5 @@
-// Markdown files shown in a file tab, laid out the way GitHub shows them. Unlike an agent's answer,
-// a file may hold HTML: it is rendered, then everything not on an allow list is taken out (the
-// file's author is not trusted). Pictures and links relative to the file are worked out against
-// its folder on its machine. Also the rules that keep the view in place when the file changes.
+// The file's author is not trusted: its HTML is rendered, then everything not on an allow list is
+// taken out.
 import createDOMPurify from 'dompurify'
 import MarkdownIt, { type Token } from 'markdown-it'
 import type { MachineId } from '../api'
@@ -9,17 +7,13 @@ import { highlightCode, markSourceLine } from '../markdown'
 import { rawUrl } from './api'
 import { joinPath } from './path'
 
-/** The file's machine, and the folder its relative pictures and links start from. */
 export interface MdContext {
   machine: MachineId
   dir: string
 }
 
-// A single newline does not break the line, unlike in answers (breaks: true): Markdown files are
-// written for GitHub, which joins such lines too.
 const md = new MarkdownIt({ html: true, linkify: true, breaks: false })
 
-/** A heading's id as GitHub makes it from its text, before the `user-content-` prefix. */
 export function slugify(text: string): string {
   return text
     .toLowerCase()
@@ -27,7 +21,6 @@ export function slugify(text: string): string {
     .replace(/\s/g, '-')
 }
 
-/** The text a heading shows, without its markup. */
 function plainText(inline: Token | undefined): string {
   let out = ''
   for (const t of inline?.children ?? []) {
@@ -74,7 +67,7 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i
 const WEB = /^(https?:|\/\/)/i
 const CLASS_TOKEN = /^(hljs(-[\w-]+)?|language-[\w-]+)$/
 
-/** `url` without its query and fragment, percent-decoding undone (markdown-it encodes). */
+/** markdown-it percent-encodes addresses. */
 function pathPart(url: string): string {
   const cut = url.search(/[?#]/)
   const path = cut < 0 ? url : url.slice(0, cut)
@@ -85,9 +78,8 @@ function pathPart(url: string): string {
   }
 }
 
-// Two separators at the start name another computer (`\\server\share`): reading such a path
-// makes Windows connect to that server and hand it the user's NTLM hash, so a path written in
-// a file never may, whatever the file's machine.
+// Reading `\\server\share` makes Windows connect to that server and hand it the user's NTLM hash,
+// so a path written in a file never may.
 const NETWORK = /^[\\/]{2}/
 
 const CONFIG = {
@@ -97,13 +89,12 @@ const CONFIG = {
   ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'colspan', 'rowspan',
     'open', 'id', 'name', 'class', 'data-source-line'],
   ALLOW_DATA_ATTR: false,
-  // id and name get `user-content-`, so a file cannot name an element the page itself looks up.
+  // Prefixes id and name, so a file cannot name an element the page itself looks up.
   SANITIZE_NAMED_PROPS: true,
 }
 
-// Its own instance: hooks added to DOMPurify's default one would apply wherever else it is used.
+// Its own instance: hooks added to DOMPurify's default one apply wherever else it is used.
 const purify = createDOMPurify(window)
-/** The file being rendered, for the hooks; set only while `renderMarkdownFile` runs. */
 let ctx: MdContext | null = null
 
 purify.addHook('uponSanitizeAttribute', (_node, data) => {
@@ -141,7 +132,6 @@ purify.addHook('afterSanitizeAttributes', (node) => {
   }
 })
 
-/** The file's text as HTML that is safe to put in the page. */
 export function renderMarkdownFile(text: string, context: MdContext): string {
   ctx = context
   try {
@@ -153,13 +143,10 @@ export function renderMarkdownFile(text: string, context: MdContext): string {
 
 export type MdLink =
   | { kind: 'external' }
-  /** The id of the element gone to, prefix included. */
   | { kind: 'anchor'; id: string }
-  /** The path on the file's machine, from the file's folder. */
   | { kind: 'file'; path: string }
   | { kind: 'none' }
 
-/** What following the link `href` in a file rendered with `context` does. */
 export function classifyLink(href: string, context: MdContext): MdLink {
   if (/^(https?:|mailto:|\/\/)/i.test(href)) return { kind: 'external' }
   if (href.startsWith('#')) {
@@ -167,7 +154,6 @@ export function classifyLink(href: string, context: MdContext): MdLink {
     try {
       id = decodeURIComponent(id)
     } catch {
-      // Kept as written.
     }
     return { kind: 'anchor', id: id.startsWith('user-content-') ? id : `user-content-${id}` }
   }
@@ -177,14 +163,12 @@ export function classifyLink(href: string, context: MdContext): MdLink {
   return { kind: 'file', path: joinPath(context.machine, context.dir, path) }
 }
 
-/** An element rendered from the file: the line (from 1) it starts at, and where it is, in px. */
 export interface BlockBox {
   line: number
   top: number
   bottom: number
 }
 
-/** Every element in `body` that knows its line, in the order of the file, as `scroller` has it. */
 export function boxesIn(scroller: HTMLElement, body: HTMLElement): BlockBox[] {
   const base = scroller.getBoundingClientRect().top - scroller.scrollTop
   return [...body.querySelectorAll<HTMLElement>('[data-source-line]')].map((el) => {
@@ -193,11 +177,6 @@ export function boxesIn(scroller: HTMLElement, body: HTMLElement): BlockBox[] {
   })
 }
 
-/**
- * The element at the top of the view, and how far the view is into it. Lists, tables and quotes
- * hold elements of their own: the innermost one across the top is taken (the item, not its
- * list); between elements, the next one down.
- */
 export function topAnchor(
   boxes: readonly BlockBox[],
   scrollTop: number,
@@ -208,7 +187,6 @@ export function topAnchor(
   return b ? { line: b.line, offset: scrollTop - b.top } : null
 }
 
-/** The last line of the file whose element starts inside the view. */
 export function visibleEndLine(
   boxes: readonly BlockBox[],
   scrollTop: number,
@@ -219,11 +197,6 @@ export function visibleEndLine(
   return b ? b.line - 1 : totalLines
 }
 
-/**
- * Where to scroll once the file changed and was rendered again: nowhere when every change is
- * below the view; else the element whose line was at the top is at the top again; the end when
- * the file is now shorter than that line.
- */
 export function scrollAfterChange(
   prev: { scrollTop: number; anchor: { line: number; offset: number } | null; endLine: number },
   firstDiffLine: number,

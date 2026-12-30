@@ -4,7 +4,6 @@ use super::*;
 
 const NOW: i64 = 1_000_000;
 
-/// The main group with these windows (`id`, used, resets at).
 fn quota(
     available: bool,
     spending_until: Option<i64>,
@@ -50,10 +49,8 @@ fn a_nearly_full_window_holds_back_until_every_full_one_reset() {
         of(&[("5h", 9500, soon), ("7d", 9900, later)]),
         at(NOW + 900, false)
     );
-    // Reset since, or no telling when.
     assert_eq!(of(&[("5h", 10_000, Some(NOW))]), None);
     assert_eq!(of(&[("5h", 10_000, None)]), None);
-    // A window of one model.
     assert_eq!(of(&[("model:Fable", 10_000, soon)]), None);
 }
 
@@ -77,7 +74,6 @@ fn spending_extra_usage_holds_back_whatever_the_windows_say() {
 fn the_user_lets_it_go_on_up_to_that_reset_only() {
     let full = quota(true, None, &[("5h", 9_900, Some(NOW + 100))]);
     assert_eq!(pause_at(&full, Some(NOW + 100), NOW), None);
-    // The same reset, read a second apart.
     assert_eq!(pause_at(&full, Some(NOW + 99), NOW), None);
     let next = quota(true, None, &[("5h", 9_900, Some(NOW + 18_100))]);
     assert_eq!(

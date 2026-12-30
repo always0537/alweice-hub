@@ -1,7 +1,3 @@
-//! Each agent's system prompt (PRD-65) over real HTTP: reading them all (`GET
-//! /api/agents/prompts`) and writing one (`PUT /api/agents/{id}/prompt`). Those of another
-//! machine, through the forward, and those that need the file routes are tested in hub-core.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -17,7 +13,6 @@ use sha2::{Digest, Sha256};
 const PROMPTS: &str = "/api/agents/prompts";
 const LIMIT: usize = 512 * 1024;
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -37,7 +32,6 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Registers an agent; its id.
 fn add(c: &TestCore, cookie: &str, kind: &str, dir: Option<&Path>, name: &str) -> String {
     let body = json!({"kind": kind, "dir": dir.map(Path::to_string_lossy), "name": name});
     let r = browser(c, cookie, "POST", "/api/agents", Some(&body.to_string()));
@@ -45,8 +39,8 @@ fn add(c: &TestCore, cookie: &str, kind: &str, dir: Option<&Path>, name: &str) -
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-/// A new folder in the home folder, spelled as the system does: with a short name in it (`C:\
-/// Users\RUNNER~1`) a plain file looks like a link.
+/// Spelled as the system does: with a short name in the path (`C:\Users\RUNNER~1`) a plain file
+/// looks like a link.
 fn folder(c: &TestCore, name: &str) -> PathBuf {
     let dir = c.home().join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -54,8 +48,6 @@ fn folder(c: &TestCore, name: &str) -> PathBuf {
     hub_platform::normalize_dir(&real.to_string_lossy(), &c.home()).unwrap()
 }
 
-/// A registered Claude Code agent in a folder of its own, `name` for both: its id and its prompt's
-/// path.
 fn claude(c: &TestCore, cookie: &str, name: &str) -> (String, PathBuf) {
     let dir = folder(c, name);
     let id = add(c, cookie, "claude", Some(&dir), name);
@@ -74,7 +66,7 @@ fn prompt(c: &TestCore, cookie: &str, id: &str) -> Value {
     all.iter().find(|p| p["id"] == id).unwrap().clone()
 }
 
-/// A link at `at` to `target`; `false` (said why) where Windows does not let this user make one.
+/// `false` where Windows does not let this user make a link.
 fn link(target: &Path, at: &Path) -> bool {
     match hub_platform::make_link(&target.to_string_lossy(), at) {
         Ok(()) => true,
@@ -95,7 +87,6 @@ fn is_root(c: &TestCore) -> bool {
 #[test]
 fn every_agent_of_a_known_kind_is_listed() {
     let (c, cookie) = core();
-    // No CLI is on PATH and nobody is signed in.
     add(&c, &cookie, "codex", None, "zeta");
     add(&c, &cookie, "agy", None, "Beta");
     add(&c, &cookie, "claude", None, "alpha");
@@ -243,8 +234,8 @@ fn reading_takes_a_signed_in_browser() {
     assert_error(&get(&[("Cookie", &cookie)]), 423, "LOCKED");
 }
 
-/// The answer to a `PUT` that says its body is `len` bytes. None of it is sent: the core turns it
-/// away before reading, and closing on unread bytes could lose the answer.
+/// The body is not sent: the core answers before reading it, and closing on unread bytes could
+/// lose the answer.
 fn put_declared(c: &TestCore, cookie: &str, url: &str, len: usize) -> Resp {
     let len = len.to_string();
     let headers = [("Cookie", cookie), JSON, ("Content-Length", &*len)];
@@ -260,8 +251,6 @@ fn put(c: &TestCore, cookie: &str, id: &str, base: Value, content: Value) -> Res
     browser(c, cookie, "PUT", &put_url(id), Some(&body))
 }
 
-/// The answer is `200` with the agent's prompt as `GET` gives it now, and the file at `path` holds
-/// `want`.
 fn assert_written(c: &TestCore, cookie: &str, r: &Resp, id: &str, path: &Path, want: Option<&str>) {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.all("cache-control"), ["no-store"]);
@@ -282,11 +271,9 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// What is in every file under `dir`.
 fn contents_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all: Vec<_> = common::files_under(dir)
         .into_iter()
-        // The database and the log change by themselves.
         .filter(|p| !p.to_string_lossy().contains("hub.db") && !p.ends_with("core.log"))
         .map(|p| (p.clone(), fs::read(&p).unwrap()))
         .collect();
@@ -307,7 +294,6 @@ fn a_prompt_is_saved_as_it_was_sent() {
     assert_eq!(names_in(path.parent().unwrap()), ["CLAUDE.md"]);
     assert_eq!(fs::read(&other).unwrap(), b"old");
 
-    // The same request again: the file is not the one it was made to any more.
     let r = put(&c, &cookie, &id, json!(hash(b"old")), json!(new));
     assert_error(&r, 409, "CHANGED");
     assert_eq!(fs::read(&path).unwrap(), new.as_bytes());
@@ -377,7 +363,6 @@ fn a_prompt_changed_since_is_left_alone() {
     refused(&json!(null), json!("new"));
     assert_eq!(names_in(path.parent().unwrap()), ["CLAUDE.md"]);
 
-    // A folder has taken the name.
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     refused(&mine, json!("new"));

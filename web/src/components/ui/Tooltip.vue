@@ -1,13 +1,10 @@
 <script setup lang="ts">
-// The one tooltip for the app: shows the data-tip of whatever is hovered or keyboard-focused.
-// Whether it is showing is kept here, not read from :popover-open.
 import { nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 
 const tipEl = useTemplateRef<HTMLDivElement>('tip')
 const text = ref('')
 
 const DELAY = 450
-/** Right after a tooltip closes, the next one shows without the delay. */
 const WARM = 300
 
 let target: HTMLElement | null = null
@@ -74,7 +71,6 @@ function onOver(e: PointerEvent) {
   else if (target || timer) hide()
 }
 
-// Keyboard focus only, not focus from a mouse click.
 function onFocus(e: FocusEvent) {
   const el = tipOf(e)
   if (el?.matches(':focus-visible')) schedule(el)

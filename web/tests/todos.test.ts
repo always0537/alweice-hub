@@ -1,4 +1,3 @@
-// The to-do list and its changes, worked out from a conversation's items.
 import { describe, expect, it } from 'vitest'
 import type { Item, TodoStatus, ToolTodos } from '../src/api'
 import { todoChangeText, todoState, type TodoChange } from '../src/components/conversation/todos'
@@ -73,7 +72,6 @@ describe('todoState', () => {
       W([['B', 'pending'], ['A', 'pending']]),
     ])
     expect(state.changes.get(1)).toEqual(one('completed', 'A'))
-    // A rename is one removed and one added.
     expect(state.changes.get(2)).toEqual({
       type: 'many',
       added: 1,
@@ -81,7 +79,6 @@ describe('todoState', () => {
       completed: 0,
       removed: 1,
     })
-    // Back to pending is no change.
     expect(state.changes.get(3)).toEqual({ type: 'unchanged' })
   })
 
@@ -106,7 +103,6 @@ describe('todoState', () => {
       [2, one('started', 'A')],
       [3, one('completed', 'A')],
       [4, one('removed', 'B')],
-      // A new name under the same id is no change.
       [5, { type: 'unchanged' }],
     ])
     expect(state.list).toEqual([{ text: 'A2', status: 'completed' }])
@@ -141,7 +137,6 @@ describe('todoState', () => {
     expect(state.changes.get(1)).toEqual({ type: 'unchanged' })
     expect(state.changes.get(2)).toEqual({ type: 'unchanged' })
     expect(state.list).toEqual([{ text: 'A', status: 'pending' }])
-    // A skipped call does not make its list the latest.
     const mixed = todoState([C('1', 'X'), W([['A', 'pending']]), D('9')])
     expect(mixed.list).toEqual([{ text: 'A', status: 'pending' }])
   })
@@ -187,7 +182,6 @@ describe('todoState', () => {
     const first = todoState(items)
     expect(todoState(items)).toEqual(first)
     expect(items).toEqual(copy)
-    // The list handed out is not the one kept inside.
     first.list![0].text = 'changed'
     expect(todoState(items).list).toEqual([{ text: 'X', status: 'completed' }])
   })

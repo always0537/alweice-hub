@@ -1,5 +1,3 @@
-// What the Hub windows of one browser know of each other (PRD-42): which window each is, the
-// records of their tabs, where a new one starts, and signing out.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Layout, Tab } from '../src/workspace/tabs'
 import { arrive as arriveKept, fakeBrowser, keep, kept } from './edit-windows-helpers'
@@ -124,7 +122,6 @@ describe('a window that was duplicated', () => {
     expect(guard).not.toHaveBeenCalled()
     expect(one.self).toBe(self)
     expect(one.storage).toEqual(storage)
-    // The record of the other one is still what the group comes back from.
     expect(one.record.layout).toEqual(one.layout.value)
 
     const again = await two.reload()
@@ -164,7 +161,6 @@ describe('a window that was duplicated', () => {
 
   it.each([0, 50])('of two loaded %i ms apart only the later one changes', async (ms) => {
     const name = `alweice.${G}.main`
-    // Of two loaded at once the lower nonce stays.
     vi.spyOn(crypto, 'getRandomValues').mockImplementation(
       ((n) => (bytes: Uint8Array) => bytes.fill(++n))(0) as typeof crypto.getRandomValues,
     )
@@ -224,7 +220,6 @@ describe('the record of a window', () => {
     w.ctx.bounds.screenX = 60
     await w.fire('pagehide')
     expect(w.record).toMatchObject({ left: Date.now(), bounds: { x: 60 } })
-    // Kept by the browser and shown again as it was.
     await w.fire('pageshow', { persisted: true })
     expect(w.record.left).toBeUndefined()
     await wait(50)
@@ -348,7 +343,6 @@ describe('a new main window', () => {
     const three = await openWindow({ path: '/sessions/S3' })
     expect(three.shown).toEqual(['S3'])
     expect(one.shown).toEqual(['S1', 'S2'])
-    // Only phones and tablets keep the tabs changed last.
     expect(last()).toBeNull()
 
     expect((await two.reload()).shown).toEqual([])
@@ -463,7 +457,6 @@ describe('signing out', () => {
 
   it('forgets every window, and closes the detached ones', async () => {
     const { main, one } = await both()
-    // Of a window that crashed, in another group.
     shared.setItem(`alweice-hub-win.${'e'.repeat(32)}.main`, '{}')
     expect(records()).toHaveLength(3)
     await signOut(main)

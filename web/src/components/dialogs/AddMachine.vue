@@ -1,14 +1,4 @@
 <script setup lang="ts">
-// Adding a machine (PRD-33 acceptance 1): an SSH target (a Host of `~/.ssh/config`, offered as
-// suggestions, or `user@host[:port]`), then the host key the core read there, which the user
-// checks before anything is trusted (ADR-33-3), with the name to give it. Then the job's steps as
-// its `machine.add` events tell them; the account's password once, when no key of this computer
-// signs in there (acceptance 2); and in the end the machine on the list, or why it failed with a
-// way back to try again (acceptance 3). Messages from the core are shown as they were written.
-//
-// Leaving while the job runs, by Cancel or by closing the dialog, cancels it (acceptance 3): the
-// core undoes what it did and the job ends `failed` `CANCELLED`. Once it is over (done, failed,
-// or waiting for the password), leaving sends nothing.
 import { nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import {
   addMachine,
@@ -32,7 +22,6 @@ const target = ref('')
 const configHosts = ref<string[]>([])
 const probe = ref<TargetProbe | null>(null)
 const name = ref('')
-/** Whether the user typed the name: a new check then leaves it as it is. */
 let nameTyped = false
 const typedName = () => (nameTyped = true)
 const job = ref<string | null>(null)
@@ -46,12 +35,10 @@ onMounted(() => {
   targetInput.value?.focus()
   listMachines().then(
     (r) => (configHosts.value = r.configHosts),
-    // Only the suggestions are missing; the target can still be typed.
     () => {},
   )
 })
 
-/** The core's message; `null` when signed out meanwhile or the core is unreachable (shown elsewhere). */
 function failure(e: unknown): string | null {
   if (!session.signedIn || !(e instanceof ApiError)) return null
   return e.message
@@ -74,10 +61,6 @@ async function check() {
   }
 }
 
-/**
- * Back to the target, keeping it and the name: the host key was not the expected one, the user
- * tries again after a failure, or the check expired.
- */
 async function backToTarget() {
   step.value = 'target'
   probe.value = null
@@ -88,7 +71,6 @@ async function backToTarget() {
   targetInput.value?.focus()
 }
 
-/** Starts the job; `password` when the last one asked for it. */
 async function add(password?: string) {
   if (busy.value || !probe.value) return
   busy.value = true
@@ -99,7 +81,6 @@ async function add(password?: string) {
     step.value = 'progress'
   } catch (e) {
     const message = failure(e) ?? ''
-    // The check is over (it lasts 10 minutes): the target has to be checked again.
     if (e instanceof ApiError && e.code === 'PROBE_EXPIRED') await backToTarget()
     error.value = message
   } finally {
@@ -107,10 +88,8 @@ async function add(password?: string) {
   }
 }
 
-// The job: its latest event, kept by machinesState.
 const jobState = (): MachineJob | undefined =>
   job.value === null ? undefined : machinesState.jobs[job.value]
-/** What the job came to when it failed. */
 const failed = ref<MachineJob['error'] | null>(null)
 
 watch(jobState, async (j) => {
@@ -126,7 +105,6 @@ watch(jobState, async (j) => {
   }
 })
 
-/** Whether the job is still under way: sent, and no event yet says it is over. */
 const running = () =>
   step.value === 'progress' && job.value !== null && (jobState()?.status ?? 'running') === 'running'
 
@@ -135,12 +113,9 @@ const cancelling = ref(false)
 function cancel() {
   if (!running() || cancelling.value) return
   cancelling.value = true
-  // Not waited for: the job's `failed` `CANCELLED` says it stopped. A job already over answers
-  // 404, and its own last event says how it ended.
   cancelAddJob(job.value!).catch(() => {})
 }
 
-// Closing the dialog is Cancel. Not when signed out meanwhile: the core would answer 401.
 onBeforeUnmount(() => {
   if (session.signedIn) cancel()
 })

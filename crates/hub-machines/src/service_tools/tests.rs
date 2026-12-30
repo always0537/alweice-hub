@@ -8,7 +8,6 @@ fn the_lists_used_last_are_kept() {
     for n in 0..KEPT {
         tools.keep(n.to_string(), Vec::new());
     }
-    // One was used, one given again: both are newer than the others now.
     assert!(has(0));
     tools.keep("1".to_string(), Vec::new());
     tools.keep("new".to_string(), Vec::new());

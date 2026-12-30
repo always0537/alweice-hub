@@ -1,7 +1,6 @@
-//! One HTTP request to a service or its sign-in server.
-//!
-//! Each runs on a thread of its own, not on the runtime's blocking ones: those are waited for when
-//! the runtime ends, so a service that does not answer would keep the Hub from stopping.
+//! Each request runs on a thread of its own, not on the runtime's blocking ones: those are
+//! waited for when the runtime ends, so a service that does not answer would keep the Hub from
+//! stopping.
 
 use std::io::{self, Read};
 use std::net::ToSocketAddrs;
@@ -18,42 +17,31 @@ use tokio::time::{Instant, timeout_at};
 use crate::errors::Reason;
 use crate::events::{Found, answer_in};
 
-/// The longest connecting may take.
 const CONNECT: Duration = Duration::from_secs(10);
 
-/// The most bytes read of one answer.
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
 
-/// How long the explanation of an error is waited for: its status came already and is what counts.
 const EXPLANATION_WAIT: Duration = Duration::from_secs(2);
 
 /// It has no `Debug`: the headers and the body hold secrets.
 pub(crate) struct Request {
     url: String,
     headers: Vec<(&'static str, String)>,
-    /// `None` is a `GET`.
     body: Option<Vec<u8>>,
-    /// The JSON-RPC request an event stream may have the answer to.
     id: Option<u64>,
 }
 
 pub(crate) struct Answer {
     pub(crate) status: u16,
-    /// Every `WWW-Authenticate`.
     pub(crate) challenges: Vec<String>,
-    /// `Mcp-Session-Id`.
     pub(crate) session: Option<String>,
-    /// Of an error only what may explain it, when that came soon.
     pub(crate) body: Vec<u8>,
-    /// There was more than is read of any answer.
     pub(crate) too_large: bool,
 }
 
-/// Why there is no answer.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub(crate) reason: Reason,
-    /// The service may have got the request.
     pub(crate) sent: bool,
 }
 
@@ -97,14 +85,12 @@ impl Request {
         self
     }
 
-    /// The answer may come in an event stream, as the message that answers `id`.
     pub(crate) fn answers(mut self, id: u64) -> Request {
         self.id = Some(id);
         self
     }
 
-    /// Sends it and waits until `deadline`. Dropping the future only ends the waiting. No redirect
-    /// is followed: it would take the secrets to an address nobody checked.
+    /// No redirect is followed: it would take the secrets to an address nobody checked.
     pub(crate) async fn send(self, deadline: Instant) -> Result<Answer, Failure> {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -168,8 +154,8 @@ impl Request {
     }
 }
 
-/// A body that knows whether it was read. The connection is made, with TLS too, before that, and a
-/// service can do nothing with a request that lacks its body.
+/// The connection is made, with TLS too, before the body is read, and a service can do nothing
+/// with a request that lacks its body.
 struct Watched<'a> {
     body: &'a [u8],
     read: bool,
@@ -193,9 +179,8 @@ fn address(url: &str) -> Option<String> {
     Some(format!("{}:{port}", uri.host()?))
 }
 
-/// The failure of a request whose body was not read. Only what surely comes before it counts as not
-/// sent. `found` tells whether the name of the service, or of the proxy, can be looked up: a lookup
-/// that fails looks like any other failure of the connection.
+/// `found` looks the name up: a lookup that fails looks like any other failure of the
+/// connection.
 fn not_sent(error: ureq::Error, proxied: bool, found: impl FnOnce() -> bool) -> Failure {
     let unless_proxied = |reason| if proxied { Reason::Proxy } else { reason };
     Failure::before(match error {
@@ -213,7 +198,6 @@ fn not_sent(error: ureq::Error, proxied: bool, found: impl FnOnce() -> bool) -> 
     })
 }
 
-/// Why no answer came to a request that may be there.
 fn lost(error: &ureq::Error) -> Reason {
     match error {
         ureq::Error::Timeout(_) => Reason::Timeout,
@@ -222,7 +206,6 @@ fn lost(error: &ureq::Error) -> Reason {
     }
 }
 
-/// `until` is when the whole request has to be over.
 fn read(
     response: Response<Body>,
     id: Option<u64>,
@@ -250,7 +233,6 @@ fn read(
     let id = id.filter(|_| stream);
     if !status.is_success() {
         if status.is_client_error() && !(status == StatusCode::UNAUTHORIZED && asks_mcp) {
-            // Whoever waits needs the status before their own time is over.
             let wait = until.saturating_duration_since(time::Instant::now()) / 2;
             answer.body = explanation(response.into_body(), id, wait.min(EXPLANATION_WAIT));
         }
@@ -265,7 +247,6 @@ fn read(
     Ok(answer)
 }
 
-/// The body, or with `id` the answer to that request out of an event stream.
 fn find(reader: impl Read, id: Option<u64>) -> io::Result<Found> {
     match id {
         Some(id) => answer_in(reader, id, ANSWER_LIMIT),
@@ -273,8 +254,7 @@ fn find(reader: impl Read, id: Option<u64>) -> io::Result<Found> {
     }
 }
 
-/// What comes of the body of an error within `wait`; nothing when it does not end by then, as an
-/// event stream may never do.
+/// An event stream may never end.
 fn explanation(body: Body, id: Option<u64>, wait: Duration) -> Vec<u8> {
     let (done, found) = mpsc::channel();
     let read = move || {

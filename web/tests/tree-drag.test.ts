@@ -1,5 +1,3 @@
-// Dragging rows of the files panel's tree onto its folders (PRD-38 C6b): moved, copied with Ctrl,
-// the folder a drop goes in, and what the drop takes from what was dragged (V8).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setClipboard } from '../src/files/clipboard'
 import { hideNotice, noticeState } from '../src/files/notice'
@@ -42,7 +40,6 @@ afterEach(() => {
 
 const JOBS = 'POST /api/files/jobs'
 
-/** Drags the row of `from` and drops it on `on` (a row's path, or the tree itself). */
 async function dragTo(from: string, on: string | null, keys: { ctrlKey?: boolean } = {}) {
   const carried = new Carried()
   fire(rowOf(from).element, 'dragstart', carried)
@@ -120,7 +117,6 @@ describe('dragging rows (V8)', () => {
 
   it("files from the computer are not this drop's; rows of a machine that cannot send, it says why", async () => {
     await local()
-    // Files are the upload's (PRD38-S7), which takes them instead.
     const files = new Carried()
     files.setData('Files', '')
     fire(rowOf('/w/p/docs').element, 'dragover', files)

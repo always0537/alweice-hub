@@ -1,25 +1,4 @@
 <script setup lang="ts">
-// The agents' quota above the sidebar's footer (PRD-17, PRD-22), of every machine (PRD-34). On
-// top, a `Usage` title row that folds and opens the panel, kept in this browser; folded by
-// default. Folded, it draws only the block of the conversation on the address, of whichever
-// machine, and nothing under the title row when there is none (or it is not on its machine's
-// list); open, every block `usageBlocks` gives for the agents with a conversation on each
-// machine's list (not what the search shows, and also of a machine folded in the sidebar), the
-// current conversation's marked `Current`. No panel at all while no agent has a conversation.
-// A block is the agent's logo and name, then its windows: those of a group with no label right
-// under the name, each labelled group under its label. When more than one machine has a
-// conversation, each block names its machine on the name's line; the name gives way first, the
-// label and `Current` never do. A block of one account on several machines joins its agents'
-// names and has its machines' labels on a line of their own. Under them, the account's e-mail when
-// the core reads one (asked once a page for every row of each machine connected and compatible;
-// none, no line). The logo comes from the kind of agent on its own machine; everything else from
-// the data only. An agent held back before extra usage says so above its windows. Each window is one line, its name on the left and the percent used and the time
-// to its reset (counting down here) on the right, over a bar; the moment of the reset on hover.
-// Not read yet or not readable: a short word instead of the windows; a machine offline or
-// incompatible says so there, with no e-mail. Read before but failing now: the last numbers, the
-// windows faded, and why on hover. The panel takes at most half the sidebar's height and scrolls
-// inside below its title row. It sits outside the list's scrolling and never moves the scroll or
-// the focus, also when a block or a line is added.
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { AgentQuota, MachineId, QuotaWindow } from '../../api'
@@ -48,10 +27,8 @@ import ExtraUsageNotice from '../ui/ExtraUsageNotice.vue'
 import Icon from '../ui/Icon.vue'
 import { shownSession } from '../../workspace/tabs'
 
-// The countdowns count from this, moved on every second.
 const now = useNow(1000)
 
-// Each machine's rows, in the machines' order; `listed` once its list is known.
 const machineRows = computed(() =>
   machinesState.order.map((machine) => {
     const st = sessionsOf(machine)
@@ -61,9 +38,6 @@ const machineRows = computed(() =>
 )
 const hasRows = computed(() => machineRows.value.some((x) => x.rows.length > 0))
 
-// An agent with no conversation left: its numbers are forgotten, so they do not show again
-// before the core reads them anew; a machine removed, all of it. Not while a list loads, when no
-// agent has a row. Every row counts, drawn or not: folding forgets nothing.
 watch(
   () =>
     machineRows.value
@@ -76,10 +50,6 @@ watch(
   { immediate: true },
 )
 
-// The e-mails of every row of each machine connected and compatible, drawn or not (a block is
-// merged by them), each asked once a page. The e-mails themselves are watched too: signing out,
-// a machine's `machine.resync` or its coming back puts a new object there without that machine's,
-// and they are asked again.
 const askable = computed(() => machineRows.value.filter((x) => machineReady(x.machine)))
 watch(
   [
@@ -92,8 +62,6 @@ watch(
   { immediate: true },
 )
 
-// The machine and agent of the conversation shown; null when there is none or it is
-// not on its machine's list.
 const route = useRoute()
 const current = computed(() => {
   const shown = shownSession(route)
@@ -141,7 +109,6 @@ interface ShownLine {
 interface ShownBlock {
   key: string
   members: UsageBlock['members']
-  /** The first member's machine and agent. */
   machine: MachineId
   agentId: string
   kind: string
@@ -149,10 +116,8 @@ interface ShownBlock {
   labels: string[]
   merged: boolean
   current: boolean
-  /** The account's e-mail; `null` when there is none, it is not known yet or not shown. */
   email: string | null
   faded: boolean
-  /** The groups of windows; `null` when the short word shows instead. */
   lines: ShownLine[] | null
   short: string
   shortTip: string | undefined
@@ -166,7 +131,6 @@ function tipOf(parts: (string | null)[]): string | undefined {
   return shown.length === 0 ? undefined : texts.usageTip(shown)
 }
 
-/** What hovering says of a failed read: when the numbers are from, and why it failed. */
 function failedTip(q: AgentQuota): string[] {
   if (!q.error) return []
   const updated = q.updatedAt === null ? [] : [texts.usageUpdated(formatClock(q.updatedAt))]
@@ -205,7 +169,6 @@ function shownBlock(b: UsageBlock): ShownBlock {
     short: SHORT_WORDS[b.short ?? 'unavailable'],
     shortTip: undefined,
   }
-  // Why a read failed; a machine away has no reason of its own to give.
   const reason = q?.error ? tipOf([reasonOf(q.error)]) : undefined
   if (b.short !== null || q === null || q.quota === null) {
     const failed = b.short === 'not_signed_in' || b.short === 'unavailable'
@@ -214,8 +177,6 @@ function shownBlock(b: UsageBlock): ShownBlock {
   const faded = q.error !== null
   const failed = faded ? failedTip(q) : []
   const lines: ShownLine[] = []
-  // The windows of groups with no label come right under the name; every other group comes
-  // under its label.
   const unlabelled = q.quota.groups.filter((g) => g.label === null).flatMap((g) => g.windows)
   if (unlabelled.length > 0) {
     const windows = unlabelled.map((w) => shownWindow(w, failed))
@@ -270,7 +231,6 @@ const shown = computed(() => drawn.value.map(shownBlock))
           <span data-test="usage-name" class="min-w-0 flex-1 truncate" :data-tip="row.name">
             {{ row.name }}
           </span>
-          <!-- Capped only so that a very long machine name cannot push the line wider. -->
           <span
             v-for="(label, j) in row.merged ? [] : row.labels"
             :key="j"

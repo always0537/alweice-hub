@@ -1,4 +1,3 @@
-// The calls that read a file to edit it and save its edits (PRD-40), and the check a save carries.
 import { Text } from '@codemirror/state'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, SLOW_TIMEOUT_MS, TIMEOUT_MS, Unreachable } from '../src/api'
@@ -122,7 +121,6 @@ describe('saving', () => {
   it('up to 60 KB goes with fetch, as an upload', async () => {
     answer('PUT /api/machines/m1/api/files/edit', { status: 200, body: saved })
     const room = FETCH_BYTES - JSON.stringify(body('')).length
-    // Counted in bytes: each of these characters takes three.
     const b = body('中'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3))
     expect(await saveEdit('m1', b)).toEqual(saved)
     expect(calls.at(-1)).toMatchObject({

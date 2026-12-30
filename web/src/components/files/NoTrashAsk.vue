@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// The question asked before pasting what was cut on a machine that has no trash for it (PRD-39
-// decision 14): the items, then whether the originals are deleted forever or kept once copied.
-// Closing it pastes nothing.
 import { onBeforeUnmount } from 'vue'
 import { answerNoTrash, closeNoTrash, noTrashAsk } from '../../files/transferAsk'
 import { texts } from '../../texts'

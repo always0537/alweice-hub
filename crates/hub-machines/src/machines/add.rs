@@ -1,26 +1,3 @@
-//! Adding a machine (PRD-33 C9): probing it, then a job in the background that says how it goes
-//! in `machine.add` events (`data.job` names it), in these steps:
-//!
-//! 1. `connect`: the host key the user checked (the probe) is pinned; when the hub's keys did
-//!    not log in, a password puts the hub's key there, or the job stops at `needs_password` and
-//!    the probe waits for the next try (its pin is taken out again).
-//! 2. `system`: a supported system, not root, and whether a hub is there (its executable).
-//! 3. `install`, only without a hub: the machine downloads the install script and the hub from
-//!    the Release itself (ADR-33-5), so this hub never needs the other system's executable and
-//!    the machine gets exactly what a user installing by hand would. A machine that cannot
-//!    reach the Release fails here.
-//! 4. `hub`: the first half of connecting (`Machines::open`) reads the remote `hubId`, which
-//!    tells this hub itself (`SELF`) and a hub on the list already (`DUPLICATE`, whatever
-//!    address it was reached by) apart.
-//! 5. `connect_hub`: the row, then the forward becomes the machine's connection.
-//!
-//! A job that fails or is cancelled leaves nothing of the machine on this hub: no row, no host
-//! key, no forward. On the machine it undoes only what it did itself: a hub it installed is
-//! removed once the job got past the install (or was cancelled during it), with its data folder
-//! only when the job made that too (a hub uninstalled without `--purge` left its data, which
-//! the install picked up); a failed install keeps its log; a hub that was there before is never
-//! touched. A redeploy keeps the machine on the list whatever happens.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
@@ -57,7 +34,6 @@ pub const PROBE_PATH: &str = "/api/machines/probe";
 pub const JOB_PATH: &str = "/api/machines/jobs/{job}";
 pub const REDEPLOY_PATH: &str = "/api/machines/{id}/redeploy";
 
-/// The routes besides `POST /api/machines`, which shares its route with the list.
 pub(crate) fn routes() -> Router<MachinesState> {
     Router::new()
         .route(PROBE_PATH, post(probe))
@@ -65,9 +41,6 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .route(REDEPLOY_PATH, post(redeploy))
 }
 
-/// `POST /api/machines/probe` with `{"target": "..."}`: where the user's ssh config sends the
-/// target, the host key it shows and whether the hub's keys log in. Nothing is trusted or
-/// written; the probe waits 10 minutes for `POST /api/machines`.
 async fn probe(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -101,7 +74,6 @@ async fn probe(
         "keyType": probe.key_type,
         "fingerprint": probe.fingerprint,
         "keyWorks": probe.key_works,
-        // A config `Host` the user picked is the host as typed too.
         "suggestedName": target.host,
     });
     let id = state
@@ -115,13 +87,10 @@ fn resolved_json(r: &Resolved) -> Value {
     json!({ "host": r.host, "port": r.port, "user": r.user })
 }
 
-/// `user@host:port` after the ssh config: what tells two machines apart before their hub ids
-/// are known.
 pub(crate) fn resolved_key(r: &Resolved) -> String {
     format!("{}@{}:{}", r.user, r.host, r.port)
 }
 
-/// The target as `parse_target` reads it back: what a machine's row keeps.
 pub(crate) fn target_text(t: &Target) -> String {
     let mut out = String::new();
     if let Some(user) = &t.user {
@@ -139,8 +108,7 @@ pub(crate) fn target_text(t: &Target) -> String {
     out
 }
 
-/// Whether Alweice Hub runs on that system: Linux on x86_64 or aarch64, Windows 11 24H2
-/// (build 26100) or later on x64. Same list as the install scripts.
+/// The same list as in the install scripts.
 pub(crate) fn supported(os: &RemoteOs) -> bool {
     match os {
         RemoteOs::Linux { arch } => arch == "x86_64" || arch == "aarch64",
@@ -157,8 +125,6 @@ fn kind_of(os: &RemoteOs) -> RemoteKind {
     }
 }
 
-/// What a failed SSH call in a job ends it with. A failure to write the hub's own SSH files
-/// (`Io`) shows as `UNREACHABLE` too; the log has the cause.
 pub(crate) fn job_error(e: &SshError) -> ApiError {
     match e {
         SshError::AuthFailed => errors::auth_failed(),
@@ -170,7 +136,6 @@ pub(crate) fn job_error(e: &SshError) -> ApiError {
     }
 }
 
-/// `detect_os` answers another system (macOS) or shell with `Remote`.
 pub(crate) fn detect_error(e: &SshError) -> ApiError {
     match e {
         SshError::Remote { .. } => errors::unsupported_os(),
@@ -178,20 +143,14 @@ pub(crate) fn detect_error(e: &SshError) -> ApiError {
     }
 }
 
-/// Where machines download the install script from (`<base>/install.sh`, `<base>/install.ps1`):
-/// the GitHub Pages site of the Release.
 pub(crate) const INSTALL_BASE: &str = "https://always0537.github.io/alweice-hub";
 
-/// How long the install may take on the machine, downloads included.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How long removing a hub this job installed may take.
 const PURGE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How much of the install's output a failure carries.
 const INSTALL_LOG_MAX: usize = 4096;
 
-/// The last `max` bytes of `text`, starting on a character boundary.
 fn tail(text: &str, max: usize) -> &str {
     let mut start = text.len().saturating_sub(max);
     while !text.is_char_boundary(start) {
@@ -200,7 +159,6 @@ fn tail(text: &str, max: usize) -> &str {
     &text[start..]
 }
 
-/// The remote log the install names in its output (`... Log: <path>`), the last one.
 pub(crate) fn install_log_path(output: &str) -> Option<String> {
     output.lines().rev().find_map(|line| {
         let (_, path) = line.rsplit_once("Log: ")?;
@@ -209,8 +167,6 @@ pub(crate) fn install_log_path(output: &str) -> Option<String> {
     })
 }
 
-/// What an install that did not end well ends the job with: a nonzero exit or no end in time
-/// is `INSTALL_FAILED` with the end of its output; losing the connection is that.
 fn install_error(e: SshError) -> Stop {
     let output = match e {
         SshError::Remote {
@@ -227,14 +183,12 @@ fn install_error(e: SshError) -> Stop {
     }
 }
 
-/// The jobs under way, by id.
 #[derive(Default)]
 pub(crate) struct Jobs {
     entries: Mutex<HashMap<String, Running>>,
 }
 
 struct Running {
-    /// See [`resolved_key`] (a redeploy: the machine's id); one job per machine at a time.
     key: String,
     cancel: watch::Sender<bool>,
 }
@@ -244,8 +198,6 @@ impl Jobs {
         self.entries.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// A new job for `key`: its id and what says it was cancelled; `None` while another job
-    /// for `key` is under way.
     fn start(&self, key: String) -> Option<(String, watch::Receiver<bool>)> {
         let mut entries = self.entries();
         if entries.values().any(|r| r.key == key) {
@@ -257,7 +209,6 @@ impl Jobs {
         Some((id, cancelled))
     }
 
-    /// Asks the job to stop; `false` when no such job is under way.
     fn cancel(&self, id: &str) -> bool {
         match self.entries().get(id) {
             Some(running) => {
@@ -273,7 +224,6 @@ impl Jobs {
     }
 }
 
-/// The body of `POST /api/machines`.
 struct AddBody {
     probe: String,
     name: String,
@@ -304,8 +254,6 @@ fn add_body(body: Result<Bytes, BytesRejection>) -> Result<AddBody, ApiError> {
     })
 }
 
-/// `POST /api/machines` with `{"probe", "name", "password"?}`: `202 {"job"}`, then the job adds
-/// the machine in the background and says how it goes in `machine.add` events.
 pub(crate) async fn add(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -327,7 +275,6 @@ pub(crate) async fn add(
         .filter(|_| probed.machine.is_none())
         .map(resolved_key)
     else {
-        // A host key check of a machine on the list: still good for that.
         state.probes.put_back(body.probe, probed);
         return errors::probe_expired().into_response();
     };
@@ -346,8 +293,6 @@ pub(crate) async fn add(
     (StatusCode::ACCEPTED, Json(json!({ "job": id }))).into_response()
 }
 
-/// `DELETE /api/machines/jobs/{job}`: `204`, and the job stops as soon as it can, undoes what
-/// it did and ends `failed` `CANCELLED`.
 async fn cancel(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -363,8 +308,6 @@ async fn cancel(
     }
 }
 
-/// `POST /api/machines/{id}/redeploy`: `202 {"job"}`, then a job installs the hub on the
-/// machine again when it is not there and connects it.
 async fn redeploy(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -387,22 +330,17 @@ async fn redeploy(
     (StatusCode::ACCEPTED, Json(json!({ "job": job_id }))).into_response()
 }
 
-/// What adding a machine starts from.
 struct Add {
     probe_id: String,
     probed: Probed,
     name: String,
-    /// See [`resolved_key`]: the machine's `dedupe_key` when its hub reports no id.
     key: String,
 }
 
-/// How a job ended other than done.
 enum Stop {
-    /// The keys did not log in and there was no password; the probe is still good.
     NeedsPassword,
     Failed {
         error: ApiError,
-        /// The output of a failed install.
         log: Option<String>,
     },
 }
@@ -423,7 +361,6 @@ impl Stop {
     }
 }
 
-/// The steps, in order; what `machine.add` says the job is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
     Connect,
@@ -445,17 +382,12 @@ impl Step {
     }
 }
 
-/// What the `system` step found.
 struct System {
     kind: RemoteKind,
     has_hub: bool,
-    /// The data folder is there, with or without a hub (one uninstalled without `--purge`).
     has_data: bool,
 }
 
-/// How a hub this job installed is removed again: with its data folder only when this job
-/// made that folder too. One that was there kept its data through an uninstall; the user's
-/// sessions and settings are in it.
 fn removal(kind: RemoteKind, had_data: bool) -> RemoteCmd {
     if had_data {
         kind.uninstall()
@@ -464,7 +396,6 @@ fn removal(kind: RemoteKind, had_data: bool) -> RemoteCmd {
     }
 }
 
-/// `machines.os` of a remote kind.
 fn os_name(kind: RemoteKind) -> &'static str {
     match kind {
         RemoteKind::Linux => "linux",
@@ -472,7 +403,6 @@ fn os_name(kind: RemoteKind) -> &'static str {
     }
 }
 
-/// What a job ends with when its machine could not be connected for `reason`.
 fn reason_error(reason: Reason) -> ApiError {
     match reason {
         Reason::Timeout => errors::timeout(),
@@ -487,7 +417,6 @@ fn reason_error(reason: Reason) -> ApiError {
     }
 }
 
-/// What the `hub` step ends with when the remote core could not be reached through a forward.
 fn open_error(e: OpenError) -> ApiError {
     match e {
         OpenError::Offline { reason, .. } | OpenError::NotChecked { reason, .. } => {
@@ -498,26 +427,18 @@ fn open_error(e: OpenError) -> ApiError {
     }
 }
 
-/// Whether the hub being added is this one: the user typed this machine's own address.
 pub(crate) fn is_self(remote: Option<&str>, local: Option<&str>) -> bool {
     remote.is_some() && remote == local
 }
 
-/// The `dedupe_key` of a machine: its hub's id, or, from a hub too old to report one, where its
-/// ssh login goes.
 pub(crate) fn dedupe_key(remote_hub_id: Option<&str>, resolved_key: &str) -> String {
     remote_hub_id.unwrap_or(resolved_key).to_string()
 }
 
-/// Whether a hub this job installed is removed when the job ends without the machine: when it
-/// was cancelled once the install began, and when adding failed after the install. A failed
-/// install itself keeps what it left (its log is there); a redeploy that fails later keeps
-/// the hub too (the machine stays on the list).
 fn purges(fresh: bool, step: Step, cancelled: bool, adding: bool) -> bool {
     fresh && (cancelled || (adding && step >= Step::Hub))
 }
 
-/// The name of the machine on the list with this `dedupe_key`.
 async fn listed_as(state: &MachinesState, key: &str) -> Result<Option<String>, ApiError> {
     let key = key.to_string();
     state
@@ -534,39 +455,27 @@ async fn listed_as(state: &MachinesState, key: &str) -> Result<Option<String>, A
         .map_err(|e| state.internal("look for a machine's hub", e))
 }
 
-/// How long ending a cancelled install may take, and then waiting for its ssh to say so.
 const STOP_INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a redeployed machine may take to connect.
 const REDEPLOY_CONNECT_WITHIN: Duration = Duration::from_secs(90);
 
-/// Returns once the job is cancelled; never when the cancel can no longer come.
 async fn until_cancelled(cancelled: &mut watch::Receiver<bool>) {
     if cancelled.wait_for(|c| *c).await.is_err() {
         std::future::pending::<()>().await;
     }
 }
 
-/// One job: its progress, which the clean-up after a failure reads.
 struct Job {
     id: String,
     state: MachinesState,
     cancelled: watch::Receiver<bool>,
     step: Step,
-    /// The machine this job logs in to: pinned by this job when adding one.
     pinned: Option<Pinned>,
     kind: Option<RemoteKind>,
-    /// No hub was there before this job installed one.
     fresh: bool,
-    /// The data folder was there before this job installed a hub.
     had_data: bool,
-    /// The forward the `hub` step opened, until it becomes the machine's connection. In a
-    /// mutex only so that the job is `Sync` (the forward is `Send` only) and its future `Send`.
     opened: Mutex<Option<Opened>>,
-    /// The program found there, when it is not official: the machine is added offline, for the
-    /// user to decide (PRD-59).
     held: Option<String>,
-    /// The machine this job put on the list, until the job is done.
     added: Option<MachineId>,
 }
 
@@ -602,7 +511,6 @@ impl Job {
         *self.cancelled.borrow()
     }
 
-    /// Starts `step` and says so, unless the job was cancelled.
     fn step(&mut self, step: Step) -> Result<(), Stop> {
         if self.is_cancelled() {
             return Err(Stop::cancelled());
@@ -612,8 +520,6 @@ impl Job {
         Ok(())
     }
 
-    /// `work`, unless the job is cancelled first; then `work` is dropped, which ends the ssh it
-    /// runs.
     async fn or_cancel<T>(&self, work: impl Future<Output = T>) -> Result<T, Stop> {
         let mut cancelled = self.cancelled.clone();
         tokio::select! {
@@ -623,7 +529,6 @@ impl Job {
         }
     }
 
-    /// Runs `ssh` on the machine, logging in with keys.
     async fn exec(&self, p: &Pinned, cmd: &RemoteCmd) -> Result<hub_ssh::Output, SshError> {
         self.state
             .machines
@@ -646,7 +551,6 @@ impl Job {
                 self.publish(json!({ "job": self.id, "status": "done", "machine": machine }));
             }
             Err(Stop::NeedsPassword) => {
-                // The next try pins the probe again.
                 self.forget_host_key().await;
                 self.state.probes.put_back(add.probe_id, add.probed);
                 self.state.add_jobs.finish(&self.id);
@@ -669,7 +573,6 @@ impl Job {
                 self.publish(json!({ "job": self.id, "status": "done", "machine": row.id }));
             }
             Err(stop) => {
-                // The machine stays on the list as it is, its host key too.
                 self.clean_up(stop.is_cancelled(), false).await;
                 self.state.add_jobs.finish(&self.id);
                 self.publish_failed(stop);
@@ -706,7 +609,6 @@ impl Job {
                     self.log_failure("finding the system", &e);
                     detect_error(&e)
                 })?;
-            // Nothing is left on a machine the hub cannot run on.
             if !supported(&found) {
                 return Err(errors::unsupported_os().into());
             }
@@ -729,8 +631,6 @@ impl Job {
             .await
     }
 
-    /// A redeploy: the steps of adding with the machine's own host key and row, and the
-    /// machine connected as usual in the end.
     async fn redeploy_steps(&mut self, row: &MachineRow) -> Result<(), Stop> {
         self.step(Step::Connect)?;
         let target = parse_target(&row.target).map_err(|e| {
@@ -748,8 +648,6 @@ impl Job {
         self.connect_again(&row.id).await
     }
 
-    /// Connects the machine on the list (or waits for the attempt under way) and says how it
-    /// went. A cancel takes the machine offline.
     async fn connect_again(&self, id: &MachineId) -> Result<(), Stop> {
         let machines = self.state.machines.clone();
         let connected = async {
@@ -769,7 +667,6 @@ impl Job {
         let view = match self.or_cancel(connected).await {
             Ok(view) => view,
             Err(stop) => {
-                // Gives up whatever attempt to connect is under way.
                 self.state
                     .machines
                     .disconnect(id, Reason::Disconnected)
@@ -784,8 +681,6 @@ impl Job {
         }
     }
 
-    /// The `system` step: what runs there, not as root, and whether a hub is there already
-    /// (its executable, whether it runs or not).
     async fn system(&mut self, p: &Pinned, os: Option<RemoteOs>) -> Result<System, Stop> {
         self.step(Step::System)?;
         let ssh = self.state.machines.ssh().clone();
@@ -827,7 +722,6 @@ impl Job {
         })
     }
 
-    /// The answer of a yes-or-no command ([`RemoteKind::has_hub`] and the like).
     async fn test(
         &self,
         p: &Pinned,
@@ -846,9 +740,7 @@ impl Job {
         }
     }
 
-    /// The `install` step, unless a hub is there: the machine downloads the install script and
-    /// the hub from the Release itself (ADR-33-5). A cancel ends the install on the machine
-    /// (dropping ssh would not: the remote shell does not notice) and waits until it has.
+    /// Dropping ssh does not end the install: the remote shell does not notice.
     async fn install(&mut self, p: &Pinned, system: &System) -> Result<(), Stop> {
         if system.has_hub {
             return Ok(());
@@ -881,7 +773,6 @@ impl Job {
         if let Err(e) = result {
             self.log_failure("installing", &e);
             if e == SshError::Timeout {
-                // Still running there, in its own process group: ssh ending did not end it.
                 let stop = system.kind.stop_install();
                 if let Err(e) = ssh.exec(p, &stop, STOP_INSTALL_TIMEOUT).await {
                     self.log_failure("ending the install", &e);
@@ -892,8 +783,6 @@ impl Job {
         Ok(())
     }
 
-    /// The `hub` step: the remote core runs and answers through a forward of this job; its
-    /// `hubId` (`None` from a hub too old to report one). Refuses this hub itself.
     async fn hub(&mut self, p: &Pinned, kind: RemoteKind) -> Result<Option<String>, Stop> {
         self.step(Step::Hub)?;
         let machines = self.state.machines.clone();
@@ -941,8 +830,6 @@ impl Job {
         Ok(hub_id)
     }
 
-    /// The `connect_hub` step: the machine's row, then the forward becomes its connection
-    /// (or, with a program that is not official, the machine stays offline).
     async fn connect_hub(
         &mut self,
         add: &Add,
@@ -986,7 +873,6 @@ impl Job {
             })
             .await;
         if let Err(e) = written {
-            // Most likely another job added the same hub meanwhile (dedupe_key is UNIQUE).
             return Err(match listed_as(&self.state, &row.dedupe_key).await? {
                 Some(name) => errors::duplicate(&name),
                 None => self.state.internal("store a machine", e),
@@ -1004,7 +890,6 @@ impl Job {
                 return Err(self.state.internal("add a machine", "no forward").into());
             }
         }
-        // Cancelled meanwhile: nobody has heard of the machine yet; the clean-up takes it off.
         if self.is_cancelled() {
             return Err(Stop::cancelled());
         }
@@ -1017,9 +902,6 @@ impl Job {
         Ok(row.id)
     }
 
-    /// Undoes what this job did before it failed or was cancelled: the forward it opened, the
-    /// machine it put on the list, and (see [`purges`]) the hub it installed. A hub that was
-    /// there before is never touched.
     async fn clean_up(&mut self, cancelled: bool, adding: bool) {
         if let Some(opened) = self.take_opened() {
             opened.close().await;
@@ -1047,8 +929,6 @@ impl Job {
         }
     }
 
-    /// Takes this job's host key out of the hub's `known_hosts`: nothing is left of a machine
-    /// that was not added.
     async fn forget_host_key(&self) {
         let Some(p) = &self.pinned else {
             return;

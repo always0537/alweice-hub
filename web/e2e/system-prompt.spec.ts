@@ -1,5 +1,3 @@
-// System prompt of Settings (PRD-65) in a real browser: where a long text is scrolled to, Escape, what
-// is typed across a reload, and small screens. Everything else is in tests/system-prompt.test.ts.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Browser, Locator, Page } from '@playwright/test'
@@ -19,7 +17,6 @@ const FIRST = 'first'
 const LONG = 'the agent with a name of forty letters .'
 const FILES = ['.claude', '.claude-e2e'].map((folder) => join(home, folder, 'CLAUDE.md'))
 
-// Each line that says something has a number of its own.
 const words = '結論必須是能自己驗證真假的具體陳述，做不到就明說是推測，不要用無法判定的說法充當結論。'
 let count = 0
 const line = (repeat = 1) => `第 ${++count} 條：${words.repeat(repeat)}`
@@ -52,7 +49,6 @@ test.afterEach(async () => {
   for (const file of FILES) rmSync(file, { force: true })
 })
 
-/** Signed in with both agents, and the page shown. */
 async function start(page: Page) {
   await signIn(page)
   await addAgent(page, '', FIRST)
@@ -68,7 +64,6 @@ const scrollerOf = (dialog: Locator, view: View) =>
     ? dialog.getByTestId('prompt-reader')
     : dialog.getByTestId('prompt-editor').locator('.cm-scroller')
 
-/** The numbers of the lines seen, from the top; one of which no more than an edge shows is not. */
 const seen = (dialog: Locator, view: View) =>
   scrollerOf(dialog, view).evaluate((scroller) => {
     const { top, bottom } = scroller.getBoundingClientRect()
@@ -78,7 +73,6 @@ const seen = (dialog: Locator, view: View) =>
     while (texts.nextNode()) {
       const n = /第 (\d+) 條/.exec(texts.currentNode.textContent ?? '')
       if (!n) continue
-      // A code block is one text with a number on each line.
       const all = [...texts.currentNode.textContent!.matchAll(/第 (\d+) 條[^\n]*/g)]
       for (const one of all) {
         range.setStart(texts.currentNode, one.index)
@@ -91,7 +85,6 @@ const seen = (dialog: Locator, view: View) =>
   })
 const topOf = async (dialog: Locator, view: View) => (await seen(dialog, view))[0]
 const see = (dialog: Locator, view: View) => dialog.getByTestId(`prompt-view-${view}`).click()
-/** Scrolls until `n` is at the top, `into` px of it gone. */
 async function scrollTo(dialog: Locator, view: View, n: number, into: number) {
   await scrollerOf(dialog, view).evaluate(
     (scroller, [n, into]) => {
@@ -124,7 +117,6 @@ test('a long text: only it scrolls, and what is at the top stays in sight (V31)'
   await page.mouse.wheel(0, 400)
   await expect.poll(() => reader.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
 
-  // In an item, deep in a long paragraph, in one of three lines, and in a code block.
   for (const [n, into] of [
     [40, 5],
     [46, 60],
@@ -147,7 +139,6 @@ test('a long text: only it scrolls, and what is at the top stays in sight (V31)'
     }
     expect(await topOf(dialog, 'edit')).toBe(first)
 
-    // From the other side.
     await scrollTo(dialog, 'edit', n + 14, 2)
     await see(dialog, 'read')
     await expect.poll(() => seen(dialog, 'read')).toContain(n + 14)
@@ -253,7 +244,6 @@ test('320 px wide: all of it fits, also above a keyboard (V34)', async ({ page }
 })
 
 test('320 px wide: what a copy replaces and its button are seen at once (V34)', async ({ page }) => {
-  // The core of these tests has folders for two agents only.
   const prompts = ['work', 'codex', 'notes', 'weichung'].map((name, i) => ({
     id: `P${i}`,
     name,
@@ -297,7 +287,6 @@ test('320 px wide: what a copy replaces and its button are seen at once (V34)', 
     (await dialog.getByTestId('settings-content').boundingBox())!,
   ]
   expect(box.y).toBeGreaterThanOrEqual(content.y)
-  // The agents are what scrolls.
   await dialog.getByTestId('prompt-copy-target').last().getByRole('checkbox').uncheck()
   await expect(dialog.getByTestId('prompt-copy-go')).toHaveText('Save and copy to 2 agents')
 })

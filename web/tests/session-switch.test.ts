@@ -1,5 +1,3 @@
-// Switching conversations shows them from the cache: nothing is cleared and nothing is read
-// again (PRD-14).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
 import { markShown, openConversation } from '../src/conversations'
@@ -47,7 +45,6 @@ const agent = {
   hint: null,
 }
 
-/** What `GET /api/sessions/<id>/items` answers. */
 const viewOf = (id: string, over: Record<string, unknown> = {}, session: Partial<Session> = {}) => ({
   items: [],
   unavailable: false,
@@ -62,13 +59,11 @@ const viewOf = (id: string, over: Record<string, unknown> = {}, session: Partial
   modes: [],
   ...over,
 })
-/** Answers `GET /api/sessions/<id>/items` with these items. */
 const items = (id: string, list: Item[], over: Record<string, unknown> = {}, session: Partial<Session> = {}) =>
   answer(`GET /api/sessions/${id}/items`, {
     status: 200,
     body: viewOf(id, { items: list, ...over }, session),
   })
-/** Signed in with these sessions on the list and `path` open, the events connected. */
 async function openWith(path: string, sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -97,7 +92,6 @@ async function go(path: string) {
 const reads = (id: string) => calls.filter((c) => c.path === `/api/sessions/${id}/items`).length
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const shownText = () => byTest('items').text()
-/** Records whether "Reading the conversation…" is put on the page from now on. */
 function watchReading() {
   let seen = false
   const observer = new MutationObserver((records) => {
@@ -143,7 +137,6 @@ describe('showing from the cache (I1)', () => {
     items('S1', [u('one')])
     items('S2', [u('two')])
     await openWith('/sessions/S1', [running('S1'), running('S2')])
-    // Loaded ahead.
     expect(reads('S2')).toBe(1)
     const stop = watchReading()
     await go('/sessions/S2')
@@ -176,7 +169,6 @@ describe('showing from the cache (I1)', () => {
     expect(vi.mocked(markShown)).not.toHaveBeenCalledWith('S2', 'local')
     expect(vi.mocked(markShown)).toHaveBeenCalledWith('S1', 'local')
 
-    // Neither read yet: the one answered first is not the one shown.
     await go('/sessions/S3')
     await go('/sessions/S4')
     s4.give({ status: 200, body: viewOf('S4', { items: [u('four')] }, { state: 'ended' }) })
@@ -213,7 +205,6 @@ describe('showing from the cache (I1)', () => {
     expect(shownText()).toContain('one')
     expect(byTest('reconnecting').exists()).toBe(true)
 
-    // Connected again; what was missed cannot be given: read again in the background.
     await new Promise((r) => setTimeout(r, RECONNECT_MS + 50))
     await settle()
     lastSocket().serverOpen()
@@ -224,7 +215,6 @@ describe('showing from the cache (I1)', () => {
   })
 
   it('reading again keeps the conversation on screen', async () => {
-    // A resync: what the reader opened and where they are stay.
     const list = [u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' }), a(), u('next')]
     items('S1', list)
     await openWith('/sessions/S1', [running('S1')])
@@ -251,7 +241,6 @@ describe('showing from the cache (I1)', () => {
     expect(stop()).toBe(false)
     wrapper.unmount()
 
-    // Resume: the conversation stays while it is read again.
     resetSessions()
     sessionsState.sessions = null
     items('S1', [u('before')], {}, { state: 'ended' })
@@ -286,14 +275,12 @@ describe('showing from the cache (I1)', () => {
     items('S2', [u('two')], {}, { state: 'ended' })
     await openWith('/sessions/S1', [running('S1'), ended('S2')])
 
-    // Ended elsewhere.
     await go('/sessions/S2')
     await send(ev(10, 'updated', ended('S1')))
     await go('/sessions/S1')
     expect(byTest('ended').exists()).toBe(true)
     expect(byTest('chat-input').exists()).toBe(false)
 
-    // Resumed elsewhere.
     await go('/sessions/S2')
     items('S1', [u('one'), u('resumed')], { seq: 30 })
     await send(ev(20, 'updated', running('S1')))
@@ -302,7 +289,6 @@ describe('showing from the cache (I1)', () => {
     expect(shownText()).toContain('resumed')
     expect(byTest('resumed-notice').exists()).toBe(false)
 
-    // Removed elsewhere.
     await go('/sessions/S2')
     await send(ev(40, 'removed', {}, 'S1'))
     expect(sessionsState.sessions!.some((s) => s.id === 'S1')).toBe(false)
@@ -312,14 +298,12 @@ describe('showing from the cache (I1)', () => {
     items('S1', [u('one')])
     await openWith('/sessions/S1', [running('S1')])
     expect(shownText()).toContain('one')
-    // As `watchSignIn` does on signing out.
     resetSessions()
     expect(openConversation('S1').status).toBe('loading')
   })
 })
 
 describe('the place and the open turns (I2)', () => {
-  /** Sets where the reader is (jsdom has no layout) and lets the conversation see it. */
   async function scrollTo(scrollTop: number) {
     const scroller = byTest('scroller').element as HTMLElement
     Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
@@ -331,10 +315,6 @@ describe('the place and the open turns (I2)', () => {
   const up = () => scrollTo(0)
   const down = () => scrollTo(500)
   const thinkingRows = () => wrapper.findAll('[data-test=thinking-toggle]')
-  /**
-   * What the conversation shows, top to bottom: each item's `data-index`, `G<key>` for a group's
-   * summary row.
-   */
   const seq = () =>
     wrapper.findAll('[data-test=item], [data-test=group-summary]').map((el) => {
       if (el.attributes('data-test') === 'group-summary') {
@@ -369,7 +349,6 @@ describe('the place and the open turns (I2)', () => {
     expect(seq()).toEqual(opened)
   })
 
-  /** S1 with a turn running and S2 ended; S1 shown with the reader where `place` puts them. */
   async function leaveRunning(place: () => Promise<void>) {
     items('S1', [u(), th(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], {
       turnRunning: true,
@@ -379,7 +358,6 @@ describe('the place and the open turns (I2)', () => {
     expect(thinkingRows()).toHaveLength(1)
     await place()
     await go('/sessions/S2')
-    // The turn ends while the reader is away.
     await send(ev(6, 'turn_ended', { reason: 'done' }))
     await go('/sessions/S1')
   }

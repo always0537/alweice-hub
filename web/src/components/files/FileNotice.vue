@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The result of a change to files, at the very bottom of the files panel (notice.ts). A live
-// region: a screen reader says it, and focus stays where it is (on the tree, most often).
 import { ref, watch } from 'vue'
 import { hideNotice, noticeState, undoNotice } from '../../files/notice'
 import { texts } from '../../texts'

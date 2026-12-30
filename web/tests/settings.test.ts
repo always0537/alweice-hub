@@ -1,5 +1,3 @@
-// Settings (PRD-62): one dialog with its parts, which part and machine it opens at, and what stays
-// when another part is shown, the page is locked or the user signs out.
 import { describe, expect, it } from 'vitest'
 import { API_VERSION, type Agent, type Device, type MachineView } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
@@ -87,7 +85,6 @@ async function hello(...machines: MachineView[]) {
   await settle()
 }
 
-/** Signed in on `/` with `machines`, the events connected; the calls so far are forgotten. */
 async function start(...machines: MachineView[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/machines', ok({ machines, configHosts: [] }))
@@ -128,7 +125,6 @@ const at = () => [byTest('settings-heading').text(), ui.machine]
 const agentNames = () => wrapper.findAll('[data-test=agent] [data-test=name]').map((n) => n.text())
 const sent = (method: string, path: string) =>
   calls.filter((c) => c.method === method && c.path === path)
-/** What Agents asks for as it is shown. */
 const scans = () => calls.map((c) => c.path).filter((p) => p.endsWith('/agents/scan'))
 const PICKER = 
   '#agents-machine, #system-prompt-machine, #plugins-machine, #variables-machine'
@@ -518,7 +514,6 @@ describe('agents of a machine that cannot be used', () => {
     expect(wrapper.get<HTMLInputElement>('#add-name').element.value).toBe('half')
     expect(scans()).toHaveLength(1)
 
-    // Left while it cannot be used, and picked again: as one that never could.
     await send('machine.state', offline('a'))
     await pick('box-b')
     await pick('box-a')
@@ -545,7 +540,6 @@ describe('the result of a sign-in to an agent', () => {
   const START = 'POST /api/agents/A1/sign-in'
   const result = () => byTest('sign-in-steps')
 
-  /** Agents open, with a sign-in that failed. */
   async function failed() {
     await start(machine('a'))
     answer('GET /api/agents/sign-ins', ok({ run: 'R1', signIns: [] }))

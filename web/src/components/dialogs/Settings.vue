@@ -1,10 +1,4 @@
 <script setup lang="ts">
-// Settings (PRD-62): one dialog with its parts listed on the left, or above them on a narrow screen.
-// The part shown is `ui.section`. The others are unmounted, and read again when shown, but for
-// Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
-// a machine being added. Plugins and Services draw their own heading, with more beside it. So does
-// System prompt, which has the whole pane to itself: only its text scrolls. Enlarged, it is the only
-// thing in the dialog; above a phone's keyboard the list of parts makes room for it.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
@@ -65,8 +59,6 @@ watch(
   { flush: 'post' },
 )
 
-// The machine picked in Agents, System prompt, Plugins, Services or Variables was removed. Here, as it
-// can be while Machines is shown.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && machineOf(ui.machine) === null,
   (isGone) => {

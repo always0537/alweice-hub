@@ -1,13 +1,7 @@
-// A core that answers what a test of the files panel does not answer itself, so that a test says
-// only what it is about.
 import { beforeEach, vi } from 'vitest'
 import { answer, calls, fakeFetch } from './harness'
 import { page } from './tree-helpers'
 
-/**
- * What a test does not answer itself: any folder is there and empty, any file a tab shows is `x`,
- * a file's code is its path, and every stat says a path is unchanged (`kinds` for others).
- */
 export let kinds: Record<string, string> = {}
 let set = new Set<string>()
 export const give = (key: string, ...r: Parameters<typeof answer> extends [string, ...infer R] ? R : never) => {
@@ -52,7 +46,6 @@ function anyCore(path: string, init: RequestInit = {}): Promise<Response> {
   return fakeFetch(path, init)
 }
 
-/** Call after `useFakeCore()`. */
 export function useAnyCore(): void {
   beforeEach(() => {
     kinds = {}

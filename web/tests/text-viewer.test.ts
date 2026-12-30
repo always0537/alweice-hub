@@ -1,5 +1,3 @@
-// The text viewer (PRD-37 C6): line numbers and content as text, reading on piece by piece, only
-// the lines near the screen drawn, wrapping, encodings, going to a line, and a piece that fails.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { lineAt } from '../src/files/textDoc'
@@ -44,12 +42,10 @@ async function scrollTo(w: Tab, y: number) {
 }
 const shownLines = (w: Tab) =>
   w.findAll('[data-test=text-line]').map((l) => Number(l.attributes('data-line')))
-/** Line `i` (from 0) of what the tab of /w/a.txt has read. */
 const shownText = (i: number) => lineAt(fileTabEntry('local', '/w/a.txt').text!, i)
 const codeOf = (w: Tab, n: number) =>
   w.get(`[data-test=text-line][data-line="${n}"] [data-test=text-code]`)
 
-/** A first piece of `MiB` bytes that is only a few lines high. */
 const shortPiece = () => 'a\n'.repeat(10) + 'x'.repeat(MiB - 20)
 
 describe('the text viewer', () => {
@@ -92,7 +88,6 @@ describe('the text viewer', () => {
     expect(codeOf(w, 1).text()).toBe('a')
     expect(contentCalls('/w/a.txt', MiB)).toHaveLength(1)
     await scrollTo(w, 0)
-    // One at a time.
     expect(contentCalls('/w/a.txt', MiB)).toHaveLength(1)
     expect(offsetsAsked('/w/a.txt')).toEqual([0, MiB])
     answer(contentKey('/w/a.txt', 2 * MiB), later().reply)
@@ -156,7 +151,6 @@ describe('the text viewer', () => {
     await flush()
     expect(scrollOf(other).classList).toContain('whitespace-pre-wrap')
 
-    // Read again from storage, as on loading the page again.
     resetTextPrefs()
     w.unmount()
     const again = mountTextViewer()
@@ -295,7 +289,6 @@ describe('the text viewer', () => {
 
   describe('a file that changed', () => {
     let mtime = 1
-    /** The file on disk now holds `text`: its stat says so, and a `files.changed` comes. */
     async function changedTo(text: string, pieces: [number, string][] = [[0, text]]) {
       mtime++
       const all = bytesOf(text)
@@ -341,7 +334,6 @@ describe('the text viewer', () => {
       await scrollTo(w, 1980)
       expect(codeOf(w, 100).text()).toBe('line 100')
 
-      // (a) A change below the screen, the size the same.
       const a = [...lines]
       a[249] = 'LINE 250'
       await changedTo(textOf(a))
@@ -349,13 +341,11 @@ describe('the text viewer', () => {
       expect(shownText(249)).toBe('LINE 250')
       expect(scrollOf(w).scrollTop).toBe(1980)
 
-      // (b) Five lines before line 10: line 100 stays at the top.
       const b = [...a.slice(0, 9), 'n1', 'n2', 'n3', 'n4', 'n5', ...a.slice(9)]
       await changedTo(textOf(b))
       expect(scrollOf(w).scrollTop).toBe(1980)
       expect(codeOf(w, 100).text()).toBe('line 95')
 
-      // (c) Shorter than where it is scrolled to: the end.
       await changedTo(textOf(lines.slice(0, 50)))
       expect(scrollOf(w).scrollTop).toBe(Math.max(0, 50 * 20 - window.innerHeight))
       expect(w.findAll('[data-test=text-line]')).toHaveLength(50)
@@ -392,7 +382,6 @@ describe('the text viewer', () => {
 })
 
 describe('its width changing (PRD-42 V21)', () => {
-  /** 300 lines, each as many rows as `rows` says once they wrap. */
   async function shown() {
     const { resized, frame } = fakeResizes()
     const size = { width: 800, rows: 1, scrollbar: 0 }
@@ -415,7 +404,6 @@ describe('its width changing (PRD-42 V21)', () => {
     serve('/w/a.txt', numbered(300))
     const w = mountTextViewer()
     await flush()
-    /** Until every block drawn has told its height. */
     const settle = async () => {
       for (let i = 0; i < 5; i++) {
         resized()
@@ -427,7 +415,6 @@ describe('its width changing (PRD-42 V21)', () => {
       await scrollTo(w, y)
       frame()
     }
-    /** Where line `n` starts, from the top of what shows. */
     const topOf = (n: number) => {
       const line = w.get<HTMLElement>(`[data-test=text-line][data-line="${n}"]`).element
       const block = line.closest<HTMLElement>('[data-block]')!
@@ -443,19 +430,17 @@ describe('its width changing (PRD-42 V21)', () => {
     expect(topOf(120)).toBe(-5)
     for (const [width, rows] of [[400, 2], [200, 4], [800, 1]] as const) {
       Object.assign(size, { width, rows })
-      // As the browser may, before the change of width is told.
+      // The browser may move the scroll place before a ResizeObserver hears of the new width.
       await scroll(top() + 60)
       await settle()
       expect(topOf(120)).toBe(-5)
       await scroll(top())
     }
-    // Only a scrollbar came: where it is scrolled to by then stays.
     size.scrollbar = 7
     const y = top() + 60
     await scrollTo(w, y)
     await settle()
     expect(top()).toBe(y)
-    // The reader goes on from there.
     await scroll(1000)
     await settle()
     expect(top()).toBe(1000)

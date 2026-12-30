@@ -1,6 +1,3 @@
-// Cut, copy and paste in the files panel's tree (PRD-38 C6b): the items of the menu and of the
-// selection bar, what was cut showing faded, Escape, and the selection gone with a new root while
-// what was cut or copied stays (V1–V4, V15).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clipboard, setClipboard } from '../src/files/clipboard'
 import type { Job } from '../src/files/jobs'
@@ -125,7 +122,6 @@ describe('the items (V1)', () => {
     setClipboard({ machine: 'local', op: 'move', paths: ['/w/p/a.txt'] })
     await openMenu('/w/p/hub')
     expect(menuItems()).not.toContain('Paste')
-    // Protected, but it takes items: offered all the same.
     await openMenu('/w/p/up')
     expect(menuItems()).toContain('Paste')
   })

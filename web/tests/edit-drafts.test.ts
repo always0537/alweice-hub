@@ -1,5 +1,3 @@
-// Unsaved words kept in this browser (PRD-40): when they are written and forgotten, and that
-// editing goes on where they cannot be.
 import { ChangeSet, Text } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
@@ -46,14 +44,12 @@ async function opened(text = 'ab', over: Partial<FakeFile> = {}) {
   await win.start()
   doc = await win.opened()
 }
-/** The only record there is. */
 async function only(): Promise<[string, Row]> {
   const all = [...(await kept())]
   expect(all).toHaveLength(1)
   return all[0]!
 }
 const none = async () => expect([...(await kept()).keys()]).toEqual([])
-/** What the record says is shown. */
 const wordsOf = (row: Row, base = row.base!) =>
   ChangeSet.fromJSON(row.changes).apply(Text.of(base.split('\n'))).toString()
 
@@ -160,7 +156,6 @@ describe('writing', () => {
     it(`leaving the page (${name}), at once`, async () => {
       await opened()
       typeAtEnd(doc, 'c')
-      // Else leaving saves the file too, which writes at once by itself.
       file.remove()
       await win.heard()
       await none()
@@ -256,7 +251,6 @@ describe('forgetting', () => {
       expect(await databases()).toEqual([])
       scope.stop()
 
-      // The one still open makes it again when it needs it.
       typeAtEnd(doc, 'd')
       await wait(300)
       expect(wordsOf((await only())[1])).toBe('abcd')
@@ -373,7 +367,6 @@ describe('loaded again', () => {
     box({ features: ['files', 'files-edit'], ...over })
   const SAVED = { status: 'saved', notice: null, stuck: false }
 
-  /** `c` was typed into `ab` and could not be saved; then the page goes. */
   async function left(over: Partial<FakeFile> = {}, m = 'local') {
     file = fakeFile(PATH, 'ab', over, m)
     win = await openWindow(`${m} ${PATH}`)
@@ -430,7 +423,6 @@ describe('loaded again', () => {
     await wait(1000)
     doc.discard()
     release()
-    // That one is written; the save that takes it out again finds the file gone.
     const releaseNext = file.holdSaves()
     await arrive()
     expect(file.text).toBe('abc')
@@ -498,7 +490,6 @@ describe('loaded again', () => {
       await win.start()
       doc = win.editOf('local', PATH)!
       expect(doc.text() === `${LONG}c`).toBe(true)
-      // Still not saved: now the base is kept too.
       await wait(3000)
       expect((await only())[1].base).toHaveLength(MIB + 1)
       win = await win.reload(PATH)
@@ -653,7 +644,6 @@ describe('loaded again', () => {
     doc = win.openEdit('m1', PATH)
     await wait(50)
     const outdated = { phase: 'ready', readonly: 'outdated', state: null, status: null }
-    // It says so, then can, then cannot again: they are asked for once.
     for (const features of [['files'], ['files', 'files-edit'], ['files']]) {
       win.machine([box1({ features })])
       await arrive()
@@ -704,7 +694,6 @@ describe('a machine that was removed', () => {
     win.machine([box({ id: 'm2' })])
     await arrive()
     expect([...(await kept()).keys()]).toEqual([`other local ${PATH}`, `other m2 ${PATH}`])
-    // Locking empties the list.
     win.machinesState.loaded = false
     win.machinesState.order = ['local']
     await arrive()
@@ -714,7 +703,6 @@ describe('a machine that was removed', () => {
 })
 
 describe('a database that does not open', () => {
-  /** Attempts to open it are answered only from when the function returned is called. */
   function hold(): () => void {
     const real = indexedDB
     const held: (() => void)[] = []
@@ -760,7 +748,6 @@ describe('a database that does not open', () => {
     expect(file.text).toBe('abc')
     expect(doc).toMatchObject({ status: 'saved', notice: null })
 
-    // The next one does not wait as long again.
     const other = '/w/b.txt'
     fakeFile(other, 'x')
     expect((await win.opened(other)).phase).toBe('ready')
@@ -775,7 +762,6 @@ describe('a database that does not open', () => {
     expect(doc.notice).toEqual(next)
     expect(wordsOf((await only())[1])).toBe('abcd')
 
-    // None of the attempts holds up signing out.
     win.close()
     win.clearEditDrafts()
     await arrive()

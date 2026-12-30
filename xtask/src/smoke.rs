@@ -1,11 +1,3 @@
-//! `cargo xtask smoke-scan`: what "scan" finds on this machine, through the real executable.
-//!
-//! Builds `dist --debug`, then on a new temporary data folder and port 7801: `password set`,
-//! `serve`, waits for `GET /api/auth/state` to answer, runs `agent scan --json`, prints it, stops
-//! the core and removes the folder. The core sees this machine's real home folder and PATH (no
-//! `HUB_TEST_*`), so the agent CLIs found run `--version`; nothing else of theirs is run, and only
-//! whether their files exist is looked at.
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -47,7 +39,6 @@ fn set_password(data: &Path) -> Result<(), String> {
     }
 }
 
-/// The status code of `GET /api/auth/state`, or `None` when nothing answers.
 fn auth_state_status() -> Option<u16> {
     let mut s =
         TcpStream::connect_timeout(&([127, 0, 0, 1], PORT).into(), Duration::from_millis(500))
@@ -66,7 +57,6 @@ struct Core(Child);
 
 impl Drop for Core {
     fn drop(&mut self) {
-        // On Windows this does not remove core.json; the folder goes anyway.
         let _ = self.0.kill();
         let _ = self.0.wait();
     }

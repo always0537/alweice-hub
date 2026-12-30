@@ -1,6 +1,3 @@
-//! Drops what is older than 30 days: the pictures, the files in the drafts folders, and the
-//! pictures the user sent to agents (`attachments`). Runs when the core starts and every 6 hours after.
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,14 +11,8 @@ use hub_base::Db;
 use hub_base::clock::Clock;
 use hub_base::log::Log;
 
-/// How often the cleanup runs after the first time.
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// One cleanup at `clock.now()`: deletes the expired pictures, then in each
-/// `<data>/drafts/<session>/` every file and symbolic link not changed for 30 days (a link
-/// itself, never what it points to; folders below it stay). A drafts folder that is then empty,
-/// had not changed for 30 days before and whose session is not in `active` goes too. Then the
-/// files in `<data>/attachments/` not used for 30 days.
 pub(crate) async fn cleanup_once(
     db: &Db,
     clock: &dyn Clock,
@@ -45,8 +36,6 @@ pub(crate) async fn cleanup_once(
     .map_err(|e| format!("Could not clean the drafts and attachments folders: {e}"))
 }
 
-/// Runs [`cleanup_once`] every 6 hours, the first time 6 hours from now, for the sessions not
-/// running then. Ends with the runtime.
 pub(crate) fn start_cleanup(
     db: Db,
     clock: Arc<dyn Clock>,
@@ -66,7 +55,6 @@ pub(crate) fn start_cleanup(
     });
 }
 
-/// The drafts part of a cleanup; what cannot be read or deleted is left as it is.
 fn clean_drafts(drafts: &Path, cutoff: i64, active: &HashSet<String>) {
     let Ok(entries) = fs::read_dir(drafts) else {
         return;
@@ -79,7 +67,7 @@ fn clean_drafts(drafts: &Path, cutoff: i64, active: &HashSet<String>) {
         if !meta.is_dir() {
             continue;
         }
-        // Before anything in it is deleted, which changes it.
+        // Read first: deleting something in a folder changes the folder's time.
         let dir_old = modified_before(&meta, cutoff);
         drop_old_files(&dir, cutoff);
         let session = entry.file_name().to_string_lossy().into_owned();
@@ -90,8 +78,6 @@ fn clean_drafts(drafts: &Path, cutoff: i64, active: &HashSet<String>) {
     }
 }
 
-/// Deletes the files and symbolic links under `dir` (at any depth) not changed since `cutoff`.
-/// Links are not followed.
 fn drop_old_files(dir: &Path, cutoff: i64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -114,8 +100,6 @@ fn drop_old_files(dir: &Path, cutoff: i64) {
     }
 }
 
-/// Whether the item was last changed before `cutoff` (unix seconds). An unknown time counts as
-/// recent.
 fn modified_before(meta: &fs::Metadata, cutoff: i64) -> bool {
     let Ok(modified) = meta.modified() else {
         return false;

@@ -6,8 +6,6 @@ use tokio::time::Instant;
 
 use super::*;
 
-/// A body of `chunks` chunks, each `every` after the one before, then quiet for ever, or its end
-/// when `ends`; `left` counts the chunks not read yet.
 fn body(chunks: usize, every: Duration, ends: bool, left: Arc<Mutex<usize>>) -> Body {
     *left.lock().unwrap() = chunks;
     Body::from_stream(stream::unfold(left, move |left| async move {
@@ -55,8 +53,6 @@ async fn a_refused_body_that_goes_on_is_let_go() {
     );
 }
 
-/// `method` `path` with the token, as a client of this core sends it: the status and the body, which
-/// must be JSON.
 async fn ask(app: &Router, method: &str, path: &str) -> (StatusCode, serde_json::Value) {
     let mut req = Request::builder()
         .method(method)

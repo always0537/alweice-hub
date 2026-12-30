@@ -1,6 +1,3 @@
-//! Linux: the user's PATH through `<data>/env` and the marked line, in a fake home folder (no
-//! real start file is touched). Windows' registry value is in `real_os.rs`.
-
 #![cfg(unix)]
 
 use std::fs;
@@ -115,7 +112,6 @@ fn with_zshenv() {
     );
 }
 
-/// Sourcing `env` puts `bin` on PATH once, also when sourced twice.
 #[test]
 fn env_adds_bin_once() {
     let s = setup(&[]);

@@ -1,5 +1,3 @@
-// The editing state of a file from being opened to being forgotten (PRD-40): loading it, following
-// what others do to it, and why it cannot be edited.
 import { undoDepth } from '@codemirror/commands'
 import { ChangeSet } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -35,7 +33,6 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** The file open and read, the watch having said what there is. */
 async function opened(path = PATH, m = 'local') {
   const doc = openEdit(m, path)
   await arrive()
@@ -49,7 +46,6 @@ function machine(over: Partial<MachineView> = {}) {
   machinesState.loaded = true
 }
 
-/** The watch hears that the file changed. */
 async function heard(path = PATH) {
   filesChanged(path)
   await arrive()
@@ -74,7 +70,6 @@ describe('opening', () => {
       stuck: false,
     })
     expect(doc.text()).toBe('one\ntwo\n')
-    // The watch's first word is what there is already.
     expect(file.reads).toEqual([{ path: PATH }])
   })
 
@@ -84,7 +79,6 @@ describe('opening', () => {
     const doc = await opened('C:\\w\\a.txt')
     expect(openEdit('local', 'C:\\w\\a.txt')).toBe(doc)
     expect(editOf('local', 'c:\\W\\A.txt')).toBeNull()
-    // Known only later, as when the page was just loaded.
     machinesState.localOs = 'windows'
     expect(openEdit('local', 'c:/W/A.txt')).toBe(doc)
     expect(editOf('local', 'C:\\w\\a.txt')).toBe(doc)
@@ -161,7 +155,6 @@ describe('why it cannot be edited', () => {
       await arrive()
       expect(doc).toMatchObject({ phase: 'ready', readonly: null })
       expect(doc.text()).toBe('x')
-      // And it is watched from now on.
       file.set('y')
       await vi.advanceTimersByTimeAsync(30_000)
       expect(doc.text()).toBe('y')
@@ -367,7 +360,6 @@ describe('locking', () => {
     session.signedIn = true
   })
   const lock = async (on: boolean) => {
-    // What locking does to the rest of the page.
     if (on) resetSessions()
     lockState.locked = on
     await arrive()
@@ -435,7 +427,6 @@ describe('the one notice', () => {
     failure: null,
     unread: null,
   }
-  // In the order of decision 31.
   const order: [string, Partial<Conditions>][] = [
     ['no-hub', { noHub: true }],
     ['offline', { away: 'offline' }],
@@ -584,7 +575,6 @@ describe('drafts', () => {
   })
   const json = (from: number, to: number, insert: string, length: number) =>
     ChangeSet.of({ from, to, insert }, length).toJSON()
-  /** `ab` became `abc`. */
   const draft = (file: FakeFile, over: Partial<Draft> = {}): Draft => ({
     base: 'ab',
     baseHash: file.hash,

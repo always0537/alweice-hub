@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The file inputs the upload buttons and menu items open (uploadPick.ts); never shown, as the
-// browser's own chooser is what the user sees.
 import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import { picked, setUploadInputs } from '../../files/uploadPick'
 

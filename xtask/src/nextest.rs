@@ -1,16 +1,11 @@
-//! cargo-nextest, which runs the Rust tests: the version needed, and how many tests run at once.
-//! Everything that depends on the environment is an argument, so the tests never change theirs.
-
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::ci::cargo_command;
 
-/// The one version used here and on CI, so that both print and report the same way.
 /// `.config/nextest.toml` and `.github/workflows/ci.yml` name it too.
 pub const NEXTEST_VERSION: &str = "0.9.154";
 
-/// What `cargo nextest --version` prints; `None` when it cannot run or fails.
 pub fn installed_version_output() -> Option<String> {
     let out = cargo_command()
         .args(["nextest", "--version"])
@@ -21,8 +16,6 @@ pub fn installed_version_output() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Whether `output` (from `installed_version_output`) names `NEXTEST_VERSION`; the error is the
-/// line to print.
 pub fn check_version(output: Option<&str>) -> Result<(), String> {
     let install = format!(
         "install it with: cargo install cargo-nextest --locked --version {NEXTEST_VERSION}"
@@ -43,11 +36,8 @@ pub fn check_version(output: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// What decides how many tests run at once, read once by `cargo xtask ci` and `real-os`.
 pub struct Env {
-    /// `HUB_TEST_THREADS`, also when it is empty.
     pub threads: Option<OsString>,
-    /// Logical processors.
     pub processors: usize,
     pub ci: bool,
 }
@@ -61,13 +51,11 @@ impl Env {
         }
     }
 
-    /// The nextest profile in `.config/nextest.toml`.
     pub fn profile(&self) -> &'static str {
         if self.ci { "ci" } else { "default" }
     }
 }
 
-/// Where nextest writes the report of a run with `profile`; the next run overwrites it.
 pub fn junit_path(root: &Path, profile: &str) -> PathBuf {
     root.join("target")
         .join("nextest")
@@ -77,7 +65,6 @@ pub fn junit_path(root: &Path, profile: &str) -> PathBuf {
 
 #[derive(Debug, PartialEq)]
 pub enum Source {
-    /// Not on CI: the other half stays free for whoever is using the computer.
     Half,
     AllOnCi,
     Variable,
@@ -89,7 +76,6 @@ pub struct Threads {
     pub source: Source,
 }
 
-/// How many tests run at once; the error is the line to print.
 pub fn threads(env: &Env) -> Result<Threads, String> {
     let n = env.processors;
     let (count, source) = match &env.threads {
@@ -115,7 +101,6 @@ fn parse_threads(value: &OsStr, max: usize) -> Result<usize, String> {
         })
 }
 
-/// The line a step starts with.
 pub fn threads_line(step: &str, threads: &Threads, processors: usize) -> String {
     let count = threads.count;
     let why = match threads.source {

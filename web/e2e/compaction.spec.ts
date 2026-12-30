@@ -12,16 +12,8 @@ import {
   writeScript,
 } from './helpers'
 
-// Compacting a conversation (PRD-21), against the core's script driver (see helpers.ts): the
-// divider where a compaction succeeded, "Compacting conversation…" while it runs, nothing when it
-// fails or is stopped, and a queued compaction that is dropped. The compaction is started through
-// the API (`POST /api/sessions/{id}/commands`); the button is in command-entry.spec.ts. No text of the
-// scripts or of the messages holds "compacted", "manual" or "API design" except the instructions
-// of the one compaction that asks for them. Each test leaves without its agent and with the
-// script empty.
 const AGENT = 'e2e compaction'
 
-// Steps of the script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
@@ -45,12 +37,10 @@ const contentOf = (page: Page) => page.getByTestId('content')
 const percentOf = (page: Page) => page.getByTestId('context-percent')
 const dividerOf = (page: Page) => contentOf(page).getByTestId('compaction-divider')
 const workingOf = (page: Page) => page.getByTestId('working')
-/** The user message that reads `words`, by its `<li>`. */
 const bubbleOf = (page: Page, words: string) =>
   contentOf(page)
     .locator('[data-item=user]')
     .filter({ has: page.getByTestId('item-text').getByText(words, { exact: true }) })
-/** The card of the conversation at `url` (`/sessions/<id>`). */
 const cardAt = (page: Page, url: string) => rowsOf(page).and(page.locator(`[href="${url}"]`))
 
 async function signedInWithAgent(page: Page) {
@@ -58,7 +48,6 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a session in the work folder; waits for the composer. */
 async function newSession(page: Page) {
   const dialog = await openNewConversation(page)
   await lastFolderFilledIn(page, dialog)
@@ -74,7 +63,6 @@ async function sendMessage(page: Page, message: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/** Asks the core to compact the open conversation, without the button. */
 async function compact(page: Page, args?: string) {
   const id = decodeURIComponent(new URL(page.url()).pathname.split('/').pop()!)
   const res = await page.request.post(`/api/sessions/${id}/commands`, {
@@ -84,7 +72,6 @@ async function compact(page: Page, args?: string) {
   expect(res.status()).toBe(202)
 }
 
-/** A new signed-in window, closed after the test. */
 async function otherWindow(browser: Browser) {
   const context = await browser.newContext()
   contexts.push(context)
@@ -96,7 +83,6 @@ async function otherWindow(browser: Browser) {
 const indexOf = async (el: ReturnType<Page['locator']>) => Number(await el.getAttribute('data-index'))
 const yOf = async (el: ReturnType<Page['locator']>) => (await el.boundingBox())!.y
 
-/** The script of a manual compaction that succeeds after 2 seconds, then a plain answer. */
 const manualScript = (log: string) => ({
   log: freshLog(log),
   live: {
@@ -106,7 +92,6 @@ const manualScript = (log: string) => ({
   },
 })
 
-/** Runs the manual compaction of `manualScript` with its instructions, up to the divider. */
 async function compactedWithInstructions(page: Page) {
   await signedInWithAgent(page)
   await newSession(page)
@@ -130,7 +115,6 @@ test('a manual compaction draws a divider below its message', async ({ page }) =
   await expect(cardAt(page, url)).toHaveAttribute('data-status', 'working')
   await expect(dividerOf(page)).toHaveCount(0)
 
-  // Done: the divider below the message, the context smaller, nothing running.
   await expect(dividerOf(page)).toHaveText('Conversation compacted · manual')
   await expect(percentOf(page)).toHaveText('Ctx 23%')
   await expect(workingOf(page)).toHaveCount(0)
@@ -139,7 +123,6 @@ test('a manual compaction draws a divider below its message', async ({ page }) =
   expect(await indexOf(bubble)).toBeLessThan(await indexOf(divider))
   expect(await yOf(bubble)).toBeLessThan(await yOf(divider))
 
-  // What comes after it is below it, also once the page is loaded again.
   await sendMessage(page, 'Go on')
   const reply = contentOf(page).getByText('After the compaction.', { exact: true })
   await expect(reply).toBeVisible()
@@ -243,7 +226,6 @@ test('a failed compaction reads the same in both windows', async ({ page, browse
   await compact(page)
   await expect(workingOf(page)).toHaveText('Compacting conversation…')
 
-  // Opened while it runs: the message and the compacting line too.
   const b = await otherWindow(browser)
   await b.goto(page.url())
   await expect(b.getByTestId('chat-input')).toBeVisible()
@@ -292,7 +274,6 @@ test("a divider above the reply keeps the reader's place", async ({ page }) => {
   await expect(contentOf(page).getByText('Paragraph 40.', { exact: true })).toBeVisible()
   await expect(dividerOf(page)).toHaveCount(0)
 
-  // Scrolled up into the middle of the reply.
   const middle = contentOf(page).getByText('Paragraph 20.', { exact: true })
   await page.getByTestId('scroller').evaluate((scroller, el) => {
     const top = el!.getBoundingClientRect().top - scroller.getBoundingClientRect().top
@@ -301,7 +282,6 @@ test("a divider above the reply keeps the reader's place", async ({ page }) => {
   await expect(page.getByTestId('jump-latest')).toBeVisible()
   const before = await yOf(middle)
 
-  // The divider comes above the reply; what the reader reads stays where it is.
   await expect(dividerOf(page)).toHaveText('Conversation compacted · manual')
   await expect(workingOf(page)).toHaveCount(0)
   const divider = await yOf(dividerOf(page))
@@ -325,7 +305,6 @@ test('stop drops a queued compaction without not sent', async ({ page }) => {
   await sendMessage(page, 'later')
   const queued = contentOf(page).locator('[data-item=queued]')
   await expect(queued).toHaveCount(2)
-  // A queued command shows as the command list says (PRD21-S6).
   await expect(queued.getByTestId('item-text')).toHaveText(['Compact', 'later'])
 
   await page.getByTestId('stop').click()

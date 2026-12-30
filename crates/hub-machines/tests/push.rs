@@ -1,8 +1,3 @@
-//! Web Push (PRD-25) over real HTTP: the VAPID key, a browser's subscription and the test
-//! notification (I1–I3), and the device list's `notifications` (I4). The push services are fakes on
-//! 127.0.0.1 (test builds take `http://` there); the browsers are
-//! `hub_machines::push::testing::TestBrowser`, which decrypts what the core sends.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -19,7 +14,6 @@ use hub_machines::push::testing::TestBrowser;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// An endpoint on 127.0.0.1 where nothing listens.
 fn nobody_listens() -> String {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -29,14 +23,12 @@ fn nobody_listens() -> String {
     format!("http://127.0.0.1:{port}/push/nobody")
 }
 
-/// A core with the password set.
 fn core() -> TestCore {
     let c = common::start();
     c.set_password(PASSWORD);
     c
 }
 
-/// The `id_hash` of the cookie `name=value`.
 fn id_hash(cookie: &str) -> String {
     let value = cookie.split_once('=').unwrap().1;
     Sha256::digest(value.as_bytes())
@@ -45,7 +37,6 @@ fn id_hash(cookie: &str) -> String {
         .collect()
 }
 
-/// The rows of `push_subscriptions`: (endpoint, id_hash, gone).
 fn rows(c: &TestCore) -> Vec<(String, String, bool)> {
     let db = c.db();
     let mut stmt = db
@@ -57,14 +48,12 @@ fn rows(c: &TestCore) -> Vec<(String, String, bool)> {
         .unwrap()
 }
 
-/// `GET /api/devices` with the cookie: the list.
 fn devices(c: &TestCore, cookie: &str) -> Vec<Value> {
     let r = with_cookie(c, "GET", "/api/devices", cookie, None);
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()["devices"].as_array().unwrap().clone()
 }
 
-/// Whether the device with this cookie has notifications on, as the device list says.
 fn notifications(c: &TestCore, cookie: &str) -> bool {
     let list = devices(c, cookie);
     let this = list.iter().find(|d| d["thisDevice"] == true).unwrap();
@@ -94,7 +83,6 @@ fn gives_the_vapid_key() {
     assert_eq!(point[0], 0x04);
 }
 
-/// The three routes, each with a body where it takes one.
 fn push_routes(endpoint: &str) -> Vec<(&'static str, &'static str, Option<String>)> {
     let browser = TestBrowser::new();
     let body = sub_body(endpoint, &browser, None).to_string();
@@ -164,14 +152,12 @@ fn saves_a_subscription_quietly() {
     let r = subscribe(&c, &cookie, &sub_body(&endpoint, &browser, None));
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(r.body, "");
-    // As a browser's `toJSON()` gives it, with `expirationTime`.
     let mut body = sub_body(&endpoint, &browser, Some(false));
     body["expirationTime"] = Value::Null;
     let r = subscribe(&c, &cookie, &body);
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(rows(&c), [(endpoint.clone(), id_hash(&cookie), false)]);
 
-    // The separator: the next request the service gets is this test notification.
     let r = subscribe(&c, &cookie, &sub_body(&endpoint, &browser, Some(true)));
     assert_eq!(r.status, 204, "{}", r.body);
     let got = service.next();
@@ -188,7 +174,6 @@ fn a_test_notification_on_turning_on() {
     let endpoint = service.endpoint("a");
     let r = subscribe(&c, &cookie, &sub_body(&endpoint, &browser, Some(true)));
     assert_eq!(r.status, 204, "{}", r.body);
-    // The core answered after the push service did: the request is in.
     let got = service.got.try_recv().expect("the test notification");
     assert_eq!(got.name, "a");
     assert_eq!(
@@ -254,7 +239,6 @@ fn refuses_what_is_not_a_subscription() {
     }
     assert!(rows(&c).is_empty());
 
-    // Keys with the `=` padding of plain base64url are taken.
     let mut padded = good.clone();
     padded["keys"]["auth"] = json!(format!("{}==", browser.auth_b64()));
     let r = subscribe(&c, &cookie, &padded);
@@ -318,7 +302,6 @@ fn a_gone_subscription_is_refused() {
         );
         assert!(!notifications(&c, &cookie));
     }
-    // Only the first one reached the push service.
     service.next();
     assert!(service.got.try_recv().is_err());
 }
@@ -361,7 +344,6 @@ fn turns_off() {
     assert!(rows(&c).is_empty());
 }
 
-/// `devices` without the `notifications` key of each.
 fn without_notifications(list: &[Value]) -> Vec<Value> {
     list.iter()
         .map(|d| {
@@ -388,7 +370,6 @@ fn the_device_list_says_who_has_notifications() {
     let r = subscribe(&c, &a, &sub_body(&service.endpoint("a"), &browser, None));
     assert_eq!(r.status, 204, "{}", r.body);
     let after = devices(&c, &a);
-    // This device (A) first, as before; only `notifications` changed.
     assert_eq!(after[0]["thisDevice"], true);
     assert_eq!(after[0]["notifications"], true);
     assert_eq!(after[1]["notifications"], false);
@@ -399,7 +380,6 @@ fn the_device_list_says_who_has_notifications() {
     assert!(notifications(&c, &a));
     assert!(!notifications(&c, &b));
 
-    // A rename answers with the device as the list shows it.
     for (cookie, on) in [(&a, true), (&b, false)] {
         let this = devices(&c, cookie)
             .into_iter()

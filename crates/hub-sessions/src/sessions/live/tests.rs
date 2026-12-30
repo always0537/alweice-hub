@@ -15,10 +15,8 @@ use crate::sessions::{
     ToolQuestion,
 };
 
-/// The agent's id of a new session in these tests.
 pub(crate) const AS: &str = "aaaaaaaa-0000-0000-0000-000000000001";
 
-/// How long a test waits for a message before it fails.
 const WAIT: Duration = Duration::from_secs(600);
 
 pub(crate) fn models() -> Value {
@@ -33,8 +31,6 @@ pub(crate) fn efforts() -> Value {
     json!([{"id": "low", "name": "Low"}, {"id": "high", "name": "High"}])
 }
 
-/// A `live` script: `start` with models, modes and efforts and `start_extra` merged in, and the
-/// rest of `live` from `rest`.
 pub(crate) fn live(start_extra: Value, rest: Value) -> Value {
     let mut start = json!({
         "agentSessionId": AS,
@@ -52,7 +48,6 @@ pub(crate) fn live(start_extra: Value, rest: Value) -> Value {
     json!({ "live": live })
 }
 
-/// The steps of every prompt.
 pub(crate) fn on_prompt(steps: Value) -> Value {
     json!({ "prompts": [{ "steps": steps }] })
 }
@@ -81,7 +76,6 @@ pub(crate) fn exited(reason: Value) -> Value {
     ev("exited", json!({ "reason": reason }))
 }
 
-/// The next message, as JSON; fails the test when none comes.
 pub(crate) async fn next(sub: &mut Subscription) -> Value {
     let event = tokio::time::timeout(WAIT, sub.next())
         .await
@@ -90,7 +84,6 @@ pub(crate) async fn next(sub: &mut Subscription) -> Value {
     serde_json::to_value(&*event).unwrap()
 }
 
-/// The messages up to and including the first of `kind` for which `pick` holds.
 pub(crate) async fn until(
     sub: &mut Subscription,
     kind: &str,
@@ -107,12 +100,10 @@ pub(crate) async fn until(
     }
 }
 
-/// The messages up to and including the first of `kind`.
 pub(crate) async fn until_kind(sub: &mut Subscription, kind: &str) -> Vec<Value> {
     until(sub, kind, |_| true).await
 }
 
-/// The messages already sent and not read yet, without waiting.
 pub(crate) async fn ready_now(sub: &mut Subscription) -> Vec<Value> {
     let mut seen = Vec::new();
     loop {
@@ -131,7 +122,6 @@ pub(crate) fn kinds(events: &[Value]) -> Vec<&str> {
     events.iter().map(|e| e["type"].as_str().unwrap()).collect()
 }
 
-/// `events` without `session.patch`: the marks it carries are tested in `marks/tests.rs`.
 pub(crate) fn without_patches(events: Vec<Value>) -> Vec<Value> {
     events
         .into_iter()
@@ -139,14 +129,12 @@ pub(crate) fn without_patches(events: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-/// A subscription that has read its `hello`.
 pub(crate) async fn subscribe(sessions: &Sessions) -> Subscription {
     let mut sub = sessions.subscribe(0, None);
     assert_eq!(next(&mut sub).await["type"], "hello");
     sub
 }
 
-/// The session ended: the `session.updated` that says so.
 pub(crate) async fn until_ended(sub: &mut Subscription, id: &str) -> Vec<Value> {
     until(sub, "session.updated", |e| {
         e["session"] == id && e["data"]["state"] == "ended"
@@ -155,7 +143,6 @@ pub(crate) async fn until_ended(sub: &mut Subscription, id: &str) -> Vec<Value> 
 }
 
 impl Fixture {
-    /// Creates a session in the work folder with the `ok` agent.
     pub(crate) async fn create(&self, sessions: &Sessions, text: &str) -> String {
         sessions
             .create(&self.ok.id, &self.work_str(), text)
@@ -165,13 +152,11 @@ impl Fixture {
     }
 }
 
-/// Two running sessions come before newer ended ones.
 #[tokio::test]
 async fn list_puts_live_sessions_first() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START + 50);
     fx.add_row("01B", &fx.ok, S2, "b", START + 100);
-    // Turns that do not end: the times stay those of the creation.
     fx.write_script(live(
         json!({"agentSessionId": null}),
         on_prompt(json!([delay(1_000_000)])),
@@ -277,8 +262,6 @@ async fn create_starts_and_sends_the_first_prompt() {
     );
 }
 
-/// Without a first message the session only starts: no prompt, no title; the first prompt
-/// sent later titles it, and the ones after it don't.
 #[tokio::test]
 async fn create_without_a_first_message() {
     let fx = Fixture::new();
@@ -369,7 +352,6 @@ async fn create_errors() {
     assert!(ready_now(&mut sub).await.is_empty());
     assert!(sessions.list().await.unwrap().0.is_empty());
 
-    // Once the core stops: refused before anything else.
     sessions.shutdown().await;
     fx.write_script(live(json!({}), json!({})));
     assert_eq!(
@@ -490,7 +472,6 @@ async fn live_events_fold_into_items() {
             .iter()
             .all(|c| !matches!(c, ScriptCall::History { .. }))
     );
-    // Nothing that is not forwarded.
     let rest = ready_now(&mut sub).await;
     for kind in ["session.ready", "session.history", "session.exited"] {
         assert!(!kinds(&events).contains(&kind));
@@ -539,7 +520,6 @@ async fn agent_exit_drops_and_cancels_then_ends() {
         Err(SessionError::SessionEnded)
     );
 
-    // Ended with 0: no reason.
     fx.write_script(live(
         json!({"agentSessionId": S3}),
         on_prompt(json!([exited(Value::Null)])),
@@ -594,7 +574,6 @@ fn titles() {
     assert_eq!(title_of("a\r\nb"), "a");
     assert_eq!(title_of("abc"), "abc");
     assert_eq!(title_of(&"x".repeat(81)), "x".repeat(80));
-    // Only a final `\r` goes.
     assert_eq!(title_of("a\rb\nc"), "a\rb");
     assert_eq!(title_of("a\nb\n\n[File: /w/c.log]"), "a");
     assert_eq!(title_of("[File: /w/c.log]\n[File: /w/d.log]"), "c.log");
@@ -648,7 +627,6 @@ async fn prompts_queue_behind_the_running_turn() {
         json!([{"queueId": "p2", "text": "  two  "}])
     );
     assert!(view.turn_running);
-    // Handed over at once, as typed, though not read yet.
     assert_eq!(prompts_sent(&fx), ["one"]);
     assert_eq!(prompts_added(&fx), pairs(&[("p2", "  two  ")]));
 
@@ -658,7 +636,6 @@ async fn prompts_queue_behind_the_running_turn() {
         events[0]["data"],
         json!({"queueId": "p2", "text": "  two  ", "midTurn": true})
     );
-    // Read in the turn that ran: no other starts.
     let events = without_patches(until_kind(&mut sub, "session.updated").await);
     assert_eq!(
         kinds(&events),
@@ -695,7 +672,6 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
     let id = fx.create(&sessions, "quick").await;
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // Nothing to stop: not sent to the agent.
     assert_eq!(sessions.interrupt(&id).await, Ok(()));
     let interrupts = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Interrupt { .. }));
     assert_eq!(interrupts(&fx), 0);
@@ -761,7 +737,6 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
     assert!(view.items.contains(&Item::Notice {
         text: "Interrupted.".into(),
     }));
-    // The session goes on.
     assert_eq!(
         sessions.prompt(&id, "again", &[]).await,
         Ok("p5".to_string())
@@ -781,7 +756,6 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
 #[tokio::test(start_paused = true)]
 async fn interrupt_reports_agent_errors() {
     let fx = Fixture::new();
-    // A turn that never ends, with nothing left to hand out, and reads no other prompt.
     let turn = json!({"prompts": [{"steps": []}], "addPrompts": [{"read": "never"}]});
     let with_interrupt = |interrupt: Value| {
         let mut rest = turn.clone();
@@ -799,7 +773,6 @@ async fn interrupt_reports_agent_errors() {
         sessions.interrupt(&id).await,
         Err(SessionError::AgentError("busy".into()))
     );
-    // Not stopped: the agent may still read what was sent.
     let events = ready_now(&mut sub).await;
     assert!(
         events.iter().all(|e| e["type"] != "session.prompt_dropped"),
@@ -810,7 +783,6 @@ async fn interrupt_reports_agent_errors() {
         json!([{"queueId": "p2", "text": "two"}])
     );
 
-    // No reply: 8 seconds, while events and other commands go on.
     fx.write_script(with_interrupt(json!({"reply": "hang"})));
     let before = tokio::time::Instant::now();
     let waiting = {
@@ -835,7 +807,6 @@ async fn interrupt_reports_agent_errors() {
     assert!(before.elapsed() >= Duration::from_secs(8));
     assert!(before.elapsed() < Duration::from_secs(9));
 
-    // The CLI ends while the interrupt waits.
     let mut rest = json!({"prompts": [{"steps": [delay(3000), exited(json!("boom"))]}]});
     rest["interrupt"] = json!({"reply": "hang"});
     fx.write_script(live(json!({"agentSessionId": null}), rest));
@@ -880,7 +851,6 @@ async fn turn_end_closes_leftover_requests() {
         tail[2]["data"],
         json!({"requestId": "g1-q1", "outcome": "cancelled", "label": null})
     );
-    // No turn runs (still waiting), then running.
     assert_eq!(tail[4]["data"]["state"], "waiting");
     assert_eq!(tail[4]["data"]["turnRunning"], false);
     assert_eq!(tail[5]["data"]["state"], "running");
@@ -894,7 +864,6 @@ async fn turn_end_closes_leftover_requests() {
         label: None,
         by: None,
     }));
-    // Only the Hub's own state changed: nothing was written to the agent.
     let calls = fx.driver.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(matches!(calls[0], ScriptCall::Start { .. }));
@@ -956,7 +925,6 @@ async fn answers_check_and_strip_the_generation() {
         Err(SessionError::AlreadyAnswered)
     );
 
-    // The answer's rule asks again.
     until_kind(&mut sub, "session.request").await;
     let answers = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Answer { .. }));
     assert_eq!(
@@ -979,7 +947,6 @@ async fn answers_check_and_strip_the_generation() {
     assert_eq!(sessions.answer(&id, "g1-q2", allow("deny")).await, Ok(()));
     assert_eq!(answers(&fx), 2);
 
-    // Ended and resumed: a new generation; the old ids are answered.
     sessions.end(&id).await.unwrap();
     until_ended(&mut sub, &id).await;
     let mut script = live(json!({}), on_prompt(json!([request("q1")])));
@@ -1005,7 +972,6 @@ async fn answers_check_and_strip_the_generation() {
     );
 }
 
-/// `set_model`, `set_mode` or `set_effort`, by the script key of its switch.
 async fn switch(
     sessions: &Sessions,
     id: &str,
@@ -1019,7 +985,6 @@ async fn switch(
     }
 }
 
-/// The switch with `key` from `first`, the one of the start, to `value` and back.
 async fn check_switch(
     key: &str,
     unknown: SessionError,
@@ -1076,7 +1041,6 @@ async fn check_switch(
         Err(SessionError::AgentRejected("no".into()))
     );
 
-    // No reply: 8 seconds, while events and other commands go on.
     fx.write_script(script(json!({"reply": "hang"}), json!([])));
     let before = tokio::time::Instant::now();
     let waiting = {
@@ -1102,7 +1066,6 @@ async fn check_switch(
     assert!(before.elapsed() >= Duration::from_secs(8));
     assert!(before.elapsed() < Duration::from_secs(9));
 
-    // The CLI ends while the switch waits.
     fx.write_script(script(
         json!({"reply": "hang"}),
         json!([delay(3000), exited(json!("boom"))]),
@@ -1146,8 +1109,6 @@ async fn switching_waits_for_the_agent_while_events_flow() {
     .await;
 }
 
-/// A listing asked during a turn: the events that come meanwhile go out before it is answered,
-/// and the turn goes on to its own end.
 #[tokio::test(start_paused = true)]
 async fn listing_waits_for_the_agent_while_events_flow() {
     let fx = Fixture::new();
@@ -1199,8 +1160,6 @@ fn history_items() -> Value {
     json!([{"type": "user", "text": "hi"}, {"type": "assistant", "text": "hello"}])
 }
 
-/// A script whose sessions start after `delay_ms`, with a history for `ids`, and whose
-/// prompts make turns that never end.
 fn resumable(delay_ms: u64, ids: &[&str]) -> Value {
     let mut script = live(
         json!({"agentSessionId": null, "delayMs": delay_ms}),
@@ -1229,14 +1188,12 @@ fn closes(fx: &Fixture) -> usize {
     count_calls(fx, |c| matches!(c, ScriptCall::Close { .. }))
 }
 
-/// Goes through the actor, so whatever it was sent before is handled.
 pub(crate) async fn sync(sessions: &Sessions, id: &str) {
     let _ = sessions.items(id).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn create_races_with_remove_agent() {
-    // The agent goes while the session starts.
     let fx = Fixture::new();
     fx.write_script(live(json!({"delayMs": 1000}), json!({})));
     let sessions = fx.open();
@@ -1261,7 +1218,6 @@ async fn create_races_with_remove_agent() {
         "no session.added"
     );
 
-    // The same while a session resumes.
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "t", START);
     fx.write_script(resumable(1000, &[S1]));
@@ -1277,7 +1233,6 @@ async fn create_races_with_remove_agent() {
     assert!(sessions.live().entries.is_empty());
     assert!(fx.rows().is_empty());
 
-    // A create while the agent is being removed: refused before anything starts.
     let fx = Fixture::new();
     let mut script = live(json!({}), on_prompt(json!([])));
     script["live"]["close"] = json!({"exit": false});
@@ -1373,7 +1328,6 @@ async fn end_kills_after_ten_seconds() {
     };
     let (ended_one, interrupted_one) = (agent_id(&id), agent_id(&other));
 
-    // `end` answers at once; the CLI does not end by itself.
     assert_eq!(sessions.end(&id).await, Ok(()));
     sync(&sessions, &id).await;
     assert_eq!(closes(&fx), 1);
@@ -1390,7 +1344,6 @@ async fn end_kills_after_ten_seconds() {
     assert_eq!(kills_of(&fx, &ended_one), 1);
     assert_eq!(events.last().unwrap()["data"]["exitReason"], Value::Null);
 
-    // An interrupt never kills.
     assert_eq!(sessions.interrupt(&other).await, Ok(()));
     tokio::time::advance(Duration::from_secs(20)).await;
     sync(&sessions, &other).await;
@@ -1436,12 +1389,10 @@ async fn resume_starts_once() {
             .all(|c| !matches!(c, ScriptCall::History { .. }))
     );
 
-    // Already running: the same one.
     let again = sessions.resume("01A", None).await.unwrap();
     assert_eq!(again.state, SessionState::Running);
     assert_eq!(starts(&fx), 1);
 
-    // Two at once: one start.
     fx.write_script(resumable(500, &[S1, S2]));
     let (a, b) = tokio::join!(sessions.resume("01B", None), sessions.resume("01B", None));
     assert_eq!(a.unwrap().state, SessionState::Running);
@@ -1485,7 +1436,6 @@ async fn resume_errors() {
         Err(SessionError::SessionNotFound)
     );
 
-    // Deleted while it ends: not resumed.
     let mut script = live(json!({}), on_prompt(json!([])));
     script["live"]["close"] = json!({"exit": false});
     fx.write_script(script);
@@ -1518,7 +1468,6 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
 
-    // A running one.
     let id = fx.create(&sessions, "go").await;
     assert_eq!(sessions.delete(&id).await, Ok(()));
     assert_eq!(closes(&fx), 1);
@@ -1532,7 +1481,6 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
         .unwrap();
     assert_eq!(events[updated]["data"]["state"], "ended");
 
-    // A starting one: ended once started.
     fx.add_row("01A", &fx.ok, S1, "t", START);
     fx.write_script(resumable(500, &[S1]));
     let resuming = {
@@ -1562,7 +1510,6 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
     assert!(resuming.await.unwrap().is_ok());
     until(&mut sub, "session.removed", |e| e["session"] == "01A").await;
 
-    // Removing the agent ends its two running sessions; each session goes with a message.
     fx.write_script(live(json!({"agentSessionId": null}), on_prompt(json!([]))));
     let one = fx.create(&sessions, "one").await;
     let two = fx.create(&sessions, "two").await;
@@ -1593,7 +1540,6 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
         Err(SessionError::RemoveAgentNotFound)
     );
 
-    // An import says so.
     fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
     let view = sessions
         .import(&fx.off.id, S1, &fx.work_str(), None)
@@ -1613,8 +1559,6 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
     assert_eq!(added["data"], serde_json::to_value(&view).unwrap());
 }
 
-/// Starts the sessions in `other` with its own script driver, every other call with `main`: two
-/// scripts at once (each driver reads its script again on every command).
 struct ByFolder {
     main: std::sync::Arc<hub_agent_base::session::script::ScriptDriver>,
     other: std::sync::Arc<hub_agent_base::session::script::ScriptDriver>,
@@ -1676,7 +1620,6 @@ async fn shutdown_ends_everything_within_four_seconds() {
     let sessions = fx.open_with(Some(fx.env()), driver);
     let mut sub = subscribe(&sessions).await;
 
-    // One that ends when asked, one that does not, one still starting.
     fx.write_script(live(json!({"agentSessionId": S2}), on_prompt(json!([]))));
     let ends = fx.create(&sessions, "ends").await;
     let stays = sessions
@@ -1767,7 +1710,6 @@ async fn after_a_restart_everything_is_ended() {
     }
 }
 
-/// The keys every `session.state` carries (`background` since DESIGN-19 I2).
 fn check_state_keys(events: &[Value]) {
     for e in events.iter().filter(|e| e["type"] == "session.state") {
         let mut keys: Vec<&str> = e["data"]
@@ -1795,7 +1737,6 @@ fn check_state_keys(events: &[Value]) {
     }
 }
 
-/// The `session.state` that says no turn runs any more.
 async fn until_turn_over(sub: &mut Subscription) -> Vec<Value> {
     until(sub, "session.state", |e| e["data"]["turnRunning"] == false).await
 }
@@ -1807,7 +1748,6 @@ async fn turn_running_goes_out_as_session_state() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
-    // The first `session.state` (ready) says no turn runs.
     let mut events = until_kind(&mut sub, "session.state").await;
     assert_eq!(events.last().unwrap()["data"]["turnRunning"], false);
     events.extend(until_turn_over(&mut sub).await);
@@ -1840,7 +1780,6 @@ async fn turn_running_goes_out_as_session_state() {
 
 #[tokio::test]
 async fn turn_running_ends_on_interrupt_and_error() {
-    // Stopped: the agent ends the turn as interrupted.
     let fx = Fixture::new();
     fx.write_script(live(json!({}), on_prompt(json!([delay(100_000_000)]))));
     let sessions = fx.open();
@@ -1861,7 +1800,6 @@ async fn turn_running_ends_on_interrupt_and_error() {
     check_state_keys(&events);
     assert!(!sessions.list().await.unwrap().0[0].turn_running);
 
-    // Failed: the same order.
     let fx = Fixture::new();
     fx.write_script(live(
         json!({}),
@@ -1927,7 +1865,6 @@ async fn list_shows_turn_running() {
 #[tokio::test]
 async fn turn_running_is_told_once_per_change() {
     let fx = Fixture::new();
-    // The agent says again that the turn started: nothing changed, nothing is told.
     fx.write_script(live(
         json!({}),
         on_prompt(json!([
@@ -1957,7 +1894,6 @@ async fn turn_running_is_told_once_per_change() {
 
 #[tokio::test]
 async fn ended_is_not_turn_running() {
-    // Ended by the user during a turn.
     let fx = Fixture::new();
     fx.write_script(live(json!({}), on_prompt(json!([delay(100_000_000)]))));
     let sessions = fx.open();
@@ -1972,7 +1908,6 @@ async fn ended_is_not_turn_running() {
     assert_eq!(views[0].state, SessionState::Ended);
     assert!(!views[0].turn_running);
 
-    // The agent's CLI ends during a turn.
     fx.write_script(live(
         json!({"agentSessionId": S3}),
         on_prompt(json!([delay(200), exited(json!("exit code 1: boom"))])),
@@ -1996,15 +1931,12 @@ async fn ended_is_not_turn_running() {
     assert!(!view.turn_running);
 }
 
-/// Ends `id` and waits until it has ended.
 async fn end_now(sessions: &Sessions, id: &str) {
     let mut sub = subscribe(sessions).await;
     sessions.end(id).await.unwrap();
     until_ended(&mut sub, id).await;
 }
 
-/// Thinking is forwarded as `session.thinking` and kept in the live snapshot, folded; once the
-/// session ended its items come from the agent's history, which has none.
 #[tokio::test]
 async fn thinking_is_forwarded_and_kept_live() {
     let fx = Fixture::new();
@@ -2078,7 +2010,6 @@ fn usage(used: u64, size: u64) -> Value {
     ev("usage", json!({"used": used, "size": size}))
 }
 
-/// A script whose prompt `one` reports 46210 of 200000 and `two` reports 0; each turn ends.
 fn usage_script() -> Value {
     live(
         json!({}),
@@ -2089,7 +2020,6 @@ fn usage_script() -> Value {
     )
 }
 
-/// A live session keeps the usage its agent reported last and forwards each report.
 #[tokio::test]
 async fn usage_is_kept_and_forwarded() {
     let fx = Fixture::new();
@@ -2114,7 +2044,6 @@ async fn usage_is_kept_and_forwarded() {
     );
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // A report of 0 is kept as it is.
     sessions.prompt(&id, "two", &[]).await.unwrap();
     until_kind(&mut sub, "session.usage").await;
     let view = sessions.items(&id).await.unwrap();
@@ -2124,7 +2053,6 @@ async fn usage_is_kept_and_forwarded() {
     );
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // A switch of model keeps the last report.
     sessions.set_model(&id, "fast").await.unwrap();
     until_kind(&mut sub, "session.model_changed").await;
     let view = sessions.items(&id).await.unwrap();
@@ -2135,8 +2063,6 @@ async fn usage_is_kept_and_forwarded() {
     );
 }
 
-/// A turn's quota report stays in the core: no `session.quota` reaches the browsers, while the
-/// turn's other events still do (DESIGN-17 I1).
 #[tokio::test]
 async fn quota_is_not_forwarded() {
     let fx = Fixture::new();
@@ -2162,11 +2088,9 @@ async fn quota_is_not_forwarded() {
     let events = until_kind(&mut sub, "session.turn_ended").await;
     let kinds = kinds(&events);
     assert!(!kinds.contains(&"session.quota"), "{kinds:?}");
-    // The step after the quota came through, so the quota was taken and dropped.
     assert!(kinds.contains(&"session.usage"), "{kinds:?}");
 }
 
-/// An ended session has no usage, whether it was live before or never.
 #[tokio::test]
 async fn usage_is_null_once_ended() {
     let fx = Fixture::new();
@@ -2197,8 +2121,6 @@ async fn usage_is_null_once_ended() {
     assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
 }
 
-/// A piece of background work (DESIGN-19 I1, PRD-20 I1), as a script step writes it; it cannot
-/// be stopped.
 pub(crate) fn bg_item(id: &str, started_at: i64) -> Value {
     json!({
         "id": id,
@@ -2209,12 +2131,10 @@ pub(crate) fn bg_item(id: &str, started_at: i64) -> Value {
     })
 }
 
-/// The `background` event with `items`.
 pub(crate) fn background(items: Value) -> Value {
     ev("background", json!({ "items": items }))
 }
 
-/// The `background` of each `session.state` in `events`, with its `turnRunning`.
 fn backgrounds(events: &[Value]) -> Vec<(Value, Value)> {
     events
         .iter()
@@ -2247,11 +2167,9 @@ async fn background_goes_out_as_session_state() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
-    // The first `session.state` (ready) has no background work.
     let mut events = until_kind(&mut sub, "session.state").await;
     assert_eq!(events.last().unwrap()["data"]["background"], json!([]));
     events.extend(until_turn_over(&mut sub).await);
-    // Only a change goes out, with the turn state of the moment; never as its own message.
     assert_eq!(
         backgrounds(&events),
         [
@@ -2270,7 +2188,6 @@ async fn background_goes_out_as_session_state() {
     assert!(events.iter().all(|e| e["session"] == id.as_str()));
     check_state_keys(&events);
 
-    // In the order the agent gave, in `session.state` and in the list.
     sessions.prompt(&id, "two", &[]).await.unwrap();
     let events = until(&mut sub, "session.state", |e| {
         e["data"]["background"]
@@ -2355,7 +2272,6 @@ async fn background_is_empty_after_a_restart() {
 #[tokio::test]
 async fn background_ends_with_the_session() {
     let a = bg_item("a", 1);
-    // No `session.state` with no background work comes before the ending `session.updated`.
     let check = |events: &[Value]| {
         assert_eq!(events.last().unwrap()["data"]["background"], json!([]));
         assert!(
@@ -2366,7 +2282,6 @@ async fn background_ends_with_the_session() {
         );
     };
 
-    // The agent's CLI ends by itself.
     let fx = Fixture::new();
     fx.write_script(live(
         json!({}),
@@ -2389,7 +2304,6 @@ async fn background_ends_with_the_session() {
     assert_eq!(view.state, SessionState::Ended);
     assert!(view.background.is_empty());
 
-    // Ended by the user.
     fx.write_script(live(
         json!({"agentSessionId": S3}),
         on_prompt(json!([background(json!([a])), delay(100_000_000)])),
@@ -2422,7 +2336,6 @@ async fn reply_arrived_leaves_the_turn_and_the_queue() {
         e["data"]["attention"] == "done"
     })
     .await;
-    // A turn still runs: a prompt goes into it, a command waits for its end.
     sessions.prompt(&id, "later", &[]).await.unwrap();
     sessions.command(&id, compact(None)).await.unwrap();
     let during = until_kind(&mut sub, "session.turn_ended").await;
@@ -2431,7 +2344,6 @@ async fn reply_arrived_leaves_the_turn_and_the_queue() {
         [&json!({"queueId": "p2", "text": "later", "midTurn": true})]
     );
     events.extend(during);
-    // From the turn's start to its end, no `session.state` says no turn runs.
     let started = events
         .iter()
         .position(|e| e["type"] == "session.state" && e["data"]["turnRunning"] == true)
@@ -2448,14 +2360,11 @@ async fn reply_arrived_leaves_the_turn_and_the_queue() {
     );
     assert_eq!(prompts_sent(&fx), ["go"]);
 
-    // Sent once the turn ended.
     let after = until_kind(&mut sub, "session.user_message").await;
     assert_eq!(after.last().unwrap()["data"]["text"], "/compact");
     assert_eq!(commands_run(&fx).len(), 1);
 }
 
-/// A turn the agent starts by itself (`turn_started` with no prompt sent) takes prompts and is
-/// stopped as one the Hub sent: the behaviour PRD-19 relies on.
 #[tokio::test]
 async fn a_turn_the_agent_starts_takes_queue_and_stop() {
     let fx = Fixture::new();
@@ -2483,7 +2392,6 @@ async fn a_turn_the_agent_starts_takes_queue_and_stop() {
         1
     );
 
-    // A prompt goes into it, and is not read yet.
     sessions.prompt(&id, "later", &[]).await.unwrap();
     let queued = until_kind(&mut sub, "session.prompt_queued").await;
     assert!(
@@ -2496,7 +2404,6 @@ async fn a_turn_the_agent_starts_takes_queue_and_stop() {
         1
     );
 
-    // Stop reaches the agent, which gives up the unread prompt.
     assert_eq!(sessions.interrupt(&id).await, Ok(()));
     assert_eq!(
         count_calls(&fx, |c| matches!(c, ScriptCall::Interrupt { .. })),
@@ -2516,7 +2423,6 @@ async fn a_turn_the_agent_starts_takes_queue_and_stop() {
     events.extend(stopped);
     events.extend(until_kind(&mut sub, "session.updated").await);
     events.extend(ready_now(&mut sub).await);
-    // Neither interrupted turn is a result to see.
     assert!(
         events
             .iter()
@@ -2528,16 +2434,12 @@ async fn a_turn_the_agent_starts_takes_queue_and_stop() {
     assert_eq!(prompts_sent(&fx), ["go"]);
 }
 
-// Hub commands (PRD-21): queued until no turn runs and no prompt is unread, and run by their
-// `CommandSpec`.
-
 fn compact(instruction: Option<&str>) -> HubCommand {
     HubCommand::Compact {
         instruction: instruction.map(Into::into),
     }
 }
 
-/// The Hub commands the driver got: name and arguments.
 fn commands_run(fx: &Fixture) -> Vec<(String, Option<String>)> {
     fx.driver
         .calls()
@@ -2549,8 +2451,6 @@ fn commands_run(fx: &Fixture) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// What the driver was sent, in order: `prompt <text>`, `add <text>` (`add_prompt`) or
-/// `command <text as typed>`.
 fn sent_in_order(fx: &Fixture) -> Vec<String> {
     fx.driver
         .calls()
@@ -2567,8 +2467,6 @@ fn sent_in_order(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// `events` without the messages a turn sends besides its own (`session.state`,
-/// `session.patch`, `session.updated`).
 fn without_state(events: Vec<Value>) -> Vec<Value> {
     events
         .into_iter()
@@ -2605,7 +2503,6 @@ async fn commands_run_like_prompts() {
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // No turn runs: sent at once, as a turn of its own.
     assert_eq!(
         sessions.command(&id, compact(Some("keep x"))).await,
         Ok("p2".to_string())
@@ -2652,7 +2549,6 @@ async fn commands_run_like_prompts() {
         ]
     );
 
-    // A turn runs: listed with the prompts in their order, and sent after them.
     let fx = Fixture::new();
     fx.write_script(live(
         json!({}),
@@ -2740,7 +2636,6 @@ async fn one_compaction_at_a_time() {
     until_kind(&mut sub, "session.turn_ended").await;
     let pending = Err(SessionError::CommandPending("compaction"));
 
-    // Handed to the agent, its turn not over.
     assert_eq!(
         sessions.command(&id, compact(None)).await,
         Ok("p2".to_string())
@@ -2748,10 +2643,8 @@ async fn one_compaction_at_a_time() {
     until_kind(&mut sub, "session.compact_started").await;
     assert_eq!(sessions.command(&id, compact(Some("again"))).await, pending);
     assert!(ready_now(&mut sub).await.is_empty(), "nothing goes out");
-    // The number was not taken.
     assert_eq!(sessions.prompt(&id, "hi", &[]).await, Ok("p3".to_string()));
     assert_eq!(sessions.command(&id, compact(None)).await, pending);
-    // Once that turn ended (the prompt was read in it), it goes again.
     until(&mut sub, "session.user_message", |e| {
         e["data"]["queueId"] == "p3"
     })
@@ -2763,7 +2656,6 @@ async fn one_compaction_at_a_time() {
     );
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // Queued behind a turn.
     assert_eq!(
         sessions.prompt(&id, "slow", &[]).await,
         Ok("p5".to_string())
@@ -2792,8 +2684,6 @@ async fn one_compaction_at_a_time() {
     assert_eq!(commands_run(&fx).len(), 4);
 }
 
-/// A compaction the agent starts by itself in a turn is not one of the Hub's: a manual one
-/// asked for meanwhile is queued and still runs (PRD acceptance 14).
 #[tokio::test(start_paused = true)]
 async fn an_automatic_compaction_does_not_count() {
     let fx = Fixture::new();
@@ -2876,7 +2766,6 @@ async fn commands_count_as_sent() {
     );
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // Queued: not yet.
     fx.clock.advance(60);
     sessions.prompt(&id, "slow", &[]).await.unwrap();
     fx.clock.advance(60);
@@ -2888,12 +2777,10 @@ async fn commands_count_as_sent() {
         last_sent(sessions.list().await.unwrap().0),
         Some(START + 120)
     );
-    // Sent once the turn ended.
     until(&mut sub, "session.user_message", |e| {
         e["data"]["queueId"] == "p3"
     })
     .await;
-    // The time is kept after the message is shown.
     until(&mut sub, "session.patch", |e| {
         e["data"]["lastSentAt"] == START + 180
     })
@@ -2917,7 +2804,6 @@ async fn dropped_commands_leave_no_not_sent() {
     let id = fx.create(&sessions, "quick").await;
     until_kind(&mut sub, "session.turn_ended").await;
 
-    // Stopped.
     sessions.prompt(&id, "long", &[]).await.unwrap();
     assert_eq!(
         sessions.prompt(&id, "three", &[]).await,
@@ -2938,7 +2824,6 @@ async fn dropped_commands_leave_no_not_sent() {
         .filter(|e| e["type"] == "session.prompt_dropped")
         .map(|e| &e["data"])
         .collect();
-    // The command at once, the prompt when the agent gave it up.
     assert_eq!(
         dropped,
         [&json!({"queueId": "p4"}), &json!({"queueId": "p3"})]
@@ -2963,7 +2848,6 @@ async fn dropped_commands_leave_no_not_sent() {
     assert!(commands_run(&fx).is_empty());
 }
 
-/// The CLI ends with a command queued: dropped, then the session ends.
 #[tokio::test(start_paused = true)]
 async fn commands_are_dropped_when_the_agent_ends() {
     let fx = Fixture::new();
@@ -3023,7 +2907,6 @@ async fn refused_commands_are_dropped() {
         "{:?}",
         view.items
     );
-    // Not counted as running: asked again, the agent gets it again.
     assert_eq!(sessions.command(&id, compact(None)).await, refused);
 }
 
@@ -3045,9 +2928,7 @@ async fn a_command_is_a_turn() {
     let attention =
         |views: Vec<crate::sessions::SessionView>, id: &str| listed(views, id).attention;
 
-    // Done.
     let id = fx.create(&sessions, "").await;
-    // The start's `session.state` says no turn runs.
     until_kind(&mut sub, "session.state").await;
     sessions.command(&id, compact(None)).await.unwrap();
     let events = without_patches(until_turn_over(&mut sub).await);
@@ -3071,9 +2952,7 @@ async fn a_command_is_a_turn() {
         Some(Attention::Done)
     );
 
-    // Failed.
     let id = fx.create(&sessions, "").await;
-    // The start's `session.state` says no turn runs.
     until_kind(&mut sub, "session.state").await;
     sessions.command(&id, compact(Some("fail"))).await.unwrap();
     until_turn_over(&mut sub).await;
@@ -3093,9 +2972,7 @@ async fn a_command_is_a_turn() {
         "{items:?}"
     );
 
-    // Stopped.
     let id = fx.create(&sessions, "").await;
-    // The start's `session.state` says no turn runs.
     until_kind(&mut sub, "session.state").await;
     sessions.command(&id, compact(Some("stop"))).await.unwrap();
     until_kind(&mut sub, "session.compact_started").await;
@@ -3152,13 +3029,11 @@ async fn queued_commands_can_be_cancelled() {
     })
     .await;
 
-    // A prompt cannot be cancelled: it stays.
     assert_eq!(
         sessions.cancel_queued(&id, "p2").await,
         Err(SessionError::NotCancellable)
     );
     assert!(ready_now(&mut sub).await.is_empty());
-    // The command goes.
     assert_eq!(sessions.cancel_queued(&id, "p3").await, Ok(()));
     let now = ready_now(&mut sub).await;
     assert_eq!(kinds(&now), ["session.prompt_dropped"]);
@@ -3166,7 +3041,6 @@ async fn queued_commands_can_be_cancelled() {
     let view = sessions.items(&id).await.unwrap();
     let queued: Vec<&str> = view.queued.iter().map(|q| q.queue_id.as_str()).collect();
     assert_eq!(queued, ["p2", "p4"]);
-    // Not in the queue: cancelled already, or never there.
     for gone in ["p3", "p99"] {
         assert_eq!(
             sessions.cancel_queued(&id, gone).await,
@@ -3175,7 +3049,6 @@ async fn queued_commands_can_be_cancelled() {
         );
     }
 
-    // The prompts around it go as before; the command never does.
     until(&mut sub, "session.user_message", |e| {
         e["data"]["queueId"] == "p4"
     })
@@ -3195,7 +3068,6 @@ async fn queued_commands_can_be_cancelled() {
         view.items
     );
 
-    // Sent already.
     assert_eq!(
         sessions.cancel_queued(&id, "p1").await,
         Err(SessionError::NotQueued)
@@ -3206,7 +3078,6 @@ async fn queued_commands_can_be_cancelled() {
         Err(SessionError::NotQueued)
     );
 
-    // Not running.
     assert_eq!(
         sessions.cancel_queued("01A", "p1").await,
         Err(SessionError::SessionEnded)
@@ -3217,7 +3088,6 @@ async fn queued_commands_can_be_cancelled() {
     );
 }
 
-/// A piece of background work (PRD-20 I1) with every field, as a script step writes it.
 fn stoppable_item(id: &str, kind: &str, stoppable: bool) -> Value {
     json!({
         "id": id,
@@ -3228,7 +3098,6 @@ fn stoppable_item(id: &str, kind: &str, stoppable: bool) -> Value {
     })
 }
 
-/// The task ids of the stops passed on to the agent, in order.
 fn stops(fx: &Fixture) -> Vec<String> {
     fx.driver
         .calls()
@@ -3240,7 +3109,6 @@ fn stops(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// Waits until the background work of session `id` reached the core.
 async fn until_background(sub: &mut Subscription, id: &str) -> Vec<Value> {
     until(sub, "session.state", |e| {
         e["session"] == id
@@ -3265,16 +3133,13 @@ async fn stop_task_checks_the_list() {
     let id = fx.create(&sessions, "go").await;
     until_background(&mut sub, &id).await;
 
-    // No longer listed: done at once, and the agent is not asked.
     assert_eq!(sessions.stop_task(&id, "gone").await, Ok(()));
     assert!(stops(&fx).is_empty());
-    // Listed, but cannot be stopped.
     assert_eq!(
         sessions.stop_task(&id, "s").await,
         Err(SessionError::TaskNotStoppable)
     );
     assert!(stops(&fx).is_empty());
-    // Passed on, each time it is asked.
     assert_eq!(sessions.stop_task(&id, "a").await, Ok(()));
     assert_eq!(stops(&fx), ["a"]);
     assert!(fx.driver.calls().contains(&ScriptCall::StopTask {
@@ -3284,7 +3149,6 @@ async fn stop_task_checks_the_list() {
     assert_eq!(sessions.stop_task(&id, "a").await, Ok(()));
     assert_eq!(stops(&fx), ["a", "a"]);
 
-    // A session that does not run.
     sessions.end(&id).await.unwrap();
     until_ended(&mut sub, &id).await;
     assert_eq!(
@@ -3305,7 +3169,6 @@ async fn stop_task_leaves_the_turn() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
 
-    // A turn runs, with nothing left to hand out.
     fx.write_script(live(
         json!({"agentSessionId": null}),
         on_prompt(json!([background(json!([a]))])),
@@ -3322,7 +3185,6 @@ async fn stop_task_leaves_the_turn() {
         "{events:?}"
     );
 
-    // No turn runs.
     fx.write_script(live(
         json!({"agentSessionId": null}),
         on_prompt(json!([background(json!([a])), turn_done()])),
@@ -3354,7 +3216,6 @@ async fn stop_task_reports_agent_errors() {
     };
     let idle = json!([background(json!([a])), turn_done()]);
 
-    // The agent refuses: its reason, as it gave it.
     fx.write_script(with_stop(
         json!([{"reply": "reject", "message": "busy"}]),
         idle.clone(),
@@ -3368,7 +3229,6 @@ async fn stop_task_reports_agent_errors() {
         Err(SessionError::AgentError("busy".into()))
     );
 
-    // No reply: 8 seconds, while events and other commands go on.
     fx.write_script(with_stop(json!([{"reply": "hang"}]), idle.clone()));
     let before = tokio::time::Instant::now();
     let waiting = {
@@ -3391,7 +3251,6 @@ async fn stop_task_reports_agent_errors() {
     assert!(before.elapsed() >= Duration::from_secs(8));
     assert!(before.elapsed() < Duration::from_secs(9));
 
-    // The CLI ends while the stop waits.
     fx.write_script(with_stop(
         json!([{"reply": "hang"}]),
         json!([background(json!([a])), delay(3000), exited(json!("boom"))]),
@@ -3403,7 +3262,6 @@ async fn stop_task_reports_agent_errors() {
         Err(SessionError::SessionEnded)
     );
 
-    // The stop cannot be sent: the script cannot be read.
     fx.write_script(with_stop(json!([]), idle));
     let third = fx.create(&sessions, "go").await;
     until_background(&mut sub, &third).await;
@@ -3415,8 +3273,6 @@ async fn stop_task_reports_agent_errors() {
     );
 }
 
-/// A tool of the agent MCP endpoint that only prepares: a draft folder under the data folder,
-/// its part of the guide, and whether it is allowed without asking.
 struct DraftTool(bool);
 
 #[async_trait::async_trait]
@@ -3456,8 +3312,6 @@ impl crate::agent_mcp::AgentTool for DraftTool {
     }
 }
 
-/// `Sessions` whose agents get launch tickets from an `AgentMcp` with `tools`, and that
-/// `AgentMcp`.
 fn open_with_agent_mcp(
     fx: &Fixture,
     tools: Vec<std::sync::Arc<dyn crate::agent_mcp::AgentTool>>,
@@ -3472,7 +3326,6 @@ fn open_with_agent_mcp(
     (fx.open().with_agent_mcp(agent_mcp.clone()), agent_mcp)
 }
 
-/// The `agent_mcp` of every start the driver was asked for, in order.
 fn start_mcps(fx: &Fixture) -> Vec<Option<hub_agent_base::session::script::ScriptMcp>> {
     fx.driver
         .calls()
@@ -3484,7 +3337,6 @@ fn start_mcps(fx: &Fixture) -> Vec<Option<hub_agent_base::session::script::Scrip
         .collect()
 }
 
-/// The files in the data folder's `agent-guides/` (none when it does not exist).
 fn guide_files(fx: &Fixture) -> Vec<std::path::PathBuf> {
     std::fs::read_dir(fx.data.join("agent-guides"))
         .map(|dir| dir.map(|entry| entry.unwrap().path()).collect())
@@ -3541,7 +3393,6 @@ async fn the_launch_key_ends_with_the_agent() {
         open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
     let mut sub = subscribe(&sessions).await;
 
-    // Ended by the user: when the end is told, the key and the guide are gone.
     let id = fx.create(&sessions, "").await;
     let guide = fx.data.join("agent-guides").join(format!("{id}.md"));
     assert!(agent_mcp.active_sessions().contains(&id));
@@ -3551,7 +3402,6 @@ async fn the_launch_key_ends_with_the_agent() {
     assert!(!agent_mcp.active_sessions().contains(&id));
     assert!(!guide.exists());
 
-    // The agent ended by itself: the same.
     let id = fx.create(&sessions, "go").await;
     let guide = fx.data.join("agent-guides").join(format!("{id}.md"));
     until_ended(&mut sub, &id).await;
@@ -3599,7 +3449,6 @@ async fn a_failed_start_drops_the_launch_key() {
             .await
             .is_err()
     );
-    // It was given one.
     assert!(start_mcps(&fx)[0].is_some());
     assert!(agent_mcp.active_sessions().is_empty());
     assert_eq!(guide_files(&fx), Vec::<std::path::PathBuf>::new());
@@ -3607,7 +3456,6 @@ async fn a_failed_start_drops_the_launch_key() {
 
 #[tokio::test]
 async fn no_tools_start_as_before() {
-    // An `AgentMcp` with no tool: the agent is given nothing.
     let fx = Fixture::new();
     fx.write_script(live(json!({}), json!({})));
     let (sessions, _agent_mcp) = open_with_agent_mcp(&fx, Vec::new());
@@ -3615,7 +3463,6 @@ async fn no_tools_start_as_before() {
     assert_eq!(start_mcps(&fx), [None]);
     assert_eq!(guide_files(&fx), Vec::<std::path::PathBuf>::new());
 
-    // No `AgentMcp` at all: the same.
     let fx = Fixture::new();
     fx.write_script(live(json!({}), json!({})));
     let sessions = fx.open();
@@ -3642,7 +3489,6 @@ fn is_ending(sessions: &Sessions, id: &str) -> bool {
     }
 }
 
-/// [`resumable`] whose sessions do not end when asked to.
 fn unclosing(ids: &[&str]) -> Value {
     let mut script = resumable(0, ids);
     script["live"]["close"] = json!({"exit": false});
@@ -3677,7 +3523,6 @@ async fn end_if_empty_leaves_the_others() {
     let starting_with =
         |events: Value| live(json!({"agentSessionId": null, "events": events}), json!({}));
 
-    // With content, and no turn running.
     fx.write_script(starting_with(json!([ev(
         "text",
         json!({"messageId": "m1", "delta": "Hello"})
@@ -3688,7 +3533,6 @@ async fn end_if_empty_leaves_the_others() {
     assert!(!is_ending(&sessions, &content));
     assert_eq!(sessions.prompt(&content, "go", &[]).await, Ok("p1".into()));
 
-    // Resumed, with a history and with an empty one (a record the agent could not read).
     fx.add_row("01A", &fx.ok, S1, "old", START);
     fx.add_row("01B", &fx.ok, S2, "unreadable", START);
     let mut script = resumable(0, &[S1]);
@@ -3701,7 +3545,6 @@ async fn end_if_empty_leaves_the_others() {
         assert_eq!(sessions.prompt(id, "go", &[]).await, Ok("p1".into()));
     }
 
-    // A turn the agent started, with no content yet.
     fx.write_script(starting_with(json!([ev("turn_started", json!({}))])));
     let turn = fx.create(&sessions, "").await;
     until(&mut sub, "session.turn_started", |e| {
@@ -3711,7 +3554,6 @@ async fn end_if_empty_leaves_the_others() {
     assert!(!end_if_empty(&sessions, &turn).await);
     assert!(!is_ending(&sessions, &turn));
 
-    // And a prompt given in that turn, not read yet.
     let mut script = starting_with(json!([]));
     script["live"]["addPrompts"] = json!([{"read": "never"}]);
     fx.write_script(script);
@@ -3723,7 +3565,6 @@ async fn end_if_empty_leaves_the_others() {
     assert_eq!(sessions.items(&turn).await.unwrap().queued.len(), 1);
     assert_eq!(closes(&fx), 0);
 
-    // Already ending: the end asked for first goes on.
     fx.write_script(unclosing(&[]));
     let ending = fx.create(&sessions, "").await;
     sessions.end(&ending).await.unwrap();
@@ -3732,8 +3573,6 @@ async fn end_if_empty_leaves_the_others() {
     until_ended(&mut sub, &ending).await;
 }
 
-/// Lets everything under way finish, a CLI killed after [`super::END_GRACE`] included: the
-/// paused clock only moves on once every task waits.
 async fn all_done() {
     tokio::time::sleep(Duration::from_secs(60)).await;
 }
@@ -3785,7 +3624,6 @@ async fn resume_replaces_an_empty_session() {
 
 #[tokio::test(start_paused = true)]
 async fn resume_of_a_running_session_still_replaces() {
-    // Running already.
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "old", START);
     fx.write_script(resumable(0, &[S1]));
@@ -3799,7 +3637,6 @@ async fn resume_of_a_running_session_still_replaces() {
     assert_eq!(starts(&fx), before);
     assert!(!in_list(&fx, &empty));
 
-    // Still starting.
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "old", START);
     fx.write_script(resumable(500, &[S1]));
@@ -3847,7 +3684,6 @@ async fn resume_keeps_what_is_not_an_empty_session() {
         .await
         .unwrap()
         .id;
-    // Empty: only being the one resumed keeps it.
     let itself = fx.create(&sessions, "").await;
     let ended = fx.create(&sessions, "").await;
     sessions.end(&ended).await.unwrap();
@@ -3991,9 +3827,6 @@ async fn a_session_named_or_pinned_while_ending_stays() {
     }
 }
 
-// Prompts sent while the agent works (PRD-49).
-
-/// The prompts the driver got with `add_prompt`: id and text.
 pub(crate) fn prompts_added(fx: &Fixture) -> Vec<(String, String)> {
     fx.driver
         .calls()
@@ -4007,7 +3840,6 @@ pub(crate) fn prompts_added(fx: &Fixture) -> Vec<(String, String)> {
         .collect()
 }
 
-/// [`prompts_added`], as `(id, text)` of these.
 fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
     expected
         .iter()
@@ -4015,7 +3847,6 @@ fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The data of the messages of `kind`.
 fn data_of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events
         .iter()
@@ -4028,7 +3859,6 @@ async fn queued_json(sessions: &Sessions, id: &str) -> Value {
     serde_json::to_value(sessions.items(id).await.unwrap().queued).unwrap()
 }
 
-/// The user items: text, `sent`, `mid_turn`.
 async fn user_items(sessions: &Sessions, id: &str) -> Vec<(String, bool, bool)> {
     sessions
         .items(id)
@@ -4052,7 +3882,6 @@ fn user(text: &str, sent: bool, mid_turn: bool) -> (String, bool, bool) {
     (text.to_string(), sent, mid_turn)
 }
 
-/// The turn that says no turn runs any more, and what came with it.
 pub(crate) async fn until_idle(sub: &mut Subscription) -> Vec<Value> {
     until_kind(sub, "session.updated").await
 }
@@ -4213,7 +4042,6 @@ async fn a_queued_command_waits_for_the_unread() {
     );
     until_idle(&mut sub).await;
 
-    // The last unread prompt is dropped after the turn ended, not read: the command goes then.
     let mut rest = on_prompt(json!([
         delay(100),
         turn_done(),
@@ -4253,7 +4081,6 @@ async fn refused_prompts_are_not_sent() {
             "prompt_dropped",
             json!({"promptId": "p3", "reason": "blocked by a hook"})
         ),
-        // An id the core does not know.
         ev("prompt_dropped", json!({"promptId": "p99", "reason": null})),
         ev("prompt_taken", json!({"promptId": "p99", "midTurn": true})),
         ev("prompt_deferred", json!({"promptId": "p99"})),
@@ -4338,7 +4165,6 @@ async fn stop_and_the_unread() {
             let (sessions, id) = (sessions.clone(), id.clone());
             tokio::spawn(async move { sessions.interrupt(&id).await })
         };
-        // The command goes at once, whatever the agent answers.
         let events = until_kind(&mut sub, "session.prompt_dropped").await;
         assert_eq!(
             events.last().unwrap()["data"],
@@ -4373,8 +4199,6 @@ async fn stop_and_the_unread() {
     }
 }
 
-/// A prompt sent after a Stop and before the turn it stops has ended: an agent may give it up
-/// with that turn, or read it in a new one.
 #[tokio::test(start_paused = true)]
 async fn a_prompt_sent_while_stopping() {
     let fx = Fixture::new();
@@ -4422,8 +4246,6 @@ async fn a_prompt_sent_while_stopping() {
     }
 }
 
-/// Stop reaches a prompt the agent took with no turn running: it is taken back, with no turn at
-/// all, and the next prompt starts one.
 #[tokio::test(start_paused = true)]
 async fn stop_between_turns_takes_the_unread_back() {
     let fx = Fixture::new();
@@ -4474,7 +4296,6 @@ async fn deferred_prompts_come_before_the_next() {
         json!([{"queueId": "p2", "text": "more", "deferred": true}])
     );
     assert_eq!(user_items(&sessions, &id).await, [user("go", true, false)]);
-    // Not cancellable, as any prompt; and it holds up no Hub command, which does not read it.
     assert_eq!(
         sessions.cancel_queued(&id, "p2").await,
         Err(SessionError::NotCancellable)
@@ -4513,8 +4334,6 @@ async fn deferred_prompts_come_before_the_next() {
     );
 }
 
-/// A live session that hands out just the events a test gives it, for the orders the script
-/// driver does not play.
 struct Fed {
     events: tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
     calls: Arc<Mutex<Vec<String>>>,
@@ -4526,7 +4345,6 @@ impl Fed {
     }
 }
 
-/// The answer of an agent that took a command.
 fn accepted() -> Result<Reply, DriverError> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let _ = sender.send(Ok(()));
@@ -4602,7 +4420,6 @@ impl LiveSession for Fed {
     fn kill(&mut self) {}
 }
 
-/// Reads through the script driver; starts one [`Fed`].
 struct FedDriver {
     inner: Arc<dyn SessionDriver>,
     live: Mutex<Option<Fed>>,
@@ -4637,14 +4454,12 @@ impl SessionDriver for FedDriver {
     }
 }
 
-/// The test's end of a [`Fed`].
 struct Feed {
     events: tokio::sync::mpsc::UnboundedSender<SessionEvent>,
     calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Feed {
-    /// `Sessions` whose next session is fed by this, `ready` already.
     fn open(fx: &Fixture) -> (Sessions, Feed) {
         let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -4675,9 +4490,6 @@ impl Feed {
     }
 }
 
-/// An agent that defers again and again: a turn that fails defers what it had not read, also
-/// after it ended, and leaves what was deferred before. The prompt that started the turn shows
-/// when the turn ends, at the latest.
 #[tokio::test(start_paused = true)]
 async fn deferred_prompts_outlive_a_failed_turn() {
     let fx = Fixture::new();
@@ -4693,7 +4505,6 @@ async fn deferred_prompts_outlive_a_failed_turn() {
     sessions.command(&id, compact(None)).await.unwrap();
     assert_eq!(feed.calls(), ["prompt go", "add p2 one"]);
     feed.put("prompt_deferred", json!({"promptId": "p2"}));
-    // No prompt is unread any more: the command goes.
     until(&mut sub, "session.user_message", |e| {
         e["data"]["queueId"] == "p3"
     })
@@ -4703,7 +4514,6 @@ async fn deferred_prompts_outlive_a_failed_turn() {
     feed.put("turn_ended", json!({"reason": "done"}));
     until_idle(&mut sub).await;
 
-    // The next one: held back while the turn runs, in `queued` all the while.
     sessions.prompt(&id, "two", &[]).await.unwrap();
     assert_eq!(feed.calls().last().unwrap(), "prompt two");
     feed.put("turn_started", json!({}));
@@ -4732,7 +4542,6 @@ async fn deferred_prompts_outlive_a_failed_turn() {
         json!([{"queueId": "p2", "text": "one", "deferred": true}])
     );
 
-    // Read at last, before the one that went with it and one added since.
     sessions.prompt(&id, "three", &[]).await.unwrap();
     feed.put("turn_started", json!({}));
     until_kind(&mut sub, "session.turn_started").await;
@@ -4761,7 +4570,6 @@ async fn the_end_drops_the_unread() {
         let id = fx.create(&sessions, "go").await;
         feed.put("turn_started", json!({}));
         until_kind(&mut sub, "session.turn_started").await;
-        // One that the agent cannot take back at a Stop, one at the end, one it never got.
         sessions.prompt(&id, "stopped", &[]).await.unwrap();
         sessions.interrupt(&id).await.unwrap();
         feed.put("prompt_deferred", json!({"promptId": "p2"}));
@@ -4788,7 +4596,6 @@ async fn the_end_drops_the_unread() {
                 .collect::<Vec<_>>(),
             [
                 ("session.prompt_deferred", Some("p4")),
-                // Sent, and waiting to show after `stopped`.
                 ("session.user_message", Some("p3")),
                 ("session.prompt_dropped", Some("p5")),
                 ("session.prompt_dropped", Some("p6")),
@@ -4804,7 +4611,6 @@ async fn the_end_drops_the_unread() {
     }
 }
 
-/// [`until_ended`] without its last message, `session.updated` (ended).
 async fn until_ended_raw(sub: &mut Subscription, id: &str) -> Vec<Value> {
     let mut events = until_ended(sub, id).await;
     events.pop();
@@ -4844,7 +4650,6 @@ async fn a_prompt_leaves_the_request_open() {
     assert_eq!(events[1]["data"]["midTurn"], true);
 }
 
-/// A prompt the agent has not read, or will read later, is something said in the session.
 #[tokio::test(start_paused = true)]
 async fn end_if_empty_counts_the_unread() {
     let fx = Fixture::new();
@@ -4862,9 +4667,6 @@ async fn end_if_empty_counts_the_unread() {
     assert!(!end_if_empty(&sessions, &id).await, "deferred");
 }
 
-// Send now: making the agent read the unread prompts at once (PRD-49).
-
-/// Whether each `send_now` the driver got was forced.
 fn send_nows(fx: &Fixture) -> Vec<bool> {
     fx.driver
         .calls()
@@ -4876,8 +4678,6 @@ fn send_nows(fx: &Fixture) -> Vec<bool> {
         .collect()
 }
 
-/// A script of an agent that can read at once and reads nothing given in its turn by itself;
-/// `steps` are the turn's, `rest` as in [`live`].
 fn unread_script(steps: Value, rest: Value) -> Value {
     let mut script = live(json!({"agentSessionId": null, "canSendNow": true}), rest);
     script["live"]["prompts"] = json!([{ "steps": steps }]);
@@ -4885,7 +4685,6 @@ fn unread_script(steps: Value, rest: Value) -> Value {
     script
 }
 
-/// A session of `script` in its turn, with `texts` unread, and the messages so far read.
 async fn with_unread(
     fx: &Fixture,
     sessions: &Sessions,
@@ -4918,7 +4717,6 @@ async fn until_sending(sub: &mut Subscription, sending: bool) -> Vec<Value> {
     .await
 }
 
-/// The result of a `send_now`, and how long it took.
 async fn timed(sessions: &Sessions, id: &str) -> (Result<(), SessionError>, Duration) {
     let before = tokio::time::Instant::now();
     let result = sessions.send_now(id).await;
@@ -4944,7 +4742,6 @@ async fn send_now_reads_every_unread_prompt() {
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(send_nows(&fx), [false]);
     let events = until_sending(&mut sub, false).await;
-    // Without `lastSentAt`: no turn ends, no state changes, and there is no result to see.
     assert_eq!(
         kinds(&without_patches(events.clone())),
         [
@@ -4967,7 +4764,6 @@ async fn send_now_reads_every_unread_prompt() {
         ]
     );
     assert!(sessions.items(&id).await.unwrap().turn_running);
-    // Nothing of it is left to act later.
     until_idle(&mut sub).await;
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(send_nows(&fx), [false]);
@@ -4976,7 +4772,6 @@ async fn send_now_reads_every_unread_prompt() {
 
 #[tokio::test(start_paused = true)]
 async fn send_now_is_forced() {
-    // Not read after 2 seconds.
     let fx = Fixture::new();
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
@@ -4987,7 +4782,6 @@ async fn send_now_is_forced() {
     assert!(about(took, 2), "{took:?}");
     assert_eq!(send_nows(&fx), [false, true]);
 
-    // Refused: at once.
     let fx = Fixture::new();
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
@@ -5001,7 +4795,6 @@ async fn send_now_is_forced() {
     assert!(about(took, 0), "{took:?}");
     assert_eq!(send_nows(&fx), [false, true]);
 
-    // Compacting at 2 seconds: never forced, whether it is read after that or not.
     for read in [true, false] {
         let fx = Fixture::new();
         let sessions = fx.open();
@@ -5062,7 +4855,6 @@ async fn send_now_gives_up_after_ten_seconds() {
         json!([{"queueId": "p2", "text": "a"}])
     );
 
-    // Pressed again: from the start.
     fx.write_script(unread_script(
         json!([]),
         json!({"sendNow": {"read": false}}),
@@ -5104,7 +4896,6 @@ async fn send_now_with_nothing_unread() {
     let script = unread_script(json!([]), json!({"interrupt": {"unread": "defer"}}));
     let id = with_unread(&fx, &sessions, &mut sub, script, &[]).await;
     assert_eq!(sessions.send_now(&id).await, Ok(()));
-    // A deferred prompt is not unread.
     sessions.prompt(&id, "a", &[]).await.unwrap();
     sessions.interrupt(&id).await.unwrap();
     let mut events = until_idle(&mut sub).await;
@@ -5128,7 +4919,6 @@ async fn send_now_twice_is_one() {
     let events = ready_now(&mut sub).await;
     assert_eq!(data_of(&events, "session.send_now").len(), 2, "{events:?}");
 
-    // The same failure too.
     let script = unread_script(
         json!([]),
         json!({
@@ -5143,7 +4933,6 @@ async fn send_now_twice_is_one() {
     assert_eq!(send_nows(&fx), [false, false, true]);
 }
 
-/// A fed session in its turn with p2 unread, being made to read it.
 async fn fed_sending(
     fx: &Fixture,
 ) -> (
@@ -5184,7 +4973,6 @@ async fn stop_wins_over_send_now() {
     let (sessions, feed, mut sub, id, pressed) = fed_sending(&fx).await;
     tokio::time::sleep(Duration::from_millis(1900)).await;
     assert_eq!(sessions.interrupt(&id).await, Ok(()));
-    // The agent says late what became of the prompt: it is not forced meanwhile.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!pressed.is_finished());
     feed.put("prompt_dropped", json!({"promptId": "p2", "reason": null}));
@@ -5199,7 +4987,6 @@ async fn stop_wins_over_send_now() {
         ["prompt go", "add p2 a", "send_now false", "interrupt"]
     );
 
-    // A Stop the agent refuses changes nothing.
     let fx = Fixture::new();
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
@@ -5232,7 +5019,6 @@ async fn send_now_refusals() {
         Err(SessionError::SendNowUnsupported)
     );
 
-    // Compacting: by itself, then by the Hub's command.
     let auto = json!([ev("compact_started", json!({"trigger": "auto"}))]);
     let id = with_unread(
         &fx,
@@ -5255,7 +5041,6 @@ async fn send_now_refusals() {
     assert!(send_nows(&fx).is_empty());
     assert!(data_of(&ready_now(&mut sub).await, "session.send_now").is_empty());
 
-    // Only queued: it goes on.
     let script = unread_script(json!([]), json!({}));
     let id = with_unread(&fx, &sessions, &mut sub, script, &["a"]).await;
     sessions.command(&id, compact(None)).await.unwrap();
@@ -5263,7 +5048,6 @@ async fn send_now_refusals() {
     assert_eq!(send_nows(&fx), [false]);
 }
 
-/// A compaction is over with its turn, also when the agent never said it ended.
 #[tokio::test(start_paused = true)]
 async fn send_now_after_a_compaction_cut_short() {
     let fx = Fixture::new();
@@ -5291,7 +5075,6 @@ async fn send_now_and_the_end() {
         let (sessions, feed, mut sub, id, pressed) = fed_sending(&fx).await;
         if by_user {
             sessions.end(&id).await.unwrap();
-            // Past the 2 seconds: an agent told to end is not started on anything.
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
         feed.put("exited", json!({"reason": null}));
@@ -5310,7 +5093,6 @@ async fn send_now_and_the_end() {
     }
 }
 
-/// Keeps a picture, as an upload does, whose id is `n` (two hex digits) 32 times.
 fn keep_picture(fx: &Fixture, n: &str) -> String {
     let id = format!("{}.png", n.repeat(32));
     let dir = fx.data.join("attachments");
@@ -5319,7 +5101,6 @@ fn keep_picture(fx: &Fixture, n: &str) -> String {
     id
 }
 
-/// What the agent gets of `typed` with the pictures `ids`.
 fn as_sent(fx: &Fixture, typed: &str, ids: &[&String]) -> String {
     let paths: Vec<_> = ids
         .iter()
@@ -5342,7 +5123,6 @@ async fn a_prompt_with_pictures() {
     file.set_modified(long_ago).unwrap();
     drop(file);
 
-    // Only pictures: they give the title, and white space around them is nothing.
     let sent = sessions.prompt(&id, " \n", std::slice::from_ref(&a)).await;
     assert_eq!(sent, Ok("p1".into()));
     let mut events = until_idle(&mut sub).await;
@@ -5476,7 +5256,6 @@ async fn pictures_stay_with_a_prompt_the_agent_has_not_read() {
     let picture = keep_picture(&fx, "0a");
     let pictures = std::slice::from_ref(&picture);
 
-    // Queued, then not sent.
     sessions.prompt(&id, "later", pictures).await.unwrap();
     assert_eq!(
         prompts_added(&fx),
@@ -5499,7 +5278,6 @@ async fn pictures_stay_with_a_prompt_the_agent_has_not_read() {
         [json!({"type": "user", "text": "later", "sent": false, "pictures": pictures})]
     );
 
-    // Read in the middle of a turn.
     sessions.prompt(&id, "go on", &[]).await.unwrap();
     until_kind(&mut sub, "session.turn_started").await;
     sessions.prompt(&id, "now", pictures).await.unwrap();
@@ -5513,7 +5291,6 @@ async fn pictures_stay_with_a_prompt_the_agent_has_not_read() {
         [json!({"type": "user", "text": "now", "midTurn": true, "pictures": pictures})]
     );
 
-    // Deferred, then read with the next one.
     script["live"]["interrupt"] = json!({"unread": "defer"});
     fx.write_script(script);
     sessions.prompt(&id, "deferred", pictures).await.unwrap();
@@ -5537,7 +5314,6 @@ async fn pictures_stay_with_a_prompt_the_agent_has_not_read() {
     );
 }
 
-/// Notes what each start was asked for, then starts on the script.
 struct Noting {
     script: Arc<hub_agent_base::session::script::ScriptDriver>,
     starts: Mutex<Vec<StartSpec>>,
@@ -5651,20 +5427,17 @@ fn question(tool: &str) -> ToolQuestion {
     }
 }
 
-/// The Hub asks about a call of `tool`.
 fn ask(sessions: &Sessions, id: &str, tool: &str) -> JoinHandle<Answered> {
     let (sessions, id, question) = (sessions.clone(), id.to_string(), question(tool));
     tokio::spawn(async move { sessions.ask_user(&id, question).await })
 }
 
-/// Waits for the next request; its id.
 pub(crate) async fn asked(sub: &mut Subscription) -> String {
     let events = until_kind(sub, "session.request").await;
     let id = &events.last().unwrap()["data"]["requestId"];
     id.as_str().unwrap().to_string()
 }
 
-/// Waits until the request is closed; how.
 pub(crate) async fn closed(sub: &mut Subscription, request_id: &str) -> Value {
     let events = until(sub, "session.request_closed", |e| {
         e["data"]["requestId"] == request_id
@@ -5680,7 +5453,6 @@ pub(crate) async fn pending(sessions: &Sessions, id: &str) -> Vec<String> {
     view.pending.into_iter().map(|r| r.request_id).collect()
 }
 
-/// A session in a turn that goes on.
 async fn in_a_turn(fx: &Fixture) -> (Sessions, Feed, Subscription, String) {
     let (sessions, feed) = Feed::open(fx);
     let mut sub = subscribe(&sessions).await;
@@ -5807,7 +5579,6 @@ async fn a_question_that_is_over() {
     let (sessions, feed, mut sub, id) = in_a_turn(&fx).await;
     let cancelled = json!(["cancelled", null]);
 
-    // Work in the background does not keep it when the user stops the turn.
     feed.put("background", json!({"items": [bg_item("a", 1)]}));
     let waiting = ask(&sessions, &id, "Edit");
     let request = asked(&mut sub).await;

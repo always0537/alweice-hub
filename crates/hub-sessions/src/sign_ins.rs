@@ -1,12 +1,5 @@
-//! Signing in to the agents' accounts (PRD-45): at most one sign-in per agent, each a task that
-//! runs [`AgentKind::sign_in`] and keeps what the user has to do next.
-//!
-//! All of it is in memory only. The link and the code let whoever has them sign in, so they are
-//! never logged, sent as an event or stored (ADR-45-2): the web app asks for them, and they are
-//! forgotten as soon as the sign-in is over. That is also why [`SignInView`] has no `Debug`.
-//!
-//! A sign-in goes on when the browser that started it locks or goes away. It ends by itself,
-//! after [`LIMIT`], when it is cancelled, when its agent is removed, or when the core stops.
+//! The link and the code let whoever has them sign in: they are never logged, sent as an event
+//! or stored, and [`SignInView`] has no `Debug`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,10 +21,8 @@ pub(crate) mod api;
 #[cfg(test)]
 mod tests;
 
-/// How long the user has, from the start (PRD-45 decision 13).
 pub(crate) const LIMIT: Duration = Duration::from_secs(15 * 60);
 
-/// How long the result is kept, for the other devices and for one that was locked.
 pub(crate) const KEEP: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,7 +73,6 @@ impl From<SignInError> for FailReason {
     }
 }
 
-/// A sign-in as the API shows it.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SignInView {
@@ -95,31 +85,24 @@ pub(crate) struct SignInView {
     pub reason: Option<FailReason>,
 }
 
-/// The account to sign in.
 pub(crate) struct Account {
     pub agent_id: String,
     pub kind: &'static dyn AgentKind,
     pub env: AgentEnv,
-    /// `None` for the kind's default folder.
     pub dir: Option<PathBuf>,
 }
 
-/// Told the agent's id once its sign-in shows as succeeded. Must not block.
 pub(crate) type OnSuccess = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) struct Settings {
-    /// [`LIMIT`] but in tests.
     pub limit: Duration,
-    /// [`KEEP`] but in tests.
     pub keep: Duration,
     pub on_success: OnSuccess,
 }
 
-/// The core is stopping: no sign-in starts any more.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Stopping;
 
-/// The code was not taken: it is for a sign-in that is over, or one not waiting for a code.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Changed;
 
@@ -134,10 +117,7 @@ struct Inner {
 
 #[derive(Default)]
 struct Held {
-    /// By agent id.
     sign_ins: BTreeMap<String, SignIn>,
-    /// Every task not seen ending yet, also of a sign-in that is over or forgotten: stopping
-    /// waits for them, as a task being aborted still has its CLI to end.
     tasks: JoinSet<()>,
     stopping: bool,
 }
@@ -204,8 +184,6 @@ impl Held {
             .retain(|_, s| s.over_at.is_none_or(|at| at.elapsed() < keep));
     }
 
-    /// The agent's sign-in, when it is this one and not over yet. Every change goes through
-    /// here: a sign-in can be cancelled in the same moment as it succeeds.
     fn going_on(&mut self, agent_id: &str, attempt: &str) -> Option<&mut SignIn> {
         self.sign_ins
             .get_mut(agent_id)
@@ -222,21 +200,18 @@ impl SignIns {
         }))
     }
 
-    /// Every sign-in still kept, in agent id order.
     pub(crate) fn list(&self) -> Vec<SignInView> {
         let mut held = self.0.lock();
         held.drop_old(self.0.settings.keep);
         held.sign_ins.iter().map(|(id, s)| s.view(id)).collect()
     }
 
-    /// The agent's sign-in, unless there is none or it is over.
     pub(crate) fn running(&self, agent_id: &str) -> Option<SignInView> {
         let held = self.0.lock();
         let sign_in = held.sign_ins.get(agent_id)?;
         (!sign_in.state.is_over()).then(|| sign_in.view(agent_id))
     }
 
-    /// Starts a sign-in, or gives the agent's one that goes on. Call it in a Tokio runtime.
     pub(crate) fn start(&self, account: Account) -> Result<SignInView, Stopping> {
         let inner = &self.0;
         let mut held = inner.lock();
@@ -253,7 +228,6 @@ impl SignIns {
         }
         let attempt = ulid::Ulid::new().to_string();
         let (codes, code_rx) = mpsc::unbounded_channel();
-        // Weak: the tasks are held in what this would keep alive.
         let task = held.tasks.spawn(run(
             Arc::downgrade(inner),
             account,
@@ -278,7 +252,6 @@ impl SignIns {
         Ok(view)
     }
 
-    /// Hands the pasted code to the CLI. Of two sent at once only the first is taken.
     pub(crate) fn send_code(
         &self,
         agent_id: &str,
@@ -290,14 +263,12 @@ impl SignIns {
         if sign_in.state != SignInState::PasteCode {
             return Err(Changed);
         }
-        // Fails when the sign-in just ended by itself, which shows in a moment.
         sign_in.codes.send(code).map_err(|_| Changed)?;
         sign_in.state = SignInState::Checking;
         sign_in.incomplete = false;
         Ok(())
     }
 
-    /// Cancels the sign-in; nothing when it is over or another one.
     pub(crate) fn cancel(&self, agent_id: &str, attempt: &str) {
         let mut held = self.0.lock();
         if let Some(sign_in) = held.going_on(agent_id, attempt) {
@@ -307,14 +278,12 @@ impl SignIns {
         }
     }
 
-    /// The agent is gone: its sign-in and its result go too.
     pub fn forget(&self, agent_id: &str) {
         if let Some(sign_in) = self.0.lock().sign_ins.remove(agent_id) {
             sign_in.task.abort();
         }
     }
 
-    /// The core stops: drops every sign-in and returns once their CLIs have been ended.
     pub(crate) async fn shutdown(&self) {
         let mut tasks = {
             let mut held = self.0.lock();
@@ -337,7 +306,6 @@ impl Inner {
         }
     }
 
-    /// `result` is `None` when the time was up.
     fn finish(&self, account: &Account, attempt: &str, result: Option<Result<(), SignInError>>) {
         let agent_id = &account.agent_id;
         {
@@ -347,7 +315,6 @@ impl Inner {
             };
             let outcome = match result {
                 Some(Ok(())) => {
-                    // First: whoever sees it succeeded must find the agent signed in.
                     account.kind.sign_in_changed(&account.env);
                     sign_in.end(SignInState::Succeeded, None);
                     "succeeded".to_string()
@@ -369,7 +336,6 @@ impl Inner {
     }
 }
 
-/// The error in the log.
 fn error_word(error: SignInError) -> String {
     match error {
         SignInError::CliNotFound => "no_cli".to_string(),
@@ -382,7 +348,6 @@ fn error_word(error: SignInError) -> String {
     }
 }
 
-/// One sign-in, until it is over or `deadline`. Aborting it ends the CLI.
 async fn run(
     inner: Weak<Inner>,
     account: Account,
@@ -411,7 +376,6 @@ async fn run(
             }
         }
     };
-    // Ends the CLI of one that timed out before it shows as over.
     drop(signing_in);
     if let Some(inner) = inner.upgrade() {
         inner.finish(&account, &attempt, result);

@@ -18,9 +18,6 @@ const sides = EditorView.theme({
 </script>
 
 <script setup lang="ts">
-// What was typed beside what the disk has (PRD-40 decision 30), in the middle of the frame of a
-// file others changed: side by side, or in one column where it is narrow, where a line both have
-// is there once and a difference is mine above theirs. Its buttons are those of the bar.
 import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import { EditorState, type Extension, type Text } from '@codemirror/state'
 import {
@@ -52,7 +49,6 @@ const theme = useTheme()
 const dark = computed(() => theme.value === 'monokai')
 
 const hostEl = useTemplateRef<HTMLDivElement>('host')
-/** What the disk has, and the language both are colored in. */
 const shown = shallowRef<{ theirs: Text; language: Extension | null } | null>(null)
 const failed = ref(false)
 
@@ -68,20 +64,16 @@ interface Drawn {
 }
 let drawn: Drawn | null = null
 
-/** Goes up with each read: only the answer to the last one counts, whichever comes last. */
 let reading = 0
 
 async function read() {
   const seq = ++reading
-  // Right after unlocking the machines are not read yet: nothing can be asked until they are.
   if (reachOf(props.machine) !== 'ok') return
   const [theirs, language] = await Promise.all([
     props.doc.theirs(),
-    // Before anything is drawn: lines only I have are colored once, when they are made.
     languageOf(baseName(props.machine, props.path)),
   ])
   if (seq !== reading) return
-  // Without a hash it could not be read, which is not the same as being empty.
   failed.value = theirs.hash === ''
   setSeen(props.doc, theirs.hash || null)
   shown.value = failed.value ? null : { theirs: textOf(theirs.text), language }
@@ -104,7 +96,6 @@ function draw() {
     editorBase({ dark: dark.value, wrap: prefs.wrap, readOnly: true, language }),
     sides,
     EditorView.contentAttributes.of({ 'aria-label': label }),
-    // What it writes in place of the middle of very many lines only I have.
     EditorState.phrases.of({ '$ more lines': texts.editMoreLines('$') }),
   ]
   if (wide.value) {
@@ -148,7 +139,6 @@ watch(
     if (reach === 'ok' && shown.value === null && !failed.value) void read()
   },
 )
-// The disk changed once more, or the file has another name.
 watch([() => props.doc.theirsHash, () => props.path], ([hash]) => {
   if (hash !== null) void read()
 })

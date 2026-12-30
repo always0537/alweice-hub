@@ -3,12 +3,6 @@ import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
-// Cut, copy, paste and dragging in the files panel's tree (PRD-38 S6b) in a real browser against
-// a real core: the tree's scroll position and the focus as the paste progress comes and goes,
-// and that pastes and drops reach the disk. The core waits 40ms per item of a job
-// (`HUB_TEST_JOB_ITEM_DELAY_MS`), so a job of 50 files shows its progress for about 2 seconds.
-// Each test works in a folder of its own under `work`, and takes it away after.
-
 const ROW = 28
 
 let folder = ''
@@ -51,7 +45,6 @@ const itemNamed = (page: Page, name: string) => rowNamed(page, name).getByTestId
 const scrollTopOf = (page: Page) => treeOf(page).evaluate((el) => el.scrollTop)
 const progressOf = (page: Page) => page.getByTestId('paste-progress')
 
-/** Signed in, a tab open so the files button shows, and the panel at the test's folder. */
 async function openFolder(page: Page, first: string) {
   await signIn(page)
   const { code } = (await post(page, '/api/files/link', {
@@ -85,16 +78,13 @@ async function pick(page: Page, name: string, label: string) {
 }
 
 test('the paste progress keeps the tree where it is (V11)', async ({ page }) => {
-  // big: 50 files to copy; zone: where they go, with 200 files so the tree scrolls.
   files(join(folder, 'big'), 50, 'b')
   mkdirSync(join(folder, 'zone', 'dest'), { recursive: true })
   files(join(folder, 'zone'), 200)
   await openFolder(page, join('zone', 'f001.txt'))
-  // zone first: once big is open, zone is below the rows drawn.
   await itemNamed(page, 'zone').click()
   await expect(itemNamed(page, 'dest')).toBeVisible()
   await itemNamed(page, 'big').click()
-  // big and its 50 files; zone, and dest and the 200 files in it.
   await waitForRows(page, 2 + 50 + 1 + 200)
 
   await pick(page, 'big', 'Copy')
@@ -114,8 +104,6 @@ test('the paste progress keeps the tree where it is (V11)', async ({ page }) => 
   await page.getByTestId('file-notice-close').click()
   await expect(page.getByTestId('file-notice')).toHaveCount(0)
 
-  // The row with the focus at the bottom of the view: the progress would cover it, so the tree
-  // scrolls it into view. This job is started elsewhere; it shows all the same.
   const height = await treeOf(page).evaluate((el) => el.clientHeight)
   const last = treeOf(page).locator(
     `[data-test=tree-row][data-index="${Math.floor((1400 + height) / ROW) - 1}"]`,
@@ -145,7 +133,6 @@ test('pastes and drops reach the disk (V12)', async ({ page }) => {
   await openFolder(page, 'f001.txt')
   await expect(itemNamed(page, 'f003.txt')).toBeVisible()
 
-  // Cut and pasted into another folder: moved.
   await pick(page, 'f001.txt', 'Cut')
   await expect(rowNamed(page, 'f001.txt')).toHaveAttribute('data-cut', 'true')
   await pick(page, 'd1', 'Paste')
@@ -154,7 +141,6 @@ test('pastes and drops reach the disk (V12)', async ({ page }) => {
   expect(existsSync(join(folder, 'd1', 'f001.txt'))).toBe(true)
   expect(existsSync(join(folder, 'f001.txt'))).toBe(false)
 
-  // A folder copied and pasted where it is: a copy beside it.
   await itemNamed(page, 'outer').click()
   await pick(page, 'solo', 'Copy')
   await pick(page, 'outer', 'Paste')
@@ -162,7 +148,6 @@ test('pastes and drops reach the disk (V12)', async ({ page }) => {
   expect(existsSync(join(folder, 'outer', 'solo (1)', 'only.txt'))).toBe(true)
   expect(existsSync(join(folder, 'outer', 'solo', 'only.txt'))).toBe(true)
 
-  // A row dragged onto a folder: moved.
   await rowNamed(page, 'f002.txt').dragTo(rowNamed(page, 'd1'))
   await expect(rowNamed(page, 'f002.txt')).toHaveCount(0)
   expect(existsSync(join(folder, 'd1', 'f002.txt'))).toBe(true)

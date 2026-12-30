@@ -1,7 +1,3 @@
-// The system prompts of a machine's agents (PRD-65), as the tests of them share: files with a state,
-// which a save really changes and one made over other content does not, as the core has it. It
-// answers the two routes, and the watch and the stats of the files; anything else goes to the
-// `fetch` that was there.
 import { flushPromises } from '@vue/test-utils'
 import { vi } from 'vitest'
 import type { PromptFile } from '../src/prompts'
@@ -14,7 +10,6 @@ export const hashOf = (content: string | null) => (content === null ? null : `h:
 export const sizeOf = (content: string | null) =>
   content === null ? null : new TextEncoder().encode(content).length
 
-/** Lets every answer on its way arrive. */
 export async function arrive() {
   for (let i = 0; i < 20; i++) await flushPromises()
 }
@@ -22,7 +17,6 @@ export async function arrive() {
 export function fakePrompts(agents: FakeAgent[], m = 'local') {
   const base = m === 'local' ? '' : `/api/machines/${m}`
   let clock = 1000
-  /** By the real path. */
   const disk = new Map<string, { content: string | null; mtime: number }>()
   const list = agents.map((agent) => {
     const { content = `text of ${agent.id}`, ...over } = agent
@@ -59,7 +53,6 @@ export function fakePrompts(agents: FakeAgent[], m = 'local') {
   }
 
   async function read(): Promise<Reply> {
-    // As the files are now, whenever the answer comes.
     const prompts = list.map(promptOf)
     const failure = failRead
     await readGate
@@ -111,7 +104,6 @@ export function fakePrompts(agents: FakeAgent[], m = 'local') {
     return new Response(JSON.stringify(answer.body), { status: answer.status })
   })
 
-  /** Answers wait until the function returned is called. */
   function gate(set: (gate: Promise<void> | null) => void) {
     let open!: () => void
     set(new Promise<void>((resolve) => (open = resolve)))
@@ -123,18 +115,15 @@ export function fakePrompts(agents: FakeAgent[], m = 'local') {
 
   return {
     contentOf: (id: string) => disk.get(find(id).real)!.content,
-    /** Someone else writes the file, or removes it. */
     set(id: string, content: string | null) {
       Object.assign(disk.get(find(id).real)!, { content, mtime: ++clock })
     },
     change(id: string, over: Partial<PromptFile>) {
       Object.assign(find(id), over)
     },
-    /** The agent is no longer registered. */
     remove(id: string) {
       list.splice(list.indexOf(find(id)), 1)
     },
-    /** A file no agent has as its own: one that is read instead. */
     setFile(path: string, content: string | null) {
       disk.set(path, { content, mtime: ++clock })
     },
@@ -143,13 +132,11 @@ export function fakePrompts(agents: FakeAgent[], m = 'local') {
       if (reply) failSave.set(id, reply)
       else failSave.delete(id)
     },
-    /** No answer comes to a save, which was made or was not. */
     loseSaves: (how: 'written' | 'unwritten' | null) => void (lost = how),
     holdReads: () => gate((g) => (readGate = g)),
     holdSaves: () => gate((g) => (saveGate = g)),
     reads: () =>
       calls.filter((c) => c.method === 'GET' && c.path === `${base}/api/agents/prompts`).length,
-    /** The body of every save, with whose it was, oldest first. */
     saves: () =>
       calls
         .filter((c) => c.method === 'PUT' && c.path.startsWith(`${base}/api/agents/`))
@@ -160,7 +147,6 @@ export function fakePrompts(agents: FakeAgent[], m = 'local') {
   }
 }
 
-/** Another window changes what is kept in this browser, and this one hears of it. */
 export function elsewhere(key: string, value: unknown) {
   if (value === null) localStorage.removeItem(key)
   else localStorage.setItem(key, JSON.stringify(value))

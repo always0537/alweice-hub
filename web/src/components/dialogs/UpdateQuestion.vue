@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The question before an update (PRD-35): which Hubs restart, the conversations that ends, that
-// this computer goes first when it is behind, and the transfers it pauses (PRD-39); Update sends
-// it. A refusal stays here, in the core's terms (update.ts). The machines dialog shows it in the
-// row whose button asked, the sidebar in a modal (UpdateConfirm.vue): the machines dialog is a
-// modal already.
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { ApiError, getHubInfo, startUpdate } from '../../api'
 import { transfers } from '../../files/transfers'
@@ -25,7 +20,6 @@ import Btn from '../ui/Btn.vue'
 
 const { plan, titled = false } = defineProps<{
   plan: UpdatePlan
-  /** Shows the title itself (in a row; a modal has it in its header). */
   titled?: boolean
 }>()
 const emit = defineEmits<{ cancel: []; done: [] }>()
@@ -36,7 +30,6 @@ const text = computed(() =>
     plan,
     (id) => machineOf(id)?.name ?? id,
     (id) => runningCount(sessionsOf(id).sessions),
-    // Counted as the update goes: this computer's Hub included when it goes first.
     transfersPausedBy(
       { local: updatesLocal(machinesState, plan), machines: plan.machines },
       transfers().value,
@@ -55,14 +48,11 @@ async function confirm() {
   busy.value = true
   error.value = null
   try {
-    // Before the update starts: a new core runs as another process (localUpdate.ts).
     const { pid } = await getHubInfo()
     const started = await startUpdate(plan)
     emit('done')
-    // The core adds this computer when it is behind.
     if (started.local) void waitForLocalUpdate(pid)
   } catch (e) {
-    // Unreachable and signed out are shown by the app.
     if (session.signedIn && e instanceof ApiError) error.value = updateErrorText(e.code, e.message)
   } finally {
     busy.value = false

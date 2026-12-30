@@ -267,7 +267,6 @@ fn proxy_origins_parse_and_normalize() {
 #[test]
 fn proxy_origin_errors() {
     use OriginError::*;
-    // Labels of 63 characters joined by `.`, then a short one: 253 and 254 characters in all.
     let label = "a".repeat(63);
     let host253 = format!("{}.{}", [label.as_str(); 3].join("."), "a".repeat(61));
     let host254 = format!("{}.{}", [label.as_str(); 3].join("."), "a".repeat(62));
@@ -378,7 +377,6 @@ fn reads_proxy_origins() {
             origin("http://b.lan:8080")
         ]
     );
-    // The same address twice (edited by hand) is read as it is.
     write(
         dir.path(),
         r#"{"proxyOrigins": ["https://a.lan", "https://A.lan/"]}"#,

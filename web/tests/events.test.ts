@@ -61,15 +61,12 @@ describe('events', () => {
     session.phase = 'ready'
     session.signedIn = true
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 9, run: 'R0' } })
-    // The quota snapshot as new as the list, so the list's seq is the since.
     answer('GET /api/quotas', { status: 200, body: { seq: 9, quotas: [] } })
-    // Not before the list is known.
     const loading = startSessions()
     expect(sockets).toHaveLength(0)
     await loading
     expect(sockets.map((s) => s.url)).toEqual([url(9, 'R0')])
 
-    // Messages move the seq; a drop reconnects a second later from the last one, of hello's run.
     lastSocket().serverOpen()
     lastSocket().serverSend(hello('R1'))
     lastSocket().serverSend(event(12))
@@ -80,7 +77,6 @@ describe('events', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(sockets.map((s) => s.url)).toEqual([url(9, 'R0'), url(13, 'R1')])
 
-    // Loading the list again (e.g. after removing an agent) keeps the connection.
     await startSessions()
     expect(sockets).toHaveLength(2)
   })
@@ -90,14 +86,12 @@ describe('events', () => {
     session.phase = 'ready'
     session.signedIn = true
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 9, run: 'R0' } })
-    // The quota snapshot as new as the list, so the list's seq is the since.
     answer('GET /api/quotas', { status: 200, body: { seq: 9, quotas: [] } })
     registerTabSeq('S1', 5)
     registerTabSeq('S2', 7)
     await startSessions()
     expect(lastSocket().url).toBe(url(5, 'R0'))
 
-    // After that the last seq received counts, whatever is registered.
     lastSocket().serverOpen()
     lastSocket().serverSend(hello('R0'))
     registerTabSeq('S3', 1)
@@ -124,7 +118,6 @@ describe('events', () => {
     }
     expect(sockets).toHaveLength(1)
 
-    // The first connection has not worked yet: nothing "dropped", so no banner.
     lastSocket().serverClose(1006)
     await tick(0)
     expect(banner().exists()).toBe(false)
@@ -135,7 +128,6 @@ describe('events', () => {
     await tick(0)
     expect(banner().exists()).toBe(false)
 
-    // Connected once, then dropped: shown, and tried again every second, for as long as it takes.
     lastSocket().serverClose(1006)
     await tick(0)
     expect(banner().text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
@@ -146,7 +138,6 @@ describe('events', () => {
       await tick(0)
       expect(banner().text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
     }
-    // Back: gone once hello arrives.
     await tick(1000)
     lastSocket().serverOpen()
     await tick(0)
@@ -155,7 +146,6 @@ describe('events', () => {
     await tick(0)
     expect(banner().exists()).toBe(false)
 
-    // 4401: signed out, to /login with the notice, and no more connections.
     const count = sockets.length
     lastSocket().serverClose(4401)
     await tick(0)
@@ -182,7 +172,6 @@ describe('events', () => {
 })
 
 describe('a locked device (PRD-27)', () => {
-  /** Signed in on /agents, the first connection opened (not greeted yet). */
   async function signedIn() {
     answer('GET /api/auth/state', state(true, true))
     await open('/agents')
@@ -200,7 +189,6 @@ describe('a locked device (PRD-27)', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(lockState.locked).toBe(true)
     expect(sockets).toHaveLength(1)
-    // The core said so: neither told back nor asked.
     expect(calls.filter((c) => c.path === '/api/lock')).toHaveLength(0)
     expect(stateReads()).toBe(reads)
     vi.useRealTimers()
@@ -235,20 +223,17 @@ describe('a locked device (PRD-27)', () => {
 
   it('closed before hello: reconnects', async () => {
     await signedIn()
-    // Neither signed out nor locked: again a second later, as before.
     lastSocket().serverClose(1006)
     await vi.advanceTimersByTimeAsync(999)
     expect(sockets).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(sockets).toHaveLength(2)
-    // The state cannot be read: also again.
     answer('GET /api/auth/state', 'network-error')
     lastSocket().serverClose(1006)
     await vi.advanceTimersByTimeAsync(1000)
     expect(sockets).toHaveLength(3)
     expect(session.phase).toBe('ready')
     expect(lockState.locked).toBe(false)
-    // Greeted, then dropped: no read, straight on.
     const reads = stateReads()
     lastSocket().serverOpen()
     lastSocket().serverSend(hello('R'))
@@ -260,7 +245,6 @@ describe('a locked device (PRD-27)', () => {
 })
 
 describe('other machines (PRD-33)', () => {
-  /** The query of a socket's address, as `key=value` pairs. */
   const query = (s: { url: string }) => [...new URL(s.url).searchParams].map(([k, v]) => `${k}=${v}`)
   const remote = (machine: string, seq: number, type = 'session.text', id = 'S1') => ({
     machine,
@@ -313,7 +297,6 @@ describe('other machines (PRD-33)', () => {
         data: { id: 'a', state: 'offline', reason: null },
       },
     ])
-    // a's cursor moved only with a's event; the local one with the local events.
     lastSocket().serverClose()
     vi.advanceTimersByTime(RECONNECT_MS)
     expect(query(lastSocket())).toEqual(['since=6', 'run=R0', 'm=a:R1:9'])
@@ -325,7 +308,6 @@ describe('other machines (PRD-33)', () => {
     vi.useFakeTimers()
     startEvents(3, 'R0', { a: { run: 'R1', seq: 5 }, b: { run: '', seq: 0 } })
     lastSocket().serverOpen()
-    // b is known now; a started again (its events count anew).
     lastSocket().serverSend({
       ...hello('R9'),
       data: { run: 'R9', machines: { a: 'R2', b: 'Rb' } },

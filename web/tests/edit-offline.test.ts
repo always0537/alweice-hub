@@ -1,5 +1,3 @@
-// Editing while the file's machine or the Hub cannot be reached (PRD-40): typing goes on, what is
-// unsaved waits, and it is compared with the disk before it is saved.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { API_VERSION, type MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
@@ -42,7 +40,6 @@ const wait = async (ms: number) => {
   await arrive()
 }
 const polls = () => calls.filter((c) => `${c.method} ${c.path}` === AUTH).length
-/** The polls and everything asked of a file; the watch renews itself on its own time. */
 const asked = () => polls() + calls.filter((c) => c.path.includes('/files/edit')).length
 const SAVED = { status: 'saved', notice: null, stuck: false }
 const waiting = (kind: string) => ({ status: 'not-saved', stuck: true, notice: { kind } })
@@ -241,7 +238,6 @@ describe('keeping mine without an answer', () => {
 })
 
 describe('an earlier save written late', () => {
-  /** `c` was sent and not answered; the disk had it only after the file was compared. */
   async function late() {
     const [file, doc] = await opened('local')
     file.loseSaves('unwritten')

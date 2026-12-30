@@ -1,6 +1,3 @@
-//! The pictures sent to agents (PRD-51 I1, I2) on another machine, through the forward. The other
-//! tests of `/api/attachments` are in hub-sessions.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -21,7 +18,6 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// Sends `body` to `url` with the header lines `headers`.
 fn put(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Resp {
     let port = c.port;
     let mut head = format!(
@@ -39,7 +35,6 @@ fn put(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Resp {
 const MARK: &str = "X-Alweice-Upload: 1";
 
 fn upload(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
-    // A browser names a picture's type; the core goes by the content alone.
     put(c, url, &[cookie, MARK, "Content-Type: image/bmp"], body)
 }
 

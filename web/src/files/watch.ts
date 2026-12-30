@@ -1,18 +1,3 @@
-// Watching what paths are on a machine (PRD-37 I16): the file tree and the file tabs hear when a
-// path they show changed. Every watcher of one machine shares one lease on that machine's core,
-// renewed every 30 seconds, also while the page is hidden (a background tab stays up to date);
-// signing out, locking or closing the page stops renewing and the lease runs out by itself.
-//
-// An event only says a path may have changed: what counts is a stat of it (I2), compared with
-// the last one, so repeated or late events do no harm. Every 30 seconds all paths are stat'ed
-// anyway (events missed while the socket was down), and the paths the core could not watch are
-// stat'ed every 2 seconds. One machine has at most one stat on the way: a network drive that
-// takes seconds to answer gets the paths asked for meanwhile in the next one.
-//
-// Another machine going offline tells every watcher; once it is back, the lease is asked for
-// again, the watchers hear `online` and then a stat of every path. This machine's core is not
-// reported offline (the app shows "Reconnecting…" itself): the event socket coming back asks
-// for the lease and stats every path again.
 import { effectScope, watch } from 'vue'
 import { ApiError, type MachineId, request } from '../api'
 import { eventsState, onFilesChanged } from '../events'
@@ -20,50 +5,34 @@ import { filesSupport, statPaths, type StatItem, timeoutOf } from './api'
 import { osOf, pathKey } from './path'
 
 export type WatchChange =
-  /**
-   * The first stat of each path (where it starts from); after that, only when it changed, or each
-   * one for a watcher of `every`.
-   */
   | { type: 'changed'; item: StatItem }
-  /** The machine went offline (or a request said it is offline or cannot be reached). */
   | { type: 'offline' }
-  /** It is back and the lease renewed; comes before the `changed` of that stat. */
   | { type: 'online' }
 
-/** How often the lease is renewed and every path stat'ed. */
 export const RENEW_MS = 30_000
-/** How often the paths the core could not watch are stat'ed. */
 export const FALLBACK_MS = 2_000
 
 interface Watcher {
   keys: Map<string, string>
   onChange: (c: WatchChange) => void
   every: boolean
-  /** The last stat it was told of, by path key. */
   seen: Map<string, StatItem>
 }
 
 interface MachineWatch {
   m: MachineId
   watchers: Set<Watcher>
-  /** Every path watched, by key: its spelling and how many watchers want it. */
   paths: Map<string, { path: string; count: number }>
   lease: string | null
   fallback: Set<string>
-  /** The paths the core could not watch, as it spelled them (`fallback` holds their keys). */
   fallbackPaths: string[]
-  /** Whether requests may go out (connected); when not, nothing is sent. */
   up: boolean
-  /** Whether the watchers were told `offline` and not yet `online`. */
   toldOffline: boolean
   subscribeQueued: boolean
   subscribing: boolean
-  /** Asked for again while a subscription was on the way: send it again after it. */
   subscribeAgain: boolean
-  /** Whether one of those asks wanted every path stat'ed (the machine came back). */
   subscribeAgainAll: boolean
   statting: boolean
-  /** The paths to stat once the stat on the way is back. */
   pending: Set<string>
   renewTimer?: ReturnType<typeof setInterval>
   fallbackTimer?: ReturnType<typeof setInterval>
@@ -95,14 +64,6 @@ function tellAll(mw: MachineWatch, c: WatchChange) {
 
 const live = (mw: MachineWatch) => machines.get(mw.m) === mw
 
-/**
- * Watches `paths` on machine `m`: `onChange` hears the first stat of each, every change of one
- * (`mtime`, `size` or `kind`), and the machine going offline and coming back. Returns how to
- * stop. Nothing happens for a machine whose Hub has no file routes.
- *
- * `every`: also hears the stats that say the same as the last one, for a caller that learns of
- * changes elsewhere too: the path may be back to what was said here last.
- */
 export function watchStat(
   m: MachineId,
   paths: string[],
@@ -131,7 +92,6 @@ export function watchStat(
       if (p && --p.count === 0) mw.paths.delete(key)
     }
     if (mw.paths.size === 0) {
-      // Not sent as an empty list: the lease runs out by itself.
       stop(mw)
       return
     }
@@ -139,7 +99,6 @@ export function watchStat(
   }
 }
 
-/** Forgets every watch and stops every timer, sending nothing (signing out, locking). */
 export function resetWatches(): void {
   for (const mw of [...machines.values()]) stop(mw)
   stopEvents?.()
@@ -165,14 +124,13 @@ function start(m: MachineId): MachineWatch {
     stopFollowing: () => {},
   }
   if (!mw.up && m !== 'local') mw.toldOffline = true
-  // Not in the scope of the view that watched first: others go on when that one is gone.
+  // Detached: a watch made while a component is set up would stop with that component.
   const scope = effectScope(true)
   scope.run(() => {
     watch(
       () => isUp(m),
       (up) => (up ? goUp(mw) : goDown(mw)),
     )
-    // Synchronous: an event that comes right after the OS is known must find the new keys.
     watch(
       () => osOf(m),
       () => rekey(mw),
@@ -190,10 +148,6 @@ function start(m: MachineId): MachineWatch {
   return mw
 }
 
-/**
- * Works every key out again: a path's key depends on the machine's OS, which may become known
- * (or change) after the path was first watched. Paths that now share a key become one.
- */
 function rekey(mw: MachineWatch) {
   if (!live(mw)) return
   const moved = new Map<string, string>()
@@ -267,10 +221,6 @@ function keepRenewing(mw: MachineWatch) {
   }, RENEW_MS)
 }
 
-/**
- * Asks for the lease with every path (renewing it). `all`: every path is stat'ed after it (the
- * machine came back); otherwise only those a watcher has no stat of yet.
- */
 async function subscribe(mw: MachineWatch, all: boolean) {
   if (!live(mw) || !mw.up) return
   if (mw.subscribing) {
@@ -336,14 +286,12 @@ function pollFallback(mw: MachineWatch) {
   }, FALLBACK_MS)
 }
 
-/** A request said the machine is offline: the watchers hear it; renewing goes on trying. */
 function reportOffline(mw: MachineWatch) {
   if (mw.m === 'local' || mw.toldOffline) return
   mw.toldOffline = true
   tellAll(mw, { type: 'offline' })
 }
 
-/** Stats the paths of `keys`, or keeps them for after the stat on the way. */
 function check(mw: MachineWatch, keys: string[]) {
   if (!live(mw) || !mw.up) return
   for (const k of keys) mw.pending.add(k)
@@ -367,7 +315,6 @@ async function statThen(mw: MachineWatch, keys: string[]) {
   }
   if (!live(mw) || !mw.up) return
   if (items !== null && !mw.toldOffline) {
-    // Keyed again: the keys may have been worked out anew while the stat was on its way.
     for (const [i, path] of paths.entries()) {
       const item = items[i]
       if (item) compare(mw, pathKey(mw.m, path), item)

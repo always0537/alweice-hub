@@ -14,8 +14,6 @@ use super::remote::{Answer, Forward, Remote, http_client};
 use super::rules::{self, RemoteStatus};
 use super::*;
 
-// ---- the pure rules ----
-
 #[test]
 fn parse_hub_reads_the_features_when_there_are_any() {
     let parse = |v: Value| parse_hub(v.to_string().as_bytes());
@@ -96,7 +94,6 @@ fn status_fields_missing_or_null_are_not_known() {
             linger: Some(false),
         })
     );
-    // linger null; no hubId while the core is not running.
     let stopped = r#"{"port":7800,"linger":null,"hubId":null,"boundToSession":false}"#;
     assert_eq!(
         rules::parse_status(stopped),
@@ -107,13 +104,11 @@ fn status_fields_missing_or_null_are_not_known() {
             linger: None,
         })
     );
-    // An older remote prints none of the three.
     let old = rules::parse_status(r#"{"port":7800}"#).unwrap();
     assert_eq!(
         (old.hub_id, old.bound_to_session, old.linger),
         (None, false, None)
     );
-    // The warnings of a status without linger: none.
     assert!(rules::warnings(old.linger, old.bound_to_session, "wc").is_empty());
     assert_eq!(rules::parse_status("not json"), None);
     assert_eq!(rules::parse_status("[]"), None);
@@ -153,7 +148,6 @@ fn ssh_errors_give_reasons_and_actions() {
     for (e, reason) in cases {
         assert_eq!(rules::reason_of(&e), reason, "{e:?}");
     }
-    // A forward that ended after the machine was connected.
     assert_eq!(
         rules::ended_reason(&SshError::Timeout),
         Reason::Disconnected
@@ -213,8 +207,6 @@ fn route_debug_hides_the_token() {
     assert!(!format!("{route:?}").contains("secret-token"));
 }
 
-// ---- a fake remote whose every step the test answers ----
-
 pub(super) enum Call {
     Exec {
         cmd: String,
@@ -266,7 +258,6 @@ async fn ask<T>(
 ) -> T {
     let (tx, rx) = oneshot::channel();
     calls.send(call(tx)).expect("the test is listening");
-    // A test that stops answering leaves the step waiting, like a slow remote.
     match rx.await {
         Ok(answer) => answer,
         Err(_) => std::future::pending().await,
@@ -346,7 +337,6 @@ impl Remote for FakeRemote {
     }
 }
 
-/// A forward the test ends (`end`) and sees closed (`closed`).
 struct FakeForward {
     port: u16,
     end: Option<oneshot::Receiver<SshError>>,
@@ -374,7 +364,6 @@ impl Forward for FakeForward {
     }
 }
 
-/// The test's side of one fake forward.
 pub(super) struct ForwardControl {
     pub(super) end: oneshot::Sender<SshError>,
     pub(super) closed: watch::Receiver<bool>,
@@ -456,7 +445,6 @@ pub(super) fn harness(rows: Vec<MachineRow>) -> Harness {
     harness_of(rows, false, None)
 }
 
-/// A harness that checks what runs on the remote against `release`.
 fn harness_with_release(rows: Vec<MachineRow>, release: Release) -> Harness {
     harness_of(rows, false, Some(Arc::new(OneRelease(release))))
 }
@@ -490,7 +478,6 @@ impl Updater for OneRelease {
     }
 }
 
-/// A harness whose connections open a data link too: the test answers that forward as well.
 pub(super) fn harness_with_data_links(rows: Vec<MachineRow>) -> Harness {
     harness_of(rows, true, None)
 }
@@ -557,12 +544,10 @@ impl Harness {
             .expect("the machines are there")
     }
 
-    /// Answers the steps up to the forward; returns its control.
     pub(super) async fn up_to_forward(&mut self, local_port: u16) -> ForwardControl {
         match self.next().await {
             Call::Exec { cmd, reply } => {
                 assert!(cmd.contains("status --json"), "{cmd}");
-                // The core is not running: no hubId yet.
                 reply
                     .send(ok(&status_json(None, Value::Null, false)))
                     .unwrap();
@@ -584,7 +569,6 @@ impl Harness {
         }
     }
 
-    /// Answers the rest of a connection: the remote core answers at once.
     pub(super) async fn after_forward(&mut self, status: &str, token: &str, api: u32) {
         match self.next().await {
             Call::Get {
@@ -629,7 +613,6 @@ impl Harness {
         }
     }
 
-    /// Connects `id` all the way; returns the forward's control.
     pub(super) async fn connected(&mut self, id: &str, hub_id: &str) -> ForwardControl {
         let machines = self.machines.clone();
         let id_owned = id.to_string();
@@ -669,7 +652,6 @@ impl Harness {
             .collect()
     }
 
-    /// Answers the data link's forward, which comes after `GET /api/hub`; returns its control.
     pub(super) async fn data_forward(&mut self, local_port: u16) -> ForwardControl {
         match self.next().await {
             Call::Forward { port, cmd, reply } => {
@@ -683,8 +665,6 @@ impl Harness {
         }
     }
 
-    /// [`Harness::connected`] of a harness with data links: the forward's control and the data
-    /// link's.
     pub(super) async fn connected_with_data(
         &mut self,
         id: &str,
@@ -736,8 +716,6 @@ pub(super) fn state(s: &str, reason: Option<&str>) -> (String, Option<String>) {
     (s.to_string(), reason.map(str::to_string))
 }
 
-// ---- the connection steps ----
-
 #[tokio::test(start_paused = true)]
 async fn connect_goes_connecting_then_connected() {
     let mut h = harness(vec![row("m1", 1)]);
@@ -776,7 +754,6 @@ async fn connect_goes_connecting_then_connected() {
         ),
         (Some("0.8.0"), Some(API_VERSION), true)
     );
-    // The hubId did not change: nothing written.
     assert_eq!(
         h.db_row("m1").await,
         (Some("hub-m1".into()), "hub-m1".into())
@@ -791,7 +768,6 @@ async fn the_remote_core_is_awaited_through_the_forward() {
     let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
     let _forward = h.up_to_forward(4100).await;
     let started = tokio::time::Instant::now();
-    // Connection refused, then 503, then up.
     for answer in [Err("refused".to_string()), Ok((503, Bytes::new()))] {
         match h.next().await {
             Call::Get {
@@ -954,7 +930,6 @@ async fn warnings_name_the_ssh_login() {
     );
 }
 
-/// An older remote, and a newer one.
 #[tokio::test(start_paused = true)]
 async fn another_api_is_connected_but_incompatible() {
     for api in [API_VERSION - 1, API_VERSION + 1] {
@@ -971,12 +946,9 @@ async fn another_api_is_connected_but_incompatible() {
             (MachineState::Connected, false, Some(api))
         );
         assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
-        // The forward stays, to notice when the connection is lost.
         assert!(!forward.is_closed());
     }
 }
-
-// ---- the connection attempt's number ----
 
 #[tokio::test(start_paused = true)]
 async fn disconnect_while_connecting_abandons_the_attempt() {
@@ -984,7 +956,6 @@ async fn disconnect_while_connecting_abandons_the_attempt() {
     let machines = h.machines.clone();
     let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
     let mut forward = h.up_to_forward(4100).await;
-    // The forward is open; the remote core has not answered yet.
     let pending = match h.next().await {
         Call::Get { reply, .. } => reply,
         other => panic!("{other:?}"),
@@ -1061,7 +1032,6 @@ async fn connect_while_connecting_returns_at_once() {
         Call::Exec { reply, .. } => reply,
         other => panic!("{other:?}"),
     };
-    // Returns without waiting for the first attempt, and without a call of its own.
     h.machines.connect(&"m1".to_string()).await;
     h.no_more_calls();
     first
@@ -1081,7 +1051,6 @@ async fn connect_while_connecting_returns_at_once() {
     )
     .await;
     task.await.unwrap();
-    // Connected: again nothing.
     h.machines.connect(&"m1".to_string()).await;
     h.no_more_calls();
     assert_eq!(
@@ -1094,7 +1063,6 @@ async fn connect_while_connecting_returns_at_once() {
 async fn the_first_try_is_over_once_it_connected_or_failed() {
     let mut h = harness(vec![row("m1", 1)]);
     let m1 = "m1".to_string();
-    // None was made yet.
     h.machines.first_try_over(&m1).await;
     h.machines.connect_all();
     let machines = h.machines.clone();
@@ -1122,8 +1090,6 @@ async fn connect_of_an_unknown_machine_does_nothing() {
     assert!(h.states().is_empty());
 }
 
-// ---- after connecting ----
-
 #[tokio::test(start_paused = true)]
 async fn a_forward_that_ends_takes_the_machine_offline_for_good() {
     let mut h = harness(vec![row("m1", 1)]);
@@ -1134,7 +1100,6 @@ async fn a_forward_that_ends_takes_the_machine_offline_for_good() {
     }
     assert_eq!(h.view("m1").reason, Some(Reason::Disconnected));
     assert_eq!(h.machines.route(&"m1".to_string()), Route::Offline);
-    // No reconnecting by itself.
     tokio::time::sleep(Duration::from_secs(3600)).await;
     h.no_more_calls();
     assert_eq!(
@@ -1145,7 +1110,6 @@ async fn a_forward_that_ends_takes_the_machine_offline_for_good() {
             state("offline", Some("disconnected"))
         ]
     );
-    // Connecting again is the user's.
     h.connected("m1", "hub-m1").await;
 }
 
@@ -1167,7 +1131,6 @@ async fn disconnect_remove_and_rename_when_connected() {
     h.machines
         .disconnect(&"m1".to_string(), Reason::HubMissing)
         .await;
-    // Closed by the time disconnect returns.
     assert!(forward.is_closed());
     let view = h.view("m1");
     assert_eq!(
@@ -1178,7 +1141,6 @@ async fn disconnect_remove_and_rename_when_connected() {
             vec!["redeploy".to_string()]
         )
     );
-    // What was known stays.
     assert_eq!(view.remote_version.as_deref(), Some("0.8.0"));
 
     let mut forward = h.connected("m2", "hub-m2").await;
@@ -1228,21 +1190,17 @@ async fn refresh_token_reads_the_file_again() {
     h.answer_exec(".alweice-hub/token", Err(remote_error(1, "No such file")))
         .await;
     assert!(!task.await.unwrap());
-    // The state is the caller's to change.
     assert_eq!(h.view("m1").state, MachineState::Connected);
     match h.machines.route(&"m1".to_string()) {
         Route::Up { token, .. } => assert_eq!(token, "tok-2"),
         other => panic!("{other:?}"),
     }
-    // Offline: nothing to read.
     h.machines
         .disconnect(&"m1".to_string(), Reason::Disconnected)
         .await;
     assert!(!h.machines.refresh_token(&"m1".to_string()).await);
     h.no_more_calls();
 }
-
-// ---- the remote hub id ----
 
 #[tokio::test(start_paused = true)]
 async fn a_new_remote_hub_id_is_recorded() {
@@ -1273,7 +1231,6 @@ async fn no_remote_hub_id_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_remote_hub_id_of_another_machine_is_not_recorded() {
     let mut h = harness(vec![row("m1", 1), row("m2", 2)]);
-    // m1 now reaches the hub m2 is.
     h.connected("m1", "hub-m2").await;
     assert_eq!(
         h.db_row("m1").await,
@@ -1281,8 +1238,6 @@ async fn a_remote_hub_id_of_another_machine_is_not_recorded() {
     );
     assert_eq!(h.view("m1").state, MachineState::Connected);
 }
-
-// ---- the two halves, for adding a machine ----
 
 #[tokio::test(start_paused = true)]
 async fn an_opened_link_becomes_a_new_machines_connection() {
@@ -1368,8 +1323,6 @@ fn the_stored_os_chooses_how_the_key_is_put_there() {
     );
 }
 
-// ---- the test hook ----
-
 #[cfg(feature = "test-hooks")]
 #[tokio::test]
 async fn connect_for_test_lists_it_connected_with_the_given_route() {
@@ -1399,7 +1352,6 @@ async fn connect_for_test_lists_it_connected_with_the_given_route() {
     assert_eq!(events[0].1["state"], "connected");
     assert_eq!(events[0].1["compatible"], true);
 
-    // No token set: nothing read. Then the one set, once.
     let id = "m1".to_string();
     assert!(!h.machines.refresh_token(&id).await);
     h.machines.set_token_for_test(&id, "t2");
@@ -1410,7 +1362,6 @@ async fn connect_for_test_lists_it_connected_with_the_given_route() {
     assert_eq!(token, "t2");
     assert!(!h.machines.refresh_token(&id).await);
 
-    // The real disconnect takes it offline.
     h.machines.disconnect(&id, Reason::HubMissing).await;
     assert_eq!(h.machines.route(&id), Route::Offline);
     assert_eq!(
@@ -1431,8 +1382,6 @@ async fn connect_for_test_can_make_it_incompatible() {
     assert!(!view.compatible);
     assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
 }
-
-// ---- updating a remote hub (PRD-35) ----
 
 use super::update::{LOST, NO_ANSWER_FOR, POLL_EVERY, QUIET_FOR, READ_FILE_EVERY};
 use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
@@ -1456,7 +1405,6 @@ fn failed(message: &str) -> Value {
            "rollbackFailed": false})
 }
 
-/// `data` of `machine.update` for `m1`.
 fn update_of_m1(mut result: Value) -> Value {
     result["id"] = json!("m1");
     result
@@ -1475,8 +1423,6 @@ impl Harness {
         self.events.lock().unwrap().clear();
     }
 
-    /// The next call within `within`; `None` when there is none (time is paused: `within`
-    /// passes only once nothing else is due).
     pub(super) async fn next_within(&mut self, within: Duration) -> Option<Call> {
         tokio::time::timeout(within, self.calls.recv())
             .await
@@ -1522,7 +1468,6 @@ impl Harness {
         }
     }
 
-    /// `m1` connected, updating, and its `POST` answered 202; the events so far forgotten.
     pub(super) async fn updating(&mut self) -> ForwardControl {
         let forward = self.connected("m1", "hub-m1").await;
         self.machines.update(&m1()).unwrap();
@@ -1534,7 +1479,6 @@ impl Harness {
         forward
     }
 
-    /// Lets the update's task run until nothing is due.
     async fn settle(&mut self) {
         tokio::time::sleep(Duration::from_millis(1)).await;
         for _ in 0..100 {
@@ -1549,7 +1493,6 @@ async fn an_update_is_asked_for_every_two_seconds_until_it_ends() {
     let _forward = h.connected("m1", "hub-m1").await;
     h.forget_events();
     h.machines.update(&m1()).unwrap();
-    // At once, before the remote is asked.
     assert!(h.machines.is_updating(&m1()));
     assert_eq!(h.machines.update_of(&m1()), Some(UpdateResult::Running));
     assert_eq!(
@@ -1565,7 +1508,6 @@ async fn an_update_is_asked_for_every_two_seconds_until_it_ends() {
         .unwrap();
     h.forget_events();
     let started = tokio::time::Instant::now();
-    // The remote core restarting: no answer, 502; then the new one says it still runs.
     let replies = [
         no_answer(),
         answer(502, json!({})),
@@ -1580,7 +1522,6 @@ async fn an_update_is_asked_for_every_two_seconds_until_it_ends() {
         assert_eq!(started.elapsed(), POLL_EVERY * (i as u32 + 1));
         get.send(reply).unwrap();
     }
-    // The steps through the same forward again: the new core has a new token.
     h.after_forward(
         &status_json(Some("hub-m1"), json!(true), false),
         "tok-2",
@@ -1613,7 +1554,6 @@ async fn an_update_is_asked_for_every_two_seconds_until_it_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn an_update_without_a_result_or_never_sent_fails() {
-    // The remote's result vanished: no steps again.
     let mut h = harness(vec![row("m1", 1)]);
     let _forward = h.updating().await;
     h.expect_get("tok-1")
@@ -1631,8 +1571,6 @@ async fn an_update_without_a_result_or_never_sent_fails() {
     assert!(!h.machines.is_updating(&m1()));
     assert!(h.next_within(Duration::from_secs(60)).await.is_none());
 
-    // The POST got no answer, and neither did the questions after it while the machine stayed
-    // connected.
     let mut h = harness(vec![row("m1", 1)]);
     let _forward = h.connected("m1", "hub-m1").await;
     h.forget_events();
@@ -1664,8 +1602,6 @@ async fn an_update_without_a_result_or_never_sent_fails() {
     assert!(h.next_within(Duration::from_secs(60)).await.is_none());
 }
 
-/// Answers every `GET` with no answer and every `exec` with `exec`, until `exec` says stop or
-/// `until` has passed since `started`; returns when each call came and what it was.
 async fn silent_remote(
     h: &mut Harness,
     started: tokio::time::Instant,
@@ -1731,7 +1667,6 @@ async fn a_silent_remote_core_has_its_result_file_read() {
         },
     )
     .await;
-    // Only GETs, every 2 s, for 30 s; then the file as well, every 10 s.
     assert_eq!(execs(&seen), vec![30, 40]);
     let gets: Vec<u64> = seen
         .iter()
@@ -1815,7 +1750,6 @@ async fn a_refused_token_is_read_again_without_going_offline() {
     let mut h = harness(vec![row("m1", 1)]);
     let _forward = h.connected("m1", "hub-m1").await;
     h.machines.update(&m1()).unwrap();
-    // The POST: once refused, then sent again with the token read again.
     h.expect_post("tok-1")
         .await
         .send(answer(401, json!({})))
@@ -1825,7 +1759,6 @@ async fn a_refused_token_is_read_again_without_going_offline() {
         .await
         .send(answer(202, json!({"status": "running"})))
         .unwrap();
-    // The GETs: 401, then 403 NO_PASSWORD.
     h.expect_get("tok-2")
         .await
         .send(answer(401, json!({})))
@@ -1840,7 +1773,6 @@ async fn a_refused_token_is_read_again_without_going_offline() {
         .await
         .send(answer(200, json!({"status": "running"})))
         .unwrap();
-    // A token that cannot be read again: still only tried again.
     h.expect_get("tok-4")
         .await
         .send(answer(401, json!({})))
@@ -1860,7 +1792,6 @@ async fn a_remote_that_will_not_update_says_why() {
     for (status, code) in [
         (409, "UPDATE_RUNNING"),
         (424, "UPDATE_START_FAILED"),
-        // An older remote's.
         (502, "UPDATE_START_FAILED"),
     ] {
         let mut h = harness(vec![row("m1", 1)]);
@@ -1892,12 +1823,10 @@ async fn update_refuses_an_unknown_offline_connecting_or_updating_machine() {
         h.machines.update(&"nope".to_string()),
         Err(UpdateRefused::NotFound)
     );
-    // Never connected.
     assert_eq!(
         h.machines.update(&"m2".to_string()),
         Err(UpdateRefused::Offline)
     );
-    // Connecting.
     let machines = h.machines.clone();
     let task = tokio::spawn(async move { machines.connect(&"m3".to_string()).await });
     let Call::Exec { .. } = h.next().await else {
@@ -1917,7 +1846,6 @@ async fn update_refuses_an_unknown_offline_connecting_or_updating_machine() {
     assert!(h.next_within(Duration::from_secs(60)).await.is_none());
 }
 
-/// `m1` connected and updating, its `POST` without an answer.
 async fn post_without_answer(h: &mut Harness) -> ForwardControl {
     let forward = h.connected("m1", "hub-m1").await;
     h.machines.update(&m1()).unwrap();
@@ -1928,8 +1856,6 @@ async fn post_without_answer(h: &mut Harness) -> ForwardControl {
 
 #[tokio::test(start_paused = true)]
 async fn a_post_without_an_answer_then_the_machine_lost_leaves_no_result() {
-    // The remote started the update, but its 202 was lost with the connection, whose forward
-    // ends a little later (the keepalives).
     let mut h = harness(vec![row("m1", 1)]);
     let forward = post_without_answer(&mut h).await;
     h.expect_get("tok-1").await.send(no_answer()).unwrap();
@@ -1957,7 +1883,6 @@ async fn a_post_without_an_answer_is_followed_once_the_remote_says_it_runs() {
         .await
         .send(answer(200, json!({"status": "running"})))
         .unwrap();
-    // Followed as after a 202: asked again, still running, nothing said.
     h.expect_get("tok-1")
         .await
         .send(answer(200, json!({"status": "running"})))
@@ -1966,7 +1891,6 @@ async fn a_post_without_an_answer_is_followed_once_the_remote_says_it_runs() {
     assert!(h.machines.is_updating(&m1()));
     assert_eq!(h.kinds(), vec![]);
 
-    // A remote that answers but does not say it runs: the update was not asked for.
     let mut h = harness(vec![row("m1", 1)]);
     let _forward = post_without_answer(&mut h).await;
     h.expect_get("tok-1")
@@ -1988,7 +1912,6 @@ async fn losing_the_machine_while_it_updates_stops_following_it() {
         .await
         .send(answer(200, json!({"status": "running"})))
         .unwrap();
-    // A GET under way when the machine goes offline.
     let get = h.expect_get("tok-1").await;
     h.machines.disconnect(&m1(), Reason::Disconnected).await;
     assert!(!h.machines.is_updating(&m1()));
@@ -2044,7 +1967,6 @@ async fn an_incompatible_machine_can_be_updated() {
             json!({"status": "up_to_date", "version": "0.8.0"}),
         ))
         .unwrap();
-    // Compatible now.
     h.after_forward(
         &status_json(Some("hub-m1"), json!(true), false),
         "tok-1",
@@ -2135,8 +2057,6 @@ fn the_result_file_is_read_from_the_default_data_folder() {
     );
 }
 
-// ---- the data link (PRD-39) ----
-
 #[tokio::test(start_paused = true)]
 async fn connecting_opens_the_data_link_before_the_machine_is_connected() {
     let mut h = harness_with_data_links(vec![row("m1", 1)]);
@@ -2166,7 +2086,6 @@ async fn connecting_opens_the_data_link_before_the_machine_is_connected() {
         h.states(),
         vec![state("connecting", None), state("connected", None)]
     );
-    // Requests other than the transfers still go through the first forward.
     assert_eq!(
         h.machines.route(&"m1".to_string()),
         Route::Up {
@@ -2179,7 +2098,6 @@ async fn connecting_opens_the_data_link_before_the_machine_is_connected() {
     h.no_more_calls();
 }
 
-/// The script of a PowerShell remote command.
 fn windows_script(cmd: &RemoteCmd) -> String {
     let arg = cmd.to_ssh_arg();
     let encoded = arg.rsplit(' ').next().unwrap();
@@ -2204,7 +2122,7 @@ fn the_data_link_only_waits_for_its_stdin() {
 }
 
 /// Windows' sshd ends without closing the stdin of the command it started. Here a copy of cmd
-/// named `sshd.exe` stands in for it, and this test keeps the stdin open.
+/// named `sshd.exe` stands in for it.
 #[cfg(windows)]
 #[test]
 fn on_windows_the_wait_ends_with_stdin_and_with_sshd() {
@@ -2220,7 +2138,6 @@ fn on_windows_the_wait_ends_with_stdin_and_with_sshd() {
         .join("cmd.exe");
     std::fs::copy(cmd_exe, &sshd).unwrap();
     let wait = windows_script(&RemoteKind::Windows.data_hold());
-    // Says when it has looked for sshd, so sshd is not ended before that.
     let script = wait.replacen(
         "$in = ",
         "[Console]::Out.WriteLine(\"sshd:$($sshd.Name)\"); $in = ",
@@ -2241,7 +2158,6 @@ fn on_windows_the_wait_ends_with_stdin_and_with_sshd() {
             .unwrap();
         let mut stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        // The end of stdout is the end of PowerShell: it holds the other end of the pipe.
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -2309,7 +2225,6 @@ async fn the_data_link_closes_with_the_connection() {
 
     let (forward, data) = h.connected_with_data("m1", "hub-m1").await;
     h.machines.disconnect(&m1, Reason::Disconnected).await;
-    // Both closed by the time disconnect returns.
     assert!(forward.is_closed() && data.is_closed());
 
     let (mut forward, mut data) = h.connected_with_data("m1", "hub-m1").await;
@@ -2329,7 +2244,6 @@ async fn the_data_link_closes_when_the_forward_ends_by_itself() {
     forward.end.send(SshError::Timeout).unwrap();
     data.wait_closed().await;
     assert_eq!(h.view("m1").reason, Some(Reason::Disconnected));
-    // Nothing opens it again by itself.
     tokio::time::sleep(Duration::from_secs(3600)).await;
     h.no_more_calls();
 }
@@ -2392,8 +2306,6 @@ async fn disconnect_while_the_data_link_opens_closes_both() {
     h.no_more_calls();
 }
 
-// ---- the program that runs there (PRD-59) ----
-
 const OURS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER: &str = "ff23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -2438,7 +2350,6 @@ fn a_build_is_judged_by_the_release_then_by_the_users_choice() {
         (OTHER, gone, Some(OTHER), Build::Trusted),
         (OTHER, down.clone(), None, Build::Unchecked),
         (OTHER, down.clone(), Some(OTHER), Build::Trusted),
-        // The remote not answering is no excuse because the network is down too.
         (UNKNOWN_BUILD, down, None, Build::Unofficial),
         (OTHER, Release::Off, None, Build::Official),
     ] {
@@ -2446,7 +2357,6 @@ fn a_build_is_judged_by_the_release_then_by_the_users_choice() {
     }
 }
 
-/// Connects `m1`, whose check finds `build`; returns the forward's control.
 async fn connect_finding(h: &mut Harness, build: &str) -> ForwardControl {
     let machines = h.machines.clone();
     let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });

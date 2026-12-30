@@ -1,6 +1,3 @@
-// A picture an agent showed (PRD-24), as its card says what it is: running, failed or without an
-// id it is a tool card; while its copy is checked it is a blank placeholder; a copy gone says so
-// with the file's path; a check that failed shows the core's message.
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Item, Session } from '../src/api'
 import { sessionsState } from '../src/sessions'
@@ -37,7 +34,6 @@ const agent = {
 
 const ID = '3b9e'.padEnd(32, '0')
 
-/** Signed in with S1 open (ended unless `session` says otherwise) showing `items`. */
 async function openS1(items: Item[], session: Partial<Session> = { state: 'ended' }) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -68,7 +64,6 @@ async function openS1(items: Item[], session: Partial<Session> = { state: 'ended
 }
 
 const u = (text = 'draw it'): Item => ({ type: 'user', text })
-/** A picture card: shown with an id unless `over` says otherwise. */
 const pic = (over: Record<string, unknown> = {}): Item =>
   ({
     type: 'tool',
@@ -89,11 +84,8 @@ const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const pictureCalls = () => calls.filter((c) => c.path.startsWith('/api/pictures/'))
 
 describe('picture card', () => {
-  // Mounts the whole app six times; each mount's first flushPromises is 100-400 ms of
-  // synchronous rendering, with no wait to shorten. About 2 s on a quiet machine, now and then
-  // over vitest's default 5 s on a busy one (5.3 s seen), hence its own limit.
+  // On a busy machine this takes longer than vitest's default of 5 s.
   it('picture card states', { timeout: 15_000 }, async () => {
-    // Running: the tool card's Running mark, no picture yet.
     await openS1([u(), pic({ ok: null, output: null, picture: { id: null, path: 'C:\\d\\flow.html', title: 'Flow' } })], {
       state: 'running',
     })
@@ -104,7 +96,6 @@ describe('picture card', () => {
     expect(pictureCalls()).toEqual([])
     wrapper.unmount()
 
-    // Shown, its copy being checked: a blank placeholder.
     calls.length = 0
     answer(`GET /api/pictures/${ID}`, 'pending')
     await openS1([u(), pic()])
@@ -118,7 +109,6 @@ describe('picture card', () => {
     expect(byTest('picture-enlarge').exists()).toBe(false)
     wrapper.unmount()
 
-    // Failed: the tool card's Failed and its reason, nothing to enlarge or open.
     await openS1([u(), pic({ ok: false, output: 'File not found: x.html', picture: { id: null, path: 'C:\\d\\x.html', title: null } })])
     expect(byTest('tool').attributes('data-state')).toBe('failed')
     expect(byTest('tool-status').text()).toBe('Failed')
@@ -128,7 +118,6 @@ describe('picture card', () => {
     expect(byTest('picture-open').exists()).toBe(false)
     wrapper.unmount()
 
-    // Succeeded without an id: a plain tool card.
     calls.length = 0
     await openS1([u(), pic({ output: 'Shown in the conversation.', picture: { id: null, path: 'C:\\d\\flow.html', title: 'Flow' } })])
     expect(byTest('tool').attributes('data-state')).toBe('done')
@@ -137,7 +126,6 @@ describe('picture card', () => {
     expect(pictureCalls()).toEqual([])
     wrapper.unmount()
 
-    // The check failed otherwise than 404: a failed line with the core's message.
     answer(`GET /api/pictures/${ID}`, error(400, 'BAD_REQUEST', 'Bad id.'))
     await openS1([u(), pic()])
     expect(byTest('tool').attributes('data-state')).toBe('failed')
@@ -147,14 +135,12 @@ describe('picture card', () => {
     expect(byTest('picture-frame').exists()).toBe(false)
     wrapper.unmount()
 
-    // The core not reached: the placeholder stays.
     answer(`GET /api/pictures/${ID}`, 'network-error')
     await openS1([u(), pic()])
     expect(byTest('picture-placeholder').exists()).toBe(true)
     expect(byTest('picture-placeholder').text()).toBe('')
     expect(byTest('picture-frame').exists()).toBe(false)
     expect(byTest('tool').exists()).toBe(false)
-    // Not the app's "Can't reach".
     expect(wrapper.text()).not.toContain("Can't reach")
   })
 

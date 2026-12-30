@@ -1,14 +1,4 @@
 <script setup lang="ts">
-// A request the agent waits for an answer to, as V1 shows it: its title, a plan's text as
-// Markdown, and the agent's options as buttons (the first one stands out); for questions, every
-// question's options (one or several each) and Send answers once each question has an answer. A
-// question may also take an answer typed in a line of its own, the last of its options; Enter there
-// sends nothing. At the bottom of every card is a field for a message instead of an answer (PRD-70):
-// sending it refuses the request. Its keys are those of the `Composer`. What is picked and typed is
-// kept in `requestDrafts.ts`.
-// What happens next comes as events: when another window answered first (409 ALREADY_ANSWERED)
-// nothing is shown. With `viewOnly` (another Hub's conversation, PRD-57) it is only read. Only the
-// plan goes through Markdown; titles and options are text.
 import { computed, ref, watch } from 'vue'
 import { ApiError, answerRequest, type Answer, type Question, type Request } from '../../api'
 import { requestDraft, takesReplies } from '../../requestDrafts'
@@ -23,13 +13,11 @@ const machine = useMachine()
 
 const answering = ref(false)
 const message = ref('')
-// Read once: a card is only ever of one request.
 const draft = requestDraft(`${machine.value}/${props.sessionId}`, props.request.requestId)
 for (const q of props.request.questions ?? []) {
   draft.questions[q.id] ??= { picked: [], own: false, text: '' }
 }
 
-// Why the last answer was refused is over once it can be given again.
 watch(
   () => props.viewOnly,
   (now) => {
@@ -77,7 +65,6 @@ async function send(answer: Answer) {
 
 function submit() {
   if (!complete.value) return
-  // In the order the questions and their options were given.
   const answers: Record<string, string[]> = {}
   const own: Record<string, string> = {}
   for (const q of questions.value) {
@@ -92,7 +79,6 @@ function sendReply() {
   if (draft.reply.trim() !== '') void send({ reply: draft.reply })
 }
 
-// Read once: the device does not change while the card is shown.
 const onTouch = touchPrimary()
 
 function onReplyKey(e: KeyboardEvent) {

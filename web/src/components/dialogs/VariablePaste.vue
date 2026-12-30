@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// Setting many shared values at once, a `NAME=value` on each line. What can be saved is; the lines
-// that cannot stay, to be put right.
 import { computed, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { waitingButton } from '../../pluginView'
 import { texts } from '../../texts'
@@ -28,7 +26,6 @@ function focus() {
   textEl.value?.focus()
 }
 onMounted(focus)
-// Asked for again while it is open.
 watch(() => context.forms.open, focus, { flush: 'post' })
 
 async function save() {
@@ -42,7 +39,6 @@ async function save() {
     return
   }
   context.shown.hide()
-  // What was typed since then is not saved.
   if (text.value !== sent) return
   if (problems.length === 0) {
     emit('close')

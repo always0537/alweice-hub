@@ -1,6 +1,3 @@
-//! The idle lock with test hooks (PRD-27): a shorter lock time, the event socket of a device
-//! that locks, and a turn that runs on while the browser is locked.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -65,7 +62,6 @@ fn a_turn_runs_on_while_locked() {
     }
 }
 
-/// Connects as the browser with `cookie`; its `hello` read.
 fn browser(c: &TestCore, cookie: &str) -> Socket {
     let origin = common::origin(c);
     let mut socket = common::try_connect(c, "since=0", &[("Cookie", cookie), ("Origin", &origin)])
@@ -74,7 +70,6 @@ fn browser(c: &TestCore, cookie: &str) -> Socket {
     socket
 }
 
-/// The code of the close frame the server sends next, and how long it took to come.
 fn close_code(socket: &mut Socket) -> (u16, Duration) {
     let start = Instant::now();
     loop {
@@ -88,7 +83,6 @@ fn close_code(socket: &mut Socket) -> (u16, Duration) {
     }
 }
 
-/// Reads for `quiet`: nothing but pings may come, and the socket stays open.
 fn stays_open(socket: &mut Socket, quiet: Duration) {
     let end = Instant::now() + quiet;
     while let Some(left) = end
@@ -119,7 +113,6 @@ fn core_log(c: &TestCore) -> String {
     std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default()
 }
 
-/// Pings a minute apart: only a lock change (or the device's time to lock) wakes a socket.
 fn slow_ping_core() -> TestCore {
     core_with(|c| c.events_ping = Some(Duration::from_secs(60)))
 }
@@ -138,7 +131,6 @@ fn lock_closes_the_socket_with_4423() {
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert!(core_log(&c).contains(hub_core::events::LOCKED_LOG));
 
-    // The other device's socket stays until it locks too.
     stays_open(&mut second, Duration::from_millis(500));
     with_cookie(&c, "POST", "/api/lock", &two);
     assert_eq!(close_code(&mut second).0, hub_core::events::LOCKED);
@@ -170,8 +162,6 @@ fn a_gone_sign_in_closes_with_4401_not_4423() {
 
 #[test]
 fn the_time_to_lock_wakes_the_socket() {
-    // Pings a minute apart: only the socket's own wait for its device's time to lock can close
-    // it. That wait is in real seconds (2 here); the clock is moved past it meanwhile.
     let c = core_with(|c| {
         c.events_ping = Some(Duration::from_secs(60));
         c.lock_idle_secs = Some(2);

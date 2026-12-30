@@ -1,6 +1,3 @@
-// The background card above the composer (PRD-20): when it shows and where, its title, its rows
-// (name, kind, elapsed time, Stop), the elapsed time counting only while open, and Stop with its
-// answers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { BackgroundItem, Item, Session, TodoStatus, ToolItem } from '../src/api'
@@ -43,7 +40,6 @@ const agent = {
   hint: null,
 }
 
-/** What `GET /api/sessions/<id>/items` answers. */
 const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = {}, id = 'S1') => ({
   items: [],
   unavailable: false,
@@ -59,7 +55,6 @@ const viewOf = (over: Record<string, unknown> = {}, session: Partial<Session> = 
   ...over,
 })
 
-/** Signed in with the sessions on the list, `/sessions/S1` open, the events connected. */
 async function openWith(sessions: Session[], views: Record<string, unknown>) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
@@ -73,14 +68,12 @@ async function openWith(sessions: Session[], views: Record<string, unknown>) {
   await settle()
 }
 
-/** S1 open, running unless `session` says otherwise, with this background work. */
 async function openS1(background: BackgroundItem[], session: Partial<Session> = {}, over = {}) {
   const s: Partial<Session> = { state: 'running', background, ...session }
   await openWith([sessionOf('S1', s)], { S1: viewOf(over, s) })
 }
 
 let seq = 6
-/** S1's state as the core sends it, with this background work. */
 async function backgroundNow(items: BackgroundItem[]) {
   lastSocket().serverSend({
     machine: 'local',
@@ -115,7 +108,6 @@ async function openCard() {
   if (toggle().attributes('aria-expanded') === 'false') await toggle().trigger('click')
 }
 
-/** A whole to-do list written, with a result. */
 const todoList = (...entries: [string, TodoStatus][]): ToolItem => ({
   type: 'tool',
   title: 'TodoWrite',
@@ -234,7 +226,6 @@ describe('the background card', () => {
       false,
       false,
     ])
-    // Stop only where the agent can stop it; missing counts as no.
     expect([0, 1, 2, 3, 4].map((i) => has(i, 'background-stop'))).toEqual([
       true,
       false,
@@ -253,14 +244,12 @@ describe('the background card', () => {
       item('a1', { startedAt: Date.now() - 45_000 }),
       item('a2', { startedAt: Date.now() + 500_000 }),
     ])
-    // Closed: no clock running.
     expect(vi.getTimerCount()).toBe(0)
     await openCard()
     const elapsed = () => allByTest('background-elapsed').map((e) => e.text())
     expect(elapsed()).toEqual(['45s', '0s'])
     await vi.advanceTimersByTimeAsync(2000)
     expect(elapsed()).toEqual(['47s', '0s'])
-    // Closed again: the clock stops; opened, the time is the current one at once.
     await toggle().trigger('click')
     expect(vi.getTimerCount()).toBe(0)
     vi.setSystemTime(Date.now() + 60_000)
@@ -283,7 +272,6 @@ describe('the background card', () => {
       expect(stops('a1')).toHaveLength(1)
       expect(stops('a1')[0]!.method).toBe('POST')
       expect(JSON.parse(stops('a1')[0]!.body!)).toEqual({})
-      // Taken: still Stopping until the list says it went.
       expect(stopOf('a1').text()).toBe('Stopping…')
       await backgroundNow([item('a2')])
       expect(rows()).toHaveLength(1)
@@ -322,14 +310,12 @@ describe('the background card', () => {
       expect(why.attributes('role')).toBe('alert')
       expect(allByTest('background-stop-error')).toHaveLength(1)
       expect(rowOf('a2').find('[data-test=background-stop-error]').exists()).toBe(false)
-      // Pressed again: the line goes first.
       await stopOf('a1').trigger('click')
       expect(byTest('background-stop-error').exists()).toBe(false)
       expect(stopOf('a1').text()).toBe('Stopping…')
     })
 
     it('not reached: Stopping until the wait, no line', async () => {
-      // The app shows "Can't reach" over everything: the card alone, to see what it does.
       answer('POST /api/sessions/S1/background/a1/stop', { status: 500 })
       vi.useFakeTimers()
       const card = mount(BackgroundDock, {
@@ -364,7 +350,6 @@ describe('the background card', () => {
       await settle()
       expect(stops('a1')).toHaveLength(1)
 
-      // Refused, then gone and back with the same id: no line, Stop.
       await backgroundNow([item('a2')])
       await backgroundNow([item('a1'), item('a2')])
       expect(stopOf('a1').text()).toBe('Stop')

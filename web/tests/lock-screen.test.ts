@@ -1,5 +1,3 @@
-// The lock screen (PRD-27): the whole page while locked, nothing of the workspace kept, unlocking
-// with the password, the quiet reads while locked, and Sign out.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { effectScope, h, type EffectScope } from 'vue'
@@ -47,7 +45,6 @@ afterEach(() => {
 
 const hello = { machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } }
 
-/** What `GET /api/sessions/S1/items` answers: these items. */
 function items(id: string, list: Item[]) {
   answer(`GET /api/sessions/${id}/items`, {
     status: 200,
@@ -69,7 +66,6 @@ function items(id: string, list: Item[]) {
 
 const S1 = sessionOf('S1', { state: 'running', title: 'Quarterly secrets' })
 
-/** Signed in with S1 on the list and `path` open, the events connected. */
 async function openWith(path: string, sessions: Session[] = [S1]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
@@ -112,11 +108,9 @@ describe('locking', () => {
     expect(document.title).toBe(texts.appName)
     expect(sessionsState.sessions).toBe(null)
     expect(sessionsState.agents).toBe(null)
-    // The events stopped, for good while locked.
     expect(socket.closedWith).not.toBe(null)
     await vi.advanceTimersByTimeAsync(5_000)
     expect(sockets).toHaveLength(1)
-    // The address stays.
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
   })
 
@@ -164,7 +158,6 @@ describe('the lock screen', () => {
   describe('with a passkey', () => {
     let unlockedBy: (() => Promise<void>) | null = null
 
-    /** The lock screen alone, with a stand-in for the passkey button in its slot. */
     async function mountAlone(device = { ...DEVICE, passkey: true }) {
       session.phase = 'ready'
       session.signedIn = true
@@ -202,7 +195,6 @@ describe('the lock screen', () => {
       expect(w.find('[data-test=fake-fail]').exists()).toBe(false)
       w.unmount()
 
-      // A passkey this address cannot use: the password only.
       for (const passkeyAvailable of ['needs_https', 'use_localhost', 'needs_hostname'] as const) {
         const other = await mountAlone({ ...DEVICE, passkey: true, passkeyAvailable })
         expect(other.find('[data-test=fake-fail]').exists()).toBe(false)
@@ -243,7 +235,6 @@ describe('the lock screen', () => {
     expect(reads()).toBe(before + 1)
     expect(lockScreen().exists()).toBe(false)
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
-    // Loaded again, as after signing in.
     expect(calls.filter((c) => c.path === '/api/sessions')).toHaveLength(listReads + 1)
     expect(sockets).toHaveLength(2)
     expect(byTest('sidebar').exists()).toBe(true)
@@ -305,7 +296,6 @@ describe('the lock screen', () => {
 })
 
 describe('reading the state while locked', () => {
-  /** Locked on the fake clock (the lock screen's timers are fake). */
   async function locked(path = '/sessions/S1') {
     await openWith(path)
     vi.useFakeTimers()
@@ -325,7 +315,6 @@ describe('reading the state while locked', () => {
     expect(byTest('unreachable').exists()).toBe(false)
     expect(session.phase).toBe('ready')
 
-    // Read again every 5 seconds.
     const before = reads()
     await vi.advanceTimersByTimeAsync(4_999)
     expect(reads()).toBe(before)
@@ -333,7 +322,6 @@ describe('reading the state while locked', () => {
     expect(reads()).toBe(before + 1)
     expect(unreachableLine().exists()).toBe(true)
 
-    // Answered: the line goes, and the reads go back to every 20 seconds.
     answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await vi.advanceTimersByTimeAsync(5_000)
     expect(reads()).toBe(before + 2)
@@ -383,13 +371,11 @@ describe('reading the state while locked', () => {
     lockNow()
     await vi.advanceTimersByTimeAsync(0)
     expect(posts('/api/lock')).toHaveLength(1)
-    // The core, not told, says not locked: still locked here, and told again.
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/lock', { status: 204 })
     await vi.advanceTimersByTimeAsync(20_000)
     expect(lockScreen().exists()).toBe(true)
     expect(posts('/api/lock')).toHaveLength(2)
-    // Taken now: "not locked" from here on means unlocked elsewhere.
     await vi.advanceTimersByTimeAsync(20_000)
     vi.useRealTimers()
     await settle()
@@ -411,7 +397,6 @@ describe('reading the state while locked', () => {
 })
 
 describe('the draft', () => {
-  // Every conversation's draft, as kept in localStorage (PRD-37 decision 39).
   const drafts = () =>
     JSON.parse(localStorage.getItem('alweice-draft-v2') ?? 'null') as Record<string, string> | null
   const input = () => byTest('chat-input').element as HTMLTextAreaElement
@@ -429,14 +414,12 @@ describe('the draft', () => {
     lockNow()
     await settle()
     expect(drafts()).toEqual({ 'local/S1': 'hello' })
-    // Not on the page while locked.
     expect(wrapper.html()).not.toContain('hello')
 
     await unlockWithPassword()
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
     expect(input().value).toBe('hello')
     expect(document.activeElement).toBe(input())
-    // Put back, and still kept.
     expect(drafts()).toEqual({ 'local/S1': 'hello' })
   })
 
@@ -453,7 +436,6 @@ describe('the draft', () => {
     await byTest('chat-input').setValue('hello')
     lockNow()
     await settle()
-    // Loaded again while locked: the core says so.
     wrapper.unmount()
     answer('GET /api/auth/state', state(true, true, API_VERSION, { locked: true }))
     await open('/sessions/S1')
@@ -476,7 +458,6 @@ describe('the draft', () => {
   it('the draft goes on send and sign-out', async () => {
     const keep = () =>
       localStorage.setItem('alweice-draft-v2', JSON.stringify({ 'local/S9': 'later' }))
-    // Sent: that conversation's draft only.
     keep()
     await openWith('/sessions/S1')
     answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'q1' } })
@@ -486,7 +467,6 @@ describe('the draft', () => {
     expect(posts('/api/sessions/S1/prompts')).toHaveLength(1)
     expect(drafts()).toEqual({ 'local/S9': 'later' })
 
-    // Signed out: all of them, and the text left in the field is not written back.
     await byTest('chat-input').setValue('unsent')
     answer('POST /api/auth/logout', { status: 204 })
     await signOut()
@@ -494,7 +474,6 @@ describe('the draft', () => {
     expect(localStorage.getItem('alweice-draft-v2')).toBe(null)
     wrapper.unmount()
 
-    // Removed: a 401 (on a page loaded again), with text in the field.
     resetSession()
     keep()
     await openWith('/sessions/S1')

@@ -1,6 +1,3 @@
-// The tree's row menu (PRD-38 C6a): the "⋯" button and the right click, what it lists for files,
-// folders, protected items, an older remote Hub and offline, and the row buttons it replaces
-// (V2–V4, V18a).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { downloadUrl } from '../src/files/api'
 import { panes } from '../src/files/panes'
@@ -41,7 +38,6 @@ afterEach(() => {
   closeRightPanel()
 })
 
-/** A changing item, as the later parts add: offered as the rules for changing items say. */
 const changing = (label: string, order: number, over: Partial<Omit<BarAction, 'bar' | 'icon'>> = {}) =>
   undo.push(
     registerRowAction({
@@ -228,7 +224,6 @@ describe('an older remote Hub, and offline (V4)', () => {
     expect(menuItems()).toEqual(['Copy path', 'Download as zip', 'Set as root'])
     expect(newFolder().attributes()).toHaveProperty('disabled')
     expect(newFolder().attributes('data-tip')).toBe(outdated)
-    // The arrow beside Upload too.
     const arrow = wrapper.get('[data-test=panel-action-more]')
     expect(arrow.attributes()).toHaveProperty('disabled')
     expect(arrow.attributes('data-tip')).toBe(outdated)

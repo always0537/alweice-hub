@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The transfers between machines (PRD-39 C6), every machine's, in the files panel in place of its
-// tree, or of all its file lists: the same list on every device, newest first, kept up by the core's events. Rows of one
-// fixed height, four lines each whatever the state, only those in view drawn: progress coming in
-// every second never moves the list, and a transfer added on top while the user is scrolled down
-// leaves the first row in view where it is on screen.
 import {
   computed,
   nextTick,
@@ -45,7 +40,6 @@ const listEl = useTemplateRef<HTMLDivElement>('list')
 const list = transfers()
 const status = transfersStatus()
 
-// The first row, or Back to files when there is none.
 onMounted(async () => {
   if (!takesFocus()) return
   await nextTick()
@@ -53,8 +47,7 @@ onMounted(async () => {
   ;(row ?? backEl.value)?.focus()
 })
 
-// The list's height, measured again as it changes: `clientHeight` itself is not reactive. No
-// layout (jsdom): the window's.
+// `clientHeight` itself is not reactive. jsdom has no layout: there the window's height.
 const scrollTop = ref(0)
 const height = ref(window.innerHeight)
 function measure() {
@@ -90,9 +83,6 @@ const drawn = computed(() => {
   return out
 })
 
-// Before the new rows are drawn (`pre`), the first row fully in view and how far it is from the
-// top; once drawn, scrolled so it is there again. At the very top nothing is kept: a new transfer
-// shows there.
 watch(
   list,
   async (now, before) => {
@@ -118,7 +108,6 @@ const anyFinished = computed(() => list.value.some((t) => !isUnfinished(t)))
 function progressOf(t: Transfer): string {
   if (t.state !== 'running' && t.state !== 'waiting') return ''
   const pct = t.bytes > 0 ? Math.floor((t.doneBytes * 100) / t.bytes) : 0
-  // Waiting, nothing moves: what it last went at says nothing about now.
   const running = t.state === 'running'
   const speed = running && t.speed !== null ? texts.fileSize(t.speed) : texts.notKnown
   const eta = running && t.eta !== null ? texts.elapsed(t.eta * 1000) : texts.notKnown
@@ -158,13 +147,10 @@ const nameOn = (action: string, t: Transfer) =>
   texts.actionOn(action, texts.transferName(t.name, t.count))
 
 const hasDetails = (t: Transfer) => t.state === 'partial' || t.state === 'failed'
-/** The transfer whose Details are open. */
 const details = ref<Transfer | null>(null)
 
-/** The transfers being cancelled: their Cancel is off meanwhile. */
 const cancelling = reactive(new Set<string>())
 const clearing = ref(false)
-/** Why cancelling or clearing failed; gone with the next one. */
 const actionError = ref<string | null>(null)
 
 async function act(run: () => Promise<void>) {
@@ -172,7 +158,6 @@ async function act(run: () => Promise<void>) {
   try {
     await run()
   } catch (e) {
-    // Not reached, the app as a whole says so.
     if (e instanceof ApiError) actionError.value = e.message
     else if (!(e instanceof Unreachable)) throw e
   }
@@ -196,11 +181,6 @@ async function clear() {
   }
 }
 
-/**
- * Back to the lists, the focus where it was before; else on the main one's own row (the one
- * shown's, on a narrow screen), or on the Transfers button when its tree has none to show. The
- * lists stay scrolled as they were.
- */
 async function back() {
   closeTransfers()
   await nextTick()

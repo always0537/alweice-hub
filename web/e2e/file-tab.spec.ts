@@ -2,8 +2,6 @@ import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
-// A file's tab against a real core watching a real disk (PRD-37 acceptance 19): the file written
-// again shows its new content within a second, with nothing pressed.
 const FILE = join(work, 'file-tab-e2e.txt')
 
 test.afterEach(() => {

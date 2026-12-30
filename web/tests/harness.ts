@@ -1,8 +1,3 @@
-// What every web test shares: a fake `fetch` that answers from a queue per `METHOD /path` and
-// records each call, a fake `WebSocket` the test drives, and mounting the app on a memory router.
-// `calls`, `sockets`, `wrapper` and `router` are live bindings: importers always see the
-// current ones. Importing it also installs stand-ins for the browser APIs jsdom lacks (below),
-// which tests that mount a single component need too.
 import { afterEach, beforeEach, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
@@ -26,8 +21,7 @@ import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer, type SettingsSection } from '../src/ui'
 
 // jsdom 31 has no <dialog>.showModal/close, no Popover API, no scrollIntoView, and never matches
-// :focus-visible. Minimal stand-ins, installed only where missing; components keep their own
-// open state instead of reading :popover-open (always false here).
+// :focus-visible or :popover-open.
 const dialogProto = HTMLDialogElement.prototype as Partial<HTMLDialogElement>
 if (typeof dialogProto.showModal !== 'function') {
   dialogProto.showModal = function (this: HTMLDialogElement) {
@@ -42,8 +36,7 @@ if (typeof dialogProto.close !== 'function') {
   }
 }
 const elementProto = HTMLElement.prototype as Partial<HTMLElement>
-// jsdom treats every element with a popover attribute as a closed popover (it can't be
-// focused), so a shown one sets the attribute aside until it is hidden again.
+// jsdom takes every element with a popover attribute for a closed popover, which cannot be focused.
 if (typeof elementProto.showPopover !== 'function') {
   elementProto.showPopover = function (this: HTMLElement) {
     if (!this.hasAttribute('popover')) return
@@ -66,18 +59,17 @@ if (typeof elementProto.showPopover !== 'function') {
 if (typeof Element.prototype.scrollIntoView !== 'function') {
   Element.prototype.scrollIntoView = function () {}
 }
-// jsdom has no layout: scrolling does nothing (where it goes is tested in e2e).
+// jsdom has no layout, scrollTo, ResizeObserver, IntersectionObserver or matchMedia.
 if (typeof Element.prototype.scrollTo !== 'function') {
   Element.prototype.scrollTo = function () {} as typeof Element.prototype.scrollTo
 }
-// Nor do parts of a text have a place, which CodeMirror asks for.
+// CodeMirror asks for the place of parts of a text, which jsdom does not have.
 if (typeof Range.prototype.getClientRects !== 'function') {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList
   Range.prototype.getBoundingClientRect = () => new DOMRect()
 }
 // CodeMirror takes jsdom for Safari, where it finds the selection in a shadow root with this.
 if (typeof document.execCommand !== 'function') document.execCommand = () => false
-// Nor ResizeObserver: one that never reports (heights are e2e's).
 if (typeof window.ResizeObserver !== 'function') {
   window.ResizeObserver = class {
     observe() {}
@@ -85,8 +77,6 @@ if (typeof window.ResizeObserver !== 'function') {
     disconnect() {}
   } as unknown as typeof ResizeObserver
 }
-// Nor IntersectionObserver: one that reports nothing until a test calls intersect, so a test
-// that does not care never checks a path on screen (and asks the fake core nothing more).
 export class FakeIntersectionObserver {
   static all: FakeIntersectionObserver[] = []
   readonly targets = new Set<Element>()
@@ -117,28 +107,21 @@ function report(isIntersecting: boolean, el?: Element) {
     o.callback(entries as unknown as IntersectionObserverEntry[], o as unknown as IntersectionObserver)
   }
 }
-/** Reports every observed element (or only `el`) as on screen. */
 export function intersect(el?: Element): void {
   report(true, el)
 }
-/** Reports every observed element (or only `el`) as off screen. */
 export function leave(el?: Element): void {
   report(false, el)
 }
 export function intersectAll(): void {
   intersect()
 }
-// Nor media queries: matchMedia answers for a screen `screenWidth` px wide (a desktop unless a
-// test calls setScreenWidth) that does not ask for reduced motion, used with a mouse unless a
-// test calls setTouchPrimary.
 let screenWidth = 1280
-/** Makes matchMedia answer for a screen this wide; useFakeCore sets it back to a desktop. */
 export function setScreenWidth(px: number) {
   screenWidth = px
 }
 const TOUCH_QUERY = '(hover: none) and (pointer: coarse)'
 let touch = false
-/** Makes matchMedia answer `on` for a touch-first device; useFakeCore sets it back to false. */
 export function setTouchPrimary(on: boolean) {
   touch = on
 }
@@ -166,36 +149,28 @@ if (typeof window.matchMedia !== 'function') {
     } as MediaQueryList
   }
 }
-// Every focus here comes from a test, which plays the keyboard: the focused element matches.
 const matches = Element.prototype.matches
 Element.prototype.matches = function (this: Element, selector: string) {
   if (selector === ':focus-visible') return this === document.activeElement
   return matches.call(this, selector)
 } as typeof matches
 
-/**
- * `raw`: the body's bytes as they are, instead of `body` as JSON; a stream that errors stands for
- * a connection cut while the body is read.
- */
 type Answered = {
   status: number
   body?: unknown
   raw?: Uint8Array | ReadableStream<Uint8Array>
   headers?: Record<string, string>
 }
-/** `redirect`: what fetch gives for a redirect it does not follow (`redirect: 'manual'`). */
 export type Reply = Answered | 'network-error' | 'pending' | 'redirect' | { later: Promise<Answered> }
 export type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
 
 export let calls: Call[] = []
 let replies: Record<string, Reply[]> = {}
 
-/** Queues answers for `METHOD /path`; the last one repeats. */
 export function answer(key: string, ...r: Reply[]) {
   replies[key] = r
 }
 
-/** The device `GET /api/auth/state` describes when signed in, unless a test says otherwise. */
 export const DEVICE: DeviceInfo = {
   id: 'D1',
   name: 'Chrome on Windows',
@@ -204,10 +179,6 @@ export const DEVICE: DeviceInfo = {
   passkeySetupFree: false,
 }
 
-/**
- * `GET /api/auth/state`'s answer: not locked when signed in, locking after 300 seconds, on
- * `DEVICE`; `over` changes any field.
- */
 export const state = (
   passwordSet: boolean,
   signedIn: boolean,
@@ -240,7 +211,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   })
   const queue = replies[`${method} ${path}`] ?? []
   let reply = queue.length > 1 ? queue.shift()! : queue[0]
-  // The usage panel asks for the e-mail of every agent of every machine: none, unless a test says.
   if (
     reply === undefined &&
     method === 'GET' &&
@@ -248,8 +218,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { email: null } }
   }
-  // New conversation asks for the recent folders of every agent it picks (PRD-36): none, unless
-  // a test says.
   if (
     reply === undefined &&
     method === 'GET' &&
@@ -257,7 +225,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { folders: [] } }
   }
-  // The files panel follows the paste jobs of its machine (PRD-38): none, unless a test says.
   if (
     reply === undefined &&
     method === 'GET' &&
@@ -265,18 +232,13 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { jobs: [] } }
   }
-  // The folders made root (PRD-43), read by Places and told by what makes one root: none kept,
-  // unless a test says.
   if (reply === undefined && /^(\/api\/machines\/[^/]+)?\/api\/files\/roots$/.test(path)) {
     if (method === 'GET') reply = { status: 200, body: { folders: [] } }
     if (method === 'POST') reply = { status: 204 }
   }
-  // The transfers between machines (PRD-39), read by whatever shows or counts them: none, unless
-  // a test says.
   if (reply === undefined && method === 'GET' && path === '/api/transfers') {
     reply = { status: 200, body: { transfers: [] } }
   }
-  // Agent settings asks for the sign-ins of its machine (PRD-45): none, unless a test says.
   if (
     reply === undefined &&
     method === 'GET' &&
@@ -284,8 +246,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { run: 'R', signIns: [] } }
   }
-  // The plugins dialog asks for a check of the marketplaces when it opens (PRD-55): taken, unless
-  // a test says.
   if (
     reply === undefined &&
     method === 'POST' &&
@@ -293,7 +253,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 202 }
   }
-  // The page of system prompts (PRD-65): no agent, unless a test says.
   if (
     reply === undefined &&
     method === 'GET' &&
@@ -301,7 +260,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { prompts: [] } }
   }
-  // The page of variables (PRD-68): none, and no agent, unless a test says.
   if (
     reply === undefined &&
     method === 'GET' &&
@@ -309,19 +267,15 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { variables: [], agents: [] } }
   }
-  // The machines dialog has the core look for a new release (PRD-61): done, unless a test says.
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
     reply = { status: 204 }
   }
-  // The Services page of Settings reads them, and has the core ask them for their tools (PRD-72):
-  // none, unless a test says.
   if (reply === undefined && method === 'GET' && path === '/api/services') {
     reply = { status: 200, body: { services: [] } }
   }
   if (reply === undefined && method === 'POST' && path === '/api/services/refresh') {
     reply = { status: 202, body: {} }
   }
-  // That page also reads the agents and projects of its machine: none, unless a test says.
   if (reply === undefined && method === 'GET' && path === '/api/plugins/hub') {
     const list = { git: true, agents: [], marketplaces: [], plugins: [], projects: [], jobs: [] }
     reply = { status: 200, body: list }
@@ -331,7 +285,6 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === 'redirect') {
     return Promise.resolve({ type: 'opaqueredirect', ok: false, status: 0 } as Response)
   }
-  // Never settles, also not when the request is aborted.
   if (reply === 'pending') return new Promise(() => {})
   if ('later' in reply) return reply.later.then(respond)
   return Promise.resolve(respond(reply))
@@ -347,17 +300,12 @@ function respond(reply: Answered): Response {
   return new Response(body as BodyInit | null, { status: reply.status, headers: reply.headers })
 }
 
-/** An answer the test gives when it chooses: `reply` to queue, `give` to answer. */
 export function later(): { reply: Reply; give: (r: Answered) => void } {
   let give!: (r: Answered) => void
   const promise = new Promise<Answered>((resolve) => (give = resolve))
   return { reply: { later: promise }, give }
 }
 
-/**
- * A WebSocket the test plays the server of: `serverOpen`, `serverSend` and `serverClose` make
- * the app see the connection open, a message arrive and the connection close.
- */
 export class FakeWebSocket {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
@@ -365,7 +313,6 @@ export class FakeWebSocket {
   static readonly CLOSED = 3
 
   readyState = FakeWebSocket.CONNECTING
-  /** The code the app closed it with, once it did. */
   closedWith: number | null = null
   onopen: ((e: Event) => void) | null = null
   onmessage: ((e: { data: string }) => void) | null = null
@@ -376,7 +323,6 @@ export class FakeWebSocket {
     sockets.push(this)
   }
 
-  /** The app closing it: no `close` event, as the app does not wait for one. */
   close(code = 1000) {
     this.closedWith = code
     this.readyState = FakeWebSocket.CLOSED
@@ -401,11 +347,6 @@ export class FakeWebSocket {
   }
 }
 
-/**
- * A BroadcastChannel within this test: a message posted on one goes, at once and as a copy, to
- * every other open one of the same name (other tabs, as a test plays them). Closed ones neither
- * send nor receive. useFakeCore installs it and forgets every channel before each test.
- */
 export class FakeBroadcastChannel {
   static open: FakeBroadcastChannel[] = []
   onmessage: ((e: MessageEvent) => void) | null = null
@@ -441,14 +382,7 @@ export class FakeBroadcastChannel {
   }
 }
 
-/**
- * An XMLHttpRequest the test plays the server of (jsdom's never sends): it keeps what the app
- * asked for, and `progress`, `respond`, `fail` make the app see the upload go on, an answer and
- * the connection fail. `abort` fires `abort`, as a browser does. Tests install it themselves
- * (`vi.stubGlobal('XMLHttpRequest', FakeXhr)`).
- */
 export class FakeXhr {
-  /** Every one the app made, oldest first. */
   static all: FakeXhr[] = []
   static last(): FakeXhr {
     const x = FakeXhr.all.at(-1)
@@ -513,9 +447,7 @@ export class FakeXhr {
   }
 }
 
-/** Every socket the app opened, oldest first. */
 export let sockets: FakeWebSocket[] = []
-/** The socket the app opened last. */
 export const lastSocket = () => {
   const s = sockets.at(-1)
   if (!s) throw new Error('no WebSocket was opened')
@@ -526,17 +458,14 @@ export let wrapper: VueWrapper
 export let router: Router
 
 export async function open(path: string) {
-  // Mounting the app again stands for loading the page again, which starts with an empty
-  // conversation cache: the cache lives only in the tab's memory (PRD-14).
   resetConversationCache()
   router = makeRouter(createMemoryHistory())
-  // Done before mounting: otherwise the router's own first navigation (to /) can win.
+  // Before mounting: otherwise the router's own first navigation (to /) can win.
   await router.push(path)
   wrapper = mount(App, { global: { plugins: [router] }, attachTo: document.body })
   await settle()
 }
 
-/** As `open`, but the app starts before the address is resolved, as in a browser. */
 export async function load(path: string) {
   resetConversationCache()
   const history = createMemoryHistory()
@@ -554,7 +483,6 @@ export async function settle() {
 }
 
 export async function openSection(section: SettingsSection) {
-  // Focused first, as a click does in a browser: where focus goes back to.
   const button = wrapper.get('[data-test=settings]')
   ;(button.element as HTMLElement).focus()
   await button.trigger('click')
@@ -574,10 +502,6 @@ export async function signIn(password: string) {
   await settle()
 }
 
-/**
- * Opens every folded group of tool calls in the conversation shown, so that every item is on the
- * page (consecutive tool calls fold into a group, PRD-11).
- */
 export async function unfold() {
   for (;;) {
     const folded = wrapper.find('[data-test=group-summary][aria-expanded=false]')
@@ -587,7 +511,6 @@ export async function unfold() {
   }
 }
 
-/** The first button whose text is `text`. */
 export function button(text: string) {
   const found = wrapper.findAll('button').find((b) => b.text() === text)
   if (!found) throw new Error(`no button "${text}"`)
@@ -601,14 +524,8 @@ export const KINDS = {
   ],
 }
 
-/** The `owner` of a session this Hub started on another machine, for tests that need one. */
 export const LAUNCH = 'a'.repeat(64)
 
-/**
- * A session as the core describes it: no marks, and a folder not known yet whose key is the
- * session's `cwd`, unless `over` says otherwise. One that runs is its own machine's: for another
- * machine's to be this Hub's, give it an `owner` that `GET /api/launches` answers (`LAUNCH`).
- */
 export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
   const cwd = over.cwd ?? '/w'
   return {
@@ -645,7 +562,6 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
   }
 }
 
-/** The compact command as the core lists it (`GET /api/commands`). */
 export const COMPACT: CommandSpec = {
   name: 'compact',
   args: '[instructions]',
@@ -656,7 +572,6 @@ export const COMPACT: CommandSpec = {
   runs: 'agent',
 }
 
-/** The resume command, which the web app runs; the fake core lists it only where a test says so. */
 export const RESUME: CommandSpec = {
   name: 'resume',
   args: '[search]',
@@ -667,7 +582,6 @@ export const RESUME: CommandSpec = {
   runs: 'web',
 }
 
-/** The plugins command, which the web app runs; listed only where a test says so, as `RESUME`. */
 export const PLUGINS: CommandSpec = {
   name: 'plugins',
   args: '[search]',
@@ -678,7 +592,6 @@ export const PLUGINS: CommandSpec = {
   runs: 'web',
 }
 
-/** The reload command, which the web app runs; listed only where a test says so, as `RESUME`. */
 export const RELOAD: CommandSpec = {
   name: 'reload',
   args: '',
@@ -689,12 +602,7 @@ export const RELOAD: CommandSpec = {
   runs: 'web',
 }
 
-// The real timers started during a test: a request's deadline (10 seconds or more, `api.ts`),
-// a reconnect. One left running would fire in a later test of the same file, once the file runs
-// that long (as on a busy machine), and change what that test sees: a request the test left
-// unanswered timing out puts the app on "Can't reach" (`session.phase`, shared by every test).
-// Each test cancels its own when it ends. Timers a test fakes (`vi.useFakeTimers`) are not
-// counted: they replace these while they are on.
+// A real timer that a test leaves running would fire in a later test of the same file.
 const clearRealTimer = globalThis.clearTimeout
 let timers = new Set<ReturnType<typeof setTimeout>>()
 
@@ -719,7 +627,6 @@ function clearTimers() {
   timers.clear()
 }
 
-/** Installs the fake `fetch` around every test, with what the signed-in app asks for. */
 export function useFakeCore() {
   beforeEach(() => {
     calls = []
@@ -732,42 +639,32 @@ export function useFakeCore() {
     resetNotifications()
     resetSignIns()
     resetServices()
-    // The wait for this computer's Hub and the notice it leaves (PRD-35).
     stopWaiting()
     hideToast()
-    // A dialog left open by the last test would open again with the app.
     closeDialog()
     setDrawer(false)
     setRightDrawer(false)
     setScreenWidth(1280)
     setTouchPrimary(false)
     FakeIntersectionObserver.all = []
-    // New conversation remembers the last working folder here; each test starts without one.
     localStorage.clear()
-    // And sessionStorage: the old-format draft and the tabs.
     sessionStorage.clear()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)
     FakeBroadcastChannel.open = []
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
     FakeXhr.all = []
-    // Reports of use and locking, sent by lock.ts (PRD-27).
     answer('POST /api/activity', { status: 204 })
     answer('POST /api/lock', { status: 204 })
-    // What Agent settings and the sidebar ask for, unless a test says otherwise.
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     answer('GET /api/agent-kinds', { status: 200, body: KINDS })
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
-    // What This device, where Settings opens, asks for.
     answer('GET /api/devices', { status: 200, body: { devices: [] } })
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
     answer('GET /api/launches', { status: 200, body: { owners: [] } })
     answer('GET /api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
-    // No other machines (PRD-33), unless a test adds some.
     answer('GET /api/machines', { status: 200, body: { machines: [], configHosts: [] } })
-    // This machine's Hub, read with the machines (PRD-33).
     answer('GET /api/hub', { status: 200, body: { api: 1, version: '0.8.0', pid: 1 } })
-    // The Hub's command list, read once signed in (PRD-21).
     answer('GET /api/commands', { status: 200, body: { commands: [COMPACT] } })
   })
 
@@ -775,7 +672,6 @@ export function useFakeCore() {
     wrapper?.unmount()
     clearTimers()
     resetSessions()
-    // One list for the page: a test that read it must not hand it to the next.
     resetTransfers()
     resetDrafts()
     resetEdits()

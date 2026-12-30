@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// A small Copy button: says Copied, or Couldn't copy when the clipboard refuses, then Copy (or its
-// own words) again.
 import { computed } from 'vue'
 import { texts } from '../../texts'
 import { useCopy } from '../../useCopy'
@@ -9,7 +7,6 @@ import Icon from './Icon.vue'
 const props = defineProps<{
   text: string
   label: string
-  /** The words on it instead of Copy. */
   caption?: string
 }>()
 const { state, copy } = useCopy()

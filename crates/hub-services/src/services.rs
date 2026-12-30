@@ -20,7 +20,6 @@ use crate::settings::Known;
 use crate::sign_in::Attempt;
 use crate::store::{self, SignIn};
 
-/// The services and the sign-ins to them. Its clones share one state.
 #[derive(Clone)]
 pub struct Services(pub(crate) Arc<Inner>);
 
@@ -30,28 +29,19 @@ pub(crate) struct Inner {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) log: Log,
     pub(crate) limits: Limits,
-    /// Weak: the bus must not outlive the server for this.
     pub(crate) bus: Weak<Bus>,
     pub(crate) runtime: Handle,
     pub(crate) exchanges: watch::Sender<Exchanges>,
-    /// See [`Services::changed`].
     pub(crate) changes: watch::Sender<u64>,
 }
 
-/// One service and what the Hub knows of it.
 pub(crate) struct Slot {
     pub(crate) service: Service,
-    /// The user's last press of the button that signs in.
     pub(crate) attempt: Mutex<Attempt>,
-    /// Held while tokens are asked for and kept, and while they are given up: one at a time.
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
-    /// Its sign-in is changed only by [`Services::change`].
     pub(crate) known: Mutex<Known>,
-    /// The last number given; see [`Slot::next_number`].
     numbers: AtomicU64,
-    /// How many requests to sign out are under way: nothing new is done with the sign-in then.
     pub(crate) leaving: AtomicUsize,
-    /// What the service last said of signing in.
     pub(crate) metadata: Mutex<Option<Metadata>>,
     pub(crate) connection: tokio::sync::Mutex<Option<Connection>>,
     pub(crate) renewals: Mutex<Renewals>,
@@ -78,8 +68,6 @@ impl Slot {
         }
     }
 
-    /// Another each time in this run of the Hub: for sign-ins, connections and requests. The one kept
-    /// from an earlier run has 0.
     pub(crate) fn next_number(&self) -> u64 {
         self.numbers.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -116,10 +104,6 @@ impl Services {
         self.0.slots.iter().find(|s| s.service.id == id).cloned()
     }
 
-    /// Changes the sign-in to a service to what `change` makes of it, in the database first; it may
-    /// change other tables too. What the user allowed for whole sessions was for the account signed
-    /// in then: with another sign-in, or none, that is over. Tells the browsers when something they
-    /// show is another.
     pub(crate) async fn change(
         &self,
         slot: &Arc<Slot>,
@@ -156,7 +140,6 @@ impl Services {
                 if is_another {
                     known.allowed.clear();
                 }
-                // Under the lock: whoever sees the change finds it counted.
                 if counts {
                     services.note_change();
                 }
@@ -169,13 +152,11 @@ impl Services {
         changed.await
     }
 
-    /// Logs why the database did not do what it was asked, and returns the 500 to send.
     pub(crate) fn internal(&self, err: String) -> ApiError {
         internal(&self.0.log, "services", err)
     }
 }
 
-/// `sign_in` with only what the browsers show of it, or would have to ask again for.
 fn shown(sign_in: SignIn) -> SignIn {
     SignIn {
         client_id: String::new(),
@@ -188,7 +169,6 @@ fn shown(sign_in: SignIn) -> SignIn {
     }
 }
 
-/// While it is there, the user is signing out of the service.
 pub(crate) struct Leaving(Arc<Slot>);
 
 impl Leaving {

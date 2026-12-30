@@ -24,7 +24,6 @@ fn cursor(id: &str, run: &str, seq: u64) -> Cursor {
     }
 }
 
-/// `n` events of `id` (seq 1 to `n`) in run `run`.
 fn buffers_with(id: &str, run: &str, n: u64) -> Buffers {
     let mut b = Buffers::new(16);
     b.hello(id, run);
@@ -47,13 +46,10 @@ fn each_machine_keeps_its_last_ten_thousand() {
     assert_eq!(m1.buffer.len(), BUFFER);
     assert_eq!(m1.buffer.front().unwrap().seq, 2);
     assert_eq!(m1.buffer.back().unwrap().seq, BUFFER as u64 + 1);
-    // The other machine's are not pushed out.
     assert_eq!(b.kept["m2"].buffer.len(), 1);
-    // A cursor before the oldest kept: read it again.
     let s = b.subscribe(&[cursor("m1", "R1", 0), cursor("m2", "R2", 0)]);
     assert_eq!(s.resync, ["m1"]);
     assert_eq!(backlog_seqs(&s), [1]);
-    // Right at the oldest kept: all of them.
     let s = b.subscribe(&[cursor("m1", "R1", 1)]);
     assert_eq!(s.backlog.len(), BUFFER);
 }
@@ -68,7 +64,6 @@ fn a_cursor_of_the_same_run_gets_what_came_after_it() {
         s.runs,
         BTreeMap::from([("m1".to_string(), "R1".to_string())])
     );
-    // Up to date: nothing to give, nothing to read again.
     let s = b.subscribe(&[cursor("m1", "R1", 5)]);
     assert!(s.backlog.is_empty() && s.resync.is_empty());
 }
@@ -91,9 +86,7 @@ fn a_paused_machine_is_neither_listed_nor_read_again() {
     b.pause("m1");
     let s = b.subscribe(&[]);
     assert!(s.runs.is_empty() && s.resync.is_empty() && s.backlog.is_empty());
-    // Its events wait for its next connection, from where it was.
     assert_eq!(b.cursor("m1"), (5, Some("R1".to_string())));
-    // The same run again keeps them; another drops them.
     assert!(!b.hello("m1", "R1"));
     assert_eq!(b.kept["m1"].buffer.len(), 5);
     assert!(b.hello("m1", "R2"));
@@ -109,7 +102,6 @@ fn resync_drops_the_kept_events_and_counts_from_its_seq() {
     b.resync("m1", 40);
     assert!(b.kept["m1"].buffer.is_empty());
     assert_eq!(b.cursor("m1"), (40, Some("R1".to_string())));
-    // A browser at 40 of this run has everything; one at 5 must read it again.
     assert!(b.subscribe(&[cursor("m1", "R1", 40)]).resync.is_empty());
     assert_eq!(b.subscribe(&[cursor("m1", "R1", 5)]).resync, ["m1"]);
 }
@@ -153,7 +145,6 @@ fn the_viewers_message() {
     );
 }
 
-/// Whether each of `seqs` is a new notice for `cut`.
 fn new_ones(cut: &Cut, seqs: &[u64]) -> Vec<bool> {
     seqs.iter().map(|&seq| cut.is_new(seq)).collect()
 }
@@ -164,7 +155,6 @@ fn the_notices_up_to_the_first_hello_are_not_new() {
     assert!(!cut.is_new(1), "before any hello");
     cut.hello("R1", Some(10));
     assert_eq!(new_ones(&cut, &[8, 10, 11]), [false, false, true]);
-    // Opened again in the same run: it goes on from there, replayed ones too.
     cut.hello("R1", Some(15));
     assert_eq!(new_ones(&cut, &[12, 13, 16]), [true, true, true]);
 }
@@ -173,16 +163,13 @@ fn the_notices_up_to_the_first_hello_are_not_new() {
 fn a_remote_that_started_over_moves_the_cut() {
     let mut cut = Cut::default();
     cut.hello("R1", Some(10));
-    // `resync` after a new run's hello.
     cut.hello("R2", Some(3));
     cut.resync();
     assert_eq!(new_ones(&cut, &[2, 4]), [false, true]);
-    // `resync` in the same run: to that socket's hello too.
     cut.hello("R2", Some(9));
     assert_eq!(new_ones(&cut, &[8]), [true]);
     cut.resync();
     assert_eq!(new_ones(&cut, &[8, 9, 10]), [false, false, true]);
-    // Another run without `resync`.
     cut.hello("R3", Some(5));
     assert_eq!(new_ones(&cut, &[5, 6]), [false, true]);
 }
@@ -191,7 +178,6 @@ fn a_remote_that_started_over_moves_the_cut() {
 fn each_connected_period_has_its_own_cut() {
     let mut cut = Cut::default();
     cut.hello("R1", Some(10));
-    // Offline: the relay task and its cut end; the next connection starts a new one.
     drop(cut);
     let mut cut = Cut::default();
     cut.hello("R1", Some(20));
@@ -288,7 +274,6 @@ async fn only_a_notice_of_this_hubs_session_is_taken() {
     for event in [
         from("m1", "S", json!("self")),
         from("m1", "S", json!(sha256_hex("another"))),
-        // The launch itself is no owner.
         from("m1", "S", json!("ours")),
         from("m1", "S", Value::Null),
         from("m2", "S", json!(ours)),
@@ -298,8 +283,6 @@ async fn only_a_notice_of_this_hubs_session_is_taken() {
         assert_eq!(taken, Ok(None), "{event:?}");
     }
 }
-
-// ---- when a remote core that stopped answering is checked ----
 
 #[test]
 fn failed_opens_are_checked_once_they_went_on_for_down_for() {
@@ -318,7 +301,6 @@ fn an_open_socket_starts_the_outage_over() {
     let mut outage = Outage::default();
     assert!(!outage.failed(start));
     outage.clear();
-    // Counted from the first failure after it, not the one before.
     assert!(!outage.failed(start + DOWN_FOR));
     assert!(!outage.failed(start + DOWN_FOR + Duration::from_secs(7)));
     assert!(outage.failed(start + DOWN_FOR * 2));

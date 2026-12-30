@@ -1,5 +1,3 @@
-// The group of windows closed last comes back (PRD-42 I10): which one, where its main window starts,
-// and which of its detached windows open again.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WindowRecord } from '../src/windows/records'
 import type { Layout, Tab } from '../src/workspace/tabs'
@@ -32,7 +30,7 @@ useFakeCore()
 
 beforeEach(() => {
   fakeWindows()
-  // This window's screen; jsdom's has no size.
+  // jsdom's screen has no size.
   screenIs({ availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040 })
 })
 afterEach(() => {
@@ -56,7 +54,6 @@ const layoutOf = (...tabs: Tab[]): Layout => ({
   current: 'a1',
 })
 const keyOf = (id: string, group = G) => `alweice-hub-win.${group}.${id}`
-/** What window `id` left behind. */
 function put(id: string, tabs: Tab[], more: Partial<WindowRecord> = {}, group = G): void {
   const record = { v: 1, layout: layoutOf(...tabs), bounds: null, at: 1, ...more }
   shared.setItem(keyOf(id, group), JSON.stringify(record))
@@ -105,7 +102,6 @@ describe('the main window that comes back (V2)', () => {
     expect(two.layout.value).toEqual(layout)
     expect(pathOf(two)).toBe('/sessions/S1')
     expect(groups()).toEqual(new Set([self.split('.')[0]]))
-    // From then on as any other: loaded again, it goes by what it kept itself.
     const again = await two.reload()
     expect(again.self).toBe(self)
     expect(again.layout.value).toEqual(layout)
@@ -141,7 +137,6 @@ it('forgets the other groups, but not one with a window that answers (V4)', asyn
   put(ID, [S3], {}, H)
   put('main', [S2], { left: 100 }, third)
   shared.setItem(keyOf(OTHER, third), 'not a record')
-  // Its main window crashed, and it is not told yet.
   await openWindow({ name: `alweice.${H}.${ID}`, path: '/sessions/S3' })
   await openWindow()
   await wait(200)
@@ -232,11 +227,9 @@ it('phones and tablets have none of this (V16)', async () => {
   expect(w.ctx.open).not.toHaveBeenCalled()
 })
 
-/** The detached windows `w` opened, by their ids. */
 const opened = (w: Win) => w.ctx.open.mock.calls.map(([, name]) => (name as string).split('.')[2])
 const main = (more: Opening = {}) => openWindow({ name: `alweice.${G}.main`, ...more })
 const lock = (w: Win, locked: boolean) => w.go(() => (w.lockState.locked = locked))
-/** As long as the windows have to answer. */
 const ASKED = 1000
 
 describe('the detached windows open again', () => {
@@ -252,7 +245,6 @@ describe('the detached windows open again', () => {
     await wait(1)
     expect(opened(w)).toEqual([ID])
     expect(blanks[0]!.location.replace).toHaveBeenCalledExactlyOnceWith('/')
-    // It has its tabs from its record.
     expect(tabsKept(ID)).toEqual([S2])
     await lock(w, true)
     await lock(w, false)
@@ -328,7 +320,6 @@ describe('the detached windows open again', () => {
     await wait(ASKED)
     await w.fire('pagehide')
     await one.close()
-    // No longer: a page kept that way does nothing meanwhile, and this one does.
     await wait(2000)
     await w.fire('pageshow', { persisted: true })
     await wait(ASKED)
@@ -359,7 +350,6 @@ describe('where they open (V11)', () => {
     await wait(ASKED)
     return w.ctx.open.mock.calls[0]![2] as string
   }
-  /** The browser's answer about the other screens, and what it says there are. */
   function screensAre(state: string, ...screens: object[]) {
     const details = vi.fn(async () => ({ screens }))
     vi.stubGlobal('getScreenDetails', details)
@@ -413,7 +403,6 @@ it.each([
 
 describe('the browser blocks them (V12)', () => {
   const bounds = { x: 5000, y: 200, width: 900, height: 600 }
-  /** Loads the page again; the browser blocks all windows but `allowed`. */
   async function load(w: Win, ...allowed: string[]): Promise<Win> {
     const real = w.ctx.open.getMockImplementation() as (...args: unknown[]) => unknown
     w.ctx.open.mockImplementation((url: string, name: string) =>
@@ -555,7 +544,6 @@ describe("the address's file (V22, V23)", () => {
     expect(w.shown).toEqual(['S1', PATH])
     expect(tabsKept(ID)).toEqual([S2])
     const here = w.run(() => w.openEdit('local', PATH))
-    // Read from the database first, then the other windows are asked.
     await settled(0)
     await settled(300)
     expect(here.text()).toBe('abWORDS')
@@ -568,7 +556,6 @@ describe("the address's file (V22, V23)", () => {
     answer('POST /api/files/link/resolve', reply)
     put(ID, [S2])
     const w = await main({ path: '/files/c1' })
-    // Asked from the moment it is known who this window is, 200 ms after it was loaded.
     await wait(ms + ASKED - 1)
     expect(opened(w)).toEqual([])
     await wait(1)

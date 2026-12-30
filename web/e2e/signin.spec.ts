@@ -26,18 +26,15 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   await expect(page).toHaveURL(/\/login$/)
   await expect(page).toHaveTitle('Alweice Hub')
   await signIn(page)
-  // PRD-07: signing in lands on the conversations, no longer the agent page.
   await expect(page).toHaveURL(/\/$/)
 
   await page.reload()
   await expect(sidebarOf(page)).toBeVisible()
 
-  // Close the browser context and open a new one with the same stored cookies.
   const storage = await context.storageState()
   await context.close()
   const reopened = await browser.newContext({ storageState: storage })
   const again = await reopened.newPage()
-  // Still signed in after the browser restart.
   await again.goto('/')
   await expect(sidebarOf(again)).toBeVisible()
 

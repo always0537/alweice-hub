@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The file lists as tabs on a narrow screen (PRD-43), where one shows at a time: the tabs scroll
-// sideways, with the mouse wheel too; Transfers and New panel stay beside them. There with the main
-// list alone too, as those two have no other place there. Closing a list is on its own top, not
-// here, where it would be pressed by mistake.
 import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { activePane, scrollToShow, showTab } from '../../files/extraPanes'
 import { paneNames } from '../../files/paneNames'
@@ -27,14 +23,12 @@ function keepInView() {
   const tab = tabOf(activePane.value)
   if (tab && stripEl.value) scrollToShow(tab, stripEl.value)
 }
-// Its width too: it follows the screen's.
 const resizes = new ResizeObserver(keepInView)
 onMounted(() => {
   keepInView()
   if (stripEl.value) resizes.observe(stripEl.value)
 })
 onBeforeUnmount(() => resizes.disconnect())
-// The names too: a list moved to another folder has a wider or narrower tab.
 watch(() => [activePane.value, ...tabs.value.map((t) => t.name)].join('\u0000'), keepInView, {
   flush: 'post',
 })

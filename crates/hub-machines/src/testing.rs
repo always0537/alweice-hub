@@ -1,5 +1,3 @@
-//! What the tests of this crate and of those that use it share.
-
 pub mod push;
 pub mod remote;
 pub mod rig;
@@ -17,13 +15,11 @@ use crate::Deps;
 pub use rig::MachinesCore;
 pub use updater::FakeUpdater;
 
-/// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
     [hub_base::store::MIGRATIONS, crate::MIGRATIONS].concat()
 }
 
 impl Deps {
-    /// With the rules of this part's paths only, a new [`FakeUpdater`] and no browser.
     pub fn for_test(_env: &PartEnv) -> Deps {
         Deps {
             rules: PathRules::new(crate::rules()),

@@ -1,5 +1,3 @@
-// The files panel (PRD-37 C5): the machine list, the root and how it changes, Places, the tree
-// and its keys, downloads, what a machine's state shows instead, and errors.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { iconPaths } from '../src/components/ui/icons'
@@ -50,7 +48,6 @@ const WATCH = 'POST /api/files/watch'
 const REMOTE_STAT = 'POST /api/machines/m1/api/files/stat'
 const LINK = 'POST /api/files/link'
 
-/** The first piece of the text file `path`, which its tab reads once it shows (PRD37-S7). */
 function servedFile(path: string) {
   answer(`GET /api/files/content?path=${encodeURIComponent(path)}&offset=0`, {
     status: 200,
@@ -81,7 +78,6 @@ const page = (
   },
 })
 const stat = (...items: unknown[]) => ({ status: 200, body: { items } })
-/** The first stat of the watch once folder `path` is read: unchanged since. */
 const start = (path: string, mtime = 1) => stat({ path, kind: 'dir', mtime })
 const watching = (...paths: string[]) => ({
   status: 200,
@@ -129,7 +125,6 @@ function signedInWith(
   answer(STAT, start('/w/p'))
 }
 
-/** Machine m1 as `over` says, holding conversation S9 in `/r/x`. */
 function remote(over: Partial<MachineView> = {}, extra: Record<string, unknown> = {}) {
   signedInWith([S1], [{ ...m1, ...over }], extra)
   answer('GET /api/machines/m1/api/sessions', {
@@ -142,7 +137,6 @@ function remote(over: Partial<MachineView> = {}, extra: Record<string, unknown> 
   answer(REMOTE_STAT, start('/r/x'))
 }
 
-/** The event socket open, as the core says hello. */
 async function hello(machines: Record<string, string> = { m1: 'Ra' }) {
   lastSocket().serverOpen()
   lastSocket().serverSend({
@@ -171,7 +165,6 @@ const rows = () => wrapper.findAll('[data-test=tree-row]')
 const names = () => rows().map((r) => r.get('[data-test=tree-name]').text())
 const rowOf = (path: string) =>
   wrapper.get(`[data-test=tree-row][data-path="${path.replace(/\\/g, '\\\\')}"]`)
-/** The item `label` of row `path`'s menu, opened with its "⋯" button (PRD-38 decision 30). */
 async function menuItemOf(path: string, label: string) {
   await rowOf(path).get('[data-test=tree-menu]').trigger('click')
   await settle()
@@ -308,7 +301,6 @@ describe('the tree (V12, V16, V18)', () => {
     expect(readme.attributes()).toHaveProperty('download')
     const docs = await menuItemOf('/w/p/docs', 'Download as zip')
     expect(docs.attributes('href')).toBe(downloadUrl('local', '/w/p/docs'))
-    // In the row's menu, not in the row's button.
     expect(rowOf('/w/p/docs').get('[data-test=tree-item]').find('a').exists()).toBe(false)
   })
 
@@ -425,7 +417,6 @@ describe('changing the root (V13)', () => {
     await settle()
     expect(where()).toEqual({ machine: 'local', root: '/w', expanded: ['/w/q'] })
 
-    // Enter is the only way to go, so a phone's keyboard says it goes.
     expect(pathField().attributes('enterkeyhint')).toBe('go')
     expect(byTest('panel-go').exists()).toBe(false)
     await typePath('/w/q')
@@ -531,7 +522,6 @@ describe('typing a file (V14)', () => {
     signedInWith([S])
     answer(LIST('/home/u'), page('/home/u', [dir('p')], { parent: '/home' }))
     answer(LIST('/home/u/p'), page('/home/u/p', [file('a.md')], { parent: '/home/u', mtime: 3 }))
-    // The watch's first stat, again once the folder opened is read, then the path typed.
     answer(
       STAT,
       start('/home/u'),
@@ -732,7 +722,6 @@ describe('Places (V17)', () => {
         ...Array.from({ length: 10 }, (_, i) => ({ path: `/w/x${i}`, used: 0 })),
       ),
     )
-    // The watch's first stat, the home folder, then the watch again.
     answer(STAT, start('/home/u'), stat({ path: '/home/u', kind: 'dir', mtime: 1 }), start('/home/u'))
     answer(LIST('/w/a'), page('/w/a', [], { parent: '/w' }))
     await openPanel()
@@ -1193,7 +1182,6 @@ describe('offline (V23, V26)', () => {
     expect(where()).toEqual({ machine: 'm1', root: '/r/x', expanded: ['/r/x/d'] })
     expect((tree().element as HTMLElement).scrollTop).toBe(40)
 
-    // Another machine can be picked while one is offline.
     await machineState('offline')
     await wrapper.get('[data-test=panel-machine] button').trigger('click')
     await wrapper.findAll('[data-test=panel-machine] li[role=option]')[0]!.trigger('mousedown')

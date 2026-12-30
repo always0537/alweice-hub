@@ -1,6 +1,5 @@
 use super::*;
 
-/// What the release build goes by.
 #[test]
 fn only_https_is_allowed() {
     assert!(allowed("https://a.example/b?c=d", false));

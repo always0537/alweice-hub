@@ -1,9 +1,3 @@
-//! The data link of each remote machine (PRD-39, ADR-39-1): a second ssh forward, opened and
-//! closed with the connection, which the file transfers go through. The container test needs
-//! `HUB_TEST_SSHD_IMAGE` and a Linux `alweice-hub` for the container (`Sshd::linux_exe`), so
-//! it runs on Linux only; the client's requests are also tried against a fake remote, which
-//! runs everywhere.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -17,7 +11,6 @@ use common::remote::{Answer, FakeRemote, fake_remote};
 use hub_machines::machines::{MachineState, Reason};
 use serde_json::json;
 
-/// How many `cat` `keyuser` runs: each forward's remote command waits in one.
 fn remote_cats(r: &common::machines::Rig) -> usize {
     r.sh("pgrep -u keyuser -x cat | wc -l")
         .trim()
@@ -25,9 +18,7 @@ fn remote_cats(r: &common::machines::Rig) -> usize {
         .unwrap()
 }
 
-/// Waits until both forwards' remote commands run. ssh listens on the local end before the
-/// remote command has started, and the data link is the last step before the machine is
-/// connected, so its `cat` may come a moment after.
+/// ssh listens on the local end before the remote command has started.
 fn until_two_cats(r: &common::machines::Rig) {
     eventually(Duration::from_secs(10), "two remote cats", || {
         remote_cats(r) == 2
@@ -58,13 +49,10 @@ fn the_data_link_opens_and_closes_with_the_connection() {
     });
 }
 
-// ---- the client's requests, to a fake remote ----
 const HASH: &str = "/api/files/transfer/hash";
 
 const WRITE: &str = "/api/files/transfer/write";
 
-/// A fake remote whose transfer routes answer `first` to their first request and 200 after;
-/// every other route (the relay's events) answers 200, so nothing else reads the token again.
 fn answering(c: &TestCore, first: u16) -> FakeRemote {
     fake_remote(
         c,
@@ -146,7 +134,6 @@ fn a_token_that_cannot_be_read_again_takes_the_machine_offline() {
     );
 }
 
-/// 200 KiB of text: the fake remote keeps bodies as text.
 fn content() -> Vec<u8> {
     (0..200 * 1024).map(|i| b'a' + (i % 26) as u8).collect()
 }

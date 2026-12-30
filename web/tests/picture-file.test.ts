@@ -1,5 +1,3 @@
-// Which pictures are sent as they are and which are drawn again, and how large (PRD-51 V3). Really
-// opening and drawing one is a browser's: e2e/send-pictures.spec.ts.
 import { describe, expect, it } from 'vitest'
 import { formatOf, hasExif, MAX_BYTES, redrawSize, type PictureFormat } from '../src/pictureFile'
 
@@ -39,9 +37,7 @@ describe('Exif data of a JPEG', () => {
   })
   it('is not anything that only looks like it', () => {
     expect(found(APP0 + PICTURE)).toBe(false)
-    // XMP is in the same kind of segment.
     expect(found(`\xff\xe1\0\x0ahttp://n${PICTURE}`)).toBe(false)
-    // Within the picture, or within another segment.
     expect(found(PICTURE + EXIF)).toBe(false)
     expect(found(`\xff\xfe\0\x0e${EXIF}${PICTURE}`)).toBe(false)
     expect(found('')).toBe(false)
@@ -57,7 +53,6 @@ describe('the size to draw again at', () => {
   })
   it('has its longest side cut to 2000', () => {
     expect(size(4000, 1000)).toEqual({ width: 2000, height: 500 })
-    // A photo held upright, as it is seen.
     expect(size(3024, 4032, { format: 'jpeg' })).toEqual({ width: 1500, height: 2000 })
     expect(size(2001, 10)).toEqual({ width: 2000, height: 10 })
     expect(size(9000, 1)).toEqual({ width: 2000, height: 1 })

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// What one agent has of a variable: the shared value, one of its own, or none.
 import { computed, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { waitingButton } from '../../pluginView'
@@ -36,7 +35,6 @@ const {
 const removeText = computed(() =>
   variable.shared ? texts.useSharedVariable : texts.deleteVariable,
 )
-// What was asked is not so any more: someone else deleted the value, or there is a shared one now.
 watch(
   () => isOwn.value && !variable.shared,
   (canAsk) => {
@@ -77,7 +75,6 @@ watch(
         >
           {{ showText }}
         </Btn>
-        <!-- One button for both words: it still has the focus once the agent has a value. -->
         <Btn
           size="sm"
           variant="quiet"

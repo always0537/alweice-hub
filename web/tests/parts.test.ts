@@ -1,5 +1,3 @@
-// The layout of the split main area (PRD-42): where the parts are, and what splitting, taking a
-// tab out, moving a divider and reading a layout back give.
 import { describe, expect, it } from 'vitest'
 import {
   type Box,
@@ -24,7 +22,6 @@ import type { Tab } from '../src/workspace/tabs'
 
 const tab = (id: string): Tab => ({ kind: 'session', machine: 'local', id })
 const key = (id: string) => tabKey(tab(id))
-/** A part with tabs named after it, the first one current. */
 const part = (id: string, ...tabs: string[]): PartBox => {
   const names = tabs.length > 0 ? tabs : [`${id}-1`]
   return { kind: 'part', id, tabs: names.map(tab), active: key(names[0]!) }
@@ -39,7 +36,6 @@ const row = (sizes: number[], ...items: Box[]) => split('row', sizes, ...items)
 const column = (sizes: number[], ...items: Box[]) => split('column', sizes, ...items)
 const last = (left: string[]) => left.at(-1)!
 
-/** The parts' rectangles as `[x, y, width, height]`, rounded to a thousandth of a px. */
 function rects(box: Box, width: number, height = 600) {
   const round = (n: number) => Math.round(n * 1000) / 1000
   const { parts } = rectsOf(box, { width, height })
@@ -65,7 +61,6 @@ describe('where the parts are', () => {
     expect(widths(row([0.9, 0.1], part('a1'), part('a2')), 1000)).toEqual([680, 320])
     const three = row([0.8, 0.1, 0.1], part('a1'), part('a2'), part('a3'))
     expect(widths(three, 1200)).toEqual([560, 320, 320])
-    // Raising the third takes the second below its smallest too.
     const chain = row([0.6, 0.3, 0.1], part('a1'), part('a2'), part('a3'))
     expect(widths(chain, 1100)).toEqual([460, 320, 320])
   })
@@ -216,7 +211,6 @@ describe('reading a layout back', () => {
     }),
     current: 'a12',
   })
-  /** `good()` as it is stored, changed by `change`. */
   function stored(change: (l: any) => void = () => {}): unknown {
     const l = JSON.parse(JSON.stringify(good()))
     change(l)

@@ -1,4 +1,3 @@
-// Paths on a machine (PRD-37): one key for every spelling, joining, the folder above, the name.
 import { describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import { baseName, joinPath, parentOf, pathKey } from '../src/files/path'

@@ -1,7 +1,3 @@
-//! Web Push seen from outside: a fake push service on 127.0.0.1 (test builds take `http://`
-//! there) and browsers that turn notifications on ([`TestBrowser`], which decrypts what the core
-//! sends).
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,17 +14,13 @@ use sha2::{Digest, Sha256};
 
 use crate::push::testing::TestBrowser;
 
-/// How long a test waits for the push service to get a request.
 pub const WAIT: Duration = Duration::from_secs(20);
 
-/// A request a fake push service got.
 #[derive(Debug)]
 pub struct Got {
-    /// The last part of the endpoint's path: which subscription it was for.
     pub name: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// When it came in; its answer goes out no sooner than its delay after that.
     pub at: Instant,
 }
 
@@ -40,23 +32,18 @@ impl Got {
             .map(|(_, v)| v.as_str())
     }
 
-    /// The payload, decrypted by `browser`, as JSON.
     pub fn payload(&self, browser: &TestBrowser) -> Value {
         let plain = browser.decrypt(&self.body).unwrap();
         serde_json::from_slice(&plain).unwrap()
     }
 }
 
-/// How a fake push service answers one subscription: this status, after this long.
 #[derive(Debug, Clone, Copy)]
 pub struct Answer {
     pub status: u16,
     pub delay: Duration,
 }
 
-/// A push service on 127.0.0.1. Every endpoint `…/push/<name>` is a subscription; each gets
-/// `201` at once unless [`PushService::answer`] said otherwise. Each connection is served on
-/// its own thread, so a slow answer holds up no other.
 pub struct PushService {
     pub base: String,
     pub got: Receiver<Got>,
@@ -84,7 +71,6 @@ impl PushService {
         format!("{}/push/{name}", self.base)
     }
 
-    /// Answers `name`'s requests with `status` after `delay`.
     pub fn answer(&self, name: &str, status: u16, delay: Duration) {
         self.answers
             .lock()
@@ -92,7 +78,6 @@ impl PushService {
             .insert(name.to_string(), Answer { status, delay });
     }
 
-    /// The next request that came in; fails the test when none comes.
     pub fn next(&self) -> Got {
         self.got.recv_timeout(WAIT).expect("no push came")
     }
@@ -150,7 +135,6 @@ pub fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Mutex<HashMap<
     let _ = (&stream).write_all(response.as_bytes());
 }
 
-/// A request with the cookie (and the JSON content type for anything but GET).
 pub fn with_cookie(c: &Client, method: &str, path: &str, cookie: &str, body: Option<&str>) -> Resp {
     let mut headers = vec![("Cookie", cookie)];
     if method != "GET" {
@@ -159,8 +143,6 @@ pub fn with_cookie(c: &Client, method: &str, path: &str, cookie: &str, body: Opt
     c.req(method, path, &headers, body)
 }
 
-/// What `PushSubscription.toJSON()` gives for `endpoint` and `browser`'s keys, with `test`
-/// when given.
 pub fn sub_body(endpoint: &str, browser: &TestBrowser, test: Option<bool>) -> Value {
     let mut body = json!({
         "endpoint": endpoint,
@@ -172,7 +154,6 @@ pub fn sub_body(endpoint: &str, browser: &TestBrowser, test: Option<bool>) -> Va
     body
 }
 
-/// `PUT /api/push/subscription` with the cookie and this body.
 pub fn subscribe(c: &Client, cookie: &str, body: &Value) -> Resp {
     with_cookie(
         c,
@@ -183,7 +164,6 @@ pub fn subscribe(c: &Client, cookie: &str, body: &Value) -> Resp {
     )
 }
 
-/// Signs a browser in and turns its notifications on, at the push service's `name`.
 pub fn turned_on(c: &Client, service: &PushService, name: &str) -> (String, TestBrowser) {
     let cookie = sign_in(c);
     let browser = TestBrowser::new();
@@ -196,12 +176,10 @@ pub fn turned_on(c: &Client, service: &PushService, name: &str) -> (String, Test
     (cookie, browser)
 }
 
-/// The `Topic` of session `id`'s pushes.
 pub fn topic(id: &str) -> String {
     URL_SAFE_NO_PAD.encode(&Sha256::digest(id.as_bytes())[..24])
 }
 
-/// What `got` says, decrypted by `browser`: its `kind` and `session`.
 pub fn kind_and_session(got: &Got, browser: &TestBrowser) -> (String, String) {
     let payload = got.payload(browser);
     (

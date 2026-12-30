@@ -1,5 +1,3 @@
-// System prompt of Settings (PRD-65), in the whole app. How it reads, saves and copies without the
-// page is in prompts.test.ts; where it scrolls to on a real screen is in e2e/system-prompt.spec.ts.
 import { undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
@@ -50,7 +48,6 @@ const AGENTS: FakeAgent[] = [
   { id: 'A3', name: 'codex', content: null },
 ]
 
-/** Signed in with `machines`, and the page shown. */
 async function start(agents: FakeAgent[] = AGENTS, machines: MachineView[] = []) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/machines', ok({ machines, configHosts: [] }))
@@ -87,7 +84,6 @@ const goTo = async (name: string) => {
   await arrive()
 }
 const selected = () => wrapper.get('[data-test=prompt-tab][aria-selected=true]').text()
-/** The names of the agents with something not saved. */
 const unsaved = () =>
   tabs()
     .filter((tab) => tab.find('[data-test=prompt-dirty]').exists())
@@ -481,7 +477,6 @@ describe('a new content that comes by itself (V35)', () => {
   const lines = (n: number, word = 'line') =>
     Array.from({ length: n }, (_, i) => `${word} ${i + 1}\n`).join('')
 
-  /** Scrolls down by `y`; what is at the top then, by the heights CodeMirror guesses. */
   function scrollTo(view: EditorView, y: number) {
     topOf(view)
     view.scrollDOM.scrollTop = y
@@ -533,7 +528,6 @@ describe('a new content that comes by itself (V35)', () => {
 })
 
 describe('a place in the text', () => {
-  // A heading, a paragraph of one long line, and a code block of four, with empty lines between.
   const lines = ['# T', '', 'long', '', '```', 'a', 'b', '```', '']
   const boxes = [
     { line: 1, top: 12, bottom: 40 },
@@ -543,11 +537,9 @@ describe('a place in the text', () => {
   it.each([
     [0, null],
     [60, { line: 2, offset: 10 }],
-    // Far into the paragraph it is still that, and not the empty line after it.
     [240, { line: 2, offset: 190 }],
     [262 + 60, { line: 6, offset: 10 }],
     [361, { line: 7, offset: 24 }],
-    // Between two blocks: a little above the next one.
     [255, { line: 4, offset: -7 }],
   ])('scrolled to %i is %j, and back', (top, place) => {
     expect(placeAt(boxes, top, lines)).toEqual(place)
@@ -569,7 +561,6 @@ describe('a place in the text', () => {
   it('a line lower here than it was scrolled past still shows its end', () => {
     expect(scrollTopOf(boxes, { line: 2, offset: 900 }, lines)).toBe(50 + 200 - 24)
     expect(offsetIn(30, 20)).toBe(0)
-    // The empty line after a block: the end of the block.
     expect(scrollTopOf(boxes, { line: 3, offset: 0 }, lines)).toBe(50 + 200 - 24)
     expect(scrollTopOf(boxes, { line: 9, offset: 0 }, lines)).toBe('end')
   })

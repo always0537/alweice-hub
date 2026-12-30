@@ -1,6 +1,3 @@
-//! What git says about each session's working folder: which repo, the main checkout or a
-//! worktree, the folder under its root, the branch (or the commit when detached).
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -23,104 +20,66 @@ pub mod testing;
 
 use probe::{Probe, dot_git_above, read_head};
 
-/// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[Migration {
     number: 7,
     sql: include_str!("../migrations/0007_folders.sql"),
 }];
 
-/// The rules of this part's paths: it serves none.
 pub fn rules() -> Vec<PathRule> {
     Vec::new()
 }
 
-/// How often the folders are looked at.
 pub const POLL_EVERY: Duration = Duration::from_secs(2);
 
-/// After git could not be read, how many rounds pass before it is asked again.
 const UNREADABLE_ROUNDS: u32 = 15;
 
-/// How many git probes may run at once.
 const PROBES_AT_ONCE: usize = 4;
 
-/// While a usable-looking `.git` sits inside a folder's work tree and git did not use it, git
-/// is asked again every round for this many rounds (one caught half made by `git init`
-/// becomes a repo of its own a moment later), then every [`UNREADABLE_ROUNDS`] (a broken one
-/// may never).
+/// git passes over a `.git` that `git init` is still writing, and over a broken one, which may
+/// never become a repo.
 const UNUSED_GIT_ROUNDS: u32 = 5;
 
-/// A working folder as the sessions show it. JSON:
-/// `{"key":"d:\\work\\wt","kind":"worktree","repo":{"key":"d:\\work\\repo\\.git","name":"repo",
-/// "root":"D:\\work\\repo"},"subpath":null,"branch":"feat","head":null,"gitError":null,
-/// "missing":false}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderView {
-    /// `dir_key` of the working folder.
     pub key: String,
-    /// The last kind known.
     pub kind: FolderKind,
-    /// The repo, for `main` and `worktree`.
     pub repo: Option<RepoView>,
-    /// Where the folder is under its work tree's root, `/`-separated (`web`); `None` at the root.
     pub subpath: Option<String>,
-    /// The current branch's short name; `None` when detached.
     pub branch: Option<String>,
-    /// The commit when detached (7 characters or more); `None` otherwise.
     pub head: Option<String>,
-    /// Why git could not be read the last time it was asked; `kind`, `repo`, `subpath`,
-    /// `branch` and `head` are then the last known.
     pub git_error: Option<String>,
-    /// The folder is not a folder now.
     pub missing: bool,
 }
 
-/// What a working folder is. JSON: `"main"`, `"worktree"`, `"plain"`, `"unknown"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FolderKind {
-    /// A repo's main checkout (or a folder under it).
     Main,
-    /// A linked worktree (or a folder under it).
     Worktree,
-    /// Not in any repo.
     Plain,
-    /// Never told apart: not looked at yet, or git could not be read from the start.
     Unknown,
 }
 
-/// The repo a working folder belongs to. JSON: `{"key":"…","name":"repo","root":"…"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepoView {
-    /// `dir_key` of the repo's common git folder: the same for its main checkout and its
-    /// worktrees, different for each submodule.
     pub key: String,
-    /// The folder name of the main checkout (a bare repo's without `.git`).
     pub name: String,
-    /// The main checkout (a bare repo's own folder), normalized.
     pub root: String,
 }
 
-/// The project a working folder belongs to: a repo with all its worktrees, or, outside any repo,
-/// the folder itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
-    /// The same for every folder of the project.
     pub key: String,
     pub name: String,
-    /// The root of the work tree the folder is in, spelled as the folder is; the folder itself
-    /// when it was reached through a link into the work tree. agy then reads only the files of
-    /// that folder and looks at none above it.
+    /// The folder itself when it was reached through a link into the work tree: agy then reads
+    /// only the files of that folder and looks at none above it.
     pub top: PathBuf,
-    /// The same for every folder of the project: a repo's main checkout (a bare repo's own
-    /// folder), or the folder itself.
     pub root: PathBuf,
 }
 
-/// A project that has sessions in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
-    /// As in [`Project`], like `name` and `root`.
     pub key: String,
     pub name: String,
     pub root: PathBuf,
@@ -128,7 +87,6 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// `None` while nobody knows which project the folder belongs to.
     fn of(entry: &Entry) -> Option<Listed> {
         match (&entry.view.repo, entry.view.kind) {
             (_, FolderKind::Unknown) => None,
@@ -154,7 +112,6 @@ impl Listed {
 }
 
 impl Project {
-    /// Blocks when there is a `subpath`: links are looked up on the disk.
     fn in_repo(cwd: &Path, repo: &RepoView, subpath: Option<&str>) -> Project {
         let top = match subpath {
             Some(subpath) => top_above(cwd, subpath).unwrap_or(cwd),
@@ -188,8 +145,6 @@ impl Project {
     }
 }
 
-/// The folder above `cwd` that has it at `subpath`; `None` when a link leads there, also one
-/// called like the folder it leads to.
 fn top_above<'a>(cwd: &'a Path, subpath: &str) -> Option<&'a Path> {
     let below: Vec<&str> = subpath.split('/').collect();
     let top = cwd.ancestors().nth(below.len())?;
@@ -202,9 +157,6 @@ fn top_above<'a>(cwd: &'a Path, subpath: &str) -> Option<&'a Path> {
     (is_cwd(top, cwd) && is_cwd(&real(top)?, &real(cwd)?)).then_some(top)
 }
 
-/// The part of a [`FolderView`] kept in the `folders` table: the last known kind, repo and
-/// branch. Why git could not be read and whether the folder is missing are looked at again
-/// after each start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Known {
     pub kind: FolderKind,
@@ -249,25 +201,19 @@ impl Known {
     }
 }
 
-/// What the last probe left to compare against, and when to ask git again.
 #[derive(Debug, Clone)]
 enum Watch {
-    /// Not asked this run (or the folder came back): ask now.
     New,
     Repo {
         git_dir: PathBuf,
         head_file: Option<Vec<u8>>,
         dot_git: Vec<bool>,
-        /// How many folders from the folder itself lie below the work tree's root.
         levels: usize,
-        /// Rounds since git last passed over a `.git` below the work tree's root (see
-        /// [`UNUSED_GIT_ROUNDS`]); `None` while git's answer and the `.git`s agree.
         unused_git: Option<u32>,
     },
     Plain {
         dot_git: Vec<bool>,
     },
-    /// git could not be read; rounds since.
     Unreadable {
         rounds: u32,
     },
@@ -279,21 +225,14 @@ pub enum Follower {
     Terminal(String),
 }
 
-/// A folder followed.
 struct Entry {
     cwd: PathBuf,
     followers: BTreeSet<Follower>,
     view: FolderView,
-    /// What the `folders` table holds for it.
     saved: Option<Known>,
     watch: Watch,
-    /// A job (look, probe, table write, patch) of it is in progress. Held until its patch is
-    /// sent, so one folder's patches go out in the order its probes ended.
     busy: bool,
-    /// Tells this entry from one made for the same folder after it was dropped, so a job of
-    /// the old one does not touch the new one.
     epoch: u64,
-    /// Whether `view.missing` was looked at yet.
     checked: bool,
 }
 
@@ -306,14 +245,10 @@ impl Entry {
 
 #[derive(Default)]
 struct State {
-    /// By `dir_key` of the folder.
     entries: HashMap<String, Entry>,
     keys: HashMap<Follower, String>,
-    /// What the table held at the start, by key.
     loaded: HashMap<String, Known>,
-    /// The `epoch` of the next entry made.
     next_epoch: u64,
-    /// The projects of `entries`, as [`Folders::projects`] gives them.
     listed: Vec<Listed>,
 }
 
@@ -321,7 +256,6 @@ impl State {
     fn projects(&self) -> Vec<Listed> {
         let entries = self.entries.iter();
         let mut entries: Vec<_> = entries.filter(|(_, entry)| entry.has_session()).collect();
-        // The spelling of a repo's root comes from its main checkout when there is a session.
         entries.sort_by_key(|(key, entry)| (entry.view.kind != FolderKind::Main, *key));
         let mut found: Vec<Listed> = Vec::new();
         for project in entries.iter().filter_map(|(_, entry)| Listed::of(entry)) {
@@ -334,15 +268,11 @@ impl State {
     }
 }
 
-/// What one round decided to do with a folder.
 enum Plan {
-    /// Ask git if it is a folder.
     Probe,
-    /// Look without git.
     Look(Watch),
 }
 
-/// What looking at a folder without git found.
 enum Look {
     Missing,
     Same,
@@ -352,27 +282,22 @@ enum Look {
 type Publish = Box<dyn Fn(&str, &FolderView) + Send + Sync>;
 
 pub struct Folders {
-    /// The `Arc` these folders live in, for work that outlives a call.
     me: Weak<Folders>,
     db: Db,
     git: Option<PathBuf>,
     publish: Publish,
     on_terminals: OnceLock<Publish>,
-    /// Told that [`Folders::projects`] has changed.
     on_projects: OnceLock<Box<dyn Fn() + Send + Sync>>,
     log: Mutex<Option<Log>>,
     state: Mutex<State>,
     wake: Arc<Notify>,
     poll: Mutex<Duration>,
     probes: Arc<Semaphore>,
-    /// How many times git was asked about a folder.
     #[cfg(test)]
     pub(crate) probes_run: std::sync::atomic::AtomicUsize,
 }
 
 impl Folders {
-    /// The folders, following none yet; `publish` sends a session its folder. The `folders`
-    /// table is read by [`Folders::load`].
     pub fn new(
         db: Db,
         git: Option<PathBuf>,
@@ -403,20 +328,14 @@ impl Folders {
         let _ = self.on_terminals.set(Box::new(f));
     }
 
-    /// The projects the sessions in the list belong to, by name. Runs no git: a folder nobody has
-    /// looked at yet is left out until it is.
     pub fn projects(&self) -> Vec<Listed> {
         self.lock().listed.clone()
     }
 
-    /// Has `f` called at every change of [`Folders::projects`] from now on. It is called with the
-    /// folders locked, so that whoever sees the change can rely on its having been called: it must
-    /// not block, nor ask the folders anything. Only the first one set counts.
     pub fn on_projects(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.on_projects.set(Box::new(f));
     }
 
-    /// Call it after every change of the entries, before the state is let go.
     fn list_projects(&self, state: &mut State) {
         let now = state.projects();
         if now != state.listed {
@@ -427,7 +346,6 @@ impl Folders {
         }
     }
 
-    /// Where database failures are written.
     pub fn set_log(&self, log: Log) {
         *self.log.lock().unwrap_or_else(|p| p.into_inner()) = Some(log);
     }
@@ -438,7 +356,6 @@ impl Folders {
         }
     }
 
-    /// How often the folders are looked at ([`POLL_EVERY`] unless set); before [`Folders::spawn`].
     pub fn set_poll(&self, every: Duration) {
         *self.poll.lock().unwrap_or_else(|p| p.into_inner()) = every;
     }
@@ -447,8 +364,6 @@ impl Folders {
         *self.poll.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Reads the last known of every folder from the `folders` table; folders followed from
-    /// then on start from it. A failure is logged, and they start unknown.
     pub async fn load(&self) {
         match self.db.call(|conn| db::load_all(conn)).await {
             Ok(rows) => {
@@ -490,7 +405,6 @@ impl Folders {
             .db
             .call(move |conn| {
                 for key in &unused {
-                    // Followed again meanwhile: its row stays.
                     if weak
                         .upgrade()
                         .is_some_and(|f| f.lock().entries.contains_key(key))
@@ -507,8 +421,6 @@ impl Folders {
         }
     }
 
-    /// Starts looking at the folders in the background. The task holds the folders weakly: it
-    /// ends once they are dropped.
     pub fn spawn(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let wake = self.wake.clone();
@@ -555,9 +467,6 @@ impl Folders {
                 checked: false,
             });
             entry.followers.insert(follower.clone());
-            // A folder looked at already may have changed after the session's view was made,
-            // and its next `session.patch` only comes with its next change: tell it now. Under
-            // the lock, so a newer view taken in later is told after this one.
             if entry.checked {
                 self.publish_to(follower, &entry.view);
             }
@@ -594,7 +503,6 @@ impl Folders {
             let still = weak.clone();
             let deleted = db
                 .call(move |conn| {
-                    // Followed again meanwhile: the row stays.
                     if still
                         .upgrade()
                         .is_some_and(|f| f.lock().entries.contains_key(&key))
@@ -610,10 +518,6 @@ impl Folders {
         });
     }
 
-    /// The folder `cwd` as the sessions see it. One not followed is what the `folders` table
-    /// held at the start (what [`Folders::track`] would start it from), else `unknown`. Whether
-    /// it is missing is looked at now when no round has looked yet: run it off the async
-    /// threads.
     pub fn get(&self, cwd: &Path) -> FolderView {
         let key = hub_platform::dir_key(cwd);
         let found = {
@@ -637,9 +541,6 @@ impl Folders {
         }
     }
 
-    /// The project `cwd` belongs to. Git is only asked about a folder not followed or not known
-    /// yet; when it cannot be read, what was known last counts, and `Err` is why nothing is
-    /// known. Poll it on a Tokio worker: it runs git.
     pub async fn project_of(&self, cwd: &Path) -> Result<Project, String> {
         let (known, is_followed) = {
             let state = self.lock();
@@ -675,12 +576,10 @@ impl Folders {
         }
     }
 
-    /// A weak handle to these folders, for the work that outlives a call.
     fn weak_self(&self) -> Weak<Folders> {
         self.me.clone()
     }
 
-    /// One round: each folder not being looked at gets a job of its own.
     fn round(self: &Arc<Self>) {
         let jobs: Vec<(String, u64, PathBuf, Plan)> = {
             let mut state = self.lock();
@@ -723,19 +622,16 @@ impl Folders {
         }
     }
 
-    /// The entry of a job's folder, unless it was dropped (or made again) since the job began.
     fn entry_of<'a>(state: &'a mut State, key: &str, epoch: u64) -> Option<&'a mut Entry> {
         state.entries.get_mut(key).filter(|e| e.epoch == epoch)
     }
 
-    /// Ends a job: the folder may be looked at again.
     fn done(&self, key: &str, epoch: u64) {
         if let Some(entry) = Self::entry_of(&mut self.lock(), key, epoch) {
             entry.busy = false;
         }
     }
 
-    /// Ends a job that found the folder is not a folder now: told, then free again.
     fn set_missing(&self, key: &str, epoch: u64) {
         let mut state = self.lock();
         let Some(entry) = Self::entry_of(&mut state, key, epoch) else {
@@ -750,8 +646,6 @@ impl Folders {
         entry.busy = false;
     }
 
-    /// Ends a job that asked git: the new view, the table, then the sessions told. The folder
-    /// stays busy until they are, so its next job cannot tell them anything before this one.
     async fn take(self: &Arc<Self>, key: &str, epoch: u64, found: Probe) {
         let (changed, save) = {
             let mut state = self.lock();
@@ -769,9 +663,8 @@ impl Folders {
                     view.head = p.head;
                     view.git_error = None;
                     let levels = p.subpath.as_deref().map_or(0, |s| s.split('/').count());
-                    // A `.git` between the folder and the root git named: git passed over it,
-                    // most likely because `git init` had not finished writing it. Keep asking
-                    // (see `round`) instead of taking it as seen.
+                    // git passed over a `.git` here, most likely because `git init` had
+                    // not finished writing it.
                     let unused = p.dot_git.iter().take(levels).any(|&has| has);
                     let unused_git = match (&entry.watch, unused) {
                         (_, false) => None,
@@ -817,7 +710,6 @@ impl Folders {
             let saved = self
                 .db
                 .call(move |conn| {
-                    // Not followed any more: its row is gone or going.
                     if weak
                         .upgrade()
                         .is_some_and(|f| f.lock().entries.contains_key(&key))
@@ -832,7 +724,6 @@ impl Folders {
                 self.log_error(&format!("Couldn't keep a folder: {e}"));
             }
         }
-        // The sessions in the folder now: one taken off the list meanwhile is not told.
         let mut state = self.lock();
         let Some(entry) = Self::entry_of(&mut state, key, epoch) else {
             return;
@@ -861,7 +752,6 @@ impl Folders {
     }
 }
 
-/// Looks at one folder, asks git when that is called for, and takes in the result.
 async fn job(weak: Weak<Folders>, key: String, epoch: u64, cwd: PathBuf, plan: Plan) {
     let at = cwd.clone();
     let look = tokio::task::spawn_blocking(move || look(&at, &plan)).await;
@@ -893,7 +783,6 @@ async fn job(weak: Weak<Folders>, key: String, epoch: u64, cwd: PathBuf, plan: P
     this.take(&key, epoch, found).await;
 }
 
-/// Looks at a folder without git: missing, the same, or changed (or due) so git is asked.
 fn look(cwd: &Path, plan: &Plan) -> Look {
     if !cwd.is_dir() {
         return Look::Missing;

@@ -1,5 +1,3 @@
-// A short notice at the top of the page that goes by itself (PRD-35: this computer was updated).
-// One at a time: a new one replaces the one shown.
 import { reactive } from 'vue'
 
 export const TOAST_MS = 5000

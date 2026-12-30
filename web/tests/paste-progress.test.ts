@@ -1,6 +1,3 @@
-// The paste jobs at the bottom of the files panel (PRD-38 C6b): how far each got and Cancel, the
-// notice once it ends, the tabs of a move following the items, and an answer to its conflicts
-// that fails (V5–V7, V14).
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { addPane } from '../src/files/extraPanes'
@@ -111,12 +108,10 @@ describe('how far it got (V5)', () => {
   it('the item it is on of how many, and the sizes; Cancel stops it', async () => {
     await local()
     expect(progress().exists()).toBe(false)
-    // Progress goes by `done`, which takes in what was skipped or failed; not by `ok`.
     await jobEvent(
       job('J1', { done: 3, ok: 1, total: 10, bytes: 1048576, totalBytes: 4194304 }),
     )
     expect(lines()).toEqual(['Copying 4 of 10 · 1.0 MB / 4.0 MB'])
-    // Outside the tree, which only gets shorter.
     expect(wrapper.get('[data-test=tree]').element.contains(progress().element)).toBe(false)
 
     await jobEvent(job('J1', { done: 10, total: 10, bytes: 10, totalBytes: 10 }))
@@ -153,7 +148,6 @@ describe('how far it got (V5)', () => {
       job('J2', { op: 'move', state: 'running', done: 3, total: 10, bytes: 1048576, totalBytes: 4194304 }),
     )
     expect(lines()).toEqual(['Moving 4 of 10 · 1.0 MB / 4.0 MB'])
-    // Its question waits unanswered meanwhile.
     answer('POST /api/files/jobs/J3/answer', 'pending')
     await jobEvent(
       job('J3', {
@@ -175,7 +169,6 @@ describe('the end (V6)', () => {
     expect(progress().exists()).toBe(false)
     expect(noticeText()).toBe('Copied 3 items.')
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
-    // Told once.
     await jobEvent(job('J1', { state: 'done', done: 3, ok: 3, total: 3 }))
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
   })
@@ -279,7 +272,6 @@ describe('what the notice counts (PRD38-S9)', () => {
     await hello({})
   }
 
-  /** Copies or cuts `names` in /w/p and pastes them into docs, as job J1. */
   async function paste(op: 'Copy' | 'Cut', names: string[]) {
     await here()
     if (names.length === 1) {
@@ -431,7 +423,6 @@ describe('after a move (V7)', () => {
       job('J1', {
         op,
         state: 'done',
-        // b.txt, refused before the work began, is counted in neither.
         done: 1,
         ok: 1,
         total: 1,
@@ -585,7 +576,6 @@ describe('the machines of every list (PRD-43)', () => {
     expect(wrapper.findAll('[data-test=paste-progress]')).toHaveLength(1)
     expect(lines()).toHaveLength(1)
 
-    // Ids are each machine's own.
     await jobEvent(job('J1', { op: 'move', done: 0, total: 9 }))
     expect(lines()).toEqual(['Moving 1 of 9 · 0 B / 0 B', 'Copying 2 of 3 · 0 B / 0 B'])
     answer('POST /api/machines/m1/api/files/jobs/J1/cancel', { status: 204 })

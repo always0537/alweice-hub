@@ -2,8 +2,6 @@ use serde_json::json;
 
 use super::*;
 
-/// The fence of a code block and what is in it, read as Markdown does: it ends at the first line
-/// that is a fence at least as long.
 fn block(markdown: &str) -> (&str, String) {
     let (first, rest) = markdown.split_once('\n').unwrap();
     let fence = first.strip_suffix("json").unwrap();

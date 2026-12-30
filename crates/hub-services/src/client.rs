@@ -1,5 +1,3 @@
-//! The MCP client: one connection to each service, and what is asked over it.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -13,36 +11,29 @@ use crate::oauth::explanation;
 use crate::secret::Secret;
 use crate::services::{Services, Slot};
 
-/// An initialized connection. HTTP keeps none open: it is what later requests have to repeat.
 #[derive(Debug, Clone)]
 pub(crate) struct Connection {
-    /// Tells it from the ones before and after it.
     number: u64,
-    /// The [`SignIn::number`](crate::store::SignIn::number) it was made with.
     sign_in: u64,
     version: &'static str,
     session: Option<String>,
 }
 
-/// What a request is allowed with.
 struct Permit {
     sign_in: u64,
     access: Secret,
     ends_soon: bool,
 }
 
-/// What came of one request.
 enum Outcome {
     Result(Value),
     TooLarge,
-    /// `401`: the sign-in is not good any more.
     SignIn,
     /// `404`: the service forgot the connection, or so it seems; with what it says.
     Expired(String),
     Error(ServiceError),
 }
 
-/// Whether a request that may have reached the service may have changed something there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Effect {
     None,
@@ -54,7 +45,6 @@ fn unreachable(reason: Reason) -> ServiceError {
 }
 
 impl Effect {
-    /// The error when it is not clear what the service did.
     fn unclear(self, reason: Reason) -> ServiceError {
         match self {
             Effect::None => unreachable(reason),
@@ -93,8 +83,6 @@ impl Effect {
 }
 
 impl Services {
-    /// Has `service` run `tool` once, within the limit of a call. Dropping this stops only the
-    /// waiting.
     pub async fn call(
         &self,
         service: &str,
@@ -124,7 +112,6 @@ impl Services {
         }
     }
 
-    /// Every tool `service` has now, as it describes them.
     pub async fn read_tools(&self, service: &str) -> Result<Vec<Value>, ServiceError> {
         let slot = self.slot(service).ok_or(ServiceError::NotConnected)?;
         let deadline = Instant::now() + self.0.limits.list;
@@ -158,7 +145,7 @@ impl Services {
             if next.is_null() {
                 return Ok(tools);
             }
-            // It would go on for ever.
+            // A service that gives the same cursor again would go on for ever.
             if next == cursor {
                 return Err(unreachable(Reason::Garbled));
             }
@@ -166,8 +153,6 @@ impl Services {
         }
     }
 
-    /// What the service answers to `method`; `None` when that is too large. Asks again only when it
-    /// surely did nothing, once for each cause.
     async fn request(
         &self,
         slot: &Arc<Slot>,
@@ -192,7 +177,6 @@ impl Services {
                     continue;
                 }
             };
-            // The user may have signed out while the Hub connected.
             self.permit(slot)?;
             let id = slot.next_number();
             let body = mcp::request(id, method, params.clone());
@@ -228,7 +212,6 @@ impl Services {
         self.0.log.info(&format!("service {id}: {step}: {what}"));
     }
 
-    /// The sign-in as it is now, unless the user is signing out.
     fn permit(&self, slot: &Slot) -> Result<Permit, ServiceError> {
         if slot.leaving.load(Ordering::SeqCst) > 0 {
             return Err(ServiceError::NotConnected);
@@ -241,8 +224,6 @@ impl Services {
         })
     }
 
-    /// The connection of this sign-in, made when there is none; `None` when the service refuses the
-    /// sign-in.
     async fn connection(
         &self,
         slot: &Slot,
@@ -250,7 +231,6 @@ impl Services {
         deadline: Instant,
     ) -> Result<Option<Connection>, ServiceError> {
         let slow = |_| unreachable(Reason::Timeout);
-        // Held while connecting: the others wait for this one.
         let mut kept = timeout_at(deadline, slot.connection.lock())
             .await
             .map_err(slow)?;
@@ -288,7 +268,6 @@ impl Services {
         Ok(Some(connection))
     }
 
-    /// The result of one step of connecting; `None` when the service refuses the sign-in.
     fn connecting(
         &self,
         slot: &Slot,
@@ -307,7 +286,6 @@ impl Services {
         Err(e)
     }
 
-    /// Drops the connection, unless there is a newer one.
     async fn disconnected(
         &self,
         slot: &Slot,
@@ -321,7 +299,6 @@ impl Services {
     }
 }
 
-/// A message to the service, over `connection` once there is one.
 fn post(slot: &Slot, body: Vec<u8>, permit: &Permit, connection: Option<&Connection>) -> Request {
     let bearer = format!("Bearer {}", permit.access.0);
     let mut request =

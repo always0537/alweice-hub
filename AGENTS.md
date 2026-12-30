@@ -45,6 +45,14 @@ docker build -t alweice-hub-sshd crates/hub-ssh/tests/sshd
 HUB_TEST_SSHD_IMAGE=alweice-hub-sshd cargo test -p hub-ssh --features test-hooks --tests
 ```
 
+The PNG icons in `web/public/icons` are committed. Draw them again only when a mark in `web/src/assets`
+or a size changes (in `web/`):
+
+```
+npx playwright install chromium
+node scripts/make-icons.mjs
+```
+
 `cargo xtask changes` prints what runs and why; a part's change runs that part, the parts that use
 it, the tests of the core tagged with them, its unit tests and `basic`. The tags are in
 `tests/tags.toml` of `hub-core` and `hub-cli`; a change to one of these two crates itself runs all of

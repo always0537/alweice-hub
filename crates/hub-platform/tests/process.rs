@@ -1,5 +1,3 @@
-//! Process queries against real processes: this test executable and copies of it.
-
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -7,7 +5,6 @@ use hub_platform::systemd_quote_exec;
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
-/// With `HUB_TEST_HELPER=sleep` (and this test's name as the filter) the executable sleeps.
 #[test]
 fn helper_sleep() {
     if std::env::var(HELPER_ENV).as_deref() != Ok("sleep") {
@@ -30,7 +27,6 @@ fn this_process_started_a_moment_ago() {
     let now = now_ms();
     assert!(started <= now + 1000, "{started} is after {now}");
     assert!(now - started < 60_000, "started {} ms ago", now - started);
-    // The same value every time.
     assert_eq!(p.process_started_at(std::process::id()), Some(started));
 }
 
@@ -44,7 +40,6 @@ fn an_exited_process_has_no_start_time() {
         .unwrap();
     let pid = child.id();
     child.wait().unwrap();
-    // A reused pid would be another process with another start time; mostly it is gone.
     if p.is_alive(pid) {
         eprintln!("pid {pid} was reused at once");
         return;
@@ -88,7 +83,6 @@ fn systemd_exec_quoting() {
 
 #[test]
 fn has_console_window_does_not_fail() {
-    // Under `cargo test` there may or may not be a console; only that it answers.
     let _ = hub_platform::has_console_window();
 }
 

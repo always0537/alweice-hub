@@ -1,9 +1,4 @@
 <script setup lang="ts">
-// The bar at the bottom of a file list while its items are selected (PRD-38 C6a): how many, the
-// actions on the bar that can be done on every one of them, as icons, those that delete between
-// two lines, and ✕ to clear the selection (and leave touch's selection mode). What does not fit on
-// one line (a narrow panel) goes on the next. An action that fails says why here until the next
-// one.
 import { computed } from 'vue'
 import { usePane } from '../../files/panes'
 import {
@@ -29,7 +24,6 @@ const ctx = computed(() =>
 )
 const actions = computed(() => (ctx.value ? barActionsFor(rows.value, ctx.value) : []))
 
-/** Whether a line goes before action `i`: where those that delete start, and where they end. */
 function lineBefore(i: number): boolean {
   const deletes = actions.value[i]?.deletes !== undefined
   const before = actions.value[i - 1]

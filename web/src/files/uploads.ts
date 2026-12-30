@@ -1,8 +1,3 @@
-// Uploading from this device into a folder of any machine (PRD-38 C7). The core is asked first
-// where each item goes and which take a name already there; those are all asked about before
-// anything is sent (decision 16), then the items go one at a time. One batch is uploaded at a
-// time, to the machine and folder it was started for whatever the panel shows meanwhile; others
-// chosen meanwhile wait their turn.
 import { reactive } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
 import { texts } from '../texts'
@@ -19,19 +14,15 @@ import { notify, type NoticeItem } from './notice'
 import { baseName, joinPath, movedPath, parentOf, pathKey } from './path'
 import { folderOf, refreshFolder } from './tree'
 
-/** One item to upload, by its path under the folder it goes in (`/` between names). */
 export interface UploadEntry {
   rel: string
   kind: 'file' | 'dir'
   size: number
-  /** `null` for an empty folder. */
   file: File | null
 }
 
-/** One item to be sent: where to, and what to do should that name be taken. */
 interface Send {
   entry: UploadEntry
-  /** Its path under the folder, as the core will name it. */
   target: string
   renamed: boolean
   path: string
@@ -46,7 +37,6 @@ function errorOf(e: unknown): ItemError | null {
   return null
 }
 
-/** The conflict `target` is in: at it, or at a folder above it. */
 function conflictAt(conflicts: Map<string, Conflict>, target: string): Conflict | null {
   const names = target.split('/')
   for (let i = 1; i <= names.length; i++) {
@@ -56,10 +46,6 @@ function conflictAt(conflicts: Map<string, Conflict>, target: string): Conflict 
   return null
 }
 
-/**
- * What of `entries` is to be sent into `dest` on machine `m`, as the core planned and the user
- * answered; `null` when the question was closed (nothing is sent then).
- */
 async function planned(m: MachineId, dest: string, entries: UploadEntry[]): Promise<Send[] | null> {
   const plan = await planUpload(
     m,
@@ -80,8 +66,6 @@ async function planned(m: MachineId, dest: string, entries: UploadEntry[]): Prom
     answers = asked
   }
   const conflicts = new Map(plan.conflicts.map((c) => [c.rel, c]))
-  // A conflict's answer goes with the first item sent at or under it: the core deals with the
-  // name then, and the items after it find the way clear (I15).
   const answered = new Set<string>()
   const sends: Send[] = []
   entries.forEach((entry, i) => {
@@ -108,24 +92,18 @@ async function planned(m: MachineId, dest: string, entries: UploadEntry[]): Prom
   return sends
 }
 
-/** How a file sent to `path` went, for the result: its name, and the one it took if another. */
 function sentAs(m: MachineId, s: Send, path: string): NoticeItem {
   const name = lastName(s.entry.rel)
   const saved = baseName(m, path)
   if (saved !== name) return { name, savedAs: saved }
-  // Only a folder above took another name: the whole path says which.
   if (s.renamed) return { name: s.entry.rel, savedAs: s.target }
   return { name }
 }
 
-/** The file being sent, for the bar at the bottom of the panel; `null` while none is. */
 export interface UploadProgress {
-  /** Which file of the batch, from 1. */
   index: number
-  /** How many files the batch sends: not those skipped, nor empty folders. */
   count: number
   name: string
-  /** Bytes sent of the batch, and of all its files. */
   done: number
   total: number
 }
@@ -138,7 +116,6 @@ interface Batch {
   entries: UploadEntry[]
 }
 
-/** The batch under way: whether it was called off, and how to stop the file being sent. */
 interface Running {
   cancelled: boolean
   abort: (() => void) | null
@@ -147,7 +124,6 @@ interface Running {
 const waiting: Batch[] = []
 let running: Running | null = null
 
-/** Sends `s`; once more when a remote machine had to sign in again first (ADR-38-3). */
 async function send(m: MachineId, s: Send, run: Running, onProgress: (loaded: number) => void) {
   for (let again = true; ; again = false) {
     const upload = uploadFile(m, s.path, s.entry.file, s.conflict, onProgress)
@@ -164,7 +140,6 @@ async function send(m: MachineId, s: Send, run: Running, onProgress: (loaded: nu
   }
 }
 
-/** Reads again the folders of machine `m` the upload put items in, as far as a tree shows them. */
 function readAgain(m: MachineId, folders: string[]) {
   const seen = new Set<string>()
   for (const folder of folders) {
@@ -175,10 +150,6 @@ function readAgain(m: MachineId, folders: string[]) {
   }
 }
 
-/**
- * Uploads `b`, and shows how it went; whether the batches waiting may go on (not once it was
- * called off, nor once the connection failed: the next ones would most likely fail too).
- */
 async function uploadBatch(b: Batch, run: Running): Promise<boolean> {
   const m = b.machine
   let sends: Send[] | null
@@ -238,7 +209,6 @@ async function uploadBatch(b: Batch, run: Running): Promise<boolean> {
       const error = errorOf(e)
       if (error === null) throw e
       items.push({ name: lastName(s.entry.rel), error })
-      // An empty folder counts only when it could not be made.
       if (!isFile) total += 1
       if (error.code === 'UPLOAD_STOPPED') {
         goOn = false
@@ -273,13 +243,11 @@ async function runWaiting(): Promise<void> {
   }
 }
 
-/** Uploads `entries` into folder `dest` of machine `m`, after the batches before it. */
 export function startUpload(m: MachineId, dest: string, entries: UploadEntry[]): void {
   waiting.push({ machine: m, dest, entries })
   if (running === null) void runWaiting()
 }
 
-/** Stops the file being sent (the core keeps nothing of it) and the batches waiting. */
 export function cancelUpload(): void {
   waiting.length = 0
   if (running === null) return
@@ -287,7 +255,6 @@ export function cancelUpload(): void {
   running.abort?.()
 }
 
-/** Drops every batch, under way or waiting; for tests. */
 export function resetUploads(): void {
   cancelUpload()
   running = null

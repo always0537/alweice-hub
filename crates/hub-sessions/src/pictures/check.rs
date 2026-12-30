@@ -1,27 +1,11 @@
-//! Check 6 of `render_html`: whether a picture would load anything from outside (PRD-24
-//! decision 1). The picture page's CSP blocks such loads anyway; this check refuses the file up
-//! front so the agent learns why and can fix it.
-//!
-//! What is looked at: `src`, every candidate of `srcset` and `poster` on any element, `data` of
-//! `<object>`, `href` of `<link>`, `href` and `xlink:href` of SVG `<image>`, `<use>` and
-//! `<feImage>`, and every `url(...)` and `@import` in `<style>` and in `style` attributes. A
-//! value may only be a `data:` or `blob:` URL, a `#fragment`, or a path under `/picture-lib/`.
-//! `<a href>` is not looked at: links do not load anything (and do not open in a picture).
-
 use std::cell::RefCell;
 
 use lol_html::{HtmlRewriter, Settings, element, text};
 
-/// The paths of the built-in libraries start with this.
 const PICTURE_LIB: &str = "/picture-lib/";
 
-/// The first value in `html` that would load something from outside, cleaned (see [`clean`]),
-/// or `None`.
-///
-/// lol_html parses like a browser and does not fail on broken HTML. In its strict mode it gives
-/// up on the rare markup whose parsing depends on the tree around it; the file is then read
-/// again in its non-strict mode, which guesses, so that what comes after that markup is
-/// checked too.
+/// In strict mode lol_html gives up on the rare markup whose parsing depends on the tree around
+/// it. The non-strict mode guesses, so what comes after that markup is checked too.
 pub(crate) fn first_external(html: &str) -> Option<String> {
     let (found, finished) = scan(html, true);
     if found.is_some() || finished {
@@ -30,7 +14,6 @@ pub(crate) fn first_external(html: &str) -> Option<String> {
     scan(html, false).0
 }
 
-/// One pass over `html`: the first external value, and whether the parser got to the end.
 pub(super) fn scan(html: &str, strict: bool) -> (Option<String>, bool) {
     let found: RefCell<Option<String>> = RefCell::new(None);
     let style = RefCell::new(String::new());
@@ -81,14 +64,12 @@ pub(super) fn scan(html: &str, strict: bool) -> (Option<String>, bool) {
     (found, finished)
 }
 
-/// The SVG elements whose `href` loads something.
 fn is_svg_ref(tag: &str) -> bool {
     ["image", "use", "feimage"]
         .iter()
         .any(|t| tag.eq_ignore_ascii_case(t))
 }
 
-/// The cleaned `value` when it is not allowed; `None` when it is.
 fn external_url(value: &str) -> Option<String> {
     let value = clean(value);
     let lower = value.to_ascii_lowercase();
@@ -99,8 +80,8 @@ fn external_url(value: &str) -> Option<String> {
     (!allowed).then_some(value)
 }
 
-/// What a browser makes of a URL: the ASCII whitespace and control characters around it are
-/// dropped and every tab, CR and LF in it removed; then a pair of quotes around it goes.
+/// Browsers drop the ASCII whitespace and control characters around a URL and every tab, CR and
+/// LF in it.
 fn clean(value: &str) -> String {
     let trimmed = value.trim_matches(|c: char| c <= ' ');
     let mut out: String = trimmed
@@ -116,9 +97,7 @@ fn clean(value: &str) -> String {
     out
 }
 
-/// The URLs of a `srcset`, split the way HTML does: a URL is a run of non-whitespace (without
-/// the commas at its end), and what follows it up to the next comma describes it. So a comma
-/// inside a `data:` URL does not split it.
+/// As in HTML, a URL runs to the next whitespace: a comma inside a `data:` URL does not split it.
 fn srcset_urls(value: &str) -> impl Iterator<Item = String> + '_ {
     let mut rest = value;
     std::iter::from_fn(move || {
@@ -133,15 +112,12 @@ fn srcset_urls(value: &str) -> impl Iterator<Item = String> + '_ {
         let ended_with_comma = rest[..end].ends_with(',');
         rest = &rest[end..];
         if !ended_with_comma {
-            // Skip the descriptors.
             rest = rest.find(',').map_or("", |i| &rest[i..]);
         }
         Some(url)
     })
 }
 
-/// The first `url(...)` or `@import` value in a style sheet (or a `style` attribute) that is
-/// not allowed, after CSS escapes are undone.
 fn first_external_css(css: &str) -> Option<String> {
     let css = decode_css_escapes(css);
     let lower = css.to_ascii_lowercase();
@@ -153,8 +129,7 @@ fn first_external_css(css: &str) -> Option<String> {
             let inner = &css[start..];
             let trimmed = inner.trim_start();
             let (value, end) = match trimmed.chars().next() {
-                // A quoted URL ends at its closing quote: a `)` inside it (`rgb(...)` in an
-                // SVG data URL) is part of it.
+                // A quoted URL ends at its closing quote: a `)` inside it is part of it.
                 Some(quote @ ('"' | '\'')) => {
                     let from = start + (inner.len() - trimmed.len()) + 1;
                     let close = css[from..].find(quote).map_or(css.len(), |e| from + e);
@@ -171,7 +146,6 @@ fn first_external_css(css: &str) -> Option<String> {
             i = end;
         } else if rest.starts_with("@import") {
             let after = skip_css_space(&css, i + "@import".len());
-            // `@import url(...)` is found as a url( on the next round.
             if let Some(quote @ ('"' | '\'')) = css[after..].chars().next() {
                 let start = after + 1;
                 let end = css[start..].find(quote).map_or(css.len(), |e| start + e);
@@ -189,7 +163,6 @@ fn first_external_css(css: &str) -> Option<String> {
     None
 }
 
-/// The index after the whitespace and comments at `i`.
 fn skip_css_space(css: &str, mut i: usize) -> usize {
     loop {
         let rest = &css[i..];
@@ -203,8 +176,8 @@ fn skip_css_space(css: &str, mut i: usize) -> usize {
     }
 }
 
-/// Undoes CSS escapes: `\` and 1 to 6 hexadecimal digits (and one optional whitespace after
-/// them) is that character; `\` and any other character is that character.
+/// In CSS, `\` and 1 to 6 hexadecimal digits (and one optional whitespace after them) is that
+/// character; `\` and any other character is that character.
 fn decode_css_escapes(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut chars = css.chars().peekable();
@@ -237,10 +210,8 @@ fn decode_css_escapes(css: &str) -> String {
     out
 }
 
-/// Decodes the HTML character references lol_html leaves in attribute values: numeric ones
-/// (`&#104;`, `&#x68;`) and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`. Other named ones stay
-/// as they are; a value starting with one is not allowed, so it is refused rather than let
-/// through.
+/// lol_html leaves character references in attribute values. A named one not decoded here stays,
+/// and a value starting with one is refused.
 fn decode_entities(value: &str) -> String {
     const NAMED: [(&str, char); 5] = [
         ("amp;", '&'),
@@ -282,7 +253,7 @@ fn decode_entities(value: &str) -> String {
     out
 }
 
-/// The character `n`, or U+FFFD when it is none (as browsers do).
+/// U+FFFD when `n` is no character, as browsers do.
 fn code_point(n: u32) -> char {
     match n {
         0 => char::REPLACEMENT_CHARACTER,
@@ -290,7 +261,6 @@ fn code_point(n: u32) -> char {
     }
 }
 
-/// Whether `html` has a `<meta name="viewport">` of its own (the name in any case).
 pub(crate) fn has_viewport(html: &str) -> bool {
     let found = std::cell::Cell::new(false);
     let settings = Settings::new().append_element_content_handler(element!("meta", |el| {

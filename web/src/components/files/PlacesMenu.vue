@@ -1,10 +1,4 @@
 <script setup lang="ts">
-// Places (PRD-37 decisions 31, 47): a list that drops down from its button, with the machine's
-// home folder first and below it two groups, the folders made root on purpose (PRD-43) and those
-// its agents used last, read again on every opening. A group with nothing in it is left out.
-// Picking one makes it the panel's root, every folder closed. Last comes Recently deleted (PRD-38
-// C8), there also while the folders load; it cannot open on a machine whose files cannot be
-// changed now.
 import { computed, ref, useId, useTemplateRef } from 'vue'
 import { listRecentFolders, type MachineId, type RecentFolder } from '../../api'
 import { statPaths } from '../../files/api'
@@ -30,7 +24,6 @@ const panelId = `places-${uid}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
 
-/** Below the button, its left edge under the button's, inside the window. */
 function placeFor(r: DOMRect): Record<string, string> {
   const width = Math.min(300, window.innerWidth - 16)
   const left = Math.max(8, Math.min(r.left, window.innerWidth - 8 - width))
@@ -98,7 +91,6 @@ function pick(path: string) {
   setRoot(pane, path, false)
 }
 
-/** Why Recently deleted cannot open; `null` when it can. */
 const trashBlocked = computed(() => {
   const state = filesManage(machine)
   if (state === 'ok') return null
@@ -112,7 +104,6 @@ const trashBlocked = computed(() => {
 function pickTrash() {
   if (trashBlocked.value !== null) return
   hide(true)
-  // Here rather than in `openTrash`: trashView.ts and transfersView.ts would import each other.
   closeTransfers()
   openTrash(pane.id)
 }

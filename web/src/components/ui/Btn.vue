@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-// variant 'waiting' is the primary button of a pending-request card (amber instead of accent)
 const {
   variant = 'default',
   size = 'md',

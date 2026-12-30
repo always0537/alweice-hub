@@ -1,5 +1,3 @@
-//! `spawn_grouped` against real processes: a child, and a grandchild it starts.
-
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -8,8 +6,6 @@ use hub_platform::{ProcessGroup, spawn_grouped, spawn_grouped_tied};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-/// A child that prints `ready`, then (with `pid_file`) starts a grandchild sleeping 60 seconds
-/// and writes its pid to `pid_file`, then sleeps 60 seconds itself.
 #[cfg(windows)]
 fn sleeper(pid_file: Option<&Path>) -> Command {
     let mut script = String::from("Write-Output ready; ");
@@ -45,7 +41,6 @@ fn sleeper(pid_file: Option<&Path>) -> Command {
     cmd
 }
 
-/// Waits up to 5 seconds for `pid` to be gone.
 fn gone_within_5s(pid: u32) -> bool {
     let platform = hub_platform::native();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -60,7 +55,6 @@ fn gone_within_5s(pid: u32) -> bool {
     }
 }
 
-/// The pid written to `file`, waiting up to 10 seconds for it.
 fn read_pid(file: &Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -132,9 +126,6 @@ fn process_group_is_send_and_sync() {
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
-/// With `HUB_TEST_HELPER=tied` this test executable, run with this test's name, starts a sleeper
-/// with `spawn_grouped_tied`, prints `child-pid=<its pid>`, and sleeps: the parent the
-/// test below kills.
 #[test]
 fn helper_tied() {
     if std::env::var(HELPER_ENV).as_deref() != Ok("tied") {

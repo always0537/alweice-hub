@@ -1,5 +1,3 @@
-// Whose a running conversation is (PRD-57): this Hub's own, or one another Hub started, which can
-// be read here and taken over, but not talked to.
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
@@ -52,7 +50,6 @@ const BOX: MachineView = {
 
 const running = (id: string, owner: string) => sessionOf(id, { state: 'running', owner })
 
-/** An event of no session, as `machine` sends it. */
 const launchesChanged = (seq: number, machine = 'local') => ({
   machine,
   seq,
@@ -73,7 +70,6 @@ function hello() {
 }
 
 describe('whose a conversation is', () => {
-  /** Signed in, with a conversation on `m1` for each of the `owners` given. */
   async function signedIn(owned: Reply, ...owners: string[]) {
     session.phase = 'ready'
     session.signedIn = true
@@ -189,21 +185,17 @@ const viewOf = (s: Session, over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-/** The path of a call to the Hub of machine `m`. */
 const at = (m: string, path: string) => (m === 'local' ? path : `/api/machines/${m}${path}`)
 const posts = (path: string) => calls.filter((c) => c.method === 'POST' && c.path === path).length
 
-/** The last event's; each machine's counts are kept the same. */
 let seq = 0
 
-/** What the core lists on machine `m` now: `s` only. */
 const listed = (m: string, s: Session) =>
   answer(
     `GET ${at(m, '/api/sessions')}`,
     ok({ sessions: [s], seq: ++seq, run: m === 'local' ? 'R' : 'R1' }),
   )
 
-/** Signed in, with `s` of machine `m` open. */
 async function openOn(m: string, s: Session, over: Record<string, unknown> = {}) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/machines', ok({ machines: [BOX], configHosts: [] }))
@@ -314,7 +306,6 @@ describe('Take over', () => {
       const taken = later()
       answer(`POST ${at(m, '/api/sessions/S1/take-over')}`, taken.reply)
       await byTest('take-over').trigger('click')
-      // The event may come before the owners that say it is this Hub's.
       await send('updated', running('S1', owner), m)
       if (m !== 'local') expect(byTest('started-elsewhere').exists()).toBe(true)
       answer(LAUNCHES, launches(...(m === 'local' ? [] : [MINE])))
@@ -457,7 +448,6 @@ describe('a conversation taken over by another Hub', () => {
         expect(byTest('started-elsewhere').exists()).toBe(true)
         expect(byTest('chat-input').exists()).toBe(false)
 
-        // Taken back, why it was refused is over.
         await send('updated', running('S1', mine), m)
         expect(byTest('chat-input').exists()).toBe(true)
         expect(wrapper.get('[data-test=conversation]').text()).not.toContain('started by another Hub')

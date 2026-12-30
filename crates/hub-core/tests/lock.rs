@@ -1,6 +1,3 @@
-//! Devices and the idle lock (PRD-27) over real HTTP, with a clock the tests move: what a
-//! sign-in records, the gate's 423, `auth/state`'s new fields, `activity`, `lock` and `unlock`.
-
 mod common;
 
 use common::live::PASSWORD;
@@ -9,14 +6,12 @@ use common::{JSON, Resp, START, TestCore, sign_in};
 const CHROME_WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const SAFARI_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
-/// A core with the password set.
 fn core() -> TestCore {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
     c
 }
 
-/// Signs in from a browser with this User-Agent; the `Cookie` header value.
 fn sign_in_as(c: &TestCore, user_agent: &str) -> String {
     let body = serde_json::json!({ "password": PASSWORD }).to_string();
     let r = c.req(
@@ -34,7 +29,6 @@ fn sign_in_as(c: &TestCore, user_agent: &str) -> String {
         .to_string()
 }
 
-/// A request with the cookie (and a JSON body `{}` for anything but GET).
 fn with_cookie(c: &TestCore, method: &str, path: &str, cookie: &str) -> Resp {
     with_cookie_as(c, method, path, cookie, None)
 }
@@ -56,7 +50,6 @@ fn with_cookie_as(
     c.req(method, path, &headers, (method != "GET").then_some("{}"))
 }
 
-/// `(device_id, name, created_at, last_used_at, unlock_failures)` of the only sign-in.
 type DeviceRow = (Option<String>, Option<String>, i64, Option<i64>, i64);
 
 fn device_row(c: &TestCore) -> DeviceRow {
@@ -89,7 +82,6 @@ fn sign_in_records_the_device() {
     assert_eq!(last_used_at, Some(START + 5));
     assert_eq!(failures, 0);
 
-    // Without a User-Agent; each sign-in gets an id of its own.
     sign_in(&c);
     let rows: Vec<(String, String)> = c
         .db()
@@ -115,14 +107,12 @@ fn a_null_name_is_filled_on_the_next_request() {
     let r = with_cookie_as(&c, "GET", "/api/sessions", &cookie, Some(SAFARI_IPHONE));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(device_row(&c).1.as_deref(), Some("Safari on iPhone"));
-    // A name already there stays.
     with_cookie_as(&c, "GET", "/api/sessions", &cookie, Some(CHROME_WINDOWS));
     assert_eq!(device_row(&c).1.as_deref(), Some("Safari on iPhone"));
 }
 
 const LOCK_AFTER: i64 = 300;
 
-/// The cookie after `restart()`: the same value under the new port's name.
 fn renamed(c: &TestCore, cookie: &str) -> String {
     let value = cookie.split_once('=').unwrap().1;
     format!("alweice_session_{}={value}", c.port)
@@ -214,7 +204,6 @@ fn locked_refuses_everything_but_the_allow_list() {
     let r = with_cookie(&c, "GET", "/api/auth/state", &cookie);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["locked"], true);
-    // A wrong password: the sign-in page answers, the device stays signed in.
     let body = serde_json::json!({ "password": "not it" }).to_string();
     let r = c.req(
         "POST",
@@ -228,7 +217,6 @@ fn locked_refuses_everything_but_the_allow_list() {
     assert_eq!(r.status, 204, "{}", r.body);
     let r = with_cookie(&c, "POST", "/api/unlock", &cookie);
     assert_ne!(r.status, 423, "{}", r.body);
-    // The passkey unlock (PRD27-S2) answers for itself: this device has no passkey.
     for path in ["/api/unlock/passkey/options", "/api/unlock/passkey"] {
         let r = with_cookie(&c, "POST", path, &cookie);
         assert_ne!(r.status, 423, "{path}: {}", r.body);
@@ -294,7 +282,6 @@ fn sign_out_and_sign_in_again() {
     assert_eq!(r.status, 401, "{}", r.body);
     assert_eq!(r.code(), "UNAUTHORIZED");
 
-    // The same browser signs in again while its sign-in is locked.
     let old = sign_in(&c);
     c.clock.advance(LOCK_AFTER);
     let body = serde_json::json!({ "password": PASSWORD }).to_string();
@@ -356,19 +343,16 @@ fn state_fields() {
             }
         })
     );
-    // A passkey on the row.
     c.db()
         .execute("UPDATE login_sessions SET passkey_id = x'01'", [])
         .unwrap();
     assert_eq!(state(&c, &cookie)["device"]["passkey"], true);
 
-    // Free to add a passkey for 60 s after signing in.
     c.clock.advance(60);
     assert_eq!(state(&c, &cookie)["device"]["passkeySetupFree"], true);
     c.clock.advance(1);
     assert_eq!(state(&c, &cookie)["device"]["passkeySetupFree"], false);
 
-    // Through localhost.
     let host = format!("localhost:{}", c.port);
     let r = c.req(
         "GET",
@@ -433,14 +417,12 @@ fn activity_keeps_it_unlocked() {
     c.clock.advance(200);
     let r = with_cookie(&c, "POST", "/api/activity", &cookie);
     assert_eq!(r.status, 204, "{}", r.body);
-    // Sent again: the same.
     let r = with_cookie(&c, "POST", "/api/activity", &cookie);
     assert_eq!(r.status, 204, "{}", r.body);
     c.clock.advance(200);
     let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
     assert_eq!(r.status, 200, "{}", r.body);
 
-    // Locked: refused, and nothing is written.
     c.clock.advance(LOCK_AFTER);
     let before = last_used_at(&c);
     assert_locked(&with_cookie(&c, "POST", "/api/activity", &cookie), "locked");
@@ -512,7 +494,6 @@ fn lock_now() {
     let r = with_cookie(&c, "POST", "/api/lock", &cookie);
     assert_eq!(r.status, 204, "{}", r.body);
     assert_locked(&with_cookie(&c, "GET", "/api/sessions", &cookie), "locked");
-    // Using it does not unlock it.
     assert_eq!(state(&c, &cookie)["locked"], true);
     let r = with_cookie(&c, "POST", "/api/lock", &cookie);
     assert_eq!(r.status, 204, "{}", r.body);
@@ -567,7 +548,6 @@ fn unlock(c: &TestCore, cookie: &str, password: &str) -> Resp {
     )
 }
 
-/// `unlock_failures` of every sign-in.
 fn failures(c: &TestCore) -> Vec<i64> {
     c.db()
         .prepare("SELECT unlock_failures FROM login_sessions")
@@ -604,7 +584,6 @@ fn assert_signed_out(r: &Resp) {
     assert!(set.contains("Max-Age=0"), "{set}");
 }
 
-/// Four wrong passwords, each answered with what is left.
 fn four_wrong(c: &TestCore, cookie: &str) {
     for left in ["4 attempts", "3 attempts", "2 attempts", "1 attempt"] {
         assert_wrong(&unlock(c, cookie, "wrong"), left);
@@ -620,7 +599,6 @@ fn unlock_when_not_locked_still_checks() {
     let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
     assert_eq!(r.status, 200, "{}", r.body);
 
-    // Right: the count goes back to 0, and it counts as use.
     c.clock.advance(100);
     let r = unlock(&c, &cookie, PASSWORD);
     assert_eq!(r.status, 204, "{}", r.body);
@@ -630,7 +608,6 @@ fn unlock_when_not_locked_still_checks() {
     let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
     assert_eq!(r.status, 200, "{}", r.body);
 
-    // Five wrong ones end the sign-in, locked or not (still unlocked here).
     four_wrong(&c, &cookie);
     assert_eq!(state(&c, &cookie)["locked"], false);
     assert_signed_out(&unlock(&c, &cookie, "wrong"));
@@ -678,7 +655,6 @@ fn the_fifth_wrong_password_signs_out() {
     let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
     assert_eq!(r.status, 401, "{}", r.body);
     assert_eq!(r.code(), "UNAUTHORIZED");
-    // Even the right password is too late.
     let r = unlock(&c, &cookie, PASSWORD);
     assert_eq!(r.code(), "UNAUTHORIZED");
 }
@@ -772,7 +748,6 @@ fn unlock_and_sign_in_count_apart() {
     assert_eq!(r.code(), "WRONG_PASSWORD");
     assert_eq!(r.json()["error"]["message"], "Wrong password.");
 
-    // The sign-in page locks after 5; unlocking still works.
     for _ in 0..4 {
         login("wrong");
     }
@@ -805,7 +780,6 @@ fn unlock_body_checks() {
         assert_eq!(r.code(), "BAD_REQUEST");
         assert_eq!(r.json()["error"]["message"], message);
     }
-    // Not counted.
     assert_eq!(failures(&c), [0]);
 }
 

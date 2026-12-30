@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// The files named in a message the user sent (PRD-70), over its text.
 import MessageFile from './MessageFile.vue'
 
 defineProps<{ paths: string[]; searched?: boolean }>()

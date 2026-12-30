@@ -1,16 +1,4 @@
 <script setup lang="ts">
-// One conversation in the sidebar: its status mark, title and time, then its agent's icon and
-// name, or, out of its project (grouped by status, or pinned), its icon and where it is, and,
-// last, how much runs in the background. The
-// rename, delete and pin buttons sit beside the card's link, not inside it, so pressing them
-// never opens the conversation. They show on hover or when focus is in the card, and can always
-// be reached with Tab; the pin of a pinned card (filled, Unpin) always shows. Pinning waits for
-// the core's `session.patch` to move the card; a refusal shows in the card until the next press.
-// Rename puts a field over the title row, also out of the link; the field stays until the list
-// has the new name, and a refusal shows in the card until the next rename. A card of a machine
-// offline, or whose Hub's version does not match (PRD-33), is greyed: it still opens, and the
-// conversation says why nothing can be sent. The card stays a link, for a new browser tab or window
-// of its own; a plain click opens the conversation as a tab here instead of following it.
 import { computed, ref, useTemplateRef } from 'vue'
 import { ApiError, setPinned, Unreachable, type MachineId, type Session } from '../../api'
 import { kindOf, sessionRoute, titleOf, type SessionStatus } from '../../sessions'
@@ -35,24 +23,16 @@ const {
   dimmed = false,
 } = defineProps<{
   session: Session
-  /** Where the link, pin, rename and delete go; this one unless given. */
   machine?: MachineId
-  /** The session's status, from the sidebar's tree (`Card.status`). */
   status: SessionStatus
-  /** Whether the second line shows where the conversation is instead of its agent's name: out
-   *  of its project (`Card.showWhere`). */
   showWhere: boolean
-  /** `project · branch`, from the tree (`Card.where`). */
   where: string
   selected: boolean
-  /** The time the card's relative time counts from, in ms. */
   now: number
-  /** Its machine is offline or its Hub's version does not match. */
   dimmed?: boolean
 }>()
 const emit = defineEmits<{ delete: [] }>()
 
-/** Heard before the link's own click, which leaves alone one already taken care of. */
 function open(e: MouseEvent) {
   if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
   e.preventDefault()
@@ -65,7 +45,6 @@ const pinned = computed(() => session.pinnedAt !== null)
 const pinning = ref(false)
 const pinError = ref('')
 
-/** Pins or unpins; the card moves once the core's `session.patch` arrives, not here. */
 async function togglePin() {
   pinError.value = ''
   pinning.value = true
@@ -73,7 +52,6 @@ async function togglePin() {
     await setPinned(session.id, !pinned.value, machine)
   } catch (e) {
     if (e instanceof ApiError) pinError.value = e.message
-    // Unreachable: the app already says so.
     else if (!(e instanceof Unreachable)) throw e
   } finally {
     pinning.value = false
@@ -101,10 +79,6 @@ const titleClass = computed(() => {
   return 'text-rail-fg'
 })
 
-// The buttons cover the time while they show: on hover or focus, and always on narrow screens.
-// The time is at least as wide as the delete and pin buttons reach into the title row, and it
-// widens by one button while all three show (on hover or focus, and on narrow screens), so the
-// title never runs under them. A pinned card's pin always shows: its time makes room for it.
 const btn =
   'absolute top-1.5 grid size-6 place-items-center rounded-md text-rail-muted hover:bg-rail-active disabled:cursor-wait'
 const onHover =

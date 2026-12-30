@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// What one agent has beside the Hub's plugins. It shows once the agent has answered, whatever the
-// others do.
 import { computed, nextTick, onBeforeUpdate, onUpdated, useTemplateRef } from 'vue'
 import { type PluginsContext, waitingButton } from '../../pluginView'
 import type { FoundPlugin, HubAgent, OutsideRead } from '../../plugins'
@@ -10,19 +8,15 @@ import OutsideRow from './OutsideRow.vue'
 
 export interface OutsideView {
   agent: HubAgent
-  /** `undefined` when it cannot be asked. */
   outside: OutsideRead | undefined
-  /** Those of its plugins that the search finds. */
   found: FoundPlugin[]
 }
 
 const { view, query, context } = defineProps<{
   view: OutsideView
-  /** What is searched for; empty for nothing. */
   query: string
   context: PluginsContext
 }>()
-/** The row that had the focus is gone. */
 const emit = defineEmits<{ lostFocus: [] }>()
 
 const rows = computed(() => {
@@ -34,10 +28,8 @@ const rows = computed(() => {
     return { key: `${name}\n${nth}`, found }
   })
 })
-/** Why the agent that shows could not be read; `null` when it could, or was not yet. */
 const error = computed(() => view.outside?.read?.error ?? null)
 
-// A row goes when its plugin is moved: the focus it had goes on to the tab of the agent.
 const listEl = useTemplateRef<HTMLElement>('list')
 let focused: Element | undefined
 onBeforeUpdate(() => {

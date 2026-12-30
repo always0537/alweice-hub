@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// Setting one value: of a variable to be named here, or of the one `of` names, whose value now is
-// neither asked for nor shown. The value can be read while it is typed, and is kept nowhere else.
+// The value set now is neither asked for nor shown; the one being typed is kept nowhere else.
 import { computed, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { waitingButton } from '../../pluginView'
 import { texts } from '../../texts'
@@ -10,12 +9,10 @@ import Select, { type SelectOption } from '../ui/Select.vue'
 
 const { context, of = null } = defineProps<{
   context: VariablesContext
-  /** `agent`: `null` is the shared value. */
   of?: { name: string; agent: string | null } | null
 }>()
 const emit = defineEmits<{ close: [] }>()
 
-/** No agent has an empty id. */
 const ALL = ''
 
 const id = useId()
@@ -51,7 +48,6 @@ const replaces = computed(() => {
     : null
 })
 
-/** The agent picked can be gone by now. */
 const canSave = computed(
   () => name.value !== '' && (agent.value === null || agentName.value !== null),
 )
@@ -64,7 +60,6 @@ function focus() {
   ;(firstEl.value ?? valueEl.value)?.focus()
 }
 onMounted(focus)
-// Asked for again while it is open.
 watch(() => context.forms.open, focus, { flush: 'post' })
 
 async function save() {
@@ -77,7 +72,6 @@ async function save() {
     return
   }
   context.shown.hide()
-  // What was typed since then is not saved.
   const isSaved =
     item.name === name.value && item.agent === agent.value && item.value === value.value
   if (isSaved) emit('close')

@@ -1,5 +1,3 @@
-// The tree's extension point (PRD-38 I19, V1): actions registered by order, where each is offered,
-// what `run` is given, and dragging rows and dropping on folders.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { panes } from '../src/files/panes'
@@ -126,7 +124,6 @@ describe('registering actions (V1)', () => {
     const ctx = contextOf('local', 'menu', 'main')
     expect(ctx.canPutInto(row('/d', { dir: true, inside: false, lock: 'hub' }))).toBe(true)
     expect(ctx.canPutInto(row('/d', { dir: true, inside: true, lock: 'hub' }))).toBe(false)
-    // An older remote Hub does not say.
     expect(ctx.canPutInto(row('/d', { dir: true, inside: undefined }))).toBe(true)
   })
 })
@@ -161,7 +158,6 @@ describe('dragging and dropping (V1)', () => {
     expect(rowOf('/w/p/d').attributes('data-drop')).toBe('true')
     drag(d, 'drop')
     expect(drop).toHaveBeenCalledWith({ machine: 'local', folder: '/w/p/d' }, expect.anything())
-    // A file's row: the folder it is in, here the root.
     drag(rowOf('/w/p/a.txt').element, 'drop')
     expect(drop).toHaveBeenLastCalledWith({ machine: 'local', folder: '/w/p' }, expect.anything())
   })
@@ -186,7 +182,6 @@ describe('dragging and dropping (V1)', () => {
 
   it('a row dragged goes to every handler; a selected one takes the whole selection', async () => {
     await tree()
-    // Paste (S6b) already takes rows dragged.
     expect(rowOf('/w/p/a.txt').attributes('draggable')).toBe('true')
     const seen = vi.fn()
     undo.push(onRowDrag(seen))
@@ -213,7 +208,6 @@ describe('what a drop would do (PRD-43 I4)', () => {
     )
     await openPanel()
   }
-  /** A drag event as the browser gives it: `dropEffect` `none` until someone says. */
   const drag = (path: string, type: string) => {
     const e = new Event(type, { bubbles: true, cancelable: true })
     const dataTransfer = { types: [], dropEffect: 'none' }
@@ -283,7 +277,6 @@ describe('rows dragged from another list (PRD-43 I4)', () => {
     Object.assign(e, { dataTransfer: { setData } })
     second.get('[data-test=tree-row][data-path="/r/x/r.txt"]').element.dispatchEvent(e)
     expect(seen).toHaveBeenCalledWith([expect.objectContaining({ path: '/r/x/r.txt' })], e, 'm1')
-    // Paste keeps it with the paths dragged.
     expect(JSON.parse(setData.mock.calls[0]![1])).toEqual({ machine: 'm1', paths: ['/r/x/r.txt'] })
   })
 })
@@ -313,7 +306,6 @@ describe('where actions show (V1)', () => {
     expect(ctx.where).toBe('bar')
     expect(ctx.pane).toBe('main')
 
-    // From the menu of a row selected: all of them; of one not selected: that one.
     await openMenu('/w/p/b.txt')
     await pick('Fake')
     expect(run.mock.calls[1]![0].map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt', '/w/p/b.txt'])
@@ -365,7 +357,6 @@ describe('the menu and the top of the panel (V1)', () => {
     const button = (id: string) =>
       wrapper.get(`[data-test=panel-action][data-action=${id}]`).attributes('disabled')
     expect(button('fake-when')).toBe(undefined)
-    // The root takes nothing: one that changes files is there, and cannot be pressed.
     expect(button('fake-mutates')).toBe('')
     wanted.value = false
     await settle()

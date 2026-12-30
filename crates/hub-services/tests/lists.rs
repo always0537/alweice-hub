@@ -1,7 +1,5 @@
 #![cfg(feature = "testing")]
 
-//! Keeping the tools, the account and the sites of a service.
-
 mod common;
 
 use std::time::Duration;
@@ -17,15 +15,12 @@ const TOOLS: [&str; 4] = [
     "createJiraIssue",
 ];
 
-/// Signed in, everything read.
 fn listed() -> (TestCore, String, FakeService) {
     let (core, cookie, fake) = start_with_jira();
     fake.sign_in(&core, &cookie);
     (core, cookie, fake)
 }
 
-/// The number of the next event about the services. Nothing else is on this bus, so it is also how
-/// many there were.
 fn next_change(socket: &mut Socket) -> u64 {
     let event = next(socket);
     assert_eq!(event["type"], "services.changed", "{event}");
@@ -39,7 +34,6 @@ fn events(core: &TestCore, cookie: &str) -> Socket {
     socket
 }
 
-/// Reads the list again and waits for the end of it.
 fn refresh(core: &TestCore) {
     core.clock.advance(1);
     let now = core.clock.now();
@@ -73,7 +67,6 @@ fn after_signing_in() {
     assert_eq!(now.sites, ["example.atlassian.net"]);
     assert_eq!(now.listed_at, Some(START));
     assert_eq!(tools(&core).unwrap(), TOOLS);
-    // The Hub's own calls are not the agents'.
     assert_eq!((fake.seen(Step::Account).len(), fake.calls().len()), (2, 0));
     assert_eq!(disconnect(&core, &cookie).status, 204);
     assert_eq!(next_change(&mut socket), 3);
@@ -89,7 +82,6 @@ fn only_a_change_is_told() {
     assert_eq!(next_change(&mut socket), 3);
     assert_eq!(tools(&core).unwrap(), ["a", "b"]);
     refresh(&core);
-    // Whose account it is was known.
     assert_eq!(fake.seen(Step::Account).len(), 2);
     assert_eq!(disconnect(&core, &cookie).status, 204);
     assert_eq!(next_change(&mut socket), 4);
@@ -142,7 +134,6 @@ fn asked_while_reading_reads_once_more() {
     fake.set_tools(vec![tool("second")]);
     second.release();
     wait_until("the second list", || tools(&core).unwrap() == ["second"]);
-    // A third would have come before this one.
     refresh(&core);
     assert_eq!(fake.seen(Step::List).len(), before + 3);
 }
@@ -244,7 +235,6 @@ fn no_secret_gets_out() {
 
     said += &core_log(&core);
     let secrets = fake.secrets();
-    // Each token, code and verifier of two sign-ins and some renewals.
     assert!(secrets.len() > 20);
     for secret in secrets {
         assert!(!said.contains(&secret), "{secret} in {said}");
@@ -306,8 +296,6 @@ fn another_account_starts_clean() {
 
 #[test]
 fn a_list_of_an_earlier_sign_in_is_dropped() {
-    // How the user leaves while the list is read: signs out, and signs in only once the read is
-    // over or before; or signs in again without signing out.
     for (sign_out, after_the_read) in [(true, true), (true, false), (false, false)] {
         let (core, cookie, fake) = listed();
         fake.answer_next(Step::List, list(&["of the old sign-in"]));
@@ -325,7 +313,6 @@ fn a_list_of_an_earlier_sign_in_is_dropped() {
         }
         sign_in_only(&core, &cookie, &fake);
         old.release();
-        // The next read starts only after the old one was dealt with.
         new.reached();
         let kept: &[&str] = if sign_out { &[] } else { &TOOLS };
         assert_eq!(tools(&core).unwrap(), kept);

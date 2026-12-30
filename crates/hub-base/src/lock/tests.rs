@@ -62,7 +62,6 @@ fn device_names() {
     for (ua, name) in cases {
         assert_eq!(device_name(ua), name, "{ua}");
     }
-    // Names are cut by characters, not bytes.
     let long = "裝".repeat(MAX_NAME_CHARS + 5);
     assert_eq!(truncate_name(&long), "裝".repeat(MAX_NAME_CHARS));
     assert_eq!(truncate_name("Chrome on Windows"), "Chrome on Windows");
@@ -107,7 +106,6 @@ fn passkey_origins() {
         ("mypc.lan:8080", PasskeyOrigin::NeedsHttps),
         ("192.168.1.103:8080", PasskeyOrigin::NeedsHostname),
         ("10.0.0.5", PasskeyOrigin::NeedsHostname),
-        // Not an accepted Host (the guard refuses these).
         ("other.example", PasskeyOrigin::NeedsHttps),
         ("hub.example", PasskeyOrigin::NeedsHttps),
     ] {

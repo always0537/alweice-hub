@@ -1,6 +1,3 @@
-//! `rename_no_replace` on a real file system: it renames files, folders and links, and leaves
-//! both sides alone when the new name is taken.
-
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;

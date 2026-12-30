@@ -3,12 +3,6 @@ import { basename, join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
-// Managing files from the files panel's tree (PRD-38 S6a) in a real browser against a real core:
-// what only a browser shows, the tree's scroll position and where the focus goes as the
-// selection bar and the result notice come and go and rows are added, renamed and deleted; and
-// that the changes reach the disk. Each test works in a folder of its own under `work`, with 200
-// files and a few folders, and takes it away after.
-
 const FILES = 200
 const ROW = 28
 
@@ -31,7 +25,6 @@ test.afterEach(() => {
   rmSync(folder, { recursive: true, force: true })
 })
 
-/** The code a file's address holds for `path` on this machine, as the core gives it. */
 async function codeOf(page: Page, path: string): Promise<string> {
   const res = await page.request.post('/api/files/link', {
     data: { machine: 'local', path },
@@ -50,7 +43,6 @@ const itemNamed = (page: Page, name: string) => rowNamed(page, name).getByTestId
 const scrollTopOf = (page: Page) => treeOf(page).evaluate((el) => el.scrollTop)
 const barOf = (page: Page) => page.getByTestId('selection-bar')
 
-/** Signed in, a tab open so the files button shows, and the panel at the test's folder. */
 async function openFolder(page: Page) {
   await signIn(page)
   await page.goto(`/files/${await codeOf(page, join(folder, 'f001.txt'))}`)
@@ -62,14 +54,12 @@ async function openFolder(page: Page) {
   await waitForRows(page, FILES + 2)
 }
 
-/** Until the tree holds `n` rows (every reading of the folder, also a watch's, is in). */
 async function waitForRows(page: Page, n: number) {
   await expect
     .poll(() => treeOf(page).evaluate((el) => el.scrollHeight), { timeout: 15_000 })
     .toBe(n * ROW)
 }
 
-/** Scrolls the tree to `top` and waits until the rows there are drawn. */
 async function scrollTreeTo(page: Page, top: number) {
   await treeOf(page).evaluate((el, t) => (el.scrollTop = t), top)
   await expect(treeOf(page).locator(`[data-index="${Math.floor(top / ROW) + 2}"]`)).toBeVisible()
@@ -91,7 +81,6 @@ async function bottomOf(el: Locator): Promise<number> {
   return box.y + box.height
 }
 
-/** The parts of the selection bar (count, actions, ✕) that are cut off or covered. */
 const barPartsHidden = (page: Page) =>
   barOf(page).evaluate((bar) =>
     [...bar.querySelectorAll('[data-test=selection-number], [data-action], button')]
@@ -105,7 +94,6 @@ const barPartsHidden = (page: Page) =>
       .map((el) => el.textContent?.trim() || el.getAttribute('aria-label')),
   )
 
-/** How many lines the selection bar's parts take. */
 const barLines = (page: Page) =>
   barOf(page).evaluate((bar) => {
     const boxes = [...bar.querySelectorAll('[data-action], button')].map((el) =>
@@ -126,7 +114,6 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   await scrollTreeTo(page, 1400)
   const height = await treeOf(page).evaluate((el) => el.clientHeight)
 
-  // A row in the middle of the view, selected: the bar comes, nothing on screen moves.
   const middle = rowAt(page, Math.floor((1400 + height / 2) / ROW))
   const before = await topOf(middle)
   await middle.getByTestId('tree-item').click({ modifiers: ['Control'] })
@@ -139,7 +126,6 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   await expect(barOf(page)).toHaveCount(0)
   expect(Math.abs((await scrollTopOf(page)) - 1400)).toBeLessThanOrEqual(1)
 
-  // The last row in view, selected: the bar would cover it, so the tree scrolls it into view.
   const last = rowAt(page, Math.floor((1400 + height) / ROW) - 1)
   await last.getByTestId('tree-item').click({ modifiers: ['Control'] })
   await expect(barOf(page)).toBeVisible()
@@ -153,12 +139,10 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   await expect(barOf(page)).toHaveCount(0)
   expect(Math.abs((await scrollTopOf(page)) - scrolled)).toBeLessThanOrEqual(1)
 
-  // All of the bar can be read and pressed, in the panel as it opens and on a phone (PRD-47 V11).
   await last.getByTestId('tree-item').click({ modifiers: ['Control'] })
   await expect(barOf(page).locator('[data-action=delete-permanently]')).toBeVisible()
   await expect(barOf(page).locator('[data-action=copy-path]')).toBeVisible()
   expect(await barPartsHidden(page)).toEqual([])
-  // Two selected, all seven icons in one line in the panel as it opens.
   await rowAt(page, Number(await last.getAttribute('data-index')) - 1)
     .getByTestId('tree-item')
     .click({ modifiers: ['Control'] })
@@ -210,7 +194,6 @@ test('the result notice keeps the tree where it is (V16)', async ({ page }) => {
 test('the focus as rows are added, renamed and deleted (V17)', async ({ page }) => {
   await openFolder(page)
 
-  // A new folder: its row is the folder's first, in view, with the focus.
   await pick(page, 'd1', 'New folder here')
   const field = page.getByTestId('tree-name-field')
   await expect(field).toBeFocused()
@@ -223,14 +206,12 @@ test('the focus as rows are added, renamed and deleted (V17)', async ({ page }) 
   await field.press('Enter')
   await expect(itemNamed(page, 'n1')).toBeFocused()
 
-  // Escape: back on the folder.
   await pick(page, 'd1', 'New folder here')
   await expect(field).toBeFocused()
   await field.press('Escape')
   await expect(input).toHaveCount(0)
   await expect(itemNamed(page, 'd1')).toBeFocused()
 
-  // Renamed: on the row with its new name, of the same height.
   await pick(page, 'f010.txt', 'Rename')
   await expect(field).toBeFocused()
   expect((await field.boundingBox())!.height).toBeLessThanOrEqual(ROW)
@@ -239,15 +220,12 @@ test('the focus as rows are added, renamed and deleted (V17)', async ({ page }) 
   await expect(itemNamed(page, 'g010.txt')).toBeFocused()
   expect((await rowNamed(page, 'g010.txt').boundingBox())!.height).toBe(ROW)
 
-  // Deleted: the next row, else the one before, else the folder. (g010.txt sorts last: the tree
-  // went down with the focus.)
   await scrollTreeTo(page, 0)
   await pick(page, 'f020.txt', 'Delete')
   await expect(rowNamed(page, 'f020.txt')).toHaveCount(0)
   await expect(itemNamed(page, 'f021.txt')).toBeFocused()
 
   await treeOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight))
-  // The last row is g010.txt, renamed above.
   await pick(page, 'g010.txt', 'Delete')
   await expect(rowNamed(page, 'g010.txt')).toHaveCount(0)
   await expect(itemNamed(page, 'f200.txt')).toBeFocused()
@@ -277,7 +255,6 @@ test('the changes reach the disk, and Undo puts a deleted file back (V18)', asyn
   expect(existsSync(join(folder, 'f002.txt'))).toBe(false)
   expect(existsSync(join(folder, 'renamed.txt'))).toBe(true)
 
-  // renamed.txt sorts last: the tree went down with the focus.
   await scrollTreeTo(page, 0)
 
   await pick(page, 'f003.txt', 'Delete')

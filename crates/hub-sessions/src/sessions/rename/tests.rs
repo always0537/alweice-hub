@@ -54,7 +54,6 @@ fn names_are_counted_in_graphemes() {
     assert!(graphemes(&"👨‍👩‍👧".repeat(200)) <= MAX_GRAPHEMES);
 }
 
-/// `(title, updated_at, title_by_user)` of a session as the database holds it.
 pub(crate) fn stored(fx: &Fixture, id: &str) -> (String, i64, i64) {
     fx.conn()
         .query_row(
@@ -65,7 +64,6 @@ pub(crate) fn stored(fx: &Fixture, id: &str) -> (String, i64, i64) {
         .unwrap()
 }
 
-/// Marks the session's name as one the user gave.
 fn set_by_user(fx: &Fixture, id: &str) {
     fx.conn()
         .execute("UPDATE sessions SET title_by_user = 1 WHERE id = ?1", [id])
@@ -84,7 +82,6 @@ fn take_title_follows_the_table() {
     };
     let now = TitleTime::NowIfTaken(START + 5);
 
-    // Not the user's name: a new title is taken, and the user's marks the name as theirs.
     fx.add_row("01A", &fx.ok, S1, "X", START);
     assert_eq!(take("01A", Some("Y"), false, now), Ok(true));
     assert_eq!(stored(&fx, "01A"), ("Y".into(), START + 5, 0));
@@ -94,7 +91,6 @@ fn take_title_follows_the_table() {
     );
     assert_eq!(stored(&fx, "01A"), ("Z".into(), START + 6, 1));
 
-    // The user's name: a title made up by the agent is not taken; the user's is.
     assert_eq!(
         take("01A", Some("W"), false, TitleTime::NowIfTaken(START + 7)),
         Ok(false)
@@ -105,14 +101,12 @@ fn take_title_follows_the_table() {
         Ok(true)
     );
     assert_eq!(stored(&fx, "01A"), ("V".into(), START + 8, 1));
-    // The same title again: nothing is written.
     assert_eq!(
         take("01A", Some("V"), true, TitleTime::NowIfTaken(START + 9)),
         Ok(false)
     );
     assert_eq!(stored(&fx, "01A"), ("V".into(), START + 8, 1));
 
-    // The same title, now by the user: only the mark is set.
     fx.add_row("01B", &fx.ok, "s-b", "X", START);
     assert_eq!(
         take("01B", Some("X"), false, TitleTime::NowIfTaken(START + 9)),
@@ -125,7 +119,6 @@ fn take_title_follows_the_table() {
     );
     assert_eq!(stored(&fx, "01B"), ("X".into(), START, 1));
 
-    // No title, or an empty one: never taken, not even as the user's; the record's time is.
     fx.add_row("01C", &fx.ok, "s-c", "X", START);
     for title in [None, Some("")] {
         assert_eq!(take("01C", title, true, now), Ok(false));
@@ -136,7 +129,6 @@ fn take_title_follows_the_table() {
         Ok(true)
     );
     assert_eq!(stored(&fx, "01C"), ("X".into(), START + 3, 0));
-    // Read again: the time of the record is written whether the title is taken or not.
     set_by_user(&fx, "01C");
     assert_eq!(
         take(
@@ -164,7 +156,6 @@ fn take_title_follows_the_table() {
     );
 }
 
-/// A script whose prompts each play the rule matching their text.
 fn titled(rules: Value) -> Value {
     live(json!({"agentSessionId": null}), json!({ "prompts": rules }))
 }
@@ -173,7 +164,6 @@ fn title(text: &str, by_user: bool) -> Value {
     ev("title", json!({"title": text, "byUser": by_user}))
 }
 
-/// The messages up to the `session.title` of session `id` that carries `text`.
 async fn until_title(sub: &mut Subscription, id: &str, text: &str) -> Vec<Value> {
     until(sub, "session.title", |e| {
         e["session"] == id && e["data"]["title"] == text
@@ -181,7 +171,6 @@ async fn until_title(sub: &mut Subscription, id: &str, text: &str) -> Vec<Value>
     .await
 }
 
-/// Creates a session titled `first` and waits for its first turn to end.
 async fn created(
     fx: &Fixture,
     sessions: &crate::sessions::Sessions,
@@ -203,7 +192,6 @@ fn updates_of<'a>(events: &'a [Value], id: &str) -> Vec<&'a Value> {
 #[tokio::test]
 async fn same_title_by_the_user_only_sets_the_flag() {
     let fx = Fixture::new();
-    // The turn never ends: only the titles touch the session.
     fx.write_script(titled(json!([
         {"match": "go", "steps": [title("X", true), title("Other", false)]},
     ])));
@@ -230,7 +218,6 @@ async fn live_titles_respect_the_users_name() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
 
-    // The user's name: the agent's title is forwarded, not taken.
     let named = created(&fx, &sessions, &mut sub, "Mine").await;
     set_by_user(&fx, &named);
     fx.clock.advance(10);
@@ -245,7 +232,6 @@ async fn live_titles_respect_the_users_name() {
         kinds(&events)
     );
 
-    // Not the user's name: taken, at the time of now.
     let other = created(&fx, &sessions, &mut sub, "Theirs").await;
     fx.clock.advance(10);
     sessions.prompt(&other, "go", &[]).await.unwrap();
@@ -288,7 +274,6 @@ async fn reread_respects_the_users_name() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
 
-    // A title the agent made up: the name stays, the record's time is written.
     fx.write_script(history("Agent", false, 200));
     let view = sessions.items("01A").await.unwrap();
     assert_eq!(
@@ -302,7 +287,6 @@ async fn reread_respects_the_users_name() {
         serde_json::to_value(&view.session).unwrap()
     );
 
-    // A name the user gave in the agent: taken.
     fx.write_script(history("Theirs", true, 200));
     let view = sessions.items("01A").await.unwrap();
     assert_eq!(view.session.title, "Theirs");
@@ -310,7 +294,6 @@ async fn reread_respects_the_users_name() {
     let events = until_kind(&mut sub, "session.updated").await;
     assert_eq!(events.last().unwrap()["data"]["title"], "Theirs");
 
-    // Nothing new: nothing written, nothing sent.
     let view = sessions.items("01A").await.unwrap();
     assert_eq!(view.session.title, "Theirs");
     let events = crate::sessions::live::tests::ready_now(&mut sub).await;
@@ -348,14 +331,12 @@ async fn rename_sends_session_updated() {
     fx.clock.advance(10);
     let view = sessions.rename("01A", "New").await.unwrap();
     assert_eq!((view.title.as_str(), view.updated_at), ("New", START + 10));
-    // Sent before `rename` returned.
     let events = crate::sessions::live::tests::ready_now(&mut sub).await;
     let updates = updates_of(&events, "01A");
     assert_eq!(updates.len(), 1, "{:?}", kinds(&events));
     assert_eq!(updates[0]["data"], serde_json::to_value(&view).unwrap());
     assert_eq!(stored(&fx, "01A"), ("New".into(), START + 10, 1));
 
-    // The same name: nothing is written or sent.
     fx.clock.advance(10);
     let again = sessions.rename("01A", "New").await.unwrap();
     assert_eq!(again, view);
@@ -384,7 +365,6 @@ async fn push_reads_the_new_name() {
     );
 }
 
-/// The names the driver was asked to write, offline (`rename`) and live (`live_rename`).
 fn renames(fx: &Fixture) -> (Vec<String>, Vec<String>) {
     let (mut offline, mut live) = (Vec::new(), Vec::new());
     for call in fx.driver.calls() {
@@ -397,7 +377,6 @@ fn renames(fx: &Fixture) -> (Vec<String>, Vec<String>) {
     (offline, live)
 }
 
-/// Waits, on Tokio's clock, until `check` holds; fails the test after an hour of it.
 async fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
     for _ in 0..36_000 {
         if check() {
@@ -425,7 +404,6 @@ async fn offline_rename_times_out() {
     wait_for("the timeout to be logged", || fx.log_text().contains(&line)).await;
     assert!(started.elapsed() >= Duration::from_secs(30));
     assert_eq!(renames(&fx), (vec!["New".to_string()], vec![]));
-    // The failure is only logged: the windows get nothing but the rename itself.
     let events = crate::sessions::live::tests::ready_now(&mut sub).await;
     assert_eq!(kinds(&events), ["session.updated"]);
 }
@@ -464,7 +442,6 @@ async fn renames_queue_per_session_and_keep_the_last() {
         (vec!["A".to_string(), "C".to_string()], vec![])
     );
     assert_eq!(stored(&fx, "01A").0, "C");
-    // A timed out; B was never written.
     assert!(
         fx.log_text()
             .contains(&failed_line("01A", "No reply within 30 seconds."))

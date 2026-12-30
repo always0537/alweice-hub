@@ -1,11 +1,3 @@
-//! The questions the Hub itself asks in a session: whether the agent may use a tool. They are open
-//! next to the agent's own requests and look the same to the user, but the agent is never told of
-//! an answer to one: whoever asked is.
-//!
-//! A call that cannot wait any longer has its question kept (ADR-72-1): no call holds it then, and
-//! the agent gets a message once it is answered. What the user allowed waits for the agent to make
-//! the same call again. All of it is the actor's, one step at a time, so an answer is used once.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hub_agent_base::session::{
@@ -23,7 +15,6 @@ const ALLOW: &str = "allow";
 const ALLOW_SESSION: &str = "allow_session";
 const DENY: &str = "deny";
 
-/// One call of a tool by an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallId(u64);
 
@@ -35,30 +26,23 @@ impl CallId {
     }
 }
 
-/// May the agent make this call?
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolQuestion {
     pub call: CallId,
-    /// The name the agent calls the tool by.
     pub tool: String,
-    /// What the user is shown of the tool.
     pub title: String,
     pub args: Value,
 }
 
-/// What came of a [`ToolQuestion`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answered {
     Once,
-    /// This tool, for the rest of the session.
     Session,
     Denied,
-    /// Nobody will answer it any more.
     Gone,
 }
 
 impl Answered {
-    /// By the id of the option picked.
     pub(super) fn of(option: &str) -> Answered {
         match option {
             ALLOW => Answered::Once,
@@ -77,47 +61,36 @@ impl Answered {
 }
 
 pub(in crate::sessions) enum ToolCommand {
-    /// Answered with what the user says; dropped when nobody will.
     Ask {
         question: ToolQuestion,
         reply: oneshot::Sender<Answered>,
     },
-    /// The call no longer waits for an answer.
     Over(CallId),
-    /// The call is about to be made: answers what the user allowed for it before.
     Take {
         call: CallId,
         tool: String,
         args: Value,
         reply: oneshot::Sender<Option<Approved>>,
     },
-    /// Leaves the question of a call open without it. Answers `None` when the call has no open
-    /// question, as it was answered, else what ends once somebody else has to do with it.
     Keep {
         call: CallId,
         reply: oneshot::Sender<Option<oneshot::Receiver<()>>>,
     },
-    /// The question kept for a call is no longer needed: the call would be made now, or be
-    /// refused for this reason.
     Decided {
         call: CallId,
         refused: Option<String>,
     },
 }
 
-/// A question of the Hub not answered yet.
 pub(super) struct Question {
     tool: String,
     args: Value,
     holder: Holder,
-    /// The same calls made again while it was kept, which have not asked yet.
     again: Vec<CallId>,
 }
 
 enum Holder {
-    /// It waits for the answer.
     Call(CallId, oneshot::Sender<Answered>),
-    /// It was kept for this call. Dropping the sender tells whoever watches it to stop.
     Kept(CallId, #[expect(dead_code)] oneshot::Sender<()>),
 }
 
@@ -131,12 +104,10 @@ impl Question {
     }
 }
 
-/// The answer to a kept question, until a call uses it.
 pub(super) struct Unused {
     tool: String,
     args: Value,
     answer: Answered,
-    /// The same calls that were being made as the answer came. A no is only for one of these.
     calls: Vec<CallId>,
 }
 
@@ -146,7 +117,6 @@ impl Unused {
     }
 }
 
-/// Withdraws the question of a call when dropped, unless it was answered or kept.
 pub(crate) struct CallOver<'a> {
     sessions: &'a Sessions,
     session: &'a str,
@@ -175,8 +145,6 @@ impl Sessions {
         }
     }
 
-    /// Sends the command to the session's actor, once its start is over; `None` when it does not
-    /// run any more.
     async fn ask_actor<T>(
         &self,
         session: &str,
@@ -189,7 +157,6 @@ impl Sessions {
         answer.await.ok()
     }
 
-    /// Takes what the user allowed for this call when it was made before.
     pub(crate) async fn take_allowed(
         &self,
         session: &str,
@@ -207,8 +174,6 @@ impl Sessions {
         self.ask_actor(session, take).await?
     }
 
-    /// Leaves the call's question open without it; `None` when it has none open, as it was
-    /// answered. Whoever watches the question then does so until the receiver is done.
     pub(crate) async fn keep_question(
         &self,
         session: &str,
@@ -218,13 +183,10 @@ impl Sessions {
         self.ask_actor(session, keep).await?
     }
 
-    /// Withdraws the question kept for `call`, as the call would now be made, or `refused`.
     pub(crate) fn decided(&self, session: &str, call: CallId, refused: Option<String>) {
         self.tell_actor(session, ToolCommand::Decided { call, refused });
     }
 
-    /// Asks the user in a session whether its agent may make a call, for as long as it takes.
-    /// Dropping the future withdraws the question.
     pub async fn ask_user(&self, session: &str, question: ToolQuestion) -> Answered {
         let _over = self.over_when_dropped(session, question.call);
         let ask = |reply| ToolCommand::Ask { question, reply };
@@ -262,7 +224,6 @@ impl Actor {
         }
     }
 
-    /// Where the first of the Hub's questions that is so is in `open`.
     fn question(&self, is_so: impl Fn(&Question) -> bool) -> Option<usize> {
         let mut open = self.open.iter();
         open.position(|open| matches!(&open.asker, Asker::Hub(question) if is_so(question)))
@@ -325,7 +286,6 @@ impl Actor {
             title,
             args,
         } = question;
-        // The user may have answered since the call was made.
         let answered = self.unused.iter().position(|unused| {
             let counts = unused.answer != Answered::Denied || unused.calls.contains(&call);
             counts && unused.is_for(&tool, &args)
@@ -377,7 +337,6 @@ impl Actor {
         self.update_state();
     }
 
-    /// The user answered the Hub's question at `index`.
     pub(super) fn answer_question(&mut self, index: usize, answer: Answered, label: &str) {
         let label = Some(label.to_string());
         let question = self.close_question(index, RequestOutcome::Answered, label);
@@ -416,11 +375,8 @@ impl Actor {
         self.say(format!("{why} Do not call {tool} for this."));
     }
 
-    /// Gives the agent a message, the way one the user types goes: an agent whose work is held back
-    /// does not get it.
     fn say(&self, text: String) {
         let (sessions, id) = (self.sessions.clone(), self.id.clone());
-        // Not from here: it comes back as a command.
         tokio::spawn(async move {
             let text = format!("[Alweice Hub] {text}");
             if let Err(e) = sessions.prompt(&id, &text, &[]).await {
@@ -430,8 +386,6 @@ impl Actor {
         });
     }
 
-    /// Another Hub decides about the session's calls from now on: what was allowed was not asked
-    /// by it.
     pub(super) fn forget_allowed(&mut self) {
         self.unused
             .retain(|unused| unused.answer == Answered::Denied);
@@ -455,9 +409,6 @@ impl Actor {
 }
 
 impl Open {
-    /// Whether it stays open when a turn ends as `end`. Not one of the agent's: a turn that ends
-    /// leaves none (K128(2)). One of the Hub's may be for work in the background, which goes on;
-    /// a kept one is there for the turns to come.
     pub(super) fn outlives(&self, end: &TurnEnd, in_background: bool) -> bool {
         match &self.asker {
             Asker::Agent { .. } => false,
@@ -468,7 +419,6 @@ impl Open {
     }
 }
 
-/// `args` as Markdown that shows them as they are, whatever is in them.
 fn shown_args(args: &Value) -> String {
     let text = format!("{args:#}");
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);

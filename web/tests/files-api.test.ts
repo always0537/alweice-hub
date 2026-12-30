@@ -1,4 +1,3 @@
-// The files client (PRD-37 I9): the requests it makes and what it makes of the answers.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type MachineView } from '../src/api'
@@ -107,7 +106,6 @@ describe('listDir', () => {
 })
 
 describe('statPaths', () => {
-  /** Answers every stat request with each of its paths as a file, and returns the bodies. */
   function answerStats(prefix = '') {
     const bodies: { paths: string[]; probe?: boolean }[] = []
     vi.mocked(globalThis.fetch).mockImplementation((input, init = {}) => {
@@ -136,7 +134,6 @@ describe('statPaths', () => {
 
   it('keeps each body within 48 KiB', async () => {
     const bodies = answerStats('/api/machines/m1')
-    // 6000 characters of two bytes each: 4 to a request at most.
     const all = Array.from({ length: 10 }, (_, i) => `/${i}${'é'.repeat(5998)}`)
     const items = await statPaths('m1', all, { probe: true })
     expect(bodies.length).toBeGreaterThan(1)

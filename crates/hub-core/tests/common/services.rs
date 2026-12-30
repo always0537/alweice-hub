@@ -1,5 +1,3 @@
-//! A core signed in to a fake outside service (PRD-72), and its agents using the service's tools.
-
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -17,7 +15,6 @@ use super::{JSON, TestCore, sha256};
 
 pub const HUB_TOOLS: [&str; 3] = ["render_html", "list_sessions", "send_message"];
 
-/// A core signed in to a fake Jira with the tools `read` and `write`.
 pub fn hub_with_jira(configure: impl FnOnce(&mut TestCore)) -> (Hub, FakeService) {
     let fake = FakeService::start();
     fake.set_tools(["read", "write"].map(tool).to_vec());
@@ -35,13 +32,11 @@ pub fn set(hub: &Hub, tool: &str, setting: &str) {
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
-/// Changes where the service is on, as `PUT /api/services/jira/switches` takes it.
 pub fn switch(hub: &Hub, body: Value) {
     let r = hub.page("PUT", "/api/services/jira/switches", &body.to_string());
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
-/// A signed-in Claude Code agent besides the one there is.
 pub fn other_claude(hub: &Hub) -> String {
     let dir = hub.c.home().join(".claude-other");
     fs::create_dir(&dir).unwrap();
@@ -49,14 +44,12 @@ pub fn other_claude(hub: &Hub) -> String {
     add_agent(&hub.c, dir.to_str(), "Other")
 }
 
-/// A repo, and the key of its project.
 pub fn repo(hub: &Hub) -> (PathBuf, String) {
     let dir = Repo::new(&hub.c, "one", &[("a.txt", "a")]).dir;
     let key = repo_key(&dir);
     (dir, key)
 }
 
-/// The tools of the services the session's agent has, after the Hub's own.
 pub fn service_tools(hub: &Hub, session: &Value) -> Vec<String> {
     let mut tools = hub.tools(session);
     let others = tools.split_off(HUB_TOOLS.len());
@@ -64,7 +57,6 @@ pub fn service_tools(hub: &Hub, session: &Value) -> Vec<String> {
     others
 }
 
-/// A list with the tools `jira_read` and `jira_write`, which are on everywhere.
 pub fn tool_list() -> String {
     let tool = |name: &str| {
         json!({"service": "Jira", "name": name, "title": null, "description": "",
@@ -75,7 +67,6 @@ pub fn tool_list() -> String {
     json!({"services": [{"tools": tools, "switches": switches}]}).to_string()
 }
 
-/// Gives `hub` the list with its token, as another Hub does; the number of the list.
 pub fn give(hub: &Hub, list: &str) -> String {
     let number = sha256(list);
     let bearer = hub.c.bearer();
@@ -86,9 +77,7 @@ pub fn give(hub: &Hub, list: &str) -> String {
     number
 }
 
-/// A call an agent waits for.
 pub struct Call {
-    /// The agent's end of the connection.
     pub socket: TcpStream,
     answer: JoinHandle<Result<String, String>>,
 }
@@ -131,7 +120,6 @@ impl Call {
     }
 }
 
-/// The ids and titles of the open questions.
 pub fn questions(hub: &Hub, session: &Value) -> Vec<(String, String)> {
     let view = items(&hub.c, id(session));
     let text = |value: &Value| value.as_str().unwrap().to_string();
@@ -141,7 +129,6 @@ pub fn questions(hub: &Hub, session: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Waits until this many questions are open; the id of the newest.
 pub fn asked(hub: &Hub, session: &Value, count: usize) -> String {
     wait_until("the question", || questions(hub, session).len() == count);
     questions(hub, session).pop().unwrap().0

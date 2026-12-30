@@ -1,6 +1,3 @@
-//! `has_hidden_attribute` on a real file: what `attrib +h` sets on Windows, never anything on
-//! Linux (a leading dot is the caller's rule, not a file system mark).
-
 use std::fs;
 
 use hub_platform::has_hidden_attribute;

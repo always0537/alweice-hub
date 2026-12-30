@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// Plugins of Settings (PRD-53, PRD-64): the marketplaces the Hub on a machine knows, the plugins they
-// offer to its agents, and what the agents have beside those. Which machine is `ui.machine`; the
-// picker stays while the rest is mounted anew for each machine. A machine that cannot be asked says
-// why instead, and is read once it can be.
 import { computed } from 'vue'
 import { pluginsSupport } from '../../plugins'
 import { insteadOfPlugins, machineNameOf } from '../../pluginView'

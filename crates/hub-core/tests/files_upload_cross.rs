@@ -1,6 +1,3 @@
-//! Uploading files (PRD-38) to another machine, through the forward. The other tests of
-//! `/api/files/upload` are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,7 +13,6 @@ use common::{JSON, Resp, TestCore, sign_in};
 use hub_core::machines::{MachineState, Reason};
 use serde_json::json;
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -29,7 +25,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -43,8 +38,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A streamed upload's request: its `Host`, `Origin`, `X-Alweice-Upload: 1` and
-/// `Connection: close`, then `headers` (whole lines), then `body`.
 fn upload_request(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     let mut head = format!(
         "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
@@ -63,18 +56,15 @@ fn upload_request(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Vec
 
 const OCTETS: &str = "Content-Type: application/octet-stream";
 
-/// Uploads `body` whole, signed in with the `auth` header line.
 fn put_as(c: &TestCore, auth: &str, url: &str, body: &[u8]) -> Resp {
     let len = format!("Content-Length: {}", body.len());
     common::raw(c.port, &upload_request(c, url, &[auth, OCTETS, &len], body))
 }
 
-/// Uploads `body` whole as the web app does.
 fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
     put_as(c, &format!("Cookie: {cookie}"), url, body)
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -82,12 +72,10 @@ fn normalized(c: &TestCore, path: &Path) -> String {
         .into_owned()
 }
 
-/// 1 MiB and one byte, with NULs and bytes that are not UTF-8.
 fn binary() -> Vec<u8> {
     (0..(1 << 20) + 1).map(|i| (i % 256) as u8).collect()
 }
 
-/// An upload of `path` on machine `m1`, through this core.
 fn remote_url(path: &str, query: &str) -> String {
     format!(
         "/api/machines/m1/api/files/upload?path={}&{query}",
@@ -157,7 +145,6 @@ fn an_upload_reaches_another_cores_disk() {
     );
 }
 
-/// A remote whose sign-in turns every upload away.
 fn refusing_remote(c: &TestCore) -> FakeRemote {
     fake_remote(
         c,

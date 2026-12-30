@@ -1,5 +1,3 @@
-// The variables of a machine's agents (PRD-68), without the page: pasted lines, reading, saving,
-// deleting and the changes of others.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 import { session } from '../src/session'
@@ -18,7 +16,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop()
 })
 
-/** The page of `m` is shown; how it goes. */
 function show(m = 'local') {
   const scope = effectScope()
   const stop = () => scope.stop()

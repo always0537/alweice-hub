@@ -1,5 +1,3 @@
-// Variables of Settings (PRD-68), in the whole app. How the list is read and what is sent without the
-// page is in variables.test.ts; what only a real browser and core tell is in e2e/variables.spec.ts.
 import { describe, expect, it } from 'vitest'
 import type { DOMWrapper } from '@vue/test-utils'
 import type { MachineView } from '../src/api'
@@ -52,10 +50,8 @@ const own = (name: string, agent: string, value = `${name} of ${agent}`): Variab
   agent,
   value,
 })
-/** One shared and changed by codex, one shared by all, one codex alone has. */
 const VALUES = () => [shared('TOKEN'), own('TOKEN', 'A2'), shared('URL'), own('ZONE', 'A2')]
 
-/** Signed in with `machines`, and the page shown. */
 async function start(
   agents: VariableAgent[] = AGENTS(),
   values: VariableValue[] = VALUES(),
@@ -94,7 +90,6 @@ const agentRow = (name: string, agent: string) =>
   row(name)
     .findAll('[data-test=variable-agent]')
     .find((el) => el.attributes('aria-label') === agent)!
-/** The buttons of a variable, but its name's and its agents'; or those of an agent. */
 const buttonsOf = (place: Place) => {
   const agents = place.find('[data-test=variable-agents]')
   return place

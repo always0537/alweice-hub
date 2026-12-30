@@ -1,8 +1,3 @@
-//! The plugins of one project in one agent (PRD-54), with sessions: setting them, and starting
-//! agents with them. The agents' plugins are in memory (`common::plugins`) and their sessions run on
-//! the script driver; no real CLI and no real account is ever touched. The tests that need no
-//! session are in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -62,7 +57,6 @@ fn put_row(c: &TestCore, kind: &str, project: &str, plugin: &str, on: bool) {
         .unwrap();
 }
 
-/// Everything set, as `project plugin on`.
 fn rows(c: &TestCore) -> Vec<String> {
     let db = c.db();
     let mut rows = db
@@ -118,8 +112,6 @@ fn log(c: &TestCore) -> String {
     fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap()
 }
 
-/// A core whose sessions run on the script driver, with an agent of each of `kinds` signed in;
-/// the kinds in `with_folders` are given folders.
 fn core_without_plugins(
     kinds: &[&str],
     with_folders: &[&str],
@@ -134,7 +126,6 @@ fn core_without_plugins(
     (c, cookie, fake, ids)
 }
 
-/// [`core_without_plugins`] with `jira` and `jenkins` installed in every agent.
 fn core_with_sessions(
     kinds: &[&str],
     with_folders: &[&str],
@@ -146,7 +137,6 @@ fn core_with_sessions(
     (c, cookie, fake, ids)
 }
 
-/// Has every kind of agent look signed in with the folder `dir`.
 fn sign_in_to(dir: &Path) {
     let token = "antigravity-cli/antigravity-oauth-token";
     for file in [".credentials.json", "auth.json", token] {
@@ -156,7 +146,6 @@ fn sign_in_to(dir: &Path) {
 }
 
 fn start(c: &TestCore, agent: &str, cwd: &Path) -> Resp {
-    // An agent's sessions have different ids.
     let id = format!("aaaaaaaa-0000-4000-8000-{:012}", calls(c).len() + 1);
     write_script(c, live(json!({ "agentSessionId": id }), json!({})));
     let body = json!({ "agentId": agent, "cwd": cwd, "text": "" }).to_string();
@@ -185,7 +174,6 @@ fn resume(c: &TestCore, id: &str) -> Resp {
     let sessions = common::live::list(c);
     let session = sessions.iter().find(|session| session["id"] == id);
     let id_there = session.unwrap()["agentSessionId"].as_str().unwrap();
-    // The script only goes on with a session it has.
     let mut script = live(json!({}), json!({}));
     script["history"][id_there] = json!({ "items": [], "title": "x", "updatedAt": null });
     write_script(c, script);
@@ -258,7 +246,6 @@ fn starts_with_the_projects_plugins() {
     );
     assert_eq!(given(&c), both);
 
-    // What the store holds does not matter.
     fs::remove_dir_all(store(&c).join("plugins")).unwrap();
     start_ok(&c, &ids[0], &work);
     assert_eq!(given(&c), both);
@@ -278,7 +265,6 @@ fn one_that_is_being_removed_is_off() {
     assert_eq!(restart(&running), false);
     fake.fail("claude", "remove", "claude said no");
     assert!(uninstall(&c, &cookie, "jira").is_some());
-    // It would be off in a new one.
     assert_eq!(restart(&running), true);
     fs::remove_dir_all(folder(&c, "off/jira")).unwrap();
     for id in &ids {
@@ -289,9 +275,7 @@ fn one_that_is_being_removed_is_off() {
         let switches = json!({ "Jira": false, "jenkins": true });
         assert_eq!(given(&c)["switches"], switches);
     }
-    // The folder that turns it off is there for the agent that needs one.
     assert!(off_file(&c, "Jira").is_file());
-    // What is set stays.
     assert_eq!(rows(&c).len(), 4);
 }
 
@@ -361,14 +345,12 @@ fn what_stops_a_start() {
         common::live::list(&c)[0]["folder"]["kind"] == "plain"
     });
 
-    // Nobody can tell which project it is: as if nothing were set.
     let (_, why) = break_git(&mut c);
     let unknown = new_dir(&c, "unknown");
     put_row(&c, "claude", &dir_key(&unknown), "jira", false);
     start_ok(&c, &ids[0], &unknown);
     assert_eq!(given(&c), Value::Null);
     assert!(log(&c).contains(why), "{}", log(&c));
-    // Known from before.
     start_ok(&c, &ids[0], &work);
     assert_eq!(given(&c)["switches"], json!({ "jira": false }));
 
@@ -397,7 +379,6 @@ fn the_off_folder_is_checked_before_a_start() {
     fs::remove_dir_all(folder(&c, "off/jira")).unwrap();
     start_ok(&c, &ids[0], &work);
     assert_ready(&c, "jira");
-    // As long as it was.
     fs::write(&file, r#"{"exclude":["jirb"]}"#).unwrap();
     resume_ok(&c, &id);
     assert_ready(&c, "jira");
@@ -407,7 +388,6 @@ fn the_off_folder_is_checked_before_a_start() {
     start_ok(&c, &ids[0], &work);
     assert_ready(&c, "jira");
 
-    // It cannot be written.
     fs::remove_dir_all(folder(&c, "off")).unwrap();
     fs::write(folder(&c, "off"), "x").unwrap();
     let before = calls(&c);
@@ -415,7 +395,6 @@ fn the_off_folder_is_checked_before_a_start() {
     assert_not_started(&resume(&c, &id));
     assert!(is_ended(&c, &id));
     assert_eq!(calls(&c), before);
-    // Only an agent that is given folders needs it, and only for what is off.
     start_ok(&c, &ids[1], &work);
     assert_eq!(given(&c)["switches"], json!({ "jira": false }));
     c.db()
@@ -441,7 +420,6 @@ fn put(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> Resp {
     browser(c, cookie, "PUT", &path, Some(&body))
 }
 
-/// Waits until the core lists the project at `root`: its pages are told of that too.
 fn wait_until_listed(c: &TestCore, cookie: &str, root: &Path) {
     wait_until("the project to be listed", || {
         let shown = browser(c, cookie, "GET", "/api/plugins/hub", None).json();
@@ -452,7 +430,6 @@ fn wait_until_listed(c: &TestCore, cookie: &str, root: &Path) {
     });
 }
 
-/// Sets it, which works; whether the session has to start again.
 fn put_ok(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> bool {
     let r = put(c, cookie, id, plugin, on.clone());
     assert_eq!(r.status, 200, "{}", r.body);
@@ -478,7 +455,6 @@ fn pairs(all: &[(&str, Value)]) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Has git fail from now on, and the core start again; the cookie then, and why git fails, as it is shown.
 fn break_git(c: &mut TestCore) -> (String, &'static str) {
     let why = "fatal: detected dubious ownership of abcdefghijklmnopqrstuvwxyz0123456789";
     let bin = new_dir(c, "failing-git");
@@ -599,14 +575,12 @@ fn why_a_plugin_is_blocked() {
         ])
     );
 
-    // Also when it is installed there, and on.
     fake.put("claude", found("server", true, true));
     let shown = view(&c, &cookie, &id);
     let of_server = |field: &str| each(&shown, field)[6].clone();
     assert_eq!(of_server("blocked"), ("server".into(), json!("cant_use")));
     assert_eq!(of_server("default"), ("server".into(), json!("off")));
 
-    // One that is given folders needs no plugin installed. They are made when it is asked for.
     put_in_store(&c, "01M", "off", &[skill]);
     fake.put("agy", found("off", true, false));
     let with_folders = start_ok(&c, &ids[1], &work);
@@ -683,7 +657,6 @@ fn without_a_project() {
     assert_eq!(each(&shown, "set"), nothing);
     assert_eq!(each(&shown, "blocked"), nothing);
 
-    // Nor when its folder is gone.
     end(&c, &id);
     fs::remove_dir_all(&work).unwrap();
     assert_eq!(view(&c, &cookie, &id)["project"], Value::Null);
@@ -719,16 +692,13 @@ fn the_default_is_what_is_set_for_the_agent() {
     assert_eq!(default(), "on");
     run("UPDATE plugin_settings SET is_on = 0");
     assert_eq!(default(), "off");
-    // What is still to be done there goes first.
     run(
         "INSERT INTO plugin_pending (agent_id, plugin, is_on, had_ours)
          SELECT id, 'JIRA', 1, 1 FROM agents",
     );
     assert_eq!(default(), "on");
-    // Nobody knows: as the agent has it.
     run("DELETE FROM plugin_pending; DELETE FROM plugin_settings");
     assert_eq!(default(), "on");
-    // The agent does not have the Hub's.
     run("INSERT INTO plugin_settings (agent_id, plugin, is_on) SELECT id, 'jira', 1 FROM agents");
     fake.take("claude", "jira");
     assert_eq!(default(), "off");
@@ -781,7 +751,6 @@ fn changes_that_are_refused() {
         assert_error(&r, 400, "BAD_REQUEST");
     }
 
-    // The folder that turns it on cannot be made.
     fake.use_folders("agy");
     fake.fail("agy", "convert", "agy cannot have it, me@example.com");
     let r = put(&c, &cookie, &with_folders, "jira", on.clone());
@@ -792,7 +761,6 @@ fn changes_that_are_refused() {
     let mut events = sent(&c, &mut socket);
     events.retain(|event| event["type"] == "plugins.changed");
     assert!(events.is_empty(), "{events:?}");
-    // It is only made for what needs it.
     put_ok(&c, &cookie, &with_folders, "jira", Value::Null);
     assert!(names_in(&folder(&c, "off")).is_empty());
     put_ok(&c, &cookie, &with_folders, "jira", json!(false));
@@ -852,7 +820,6 @@ fn says_when_a_restart_is_needed() {
 fn only_the_agents_own_files_are_written_to_the_project() {
     let (c, cookie, _, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
     let repo = new_repo(&c, "one");
-    // Whatever this machine's user has Git ignore.
     sh(&repo, &["config", "core.excludesFile", "none"]);
     fs::write(repo.join("new.txt"), "new").unwrap();
     let look = || {
@@ -907,7 +874,6 @@ fn on_another_machine() {
     assert_eq!(on_a.calls(), calls);
 }
 
-/// Has the folder that turns `name` on look like one from an earlier packing.
 fn make_old(c: &TestCore, name: &str) {
     let marker = plugin_on(c, name).join(".alweice-hub.json");
     let text = fs::read_to_string(&marker).unwrap();
@@ -927,12 +893,10 @@ fn an_old_folder_is_made_again() {
     make_old(&c, "jira");
     put_ok(&c, &cookie, &id, "jira", json!(true));
     assert_ready(&c, "jira");
-    // Only what is old.
     view(&c, &cookie, &id);
     put_ok(&c, &cookie, &id, "jira", json!(true));
     assert_eq!(fake.converted().len(), made + 2);
 
-    // One that cannot be made again serves as it is.
     make_old(&c, "jira");
     fake.fail("agy", "convert", "agy cannot have it");
     let blocked = each(&view(&c, &cookie, &id), "blocked");

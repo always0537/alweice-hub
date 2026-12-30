@@ -1,5 +1,3 @@
-// The View and Edit modes of a Markdown or html file (PRD-40): the buttons, the mode each tab
-// remembers and what View shows, put into the frame around a file being edited as its tab does.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,7 +74,6 @@ const Tab = defineComponent({
   },
 })
 
-/** Shows file `path` in the only tab there is. */
 async function open(path = MD, m = 'local') {
   sessionStorage.setItem(
     TABS_KEY,
@@ -107,7 +104,6 @@ async function type(w: Shown, insert: string) {
 const bodyOf = (w: Shown) => w.get('[data-test=markdown-body]')
 const scrollerOf = (w: Shown) => w.get('[data-test=markdown-scroll]').element as HTMLElement
 const contentReads = () => calls.filter((c) => c.path.includes('/api/files/content'))
-/** What was asked about previews, as `METHOD path`, and the texts given, oldest first. */
 const previews = () =>
   calls.filter((c) => c.path.includes('/api/files/view-')).map((c) => `${c.method} ${c.path}`)
 const textsSent = () =>
@@ -115,7 +111,6 @@ const textsSent = () =>
 const paragraphs = (n: number, last = `p${n}`) =>
   Array.from({ length: n }, (_, i) => (i === n - 1 ? last : `p${i + 1}`)).join('\n\n')
 
-/** Each element of the page laid out starts `(line - 1) * 50` px down, as far as line `end`. */
 function layout(end: number) {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
@@ -171,7 +166,6 @@ describe('a file opened empty', () => {
     await type(w, 'b')
     await press(w, 'view')
     expect(bodyOf(w).text()).toBe('ba')
-    // Its tab gone back to: what the user picked stays.
     mounted.splice(0)[0]!.unmount()
     const back = mount(Tab, { props: { machine: 'local', path: MD } })
     mounted.push(back)
@@ -399,7 +393,6 @@ describe('an html file viewed', () => {
     await arrive()
     expect(previews()).toEqual([TOKEN, textKey(T1), textKey(T1)])
     expect(frame(w).element).toBe(el)
-    // Changed again before the core answered: only the newest goes, after it.
     await doc.reopenWith('gbk')
     await doc.reopenWith('big5')
     await arrive()
@@ -514,7 +507,6 @@ describe('an html file viewed', () => {
     expect(textsSent()).toHaveLength(1)
     await press(w, 'edit')
     vi.stubGlobal('XMLHttpRequest', FakeXhr)
-    // Three bytes.
     await type(w, '中')
     await press(w, 'view')
     expect(textsSent()).toHaveLength(1)
@@ -588,7 +580,6 @@ describe('an html file viewed', () => {
 
 describe('a Markdown file the viewer reads by itself', () => {
   it('one too big: whole, and apart from the text shown in Edit (V18)', async () => {
-    // More than one piece, which is all the text viewer reads at first.
     const text = `# Top\n\n<!-- ${'x'.repeat(1024 * 1024)} -->\n\nend`
     fakeFile(MD, text).failReads('TOO_BIG')
     const { w } = await open()

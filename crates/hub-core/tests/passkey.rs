@@ -1,6 +1,3 @@
-//! Passkeys (PRD-27, "fingerprint unlock") over real HTTP: registering one and unlocking with
-//! it, with a software authenticator ("fake authenticator") that signs as a real one does.
-
 mod common;
 
 use base64::Engine;
@@ -16,7 +13,6 @@ use ring::signature::{
 };
 use serde_json::{Value, json};
 
-/// The test-only RSA key of the unit tests (see `src/webauthn/fixtures/README.md`).
 const TEST_ONLY_RSA_KEY: &[u8] = include_bytes!("../src/webauthn/fixtures/test_only_rsa_2048.pk8");
 
 const CHROME_WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -38,7 +34,6 @@ fn unb64(text: &str) -> Vec<u8> {
     URL_SAFE_NO_PAD.decode(text).unwrap()
 }
 
-/// A software authenticator holding one credential.
 struct Authenticator {
     id: Vec<u8>,
     key: Key,
@@ -75,7 +70,6 @@ impl Authenticator {
         }
     }
 
-    /// The COSE key of the credential.
     fn cose(&self) -> Vec<u8> {
         match &self.key {
             Key::Es(k) => {
@@ -112,7 +106,6 @@ impl Authenticator {
         }
     }
 
-    /// The `credential` of a registration answering `challenge` (base64url).
     fn attest(&self, a: &Answer) -> Value {
         self.attest_with_key(a, &self.cose())
     }
@@ -142,7 +135,6 @@ impl Authenticator {
         })
     }
 
-    /// The `credential` of an assertion answering `challenge` (base64url).
     fn assertion(&self, a: &Answer) -> Value {
         let client_data = client_data("webauthn.get", &a.challenge, &a.origin);
         let data = auth_data(&a.rp_id, a.flags, a.count);
@@ -162,8 +154,6 @@ impl Authenticator {
     }
 }
 
-/// What an authenticator answers: the challenge, the page's origin and the rpId it signs for,
-/// its flags and its sign count.
 struct Answer {
     challenge: String,
     origin: String,
@@ -173,7 +163,6 @@ struct Answer {
 }
 
 impl Answer {
-    /// A good answer at `localhost` to `challenge`.
     fn to(c: &TestCore, challenge: &str) -> Answer {
         Answer {
             challenge: challenge.to_string(),
@@ -212,7 +201,6 @@ fn auth_data(rp_id: &str, flags: u8, count: u32) -> Vec<u8> {
     out
 }
 
-/// A core with the password set.
 fn core() -> TestCore {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
@@ -223,7 +211,6 @@ fn localhost(c: &TestCore) -> String {
     format!("localhost:{}", c.port)
 }
 
-/// Signs in at `host` from Chrome on Windows; the `Cookie` header value.
 fn sign_in_at(c: &TestCore, host: &str) -> String {
     let body = json!({ "password": PASSWORD }).to_string();
     let r = c.req(
@@ -241,12 +228,10 @@ fn sign_in_at(c: &TestCore, host: &str) -> String {
         .to_string()
 }
 
-/// Signs in at `localhost`.
 fn sign_in(c: &TestCore) -> String {
     sign_in_at(c, &localhost(c))
 }
 
-/// A POST with the cookie and a JSON body, at `host`.
 fn post_at(c: &TestCore, host: &str, path: &str, cookie: &str, body: &Value) -> Resp {
     let body = body.to_string();
     c.req(
@@ -257,7 +242,6 @@ fn post_at(c: &TestCore, host: &str, path: &str, cookie: &str, body: &Value) -> 
     )
 }
 
-/// A POST with the cookie and a JSON body, at `localhost`.
 fn post(c: &TestCore, path: &str, cookie: &str, body: &Value) -> Resp {
     post_at(c, &localhost(c), path, cookie, body)
 }
@@ -277,7 +261,6 @@ fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
     assert_eq!(r.json()["error"]["message"], message, "{}", r.body);
 }
 
-/// The challenge of `POST /api/passkey/register/options` with `{}`.
 fn register_challenge(c: &TestCore, cookie: &str) -> String {
     let r = post(c, REGISTER_OPTIONS, cookie, &json!({}));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -287,7 +270,6 @@ fn register_challenge(c: &TestCore, cookie: &str) -> String {
         .to_string()
 }
 
-/// Registers `authenticator` for the sign-in, within its first minute.
 fn register(c: &TestCore, cookie: &str, authenticator: &Authenticator) {
     let challenge = register_challenge(c, cookie);
     let credential = authenticator.attest(&Answer::to(c, &challenge));
@@ -295,7 +277,6 @@ fn register(c: &TestCore, cookie: &str, authenticator: &Authenticator) {
     assert_eq!(r.status, 204, "{}", r.body);
 }
 
-/// `(passkey_id, passkey_key, passkey_alg, passkey_count)` of the only sign-in.
 type PasskeyRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, Option<i64>);
 
 fn passkey_row(c: &TestCore) -> PasskeyRow {
@@ -308,7 +289,6 @@ fn passkey_row(c: &TestCore) -> PasskeyRow {
         .unwrap()
 }
 
-/// `unlock_failures` of the only sign-in.
 fn failures(c: &TestCore) -> i64 {
     c.db()
         .query_row("SELECT unlock_failures FROM login_sessions", [], |r| {
@@ -323,14 +303,12 @@ fn sign_ins(c: &TestCore) -> i64 {
         .unwrap()
 }
 
-/// `device.passkey` of `GET /api/auth/state`.
 fn has_passkey(c: &TestCore, cookie: &str) -> bool {
     let r = get(c, "/api/auth/state", cookie);
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()["device"]["passkey"].as_bool().unwrap()
 }
 
-/// Whether the gate answers 423 to an ordinary request.
 fn is_locked(c: &TestCore, cookie: &str) -> bool {
     let r = get(c, "/api/sessions", cookie);
     assert!(r.status == 200 || r.status == 423, "{}", r.body);
@@ -396,7 +374,6 @@ fn options_later_need_the_password() {
         "PASSWORD_REQUIRED",
         "Enter your password to set up fingerprint unlock.",
     );
-    // The password must be a string, of at most 1024 characters.
     let r = post(&c, REGISTER_OPTIONS, &cookie, &json!({ "password": 5 }));
     assert_error(&r, 400, "BAD_REQUEST", "\"password\" must be a string.");
     let long = "a".repeat(1025);
@@ -464,7 +441,6 @@ fn the_right_password_gives_options() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(failures(&c), 0);
     assert!(!is_locked(&c, &cookie));
-    // The options are good for registering.
     let challenge = r.json()["publicKey"]["challenge"]
         .as_str()
         .unwrap()
@@ -508,7 +484,6 @@ fn unavailable_addresses() {
         .into_iter()
         .map(|o| hub_core::config::ProxyOrigin::parse(o).unwrap())
         .collect();
-    // Restarted before signing in: a restart locks every sign-in.
     c.restart();
     let loopback = format!("127.0.0.1:{}", c.port);
     let use_localhost = format!(
@@ -528,7 +503,6 @@ fn unavailable_addresses() {
     ] {
         let cookie = sign_in_at(&c, host);
         for path in [REGISTER_OPTIONS, REGISTER] {
-            // Before the password: a wrong one uses up no guess.
             let r = post_at(&c, host, path, &cookie, &json!({ "password": "wrong" }));
             assert_error(&r, 409, "PASSKEY_UNAVAILABLE", message);
         }
@@ -554,7 +528,6 @@ fn options_behind_an_https_proxy() {
     assert_eq!(r.status, 200, "{}", r.body);
     let options = r.json()["publicKey"].clone();
     assert_eq!(options["rp"]["id"], "mypc.example.ts.net");
-    // A passkey made for that address registers there.
     let answer = Answer {
         origin: "https://mypc.example.ts.net".to_string(),
         rp_id: "mypc.example.ts.net".to_string(),
@@ -618,7 +591,6 @@ fn stale_challenges() {
     let authenticator = Authenticator::es256();
     let expired =
         |r: &Resp| assert_error(r, 400, "PASSKEY_EXPIRED", "That took too long. Try again.");
-    // No options asked for.
     let credential = authenticator.attest(&Answer::to(&c, &b64(&[1; 32])));
     expired(&post(
         &c,
@@ -626,7 +598,6 @@ fn stale_challenges() {
         &cookie,
         &json!({ "credential": credential }),
     ));
-    // Answered after two minutes.
     let challenge = register_challenge(&c, &cookie);
     c.clock.advance(121);
     let credential = authenticator.attest(&Answer::to(&c, &challenge));
@@ -636,7 +607,6 @@ fn stale_challenges() {
         &cookie,
         &json!({ "credential": credential }),
     ));
-    // Used twice (a new sign-in: more than a minute has gone by).
     let cookie = sign_in(&c);
     let challenge = register_challenge(&c, &cookie);
     let credential = authenticator.attest(&Answer::to(&c, &challenge));
@@ -656,14 +626,12 @@ fn a_new_challenge_replaces_the_old() {
     let credential = authenticator.attest(&Answer::to(&c, &first));
     let r = post(&c, REGISTER, &cookie, &json!({ "credential": credential }));
     assert_error(&r, 400, "PASSKEY_EXPIRED", "That took too long. Try again.");
-    // That attempt used up the second one too.
     let credential = authenticator.attest(&Answer::to(&c, &second));
     let r = post(&c, REGISTER, &cookie, &json!({ "credential": credential }));
     assert_eq!(r.code(), "PASSKEY_EXPIRED", "{}", r.body);
     assert_eq!(passkey_row(&c), (None, None, None, None));
 }
 
-/// Makes a `credential` answering a challenge (base64url).
 type MakeCredential<'a> = Box<dyn Fn(&str) -> Value + 'a>;
 
 #[test]
@@ -759,14 +727,11 @@ fn bad_registrations() {
         assert_error(&r, 400, "PASSKEY_INVALID", invalid);
         assert_eq!(passkey_row(&c), before, "{what}");
     }
-    // No credential at all.
     register_challenge(&c, &cookie);
     let r = post(&c, REGISTER, &cookie, &json!({}));
     assert_error(&r, 400, "PASSKEY_INVALID", invalid);
-    // A body that is not an object.
     let r = post(&c, REGISTER, &cookie, &json!([]));
     assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
-    // EdDSA.
     let challenge = register_challenge(&c, &cookie);
     let eddsa = cose(&[
         (1, Cbor::from(1)),
@@ -828,14 +793,12 @@ fn browser_only() {
     }
 }
 
-/// The `publicKey` of `POST /api/unlock/passkey/options`.
 fn unlock_options(c: &TestCore, cookie: &str) -> Value {
     let r = post(c, UNLOCK_OPTIONS, cookie, &json!({}));
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()["publicKey"].clone()
 }
 
-/// An assertion by `authenticator` with sign count `count`, answering new unlock options.
 fn unlock_body(c: &TestCore, cookie: &str, authenticator: &Authenticator, count: u32) -> Value {
     let options = unlock_options(c, cookie);
     let answer = Answer {
@@ -845,7 +808,6 @@ fn unlock_body(c: &TestCore, cookie: &str, authenticator: &Authenticator, count:
     json!({ "credential": authenticator.assertion(&answer) })
 }
 
-/// `(unlock_failures, last_used_at)` of the only sign-in.
 fn use_row(c: &TestCore) -> (i64, Option<i64>) {
     c.db()
         .query_row(
@@ -886,7 +848,6 @@ fn unlock_options_without_a_passkey() {
         "NO_PASSKEY",
         "Fingerprint unlock isn't set up on this device.",
     );
-    // Locked too.
     lock(&c, &cookie);
     let r = post(&c, UNLOCK_OPTIONS, &cookie, &json!({}));
     assert_eq!(r.code(), "NO_PASSKEY", "{}", r.body);
@@ -954,7 +915,6 @@ fn a_bad_assertion_does_not_count() {
     lock(&c, &cookie);
     set_failures(&c, 2);
 
-    // A signature with one byte changed.
     let mut body = unlock_body(&c, &cookie, &authenticator, 2);
     let mut signature = unb64(
         body["credential"]["response"]["signature"]
@@ -968,12 +928,10 @@ fn a_bad_assertion_does_not_count() {
     assert!(is_locked(&c, &cookie));
     assert_eq!(use_row(&c).0, 2);
 
-    // Another credential, though its signature is good.
     let stranger = Authenticator::es256();
     let body = unlock_body(&c, &cookie, &stranger, 2);
     assert_unlock_invalid(&post(&c, UNLOCK, &cookie, &body));
 
-    // Not the parts of an assertion.
     let mut body = unlock_body(&c, &cookie, &authenticator, 2);
     body["credential"]["response"]
         .as_object_mut()
@@ -987,7 +945,6 @@ fn a_bad_assertion_does_not_count() {
     assert!(is_locked(&c, &cookie));
     assert_eq!(use_row(&c).0, 2);
     assert_eq!(passkey_row(&c).3, Some(1));
-    // The real one still unlocks.
     let body = unlock_body(&c, &cookie, &authenticator, 2);
     assert_eq!(post(&c, UNLOCK, &cookie, &body).status, 204);
 }
@@ -999,16 +956,12 @@ fn stale_unlock_challenges() {
     let authenticator = Authenticator::es256();
     register(&c, &cookie, &authenticator);
     lock(&c, &cookie);
-    // No options asked for.
     let answer = Answer::to(&c, &b64(&[1; 32]));
     let body = json!({ "credential": authenticator.assertion(&answer) });
     assert_expired(&post(&c, UNLOCK, &cookie, &body));
-    // Answered after two minutes.
     let body = unlock_body(&c, &cookie, &authenticator, 2);
     c.clock.advance(121);
     assert_expired(&post(&c, UNLOCK, &cookie, &body));
-    // Options for registering do not unlock.
-    // (Unlocked first: registering needs an unlocked device; locked again after.)
     let body = unlock_body(&c, &cookie, &authenticator, 3);
     assert_eq!(post(&c, UNLOCK, &cookie, &body).status, 204);
     let r = post(
@@ -1028,7 +981,6 @@ fn stale_unlock_challenges() {
     };
     let body = json!({ "credential": authenticator.assertion(&answer) });
     assert_expired(&post(&c, UNLOCK, &cookie, &body));
-    // Used twice.
     let body = unlock_body(&c, &cookie, &authenticator, 5);
     assert_eq!(post(&c, UNLOCK, &cookie, &body).status, 204);
     lock(&c, &cookie);
@@ -1044,19 +996,16 @@ fn unlock_when_not_locked_still_verifies() {
     register(&c, &cookie, &authenticator);
     c.clock.advance(200);
     assert!(!is_locked(&c, &cookie));
-    // A bad one, and one without a challenge: errors as usual, nothing counted.
     let mut body = unlock_body(&c, &cookie, &authenticator, 2);
     body["credential"]["response"]["signature"] = json!(b64(&[0x30, 0x00]));
     assert_unlock_invalid(&post(&c, UNLOCK, &cookie, &body));
     assert_expired(&post(&c, UNLOCK, &cookie, &body));
     assert_eq!(use_row(&c).0, 0);
-    // A good one.
     set_failures(&c, 1);
     let body = unlock_body(&c, &cookie, &authenticator, 3);
     assert_eq!(post(&c, UNLOCK, &cookie, &body).status, 204);
     assert_eq!(passkey_row(&c).3, Some(3));
     assert_eq!(use_row(&c), (0, Some(common::START + 200)));
-    // In use since: 299 seconds later it is still unlocked (it was signed in 499 ago).
     c.clock.advance(299);
     assert!(!is_locked(&c, &cookie));
 }
@@ -1095,7 +1044,6 @@ fn user_handle_may_be_null() {
     let mut body = unlock_body(&c, &cookie, &authenticator, 2);
     body["credential"]["response"]["userHandle"] = Value::Null;
     assert_eq!(post(&c, UNLOCK, &cookie, &body).status, 204);
-    // Or missing.
     lock(&c, &cookie);
     let mut body = unlock_body(&c, &cookie, &authenticator, 3);
     body["credential"]["response"]
@@ -1114,7 +1062,6 @@ fn a_new_sign_in_has_no_passkey() {
         let r = post(&c, UNLOCK_OPTIONS, cookie, &json!({}));
         assert_eq!(r.code(), "NO_PASSKEY", "{}", r.body);
     };
-    // Signed out and in again.
     let cookie = sign_in(&c);
     register(&c, &cookie, &Authenticator::es256());
     assert!(has_passkey(&c, &cookie));
@@ -1123,7 +1070,6 @@ fn a_new_sign_in_has_no_passkey() {
         204
     );
     no_passkey(&sign_in(&c));
-    // The password set again.
     let cookie = sign_in(&c);
     register(&c, &cookie, &Authenticator::es256());
     c.set_password(PASSWORD);

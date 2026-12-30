@@ -1,5 +1,3 @@
-// A file being edited handed to another window (PRD-42): its editing state taken out of one, made
-// again in the other, and the words kept in the browser all the while.
 import { undo, undoDepth } from '@codemirror/commands'
 import { ChangeSet, Text } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,7 +34,6 @@ afterEach(() => {
 
 type Handing = Win & typeof import('../src/files/edit/handoff')
 
-/** A window, with its own `handoff.ts`: the modules imported now are those of the newest one. */
 async function windowWith(paths: string[], machines: MachineView[] = []): Promise<Handing> {
   const w = await openWindow(...paths)
   const handoff = await import('../src/files/edit/handoff')
@@ -45,7 +42,6 @@ async function windowWith(paths: string[], machines: MachineView[] = []): Promis
   return { ...w, ...handoff }
 }
 
-/** Takes the tab of the file out of `w`, as `packTab` does. */
 async function takeOut(w: Handing, m = 'local'): Promise<{ held: HeldEdit; packed: PackedEdit | null }> {
   const held = w.holdEdit(m, PATH)
   w.setTabs([])
@@ -59,7 +55,6 @@ function putIn(w: Handing, packed: PackedEdit, m = 'local'): EditDoc {
   return doc
 }
 
-/** The file moved from `one` to a new window, `during` run while neither has its tab. */
 async function moved(one: Handing, during?: () => Promise<void> | void) {
   const two = await windowWith([])
   const { held, packed } = await takeOut(one)
@@ -232,7 +227,6 @@ describe('while neither window has it', () => {
     typeAtEnd(doc, 'c')
     const { held } = await takeOut(one)
     calls.length = 0
-    // Leaving the page, and the editor going, both save what is not saved.
     window.dispatchEvent(new Event('pagehide'))
     expect(await doc.flush()).toBe(false)
     one.lockState.locked = true
@@ -330,7 +324,6 @@ describe('the words kept in the browser', () => {
     await count()
     const packed = held.pack()!
     putIn(two, packed)
-    // No pause in between: what it writes is on its way already.
     held.forget()
     await count()
     await arrive()

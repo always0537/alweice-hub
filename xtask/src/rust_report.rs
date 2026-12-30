@@ -1,45 +1,26 @@
-//! What a step that runs Rust tests reports after cargo-nextest: the slowest tests, on stdout and
-//! in the GitHub Actions run summary (`GITHUB_STEP_SUMMARY`), and a warning when a run of every
-//! test took longer than the step's budget. None of it changes whether the step passes.
-
 use std::path::Path;
 
 use crate::e2e_report::{Env, e2e_time, write_summary};
 use crate::junit::{self, Outcome, TestCase};
 use crate::slowest::{self, Test};
 
-/// The names of the steps that have a budget.
 pub const WORKSPACE: &str = "rust tests";
 pub const REAL_OS: &str = "rust tests (real OS)";
 
-// The time budgets of running the tests, without building them. Over one, GitHub Actions gets a
-// warning and CI does not fail: the tests keep growing in number, and this shows when they have
-// become slow again.
-//
-// PRD-56 decision 6; median of 5 runs × 1.5, rounded up to whole minutes, 2026-12-26; full runs
-// only; not kept up to date. The runs: 51819662316, 51808762287, 51806574688, 51804697480, and
-// 51799643721 (Linux) or 51792905291 (Windows, whose check failed in 51799643721).
 const LINUX_WORKSPACE_MS: u64 = 16 * 60_000;
 const WINDOWS_WORKSPACE_MS: u64 = 19 * 60_000;
 const LINUX_REAL_OS_MS: u64 = 5 * 60_000;
 const WINDOWS_REAL_OS_MS: u64 = 2 * 60_000;
 
-/// One step's run of cargo-nextest.
 pub struct Run<'a> {
     pub step: &'a str,
     pub cases: &'a [TestCase],
-    /// How long `cargo nextest run` took.
     pub ms: u64,
-    /// Whether nextest passed.
     pub complete: bool,
-    /// Whether every test was selected; the time of a part of them says nothing about the budget.
     pub all: bool,
 }
 
 impl Run<'_> {
-    /// The sum of the step's counts line, so that the two agree; as in the e2e report, that
-    /// includes the skipped (`#[ignore]`) tests, which never count as finished. The real OS step
-    /// leaves them out, as its counts line does: there they are all the tests without `#[ignore]`.
     fn total(&self) -> u64 {
         let counts = junit::counts(self.cases);
         let ran = counts.passed + counts.failed;
@@ -79,7 +60,6 @@ impl Run<'_> {
 
 struct Output {
     stdout: Vec<String>,
-    /// With an empty line before and after.
     markdown: String,
     warning: Option<String>,
 }
@@ -133,7 +113,6 @@ fn render(run: &Run, env: &Env) -> Output {
     }
 }
 
-/// Appends to the run summary when there is one; the line to print when that fails.
 fn summary_error(step: &str, markdown: &str, summary: Option<&Path>) -> Option<String> {
     let error = write_summary(markdown, summary).err()?;
     Some(format!(
@@ -141,7 +120,6 @@ fn summary_error(step: &str, markdown: &str, summary: Option<&Path>) -> Option<S
     ))
 }
 
-/// The lines [`show`] prints, after writing the run summary when there is one.
 fn lines(run: &Run, env: &Env, summary: Option<&Path>) -> Vec<String> {
     let output = render(run, env);
     let mut lines = output.stdout;
@@ -161,8 +139,6 @@ fn not_run_markdown(step: &str, env: &Env) -> String {
     format!("\n{step}（{}）：這次沒有跑 Rust 測試\n\n", env.os_name())
 }
 
-/// For a step with nothing selected: only the run summary says so, the step has its own line on
-/// stdout.
 pub fn not_run(step: &str, env: &Env, summary: Option<&Path>) {
     if let Some(line) = summary_error(step, &not_run_markdown(step, env), summary) {
         println!("{line}");

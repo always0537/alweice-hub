@@ -14,7 +14,6 @@ fn place() -> Place {
     }
 }
 
-/// Signed in to a service with the tool `write`, which is asked about; and the browser's cookie.
 fn asking() -> (PartCore<ServicesState, Hooks>, String, FakeService) {
     let fake = FakeService::start();
     fake.set_tools(vec![tool("write")]);
@@ -40,7 +39,6 @@ fn asking() -> (PartCore<ServicesState, Hooks>, String, FakeService) {
     (core, cookie, fake)
 }
 
-/// What the user allowed for the session was for the account they were asked with.
 #[test]
 fn an_answer_is_not_for_another_sign_in() {
     let (mut core, cookie, fake) = asking();
@@ -70,7 +68,6 @@ fn an_answer_is_not_for_another_sign_in() {
     let after = services.decide("local", "s1", &place(), "jira_write");
     assert_eq!(after, Decision::Ask);
 
-    // With the sign-in there is, it is kept.
     let slot = services.slot("jira").unwrap();
     let number = slot.sign_in().unwrap().number;
     let kept = services.allow(&slot, number, allowed.clone());
@@ -95,8 +92,6 @@ fn off_while_the_permission_is_kept() {
     };
     let turn_off = services.set_switch("jira", "local".to_string(), off);
 
-    // One thread does the work of the database, in the order it was asked. It waits until the switch
-    // has asked, and then the call, which was decided with the service still on.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
@@ -113,7 +108,6 @@ fn off_while_the_permission_is_kept() {
     let off = "The user turned Jira off for this session in Alweice Hub.";
     assert_eq!(answer, Called::Done(ToolOutcome::Err(off.to_string())));
     assert!(fake.calls().is_empty());
-    // It was past the first decision.
     let slot = services.slot("jira").unwrap();
     assert_eq!(lock(&slot.known).allowed.len(), 1);
 }

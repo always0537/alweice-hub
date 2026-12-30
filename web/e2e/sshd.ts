@@ -1,14 +1,5 @@
-// The sshd container the remote-machine spec adds as a machine (PRD-33): the image built from
-// `crates/hub-ssh/tests/sshd/Dockerfile` (`HUB_TEST_SSHD_IMAGE`), driven with `docker`. The Rust
-// tests drive the same image with `hub_ssh::testing`; Playwright cannot use Rust, so this is the
-// TypeScript side of it, for this one spec.
-//
-// The container gets the Hub this run built (a `test-hooks` build of Linux, so Linux only) as
-// `keyuser`'s own, with the same test switches as the e2e cores: a fake home, a PATH holding only
-// a fake `claude`, and empty session and quota scripts, all under `/home/keyuser/e2e`. `install`
-// starts the remote core from `docker exec`, which has none of those switches, so it is stopped at
-// once: the local core starts it again over SSH when it connects, and an SSH session gets the
-// switches from `/etc/environment` (sshd's PAM reads it).
+// `docker exec` does not get the variables of `/etc/environment`; an SSH session does (sshd's PAM
+// reads it). So the core that `install` starts is stopped, and started again over SSH.
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
@@ -17,20 +8,17 @@ import { join, resolve } from 'node:path'
 
 const IMAGE = process.env.HUB_TEST_SSHD_IMAGE ?? ''
 
-/** Why the container cannot be used here; `null` when it can. */
 export function containerUnavailable(): string | null {
   if (IMAGE === '') return 'HUB_TEST_SSHD_IMAGE is not set'
   if (process.platform !== 'linux') return 'the container runs the Linux Hub this run built'
   return null
 }
 
-/** Where the remote core's test files are, in the container. */
 export const REMOTE_E2E = '/home/keyuser/e2e'
 export const REMOTE_SCRIPT = `${REMOTE_E2E}/session-script.json`
 export const REMOTE_WORK = `${REMOTE_E2E}/work`
 const REMOTE_HUB = '/home/keyuser/.alweice-hub/bin/alweice-hub'
 
-/** The `alweice-hub` this run built: `HUB_TEST_SSHD_EXE`, else `<target>/debug/alweice-hub`. */
 function hubExe(): string {
   const given = process.env.HUB_TEST_SSHD_EXE
   if (given) return given
@@ -44,7 +32,6 @@ function docker(args: string[], input?: string): string {
   return execFileSync('docker', args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
 }
 
-/** Waits until the port answers with sshd's banner. */
 async function waitForBanner(port: number, withinMs: number) {
   const until = Date.now() + withinMs
   for (;;) {
@@ -67,10 +54,6 @@ async function waitForBanner(port: number, withinMs: number) {
   }
 }
 
-/**
- * What a file of `/sys` or `/proc` holds; `null` when it is not there. Another worker's container
- * may go, and its interface with it, at any time.
- */
 function kernelValue(path: string): string | null {
   try {
     return readFileSync(path, 'utf8').trim()
@@ -79,11 +62,7 @@ function kernelValue(path: string): string | null {
   }
 }
 
-/**
- * Whether the interface `name` of this machine has announced its IPv6 link-local address. The
- * kernel adds the address as tentative (flag 0x40) and announces it once it knows that no other
- * machine has it. An interface without IPv6 announces nothing.
- */
+/** The kernel adds the address as tentative (flag 0x40) and announces it once that is cleared. */
 function addressAnnounced(name: string): boolean {
   if (kernelValue(`/proc/sys/net/ipv6/conf/${name}/disable_ipv6`) !== '0') return true
   // Each line: address, interface index, prefix length, scope, flags (all hex), interface name.
@@ -96,10 +75,8 @@ function addressAnnounced(name: string): boolean {
 }
 
 /**
- * Waits until the interface `docker run` made on this machine for container `id`, and the bridge
- * it is on, have announced their addresses, a second or two after the container started. Chromium
- * takes the announcement as a change of network and fails the connections it is making right then
- * with ERR_NETWORK_CHANGED: a page loading at that moment does not open, or has no stylesheet.
+ * Chromium takes the announcement of a new interface's address as a change of network and fails
+ * the connections it is making right then with ERR_NETWORK_CHANGED.
  */
 async function waitForNetwork(id: string, withinMs: number) {
   const index = docker(['exec', id, 'cat', '/sys/class/net/eth0/iflink']).trim()
@@ -122,16 +99,10 @@ export class Sshd {
     private readonly keyDir: string,
   ) {}
 
-  /** `keyuser@127.0.0.1:<port>`: the target the local core adds. */
   get target(): string {
     return `keyuser@127.0.0.1:${this.port}`
   }
 
-  /**
-   * Starts a container with the Hub installed for `keyuser` (stopped), and gives the local core
-   * whose data folder is `dataDir` the key `keyuser` accepts as its own. The change the
-   * container makes to this machine's network is over when this returns, so pages can be loaded.
-   */
   static async start(dataDir: string): Promise<Sshd> {
     const keyDir = mkdtempSync(join(tmpdir(), 'alweice-e2e-ssh-'))
     const key = join(keyDir, 'client')
@@ -148,8 +119,7 @@ export class Sshd {
     ]).trim()
     let sshd: Sshd | null = null
     try {
-      // Before the rest, which takes about a second: the browser, which hears of the change a moment
-      // after the kernel makes it, is then done with it before the caller loads a page.
+      // First: the browser hears of the change a moment after the kernel makes it.
       await waitForNetwork(id, 30_000)
       const mapping = docker(['port', id, '22/tcp'])
       const port = mapping
@@ -169,23 +139,19 @@ export class Sshd {
     }
   }
 
-  /** `sh -c <script> sh <args…>` as root in the container. */
   rootSh(script: string, ...args: string[]): string {
     return docker(['exec', this.id, 'sh', '-c', script, 'sh', ...args])
   }
 
-  /** `sh -c <script>` as `keyuser` in the container, with `input` on its stdin. */
   userSh(script: string, input?: string): string {
     const args = ['exec', ...(input === undefined ? [] : ['-i']), '-u', 'keyuser', this.id]
     return docker([...args, 'sh', '-c', script], input)
   }
 
-  /** Rewrites the remote core's session script (it reads it again on every call). */
   writeScript(script: Record<string, unknown>) {
     this.userSh(`cat > ${REMOTE_SCRIPT}`, JSON.stringify(script))
   }
 
-  /** The remote core's own `GET <path>`, asked in the container with its token. */
   remoteGet(path: string): unknown {
     const out = this.userSh(
       'port=$(sed -n \'s/.*"port": *\\([0-9]*\\).*/\\1/p\' ~/.alweice-hub/core.json); ' +
@@ -194,7 +160,6 @@ export class Sshd {
     return JSON.parse(out)
   }
 
-  /** What to look at when the spec fails: sshd's log and the remote core's log. */
   diagnostics(): string {
     const run = (f: () => string) => {
       try {
@@ -219,15 +184,12 @@ export class Sshd {
     }
   }
 
-  /** `keyuser` accepts `publicKey`; the test switches; the fake machine; the Hub, stopped. */
   private prepare(publicKey: string) {
     this.rootSh(
       'set -e; h=/home/keyuser; mkdir -p "$h/.ssh"; printf \'%s\\n\' "$1" > "$h/.ssh/authorized_keys"; ' +
         'chmod 700 "$h/.ssh"; chmod 600 "$h/.ssh/authorized_keys"; chown -R keyuser:keyuser "$h/.ssh"',
       publicKey,
     )
-    // HUB_DATA_DIR too, as the e2e cores have it: HUB_TEST_HOME also moves the default data folder
-    // (`~/.alweice-hub`), and the core started over SSH must be the one installed.
     const env = [
       'HUB_DATA_DIR="/home/keyuser/.alweice-hub"',
       `HUB_TEST_HOME="${REMOTE_E2E}/home"`,
@@ -236,7 +198,7 @@ export class Sshd {
       `HUB_TEST_QUOTA_SCRIPT="${REMOTE_E2E}/quota-script.json"`,
     ]
     this.rootSh('printf \'%s\\n\' "$@" >> /etc/environment', ...env)
-    // As `fake_machine` in xtask/src/e2e.rs makes it for the local cores.
+    // The same as `fake_machine` in xtask/src/e2e.rs.
     this.userSh(
       `set -e; e=${REMOTE_E2E}; mkdir -p "$e/home/.claude" "$e/home/.claude-e2e" "$e/bin" "$e/work"; ` +
         `echo '{}' > "$e/home/.claude-e2e/.credentials.json"; echo '{}' > "$e/session-script.json"; ` +
@@ -250,13 +212,12 @@ export class Sshd {
   }
 }
 
-/** Makes `private`/`public` the SSH key of the core whose data folder is `dataDir`. */
 function giveKey(dataDir: string, privateKey: Buffer, publicKey: Buffer) {
   const dir = join(dataDir, 'ssh')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   // ssh refuses a key others can read.
   writeFileSync(join(dir, 'id_ed25519'), privateKey, { mode: 0o600 })
-  // `mode` only counts for a new file; the core may have made its own key already.
+  // `mode` only counts for a new file.
   chmodSync(join(dir, 'id_ed25519'), 0o600)
   writeFileSync(join(dir, 'id_ed25519.pub'), publicKey)
 }

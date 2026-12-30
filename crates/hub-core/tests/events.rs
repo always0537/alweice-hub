@@ -1,7 +1,3 @@
-//! `/api/events` over a real WebSocket: the checks before the upgrade, `hello`, the events,
-//! the replay and `resync`, and closing a client that falls behind. Every agent runs on the
-//! script driver (`TestCore::session_script`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -13,12 +9,10 @@ use common::{JSON, Socket, TestCore, next, origin, read_message, sign_in, try_co
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-/// Connects with the CLI's token.
 fn connect(c: &TestCore, query: &str) -> Socket {
     try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The messages up to and including the first of `kind`.
 fn until_kind(socket: &mut Socket, kind: &str) -> Vec<Value> {
     let mut seen = Vec::new();
     loop {
@@ -31,7 +25,6 @@ fn until_kind(socket: &mut Socket, kind: &str) -> Vec<Value> {
     }
 }
 
-/// Reads until the server closes; the close code.
 fn close_code(socket: &mut Socket) -> u16 {
     loop {
         match read_message(socket) {
@@ -95,7 +88,6 @@ fn events_need_sign_in_and_same_origin() {
     assert_eq!(status, 421, "{body}");
     assert!(body.contains("BAD_HOST"), "{body}");
 
-    // A page on another site, with the browser's cookie.
     let cookie = sign_in(&c);
     let (status, body) = try_connect(
         &c,
@@ -107,12 +99,10 @@ fn events_need_sign_in_and_same_origin() {
     let error: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(error["error"]["code"], "CROSS_SITE", "{body}");
 
-    // A browser: the cookie and the core's own origin.
     let origin = origin(&c);
     let mut socket = try_connect(&c, "since=0", &[("Cookie", &cookie), ("Origin", &origin)])
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(next(&mut socket)["type"], "hello");
-    // The CLI: the token, no origin.
     let mut socket = connect(&c, "since=0");
     assert_eq!(next(&mut socket)["type"], "hello");
 }
@@ -130,15 +120,11 @@ fn events_stream_and_replay() {
         json!({"machine": "local", "seq": 0, "type": "hello", "session": null,
                "data": {"run": run, "seq": seq, "machines": {}}})
     );
-    // `data.seq` is the bus's seq at `hello`: the replay is everything up to it.
     let replay: Vec<Value> = (0..seq).map(|_| next(&mut socket)["seq"].clone()).collect();
     assert_eq!(replay, (1..=seq).map(Value::from).collect::<Vec<_>>());
 
     let session = create(&c, &agent, "hi");
     let events = until_kind(&mut socket, "session.turn_started");
-    // The `session.patch` of the marks (`lastSentAt`) is tested in hub-sessions.
-    // The core learns in the background that there is a new project (`plugins.changed`), at any
-    // moment.
     let is_projects = |e: &Value| e["type"] == "plugins.changed";
     let without_patches: Vec<Value> = events
         .iter()
@@ -166,7 +152,6 @@ fn events_stream_and_replay() {
         assert!(this > seq, "{e}");
         seq = this;
     }
-    // `folder` may have changed between the two (the core asks git in the background).
     let without_folder = |v: &Value| {
         let mut v = v.clone();
         v.as_object_mut().unwrap().remove("folder");
@@ -175,14 +160,12 @@ fn events_stream_and_replay() {
     let added = &without_patches[0]["data"];
     assert_eq!(without_folder(added), without_folder(&session));
 
-    // Back from where it left off: the events again, from the first one.
     let first = events[0]["seq"].as_u64().unwrap();
     let mut again = connect(&c, &format!("since={}&run={run}", first - 1));
     assert_eq!(next(&mut again)["type"], "hello");
     let replayed: Vec<Value> = (0..events.len()).map(|_| next(&mut again)).collect();
     assert_eq!(replayed, events);
 
-    // Another run's position cannot be followed.
     let mut other = connect(&c, &format!("since={first}&run=wrong"));
     assert_eq!(next(&mut other)["type"], "hello");
     let resync = next(&mut other);
@@ -201,7 +184,6 @@ fn client_messages_are_ignored() {
     }
     socket.send(Message::Binary(vec![1, 2, 3].into())).unwrap();
     let session = create(&c, &agent, "hi");
-    // Nothing answered them: the next message is the new session's.
     let added = next(&mut socket);
     assert_eq!(added["type"], "session.added", "{added}");
     assert_eq!(added["session"], session["id"]);
@@ -212,7 +194,6 @@ fn client_messages_are_ignored() {
 fn lagging_sockets_are_closed() {
     let c = core_with(|c| c.events_capacity = Some(8));
     let agent = add_agent(&c, None, "Work");
-    // About 8 MB of text in one turn: far more than the sockets hold while nobody reads.
     let delta = "x".repeat(4000);
     let mut steps: Vec<Value> = (0..2000)
         .map(|_| ev("text", json!({"messageId": "m1", "delta": delta})))
@@ -224,7 +205,6 @@ fn lagging_sockets_are_closed() {
     assert_eq!(next(&mut socket)["type"], "hello");
     let session = create(&c, &agent, "hi");
     let id = session["id"].as_str().unwrap();
-    // Not read until the turn is over.
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let view = items(&c, id);
@@ -243,17 +223,14 @@ fn lagging_sockets_are_closed() {
     assert!(core_log(&c).contains(hub_core::events::LAGGED_LOG));
 }
 
-/// The core's own log, `logs/core.log` in its data folder.
 fn core_log(c: &TestCore) -> String {
     std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default()
 }
 
-/// A core whose event sockets are pinged every 200 ms.
 fn quick_core() -> TestCore {
     core_with(|c| c.events_ping = Some(Duration::from_millis(200)))
 }
 
-/// Connects as the browser with `cookie`.
 fn connect_with_cookie(c: &TestCore, cookie: &str) -> Socket {
     let origin = origin(c);
     let mut socket = try_connect(c, "since=0", &[("Cookie", cookie), ("Origin", &origin)])
@@ -262,7 +239,6 @@ fn connect_with_cookie(c: &TestCore, cookie: &str) -> Socket {
     socket
 }
 
-/// Waits for the next ping; fails after `within`.
 fn ping_within(socket: &mut Socket, within: Duration) {
     let deadline = Instant::now() + within;
     loop {
@@ -294,12 +270,10 @@ fn logout_closes_the_socket_at_the_next_ping() {
     assert_eq!(close_code(&mut socket), 4401);
     assert!(core_log(&c).contains(hub_core::events::SIGNED_OUT_LOG));
 
-    // The token is not checked again: the CLI's socket stays.
     for _ in 0..3 {
         ping_within(&mut cli, Duration::from_secs(1));
     }
 
-    // Setting the password again ends every sign-in.
     let cookie = sign_in(&c);
     let mut socket = connect_with_cookie(&c, &cookie);
     ping_within(&mut socket, Duration::from_secs(1));
@@ -308,7 +282,6 @@ fn logout_closes_the_socket_at_the_next_ping() {
     ping_within(&mut cli, Duration::from_secs(1));
 }
 
-/// `expires_at` and `extended_at` of every sign-in.
 fn sign_ins(c: &TestCore) -> Vec<(i64, i64)> {
     let db = c.db();
     let mut stmt = db
@@ -327,14 +300,12 @@ fn rechecks_do_not_extend_the_sign_in() {
     let before = sign_ins(&c);
     assert_eq!(before.len(), 1);
     let mut socket = connect_with_cookie(&c, &cookie);
-    // Long past the time a request would extend it.
     c.clock.advance(hub_core::auth::EXTEND_EVERY_SECS * 3);
     for _ in 0..3 {
         ping_within(&mut socket, Duration::from_secs(1));
     }
     assert_eq!(sign_ins(&c), before);
 
-    // Expired: the socket is closed, the sign-in is left for the next request to remove.
     c.clock.advance(hub_core::auth::SESSION_SECS);
     assert_eq!(close_code(&mut socket), 4401);
     assert_eq!(sign_ins(&c), before);

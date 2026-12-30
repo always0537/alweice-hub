@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The steps of signing in to one agent's account, in its row of Agent settings (PRD-45): what to
-// do now, the sign-in page's link, the code to enter there or the field for the one it gives, and
-// how it ended. What was typed stays here while the step changes under it. Agent settings decides
-// when focus moves, as it also goes to and from the row's Sign in.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { cancelSignIn, startSignIn, submitCode, type SignInView } from '../../signIns'

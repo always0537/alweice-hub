@@ -1,6 +1,3 @@
-//! Password, sign-in, sign-out, the token and the gate in front of `/api/*`, over real HTTP with
-//! a clock the tests move.
-
 mod common;
 
 use common::{JSON, Resp, START, TestCore, files_under, raw};
@@ -21,7 +18,6 @@ fn login(c: &TestCore, password: &str) -> Resp {
     )
 }
 
-/// Signs in and returns `name=value` for the Cookie header.
 fn sign_in(c: &TestCore) -> String {
     let r = login(c, PASSWORD);
     assert_eq!(r.status, 204, "{}", r.body);
@@ -86,7 +82,6 @@ fn without_a_password_only_the_token_passes() {
     let r = c.get("/api/auth/state");
     assert_eq!(r.json()["passwordSet"], false);
 
-    // The CLI's token works as usual.
     let auth = [("Authorization", bearer.as_str())];
     let r = c.req("GET", "/api/nonexistent", &auth, None);
     assert_eq!(r.status, 404);
@@ -128,7 +123,6 @@ fn sign_in_sets_the_cookie_and_passes_the_gate() {
     assert_eq!(value.len(), 43, "32 bytes in base64url");
     let cookie = format!("{name}{value}");
 
-    // Passes the gate: an unknown path is then 404.
     let r = with_cookie(&c, "GET", "/api/nonexistent", &cookie);
     assert_eq!(r.status, 404);
     assert_eq!(r.code(), "NOT_FOUND");
@@ -139,7 +133,6 @@ fn sign_in_sets_the_cookie_and_passes_the_gate() {
     assert!(signed_in(&c, &cookie));
     assert!(!signed_in(&c, &format!("{name}someoneelse")));
 
-    // Only the hash of the ID is stored.
     let stored: String = c
         .db()
         .query_row("SELECT id_hash FROM login_sessions", [], |r| r.get(0))
@@ -185,7 +178,6 @@ fn setting_the_password_while_running_ends_sign_ins() {
         with_cookie(&c, "GET", "/api/nonexistent", &cookie).status,
         404
     );
-    // What `password set` does, on its own connection, while the core runs.
     c.set_password("another password");
     let r = with_cookie(&c, "GET", "/api/nonexistent", &cookie);
     assert_eq!(r.status, 401);
@@ -216,7 +208,6 @@ fn use_extends_the_sign_in_at_most_once_a_minute() {
     assert!(set.contains("Max-Age=2592000"), "{set}");
     assert_eq!(session_row(&c), Some((now + MONTH, now)));
 
-    // The state endpoint counts as use too.
     c.clock.advance(61);
     let r = with_cookie(&c, "GET", "/api/auth/state", &cookie);
     assert!(r.header("set-cookie").is_some());
@@ -291,7 +282,6 @@ fn five_wrong_passwords_lock_sign_in_for_a_minute() {
         .map(|t| t.join().unwrap().status)
         .collect();
     statuses.sort();
-    // Only five were compared; the rest were refused without comparing.
     assert_eq!(
         statuses.iter().filter(|s| **s == 401).count(),
         5,
@@ -346,7 +336,6 @@ fn the_token_passes_the_gate() {
         let r = c.req("GET", "/api/nonexistent", &[("Authorization", wrong)], None);
         assert_eq!(r.status, 401, "{wrong}");
     }
-    // signedIn looks at the cookie only.
     let r = c.req(
         "GET",
         "/api/auth/state",
@@ -387,7 +376,6 @@ fn bad_login_bodies_are_400() {
         assert_eq!(r.status, 400, "{body:.40}");
         assert_eq!(r.code(), "BAD_REQUEST");
     }
-    // 1024 characters is allowed (and wrong).
     assert_eq!(login(&c, &"密".repeat(1024)).status, 401);
 }
 
@@ -440,7 +428,6 @@ fn a_dead_cookie_is_cleared() {
     let r = with_cookie(&c, "GET", "/api/nonexistent", &cookie);
     assert_eq!(r.status, 401);
     assert!(r.header("set-cookie").unwrap().contains("Max-Age=0"));
-    // Without a cookie there is nothing to clear.
     assert!(c.get("/api/nonexistent").header("set-cookie").is_none());
 }
 

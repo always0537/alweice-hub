@@ -1,4 +1,3 @@
-// webauthn.ts (PRD-27): base64url, and what goes to `navigator.credentials` and comes back from it.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fromBase64url, toBase64url } from '../src/base64url'
 import { createCredential, getAssertion } from '../src/webauthn'
@@ -16,7 +15,6 @@ import {
   useFakeCredentials,
 } from './credentials'
 
-// Whether the browser was asked inside `withSystemDialog`, which is otherwise lock.ts' own.
 const dialog = vi.hoisted(() => ({ open: false, calls: 0 }))
 vi.mock('../src/lock', async (original) => {
   const real = await original<typeof import('../src/lock')>()
@@ -52,14 +50,11 @@ describe('webauthn', () => {
       expect(text).not.toContain('=')
       expect(Array.from(fromBase64url(text))).toEqual(Array.from(bytes))
     }
-    // `-` and `_` stand for `+` and `/`; the lengths are not multiples of 3.
     expect(toBase64url(new Uint8Array([0xfb, 0xff]))).toBe('-_8')
     expect(Array.from(fromBase64url('-_8'))).toEqual([0xfb, 0xff])
     expect(toBase64url(new Uint8Array([0xfa, 0xfb, 0xfc, 0xfd]).buffer)).toBe('-vv8_Q')
-    // A view into a larger buffer is read as the view.
     const big = new Uint8Array([9, 1, 2, 3, 9])
     expect(toBase64url(big.subarray(1, 4))).toBe('AQID')
-    // Padding, when sent anyway, is fine.
     expect(Array.from(fromBase64url('AQ=='))).toEqual([1])
   })
 
@@ -73,10 +68,8 @@ describe('webauthn', () => {
     expect(insideDialog).toBe(true)
     expect(credentials.create).toHaveBeenCalledTimes(1)
     const { publicKey } = credentials.create.mock.calls[0]![0] as { publicKey: PublicKeyCredentialCreationOptions }
-    // The bytes the browser wants...
     expect(asBytes(publicKey.challenge)).toEqual(Array.from(new TextEncoder().encode('challenge')))
     expect(asBytes(publicKey.user.id)).toEqual(Array.from(new TextEncoder().encode('D1')))
-    // ...and the rest as the core sent it.
     expect(publicKey.rp).toEqual(REGISTER_OPTIONS.rp)
     expect(publicKey.user.name).toBe('Alweice Hub (Chrome on Windows)')
     expect(publicKey.user.displayName).toBe('Alweice Hub (Chrome on Windows)')
@@ -100,7 +93,6 @@ describe('webauthn', () => {
     expect(publicKey.timeout).toBe(120000)
     expect(body).toEqual({ credential: ASSERTED_JSON })
 
-    // No user handle: sent as null.
     getAnswers({ ...ASSERTED, response: { ...ASSERTED.response, userHandle: null } })
     const without = await getAssertion(UNLOCK_OPTIONS)
     expect(without.credential.response.userHandle).toBeNull()
@@ -114,7 +106,6 @@ describe('webauthn', () => {
     await expect(getAssertion(UNLOCK_OPTIONS)).rejects.toThrow(DOMException)
     expect(dialog.calls).toBe(2)
     expect(dialog.open).toBe(false)
-    // Nothing answered at all rejects too.
     createAnswers(null)
     await expect(createCredential(REGISTER_OPTIONS)).rejects.toThrow()
   })

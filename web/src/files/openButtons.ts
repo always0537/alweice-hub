@@ -1,7 +1,3 @@
-// The Open file buttons of a conversation's changed files and tool cards (PRD-37 C7): a button
-// takes its place as soon as its path could be a file on the conversation's machine, and shows
-// once that file is found to exist, so nothing moves when it does. Its element is checked when it
-// comes on screen; what it was found to be is kept while the component is shown.
 import { computed, inject, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import type { MachineId } from '../api'
 import { partKey } from '../workspace/partContext'
@@ -19,11 +15,6 @@ import {
 
 type Target = { m: MachineId; abs: string; key: string }
 
-/**
- * `paths`: the path of each button (`null` for none); `elements`: the element whose showing
- * checks it, in the same order, read once they are drawn. `changed`: something whose change may
- * have made a missing file exist (a tool call's result), which asks about the missing ones again.
- */
 export function useOpenButtons(
   paths: () => (string | null)[],
   elements: () => Element[],
@@ -35,9 +26,7 @@ export function useOpenButtons(
   const watcher = ctx ? visibilityWatcher() : null
   const memo = reactive(new Map<string, StatItem>())
   const watched = new Set<Element>()
-  /** Paths whose check failed: tried again only once they come back on screen. */
   const failed = new Set<string>()
-  /** Bumped by `changed`: a missing answer to a check sent before it may be out of date. */
   let epoch = 0
   let gone = false
 
@@ -115,9 +104,7 @@ export function useOpenButtons(
   })
 
   return {
-    /** Whether `path` gets a button: in a conversation whose machine's files can be read. */
     openable: (path: string | null) => targetOf(path) !== null,
-    /** Whether `path` was found to be a file: its button shows. */
     exists(path: string | null) {
       const t = targetOf(path)
       return t !== null && memo.get(t.key)?.kind === 'file'

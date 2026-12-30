@@ -1,9 +1,5 @@
 <script setup lang="ts">
-// An on/off switch as a small button with its name on it, for several in one line. It never
-// changes by itself: a press asks for the other value. `off-limits` and `busy` both keep the focus
-// (`aria-disabled`, not `disabled`: the browser takes the focus from a disabled button). While
-// nobody knows whether it is on it is no switch: that would have to say one of the two. It takes a
-// press then only with `turns-on`.
+// `aria-disabled`, not `disabled`: the browser takes the focus from a disabled button.
 import { computed } from 'vue'
 import Icon from './Icon.vue'
 
@@ -16,18 +12,12 @@ const {
   marked = null,
   turnsOn = false,
 } = defineProps<{
-  /** `null`: not known. */
   on: boolean | null
   label: string
-  /** Something goes on with it. */
   busy?: boolean
-  /** It takes no press. */
   offLimits?: boolean
-  /** Why it takes no press, for those who cannot see it. */
   why?: string | null
-  /** Shows a dot after the name; this is what to call it instead, for those who cannot see it. */
   marked?: string | null
-  /** While it is not known whether it is on, a press asks for on. */
   turnsOn?: boolean
 }>()
 const emit = defineEmits<{ change: [on: boolean] }>()
@@ -60,14 +50,12 @@ function press() {
         class="size-3 rounded-full border-[1.5px] border-current"
         data-test="chip-empty"
       />
-      <!-- Where nothing may move, a ring with a gap that stands still. -->
       <span
         v-if="busy"
         class="absolute inset-0 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none"
         data-test="chip-busy"
       />
     </span>
-    <!-- As wide as in bold, so that a press does not move the ones after it. -->
     <span
       class="min-w-0 break-words after:invisible after:block after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-label)]"
       :data-label="label"

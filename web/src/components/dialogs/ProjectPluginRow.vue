@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// An installed plugin as the project has it: a switch, whether that is the default or set for the
-// project, and why it cannot be switched. What is set can be taken back all the same. The switch
-// shows what the core said last; a press only shows as going on until it answered.
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import type { PluginAgent } from '../../plugins'
@@ -61,7 +58,6 @@ watch(
     const button: Element | undefined = useDefaultEl.value?.$el
     if (!isDefault || button === undefined || button !== document.activeElement) return
     await nextTick()
-    // Disabled, it takes no focus, and the row does.
     switchEl.value?.$el.focus()
   },
 )

@@ -2,10 +2,6 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
-// An html file's preview in a real browser against a real core (PRD-37 acceptance 8): what it
-// refers to by relative paths loads, also above its own folder, while its scripts can neither
-// read the Hub's API or another file nor send the Hub's window elsewhere. The page writes what
-// it saw into itself; the test reads it from inside the frame.
 const DIR = join(work, 'html-view-e2e')
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',

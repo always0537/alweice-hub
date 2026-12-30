@@ -1,7 +1,3 @@
-//! Html previews (PRD-37 I6, I7): the token a browser asks for, and `/files-view/<token>/…`,
-//! which an iframe reads without a cookie. The remote machine is a fake (`common::remote`) or
-//! another core in this process.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -19,11 +15,9 @@ use common::{JSON, Resp, TestCore, sign_in};
 use hub_core::machines::{Reason, Route};
 use serde_json::json;
 
-/// What the web app's own page says, to tell it from an answer of `/files-view`.
 const HUB_PAGE: &str = "<!doctype html><title>the hub</title>";
 const EXPIRED: &str = "This preview has expired. Close and reopen the file.";
 
-/// A core with a password and a web app, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[("index.html", HUB_PAGE)]);
     c.set_password(common::live::PASSWORD);
@@ -52,7 +46,6 @@ fn renew(c: &TestCore, cookie: &str, token: &str) -> Resp {
     )
 }
 
-/// The token and address of a preview of `path` on this machine.
 fn preview(c: &TestCore, cookie: &str, path: &Path) -> (String, String) {
     let r = issue(c, cookie, "local", &path.to_string_lossy());
     assert_eq!(r.status, 200, "{}", r.body);
@@ -63,7 +56,6 @@ fn preview(c: &TestCore, cookie: &str, path: &Path) -> (String, String) {
     )
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -76,12 +68,10 @@ fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-/// `GET url` as a sandboxed frame sends it: no cookie.
 fn view(c: &TestCore, url: &str) -> Resp {
     c.get(url)
 }
 
-/// The policy every `/files-view` answer of `c` has.
 fn policy(c: &TestCore) -> String {
     let host = format!("127.0.0.1:{}", c.port);
     format!(
@@ -91,8 +81,6 @@ fn policy(c: &TestCore) -> String {
     )
 }
 
-/// The headers every `/files-view` answer of `c` has, and none that would let a page read it
-/// from another origin.
 fn assert_view_headers(c: &TestCore, r: &Resp, what: &str) {
     assert_eq!(r.all("content-security-policy"), [policy(c)], "{what}");
     assert_eq!(r.all("cache-control"), ["no-store"], "{what}");
@@ -100,7 +88,6 @@ fn assert_view_headers(c: &TestCore, r: &Resp, what: &str) {
     assert_eq!(r.header("access-control-allow-origin"), None, "{what}");
 }
 
-/// A plain-text answer with `status` and `body`, not the API's JSON nor the web app's page.
 fn assert_plain(c: &TestCore, r: &Resp, status: u16, body: &str, what: &str) {
     assert_eq!(r.status, status, "{what}: {}", r.body);
     assert_eq!(
@@ -116,9 +103,6 @@ fn windows() -> bool {
     matches!(hub_platform::host_os(), hub_platform::HostOs::Windows)
 }
 
-/// The address I7 takes for this machine's `path`, spelled out as the design does: forward
-/// slashes, one leading slash dropped, every byte of a segment but `A-Z a-z 0-9 - . _ ~ :`
-/// percent-encoded.
 fn address(token: &str, path: &str) -> String {
     let slashed = if windows() {
         path.replace('\\', "/")
@@ -295,7 +279,6 @@ fn the_token_routes_are_never_forwarded() {
         assert_eq!(r.status, 404, "{rest}: {}", r.body);
         assert_eq!(r.code(), "NOT_FORWARDED", "{rest}");
     }
-    // As the web app sends a text: not an upload on another machine's address.
     let path = "/api/machines/m1/api/files/view-text?token=x";
     let r = put_text_to(&a, path, &[("Cookie", &cookie), MARK, OCTETS], b"x");
     assert_eq!(r.status, 415, "{}", r.body);
@@ -379,7 +362,6 @@ fn relative_links_reach_any_file_of_the_machine() {
     write(&home.join("assets").join("logo.png"), b"\x89PNG");
     write(&home.join("other").join("notes.txt"), b"notes");
     let (token, url) = preview(&c, &cookie, &home.join("report").join("index.html"));
-    // As the browser resolves `style.css` and `../assets/logo.png` against the page's address.
     let dir = url.rsplit_once('/').unwrap().0;
     let up = dir.rsplit_once('/').unwrap().0;
     let other = address(
@@ -502,7 +484,6 @@ fn a_cookie_neither_helps_nor_hinders() {
         assert_eq!(r.status, 200, "{}", r.body);
         assert_eq!(r.body, "a");
     }
-    // The device the token was issued to decides, whoever's cookie comes along.
     assert_eq!(
         post(&c, &[("Cookie", &cookie)], "/api/lock", "{}").status,
         204
@@ -511,8 +492,6 @@ fn a_cookie_neither_helps_nor_hinders() {
     assert_plain(&c, &r, 403, EXPIRED, "the other device's cookie");
 }
 
-/// Machine `id` of `a`, connected straight to `b` (another core in this process), and spelling
-/// its paths as this machine does, since `b` is this machine.
 fn connect_like_here(a: &TestCore, id: &str, b: &TestCore) {
     let mut row = test_row(id);
     row.os = if windows() { "windows" } else { "linux" }.to_string();
@@ -522,7 +501,6 @@ fn connect_like_here(a: &TestCore, id: &str, b: &TestCore) {
     );
 }
 
-/// The token address of `path` on machine `id`.
 fn remote_preview(c: &TestCore, cookie: &str, id: &str, path: &str) -> String {
     let r = issue(c, cookie, id, path);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -634,7 +612,6 @@ fn a_machine_gone_offline_after_the_token_says_so() {
 const MARK: (&str, &str) = ("X-Alweice-Upload", "1");
 const OCTETS: (&str, &str) = ("Content-Type", "application/octet-stream");
 
-/// The start of a `PUT` whose body has `len` bytes.
 fn put_head(c: &TestCore, path: &str, headers: &[(&str, &str)], len: usize) -> Vec<u8> {
     let mut head = format!(
         "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {len}\r\n",
@@ -657,7 +634,6 @@ fn text_path(token: &str) -> String {
     format!("/api/files/view-text?token={token}")
 }
 
-/// Hands in `text` for the page of `token` as the web app does.
 fn hand_in(c: &TestCore, cookie: &str, token: &str, text: &[u8]) -> Resp {
     let headers = [("Cookie", cookie), MARK, OCTETS];
     put_text_to(c, &text_path(token), &headers, text)
@@ -699,7 +675,6 @@ fn a_preview_shows_the_text_handed_in() {
     assert_eq!(r.body, text);
     assert_eq!(r.header("content-type"), Some("text/html; charset=utf-8"));
     assert_view_headers(&c, &r, "the text");
-    // Every header but those of the content itself is the one the file has.
     let common = |r: &Resp| {
         let mut headers: Vec<(String, String)> = r
             .headers
@@ -822,7 +797,6 @@ fn text_is_not_held_to_the_body_limit() {
     assert_handed_in(&c, &cookie, &token, text.as_bytes());
     let r = hand_in(&c, &cookie, &token, &vec![b'y'; 64 * 1024 * 1024 + 1]);
     assert_refused(&r, 413, "PAYLOAD_TOO_LARGE", "over 64 MiB");
-    // Not `assert_shows`: a failure would print both texts.
     assert!(view(&c, &url).body == text);
 }
 

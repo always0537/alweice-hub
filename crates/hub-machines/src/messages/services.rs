@@ -1,7 +1,3 @@
-//! A call of a service's tool by the agent of a session here that another Hub owns (PRD-72 I6): the
-//! owner decides about it and does it, by its own sign-in and settings. Asking the user is done on
-//! this machine, between two requests: none is open while they think.
-
 use hub_base::tool::{Approved, Called, Decision, Place, ToolOutcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,21 +11,18 @@ pub(super) const CALL_SERVICE: &str = "call_service";
 const UNKNOWN: &str = "It is not known whether this was done. Check before trying again.";
 const UNREADABLE: &str = "This call could not be read. Update Alweice Hub on this machine.";
 
-/// The arguments of a `call_service`.
 #[derive(Deserialize)]
 struct Request {
     tool: String,
     #[serde(default)]
     arguments: Value,
     approved: Option<Approved>,
-    /// Only what would be done is asked for.
     #[serde(default)]
     decide: bool,
     from: Place,
 }
 
 impl Messages {
-    /// Has the Hub that owns `session` do a call for its agent at `from`.
     pub async fn call_service(
         &self,
         session: &str,
@@ -48,7 +41,6 @@ impl Messages {
         }
     }
 
-    /// Asks the Hub that owns `session` what it would do with a call.
     pub async fn decide_service(&self, session: &str, from: &Place, tool: &str) -> Decision {
         let args = json!({"tool": tool, "decide": true, "from": from});
         match self.ask_owner(session, CALL_SERVICE, args).await {
@@ -59,8 +51,6 @@ impl Messages {
         }
     }
 
-    /// Does the `call_service` of `session` on `machine`, which is this Hub's own; `None` when there
-    /// is nothing to answer.
     pub(super) async fn do_service(
         &self,
         machine: &MachineId,

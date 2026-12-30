@@ -4,19 +4,7 @@ export const RENEW_MS = 60_000
 </script>
 
 <script setup lang="ts">
-// An html file as a browser opening it would show it, in a sandboxed frame loaded from a
-// short-lived preview address the core gives out. The address stops working once it has not been
-// renewed for a while, so it is renewed while this viewer is mounted, and a new one is asked for
-// once the core says the old one is gone.
-//
-// With `doc`, the file being edited (PRD-40), the page is what the editor has, saved or not: the
-// core is given that text for the address before the page loads from it, or the page would first
-// show what is on the disk; so also for each new address and each new `rev`. `version` means
-// nothing then, and the app does not turn to "Can't reach" for this.
-//
-// Deliberately not kept: where the page was scrolled to before another tab was shown. Showing
-// another tab unmounts this viewer, and the page runs in an origin of its own, so nothing out
-// here can read how far it was scrolled.
+// The page runs in an origin of its own: nothing out here can read how far it was scrolled.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api'
 import { putViewText, renewViewToken, viewToken } from '../../files/api'
@@ -39,7 +27,6 @@ type Address = { token: string; url: string }
 
 const token = ref<string | null>(null)
 const url = ref<string | null>(null)
-/** Bumped to load the page again: a new key gives a new frame, which loads from the start. */
 const loadSeq = ref(0)
 const failed = ref(false)
 let renewing: Promise<Renewed> | null = null
@@ -48,10 +35,8 @@ let gone = false
 
 const isTokenGone = (e: unknown) => e instanceof ApiError && e.code === 'VIEW_TOKEN_GONE'
 
-/** The `rev` of `doc` that the page shown has; not of a text that did not get to the core. */
 let sentRev = -1
 
-/** Gives the core the text of `doc`; again when it was replaced meanwhile. */
 async function sendText(doc: EditDoc, to: string) {
   let rev: number
   do {
@@ -61,10 +46,6 @@ async function sendText(doc: EditDoc, to: string) {
   sentRev = rev
 }
 
-/**
- * An address ready to load from: `have`, or a new one without it or once it is gone (one more
- * time only); `null` when it cannot be had.
- */
 async function ready(have: Address | null): Promise<Address | null> {
   const { doc } = props
   let at = have
@@ -81,9 +62,6 @@ async function ready(have: Address | null): Promise<Address | null> {
   }
 }
 
-/**
- * What was asked for last. One goes at a time: two texts on their way could arrive in either order.
- */
 let turn: Promise<unknown> = Promise.resolve()
 function inTurn<T>(task: () => Promise<T>): Promise<T> {
   const done = turn.then(task)
@@ -115,7 +93,6 @@ async function renewOnce(): Promise<Renewed> {
     return 'ok'
   } catch (e) {
     if (gone || !isTokenGone(e)) return 'failed'
-    // A new address that cannot be had leaves the page as it is: the next renewal tries again.
     const got = await ready(null)
     if (gone || !got) return 'failed'
     show(got)
@@ -141,7 +118,6 @@ watch(
   },
 )
 
-/** Loads the page again with the text of `doc`, unless what went before sent that already. */
 async function update() {
   const { doc } = props
   if (gone || !doc || doc.state === null || doc.rev === sentRev) return
@@ -152,7 +128,6 @@ async function update() {
     show(got)
     return
   }
-  // What was shown is not what the file is any more.
   token.value = null
   url.value = null
   failed.value = true
@@ -186,8 +161,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-test="html-viewer">
-    <!-- White like a browser's own page, in either theme: a page that sets no background would
-         otherwise show the dark theme through it. The palette has no fixed white, hence #fff. -->
+    <!-- A page that sets no background would otherwise show the dark theme through it. -->
     <iframe
       v-if="url !== null"
       :key="loadSeq"

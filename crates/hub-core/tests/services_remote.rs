@@ -1,9 +1,5 @@
 #![cfg(feature = "test-hooks")]
 
-//! The tools of the services one Hub is signed in to (PRD-72), for its sessions on other machines.
-//! Hub A is signed in to a fake Jira and has the machine `b`, the core B in this process
-//! (`connect_to`), which is signed in to nothing. The sessions of A run on B.
-
 mod common;
 
 use std::fs;
@@ -45,7 +41,6 @@ fn world() -> World {
     world_with(|_| {})
 }
 
-/// `configure`: B's core.
 fn world_with(configure: impl FnOnce(&mut TestCore)) -> World {
     let (a, jira) = hub_with_jira(|_| {});
     let b = hub_with(configure);
@@ -56,12 +51,10 @@ fn world_with(configure: impl FnOnce(&mut TestCore)) -> World {
 }
 
 impl World {
-    /// Starts a session of A's on B.
     fn start(&self, text: &str) -> Value {
         self.start_in(&self.b.agent, &work_text(&self.b.c), text)
     }
 
-    /// The same with another agent of B's, or in another folder there.
     fn start_in(&self, agent: &str, cwd: &str, text: &str) -> Value {
         let body = create_body(agent, cwd, text);
         let r = self.a.page("POST", "/api/machines/b/api/sessions", &body);
@@ -69,7 +62,6 @@ impl World {
         r.json()
     }
 
-    /// Waits until `n` relays are connected to B.
     fn wait_relays(&self, n: usize) {
         wait_until("the relays", || self.b.c.relays() == n);
     }
@@ -86,7 +78,6 @@ impl World {
         self.wait_relays(1);
     }
 
-    /// Answers a question of a session on B from A's page.
     fn answer(&self, session: &Value, request: &str, option: &str) {
         let path = format!(
             "/api/machines/b/api/sessions/{}/requests/{request}",
@@ -117,21 +108,17 @@ fn log(c: &TestCore) -> String {
     fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap_or_default()
 }
 
-/// A relay of `hub` that is only this test: it reads and does nothing.
 fn relay(hub: &Hub) -> Socket {
     let auth = hub.c.bearer();
     let headers = [("Authorization", auth.as_str())];
     try_connect(&hub.c, "since=0&relay=1", &headers).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The id of the next `hub.request` a relay is told.
 fn request(relay: &mut Socket) -> String {
     let told = until(relay, |e| e["type"] == "hub.request");
     let id = &told.last().unwrap()["data"]["id"];
     id.as_str().unwrap().to_string()
 }
-
-// ---- the list ----
 
 #[test]
 fn taking_a_list() {
@@ -185,15 +172,12 @@ fn a_launch_with_a_list() {
     assert_eq!(log(&b.c).matches(&line).count(), 1);
 }
 
-// ---- giving the list ----
-
 #[test]
 fn every_start_there_gets_the_tools() {
     let w = world();
     let x = w.start("x");
     assert_eq!(service_tools(&w.b, &x), TOOLS);
     let ming = w.a.start("ming");
-    // The next start gets the tools as they are then.
     let again = |tools: &[&str], start: &dyn Fn()| {
         w.b.end(&x);
         w.b.script(json!({}), json!({}), &[&x]);
@@ -212,11 +196,9 @@ fn every_start_there_gets_the_tools() {
     });
 }
 
-/// A session of the fake machine: ended, so anyone's.
 const FAKE_LIST: &str = r#"{"sessions":[{"id":"S1","title":"s1","agentName":"Fake","cwd":"/srv",
     "updatedAt":1,"state":"ended","owner":null}],"seq":0,"run":"r"}"#;
 
-/// Makes the machine `b` of `a` a fake one, which answers a list of tools with `put`.
 fn fake_b(a: &Hub, put: fn() -> Answer) -> FakeRemote {
     let respond = move |seen: &Seen, _: usize| match (&*seen.method, &*seen.path) {
         ("PUT", _) => put(),
@@ -232,7 +214,6 @@ fn taken() -> Answer {
     Answer::json(204, "")
 }
 
-/// The changes `fake` was asked for since the first `after`, and the number each request showed.
 fn asked_for(fake: &FakeRemote, after: usize) -> Vec<(String, Option<String>)> {
     let seen = fake.seen().into_iter();
     let changes = seen.filter(|seen| seen.method != "GET").skip(after);
@@ -244,8 +225,6 @@ fn asked_for(fake: &FakeRemote, after: usize) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// Starts, resumes and mails session `S1` of the fake machine `b`, and takes it over: the requests
-/// in that order.
 const STARTS: [&str; 3] = [
     "POST /api/sessions",
     "POST /api/sessions/S1/resume",
@@ -310,7 +289,6 @@ fn the_list_is_sent_before_each_start() {
     assert_eq!(asked_for(&fake, 0), expected);
 }
 
-/// The starts and the take-over without a list.
 fn without_a_list() -> Vec<(String, Option<String>)> {
     let all = STARTS.into_iter().chain([TAKE_OVER]);
     all.map(|request| (request.to_string(), None)).collect()
@@ -318,7 +296,6 @@ fn without_a_list() -> Vec<(String, Option<String>)> {
 
 #[test]
 fn nothing_is_sent_when_it_is_of_no_use() {
-    // Signed in to nothing.
     let a = hub();
     let fake = fake_b(&a, taken);
     start_all(&a);
@@ -409,8 +386,6 @@ fn off_for_an_agent_there() {
     assert_eq!(service_tools(&w.a, &own), TOOLS);
 }
 
-// ---- the calls ----
-
 #[test]
 fn a_session_there_uses_the_service_here() {
     let w = world();
@@ -458,7 +433,6 @@ fn when_the_owner_is_away() {
     let shown = w.b.tool(&x, "render_html", json!({ "path": file }));
     assert!(shown.is_ok(), "{shown:?}");
 
-    // One that is not the owner.
     let mut other = relay(&w.b);
     w.wait_relays(1);
     assert_eq!(read(&x), err(AWAY));
@@ -498,7 +472,6 @@ fn asked_there_and_done_here() {
     let first = request(&mut seen);
     assert_eq!(questions(&w.b, &x)[0].1, "Jira: jira_write");
 
-    // A relay is told first of the requests that are open as it connects.
     let mut late = relay(&w.b);
     w.wait_relays(3);
     w.b.tool(&x, "list_sessions", json!({})).unwrap();
@@ -543,14 +516,11 @@ fn said_again_is_done_once() {
     held.reached();
     w.disconnect();
     w.connect();
-    // Said after the one that is open.
     w.b.tool(&x, "list_sessions", json!({})).unwrap();
     held.release();
     assert_eq!(call.outcome(), done());
     assert_eq!(w.jira.calls().len(), 1);
 }
-
-// ---- telling of changes ----
 
 const CHANGES: &str = "/api/service-changes";
 
@@ -627,7 +597,6 @@ fn a_change_missed_while_away() {
     assert!(w.jira.calls().is_empty());
 }
 
-/// Makes the machine `m` of `a` a fake one, where every session started is `S1` and goes on.
 fn fake_machine(a: &Hub, m: &str) -> FakeRemote {
     let mut list: Value = serde_json::from_str(FAKE_LIST).unwrap();
     list["sessions"][0]["state"] = json!("running");
@@ -671,7 +640,6 @@ fn only_those_concerned_are_told() {
     wait_until("the change", || told(&with).len() == 1);
     let body = &told(&with)[0].body;
     assert_eq!(body, "{}");
-    // The one told of nothing before is told of the next change, and of that alone.
     start("without");
     set(&a, "write", "allow");
     wait_until("the next change", || {
@@ -700,13 +668,11 @@ fn a_change_is_only_a_hint() {
     let x = w.start("long");
     let call = Call::start(&w.b, &x, "jira_write");
     let question = asked(&w.b, &x, 1);
-    // Told of nothing that was asked for before the changes.
     let mut seen = relay(&w.b);
     w.wait_relays(2);
     for _ in 0..3 {
         let r = change("{}");
         assert_eq!((r.status, r.body.as_str()), (204, ""));
-        // The owner is asked again.
         request(&mut seen);
     }
     w.b.tool(&x, "list_sessions", json!({})).unwrap();
@@ -716,9 +682,6 @@ fn a_change_is_only_a_hint() {
     assert_eq!(w.jira.calls().len(), 1);
 }
 
-// ---- another owner ----
-
-/// Another Hub signed in to a Jira of its own, which has the machine `b` too.
 fn other_owner(w: &World) -> (Hub, FakeService) {
     let (c, jira) = hub_with_jira(|_| {});
     connect_to(&c.c, "b", &w.b.c);
@@ -748,7 +711,6 @@ fn taken_over_it_uses_the_new_owners() {
     assert!(w.jira.calls().is_empty());
 }
 
-/// The agent waits half a second for the user, and is told to go on.
 #[test]
 fn taken_over_the_permission_is_gone() {
     let w = world_with(|c| c.tool_wait = Some(Duration::from_millis(75_500)));
@@ -774,16 +736,12 @@ fn taken_over_the_permission_is_gone() {
     assert!(jira.calls().is_empty() && w.jira.calls().is_empty());
 }
 
-// ---- the sign-in ----
-
-/// A browser of `hub` that follows its machines too.
 fn page(hub: &Hub) -> Socket {
     let origin = origin(&hub.c);
     let headers = [("Cookie", hub.cookie.as_str()), ("Origin", origin.as_str())];
     try_connect(&hub.c, "since=0&m=", &headers).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// Whether one of the files under `dir` has `text` in it.
 fn is_in(dir: &std::path::Path, text: &str) -> bool {
     let has = |file: std::path::PathBuf| {
         let bytes = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
@@ -794,8 +752,6 @@ fn is_in(dir: &std::path::Path, text: &str) -> bool {
     files_under(dir).into_iter().any(has)
 }
 
-/// The tokens, the codes and the verifiers stay in A's database: nothing A or B answers, says or
-/// logs has one, nor does what the agents are given, and nor does any file of B's.
 #[test]
 fn no_secret_leaves_this_hub() {
     let mut w = world();
@@ -809,7 +765,6 @@ fn no_secret_leaves_this_hub() {
         r
     };
 
-    // Once more, to see what is answered.
     ask(&w.a, "DELETE", "/api/services/jira/sign-in", None);
     let r = ask(&w.a, "POST", "/api/services/jira/connect", Some("{}"));
     let url = r.json()["url"].as_str().unwrap().to_string();
@@ -833,7 +788,6 @@ fn no_secret_leaves_this_hub() {
     assert_eq!(read(&w.b, &x), done());
     let renewed = w.jira.newest_refresh_token();
     assert_ne!(renewed, first);
-    // The search finds one where it is.
     let has = |file: &str| {
         let file = fs::read(w.a.c.data_dir().join(file)).unwrap_or_default();
         file.windows(renewed.len())
@@ -867,7 +821,6 @@ fn no_secret_leaves_this_hub() {
     };
     wait_until("the revocation", revoked);
 
-    // After everything else on the sockets of both.
     for hub in [&w.a, &w.b] {
         hub.c.sessions().publish("mark", None, json!({}));
     }
@@ -882,10 +835,9 @@ fn no_secret_leaves_this_hub() {
         said += &log(&hub.c);
         said += &fs::read_to_string(log_path(&hub.c)).unwrap();
     }
-    // No file is held any more, and what was only in the database's log is in the database.
+    // SQLite moves its WAL into the database file at the last close, so the search sees all of it.
     w.b.c.stop();
     let secrets = w.jira.secrets();
-    // Two sign-ins and a renewal: a code, a verifier and two tokens each, but for the renewal.
     assert!(secrets.len() >= 10, "{}", secrets.len());
     let theirs = w.b.c.dir.path();
     assert!(is_in(theirs, id(&x)));

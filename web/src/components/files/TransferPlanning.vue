@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// While a paste from another machine is being planned (its files walked, which can take a while),
-// at the bottom of the files panel.
 import { transferPlanning } from '../../files/transfers'
 import { texts } from '../../texts'
 </script>

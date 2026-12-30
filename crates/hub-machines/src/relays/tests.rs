@@ -32,7 +32,6 @@ impl Fixture {
         *self.count.borrow()
     }
 
-    /// Whether `browsers` changed since this was last asked.
     fn browsers_changed(&mut self) -> bool {
         let changed = self.browsers.has_changed().unwrap();
         self.browsers.borrow_and_update();
@@ -46,7 +45,6 @@ async fn sleep_ms(ms: u64) {
 
 #[tokio::test(start_paused = true)]
 async fn a_relay_back_within_the_grace_takes_its_browser_over() {
-    // (a)
     let mut fx = Fixture::new();
     let mut guard = fx.relays.connect();
     guard.viewers(1);
@@ -58,7 +56,6 @@ async fn a_relay_back_within_the_grace_takes_its_browser_over() {
     assert_eq!(fx.browsers(), 1);
     let guard = fx.relays.connect();
     assert_eq!(fx.relays(), 1);
-    // The grace is over: past its 5 seconds the browser stays.
     sleep_ms(10_000).await;
     assert_eq!(fx.browsers(), 1);
     assert!(!fx.browsers_changed(), "the count moved");
@@ -69,7 +66,6 @@ async fn a_relay_back_within_the_grace_takes_its_browser_over() {
 
 #[tokio::test(start_paused = true)]
 async fn past_the_grace_the_browser_goes() {
-    // (b)
     let fx = Fixture::new();
     let mut guard = fx.relays.connect();
     guard.viewers(3);
@@ -83,7 +79,6 @@ async fn past_the_grace_the_browser_goes() {
 
 #[tokio::test(start_paused = true)]
 async fn one_of_two_ending_lets_its_browser_go_at_once() {
-    // (c)
     let fx = Fixture::new();
     let mut a = fx.relays.connect();
     let mut b = fx.relays.connect();
@@ -99,7 +94,6 @@ async fn one_of_two_ending_lets_its_browser_go_at_once() {
 
 #[tokio::test(start_paused = true)]
 async fn the_grace_starts_with_the_last() {
-    // (d)
     let fx = Fixture::new();
     let mut a = fx.relays.connect();
     let mut b = fx.relays.connect();
@@ -118,7 +112,6 @@ async fn the_grace_starts_with_the_last() {
 
 #[tokio::test(start_paused = true)]
 async fn a_relay_with_no_browser_only_starts_the_grace() {
-    // (e)
     let mut fx = Fixture::new();
     let guard = fx.relays.connect();
     drop(guard);
@@ -131,7 +124,6 @@ async fn a_relay_with_no_browser_only_starts_the_grace() {
 
 #[tokio::test(start_paused = true)]
 async fn a_relay_back_that_ends_at_once_starts_a_grace_of_its_own() {
-    // (f)
     let mut fx = Fixture::new();
     let mut guard = fx.relays.connect();
     guard.viewers(1);
@@ -142,7 +134,6 @@ async fn a_relay_back_that_ends_at_once_starts_a_grace_of_its_own() {
     assert_eq!((fx.relays(), fx.browsers()), (1, 1));
     drop(guard);
     assert_eq!((fx.relays(), fx.browsers()), (0, 1));
-    // The first grace's 5 seconds end here: not this one's.
     sleep_ms(2_500).await;
     assert_eq!(fx.browsers(), 1);
     assert!(!fx.browsers_changed());

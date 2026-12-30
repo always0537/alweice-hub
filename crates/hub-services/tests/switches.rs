@@ -1,7 +1,5 @@
 #![cfg(feature = "testing")]
 
-//! Turning a service off for one agent, or for the agents of one kind in one project.
-
 mod common;
 
 use common::*;
@@ -25,7 +23,6 @@ fn at(agent: &str, project: Option<&str>) -> Place {
     }
 }
 
-/// Signed in, with the tools `off`, `ask` and `allow`, set to what they are called.
 fn signed_in() -> (TestCore, String, FakeService) {
     let (core, cookie, fake) = start_with_jira();
     fake.set_tools(["off", "ask", "allow"].map(tool).to_vec());
@@ -42,7 +39,6 @@ fn put(core: &TestCore, cookie: &str, service: &str, body: &Value) -> Resp {
     browser(core, cookie, "PUT", &path, Some(&body.to_string()))
 }
 
-/// Sets a switch of `jira`; all of its switches then.
 fn set(core: &TestCore, cookie: &str, body: Value) -> Value {
     let r = put(core, cookie, "jira", &body);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -64,7 +60,6 @@ fn shown(core: &TestCore, cookie: &str) -> Value {
     services(core, cookie)["services"][0]["switches"].take()
 }
 
-/// A call in the session `s1` on this machine.
 fn use_tool(core: &TestCore, place: &Place, tool: &str, by: Option<Approved>) -> Called {
     let services = &core.state().services;
     let call = services.call_as("local", "s1", place, tool, json!({}), by);
@@ -80,7 +75,6 @@ fn told(text: &str) -> Called {
     Called::Done(ToolOutcome::Err(text.to_string()))
 }
 
-/// The names of what an agent that starts at `place` gets.
 fn given(core: &TestCore, machine: &str, place: &Place) -> Vec<String> {
     let tools = core.state().services.tools(machine, place);
     tools.into_iter().map(|tool| tool.name).collect()
@@ -125,10 +119,8 @@ fn off_whatever_was_allowed() {
     assert_eq!(count(&core, "service_allowed"), 0);
     assert!(fake.calls().is_empty());
 
-    // On again, the tool's own setting counts.
     set_agent(&core, &cookie, "a1", true);
     assert_eq!(use_tool(&core, &agent, "jira_ask", None), Called::Ask);
-    // What was allowed for the session stays while the service is off.
     use_tool(&core, &agent, "jira_ask", Some(Approved::Session));
     set_agent(&core, &cookie, "a1", false);
     assert_eq!(use_tool(&core, &agent, "jira_ask", None), told(OFF));
@@ -171,7 +163,6 @@ fn the_tools_of_an_agent() {
     assert_eq!(given(&core, "local", &place), both);
     assert_eq!(given(&core, "local", &at("a1", None)), ["wiki_b"]);
 
-    // Neither do its calls and decisions, there.
     let services = &core.state().services;
     set_project(&core, &cookie, "claude", json!(false));
     let there = services.decide("m1", "s1", &place, "jira_a");
@@ -182,7 +173,6 @@ fn the_tools_of_an_agent() {
 
 #[test]
 fn setting_the_switches() {
-    // Nobody has to be signed in.
     let (core, cookie, fake) = start_with_jira();
     let local = |switches: Value| json!({ "local": switches });
     assert_eq!(shown(&core, &cookie), json!({}));
@@ -228,7 +218,6 @@ fn what_is_refused() {
     let too_long = format!("{longest}x");
     let agent = json!({ "machine": "local", "agent": "a2", "on": false });
     let project = json!({ "machine": "local", "project": "p", "kind": "codex", "on": false });
-    // `field` set to `value`, or left out.
     let but = |body: &Value, field: &str, value: Option<Value>| {
         let mut body = body.clone();
         match value {
@@ -292,7 +281,6 @@ fn what_is_refused() {
     unlock(&core, &cookie);
     assert_eq!(shown(&core, &cookie), before);
 
-    // As long as it may be, in characters and not in bytes.
     let now = set_agent(&core, &cookie, &longest, false);
     assert_eq!(now["local"]["off"], json!(["a1", longest]));
 }
@@ -333,7 +321,6 @@ fn a_change_is_told() {
         let now = (*changed.borrow(), events(&core, &cookie));
         assert_eq!(now, expected, "{what}");
     };
-    // It is on already.
     set_agent(&core, &cookie, "a1", true);
     check(0, "an agent that was on");
     for (on, changes) in [(false, 1), (false, 0), (true, 1), (true, 0)] {

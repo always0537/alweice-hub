@@ -1,5 +1,3 @@
-// The other machines (PRD-33): their list, each one's sessions and cursor, and what the
-// `machine.*` events change.
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { effectScope, nextTick } from 'vue'
@@ -67,10 +65,6 @@ const paths = () => calls.map((c) => `${c.method} ${c.path}`)
 
 type Answer = ReturnType<typeof ok>
 
-/**
- * Signs in with machines `a` and `b` (or those given), each with an empty list unless `lists`
- * says otherwise, and connects the events.
- */
 async function signedIn(
   machines = [machine('a'), machine('b')],
   lists: Record<string, Answer> = {},
@@ -82,7 +76,6 @@ async function signedIn(
   answer('GET /api/machines', ok({ machines, configHosts: [] }))
   for (const m of machines) {
     answer(`GET /api/machines/${m.id}/api/sessions`, lists[m.id] ?? list([], 0, `R-${m.id}`))
-    // As the core forwards it: a machine offline or incompatible gets no answer of its own.
     answer(
       `GET /api/machines/${m.id}/api/agents`,
       m.state === 'offline'
@@ -136,14 +129,11 @@ describe('machines (PRD-33)', () => {
       reason: 'unreachable',
       actions: ['reconnect'],
     })
-    // Not the local machine, and not b.
     expect(machinesState.list[1]).toEqual(machine('b'))
 
     socket.serverSend(machineEvent(5, 'machine.renamed', { id: 'a', name: 'lab' }))
     expect(machinesState.list[0].name).toBe('lab')
 
-    // Added: the machines are read again, and the new one's list; connected and compatible, its
-    // quotas too (PRD-34).
     const all = [machine('a'), machine('b'), machine('c')]
     answer('GET /api/machines', ok({ machines: all, configHosts: [] }))
     answer('GET /api/machines/c/api/sessions', list([sessionOf('C1')], 2, 'R-c'))
@@ -151,7 +141,6 @@ describe('machines (PRD-33)', () => {
     calls.length = 0
     socket.serverSend(machineEvent(6, 'machine.added', { id: 'c', name: 'box-c' }))
     await flush()
-    // a, offline above, is listed connected again: its quotas are read too.
     expect(paths()).toEqual([
       'GET /api/machines',
       'GET /api/machines/a/api/quotas',
@@ -167,32 +156,26 @@ describe('machines (PRD-33)', () => {
     expect(machinesState.list.map((x) => x.id)).toEqual(['a', 'b'])
     expect(sessionsOf('c').sessions).toBeNull()
 
-    // A job adding a machine: its latest step.
     socket.serverSend(
       machineEvent(8, 'machine.add', { job: 'J1', step: 'connect', status: 'running' }),
     )
     socket.serverSend(machineEvent(9, 'machine.add', { job: 'J1', status: 'done', machine: 'c' }))
     expect(machinesState.jobs).toEqual({ J1: { status: 'done', machine: 'c' } })
 
-    // The local list is not touched by any of it.
     expect(sessionsState.sessions?.map((s) => s.id)).toEqual(['L1'])
   })
 
   it("each machine keeps its own list, moved only by its own events (V10, V11)", async () => {
     await signedIn(undefined, { a: list([sessionOf('S1')], 7, 'R1') })
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S1'])
-    // The first connection starts a from its list.
     expect(query(sockets[0])).toEqual(['since=3', 'run=R0', 'm=a:R1:7', 'm=b:R-b:0'])
 
     const socket = lastSocket()
     socket.serverSend({ ...local(8, 'session.added', sessionOf('S2'), 'S2'), machine: 'a' })
-    // No newer than a's list: already in it.
     socket.serverSend({ ...local(6, 'session.added', sessionOf('S0'), 'S0'), machine: 'a' })
-    // A local event with a larger seq is not a's.
     socket.serverSend(local(20, 'session.added', sessionOf('S9'), 'S9'))
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
     expect(sessionsState.sessions?.map((s) => s.id)).toEqual(['S9', 'L1'])
-    // A local event with a's session id leaves a's alone.
     socket.serverSend(local(21, 'session.removed', {}, 'S1'))
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
   })
@@ -238,7 +221,6 @@ describe('machines (PRD-33)', () => {
     await flush()
     expect(sessionsOf('a')).toMatchObject({ offline: false })
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
-    // An offline machine whose state says so is offline again.
     lastSocket().serverSend(machineEvent(6, 'machine.state', { id: 'a', state: 'offline' }))
     expect(sessionsOf('a').offline).toBe(true)
   })
@@ -294,8 +276,6 @@ describe('what a notification waits on (PRD-34)', () => {
     calls.length = 0
     answerList('a', list([sessionOf('S2'), sessionOf('S1')], 8, 'R1'))
     await reloadSessions('a')
-    // Its agents come along (as on machine.resync), and which sessions are this Hub's; no other
-    // machine's list, nor this one's.
     expect(paths().sort()).toEqual([
       'GET /api/launches',
       'GET /api/machines/a/api/agents',
@@ -303,12 +283,10 @@ describe('what a notification waits on (PRD-34)', () => {
     ])
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
 
-    // Failing, the list stays as it was.
     answerList('a', error(503, 'MACHINE_OFFLINE', 'offline') as Answer)
     await reloadSessions('a')
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
 
-    // This machine's: read as when signing in.
     calls.length = 0
     answer('GET /api/sessions', list([sessionOf('L2'), sessionOf('L1')], 4, 'R0'))
     await reloadSessions('local')

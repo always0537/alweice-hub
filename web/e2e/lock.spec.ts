@@ -1,12 +1,7 @@
-// Locking (PRD-27) across the tabs of one browser: what only a real browser (BroadcastChannel
-// between two pages) with a real core shows. The idle lock itself is not tested here: every spec
-// of a worker shares one core, and a short idle time would lock the others (vitest and the core's
-// tests cover it).
 import { expect } from '@playwright/test'
 import { password, sidebarOf, signIn, test } from './helpers'
 
 test('lock now locks and unlocks every tab', async ({ browser }) => {
-  // One browser context: the tabs share the sign-in and the channel.
   const context = await browser.newContext()
   try {
     const page1 = await context.newPage()

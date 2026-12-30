@@ -1,7 +1,3 @@
-//! `/api/transfers` (PRD-39 I11, I12): planning, starting, listing, cancelling and clearing the
-//! transfers of this machine's queue, and their events. A is this machine, signed in with a
-//! cookie; B is another core in this process, A's machine `m1`.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -23,14 +19,11 @@ fn s(p: &Path) -> String {
 
 const ID: &str = "01JF0000000000000000000000";
 
-/// A core with the password set, so a browser can sign in.
 fn core() -> TestCore {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
     c
 }
-
-// ---- V15 ----
 
 #[test]
 fn the_transfers_are_never_forwarded() {
@@ -58,7 +51,6 @@ fn the_transfers_are_never_forwarded() {
             "{path}"
         );
     }
-    // The relay opens the remote's event socket itself; nothing reaches the transfers.
     let seen = remote.seen();
     assert!(
         seen.iter().all(|r| !r.path.starts_with("/api/transfers")),
@@ -67,7 +59,6 @@ fn the_transfers_are_never_forwarded() {
     );
 }
 
-/// A signed in, B its machine `m1`.
 struct Two {
     a: TestCore,
     b: TestCore,
@@ -91,7 +82,6 @@ impl Two {
         browser(&self.a, &self.cookie, "GET", path, None)
     }
 
-    /// `<A home>/data` with `a.txt` and `sub/b.bin`; `<B home>/in`, empty.
     fn data(&self) -> (String, String) {
         let src = self.a.home().join("data");
         fs::create_dir_all(src.join("sub")).unwrap();
@@ -114,8 +104,6 @@ fn assert_code(r: &Resp, status: u16, code: &str) {
     assert_eq!((r.status, r.code().as_str()), (status, code), "{}", r.body);
 }
 
-// ---- V1 ----
-
 #[test]
 fn a_plan_answers_what_would_go() {
     let t = two();
@@ -130,11 +118,8 @@ fn a_plan_answers_what_would_go() {
         got,
         json!({"plan": id, "files": 2, "bytes": 8, "conflicts": [], "renamed": []})
     );
-    // Planning makes nothing at B.
     assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
 }
-
-// ---- V2 ----
 
 #[test]
 fn a_name_taken_at_y_is_a_conflict() {
@@ -149,8 +134,6 @@ fn a_name_taken_at_y_is_a_conflict() {
         json!([{"rel": "data/a.txt", "existing": "file", "incoming": "file"}])
     );
 }
-
-// ---- V5 ----
 
 #[test]
 fn a_plan_comes_in_batches() {
@@ -178,7 +161,6 @@ fn a_plan_comes_in_batches() {
         &json!({"plan": "01JF9999999999999999999999", "paths": [s(&other)]}),
     );
     assert_code(&r, 404, "PLAN_GONE");
-    // Gone once kept for ten minutes.
     let r = t.post(
         "/api/transfers/plan",
         &json!({"op": "copy", "from": "local", "paths": [s(&other)], "to": "m1",
@@ -186,11 +168,9 @@ fn a_plan_comes_in_batches() {
     );
     let late = r.json()["plan"].as_str().unwrap().to_string();
     t.a.clock.advance(600);
-    // The sign-in locks after that long too.
     t.cookie = sign_in(&t.a);
     let r = t.post("/api/transfers/plan", &json!({"plan": late, "paths": []}));
     assert_code(&r, 404, "PLAN_GONE");
-    // At most 1000 paths in all.
     let many: Vec<String> = (0..600).map(|n| format!("{src}/{n}")).collect();
     let r = t.post(
         "/api/transfers/plan",
@@ -204,7 +184,6 @@ fn a_plan_comes_in_batches() {
 }
 
 impl Two {
-    /// Plans `paths` to `dest` at B and starts it with `answers`: the transfer.
     fn start(&self, paths: &[&str], dest: &str, answers: Value) -> Value {
         let r = self.plan("copy", paths, dest);
         assert_eq!(r.status, 200, "{}", r.body);
@@ -220,7 +199,6 @@ impl Two {
         r.json()["transfers"].as_array().unwrap().clone()
     }
 
-    /// Transfer `id` once it ended, within `secs`.
     fn ended(&self, id: &str, secs: u64) -> Value {
         let until = Instant::now() + Duration::from_secs(secs);
         loop {
@@ -233,7 +211,6 @@ impl Two {
         }
     }
 
-    /// Each item of transfer `id`: its `dest_rel` and answer.
     fn items(&self, id: &str) -> Vec<(String, String)> {
         let db = self.a.db();
         let mut stmt = db
@@ -262,8 +239,6 @@ fn read_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
     found.sort();
     found
 }
-
-// ---- V7 ----
 
 #[test]
 fn a_planned_transfer_starts_and_ends() {
@@ -338,8 +313,6 @@ fn a_planned_transfer_starts_and_ends() {
     assert_code(&r, 404, "PLAN_GONE");
 }
 
-// ---- V8 ----
-
 #[test]
 fn the_answers_to_the_conflicts_are_followed() {
     let t = two();
@@ -347,7 +320,6 @@ fn the_answers_to_the_conflicts_are_followed() {
     let at_b = Path::new(&dest).join("data");
     fs::create_dir_all(&at_b).unwrap();
     fs::write(at_b.join("a.txt"), "old").unwrap();
-    // A file where a folder comes.
     fs::write(at_b.join("sub"), "a file").unwrap();
     let kept = t.start(
         &[&src],
@@ -372,14 +344,11 @@ fn the_answers_to_the_conflicts_are_followed() {
     assert_ne!(saved, "data/a.txt");
     assert_eq!(fs::read(Path::new(&dest).join(saved)).unwrap(), b"aaa");
     assert_eq!(fs::read(at_b.join("a.txt")).unwrap(), b"old");
-    // Not answered: skipped.
     let skipped = t.start(&[&src], &dest, json!({}));
     let id = skipped["id"].as_str().unwrap();
     let rels: Vec<String> = t.items(id).into_iter().map(|i| i.0).collect();
     assert_eq!(rels, ["data"]);
 }
-
-// ---- V10 ----
 
 #[test]
 fn a_transfer_is_cancelled_once() {
@@ -407,8 +376,6 @@ fn a_transfer_is_cancelled_once() {
     );
 }
 
-// ---- V11: Details ----
-
 #[test]
 fn the_results_list_the_items_that_failed_or_were_renamed() {
     let t = two();
@@ -420,7 +387,6 @@ fn the_results_list_the_items_that_failed_or_were_renamed() {
     assert_eq!(started["name"], "gone");
     let ended = t.ended(id, 60);
     assert_eq!(ended["state"], "partial", "{ended}");
-    // Two cores on one OS give no new names: one is written as the engine writes it.
     t.a.db()
         .execute(
             "INSERT INTO transfer_items (transfer, seq, top, rel, kind, dest_rel, answer, state)
@@ -442,7 +408,6 @@ fn the_results_list_the_items_that_failed_or_were_renamed() {
     assert_code(&r, 404, "TRANSFER_NOT_FOUND");
 }
 
-/// `c`'s event socket for the browser signed in with `cookie`, past its `hello`.
 fn events(c: &TestCore, cookie: &str) -> Socket {
     let origin = common::origin(c);
     let mut socket = try_connect(c, "since=0", &[("Cookie", cookie), ("Origin", &origin)])
@@ -451,8 +416,6 @@ fn events(c: &TestCore, cookie: &str) -> Socket {
     socket
 }
 
-/// The `transfers.changed` events on `socket` until `done` holds for one, each with when it
-/// came.
 fn transfer_events(
     socket: &mut Socket,
     within: Duration,
@@ -474,7 +437,6 @@ fn transfer_events(
     }
 }
 
-/// Every message on `socket` for `secs` seconds.
 fn quiet_for(socket: &mut Socket, secs: u64) -> Vec<Value> {
     let until = Instant::now() + Duration::from_secs(secs);
     let mut seen = Vec::new();
@@ -497,7 +459,6 @@ fn quiet_for(socket: &mut Socket, secs: u64) -> Vec<Value> {
     seen
 }
 
-/// `two()` with each file taking a second.
 fn slow_two() -> Two {
     let mut t = two();
     t.a.transfer_item_delay = Some(Duration::from_secs(1));
@@ -507,7 +468,6 @@ fn slow_two() -> Two {
     t
 }
 
-/// `<A home>/<name>` holding `n` small files.
 fn files(t: &Two, name: &str, n: usize) -> String {
     let dir = t.a.home().join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -516,8 +476,6 @@ fn files(t: &Two, name: &str, n: usize) -> String {
     }
     s(&dir)
 }
-
-// ---- V12 ----
 
 #[test]
 fn each_change_of_a_transfer_is_an_event_here_only() {
@@ -537,7 +495,6 @@ fn each_change_of_a_transfer_is_an_event_here_only() {
     assert_eq!(first["data"]["transfer"]["id"], id);
     assert_eq!(first["data"]["transfer"]["state"], "queued");
     assert!(seen.iter().all(|(_, e)| e["data"]["transfer"]["id"] == id));
-    // The shape is the list's.
     assert_eq!(
         seen.last().unwrap().1["data"]["transfer"],
         t.listed().into_iter().find(|x| x["id"] == id).unwrap()
@@ -555,17 +512,12 @@ fn each_change_of_a_transfer_is_an_event_here_only() {
             .count();
         assert!(within <= 4, "{within} events within 3 seconds");
     }
-    // Nothing coming has no event to wait for, and B's bus runs on real time in its own core:
-    // B's socket is read for a second after the whole transfer ended on A, long past when B
-    // would have told any of it (each event goes out as soon as it happens).
     let at_b = quiet_for(&mut there, 1);
     assert!(
         at_b.iter().all(|e| e["type"] != "transfers.changed"),
         "{at_b:?}"
     );
 }
-
-// ---- V11: the list and clearing ----
 
 #[test]
 fn clearing_drops_the_transfers_that_ended() {
@@ -591,8 +543,6 @@ fn clearing_drops_the_transfers_that_ended() {
     assert_eq!(seen.last().unwrap().1["data"], json!({"cleared": [first]}));
 }
 
-// ---- V13 ----
-
 #[test]
 fn after_a_restart_the_transfers_go_on() {
     let mut t = slow_two();
@@ -603,7 +553,6 @@ fn after_a_restart_the_transfers_go_on() {
     let second = t.start(&[&two], &dest, json!({}))["id"].clone();
     t.a.restart();
     t.cookie = sign_in(&t.a);
-    // m1 is still listed, not connected: the transfers wait for it.
     let m1 = t.a.machines().get(&"m1".to_string()).expect("m1 is listed");
     assert_ne!(m1.state, hub_core::machines::MachineState::Connected);
     common::machines::eventually(Duration::from_secs(30), "a transfer waits", || {

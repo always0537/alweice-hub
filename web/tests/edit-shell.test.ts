@@ -1,6 +1,3 @@
-// What is around the files being edited (PRD-40), in the whole app: closing a tab whose words
-// cannot be saved, the dots on the tabs, removing a machine, leaving the page, and going on while
-// the Hub cannot be reached.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { undo, undoDepth } from '@codemirror/commands'
 import { nextTick, watch } from 'vue'
@@ -71,7 +68,6 @@ async function press(name: string) {
   await el(name).trigger('click')
   await arrive()
 }
-/** The user types at the end of the editor shown. */
 function typeIn(insert: string) {
   const view = viewOf(wrapper)
   view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: 'input.type' })
@@ -79,7 +75,6 @@ function typeIn(insert: string) {
 const textIn = () => viewOf(wrapper).state.doc.toString()
 const fileTab = (path: string, machine = 'local'): Tab => ({ kind: 'file', machine, path })
 const paths = () => tabs.value.flatMap((t) => (t.kind === 'file' ? [t.path] : []))
-/** What holds the tab of `path` in the bar: its name and its ×. */
 const barItem = (path: string, m = 'local') =>
   wrapper
     .findAll('[data-test=tab-bar] [data-test=tab]')
@@ -101,7 +96,6 @@ function machinesAnswer(...machines: MachineView[]) {
   }
 }
 
-/** Signed in on S1, with the events coming; `machines` besides this one. */
 async function start(...machines: MachineView[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', {
@@ -116,7 +110,6 @@ async function start(...machines: MachineView[]) {
   await arrive()
 }
 
-/** The events come. */
 function connected(...ids: string[]) {
   seq = 0
   const others = ids.filter((id) => id !== 'local').map((id) => [id, `R${id}`])
@@ -130,13 +123,11 @@ function connected(...ids: string[]) {
   })
 }
 
-/** An event of the Hub. */
 async function say(type: string, data: unknown) {
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
   await arrive()
 }
 
-/** Unlocks the page; file `path` of machine `m` is the tab it was on. */
 async function unlock(path = A, m = 'local') {
   answer('POST /api/files/link/resolve', { status: 200, body: { machine: m, path } })
   answer('GET /api/auth/state', state(true, true))
@@ -146,7 +137,6 @@ async function unlock(path = A, m = 'local') {
   await arrive()
 }
 
-/** Opens `path` in a tab and for editing. */
 async function openTab(path: string, m = 'local'): Promise<EditDoc> {
   answer('POST /api/files/link', { status: 200, body: { code: `c${++codes}` } })
   openFile(m, path)
@@ -156,7 +146,6 @@ async function openTab(path: string, m = 'local'): Promise<EditDoc> {
   return doc
 }
 
-/** Loads the page again on the tab of `path`, in the same window. */
 async function reload(path = A, m = 'local', until = 1000) {
   const at = router.currentRoute.value.fullPath
   wrapper.unmount()
@@ -168,7 +157,6 @@ async function reload(path = A, m = 'local', until = 1000) {
   resetLock()
   answer('POST /api/files/link/resolve', { status: 200, body: { machine: m, path } })
   await openApp(at)
-  // The other windows have a while to say that they are there.
   await wait(until)
   connected(m)
   await arrive()
@@ -184,10 +172,8 @@ describe('closing a tab', () => {
     closer(A).click()
     await arrive()
     expect(file.saves).toHaveLength(1)
-    // The tab stays until it is known, with nothing said.
     expect(paths()).toEqual([A])
     expect(has('close-question')).toBe(false)
-    // Typed meanwhile: that goes to the disk too.
     typeAtEnd(doc, 'd')
     release()
     await arrive()
@@ -276,7 +262,6 @@ describe('closing a tab', () => {
     expect(paths()).toEqual([])
     expect(editOf('local', A)).toBeNull()
     expect((await kept()).size).toBe(0)
-    // The tab next to it has the focus once the address is there.
     expect(router.currentRoute.value.fullPath).toBe('/sessions/S1')
     expect(document.activeElement?.getAttribute('aria-current')).toBe('page')
     file.failSaves(null)
@@ -284,7 +269,6 @@ describe('closing a tab', () => {
   })
 
   it('asks about words that wait, unseen, for a long file to be read', async () => {
-    // Too long to be kept with the first words, for 3 seconds.
     fakeFile(A, 'a'.repeat(1024 * 1024 + 1), {}, 'm1')
     await start(m1())
     await openTab(A, 'm1')
@@ -313,7 +297,6 @@ describe('closing a tab', () => {
     await openTab(A)
     typeIn('c')
     await wait(1000)
-    // The other windows were not given their time to answer yet.
     await reload(A, 'local', 0)
     closer(A).click()
     await arrive()
@@ -340,7 +323,6 @@ describe('closing a tab', () => {
     expect(has('close-question')).toBe(true)
     await press('close-cancel')
     expect((await kept()).size).toBe(1)
-    // Updated: the words are there again.
     await say('machine.state', m1())
     expect(textIn()).toBe('abc')
 
@@ -525,7 +507,6 @@ describe('unsaved words about to be lost', () => {
 })
 
 describe('the Hub cannot be reached', () => {
-  /** Nothing answers any more, and a request that shows it to the whole page was made. */
   async function hubGone(...files: FakeFile[]) {
     for (const file of files) file.loseSaves('unwritten')
     answer('GET /api/auth/state', 'network-error')
@@ -594,7 +575,6 @@ describe('the Hub cannot be reached', () => {
     answer('GET /api/auth/state', 'network-error')
     lastSocket().serverClose(1006)
     await wait(1000)
-    // Only the save failed, and it does not take the whole page away.
     expect(session.phase).toBe('ready')
     expect(doc.notice).toEqual({ kind: 'no-hub' })
     expect(has('reconnecting')).toBe(false)
@@ -634,7 +614,6 @@ describe('the Hub cannot be reached', () => {
     ['not open before', false],
     ['open already', true],
   ])('a file %s picked, and the Hub does not answer for its address', (_, wasOpen) => {
-    /** On `A` with `ab`, `B` in a tab whose code is forgotten when it was open. */
     async function onText() {
       const file = fakeFile(A, 'ab')
       fakeFile(B, 'other')
@@ -686,7 +665,6 @@ describe('the Hub cannot be reached', () => {
   it('picked twice, or another one after it, before that is found out: back on the text', async () => {
     fakeFile(A, 'ab')
     fakeFile(B, 'other')
-    // Never read: nothing is known of it but its name.
     answer('GET /api/files/content?path=%2Fw%2Fc.bin&offset=0', 'pending')
     await start()
     await openTab(A)
@@ -806,7 +784,6 @@ describe('the Hub cannot be reached', () => {
   })
 })
 
-/** The watch says that file `path` of this machine changed. */
 const heard = (path = A) => say('files.changed', { paths: [path] })
 
 describe('a file in its tab', () => {
@@ -890,7 +867,6 @@ describe('a file in its tab', () => {
     'back from its draft': () => reload(A, 'm1'),
   }
   describe.each(Object.entries(later))('one notice, %s (V19)', (_, goOn) => {
-    /** Another machine's file with words that cannot be saved, or with none. */
     async function shown(words: boolean) {
       const file = fakeFile(A, 'ab', {}, 'm1')
       await start(m1())
@@ -914,7 +890,6 @@ describe('a file in its tab', () => {
     }
     const gone = async (file: FakeFile) => {
       file.remove()
-      // Every path is looked at that often.
       await wait(30_000)
     }
 
@@ -1076,7 +1051,6 @@ describe('a file in its tab', () => {
     expect(has('compare-sides')).toBe(true)
     expect(has('compare-error')).toBe(false)
 
-    // Really not readable: told, and not tried again and again.
     file.failReads('PERMISSION_DENIED', 403)
     lockNow()
     await arrive()

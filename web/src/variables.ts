@@ -1,9 +1,4 @@
-// The environment variables of a machine's agents (PRD-68), as the Variables page of Settings shows
-// and changes them. The list has no values: one is asked for only to be shown (`valueOf`), and is
-// kept nowhere here.
-//
-// A read and a write can cross: one sent before a write was over is dropped and made again, so that
-// what was there before never comes back on screen.
+// The list has no values: one is asked for only to be shown (`valueOf`), and is kept nowhere here.
 import { onScopeDispose, reactive } from 'vue'
 import {
   ApiError,
@@ -20,20 +15,16 @@ import { texts } from './texts'
 export interface Variable {
   name: string
   shared: boolean
-  /** The ids of the agents with a value of their own. */
   own: string[]
 }
 
 export interface VariableAgent {
   id: string
   name: string
-  /** Whether one started in a terminal has the variables too. */
   terminal: boolean
-  /** Why its settings could not be changed the last time. */
   error: string | null
 }
 
-/** `agent`: `null` is the shared value. */
 export interface VariableValue {
   name: string
   agent: string | null
@@ -43,16 +34,11 @@ export interface VariableValue {
 export interface Variables {
   readonly variables: readonly Variable[]
   readonly agents: readonly VariableAgent[]
-  /** Until the first answer. */
   readonly loading: boolean
-  /** Why there is no list. */
   readonly loadError: string | null
-  /** A save or a deletion goes on. */
   readonly busy: boolean
   retry(): void
-  /** Saves all of them or none; the sentence that says why not. */
   set(items: VariableValue[]): Promise<string | null>
-  /** Deletes the whole variable (`null`) or the agent's own value; the sentence that says why not. */
   remove(name: string, agent: string | null): Promise<string | null>
   valueOf(name: string, agent: string | null): Promise<{ value: string } | { error: string }>
 }
@@ -62,7 +48,6 @@ interface Listing {
   agents: VariableAgent[]
 }
 
-/** Calls `listener` when the variables of `m` may have changed, until the scope it is in ends. */
 export function onVariablesChanged(m: MachineId, listener: () => void): void {
   const stops = [
     onResync(listener),
@@ -76,7 +61,6 @@ export function onVariablesChanged(m: MachineId, listener: () => void): void {
   onScopeDispose(() => stops.forEach((stop) => stop()))
 }
 
-/** The variables of `m`, followed until the scope this is called in ends. */
 export function useVariables(m: MachineId): Variables {
   const state = reactive({
     variables: [] as Variable[],
@@ -85,9 +69,7 @@ export function useVariables(m: MachineId): Variables {
     loadError: null as string | null,
     writing: 0,
   })
-  /** Goes up as each write ends. */
   let writes = 0
-  /** Goes up as each list is put on screen. */
   let shown = 0
   let isReading = false
   let isAskedAgain = false
@@ -102,7 +84,6 @@ export function useVariables(m: MachineId): Variables {
     Object.assign(state, { variables, agents, loaded: true, loadError: null })
   }
 
-  /** One reading at a time: asked for during one, once more after it. */
   async function read() {
     isAskedAgain = true
     if (isReading) return
@@ -122,7 +103,6 @@ export function useVariables(m: MachineId): Variables {
     isReading = false
   }
 
-  /** Sends a change, whose answer is the new list; what `failure` makes of an error. */
   async function write<T extends Listing>(
     method: string,
     path: string,
@@ -135,7 +115,6 @@ export function useVariables(m: MachineId): Variables {
       const res = await send(method, path, body, SLOW_TIMEOUT_MS)
       const answer = (await res.json()) as T
       writes++
-      // A list put on screen meanwhile can be a later one than this.
       const isLatest = shown === before
       show(answer)
       if (!isLatest) void read()
@@ -205,7 +184,6 @@ export function useVariables(m: MachineId): Variables {
   }
 }
 
-/** The most UTF-16 units of a name and its value together: the core refuses more. */
 const MAX_LENGTH = 32_000
 
 export const linesOf = (text: string) => text.split(/\r?\n/)
@@ -217,10 +195,6 @@ function problemOf(name: string, value: string): string | null {
   return null
 }
 
-/**
- * The variables in `text`, a `NAME=value` on each line, and the lines (from 1) that are none. The
- * core saves all it is sent or nothing, so what it would refuse is a problem here.
- */
 export function readLines(text: string): {
   items: { name: string; value: string }[]
   problems: { line: number; reason: string }[]

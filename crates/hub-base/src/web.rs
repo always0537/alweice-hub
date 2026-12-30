@@ -1,6 +1,3 @@
-//! The request checks in order (Host → method → Origin → Content-Type → body limit → sign-in →
-//! routes) and the response headers every answer carries.
-
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,9 +24,6 @@ mod tests;
 pub const CSP: &str =
     "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
 
-/// `router` behind every check. What it has no route for is a 404 under `/api`, and goes to
-/// `fallback` elsewhere (without one, a 404 too); a wrong method is a 405. `hang`: `/api/*` is never
-/// answered (`BaseHooks::hang`).
 pub fn layers(
     router: Router,
     auth: AuthState,
@@ -45,8 +39,6 @@ pub fn layers(
         .layer(from_fn_with_state(rules.clone(), body_limit))
         .layer(from_fn_with_state((auth, rules), guard::middleware))
         .layer(map_response(json_413))
-        // Only when the route set none: the picture page sets its own (ADR-24-4). Every other
-        // response gets this one.
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
@@ -67,16 +59,10 @@ async fn method_not_allowed() -> ApiError {
     ApiError::method_not_allowed()
 }
 
-/// How long the client of a refused request may send nothing before its connection is let go.
 const REFUSED_IDLE: Duration = Duration::from_secs(1);
 
-/// How long the body of a refused request is read at most.
 const REFUSED_LIMIT: Duration = Duration::from_secs(3);
 
-/// Every request's body but a streamed upload's (whose route sets a limit if it needs one;
-/// a file's has none, decision 10) is at most [`PathRules::limit_of_request`] of its path: a longer
-/// `Content-Length` is turned away here, and a body that turns out longer fails whoever reads it,
-/// which answers 413.
 async fn body_limit(State(rules): State<PathRules>, req: Request, next: Next) -> Response {
     if guard::is_upload_request(&rules, req.method(), req.uri().path(), req.headers()) {
         return next.run(req).await;
@@ -95,8 +81,7 @@ async fn body_limit(State(rules): State<PathRules>, req: Request, next: Next) ->
         .await
 }
 
-/// Reads the body of a request already refused, and throws it away; the answer does not wait for
-/// it. Bytes that come after the connection is closed reset it, and the client's system may then
+/// Bytes that come after the connection is closed reset it, and the client's system may then
 /// drop what it has not read of the answer (Windows does).
 async fn read_away(body: Body) {
     let mut data = body.into_data_stream();
@@ -106,7 +91,7 @@ async fn read_away(body: Body) {
     let _ = tokio::time::timeout(REFUSED_LIMIT, read).await;
 }
 
-/// The body extractors answer 413 in plain text; give it the API's error body.
+/// The body extractors answer 413 in plain text.
 async fn json_413(resp: Response) -> Response {
     let is_json = resp
         .headers()
@@ -118,7 +103,6 @@ async fn json_413(resp: Response) -> Response {
     resp
 }
 
-/// `HUB_TEST_HANG`: API requests never get an answer.
 async fn hang_hook(State(hang): State<bool>, req: Request, next: Next) -> Response {
     if hang && guard::is_api_path(req.uri().path()) {
         std::future::pending::<()>().await;

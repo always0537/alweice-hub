@@ -1,6 +1,3 @@
-// Variables of Settings (PRD-68) in a real browser with a real core: that what is saved is there after a
-// reload and in the agents' settings, small screens, and what stays put while the list is read again.
-// Everything else is in tests/variables-page.test.ts.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
@@ -19,7 +16,6 @@ import {
 
 const WORK = 'work'
 const LONG = 'the agent with a name of forty letters .'
-// A value shared by all is written to both.
 const [WORK_SETTINGS, LONG_SETTINGS] = ['.claude', '.claude-e2e'].map((folder) =>
   join(home, folder, 'settings.json'),
 ) as [string, string]
@@ -32,7 +28,6 @@ test.beforeEach(() => {
 })
 test.afterEach(async () => {
   try {
-    // Before the agents: what is left of them would stay in their settings.
     await withOwnSignIn(async (api) => {
       const res = await api.get('/api/variables')
       await expectOk(res, 'GET /api/variables')
@@ -54,14 +49,12 @@ test.afterEach(async () => {
   }
 })
 
-/** What a variable is in an agent's settings. */
 function inSettings(file: string, name: string): string | undefined {
   if (!existsSync(file)) return undefined
   const { env } = JSON.parse(readFileSync(file, 'utf8')) as { env?: Record<string, string> }
   return env?.[name]
 }
 
-/** Signed in with both agents, and the page shown. */
 async function start(page: Page) {
   await signIn(page)
   await addAgent(page, '', WORK)
@@ -70,7 +63,6 @@ async function start(page: Page) {
   await expect(dialog.getByTestId('no-variables')).toBeVisible()
   return dialog
 }
-/** As another window would. */
 async function save(page: Page, ...set: { name: string; agent: string | null; value: string }[]) {
   const res = await page.request.put('/api/variables', { data: { set }, headers: json })
   await expectOk(res, 'PUT /api/variables')
@@ -196,7 +188,6 @@ test('read again, the list stays open and where it was scrolled to (V28)', async
     await content.evaluate((el) => el.scrollTop),
     (await line.boundingBox())!.y,
   ]
-  // Until the wheel has done its work.
   let last: number[] = []
   await expect
     .poll(async () => {

@@ -1,10 +1,3 @@
-//! `alweice-hub serve`: the start-up steps, in an order the messages depend on, and the stop.
-//!
-//! The steps: create the data folder; read `config.json`; lock `core.lock`; open and upgrade
-//! `hub.db`; write a new `token`; listen on 127.0.0.1:<port>; write `core.json`. The caller then
-//! prints the address. The core stops on the platform's stop signal (Ctrl+C) or on
-//! `POST /api/hub/stop`, the same way.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, TryLockError};
@@ -37,16 +30,11 @@ pub const TOKEN_FILE: &str = "token";
 
 pub struct ServeOptions {
     pub data_dir: PathBuf,
-    /// `serve --port` or `HUB_PORT`; `None` takes the port from `config.json`. 0 picks a free
-    /// port.
     pub port: Option<u16>,
     pub web_dir: PathBuf,
-    /// Where agents' folders are looked for (`HUB_TEST_HOME` replaces it in tests); `None` when
-    /// the home folder cannot be found.
     pub home: Option<PathBuf>,
     pub search_path: Option<OsString>,
     pub hooks: TestHooks,
-    /// How the core updates its own install (`POST /api/hub/update`).
     pub updater: Arc<dyn Updater>,
     pub pty: Arc<dyn PtyHost>,
 }
@@ -54,7 +42,6 @@ pub struct ServeOptions {
 #[derive(Debug)]
 pub enum StartError {
     DataDir(PathBuf, io::Error),
-    /// Another core holds the lock; the pid from its `core.json` when readable.
     Locked(Option<u32>),
     Lock(io::Error),
     Store(StoreError),
@@ -65,13 +52,10 @@ pub enum StartError {
     Config(ConfigError),
 }
 
-/// The exit code `serve` ends with when another try would fail the same way (systemd's
-/// `RestartPreventExitStatus=3` does not restart it then).
+/// systemd does not restart the core after this code (`RestartPreventExitStatus=3`).
 pub const EXIT_DO_NOT_RESTART: u8 = 3;
 
 impl StartError {
-    /// 3 for "another core holds the lock", "the port is in use", "config.json is not valid"
-    /// and "the database is newer than this program"; 1 for everything else.
     pub fn exit_code(&self) -> u8 {
         match self {
             StartError::Locked(_)
@@ -83,8 +67,6 @@ impl StartError {
     }
 }
 
-/// Appends `Start failed: <error>` to `logs/core.log`: a core started in the background has no
-/// terminal to show it in.
 pub fn log_start_failure(data_dir: &Path, err: &StartError) {
     Log::new(data_dir).error(&format!("Start failed: {err}"));
 }
@@ -115,23 +97,18 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// The content of `core.json`: `{"pid":1234,"port":7800,"startedAt":1765090000123,
-/// "hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W","boundToSession":false}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFile {
     pub pid: u32,
     pub port: u16,
-    /// When the core's process was created (ms since 1970, from the OS), so `stop` can tell it
-    /// from another process that got the same pid later. `None` in a `core.json` written
-    /// before this field existed.
+    /// From the OS, as a pid can be given to another process later. `None` in an older
+    /// `core.json`.
     #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
-    /// This install's id from `hub_meta`, so `status` can report it without opening `hub.db`.
-    /// `None` when it could not be read, and in a `core.json` written before it was recorded.
+    /// `None` in an older `core.json`.
     #[serde(rename = "hubId", default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
-    /// Whether the core ends when the session that started it ends ([`Platform::bound_to_session`],
-    /// asked once at start). False in a `core.json` written before it was recorded.
+    /// False in an older `core.json`.
     #[serde(rename = "boundToSession", default)]
     pub bound_to_session: bool,
 }
@@ -141,7 +118,6 @@ pub fn read_core_file(data_dir: &Path) -> Option<CoreFile> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Writes a temporary file and renames it over `core.json`, so a reader never sees half of it.
 fn write_core_file(data_dir: &Path, record: &CoreFile) -> io::Result<()> {
     let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
     let tmp = data_dir.join(format!("{CORE_FILE}.{}.tmp", std::process::id()));
@@ -156,9 +132,7 @@ pub struct Running {
     data_dir: PathBuf,
     web_dir: PathBuf,
     log: Log,
-    /// The settings read at start.
     config: config::Config,
-    /// Held until the core stops.
     _lock: File,
 }
 
@@ -175,7 +149,6 @@ impl Running {
         format!("http://127.0.0.1:{}/", self.port())
     }
 
-    /// Whether the `update-check` setting was on when the core started.
     pub fn update_check(&self) -> bool {
         self.config.update_check
     }
@@ -201,8 +174,7 @@ impl Running {
             self.log
                 .error(&format!("Cannot wait for the stop signal: {e}"));
         }
-        // First, so it is gone even if Windows ends the process while open requests finish
-        // (closing the console window leaves only a few seconds).
+        // First: closing the console window on Windows leaves only a few seconds.
         if read_core_file(&self.data_dir).is_some_and(|c| c.pid == std::process::id()) {
             let _ = fs::remove_file(self.data_dir.join(CORE_FILE));
         }
@@ -232,12 +204,10 @@ pub async fn start(
         .create_private_dir(&dir)
         .map_err(|e| StartError::DataDir(dir.clone(), e))?;
 
-    // Read even when the port was given: a core never runs with a config.json it cannot read.
     let config = config::load(&dir).map_err(StartError::Config)?;
     let wanted_port = opts.port.unwrap_or(config.port);
 
-    // The lock file is only locked, never read: on Windows a locked range cannot be read by
-    // another process, so the pid lives in core.json.
+    // Never read: on Windows another process cannot read a locked range.
     let lock = File::options()
         .read(true)
         .write(true)
@@ -254,7 +224,6 @@ pub async fn start(
     }
 
     let conn = store::open(&dir).map_err(StartError::Store)?;
-    // Not worth refusing to start over: `status` then reports no id.
     let hub_id = store::hub_id(&conn)
         .map_err(|e| Log::new(&dir).error(&format!("Cannot read the hub id: {e}")))
         .ok()
@@ -277,8 +246,6 @@ pub async fn start(
         .port();
 
     let pid = std::process::id();
-    // Asked from the OS, not taken from the clock: `stop` compares it with what the OS says
-    // about the pid later.
     let started_at = platform.process_started_at(pid).ok_or_else(|| {
         StartError::CoreFile(io::Error::other("cannot read this process's creation time"))
     })?;
@@ -300,8 +267,6 @@ pub async fn start(
             search_path: opts.search_path,
             hooks: opts.hooks,
             proxy_origins: config.proxy_origins.clone(),
-            // Only used when ssh asks for a password (adding a machine); an empty path then
-            // fails that one step.
             askpass_exe: std::env::current_exe().unwrap_or_default(),
             updater: opts.updater,
             pty: opts.pty,

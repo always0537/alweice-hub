@@ -1,13 +1,8 @@
-// What the reader of a conversation has at the top, down to the paragraph (PRD-42): when the width
-// changes the lines wrap anew, and the same distance from the top of a long answer is then another
-// paragraph's. Browsers with scroll anchoring would keep it by themselves, but not all have that.
+// Not all browsers have scroll anchoring, which would keep the place as the width changes.
 
-/** The blocks a conversation is made of; what is in none of them is no taller than a line. */
 const BLOCKS = 'li, p, pre, h1, h2, h3, h4, h5, h6, blockquote, tr, hr, button, iframe'
-/** An offset leaving less than about a line of the block in view is not kept in px. */
 const LINE = 24
 
-/** A character of a block, by how many are before it, and how far its line is above the top. */
 interface TopLine {
   at: number
   offset: number
@@ -15,14 +10,11 @@ interface TopLine {
 
 export interface TopBlock {
   el: Element
-  /** How far its top is above the top of the scrolled area, in px; negative when it is below. */
   offset: number
   height: number
-  /** The line at the top; `null` when the block starts below the top or has no text. */
   line: TopLine | null
 }
 
-/** Where the characters of `el` are; `null` for one that is not drawn (collapsed white space). */
 function charsOf(el: Element) {
   const nodes: { node: Text; start: number }[] = []
   let length = 0
@@ -44,10 +36,6 @@ function charsOf(el: Element) {
   return { length, rectOf }
 }
 
-/**
- * The first line of `el` that is not above `top`. The lines follow each other, so half of them are
- * left out at a time.
- */
 function lineAt(el: Element, top: number): TopLine | null {
   const { length, rectOf } = charsOf(el)
   let from = 0
@@ -67,7 +55,6 @@ function lineAt(el: Element, top: number): TopLine | null {
   return line
 }
 
-/** Where `el` is, without the blocks in it: a list item's own text, not the list under it. */
 function boxOf(el: Element): { top: number; height: number } {
   const { top, bottom } = el.getBoundingClientRect()
   const inner = el.querySelector(BLOCKS)
@@ -75,7 +62,6 @@ function boxOf(el: Element): { top: number; height: number } {
   return { top, height: end - top }
 }
 
-/** The innermost block of `turn` at the top of `scroller`, or the next one when that is a gap. */
 export function topBlock(scroller: Element, turn: Element): TopBlock | null {
   const top = scroller.getBoundingClientRect().top
   for (const el of turn.querySelectorAll(BLOCKS)) {
@@ -88,11 +74,6 @@ export function topBlock(scroller: Element, turn: Element): TopBlock | null {
   return null
 }
 
-/**
- * How far to scroll for `block` to be at the top as it was; `null` when it is not there any more.
- * One taller than the screen goes by how much of it was read, not by px: by the characters, as the
- * height counts lines that are not full too, or by the height when it has no text.
- */
 export function backToBlock(scroller: Element, { el, offset, height, line }: TopBlock): number | null {
   if (!scroller.contains(el)) return null
   const now = boxOf(el)

@@ -1,6 +1,3 @@
-// Names typed in the tree (PRD-38 C6a): a new folder in place, and renaming an item, with the
-// core's reasons beside the field, Escape, and a Windows rename that changes only case
-// (V8–V11a).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
@@ -66,7 +63,6 @@ describe('a new folder (V8)', () => {
     await openMenu('/w/p/docs')
     await pick('New folder here')
     expect(rowOf('/w/p/docs').attributes('aria-expanded')).toBe('true')
-    // The first row of the folder, above what it holds.
     const input = byTest('tree-input')
     expect(Number(input.attributes('data-index'))).toBe(
       Number(rowOf('/w/p/docs').attributes('data-index')) + 1,
@@ -153,7 +149,6 @@ describe('a new folder: reasons and Escape (V9)', () => {
     expect(document.activeElement).toBe(fieldEl())
     await type('notes')
     expect(reason().text()).toBe('An item named notes already exists here.')
-    // Nothing typed goes too: the core says why it is no name.
     await type('')
     expect(sent(MKDIR)).toEqual([
       { path: '/w/p/docs', name: 'a:b' },

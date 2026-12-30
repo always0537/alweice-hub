@@ -14,9 +14,7 @@ import {
   writeScript,
 } from './helpers'
 
-// A tab moved between real windows (PRD-42 S6a): the browser opens and closes them, and the text, its
-// place and what is unsaved go by way of a real BroadcastChannel and IndexedDB. Dragging from one
-// window to another is not here: Playwright's mouse stays in one page.
+// Dragging from one window to another is not here: Playwright's mouse stays in one page.
 const AGENT = 'e2e move'
 const updatedAt = Math.floor(Date.now() / 1000) + 3600
 const EXISTING = [
@@ -48,14 +46,12 @@ const inputOf = (page: Page) => page.getByTestId('chat-input')
 const editorOf = (page: Page) => page.getByTestId('text-editor').locator('.cm-content')
 const scrollerOf = (page: Page) => page.getByTestId('text-editor').locator('.cm-scroller')
 
-/** Signs in and adds the two conversations, each of which opens as a tab. */
 async function mainWindow(page: Page) {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
   for (const { title } of EXISTING) await addExisting(page, title)
   await expect(tabsOf(page)).toHaveText(['Alpha', 'Beta'])
 }
-/** Until then an added conversation has nothing to type into. */
 async function resume(page: Page) {
   await page.getByTestId('resume').click()
   await expect(inputOf(page)).toBeVisible()
@@ -71,7 +67,6 @@ async function toNewWindow(context: BrowserContext, page: Page, title: string): 
   return opened
 }
 
-/** Goes to the file by its address, as a link to it does. */
 async function goToFile(page: Page) {
   const res = await page.request.post('/api/files/link', {
     data: { machine: 'local', path: FILE },
@@ -82,7 +77,6 @@ async function goToFile(page: Page) {
   await page.goto(`/files/${code}`)
   await expect(editorOf(page)).toContainText('line 1')
 }
-/** Nothing can be saved, in any window. */
 const refuseSaves = (context: BrowserContext) =>
   context.route('**/api/files/edit', (route) =>
     route.request().method() === 'PUT'
@@ -125,14 +119,11 @@ test('a file moved there and back keeps its words, its place and what can be und
   await mainWindow(page)
   await goToFile(page)
 
-  /** Types `word` in `from`, scrolls to the middle and moves the file; it is all there in the other. */
   async function moves(from: Page, word: string, move: () => Promise<Page>): Promise<Page> {
     await typeAtStart(from, word)
     const top = await scrollerOf(from).evaluate((el) => (el.scrollTop = Math.round(el.scrollHeight / 2)))
     expect(top).toBeGreaterThan(1000)
     const to = await move()
-    // That it cannot be saved is found out again there: the text stays where it is on the page as the
-    // bar that says so comes above it, and so is scrolled by its height.
     await expect(to.getByTestId('edit-bar')).toBeVisible()
     const bar = (await to.getByTestId('edit-bar').boundingBox())!.height
     await expect

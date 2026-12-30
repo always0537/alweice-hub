@@ -1,15 +1,8 @@
-// What was dropped from the desktop on the tree, as items to upload (PRD-38 C7): files, and
-// folders with everything in them, empty folders too (a folder chosen with the file input
-// cannot list those).
 import type { UploadEntry } from './uploads'
 
-/** One thing dropped: an entry to walk, or, in a browser without entries, just a file. */
 export type Dropped = { entry: FileSystemEntry } | { file: File }
 
-/**
- * What `dt` holds. Called while the drop event is handled: its items are empty once it is over,
- * so they are taken now and walked later.
- */
+/** To be called while the drop event is handled: the items of `dt` are empty after it. */
 export function droppedOf(dt: DataTransfer): Dropped[] {
   const items = [...dt.items].filter((i) => i.kind === 'file')
   if (items.length === 0 || typeof items[0]!.webkitGetAsEntry !== 'function') {
@@ -25,7 +18,7 @@ export function droppedOf(dt: DataTransfer): Dropped[] {
 
 const fileOf = (e: FileSystemFileEntry) => new Promise<File>((ok, fail) => e.file(ok, fail))
 
-/** Everything in folder `d`: its reader gives a part at a time, until an empty one. */
+/** `readEntries` gives a part at a time, until an empty one. */
 async function childrenOf(d: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
   const reader = d.createReader()
   const all: FileSystemEntry[] = []
@@ -36,15 +29,12 @@ async function childrenOf(d: FileSystemDirectoryEntry): Promise<FileSystemEntry[
   }
 }
 
-// An item the browser cannot read (gone, or not allowed since the drop) is left out: it gives
-// no reason to show, and the rest still goes.
 async function walk(e: FileSystemEntry, rel: string, out: UploadEntry[]): Promise<void> {
   if (e.isFile) {
     try {
       const file = await fileOf(e as FileSystemFileEntry)
       out.push({ rel, kind: 'file', size: file.size, file })
     } catch {
-      // Left out, as said above.
     }
     return
   }
@@ -59,7 +49,6 @@ async function walk(e: FileSystemEntry, rel: string, out: UploadEntry[]): Promis
   for (const child of children) await walk(child, `${rel}/${child.name}`, out)
 }
 
-/** The items to upload of `dropped`, by their paths from where they were dropped. */
 export async function entriesOf(dropped: Dropped[]): Promise<UploadEntry[]> {
   const out: UploadEntry[] = []
   for (const d of dropped) {

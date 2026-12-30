@@ -1,8 +1,3 @@
-//! A project's plugins in the agents' own files there (PRD-64). The projects are real Git
-//! repositories in the test's folder; the agents' plugins are in memory (`common::plugins`), but
-//! what is written to a project is written as the real adapters do. No real CLI and no real account
-//! is ever touched.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -22,7 +17,6 @@ use common::{Resp, TestCore, files_under, sign_in};
 use hub_platform::dir_key;
 use serde_json::{Value, json};
 
-/// A core whose sessions run on the script driver, with an agent of each of `kinds` signed in.
 fn core(
     kinds: &[&str],
     configure: impl FnOnce(&mut TestCore),
@@ -37,7 +31,6 @@ fn core(
     (c, cookie, fake, ids)
 }
 
-/// Has every kind of agent look signed in with the folder `dir`.
 fn sign_in_to(dir: &Path) {
     let token = "antigravity-cli/antigravity-oauth-token";
     for file in [".credentials.json", "auth.json", token] {
@@ -47,7 +40,6 @@ fn sign_in_to(dir: &Path) {
 }
 
 fn start(c: &TestCore, agent: &str, cwd: &Path) -> String {
-    // An agent's sessions have different ids.
     let id = format!("aaaaaaaa-0000-4000-8000-{:012}", calls(c).len() + 1);
     write_script(c, live(json!({ "agentSessionId": id }), json!({})));
     let body = json!({ "agentId": agent, "cwd": cwd, "text": "" }).to_string();
@@ -66,7 +58,6 @@ fn end(c: &TestCore, id: &str) {
     });
 }
 
-/// Takes a session that has ended off the list.
 fn forget(c: &TestCore, id: &str) {
     let r = send(c, "DELETE", &format!("/api/sessions/{id}"), None);
     assert!(r.status < 300, "{}", r.body);
@@ -80,12 +71,10 @@ fn new_dir(c: &TestCore, name: &str) -> PathBuf {
 
 fn new_repo(c: &TestCore, name: &str) -> PathBuf {
     let dir = Repo::new(c, name, &[("a.txt", "a")]).dir;
-    // Whatever this machine's user has Git ignore.
     sh(&dir, &["config", "core.excludesFile", "none"]);
     as_git_says(&dir, "--show-toplevel")
 }
 
-/// The key of the project at `root`.
 fn key(root: &Path) -> String {
     match root.join(".git").exists() {
         true => dir_key(&root.join(".git")),
@@ -99,7 +88,6 @@ fn projects(c: &TestCore, cookie: &str) -> Vec<Value> {
     r.json()["projects"].as_array().unwrap().clone()
 }
 
-/// Waits until the projects with sessions are those at `roots`, in this order.
 fn wait_for_projects(c: &TestCore, cookie: &str, roots: &[&Path]) {
     let expected: Vec<Value> = roots.iter().map(|root| json!(root)).collect();
     wait_until("the projects", || {
@@ -114,7 +102,6 @@ fn the_projects_are_those_with_conversations() {
     let mut git = None;
     let (c, cookie, _, ids) = core(&["claude", "codex"], |c| {
         let noted = NotedGit::new(c);
-        // The folders of the sessions are looked at with it too.
         c.git = Some(noted.path.clone());
         git = Some(noted);
     });
@@ -142,8 +129,6 @@ fn the_projects_are_those_with_conversations() {
     c.db()
         .execute(set, ("codex", key(&repo), "jira", false))
         .unwrap();
-    // The folder of a session just started is looked at in the background, which may still run git
-    // after the list is right.
     let (mut seen, mut since) = (git.runs().len(), Instant::now());
     wait_until("git to settle", || {
         let now = git.runs().len();
@@ -163,7 +148,6 @@ fn the_projects_are_those_with_conversations() {
     assert_eq!(shown[1]["name"], "Beta");
     assert_eq!(shown[1]["set"], json!({ "codex": { "jira": false } }));
 
-    // One that ended still counts; the last one that goes takes the project along.
     for id in [&in_repo, &in_worktree, &in_plain] {
         end(&c, id);
     }
@@ -181,14 +165,12 @@ const COPY: &str = ".agents/plugins/jira/skills/a/SKILL.md";
 const PROJECT: &str = "/api/plugins/project";
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
-/// A core that looks often, with an agent of each of [`KINDS`], and `jira` and `wiki` installed.
 struct Hub {
     c: TestCore,
     cookie: String,
     fake: FakePlugins,
     ids: Vec<String>,
     repo: Repo,
-    /// The id of the marketplace.
     market: String,
 }
 
@@ -219,7 +201,6 @@ impl Hub {
     fn install(&self, plugin: &str) {
         let body = json!({ "marketplace": self.market, "plugin": plugin }).to_string();
         let r = browser(&self.c, &self.cookie, "POST", INSTALLED, Some(&body));
-        // Taking back that it is to be removed is no install.
         assert_eq!(ended(&self.c, &self.cookie, &started(&r)), None);
     }
 
@@ -234,7 +215,6 @@ impl Hub {
         self.cookie = sign_in(&self.c);
     }
 
-    /// Writes down what is set in the project at `root`; no file is written for it yet.
     fn set(&self, kind: &str, root: &Path, plugin: &str, on: bool) {
         let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                    VALUES (?1, ?2, ?3, ?4)
@@ -243,14 +223,12 @@ impl Hub {
         self.c.db().execute(sql, row).unwrap();
     }
 
-    /// Has `jira` off in every kind of agent in the project at `root`.
     fn all_off(&self, root: &Path) {
         for kind in KINDS {
             self.set(kind, root, "jira", false);
         }
     }
 
-    /// `jira` as the agents get it, in the three files.
     fn off_files(&self) -> [(&'static str, String); 3] {
         let hub_id = hub_core::store::hub_id(&self.c.db()).unwrap().unwrap();
         let market = hub_id[hub_id.len() - 6..].to_lowercase();
@@ -265,13 +243,11 @@ impl Hub {
         ]
     }
 
-    /// Whether every kind of agent has `jira` off in the project at `root`, and nothing else.
     fn is_all_off(&self, root: &Path) -> bool {
         let mut files = self.off_files().into_iter();
         files.all(|(file, text)| read(root, file).as_ref() == Some(&text))
     }
 
-    /// `kind project` of every place the Hub left something in.
     fn left(&self) -> Vec<(String, String)> {
         let db = self.c.db();
         let sql = "SELECT kind, project_key FROM project_files ORDER BY 1, 2";
@@ -289,7 +265,6 @@ impl Hub {
         browser(&self.c, &self.cookie, "PUT", PROJECT, Some(body))
     }
 
-    /// Sets `jira`, which works; what is wrong with the files, as the project tells it too.
     fn set_ok(&self, root: &Path, kind: &str, on: Value) -> Value {
         let r = self.put(root, kind, "jira", on.clone());
         assert_eq!(r.status, 200, "{}", r.body);
@@ -305,7 +280,6 @@ impl Hub {
         problems
     }
 
-    /// The project `root`, with a session.
     fn listed(&self, root: PathBuf) -> PathBuf {
         start(&self.c, &self.ids[0], &root);
         wait_until("the project to be listed", || {
@@ -334,17 +308,13 @@ impl Hub {
         }
     }
 
-    /// Waits until every project was looked at from now on: `other` is one, where `jira` is off
-    /// for Claude Code.
     fn wait_for_a_look(&self, other: &Path) {
-        // The second look began after this did.
         for _ in 0..2 {
             fs::remove_file(other.join(CLAUDE)).unwrap();
             wait_until("a look", || other.join(CLAUDE).exists());
         }
     }
 
-    /// A project with a session, where `jira` is off for Claude Code.
     fn other(&self) -> PathBuf {
         let other = new_dir(&self.c, "other");
         self.set("claude", &other, "jira", false);
@@ -358,7 +328,6 @@ fn read(root: &Path, rel: &str) -> Option<String> {
     fs::read_to_string(root.join(rel)).ok()
 }
 
-/// Every file under `dir`, but for Git's own.
 fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let files = files_under(dir).into_iter();
     let files = files.filter(|file| !file.components().any(|part| part.as_os_str() == ".git"));
@@ -390,10 +359,8 @@ fn a_new_project_gets_its_files() {
         hub.is_all_off(&repo) && repo.join(wiki).exists() && hub.left().len() == 3
     });
     assert_eq!(read(&repo, wiki).unwrap(), SKILL);
-    // Nobody trusts the folder in Codex.
     hub.wait_for_problems(&repo, &json!({ "codex": ["untrusted"] }));
 
-    // A start puts right what changed while the core was not there.
     hub.c.stop();
     fs::remove_file(repo.join(CLAUDE)).unwrap();
     fs::remove_dir_all(repo.join(".agents")).unwrap();
@@ -426,7 +393,6 @@ fn a_change_in_the_project_is_put_back() {
     fs::remove_file(repo.join(NAMES)).unwrap();
     wait_until("it to be put back", || hub.is_all_off(&repo));
 
-    // One that is on is what the store has now.
     hub.set("agy", &repo, "jira", true);
     wait_until("the copy", || read(&repo, COPY).as_deref() == Some(SKILL));
     let newer = SKILL.replace("Do it.", "Do it well.");
@@ -449,11 +415,9 @@ fn git_sees_nothing_new() {
     let repo = new_repo(&hub.c, "one");
     let own = "{\n  \"model\": \"opus\"\n}\n";
     common::plugins::write(&repo, CLAUDE, own);
-    // One branch ignores what the other does not.
     common::plugins::write(&repo, ".gitignore", ".codex/\n.agents/\n");
     sh(&repo, &["add", ".gitignore"]);
     sh(&repo, &["commit", "-q", "--no-verify", "-m", "x"]);
-    // The user has one of the lines already.
     let exclude = repo.join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
     fs::write(&exclude, "# mine\n/.agents/plugins/wiki/\n*.log\n").unwrap();
@@ -464,7 +428,6 @@ fn git_sees_nothing_new() {
     wait_until("the files", || hub.left().len() == 3);
     wait_until("the last file", || repo.join(NAMES).exists());
     assert_eq!(status(&repo), before.0);
-    // Not the user's own file, and nothing twice.
     let lines = [
         "/.agents/plugins.json",
         "/.agents/plugins/wiki/",
@@ -494,7 +457,6 @@ fn git_sees_nothing_new() {
 fn a_tracked_file_is_left_alone() {
     let hub = Hub::new();
     let repo = new_repo(&hub.c, "one");
-    // One of them says what is set already.
     let codex = &hub.off_files()[1].1;
     for (file, text) in [(CLAUDE, "{}"), (CODEX, codex.as_str()), (NAMES, "{}")] {
         common::plugins::write(&repo, file, text);
@@ -534,7 +496,6 @@ fn a_link_is_not_followed() {
     assert_eq!(contents(&outside), before);
 }
 
-/// Outside Git, a link to a folder is a project of its own.
 #[test]
 fn one_folder_that_is_two_projects() {
     let hub = Hub::new();
@@ -546,7 +507,6 @@ fn one_folder_that_is_two_projects() {
     }
     let other = hub.other();
     assert_eq!(hub.set_ok(&way, "claude", json!(false)), json!([]));
-    // The one without a setting does not take it out.
     let modified = || {
         fs::metadata(folder.join(CLAUDE))
             .unwrap()
@@ -556,7 +516,6 @@ fn one_folder_that_is_two_projects() {
     let before = modified();
     hub.wait_for_a_look(&other);
     assert_eq!(modified(), before);
-    // Nor does one with another change it.
     assert_eq!(
         hub.set_ok(&folder, "claude", json!(true)),
         json!(["failed"])
@@ -564,7 +523,6 @@ fn one_folder_that_is_two_projects() {
     hub.wait_for_a_look(&other);
     assert_eq!(modified(), before);
 
-    // Once nothing is set in the first any more, the other's counts.
     assert_eq!(hub.set_ok(&way, "claude", Value::Null), json!([]));
     let on = hub.off_files()[0].1.replace("false", "true");
     wait_until("the other's", || {
@@ -581,7 +539,6 @@ fn writes_only_in_listed_projects() {
     let before = contents(hub.c.dir.path().join("repos").as_path());
     hub.all_off(&unlisted);
     hub.all_off(&folder);
-    // A path is no key.
     let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                VALUES ('claude', ?1, 'jira', 0)";
     let path = folder.join("../folder");
@@ -659,7 +616,6 @@ fn removing_a_plugin_cleans_every_project() {
     }
     wait_for_projects(&hub.c, &hub.cookie, &[&listed]);
 
-    // It cannot be removed from one agent: it is as good as gone.
     hub.fake.fail("codex", "remove", "codex said no");
     assert!(hub.uninstall("jira").is_some());
     let is_clean = |root: &Path| contents(root) == before.clone();
@@ -671,11 +627,9 @@ fn removing_a_plugin_cleans_every_project() {
     let sql = "SELECT count(*) FROM project_switches";
     let count = || -> i64 { hub.c.db().query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(count(), 9);
-    // The user keeps it.
     hub.install("jira");
     wait_until("the files again", || hub.is_all_off(&listed));
 
-    // For good, and where one folder is not there any more.
     wait_until("the folder to be free", || {
         fs::remove_dir_all(&gone).is_ok()
     });
@@ -821,7 +775,6 @@ fn a_stop_while_writing() {
     assert_eq!(row["excluded"], json!(["jira"]));
     assert_eq!(row["hidden"], json!(["/.agents/plugins.json"]));
 
-    // It is still known to be the Hub's.
     hub.c
         .db()
         .execute("DELETE FROM project_switches", [])
@@ -869,12 +822,10 @@ fn sets_a_project() {
     }
     assert_eq!(status(&repo), "");
     assert_eq!(projects(&hub.c, &hub.cookie)[0]["set"], json!({}));
-    // Files, and nothing in the agents.
     let mut calls = hub.fake.calls().split_off(calls);
     calls.retain(|call| !call.ends_with(" list"));
     assert!(calls.is_empty(), "{calls:?}");
 
-    // What is not there, a path in place of a key among it.
     let unlisted = new_repo(&hub.c, "two");
     assert_error(
         &hub.put(&unlisted, "claude", "jira", json!(true)),
@@ -921,7 +872,6 @@ fn sets_a_project() {
     }
     assert!(!unlisted.join(CLAUDE).exists() && !repo.join(CLAUDE).exists());
 
-    // One that is being removed.
     hub.set_ok(&repo, "claude", json!(false));
     hub.fake.fail("claude", "remove", "claude said no");
     assert!(hub.uninstall("jira").is_some());
@@ -948,7 +898,6 @@ fn says_what_is_wrong() {
     let odd = repo("odd");
     common::plugins::write(&odd, CLAUDE, "{ // mine\n}");
     assert_eq!(hub.set_ok(&odd, "claude", off()), json!(["unreadable"]));
-    // Nothing is set there: it is nobody's business.
     assert_eq!(hub.set_ok(&odd, "claude", Value::Null), json!([]));
     common::plugins::write(&odd, ".agents/plugins/jira/x", "own");
     assert_eq!(hub.set_ok(&odd, "agy", off()), json!(["same_name"]));
@@ -958,7 +907,6 @@ fn says_what_is_wrong() {
     hub.fake.mend("claude", "busy");
     assert_eq!(hub.set_ok(&odd, "claude", off()), json!([]));
 
-    // A bare repository has no files; the worktree with the session is not written to.
     let bare = hub.c.dir.path().join("bare.git");
     let from = hub.repo.dir.to_str().unwrap();
     let clone = ["clone", "-q", "--bare", from, bare.to_str().unwrap()];
@@ -985,12 +933,10 @@ fn says_what_is_wrong() {
         json!(["account_folder"])
     );
 
-    // The folder to copy from cannot be made: it is set all the same.
     let agy = repo("agy");
     fs::remove_dir_all(hub.c.data_dir().join("plugins/projects/on/jira")).unwrap();
     hub.fake.fail("agy", "convert", "agy cannot have it");
     assert_eq!(hub.set_ok(&agy, "agy", json!(true)), json!(["failed"]));
-    // It is tried again every time, and told once.
     let converts = || hub.fake.converted().len();
     let before = converts();
     wait_until("more tries", || converts() > before + 2);
@@ -1003,7 +949,7 @@ fn says_what_is_wrong() {
     hub.fake.mend("agy", "convert");
     wait_until("the copy", || agy.join(COPY).exists());
 
-    // Written, but not read until the user trusts the folder.
+    // Codex does not read it until the user trusts the folder.
     let codex = repo("codex");
     assert_eq!(hub.set_ok(&codex, "codex", off()), json!(["untrusted"]));
     assert!(codex.join(CODEX).exists());
@@ -1028,7 +974,6 @@ fn what_the_hub_turned_off_can_be_turned_on() {
         read(&repo, NAMES).unwrap(),
         r#"{"exclude":["wiki","jira"]}"#
     );
-    // Also by another way to the same folder.
     let way = hub.c.dir.path().join("way");
     link(&repo, &way);
     for session in [session, start(&hub.c, &hub.ids[2], &way)] {

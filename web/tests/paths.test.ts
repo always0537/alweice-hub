@@ -1,5 +1,3 @@
-// The address and the notification tag of a conversation of any machine (PRD-34), and how a
-// folder's path splits (PRD-36).
 import { describe, expect, it } from 'vitest'
 import { baseName, noticeTag, parentName, sessionPath, splitFolder } from '../src/paths'
 

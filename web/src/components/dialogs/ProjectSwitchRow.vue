@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// An installed plugin on the plugins page while that is about one project: a switch for each kind of
-// agent, and Use default where something is set. What concerns all projects, as updating and
-// removing it, is not here.
 import { computed, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { contentsText, pluginNotes, type PluginsContext, pluginFacts } from '../../pluginView'

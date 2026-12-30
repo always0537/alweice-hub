@@ -1,5 +1,3 @@
-// A file renamed to the path of a deleted one whose unsaved words are still in a tab (PRD-40), in
-// the whole app: nobody's words go without a word, one tab is left and it shows what goes on.
 import { undo, undoDepth } from '@codemirror/commands'
 import { ChangeSet, Text } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +32,6 @@ const press = async (name: string) => {
   await wrapper.get(`[data-test=${name}]`).trigger('click')
   await arrive()
 }
-/** The files whose words are kept, and the words. */
 const drafts = async () =>
   [...(await kept())].map(([key, row]) => [
     key.split(' ')[2],
@@ -44,11 +41,9 @@ const drafts = async () =>
 interface Both {
   moved: FakeFile
   deleted: FakeFile
-  /** Of the deleted one. */
   doc: EditDoc
 }
 
-/** `from` ("AAA") and `to` ("BBB") in tabs; `to` deleted while it had words, `BBB!`. */
 async function deletedWithWords(from: string, to: string, shown: 'from' | 'to'): Promise<Both> {
   const moved = fakeFile(from, 'AAA')
   const deleted = fakeFile(to, 'BBB')
@@ -190,7 +185,6 @@ describe.each(ways)('renaming %s to the path of a deleted one with words', (_, A
         await done
         await arrive()
         await closed
-        // Without events here, the watch hears that the file is there again this late.
         await wait(30_000)
         const others = shown === 'another' ? [file('/w/c.txt')] : []
         expect(tabs.value).toEqual([file(B), ...others])

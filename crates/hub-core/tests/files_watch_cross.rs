@@ -1,6 +1,3 @@
-//! `POST /api/files/watch` (PRD-37 I16) of another machine, through the forward. The other tests of
-//! the route are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -11,7 +8,6 @@ use serde_json::json;
 
 const WATCH: &str = "/api/files/watch";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);

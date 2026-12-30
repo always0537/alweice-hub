@@ -1,5 +1,3 @@
-// The folders made root (PRD-43 S6): what tells the machine's core of one and what does not, and
-// the two groups of Places.
 import { enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TIMEOUT_MS } from '../src/api'
@@ -84,11 +82,9 @@ const foldersOf = (...paths: string[]) => ({
   status: 200,
   body: { folders: paths.map((path) => ({ path })) },
 })
-/** The records sent, to any machine. */
 const records = () =>
   calls.filter((c) => c.method === 'POST' && c.path.endsWith('/api/files/roots'))
 
-/** S1's folder `/w/p` with `docs` in it, shown on this machine; machine m1 is there too. */
 async function openLocal() {
   remote()
   answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' }))
@@ -104,7 +100,6 @@ async function openRemote() {
   await hello()
 }
 
-/** A second list, beside the main one. */
 async function second(location: PanelLocation): Promise<{ pane: Pane; drawn: List }> {
   panes.extra.push({ id: 'p1', location, scrollTop: 0, moves: 0 })
   const pane = panes.extra[0]!
@@ -361,7 +356,6 @@ describe('a record that fails (V4)', () => {
 })
 
 describe('the two groups of Places', () => {
-  /** This machine with agent A1 and m1 with A9, both lists as they are answered. */
   async function openWithAgents() {
     remote()
     answer('GET /api/agents', { status: 200, body: { agents: [agent('A1')] } })
@@ -378,7 +372,6 @@ describe('the two groups of Places', () => {
     menu()
       .findAll(`[data-test=${test}]`)
       .map((i) => i.attributes('data-tip'))
-  /** Every row and title of the menu, top to bottom. */
   const lines = () =>
     menu()
       .findAll('button, [data-test=places-title], [data-test=places-loading]')

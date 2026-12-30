@@ -1,14 +1,10 @@
 <script setup lang="ts">
-// The left edge of a file list, dragged to change its width (or set with the arrow keys, Home and
-// End; a double click resets it). The list's right edge stays where it is on screen, so the edge
-// dragged follows the pointer: where the lists scroll sideways, they are scrolled along.
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
 import { paneWidth, setPaneWidth, severalPanes } from '../../files/extraPanes'
 import { MAIN, type PaneId } from '../../files/panes'
 import { texts } from '../../texts'
 import { clampWidth, RIGHT_PANEL_WIDTH } from '../../workspace/layout'
 
-/** `most`: the width it stops at, where that is less than a list can have. */
 const { pane, most = RIGHT_PANEL_WIDTH.max } = defineProps<{ pane: PaneId; most?: number }>()
 
 const handleEl = useTemplateRef<HTMLElement>('handle')
@@ -21,7 +17,6 @@ async function resize(to: number) {
   const columns = column?.parentElement
   if (!column || !columns) return
   const next = Math.min(clampWidth(to), max.value)
-  // Where the edge does not move, a list wider than `most` keeps its width.
   if (next === width.value) return
   const before = column.getBoundingClientRect().right
   setPaneWidth(pane, next)
@@ -29,7 +24,6 @@ async function resize(to: number) {
   columns.scrollLeft += column.getBoundingClientRect().right - before
 }
 
-/** Ends the drag going on; `null` for none. */
 let endDrag: (() => void) | null = null
 onBeforeUnmount(() => endDrag?.())
 
@@ -42,7 +36,6 @@ function startResize(e: PointerEvent) {
   handle.setPointerCapture(e.pointerId)
   resizing.value = true
   document.body.classList.add('cursor-col-resize', 'select-none')
-  // On the left edge: dragging left widens it.
   const move = (ev: PointerEvent) => void resize(startWidth + startX - ev.clientX)
   const end = () => {
     endDrag = null
@@ -72,8 +65,6 @@ function onKey(e: KeyboardEvent) {
 </script>
 
 <template>
-  <!-- Half outside the panel while the main list is alone; among several inside its own list, as
-  what is outside would be cut off where they scroll. -->
   <div
     ref="handle"
     role="separator"

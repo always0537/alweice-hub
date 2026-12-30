@@ -18,7 +18,6 @@ use super::vapid::{SUBJECT, TOKEN_LIFETIME, audience};
 use super::{NewSubscription, Push, SaveError, Subscription, check_endpoint, payload};
 use crate::push::NoticeKind;
 
-/// A base64url value as RFC 8291 prints it: wrapped, with whitespace that is not part of it.
 fn b64(text: &str) -> Vec<u8> {
     let text: String = text.split_whitespace().collect();
     URL_SAFE_NO_PAD.decode(text).unwrap()
@@ -80,7 +79,6 @@ fn rfc8291_appendix_a() {
     assert_eq!(keys.prk.to_vec(), b64(PRK));
     assert_eq!(keys.cek.to_vec(), b64(CEK));
     assert_eq!(keys.nonce.to_vec(), b64(NONCE));
-    // The two info strings the RFC lists are the ones `derive` uses.
     assert_eq!(b64(CEK_INFO), b"Content-Encoding: aes128gcm\0");
     assert_eq!(b64(NONCE_INFO), b"Content-Encoding: nonce\0");
     assert_eq!(encrypted.header, b64(HEADER));
@@ -89,8 +87,6 @@ fn rfc8291_appendix_a() {
     assert_eq!(encrypted.ciphertext, b64(CIPHERTEXT));
     assert_eq!(encrypted.body, b64(BODY));
 
-    // The test browser, given the RFC's browser keys, opens the RFC's body: its decryption is
-    // right, so the round trip below proves the encryption.
     let browser =
         TestBrowser::from_private(&array(&b64(UA_PRIVATE)), array(&b64(AUTH_SECRET))).unwrap();
     assert_eq!(browser.p256dh().to_vec(), b64(UA_PUBLIC));
@@ -104,18 +100,15 @@ fn round_trips_through_a_browser_key() {
     let body = crypto::encrypt(&browser.p256dh(), &browser.auth(), payload).unwrap();
     assert_eq!(browser.decrypt(&body).unwrap(), payload);
 
-    // The header: salt (16), record size 4096, key id length 65, then the sender's public key.
     assert_eq!(&body[16..20], &[0x00, 0x00, 0x10, 0x00]);
     assert_eq!(body[20], 65);
     assert_eq!(body[21], 0x04);
     assert_eq!(body.len(), 21 + 65 + payload.len() + 1 + 16);
 
-    // A new salt and sender key every time.
     let again = crypto::encrypt(&browser.p256dh(), &browser.auth(), payload).unwrap();
     assert_ne!(&again[..16], &body[..16]);
     assert_ne!(&again[21..86], &body[21..86]);
 
-    // Another browser cannot read it.
     assert!(TestBrowser::new().decrypt(&body).is_err());
 }
 
@@ -174,9 +167,6 @@ fn a_browser_key_off_the_curve_is_refused() {
     ));
 }
 
-// ---- The push core and its VAPID key ----
-
-/// A push core on a new data folder, at unix time 1_700_000_000.
 struct Fixture {
     dir: TempDir,
     db: Db,
@@ -220,7 +210,6 @@ async fn public_key_is_made_once() {
     assert_eq!(f.push.public_key().await.unwrap(), key);
     assert_eq!(f.count("SELECT count(*) FROM push_vapid").await, 1);
 
-    // Another core on the same folder (a restart) has the same key.
     let again = Push::new(f.db.clone(), Log::new(f.dir.path()), f.clock.clone());
     assert_eq!(again.public_key().await.unwrap(), key);
 }
@@ -235,8 +224,6 @@ async fn concurrent_first_keys_agree() {
     }
 }
 
-/// The parts of a VAPID `Authorization` header: the token's header, claims, the signed text
-/// and the signature, and `k`.
 fn parse_authorization(
     value: &str,
 ) -> (
@@ -288,17 +275,14 @@ async fn vapid_token_checks_out() {
         VerifyingKey::from_sec1_bytes(&URL_SAFE_NO_PAD.decode(&public_key).unwrap()).unwrap();
     let signature = Signature::from_slice(&signature).unwrap();
     verifying.verify(signed.as_bytes(), &signature).unwrap();
-    // Another text does not pass with that signature.
     assert!(verifying.verify(b"something else", &signature).is_err());
 
-    // The clock moves: so does `exp`.
     f.clock.advance(100);
     let later = key
         .authorization("https://fcm.googleapis.com/fcm/send/abc", f.clock.now())
         .unwrap();
     assert_eq!(parse_authorization(&later).1["exp"], now + 100 + 43200);
 
-    // A port written in the endpoint is part of `aud`.
     let local = key.authorization("http://127.0.0.1:4567/p/1", now).unwrap();
     assert_eq!(
         parse_authorization(&local).1["aud"],
@@ -324,8 +308,6 @@ fn audience_is_the_origin() {
     assert_eq!(audience("/only/a/path"), None);
 }
 
-// ---- Payload ----
-
 fn parsed(body: &[u8]) -> serde_json::Value {
     serde_json::from_slice(body).unwrap()
 }
@@ -338,7 +320,6 @@ fn a_remote_notice_names_the_machine() {
         json!({"v": 1, "kind": "done", "session": "S", "title": "T",
                "machine": {"id": "m1", "name": "dev-box"}})
     );
-    // No title stays "".
     let body = payload::remote_notice(NoticeKind::NeedsYou, "S", "", "m1", "dev-box");
     assert_eq!(
         parsed(&body),
@@ -365,20 +346,16 @@ fn a_remote_topic_hashes_the_machine_and_the_session() {
     );
     assert_eq!(topic.len(), 32);
     assert_ne!(topic, payload::remote_topic("m2", "S"));
-    // The local one is the session's alone, as before.
     assert_eq!(
         payload::topic("S"),
         URL_SAFE_NO_PAD.encode(&Sha256::digest("S".as_bytes())[..24])
     );
 }
 
-// ---- Subscriptions ----
-
 const FCM: &str = "https://fcm.googleapis.com/fcm/send/one";
 const FCM_2: &str = "https://fcm.googleapis.com/fcm/send/two";
 const WNS: &str = "https://wns2-by3p.notify.windows.com/w/?token=abc";
 
-/// A subscription with a test browser's keys.
 fn new_sub(endpoint: &str, browser: &TestBrowser) -> NewSubscription {
     NewSubscription {
         endpoint: endpoint.to_string(),
@@ -387,11 +364,9 @@ fn new_sub(endpoint: &str, browser: &TestBrowser) -> NewSubscription {
     }
 }
 
-/// A stored subscription row: endpoint, p256dh, auth, id_hash, gone.
 type Row = (String, Vec<u8>, Vec<u8>, String, i64);
 
 impl Fixture {
-    /// A sign-in that ends at `expires_at`, named `name`.
     async fn sign_in(&self, id_hash: &str, expires_at: i64, name: Option<&str>) {
         let (id_hash, name) = (id_hash.to_string(), name.map(str::to_string));
         self.db
@@ -406,7 +381,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// A subscription row written straight into the database.
     async fn insert(&self, endpoint: &str, id_hash: &str, gone: bool) -> TestBrowser {
         let browser = TestBrowser::new();
         let row = (
@@ -519,7 +493,6 @@ async fn refuses_what_is_not_a_subscription() {
     }
     assert_eq!(f.rows().await, before);
 
-    // 2048 characters is the most taken.
     let most = format!("https://fcm.googleapis.com/{}", "x".repeat(2048 - 27));
     assert_eq!(most.chars().count(), 2048);
     f.push.save("b", new_sub(&most, &browser)).await.unwrap();
@@ -722,9 +695,6 @@ async fn finds_a_sign_ins_subscription() {
     assert_eq!(f.push.for_sign_in("c").await.unwrap(), None);
 }
 
-// ---- Sending ----
-
-/// Sending, to push services on 127.0.0.1: only test builds allow `http://`.
 #[cfg(feature = "test-hooks")]
 mod sending {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -736,7 +706,6 @@ mod sending {
     use super::*;
     use crate::push::SendError;
 
-    /// A request the fake push service got.
     #[derive(Debug)]
     struct Request {
         line: String,
@@ -753,8 +722,6 @@ mod sending {
         }
     }
 
-    /// A push service on 127.0.0.1 that answers every request with `response` (`None`: takes
-    /// the request and never answers).
     struct FakeService {
         base: String,
         requests: Receiver<Request>,
@@ -776,7 +743,6 @@ mod sending {
                         Some(response) => {
                             let _ = (&stream).write_all(response.as_bytes());
                         }
-                        // Keep the connection open, unanswered, until the test is over.
                         None => thread::sleep(Duration::from_secs(60)),
                     }
                 }
@@ -794,14 +760,10 @@ mod sending {
             format!("{}/push/{name}", self.base)
         }
 
-        /// The request that came in, waiting a little for it.
         fn request(&self) -> Request {
             self.requests.recv_timeout(Duration::from_secs(10)).unwrap()
         }
 
-        /// No request came in. Call it after `send` returned: the service queues a request
-        /// before it answers, and `send` returns only after the answer (or after giving up), so
-        /// a request it made is already queued and there is nothing to wait for.
         fn got_nothing(&self) -> bool {
             self.requests.try_recv().is_err()
         }
@@ -835,7 +797,6 @@ mod sending {
         }
     }
 
-    /// A subscription of `endpoint` for a new test browser, on a device named "Pixel 9".
     fn sub_for(endpoint: &str) -> (Subscription, TestBrowser) {
         let browser = TestBrowser::new();
         let sub = Subscription {
@@ -854,7 +815,6 @@ mod sending {
                 .unwrap_or_default()
         }
 
-        /// The subscription saved for sign-in "a", as `send` gets it.
         async fn saved(&self, endpoint: &str) -> (Subscription, TestBrowser) {
             let (sub, browser) = sub_for(endpoint);
             self.push
@@ -874,7 +834,6 @@ mod sending {
         }
     }
 
-    /// The log's lines at `level` that name the device and the host but not the path.
     fn assert_logged(log: &str, level: &str, path: &str, has: &[&str]) {
         let lines: Vec<&str> = log
             .lines()
@@ -951,7 +910,6 @@ mod sending {
             assert_eq!(f.gone(&endpoint).await, 1);
             assert_logged(&f.log(), "INFO", "secret-path", &[code]);
             assert!(!f.log().contains(" ERROR "));
-            // Gone: not sent to again, not taken back.
             assert!(f.push.live().await.unwrap().is_empty());
             assert_eq!(f.push.for_sign_in("a").await.unwrap(), None);
         }
@@ -977,7 +935,6 @@ mod sending {
             assert_logged(&f.log(), "ERROR", "secret-path", &[code]);
         }
 
-        // A redirect is not followed.
         let f = fixture();
         let elsewhere = FakeService::status("201 Created");
         let service = FakeService::start(Some(format!(

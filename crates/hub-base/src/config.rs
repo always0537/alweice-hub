@@ -1,15 +1,3 @@
-//! `<data folder>/config.json`: the settings the core and the CLI share.
-//!
-//! `{"autostart": true, "port": 7800, "updateCheck": true, "proxyOrigins":
-//! ["https://mypc.example.ts.net", "http://192.168.1.103:8080"]}`. A missing file, or a missing
-//! key, is the default (`autostart: false`, `port: 7800`, `updateCheck: true`, no proxy origins).
-//! A file that is not a JSON object, a key of the wrong type, a port outside 1-65535, or a
-//! `proxyOrigins` that is not a list of strings or has one address that does not parse (see
-//! [`ProxyOrigin::parse`]) makes the whole file invalid: the CLI says so and the core refuses
-//! to start; neither rewrites it. Proxy origins are stored in their normal form. Writing changes
-//! one key and keeps every other key, including ones this version does not know, through a
-//! temporary file and a rename.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -24,22 +12,15 @@ use crate::clock::Clock;
 pub const CONFIG_FILE: &str = "config.json";
 pub const DEFAULT_PORT: u16 = 7800;
 
-/// What every part of the core reads of how this run was started.
 #[derive(Clone)]
 pub struct CoreConfig {
-    /// The home folder agents' folders are under; `None` when it cannot be found.
     pub home: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub clock: Arc<dyn Clock>,
-    /// This run's CLI token (the content of the `token` file).
     pub token: String,
-    /// The `proxy-origins` setting, read at start; it does not change while the core runs.
     pub proxy_origins: Vec<ProxyOrigin>,
-    /// The program ssh runs to ask for a password.
     pub askpass_exe: PathBuf,
-    /// What this computer is called to an agent on another one.
     pub computer_name: String,
-    /// Replaces PATH when looking for agent CLIs; `None` uses the real PATH.
     pub search_path: Option<OsString>,
 }
 
@@ -48,7 +29,6 @@ pub struct Config {
     pub autostart: bool,
     pub port: u16,
     pub update_check: bool,
-    /// The addresses of the user's own reverse proxies in front of the core; see `guard`.
     pub proxy_origins: Vec<ProxyOrigin>,
 }
 
@@ -85,8 +65,6 @@ impl Scheme {
     }
 }
 
-/// A proxy origin, `<scheme>://<host>[:<port>]`, in its normal form: the host in lower case,
-/// the port always filled in. Only [`ProxyOrigin::parse`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyOrigin {
     scheme: Scheme,
@@ -94,7 +72,6 @@ pub struct ProxyOrigin {
     port: u16,
 }
 
-/// Why an address is not a valid proxy origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OriginError {
     NoScheme,
@@ -107,7 +84,6 @@ pub enum OriginError {
 }
 
 impl OriginError {
-    /// The message for the user; `raw` is the address as they gave it.
     pub fn message(self, raw: &str) -> String {
         match self {
             OriginError::NoScheme => format!(
@@ -131,10 +107,6 @@ impl OriginError {
 }
 
 impl ProxyOrigin {
-    /// Reads `<scheme>://<host>[:<port>]` (one trailing `/` allowed). The scheme is `http` or
-    /// `https`, any case; the host a host name or an IPv4 address, a trailing `.` dropped; the
-    /// port 1-65535, the scheme's default when left out. When several things are wrong, the
-    /// first in the order of `OriginError`'s variants is reported.
     pub fn parse(raw: &str) -> Result<ProxyOrigin, OriginError> {
         let (scheme, rest) = raw.split_once("://").ok_or(OriginError::NoScheme)?;
         let scheme = match scheme.to_ascii_lowercase().as_str() {
@@ -185,19 +157,15 @@ impl ProxyOrigin {
         self.scheme
     }
 
-    /// In lower case, without a trailing `.`.
     pub fn host(&self) -> &str {
         &self.host
     }
 
-    /// Always filled in, also when it is the scheme's default.
     pub fn port(&self) -> u16 {
         self.port
     }
 }
 
-/// The normal form: `https://mypc.example.ts.net`, `http://192.168.1.103:8080`; the scheme's
-/// default port is left out.
 impl fmt::Display for ProxyOrigin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}://{}", self.scheme.name(), self.host)?;
@@ -208,7 +176,6 @@ impl fmt::Display for ProxyOrigin {
     }
 }
 
-/// A setting. Its name (`name`) is what the command line uses; its key in config.json is `json_key`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Autostart,
@@ -218,7 +185,6 @@ pub enum Key {
 }
 
 impl Key {
-    /// Every key, by name.
     pub const ALL: [Key; 4] = [
         Key::Autostart,
         Key::Port,
@@ -235,7 +201,6 @@ impl Key {
         }
     }
 
-    /// The key in config.json.
     pub fn json_key(self) -> &'static str {
         match self {
             Key::Autostart => "autostart",
@@ -252,7 +217,6 @@ impl Key {
 
 #[derive(Debug)]
 pub enum ConfigError {
-    /// The file exists but is not valid; the reason.
     Invalid(String),
     Read(PathBuf, io::Error),
     Write(PathBuf, io::Error),
@@ -274,7 +238,6 @@ pub fn path(dir: &Path) -> PathBuf {
     dir.join(CONFIG_FILE)
 }
 
-/// The file's object; an empty one when there is no file.
 fn read_object(dir: &Path) -> Result<Map<String, Value>, ConfigError> {
     let file = path(dir);
     let bytes = match fs::read(&file) {
@@ -331,12 +294,10 @@ fn parse(map: &Map<String, Value>) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-/// The settings in `dir`; the defaults when there is no file.
 pub fn load(dir: &Path) -> Result<Config, ConfigError> {
     parse(&read_object(dir)?)
 }
 
-/// The JSON value `key` takes for `config`'s setting.
 fn value_of(config: &Config, key: Key) -> Value {
     match key {
         Key::Autostart => Value::Bool(config.autostart),
@@ -352,8 +313,6 @@ fn value_of(config: &Config, key: Key) -> Value {
     }
 }
 
-/// Sets `key` to `config`'s value for it, keeping every other key in the file as it is. Fails,
-/// without writing, when the file is not valid.
 pub fn set(dir: &Path, key: Key, config: &Config) -> Result<(), ConfigError> {
     let mut map = read_object(dir)?;
     parse(&map)?;

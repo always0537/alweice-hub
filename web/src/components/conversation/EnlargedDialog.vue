@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// A picture filling the window: a native <dialog> shown with showModal() (the page behind it
-// inert, Escape closes it, as Modal.vue), the whole window wide and high and scrolled as a whole,
-// with a Close button. The picture is the slot's. Where the focus goes after `close` is up to
-// whoever opened it, which knows the button.
 import { onMounted, useTemplateRef } from 'vue'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'

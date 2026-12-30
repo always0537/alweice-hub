@@ -1,5 +1,3 @@
-//! An [`Updater`] whose answers a test sets, and that counts what the core asked of it.
-
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -9,14 +7,10 @@ use crate::self_update::{Release, StartFailure, UpdateResult, Updater};
 #[derive(Default)]
 pub struct FakeUpdater {
     latest: Mutex<Option<String>>,
-    /// What the next `check()` finds.
     released: Mutex<Option<String>>,
     checks: Mutex<usize>,
     start: Mutex<Option<StartFailure>>,
-    /// What `result()` answers, in order; the last one again once the list is down to it.
-    /// Empty answers `None`.
     results: Mutex<VecDeque<Option<UpdateResult>>>,
-    /// How long `result()` takes.
     result_delay: Mutex<Duration>,
     starts: Mutex<usize>,
     clears: Mutex<usize>,
@@ -28,7 +22,6 @@ impl FakeUpdater {
         *self.latest.lock().unwrap() = latest.map(str::to_string);
     }
 
-    /// `latest()` answers this after the next `check()`.
     pub fn release(&self, version: &str) {
         *self.released.lock().unwrap() = Some(version.to_string());
     }
@@ -37,7 +30,6 @@ impl FakeUpdater {
         *self.checks.lock().unwrap()
     }
 
-    /// `None`: `start()` succeeds.
     pub fn set_start(&self, failure: Option<StartFailure>) {
         *self.start.lock().unwrap() = failure;
     }
@@ -75,8 +67,6 @@ impl Updater for FakeUpdater {
         }
     }
 
-    /// Dotted numbers; a `-suffix` is left out (`connect_for_test` machines report
-    /// `0.0.0-test`).
     fn is_newer(&self, a: &str, b: &str) -> bool {
         let parse = |v: &str| -> Option<Vec<u64>> {
             let numbers = v.split_once('-').map_or(v, |(numbers, _)| numbers);
@@ -103,13 +93,11 @@ impl Updater for FakeUpdater {
         }
     }
 
-    /// Like deleting the file: `result()` answers `None` from now on.
     fn clear(&self) {
         *self.clears.lock().unwrap() += 1;
         self.results.lock().unwrap().clear();
     }
 
-    /// `Off` unless [`FakeUpdater::set_release`] says otherwise.
     fn release(&self, _: &str) -> Release {
         let release = self.release.lock().unwrap().clone();
         release.unwrap_or(Release::Off)

@@ -26,7 +26,6 @@ describe('theme', () => {
     expect(html.dataset.theme).toBe('light')
     expect(useTheme().value).toBe('light')
 
-    // Every caller shares the one theme; setting it applies and saves it.
     expect(useTheme()).toBe(useTheme())
     useTheme().value = 'monokai'
     expect(html.dataset.theme).toBe('monokai')

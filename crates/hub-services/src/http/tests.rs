@@ -31,7 +31,6 @@ fn only_what_surely_was_not_sent_counts_as_that() {
     }
 }
 
-/// Behind a proxy the Hub connects to nothing else.
 #[test]
 fn a_connection_that_fails_behind_a_proxy_is_the_proxys() {
     for error in [
@@ -55,7 +54,7 @@ fn post(url: &str) -> Failure {
     request.run(Duration::from_secs(20)).err().unwrap()
 }
 
-/// No part of a name may have more than 63 characters, so nobody is asked for this one.
+/// No part of a name may have more than 63 characters.
 #[test]
 fn a_name_that_cannot_be_found_is_told() {
     let url = format!("https://{}.invalid/", "a".repeat(64));

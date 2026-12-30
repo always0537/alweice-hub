@@ -1,5 +1,3 @@
-// When a Hub window closes by itself (PRD-42): a detached one with its main window or without
-// tabs, and what the main window clears away after one the user closed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { answer, later, useFakeCore } from './harness'
 import {
@@ -27,7 +25,6 @@ const OTHER = 'c'.repeat(32)
 const recordKey = (id: string) => `alweice-hub-win.${G}.${id}`
 
 const openMain = () => openWindow({ name: `alweice.${G}.main` })
-/** A detached window with a tab, opened from `from`. */
 const detach = (from: { ref: Ref } | null, more: Opening = {}) =>
   openWindow({ name: `alweice.${G}.${ID}`, opener: from?.ref, path: '/sessions/S1', ...more })
 const closed = (w: Win) => w.ctx.close.mock.calls.length
@@ -59,7 +56,6 @@ describe('the main window is closed', () => {
   it('is seen 0.3, 1 and 3 seconds after its page was left', async () => {
     const main = await openMain()
     const one = await detach(main)
-    // As in a window in the background, where the look of every second is late.
     let looks = 0
     const ref = main.ref as { closed: boolean }
     Object.defineProperty(ref, 'closed', { get: () => (looks++, false) })
@@ -133,7 +129,6 @@ describe('the main window is closed', () => {
 
   it('without a reference it is asked every 5 seconds, and is closed after 3 silences', async () => {
     const main = await openMain()
-    // The browser opens a new window for the name.
     const one = await openWindow({ name: `alweice.${G}.${ID}`, path: '/sessions/S1' }, false)
     one.ctx.open.mockImplementation(() => {
       const blank = { closed: false, name: '', location: { href: 'about:blank' }, close: vi.fn() }
@@ -148,7 +143,6 @@ describe('the main window is closed', () => {
     expect(closed(one)).toBe(0)
     expect(blanks).toHaveLength(1)
 
-    // Two silences while its page loads again, then it answers.
     const back = await main.reload({}, true, 11_000)
     await wait(20_000)
     expect(closed(one)).toBe(0)
@@ -261,7 +255,6 @@ describe('a detached window the user closed', () => {
     const again = await one.reload()
     await wait(5000)
     expect(again.record.left).toBeUndefined()
-    // Its page was left, and it still answers.
     await again.fire('pagehide')
     await wait(5000)
     expect(again.record).not.toBeNull()

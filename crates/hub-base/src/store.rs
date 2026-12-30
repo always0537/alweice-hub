@@ -1,5 +1,3 @@
-//! `hub.db`: opening it and bringing its tables up to date with numbered migrations.
-
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
@@ -10,15 +8,12 @@ pub const DB_FILE: &str = "hub.db";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One upgrade of the database. The numbers run over the whole program, not per crate: upgrade
-/// `n` brings the database from version `n - 1` to `n`.
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
     pub number: u32,
     pub sql: &'static str,
 }
 
-/// Those no part has taken: the numbers have gaps.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 1,
@@ -42,9 +37,7 @@ pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version
 
 #[derive(Debug)]
 pub enum StoreError {
-    /// The database's version is above the last upgrade this program knows.
     Newer,
-    /// The program was built with a wrong list of upgrades; the database was not opened.
     Numbering(String),
     Sqlite(rusqlite::Error),
 }
@@ -70,10 +63,6 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
-/// Opens `<data_dir>/hub.db` (created when missing; the folder must exist) in WAL mode with a
-/// 5 s busy timeout, and runs the upgrades it lacks. `all` may be in any order; when its numbers
-/// are not exactly 1 to N, this fails before it touches the database.
-///
 /// A transaction that reads before it writes must begin `Immediate`: once it has read, SQLite
 /// answers "database is locked" at once, without the busy timeout, when another connection is
 /// writing or has written since.
@@ -83,8 +72,6 @@ pub fn open_all(data_dir: &Path, all: &[Migration]) -> Result<Connection, StoreE
     open_sorted(data_dir, &sorted)
 }
 
-/// Opens a database with only some of the upgrades, whose numbers may have gaps, for the tests
-/// of one part. `schema_version` holds how many ran, so open one database with one list only.
 #[cfg(feature = "testing")]
 pub fn open_partial(data_dir: &Path, migrations: &[Migration]) -> Result<Connection, StoreError> {
     open_sorted(data_dir, &in_order(migrations))
@@ -131,14 +118,10 @@ fn has_hub_meta(conn: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-/// Gives this install its id the first time the database is opened with `hub_meta`. A database
-/// held at an older version (tests opening with fewer upgrades) has no table and gets none.
 fn ensure_hub_id(conn: &Connection) -> rusqlite::Result<()> {
     if !has_hub_meta(conn)? {
         return Ok(());
     }
-    // `OR IGNORE` on the single row's key: when two processes open a new database at once, the
-    // id written first stays.
     conn.execute(
         "INSERT OR IGNORE INTO hub_meta (id, hub_id) VALUES (1, ?1)",
         [ulid::Ulid::new().to_string()],
@@ -146,8 +129,6 @@ fn ensure_hub_id(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// This install's id (a ULID) from `hub_meta`; `None` when the database has no such table yet
-/// or no row in it.
 pub fn hub_id(conn: &Connection) -> rusqlite::Result<Option<String>> {
     if !has_hub_meta(conn)? {
         return Ok(None);
@@ -156,7 +137,6 @@ pub fn hub_id(conn: &Connection) -> rusqlite::Result<Option<String>> {
         .optional()
 }
 
-/// The version recorded in `schema_version`; 0 for an empty database.
 pub fn version(conn: &Connection) -> Result<usize, rusqlite::Error> {
     let has_table: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
@@ -172,8 +152,6 @@ pub fn version(conn: &Connection) -> Result<usize, rusqlite::Error> {
     Ok(v.unwrap_or(0).max(0) as usize)
 }
 
-/// Runs every missing upgrade and records the new version in one transaction: a failing upgrade
-/// leaves the database as it was.
 fn migrate(conn: &mut Connection, migrations: &[Migration]) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = version(&tx)?;
@@ -195,9 +173,6 @@ fn migrate(conn: &mut Connection, migrations: &[Migration]) -> Result<(), StoreE
     Ok(())
 }
 
-/// Another connection in the middle of a write, which it commits a second from now: well under
-/// the 5 s busy timeout. The database must be there already: this runs no upgrades. Join it before
-/// the folder is deleted.
 #[cfg(feature = "testing")]
 pub fn write_elsewhere(data_dir: &Path) -> std::thread::JoinHandle<()> {
     let other = Connection::open(data_dir.join(DB_FILE)).unwrap();

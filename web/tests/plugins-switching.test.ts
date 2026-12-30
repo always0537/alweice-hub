@@ -1,4 +1,3 @@
-// The plugins page (PRD-63): a switch changes when it is pressed, and is taken back when that fails.
 import { describe, expect, it } from 'vitest'
 import type { Plugin, PluginJob } from '../src/plugins'
 import { answer, error, later, openSection, settle } from './harness'
@@ -48,7 +47,6 @@ const turnFailed = (kind: 'turn_on' | 'turn_off', message: string, id = 'J1') =>
   })
 const start = (state: 'on' | 'off' = 'on') => openPlugins({ agents: two, plugins: [jira(state)] })
 const chip = () => switchOf('jira', 'A1')
-/** Whether it shows as on, and as busy. */
 const looks = () => [
   chip().attributes('aria-checked') === 'true',
   chip().attributes('aria-busy') === 'true',
@@ -59,7 +57,6 @@ const pressIt = async () => {
 }
 const asked = () => sent(KEY).map((call) => JSON.parse(call.body!).on as boolean)
 const said = () => notesOf('jira', 'A1').map((note) => note.text())
-/** The core takes the request that `answers` waits with, and starts `started`. */
 async function take(request: ReturnType<typeof later>, started: PluginJob) {
   hub.jobs = [started]
   answerHub()
@@ -75,7 +72,6 @@ describe('a press', () => {
     await pressIt()
     expect(looks()).toEqual([false, true])
     expect(chip().find('[data-test=chip-busy]').exists()).toBe(true)
-    // It can be pressed again, and has the focus still.
     expect(isOff(chip())).toBe(false)
     expect(document.activeElement).toBe(chip().element)
     expect(switchOf('jira', 'A2').attributes('aria-busy')).toBeUndefined()
@@ -98,7 +94,6 @@ describe('a press', () => {
     whole.give({ status: 200, body: { ...hub, jobs: [], plugins: [jira('off')] } })
     await settle()
     expect(looks()).toEqual([false, false])
-    // From here on the core knows best.
     await change(true, { jobs: [], plugins: [jira('on')] })
     expect(looks()).toEqual([true, false])
   })
@@ -113,9 +108,7 @@ describe('a press', () => {
     const early = later()
     const late = later()
     answer(LIST, early.reply, late.reply)
-    // Something else ended.
     await event('plugins.changed', { done: true })
-    // The job ends, which the early reading knows but not what it did.
     early.give({ status: 200, body: { ...structuredClone(hub), jobs: [], plugins: [jira('on')] } })
     await settle()
     expect(looks()).toEqual([false, false])
@@ -204,7 +197,6 @@ describe('a press that fails', () => {
 })
 
 describe('pressed again while it is busy', () => {
-  /** Pressed `times` before the core answers, whose job then does what it was asked. */
   async function pressed(times: number) {
     await start()
     const first = later()
@@ -269,7 +261,6 @@ describe('pressed again while it is busy', () => {
     await dialog().get('button[aria-label=Close]').trigger('click')
     await change(true, { jobs: [turning('turn_on', { id: 'J2' })], plugins: [jira('off')] })
     expect(asked()).toEqual([false, true])
-    // Nothing is left to ask for: it is not followed any more.
     const reads = sent(LIST).length
     await change(true)
     expect(sent(LIST)).toHaveLength(reads)

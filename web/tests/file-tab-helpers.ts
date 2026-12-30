@@ -1,5 +1,3 @@
-// What the file tab tests share: the core's answers for a file (its pieces, the watch, the
-// stats), mounting a tab on its own, and the event socket for `files.changed`.
 import { afterEach } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { MachineView } from '../src/api'
@@ -13,14 +11,12 @@ import { answer, calls, lastSocket } from './harness'
 
 const mounted: VueWrapper[] = []
 
-/** Unmounts every tab `mountTab` mounted, after each test of the file that calls it. */
 export function unmountTabsAfterEach() {
   afterEach(() => {
     for (const w of mounted.splice(0)) w.unmount()
   })
 }
 
-/** Lets every answer queued so far arrive, without a router (`settle` needs the app's). */
 export async function flush() {
   for (let i = 0; i < 30; i++) await flushPromises()
 }
@@ -30,7 +26,6 @@ export const contentKey = (path: string, offset = 0, m = 'local') =>
   `GET ${base(m)}/api/files/content?path=${encodeURIComponent(path)}&offset=${offset}`
 export const contentCalls = (path: string, offset = 0, m = 'local') =>
   calls.filter((c) => `${c.method} ${c.path}` === contentKey(path, offset, m))
-/** The offsets of every piece of `path` asked for, in order. */
 export const offsetsAsked = (path: string, m = 'local') =>
   calls
     .filter((c) => c.path.startsWith(`${base(m)}/api/files/content?path=${encodeURIComponent(path)}&`))
@@ -41,7 +36,6 @@ export type PieceOpts = {
   mtime?: number
   kind?: 'text' | 'binary'
   encoding?: string
-  /** A piece after the first: no kind or encoding. */
   later?: boolean
 }
 
@@ -52,7 +46,6 @@ export const bytesOf = (body: string | Uint8Array | number[]) =>
       ? body
       : new Uint8Array(body)
 
-/** The core's answer for a piece of a file holding `body`. */
 export function piece(body: string | Uint8Array | number[], opts: PieceOpts = {}) {
   const raw = bytesOf(body)
   const size = opts.size ?? raw.length
@@ -77,7 +70,6 @@ export const statOf = (
   body: { items: [kind === 'file' ? { path, kind, size, mtime } : { path, kind }] },
 })
 
-/** Answers the watch of `path`, and its stats with `stat`. */
 export function watched(path: string, m = 'local', stat = statOf(path, 0, 1)) {
   answer(`POST ${base(m)}/api/files/watch`, {
     status: 200,
@@ -86,7 +78,6 @@ export function watched(path: string, m = 'local', stat = statOf(path, 0, 1)) {
   answer(`POST ${base(m)}/api/files/stat`, stat)
 }
 
-/** A file holding `body` (its first piece), read and watched, stat'ed as that piece says. */
 export function serve(
   path: string,
   body: string | Uint8Array | number[],
@@ -104,7 +95,6 @@ export function mountTab(path = '/w/a.txt', machine = 'local', line?: number) {
   return w
 }
 
-/** The text viewer by itself, as `mountTab` mounts a tab; it follows its file's changes. */
 export function mountTextViewer(path = '/w/a.txt', machine = 'local', line?: number) {
   const entry = fileTabEntry(machine, path)
   const Viewer = defineComponent({
@@ -126,7 +116,6 @@ export function mountTextViewer(path = '/w/a.txt', machine = 'local', line?: num
   return w
 }
 
-/** The core's answer for a file read to be edited. */
 export const editable = (path: string, text: string, mtime = 1) => ({
   status: 200,
   body: {
@@ -143,7 +132,6 @@ export const editable = (path: string, text: string, mtime = 1) => ({
     lock: null,
   },
 })
-/** Answers reading `path` to edit it with `text`. */
 export const serveEdit = (path: string, text: string, m = 'local') =>
   answer(`GET ${base(m)}/api/files/edit?path=${encodeURIComponent(path)}`, editable(path, text))
 
@@ -163,7 +151,6 @@ export const box = (over: Partial<MachineView> = {}): MachineView => ({
   ...over,
 })
 
-/** The local event socket, open, for `files.changed`. */
 export function openEvents() {
   startEvents(0, 'R0')
   lastSocket().serverOpen()
@@ -187,6 +174,5 @@ export function filesChanged(path: string) {
   })
 }
 
-/** `n` lines `line 1` … `line n`, each ending with a new line. */
 export const numbered = (n: number, from = 1) =>
   Array.from({ length: n }, (_, i) => `line ${i + from}\n`).join('')

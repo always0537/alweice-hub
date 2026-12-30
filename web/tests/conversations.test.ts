@@ -17,11 +17,9 @@ import { answer, calls, error, lastSocket, later, sessionOf, useFakeCore } from 
 
 useFakeCore()
 
-/** Lets fetches, events and watchers run (no app is mounted, so no `settle()`). */
 async function flush() {
   for (let i = 0; i < 5; i++) await flushPromises()
 }
-/** What `GET /api/sessions/<id>/items` answers: an ended session unless `state` says otherwise. */
 const viewOf = (id: string, over: Record<string, unknown> = {}, state = 'ended') => ({
   items: [],
   unavailable: false,
@@ -53,7 +51,6 @@ async function send(...events: unknown[]) {
 }
 const reads = (id: string) => calls.filter((c) => c.path === `/api/sessions/${id}/items`).length
 
-/** Opens `id` with `view` as its snapshot and waits until it is read. */
 async function ready(id = 'S1', over: Record<string, unknown> = {}) {
   answer(`GET /api/sessions/${id}/items`, ok(viewOf(id, over)))
   const c = openConversation(id)
@@ -90,7 +87,6 @@ describe('reading', () => {
     expect(reads('S1')).toBe(1)
     expect(c.status).toBe('ready')
     expect(c.view!.items).toEqual([{ type: 'user', text: 'hi' }])
-    // The list takes the snapshot's copy of the session.
     expect(sessionsState.sessions![0]!.title).toBe('Newer')
 
     expect(openConversation('S1')).toBe(c)
@@ -106,7 +102,6 @@ describe('reading', () => {
     await send(text(6, 'm1', 'hi'))
     expect(c.view!.items).toEqual([said('m1', 'hi')])
 
-    // A session without an entry gets none, and is not read.
     await send(text(7, 'm2', 'x', 'S9'))
     expect(reads('S9')).toBe(0)
   })
@@ -134,7 +129,6 @@ describe('reading', () => {
     await flush()
     expect(reads('S1')).toBe(2)
     await send(text(6, 'm1', 'late'))
-    // The old content follows the events while the new one is read.
     expect(c.view!.items).toEqual([said('m1', 'late')])
     expect(c.status).toBe('ready')
     held.give(ok(viewOf('S1', { seq: 5 })))
@@ -171,7 +165,6 @@ describe('reading', () => {
 })
 
 describe('asked again while reading', () => {
-  /** A ready S1 (`seq` 5) whose next two reads answer when the test says. */
   async function twoReads() {
     const c = await ready()
     const first = later()
@@ -253,7 +246,6 @@ describe('failures', () => {
     await flush()
     expect(reads('S1')).toBe(2)
 
-    // One that can be read stays once released.
     releaseConversation('S1')
     expect(openConversation('S1')).toBe(again)
   })
@@ -267,7 +259,6 @@ describe('failures', () => {
     await flush()
     expect(reads('S1')).toBe(2)
 
-    // Removed while it is read: the answer makes no entry and does not touch the list.
     const held = later()
     answer('GET /api/sessions/S2/items', held.reply)
     const d = openConversation('S2')
@@ -301,19 +292,16 @@ describe('reset', () => {
     expect(c.status).toBe('ready')
     expect(c.view!.items).toEqual([{ type: 'user', text: 'new' }])
 
-    // The answer to the request sent before is dropped.
     first.give(ok(viewOf('S1', { items: [{ type: 'user', text: 'old' }] })))
     await flush()
     expect(c.view!.items).toEqual([{ type: 'user', text: 'new' }])
 
-    // Not started: no events.
     await send(text(6, 'm1', 'x'))
     expect(c.view!.items).toHaveLength(1)
     startConversationCache()
     await send(text(7, 'm2', 'y'))
     expect(c.view!.items).toEqual([{ type: 'user', text: 'new' }, said('m2', 'y')])
 
-    // Loading ahead stops on reset too, and starts again with the cache.
     resetConversationCache()
     answer('GET /api/sessions/S2/items', ok(viewOf('S2', {}, 'running')))
     sessionsState.sessions = [sessionOf('S2', { state: 'running' })]
@@ -326,7 +314,6 @@ describe('reset', () => {
 })
 
 describe('loading ahead', () => {
-  /** Each of `ids` answers when the test says, as a running session. */
   function held(...ids: string[]) {
     const out: Record<string, ReturnType<typeof later>> = {}
     for (const id of ids) {
@@ -402,7 +389,6 @@ describe('loading ahead', () => {
     await flush()
     expect(openConversation('S2').status).toBe('ready')
 
-    // What was missed makes the answer on its way too old.
     await send({ machine: 'local', seq: 9, type: 'resync', session: null, data: {} })
     h.S1!.give(ok(viewOf('S1')))
     await flush()
@@ -440,7 +426,6 @@ describe('loading ahead', () => {
     )
     await flush()
     expect(sent()).toEqual(['S3', 'S1', 'S2'])
-    // S3 failed; asked for again in the background, it waits behind S4.
     void refreshConversation('S3')
     expect(openConversation('S3').status).toBe('loading')
     answer('GET /api/sessions/S3/items', ok(viewOf('S3', {}, 'running')))
@@ -478,7 +463,6 @@ describe('loading ahead', () => {
     expect(reads('S1')).toBe(1)
     const c = openConversation('S1')
     answer('GET /api/sessions/S1/items', 'network-error')
-    // A 5xx without a body: the quiet read only throws.
     h.give({ status: 500 })
     await flush()
     expect(reads('S1')).toBe(2)
@@ -525,7 +509,6 @@ describe('resync', () => {
     const ended = await ready('S3')
     releaseConversation('S3')
     const shown = await ready('S4')
-    // S2 is being read again when the resync comes.
     void refreshConversation('S2')
     await flush()
     expect(reads('S2')).toBe(2)
@@ -536,20 +519,17 @@ describe('resync', () => {
     answer('GET /api/sessions/S4/items', ok(viewOf('S4', { seq: 50, items: [{ type: 'user', text: 'again' }] })))
     await send({ machine: 'local', seq: 40, type: 'resync', session: null, data: {} })
     expect(reads('S1')).toBe(2)
-    // Read again in the background: the old content stays meanwhile.
     expect(live.view!.items).toEqual([{ type: 'user', text: 'a' }])
     expect(live.status).toBe('ready')
     r1.give(ok(viewOf('S1', { seq: 50, items: [{ type: 'user', text: 'b' }] }, 'running')))
     await flush()
     expect(live.view!.items).toEqual([{ type: 'user', text: 'b' }])
 
-    // The answer to the read that was out is thrown away, and S2 is read once more.
     s2.give(ok(viewOf('S2', { seq: 3, items: [{ type: 'user', text: 'stale' }] }, 'running')))
     await flush()
     expect(reads('S2')).toBe(3)
     expect(reading.view!.items).toEqual([{ type: 'user', text: 'fresh' }])
 
-    // The shown ended one is read again and kept; the other ended one is forgotten.
     expect(reads('S4')).toBe(2)
     expect(openConversation('S4')).toBe(shown)
     expect(shown.view!.items).toEqual([{ type: 'user', text: 'again' }])
@@ -561,7 +541,6 @@ describe('resync', () => {
 describe('keeping ended ones', () => {
   const ids = Array.from({ length: 21 }, (_, i) => `S${String(i + 1).padStart(2, '0')}`)
 
-  /** Opens, shows and leaves each of `list`, in order. */
   async function showEach(list: string[]) {
     for (const id of list) {
       await ready(id)
@@ -572,7 +551,6 @@ describe('keeping ended ones', () => {
 
   it('twenty ended conversations stay, the least recently shown goes', async () => {
     await showEach(ids)
-    // The other 20 stay.
     for (const id of ids.slice(1)) expect(openConversation(id).status).toBe('ready')
     const s01 = openConversation('S01')
     expect(s01.status).toBe('loading')
@@ -584,7 +562,6 @@ describe('keeping ended ones', () => {
     await flush()
     releaseConversation('S00')
     await showEach(ids.slice(0, 20))
-    // S00 was never shown: it went, and S01 stays.
     expect(openConversation('S01').status).toBe('ready')
     expect(openConversation('S00').status).toBe('loading')
   })
@@ -595,10 +572,8 @@ describe('keeping ended ones', () => {
     await flush()
     const first = await ready('S01')
     markShown('S01')
-    // S01 stays shown while 20 more are shown and left.
     await showEach(ids.slice(1))
     expect(openConversation('S01')).toBe(first)
-    // S02 went instead, and the live L1 does not count.
     expect(openConversation('S02').status).toBe('loading')
     expect(openConversation('L1').status).toBe('ready')
   })
@@ -617,7 +592,6 @@ describe('keeping ended ones', () => {
     expect(l1.view!.pending).toEqual([])
     markShown('L1')
     releaseConversation('L1')
-    // Now ended and shown before the 20 others: it goes first.
     await showEach(ids.slice(0, 20))
     expect(openConversation('S01').status).toBe('ready')
     expect(openConversation('L1').status).toBe('loading')
@@ -634,7 +608,6 @@ describe('other machines (PRD-33)', () => {
     expect(theirs).toMatchObject({ machine: 'a', id: 'S1', status: 'ready' })
     expect(calls.filter((c) => c.path === '/api/machines/a/api/sessions/S1/items')).toHaveLength(1)
 
-    // Their seq counts on its own: 6 is new to a, whatever this machine has seen.
     await send({ ...text(6, 'm1', 'there'), machine: 'a' })
     expect(theirs.view!.items).toEqual([said('m1', 'there')])
     expect(mine.view!.items).toEqual([])
@@ -643,7 +616,6 @@ describe('other machines (PRD-33)', () => {
     expect(mine.view!.items).toEqual([said('m2', 'here')])
     expect(theirs.view!.items).toEqual([said('m1', 'there')])
 
-    // Removed on a: only a's entry goes.
     await send({ ...ev(7, 'removed', {}), machine: 'a' })
     expect(peekConversation('S1', 'a')).toBeNull()
     expect(peekConversation('S1')).toBe(mine)

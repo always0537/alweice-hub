@@ -2,8 +2,6 @@ use serde_json::{Value, json};
 
 use super::*;
 
-/// The report recorded after the JSON reporter was added: `cargo xtask e2e --workers 2` on
-/// Windows, 112 tests, all passed; only the fields this module reads are kept.
 const RECORDED: &str = include_str!("../../testdata/e2e-report.json");
 
 fn result(status: Option<&str>, start: &str, ms: u64) -> Value {
@@ -119,7 +117,6 @@ fn counts_and_finished_tests() {
 
 #[test]
 fn e2e_time_spans_first_start_to_last_end() {
-    // Across midnight UTC, in an order other than their start times; stats.duration differs.
     let specs = vec![
         spec(
             "c",
@@ -146,13 +143,11 @@ fn e2e_time_spans_first_start_to_last_end() {
         vec![file_suite("a.spec.ts", specs, None)],
     ))
     .unwrap();
-    // 23:59:58.500 to 00:00:04.000 (b's end).
     assert_eq!(r.e2e_ms, 5500);
 }
 
 #[test]
 fn e2e_time_counts_every_result() {
-    // A skipped test and an earlier try of a retried test count too.
     let specs = vec![
         spec(
             "skipped",
@@ -304,7 +299,6 @@ fn slowest_ten_in_order() {
             ("t6", 60),
             ("t11", 50),
             ("t10", 40),
-            // The same time: in the report's order.
             ("t2", 30),
             ("t3", 30),
             ("t7", 30),
@@ -376,7 +370,6 @@ fn times_as_javascript_writes_them() {
         Some(951_868_799_999)
     );
     assert_eq!(parse_time("1969-12-31T23:59:59.000Z"), Some(-1000));
-    // Other numbers of fraction digits, or none.
     assert_eq!(parse_time("1970-01-01T00:00:01.5Z"), Some(1500));
     assert_eq!(parse_time("1970-01-01T00:00:01.123456Z"), Some(1123));
     assert_eq!(parse_time("1970-01-01T00:00:01Z"), Some(1000));
@@ -454,8 +447,6 @@ fn unreadable_reports_name_the_field() {
     );
 }
 
-// Output: stdout, the run summary and the warning.
-
 fn linux_ci() -> Env {
     Env {
         github_actions: Some("true".to_string()),
@@ -472,7 +463,6 @@ fn local_windows() -> Env {
     }
 }
 
-/// Three finished tests (one with a `|` in its name), 4 tests in all, 2m05s of e2e.
 fn small() -> Report {
     Report {
         total: 4,
@@ -530,7 +520,6 @@ fn e2e_time_format() {
     assert_eq!(e2e_time(0), "0m00s");
 }
 
-/// Sets the status of the only result of the spec titled `title`, wherever it is.
 fn set_status(suites: &mut Value, title: &str, status: &str) -> bool {
     for suite in suites.as_array_mut().unwrap() {
         for spec in suite["specs"].as_array_mut().unwrap() {
@@ -550,7 +539,6 @@ fn set_status(suites: &mut Value, title: &str, status: &str) -> bool {
 fn stdout_when_incomplete() {
     let recorded = parse(RECORDED).unwrap();
     let slowest: Vec<Test> = recorded.slowest().into_iter().cloned().collect();
-    // The slowest test is interrupted (not finished), the second slowest failed (finished).
     let mut value: Value = serde_json::from_str(RECORDED).unwrap();
     assert!(set_status(
         &mut value["suites"],
@@ -648,7 +636,6 @@ fn a_summary_that_cannot_be_written_is_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let report = dir.path().join("e2e-report.json");
     std::fs::write(&report, RECORDED).unwrap();
-    // A folder cannot be opened as the summary file.
     let lines = lines(&report, true, &local_windows(), Some(dir.path()));
     assert_eq!(lines.len(), 12, "{lines:?}");
     assert!(lines[0].starts_with("e2e report: 112 tests, "));
@@ -669,7 +656,6 @@ fn warning_only_when_all_hold() {
         render(&over, true, &linux_ci()).warning.as_deref(),
         Some(warning)
     );
-    // RUNNER_OS unset: std::env::consts::OS decides.
     let linux_without_runner_os = Env {
         runner_os: None,
         os: "linux",
@@ -682,7 +668,6 @@ fn warning_only_when_all_hold() {
         Some(warning)
     );
 
-    // Each condition taken away in turn.
     let not_actions = Env {
         github_actions: None,
         ..linux_ci()
@@ -744,7 +729,6 @@ fn the_warning_comes_last_on_a_line_of_its_own() {
     let report = dir.path().join("e2e-report.json");
     std::fs::write(&report, RECORDED).unwrap();
     let summary = dir.path().join("summary.md");
-    // The recorded run (one Windows run with 2 workers) took over 4 minutes.
     let expected = render(&parse(RECORDED).unwrap(), true, &linux_ci());
     assert!(expected.warning.is_some());
     let lines = lines(&report, true, &linux_ci(), Some(&summary));

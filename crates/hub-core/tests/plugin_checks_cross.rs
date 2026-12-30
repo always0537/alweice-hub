@@ -1,6 +1,3 @@
-//! Checking for newer versions of plugins (PRD-55) on another machine. The other tests of the
-//! checks are in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -12,19 +9,16 @@ use common::plugins::{JOBS, NotedGit, Repo, SKILL, add, assert_error, core_with_
 use common::{TestCore, next, sign_in, try_connect};
 use serde_json::{Value, json};
 
-/// A marketplace called `qa` offering each of `plugins` from the folder of its name.
 fn offering(plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "name": "qa", "plugins": plugins })
 }
 
-/// `rel` in the plugin `name`, as [`offering`] has it.
 fn at(name: &str, rel: &str) -> String {
     format!("{name}/{rel}")
 }
 
-/// The marketplace `qa` with these plugins, each with one skill.
 fn market(c: &TestCore, plugins: &[&str]) -> Repo {
     let files: Vec<String> = plugins
         .iter()
@@ -36,7 +30,6 @@ fn market(c: &TestCore, plugins: &[&str]) -> Repo {
 
 const DAY: i64 = 24 * 60 * 60;
 
-/// Moves the clock; the cookie of a browser signed in then, as the one before is locked.
 fn later(c: &TestCore, secs: i64) -> String {
     c.clock.advance(secs);
     sign_in(c)
@@ -48,7 +41,6 @@ fn checks(c: &TestCore, cookie: &str) -> Value {
     r.json()["checks"].clone()
 }
 
-/// Waits until nothing is checked any more; what could not be.
 fn when_checked(c: &TestCore, cookie: &str) -> Value {
     let mut now = Value::Null;
     eventually(Duration::from_secs(30), "the checks to end", || {
@@ -59,7 +51,6 @@ fn when_checked(c: &TestCore, cookie: &str) -> Value {
     now
 }
 
-/// A core with one agent and a [`NotedGit`].
 fn noted() -> (TestCore, String, NotedGit) {
     let mut git = None;
     let (c, cookie, _, _) = core_with_agents_and(&["claude"], |c| {

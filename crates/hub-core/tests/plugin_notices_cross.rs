@@ -1,7 +1,3 @@
-//! What the Hub tells of the plugins that update themselves (PRD-67): the `plugins.notice` event,
-//! and the pushes to the devices, also of another Hub connected to it. What there is to tell, and
-//! when, is tested in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,8 +12,6 @@ use common::quota::until;
 use common::{TestCore, try_connect};
 use serde_json::{Value, json};
 
-/// A core whose plugins update themselves, with `jira` 1 of the marketplace `qa` installed in its
-/// only agent.
 struct Hub {
     c: TestCore,
     cookie: String,
@@ -43,7 +37,6 @@ impl Hub {
         }
     }
 
-    /// The marketplace has this version now, which the core then finds and updates to by itself.
     fn offer(&self, version: usize) {
         commit(&self.repo, version);
         started(&refresh(&self.c, &self.cookie, &self.market));
@@ -58,7 +51,6 @@ fn commit(repo: &Repo, version: usize) {
     ]);
 }
 
-/// The plugins of the notice that `jira` was updated to `version`.
 fn updated_to(version: usize) -> Value {
     json!([{ "name": "jira", "version": format!("{version}.0.0"), "off": [] }])
 }
@@ -73,7 +65,6 @@ fn an_update_is_pushed() {
     let service = PushService::start();
     let devices = ["a", "b"].map(|name| (name, turned_on(&hub.c, &service, name).1));
     let mut topics = Vec::new();
-    // The two requests after the second update are of it: each device got the first one once.
     for version in [2, 3] {
         hub.offer(version);
         let mut got = [service.next(), service.next()];
@@ -119,7 +110,6 @@ fn an_update_is_an_event() {
     }
 }
 
-/// `hub` as the machine `m1` of `a`, and the relay open: until it is, `a` gets none of its notices.
 fn relayed(a: &TestCore, hub: &Hub) {
     let before = hub.c.relays();
     connect_to(a, "m1", &hub.c);
@@ -132,7 +122,6 @@ fn a_machines_update_is_pushed_here() {
     let b = Hub::new();
     let service = PushService::start();
     let (_, device) = turned_on(&a, &service, "a");
-    // `m`: the events of its machines too.
     let mut socket = try_connect(&a, "since=0&m=", &[("Authorization", &a.bearer())]).unwrap();
     relayed(&a, &b);
     b.offer(2);
@@ -150,7 +139,6 @@ fn a_machines_update_is_pushed_here() {
     let from: Vec<&Value> = told.iter().map(|event| &event["machine"]).collect();
     assert_eq!(from, ["m1"]);
 
-    // The first was pushed once.
     b.offer(3);
     let said = service.next().payload(&device);
     assert_eq!(said["plugins"], updated_to(3));

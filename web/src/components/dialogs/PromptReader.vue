@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// A system prompt as it reads (PRD-65): what is typed so far, saved or not. HTML in it is shown as
-// text (Markdown.vue): whoever wrote the file is not trusted.
+// HTML in it is shown as text (Markdown.vue): whoever wrote the file is not trusted.
 import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { boxesIn } from '../../files/markdownFile'
 import { placeAt, scrollTopOf, type Spot } from '../../promptPlace'
@@ -9,25 +8,19 @@ import Markdown from '../ui/Markdown.vue'
 const props = defineProps<{
   text: string
   label: string
-  /** Said when there is no text. */
   empty: string
-  /** Where it was left, kept up to date. */
   spot: Spot
 }>()
 
 const el = useTemplateRef<HTMLElement>('scroll')
 const lines = computed(() => props.text.split('\n'))
-/** The lines of what is on screen, which is not `lines` right after the text changed. */
 let drawn = lines.value
 
-/** Where `restore` scrolled to; `null` once the user went on from there. */
 let restored: number | null = null
 
 function note() {
   const scroller = el.value
   if (!scroller) return
-  // The place itself may not fit this layout exactly: kept as it is, going back and forth between
-  // two of them moves nothing.
   if (restored !== null && Math.abs(scroller.scrollTop - restored) <= 1) return
   restored = null
   props.spot.place = placeAt(boxesIn(scroller, scroller), scroller.scrollTop, drawn)
@@ -41,7 +34,6 @@ function restore() {
   restored = scroller.scrollTop
 }
 
-/** With the scrollbar: one that comes or goes with the text is no other width. */
 let width = 0
 const resizer = new ResizeObserver(() => {
   const before = width

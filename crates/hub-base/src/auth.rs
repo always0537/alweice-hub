@@ -1,18 +1,3 @@
-//! The web app password, browser sign-ins and the CLI token.
-//!
-//! - The password is stored as an Argon2id hash (default parameters) in `auth`.
-//! - A sign-in is a random 32-byte ID in the cookie `alweice_session_<port>`; the database keeps
-//!   only its SHA-256 in `login_sessions`, with `expires_at = last use + 30 days`. Every request
-//!   with the cookie reads the database; the expiry moves at most once a minute, and the cookie's
-//!   `Max-Age` is sent again when it does.
-//! - Wrong passwords: all sign-ins run one at a time; after 5 wrong ones in a row every sign-in
-//!   is refused for 60 s without checking the password. The count lives in memory.
-//! - The CLI sends `Authorization: Bearer <token>`, the token this run wrote to the `token` file.
-//! - Until a password is set, browsers get nothing: every `/api/*` request except `auth/state`
-//!   and `auth/login` gets `NO_PASSWORD`, unless it carries this run's token. The password is
-//!   only for signing in browsers; the token file is readable by its owner alone, so the CLI
-//!   works with or without a password.
-
 use std::sync::Arc;
 
 use argon2::Argon2;
@@ -47,14 +32,11 @@ pub const LOGOUT_PATH: &str = "/api/auth/logout";
 pub const MIN_PASSWORD_CHARS: usize = 8;
 pub const MAX_PASSWORD_CHARS: usize = 1024;
 
-/// 30 days.
 pub const SESSION_SECS: i64 = 30 * 24 * 60 * 60;
-/// The expiry is written at most this often per sign-in.
 pub const EXTEND_EVERY_SECS: i64 = 60;
 pub const MAX_FAILURES: u32 = 5;
 pub const LOCK_SECS: i64 = 60;
 
-/// `password set`'s checks on the two entries, in this order.
 pub fn check_new_password(first: &str, second: &str) -> Result<(), &'static str> {
     if first != second {
         return Err("Passwords don't match.");
@@ -86,7 +68,6 @@ impl std::fmt::Display for SetPasswordError {
 
 impl std::error::Error for SetPasswordError {}
 
-/// Stores the password's hash and ends every sign-in, in one transaction.
 pub fn set_password(conn: &mut Connection, password: &str) -> Result<(), SetPasswordError> {
     let hash = Argon2::default()
         .hash_password(password.as_bytes())
@@ -128,28 +109,21 @@ pub fn same_secret(a: &str, b: &str) -> bool {
             == 0
 }
 
-/// Consecutive wrong passwords and the lock they cause.
 #[derive(Default)]
 struct LoginLimiter {
     failures: u32,
     locked_until: i64,
 }
 
-/// How the request proved who it is.
 #[derive(Clone, Debug)]
 pub enum Auth {
     Bearer,
     Cookie { id_hash: String },
 }
 
-/// The header another hub adds to a browser's request it forwards here. Anyone can add it, so it
-/// only keeps a script that copies the web app's requests from using a browser-only route with the
-/// token; a program that can read the token file can do the same on this machine without the hub.
 pub const VIA_HEADER: &str = "x-alweice-via";
 pub const VIA_BROWSER: &str = "browser";
 
-/// Whether the request is a browser's (its cookie), or one another hub forwarded for a browser
-/// (the token and exactly one `x-alweice-via: browser`).
 pub fn allow_browser(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
     match auth {
         Some(Auth::Cookie { .. }) => Ok(()),
@@ -168,7 +142,6 @@ pub fn cookie_name(port: u16) -> String {
     format!("alweice_session_{port}")
 }
 
-/// The `Set-Cookie` that removes the sign-in cookie from the browser.
 pub fn cleared_cookie(port: u16) -> HeaderValue {
     set_cookie(port, "", 0)
 }
@@ -181,7 +154,6 @@ fn set_cookie(port: u16, value: &str, max_age: i64) -> HeaderValue {
     HeaderValue::from_str(&v).expect("cookie values are base64url")
 }
 
-/// The value of this core's sign-in cookie, from every `Cookie` header.
 #[doc(hidden)]
 pub fn cookie_value(headers: &HeaderMap, port: u16) -> Option<String> {
     let name = cookie_name(port);
@@ -202,17 +174,12 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
-/// A valid sign-in from the cookie.
 struct Session {
     id_hash: String,
-    /// Its device (a missing name already filled in).
     device: Device,
-    /// The value to send back in `Set-Cookie` when the expiry moved.
     refreshed_cookie: Option<String>,
 }
 
-/// What signing in, the lock and the request checks need. Its clones share the locks and the count
-/// of wrong passwords.
 #[derive(Clone)]
 pub struct AuthState {
     pub port: u16,
@@ -220,7 +187,6 @@ pub struct AuthState {
     pub db: Db,
     pub log: Log,
     pub hooks: BaseHooks,
-    /// Whether each browser sign-in is locked (PRD-27); empty at start, so all are.
     pub locks: Arc<Locks>,
     login_limiter: Arc<tokio::sync::Mutex<LoginLimiter>>,
 }
@@ -246,8 +212,7 @@ impl AuthState {
         }
     }
 
-    /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
-    /// secrets.
+    /// Logged: `context` and `err` must not hold secrets.
     pub fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
         error::internal(&self.log, context, err)
     }
@@ -264,9 +229,6 @@ impl AuthState {
             .map_err(|e| self.internal("read auth", e))
     }
 
-    /// Whether the sign-in with this `id_hash` is still valid now. Only reads: an expired one
-    /// is not removed, a valid one not extended (the event socket's recheck, DESIGN-05 K25).
-    /// `Err` holds why the database could not be read.
     pub async fn sign_in_alive(&self, id_hash: &str) -> Result<bool, String> {
         let now = self.config.clock.now();
         let key = id_hash.to_string();
@@ -274,7 +236,6 @@ impl AuthState {
         Ok(row.is_some_and(|(expires_at, _)| expires_at > now))
     }
 
-    /// Looks the cookie up (never cached): expired → removed and `None`; due → extended.
     async fn session(&self, headers: &HeaderMap) -> Result<Option<Session>, ApiError> {
         let Some(value) = cookie_value(headers, self.port) else {
             return Ok(None);
@@ -313,7 +274,6 @@ impl AuthState {
     }
 }
 
-/// `expires_at` and `extended_at` of a sign-in, by its `id_hash`.
 fn sign_in_row(c: &Connection, id_hash: &str) -> rusqlite::Result<Option<(i64, i64)>> {
     c.query_row(
         "SELECT expires_at, extended_at FROM login_sessions WHERE id_hash = ?1",
@@ -323,7 +283,6 @@ fn sign_in_row(c: &Connection, id_hash: &str) -> rusqlite::Result<Option<(i64, i
     .optional()
 }
 
-/// Adds the refreshed cookie unless the handler set one itself.
 fn with_refresh(mut resp: Response, port: u16, session: &Session) -> Response {
     if let Some(value) = &session.refreshed_cookie
         && !resp.headers().contains_key(header::SET_COOKIE)
@@ -334,8 +293,6 @@ fn with_refresh(mut resp: Response, port: u16, session: &Session) -> Response {
     resp
 }
 
-/// Runs after the body limit and before the routes: `/api/*` needs either this run's token, or
-/// a password to exist and a valid sign-in cookie.
 pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if !is_api_path(path) || path == STATE_PATH || path == LOGIN_PATH {
@@ -354,9 +311,7 @@ pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next:
         Err(e) => e.into_response(),
         Ok(None) => {
             let mut resp = ApiError::unauthorized().into_response();
-            // A cookie that no longer signs in is of no use to the browser.
             if let Some(value) = cookie_value(req.headers(), state.port) {
-                // Its lock too (the password set again, or expired).
                 state.locks.remove(&sha256_hex(&value));
                 resp.headers_mut()
                     .insert(header::SET_COOKIE, cleared_cookie(state.port));
@@ -382,8 +337,6 @@ pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next:
     }
 }
 
-/// `GET /api/auth/state`. `signedIn` looks at the cookie only. Answered while locked too, and
-/// it is not use: it does not keep the device unlocked.
 pub(crate) async fn state(State(state): State<AuthState>, headers: HeaderMap) -> Response {
     let password_set = match state.password_hash().await {
         Ok(h) => h.is_some(),
@@ -413,7 +366,6 @@ pub(crate) async fn state(State(state): State<AuthState>, headers: HeaderMap) ->
     }
 }
 
-/// The `password` field of a login body, or the 4xx to send.
 pub fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     let body = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -436,13 +388,11 @@ pub fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, Api
     Ok(password.to_string())
 }
 
-/// `POST /api/auth/login` with `{"password": "..."}`.
 pub(crate) async fn login(
     State(state): State<AuthState>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    // Signing in again replaces the sign-in this browser already had.
     let replaced = cookie_value(&headers, state.port).map(|v| sha256_hex(&v));
     let name = device_name(user_agent(&headers));
     let password = match login_password(body) {
@@ -456,7 +406,6 @@ pub(crate) async fn login(
     };
 
     {
-        // One sign-in at a time: check the lock, compare, update the count.
         let mut limiter = state.login_limiter.lock().await;
         if limiter.locked_until > state.config.clock.now() {
             return ApiError::too_many_attempts().into_response();
@@ -509,7 +458,6 @@ pub(crate) async fn login(
     resp
 }
 
-/// `POST /api/auth/logout`: ends the cookie's sign-in. With the token it does nothing.
 pub(crate) async fn logout(State(state): State<AuthState>, req: Request) -> Response {
     let Some(Auth::Cookie { id_hash }) = req.extensions().get::<Auth>().cloned() else {
         return StatusCode::NO_CONTENT.into_response();

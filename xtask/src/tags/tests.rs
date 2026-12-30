@@ -70,7 +70,6 @@ fn a_crate_without_tags_has_none() {
     assert_eq!(read(root.path(), "hub-files"), Ok(Tags::new()));
 }
 
-/// A workspace of hub-core, with `tests` and these tags, and hub-plugins.
 fn workspace(tests: &[&str], tags: &str) -> Workspace {
     let targets: Vec<_> = tests
         .iter()

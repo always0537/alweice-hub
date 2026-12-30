@@ -7,7 +7,6 @@ describe('texts', () => {
     expect(texts.pushKind).toEqual({ needs_you: 'Needs you', done: 'Done', failed: 'Failed' })
     expect(texts.pushTestBody).toBe('Notifications are on for this device.')
     expect(texts.pushOtherBody).toBe('Something changed in Alweice Hub.')
-    // Another machine's conversation (PRD-34).
     expect(texts.pushKindOn('Needs you', 'dev-box')).toBe('Needs you · dev-box')
     expect(texts.appName).toBe('Alweice Hub')
     expect(texts.untitledConversation).toBe('New conversation')
@@ -305,7 +304,6 @@ describe('texts', () => {
       failed: 'Failed',
       done: 'Done',
     })
-    // The group names: the marks' words, but Background for background work.
     expect(texts.statusGroup).toEqual({
       working: 'Working',
       background: 'Background',
@@ -371,7 +369,6 @@ describe('texts', () => {
       '2 edits · 3 commands · 4 reads',
     )
     expect(texts.groupSummary(summary({ counts: { edits: 1 } }))).toBe('1 edit')
-    // Every kind, in order, singular and plural.
     const every = {
       tools: 1,
       taskUpdates: 2,
@@ -400,7 +397,6 @@ describe('texts', () => {
       '2 edits · 2 deletions · 2 moves · 2 commands · 2 reads · 2 searches · 2 web searches · ' +
         '2 fetches · 2 agents · 2 skills · 2 task updates · 2 tools',
     )
-    // The failed calls are a part of their own, the same for one or more.
     expect(texts.groupSummary(summary({ counts: { commands: 1 }, failed: 1 }))).toBe('1 command')
     expect(texts.failedCount(1)).toBe('· 1 failed')
     expect(texts.failedCount(2)).toBe('· 2 failed')
@@ -563,7 +559,6 @@ describe('texts', () => {
     expect(of('monitor', 'monitor')).toBe('2 monitors')
     expect(of('scheduled')).toBe('1 scheduled')
     expect(of('scheduled', 'scheduled', 'scheduled')).toBe('3 scheduled')
-    // By kind in a fixed order, whatever order they come in; kinds with none left out.
     expect(of('scheduled', 'shell', 'subagent', 'subagent')).toBe(
       '2 subagents \u00b7 1 shell \u00b7 1 scheduled',
     )

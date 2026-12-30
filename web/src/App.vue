@@ -67,24 +67,14 @@ import { startPathLinks } from './files/pathLinks'
 const router = useRouter()
 const route = useRoute()
 
-/** Signed-in users belong on the app's pages, everyone else on /login. */
 function placeByState() {
   if (session.phase !== 'ready') return
   if (!session.signedIn && route.path !== '/login') router.replace('/login')
   else if (session.signedIn && route.path === '/login') router.replace('/')
 }
 
-/**
- * Signed in and locked: the lock screen is the whole page. The address stays, so unlocking
- * returns to it.
- */
 const locked = computed(() => session.phase === 'ready' && session.signedIn && lockState.locked)
 
-/**
- * Signed in, not locked and the core answering: the sidebar and the main area. They also stay while
- * the core cannot be reached and a part on the page shows a file being edited, which says so itself
- * and can be typed into (PRD-40 decision 19).
- */
 const workspace = computed(
   () =>
     (session.phase === 'ready' || (session.phase === 'unreachable' && tabsInView().some(hasText))) &&
@@ -93,21 +83,16 @@ const workspace = computed(
     route.path !== '/login',
 )
 
-// "That conversation no longer exists." (gone.ts) until the address moves on; the tabs and the
-// address follow each other, and a conversation gone closes, also while locked
-// (workspace/tabs.ts).
 trackGone(router)
 startTabs(router)
 setCloseGuard(mayClose)
 onBeforeUnmount(() => setCloseGuard(null))
-// Only then: a browser told to ask does so every time the page is loaded again.
 const onLeave = (e: BeforeUnloadEvent) => {
   if (losesWords()) e.preventDefault()
 }
 window.addEventListener('beforeunload', onLeave)
 onBeforeUnmount(() => window.removeEventListener('beforeunload', onLeave))
 startFileTabs()
-/** The sidebar and the files panel; `null` in a detached window, until it is a main one. */
 const sides: ShallowRef<ReturnType<typeof startSides> | null> = shallowRef(null)
 const scope = getCurrentScope()!
 watch(
@@ -117,16 +102,12 @@ watch(
   },
   { immediate: true },
 )
-// Of a detached window that is a main one now; those of the page loaded are fitted on mount.
 watch(sides, (now) => now?.fit(null), { flush: 'post' })
 startRetarget()
 startPathLinks()
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
-// Picking a conversation or a file on a narrow screen closes the drawer it was picked in, also
-// when the file's address cannot be had.
 watch(
-  // One text: a new array would count as a change whenever anything about the tab changes.
   () => `${route.fullPath} ${activeTab.value ? tabKey(activeTab.value) : ''}`,
   () => {
     const fromRight = ui.rightDrawer
@@ -136,18 +117,10 @@ watch(
   },
 )
 watchSignIn()
-// The conversation cache starts every time the sign-in is ready and unlocked: signing out or
-// locking stops it (in `resetSessions()`), and App is not mounted again on signing back in or
-// unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
-// would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
-// And this browser's push subscription goes to the sign-in, when it turned notifications on
-// (PRD-25 decision 15). What this window kept of files being edited is there again (PRD-40). Back from
-// a service's sign-in page, the sign-in is completed where the services are (PRD-72).
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
     if (!ready) return
-    // First, and so before a file's tab is mounted: a file opened from now on waits for its draft.
     void startEdits()
     void connectAgain()
     void reopenWindows()
@@ -159,9 +132,6 @@ watch(
   },
   { immediate: true },
 )
-// Signing out (also from the lock screen) closes the dialog, which would be open again after signing
-// in (PRD-62), and forgets what this page knew about notifications, the sign-ins to the agents'
-// accounts, the services and the conversations being restarted, which locking must keep.
 watch(
   () => session.signedIn,
   (signedIn) => {
@@ -217,8 +187,6 @@ onMounted(async () => {
         {{ texts.connectionLost }}
       </p>
       <BlockedWindows v-if="sides" />
-      <!-- Only on a narrow screen, where the parts have no tab bars; a detached window has those,
-           however narrow it is. -->
       <NarrowBar v-if="sides" />
       <PartsView
         :collapsed="sides?.collapsed ?? false"
@@ -229,7 +197,6 @@ onMounted(async () => {
     <RightPanel v-if="sides" />
 
     <Settings v-if="ui.dialog === 'settings'" @close="closeDialog()" />
-    <!-- A new one for another machine (PRD-33). -->
     <NewConversation
       v-else-if="ui.dialog === 'newConversation'"
       :key="ui.machine"
@@ -264,7 +231,6 @@ onMounted(async () => {
     <p v-else-if="session.phase === 'mismatch'" data-test="mismatch">{{ texts.mismatch }}</p>
     <RouterView v-else />
   </main>
-  <!-- Outside the workspace: it is unmounted while locked, and these must stay. -->
   <LocalUpdating v-if="localUpdateState.waiting" />
   <Toast />
 </template>

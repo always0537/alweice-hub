@@ -1,6 +1,3 @@
-//! Machines the tests connect without SSH: the route is the test's (another core in the same
-//! process, or a fake remote), and so is the token `refresh_token` reads.
-
 use axum::body::Body;
 use axum::http::Method;
 use axum::response::Response;
@@ -15,10 +12,6 @@ use super::{
 };
 
 impl Machines {
-    /// Puts `row` on the list (and in `machines`, unless a row with its id is there) and makes it
-    /// connected with `route`: `Up` is compatible, `Incompatible` is not. `Offline` only lists
-    /// it. Says so with `machine.state`, as a real connection does. Its forward is nothing: the
-    /// route stays as given until `disconnect` or `remove`.
     pub async fn connect_for_test(&self, row: MachineRow, route: Route) {
         let r = row.clone();
         let stored = self
@@ -72,7 +65,6 @@ impl Machines {
                 watcher: tokio::spawn(async move {
                     let _ = stopped.await;
                 }),
-                // No SSH, so no data link: a transfer goes to `base` (`DataLinks::client`).
                 data: None,
             });
             entry.generation = generation;
@@ -87,7 +79,6 @@ impl Machines {
             };
             entry.remote_api = Some(api);
             entry.remote_version = Some("0.0.0-test".to_string());
-            // The test remotes are this version of the core.
             entry.features = crate::hub::FEATURES.iter().map(|f| f.to_string()).collect();
             entry.forget_running_update();
             entry.for_test = true;
@@ -100,8 +91,6 @@ impl Machines {
         self.pick_up_lost_update(&id);
     }
 
-    /// The token the next `refresh_token` of a machine of `connect_for_test` reads; without
-    /// one it reads nothing (`false`).
     pub fn set_token_for_test(&self, id: &MachineId, token: &str) {
         self.inner
             .table()
@@ -109,16 +98,12 @@ impl Machines {
             .insert(id.clone(), token.to_string());
     }
 
-    /// What the core of a machine of `connect_for_test` can do, as if it were an older one.
     pub fn set_features_for_test(&self, id: &MachineId, features: &[&str]) {
         if let Some(entry) = self.inner.table().entries.get_mut(id) {
             entry.features = features.iter().map(|f| f.to_string()).collect();
         }
     }
 
-    /// The steps through the forward again (after an update or a restart), for a machine of
-    /// `connect_for_test`: it has no SSH, so only `GET /api/hub` is read again; the token,
-    /// warnings and hub id stay.
     pub(super) async fn reread_for_test(
         &self,
         local_port: u16,
@@ -163,7 +148,6 @@ impl Machines {
             .is_some_and(|e| e.for_test)
     }
 
-    /// `refresh_token` of a machine of `connect_for_test`; `None` for any other machine.
     pub(super) fn token_for_test(&self, id: &MachineId) -> Option<bool> {
         let mut table = self.inner.table();
         if !table.entries.get(id).is_some_and(|e| e.for_test) {
@@ -183,9 +167,6 @@ impl Machines {
 }
 
 impl DataLinks {
-    /// `method` `path` to machine `id` with the file transfers' client ([`DataLinks::client`],
-    /// [`TransferClient::send`]): the status, the body and the local port the request went to.
-    /// `Err` is the `Debug` text of the `LinkError` or `TransferError`.
     pub async fn request_for_test(
         &self,
         id: &str,
@@ -201,7 +182,6 @@ impl DataLinks {
         read(resp, client.local_port()).await
     }
 
-    /// [`DataLinks::request_for_test`] with `body` streamed ([`TransferClient::send_stream`]).
     pub async fn stream_for_test(
         &self,
         id: &str,

@@ -1,5 +1,3 @@
-// Typing in the card of a request (PRD-70): an answer of one's own to a question, and a message
-// instead of an answer.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed } from 'vue'
@@ -97,7 +95,6 @@ describe('an answer of one’s own', () => {
     await flushPromises()
     expect(bodies()).toEqual([{ answers: { '0': ['1'] } }])
 
-    // A click in the line picks it again.
     await at(w, 'question-own-text').trigger('click')
     expect(checked(w, 'question-option')).toEqual([false, false])
     expect(checked(w, 'question-own')).toEqual([true])
@@ -123,7 +120,6 @@ describe('an answer of one’s own', () => {
 
   it('goes with the options picked where several may be', async () => {
     const w = card(asking({ ...colours, multi: true }, { ...colours, id: '1', own: undefined }))
-    // Only the first question takes one.
     expect(w.findAll('[data-test=question-own-text]')).toHaveLength(1)
     await at(w, 'question-own-text').setValue('Purple')
     const options = w.findAll('[data-test=question-option]')
@@ -140,7 +136,7 @@ describe('an answer of one’s own', () => {
     await at(w, 'question-own-text').setValue('Purple')
     const enter = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true })
     at(w, 'question-own-text').element.dispatchEvent(enter)
-    // jsdom submits no form on a key: that the browser would is what this stops.
+    // jsdom submits no form on Enter, as a browser would.
     expect(enter.defaultPrevented).toBe(true)
     await flushPromises()
     expect(bodies()).toEqual([])
@@ -241,7 +237,6 @@ describe('what is typed in a card', () => {
   }
   const typed = (name: string) => (at(wrapper, name).element as HTMLInputElement).value
 
-  /** S1 and S2 both ask, their requests with the same id; S1 is shown. */
   async function openS1() {
     const waiting = (id: string) => sessionOf(id, { state: 'waiting' })
     sessionsState.sessions = null
@@ -278,7 +273,6 @@ describe('what is typed in a card', () => {
     expect(at(wrapper, 'request-error').exists()).toBe(false)
     await send(ev(6, 'request_closed', { requestId: 'r1', outcome: 'answered', label: 'Red' }))
     expect(at(wrapper, 'request').exists()).toBe(false)
-    // The same id again is a new request.
     await send(ev(7, 'request', asking(colours)))
     expect(typed('reply-text')).toBe('')
   })

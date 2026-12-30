@@ -1,7 +1,3 @@
-//! Finds selected test binaries without a test: a feature that is no longer on, or a `cfg`,
-//! can leave a file in `tests/` empty, and it would pass without testing anything. The ones that
-//! may be empty say so with `may_be_empty` in `crates/<crate>/tests/tags.toml` (`tags.rs`).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -11,10 +7,8 @@ use crate::changes::output_of;
 use crate::ci::cargo_command;
 use crate::tags::{self, Tags};
 
-/// By crate, the names of files in `tests/`.
 type Binaries = BTreeMap<String, Vec<String>>;
 
-/// The binaries of a `tags.toml` that have a reason to be empty.
 #[cfg(test)]
 fn may_be_empty(tags: &str) -> Result<BTreeSet<String>, String> {
     tags::parse(tags).map(empty_ones)
@@ -27,8 +21,6 @@ fn empty_ones(tags: Tags) -> BTreeSet<String> {
         .collect()
 }
 
-/// A line for each of `binaries` that has no test in `list` (what `cargo nextest list
-/// --message-format json` prints) and is not in `allowed`.
 fn problems(
     list: &str,
     binaries: &Binaries,
@@ -58,8 +50,6 @@ fn problems(
     Ok(problems)
 }
 
-/// The ids of the binaries with only `#[ignore]` tests, and of the ones with none of them; one
-/// without any test is in both.
 #[derive(Debug, Default, PartialEq)]
 pub struct Found {
     pub only_ignored: BTreeSet<String>,
@@ -98,7 +88,6 @@ fn read_allowed(
     Ok(allowed)
 }
 
-/// Checks `binaries`, which were built with `args`; the error is the lines to print.
 pub fn check(root: &Path, args: &[String], binaries: &Binaries) -> Result<Found, String> {
     let list = output_of(
         "cargo nextest list",

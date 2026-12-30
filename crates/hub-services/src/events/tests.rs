@@ -30,7 +30,6 @@ fn a_stream_may_end_or_be_too_large() {
     ));
 }
 
-/// The last one may lack its empty line.
 #[test]
 fn an_answer_at_the_very_end_counts() {
     assert!(matches!(

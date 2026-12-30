@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// One service of Services (PRD-72) while that is about one project: a switch for each kind of agent,
-// and Use default where something is set. Signing in and the tools are not here: there is one sign-in
-// and one setting of each tool, whatever the project.
 import { computed, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
@@ -16,9 +13,7 @@ import SwitchGrid from './SwitchGrid.vue'
 const { service, machine, project, agents } = defineProps<{
   service: Service
   machine: MachineId
-  /** Its key. */
   project: string
-  /** Those of the machine. */
   agents: HubAgent[]
 }>()
 

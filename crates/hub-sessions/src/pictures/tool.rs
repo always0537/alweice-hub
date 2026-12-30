@@ -1,6 +1,3 @@
-//! `render_html` (I9): checks an HTML file an agent wrote and saves a copy of it as a picture of
-//! its conversation.
-
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,14 +12,10 @@ use crate::agent_mcp::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep}
 use hub_base::Db;
 use hub_base::clock::Clock;
 
-/// The largest file accepted, in bytes (1 MB).
 const MAX_BYTES: u64 = 1_048_576;
 
-/// The longest title kept, in characters.
 const MAX_TITLE_CHARS: usize = 200;
 
-/// How to draw and every rule of the file (I7). Read each launch, so a change reaches every
-/// conversation; the guide below stays with the conversation (ADR-24-2).
 const DESCRIPTION: &str = "Show a self-contained .html file as a picture in the Alweice Hub \
 conversation. Write the file in your drafts folder (its path is in the Alweice Hub guide in your \
 instructions), then call this with its path and a short title. The picture is saved when you call \
@@ -56,8 +49,6 @@ Rules (files that break the first three are refused with the reason):
 - Height follows the content: never size anything with vh or 100%-of-viewport heights; keep it
   compact.";
 
-/// The tool's part of the guide (I7): only when to draw, and where; `{drafts}` is replaced with
-/// the drafts folder.
 const GUIDE: &str = "## Drawing pictures (render_html)
 
 The conversation view can show HTML pictures. When the user is weighing options, or an explanation
@@ -72,15 +63,12 @@ const NEEDS_PATH: &str = "render_html needs a path.";
 
 const SAVE_FAILED: &str = "Alweice Hub could not save the picture: ";
 
-/// The `render_html` tool.
 pub(crate) struct RenderHtml {
     db: Db,
     clock: Arc<dyn Clock>,
-    /// `HUB_TEST_PICTURE_SAVE_FAIL`: saving always fails. Always false in a release build.
     save_fail: bool,
 }
 
-/// A file that passed checks 1 to 6.
 struct Checked {
     path: String,
     title: Option<String>,
@@ -96,7 +84,6 @@ impl RenderHtml {
         }
     }
 
-    /// Saves the copy; the picture's id.
     async fn save(&self, session: String, file: Checked) -> Result<String, String> {
         if self.save_fail {
             return Err("HUB_TEST_PICTURE_SAVE_FAIL is set".to_string());
@@ -119,7 +106,6 @@ impl RenderHtml {
     }
 }
 
-/// `<data>/drafts/<session>`, the folder a conversation's agent writes its pictures in.
 pub(crate) fn drafts_dir(data_dir: &Path, session: &str) -> PathBuf {
     data_dir.join(DRAFTS_DIR).join(session)
 }
@@ -149,9 +135,7 @@ impl AgentTool for RenderHtml {
         true
     }
 
-    /// Makes the drafts folder (or keeps the one there is) and deletes what an agent left in
-    /// its top level that an agent could load as rules or settings: every `*.md` and every
-    /// item whose name starts with a dot (ADR-24-8). Pictures in it stay.
+    /// An agent could load a `*.md` or a dot item left in the top level as rules or settings.
     fn prepare(&self, ctx: &ToolContext) -> Result<ToolPrep, ToolError> {
         let drafts = drafts_dir(&ctx.data_dir, &ctx.session);
         fs::create_dir_all(&drafts).map_err(|e| {
@@ -201,8 +185,6 @@ impl AgentTool for RenderHtml {
     }
 }
 
-/// Checks 2 to 6 on the file `path` (relative to `cwd`); its bytes, or the message for the
-/// agent.
 fn check_file(path: &str, cwd: &Path, drafts: &Path) -> Result<Vec<u8>, String> {
     let not_found = || format!("File not found: {path}");
     // Follows symbolic links: where the file really is counts.
@@ -263,9 +245,6 @@ fn check_file(path: &str, cwd: &Path, drafts: &Path) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
-/// Deletes every `*.md` and every item whose name starts with a dot in the top level of the
-/// drafts folder. A symbolic link is deleted itself, never what it points to. What cannot be
-/// deleted is left.
 fn clean_drafts_top(drafts: &Path) {
     let Ok(entries) = fs::read_dir(drafts) else {
         return;
@@ -284,7 +263,6 @@ fn clean_drafts_top(drafts: &Path) {
     }
 }
 
-/// Deletes a file, a symbolic link (only the link) or a folder with everything in it.
 fn remove_item(path: &Path) {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;

@@ -1,7 +1,3 @@
-//! `GET /api/files/download` (PRD-37 I5) of another machine, through the forward: the file or zip
-//! as that machine sends it, who may download, and a download cut off there. The other tests of
-//! the route are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -13,7 +9,6 @@ use common::{Resp, TestCore, sign_in};
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -27,7 +22,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -42,23 +36,18 @@ fn url(path: &Path) -> String {
     )
 }
 
-/// `home/<name>` holding `bytes`.
 fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     let path = c.home().join(name);
     fs::write(&path, bytes).unwrap();
     path
 }
 
-/// More than 1 MiB of every byte value, NUL and bytes that are never UTF-8 included.
 fn binary() -> Vec<u8> {
     (0..1024 * 1024 + 4097u32)
         .map(|i| (i.wrapping_mul(31) % 256) as u8)
         .collect()
 }
 
-// ---- folders ----
-
-/// Every entry of the zip `bytes`: its name and, for a file, its bytes.
 fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     (0..archive.len())
@@ -76,7 +65,6 @@ fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
         .collect()
 }
 
-/// What a folder holds, as the zip of it should: paths under it with `/`, folders ending in `/`.
 fn on_disk(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Option<Vec<u8>>)>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -101,7 +89,6 @@ fn sorted(mut v: Vec<(String, Option<Vec<u8>>)>) -> Vec<(String, Option<Vec<u8>>
     v
 }
 
-/// `home/proj` with a bit of everything a folder holds.
 fn project(c: &TestCore) -> PathBuf {
     let dir = c.home().join("proj");
     fs::create_dir_all(dir.join("src/deep")).unwrap();
@@ -113,8 +100,6 @@ fn project(c: &TestCore) -> PathBuf {
     fs::write(dir.join("src/deep/data.bin"), binary()).unwrap();
     dir
 }
-
-// ---- through another hub ----
 
 mod forwarded {
     use std::io::{Read, Write};
@@ -133,7 +118,6 @@ mod forwarded {
         )
     }
 
-    /// What `b` itself answers a browser that downloads `path`.
     fn straight(b: &TestCore, path: &Path) -> Resp {
         let bearer = b.bearer();
         b.req("GET", &url(path), &[("Authorization", &bearer), VIA], None)
@@ -211,8 +195,6 @@ mod forwarded {
         assert_eq!(sorted(unzip(&r.bytes)), on_disk(&dir));
     }
 
-    /// A remote that answers a download with `partial` and closes the connection, and every
-    /// other request (the relay's) `404`; its port.
     fn cut_off_remote(partial: &'static [u8]) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -223,18 +205,14 @@ mod forwarded {
                 let answer: &[u8] = if head.starts_with("GET /api/files/download") {
                     partial
                 } else {
-                    // Said, not only done: the core would keep the connection for its next request,
-                    // the download, and find it closed.
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 };
                 let _ = stream.write_all(answer);
-                // Dropping the stream closes the connection mid-answer.
             }
         });
         port
     }
 
-    /// Reads up to the blank line that ends a request's headers.
     fn read_head(stream: &mut TcpStream) -> String {
         let mut head = Vec::new();
         let mut byte = [0u8];
@@ -247,8 +225,6 @@ mod forwarded {
         String::from_utf8_lossy(&head).into_owned()
     }
 
-    /// A browser's download through `a` from machine `m1`: its head and the body bytes exactly
-    /// as they came, read until `a` closes the connection.
     fn download_raw(a: &TestCore, cookie: &str) -> (String, Vec<u8>) {
         let mut s = TcpStream::connect(("127.0.0.1", a.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();

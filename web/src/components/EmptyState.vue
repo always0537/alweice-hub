@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// What the conversation area shows when no conversation is picked (or the address names one
-// that is not on Hub's list): what to do next, depending on whether there are agents and
-// conversations yet.
 import { computed } from 'vue'
 import { sessionsState } from '../sessions'
 import { texts } from '../texts'

@@ -1,16 +1,4 @@
 <script setup lang="ts">
-// The files panel's tree (PRD-37 C5): rows of a fixed height, and only those in view are drawn
-// (plus a few around them, and the row with the focus), so a folder of tens of thousands of items
-// scrolls as one of ten. Moving with the keys and marking a file (`reveal`) set the scroll
-// position themselves: the row they go to may not be drawn yet.
-//
-// When the rows change, the first row fully in view stays where it is on screen, wherever rows
-// were added or taken above it; a new root starts at the top.
-//
-// A list that keeps its scroll (keptScroll.ts) goes back to it when the tree is drawn anew, and any
-// list when the tree shows again. Its folders may have to be read again first, so going back can
-// take a while (`restoring`): until then `pane.scrollTop` stays what is to be reached, and the
-// user scrolling ends it.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
@@ -47,24 +35,17 @@ import TreeNameField from './TreeNameField.vue'
 const { rows: given, machine, stale, shown } = defineProps<{
   rows: TreeRow[]
   machine: MachineId
-  /** The machine is offline or does not match: what was read stays, greyed, nothing to press. */
   stale: boolean
-  /** Whether the tree shows; the panel hides it (`v-show`) behind another view. */
   shown: boolean
 }>()
 
 const pane = usePane()
 
-/** Where a new folder's name is typed: the first row of the folder it goes in. */
 type InputRow = { kind: 'input'; key: string; folder: string; depth: number }
 type Row = TreeRow | InputRow
 
 const isEntry = (r: Row | undefined): r is EntryRow => r?.kind === 'entry'
 
-/**
- * The rows given, with the one a new folder's name is typed in once its folder is read (its own
- * key: the rows around it keep theirs, so none moves on screen). It takes the place of "empty".
- */
 const rows = computed<Row[]>(() => {
   const e = treeEdit.edit
   if (e?.kind !== 'new' || e.pane !== pane.id || e.machine !== machine) return given
@@ -92,11 +73,9 @@ const OVERSCAN = 10
 const treeEl = useTemplateRef<HTMLDivElement>('tree')
 const scrollTop = ref(0)
 
-// The tree's height, measured again as it changes: `clientHeight` itself is not reactive, and
-// rows coming into view as the window grows must be drawn. No layout (jsdom): the window's.
+// `clientHeight` itself is not reactive. jsdom has no layout: there the window's height.
 const height = ref(window.innerHeight)
 const viewport = () => height.value
-/** Where the tree starts on screen. */
 let startsAt = 0
 
 function measure() {
@@ -104,8 +83,6 @@ function measure() {
   const wasAt = startsAt
   height.value = treeEl.value?.clientHeight || window.innerHeight
   startsAt = treeEl.value?.getBoundingClientRect().top ?? 0
-  // Shorter (a bar or a notice came at the panel's bottom): the row with the focus stays in view.
-  // Not for a line more at the panel's top (Paste), nor for a row that was out of view already.
   if (height.value >= before || startsAt !== wasAt || !focused.value || current.value < 0) return
   const top = current.value * ROW_HEIGHT
   const wasInView = top + ROW_HEIGHT > scrollTop.value && top < scrollTop.value + before
@@ -122,10 +99,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
 })
 
-// Whether the tree has a layout: hidden, its `scrollTop` cannot be set and reads 0. Behind `shown`
-// by one update, as the panel shows the element only after this component has its new props.
+// Hidden, the tree has no layout: its `scrollTop` cannot be set and reads 0.
 let visible = false
-/** Going back to `pane.scrollTop`: not there yet. */
 let restoring = keepsScroll(pane)
 
 function scrollTo(top: number) {
@@ -141,7 +116,6 @@ function readScroll() {
   if (!restoring) pane.scrollTop = scrollTop.value
 }
 
-/** Scrolls just enough for row `i` to be in view. */
 function bringIntoView(i: number) {
   if (!visible) return
   endRestore()
@@ -150,12 +124,9 @@ function bringIntoView(i: number) {
   else if (top + ROW_HEIGHT > scrollTop.value + viewport()) scrollTo(top + ROW_HEIGHT - viewport())
 }
 
-// The row with the focus (roving tabindex), by key; where it was, for when it goes.
 const focusKey = ref<string | null>(null)
 let focusAt = 0
-/** The row with the focus as it was: where to go once it is gone. */
 let focusRow: EntryRow | null = null
-/** Whether the focus is in the tree. */
 const focused = ref(false)
 
 function focusOn(row: EntryRow, i: number) {
@@ -167,8 +138,7 @@ function focusOn(row: EntryRow, i: number) {
 function onFocusOut(e: FocusEvent) {
   const to = e.relatedTarget
   focused.value = to instanceof Node && treeEl.value?.contains(to) === true
-  // Its row taken away (deleted, renamed): the focus was not moved by the user, it stays in the
-  // tree, on the row that takes its place. Some browsers say so as the element goes, some not.
+  // Some browsers send `focusout` as the element with the focus is taken away, some do not.
   const from = e.target
   if (to === null && from instanceof Node) {
     queueMicrotask(() => {
@@ -179,7 +149,6 @@ function onFocusOut(e: FocusEvent) {
   }
 }
 
-/** The focus is in the tree but on nothing (its row taken away): onto the row with the focus. */
 function refocus() {
   if (!focused.value || treeEl.value?.contains(document.activeElement)) return
   if (menu.value?.openKey || treeEdit.focus?.pane === pane.id) return
@@ -187,10 +156,6 @@ function refocus() {
   if (c >= 0) moveTo(c)
 }
 
-/**
- * Where row `gone` went: the next item of its folder, else the one before it, else the folder;
- * -1 when none is there.
- */
 function placeOf(gone: EntryRow): number {
   const parent = parentOf(machine, gone.path)
   const folder = parent === null ? null : pathKey(machine, parent)
@@ -216,7 +181,6 @@ const current = computed(() => {
     const to = placeOf(focusRow)
     if (to >= 0) return to
   }
-  // Gone (closed, or read again without it): the nearest row above where it was.
   for (let i = Math.min(focusAt, rows.value.length - 1); i >= 0; i--) if (isEntry(rows.value[i])) return i
   return rows.value.findIndex(isEntry)
 })
@@ -232,27 +196,21 @@ const range = computed(() => {
 
 const menu = useTemplateRef<InstanceType<typeof RowMenu>>('menu')
 const menuKey = computed(() => menu.value?.openKey ?? null)
-/** The row a drag started on, until it ends. */
 const dragKey = ref<string | null>(null)
 
-/** The rows drawn, with their index, in the order of the rows. */
 const drawn = computed(() => {
   const { first, last } = range.value
-  // The row with the focus, the one whose menu is open and the one dragged stay drawn: scrolled out
-  // and taken away, the focus would be lost, the menu would have no row, and a browser would not
-  // say that the drag ended.
+  // A browser does not say that a drag ended once the row dragged is taken away.
   const keep = new Set<number>()
   const c = current.value
   if (focused.value && c >= 0) keep.add(c)
   for (const key of [menuKey.value, dragKey.value]) {
     if (key !== null) keep.add(rows.value.findIndex((r) => r.key === key))
   }
-  // And the row a name is typed in: its field has the focus.
   keep.add(editAt.value)
   const before = [...keep].filter((k) => k >= 0 && k < first).sort((a, b) => a - b)
   const after = [...keep].filter((k) => k >= last && k < rows.value.length).sort((a, b) => a - b)
-  // In order, a row kept is never moved among the others: Chrome takes the focus from an element
-  // moved in the page, and the tree would then scroll back to that row.
+  // In order: Chrome takes the focus from an element moved in the page.
   const out: { row: Row; i: number }[] = []
   for (const i of [...before, ...Array.from({ length: last - first }, (_, n) => first + n), ...after]) {
     out.push({ row: rows.value[i]!, i })
@@ -260,7 +218,6 @@ const drawn = computed(() => {
   return out
 })
 
-/** The row a name is typed in: a new folder's, or the one renamed; -1 for none. */
 const editAt = computed(() => {
   const e = treeEdit.edit
   if (!e || e.pane !== pane.id || e.machine !== machine) return -1
@@ -286,10 +243,6 @@ function activate(row: EntryRow) {
 
 const selectedKeys = computed(() => new Set(selectedRows(machine, pane.id).map((r) => r.key)))
 
-/**
- * A row pressed: with Ctrl (Meta on a Mac) or Shift, or in touch's selection mode, it changes
- * the selection only; else the selection goes and the row does what it does.
- */
 function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
   if (stale) return
   const from = focusKey.value
@@ -313,10 +266,7 @@ function moveTo(i: number) {
   focusOn(row, i)
   bringIntoView(i)
   void nextTick(() => {
-    // A name field that took the focus meanwhile (a menu item gave its row the focus back, then
-    // opened the field) keeps it.
     if (document.activeElement?.matches('[data-test=tree-name-field]')) return
-    // The rows changed meanwhile (Set as root from the row's menu): not another row at its place.
     if (focusKey.value !== row.key) return
     const at = rows.value.findIndex((r) => r.key === row.key)
     treeEl.value
@@ -325,7 +275,6 @@ function moveTo(i: number) {
   })
 }
 
-/** The entry row after (`step` 1) or before (-1) row `from`; -1 for none. */
 function nextEntry(from: number, step: 1 | -1): number {
   for (let i = from + step; i >= 0 && i < rows.value.length; i += step) if (isEntry(rows.value[i])) return i
   return -1
@@ -390,7 +339,6 @@ function onKey(e: KeyboardEvent) {
   if (to >= 0) moveTo(to)
 }
 
-/** Tries again what failed: the next page of a folder read, else the folder. */
 function retry(folder: string) {
   const state = folderOf(machine, folder)
   if (state?.status === 'ready') void loadMore(machine, folder)
@@ -399,7 +347,6 @@ function retry(folder: string) {
 
 const canRead = () => !stale && panelReady() && filesSupport(machine) === 'ok'
 
-// An open folder not read yet is read as it shows, in view or not.
 watch(
   () => rows.value,
   () => {
@@ -412,11 +359,8 @@ watch(
   { immediate: true },
 )
 
-// The next page of a big folder once its end is in view; once per state of the folder, so a
-// page that fails is not asked for again until the folder is read anew.
 const askedMore = new WeakSet<object>()
 
-/** Asks for the next page of `folder`; whether it is on its way or still to be asked for. */
 function askMore(folder: string, state: FolderState): boolean {
   if (state.status === 'ready' && state.loadingMore) return true
   if (askedMore.has(state)) return false
@@ -426,7 +370,6 @@ function askMore(folder: string, state: FolderState): boolean {
   return true
 }
 
-/** Asks for the pages whose place is in view; whether any is still to come. */
 function loadInView(): boolean {
   const { first, last } = range.value
   let coming = false
@@ -441,16 +384,11 @@ function loadInView(): boolean {
 watch(
   () => [rows.value, range.value] as const,
   () => {
-    // On the way back the view is not where it will be: the pages needed are asked for below.
     if (!restoring) loadInView()
   },
   { immediate: true },
 )
 
-/**
- * Asks for what is still missing of the folders as they were; whether all of it is there, or could
- * not be read.
- */
 function loadedBack(): boolean {
   const loc = pane.location
   if (!loc) return false
@@ -469,14 +407,11 @@ function continueRestore() {
   if (!restoring || !visible) return
   scrollTo(pane.scrollTop)
   if (!loadedBack()) return
-  // Shorter than it was, with more to read at its end: that first.
   if (Math.abs(scrollTop.value - pane.scrollTop) >= 1 && loadInView()) return
   endRestore()
 }
-// Once drawn: the tree scrolls only as far as the rows there reach.
 watch(rows, continueRestore, { flush: 'post' })
 
-/** There, or the user scrolled: where the tree is now is its place. */
 function endRestore() {
   if (!restoring) return
   restoring = false
@@ -509,10 +444,6 @@ watch(
   { flush: 'sync' },
 )
 
-/**
- * Whether `list` surely had every row there was when `pane.scrollTop` was noted. Told from the rows
- * alone: the folders may have been read further since.
- */
 const isWhole = (list: Row[]) =>
   !list.some(
     (r) =>
@@ -521,10 +452,6 @@ const isWhole = (list: Row[]) =>
         loadedBefore(pane, pathKey(machine, r.folder)) > 0),
   )
 
-// The first row fully in view keeps its place on screen as the rows change. `pane.scrollTop` is
-// where the tree is, or is to go back to: it moves along behind another list's tab too, where the
-// user can stay long, and on the way back once every row is there again. Behind another view of its
-// own list it stays.
 watch(
   () => rows.value,
   (now, before) => {
@@ -554,18 +481,15 @@ watch(
   },
 )
 
-/** The file marked, when this list is the one that scrolls to it. */
 const toShow = computed(() => {
   const r = panelState.revealed
   if (r === null) return null
   const mine = r.scrollIn === undefined ? pane.id === MAIN && !pinned.value : r.scrollIn === pane.id
   return mine ? r : null
 })
-// It comes into view once its row is there; not again as rows come above it.
 const revealedAt = computed(() =>
   revealedKey.value === null ? -1 : rows.value.findIndex((r) => r.key === revealedKey.value),
 )
-/** Asked for while the tree was hidden: done once it shows. */
 let revealOwed = false
 function showRevealed() {
   revealOwed = false
@@ -576,12 +500,10 @@ function showRevealed() {
     return
   }
   bringIntoView(revealedAt.value)
-  // Done: drawn anew, a list that keeps its scroll goes back to it, not to the file once more.
   if (r.scrollIn === undefined) return
   if (pane.id === MAIN) r.scrollIn = undefined
   else if (keepsScroll(pane)) r.scrollIn = null
 }
-// Once drawn: a real browser scrolls only as far as the rows there reach.
 watch([toShow, () => revealedAt.value >= 0], showRevealed, { flush: 'post' })
 onMounted(showRevealed)
 
@@ -598,7 +520,6 @@ const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 12}px` })
 const canChange = computed(() => !stale && filesManage(machine) === 'ok')
 const draggable = computed(() => canChange.value && rowsDraggable())
 
-/** The rows an action on `row` is for: every one selected when it is, else itself. */
 function targetRows(row: EntryRow): EntryRow[] {
   const chosen = selectedRows(machine, pane.id)
   return chosen.some((r) => r.key === row.key) ? chosen : [row]
@@ -609,13 +530,8 @@ function onDragStart(row: EntryRow, e: DragEvent) {
   startRowDrag(targetRows(row), e, machine)
 }
 
-/** The key of the folder a drop would go in, for its look; the root's key for the root. */
 const dropKey = ref<string | null>(null)
 
-/**
- * The folder something dragged over `e`'s target would go in: the folder row it is over, the
- * folder a file row is in, the root anywhere else in the tree.
- */
 function dropFolderOf(e: DragEvent): { path: string; row: EntryRow | null } | null {
   const loc = pane.location
   if (!loc || loc.machine !== machine) return null
@@ -674,16 +590,12 @@ function onDrop(e: DragEvent) {
   at.handler.drop(at.into, e)
 }
 
-// The row with the focus taken away (deleted): the focus goes on the row now in its place.
 watch(rows, () => refocus(), { flush: 'post' })
 
-// The field comes into view as it opens.
 watch(editAt, (i) => {
   if (i >= 0) bringIntoView(i)
 })
 
-// The focus goes where the edit said, once that row is there: the new folder, the item renamed,
-// or the row the field was opened from.
 watch(
   () => [treeEdit.focus, rows.value] as const,
   () => {
@@ -703,7 +615,6 @@ const rowEl = (key: string) =>
     (el) => rows.value[Number(el.dataset.index)]?.key === key,
   ) ?? null
 
-/** Opens the menu of `row`: at `point`, or below its "⋯" button. */
 function openMenu(row: EntryRow, point?: { x: number; y: number }) {
   if (stale) return
   const el = rowEl(row.key)
@@ -719,13 +630,11 @@ function toggleMenu(row: EntryRow) {
 }
 
 function onContextMenu(row: EntryRow, e: MouseEvent) {
-  // A name being typed keeps the browser's own menu (paste, copy).
   if (stale || renaming(row)) return
   e.preventDefault()
   openMenu(row, { x: e.clientX, y: e.clientY })
 }
 
-/** The menu closed: the focus goes back to its row when asked. */
 function onMenuClosed(refocus: boolean) {
   if (!refocus) return
   const at = rows.value.findIndex((r) => r.key === focusKey.value)
@@ -760,8 +669,6 @@ const rootDrop = computed(() => {
     @focusin="focused = true"
     @focusout="onFocusOut"
   >
-    <!-- Inside the tree's element, so the tree stays one element (the panel shows and hides it
-    as one). It opens only from a row, so only while the tree shows. -->
     <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
     <div class="relative" :style="{ height: `${rows.length * ROW_HEIGHT}px` }">
       <template v-for="{ row, i } in drawn" :key="row.key">

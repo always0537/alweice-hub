@@ -3,9 +3,6 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
-// A file edited in its tab in a real browser against a real core (PRD-40): the editor's own style
-// sheets get past the CSP, what is typed gets to the disk, and what could not be saved outlives
-// loading the page again (IndexedDB).
 const FILE = join(work, 'file-edit-e2e.js')
 
 test.afterEach(() => {
@@ -43,7 +40,6 @@ test('the editor has its style, and what is typed is saved to the disk', async (
   await expect(content).toHaveCSS('font-family', /mono/i)
   const colorOf = (selector: string) =>
     content.locator(selector).first().evaluate((el) => getComputedStyle(el).color)
-  // The language comes a little after the text.
   await expect(content.locator('.cm-line').first().locator('span').first()).toHaveText('const')
   expect(await colorOf('.cm-line span')).not.toBe(await colorOf('.cm-line:nth-child(2)'))
 

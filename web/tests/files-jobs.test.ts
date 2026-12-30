@@ -1,5 +1,3 @@
-// The paste jobs of each machine (PRD-38 I13): the list read once, kept up by `files.job`
-// events, read again after missed events, and the calls that change a job.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { effectScope } from 'vue'

@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// A name typed in a row of the tree (PRD-38 C6a): it opens focused, with the name selected (a
-// file's without its extension). Enter sends what is typed, even nothing (the core says why that
-// is no name); Escape cancels. Leaving it cancels nothing: the reason shown beside it may be what
-// the user went to read. Not RenameField: that one cancels on blur and cuts conversation names.
 import { onMounted, useTemplateRef } from 'vue'
 
 const { value, dir, error, busy } = defineProps<{

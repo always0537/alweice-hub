@@ -1,11 +1,7 @@
-// Asking about name conflicts (PRD-38), one at a time in one dialog (`ConflictDialog.vue`) for
-// pastes, uploads and restores alike. One question set is asked at a time; another asked
-// meanwhile waits for it.
 import { markRaw, reactive } from 'vue'
 import type { Answer, Answers } from './manage'
 
 export interface ConflictQuestion {
-  /** What the answer is kept under: the caller's key for this conflict. */
   key: string
   name: string
   existing: 'file' | 'dir'
@@ -21,11 +17,8 @@ interface Asking {
 }
 
 export const conflictState = reactive({
-  /** The set being asked; `null` while the dialog is closed. */
   current: null as Asking | null,
-  /** Which of its questions is shown. */
   index: 0,
-  /** Whether the next answer goes for every question left too. */
   applyAll: false,
 })
 
@@ -45,10 +38,6 @@ function finish(a: Asking, result: Answers | null) {
   a.resolve(result)
 }
 
-/**
- * Asks about each of `questions` in turn; the answer of each by its `key`, or `null` when the
- * dialog was closed (all of it is called off then). `signal` aborting closes it with `null` too.
- */
 export function askConflicts(
   questions: ConflictQuestion[],
   opts: { signal?: AbortSignal } = {},
@@ -57,7 +46,7 @@ export function askConflicts(
   if (signal?.aborted) return Promise.resolve(null)
   if (questions.length === 0) return Promise.resolve({})
   return new Promise((resolve) => {
-    // Raw: `conflictState.current` must give back this very object to be told apart.
+    // Raw: read back from the reactive state, it would be a proxy and not this very object.
     const a: Asking = markRaw({
       questions,
       answers: {},
@@ -71,19 +60,16 @@ export function askConflicts(
   })
 }
 
-/** The question shown; `null` while none is. */
 export function currentQuestion(): ConflictQuestion | null {
   const a = conflictState.current
   return a?.questions[conflictState.index] ?? null
 }
 
-/** How many questions come after the one shown. */
 export function questionsLeft(): number {
   const a = conflictState.current
   return a ? a.questions.length - conflictState.index - 1 : 0
 }
 
-/** Answers the question shown (and every one left, when `applyAll` is on). */
 export function answerConflict(answer: Answer): void {
   const a = conflictState.current
   if (!a) return
@@ -93,13 +79,11 @@ export function answerConflict(answer: Answer): void {
   else conflictState.index = last
 }
 
-/** Closes the dialog: the set shown is called off. */
 export function closeConflicts(): void {
   const a = conflictState.current
   if (a) finish(a, null)
 }
 
-/** Calls off every set, shown or waiting; for tests. */
 export function resetConflicts(): void {
   for (const a of [...waiting]) finish(a, null)
   closeConflicts()

@@ -1,5 +1,3 @@
-// The lock screen's Unlock with fingerprint (PRD-27, I8): App fills LockScreen's `passkey` slot.
-// The browser's passkeys are tests/credentials.ts' stand-in.
 import { describe, expect, it } from 'vitest'
 import { API_VERSION, type DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
@@ -21,7 +19,6 @@ useFakeCredentials()
 const WITH_PASSKEY = { ...DEVICE, passkey: true }
 const OPTIONS = { status: 200, body: { publicKey: UNLOCK_OPTIONS } }
 
-/** The page opened on a locked device described by `device`; unlocked on the next read. */
 async function openLocked(device: Partial<DeviceInfo> = {}) {
   const on = { ...WITH_PASSKEY, ...device }
   answer(
@@ -49,7 +46,6 @@ describe('unlocking with the fingerprint', () => {
     expect(unlockButton().classes()).toContain('bg-accent')
     expect(wrapper.find('[data-test=lock-use-password]').exists()).toBe(true)
     expect(wrapper.find('[data-test=lock-password]').exists()).toBe(false)
-    // Nothing asked before it is pressed.
     expect(credentials.get).not.toHaveBeenCalled()
   })
 
@@ -94,7 +90,6 @@ describe('unlocking with the fingerprint', () => {
     expect(shown()).toBe(texts.passkeyCheckFailed)
     expect(sent('/api/unlock/passkey')).toHaveLength(0)
     expect(lockState.locked).toBe(true)
-    // It can be pressed again, or the password used instead.
     expect(unlockButton().attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[data-test=lock-use-password]').exists()).toBe(true)
   })
@@ -116,7 +111,6 @@ describe('unlocking with the fingerprint', () => {
       expect(shown()).toBe(failure.body.error.message)
       expect(lockState.locked).toBe(true)
     }
-    // Not counted as a wrong password, and still signed in.
     expect(session.signedIn).toBe(true)
   })
 
@@ -124,13 +118,11 @@ describe('unlocking with the fingerprint', () => {
     answer('POST /api/unlock/passkey/options', 'network-error')
     await openLocked()
     await press()
-    // Nothing said here; the app's own "Can't reach" page is not shown either.
     expect(shown()).toBe('')
     expect(session.phase).toBe('ready')
     expect(wrapper.find('[data-test=lock-screen]').exists()).toBe(true)
     expect(unlockButton().attributes('disabled')).toBeUndefined()
 
-    // The answer lost on the way: the same.
     answer('POST /api/unlock/passkey/options', OPTIONS)
     answer('POST /api/unlock/passkey', { status: 503 })
     await press()

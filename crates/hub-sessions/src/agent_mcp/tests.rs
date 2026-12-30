@@ -8,13 +8,10 @@ use super::*;
 use hub_base::testing::asker;
 use hub_base::tool::{Approved, Called, Decision};
 
-/// A tool for the tests: what `prepare` and `call` answer is set, and what they got is kept.
 struct FakeTool {
     name: &'static str,
     auto_allow: bool,
-    /// Gives a part of the guide.
     has_guide: bool,
-    /// `Err` makes `prepare` fail with that reason.
     prepare: Result<PathBuf, String>,
     outcome: Mutex<ToolOutcome>,
     prepared: Mutex<Vec<ToolContext>>,
@@ -166,7 +163,6 @@ fn prepare_launch_gives_a_ticket() {
         assert_eq!(ticket.auto_allow, expected_allow);
         assert!(m.active_sessions().contains("S1"));
         assert_eq!(*fake.prepared.lock().unwrap(), vec![ctx(&s, "S1")]);
-        // The key never shows in the ticket's Debug.
         assert!(!format!("{ticket:?}").contains(&ticket.key));
     }
 }
@@ -251,7 +247,6 @@ fn a_tool_without_a_guide_part_is_mounted_without_one() {
         format!("{GUIDE_HEADER}\n\n{}\n", FakeTool::guide("fake_tool"))
     );
 
-    // Only tools without a part: the guide is the header alone, and still given.
     let s = setup();
     let mut quiet = FakeTool::new("quiet_tool");
     quiet.has_guide = false;
@@ -269,7 +264,6 @@ fn a_tool_without_a_guide_part_is_mounted_without_one() {
 fn a_guide_that_cannot_be_written_mounts_nothing() {
     let s = setup();
     let m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
-    // After `new`, which deletes `agent-guides`: a file where the folder should be.
     std::fs::write(s.data.join("agent-guides"), "in the way").unwrap();
     let before = log_text(&s.log).lines().count();
     let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
@@ -364,7 +358,6 @@ fn tools_are_listed_and_called() {
         json!({"content": [{"type": "text", "text": "bad"}], "isError": true})
     );
 
-    // No arguments: the tool gets an empty object.
     let (_, _) = block_on(m.answer(key, &request("tools/call", json!({"name": "fake_tool"}))));
     assert_eq!(fake.calls.lock().unwrap().last().unwrap().1, json!({}));
 
@@ -378,7 +371,6 @@ fn tools_are_listed_and_called() {
         );
     }
 
-    // A new launch of S1 replaces the key; dropping the first ticket leaves the second working.
     let ping = request("ping", json!({}));
     let second = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
     assert_eq!(block_on(m.answer(key, &ping)).0, 401);
@@ -387,7 +379,6 @@ fn tools_are_listed_and_called() {
     assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
 }
 
-/// Gives two tools; each call is answered with what is set, and kept.
 struct FakeSource {
     answer: Mutex<ToolOutcome>,
     calls: Mutex<Vec<(String, String, Value)>>,
@@ -441,7 +432,6 @@ impl ToolSource for FakeSource {
     }
 }
 
-/// An endpoint with `tools` and those of a [`FakeSource`].
 fn with_source(s: &Setup, tools: Vec<Arc<dyn AgentTool>>) -> (AgentMcp, Arc<FakeSource>) {
     let source = Arc::new(FakeSource {
         answer: Mutex::new(ToolOutcome::Ok("done".to_string())),
@@ -529,7 +519,6 @@ fn the_tools_of_a_source_need_no_other() {
     assert!(ticket.guide_file.is_file());
     drop(ticket);
 
-    // A guide that cannot be written leaves them out too.
     std::fs::remove_dir_all(s.data.join(GUIDES_DIR)).unwrap();
     std::fs::write(s.data.join(GUIDES_DIR), "in the way").unwrap();
     let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));

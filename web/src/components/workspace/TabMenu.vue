@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// The menu of a tab (PRD-42 decision 14), asked for on any tab bar with a right click or the keyboard
-// (`tabMenu`): moves the tab to a new window, and from a detached window to the main one.
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { texts } from '../../texts'
 import { detached, me } from '../../windows/me'
@@ -20,7 +18,6 @@ const items = computed(() => [
     : []),
 ])
 
-/** The button of the tab. */
 const anchor = shallowRef<HTMLElement | null>(null)
 const panelEl = useTemplateRef<HTMLElement>('panel')
 const buttons = () => [...(panelEl.value?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? [])]
@@ -55,12 +52,10 @@ watch(
   },
   { flush: 'post' },
 )
-// Its tab went by itself: the conversation was deleted, say.
 watch(tabs, (now) => {
   if (!now.some((t) => tabKey(t) === tabMenu.value?.key)) hide(false)
 })
 
-// A press on the tab itself closes it, too: it goes to the tab.
 function onPress(e: PointerEvent) {
   if (!panelEl.value?.contains(e.target as Node)) hide(false)
 }

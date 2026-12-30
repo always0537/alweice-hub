@@ -1,5 +1,3 @@
-// A tab taken out of the window as data and put in again (PRD-42), in the whole app: what it shows
-// is there again. The other window is this one, after the data went through JSON.
 import { undo, undoDepth } from '@codemirror/commands'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../src/api'
@@ -62,7 +60,6 @@ const session = (id: string): Tab => ({ kind: 'session', machine: 'local', id })
 const file = (path: string): Tab => ({ kind: 'file', machine: 'local', path })
 const keyOf = (id: string) => tabKey(id.startsWith('/') ? file(id) : session(id))
 const nameOf = (t: Tab | null) => (t === null ? null : t.kind === 'session' ? t.id : t.path)
-/** Each part's tabs, its current one marked, the current part in brackets. */
 const shown = () =>
   parts.value.map((p) => {
     const names = p.tabs.map((t) => (t === p.active ? `${nameOf(t)}*` : nameOf(t))).join(' ')
@@ -85,7 +82,6 @@ const tool = (n: number) => ({
 })
 const ITEMS = [{ type: 'user', text: 'one' }, tool(1), tool(2), { type: 'assistant', text: 'ok' }]
 
-/** S1 to S4 on the list; what each holds is read, unless it is in `unread`. */
 async function start(ids: string[], unread: string[] = []) {
   const sessions: Session[] = ['S1', 'S2', 'S3', 'S4'].map((id) => sessionOf(id, { state: 'running' }))
   answer('GET /api/auth/state', state(true, true))
@@ -115,11 +111,9 @@ async function start(ids: string[], unread: string[] = []) {
   }
 }
 
-/** Packs the tab; it goes to the other window, and what that window gets is given. */
 async function sent(id: string): Promise<TabPack> {
   const packed = (await packTab(keyOf(id)))!
   const { pack } = packed
-  // It can be sent as it is, in either way.
   expect(JSON.parse(JSON.stringify(pack))).toEqual(pack)
   expect(structuredClone(pack)).toEqual(pack)
   packed.forget()
@@ -128,7 +122,6 @@ async function sent(id: string): Promise<TabPack> {
 }
 
 describe('a conversation', () => {
-  /** jsdom has no layout: the reader is `top` px down, and every turn starts 40 px above that. */
   async function scrolledUp() {
     const el = element('scroller')
     Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true })
@@ -202,7 +195,6 @@ describe('a file', () => {
     await arrive()
     const view = viewOf(wrapper)
     view.dispatch({ changes: { from: 0, insert: 'new ' }, userEvent: 'input.type' })
-    // The line in the address was gone to; the reader went on from there.
     view.scrollDOM.scrollTop = 1000
     fileTabEntry('local', TXT).encoding = 'big5'
     const pack = await sent(TXT)
@@ -222,7 +214,6 @@ describe('a file', () => {
     expect(fileTabEntry('local', TXT)).toMatchObject({ scroll, lineShown, encoding })
     await arrive()
     const again = viewOf(wrapper)
-    // Only back to its place: going to the line of the address would mark that line, too.
     const effects = scrolled.mock.calls.flatMap(([spec]) => (spec as { effects?: unknown }).effects ?? [])
     expect(effects).toHaveLength(1)
     expect(again.state.doc.line(1).text).toBe('new line 1')
@@ -349,7 +340,6 @@ describe('packing', () => {
 })
 
 describe('put back', () => {
-  /** `S1 S2*` on the left, S3 alone on the right, which is the current part. */
   async function split() {
     await start(['S1', 'S2', 'S3'])
     moveTab(keyOf('S3'), { part: currentPart.value, side: 'right' })
@@ -428,7 +418,6 @@ describe('renamed while it is out, then put back', () => {
       if (from === '/w') other.move('/v/b.txt')
       await retargetFiles('local', from, to)
       await arrive()
-      // Whether another window has the files is asked for 200 ms.
       await wait(500)
       packed.keep()
       await arrive()
@@ -479,7 +468,6 @@ describe('where it goes', () => {
 })
 
 describe('what cannot be read', () => {
-  /** What `TXT` with an unsaved `new ` in front was packed as, `change`d on its way. */
   async function changed(change: (pack: any) => void): Promise<TabPack> {
     fakeFile(TXT, 'ab').failSaves('DISK_FULL', 507)
     await start(['S1', TXT])

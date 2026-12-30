@@ -1,8 +1,3 @@
-//! Each connected machine's session list, kept in `machines.sessions_cache` so the forwarding
-//! can answer `GET api/sessions` while the machine is offline (DESIGN-33 I4). It is read when
-//! the machine connects and again after the remote's list changes; a burst of changes is one
-//! read at most every [`EVERY`].
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -21,14 +16,10 @@ use super::{MachineId, Machines, Route};
 #[cfg(test)]
 mod tests;
 
-/// At most one read of a machine's list in this time.
 pub const EVERY: Duration = Duration::from_secs(2);
 
-/// How long one read may take.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Whether a remote event of `kind` changes its session list. The streamed ones (`session.text`
-/// and the like) do not.
 pub(crate) fn changes_the_list(kind: &str) -> bool {
     matches!(
         kind,
@@ -36,8 +27,6 @@ pub(crate) fn changes_the_list(kind: &str) -> bool {
     )
 }
 
-/// Runs `read` once per [`Coalesced::poke`], but never again within `every` of the last start:
-/// the pokes meanwhile become one more read once that time is up. Ends with the value.
 pub(crate) struct Coalesced {
     wake: Arc<Notify>,
     task: JoinHandle<()>,
@@ -72,7 +61,6 @@ impl Drop for Coalesced {
     }
 }
 
-/// Whose each session of a machine's list is.
 #[derive(Deserialize)]
 struct Owners {
     sessions: Vec<Owned>,
@@ -84,7 +72,6 @@ struct Owned {
     owner: Option<String>,
 }
 
-/// A session of a machine's list, as far as `list_sessions` needs it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KnownSession {
@@ -93,7 +80,6 @@ pub(crate) struct KnownSession {
     pub(crate) agent_name: String,
     pub(crate) cwd: String,
     pub(crate) updated_at: i64,
-    /// `None` once it ended.
     pub(crate) owner: Option<String>,
 }
 
@@ -103,7 +89,6 @@ struct Known {
 }
 
 impl Machines {
-    /// The machine's `GET /api/sessions` as last read; `None` before the first read.
     pub(crate) async fn session_cache(&self, id: &MachineId) -> Option<String> {
         let row_id = id.clone();
         let read = self
@@ -127,7 +112,6 @@ impl Machines {
         })
     }
 
-    /// The sessions in [`Machines::session_cache`].
     pub(crate) async fn known_sessions(&self, id: &MachineId) -> Vec<KnownSession> {
         let list = self.session_cache(id).await;
         list.and_then(|list| serde_json::from_str::<Known>(&list).ok())
@@ -135,9 +119,6 @@ impl Machines {
             .unwrap_or_default()
     }
 
-    /// Reads the machine's `GET /api/sessions`, stores the answer as it is, and forgets the
-    /// launches of the sessions that are not this Hub's any more by it. A machine that is
-    /// not up, or an answer that is not `200`, leaves both as they were.
     pub(crate) async fn read_session_list(&self, id: &MachineId) {
         let Route::Up { base, host, token } = self.route(id) else {
             return;

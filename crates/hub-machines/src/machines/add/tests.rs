@@ -32,7 +32,6 @@ fn only_the_systems_the_hub_is_built_for_are_supported() {
 
 #[test]
 fn another_system_or_shell_is_unsupported_os() {
-    // What detect_os answers for macOS: neither Linux nor Windows.
     let mac = SshError::Remote {
         code: 0,
         stdout_tail: "hub-detect %OS%\nDarwin arm64\n".into(),
@@ -172,7 +171,6 @@ fn a_hub_with_this_hubs_id_is_this_hub() {
     assert!(is_self(Some("01J"), Some("01J")));
     assert!(!is_self(Some("01J"), Some("01K")));
     assert!(!is_self(Some("01J"), None));
-    // An old remote reports no id: it cannot be told apart that way.
     assert!(!is_self(None, None));
     assert!(!is_self(None, Some("01J")));
 }
@@ -222,7 +220,6 @@ fn a_remote_core_out_of_reach_ends_the_hub_step_with_its_code() {
 #[test]
 fn only_a_hub_this_job_installed_is_removed_and_only_when_it_is_not_kept() {
     use Step::*;
-    // A hub that was there before: never.
     for step in [Connect, System, Hub, ConnectHub] {
         for cancelled in [false, true] {
             for adding in [false, true] {
@@ -230,17 +227,13 @@ fn only_a_hub_this_job_installed_is_removed_and_only_when_it_is_not_kept() {
             }
         }
     }
-    // Cancelled once the install began, adding or redeploying.
     for step in [Install, Hub, ConnectHub] {
         assert!(purges(true, step, true, true), "{step:?}");
         assert!(purges(true, step, true, false), "{step:?}");
     }
-    // A failed install keeps its log there.
     assert!(!purges(true, Install, false, true));
-    // Adding that fails after the install: no machine, so no hub left behind.
     assert!(purges(true, Hub, false, true));
     assert!(purges(true, ConnectHub, false, true));
-    // A redeploy that fails later keeps it: the machine is still on the list.
     assert!(!purges(true, Hub, false, false));
     assert!(!purges(true, ConnectHub, false, false));
 }

@@ -15,7 +15,6 @@ fn links(h: &Harness) -> DataLinks {
     DataLinks::new(h.machines.clone(), LOCAL_VERSION.to_string())
 }
 
-/// `m1` connected with a remote core of `api`.
 async fn connected_with_api(h: &mut Harness, api: u32) {
     let machines = h.machines.clone();
     let task = tokio::spawn(async move { machines.connect(&m1()).await });
@@ -25,14 +24,11 @@ async fn connected_with_api(h: &mut Harness, api: u32) {
     task.await.unwrap();
 }
 
-/// Waits until `m1`'s data link is gone from the table.
 async fn until_no_data_link(h: &Harness) {
     while h.machines.data_port(&m1()).is_some() {
         tokio::task::yield_now().await;
     }
 }
-
-// ---- why a machine gives no client ----
 
 #[tokio::test(start_paused = true)]
 async fn an_updating_machine_is_updating_though_its_route_is_up() {
@@ -89,8 +85,6 @@ async fn a_newer_remote_needs_this_machine_updated_to_its_version() {
     h.no_more_calls();
 }
 
-// ---- the data link ----
-
 #[tokio::test(start_paused = true)]
 async fn the_client_goes_through_the_open_data_link() {
     let mut h = harness_with_data_links(vec![row("m1", 1)]);
@@ -113,7 +107,6 @@ async fn a_data_link_that_ended_is_opened_again_by_the_next_client() {
         "{}",
         h.log_text()
     );
-    // Nothing opens it by itself.
     tokio::time::sleep(Duration::from_secs(3600)).await;
     h.no_more_calls();
 
@@ -179,7 +172,6 @@ async fn a_data_link_not_opened_when_connecting_is_opened_by_the_client() {
     let task = tokio::spawn(async move { links.client(&m1()).await });
     let mut data = h.data_forward(5300).await;
     assert_eq!(task.await.unwrap().unwrap().local_port(), 5300);
-    // It closes with the connection, as the one opened when connecting does.
     h.machines
         .disconnect(&m1(), crate::machines::Reason::Disconnected)
         .await;
@@ -215,7 +207,6 @@ async fn a_data_link_opened_for_an_old_connection_is_closed() {
         Call::Forward { reply, .. } => reply,
         other => panic!("expected the data link, got {other:?}"),
     };
-    // The machine connects again meanwhile.
     h.machines
         .disconnect(&m1(), crate::machines::Reason::Disconnected)
         .await;

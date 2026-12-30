@@ -1,14 +1,10 @@
 import { expect, type Page } from '@playwright/test'
 import { addAgent, addExisting, freshLog, removeAgents, signIn, test, writeScript } from './helpers'
 
-// A long conversation is drawn from its last part, more is drawn above as the reader scrolls up
-// without moving their place, and find reaches what is not drawn yet (PRD-14), against the core's
-// script driver (see helpers.ts). Each test leaves without its agent and with the script empty.
 const AGENT = 'e2e long'
 const S_LONG = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
 const later = Math.floor(Date.now() / 1000) + 3600
 const TURNS = 200
-/** Turns of a question and an answer; the first question and two more carry "needle". */
 const items = Array.from({ length: TURNS }, (_, n) => [
   {
     type: 'user',
@@ -42,7 +38,6 @@ async function find(page: Page, query: string) {
   await page.getByTestId('find-input').fill(query)
 }
 
-/** Signed in with the long conversation open, its end shown. */
 async function openLong(page: Page, name: string) {
   writeScript(script(freshLog(name)))
   await signedInWithAgent(page)
@@ -52,11 +47,9 @@ async function openLong(page: Page, name: string) {
 
 test('scrolling up draws more without moving the place', async ({ page }) => {
   await openLong(page, 'long-scroll')
-  // At the bottom, with only the last part drawn.
   await expect(page.getByTestId('jump-latest')).toHaveCount(0)
   expect(await turnsOf(page).count()).toBeLessThan(TURNS)
 
-  // One part drawn above: the block that was first stays where it was.
   const before = await turnsOf(page).count()
   const mark = await scrollerOf(page).evaluate((el) => {
     el.scrollTop = 10
@@ -69,7 +62,6 @@ test('scrolling up draws more without moving the place', async ({ page }) => {
     .evaluate((el) => el.getBoundingClientRect().top)
   expect(Math.abs(after - mark.top)).toBeLessThanOrEqual(2)
 
-  // All the way up: the first item shows.
   await expect
     .poll(
       async () => {
@@ -78,8 +70,7 @@ test('scrolling up draws more without moving the place', async ({ page }) => {
         })
         return turnsOf(page).count()
       },
-      // Each scroll to the top draws one more part, of as many turns as this machine draws in a few
-      // ms. By default the polls end up a second apart, and 15 of them may not reach the first turn.
+      // By default the polls end up a second apart: 15 of them may not reach the first turn.
       { timeout: 15_000, intervals: [100] },
     )
     .toBe(TURNS)
@@ -93,7 +84,6 @@ test('find reaches the top of a long conversation at once', async ({ page }) => 
   await page.keyboard.press('Control+F')
   await expect(barOf(page)).toBeVisible()
 
-  // The count is of the whole conversation from the start, and the first match is gone to.
   await find(page, 'needle')
   await expect(countOf(page)).toHaveText('1/3')
   await expect(contentOf(page).getByText('question 0 needle platypus', { exact: true })).toBeInViewport()

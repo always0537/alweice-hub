@@ -1,8 +1,4 @@
-//! The browser side of Web Push, for tests (unit tests, and `hub_core::push_testing` in
-//! `test-hooks` builds for the integration tests): a browser's push keys, and the RFC 8291
-//! decryption of what the core sends to them. ECDH comes from `p256` (ring cannot import a
-//! fixed private key); HMAC, HKDF and AES-GCM come from `ring`, as in the core. Release builds
-//! do not have this module or `p256` (ADR-25-1).
+//! ECDH comes from `p256`: ring cannot import a fixed private key.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,7 +9,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use super::crypto::{HEADER_FIXED_LEN, PUBLIC_KEY_LEN, derive};
 
-/// A browser's push keys, for tests: decrypts what the core sends it.
 pub struct TestBrowser {
     secret: SecretKey,
     auth: [u8; 16],
@@ -26,7 +21,6 @@ impl Default for TestBrowser {
 }
 
 impl TestBrowser {
-    /// A random P-256 key pair and 16 random bytes of authentication secret.
     pub fn new() -> TestBrowser {
         let rng = SystemRandom::new();
         let mut auth = [0; 16];
@@ -41,14 +35,11 @@ impl TestBrowser {
         }
     }
 
-    /// The browser with this private key (a P-256 scalar, big-endian) and authentication
-    /// secret; `None` when the bytes are not a valid scalar. For the RFC 8291 Appendix A keys.
     pub fn from_private(private: &[u8; 32], auth: [u8; 16]) -> Option<TestBrowser> {
         let secret = SecretKey::from_slice(private).ok()?;
         Some(TestBrowser { secret, auth })
     }
 
-    /// The public key, as an uncompressed point (`0x04`, x, y).
     pub fn p256dh(&self) -> [u8; 65] {
         let point = self.secret.public_key().to_sec1_point(false);
         let mut out = [0; 65];
@@ -56,23 +47,18 @@ impl TestBrowser {
         out
     }
 
-    /// The authentication secret.
     pub fn auth(&self) -> [u8; 16] {
         self.auth
     }
 
-    /// [`Self::p256dh`] as base64url without padding, as a browser's subscription gives it.
     pub fn p256dh_b64(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.p256dh())
     }
 
-    /// [`Self::auth`] as base64url without padding, as a browser's subscription gives it.
     pub fn auth_b64(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.auth)
     }
 
-    /// Decrypts an RFC 8291 aes128gcm body (one record) and returns the payload, without the
-    /// padding and the `0x02` delimiter. `Err` says which step failed.
     pub fn decrypt(&self, body: &[u8]) -> Result<Vec<u8>, String> {
         if body.len() < HEADER_FIXED_LEN {
             return Err(format!(

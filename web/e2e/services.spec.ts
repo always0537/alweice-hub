@@ -1,6 +1,5 @@
-// Signing in to a service (PRD-72) with a real browser: the Hub is at `localhost` and the service at
-// `127.0.0.1`, two sites, so the browser holds back the Hub's `Strict` cookie as it comes back.
-// What the page shows and asks for otherwise is in tests/services.test.ts.
+// The Hub is at `localhost` and the service at `127.0.0.1`: two sites, so the browser holds back
+// the Hub's `Strict` cookie as it comes back.
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { expect, type Page } from '@playwright/test'
@@ -39,7 +38,6 @@ const TOOLS = [
   })),
 ]
 
-/** The service: its MCP endpoint, its sign-in server and the page where the user allows the Hub. */
 function fakeService() {
   const codes = new Set<string>()
   const tokens = new Set<string>()
@@ -136,7 +134,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** Services, open on a screen 320 px wide, has every button on it and nothing to scroll sideways. */
 async function expectToFit(page: Page) {
   const content = page.getByTestId('settings-content')
   for (const box of [content, page.locator('html')]) {
@@ -159,9 +156,7 @@ test('sign in to a service, and out of it', async ({ page }) => {
   await fake.listen()
   try {
     await signIn(page)
-    // Asked once after signing in at an address where passkeys work.
     await page.getByRole('dialog').getByRole('button', { name: 'Not now' }).click()
-    // For a switch, and for a project to choose.
     await addAgent(page, '~/.claude-e2e', AGENT)
     writeScript({
       existing: [{ agentSessionId: ID, title: TITLE, updatedAt: 1765000000 }],

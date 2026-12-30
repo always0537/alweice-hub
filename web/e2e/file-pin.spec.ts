@@ -3,12 +3,8 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { coreUrl, expect, password, sidebarOf, signIn, test, work } from './helpers'
 
-// The main file list's top and its pin (PRD-43) in a real browser: what only layout shows. Each
-// test has a folder of its own under `work`, taken away after.
-
 const ROW = 28
 const SMALL = 50
-/** More than the core gives at once (2000). */
 const BIG = 2100
 
 let folder = ''
@@ -28,7 +24,6 @@ test.afterEach(() => {
 const treeOf = (page: Page) => page.getByTestId('tree')
 const scrollTopOf = (page: Page) => treeOf(page).evaluate((el) => el.scrollTop)
 
-/** Signed in, on a file's tab, the files panel open at the test's folder. */
 async function openFolder(page: Page) {
   await signIn(page)
   const res = await page.request.post('/api/files/link', {
@@ -43,7 +38,6 @@ async function openFolder(page: Page) {
   await expect(treeOf(page).getByText('f00', { exact: true })).toBeVisible()
 }
 
-/** What is wrong with the buttons at the top, and the machine list's width. */
 const topOf = (page: Page) =>
   page.getByTestId('panel-top').evaluate((top) => {
     const right = top.closest('[data-test=right-panel]')!.getBoundingClientRect().right
@@ -62,7 +56,6 @@ const topOf = (page: Page) =>
         const o = other.box
         const across = Math.min(box.right, o.right) - Math.max(box.left, o.left)
         const down = Math.min(box.bottom, o.bottom) - Math.max(box.top, o.top)
-        // Upload and its arrow are drawn as one button, sharing 1px.
         if (across > 1 && down > 1) {
           wrong.push(`${name} over ${other.name}`)
         }
@@ -96,11 +89,9 @@ test('the buttons at the top fit at every width, the tree staying where it is (V
     expect(Math.abs((await scrollTopOf(page)) - top)).toBeLessThanOrEqual(1)
     heights.push(await treeHeight())
   }
-  // As many lines at 280px as at 480px.
   expect(heights[1]).toBe(heights[0]!)
 })
 
-/** The name of the row drawn at the top edge of the tree. */
 const firstRowOf = (page: Page) =>
   treeOf(page).evaluate((el) => {
     const box = el.getBoundingClientRect()
@@ -116,13 +107,11 @@ test('a pinned list comes back scrolled as it was: unlocked, reopened, after the
   await openFolder(page)
   const heightOf = () => treeOf(page).evaluate((el) => el.scrollHeight)
   await treeOf(page).getByText('big', { exact: true }).click()
-  // `big`, its first 2000 files, "Loading…" and the files beside it; then all of them.
   await expect.poll(heightOf).toBe((1 + 2000 + 1 + SMALL) * ROW)
   await treeOf(page).evaluate((el, top) => (el.scrollTop = top), 2000 * ROW - 100)
   await expect.poll(heightOf).toBe((1 + BIG + SMALL) * ROW)
 
   await page.getByTestId('panel-pin').click()
-  // Into the files below `big`, a part of a row over the edge.
   const top = (1 + BIG + 10) * ROW + 9
   await treeOf(page).evaluate((el, to) => (el.scrollTop = to), top)
   const there = async () => {

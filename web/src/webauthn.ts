@@ -1,9 +1,5 @@
-// The browser's passkeys (WebAuthn, PRD-27): what the core sends goes into
-// `navigator.credentials.create` / `get`, and what they answer goes back to the core. The core
-// sends and takes the binary fields as base64url without padding; the browser wants bytes. Only
-// the fields used are read from what the browser answers (no `instanceof PublicKeyCredential`).
 // The browser's own window (a fingerprint, a face, a PIN) may put the page in the background on a
-// phone: both calls run in `withSystemDialog`, so that does not lock the page (decision 16).
+// phone: `withSystemDialog` keeps that from locking the page.
 import type {
   AssertionCredential,
   RegisterCredential,
@@ -13,14 +9,12 @@ import type {
 import { fromBase64url, toBase64url } from './base64url'
 import { withSystemDialog } from './lock'
 
-/** What `create` answers, as far as it is read here. */
 interface Created {
   id: string
   rawId: ArrayBuffer
   response: { clientDataJSON: ArrayBuffer; attestationObject: ArrayBuffer }
 }
 
-/** What `get` answers, as far as it is read here. */
 interface Asserted {
   id: string
   rawId: ArrayBuffer
@@ -32,16 +26,10 @@ interface Asserted {
   }
 }
 
-/** The browser answered nothing (it never should for these options). */
 function nothing(): Error {
   return new Error('the browser gave no credential')
 }
 
-/**
- * I7: makes a passkey with the options from `POST /api/passkey/register/options`; answers the
- * body for `POST /api/passkey/register`. Rejects when the browser's window is cancelled, times
- * out or fails.
- */
 export async function createCredential(
   publicKey: RegisterOptions,
 ): Promise<{ credential: RegisterCredential }> {
@@ -67,10 +55,6 @@ export async function createCredential(
   }
 }
 
-/**
- * I8: answers the challenge of `POST /api/unlock/passkey/options` with this device's passkey;
- * answers the body for `POST /api/unlock/passkey`. Rejects as `createCredential` does.
- */
 export async function getAssertion(
   publicKey: UnlockOptions,
 ): Promise<{ credential: AssertionCredential }> {

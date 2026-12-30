@@ -1,6 +1,3 @@
-// The device list (PRD-27), in Devices of Settings: listing, renaming and removing; and what This
-// device does with it: setting up fingerprint unlock, and notifications (PRD-25). The browser's passkeys are
-// tests/credentials.ts' stand-in; its notifications and push subscription are stand-ins below.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { API_VERSION, type Device, type DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
@@ -25,7 +22,6 @@ import {
   wrapper,
 } from './harness'
 
-// The service worker's registration: none (as in jsdom) unless a test gives the browser one.
 const fake = vi.hoisted(() => ({ reg: null as unknown }))
 vi.mock('../src/swBridge', () => ({ registration: () => Promise.resolve(fake.reg) }))
 
@@ -67,7 +63,6 @@ const OLD: Device = {
 
 const listOf = (...devices: Device[]) => ({ status: 200, body: { devices } })
 
-/** Signed in on `/` on `device` (the auth state's), Settings open at `section`. */
 async function openAt(section: SettingsSection, device: Partial<DeviceInfo> = {}) {
   answer('GET /api/auth/state', state(true, true, API_VERSION, { device: { ...DEVICE, ...device } }))
   await open('/')
@@ -99,7 +94,6 @@ describe('the device list', () => {
     expect([ui.dialog, ui.section]).toEqual(['settings', 'devices'])
     expect(title()).toBe('Settings')
     expect(wrapper.get('[data-test=settings-heading]').text()).toBe('Devices')
-    // This device, shown first, read it too.
     expect(callsTo('GET', '/api/devices')).toHaveLength(2)
     expect(rows()).toHaveLength(1)
   })
@@ -115,7 +109,6 @@ describe('the device list', () => {
     expect(wrapper.get('[data-test=devices-failed]').text()).toContain(
       "Couldn't load devices. Try again.",
     )
-    // Only the list says so: not the app's "Can't reach".
     expect(session.phase).toBe('ready')
     expect(dialog().exists()).toBe(true)
 
@@ -135,7 +128,6 @@ describe('the device list', () => {
   it('lists each device', async () => {
     answer('GET /api/devices', listOf(THIS, PHONE, OLD))
     await openDevices()
-    // In the order the core gives.
     expect(names()).toEqual(['Chrome on Windows', 'Safari on iPhone', 'Unknown device'])
     const [mine, phone, old] = rows()
     expect(mine!.find('[data-test=device-this]').text()).toBe('This device')
@@ -149,7 +141,6 @@ describe('the device list', () => {
     expect(field(old, 'device-last-used')).toBe('Last used: no record yet')
     expect(field(mine, 'device-passkey')).toBe('Fingerprint off')
     expect(field(phone, 'device-passkey')).toBe('Fingerprint on')
-    // A name is a button: clicking it renames.
     expect(mine!.get('[data-test=device-name]').element.tagName).toBe('BUTTON')
   })
 
@@ -168,10 +159,8 @@ describe('the device list', () => {
     expect(JSON.parse(patch[0]!.body!)).toEqual({ name: 'My laptop' })
     expect(wrapper.find('[data-test=device-rename-input]').exists()).toBe(false)
     expect(names()).toEqual(['Chrome on Windows', 'My laptop'])
-    // Not read again: the answer is the row.
     expect(callsTo('GET', '/api/devices')).toHaveLength(1)
 
-    // Escape: nothing sent.
     await rows()[0]!.get('[data-test=device-name]').trigger('click')
     await wrapper.get('[data-test=device-rename-input]').setValue('Other')
     await wrapper.get('[data-test=device-rename-input]').trigger('keydown', { key: 'Escape' })
@@ -180,7 +169,6 @@ describe('the device list', () => {
     expect(callsTo('PATCH', '/api/devices/D1')).toHaveLength(0)
     expect(dialog().exists()).toBe(true)
 
-    // Leaving the field saves it; a name the core refuses says why and stays in the field.
     answer(
       'PATCH /api/devices/D1',
       error(400, 'BAD_REQUEST', 'A device name must be 1 to 60 characters.'),
@@ -196,7 +184,6 @@ describe('the device list', () => {
       'A device name must be 1 to 60 characters.',
     )
     expect(wrapper.find('[data-test=device-rename-input]').exists()).toBe(true)
-    // Leaving again without a change does not send it again.
     await wrapper.get('[data-test=device-rename-input]').trigger('blur')
     await settle()
     expect(callsTo('PATCH', '/api/devices/D1')).toHaveLength(1)
@@ -205,7 +192,6 @@ describe('the device list', () => {
     await settle()
     expect(callsTo('PATCH', '/api/devices/D1')).toHaveLength(2)
     expect(names()).toEqual(['Desk', 'My laptop'])
-    // This device's new name is the lock screen's at once.
     expect(lockState.device?.name).toBe('Desk')
   })
 
@@ -217,7 +203,6 @@ describe('the device list', () => {
     const input = () => wrapper.find('[data-test=device-rename-input]')
     const editingRow = () => rows().findIndex((r) => r.find('[data-test=device-rename-input]').exists())
 
-    // Leaving row 1's field for row 2's name: row 1's save decides first.
     await rows()[0]!.get('[data-test=device-name]').trigger('click')
     await input().setValue('')
     await input().trigger('blur')
@@ -231,7 +216,6 @@ describe('the device list', () => {
       'A device name must be 1 to 60 characters.',
     )
 
-    // A save that works closes its own row's edit; the other row is then free to edit.
     const saved = later()
     answer('PATCH /api/devices/D1', saved.reply)
     await input().setValue('Desk')
@@ -244,7 +228,6 @@ describe('the device list', () => {
     await rows()[1]!.get('[data-test=device-name]').trigger('click')
     expect(editingRow()).toBe(1)
 
-    // A save whose row left edit meanwhile (Remove pressed) only tells, in the notice.
     const late = later()
     answer('PATCH /api/devices/D2', late.reply)
     await input().setValue('')
@@ -269,7 +252,6 @@ describe('the device list', () => {
     expect(callsTo('GET', '/api/devices')).toHaveLength(2)
     expect(names()).toEqual(['Chrome on Windows'])
 
-    // Any other failure says the same.
     answer('PATCH /api/devices/D1', 'network-error')
     await rows()[0]!.get('[data-test=device-name]').trigger('click')
     await wrapper.get('[data-test=device-rename-input]').setValue('Desk')
@@ -332,7 +314,6 @@ describe('the device list', () => {
     expect(notice().text()).toBe('Couldn\'t remove "Safari on iPhone". Try again.')
     expect(session.phase).toBe('ready')
     expect(names()).toEqual(['Chrome on Windows', 'Safari on iPhone'])
-    // It can be removed again.
     await rows()[1]!.get('[data-test=device-remove]').trigger('click')
     expect(wrapper.get('[data-test=device-confirm-remove]').attributes('disabled')).toBeUndefined()
   })
@@ -369,7 +350,6 @@ describe('fingerprint unlock in This device', () => {
       OPTIONS,
     )
     answer('POST /api/passkey/register', { status: 204 })
-    // Within the minute after signing in too: this asks for the password all the same.
     await openThisDevice({ passkeySetupFree: true })
     expect(wrapper.get('[data-test=this-device-fingerprint] h4').text()).toBe('Fingerprint unlock')
     expect(setUp().text()).toBe('Set up fingerprint')
@@ -386,7 +366,6 @@ describe('fingerprint unlock in This device', () => {
     expect(document.activeElement).toBe(input.element)
     expect(wrapper.get('label[for=device-passkey-password]').text()).toBe('Password')
 
-    // A wrong password: the core's words, the field emptied, nothing set up.
     await input.setValue('not it')
     await wrapper.get('[data-test=device-passkey-form]').trigger('submit')
     await settle()
@@ -405,7 +384,6 @@ describe('fingerprint unlock in This device', () => {
     expect(JSON.parse(callsTo('POST', '/api/passkey/register')[0]!.body!)).toEqual({
       credential: CREATED_JSON,
     })
-    // The auth state and the list read again.
     const order = calls.map((c) => `${c.method} ${c.path}`)
     const saved = order.indexOf('POST /api/passkey/register')
     expect(order.lastIndexOf('GET /api/auth/state')).toBeGreaterThan(saved)
@@ -468,7 +446,6 @@ describe('fingerprint unlock in This device', () => {
 
 describe('notifications', () => {
   type Sub = { endpoint: string; toJSON(): object; unsubscribe: ReturnType<typeof vi.fn> }
-  /** The browser's stand-in: its permission, its subscription and the question's answer. */
   const browser = {
     permission: 'default' as NotificationPermission,
     answer: 'granted' as NotificationPermission | Promise<NotificationPermission>,
@@ -488,7 +465,6 @@ describe('notifications', () => {
     return sub
   }
 
-  /** A browser at an HTTPS address that can have notifications; `over` changes its state. */
   function canNotify(over: Partial<Omit<typeof browser, 'requestPermission'>> = {}) {
     browser.permission = 'default'
     browser.answer = 'granted'
@@ -520,7 +496,6 @@ describe('notifications', () => {
 
   const mine = () => wrapper.get('[data-test=this-device-notifications]')
   const stateOf = (row = rows()[0]!) => row.get('[data-test=device-notifications]').text()
-  /** What this device's row in Devices says; This device is shown again after. */
   async function stateInDevices() {
     await go('devices')
     const text = stateOf()
@@ -542,14 +517,11 @@ describe('notifications', () => {
     const [, phone, off, old] = rows()
     expect(stateOf(phone)).toBe('Notifications on')
     expect(stateOf(off)).toBe('Notifications off')
-    // An older core says nothing: off.
     expect(stateOf(old)).toBe('Notifications off')
-    // After Fingerprint on/off, in the same line.
     const line = phone!.get('[data-test=device-passkey]').element.parentElement!
     expect(line.textContent!.replace(/\s+/g, ' ').trim()).toBe(
       'Locked·Last used 5m ago·Fingerprint on·Notifications on',
     )
-    // Neither a switch nor the setup, on this device's row either: those are in This device.
     for (const control of ['device-notifications-area', 'device-set-up', 'device-passkey-why']) {
       expect(wrapper.find(`[data-test=${control}]`).exists()).toBe(false)
     }
@@ -633,7 +605,7 @@ describe('notifications', () => {
       wrapper.unmount()
       delete (navigator as unknown as Record<string, unknown>).userAgent
     }
-    // jsdom itself is not a secure context: that is what every other test of the list shows.
+    // jsdom is not a secure context.
     expect(calls.filter((c) => c.path.startsWith('/api/push/'))).toEqual([])
   })
 
@@ -675,7 +647,6 @@ describe('notifications', () => {
     )
     expect(failure().attributes('role')).toBe('alert')
     expect(turnOnButton().attributes('disabled')).toBeUndefined()
-    // The list is not read again after a failure.
     expect(callsTo('GET', '/api/devices')).toHaveLength(1)
     await turnOnButton().trigger('click')
     await settle()
@@ -696,7 +667,6 @@ describe('notifications', () => {
   })
 
   it('refreshes with what the core says', async () => {
-    // The browser has a subscription; whether it is on is the core's word.
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
     await openThisDevice()
@@ -709,7 +679,6 @@ describe('notifications', () => {
     expect(await stateInDevices()).toBe('Notifications off')
     wrapper.unmount()
 
-    // An older core: off.
     canNotify({ permission: 'granted', sub: subscription() })
     answer('GET /api/devices', listOf(THIS))
     await openThisDevice()
@@ -745,7 +714,6 @@ describe('notifications', () => {
     await turnOnButton().trigger('click')
     await settle()
     expect(notificationState.error).not.toBeNull()
-    // Locked, then signed out from the lock screen.
     lockState.locked = true
     await settle()
     session.signedIn = false

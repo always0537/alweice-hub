@@ -1,6 +1,3 @@
-// The two sides of the workspace (PRD-37), the sidebar and the files panel, with what keeps them
-// and fits them to the window. Only a main window has them: a detached one is its tabs, and what
-// is kept of the sides (widths, open or not, where the lists are) is not its to write.
 import { computed, onScopeDispose, reactive, watch } from 'vue'
 import type { Router } from 'vue-router'
 import { paneWidths, severalPanes } from '../files/extraPanes'
@@ -22,13 +19,11 @@ import {
 import { minSize } from './parts'
 import { layout } from './tabs'
 
-/** The least width the main area is to keep: split, what its parts need side by side. */
 export function mainMinWidth(): number {
   const { root } = layout.value
   return root.kind === 'part' ? MAIN_MIN_WIDTH : minSize(root).width
 }
 
-/** Lasts as long as the scope it is called in; `startTabs` was called before. */
 export function startSides(router: Router) {
   const { width, collapsed } = useSidebarLayout()
 
@@ -45,7 +40,6 @@ export function startSides(router: Router) {
     { immediate: true },
   )
 
-  /** The columns on a wide screen: the sidebar and the files panel where open, the main area. */
   const columns = computed(() =>
     [
       collapsed.value ? null : `${width.value}px`,
@@ -56,10 +50,6 @@ export function startSides(router: Router) {
       .join(' '),
   )
 
-  /**
-   * Keeps the main area wide enough (`fitLayout`): `changed` is the side just opened or widened,
-   * `null` for the window resized, the page loaded or the parts needing more.
-   */
   function fit(changed: 'left' | 'right' | null) {
     const w = window.innerWidth
     const mainMin = mainMinWidth()
@@ -98,7 +88,6 @@ export function startSides(router: Router) {
   onScopeDispose(() => window.removeEventListener('resize', onResize))
 
   startFilePanel()
-  // After the lists kept are back: the page loaded is fitted on mount.
   watch(severalPanes, (several) => {
     if (several) fit('right')
     else apply(fitLastList(window.innerWidth, sidebarSide(), { ...rightPanel }, mainMinWidth()))

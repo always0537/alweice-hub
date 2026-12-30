@@ -15,16 +15,12 @@ import {
   writeScript,
 } from './helpers'
 
-// Two windows on one session, each with its own sign-in: what one does shows in the other
-// within 2 seconds (O4), through the core's events. Against the script driver (see helpers.ts).
 const AGENT = 'e2e sync'
 const soon = expect.configure({ timeout: 2000 })
 
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
 const delay = (delayMs: number) => ({ delayMs })
 const done = { type: 'turn_ended', data: { reason: 'done' } }
-// `allow`/`deny` are the option ids: the `answers` rule `match: 'allow'` looks for them in the
-// answer. Pass other ids for a request whose answer must not start another request.
 const permission = (requestId: string, title: string, allow = 'allow', deny = 'deny') => ({
   type: 'request',
   data: {
@@ -74,16 +70,9 @@ const live = {
     { match: 'slow', steps: [text('m3', 'Slowly…'), delay(60_000), done] },
     { steps: [text('m4', 'OK.'), done] },
   ],
-  // A message sent in a turn stays queued: sent at the very start of `slow`, it would else be read
-  // at once.
   addPrompts: [{ read: 'never' }],
-  // Long enough for both windows to show Sending…, and under the 2 seconds after which the core
-  // forces it.
   sendNow: { delayMs: 1500 },
   answers: [
-    // Only an answer to r1 asks again. When A and B answer r2 at once, the first answer closes
-    // r2 and the second must find nothing open; if allowing r2 asked again (as `r2`, the same
-    // id), the second answer would be taken too, and three answered requests would show.
     { match: 'allow', steps: [permission('r2', 'Second request', 'yes', 'no')] },
     { steps: [done] },
   ],
@@ -97,7 +86,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** Two signed-in windows on one new session (started by the first, opened by the second). */
 async function twoWindows(browser: import('@playwright/test').Browser, name: string) {
   writeScript({ log: freshLog(name), live })
   const pages: Page[] = []
@@ -115,7 +103,6 @@ async function twoWindows(browser: import('@playwright/test').Browser, name: str
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByTestId('start-conversation').click()
   await expect(a).toHaveURL(/\/sessions\/[^/]+$/)
-  // New conversation asks for no first message: it is written in the conversation.
   await say(a, 'Hello')
   await expect(a.locator('[data-item=assistant]')).toHaveText(['OK.'])
   await b.goto(a.url())
@@ -133,16 +120,12 @@ test('what is said shows in both windows', async ({ browser }) => {
   await say(a, 'Use a tool')
   for (const p of [a, b]) {
     await soon(p.locator('[data-item=user]').last()).toHaveText('Use a tool')
-    // The answer while it is written, and the tool card.
     await soon(p.locator('[data-item=assistant]').nth(1)).toHaveText('Thinking')
   }
   for (const p of [a, b]) {
-    // The tool runs for a second before the answer ends the turn: the first window may wait for
-    // it, the second must follow soon.
     await (p === a ? expect : soon)(p.locator('[data-item=assistant]').last()).toHaveText(
       'Done thinking.',
     )
-    // The turn ended: any group of tool calls opened to see the tool card.
     await unfold(p)
     await soon(p.getByTestId('tool-title')).toHaveText('Read b.txt')
     await soon(p.getByTestId('tool')).toHaveAttribute('data-state', 'done')
@@ -186,7 +169,6 @@ test('send now shows in both windows', async ({ browser }) => {
   }
 
   await a.getByTestId('send-now').click()
-  // Together: the first window must not use up the time the second one shows it.
   await Promise.all(
     [a, b].map(async (p) => {
       await soon(p.getByTestId('send-now')).toHaveText('Sending…')
@@ -196,7 +178,6 @@ test('send now shows in both windows', async ({ browser }) => {
 
   for (const p of [a, b]) {
     await expect(p.locator('[data-item=queued]')).toHaveCount(0)
-    // Read in the turn that was running, which goes on.
     const turn = p.getByTestId('turn').last()
     await soon(turn.locator('[data-item=user], [data-item=assistant]')).toHaveText([
       'plan A',
@@ -215,18 +196,15 @@ test('the first answer counts', async ({ browser }) => {
   for (const p of [a, b]) {
     await soon(p.getByTestId('request').getByTestId('request-title')).toHaveText('First request')
   }
-  // A answers: B's card is answered, with A's choice.
   await a.getByTestId('request').getByRole('button', { name: 'Allow once' }).click()
   const answeredB = b.getByTestId('answered-request')
   await soon(answeredB.getByTestId('request-label')).toHaveText('Allow once')
 
-  // Both answer the next one at once: one counts, and neither shows an error.
   for (const p of [a, b]) {
     await soon(p.getByTestId('request').getByTestId('request-title')).toHaveText(
       'Second request',
     )
   }
-  // Both answers are held until both were given, so they reach the core together.
   let release!: () => void
   const both = new Promise<void>((resolve) => (release = resolve))
   for (const p of [a, b]) {
@@ -274,11 +252,9 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
 test('removing in one window closes it in the other', async ({ browser }) => {
   const { a, b } = await twoWindows(browser, 'sync-remove')
   await expect(b.getByTestId('conversation')).toBeVisible()
-  // PRD-07 (decision 14): removing is on the sidebar card's ×.
   await rowsOf(a).first().locator('..').getByTestId('delete-session').click()
   await a.getByTestId('confirm-remove-session').click()
   await soon(rowsOf(b)).toHaveCount(0)
-  // B's tab closes and the address goes back to /, which shows the empty state.
   await soon(b.getByTestId('conversation')).toHaveCount(0)
   await expect(b.getByTestId('empty-title')).toHaveText('No conversations yet')
   expect(new URL(b.url()).pathname).toBe('/')

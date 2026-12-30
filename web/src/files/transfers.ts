@@ -1,8 +1,3 @@
-// Transfers between machines (PRD-39 I14), all of them run by this computer's core: one list for
-// the whole page, read when first asked for and then kept up by `transfers.changed` events, read
-// again when events may have been missed (a resync). Signing out or locking empties it; it is
-// read again once the page is usable. Every call goes to this computer's core only. Also planning
-// and starting one, with the questions asked before it starts.
 import { computed, effectScope, ref, type Ref, watch } from 'vue'
 import { ApiError, LONG_TIMEOUT_MS, type MachineId, request } from '../api'
 import { onAgentEvent, onResync } from '../events'
@@ -63,12 +58,10 @@ export type TransfersStatus = 'loading' | 'ready' | 'error'
 
 const list = ref<Transfer[]>([])
 const status = ref<TransfersStatus>('loading')
-/** While a read is on the way: what events brought meanwhile, newer than what it gives. */
 let heard: { put: Map<string, Transfer>; cleared: Set<string> } | null = null
-/** Bumped by every read and by emptying: an older read that comes back is dropped. */
 let reads = 0
 let stopListening: (() => void) | null = null
-// The list outlives whatever first asked for it (a component): its watch must not stop with it.
+// Detached: a watch made while a component is set up would stop with that component.
 const detached = effectScope(true)
 const unfinished = detached.run(() =>
   computed(() => list.value.filter((t) => isUnfinished(t)).length),
@@ -79,7 +72,6 @@ const usable = () => session.phase === 'ready' && session.signedIn && !lockState
 export const isUnfinished = (t: Transfer) =>
   t.state === 'queued' || t.state === 'running' || t.state === 'waiting'
 
-/** Puts `t` on the list: in place of the one with its id, or first as the newest. */
 function put(t: Transfer) {
   const at = list.value.findIndex((x) => x.id === t.id)
   if (at === -1) list.value = [t, ...list.value]
@@ -117,7 +109,6 @@ async function read() {
     .filter((t) => !meanwhile.cleared.has(t.id))
     .map((t) => meanwhile.put.get(t.id) ?? t)
   const fresh = [...meanwhile.put.values()].filter((t) => !kept.some((k) => k.id === t.id))
-  // Each fresh one was put first when it came: the last heard is the newest.
   list.value = [...fresh.reverse(), ...kept]
   status.value = 'ready'
 }
@@ -161,7 +152,6 @@ function listen() {
   }
 }
 
-/** Every transfer, the newest first; the same list for every caller. */
 export function transfers(): Ref<Transfer[]> {
   if (!stopListening) {
     listen()
@@ -170,28 +160,21 @@ export function transfers(): Ref<Transfer[]> {
   return list
 }
 
-/** Whether the list was read: `loading` until it was, `error` when the last read failed. */
 export function transfersStatus(): Ref<TransfersStatus> {
   transfers()
   return status
 }
 
-/** Reads the list again (after it failed to load). */
 export function reloadTransfers(): Promise<void> {
   if (!stopListening) listen()
   return read()
 }
 
-/** How many transfers are queued, running or waiting. */
 export function unfinishedCount(): Ref<number> {
   transfers()
   return unfinished
 }
 
-/**
- * How many unfinished transfers go through machine `m`: from or to it, or every one for this
- * computer, whose core runs them all.
- */
 export function unfinishedOn(m: MachineId): number {
   return transfers().value.filter(
     (t) => isUnfinished(t) && (m === 'local' || t.from === m || t.to === m),
@@ -201,7 +184,6 @@ export function unfinishedOn(m: MachineId): number {
 const transferPath = (id: string, what: string) =>
   `/api/transfers/${encodeURIComponent(id)}/${what}`
 
-/** A transfer the core no longer has means the list is behind: it is read again. */
 async function onTransfer(method: string, path: string, timeoutMs?: number): Promise<Response> {
   try {
     return await request(method, path, undefined, timeoutMs, { apiErrors: true })
@@ -211,14 +193,11 @@ async function onTransfer(method: string, path: string, timeoutMs?: number): Pro
   }
 }
 
-/** Stops transfer `id`; what was copied stays. */
 export async function cancelTransfer(id: string): Promise<void> {
-  // The core answers once the copying stopped, which can take a while.
   const res = await onTransfer('POST', transferPath(id, 'cancel'), LONG_TIMEOUT_MS)
   put(((await res.json()) as { transfer: Transfer }).transfer)
 }
 
-/** Takes every finished transfer off the list. */
 export async function clearFinished(): Promise<void> {
   const res = await request('POST', '/api/transfers/clear', undefined, undefined, {
     apiErrors: true,
@@ -226,20 +205,15 @@ export async function clearFinished(): Promise<void> {
   drop(((await res.json()) as { cleared: string[] }).cleared)
 }
 
-/** The items of transfer `id` that failed or took another name. */
 export async function results(id: string): Promise<TransferResult[]> {
   const res = await onTransfer('GET', transferPath(id, 'results'))
   return ((await res.json()) as { items: TransferResult[] }).items
 }
 
-/** Whether a transfer is being planned: the files panel says to wait. */
 export const transferPlanning = ref(false)
-/** Plans being made: one paste can be planned while another still is. */
 let planning = 0
 
-/** The most items one transfer takes (the core's limit); a folder counts as one. */
 const MAX_PATHS = 1000
-/** As long as a plan id, to size the batches of a plan before it has one. */
 const PLAN_ID = 'x'.repeat(26)
 const REFUSED = ['MACHINE_UNAVAILABLE', 'MACHINE_OUTDATED', 'MACHINE_INCOMPATIBLE']
 
@@ -249,20 +223,14 @@ interface Plan {
   noTrash?: string[]
 }
 
-/** What machine `m` is called on the page. */
 export const nameOf = (m: MachineId) =>
   m === 'local' ? texts.localMachine : (machineOf(m)?.name ?? m)
 
-/** Why machine `m` cannot be one end of a transfer now. */
 export const noTransferText = (m: MachineId, why: 'offline' | 'outdated') =>
   why === 'offline'
     ? texts.filesOffline(nameOf(m))
     : texts.transferOutdated(nameOf(m), machineOf(m)?.remoteVersion ?? texts.versionUnknown)
 
-/**
- * Says which machine stopped a transfer the core refused with one of `REFUSED`: the core names
- * it in the message. Whether it is offline or runs an older Hub, as the page would have said.
- */
 function sayRefused(e: ApiError, from: MachineId, to: MachineId) {
   const words = e.message.split(/\s+/)
   const m = words.includes(to) ? to : words.includes(from) ? from : to
@@ -280,7 +248,6 @@ async function planBatch(body: unknown): Promise<Plan> {
   return (await res.json()) as Plan
 }
 
-/** Plans the transfer, in as many requests as its paths take. */
 async function makePlan(
   op: 'copy' | 'move',
   from: MachineId,
@@ -311,13 +278,6 @@ async function makePlan(
   }
 }
 
-/**
- * Copies or moves `chosen` of machine `from` into `dest` on machine `to`, asking first all there
- * is to ask: a chat's working folder for a move, the name conflicts, and what becomes of
- * originals that cannot go to a trash. Whether the transfer started; not started because a
- * question was called off, or because one of the machines cannot take part now (said at the top
- * of the page). Other errors are thrown, for the caller to show.
- */
 export async function planAndStart(
   op: 'copy' | 'move',
   from: MachineId,
@@ -331,8 +291,6 @@ export async function planAndStart(
     throw new ApiError(0, 'TOO_MANY', texts.pasteTooMany(MAX_PATHS))
   }
   if (op === 'move' && !(await confirmWorkFolders(from, paths))) return false
-  // A plan is kept a while only: one gone by the time the questions are answered is made again
-  // (and asked again), once.
   for (let tries = 1; ; tries++) {
     let plan: Plan
     try {
@@ -355,7 +313,6 @@ export async function planAndStart(
       plan: plan.plan,
       answers,
     }
-    // The core refuses a move with such originals until it is told.
     if (op === 'move' && (plan.noTrash?.length ?? 0) > 0) {
       const noTrash = await askNoTrash(nameOf(from), plan.noTrash!)
       if (noTrash === null) return false
@@ -371,16 +328,11 @@ export async function planAndStart(
       return false
     }
     const started = ((await res.json()) as { transfer: Transfer }).transfer
-    // Its `queued` event comes before this answer: one already known is as new or newer.
     if (!list.value.some((t) => t.id === started.id)) put(started)
     return true
   }
 }
 
-/**
- * Whether machine `m` can be one end of a transfer now: as `filesManage` says, and `outdated`
- * for a Hub without transfers.
- */
 export function filesTransfer(m: MachineId): 'ok' | 'offline' | 'outdated' {
   if (m === 'local') return 'ok'
   const manage = filesManage(m)
@@ -388,7 +340,6 @@ export function filesTransfer(m: MachineId): 'ok' | 'offline' | 'outdated' {
   return machineOf(m)?.features?.includes('files-transfer') ? 'ok' : 'outdated'
 }
 
-/** Forgets the list, as a page that never asked for it; for tests. */
 export function resetTransfers(): void {
   stopListening?.()
   stopListening = null

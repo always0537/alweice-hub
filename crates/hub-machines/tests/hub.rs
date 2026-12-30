@@ -1,12 +1,9 @@
-//! `GET /api/hub` and `POST /api/hub/stop`.
-
 #![cfg(feature = "testing")]
 
 mod common;
 
 use common::{JSON, TestCore};
 
-/// Signs in through the API and returns the `Cookie` header value.
 fn sign_in(c: &TestCore, password: &str) -> String {
     c.set_password(password);
     let r = c.req(
@@ -34,7 +31,6 @@ fn hub_info_with_the_token_and_with_a_cookie() {
         },
         "features": ["files", "files-manage", "files-transfer", "files-edit", "send-pictures", "plugins", "project-plugins", "plugin-updates", "plugin-settings", "plugin-auto-update", "request-replies", "service-tools"],
     });
-    // No password yet: the token works, a request without anything is refused.
     let r = c.req("GET", "/api/hub", &[("Authorization", &bearer)], None);
     assert_eq!(r.status, 200);
     assert_eq!(r.json(), expected);
@@ -114,7 +110,6 @@ fn stop_keeps_the_request_checks() {
         Some("{}"),
     );
     assert_eq!(r.status, 421);
-    // Nothing above stopped it.
     assert_eq!(c.get("/api/auth/state").status, 200);
 }
 

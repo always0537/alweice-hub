@@ -1,4 +1,3 @@
-// Agent answers rendered as Markdown.
 import './harness'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -94,7 +93,6 @@ describe('Markdown', () => {
       expect(block.find('pre b').exists()).toBe(false)
       expect(block.find('pre').text()).toMatch(/<b>(no|plain)<\/b>/)
     }
-    // The language name is escaped too.
     expect(blocks[3]!.find('img').exists()).toBe(false)
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -191,28 +189,28 @@ describe('images in answers', () => {
 
 describe('the line each block starts at (PRD-65)', () => {
   const TEXT = [
-    '# Title', // 1
+    '# Title',
     '',
     'first',
-    'second', // 3-4
+    'second',
     '',
-    '- one', // 6
+    '- one',
     '- two',
-    '  - inner', // 8
+    '  - inner',
     '',
-    '| a | b |', // 10
+    '| a | b |',
     '| - | - |',
-    '| 1 | 2 |', // 12
+    '| 1 | 2 |',
     '',
-    '```js', // 14
+    '```js',
     'let x',
     '```',
     '',
-    '> quote', // 18
+    '> quote',
     '',
-    '---', // 20
+    '---',
     '',
-    '    indented', // 22
+    '    indented',
   ].join('\n')
   const show = (sourceLines?: boolean) => {
     const w = mount(Markdown, { props: { text: TEXT, sourceLines } })

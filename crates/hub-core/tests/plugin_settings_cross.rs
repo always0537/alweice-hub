@@ -1,6 +1,3 @@
-//! What is set for the plugins of an agent (PRD-64) goes when the agent is removed. The other tests
-//! of the settings are in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -12,14 +9,11 @@ use common::plugins::{
 use common::{Resp, TestCore};
 use serde_json::{Value, json};
 
-/// Keeps no copy; keeps one, which is on once it is installed; goes by name alone, without off.
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 const CLAUDE: usize = 0;
 const CODEX: usize = 1;
 const AGY: usize = 2;
 
-/// An agent of each of [`KINDS`], `A` to `C`, and the marketplace `qa`, which offers `jira` and
-/// `wiki`. Nothing is installed.
 struct Hub {
     c: TestCore,
     cookie: String,
@@ -55,7 +49,6 @@ impl Hub {
         browser(&self.c, &self.cookie, "POST", path, Some(&body.to_string()))
     }
 
-    /// How the job a request started failed.
     fn ended(&self, r: &Resp) -> Option<Value> {
         ended(&self.c, &self.cookie, &started(r))
     }
@@ -86,7 +79,6 @@ impl Hub {
         self.ended(&self.post("/api/plugins/move", body))
     }
 
-    /// `A jira on` for everything that is set.
     fn set(&self) -> Vec<String> {
         let db = self.c.db();
         let sql = "SELECT agents.name || ' ' || plugin || iif(is_on, ' on', ' off')
@@ -96,7 +88,6 @@ impl Hub {
         rows.map(Result::unwrap).collect()
     }
 
-    /// Sets it behind the core's back.
     fn put_setting(&self, agent: usize, plugin: &str, on: bool) {
         let sql = "INSERT OR REPLACE INTO plugin_settings (agent_id, plugin, is_on)
                    VALUES (?1, ?2, ?3)";
@@ -108,7 +99,6 @@ impl Hub {
 #[test]
 fn settings_go_with_the_plugin() {
     let hub = Hub::new();
-    // What an earlier one left all the same.
     hub.put_setting(CODEX, "Jira", false);
     hub.put_setting(CODEX, "wiki", false);
     hub.fake.fail_times("codex", "turn_on", "codex said no", 1);

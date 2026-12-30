@@ -1,5 +1,3 @@
-// The context meter, mounted on its own: the pill, the percent, the tokens on hover, the color,
-// the ring.
 import './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
@@ -19,7 +17,6 @@ function mountMeter(usage: ContextUsage | null) {
 
 const outer = () => meter!.find('[data-test=context-meter]')
 const percent = () => meter!.find('[data-test=context-percent]')
-// The element that wraps the ring: it gives the accent color while normal.
 const ringHolder = () => meter!.find('svg').element.parentElement!
 const dash = () => meter!.find('[data-test=usage-ring-arc]').attributes('stroke-dasharray')!.split(' ')
 
@@ -57,7 +54,6 @@ describe('context meter', () => {
     expect(meter!.find('svg').classes()).toContain('text-error')
     meter!.unmount()
 
-    // Over the limit: the real percent, the ring full.
     mountMeter({ used: 206000, size: 200000 })
     expect(percent().text()).toBe('Ctx 103%')
     expect(outer().classes()).toContain('text-error')
@@ -70,7 +66,6 @@ describe('context meter', () => {
     expect(meter!.text()).toBe('')
     meter!.unmount()
 
-    // A size of 0 is never sent; nothing shows rather than dividing by it.
     mountMeter({ used: 10, size: 0 })
     expect(outer().exists()).toBe(false)
   })

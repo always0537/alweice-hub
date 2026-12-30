@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// Under a plugin's row, by the agent's name: what failed there, and what is left to be done.
 import type { AgentView } from '../../agentView'
 import { type PluginsContext, waitingButton } from '../../pluginView'
 import { type Plugin, settlePlugin } from '../../plugins'
@@ -9,7 +8,6 @@ import PluginFailure from './PluginFailure.vue'
 
 const { plugin, agents, context } = defineProps<{
   plugin: Plugin
-  /** Those there is something to say of. */
   agents: AgentView[]
   context: PluginsContext
 }>()
@@ -53,7 +51,6 @@ function settle(one: AgentView) {
         {{ one.whyLeft }}
       </p>
       <div v-if="one.settleText" class="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <!-- Nothing above says whose it is. -->
         <span
           v-if="!one.failure && !one.whyLeft"
           class="min-w-0 text-xs break-words text-fg-2"

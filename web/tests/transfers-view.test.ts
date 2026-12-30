@@ -1,7 +1,3 @@
-// The transfers between machines in the files panel (PRD-39 S8): the Transfers button and its
-// count, opening the list in place of the tree and going back, what stays and what goes while it
-// is open; the list itself: its states, each row, cancelling and clearing, following the events;
-// a finished transfer's Details, and `?transfers` opening the list.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
@@ -94,7 +90,6 @@ async function machineEvent(type: string, data: unknown) {
   await settle()
 }
 
-/** Machine m1 (`linux-41`) holding S9 in `/r/x`; the panel on this machine's `/w/p`. */
 async function panelWith(...list: Transfer[]) {
   remote({ name: 'linux-41', features: FEATURES })
   answer('GET /api/transfers', listed(...list))
@@ -105,7 +100,6 @@ async function panelWith(...list: Transfer[]) {
 }
 
 const button = () => wrapper.get('[data-test=transfers-button]')
-/** The button's name, which its tip says too. */
 const buttonName = () => {
   expect(button().attributes('data-tip')).toBe(button().attributes('aria-label'))
   return button().attributes('aria-label')
@@ -266,14 +260,12 @@ describe('opening the list and going back (V2)', () => {
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     await panelWith()
 
-    // Up one level.
     await openList()
     await wrapper.get('[data-test=panel-up]').trigger('click')
     await settle()
     expect(panes.main.location?.root).toBe('/w')
     expect(transfersView.open).toBe(false)
 
-    // Enter, with a folder typed.
     await openList()
     await wrapper.get('[data-test=panel-path]').setValue('/w/p')
     await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
@@ -281,7 +273,6 @@ describe('opening the list and going back (V2)', () => {
     expect(panes.main.location?.root).toBe('/w/p')
     expect(transfersView.open).toBe(false)
 
-    // A drive of a machine with more than one.
     await wrapper.get('[data-test=panel-up]').trigger('click')
     await settle()
     await wrapper.get('[data-test=panel-up]').trigger('click')
@@ -292,7 +283,6 @@ describe('opening the list and going back (V2)', () => {
     await settle()
     expect(transfersView.open).toBe(false)
 
-    // A place picked in Places.
     await openList()
     await wrapper.get('[data-test=panel-places]').trigger('click')
     await settle()
@@ -300,7 +290,6 @@ describe('opening the list and going back (V2)', () => {
     await settle()
     expect(transfersView.open).toBe(false)
 
-    // Another machine picked.
     await openList()
     await wrapper.get('[data-test=panel-machine] button').trigger('click')
     const option = wrapper
@@ -600,7 +589,6 @@ describe('following the events (V6)', () => {
     await changed({ cleared: ['T2'] })
     expect(ids()).toEqual(['T3', 'T1'])
 
-    // Another tab of this page asks for the list: the same one.
     expect(transfers()).toBe(transfers())
     expect(transfers().value.map((t) => t.id)).toEqual(ids())
   })
@@ -718,7 +706,6 @@ describe('with more file lists than the main one (PRD-43)', () => {
   const treeOf = (id: string) => listOf(id).get('[data-test=tree]').element as HTMLElement
   const elsewhere = () => document.querySelector<HTMLElement>('[data-test=files-button]')!
 
-  /** The panel's left edges beside the transfers, not the ones hidden with the lists. */
   const edges = () =>
     wrapper
       .findAll('[data-test=right-resize]')
@@ -735,7 +722,6 @@ describe('with more file lists than the main one (PRD-43)', () => {
     await settle()
   }
 
-  /** The main list at `/w/p`, one added at `/w/x` and one on m1 at `/r/x`. */
   async function three() {
     answer('GET /api/files/trash', { status: 200, body: { items: [] } })
     answer(LIST('/w/x'), page('/w/x', MANY, { parent: '/w' }))
@@ -761,7 +747,7 @@ describe('with more file lists than the main one (PRD-43)', () => {
     expect(columns().querySelector('[data-test=transfers]')).toBe(null)
     expect(wrapper.findAll('[data-test=transfers]')).toHaveLength(1)
     expect(byTest('transfer-planning').exists()).toBe(true)
-    // As a browser has them without a layout.
+    // A browser puts `scrollTop` back to 0 while the element is hidden.
     treeOf(here).scrollTop = 0
     treeOf(here).dispatchEvent(new Event('scroll'))
     columns().scrollLeft = 0
@@ -802,7 +788,6 @@ describe('with more file lists than the main one (PRD-43)', () => {
   })
 
   it('where the lists do not fit, the edge moves the panel or changes nothing', async () => {
-    // 780px of room for the lists, 840px wide.
     setWidth(1540)
     const { here } = await three()
     await openList()
@@ -826,7 +811,6 @@ describe('with more file lists than the main one (PRD-43)', () => {
     expect(rightPanel.width).toBe(260)
     expect(cols()).toBe('280px minmax(0,1fr) 780px')
 
-    // The others alone fill it.
     setPaneWidth(here, 480)
     await settle()
     expect(edges()).toHaveLength(0)

@@ -1,9 +1,7 @@
 <script setup lang="ts">
-// What agents may do with a tool of a service, or with a group of them (PRD-72).
 import type { ToolSetting } from '../../services'
 import { texts } from '../../texts'
 
-/** `value`: `null` when the tools of the group differ. */
 const { value } = defineProps<{ label: string; value: ToolSetting | null }>()
 const emit = defineEmits<{ change: [setting: ToolSetting] }>()
 

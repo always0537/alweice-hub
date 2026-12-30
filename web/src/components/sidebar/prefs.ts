@@ -1,9 +1,4 @@
-// How the sidebar is shown, kept in this browser's localStorage: grouped by project or by status,
-// sorted by when added or by the last send, and which groups are collapsed (by their keys from
-// `buildTree`). Each field is checked on reading; a broken one is taken as its default. Keys of
-// groups that no longer exist are dropped with `keepOnly`, so a group that comes back later starts
-// open. The old list of collapsed folders (`alweice-hub-folders`, keyed differently) is not moved
-// over: it is deleted once read.
+// `alweice-hub-folders`, the old list of collapsed folders, is deleted once read.
 import { ref, type Ref } from 'vue'
 import type { GroupBy, Prefs, SortBy } from './model'
 
@@ -17,18 +12,16 @@ function defaults(): Prefs {
   return { groupBy: 'project', sortBy: 'added', collapsed: [] }
 }
 
-/** What is saved, each field checked; the default for a field missing or broken. */
 function readSaved(): Prefs {
   try {
     if (localStorage.getItem(OLD_KEY) !== null) localStorage.removeItem(OLD_KEY)
   } catch {
-    // Storage unavailable (private mode, blocked): there is no old key to delete either.
+    // Storage unavailable (private mode, blocked).
   }
   let saved: unknown
   try {
     saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
   } catch {
-    // Nothing readable is saved (broken JSON, storage unavailable): the defaults, below.
     saved = null
   }
   const fields: Record<string, unknown> =
@@ -51,14 +44,10 @@ function save(prefs: Prefs) {
       JSON.stringify({ groupBy: prefs.groupBy, sortBy: prefs.sortBy, collapsed: prefs.collapsed }),
     )
   } catch {
-    // Storage unavailable (private mode, quota): kept until the page closes.
+    // Storage unavailable (private mode, quota).
   }
 }
 
-/**
- * The sidebar's view preferences, read from localStorage on every call: call it once (in the
- * sidebar) and pass the result down.
- */
 export function usePrefs(): {
   prefs: Readonly<Ref<Prefs>>
   setGroupBy(g: GroupBy): void

@@ -1,10 +1,5 @@
 <script setup lang="ts">
-// A picture file (PRD-37 C9), zoomed in steps. Always an <img>, SVG included: a browser runs no
-// script of an SVG shown as an image, and the raw file's own address carries a sandbox CSP.
-// The file changing gives the picture a new address (`&v=`), so the browser loads it again.
-//
-// Deliberately not done: zooming with the mouse wheel or two fingers (on a phone, two fingers
-// zoom the whole page, as the browser does by itself).
+// Always an <img>, SVG included: a browser runs no script of an SVG shown as an image.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { rawUrl } from '../../files/api'
 import { baseName } from '../../files/path'
@@ -18,14 +13,12 @@ const props = defineProps<ViewerProps>()
 const ZOOM_LEVELS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]
 
 const imgEl = useTemplateRef<HTMLImageElement>('img')
-/** Shown whole within the view, at whatever size that takes. */
 const fit = ref(true)
 const scale = ref(1)
-/** The picture's own width once loaded; 0 before, and for an SVG without a size of its own. */
+/** 0 before the picture is loaded, and for an SVG without a size of its own. */
 const natural = ref(0)
 const retries = ref(0)
 const failed = ref(false)
-/** The last address that loaded. */
 let loaded: string | null = null
 
 const fresh = computed(
@@ -38,7 +31,6 @@ watch(fresh, (url) => (src.value = url))
 
 const alt = computed(() => baseName(props.machine, props.path))
 
-/** The scale the picture is shown at; fitted, what fitting it came to (1 until known). */
 function current(): number {
   if (!fit.value) return scale.value
   const width = imgEl.value?.clientWidth ?? 0
@@ -73,7 +65,6 @@ function onLoad() {
 
 function onError() {
   if (loaded === null) failed.value = true
-  // Changed and then could not be read (gone, most likely: the tab says so); what was shown stays.
   else if (src.value !== loaded) src.value = loaded
 }
 

@@ -1,4 +1,3 @@
-// The base components, mounted on their own.
 import './harness'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -14,7 +13,7 @@ import { agentLogos } from '../src/components/ui/agentLogos'
 import { iconPaths } from '../src/components/ui/icons'
 import { closeDialog, openProjectPlugins, ui } from '../src/ui'
 
-/** `paths` as the DOM serializes it (`<path/>` comes back as `<path></path>`). */
+/** The DOM serializes `<path/>` as `<path></path>`. */
 function svgHtml(paths: string) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   svg.innerHTML = paths
@@ -27,7 +26,6 @@ function track<T extends VueWrapper>(w: T): T {
   return w
 }
 
-/** Gives the page a clipboard whose writeText does what `write` does; none when undefined. */
 function clipboard(write?: (text: string) => Promise<void>) {
   Object.defineProperty(navigator, 'clipboard', {
     value: write && { writeText: vi.fn(write) },
@@ -62,18 +60,16 @@ describe('Modal', () => {
     expect(title?.tagName).toBe('H2')
     expect(title?.textContent).toBe('Hello')
 
-    // Escape: the browser sends cancel; the dialog stays for the parent to remove.
+    // For Escape the browser sends `cancel` to the dialog.
     const cancel = new Event('cancel', { cancelable: true })
     el.dispatchEvent(cancel)
     expect(cancel.defaultPrevented).toBe(true)
     expect(w.emitted('close')).toHaveLength(1)
 
-    // The backdrop is the dialog itself; its content is not.
     await dialog.trigger('click')
     expect(w.emitted('close')).toHaveLength(2)
     await w.find('.inside').trigger('click')
     expect(w.emitted('close')).toHaveLength(2)
-    // Pressed inside (a drop-down option that then closes) and released over the backdrop.
     await w.find('.inside').trigger('mousedown')
     await dialog.trigger('click')
     expect(w.emitted('close')).toHaveLength(2)
@@ -163,14 +159,12 @@ describe('Select', () => {
     expect(button.attributes('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(button.element)
 
-    // A disabled option can't be picked with the mouse either.
     await button.trigger('click')
     await flushPromises()
     await items[1]!.trigger('mousedown')
     expect(w.props('modelValue')).toBe('c')
     expect(button.attributes('aria-expanded')).toBe('true')
 
-    // Escape closes without changing the value.
     await list.trigger('keydown', { key: 'ArrowUp' })
     await list.trigger('keydown', { key: 'Escape' })
     expect(button.attributes('aria-expanded')).toBe('false')
@@ -192,7 +186,7 @@ describe('Select', () => {
     list.element.dispatchEvent(new Event('scroll'))
     await nextTick()
     expect(button.attributes('aria-expanded')).toBe('true')
-    // A text field beside it, scrolling back its long value as it loses focus.
+    // A text field scrolls its long value back as it loses the focus.
     const field = document.createElement('input')
     document.body.append(field)
     field.dispatchEvent(new Event('scroll'))

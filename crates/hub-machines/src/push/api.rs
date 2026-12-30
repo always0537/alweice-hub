@@ -1,8 +1,3 @@
-//! `/api/push/*` (PRD-25 I1–I3): the Hub's VAPID public key, and this browser's push
-//! subscription. Only a signed-in browser may use these routes: the CLI's token gets
-//! `403 BROWSER_ONLY`, and a locked browser gets the gate's `423` (none of them is allowed
-//! while locked). The subscription is bound to the request's sign-in, one per sign-in.
-
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Extension, State};
@@ -31,8 +26,6 @@ pub(crate) fn routes() -> Router<MachinesState> {
     )
 }
 
-/// `GET /api/push/key`: `{"publicKey": "…"}`, the VAPID public key as the browser's
-/// `applicationServerKey` takes it. Made the first time.
 async fn key(State(state): State<MachinesState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
@@ -43,12 +36,10 @@ async fn key(State(state): State<MachinesState>, auth: Option<Extension<Auth>>) 
     }
 }
 
-/// The 400 for a body that is not a push subscription.
 fn not_a_subscription() -> ApiError {
     ApiError::bad_request("That isn't a push subscription.")
 }
 
-/// A subscription's key: base64url (any `=` at the end left out).
 fn key_bytes(keys: &Map<String, Value>, name: &str) -> Result<Vec<u8>, ApiError> {
     let text = keys
         .get(name)
@@ -59,9 +50,6 @@ fn key_bytes(keys: &Map<String, Value>, name: &str) -> Result<Vec<u8>, ApiError>
         .map_err(|_| not_a_subscription())
 }
 
-/// The subscription in a `PUT` body (`PushSubscription.toJSON()` and `test`) and whether to
-/// send the test notification. Keys it does not know (`expirationTime`) are left alone. The
-/// lengths of the keys and the endpoint are checked by `Push::save`.
 fn subscription(body: Result<Bytes, BytesRejection>) -> Result<(NewSubscription, bool), ApiError> {
     let body = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -94,8 +82,6 @@ fn subscription(body: Result<Bytes, BytesRejection>) -> Result<(NewSubscription,
     Ok((sub, test))
 }
 
-/// `PUT /api/push/subscription`: binds the subscription to this sign-in (its other one goes);
-/// with `"test": true`, then sends it the test notification and answers once that is done.
 async fn subscribe(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -146,8 +132,6 @@ async fn subscribe(
     }
 }
 
-/// `DELETE /api/push/subscription`: this sign-in's subscription goes; `204` also when it had
-/// none.
 async fn unsubscribe(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,

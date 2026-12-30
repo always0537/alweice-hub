@@ -1,6 +1,3 @@
-// Dragging a tab in the split main area, in the whole app (PRD-42): what each place of a part does
-// with it and says meanwhile, what stays as it was in the tab, the hooks for what comes from other
-// windows, a tab's menu, and phones, tablets and detached windows.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
 import type { Item } from '../src/api'
@@ -64,7 +61,7 @@ const S4 = conversation('S4')
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  // jsdom has none.
+  // jsdom has no `DragEvent`.
   vi.stubGlobal('DragEvent', class extends MouseEvent {})
 })
 afterEach(() => {
@@ -81,7 +78,6 @@ const areaOf = (id: string) => all('part-area', boxOf(id))[0]!
 const barOf = (id: string) => all('tab-bar', boxOf(id))[0]!
 const itemOf = (tab: Tab) => buttonOf(tab).parentElement!
 
-/** The cover comes a moment after the start. */
 const moment = async () => {
   await vi.advanceTimersByTimeAsync(0)
   await settle()
@@ -93,7 +89,6 @@ async function startDrag(tab: Tab) {
   await moment()
   return e
 }
-/** The point `x`, `y` of the content of part `id`, as shares of its width and height. */
 function pointIn(id: string, x: number, y: number) {
   const { left, top, width, height } = areaOf(id).getBoundingClientRect()
   return { clientX: left + width * x, clientY: top + height * y }
@@ -126,7 +121,6 @@ describe('a tab over the content of a part (V13)', () => {
     ['bottom, 24%', 0.5, 0.76, bottom],
     ['bottom, 26%', 0.5, 0.74, whole],
     ['the middle', 0.5, 0.5, whole],
-    // 1200 px wide and 764 px high: 60 px from the left edge, 76 px from the top; then 120 and 38.
     ['a corner, nearer the left', 0.05, 0.1, left],
     ['a corner, nearer the top', 0.1, 0.05, top],
   ])('%s: in color where it goes', async (_, x, y, rect) => {
@@ -175,7 +169,6 @@ describe('a part too small to be split (V14)', () => {
     [1200, 399, 0.5, 0.9, false],
     [1200, 400, 0.5, 0.9, true],
   ])('%i×%i, at %d, %d: split %s', async (width, height, x, y, splits) => {
-    // The part is the left, or the upper, one of two; the tab comes from the other one.
     const isRow = height === 800
     setMain(isRow ? width * 2 : width, isRow ? height : height * 2)
     const parts = [part('a1', S1), part('a2', S2, S3)] as const
@@ -276,7 +269,6 @@ describe('while a tab is dragged (V17)', () => {
     await startDrag(S3)
     await over('a2', 0.9, 0.5)
     const cover = all('part-cover', boxOf('a2'))[0]!
-    // Only to something in it.
     fire(areaOf('a2'), 'dragleave', carried, { relatedTarget: cover })
     await settle()
     expect(marks()).toHaveLength(1)
@@ -347,7 +339,7 @@ describe('a tab that was moved (V18)', () => {
     const editor = EditorView.findFromDOM(
       all('text-editor')[0]!.shadowRoot!.querySelector<HTMLElement>('.cm-content')!,
     )!
-    // Measures the lines, which the place is worked out from.
+    // Makes CodeMirror measure the lines.
     editor.lineBlockAtHeight(0)
     editor.scrollDOM.scrollTop = editor.lineBlockAt(editor.state.doc.line(101).from).top + 5
     await startDrag(A)
@@ -357,7 +349,6 @@ describe('a tab that was moved (V18)', () => {
     expect(document.activeElement).toBe(buttonOf(A))
   })
 
-  /** The part `tab` is in. */
   const itemPart = (tab: Tab) => buttonOf(tab).closest<HTMLElement>('[data-part-box]')!
 })
 
@@ -431,7 +422,6 @@ describe('the hooks for other windows (V19)', () => {
     expect(marks()).toEqual([])
     expect(layout.value).toBe(before)
 
-    // Over the layer for a tab of another window too.
     coverParts(true)
     await settle()
     expect((await over('a2', 0.5, 0.5)).defaultPrevented).toBe(true)
@@ -447,7 +437,6 @@ describe('the hooks for other windows (V19)', () => {
       carried = new Carried()
       carried.setData(type, '')
       carried.dropEffect = 'copy'
-      // Files over the message being written are the conversation's to take (PRD-51).
       for (const el of type === 'Files' ? [editor] : [all('chat-input')[0]!, editor]) {
         const e = new MouseEvent('dragover', { bubbles: true, cancelable: true, composed: true })
         Object.defineProperty(e, 'dataTransfer', { value: carried })
@@ -503,7 +492,6 @@ describe('a phone or a tablet (V20)', () => {
     await settle()
     expect(names()).toEqual({ a1: ['S2', 'S1'] })
 
-    // From outside, neither on the content nor on the bar.
     coverParts(true)
     await settle()
     expect(covers()).toEqual([])
@@ -525,7 +513,6 @@ describe('a narrow window', () => {
     window.name = `alweice.${'a'.repeat(32)}.${'b'.repeat(32)}`
     await decideMe()
     try {
-      // As kept by this very window.
       setTabsStart({ window: '' })
       setWindow(700)
       setMain(700, 800)

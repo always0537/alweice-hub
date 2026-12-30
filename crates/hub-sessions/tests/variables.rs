@@ -1,8 +1,3 @@
-//! The agents' variables (PRD-68): that their settings files are kept in step with the database, and
-//! `/api/variables*` over real HTTP.
-//! Every agent here has its folder in the core's temporary home. What is told of another machine is
-//! tested in hub-core.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -21,7 +16,6 @@ const VALUE: &str = "/api/variables/value";
 const REMOVE: &str = "/api/variables/remove";
 const MISSING: &str = "its folder is missing";
 
-/// A core that syncs all the time, with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let mut c = common::start();
     c.hooks_mut().variables_every = Some(Duration::from_millis(50));
@@ -31,7 +25,6 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// Registers an agent; its id.
 fn add(c: &TestCore, cookie: &str, kind: &str, dir: Option<&Path>, name: &str) -> String {
     let body = json!({"kind": kind, "dir": dir.map(Path::to_string_lossy), "name": name});
     let r = browser(c, cookie, "POST", "/api/agents", Some(&body.to_string()));
@@ -39,8 +32,8 @@ fn add(c: &TestCore, cookie: &str, kind: &str, dir: Option<&Path>, name: &str) -
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-/// A new folder in the home folder, spelled as the system does: a temporary folder can have a
-/// short name in its path (`C:\Users\RUNNER~1`).
+/// Spelled as the system does: a temporary folder can have a short name in its path
+/// (`C:\Users\RUNNER~1`).
 fn folder(c: &TestCore, name: &str) -> PathBuf {
     let dir = c.home().join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -48,7 +41,6 @@ fn folder(c: &TestCore, name: &str) -> PathBuf {
     hub_platform::normalize_dir(&real.to_string_lossy(), &c.home()).unwrap()
 }
 
-/// An agent in a folder of its own, `name` for both: its id and its settings file.
 fn agent(c: &TestCore, cookie: &str, kind: &str, name: &str) -> (String, PathBuf) {
     let dir = folder(c, name);
     let id = add(c, cookie, kind, Some(&dir), name);
@@ -59,7 +51,6 @@ fn agent(c: &TestCore, cookie: &str, kind: &str, name: &str) -> (String, PathBuf
     (id, dir.join(file))
 }
 
-/// Puts a value in the database, as a core that stopped halfway leaves it.
 fn store(c: &TestCore, name: &str, agent: Option<&str>, value: &str) {
     c.db()
         .execute(
@@ -70,7 +61,6 @@ fn store(c: &TestCore, name: &str, agent: Option<&str>, value: &str) {
         .unwrap();
 }
 
-/// Puts `text` in the file at `path` in one step, so that no sync sees half of it.
 fn swap(path: &Path, text: &str) {
     let new = path.with_extension("new");
     fs::write(&new, text).unwrap();
@@ -78,7 +68,6 @@ fn swap(path: &Path, text: &str) {
     wait_until("the file to be free", || fs::rename(&new, path).is_ok());
 }
 
-/// The variables in a settings file; empty when it is not there.
 fn variables_in(path: &Path) -> BTreeMap<String, String> {
     let Ok(text) = fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -116,14 +105,12 @@ fn get(c: &TestCore, cookie: &str) -> Value {
     r.json()
 }
 
-/// Why the agent's file could not be brought in step, as the web app is told.
 fn error(c: &TestCore, cookie: &str, id: &str) -> Option<String> {
     let agents = get(c, cookie)["agents"].as_array().unwrap().clone();
     let agent = agents.iter().find(|agent| agent["id"] == id).unwrap();
     agent["error"].as_str().map(str::to_string)
 }
 
-/// Asks for one value.
 fn value(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>) -> Resp {
     let body = json!({"name": name, "agent": agent}).to_string();
     browser(c, cookie, "POST", VALUE, Some(&body))
@@ -134,7 +121,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// The events from now on.
 fn events(c: &TestCore) -> Socket {
     let since = format!("since={}", c.state().sessions.seq());
     let mut socket = try_connect(c, &since, &[("Cookie", &sign_in(c))]).unwrap();
@@ -142,7 +128,6 @@ fn events(c: &TestCore) -> Socket {
     socket
 }
 
-/// The next event of the variables; it says nothing but that something changed.
 fn told(socket: &mut Socket) {
     loop {
         let event = next(socket);
@@ -154,7 +139,7 @@ fn told(socket: &mut Socket) {
     }
 }
 
-/// A link at `at` to `target`; `false` (said why) where Windows does not let this user make one.
+/// `false` where Windows does not let this user make a link.
 fn link(target: &Path, at: &Path) -> bool {
     match hub_platform::make_link(&target.to_string_lossy(), at) {
         Ok(()) => true,
@@ -166,7 +151,6 @@ fn link(target: &Path, at: &Path) -> bool {
     }
 }
 
-/// Whether nothing is read-only for this user.
 fn is_root(c: &TestCore) -> bool {
     #[cfg(unix)]
     {
@@ -197,16 +181,13 @@ fn without_variables_no_file_is_touched() {
     let (c, cookie) = core();
     let dir = folder(&c, "claude");
     let path = dir.join("settings.json");
-    // Not as the Hub would write it.
     let text = "{ \"env\":{\"MINE\" :\"1\"} }";
     fs::write(&path, text).unwrap();
     let before = fs::metadata(&path).unwrap().modified().unwrap();
     let mut socket = events(&c);
     add(&c, &cookie, "claude", Some(&dir), "claude");
     let (_, config) = agent(&c, &cookie, "codex", "codex");
-    // Told of the new agents: a sync is over.
     told(&mut socket);
-    // One with a variable: at least one more is, and that one wrote.
     let (other, other_path) = agent(&c, &cookie, "claude", "other");
     store(&c, "X", Some(&other), "x");
     wait_for(&other_path, &[("X", "x")]);
@@ -239,14 +220,12 @@ fn a_file_is_brought_back_in_step() {
         c.port
     };
 
-    // While the core did not run. The next sync after its start is a minute away.
     c.stop();
     change(&settings, &config);
     store(&c, "X", None, "new");
     c.restart();
     in_step(&c);
 
-    // While it runs.
     c.hooks_mut().variables_every = Some(Duration::from_millis(50));
     c.restart();
     change(&settings, &config);
@@ -432,7 +411,6 @@ fn a_sync_tells_of_what_it_changed_only() {
     store(&c, "X", None, "x");
     told(&mut socket);
     wait_for(&path, &[("X", "x")]);
-    // Syncs that change the file, and none of what the web app shows.
     for _ in 0..3 {
         swap(&path, "{}");
         wait_for(&path, &[("X", "x")]);
@@ -444,7 +422,6 @@ fn a_sync_tells_of_what_it_changed_only() {
     swap(&path, "{}");
     told(&mut socket);
     assert_eq!(error(&c, &cookie, &id), None);
-    // Nothing was told in between.
     assert_eq!(c.state().sessions.seq(), seq + 2);
 }
 
@@ -511,7 +488,6 @@ fn a_value_is_given_as_it_is() {
     }
 }
 
-/// Every route, with a request that is fine.
 fn routes() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         ("GET", VARIABLES, Value::Null),
@@ -551,7 +527,6 @@ fn every_route_takes_a_signed_in_browser() {
     }
     let stored = get(&c, &sign_in(&c))["variables"].clone();
     assert_eq!(stored, json!([{"name": "X", "shared": true, "own": []}]));
-    // As another machine's Hub asks for its browser.
     for r in send(&[bearer, ("X-Alweice-Via", "browser")]) {
         assert_eq!(r.status, 200, "{}", r.body);
     }
@@ -580,7 +555,6 @@ fn put(c: &TestCore, cookie: &str, set: &Value) -> Resp {
     browser(c, cookie, "PUT", VARIABLES, Some(&body))
 }
 
-/// Sets one value, which must work.
 fn set(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>, value: &str) -> Value {
     let set = json!([{"name": name, "agent": agent, "value": value}]);
     let r = put(c, cookie, &set);
@@ -589,7 +563,6 @@ fn set(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>, value: &str)
     r.json()
 }
 
-/// A core whose next sync by itself is a minute away.
 fn quiet_core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -610,7 +583,6 @@ fn values_are_set_and_are_in_the_files_at_once() {
         {"name": "BOTH", "agent": claude, "value": "first"},
         {"name": "BOTH", "agent": claude, "value": "last"},
     ]);
-    // The same request again gives the same.
     for _ in 0..2 {
         let r = put(&c, &cookie, &values);
         assert_eq!(r.status, 200, "{}", r.body);
@@ -689,7 +661,7 @@ fn a_bad_request_to_set() {
         let r = browser(&c, &cookie, "PUT", VARIABLES, Some(body));
         assert_error(&r, 400, "BAD_REQUEST");
     }
-    // None of the body is sent: the core turns it away before reading.
+    // None of the body is sent: closing on unread bytes could lose the answer.
     let len = (64 * 1024 + 1).to_string();
     let headers = [("Cookie", &*cookie), JSON, ("Content-Length", &*len)];
     let r = c.req("PUT", VARIABLES, &headers, None);
@@ -707,7 +679,6 @@ fn every_change_is_told_and_none_when_nothing_is_set() {
     let r = put(&c, &cookie, &json!([]));
     assert_eq!((r.status, r.json()), (200, get(&c, &cookie)));
     assert_eq!(c.state().sessions.seq(), seq);
-    // The list is the same, but a window that shows the old value must hide it.
     set(&c, &cookie, "X", None, "y");
     told(&mut socket);
 
@@ -718,7 +689,6 @@ fn every_change_is_told_and_none_when_nothing_is_set() {
     assert_eq!(value(&c, &cookie, "X", None).json()["value"], "z");
     assert_eq!(fs::read(&path).unwrap(), b"{");
     told(&mut socket);
-    // Once for each request, also when an error came with it.
     assert_eq!(c.state().sessions.seq(), seq + 2);
     fs::remove_file(&path).unwrap();
     let answer = set(&c, &cookie, "X", None, "z");
@@ -734,7 +704,6 @@ fn a_new_agent_gets_the_shared_values() {
     wait_for(&path, &[("X", "x")]);
 }
 
-/// Deletes the whole variable (`None`) or an agent's own value.
 fn remove(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>) -> Value {
     let body = json!({"name": name, "agent": agent}).to_string();
     let r = browser(c, cookie, "POST", REMOVE, Some(&body));
@@ -754,7 +723,6 @@ fn a_variable_is_deleted_everywhere() {
     let (_, without) = agent(&c, &cookie, "claude", "without");
     let (_, gone) = agent(&c, &cookie, "codex", "gone");
     let agy = add(&c, &cookie, "agy", None, "agy");
-    // Its folder is not there.
     add(&c, &cookie, "claude", None, "default");
     fs::write(&settings, r#"{"env": {"MINE": "1"}}"#).unwrap();
     set(&c, &cookie, "X", None, "shared");
@@ -780,7 +748,6 @@ fn a_variable_is_deleted_everywhere() {
     }
     assert_eq!(c.state().sessions.seq(), seq + 1);
 
-    // Again: nothing is there to delete, and nothing to tell.
     assert_eq!(remove(&c, &cookie, "X", None), json!([]));
     assert_eq!(remove(&c, &cookie, "KEPT", Some(&codex)), json!([]));
     assert_eq!(remove(&c, &cookie, "KEPT", Some("nobody")), json!([]));
@@ -800,14 +767,11 @@ fn an_agents_own_value_is_deleted() {
     set(&c, &cookie, "X", Some(&agy), "own");
     set(&c, &cookie, "Y", Some(&claude), "own");
     set(&c, &cookie, "Y", Some(&codex), "own");
-    // The shared value takes its place.
     assert_eq!(remove(&c, &cookie, "X", Some(&claude)), json!([]));
     assert!(has(&settings, &[("X", "shared"), ("Y", "own")]));
-    // There is none.
     assert_eq!(remove(&c, &cookie, "Y", Some(&claude)), json!([]));
     assert!(has(&settings, &[("X", "shared")]));
     assert!(has(&config, &[("X", "shared"), ("Y", "own")]));
-    // It is in no file.
     assert_eq!(remove(&c, &cookie, "X", Some(&agy)), json!([]));
     assert_eq!(value(&c, &cookie, "X", Some(&agy)).status, 404);
     assert_eq!(
@@ -842,7 +806,6 @@ fn a_variable_stays_whole_when_a_file_cannot_be_changed() {
         assert_eq!(fs::read(&bad_path).unwrap(), b"a = ");
         assert!(!missing_path.parent().unwrap().exists());
     }
-    // Told of the errors, and only once: the second time nothing was new.
     assert_eq!(c.state().sessions.seq(), seq + 1);
     told(&mut socket);
 
@@ -878,8 +841,6 @@ fn a_bad_request_deletes_nothing() {
     assert!(has(&path, &[("X", "own")]));
 }
 
-/// The worst this part could do: a token the user put in a file by hand is not the Hub's to change
-/// or delete, though the Hub has a variable of that name for another agent.
 #[test]
 fn a_variable_of_the_users_own_is_left_alone() {
     let (c, cookie) = quiet_core();
@@ -899,7 +860,6 @@ fn a_variable_of_the_users_own_is_left_alone() {
     assert_eq!(remove(&c, &cookie, "TOKEN", None), json!([]));
     assert!(has(&config, &[]));
     untouched();
-    // Nor when the Hub has no variable of that name.
     assert_eq!(remove(&c, &cookie, "TOKEN", None), json!([]));
     untouched();
 }
@@ -939,7 +899,6 @@ fn a_value_is_nowhere_but_where_it_belongs() {
     seen += &answer.to_string();
     seen += &set(&c, &cookie, "X", Some(&id), SECRET).to_string();
     assert_eq!(value(&c, &cookie, "X", None).json()["value"], SECRET);
-    // Broken right after the value, which an error could quote.
     let broken = format!("{{\"env\": {{\"X\": \"{SECRET}\" oops");
     fs::write(&path, broken).unwrap();
     seen += &set(&c, &cookie, "X", None, SECRET).to_string();

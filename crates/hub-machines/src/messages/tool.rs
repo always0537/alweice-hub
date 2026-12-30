@@ -1,5 +1,4 @@
-//! The two tools. An agent is known by the key of its launch ([`ToolContext::session`]), never by
-//! what it says.
+//! An agent is known by the key of its launch, never by what it says.
 
 use std::sync::Arc;
 

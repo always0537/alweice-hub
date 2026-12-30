@@ -1,5 +1,3 @@
-// The system prompts of a machine's agents (PRD-65), without the page: reading, what is typed, saving,
-// and the changes of others.
 import { afterEach, describe, expect, it } from 'vitest'
 import { effectScope } from 'vue'
 import { eventsState } from '../src/events'
@@ -23,7 +21,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop()
 })
 
-/** The page is shown; what it uses, and how it goes. */
 function show(m = 'local') {
   const scope = effectScope()
   const stop = () => scope.stop()
@@ -42,7 +39,6 @@ async function start(...agents: FakeAgent[]) {
   return { core, prompts, stop }
 }
 const item = (prompts: Prompts, id = 'A1') => prompts.list.find((x) => x.id === id)!
-/** What the page shows of an agent. */
 const seen = (prompts: Prompts, id = 'A1') => {
   const { text, dirty, changedOutside } = item(prompts, id)
   return { text, dirty, changedOutside }
@@ -441,7 +437,6 @@ describe('another window', () => {
     const { core, prompts } = await start()
     elsewhere(KEY, { 'local/A1': { text: 'theirs', base: OLD } })
     const go = core.holdReads()
-    // One on its way from before the save must not count.
     core.set('A1', 'one\ntwo\n')
     filesChanged(PATH)
     await arrive()
@@ -489,7 +484,6 @@ describe('what is kept for one that is gone', () => {
     machinesState.loaded = true
     await arrive()
     expect(kept()).toEqual(['local', 'm2'])
-    // As on locking.
     machinesState.order = ['local']
     machinesState.loaded = false
     await arrive()
@@ -509,7 +503,6 @@ it('the files are read again once the connection is back', async () => {
 
 const JUST = 'its file just changed. Check it and copy again.'
 const AFTER = 'its file changed after the copy.'
-/** A source with a BOM and both line endings, and what it is once `2` became `two!`. */
 const MIXED = '\uFEFFone\r\ntwo\nthree\r\n'
 const EDITED = '\uFEFFone\r\ntwo!\r\nthree\r\n'
 
@@ -583,7 +576,6 @@ describe('copying', () => {
     core.set('A1', 'someone else')
     expect(await prompts.copy('A1', ['A2'])).toEqual(failed('the file has changed'))
     expect(item(prompts).changedOutside).toBe(true)
-    // Known by now: not even asked.
     expect((await prompts.copy('A1', ['A2'])).source).toContain('changed somewhere else')
     expect(core.saves().map((save) => save.id)).toEqual(['A1', 'A1'])
     expect(core.contentOf('A2')).toBe('theirs')

@@ -14,19 +14,15 @@ import {
   writeScript,
 } from './helpers'
 
-// The content of the main area as its width changes, with real lines that wrap (PRD-42): what is
-// being read stays where it is, and the room left at the sides goes by the content's own width.
 const AGENT = 'e2e width'
 const SESSION = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const updatedAt = Math.floor(Date.now() / 1000) + 3600
-/** Long enough to take more lines the narrower it gets, each a little longer than the last. */
 const words = (n: number) => `Part ${n} ${'of a long text that wraps '.repeat(12 + (n % 9))}`
 
 const WIDE = { width: 1280, height: 720 }
 const NARROWER = { width: 900, height: 720 }
 
 const FILES = {
-  // Too large to edit: the viewer reads it.
   big: join(work, 'part-content-big.txt'),
   text: join(work, 'part-content.txt'),
   markdown: join(work, 'part-content.md'),
@@ -38,7 +34,6 @@ test.afterEach(async () => {
   await removeAgents((name) => name === AGENT)
 })
 
-/** What is at the top of what `scroller` shows, of its elements `selector`, and how far down. */
 const atTop = (scroller: Locator, selector: string) =>
   scroller.evaluate((el, selector) => {
     const top = el.getBoundingClientRect().top
@@ -49,10 +44,6 @@ const atTop = (scroller: Locator, selector: string) =>
     return { text: shown.textContent!.trim().slice(0, 12), top: shown.getBoundingClientRect().top - top }
   }, selector)
 
-/**
- * Until what follows from the last change is drawn. Nothing on the page says so, and trying again
- * until the place is right could pass before the new width is there.
- */
 const settled = (page: Page) =>
   page.evaluate(
     () =>
@@ -63,7 +54,6 @@ const settled = (page: Page) =>
       }),
   )
 
-/** Adds a conversation of these items, titled `title`, and shows it at `WIDE`. */
 async function openConversation(page: Page, title: string, items: Record<string, unknown>[]) {
   writeScript({
     log: freshLog('part-content'),
@@ -76,7 +66,6 @@ async function openConversation(page: Page, title: string, items: Record<string,
   await addExisting(page, title)
 }
 
-/** Scrolls to the middle and changes the width there and back: the top stays the same. */
 async function staysThroughWidths(page: Page, scroller: Locator, selector: string) {
   await scroller.evaluate((el) => {
     el.scrollTop = Math.min(el.scrollHeight, 40_000) / 2
@@ -92,7 +81,6 @@ async function staysThroughWidths(page: Page, scroller: Locator, selector: strin
     expect(Math.abs(now.top - before.top)).toBeLessThan(2)
     scrolled.push(await scroller.evaluate((el) => el.scrollTop))
   }
-  // What is above took more room, or it would have stayed by itself.
   expect(scrolled[1]).not.toBe(scrolled[0])
 }
 
@@ -119,7 +107,6 @@ test('a conversation keeps its place as the window gets narrower, and its sides 
 
   await staysThroughWidths(page, page.getByTestId('scroller'), '[data-turn-key]')
 
-  // By its own width, not the window's: with the sidebar beside it, it is narrow already.
   await page.setViewportSize(NARROWER)
   await expect(body).toHaveCSS('padding-left', '14px')
   await page.setViewportSize({ width: 375, height: 720 })
@@ -145,7 +132,6 @@ test('a paragraph taller than the screen keeps the line being read at the top', 
   ])
   const scroller = page.getByTestId('scroller')
   await expect(scroller.getByText('word1499')).toBeVisible()
-  /** How far down the word `n` is; without `n`, the number of the one at the top. */
   const word = (n?: number) =>
     scroller.evaluate((el, n) => {
       const text = el.querySelector('.md p')!.firstChild!

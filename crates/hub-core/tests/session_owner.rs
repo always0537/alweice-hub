@@ -1,7 +1,3 @@
-//! Whose a running session is (PRD-57): the Hub that started it or took it over is the only one
-//! that talks to it. Hub A or D asks through its machine `m1`, which is B, another core in this
-//! process (`connect_to`), or a fake one (`common::remote`) where what A sends must be seen.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -27,22 +23,18 @@ const ELSEWHERE: &str = "This session was started by another Hub.";
 const ENDED: &str = "This session has ended.";
 const LONG_TURN: u64 = 1_000_000;
 
-/// A core on the script driver, with a signed-in browser and an agent. A turn runs until the
-/// session ends.
 struct Hub {
     c: TestCore,
     cookie: String,
     agent: String,
 }
 
-/// Who asks: the core's own page, or a program with its token and the launch it shows.
 #[derive(Clone, Copy)]
 enum By<'a> {
     Page,
     Token(Option<&'a str>),
 }
 
-/// A session that was started, as the answer told it.
 struct Started {
     id: String,
     view: Value,
@@ -59,7 +51,6 @@ fn path(id: &str, rest: &str) -> String {
     format!("/api/sessions/{id}/{rest}")
 }
 
-/// The launch an answer about session `id` gives, checked to be of the form it must have.
 fn launch_of(r: &Resp, id: &str) -> Option<String> {
     let value = r.header(LAUNCH)?;
     let (session, launch) = value.split_once(':').expect("<session>:<launch>");
@@ -84,8 +75,6 @@ fn hub() -> Hub {
 }
 
 impl Hub {
-    /// Writes the script: every start gets `start`, a new session an id of its own, a prompt a
-    /// turn that does not end, and the sessions of `resumable` have a history.
     fn script(&self, start: Value, resumable: &[&Started]) {
         let mut start = start;
         start["agentSessionId"] = Value::Null;
@@ -135,7 +124,6 @@ impl Hub {
         self.ask(by, "POST", &path(id, "take-over"), Some("{}"))
     }
 
-    /// The session in the list; `None` when it is not there.
     fn listed(&self, id: &str) -> Option<Value> {
         live::list(&self.c).into_iter().find(|s| s["id"] == id)
     }
@@ -157,13 +145,11 @@ impl Hub {
         call_names(&self.c).iter().filter(|c| *c == "start").count()
     }
 
-    /// Waits until a turn of the session runs.
     fn in_a_turn(&self, id: &str) {
         wait_until("a turn", || self.listed(id).unwrap()["turnRunning"] == true);
     }
 }
 
-/// The next `session.updated` of the session for which `pick` holds.
 fn updated(socket: &mut Socket, id: &str, pick: impl Fn(&Value) -> bool) -> Value {
     until(socket, |e| {
         e["type"] == "session.updated" && e["session"] == id && pick(&e["data"])
@@ -172,8 +158,6 @@ fn updated(socket: &mut Socket, id: &str, pick: impl Fn(&Value) -> bool) -> Valu
     .unwrap()["data"]
         .clone()
 }
-
-// ---- the Hub the session is on ----
 
 #[test]
 fn a_session_started_from_the_page_is_the_hubs_own() {
@@ -268,7 +252,6 @@ fn two_hubs_resuming_at_once_start_it_once() {
         wait_until("the start", || {
             b.listed(&s.id).unwrap()["state"] == "running"
         });
-        // Not started yet, and somebody's all the same.
         assert!(b.owner(&s.id).is_string());
         both.into_iter().map(|t| t.join().unwrap()).collect()
     });
@@ -305,7 +288,6 @@ fn taking_over_changes_the_owner_and_nothing_else() {
     assert_eq!(b.owner(&s.id), owner);
     updated(&mut events, &s.id, |data| data["owner"] == owner);
 
-    // The one that has it already keeps its launch.
     let again = b.started(&b.take_over(By::Token(Some(taken.launch())), &s.id), 200);
     assert_eq!(again.launch, None);
     assert_eq!(again.view["owner"], owner);
@@ -350,26 +332,21 @@ fn an_ended_session_has_no_owner() {
     assert_eq!(items["session"].get("owner"), Some(&Value::Null));
 }
 
-// ---- the Hub that asks through a machine ----
-
 fn on_m1(path: &str) -> String {
     format!("/api/machines/m1{path}")
 }
 
-/// What A's page asks of its machine `m1`. No answer to a browser has a launch.
 fn through(a: &Hub, method: &str, path: &str, body: Option<&str>) -> Resp {
     let r = a.ask(By::Page, method, &on_m1(path), body);
     assert_eq!(r.header(LAUNCH), None, "{method} {path}");
     r
 }
 
-/// A new session on B, asked for by A's page.
 fn start_through(a: &Hub, b: &Hub, text: &str) -> Started {
     let body = create_body(&b.agent, &work_text(&b.c), text);
     a.started(&through(a, "POST", "/api/sessions", Some(&body)), 201)
 }
 
-/// The launch `hub` keeps for the session on its machine `m1`.
 fn kept(hub: &Hub, id: &str) -> Option<String> {
     let db = hub.c.db();
     let mut rows = db
@@ -382,7 +359,6 @@ fn kept(hub: &Hub, id: &str) -> Option<String> {
     found.next()
 }
 
-/// Sends A's page's request and goes away once `sent` holds, before any answer.
 fn ask_and_leave(a: &Hub, path: &str, body: &str, sent: impl FnMut() -> bool) {
     let request = format!(
         "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {}\r\nOrigin: {}\r\n\
@@ -397,8 +373,6 @@ fn ask_and_leave(a: &Hub, path: &str, body: &str, sent: impl FnMut() -> bool) {
     socket.write_all(request.as_bytes()).unwrap();
     wait_until("the request to get there", sent);
     drop(socket);
-    // Nothing outside A shows when it noticed. Too short a wait only makes the test weaker: it
-    // passes either way.
     std::thread::sleep(Duration::from_millis(300));
 }
 
@@ -406,8 +380,6 @@ fn is_take_over(seen: &Seen) -> bool {
     seen.path.ends_with("/take-over")
 }
 
-/// A fake `m1` of `a` that gives the launch `n<how many it gave before>` for session `S1` to
-/// each take-over, once the test lets it go.
 fn fake_giving_launches(a: &Hub) -> FakeRemote {
     let fake = fake_remote_holding(
         &a.c,
@@ -463,7 +435,6 @@ fn every_request_about_a_session_shows_its_launch() {
     );
     connect_route(&a.c, "m1", route_to(fake.port, &fake.token));
     through(&a, "POST", &path("S1", "prompts"), Some("{}"));
-    // Kept whatever the status of the answer.
     let r = through(&a, "POST", "/api/sessions", Some("{}"));
     assert_eq!(r.status, 424, "{}", r.body);
 
@@ -517,8 +488,6 @@ fn take_overs_of_one_session_go_out_one_at_a_time() {
             });
         }
         wait_until("the first", || fake.seen_at(&at).len() == 1);
-        // A request that must not come can only be waited for. Too short a wait misses a fault,
-        // and never fails without one.
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(fake.seen_at(&at).len(), 1);
         fake.let_one_go();
@@ -530,10 +499,6 @@ fn take_overs_of_one_session_go_out_one_at_a_time() {
     assert_eq!(seen[1].header(LAUNCH), Some("n0"));
 }
 
-// ---- who may talk to it ----
-
-/// Every request that says something to the agent of session `id`, in an order in which each
-/// has something to do in a turn of [`busy_script`], with the status it then gets.
 fn talking(id: &str) -> [(&'static str, String, Option<&'static str>, u16); 10] {
     [
         ("PUT", path(id, "model"), Some(r#"{"model":"fast"}"#), 200),
@@ -559,7 +524,6 @@ fn talking(id: &str) -> [(&'static str, String, Option<&'static str>, u16); 10] 
     ]
 }
 
-/// A turn with a request open and work in the background, which does not end.
 fn busy_script(hub: &Hub) {
     let steps = json!([
         ev(
@@ -694,8 +658,6 @@ fn a_session_taken_over_is_no_longer_ours() {
     assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
 }
 
-// ---- which sessions are still ours ----
-
 fn owners(a: &Hub) -> Vec<String> {
     let r = a.ask(By::Page, "GET", "/api/launches", None);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -703,7 +665,6 @@ fn owners(a: &Hub) -> Vec<String> {
     serde_json::from_value(r.json()["owners"].clone()).unwrap()
 }
 
-/// How many `launches.changed` of A come before the event `mark`, which this sends.
 fn changes(a: &Hub, events: &mut Socket, mark: &str) -> usize {
     a.c.sessions().publish(mark, None, json!({}));
     let seen = until(events, |e| e["type"] == mark);
@@ -739,8 +700,6 @@ fn what_happened_while_the_machine_was_away_is_found_out_later() {
     a.c.rt
         .block_on(machines.disconnect(&"m1".to_string(), Reason::Disconnected));
     assert_eq!(b.take_over(By::Page, &taken.id).status, 200);
-    // That nothing is forgotten can only be waited for, in real time: the core's tasks run on their
-    // own runtime, whose clock a test cannot move. Longer than two reads of the list are apart.
     std::thread::sleep(Duration::from_millis(2500));
     assert!(kept(&a, &taken.id).is_some());
     assert!(kept(&a, &ours.id).is_some());
@@ -779,7 +738,6 @@ fn the_page_is_told_which_sessions_are_ours() {
     until(&mut events, |e| e["type"] == "launches.changed");
     assert_eq!(changes(&a, &mut events, "forgotten"), 0);
 
-    // Another launch for the same session.
     assert_eq!(b.take_over(By::Page, &t.id).status, 200);
     let r = through(&a, "POST", &path(&t.id, "take-over"), Some("{}"));
     assert_eq!(r.status, 200, "{}", r.body);

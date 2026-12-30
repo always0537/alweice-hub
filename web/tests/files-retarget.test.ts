@@ -1,5 +1,3 @@
-// A path renamed or moved in the Hub (PRD-38 I17): the file tabs and the panel's places follow it
-// to the new path, in this window and in the other Hub windows of this browser.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
 import type { Session } from '../src/api'
@@ -35,10 +33,6 @@ import {
 
 useFakeCore()
 
-/**
- * Every folder is there and empty, every file is `x`, every stat says nothing changed; the rest
- * (the links among it) as the test answers.
- */
 function anyPath(path: string, init: RequestInit = {}): Promise<Response> {
   const json = (body: unknown) =>
     Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
@@ -105,7 +99,6 @@ const contentReads = () => calls.filter((c) => c.path.startsWith('/api/files/con
 const file = (path: string) => ({ kind: 'file', machine: 'local', path })
 const code = (c: string) => ({ status: 200, body: { code: c } })
 
-/** Signed in on S1, with x.txt and y.txt open as tabs (x.txt current). */
 async function twoFiles() {
   answer(LINK, code('cy'), code('cx'))
   signedInWith([S1])
@@ -166,14 +159,12 @@ describe('file tabs', () => {
     expect(moved).toBe(entry)
     expect(moved.path).toBe('/w/c/x.txt')
     expect(moved.scroll).toEqual({ line: 0, offset: 0 })
-    // The view was made anew for the new path, from what was being edited.
     expect(editor()).not.toBe(before)
     expect(editOf('local', '/w/c/x.txt')).toBe(doc)
     expect(editOf('local', '/w/a/x.txt')).toBeNull()
     expect(doc).toMatchObject({ rev, phase: 'ready' })
     expect(doc.text()).toBe('x')
     expect(contentReads()).toHaveLength(reads)
-    // What this window keeps for a page loaded again holds the new paths.
     expect(sessionStorage.getItem(TABS_KEY)).toContain('/w/c/x.txt')
     expect(sessionStorage.getItem(TABS_KEY)).not.toContain('/w/a/x.txt')
   })
@@ -283,7 +274,6 @@ describe('files being edited', () => {
       (n) => kinds.push(n),
       { flush: 'sync' },
     )
-    // Its answer was made before the file could be found at the new path.
     release()
     await Promise.resolve()
     file.failSaves(null)
@@ -318,7 +308,6 @@ describe('files being edited', () => {
     await twoFiles()
     const doc = openEdit('local', '/w/a/x.txt')
     await settle()
-    // Without a database here, that would be told first.
     setDraftHooks(null)
     typeAtEnd(doc, 'c')
     file.remove()
@@ -405,7 +394,6 @@ describe('other windows', () => {
     await retargetPath('local', '/w/a', '/w/c')
     expect(heard).toEqual([{ machine: 'local', from: '/w/a', to: '/w/c' }])
 
-    // Another window moved /w/c to /w/d: this one follows, by itself.
     const third = new FakeBroadcastChannel(RETARGET_CHANNEL)
     const thirdHeard: unknown[] = []
     third.onmessage = (e) => thirdHeard.push(e.data)

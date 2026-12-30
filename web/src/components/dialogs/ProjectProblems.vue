@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// Why the agents' CLIs, started in a project by themselves, can use other plugins than are set for it
-// here: beside the picker, for as long as there is something to say.
 import { computed } from 'vue'
 import type { PluginProject } from '../../plugins'
 import type { PluginsContext } from '../../pluginView'
@@ -17,7 +15,6 @@ const lines = computed(() => {
       .problemsOf(project, kind)
       .map((code) => texts.ofAgent(name, texts.projectProblem(code))),
   )
-  // Codes nobody knows here are all said in the same words.
   return [...new Set(all)]
 })
 </script>

@@ -1,8 +1,4 @@
-//! WebAuthn checks for passkeys (ADR-27-2), written here rather than taken from a library that
-//! needs OpenSSL: registrations (WebAuthn Level 2 §7.1) and assertions (§7.2), with signatures
-//! checked by `ring` and CBOR read by `ciborium`. Only ES256 (-7) and RS256 (-257) keys are
-//! accepted. Attestation is never checked: `fmt` and `attStmt` are ignored, as if they were
-//! `none`. Pure functions: no database, no `AppState`.
+//! WebAuthn Level 2: registrations (§7.1) and assertions (§7.2). Attestation is never checked.
 
 use std::io::Cursor;
 
@@ -18,12 +14,9 @@ use serde_json::Value;
 #[cfg(test)]
 mod tests;
 
-/// COSE algorithm ECDSA with P-256 and SHA-256.
 pub(crate) const ES256: i64 = -7;
-/// COSE algorithm RSASSA-PKCS1-v1_5 with SHA-256.
 pub(crate) const RS256: i64 = -257;
 
-/// `authData` flags.
 const UP: u8 = 0x01;
 const UV: u8 = 0x04;
 const AT: u8 = 0x40;
@@ -37,32 +30,22 @@ const RSA_BITS: std::ops::RangeInclusive<usize> = 2048..=8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PasskeyError {
-    /// The response is malformed, or fails a check.
     Invalid,
-    /// The credential's key is not ES256 or RS256 (or its key type does not fit its algorithm).
     Unsupported,
 }
 
-/// What a registration gives to store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registered {
-    /// The credential id.
     pub(crate) id: Vec<u8>,
-    /// The COSE key, the bytes as the authenticator wrote them.
     pub(crate) key: Vec<u8>,
-    /// `ES256` or `RS256`.
     pub(crate) alg: i64,
-    /// The authenticator's sign count.
     pub(crate) count: u32,
 }
 
-/// base64url as browsers write it; `=` padding is tolerated.
 pub(crate) fn base64url(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
 }
 
-/// Checks a `navigator.credentials.create()` response against the challenge given out and the
-/// origin and rpId of the address the request came to.
 pub(crate) fn verify_registration(
     client_data_json: &[u8],
     attestation_object: &[u8],
@@ -101,9 +84,6 @@ pub(crate) fn verify_registration(
     })
 }
 
-/// Checks a `navigator.credentials.get()` response against the challenge given out, the
-/// origin and rpId of the address the request came to, and the stored key. Whether the
-/// credential id is the stored one is the caller's to check. `Ok`: the new sign count.
 #[allow(
     clippy::too_many_arguments,
     reason = "the parts of one assertion, kept apart"
@@ -136,7 +116,6 @@ pub(crate) fn verify_assertion(
     Ok(count)
 }
 
-/// `type`, `challenge` (compared as bytes) and `origin` of `clientDataJSON`.
 fn check_client_data(
     client_data_json: &[u8],
     kind: &str,
@@ -156,7 +135,6 @@ fn check_client_data(
     Ok(())
 }
 
-/// The `authData` bytes of an attestation object; `fmt` and `attStmt` are not looked at.
 fn auth_data_of(attestation_object: &[u8]) -> Result<Vec<u8>, PasskeyError> {
     let value: Cbor =
         ciborium::from_reader(attestation_object).map_err(|_| PasskeyError::Invalid)?;
@@ -172,7 +150,6 @@ fn auth_data_of(attestation_object: &[u8]) -> Result<Vec<u8>, PasskeyError> {
         .ok_or(PasskeyError::Invalid)
 }
 
-/// Checks rpIdHash, UP and UV; the flags.
 fn check_head(auth_data: &[u8], rp_id: &str) -> Result<u8, PasskeyError> {
     if auth_data.len() < HEAD_LEN || auth_data[..32] != *digest(&SHA256, rp_id.as_bytes()).as_ref()
     {
@@ -185,17 +162,17 @@ fn check_head(auth_data: &[u8], rp_id: &str) -> Result<u8, PasskeyError> {
     Ok(flags)
 }
 
-/// The sign count of `authData` (at least [`HEAD_LEN`] bytes long).
 fn sign_count(auth_data: &[u8]) -> u32 {
     u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]])
 }
 
-/// A credential's public key, read from its COSE key.
 enum PublicKey {
     /// `0x04 ‖ x ‖ y`.
     Es256(Vec<u8>),
-    /// Modulus and exponent, big-endian without leading zeros.
-    Rs256 { n: Vec<u8>, e: Vec<u8> },
+    Rs256 {
+        n: Vec<u8>,
+        e: Vec<u8>,
+    },
 }
 
 impl PublicKey {
@@ -224,7 +201,6 @@ impl PublicKey {
         };
         match alg {
             ES256 => {
-                // EC2 on P-256.
                 if kty != 2 || int(-1) != Some(1) {
                     return Err(PasskeyError::Unsupported);
                 }
@@ -284,7 +260,6 @@ fn without_leading_zeros(bytes: &[u8]) -> &[u8] {
     &bytes[start..]
 }
 
-/// Bits of a big-endian number without leading zero bytes.
 fn bit_len(n: &[u8]) -> usize {
     match n.first() {
         None => 0,

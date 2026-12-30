@@ -1,6 +1,3 @@
-//! Requests that read `hub.db` and then write it, while another connection is writing (as
-//! `alweice-hub password set` does next to a running core): they wait for it instead of failing.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -9,7 +6,6 @@ use common::live::PASSWORD;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::json;
 
-/// Well under the 5 s busy timeout.
 const HELD: Duration = Duration::from_secs(1);
 
 fn core() -> (TestCore, String) {
@@ -19,7 +15,6 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// Sends the request while another connection is in the middle of a write.
 fn while_writing(
     c: &TestCore,
     method: &str,

@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 
-/// The database connection, used from blocking tasks.
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
@@ -22,7 +21,6 @@ impl Db {
             .map_err(|e| e.to_string())?
     }
 
-    /// [`Db::call`] on a thread that may block.
     pub fn call_blocking<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,

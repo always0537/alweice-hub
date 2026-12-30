@@ -1,7 +1,4 @@
 <script setup lang="ts">
-// Picks a folder on the machine the core runs on: a browser can't read local paths, so the core
-// lists the subfolders (GET /api/dirs) and you walk through them. Opens at `start`, or at the
-// home folder when `start` is empty or can't be opened.
 import { onMounted, ref } from 'vue'
 import { ApiError, listDirs, type DirListing, type MachineId } from '../../api'
 import { texts } from '../../texts'
@@ -9,7 +6,6 @@ import Btn from './Btn.vue'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
-// `machine`: whose folders (PRD-33); this one's unless given.
 const { start = '', machine = 'local' } = defineProps<{ start?: string; machine?: MachineId }>()
 const emit = defineEmits<{ close: []; pick: [path: string] }>()
 

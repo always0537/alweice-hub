@@ -50,7 +50,6 @@ fn dated_names_round_trip() {
     }
 }
 
-/// A log in a temp folder whose `core.log` holds `text`, last written at `at`.
 fn log_written_at(text: &str, at: OffsetDateTime) -> (tempfile::TempDir, Log) {
     let dir = tempfile::tempdir().unwrap();
     let log = Log::new(dir.path());
@@ -105,7 +104,6 @@ fn a_new_day_moves_the_old_file_aside() {
 
 #[test]
 fn days_without_events_leave_no_file() {
-    // Last written three days ago: named after that day, nothing for the days in between.
     let (_dir, log) = log_written_at("quiet\n", datetime!(2026-12-04 12:00:00 UTC));
     log.write_at(datetime!(2026-12-07 09:00:00 UTC), "INFO", "back");
     assert_eq!(
@@ -131,7 +129,6 @@ fn an_existing_dated_file_gets_the_rest_appended() {
 fn keeps_thirty_days() {
     let (_dir, log) = log_written_at("yesterday\n", datetime!(2026-12-30 10:00:00 UTC));
     let logs = log.path().parent().unwrap();
-    // 2026-12-02 is 29 days before 2026-12-31 and stays; 2026-12-01 is 30 days before and goes.
     for name in [
         "core-2026-11-15.log",
         "core-2026-12-01.log",

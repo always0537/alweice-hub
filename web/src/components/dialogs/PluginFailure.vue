@@ -1,6 +1,4 @@
 <script setup lang="ts">
-// Why something about plugins failed, with Try again when `retry` is given. The words can come
-// from Git or an agent: plain text, however long.
 import { waitingButton } from '../../pluginView'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'

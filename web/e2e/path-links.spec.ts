@@ -3,9 +3,6 @@ import { join } from 'node:path'
 import type { Route } from '@playwright/test'
 import { addAgent, addExisting, expect, freshLog, removeAgents, signIn, test, work, writeScript } from './helpers'
 
-// Paths in a conversation that exist on its machine become links and Open file buttons (PRD-37
-// C7), against the core's script driver (see helpers.ts). What jsdom cannot tell: nothing moves
-// while they are checked. Each test leaves without its agent, its files and with the script empty.
 const AGENT = 'e2e path links'
 const DIR = join(work, 'pl-e2e')
 
@@ -53,7 +50,6 @@ test('paths are checked without moving anything, and open', async ({ page }) => 
     existing: [{ agentSessionId: S_OLD, title: history.title, updatedAt: history.updatedAt }],
     history: { [S_OLD]: history },
   })
-  // The checks wait until the heights before them are measured.
   const held: Route[] = []
   let release = false
   await page.route('**/api/files/stat', (r) => (release ? r.continue() : void held.push(r)))

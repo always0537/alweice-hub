@@ -1,12 +1,10 @@
 <script setup lang="ts">
-// Which project Plugins or Services is about: all of them, or one that has conversations.
 import { computed } from 'vue'
 import type { PluginProject } from '../../plugins'
 import { texts } from '../../texts'
 import Select, { type SelectOption } from '../ui/Select.vue'
 
 const { id, projects } = defineProps<{ id: string; projects: PluginProject[] }>()
-/** The project's key; `null`: all of them. */
 const model = defineModel<string | null>({ required: true })
 
 const ALL = ''

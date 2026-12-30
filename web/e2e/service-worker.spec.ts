@@ -12,12 +12,6 @@ import {
   writeScript,
 } from './helpers'
 
-// The service worker (PRD-25) in a real browser against a real core: that /sw.js registers and
-// controls the page, and that what the real worker posts to the page (`alweice-open`, as on a
-// click on a notice) reaches the page's bridge and switches the conversation. The worker's own
-// decisions and the page's (locked, a conversation gone) are vitest's (sw.test.ts,
-// sw-bridge.test.ts); what only a browser shows is here. Each test leaves without its agent,
-// with the script empty and its folder deleted; the sign-in goes with the test's browser context.
 const AGENT = 'e2e sw'
 const root = join(work, 'sw-e2e')
 
@@ -35,26 +29,21 @@ test.afterEach(async () => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5 })
 })
 
-/** Waits until the page is controlled by its service worker; answers that worker. */
 async function controlled(page: Page): Promise<Worker> {
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
   const context = page.context()
   return context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
 }
 
-/** Starts a conversation saying `words`; answers its id. */
 async function start(page: Page, words: string): Promise<string> {
   await startConversation(page, root, words)
   await expect(page).toHaveURL(/\/sessions\/[^/?]+$/)
-  // The folder is deleted after the test.
   await gitAnsweredFor(page)
   return decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))
 }
 
-/** Has the real worker post `alweice-open` for `id` to its most recent tab, as a click does. */
 async function openFromWorker(sw: Worker, id: string) {
   await sw.evaluate(async (session) => {
-    // This runs in the service worker, whose types this project does not have.
     const scope = self as unknown as {
       clients: {
         matchAll(o: object): Promise<{ postMessage(m: unknown): void }[]>

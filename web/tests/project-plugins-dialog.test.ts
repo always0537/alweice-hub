@@ -1,4 +1,3 @@
-// The Project plugins dialog (PRD-54): what it shows of a conversation's project, and changing it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { resetRestarts } from '../src/restart'
@@ -43,7 +42,6 @@ function event(type: string, data: unknown, over: Record<string, unknown> = {}) 
   lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data, ...over })
 }
 
-/** Signed in on S1, the events connected. */
 async function start(...machines: MachineView[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', { status: 200, body: { sessions: [S1], seq: 0, run: 'R' } })
@@ -62,7 +60,6 @@ async function start(...machines: MachineView[]) {
   await settle()
 }
 
-/** The dialog open on this computer's S1, whose project has `over`. */
 async function openWith(over: Partial<ProjectPluginList> = {}) {
   answer(LIST, listed(over))
   await start()
@@ -70,7 +67,6 @@ async function openWith(over: Partial<ProjectPluginList> = {}) {
   await settle()
 }
 
-/** The project has `over` now, and the core says so. */
 async function change(over: Partial<ProjectPluginList>) {
   answer(LIST, listed(over))
   event('plugins.changed', { done: true })
@@ -196,7 +192,6 @@ describe("a plugin's row", () => {
     })
     expect(inRow('jira', 'plugin-name')).toEqual(['jira'])
     expect(inRow('jira', 'plugin-version')).toEqual(['1.12.1'])
-    // Words from outside are text, not HTML.
     expect(inRow('jira', 'plugin-description')).toEqual(['Reads <b>tickets</b>'])
     expect(isOn('jira')).toBe(on)
     expect(switchOf('jira').attributes('aria-label')).toBe('jira')
@@ -242,7 +237,7 @@ describe('switches a plugin', () => {
     await switchOf('jira').trigger('click')
     expect(bodies()).toEqual([{ on: false }])
     expect(switchOf('jira').attributes('aria-busy')).toBe('true')
-    // Not disabled: that would take the focus from it in some browsers.
+    // In some browsers a button that becomes disabled loses the focus.
     expect(switchOf('jira').element.disabled).toBe(false)
     expect(isOn('jira')).toBe(true)
     expect(inRow('jira', 'plugin-setting')).toEqual(['Default'])
@@ -428,7 +423,6 @@ it('reads again when the conversation runs again', async () => {
   expect(asked(PLUGINS)).toHaveLength(before + 1)
 })
 
-/** S1 is `over` now. */
 async function sessionNow(over: Partial<Session>) {
   event('session.updated', { ...S1, ...over }, { session: 'S1' })
   await settle()
@@ -454,7 +448,6 @@ describe('offers a restart', () => {
     expect(restart().text()).toBe('Restart conversation')
     expect(restart().element.disabled).toBe(false)
     expect(has('restart-why')).toBe(false)
-    // As it was started with: nothing to use.
     await useDefault('jira').trigger('click')
     await settle()
     expect(dialog().find('footer').exists()).toBe(false)
@@ -506,7 +499,6 @@ it('restarts the conversation', async () => {
   await pressRestart()
   expect(restart().text()).toBe('Restarting…')
   expect(posts()).toEqual(['/api/sessions/S1/end'])
-  // It waits without losing the focus.
   expect(restart().element.disabled).toBe(false)
   expect(restart().attributes('aria-disabled')).toBe('true')
   await restart().trigger('click')
@@ -564,7 +556,6 @@ describe('where the focus goes', () => {
     await dialog().get(`button[aria-label=${texts.close}]`).trigger('click')
     await settle()
   }
-  /** Opened with the command, sent with `how`. */
   async function openTyped(how: () => Promise<void>) {
     answer(LIST, listed({ restart: true }))
     await start()

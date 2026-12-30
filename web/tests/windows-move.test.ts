@@ -1,5 +1,3 @@
-// A tab that goes from one Hub window to another (PRD-42 I5): what each of the two does, what goes
-// with the tab, and what is made of a window that does not answer.
 import { undo } from '@codemirror/commands'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetKeepalive } from '../src/files/edit/api'
@@ -36,7 +34,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** Also what IndexedDB does. */
 async function arrive() {
   for (let i = 0; i < 3; i++) await arriveOnce()
 }
@@ -56,19 +53,16 @@ const openMain = (more: Opening = {}) => openWindow({ name: `alweice.${G}.main`,
 const openDetached = (more: Opening = {}) =>
   openWindow({ name: `alweice.${G}.${ID}`, moves, ...more })
 
-/** Puts the tabs in the window, each on the right of the one before. */
 async function show(w: Win, ...tabs: Tab[]) {
   for (const t of tabs) await w.go(() => w.insertTab(t, null))
   await arrive()
 }
-/** What `tabs` of the parts of `w` are, its current ones marked. */
 const partsOf = (w: Win) =>
   w.parts.value.map((p) =>
     p.tabs.map((t) => (t.kind === 'file' ? t.path : t.id) + (t === p.active ? '*' : '')).join(' '),
   )
 const closed = (w: Win) => w.ctx.close.mock.calls.length > 0
 
-/** The window the browser opened last loads the Hub. */
 async function loadNew(from: Win, more: Opening = {}, settle = true): Promise<Win> {
   const w = await openWindow(
     { name: blanks.at(-1)!.name, opener: from.ref, moves, ...more },
@@ -77,7 +71,6 @@ async function loadNew(from: Win, more: Opening = {}, settle = true): Promise<Wi
   await arrive()
   return w
 }
-/** Moves the tab of `w` to a new window. */
 async function moveOut(w: Win, tab: Tab, more: Opening = {}): Promise<Win> {
   expect(w.run(() => w.moveToNewWindow(w.tabKey(tab)))).toBe(true)
   return loadNew(w, more)
@@ -85,7 +78,6 @@ async function moveOut(w: Win, tab: Tab, more: Opening = {}): Promise<Win> {
 const ask = (w: Win, from: string, tab: Tab, to: Target | null = null, nonce = 'n1') =>
   w.go(() => w.askFor({ from, key: w.tabKey(tab), to, nonce }))
 
-/** A window only the test speaks for: what it hears, and `say`. */
 function other(group = G) {
   const heard: Record<string, unknown>[] = []
   const channel = new FakeBroadcastChannel('alweice-windows')
@@ -143,7 +135,6 @@ describe('to a new window', () => {
     expect(one.fileTabEntry('local', '/w/a.md').scroll).toEqual({ line: 7, offset: 3 })
     const there = one.editOf('local', '/w/a.md')!
     expect(there.text()).toBe('abWORDS')
-    // One record, of the window that has it now.
     await wait(500)
     expect([...(await kept()).keys()]).toEqual([`${one.storage['alweice-window']} local /w/a.md`])
     one.run(() =>
@@ -200,7 +191,6 @@ describe('to a new window', () => {
     main.run(() => main.moveToNewWindow(main.tabKey(TXT)))
     const id = blanks[0]!.name.split('.')[2]!
     const { want } = main.run(() => main.readRecord(id))!
-    // It asked, and its page was gone before it could take the answer.
     const gone = other()
     await gone.say('want', { to: 'main', from: id, key: want!.key, nonce: want!.nonce })
     expect(gone.of('pack')).toHaveLength(1)
@@ -353,7 +343,6 @@ describe('no answer', () => {
     await wait(1000)
     expect(one.shown).toEqual([PATH])
     const there = one.run(() => one.openEdit('local', PATH))
-    // Read from the database first, then the other windows are asked.
     await arrive()
     await wait(300)
     expect(there.text()).toBe('abWORDS')
@@ -406,7 +395,6 @@ describe('what comes twice, or late', () => {
     ])
   })
 
-  /** `main` gave the file away, heard nothing for 5 seconds, and has it back. */
   async function putBack() {
     const f = fakeFile(PATH, 'ab')
     f.failSaves('DISK_FULL', 507)
@@ -500,7 +488,6 @@ describe('what is no message for this window (V13)', () => {
     expect(main.shown).toEqual(['S1'])
     await heard.say('want', good)
     expect(heard.of('pack')).toHaveLength(1)
-    // Nor is this taken for the answer.
     for (const more of [{ nonce: 1 }, { nonce: 'n2' }, { v: 2 }, { group: ID }]) {
       await heard.say('got', { to: 'main', nonce: 'n1', ...more })
     }

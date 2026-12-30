@@ -1,5 +1,3 @@
-// Settings (PRD-62) in a real browser: its size, what scrolls, and the keyboard. What its parts show
-// and ask for is in tests/settings.test.ts.
 import { expect } from '@playwright/test'
 import { openSettings, sidebarOf, signIn, tabTo, test } from './helpers'
 
@@ -30,7 +28,6 @@ for (const { name, width, height } of [
       const button = nav.getByTestId(`settings-nav-${section}`)
       await button.click()
       await expect(button).toHaveAttribute('aria-current', 'page')
-      // Read: nothing in the part is on its way.
       await expect(content.getByText('Loading')).toHaveCount(0)
       expect(await dialog.boundingBox()).toEqual(size)
       for (const box of [dialog, nav, content, page.locator('html')]) {
@@ -39,7 +36,6 @@ for (const { name, width, height } of [
       }
     }
 
-    // The part scrolls by itself, and the next one starts at its top.
     await nav.getByTestId('settings-nav-agents').click()
     await expect(content.getByTestId('empty')).toBeVisible()
     const before = await nav.boundingBox()

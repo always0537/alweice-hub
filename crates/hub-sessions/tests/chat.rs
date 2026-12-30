@@ -1,7 +1,3 @@
-//! The chat routes over real HTTP: starting a session, prompting, interrupting, answering,
-//! switching, ending and resuming. Every agent runs on the script driver
-//! (`Hooks::session_script`), never on a real CLI.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -126,7 +122,6 @@ fn create_errors() {
     assert_eq!(r.code(), "PAYLOAD_TOO_LARGE");
     assert_eq!(r.header("content-type"), Some("application/json"));
 
-    // Nothing was started so far.
     assert!(calls(&c).is_empty(), "{:?}", calls(&c));
 
     write_script(
@@ -145,10 +140,8 @@ fn path(id: &str, rest: &str) -> String {
     format!("/api/sessions/{id}/{rest}")
 }
 
-/// A session id no session has.
 const MISSING: &str = "01JF9Q0000000000000000000";
 
-/// The state of a session, as the list says.
 fn state_of(c: &TestCore, id: &str) -> String {
     list(c)
         .iter()
@@ -161,10 +154,8 @@ fn wait_ended(c: &TestCore, id: &str) {
     wait_until("the session to end", || state_of(c, id) == "ended");
 }
 
-/// Waits until git has answered for the session's working folder (its `folder` is no longer
-/// `unknown`, or says why git could not be read). The core runs `git -C <folder>` as soon as a
-/// session is put in a new folder, and on Windows a folder that is a running process's working
-/// folder cannot be removed (os error 32) until that process ends.
+/// On Windows a folder that is a running process's working folder cannot be removed (os error
+/// 32), and the core runs `git -C <folder>` for every new folder.
 fn wait_folder_looked_at(c: &TestCore, id: &str) {
     wait_until("git to answer for the working folder", || {
         list(c).iter().any(|s| {
@@ -178,7 +169,6 @@ fn wait_turn(c: &TestCore, id: &str, running: bool) {
     wait_until("the turn", || items(c, id)["turnRunning"] == running);
 }
 
-/// How many calls named `name` the script driver logged for the agent's session `agent_session`.
 fn count(c: &TestCore, name: &str, agent_session: &Value) -> usize {
     calls(c)
         .iter()
@@ -198,7 +188,6 @@ fn prompt_a_session() {
     let id = id_of(&session);
     let prompts = path(&id, "prompts");
 
-    // While the first turn runs the agent would get this one as `add_prompt`, not `prompt`.
     wait_turn(&c, &id, false);
     let r = send(&c, "POST", &prompts, Some(r#"{"text":"more"}"#));
     assert_eq!(r.status, 202, "{}", r.body);
@@ -232,7 +221,6 @@ fn prompt_a_session() {
 fn interrupt_a_session() {
     let c = core();
     let agent = add_agent(&c, None, "Work");
-    // Turns that run until they are interrupted.
     write_script(
         &c,
         live(
@@ -252,8 +240,6 @@ fn interrupt_a_session() {
     assert_eq!(count(&c, "interrupt", as_id), 1);
     wait_turn(&c, &id, false);
 
-    // The agent refuses. A turn with no steps runs on and leaves nothing for the refusal to
-    // wait behind (a reply comes after the steps before it).
     let mut script = live(json!({"agentSessionId": null}), on_prompt(json!([])));
     script["live"]["interrupt"] = json!({"reply": "reject", "message": "busy"});
     write_script(&c, script);
@@ -269,7 +255,6 @@ fn interrupt_a_session() {
     assert_error(&r, 424, "AGENT_ERROR", "busy");
     assert_eq!(count(&c, "interrupt", as_id), 2);
 
-    // Nothing to stop: not passed on to the agent.
     write_script(&c, live(json!({"agentSessionId": null}), json!({})));
     let idle = create(&c, &agent, "hi");
     let idle_id = id_of(&idle);
@@ -293,8 +278,6 @@ fn interrupt_a_session() {
     assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
 }
 
-/// A script whose turns run on and read no prompt given to them, unless made to; `rest` is
-/// merged into `live`.
 fn unread_script(can_send_now: bool, steps: Value, rest: Value) -> Value {
     let mut script = live(
         json!({"agentSessionId": null, "canSendNow": can_send_now}),
@@ -307,7 +290,6 @@ fn unread_script(can_send_now: bool, steps: Value, rest: Value) -> Value {
     script
 }
 
-/// A session of `script` in its turn, with one prompt unread.
 fn with_unread(c: &TestCore, agent: &str, script: Value) -> (String, Value) {
     write_script(c, script);
     let session = create(c, agent, "hi");
@@ -386,7 +368,6 @@ fn items_tell_about_send_now() {
     let (id, _) = with_unread(&c, &agent, unread_script(false, json!([]), json!({})));
     assert_eq!(told(&id), (json!(false), json!(false)));
 
-    // Going on until the session ends.
     let slow = json!({"sendNow": {"reply": "hang"}, "forceSendNow": {"reply": "hang"}});
     let (id, _) = with_unread(&c, &agent, unread_script(true, json!([]), slow));
     assert_eq!(told(&id), (json!(false), json!(true)));
@@ -406,7 +387,6 @@ fn items_tell_about_send_now() {
     assert_eq!(told(&id), (json!(false), json!(false)));
 }
 
-/// The task ids of the stops the script driver logged for the agent's session `agent_session`.
 fn stopped(c: &TestCore, agent_session: &Value) -> Vec<String> {
     calls(c)
         .iter()
@@ -442,12 +422,10 @@ fn stop_a_background_task() {
     assert_eq!(r.json(), json!({}));
     assert_eq!(stopped(&c, as_id), ["a"]);
 
-    // The task id is taken from the URL, decoded.
     let r = send(&c, "POST", &stop("a%20b"), Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(stopped(&c, as_id), ["a", "a b"]);
 
-    // Work that cannot be stopped, and work no longer listed: not passed on.
     let r = send(&c, "POST", &stop("s"), Some("{}"));
     assert_error(&r, 409, "TASK_NOT_STOPPABLE", "This work can't be stopped.");
     let r = send(&c, "POST", &stop("gone"), Some("{}"));
@@ -455,7 +433,6 @@ fn stop_a_background_task() {
     assert_eq!(r.json(), json!({}));
     assert_eq!(stopped(&c, as_id), ["a", "a b"]);
 
-    // The agent refuses.
     let mut script = live(json!({"agentSessionId": null}), json!({}));
     script["live"]["stopTask"] = json!([{"reply": "reject", "message": "busy"}]);
     write_script(&c, script);
@@ -478,7 +455,6 @@ fn stop_a_background_task() {
     assert_eq!(stopped(&c, as_id), ["a", "a b", "a"]);
 }
 
-/// The ids of the requests waiting in a session.
 fn pending(c: &TestCore, id: &str) -> Vec<String> {
     items(c, id)["pending"]
         .as_array()
@@ -513,7 +489,6 @@ fn answer_a_request() {
     let r = answer("g1-q1", r#"{"optionId":"allow"}"#);
     assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
 
-    // The answer's rule asks again.
     wait_until("the second request", || pending(&c, &id) == ["g1-q2"]);
     let r = answer("g1-q2", r#"{"optionId":"nope"}"#);
     assert_error(
@@ -556,12 +531,10 @@ fn answer_a_request() {
         Some(r#"{"optionId":"allow"}"#),
     );
     assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
-    // Only the first answer reached the agent.
     assert_eq!(count(&c, "answer", &session["agentSessionId"]), 1);
     assert_eq!(pending(&c, &id), ["g1-q2"]);
 }
 
-/// The calls `add_prompt`, `answer` and `refuse` the agent got, in order.
 fn told(c: &TestCore) -> Vec<Value> {
     calls(c)
         .into_iter()
@@ -597,7 +570,6 @@ fn reply_to_a_request() {
     assert_error(&r, 404, "REQUEST_NOT_FOUND", "Request not found.");
     assert_eq!(told(&c), Vec::<Value>::new());
 
-    // The agent does not take the message: nothing is refused, and the card stays.
     let mut rest = on_prompt(json!([]));
     rest["addPrompts"] = json!([{"error": {"kind": "rejected", "message": "busy"}}]);
     write_script(&c, live(json!({}), rest));
@@ -611,7 +583,6 @@ fn reply_to_a_request() {
     let r = reply("g1-q1", json!({"reply": " Why? "}));
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(r.body, "");
-    // The message first, then the refusal.
     let told_now = &told(&c)[before..];
     assert_eq!(told_now.len(), 2, "{told_now:?}");
     assert_eq!(told_now[0]["call"], "add_prompt");
@@ -632,7 +603,6 @@ fn reply_to_a_request() {
     });
     assert_eq!(pending(&c, &id), Vec::<String>::new());
 
-    // Answered: not sent again.
     let r = reply("g1-q1", json!({"reply": "Why?"}));
     assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
     let r = reply("g1-q1", json!({"optionId": "allow"}));
@@ -781,7 +751,6 @@ fn switch_model_mode_and_effort() {
 fn effort_switched_during_a_turn_reaches_every_window() {
     let c = core();
     let agent = add_agent(&c, None, "Work");
-    // The turn goes on once the request is answered, after the switch.
     let mut rest = on_prompt(json!([request("q1")]));
     rest["answers"] = json!([{"steps": [turn_done()]}]);
     write_script(&c, live(json!({}), rest));
@@ -800,7 +769,6 @@ fn effort_switched_during_a_turn_reaches_every_window() {
     assert_eq!(r.status, 204, "{}", r.body);
     for window in &mut windows {
         let events = common::until(window, |e| e["type"] == "session.turn_ended");
-        // The turn went on to its own end.
         assert_eq!(events.last().unwrap()["data"], json!({"reason": "done"}));
         let changed: Vec<&Value> = events
             .iter()
@@ -815,7 +783,6 @@ fn effort_switched_during_a_turn_reaches_every_window() {
     assert!(calls(&c).iter().all(|call| call["call"] != "interrupt"));
 }
 
-/// `live` with a new agent's id for every start, and `history` for the given agents' ids.
 fn resumable_script(agent_sessions: &[&Value]) -> Value {
     let mut script = live(json!({"agentSessionId": null}), json!({}));
     let mut history = serde_json::Map::new();
@@ -871,7 +838,6 @@ fn end_and_resume() {
     send(&c, "POST", &path(&id, "end"), Some("{}"));
     wait_ended(&c, &id);
 
-    // The agent signed out.
     let credentials = c.home().join(".claude").join(".credentials.json");
     std::fs::remove_file(&credentials).unwrap();
     let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
@@ -885,7 +851,6 @@ fn end_and_resume() {
     );
     std::fs::write(&credentials, "").unwrap();
 
-    // The history is gone.
     write_script(&c, resumable_script(&[]));
     let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
     assert_error(
@@ -896,7 +861,6 @@ fn end_and_resume() {
     );
     assert_eq!(state_of(&c, &id), "ended");
 
-    // The working folder is gone.
     let gone = c.dir.path().join("gone");
     std::fs::create_dir(&gone).unwrap();
     let body = create_body(&agent, &gone.display().to_string(), "hi");
@@ -970,7 +934,6 @@ fn resume_with_replaces_needs_sign_in() {
     let r = c.req("POST", &path(&id, "resume"), &[JSON], Some(&body));
     assert_eq!(r.status, 401, "{}", r.body);
     assert_eq!(r.code(), "UNAUTHORIZED");
-    // Answered by the actor of the empty session: it still runs and takes commands.
     let r = send(&c, "POST", &path(&empty, "interrupt"), Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(state_of(&c, &id), "ended");
@@ -978,7 +941,6 @@ fn resume_with_replaces_needs_sign_in() {
     assert_eq!(call_names(&c), before);
 }
 
-/// The ids in the `sessions` table.
 fn rows(c: &TestCore) -> Vec<String> {
     let db = c.db();
     let mut stmt = db.prepare("SELECT id FROM sessions ORDER BY id").unwrap();
@@ -1053,7 +1015,6 @@ fn chat_writes_need_sign_in_and_same_origin() {
         let r = c.req(method, path, &[("Authorization", &c.bearer())], Some(body));
         assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
     }
-    // Nothing got through.
     let names = call_names(&c);
     assert!(
         !names
@@ -1115,7 +1076,6 @@ fn commands_are_listed() {
     assert_eq!(r.code(), "UNAUTHORIZED");
 }
 
-/// The Hub commands the script driver got for the agent's session, as logged.
 fn commands_logged(c: &TestCore, agent_session: &Value) -> Vec<Value> {
     calls(c)
         .into_iter()
@@ -1123,7 +1083,6 @@ fn commands_logged(c: &TestCore, agent_session: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Whether the session shows the user's message `text`.
 fn shows_user(c: &TestCore, id: &str, text: &str) -> bool {
     items(c, id)["items"]
         .as_array()
@@ -1159,7 +1118,6 @@ fn run_a_command() {
     assert_eq!(logged[0]["args"], "keep x");
     assert!(shows_user(&c, &id, "/compact keep x"));
 
-    // No arguments, however given; arguments trimmed.
     let bodies = [
         (r#"{"name":"compact"}"#, Value::Null, "/compact"),
         (r#"{"name":"compact","args":null}"#, Value::Null, "/compact"),
@@ -1189,7 +1147,6 @@ fn run_a_command() {
         assert!(shows_user(&c, &id, text), "{body}");
     }
 
-    // `POST /prompts` is unchanged: `/compact` goes to the agent as typed.
     let r = send(
         &c,
         "POST",
@@ -1205,11 +1162,9 @@ fn run_a_command() {
     assert_eq!(commands_logged(&c, as_id).len(), 5);
     wait_turn(&c, &id, false);
 
-    // Errors.
     let post = |body: &str| send(&c, "POST", &commands, Some(body));
     let r = post(r#"{"name":"plan"}"#);
     assert_error(&r, 400, "UNKNOWN_COMMAND", "Unknown command.");
-    // On the list, but the web app's to run.
     let r = post(r#"{"name":"resume","args":"login"}"#);
     assert_error(&r, 400, "UNKNOWN_COMMAND", "Unknown command.");
     let r = send(
@@ -1227,7 +1182,6 @@ fn run_a_command() {
     assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
     assert_eq!(commands_logged(&c, as_id).len(), 5);
 
-    // One compaction at a time.
     let r = post(r#"{"name":"compact","args":"hold"}"#);
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({"queueId": "p8"}));
@@ -1258,7 +1212,6 @@ fn run_a_command() {
 fn cancel_a_queued_command() {
     let c = core();
     let agent = add_agent(&c, None, "Work");
-    // Turns that run until the session ends.
     write_script(&c, live(json!({}), on_prompt(json!([delay(1_000_000)]))));
     let session = create(&c, &agent, "hi");
     let id = id_of(&session);

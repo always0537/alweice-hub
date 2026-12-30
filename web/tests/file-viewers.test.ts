@@ -1,5 +1,3 @@
-// Which viewer shows a file (PRD-37 I15): the kind picked from its name and its first piece, the
-// viewers registered and what stands in for one not registered; and how a file's size reads.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'
 import {

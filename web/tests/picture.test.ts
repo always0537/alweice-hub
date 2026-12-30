@@ -1,5 +1,3 @@
-// The rules of a picture's frame (PRD-24 I5): its token, the messages that count, when its page
-// navigated away and how its height follows the page; plain functions with a fake clock.
 import { describe, expect, it } from 'vitest'
 import {
   arrivedAt,
@@ -12,7 +10,6 @@ import {
   readMessage,
 } from '../src/components/conversation/picture'
 
-/** A governor with a clock the test moves (`at.now`) and an upper limit it sets (`at.max`). */
 function governor(max = 800) {
   const at = { now: 0, max }
   return {
@@ -36,7 +33,6 @@ describe('picture frame', () => {
   })
 
   it('height governor', () => {
-    // Kept between 80 and the upper limit (80% of the scrolling area, given by the card).
     const { g, at } = governor(800)
     expect(g.offer(300)).toBe(300)
     expect(g.offer(300)).toBeNull()
@@ -46,11 +42,9 @@ describe('picture frame', () => {
     expect(g.offer(5000)).toBe(600)
     expect(g.offer(-3)).toBe(80)
     expect(g.offer(300)).toBe(300)
-    // An upper limit below the lowest height still gives the lowest.
     at.max = 50
     expect(g.offer(400)).toBe(80)
 
-    // At most 20 a second: from the 21st on only the last is kept, applied when allowed.
     const rate = governor(10_000)
     const applied: (number | null)[] = []
     for (let i = 0; i < 20; i++) {
@@ -62,7 +56,6 @@ describe('picture frame', () => {
     expect(rate.g.offer(400)).toBeNull()
     expect(rate.g.offer(500)).toBeNull()
     expect(rate.g.offer(450)).toBeNull()
-    // The first of the 20 was at 0: the next is allowed at 1000.
     expect(rate.g.due()).toBe(1000)
     rate.at.now = 999
     expect(rate.g.flush()).toBeNull()
@@ -71,7 +64,6 @@ describe('picture frame', () => {
     expect(rate.g.flush()).toBeNull()
     expect(rate.g.due()).toBeNull()
 
-    // Ten growths in a row by the same amount (±2px): it stays at the height it had.
     const loop = governor(100_000)
     let h = 200
     loop.at.now = 0
@@ -82,18 +74,15 @@ describe('picture frame', () => {
       h += 40 + (i % 3) - 1
       grown.push(loop.g.offer(h))
     }
-    // The first nine are applied, the tenth is not.
     expect(grown.slice(0, 9).every((x) => x !== null)).toBe(true)
     expect(grown[9]).toBeNull()
     expect(loop.g.stopped).toBe(true)
     const stoppedAt = grown[8] as number
     loop.at.now = 5000
     expect(loop.g.offer(stoppedAt + 500)).toBeNull()
-    // Getting lower is still applied; growing after that is not.
     expect(loop.g.offer(300)).toBe(300)
     expect(loop.g.offer(350)).toBeNull()
 
-    // A growth of another size, or getting lower, starts the count again.
     const broken = governor(100_000)
     h = 200
     broken.g.offer(h)
@@ -124,7 +113,6 @@ describe('picture frame', () => {
     expect(from({ type: 'alweice-picture', height: 300 })).toEqual({ kind: 'height', value: 300 })
     expect(from({ type: 'alweice-picture', key: 'Escape' })).toEqual({ kind: 'escape' })
 
-    // Another window, another type, another token, a height that is not a finite number.
     expect(from({ type: 'alweice-picture', height: 300 }, other)).toBeNull()
     expect(from({ type: 'alweice-picture', height: 300 }, null)).toBeNull()
     expect(readMessage({ source: null, data: { type: 'alweice-picture', height: 3 } }, null, t)).toBeNull()
@@ -140,7 +128,6 @@ describe('picture frame', () => {
     expect(from('alweice-picture')).toBeNull()
     expect(from(null)).toBeNull()
 
-    // Escape closes the enlarged view only.
     const escape = from({ type: 'alweice-picture', key: 'Escape' })
     expect(closesView(escape, true)).toBe(true)
     expect(closesView(escape, false)).toBe(false)
@@ -149,10 +136,8 @@ describe('picture frame', () => {
   })
 
   it('a message comes in at its timeStamp when that is usable', () => {
-    // On the performance.now() clock and not after now: when it came in.
     expect(arrivedAt(1100, 1600)).toBe(1100)
     expect(arrivedAt(1600, 1600)).toBe(1600)
-    // Anything else: when it is handled, as before.
     expect(arrivedAt(Date.now(), 1600)).toBe(1600)
     expect(arrivedAt(0, 1600)).toBe(1600)
     expect(arrivedAt(-5, 1600)).toBe(1600)
@@ -163,7 +148,6 @@ describe('picture frame', () => {
   it('navigation is detected', () => {
     expect(READY_WAIT_MS).toBe(300)
 
-    // The ping after the load not answered within 300ms.
     const late = new NavigationWatch()
     late.onLoad(1000)
     expect(late.deadline()).toBe(1300)
@@ -172,15 +156,12 @@ describe('picture frame', () => {
     expect(late.onReady(1350)).toBe(false)
     expect(late.check(1400)).toBe('navigated')
 
-    // The ping answered within 300ms: not navigated.
     const after = new NavigationWatch()
     after.onLoad(1000)
     expect(after.onReady(1250)).toBe(true)
     expect(after.deadline()).toBeNull()
     expect(after.check(5000)).toBe('ok')
 
-    // A ready before the load does not count: the first page sent it, then navigated before
-    // the frame's only load, and the ping after it is not answered.
     const before = new NavigationWatch()
     expect(before.onReady(900)).toBe(false)
     expect(before.check(950)).toBe('ok')
@@ -189,14 +170,12 @@ describe('picture frame', () => {
     expect(before.check(1299)).toBe('ok')
     expect(before.check(1300)).toBe('navigated')
 
-    // A ready before the load and the ping answered after it: not navigated.
     const both = new NavigationWatch()
     both.onReady(900)
     both.onLoad(1000)
     expect(both.onReady(1010)).toBe(true)
     expect(both.check(5000)).toBe('ok')
 
-    // A second load of the same frame, even with every ping answered.
     const twice = new NavigationWatch()
     twice.onLoad(1000)
     twice.onReady(1010)
@@ -206,20 +185,17 @@ describe('picture frame', () => {
     expect(twice.onReady(2010)).toBe(false)
     expect(twice.check(2100)).toBe('navigated')
 
-    // Nothing loaded yet: nothing to say.
     const none = new NavigationWatch()
     expect(none.deadline()).toBeNull()
     expect(none.check(10_000)).toBe('ok')
   })
 })
 
-// What `npm run build` ships for pictures (PRD-24 decision 9): the packages' own files, as they
-// are. Skipped before a build (no `dist`). This project has no Node types, hence the cast.
 const fs = (await import('node:fs' as string)) as {
   existsSync(path: URL): boolean
   readFileSync(path: URL): Uint8Array
 }
-// Node's own URL: the test environment's (jsdom) does not resolve `file:` URLs.
+// jsdom's `URL` does not resolve `file:` URLs.
 const { URL: FileUrl } = (await import('node:url' as string)) as { URL: typeof URL }
 const dist = new FileUrl('../dist/', import.meta.url)
 

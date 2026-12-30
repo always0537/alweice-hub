@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// Says that an agent's work is held back so that it does not spend its account's extra usage
-// (PRD-58), until when, and lets it go on. `agents` are those the place is about: one, or those of
-// one account on several machines, which all go on together. Nothing while none is held back, or
-// once the plan has reset, also before the core says so.
 import { computed, ref } from 'vue'
 import { allowExtraUsage, ApiError, type MachineId } from '../../api'
 import { useNow } from '../../now'
@@ -36,7 +32,6 @@ async function allow() {
   try {
     await Promise.all(held.value.map((h) => allowExtraUsage(h.agentId, h.machine)))
   } catch (e) {
-    // Unreachable and signed out are shown by the app.
     if (e instanceof ApiError) error.value = e.message
   } finally {
     busy.value = false

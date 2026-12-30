@@ -1,5 +1,3 @@
-// A message another session sent (PRD-57): in the conversation, queued, not sent and read again it
-// shows where it came from and its text as it was written, never as Markdown or HTML.
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Mail } from '../src/api'
 import { sessionsState } from '../src/sessions'
@@ -57,7 +55,6 @@ async function send(seq: number, type: string, data: object) {
 
 const all = (name: string) => wrapper.findAll(`[data-test=${name}]`)
 
-/** The one mail on screen: checks its source and text, and gives its entry. */
 function theMail(source = 'From Fix sign-in (Codex, OFFICE-PC)') {
   expect(all('mail')).toHaveLength(1)
   const mail = all('mail')[0]

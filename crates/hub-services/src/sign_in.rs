@@ -1,6 +1,3 @@
-//! Signing in to a service: the user's browser goes to the service's page and comes back with a
-//! code.
-
 use std::sync::Arc;
 
 use hub_base::auth::same_secret;
@@ -13,22 +10,17 @@ use crate::secret::Secret;
 use crate::services::{Leaving, Services, Slot, lock};
 use crate::store::{self, SignIn};
 
-/// Where the service sends the browser back to, after the Hub's own address: a page of the web app,
-/// as the sign-in cookie does not come along with a visit from another site.
+/// A page of the web app: the sign-in cookie does not come along with a visit from another site.
 const CALLBACK_PAGE: &str = "/services/callback";
 
-/// How many seconds the user has at the service.
 const PENDING_SECS: i64 = 15 * 60;
 
-/// The presses of the button that signs in to one service.
 #[derive(Default)]
 pub(crate) struct Attempt {
     presses: u64,
-    /// What the last press waits for.
     pub(crate) pending: Option<Pending>,
 }
 
-/// A browser is at the service's page. Only in memory: a Hub that starts again knows none.
 #[derive(Debug)]
 pub(crate) struct Pending {
     pub(crate) state: Secret,
@@ -36,13 +28,10 @@ pub(crate) struct Pending {
     pub(crate) redirect_uri: String,
     pub(crate) client_id: String,
     pub(crate) metadata: Metadata,
-    /// The browser that pressed: no other may finish it.
     pub(crate) id_hash: String,
-    /// Unix seconds.
     pub(crate) since: i64,
 }
 
-/// What the browser came back with.
 #[derive(Debug)]
 pub(crate) enum Returned {
     Code(Secret),
@@ -60,8 +49,6 @@ impl Services {
         }
     }
 
-    /// The address of the service's sign-in page for the browser `id_hash`, which has the Hub open
-    /// at `origin`. Whatever an earlier press waits for is over.
     pub(crate) async fn connect(
         &self,
         slot: &Slot,
@@ -76,7 +63,6 @@ impl Services {
         };
         let redirect_uri = format!("{origin}{CALLBACK_PAGE}");
         // A service that forgot the Hub says so on its own page and does not send the browser back.
-        // Before anything that may fail: the next press would not know of that one.
         if let Some(last) = unreturned.filter(|last| last.redirect_uri == redirect_uri)
             && !slot.needs_app()
         {
@@ -103,7 +89,6 @@ impl Services {
             &verifier,
         );
         let mut attempt = lock(&slot.attempt);
-        // Another press may have come while the service was asked.
         if attempt.presses == press {
             attempt.pending = Some(Pending {
                 state: Secret(state),
@@ -118,8 +103,6 @@ impl Services {
         Ok(url)
     }
 
-    /// What the Hub is called at the service, which it registers itself with once for each address
-    /// until it is forgotten there.
     async fn registered(
         &self,
         slot: &Slot,
@@ -147,7 +130,6 @@ impl Services {
         Ok(id)
     }
 
-    /// Takes the sign-in that waits for `state` in the browser `id_hash`: it is used up.
     pub(crate) fn returned(&self, state: &str, id_hash: &str) -> Option<(Arc<Slot>, Pending)> {
         let now = self.0.clock.now();
         self.0.slots.iter().find_map(|slot| {
@@ -159,8 +141,6 @@ impl Services {
         })
     }
 
-    /// Ends a sign-in the browser came back from. When this is dropped or takes too long, it goes on
-    /// by itself.
     pub(crate) async fn finish(
         &self,
         slot: &Arc<Slot>,
@@ -224,7 +204,6 @@ impl Services {
         }
     }
 
-    /// The next press of the button registers the Hub again.
     async fn forget_client(&self, slot: &Slot, client_id: String) -> Result<(), SignInError> {
         let service = slot.service.id.clone();
         let forgotten = self
@@ -234,9 +213,7 @@ impl Services {
         forgotten.await.map_err(SignInError::Database)
     }
 
-    /// Keeps a new sign-in. It may be another account's: what was read with the old one goes, but
-    /// for the list of tools, which stays until there is a new one, as sessions use it. The old
-    /// tokens are not revoked: for the same account that might end the new ones too.
+    /// The old tokens are not revoked: for the same account that might end the new ones too.
     async fn signed_in(
         &self,
         slot: &Arc<Slot>,
@@ -269,7 +246,6 @@ impl Services {
         Ok(())
     }
 
-    /// Signs out of a service. Goes on when this is dropped: the user wanted it.
     pub(crate) async fn sign_out(&self, slot: &Arc<Slot>) -> Result<(), String> {
         let leaving = Leaving::new(slot);
         let (services, slot) = (self.clone(), slot.clone());
@@ -290,7 +266,6 @@ impl Services {
         done.unwrap_or_else(|e| Err(e.to_string()))
     }
 
-    /// Tells the service that a sign-in is over, as far as that works.
     async fn revoke(&self, slot: &Slot, old: SignIn) {
         if old.refresh_token.is_none() && old.access_token.is_none() {
             return;
@@ -301,7 +276,6 @@ impl Services {
         }
     }
 
-    /// What the service says of signing in, asked once in each run of the Hub.
     pub(crate) async fn metadata(
         &self,
         slot: &Slot,
