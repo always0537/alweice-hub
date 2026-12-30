@@ -358,6 +358,13 @@ fn stop(ctx: &Ctx, step: &'static str) -> Result<bool, Failure> {
     }
 }
 
+// Where `sh` is bash, install.sh deletes the folder of `from` once the Hub ends its terminal.
+fn copy_opened(from: &mut fs::File, to: &Path) -> io::Result<()> {
+    let mut copy = fs::File::create(to)?;
+    copy.set_permissions(from.metadata()?.permissions())?;
+    io::copy(from, &mut copy).map(|_| ())
+}
+
 struct Install<'a, 'b> {
     ctx: &'a Ctx<'b>,
     version: String,
@@ -439,6 +446,7 @@ impl<'a, 'b> Install<'a, 'b> {
             }
             return Ok(());
         }
+        let mut new_exe = fs::File::open(&me).map_err(io_failure("copy", &me))?;
         let was_running = stop(self.ctx, "stop")?;
         let bin = self.bin();
         fs::create_dir_all(&bin).map_err(io_failure("copy", &bin))?;
@@ -452,7 +460,7 @@ impl<'a, 'b> Install<'a, 'b> {
                 rename_retry(&member, &old_of(&member)).map_err(io_failure("copy", &member))?;
             }
         }
-        fs::copy(&me, &exe).map_err(io_failure("copy", &exe))?;
+        copy_opened(&mut new_exe, &exe).map_err(io_failure("copy", &exe))?;
         version::copy_sidecars(&me, &exe).map_err(io_failure("copy", &exe))?;
         if had_web {
             let web_dir = paths::installed_web_dir(&data_dir);

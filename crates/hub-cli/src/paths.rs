@@ -26,6 +26,10 @@ pub fn data_dir_or(platform: &dyn Platform, given: Option<PathBuf>) -> io::Resul
         Some(dir) => dir,
         None => home_dir(platform)?.join(DATA_DIR_NAME),
     };
+    tidy(&dir)
+}
+
+pub fn tidy(dir: &Path) -> io::Result<PathBuf> {
     Ok(std::path::absolute(dir)?.components().collect())
 }
 

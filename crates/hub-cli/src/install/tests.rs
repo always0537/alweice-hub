@@ -76,3 +76,21 @@ fn a_version_that_does_not_match_fails_verify() {
         format!("{} --version did not answer", exe.display())
     );
 }
+
+#[test]
+fn an_opened_executable_is_copied_after_its_folder_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("download");
+    fs::create_dir(&folder).unwrap();
+    let from = folder.join("alweice-hub");
+    fs::write(&from, "the new version").unwrap();
+    hub_platform::make_executable(&from).unwrap();
+    let permissions = fs::metadata(&from).unwrap().permissions();
+    let mut opened = fs::File::open(&from).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+
+    let to = dir.path().join("installed");
+    copy_opened(&mut opened, &to).unwrap();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "the new version");
+    assert_eq!(fs::metadata(&to).unwrap().permissions(), permissions);
+}

@@ -12,16 +12,18 @@ use crate::autostart::Ctx;
 use crate::install::Recovered;
 use crate::update_result::{self, Failed, Found, UpdateResult};
 use crate::web::{self, ARCHIVE, remove_any, rename_retry};
-use crate::{install, manage, paths, version};
+use crate::{install, manage, paths, terminal, version};
 
 const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the command in the \
                              README: https://github.com/always0537/alweice-hub#install";
 const VERSION_MISSING: &str = "bin/VERSION is missing; run the install command again.";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
 const NOT_STARTED: &str = "The update did not start.";
+const UPDATING: &str = "Updating in the background. This terminal ends when Alweice Hub restarts.";
 
 const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
 const BACKGROUND_POLL: Duration = Duration::from_millis(100);
+const SETTLE_WAIT: Duration = Duration::from_secs(5);
 
 fn update_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("update")
@@ -176,6 +178,33 @@ fn check_installed(ctx: &Ctx) -> Result<PathBuf, String> {
     Ok(installed)
 }
 
+enum Release {
+    UpToDate { version: Version },
+    Newer { current: Version, latest: Version },
+}
+
+fn find_newer(ctx: &Ctx) -> Result<Release, String> {
+    let latest = release::latest_version().map_err(|e| {
+        format!(
+            "Could not check for a new version: {}",
+            e.to_string().trim_end_matches('.')
+        )
+    })?;
+    let current = install::installed_version(&ctx.data_dir)
+        .as_deref()
+        .and_then(Version::parse)
+        .ok_or(VERSION_MISSING)?;
+    if latest > current {
+        return Ok(Release::Newer { current, latest });
+    }
+    if latest == current {
+        println!("Alweice Hub {current} is up to date.");
+    } else {
+        println!("Alweice Hub {current} is newer than the latest release {latest}; nothing to do.");
+    }
+    Ok(Release::UpToDate { version: current })
+}
+
 pub fn run(ctx: &Ctx, result_file: Option<&Path>) -> ExitCode {
     let record = Record::new(result_file);
     record.write(&running(ctx));
@@ -189,35 +218,16 @@ pub fn run(ctx: &Ctx, result_file: Option<&Path>) -> ExitCode {
         Err(message) => return record.fail_plain(message),
     };
 
-    let latest = match release::latest_version() {
-        Ok(v) => v,
-        Err(e) => {
-            return record.fail_plain(format!(
-                "Could not check for a new version: {}",
-                e.to_string().trim_end_matches('.')
-            ));
+    let (current, latest) = match find_newer(ctx) {
+        Ok(Release::Newer { current, latest }) => (current, latest),
+        Ok(Release::UpToDate { version }) => {
+            record.write(&UpdateResult::UpToDate {
+                version: version.to_string(),
+            });
+            return ExitCode::SUCCESS;
         }
+        Err(line) => return record.fail_plain(line),
     };
-
-    let Some(current) = install::installed_version(&ctx.data_dir)
-        .as_deref()
-        .and_then(Version::parse)
-    else {
-        return record.fail_plain(VERSION_MISSING);
-    };
-    if latest <= current {
-        if latest == current {
-            println!("Alweice Hub {current} is up to date.");
-        } else {
-            println!(
-                "Alweice Hub {current} is newer than the latest release {latest}; nothing to do."
-            );
-        }
-        record.write(&UpdateResult::UpToDate {
-            version: current.to_string(),
-        });
-        return ExitCode::SUCCESS;
-    }
 
     let Some(asset) = hub_platform::release_asset_name() else {
         return record.fail_step(
@@ -280,6 +290,22 @@ pub fn background(ctx: &Ctx) -> ExitCode {
 /// systemd ends every process in the core's user service when it stops, so the update runs
 /// outside it.
 fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<String, String> {
+    start_with(ctx, wait, |args| {
+        ctx.platform.spawn_outside_service(
+            installed,
+            args,
+            &ctx.data_dir,
+            &[],
+            ctx.service_managed(),
+        )
+    })
+}
+
+fn start_with(
+    ctx: &Ctx,
+    wait: Duration,
+    spawn: impl FnOnce(&[OsString]) -> io::Result<u32>,
+) -> Result<String, String> {
     let file = ctx.data_dir.join(update_result::FILE);
     remove_any(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let args: Vec<OsString> = vec![
@@ -287,9 +313,7 @@ fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<St
         "--result-file".into(),
         file.clone().into_os_string(),
     ];
-    ctx.platform
-        .spawn_outside_service(installed, &args, &ctx.data_dir, &[], ctx.service_managed())
-        .map_err(|e| e.to_string())?;
+    spawn(&args).map_err(|e| e.to_string())?;
     // systemd-run without a user manager starts, then fails and writes nothing.
     let deadline = Instant::now() + wait;
     loop {
@@ -308,6 +332,64 @@ fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<St
             return Err(NOT_STARTED.to_string());
         }
         std::thread::sleep(BACKGROUND_POLL);
+    }
+}
+
+pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
+    let ended = start_from_terminal(ctx, hub).and_then(|started| {
+        if !started {
+            return Ok(());
+        }
+        println!("{UPDATING}");
+        wait_for_end(ctx)
+    });
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start_from_terminal(ctx: &Ctx, hub: u32) -> Result<bool, String> {
+    let installed = check_installed(ctx)?;
+    let lock = web::lock(ctx)?;
+    if let Release::UpToDate { .. } = find_newer(ctx)? {
+        return Ok(false);
+    }
+    drop(lock);
+    start_with(ctx, BACKGROUND_WAIT, |args| {
+        terminal::spawn_outside(ctx, hub, &installed, args)
+    })?;
+    Ok(true)
+}
+
+fn wait_for_end(ctx: &Ctx) -> Result<(), String> {
+    let file = ctx.data_dir.join(update_result::FILE);
+    loop {
+        let result = update_result::judge(
+            || read_settled(&file, SETTLE_WAIT),
+            |pid, started_at| manage::same_process(ctx, pid, started_at),
+        );
+        match result {
+            Some(UpdateResult::Running { .. }) => std::thread::sleep(BACKGROUND_POLL),
+            Some(UpdateResult::Done { .. } | UpdateResult::UpToDate { .. }) => return Ok(()),
+            Some(UpdateResult::Failed(failed)) => return Err(failed.message),
+            None => return Err(update_result::ENDED_WITHOUT_RESULT.to_string()),
+        }
+    }
+}
+
+fn read_settled(file: &Path, wait: Duration) -> Found {
+    let deadline = Instant::now() + wait;
+    loop {
+        match update_result::read(file) {
+            Found::Missing | Found::Unreadable if Instant::now() < deadline => {
+                std::thread::sleep(BACKGROUND_POLL);
+            }
+            found => return found,
+        }
     }
 }
 

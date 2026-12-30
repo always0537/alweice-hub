@@ -220,6 +220,7 @@ mod windows {
 #[cfg(unix)]
 mod linux {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn systemctl(args: &[&str]) -> Output {
         Command::new("systemctl")
@@ -304,6 +305,74 @@ mod linux {
         assert!(out.status.success(), "{}", text(&out.stderr));
         assert!(!systemctl(&["is-enabled", &unit]).status.success());
         assert_eq!(linger_line(&user()), "Linger=yes");
+    }
+
+    fn comes_true(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    #[test]
+    #[ignore]
+    fn a_restart_leaves_the_service() {
+        const INSIDE_THE_SERVICE: &str =
+            r#"exec > "$2" 2>&1; echo 0 > "$1" && cat /proc/self/cgroup && exec "$3" restart"#;
+        if !real_os() {
+            return;
+        }
+        let d = DataDir::new();
+        let names = test_names();
+        let unit = format!("{}.service", names.1);
+        let _cleanup = Cleanup(names.1.clone());
+        let exe = install(&d.path());
+        let port = common::free_port().to_string();
+        for args in [
+            &["config", "set", "port", &port][..],
+            &["config", "set", "autostart", "on"],
+            &["start"],
+        ] {
+            let out = run_named(&d, &names, args);
+            assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        }
+        let pid = || common::read_core_json(&d.path()).and_then(|core| core["pid"].as_u64());
+        let first = pid().unwrap();
+
+        let group = systemctl(&["show", "--property=ControlGroup", "--value", &unit]);
+        let members = format!("/sys/fs/cgroup{}/cgroup.procs", text(&group.stdout).trim());
+        let printed = d.dir.path().join("printed.txt");
+        let out = Command::new("systemd-run")
+            .args(["--user", "--collect", "--quiet"])
+            .arg(format!("--setenv=HUB_DATA_DIR={}", d.path().display()))
+            .arg(format!(
+                "--setenv=ALWEICE_HUB_TERMINAL={}",
+                d.path().display()
+            ))
+            .arg(format!("--setenv=HUB_TEST_SERVICE_NAME={}", names.1))
+            .args(["sh", "-c", INSIDE_THE_SERVICE, "sh", &members])
+            .args([&printed, &exe])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+
+        let restarted = comes_true(|| pid().is_some_and(|now| now != first));
+        let printed = std::fs::read_to_string(&printed).unwrap_or_default();
+        assert!(restarted, "{printed}");
+        assert!(printed.contains(&unit), "{printed}");
+        assert!(comes_true(|| {
+            text(&systemctl(&["is-active", &unit]).stdout).trim() == "active"
+        }));
+        let out = run_named(&d, &names, &["status"]);
+        assert!(
+            text(&out.stdout).contains("Running: yes, pid "),
+            "{}",
+            text(&out.stdout)
+        );
     }
 
     #[test]
