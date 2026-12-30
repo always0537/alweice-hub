@@ -175,6 +175,10 @@ fn joined(status: &Status, counted: &AllCounted) -> Vec<ChangedFile> {
                     kind,
                 )
             }
+            (Some(new), None) if old.is_some() && !counted.is_cut => {
+                let kind = kind_of(new.is_submodule);
+                file(&new.path, None, Change::Added, new.lines, kind)
+            }
             (Some(new), None) => {
                 let kind = kind_of(new.is_submodule);
                 file(

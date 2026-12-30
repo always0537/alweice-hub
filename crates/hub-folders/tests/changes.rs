@@ -375,6 +375,26 @@ fn a_copy_is_a_new_file() {
 }
 
 #[test]
+fn a_file_is_moved_to_one_place_only() {
+    let w = world();
+    let repo = w.repo("r");
+    let lines = |numbers: std::ops::Range<u32>| -> String {
+        numbers.map(|number| format!("{number}\n")).collect()
+    };
+    commit_file(&repo, "old", &lines(0..20));
+    run(&repo, &["mv", "old", "changed"]);
+    write(&repo, "same", lines(0..20));
+    run(&repo, &["add", "same"]);
+    write(&repo, "changed", lines(0..14) + &lines(50..56));
+    let listed = files(&w.changes(&repo)["uncommitted"]);
+    let expected = ["added changed +20 -0", "renamed same +0 -0 from old"];
+    assert_eq!(listed, expected);
+    let changed = w.diff(&repo, "uncommitted", "changed", None);
+    assert_eq!(changed["status"], "added");
+    assert_eq!(changed_rows(&changed).len(), 20);
+}
+
+#[test]
 fn reading_changes_nothing() {
     let w = world();
     let repo = w.pushed_repo("r");
