@@ -212,6 +212,16 @@ describe('the page', () => {
     expect(description.element.children).toHaveLength(0)
   })
 
+  it('what a tool does is behind its "i"', async () => {
+    const tools = [tool('search', { readOnly: true }), tool('getIssue', { description: '' })]
+    await showTools(list(connected({ tools })))
+    const [search, getIssue] = card().findAll('[data-test=service-tool]')
+    expect(search!.get('[data-test=info-tip]').attributes('aria-label')).toBe('About search')
+    const panel = search!.get('[data-test=info-panel]')
+    expect(panel.get('[data-test=tool-description]').text()).toBe('What search does')
+    expect(getIssue!.find('[data-test=info-tip]').exists()).toBe(false)
+  })
+
   it('a sign-in that no longer works', async () => {
     const problem = 'Jira says this sign-in is no longer valid.'
     await showTools(list(connected({ state: 'signInAgain', problem })))

@@ -22,6 +22,7 @@ const url = coreUrl.replace('127.0.0.1', 'localhost')
 test.use({ baseURL: url })
 
 const service = `http://127.0.0.1:${servicesPort}`
+const MORE_THAN_FIT = 20
 const TOOLS = [
   {
     name: 'getThing',
@@ -31,6 +32,11 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   { name: 'changeThing', description: 'Changes one thing.', inputSchema: { type: 'object' } },
+  ...Array.from({ length: MORE_THAN_FIT }, (_, n) => ({
+    name: `change${n}`,
+    description: 'Changes one thing.',
+    inputSchema: { type: 'object' },
+  })),
 ]
 
 /** The service: its MCP endpoint, its sign-in server and the page where the user allows the Hub. */
@@ -169,14 +175,29 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await page.getByRole('link', { name: 'Allow' }).click()
     await expect(card.getByTestId('service-state')).toHaveText('Connected')
     await expect(page).toHaveURL(`${url}/`)
-    const tools = card.getByRole('button', { name: 'Tools (2)' })
+    const tools = card.getByRole('button', { name: 'Tools (22)' })
     await tools.click()
     await expect(card.getByTestId('service-tools-read').getByTestId('tool-name')).toHaveText([
       'Get a thing',
     ])
-    await expect(card.getByTestId('service-tools-write').getByTestId('tool-name')).toHaveText([
-      'changeThing',
-    ])
+    await expect(card.getByTestId('service-tools-write').getByTestId('tool-name')).toHaveCount(21)
+    await test.step('the last tool is reached by scrolling the tools alone', async () => {
+      const last = card.getByText('change19', { exact: true })
+      await last.scrollIntoViewIfNeeded()
+      await expect(last).toBeInViewport()
+      await expect(tools).toBeInViewport()
+    })
+    await test.step('no control with the focus is under the row that sticks to the top', async () => {
+      const sticky = card.getByTestId('service-tools-write').getByTestId('tools-all')
+      const last = card.getByRole('group', { name: 'change19' })
+      await last.getByRole('button', { name: 'Allow' }).focus()
+      for (let n = 0; n < 40; n++) {
+        await page.keyboard.press('Shift+Tab')
+        const focused = (await page.locator(':focus').boundingBox())!
+        const row = (await sticky.boundingBox())!
+        expect(focused.y).toBeGreaterThanOrEqual(row.y + row.height - 4)
+      }
+    })
     const agent = card.getByRole('switch', { name: AGENT })
     await expect(agent).toBeChecked()
     await agent.click()
@@ -188,7 +209,7 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await expect(card.getByTestId('service-state')).toHaveText('Connected')
     await expect(agent).not.toBeChecked()
     await tools.click()
-    await expect(card.getByTestId('service-tool')).toHaveCount(2)
+    await expect(card.getByTestId('service-tool')).toHaveCount(22)
     expect(fake.seen.exchanges).toBe(1)
 
     const size = page.viewportSize()!

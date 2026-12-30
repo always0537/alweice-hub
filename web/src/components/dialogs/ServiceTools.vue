@@ -4,6 +4,7 @@
 import { computed } from 'vue'
 import { type ServiceTool, setTools, settingOf, type ToolSetting } from '../../services'
 import { texts } from '../../texts'
+import InfoTip from '../ui/InfoTip.vue'
 import ToolSettings from './ToolSettings.vue'
 
 const { service, group, tools } = defineProps<{
@@ -29,7 +30,7 @@ const row = 'flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2'
 
 <template>
   <div class="divide-y divide-line" :data-test="`service-tools-${group}`">
-    <div :class="row" data-test="tools-all">
+    <div class="sticky top-0 z-10 bg-surface" :class="row" data-test="tools-all">
       <h5 class="text-[13px] font-medium">{{ texts.toolGroup[group] }}</h5>
       <ToolSettings
         :label="texts.allTools[group]"
@@ -40,10 +41,14 @@ const row = 'flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2'
     <ul class="divide-y divide-line">
       <li v-for="tool in tools" :key="tool.name" :class="row" data-test="service-tool">
         <div class="min-w-0 flex-[1_1_14rem]">
-          <p class="text-[13px] wrap-anywhere" data-test="tool-name">{{ nameOf(tool) }}</p>
-          <p class="text-xs wrap-anywhere text-muted" data-test="tool-description">
-            {{ tool.description }}
-          </p>
+          <div class="flex items-center gap-1">
+            <p class="min-w-0 text-[13px] wrap-anywhere" data-test="tool-name">{{ nameOf(tool) }}</p>
+            <InfoTip v-if="tool.description !== ''" :label="texts.aboutPlugin(nameOf(tool))">
+              <p class="wrap-anywhere whitespace-pre-line" data-test="tool-description">
+                {{ tool.description }}
+              </p>
+            </InfoTip>
+          </div>
           <p v-if="tool.unusable" class="text-xs text-error" data-test="tool-unusable">
             {{ texts.toolUnusable[tool.unusable] }}
           </p>

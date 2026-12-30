@@ -147,7 +147,12 @@ const groups = computed(() => [
       >
         {{ texts.serviceTools(service.tools.length) }}
       </Btn>
-      <div v-if="open" :id="toolsId" class="flex flex-col gap-3">
+      <div
+        v-if="open"
+        :id="toolsId"
+        class="scroll-thin flex max-h-80 scroll-pt-14 flex-col gap-3 overflow-y-auto rounded-lg border border-line px-3"
+        data-test="service-tools"
+      >
         <template v-for="{ id, tools } in groups" :key="id">
           <ServiceTools v-if="tools.length > 0" :service="service.id" :group="id" :tools="tools" />
         </template>
