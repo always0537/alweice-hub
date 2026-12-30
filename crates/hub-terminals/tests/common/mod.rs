@@ -1,0 +1,135 @@
+#![allow(dead_code, unused_imports)]
+
+pub use hub_base::testing::*;
+pub use hub_platform::pty::{FakePty, FakePtyHost, Program, ShellInfo};
+
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hub_base::paths::PathRules;
+use hub_platform::pty::PtyHost;
+use hub_terminals::{Deps, Hooks, Terminals, TerminalsState};
+use serde_json::{Value, json};
+
+pub const TERMINALS: &str = "/api/terminals";
+
+pub struct TestCore {
+    core: PartCore<TerminalsState, Hooks>,
+    pub pty: FakePtyHost,
+    pub cookie: String,
+}
+
+pub fn start() -> TestCore {
+    let pty = FakePtyHost::default();
+    start_with(pty.clone(), Arc::new(pty), Hooks::default())
+}
+
+pub fn start_with(pty: FakePtyHost, host: Arc<dyn PtyHost>, hooks: Hooks) -> TestCore {
+    let core = PartCore::start(
+        PathRules::new(hub_terminals::rules()),
+        hub_terminals::testing::migrations(),
+        hooks,
+        move |env, hooks| {
+            let (env, pty) = (env.clone(), host.clone());
+            Box::pin(async move {
+                let deps = Deps {
+                    pty,
+                    ..Deps::for_test(&env).await
+                };
+                let folders = deps.folders.clone();
+                let part = hub_terminals::assemble(&env, deps, hooks).await?;
+                folders.forget_unused().await;
+                Ok(part)
+            })
+        },
+    );
+    core.set_password(PASSWORD);
+    let cookie = sign_in(&core);
+    TestCore { core, pty, cookie }
+}
+
+impl TestCore {
+    pub fn work(&self, name: &str) -> PathBuf {
+        let dir = self.home().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    pub fn ask(&self, method: &str, path: &str, body: Value) -> Resp {
+        browser(self, &self.cookie, method, path, Some(&body.to_string()))
+    }
+
+    pub fn read(&self, path: &str) -> Value {
+        let r = browser(self, &self.cookie, "GET", path, None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()
+    }
+
+    pub fn list(&self) -> Vec<Value> {
+        self.read(TERMINALS)["terminals"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    pub fn find(&self, id: &str) -> Value {
+        let found = self.list().into_iter().find(|t| t["id"] == id);
+        found.unwrap_or_else(|| panic!("no terminal {id}"))
+    }
+
+    pub fn create(&self, cwd: &Path) -> Value {
+        let r = self.ask("POST", TERMINALS, new(cwd));
+        assert_eq!(r.status, 201, "{}", r.body);
+        r.json()
+    }
+
+    pub fn shell(&self, n: usize) -> FakePty {
+        self.pty.opened()[n].clone()
+    }
+
+    pub fn terminals(&self) -> Arc<Terminals> {
+        self.state().terminals.clone()
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.data_dir().join("logs/core.log")).unwrap_or_default()
+    }
+}
+
+impl Deref for TestCore {
+    type Target = PartCore<TerminalsState, Hooks>;
+
+    fn deref(&self) -> &PartCore<TerminalsState, Hooks> {
+        &self.core
+    }
+}
+
+impl DerefMut for TestCore {
+    fn deref_mut(&mut self) -> &mut PartCore<TerminalsState, Hooks> {
+        &mut self.core
+    }
+}
+
+pub fn new(cwd: &Path) -> Value {
+    json!({ "shell": "powershell", "cwd": cwd })
+}
+
+pub fn id(terminal: &Value) -> &str {
+    terminal["id"].as_str().unwrap()
+}
+
+pub fn path_of(terminal: &Value) -> String {
+    format!("{TERMINALS}/{}", id(terminal))
+}
+
+pub fn from_a_hub(c: &TestCore, method: &str, path: &str, launch: &str, body: Value) -> Resp {
+    let bearer = c.bearer();
+    let headers = [
+        ("Authorization", bearer.as_str()),
+        ("X-Alweice-Via", "browser"),
+        ("X-Alweice-Launch", launch),
+        JSON,
+    ];
+    c.req(method, path, &headers, Some(&body.to_string()))
+}

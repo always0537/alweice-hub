@@ -1414,11 +1414,16 @@ name = "hub-terminals"
 version = "0.21.0"
 dependencies = [
  "alacritty_terminal",
+ "axum",
  "hub-base",
  "hub-folders",
  "hub-platform",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "ulid",
  "workspace-hack",
 ]
 
