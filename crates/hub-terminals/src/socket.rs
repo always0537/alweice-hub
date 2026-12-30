@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::pending;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,22 +17,44 @@ use hub_live::caller::Caller;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::TerminalsState;
+use crate::beats::Beats;
 use crate::display::Size;
 use crate::errors::TerminalError;
+use crate::hooks::Hooks;
 use crate::output::READ_BYTES;
+use crate::screen::Rgb;
 use crate::terminals::{Terminals, Watched};
-use crate::viewer::ToSend;
+use crate::viewer::{Colors, ToSend};
 
 const MAX_MESSAGE: usize = 64 * 1024;
 const MAX_INPUT: usize = 16 * 1024;
 
+const COLS: RangeInclusive<u64> = 2..=500;
+const ROWS: RangeInclusive<u64> = 1..=300;
+
+const FOCUS_SIGNALS: [&str; 2] = ["\x1b[I", "\x1b[O"];
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Said {
-    Input { data: String, typed: bool },
-    Size { cols: u16, rows: u16 },
+    Input {
+        data: String,
+        beat: u64,
+        typed: bool,
+    },
+    Size {
+        cols: u64,
+        rows: u64,
+        #[serde(default)]
+        claim: bool,
+    },
+    Colors {
+        fg: String,
+        bg: String,
+    },
 }
 
 pub(crate) async fn open(
@@ -45,12 +68,11 @@ pub(crate) async fn open(
     };
     let upgrade = upgrade.max_message_size(MAX_MESSAGE);
     upgrade.on_upgrade(async move |socket| {
-        let first_size_wait = state.hooks.first_size_wait();
         let terminals = state.terminals;
         let Ok(watching) = Watching::start(terminals, id, caller).await else {
             return;
         };
-        serve(socket, &watching, first_size_wait).await;
+        serve(socket, &watching, &state.hooks).await;
     })
 }
 
@@ -84,17 +106,18 @@ impl Watching {
     }
 }
 
-async fn serve(socket: WebSocket, watching: &Watching, first_size_wait: Duration) {
+async fn serve(socket: WebSocket, watching: &Watching, hooks: &Hooks) {
     let (mut sink, mut stream) = socket.split();
     let viewer = &watching.watched.viewer;
+    let beats = Beats::new(hooks.stale_after());
     let show_without_a_size = async {
-        tokio::time::sleep(first_size_wait).await;
+        tokio::time::sleep(hooks.first_size_wait()).await;
         viewer.stop_waiting_for_a_size();
         pending::<Infallible>().await
     };
     tokio::select! {
-        () = send_all(&mut sink, watching) => {}
-        () = receive_all(&mut stream, watching) => {}
+        () = send_all(&mut sink, watching, &beats, hooks.beat_every()) => {}
+        () = receive_all(&mut stream, watching, &beats) => {}
         _ = show_without_a_size => {}
     }
 }
@@ -103,18 +126,33 @@ fn text(message: &Value) -> Message {
     Message::Text(message.to_string().into())
 }
 
-async fn send_all(sink: &mut SplitSink<WebSocket, Message>, watching: &Watching) {
+async fn send_all(
+    sink: &mut SplitSink<WebSocket, Message>,
+    watching: &Watching,
+    beats: &Beats,
+    beat_every: Duration,
+) {
+    let mut beat = tokio::time::interval_at(Instant::now() + beat_every, beat_every);
+    beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut outgoing = Outgoing {
         watching,
         page: None,
-        waiting: VecDeque::new(),
+        waiting: VecDeque::from([next_beat(beats)]),
     };
     loop {
-        let message = outgoing.next().await;
+        let message = tokio::select! {
+            biased;
+            _ = beat.tick() => next_beat(beats),
+            message = outgoing.next() => message,
+        };
         if sink.send(message).await.is_err() {
             return;
         }
     }
+}
+
+fn next_beat(beats: &Beats) -> Message {
+    text(&json!({ "type": "beat", "n": beats.issue() }))
 }
 
 struct Outgoing<'a> {
@@ -164,13 +202,13 @@ fn page(watched: &Watched) -> VecDeque<Message> {
     messages
 }
 
-async fn receive_all(stream: &mut SplitStream<WebSocket>, watching: &Watching) {
+async fn receive_all(stream: &mut SplitStream<WebSocket>, watching: &Watching, beats: &Beats) {
     while let Some(Ok(message)) = stream.next().await {
         match message {
             Message::Close(_) => return,
             Message::Text(text) => {
                 if let Ok(said) = serde_json::from_str(&text) {
-                    hear(said, watching).await;
+                    hear(said, watching, beats).await;
                 }
             }
             _ => {}
@@ -178,24 +216,55 @@ async fn receive_all(stream: &mut SplitStream<WebSocket>, watching: &Watching) {
     }
 }
 
-async fn hear(said: Said, watching: &Watching) {
+async fn hear(said: Said, watching: &Watching, beats: &Beats) {
     let viewer = &watching.watched.viewer;
     match said {
-        Said::Input { data, typed } => {
-            if data.len() <= MAX_INPUT && viewer.write(data) && typed {
+        Said::Input { data, beat, typed } => {
+            let is_anothers_focus =
+                !typed && FOCUS_SIGNALS.contains(&&*data) && !viewer.has_the_size();
+            if data.len() > MAX_INPUT || !beats.is_fresh(beat) || is_anothers_focus {
+                return;
+            }
+            if viewer.write(data) && typed {
                 let noted = watching.run(|terminals, watched| {
                     terminals.note_typing(&watched.terminal);
                 });
                 let _ = noted.await;
             }
         }
-        Said::Size { cols, rows } => {
-            if viewer.is_owner() {
+        Said::Size { cols, rows, claim } => {
+            let size = Size {
+                cols: within(COLS, cols),
+                rows: within(ROWS, rows),
+            };
+            if viewer.is_owner() && cols > 0 && rows > 0 {
                 let resized = watching.run(move |terminals, watched| {
-                    terminals.resize(watched, Size { cols, rows });
+                    terminals.resize(watched, size, claim);
                 });
                 let _ = resized.await;
             }
         }
+        Said::Colors { fg, bg } => {
+            if let (Some(fg), Some(bg)) = (color(&fg), color(&bg)) {
+                let colored = watching.run(move |_, watched| {
+                    let colors = Colors { fg, bg };
+                    watched.display.colored(&watched.viewer, colors);
+                });
+                let _ = colored.await;
+            }
+        }
     }
+}
+
+fn within(range: RangeInclusive<u64>, side: u64) -> u16 {
+    side.clamp(*range.start(), *range.end()) as u16
+}
+
+fn color(hex: &str) -> Option<Rgb> {
+    let digits = hex.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some(Rgb { r, g, b })
 }

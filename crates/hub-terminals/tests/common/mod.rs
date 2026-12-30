@@ -9,6 +9,7 @@ pub use viewer::{Got, Page, Viewer};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hub_base::paths::PathRules;
 use hub_platform::pty::{Open, Opened, PtyHost};
@@ -25,7 +26,14 @@ pub struct TestCore {
 
 pub fn start() -> TestCore {
     let pty = FakePtyHost::default();
-    start_with(pty.clone(), Arc::new(pty), Hooks::default())
+    start_with(pty.clone(), Arc::new(pty), patient())
+}
+
+pub fn patient() -> Hooks {
+    Hooks {
+        stale_after: Some(Duration::from_secs(60)),
+        ..Hooks::default()
+    }
 }
 
 pub fn start_with(pty: FakePtyHost, host: Arc<dyn PtyHost>, hooks: Hooks) -> TestCore {

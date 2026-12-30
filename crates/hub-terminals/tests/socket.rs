@@ -127,9 +127,9 @@ fn what_is_not_understood_is_dropped() {
         "[]",
         r#"{"type":"run","data":"x"}"#,
         r#"{"data":"x"}"#,
-        r#"{"type":"input","typed":true}"#,
-        r#"{"type":"input","data":"x"}"#,
-        r#"{"type":"input","data":7,"typed":true}"#,
+        r#"{"type":"input","beat":1,"typed":true}"#,
+        r#"{"type":"input","data":"x","beat":1}"#,
+        r#"{"type":"input","data":7,"beat":1,"typed":true}"#,
         r#"{"type":"size","cols":100}"#,
         r#"{"type":"size","cols":-1,"rows":30}"#,
     ] {

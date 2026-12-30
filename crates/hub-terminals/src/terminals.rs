@@ -235,8 +235,8 @@ impl Terminals {
         })
     }
 
-    pub(crate) fn resize(&self, watched: &Watched, size: Size) {
-        if let Err(e) = watched.display.sized(&watched.viewer, size) {
+    pub(crate) fn resize(&self, watched: &Watched, size: Size, claim: bool) {
+        if let Err(e) = watched.display.sized(&watched.viewer, size, claim) {
             let id = &watched.terminal.id;
             self.log
                 .error(&format!("Couldn't resize terminal {id}: {e}"));

@@ -6,7 +6,14 @@ use tokio::sync::Notify;
 
 use crate::db::EndReason;
 use crate::input::Input;
+use crate::screen::Rgb;
 use crate::terminals::lock;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Colors {
+    pub(crate) fg: Rgb,
+    pub(crate) bg: Rgb,
+}
 
 pub(crate) enum ToSend {
     Screen,
@@ -26,6 +33,8 @@ struct State {
     output: VecDeque<Bytes>,
     end: Option<EndReason>,
     is_alone: bool,
+    has_the_size: bool,
+    colors: Option<Colors>,
 }
 
 pub(crate) struct Viewer {
@@ -60,6 +69,8 @@ impl Viewer {
                 output: VecDeque::new(),
                 end: joining.end,
                 is_alone: joining.is_alone,
+                has_the_size: false,
+                colors: None,
             }),
             changed: Notify::new(),
         }
@@ -80,6 +91,22 @@ impl Viewer {
 
     pub(crate) fn takes_the_size_by_opening(&self) -> bool {
         std::mem::take(&mut self.state().is_alone)
+    }
+
+    pub(crate) fn has_the_size(&self) -> bool {
+        self.state().has_the_size
+    }
+
+    pub(crate) fn set_has_the_size(&self, has_it: bool) {
+        self.state().has_the_size = has_it;
+    }
+
+    pub(crate) fn colors(&self) -> Option<Colors> {
+        self.state().colors
+    }
+
+    pub(crate) fn set_colors(&self, colors: Colors) {
+        self.state().colors = Some(colors);
     }
 
     pub(crate) fn stop_waiting_for_a_size(&self) {

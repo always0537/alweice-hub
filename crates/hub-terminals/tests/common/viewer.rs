@@ -34,6 +34,7 @@ impl Page {
 
 pub struct Viewer {
     pub socket: Socket,
+    pub beat: u64,
 }
 
 impl Viewer {
@@ -42,7 +43,28 @@ impl Viewer {
         let origin = origin(c);
         let headers = [headers, &[("Origin", origin.as_str())]].concat();
         let socket = try_connect_at(c, &path, &headers).unwrap();
-        Viewer { socket }
+        let mut viewer = Viewer { socket, beat: 0 };
+        viewer.wait_for_beat(1);
+        viewer
+    }
+
+    pub fn wait_for_beat(&mut self, n: u64) {
+        while self.beat < n {
+            let got = self.read();
+            assert!(self.is_beat(&got), "{got:?}");
+        }
+    }
+
+    fn is_beat(&mut self, got: &Got) -> bool {
+        match got {
+            Got::Said(said) if said["type"] == "beat" => {
+                let n = said["n"].as_u64().unwrap();
+                assert_eq!(n, self.beat + 1);
+                self.beat = n;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn say(&mut self, message: Value) {
@@ -57,15 +79,37 @@ impl Viewer {
         self.say(json!({ "type": "size", "cols": cols, "rows": rows }));
     }
 
+    pub fn claim(&mut self, cols: u32, rows: u32) {
+        self.say(json!({ "type": "size", "cols": cols, "rows": rows, "claim": true }));
+    }
+
+    pub fn colors(&mut self, fg: &str, bg: &str) {
+        self.say(json!({ "type": "colors", "fg": fg, "bg": bg }));
+    }
+
     pub fn type_in(&mut self, data: &str) {
         self.input(data, true);
     }
 
     pub fn input(&mut self, data: &str, typed: bool) {
-        self.say(json!({ "type": "input", "data": data, "typed": typed }));
+        self.say(json!({
+            "type": "input",
+            "data": data,
+            "beat": self.beat,
+            "typed": typed,
+        }));
     }
 
     pub fn next(&mut self) -> Got {
+        loop {
+            let got = self.read();
+            if !self.is_beat(&got) {
+                return got;
+            }
+        }
+    }
+
+    fn read(&mut self) -> Got {
         match read_message(&mut self.socket).unwrap() {
             Message::Text(text) => Got::Said(serde_json::from_str(&text).unwrap()),
             Message::Binary(output) => Got::Output(output.to_vec()),

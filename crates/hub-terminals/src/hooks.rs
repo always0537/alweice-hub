@@ -2,6 +2,8 @@ use std::time::Duration;
 
 const BUSY_EVERY: Duration = Duration::from_secs(1);
 const FIRST_SIZE_WAIT: Duration = Duration::from_secs(2);
+const BEAT_EVERY: Duration = Duration::from_secs(2);
+const STALE_AFTER: Duration = Duration::from_secs(6);
 
 #[derive(Debug, Clone, Default)]
 pub struct Hooks {
@@ -9,6 +11,10 @@ pub struct Hooks {
     pub busy_every: Option<Duration>,
     #[cfg(feature = "test-hooks")]
     pub first_size_wait: Option<Duration>,
+    #[cfg(feature = "test-hooks")]
+    pub beat_every: Option<Duration>,
+    #[cfg(feature = "test-hooks")]
+    pub stale_after: Option<Duration>,
 }
 
 impl Hooks {
@@ -26,5 +32,21 @@ impl Hooks {
             return wait;
         }
         FIRST_SIZE_WAIT
+    }
+
+    pub(crate) fn beat_every(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.beat_every {
+            return every;
+        }
+        BEAT_EVERY
+    }
+
+    pub(crate) fn stale_after(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(after) = self.stale_after {
+            return after;
+        }
+        STALE_AFTER
     }
 }

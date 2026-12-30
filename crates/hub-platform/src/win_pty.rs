@@ -301,7 +301,8 @@ struct ConPty {
 impl ConPty {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        drop(self.console.lock().unwrap().take());
+        let console = self.console.lock().unwrap().take();
+        drop(console);
     }
 
     fn shell_runs(&self) -> bool {

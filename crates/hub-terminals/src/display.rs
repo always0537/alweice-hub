@@ -8,7 +8,7 @@ use crate::db::EndReason;
 use crate::input::Input;
 use crate::screen::Screen;
 use crate::terminals::lock;
-use crate::viewer::{Joining, Viewer};
+use crate::viewer::{Colors, Joining, Viewer};
 
 pub(crate) const FIRST_SIZE: Size = Size { cols: 80, rows: 24 };
 const HISTORY_LINES: usize = 10_000;
@@ -117,15 +117,25 @@ impl Display {
         viewer
     }
 
-    pub(crate) fn sized(&self, viewer: &Viewer, size: Size) -> io::Result<()> {
+    pub(crate) fn sized(&self, viewer: &Viewer, size: Size, claim: bool) -> io::Result<()> {
         let mut shown = self.shown();
-        let resized = if viewer.takes_the_size_by_opening() {
-            shown.resize(size)
+        let opens_alone = viewer.takes_the_size_by_opening();
+        let is_free = opens_alone && !shown.viewers().iter().any(|v| v.has_the_size());
+        let resized = if claim || is_free || viewer.has_the_size() {
+            shown.give_the_size_to(viewer, size)
         } else {
             Ok(())
         };
         viewer.stop_waiting_for_a_size();
         resized
+    }
+
+    pub(crate) fn colored(&self, viewer: &Viewer, colors: Colors) {
+        let mut shown = self.shown();
+        viewer.set_colors(colors);
+        if viewer.has_the_size() {
+            shown.use_colors_of(viewer);
+        }
     }
 
     pub(crate) fn page(&self, viewer: &Viewer) -> Option<Page> {
@@ -135,7 +145,7 @@ impl Display {
         viewer.takes_screen();
         Some(Page {
             size,
-            mine: true,
+            mine: viewer.has_the_size(),
             drawing,
         })
     }
@@ -153,16 +163,29 @@ impl Shown {
         }
     }
 
-    fn resize(&mut self, size: Size) -> io::Result<()> {
+    fn give_the_size_to(&mut self, viewer: &Viewer, size: Size) -> io::Result<()> {
         let (Some(shell), Some(screen)) = (&self.shell, &mut self.screen) else {
             return Ok(());
         };
+        if size == self.size && viewer.has_the_size() {
+            return Ok(());
+        }
         if size != self.size {
             shell.pty.resize(size.cols, size.rows)?;
             screen.resize(size.cols, size.rows);
             self.size = size;
         }
-        self.viewers().iter().for_each(|v| v.needs_screen());
+        let viewers = self.viewers();
+        viewers.iter().for_each(|v| v.set_has_the_size(false));
+        viewer.set_has_the_size(true);
+        self.use_colors_of(viewer);
+        viewers.iter().for_each(|v| v.needs_screen());
         Ok(())
+    }
+
+    fn use_colors_of(&mut self, viewer: &Viewer) {
+        if let (Some(screen), Some(Colors { fg, bg })) = (&mut self.screen, viewer.colors()) {
+            screen.set_colors(fg, bg);
+        }
     }
 }
