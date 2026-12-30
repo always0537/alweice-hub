@@ -4,6 +4,7 @@ mod common;
 
 use std::io::{self, Read};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::*;
 use hub_platform::pty::Opened;
@@ -176,7 +177,11 @@ fn a_busy_terminal_is_asked_about_first() {
 
 #[test]
 fn a_terminal_that_cannot_end_stays() {
-    let c = start();
+    let pty = FakePtyHost::default();
+    let hooks = Hooks {
+        busy_every: Some(Duration::from_secs(60 * 60)),
+    };
+    let c = start_with(pty.clone(), Arc::new(pty), hooks);
     let terminal = c.create(&c.work("work"));
     let path = path_of(&terminal);
     let forced = format!("{path}?force=1");
