@@ -2,13 +2,16 @@ import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import DiffView from '../src/components/conversation/DiffView.vue'
+import type { Diff } from '../src/git'
+import { machinesState } from '../src/machines'
 import { sessionPath } from '../src/paths'
-import { resetSession } from '../src/session'
+import { resetSession, session } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { setRightDrawer, ui } from '../src/ui'
 import { resetRightPanel } from '../src/workspace/layout'
 import {
   activeTab,
+  closeTab,
   currentPart,
   type DiffGroup,
   insertTab,
@@ -29,8 +32,10 @@ import {
   calls,
   error,
   lastSocket,
+  later,
   load,
   open,
+  type Reply,
   router,
   sessionOf,
   settle,
@@ -39,6 +44,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
+import { serveItems } from './split-helpers'
 import {
   arrive,
   conversation,
@@ -76,7 +82,7 @@ function served(machine: Partial<MachineView> = {}) {
   const sessions = [sessionOf('S1'), sessionOf('S2')]
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
-  for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
+  for (const s of sessions) serveItems(s.id, [])
   const machines = [box({ features: ['files', 'git-changes'], ...machine })]
   answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
   answer('GET /api/machines/m1/api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'A' } })
@@ -328,5 +334,255 @@ describe('split and moved, between windows', () => {
     expect(vi.mocked(other.ref.focus!)).toHaveBeenCalledOnce()
     expect(other.activeTab.value).toEqual(tab)
     expect(other.tabs.value).toHaveLength(2)
+  })
+})
+
+const base = (m: string) => (m === 'local' ? '' : `/api/machines/${m}`)
+const askFor = ({ machine, root, path, from, group }: DiffTab = diff()) => {
+  const [r, p, f] = [root, path, from ?? ''].map(encodeURIComponent)
+  return `GET ${base(machine)}/api/git/diff?root=${r}&group=${group}&path=${p}&from=${f}`
+}
+const reads = () => calls.map((c) => `${c.method} ${c.path}`).filter((c) => c.includes('/api/git/diff?'))
+const changed = (over: Partial<Diff> = {}): Diff => ({
+  rows: [
+    { kind: 'gap', text: '@@ -8,3 +8,3 @@ function login()' },
+    { kind: 'ctx', text: '  open()', old: 8, new: 8 },
+    { kind: 'del', text: '  timeout = 10', old: 9, new: null },
+    { kind: 'add', text: '  timeout = <b>30</b>', old: null, new: 9 },
+  ],
+  shown: 'text',
+  status: 'modified',
+  ...over,
+})
+const without = (shown: Diff['shown'], status: Diff['status'] = 'modified') =>
+  changed({ rows: [], shown, status })
+const given = (body: Diff) => ({ status: 200, body })
+
+const body = () => wrapper.get('[data-test=diff-body]')
+const rowsShown = () => body().findAll('[data-row]').map((r) => [r.attributes('data-row'), r.text()])
+const message = () => {
+  const said = wrapper.find('[data-test=diff-message]')
+  return said.exists() ? said.text() : null
+}
+const statusShown = () => {
+  const said = wrapper.find('[data-test=diff-status]')
+  return said.exists() ? said.text() : null
+}
+
+async function pass(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  await settle()
+}
+
+async function showing(tab: DiffTab, ...replies: Reply[]) {
+  answer(askFor(tab), ...replies)
+  await picked(tab)
+}
+
+describe('its content', () => {
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    await started()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('the diff', async () => {
+    const first = later()
+    await showing(diff(), first.reply)
+    expect(message()).toBe('Loading…')
+    first.give(given(changed()))
+    await settle()
+    expect(message()).toBeNull()
+    const tab = wrapper.get('[data-test=diff-tab]')
+    expect(tab.get('[data-test=diff-path]').text()).toBe(FULL)
+    expect(rowsShown()).toEqual([
+      ['gap', '@@ -8,3 +8,3 @@ function login()'],
+      ['ctx', 'open()'],
+      ['del', '−  timeout = 10'],
+      ['add', '+  timeout = <b>30</b>'],
+    ])
+    expect(tab.find('b, input, textarea, [contenteditable], button').exists()).toBe(false)
+    expect(body().classes()).toContain('overflow-auto')
+    expect(body().attributes('tabindex')).toBe('0')
+    expect(tab.findAll('pre')).toHaveLength(1)
+    expect(tab.get('pre').classes()).toEqual(expect.arrayContaining(['whitespace-pre', 'w-max']))
+    expect(tab.get('pre').classes()).not.toContain('max-h-64')
+  })
+
+  it('its status', async () => {
+    const renamed = diff({ from: 'src/sign-in.ts' })
+    await showing(
+      renamed,
+      given(changed()),
+      given(changed({ status: 'added' })),
+      given(changed({ status: 'deleted' })),
+      given(changed({ status: 'renamed' })),
+      given(without('binary', 'added')),
+      given(without('none', null)),
+    )
+    const said = [statusShown()]
+    for (let i = 0; i < 5; i++) {
+      await pass(3000)
+      said.push(statusShown())
+    }
+    const names = ['Modified', 'Added', 'Deleted', 'Renamed from src/sign-in.ts', 'Added', null]
+    expect(said).toEqual(names)
+  })
+
+  it('a diff on another machine', async () => {
+    const there = diff({ machine: 'm1' })
+    await showing(there, given(changed()))
+    expect(rowsShown()).toHaveLength(4)
+    await pass(3000)
+    expect(reads()).toEqual([askFor(there), askFor(there)])
+  })
+
+  it.each<[Diff, DiffGroup, string]>([
+    [without('binary'), 'uncommitted', "This file can't be shown."],
+    [without('tooLarge'), 'uncommitted', 'This file is too large to show.'],
+    [without('noLines', 'renamed'), 'committed', 'No lines changed.'],
+    [without('none', null), 'uncommitted', 'No uncommitted changes in this file.'],
+    [without('none', null), 'committed', 'No committed changes in this file.'],
+  ])('what cannot be shown: $shown, %s', async (what, group, said) => {
+    const tab = diff({ group })
+    await showing(tab, given(what))
+    expect(message()).toBe(said)
+    expect(rowsShown()).toEqual([])
+    expect(tabs.value).toContainEqual(tab)
+  })
+
+  it.each<[Reply, string]>([
+    [error(404, 'FOLDER_NOT_FOLLOWED', 'x'), 'No conversation uses this folder now.'],
+    [error(424, 'GIT_UNREADABLE', 'fatal: bad object'), "Can't read git: fatal: bad object"],
+    [error(404, 'FOLDER_NOT_FOUND', 'x'), 'Folder not found'],
+    [error(500, 'INTERNAL', 'Something broke.'), 'Something broke.'],
+  ])('why there is no diff: $body.error.code', async (reply, said) => {
+    await showing(diff(), given(changed()), reply)
+    expect(rowsShown()).toHaveLength(4)
+    await pass(3000)
+    expect(message()).toBe(said)
+    expect(rowsShown()).toEqual([])
+    expect(statusShown()).toBeNull()
+    expect(tabs.value).toContainEqual(diff())
+    expect(session.phase).toBe('ready')
+  })
+
+  it.each<[string, Partial<MachineView>, string]>([
+    ['offline', { state: 'offline' }, 'box is offline.'],
+    ['another version', { compatible: false }, "This machine's Alweice Hub version doesn't match this one."],
+    [
+      'too old',
+      { features: ['files'] },
+      'box runs Hub 0.8.0. Update it in Machines to see its git changes.',
+    ],
+  ])('why there is no diff: its machine is %s', async (_, over, said) => {
+    const there = diff({ machine: 'm1' })
+    await showing(there, given(changed()))
+    expect(rowsShown()).toHaveLength(4)
+    const before = machinesState.list
+    machinesState.list = [{ ...before[0]!, ...over }]
+    await pass(6000)
+    expect(message()).toBe(said)
+    expect(rowsShown()).toEqual([])
+    expect(tabs.value).toContainEqual(there)
+    expect(reads()).toHaveLength(1)
+
+    machinesState.list = before
+    await settle()
+    expect(reads()).toHaveLength(2)
+    expect(rowsShown()).toHaveLength(4)
+  })
+
+  it('reads again while it shows', async () => {
+    const slow = later()
+    await showing(diff(), given(changed()), slow.reply, given(changed()))
+    expect(reads()).toHaveLength(1)
+    await pass(2999)
+    expect(reads()).toHaveLength(1)
+    await pass(1)
+    expect(reads()).toHaveLength(2)
+    await pass(9000)
+    expect(reads()).toHaveLength(2)
+    slow.give(given(changed()))
+    await pass(3000)
+    expect(reads()).toHaveLength(3)
+
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(9000)
+    expect(reads()).toHaveLength(3)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    expect(reads()).toHaveLength(4)
+
+    showTab(tabKey(S('S1')))
+    await pass(9000)
+    expect(reads()).toHaveLength(4)
+    showTab(tabKey(diff()))
+    await settle()
+    expect(reads()).toHaveLength(5)
+    await closeTab(tabKey(diff()))
+    await pass(9000)
+    expect(reads()).toHaveLength(5)
+  })
+
+  it('an update keeps the place', async () => {
+    const more = changed()
+    more.rows.push({ kind: 'add', text: 'more', old: null, new: 10 })
+    await showing(
+      diff(),
+      given(changed()),
+      given(changed()),
+      given(more),
+      error(424, 'GIT_UNREADABLE', 'fatal: bad object'),
+      given(more),
+    )
+    const scroller = body().element
+    scroller.scrollTop = 120
+    const elements = () => body().findAll('[data-row]').map((r) => r.element)
+    const before = elements()
+    const drawn = new MutationObserver(() => {})
+    drawn.observe(scroller, { childList: true, subtree: true, characterData: true, attributes: true })
+    await pass(3000)
+    expect(reads()).toHaveLength(2)
+    expect(drawn.takeRecords()).toEqual([])
+    expect(elements().every((e, i) => e === before[i])).toBe(true)
+
+    await pass(3000)
+    expect(rowsShown()).toHaveLength(5)
+    expect(body().element).toBe(scroller)
+    expect(scroller.scrollTop).toBe(120)
+    await pass(3000)
+    expect(message()).toBe("Can't read git: fatal: bad object")
+    await pass(3000)
+    expect(rowsShown()).toHaveLength(5)
+  })
+
+  it('the Hub does not answer', async () => {
+    await showing(diff(), given(changed()), 'pending', 'network-error', given(without('noLines')))
+    await pass(3000)
+    expect(reads()).toHaveLength(2)
+    await pass(40_000)
+    expect(rowsShown()).toHaveLength(4)
+    expect(session.phase).toBe('ready')
+    await pass(3000)
+    expect(reads().length).toBeGreaterThanOrEqual(3)
+    expect(session.phase).toBe('ready')
+    await pass(3000)
+    expect(message()).toBe('No lines changed.')
+  })
+
+  it('another machine does not answer in time', async () => {
+    const there = diff({ machine: 'm1' })
+    await showing(there, given(changed()), 'network-error')
+    await pass(3000)
+    expect(reads()).toHaveLength(2)
+    expect(rowsShown()).toHaveLength(4)
+    expect(message()).toBeNull()
   })
 })

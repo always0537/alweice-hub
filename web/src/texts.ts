@@ -707,6 +707,20 @@ export const texts = {
     `Your browser blocked ${n} ${n === 1 ? 'window' : 'windows'}. Allow pop-ups for this site, then reload.`,
   tabCount: (n: number) => `${n} tabs`,
   linkGone: 'This link no longer works.',
+  diffStatus: { modified: 'Modified', added: 'Added', deleted: 'Deleted', renamed: 'Renamed' },
+  renamedFrom: (path: string) => `from ${path}`,
+  diffNotShown: {
+    binary: "This file can't be shown.",
+    tooLarge: 'This file is too large to show.',
+    noLines: 'No lines changed.',
+  },
+  noDiff: {
+    uncommitted: 'No uncommitted changes in this file.',
+    committed: 'No committed changes in this file.',
+  },
+  folderNotFollowed: 'No conversation uses this folder now.',
+  gitOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to see its git changes.`,
   diffGroup: { uncommitted: 'Not committed', committed: 'Committed' },
   fileEmpty: 'This file is empty.',
   noPreview: 'No preview for this file.',
