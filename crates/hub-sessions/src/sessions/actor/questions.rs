@@ -324,7 +324,8 @@ impl Actor {
         };
         let event = SessionEvent::Request(request.clone());
         self.folder.push_event(&event);
-        self.open.push(Open {
+        self.forward(&event);
+        self.open_new(Open {
             request,
             asker: Asker::Hub(Question {
                 tool,
@@ -333,7 +334,6 @@ impl Actor {
                 again: Vec::new(),
             }),
         });
-        self.forward(&event);
         self.update_state();
     }
 

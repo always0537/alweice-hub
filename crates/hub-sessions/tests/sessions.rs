@@ -233,6 +233,7 @@ fn list_sessions() {
                 "agentName",
                 "agentSessionId",
                 "agentStatus",
+                "asks",
                 "attention",
                 "background",
                 "cwd",

@@ -421,6 +421,7 @@ async fn list_is_newest_first() {
             team: None,
             report: None,
             unread: BTreeMap::new(),
+            asks: Vec::new(),
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -685,6 +686,7 @@ async fn import_adds_a_row() {
             team: None,
             report: None,
             unread: BTreeMap::new(),
+            asks: Vec::new(),
         }
     );
     assert_eq!(

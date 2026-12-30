@@ -40,9 +40,11 @@ use super::{
 };
 use crate::agent_mcp::LaunchTicket;
 
+pub(super) mod asks;
 pub(super) mod questions;
 pub(super) mod team_mail;
 
+use asks::{Ask, HandedBy};
 use questions::{Answered, Question, ToolCommand, Unused};
 use team_mail::{Carried, Letter, OfTeam};
 
@@ -140,6 +142,12 @@ pub(super) enum Command {
     SetLead {
         lead: Option<TeamMember>,
         reply: oneshot::Sender<Result<SessionView, SessionError>>,
+    },
+    HandToUser {
+        request_id: String,
+        by: HandedBy,
+        note: Option<String>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// About a question of the Hub's own.
     Tool(ToolCommand),
@@ -328,6 +336,7 @@ pub(super) struct Actor {
     folder: Folder,
     /// The requests not closed yet, oldest first.
     open: Vec<Open>,
+    asks: Vec<Ask>,
     /// The number of the Hub's last question.
     questions: u64,
     /// The answers to its questions that no call has used yet.
@@ -417,6 +426,7 @@ impl Actor {
             history: None,
             folder: Folder::new(),
             open: Vec::new(),
+            asks: Vec::new(),
             questions: 0,
             unused: Vec::new(),
             closed: HashSet::new(),
@@ -521,6 +531,13 @@ impl Actor {
         format!("g{}-{request_id}", self.generation)
     }
 
+    fn shown(&self, request: &Request) -> Request {
+        Request {
+            request_id: self.shown_id(&request.request_id),
+            ..request.clone()
+        }
+    }
+
     fn publish_state(&self) {
         self.publish(
             "session.state",
@@ -598,7 +615,7 @@ impl Actor {
         }
         self.publish_state();
         // Entering waiting: the first request open (PRD-25 decision 19).
-        if state == SessionState::Waiting {
+        if state == SessionState::Waiting && !self.is_worker {
             self.sessions.notify(&self.id, NoticeKind::NeedsYou);
         }
     }
@@ -653,18 +670,24 @@ impl Actor {
             SessionEvent::Request(request) => {
                 self.open
                     .retain(|open| open.request.request_id != request.request_id);
-                self.open.push(Open {
+                self.forward(&event);
+                self.open_new(Open {
                     request: request.clone(),
                     asker: Asker::Agent { answered: false },
                 });
-                self.forward(&event);
                 self.update_state();
             }
-            SessionEvent::RequestClosed { request_id, .. } => {
+            SessionEvent::RequestClosed {
+                request_id,
+                outcome,
+                label,
+                by,
+            } => {
                 self.open
                     .retain(|open| open.request.request_id != *request_id);
                 self.closed.insert(request_id.clone());
                 self.forward(&event);
+                self.ask_closed(request_id, *outcome, label.as_deref(), *by);
                 self.update_state();
             }
             SessionEvent::TurnStarted {} => {
@@ -990,6 +1013,14 @@ impl Actor {
             Command::SetLead { lead, reply } => {
                 let _ = reply.send(self.set_lead(lead).await);
             }
+            Command::HandToUser {
+                request_id,
+                by,
+                note,
+                reply,
+            } => {
+                let _ = reply.send(self.hand_to_user(&request_id, by, note));
+            }
             Command::Tool(command) => self.on_tool(command),
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
@@ -1027,11 +1058,17 @@ impl Actor {
             background: count_of(&self.background),
         };
         let sessions = self.sessions.clone();
-        let row = {
+        let (before, row, ()) = {
             let held = sessions.marks.lock().await;
-            sessions.write_lead(&held, &self.id, lead, now).await?.1
+            sessions.write_lead(&held, &self.id, lead, now).await?
         };
         self.is_worker = row.lead.is_some();
+        let lead_of = |row: &db::Row| row.lead.as_ref().map(|lead| lead.session.clone());
+        if !self.is_worker {
+            self.left();
+        } else if lead_of(&before) != lead_of(&row) {
+            self.joined();
+        }
         self.sessions.view(row).await
     }
 
@@ -1546,6 +1583,9 @@ impl Actor {
         self.closed.insert(request_id.to_string());
         self.folder.push_event(&event);
         self.forward(&event);
+        if let SessionEvent::RequestClosed { label, .. } = &event {
+            self.ask_closed(request_id, outcome, label.as_deref(), None);
+        }
     }
 
     /// Hands a prompt to the agent: as a new turn, or while a turn runs or another prompt is
@@ -1832,10 +1872,7 @@ impl Actor {
         let pending = self
             .open
             .iter()
-            .map(|open| Request {
-                request_id: self.shown_id(&open.request.request_id),
-                ..open.request.clone()
-            })
+            .map(|open| self.shown(&open.request))
             .collect();
         Snapshot {
             items,
@@ -1887,6 +1924,7 @@ impl Actor {
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }
+        self.set_asks(Vec::new());
         // Whatever still waits gets `SessionEnded` (a listing: its driver is asked instead): these
         // by their dropped senders, the commands not taken yet with the receiver.
         self.waits.clear();

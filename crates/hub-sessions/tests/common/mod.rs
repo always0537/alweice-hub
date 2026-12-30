@@ -18,9 +18,10 @@ use hub_agents::{AgentChanges, ChangeError};
 use hub_base::Part;
 use hub_base::paths::PathRules;
 use hub_sessions::agent_mcp::LaunchTicket;
-use hub_sessions::sessions::SessionError;
+use hub_sessions::sessions::{Notice, SessionError};
 use hub_sessions::{Hooks, SessionsState};
 use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -59,6 +60,10 @@ pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
 }
 
 pub fn start() -> TestCore {
+    start_with(None)
+}
+
+pub fn start_with(notices: Option<UnboundedSender<Notice>>) -> TestCore {
     let migrations = [
         hub_sessions::testing::migrations(),
         hub_agents::MIGRATIONS.to_vec(),
@@ -67,11 +72,13 @@ pub fn start() -> TestCore {
         PathRules::new([hub_sessions::rules(), hub_agents::rules()].concat()),
         migrations.concat(),
         Hooks::default(),
-        |env, hooks| {
+        move |env, hooks| {
             let env = env.clone();
+            let notices = notices.clone();
             Box::pin(async move {
                 let deps = hub_sessions::Deps {
                     kinds: Kinds::new(adapters::ALL),
+                    notices,
                     ..hub_sessions::Deps::for_test(&env).await
                 };
                 let sessions = hub_sessions::assemble(&env, deps, hooks).await?;

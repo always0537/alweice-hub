@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use super::TestCore;
 
 pub fn core_with(configure: impl FnOnce(&mut TestCore)) -> TestCore {
-    let mut c = super::start();
+    prepared(super::start(), configure)
+}
+
+pub fn prepared(mut c: TestCore, configure: impl FnOnce(&mut TestCore)) -> TestCore {
     c.set_password(PASSWORD);
     let claude = c.home().join(".claude");
     fs::create_dir_all(&claude).unwrap();

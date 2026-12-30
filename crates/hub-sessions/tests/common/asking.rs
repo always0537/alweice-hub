@@ -6,7 +6,7 @@ use hub_base::tool::{Approved, Asker, Called, Decision, ToolDef, ToolOutcome, To
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::live::{calls, core_with, write_script};
+use super::live::{calls, prepared, write_script};
 use super::{JSON, TestCore};
 
 struct AskingSource(watch::Sender<u64>);
@@ -41,7 +41,13 @@ impl ToolSource for AskingSource {
 }
 
 pub fn asking_core(script: Value) -> TestCore {
-    let c = core_with(|c| c.hooks_mut().tool_wait = Some(Duration::from_secs(1)));
+    asking(super::start(), script)
+}
+
+pub fn asking(c: TestCore, script: Value) -> TestCore {
+    let c = prepared(c, |c| {
+        c.hooks_mut().tool_wait = Some(Duration::from_secs(1));
+    });
     write_script(&c, script);
     let source = AskingSource(watch::Sender::new(0));
     c.state().set_tool_source(Arc::new(source));

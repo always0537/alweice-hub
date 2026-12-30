@@ -46,6 +46,7 @@ mod team_mail;
 mod teams;
 mod view;
 
+pub use actor::asks::{Ask, AskOutcome, HandedBy, WaitsFor};
 pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
@@ -124,6 +125,7 @@ pub struct SessionView {
     pub team: Option<Team>,
     pub report: Option<Reports>,
     pub unread: BTreeMap<String, i64>,
+    pub asks: Vec<Ask>,
 }
 
 /// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
@@ -336,6 +338,7 @@ pub enum SessionError {
     BadLead,
     TeamTaken,
     NoSuchReport,
+    NotAWorker,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -378,6 +381,7 @@ impl SessionError {
             SessionError::QuotaPaused => "QUOTA_PAUSED",
             SessionError::BadLead => "BAD_LEAD",
             SessionError::TeamTaken => "TEAM_TAKEN",
+            SessionError::NotAWorker => "NOT_A_WORKER",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -403,6 +407,7 @@ impl SessionError {
             | SessionError::Compacting
             | SessionError::QuotaPaused
             | SessionError::TeamTaken
+            | SessionError::NotAWorker
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -488,6 +493,7 @@ impl fmt::Display for SessionError {
             SessionError::BadLead => f.write_str("This session can't be the lead."),
             SessionError::TeamTaken => f.write_str("Another Hub runs this team now."),
             SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
+            SessionError::NotAWorker => f.write_str("This session is not a worker."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

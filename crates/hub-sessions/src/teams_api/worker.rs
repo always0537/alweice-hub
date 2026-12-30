@@ -10,12 +10,13 @@ use hub_base::caller::launch_header;
 use hub_base::error::ApiError;
 use serde_json::{Map, Value, json};
 
-use super::{body_of, field, with_token};
+use super::{body_of, field, optional_text, with_token};
 use crate::SessionsState;
-use crate::sessions::{Caller, TeamMail};
+use crate::sessions::{Caller, HandedBy, TeamMail};
 use crate::sessions_api::may_talk;
 
 const REPORT_PATH: &str = "/api/sessions/{id}/team/report";
+const ASK_USER_PATH: &str = "/api/sessions/{id}/team/ask-user";
 const MAIL_PATH: &str = "/api/sessions/{id}/team/mail";
 const READ_PATH: &str = "/api/sessions/{id}/team/read";
 
@@ -24,6 +25,7 @@ pub(super) fn routes() -> Router<SessionsState> {
         .route(REPORT_PATH, get(report))
         .route(READ_PATH, post(read))
         .route(MAIL_PATH, post(mail))
+        .route(ASK_USER_PATH, post(ask_user))
 }
 
 async fn report(
@@ -101,4 +103,32 @@ async fn mail(
         Err(e) => state.session_error("mail of a team", e),
     };
     (launch_header(&id, launch), answer).into_response()
+}
+
+async fn ask_user(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let fields = body_of(&caller, body).and_then(|body| {
+        let request_id = string_field(&body, "requestId")?.to_string();
+        let by: HandedBy = field(&body, "by", "\"by\" must be \"lead\" or \"hub\".")?;
+        Ok((request_id, by, optional_text(&body, "note")?))
+    });
+    let (request_id, by, note) = match fields {
+        Ok(fields) => fields,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    match state
+        .sessions
+        .hand_to_user(&id, &request_id, by, note)
+        .await
+    {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(e) => state.session_error("hand request to the user", e),
+    }
 }

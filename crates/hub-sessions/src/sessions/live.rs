@@ -22,6 +22,7 @@ use hub_folders::Follower;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::actor::asks::{Ask, HandedBy};
 use super::actor::{self, Command, Message, Sender, Snapshot};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
@@ -94,6 +95,7 @@ pub(super) struct Handle {
     pub turn_running: bool,
     /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
+    pub asks: Vec<Ask>,
     pub compacting: bool,
     pub has_unread: bool,
     pub names: Names,
@@ -457,6 +459,7 @@ impl Sessions {
                     state: SessionState::Running,
                     turn_running: false,
                     background: Vec::new(),
+                    asks: Vec::new(),
                     compacting: false,
                     has_unread: false,
                     names: Names {
@@ -716,6 +719,7 @@ impl Sessions {
             && let Some(Entry::Running(handle)) = live.entries.get_mut(&view.id)
         {
             view.owner = Some(handle.owner.label());
+            view.asks.clone_from(&handle.asks);
             handle.names = Names {
                 title: view.title.clone(),
                 agent: view.agent_name.clone(),
@@ -880,6 +884,30 @@ impl Sessions {
         self.ask(id, |reply| Command::Reply {
             request_id,
             text,
+            reply,
+        })
+        .await
+    }
+
+    pub(super) fn asks_of(&self, id: &str) -> Vec<Ask> {
+        match self.live().entries.get(id) {
+            Some(Entry::Running(handle)) => handle.asks.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub async fn hand_to_user(
+        &self,
+        id: &str,
+        request_id: &str,
+        by: HandedBy,
+        note: Option<String>,
+    ) -> Result<(), SessionError> {
+        let request_id = request_id.to_string();
+        self.ask(id, |reply| Command::HandToUser {
+            request_id,
+            by,
+            note,
             reply,
         })
         .await
