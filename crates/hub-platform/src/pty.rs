@@ -90,22 +90,39 @@ impl PtyHost for Os {
     }
 
     fn open(&self, o: &Open) -> io::Result<Opened> {
+        check_size(o.cols, o.rows)?;
+        if !std::fs::metadata(o.cwd)?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         os_pty::open(o)
     }
 }
 
-/// The error of an [`PtyHost::open`] whose `shell` is not one of the shells.
-fn no_such_shell(id: &str) -> io::Error {
+/// A terminal has at least one cell; Windows counts them in an `i16`.
+pub(crate) fn check_size(cols: u16, rows: u16) -> io::Result<()> {
+    let fits = |n: u16| (1..=i16::MAX as u16).contains(&n);
+    if fits(cols) && fits(rows) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a terminal size: {cols}x{rows}"),
+        ))
+    }
+}
+
+/// The error of a [`PtyHost::open`] whose `shell` is not one of the shells.
+pub(crate) fn no_such_shell(id: &str) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("no shell {id:?}"))
 }
 
 /// The error of a [`Pty::end`] that left `programs` running.
-fn still_running(programs: &[Program]) -> io::Error {
+pub(crate) fn still_running(programs: &[Program]) -> io::Error {
     let names: Vec<&str> = programs.iter().map(|p| p.name.as_str()).collect();
     io::Error::other(format!("still running: {}", names.join(", ")))
 }
 
 /// The error of using a terminal after [`Pty::end`].
-fn closed() -> io::Error {
+pub(crate) fn closed() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the terminal is closed")
 }

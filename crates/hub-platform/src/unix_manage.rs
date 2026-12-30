@@ -168,6 +168,17 @@ pub(crate) fn spawn_outside_service(
     )
 }
 
+/// A new session is out of the terminal of the caller already.
+pub(crate) fn spawn_beside(
+    _beside: u32,
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> io::Result<u32> {
+    spawn_detached(exe, args, cwd, env_remove)
+}
+
 /// Runs a program directly (no shell), with stdin on `/dev/null`, and waits up to 5 s; on
 /// timeout it is killed and an error returned. Its exit status and what it printed on stdout.
 /// A program that cannot be started keeps the error's kind (`NotFound` when it is not there).

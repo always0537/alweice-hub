@@ -23,7 +23,7 @@ struct Shutdown {
 /// What `FakePlatform::process_started_at` reports for every pid unless a test sets another.
 pub const FAKE_STARTED_AT: u64 = 1_700_000_000_000;
 
-/// One `spawn_detached` or `spawn_outside_service` call.
+/// One `spawn_detached`, `spawn_outside_service` or `spawn_beside` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawned {
     pub exe: PathBuf,
@@ -31,8 +31,10 @@ pub struct Spawned {
     pub cwd: PathBuf,
     pub env_remove: Vec<String>,
     pub pid: u32,
-    /// `spawn_outside_service`'s `under_service`; `None` for `spawn_detached`.
+    /// `spawn_outside_service`'s `under_service`; `None` for the others.
     pub under_service: Option<bool>,
+    /// `spawn_beside`'s `beside`; `None` for the others.
+    pub beside: Option<u32>,
 }
 
 /// The fake's processes and OS settings; tests read and change it through
@@ -120,6 +122,7 @@ impl FakePlatform {
         cwd: &Path,
         env_remove: &[&str],
         under_service: Option<bool>,
+        beside: Option<u32>,
     ) -> u32 {
         let mut state = self.state();
         let pid = state.next_pid;
@@ -134,6 +137,7 @@ impl FakePlatform {
             env_remove: env_remove.iter().map(|s| s.to_string()).collect(),
             pid,
             under_service,
+            beside,
         });
         pid
     }
@@ -228,7 +232,7 @@ impl Platform for FakePlatform {
         cwd: &Path,
         env_remove: &[&str],
     ) -> io::Result<u32> {
-        Ok(self.record_spawn(exe, args, cwd, env_remove, None))
+        Ok(self.record_spawn(exe, args, cwd, env_remove, None, None))
     }
 
     fn spawn_outside_service(
@@ -244,7 +248,18 @@ impl Platform for FakePlatform {
                 "cannot start systemd-run: off in this fake",
             ));
         }
-        Ok(self.record_spawn(exe, args, cwd, env_remove, Some(under_service)))
+        Ok(self.record_spawn(exe, args, cwd, env_remove, Some(under_service), None))
+    }
+
+    fn spawn_beside(
+        &self,
+        beside: u32,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32> {
+        Ok(self.record_spawn(exe, args, cwd, env_remove, None, Some(beside)))
     }
 
     fn bound_to_session(&self) -> bool {
@@ -475,6 +490,26 @@ mod tests {
     }
 
     #[test]
+    fn spawn_beside_records_beside_what() {
+        let p = FakePlatform::new("/h");
+        let pid = p
+            .spawn_beside(7, Path::new("/d/bin/x"), &[], Path::new("/d"), &["GONE"])
+            .unwrap();
+        assert_eq!(
+            p.state().spawned,
+            [Spawned {
+                exe: PathBuf::from("/d/bin/x"),
+                args: Vec::new(),
+                cwd: PathBuf::from("/d"),
+                env_remove: vec!["GONE".to_string()],
+                pid,
+                under_service: None,
+                beside: Some(7),
+            }]
+        );
+    }
+
+    #[test]
     fn spawn_outside_service_records_where_it_runs_or_fails() {
         let p = FakePlatform::new("/h");
         p.state().alive = Some(BTreeSet::new());
@@ -500,6 +535,7 @@ mod tests {
                     env_remove: Vec::new(),
                     pid,
                     under_service: Some(under_service),
+                    beside: None,
                 }
             );
         }

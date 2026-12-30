@@ -417,6 +417,7 @@ windows Win32_System_Console
 windows Win32_System_Diagnostics
 windows Win32_System_Diagnostics_ToolHelp
 windows Win32_System_JobObjects
+windows Win32_System_Pipes
 windows Win32_System_Registry
 windows Win32_System_SystemInformation
 windows Win32_System_Threading

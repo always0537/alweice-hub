@@ -522,6 +522,23 @@ pub trait Platform: Send + Sync {
         under_service: bool,
     ) -> io::Result<u32>;
 
+    /// `spawn_detached` for a caller in a terminal of the Hub ([`pty`]): the program does not
+    /// belong to that terminal, so it stays when the terminal ends. `beside` is the Hub's
+    /// process id.
+    ///
+    /// - Windows: a terminal's job lets nothing leave, so the program is started as a child of
+    ///   `beside` and is in the jobs of that one instead. It has no stdin, stdout and stderr.
+    ///   Fails when `beside` has exited or may not be used.
+    /// - Linux: `spawn_detached` as it is; a new session is out of the terminal.
+    fn spawn_beside(
+        &self,
+        beside: u32,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32>;
+
     /// Whether this process ends when the session that started it ends. Windows: it is in a
     /// job (`IsProcessInJob`) whose limits hold `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and neither
     /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` (an SSH
@@ -753,6 +770,17 @@ impl Platform for NativePlatform {
         under_service: bool,
     ) -> io::Result<u32> {
         manage::spawn_outside_service(exe, args, cwd, env_remove, under_service)
+    }
+
+    fn spawn_beside(
+        &self,
+        beside: u32,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32> {
+        manage::spawn_beside(beside, exe, args, cwd, env_remove)
     }
 
     fn bound_to_session(&self) -> bool {

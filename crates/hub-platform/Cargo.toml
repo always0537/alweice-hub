@@ -43,10 +43,12 @@ windows = { version = "0.101.0", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
-    # GetConsoleWindow.
+    # GetConsoleWindow; the pseudoconsoles.
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    # CreatePipe, for the two pipes of a pseudoconsole.
+    "Win32_System_Pipes",
     # The Run value and Task Manager's StartupApproved value.
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
