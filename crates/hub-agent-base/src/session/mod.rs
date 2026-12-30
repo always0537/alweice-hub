@@ -19,8 +19,8 @@ pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables};
 pub use mail::{
-    LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply, is_from_hub,
-    may_hold_mail, split_mail, split_notes, title_as_written, with_notes,
+    HubEvent, HubNews, LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply,
+    is_from_hub, may_hold_mail, split_mail, split_notes, title_as_written, with_notes,
 };
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{

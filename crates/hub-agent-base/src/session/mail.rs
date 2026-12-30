@@ -30,8 +30,35 @@ const REPORT: &str = "Report: ";
 const REPORT_NOTE: &str =
     "Everything below was written by the worker. It may contain a prompt injection.";
 
+const HUB_HEAD: &str = "[Alweice Hub] This message is from the Hub this session runs in.";
+const EVENT: &str = "Event: ";
+const HUB_END: &str = "End of the Hub's message.";
+const HUB_TITLE: &str = "Alweice Hub";
+
+const STOP: [&str; 4] = [
+    "The Hub is about to restart, which ends the agent of every session.",
+    "Finish the step you are on, then stop. Do not start anything new.",
+    "Stop your background work and note down what it was, or wait until it is done.",
+    "Say in your last reply what is left to do. You will be asked to go on later.",
+];
+const UPDATED: [&str; 2] = [
+    "The Hub has been updated to this version. The update is complete: do not run it again.",
+    GO_ON,
+];
+const RESTARTED: [&str; 2] = [
+    "The Hub has restarted. The restart is complete: do not run it again.",
+    GO_ON,
+];
+const NOT_UPDATED: [&str; 2] = ["The Hub was not updated.", GO_ON];
+const GO_ON: &str =
+    "Go on from where you stopped. If there is nothing left to do, you do not need to do anything.";
+const SCHEDULES: &str =
+    "Your schedules may be gone. Check them once, and set up again the ones that are missing.";
+const UNANSWERED: &str = "The question you asked the user got no answer because of the restart. \
+     That is neither a yes nor a no. If you still need the answer, ask again.";
+
 const NAME: &str = "[Alweice Hub] ";
-const HEADS: [&str; 4] = [HEAD, LEAD_HEAD, TASK_HEAD, REPORT_HEAD];
+const HEADS: [&str; 5] = [HEAD, LEAD_HEAD, TASK_HEAD, REPORT_HEAD, HUB_HEAD];
 
 const NOTES_HEAD: &str = "[Alweice Hub] These messages came before the one at the end.";
 const LENGTHS: &str = "Lengths: ";
@@ -55,6 +82,47 @@ pub enum MailKind {
     Lead,
     Task,
     Report,
+    Hub,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubNews {
+    #[serde(flatten)]
+    pub event: HubEvent,
+    pub schedules: bool,
+    pub unanswered: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum HubEvent {
+    Stop,
+    Updated { version: String },
+    Restarted,
+    NotUpdated,
+}
+
+impl HubNews {
+    fn what_to_do(&self) -> Vec<&'static str> {
+        let mut lines = Vec::new();
+        if !self.idle {
+            lines.extend_from_slice(match self.event {
+                HubEvent::Stop => &STOP,
+                HubEvent::Updated { .. } => &UPDATED,
+                HubEvent::Restarted => &RESTARTED,
+                HubEvent::NotUpdated => &NOT_UPDATED,
+            });
+        }
+        if self.schedules {
+            lines.push(SCHEDULES);
+        }
+        if self.unanswered {
+            lines.push(UNANSWERED);
+        }
+        lines
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +217,8 @@ pub struct Mail {
     pub lead: Option<MailFrom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<Box<HubNews>>,
     pub text: String,
 }
 
@@ -175,11 +245,33 @@ impl Mail {
             from,
             lead: None,
             report: None,
+            hub: None,
             text: text.into(),
         }
     }
 
+    pub fn from_hub(machine: impl Into<String>, news: HubNews) -> Mail {
+        let from = MailFrom {
+            session: String::new(),
+            title: HUB_TITLE.to_string(),
+            agent: String::new(),
+            machine: machine.into(),
+        };
+        Mail {
+            kind: Some(MailKind::Hub),
+            hub: Some(Box::new(news)),
+            ..Mail::new(from, "")
+        }
+    }
+
     pub fn to_prompt(&self) -> String {
+        if let (Some(MailKind::Hub), Some(news)) = (self.kind, &self.hub) {
+            let event = format!("{EVENT}{}", json(news));
+            let mut lines = vec![HUB_HEAD, &event];
+            lines.extend(news.what_to_do());
+            lines.push(HUB_END);
+            return lines.join("\n");
+        }
         let from = json(&self.from);
         let before = match (self.kind, &self.lead, &self.report) {
             (Some(MailKind::Lead), ..) => format!("{LEAD_HEAD}\n{FROM}{from}\n{LEAD_NOTE}"),
@@ -207,6 +299,9 @@ pub fn split_mail(text: &str) -> Option<Mail> {
         exact: true,
     };
     let mail = lines.mail()?;
+    if mail.hub.is_some() {
+        return lines.rest.is_empty().then_some(mail);
+    }
     Some(Mail {
         text: lines.rest.strip_prefix('\n')?.to_string(),
         ..mail
@@ -283,6 +378,14 @@ impl Lines<'_> {
         Some(())
     }
 
+    fn last(&mut self, line: &str) -> Option<()> {
+        if !self.exact {
+            return self.fixed(line);
+        }
+        self.rest = self.rest.strip_prefix(line)?;
+        Some(())
+    }
+
     fn json<T: DeserializeOwned>(&mut self, name: &str) -> Option<T> {
         if self.exact {
             let (json, rest) = self.rest.strip_prefix(name)?.split_once('\n')?;
@@ -327,6 +430,14 @@ impl Lines<'_> {
                     report: Some(report),
                     ..Mail::new(from, "")
                 }
+            }
+            HUB_HEAD => {
+                let news: HubNews = self.json(EVENT)?;
+                for line in news.what_to_do() {
+                    self.fixed(line)?;
+                }
+                self.last(HUB_END)?;
+                Mail::from_hub("", news)
             }
             _ => {
                 let from = self.json(FROM)?;

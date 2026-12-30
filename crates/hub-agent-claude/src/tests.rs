@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::project_files::Edited;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, NOT_TEAM_CALLS, assert_team_card, mail_prompt,
-    picture_id, picture_line, read_mid_turn, team_calls, team_prompts, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, NOT_TEAM_CALLS, assert_team_card, hub_stops,
+    hub_updated, mail_prompt, only_users, picture_id, picture_line, read_mid_turn, team_calls,
+    team_prompts, user_items,
 };
 use hub_agent_base::plugins::ProjectProblem;
 use hub_agent_base::session::{
@@ -2728,6 +2729,26 @@ fn history_shows_mail() {
         [
             ("第三封信\n\n請在回答裡寫 CHERRY。", true, Some("修登入")),
             ("Also include the word MELON.", true, None)
+        ]
+    );
+}
+
+#[test]
+fn history_shows_what_the_hub_says() {
+    let before = user(AFTER_BUSY_MAIL);
+    let after = user("Fix the login too.");
+    assert_eq!(
+        only_users(transcript_items(&fixture("hub_mail.jsonl"))),
+        [
+            hub_stops(),
+            before.clone(),
+            read_mid_turn(hub_stops()),
+            read_mid_turn(after.clone()),
+            after.clone(),
+            read_mid_turn(hub_updated()),
+            before,
+            read_mid_turn(hub_updated()),
+            read_mid_turn(after),
         ]
     );
 }
