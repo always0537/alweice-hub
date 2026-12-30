@@ -209,7 +209,15 @@ pub fn try_connect(
     query: &str,
     headers: &[(&str, &str)],
 ) -> Result<Socket, (u16, String)> {
-    let url = format!("ws://127.0.0.1:{}/api/events?{query}", c.port);
+    try_connect_at(c, &format!("/api/events?{query}"), headers)
+}
+
+pub fn try_connect_at(
+    c: &Client,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<Socket, (u16, String)> {
+    let url = format!("ws://127.0.0.1:{}{path}", c.port);
     let mut request = url.into_client_request().unwrap();
     for (k, v) in headers {
         request.headers_mut().insert(
