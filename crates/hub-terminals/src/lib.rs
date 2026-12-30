@@ -1,6 +1,8 @@
 mod api;
+mod busy;
 mod db;
 mod errors;
+mod hooks;
 mod output;
 mod rules;
 pub mod screen;
@@ -15,6 +17,7 @@ use hub_base::{Part, PartEnv};
 use hub_folders::Folders;
 use hub_platform::pty::PtyHost;
 
+pub use hooks::Hooks;
 pub use rules::rules;
 pub use terminals::{SharedScreen, Terminals};
 
@@ -33,19 +36,21 @@ pub struct TerminalsState {
     pub terminals: Arc<Terminals>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Hooks {}
-
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
-    _hooks: Hooks,
+    hooks: Hooks,
 ) -> Result<Part<TerminalsState>, String> {
     let terminals = Terminals::load(env, deps).await?;
+    let looking = busy::follow(&terminals, hooks.busy_every(), env.closing.clone());
     let state = TerminalsState { terminals };
     Ok(Part {
         router: api::routes().with_state(state.clone()),
         state,
-        stop: Box::new(|| Box::pin(async {})),
+        stop: Box::new(|| {
+            Box::pin(async move {
+                let _ = looking.await;
+            })
+        }),
     })
 }

@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread;
+use std::time::Duration;
 
+use hub_base::bus::Bus;
 use hub_base::caller::{Caller, Launch, Owner, new_owner};
 use hub_base::clock::Clock;
 use hub_base::log::Log;
@@ -13,6 +15,8 @@ use hub_folders::{FolderView, Folders, Follower};
 use hub_platform::pty::{Open, Opened, Pty, PtyHost, ShellInfo};
 use rusqlite::Connection;
 use serde::Serialize;
+use serde_json::json;
+use tokio::sync::oneshot;
 
 use crate::Deps;
 use crate::db::{self, EndReason, LastUsed, Record};
@@ -24,7 +28,16 @@ const FIRST_COLS: u16 = 80;
 const FIRST_ROWS: u16 = 24;
 const HISTORY_LINES: usize = 10_000;
 
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+
 const FOLDER_VARIABLE: &str = "ALWEICE_HUB_TERMINAL";
+
+const PATCH: &str = "terminal.patch";
+
+fn tell_folder(bus: &Bus, id: &str, folder: &FolderView) {
+    let data = json!({ "id": id, "folder": folder });
+    bus.publish(PATCH, None, data);
+}
 
 fn names(ptys: &[Arc<dyn Pty>]) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
@@ -67,6 +80,8 @@ pub(crate) struct Options {
 struct Run {
     pty: Arc<dyn Pty>,
     owner: Owner,
+    busy: bool,
+    last_look: Option<bool>,
 }
 
 struct State {
@@ -150,7 +165,7 @@ impl State {
                 Some(_) => "running",
                 None => "ended",
             },
-            busy: false,
+            busy: self.run.as_ref().is_some_and(|run| run.busy),
             end_reason: record.end_reason.map(EndReason::as_str),
             owner: self.run.as_ref().map(|run| run.owner.label()),
             created_at: record.created_at,
@@ -160,16 +175,17 @@ impl State {
     }
 }
 
-/// Its methods wait for the database, the disk and the shells, except the async ones.
 pub struct Terminals {
     db: Db,
     log: Log,
     clock: Arc<dyn Clock>,
+    bus: Arc<Bus>,
     folders: Arc<Folders>,
     pty: Arc<dyn PtyHost>,
     home: PathBuf,
     data_dir: PathBuf,
     list: Mutex<BTreeMap<String, Arc<Terminal>>>,
+    stopping: RwLock<bool>,
 }
 
 impl Terminals {
@@ -180,6 +196,9 @@ impl Terminals {
         });
         let terminals = records.await?.into_iter().map(Terminal::new);
         let list: BTreeMap<_, _> = terminals.map(|t| (t.id.clone(), t)).collect();
+        let bus = env.bus.clone();
+        deps.folders
+            .on_terminals(move |id, folder| tell_folder(&bus, id, folder));
         for terminal in list.values() {
             deps.folders.track(&terminal.follower(), &terminal.cwd);
         }
@@ -187,11 +206,13 @@ impl Terminals {
             db: env.db.clone(),
             log: env.log.clone(),
             clock: env.clock.clone(),
+            bus: env.bus.clone(),
             folders: deps.folders,
             pty: deps.pty,
             home: env.config.home.clone().unwrap_or_default(),
             data_dir: env.config.data_dir.clone(),
             list: Mutex::new(list),
+            stopping: RwLock::new(false),
         }))
     }
 
@@ -201,6 +222,10 @@ impl Terminals {
 
     pub(crate) fn log(&self) -> &Log {
         &self.log
+    }
+
+    fn is_stopping(&self) -> bool {
+        *self.stopping.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn all(&self) -> Vec<Arc<Terminal>> {
@@ -215,6 +240,26 @@ impl Terminals {
     fn view(&self, terminal: &Terminal) -> TerminalView {
         let folder = self.folders.get(&terminal.cwd);
         terminal.state().view(folder)
+    }
+
+    fn tell(&self, kind: &str, terminal: &Terminal) -> TerminalView {
+        let mut view = {
+            let folder = self.folders.get(&terminal.cwd);
+            let state = terminal.state();
+            let view = state.view(folder);
+            if !state.is_removed {
+                self.bus.publish(kind, None, json!(view));
+            }
+            view
+        };
+        loop {
+            let folder = self.folders.get(&terminal.cwd);
+            if folder == view.folder {
+                return view;
+            }
+            tell_folder(&self.bus, &terminal.id, &folder);
+            view.folder = folder;
+        }
     }
 
     pub(crate) fn views(&self) -> Vec<TerminalView> {
@@ -251,8 +296,8 @@ impl Terminals {
         let terminal = Terminal::new(record);
         let _turn = lock(&terminal.turn);
         self.launch(&terminal, caller, db::insert)?;
-        let launched = self.launched(&terminal);
         lock(&self.list).insert(terminal.id.clone(), terminal.clone());
+        let launched = self.launched("terminal.added", &terminal);
         self.folders.track(&terminal.follower(), &terminal.cwd);
         Ok(launched)
     }
@@ -278,7 +323,7 @@ impl Terminals {
         }
         self.startable(&terminal.shell, &terminal.cwd)?;
         self.launch(&terminal, caller, db::save_started)?;
-        Ok(self.launched(&terminal))
+        Ok(self.launched("terminal.updated", &terminal))
     }
 
     fn launch(
@@ -288,6 +333,12 @@ impl Terminals {
         save: fn(&mut Connection, &Record) -> rusqlite::Result<()>,
     ) -> Result<(), TerminalError> {
         let id = &terminal.id;
+        let stopping = self.stopping.read().unwrap_or_else(PoisonError::into_inner);
+        if *stopping {
+            return Err(TerminalError::StartFailed(
+                "the Hub is stopping".to_string(),
+            ));
+        }
         let (pty, screen) = self.open(terminal).map_err(|e| {
             self.log
                 .error(&format!("Couldn't start terminal {id}: {e}"));
@@ -296,6 +347,8 @@ impl Terminals {
         let run = Run {
             pty: pty.clone(),
             owner: new_owner(caller),
+            busy: false,
+            last_look: None,
         };
         let saved = self.db.call_blocking(|conn| {
             let mut state = terminal.state();
@@ -385,10 +438,15 @@ impl Terminals {
             self.log
                 .error(&format!("Lost sight of terminal {id}: {why}"));
         }
-        let is_all_ended = self.end(terminal, &**pty);
+        let is_all_ended = self.is_stopping() || self.end(terminal, &**pty);
         if is_all_ended || matches!(sign, Sign::ShellExited) {
             let left = (!is_all_ended).then(|| pty.clone());
-            self.set_ended(terminal, EndReason::Exit, left);
+            let reason = if self.is_stopping() {
+                EndReason::HubStopped
+            } else {
+                EndReason::Exit
+            };
+            self.set_ended(terminal, reason, left);
         }
     }
 
@@ -407,6 +465,7 @@ impl Terminals {
         }
         self.log
             .info(&format!("Terminal {id} ended: {}", reason.as_str()));
+        self.tell("terminal.updated", terminal);
     }
 
     pub(crate) fn remove(&self, id: &str, force: bool) -> Result<(), TerminalError> {
@@ -431,6 +490,8 @@ impl Terminals {
         removed.map_err(TerminalError::Internal)?;
         lock(&self.list).remove(id);
         self.folders.untrack(&terminal.follower());
+        self.bus
+            .publish("terminal.removed", None, json!({ "id": id }));
         self.log.info(&format!("Terminal {id} removed"));
         Ok(())
     }
@@ -462,13 +523,13 @@ impl Terminals {
         ended.is_ok()
     }
 
-    fn launched(&self, terminal: &Terminal) -> Launched {
+    fn launched(&self, kind: &str, terminal: &Terminal) -> Launched {
         let launch = terminal
             .state()
             .run
             .as_ref()
             .and_then(|run| run.owner.launch());
-        (self.view(terminal), launch)
+        (self.tell(kind, terminal), launch)
     }
 
     pub(crate) fn rename(&self, id: &str, name: &str) -> Result<TerminalView, TerminalError> {
@@ -494,12 +555,17 @@ impl Terminals {
             };
             let mut changed = state.record.clone();
             change(&mut changed);
-            db::save(conn, &changed)?;
-            state.record = changed;
-            Ok(Ok(()))
+            let is_changed = changed != state.record;
+            if is_changed {
+                db::save(conn, &changed)?;
+                state.record = changed;
+            }
+            Ok(Ok(is_changed))
         });
-        saved.map_err(TerminalError::Internal)??;
-        Ok(self.view(&terminal))
+        Ok(match saved.map_err(TerminalError::Internal)?? {
+            true => self.tell("terminal.updated", &terminal),
+            false => self.view(&terminal),
+        })
     }
 
     pub(crate) fn take_over(&self, id: &str, caller: &Caller) -> Result<Launched, TerminalError> {
@@ -508,10 +574,72 @@ impl Terminals {
         {
             let mut state = terminal.state_if_there()?;
             let run = state.run.as_mut().ok_or(TerminalError::HasEnded)?;
-            if !run.owner.is(caller) {
-                run.owner = new_owner(caller);
+            if run.owner.is(caller) {
+                let launch = run.owner.launch();
+                drop(state);
+                return Ok((self.view(&terminal), launch));
+            }
+            run.owner = new_owner(caller);
+        }
+        Ok(self.launched("terminal.updated", &terminal))
+    }
+
+    pub(crate) fn is_any_running(&self) -> bool {
+        self.all().iter().any(|t| t.state().run.is_some())
+    }
+
+    pub(crate) fn look_at_programs(&self) {
+        for terminal in self.all() {
+            let running = terminal.state().run.as_ref().map(|run| run.pty.clone());
+            let Some(pty) = running else { continue };
+            let Ok(programs) = pty.programs() else {
+                continue;
+            };
+            let is_busy = !programs.is_empty();
+            let mut state = terminal.state();
+            let run = state.run.as_mut();
+            let Some(run) = run.filter(|run| Arc::ptr_eq(&run.pty, &pty)) else {
+                continue;
+            };
+            let is_seen_twice = run.last_look.replace(is_busy) == Some(is_busy);
+            if is_seen_twice && run.busy != is_busy {
+                run.busy = is_busy;
+                let data = json!({ "id": terminal.id, "busy": is_busy });
+                self.bus.publish(PATCH, None, data);
             }
         }
-        Ok(self.launched(&terminal))
+    }
+
+    pub async fn shutdown(self: &Arc<Self>) {
+        let (done, all_ended) = oneshot::channel();
+        let terminals = self.clone();
+        // Dropping a Tokio runtime waits for its blocking tasks, however long they take.
+        thread::spawn(move || {
+            terminals.stop();
+            let _ = done.send(());
+        });
+        if tokio::time::timeout(STOP_LIMIT, all_ended).await.is_err() {
+            self.log.error("Not every terminal ended in time");
+        }
+    }
+
+    fn stop(&self) {
+        *self
+            .stopping
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = true;
+        let terminals = self.all();
+        thread::scope(|ends| {
+            for terminal in &terminals {
+                let ptys = terminal.state().ptys();
+                for pty in ptys {
+                    ends.spawn(move || self.end(terminal, &*pty));
+                }
+            }
+            if let Err(e) = self.db.call_blocking(|conn| db::end_all_running(conn)) {
+                self.log
+                    .error(&format!("Couldn't keep the end of the terminals: {e}"));
+            }
+        });
     }
 }

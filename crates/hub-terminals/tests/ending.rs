@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::sync::Arc;
 
 use common::*;
-use hub_platform::pty::{Open, Opened, PtyHost};
+use hub_platform::pty::Opened;
 use hub_terminals::Hooks;
 use serde_json::{Value, json};
 
@@ -22,11 +22,6 @@ fn delete(c: &TestCore, path: &str) -> Resp {
     browser(c, &c.cookie, "DELETE", path, None)
 }
 
-fn wait_for_end(c: &TestCore, id: &str) -> Value {
-    wait_until("the end", || c.find(id)["state"] == "ended");
-    c.find(id)
-}
-
 fn reason_kept(c: &TestCore, id: &str) -> Option<String> {
     let sql = "SELECT end_reason FROM terminals WHERE id = ?1";
     c.db().query_row(sql, [id], |row| row.get(0)).unwrap()
@@ -39,7 +34,7 @@ fn a_shell_that_exits_ends_what_it_left() {
     let shell = c.shell(0);
     shell.set_programs(vec![program(7, "server.exe")]);
     shell.exit();
-    let ended = wait_for_end(&c, id(&terminal));
+    let ended = c.wait_for_end(id(&terminal));
     assert_eq!(shell.ends(), 1);
     assert_eq!(ended["endReason"], "exit");
     assert_eq!(ended["busy"], false);
@@ -55,8 +50,6 @@ fn a_shell_that_exits_ends_what_it_left() {
     assert_error(&r, 409, "TERMINAL_ENDED", "This terminal has ended.");
 }
 
-struct BrokenOutput(FakePtyHost);
-
 struct Broken;
 
 impl Read for Broken {
@@ -65,26 +58,16 @@ impl Read for Broken {
     }
 }
 
-impl PtyHost for BrokenOutput {
-    fn shells(&self) -> Vec<ShellInfo> {
-        self.0.shells()
-    }
-
-    fn open(&self, o: &Open) -> io::Result<Opened> {
-        Ok(Opened {
-            reader: Box::new(Broken),
-            ..self.0.open(o)?
-        })
-    }
-}
-
 #[test]
 fn a_shell_whose_output_cannot_be_read_is_ended() {
     let pty = FakePtyHost::default();
-    let host = Arc::new(BrokenOutput(pty.clone()));
+    let host = Arc::new(Changed(pty.clone(), |opened| Opened {
+        reader: Box::new(Broken),
+        ..opened
+    }));
     let c = start_with(pty, host, Hooks::default());
     let terminal = c.create(&c.work("work"));
-    let ended = wait_for_end(&c, id(&terminal));
+    let ended = c.wait_for_end(id(&terminal));
     assert_eq!(ended["endReason"], "exit");
     assert_eq!(c.shell(0).ends(), 1);
     assert!(c.log().contains("cut off"), "{}", c.log());
@@ -106,7 +89,7 @@ fn an_ended_terminal_starts_again() {
     c.create(&c.work("other"));
     c.shell(0).print(b"before");
     c.shell(0).exit();
-    let ended = wait_for_end(&c, id(&terminal));
+    let ended = c.wait_for_end(id(&terminal));
 
     std::fs::remove_dir(&work).unwrap();
     let r = c.ask("POST", &start, json!({}));
@@ -177,7 +160,7 @@ fn a_busy_terminal_is_asked_about_first() {
 
     let ended = c.create(&work);
     c.shell(2).exit();
-    wait_for_end(&c, id(&ended));
+    c.wait_for_end(id(&ended));
     assert_eq!(delete(&c, &path_of(&ended)).status, 204);
 
     let r = from_a_hub(&c, "POST", TERMINALS, "", new(&work));
@@ -209,7 +192,7 @@ fn a_terminal_that_cannot_end_stays() {
     assert_eq!(c.find(id(&terminal)), terminal);
 
     shell.exit();
-    let ended = wait_for_end(&c, id(&terminal));
+    let ended = c.wait_for_end(id(&terminal));
     assert_eq!(ended["endReason"], "exit");
     let r = delete(&c, &path);
     assert_error(&r, 409, "TERMINAL_BUSY", BUSY);

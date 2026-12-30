@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hub_base::paths::PathRules;
-use hub_platform::pty::PtyHost;
+use hub_platform::pty::{Open, Opened, PtyHost};
 use hub_terminals::{Deps, Hooks, Terminals, TerminalsState};
 use serde_json::{Value, json};
 
@@ -49,7 +49,35 @@ pub fn start_with(pty: FakePtyHost, host: Arc<dyn PtyHost>, hooks: Hooks) -> Tes
     TestCore { core, pty, cookie }
 }
 
+pub struct Changed<F>(pub FakePtyHost, pub F);
+
+impl<F: Fn(Opened) -> Opened + Send + Sync> PtyHost for Changed<F> {
+    fn shells(&self) -> Vec<ShellInfo> {
+        self.0.shells()
+    }
+
+    fn open(&self, o: &Open) -> std::io::Result<Opened> {
+        self.0.open(o).map(&self.1)
+    }
+}
+
 impl TestCore {
+    pub fn restart(&mut self) {
+        self.core.restart();
+        self.cookie = sign_in(&self.core);
+    }
+
+    pub fn events(&self) -> Vec<Value> {
+        let mut socket = try_connect(self, "since=0", &[("Cookie", &self.cookie)]).unwrap();
+        let count = next(&mut socket)["data"]["seq"].as_u64().unwrap();
+        (0..count).map(|_| next(&mut socket)).collect()
+    }
+
+    pub fn wait_for_end(&self, id: &str) -> Value {
+        wait_until("the end", || self.find(id)["state"] == "ended");
+        self.find(id)
+    }
+
     pub fn work(&self, name: &str) -> PathBuf {
         let dir = self.home().join(name);
         std::fs::create_dir_all(&dir).unwrap();
