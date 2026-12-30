@@ -31,6 +31,7 @@ import { closeTransfers, focusBeforeTransfers, takesFocus } from '../../files/tr
 import { trashOpen } from '../../files/trashView'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import { iconButton } from './iconButton'
 import TransferDetails from './TransferDetails.vue'
 
 const ROW_HEIGHT = 84
@@ -153,6 +154,9 @@ function stateOf(t: Transfer): string {
   }
 }
 
+const nameOn = (action: string, t: Transfer) =>
+  texts.actionOn(action, texts.transferName(t.name, t.count))
+
 const hasDetails = (t: Transfer) => t.state === 'partial' || t.state === 'failed'
 /** The transfer whose Details are open. */
 const details = ref<Transfer | null>(null)
@@ -213,8 +217,6 @@ async function back() {
   to?.focus({ preventScroll: true })
 }
 
-const iconBtn =
-  'inline-grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg'
 const smallBtn =
   'h-6 shrink-0 rounded-md border border-line px-2 text-[11.5px] font-medium text-fg enabled:hover:bg-sunken disabled:cursor-not-allowed disabled:text-faint'
 const line = 'h-4 min-w-0 truncate text-xs leading-4 text-muted'
@@ -231,13 +233,13 @@ const line = 'h-4 min-w-0 truncate text-xs leading-4 text-muted'
       <button
         ref="backButton"
         type="button"
-        :class="iconBtn"
+        :class="iconButton()"
         :aria-label="texts.backToFiles"
         :data-tip="texts.backToFiles"
         data-test="transfers-back"
         @click="back"
       >
-        <Icon name="chevron" :size="14" class="rotate-180" />
+        <Icon name="chevron" class="rotate-180" />
       </button>
       <h2
         :id="titleId"
@@ -248,12 +250,14 @@ const line = 'h-4 min-w-0 truncate text-xs leading-4 text-muted'
       </h2>
       <button
         type="button"
-        :class="smallBtn"
+        :class="iconButton()"
         :disabled="!anyFinished || clearing"
+        :aria-label="texts.clearFinished"
+        :data-tip="texts.clearFinished"
         data-test="transfers-clear"
         @click="clear"
       >
-        {{ texts.clearFinished }}
+        <Icon name="listCheck" />
       </button>
     </div>
     <p
@@ -327,21 +331,25 @@ const line = 'h-4 min-w-0 truncate text-xs leading-4 text-muted'
           <button
             v-if="isUnfinished(t)"
             type="button"
-            :class="smallBtn"
+            :class="iconButton()"
             :disabled="cancelling.has(t.id)"
+            :aria-label="nameOn(texts.cancel, t)"
+            :data-tip="texts.cancel"
             data-test="transfer-cancel"
             @click="cancel(t)"
           >
-            {{ texts.cancel }}
+            <Icon name="close" />
           </button>
           <button
             v-else-if="hasDetails(t)"
             type="button"
-            :class="smallBtn"
+            :class="iconButton()"
+            :aria-label="nameOn(texts.details, t)"
+            :data-tip="texts.details"
             data-test="transfer-details"
             @click="details = t"
           >
-            {{ texts.details }}
+            <Icon name="info" />
           </button>
         </div>
       </div>

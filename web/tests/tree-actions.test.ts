@@ -15,6 +15,7 @@ import {
   registerTopAction,
   setSelection,
   type EntryRow,
+  type BarAction,
   type RowAction,
 } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
@@ -22,6 +23,7 @@ import { answer, settle, useFakeCore, wrapper } from './harness'
 import {
   dir,
   file,
+  iconName,
   itemOf,
   LIST,
   listOf,
@@ -48,7 +50,8 @@ afterEach(() => {
 })
 
 const add = (a: RowAction) => undo.push(registerRowAction(a))
-const fake = (id: string, order: number, over: Partial<RowAction> = {}): RowAction => ({
+type Plain = Omit<BarAction, 'bar' | 'icon'>
+const fake = (id: string, order: number, over: Partial<Plain> = {}): Plain => ({
   id,
   label: () => id,
   order,
@@ -57,6 +60,7 @@ const fake = (id: string, order: number, over: Partial<RowAction> = {}): RowActi
   run: () => {},
   ...over,
 })
+const onBar = (action: Plain): RowAction => ({ ...action, bar: true, icon: 'info' })
 
 const row = (path: string, over: Partial<EntryRow> = {}): EntryRow => ({
   kind: 'entry',
@@ -106,9 +110,9 @@ describe('registering actions (V1)', () => {
   })
 
   it('several rows: only actions on the bar, offered on every one of them', () => {
-    add(fake('fake-bar', 25, { bar: true }))
+    add(onBar(fake('fake-bar', 25)))
     add(fake('fake-menu', 26))
-    add(fake('fake-files', 27, { bar: true, when: (r) => !r.dir }))
+    add(onBar(fake('fake-files', 27, { when: (r) => !r.dir })))
     const ctx = contextOf('local', 'bar', 'main')
     const ids = (rs: EntryRow[]) =>
       menuActionsFor(rs, ctx)
@@ -293,13 +297,14 @@ describe('where actions show (V1)', () => {
 
   it('one on the bar shows there too, and runs on every row selected', async () => {
     const run = vi.fn()
-    add(fake('fake-bar', 25, { label: () => 'Fake', bar: true, run }))
+    add(onBar(fake('fake-bar', 25, { label: () => 'Fake', run })))
     await tree()
     await itemOf('/w/p/a.txt').trigger('click', { ctrlKey: true })
     await itemOf('/w/p/b.txt').trigger('click', { ctrlKey: true })
     await settle()
     const button = wrapper.get('[data-test=selection-bar] [data-action=fake-bar]')
-    expect(button.text()).toBe('Fake')
+    expect(iconName(button)).toBe('Fake')
+    expect(button.attributes('data-tip')).toBe('Fake')
     await button.trigger('click')
     await settle()
     const [rows, ctx] = run.mock.calls[0]!

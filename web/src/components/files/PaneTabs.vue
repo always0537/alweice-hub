@@ -27,7 +27,7 @@ function keepInView() {
   const tab = tabOf(activePane.value)
   if (tab && stripEl.value) scrollToShow(tab, stripEl.value)
 }
-// Its width too: Transfers beside it grows and shrinks with its count.
+// Its width too: it follows the screen's.
 const resizes = new ResizeObserver(keepInView)
 onMounted(() => {
   keepInView()

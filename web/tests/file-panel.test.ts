@@ -425,10 +425,10 @@ describe('changing the root (V13)', () => {
     await settle()
     expect(where()).toEqual({ machine: 'local', root: '/w', expanded: ['/w/q'] })
 
-    // Go does what Enter does.
-    await pathField().setValue('/w/q')
-    await wrapper.get('[data-test=panel-go]').trigger('click')
-    await settle()
+    // Enter is the only way to go, so a phone's keyboard says it goes.
+    expect(pathField().attributes('enterkeyhint')).toBe('go')
+    expect(byTest('panel-go').exists()).toBe(false)
+    await typePath('/w/q')
     expect(where()?.root).toBe('/w/q')
   })
 
@@ -737,7 +737,7 @@ describe('Places (V17)', () => {
     answer(LIST('/w/a'), page('/w/a', [], { parent: '/w' }))
     await openPanel()
     const button = wrapper.get('[data-test=panel-places]')
-    expect(button.text()).toBe('Places')
+    expect(button.attributes('aria-label')).toBe('Places')
     await button.trigger('click')
     await settle()
     const menu = () => wrapper.get('[data-test=places-menu]')

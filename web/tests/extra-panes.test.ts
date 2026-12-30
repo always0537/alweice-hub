@@ -44,7 +44,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
-import { byTest, dir, file, hello, LIST, listed, listOf, m1, page } from './tree-helpers'
+import { byTest, dir, file, hello, LIST, listed, listOf, m1, page, topIcons } from './tree-helpers'
 
 useFakeCore()
 useAnyCore()
@@ -304,6 +304,34 @@ describe('the buttons of a list (V9)', () => {
     expect(has('main', both)).toEqual(both.map(() => true))
     expect(has(id, both)).toEqual(both.map(() => true))
     expect(listOf(id).get(added[0]!).attributes('aria-label')).toBe('Close panel')
+  })
+
+  it('are icons with a name and a tip, in three rows', async () => {
+    give(LIST('/w/p'), page('/w/p', [dir('a')], { parent: '/w' }))
+    await start()
+    await newPanel()
+    setClipboard({ machine: 'local', op: 'copy', paths: ['/w/x'] })
+    await settle()
+    const rowsOf = (id: string) => listOf(id).findAll('[data-test=panel-top-row]')
+    const names = (id: string) =>
+      rowsOf(id).map((row) => topIcons(row).map((b) => b.attributes('aria-label')))
+    const root = ['Places', 'Upload', 'Upload', 'New folder', 'Paste']
+    expect(names('main')).toEqual([
+      ['Pin this panel', 'New panel'],
+      ['Up one level'],
+      [...root, 'Transfers'],
+    ])
+    expect(names(ids()[0]!)).toEqual([['Close panel'], ['Up one level'], root])
+    for (const id of ['main', ids()[0]!]) {
+      const buttons = rowsOf(id).flatMap(topIcons)
+      for (const b of buttons) {
+        expect(b.text()).toBe('')
+        expect(b.attributes('data-tip')).toBe(b.attributes('aria-label'))
+      }
+      // Upload's arrow does the same as Upload.
+      const icons = buttons.map((b) => b.get('svg').element.innerHTML)
+      expect(new Set(icons).size).toBe(buttons.length)
+    }
   })
 })
 

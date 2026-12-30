@@ -13,6 +13,7 @@ const { action, machine, root } = defineProps<{
   action: TopAction
   machine: MachineId
   root: string
+  tip: string
   disabled: boolean
 }>()
 
@@ -47,9 +48,10 @@ function pick(run: (ctx: TopContext) => void) {
   <button
     ref="button"
     type="button"
-    class="-ml-px inline-grid h-8 w-4 shrink-0 place-items-center rounded-r-lg text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40"
+    class="-ml-px inline-grid h-7 w-4 shrink-0 place-items-center rounded-md text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40"
     :disabled="disabled"
     :aria-label="action.label()"
+    :data-tip="tip"
     aria-haspopup="menu"
     :aria-expanded="open"
     :aria-controls="panelId"

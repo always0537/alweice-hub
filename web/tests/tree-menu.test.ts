@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { downloadUrl } from '../src/files/api'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
-import { clearSelection, registerRowAction, type RowAction } from '../src/files/treeActions'
+import { clearSelection, registerRowAction, type BarAction } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { answer, lastSocket, setTouchPrimary, settle, useFakeCore, wrapper } from './harness'
 import {
@@ -42,7 +42,7 @@ afterEach(() => {
 })
 
 /** A changing item, as the later parts add: offered as the rules for changing items say. */
-const changing = (label: string, order: number, over: Partial<RowAction> = {}) =>
+const changing = (label: string, order: number, over: Partial<Omit<BarAction, 'bar' | 'icon'>> = {}) =>
   undo.push(
     registerRowAction({
       id: `fake-${label}`,
@@ -228,6 +228,10 @@ describe('an older remote Hub, and offline (V4)', () => {
     expect(menuItems()).toEqual(['Copy path', 'Download as zip', 'Set as root'])
     expect(newFolder().attributes()).toHaveProperty('disabled')
     expect(newFolder().attributes('data-tip')).toBe(outdated)
+    // The arrow beside Upload too.
+    const arrow = wrapper.get('[data-test=panel-action-more]')
+    expect(arrow.attributes()).toHaveProperty('disabled')
+    expect(arrow.attributes('data-tip')).toBe(outdated)
   })
 
   it('offline, "⋯" cannot be pressed', async () => {

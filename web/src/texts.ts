@@ -899,6 +899,8 @@ export const texts = {
   cantReachShort: "Can't reach this machine.",
   // The transfers between machines, in the files panel (PRD-39 S8).
   transfersButton: (n: number) => (n === 0 ? 'Transfers' : `Transfers ${n}`),
+  /** On the button's icon, where three digits do not fit. */
+  transfersBadge: (n: number) => (n > 99 ? '99+' : `${n}`),
   transfersTitle: 'Transfers',
   transferName: (name: string, count: number) =>
     count > 1 ? `${name} and ${count - 1} more` : name,
@@ -965,6 +967,8 @@ export const texts = {
   sizeUnknown: '…',
   trashEmpty: 'The trash is empty.',
   trashUnreadable: "Can't load the trash.",
+  /** The name of a button of one row, telling it from the same button of the others. */
+  actionOn: (action: string, name: string) => `${action}: ${name}`,
   deleteForeverAsk: (name: string) => `Delete ${name} permanently? This can't be undone.`,
   deleteManyForeverAsk: (n: number) => `Delete ${n} items permanently? This can't be undone.`,
   emptyTrashAsk: (n: number) =>

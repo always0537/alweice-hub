@@ -15,6 +15,7 @@ import { machineOf } from '../../machines'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import { iconPaths, type IconName } from '../ui/icons'
+import { iconButton } from './iconButton'
 import TopActionMore from './TopActionMore.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
@@ -87,17 +88,14 @@ function run(a: TopAction) {
   closeTransfers()
   a.run({ machine, root: r, pane: pane.id })
 }
-
-const iconBtn =
-  'inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
 </script>
 
 <template>
-  <div v-if="shown.length > 0" ref="buttons" class="flex shrink-0 items-center gap-1.5">
+  <div v-if="shown.length > 0" ref="buttons" class="flex shrink-0 items-center gap-0.5">
     <div v-for="a in shown" :key="a.id" class="flex items-center">
       <button
         type="button"
-        :class="iconBtn"
+        :class="iconButton()"
         :disabled="disabled(a)"
         :aria-label="a.label()"
         :data-tip="tip(a)"
@@ -105,13 +103,14 @@ const iconBtn =
         data-test="panel-action"
         @click="run(a)"
       >
-        <Icon v-if="iconOf(a)" :name="iconOf(a)!" :size="14" />
+        <Icon v-if="iconOf(a)" :name="iconOf(a)!" />
       </button>
       <TopActionMore
         v-if="(a.more?.() ?? []).length > 0 && root !== null"
         :action="a"
         :machine="machine"
         :root="root"
+        :tip="tip(a)"
         :disabled="disabled(a)"
       />
     </div>

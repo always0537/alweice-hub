@@ -9,7 +9,7 @@ import { addPane, paneWidth, setPaneWidth } from '../src/files/extraPanes'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { hideNotice } from '../src/files/notice'
-import { transferPlanning, type Transfer, transfers } from '../src/files/transfers'
+import { transferPlanning, type Transfer, transfers, unfinishedCount } from '../src/files/transfers'
 import { openTransfers, transfersView } from '../src/files/transfersView'
 import { openTrash, trashOpen } from '../src/files/trashView'
 import { ui } from '../src/ui'
@@ -33,7 +33,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
-import { byTest, dir, file, hello, LIST, listOf, openPanel, page, remote, signedIn } from './tree-helpers'
+import { byTest, dir, file, hello, iconName, LIST, listOf, openPanel, page, remote, signedIn } from './tree-helpers'
 
 useFakeCore()
 
@@ -105,6 +105,11 @@ async function panelWith(...list: Transfer[]) {
 }
 
 const button = () => wrapper.get('[data-test=transfers-button]')
+/** The button's name, which its tip says too. */
+const buttonName = () => {
+  expect(button().attributes('data-tip')).toBe(button().attributes('aria-label'))
+  return button().attributes('aria-label')
+}
 const tree = () => wrapper.get('[data-test=tree]')
 const shown = (el: Element) => (el as HTMLElement).style.display !== 'none'
 const rows = () => wrapper.findAll('[data-test=transfer-row]')
@@ -123,13 +128,39 @@ async function back() {
 describe('the Transfers button (V1)', () => {
   it('counts the transfers not over yet, following the events', async () => {
     await panelWith()
-    expect(button().text()).toBe('Transfers')
+    expect(buttonName()).toBe('Transfers')
     await changed({ transfer: transfer('T1', { state: 'running' }) })
     await changed({ transfer: transfer('T2', { state: 'waiting' }) })
     await changed({ transfer: transfer('T3', { state: 'done' }) })
-    expect(button().text()).toBe('Transfers 2')
+    expect(buttonName()).toBe('Transfers 2')
     await changed({ transfer: transfer('T1', { state: 'done' }) })
-    expect(button().text()).toBe('Transfers 1')
+    expect(buttonName()).toBe('Transfers 1')
+  })
+
+  it('shows the count on the icon: none at 0, 99+ from 100, the name with all of it', async () => {
+    await panelWith()
+    expect(button().text()).toBe('')
+    expect(byTest('transfers-count').exists()).toBe(false)
+    for (const [n, shown] of [
+      [2, '2'],
+      [99, '99'],
+      [100, '99+'],
+      [120, '99+'],
+    ] as const) {
+      for (let i = unfinishedCount().value; i < n; i++) {
+        lastSocket().serverSend({
+          machine: 'local',
+          seq: ++seq,
+          type: 'transfers.changed',
+          session: null,
+          data: { transfer: transfer(`N${i}`) },
+        })
+      }
+      await settle()
+      expect(byTest('transfers-count').text()).toBe(shown)
+      expect(byTest('transfers-count').attributes('aria-hidden')).toBe('true')
+      expect(buttonName()).toBe(`Transfers ${n}`)
+    }
   })
 
   it('reads the count from the list', async () => {
@@ -138,7 +169,7 @@ describe('the Transfers button (V1)', () => {
       transfer('T2', { state: 'waiting' }),
       transfer('T3', { state: 'done' }),
     )
-    expect(button().text()).toBe('Transfers 2')
+    expect(buttonName()).toBe('Transfers 2')
   })
 
   it('is there and can be pressed on another machine, offline, and before the tree is read', async () => {
@@ -161,7 +192,7 @@ describe('the Transfers button (V1)', () => {
     answer('GET /api/sessions', 'pending')
     await openPanel()
     expect(panes.main.location).toBe(null)
-    expect(button().text()).toBe('Transfers')
+    expect(buttonName()).toBe('Transfers')
     await openList()
     expect(byTest('transfers').exists()).toBe(true)
   })
@@ -242,10 +273,10 @@ describe('opening the list and going back (V2)', () => {
     expect(panes.main.location?.root).toBe('/w')
     expect(transfersView.open).toBe(false)
 
-    // Go, with a folder typed.
+    // Enter, with a folder typed.
     await openList()
     await wrapper.get('[data-test=panel-path]').setValue('/w/p')
-    await wrapper.get('[data-test=panel-go]').trigger('click')
+    await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
     await settle()
     expect(panes.main.location?.root).toBe('/w/p')
     expect(transfersView.open).toBe(false)
@@ -475,18 +506,18 @@ describe('each row (V4)', () => {
       expect(lineOf(id, 'progress')).toBe('1.5 MB / 10.0 MB · 15% · —/s · — left')
     }
     for (const id of ['Q', 'D', 'P', 'F', 'C']) expect(lineOf(id, 'progress')).toBe('')
-    const buttons = (id: string) => rowOf(id).findAll('button').map((b) => b.text())
-    for (const id of ['Q', 'W1']) expect(buttons(id)).toEqual(['Cancel'])
+    const buttons = (id: string) => rowOf(id).findAll('button').map(iconName)
+    for (const id of ['Q', 'W1']) expect(buttons(id)).toEqual(['Cancel: data'])
     expect(buttons('D')).toEqual([])
     expect(buttons('C')).toEqual([])
-    expect(buttons('P')).toEqual(['Details'])
-    expect(buttons('F')).toEqual(['Details'])
+    expect(buttons('P')).toEqual(['Details: data'])
+    expect(buttons('F')).toEqual(['Details: data'])
   })
 
   it('a running row has Cancel', async () => {
     await panelWith(running())
     await openList()
-    expect(rowOf('T1').findAll('button').map((b) => b.text())).toEqual(['Cancel'])
+    expect(rowOf('T1').findAll('button').map(iconName)).toEqual(['Cancel: data'])
   })
 })
 
@@ -500,9 +531,11 @@ describe('cancelling and clearing (V5, V12)', () => {
     answer('POST /api/transfers/clear', { status: 200, body: { cleared: ['T1'] } })
     await openList()
     const clear = () => wrapper.get('[data-test=transfers-clear]')
-    expect(clear().text()).toBe('Clear finished')
+    expect(iconName(clear())).toBe('Clear finished')
+    expect(clear().attributes('data-tip')).toBe('Clear finished')
     expect(clear().attributes()).toHaveProperty('disabled')
 
+    expect(rowOf('T1').get('[data-test=transfer-cancel]').attributes('data-tip')).toBe('Cancel')
     await rowOf('T1').get('[data-test=transfer-cancel]').trigger('click')
     await settle()
     expect(posted('/api/transfers/T1/cancel')).toBe(1)
@@ -593,6 +626,7 @@ describe('Details (V7)', () => {
   const detailsOf = (id: string) => rowOf(id).get('[data-test=transfer-details]')
 
   async function openDetails(id: string) {
+    expect(detailsOf(id).attributes('data-tip')).toBe('Details')
     ;(detailsOf(id).element as HTMLElement).focus()
     await detailsOf(id).trigger('click')
     await settle()
