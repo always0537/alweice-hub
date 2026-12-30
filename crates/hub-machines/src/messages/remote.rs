@@ -1,6 +1,3 @@
-//! What this Hub asks the Hub of one of its machines about a session of its own there, and what
-//! that Hub asks this one for the session's agent (`hub.request`, see [`super::requests`]).
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +17,6 @@ use crate::machines::forward::{NotSent, ask_machine};
 use crate::machines::{MachineId, Machines};
 use crate::service_tools::ServiceTools;
 
-/// Sends `method` `path` to `machine` with the launch this Hub has now for `session`, if any; the
-/// answer, read whole.
 async fn ask(
     machines: &Machines,
     machine: &MachineId,
@@ -34,7 +29,6 @@ async fn ask(
     ask_with(machines, machine, session, method, path, none, body).await
 }
 
-/// [`ask`] with the headers `extra` too.
 async fn ask_with(
     machines: &Machines,
     machine: &MachineId,
@@ -53,10 +47,6 @@ async fn ask_with(
     ask_machine(machines, machine, method, path, extra, body).await
 }
 
-/// Hands `mail` to session `to` on `machine`, after whatever else this Hub starts or takes over
-/// there; with the tools of the `services`, as the mail may start the session. `wait` counts from its
-/// turn. In its own task: a caller that goes away must not lose the launch of a session that was
-/// started for the mail.
 pub(super) async fn hand_over(
     machines: Machines,
     services: Arc<ServiceTools>,
@@ -101,7 +91,6 @@ fn outcome(answer: Result<(StatusCode, Bytes), NotSent>) -> ToolOutcome {
     }
 }
 
-/// What `GET /api/hub-requests/{id}` gives.
 #[derive(Deserialize)]
 struct Request {
     session: String,
@@ -110,8 +99,6 @@ struct Request {
 }
 
 impl Messages {
-    /// `machine` said on its relay that it has a request: `data` of `hub.request`. Does it in its own
-    /// task when it is for this Hub; the caller goes on reading the machine's events.
     pub(crate) fn requested(self: &Arc<Self>, machine: &str, data: &Value) {
         let id = data["id"]
             .as_str()
@@ -135,10 +122,7 @@ impl Messages {
             return;
         };
         let path = format!("{REQUESTS_PATH}/{id}");
-        // After this long the other Hub has stopped waiting too.
         let within = |asking| tokio::time::timeout(REQUEST_WAIT, asking);
-        // Fetched each time it is asked for, and only what comes of it kept: a fetch that failed
-        // must not stand in the way of the next.
         let fetching = ask(machines, &machine, &session, Method::GET, &path, None);
         let Ok(Ok((StatusCode::OK, body))) = within(fetching).await else {
             return;
@@ -146,7 +130,7 @@ impl Messages {
         let Ok(request) = serde_json::from_slice::<Request>(&body) else {
             return;
         };
-        // The launch is for this one session: the machine has no say about any other.
+        // Untrusted: the machine has no say about any other session.
         if request.session != session {
             return;
         }
@@ -159,18 +143,14 @@ impl Messages {
         let body = Some(done.into_body());
         let answering = ask(machines, &machine, &session, Method::POST, &path, body);
         match within(answering).await {
-            // Gone: it was answered already, or nobody waits any more.
             Ok(Ok((StatusCode::OK | StatusCode::NOT_FOUND, _))) => {}
             Ok(Ok((status, _))) => self.log.error(&format!(
                 "messages: machine {machine} did not take an answer: {status}"
             )),
-            // It asks again once its relay is back.
             Ok(Err(_)) | Err(_) => {}
         }
     }
 
-    /// Does what the agent of a session of this Hub's own on `machine` called a tool for; `None` when
-    /// there is nothing to answer.
     async fn do_request(&self, machine: &MachineId, request: Request) -> Option<Answer> {
         let Request {
             session,

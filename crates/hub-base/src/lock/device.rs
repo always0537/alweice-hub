@@ -1,15 +1,11 @@
-//! What the core tells about a device (one browser sign-in): its name, from the User-Agent, and
-//! whether the address it uses the Hub at can have a passkey.
-
 use std::net::Ipv4Addr;
 
 use crate::config::{ProxyOrigin, Scheme};
 
-/// The longest device name, in characters.
 pub const MAX_NAME_CHARS: usize = 60;
 
-/// Browsers by a token of their User-Agent, in the order they are tried: Edge and Chrome on
-/// iOS and Android also say `Safari/`, and Edge also says `Chrome/`.
+/// In the order they are tried: Edge and Chrome on iOS and Android also say `Safari/`, and Edge
+/// also says `Chrome/`.
 const BROWSERS: &[(&str, &str)] = &[
     ("EdgiOS/", "Edge"),
     ("EdgA/", "Edge"),
@@ -21,8 +17,7 @@ const BROWSERS: &[(&str, &str)] = &[
     ("Safari/", "Safari"),
 ];
 
-/// Systems by a token of their User-Agent, in the order they are tried: an iPhone also says
-/// `Mac OS X`, and Android also says `Linux`.
+/// In the order they are tried: an iPhone also says `Mac OS X`, and Android also says `Linux`.
 const SYSTEMS: &[(&str, &str)] = &[
     ("iPhone", "iPhone"),
     ("iPad", "iPad"),
@@ -32,9 +27,7 @@ const SYSTEMS: &[(&str, &str)] = &[
     ("Linux", "Linux"),
 ];
 
-/// `<browser> on <system>` from the User-Agent (empty when there is none), `Browser` and
-/// `Unknown OS` for the parts not recognised. Safari on an iPad says it is a Mac by default
-/// and is named `Safari on Mac`.
+/// Safari on an iPad says it is a Mac by default.
 pub fn device_name(user_agent: &str) -> String {
     let find = |table: &[(&str, &'static str)], unknown: &'static str| {
         table
@@ -47,12 +40,10 @@ pub fn device_name(user_agent: &str) -> String {
     truncate_name(&format!("{browser} on {system}"))
 }
 
-/// `name` cut to [`MAX_NAME_CHARS`] characters.
 pub fn truncate_name(name: &str) -> String {
     name.chars().take(MAX_NAME_CHARS).collect()
 }
 
-/// Whether a page served at an address can use a passkey, and with which origin and rpId.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasskeyOrigin {
     Yes {
@@ -61,14 +52,12 @@ pub enum PasskeyOrigin {
     },
     /// `127.0.0.1`: browsers do not give passkeys to an IP address; `localhost` works.
     UseLocalhost,
-    /// A proxy address with `http://`: passkeys need HTTPS (or `localhost`).
+    /// Passkeys need HTTPS (or `localhost`).
     NeedsHttps,
-    /// A proxy address whose host is an IP address.
     NeedsHostname,
 }
 
 impl PasskeyOrigin {
-    /// The value of I1's `passkeyAvailable`: "yes", "use_localhost", "needs_https", "needs_hostname".
     pub fn available(&self) -> &'static str {
         match self {
             PasskeyOrigin::Yes { .. } => "yes",
@@ -79,10 +68,6 @@ impl PasskeyOrigin {
     }
 }
 
-/// `host` is the request's Host header (already accepted by the guard). It is matched as
-/// `guard::host_allowed` does: ignoring case, `<host>:<port>`, or `<host>` alone when the port
-/// is the scheme's default. A Host that matches nothing (the guard refuses those) is
-/// `NeedsHttps`.
 pub fn passkey_origin(host: Option<&str>, port: u16, proxies: &[ProxyOrigin]) -> PasskeyOrigin {
     let Some(host) = host else {
         return PasskeyOrigin::NeedsHttps;
@@ -110,7 +95,6 @@ pub fn passkey_origin(host: Option<&str>, port: u16, proxies: &[ProxyOrigin]) ->
     match proxy.scheme() {
         Scheme::Http => PasskeyOrigin::NeedsHttps,
         Scheme::Https => {
-            // As browsers write an origin: the default port is left out.
             let origin = if proxy.port() == Scheme::Https.default_port() {
                 format!("https://{}", proxy.host())
             } else {

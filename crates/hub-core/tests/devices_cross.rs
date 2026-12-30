@@ -1,6 +1,3 @@
-//! The device list (PRD-27) over real HTTP, with a clock the tests move: what the requests of a
-//! device to the sessions and the quotas do to it, and what they get once it is removed.
-
 mod common;
 
 use common::live::PASSWORD;
@@ -11,14 +8,12 @@ use sha2::{Digest, Sha256};
 
 const SAFARI_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
-/// A core with the password set.
 fn core() -> TestCore {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
     c
 }
 
-/// A request with the cookie (and a JSON body `{}` for anything but GET).
 fn with_cookie(c: &TestCore, method: &str, path: &str, cookie: &str) -> Resp {
     with_cookie_as(c, method, path, cookie, None)
 }
@@ -40,14 +35,12 @@ fn with_cookie_as(
     c.req(method, path, &headers, (method != "GET").then_some("{}"))
 }
 
-/// `GET /api/devices` with the cookie; the list.
 fn devices(c: &TestCore, cookie: &str) -> Vec<Value> {
     let r = with_cookie(c, "GET", "/api/devices", cookie);
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()["devices"].as_array().unwrap().clone()
 }
 
-/// The `device_id` of the sign-in with this cookie.
 fn device_id(c: &TestCore, cookie: &str) -> String {
     c.db()
         .query_row(
@@ -58,7 +51,6 @@ fn device_id(c: &TestCore, cookie: &str) -> String {
         .unwrap()
 }
 
-/// The `id_hash` of the cookie `name=value`.
 fn id_hash(cookie: &str) -> String {
     let value = cookie.split_once('=').unwrap().1;
     Sha256::digest(value.as_bytes())
@@ -67,7 +59,6 @@ fn id_hash(cookie: &str) -> String {
         .collect()
 }
 
-/// A sign-in made before devices had names and use times: no name, never used. Its cookie.
 fn old_sign_in(c: &TestCore, device_id: &str) -> String {
     let cookie = format!("alweice_session_{}=old-sign-in-{device_id}", c.port);
     let now = c.clock.now();
@@ -106,7 +97,6 @@ fn an_old_sign_in_is_named_on_its_next_request() {
     let shown = find(&list, OLD_ID);
     assert_eq!(shown["name"], "Unknown device");
     assert_eq!(shown["lastUsedAt"], Value::Null);
-    // The core never had its lock: locked since it started.
     assert_eq!(shown["state"], "locked");
     let name: Option<String> = c
         .db()
@@ -118,7 +108,6 @@ fn an_old_sign_in_is_named_on_its_next_request() {
         .unwrap();
     assert_eq!(name, None, "the list does not write a name");
 
-    // Its next request (refused: it is locked) names it.
     let r = with_cookie_as(&c, "GET", "/api/sessions", &old, Some(SAFARI_IPHONE));
     assert_eq!(r.status, 423, "{}", r.body);
     let list = devices(&c, &this);
@@ -142,7 +131,6 @@ fn background_requests_do_not_move_last_used() {
     assert_eq!(find(&devices(&c, &this), &b_id)["lastUsedAt"], START + 120);
 }
 
-/// `DELETE /api/devices/{id}`.
 fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {
     c.req(
         "DELETE",

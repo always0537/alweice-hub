@@ -1,7 +1,3 @@
-//! What the integration tests of every part use: a raw HTTP/1.1 client, so tests control every
-//! header (or leave Host out), a client of the event socket, signing in and waiting.
-//! [`PartCore`] serves one part for them.
-
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -21,7 +17,6 @@ mod part_core;
 
 pub use part_core::PartCore;
 
-/// An agent that starts for `session` in `cwd`, when it does not matter which one.
 pub fn asker(session: &str, cwd: &Path) -> Asker {
     Asker {
         session: session.to_string(),
@@ -31,7 +26,6 @@ pub fn asker(session: &str, cwd: &Path) -> Asker {
     }
 }
 
-/// What a test core's clock says at first.
 pub const START: i64 = 1_800_000_000;
 
 pub const PASSWORD: &str = "pw-Kq7!zR2w";
@@ -39,9 +33,7 @@ pub const PASSWORD: &str = "pw-Kq7!zR2w";
 pub struct Resp {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    /// `bytes` as text, invalid UTF-8 replaced.
     pub body: String,
-    /// The body as it came (without the chunked framing).
     pub bytes: Vec<u8>,
 }
 
@@ -90,7 +82,6 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Sends `request` as is and reads the answer until the server closes the connection.
 pub fn raw(port: u16, request: &[u8]) -> Resp {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -130,8 +121,6 @@ pub fn raw(port: u16, request: &[u8]) -> Resp {
     }
 }
 
-/// A request with `Host: 127.0.0.1:<port>` and `Connection: close` added (unless `headers`
-/// already has a Host), and `Content-Length` when there is a body.
 pub fn req(
     port: u16,
     method: &str,
@@ -159,7 +148,6 @@ pub fn req(
 
 pub const JSON: (&str, &str) = ("Content-Type", "application/json");
 
-/// Sends requests to the core on `port`, whose token is `token`.
 pub struct Client {
     pub port: u16,
     pub token: String,
@@ -185,7 +173,6 @@ impl Client {
     }
 }
 
-/// Listens on `port` of 127.0.0.1, or on a free one with 0.
 pub async fn bind(port: u16) -> tokio::net::TcpListener {
     // The port just closed may be held a moment longer.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -200,9 +187,6 @@ pub async fn bind(port: u16) -> tokio::net::TcpListener {
     }
 }
 
-/// Where the `alweice-hub` of this build is (`target/<profile>/`, above the test executable's
-/// `deps/` or `build/<package>/<hash>/out/`), as `hub_ssh::testing::hub_exe` finds it. Not
-/// checked: only adding a machine with a password runs it, and most tests never build it.
 pub fn askpass_exe() -> PathBuf {
     let test_exe = std::env::current_exe().unwrap();
     let profile = test_exe
@@ -213,7 +197,6 @@ pub fn askpass_exe() -> PathBuf {
     profile.join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// Every file under `dir`, recursively.
 pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -230,11 +213,8 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A client's end of the event socket.
 pub type Socket = WebSocket<TcpStream>;
 
-/// Upgrades `/api/events?<query>` with these headers added (a `Host` here replaces the right
-/// one). The answer's status and body when the server refused.
 pub fn try_connect(
     c: &Client,
     query: &str,
@@ -269,17 +249,9 @@ pub fn try_connect(
     }
 }
 
-/// Reads one message from a socket made by [`try_connect`], reading again when a signal
-/// interrupted the read. Every other result, error or not, is the caller's to handle.
-///
-/// Why: that socket has a read timeout (`SO_RCVTIMEO`), and on Linux a `recv` on such a socket
-/// that a signal handler interrupts fails with EINTR (`ErrorKind::Interrupted`) instead of
-/// starting over, even when the handler has `SA_RESTART` (signal(7)). The signal comes from the
-/// test's own process: tokio installs a SIGCHLD handler for the child processes the core starts
-/// (git, agents), and any thread may take it. That is not a failure of the socket, so only that
-/// error is read again; tungstenite keeps what it has read so far when the stream fails, so
-/// nothing is lost or read twice. A timeout, a closed connection or any other error comes back
-/// unchanged.
+/// On Linux a `recv` on a socket with a read timeout fails with EINTR when a signal handler
+/// interrupts it, even with `SA_RESTART` (signal(7)); tokio's SIGCHLD handler does that here.
+/// tungstenite keeps what it has read so far, so reading again loses nothing.
 pub fn read_message(socket: &mut Socket) -> tungstenite::Result<Message> {
     loop {
         match socket.read() {
@@ -289,7 +261,6 @@ pub fn read_message(socket: &mut Socket) -> tungstenite::Result<Message> {
     }
 }
 
-/// The next message; pings and pongs are skipped.
 pub fn next(socket: &mut Socket) -> Value {
     loop {
         match read_message(socket).unwrap() {
@@ -300,7 +271,6 @@ pub fn next(socket: &mut Socket) -> Value {
     }
 }
 
-/// Signs in with the password ([`PASSWORD`]); the `Cookie` header value.
 pub fn sign_in(c: &Client) -> String {
     let body = json!({ "password": PASSWORD }).to_string();
     let r = c.req("POST", "/api/auth/login", &[JSON], Some(&body));
@@ -313,13 +283,10 @@ pub fn sign_in(c: &Client) -> String {
         .to_string()
 }
 
-/// The `Origin` of the core's own pages.
 pub fn origin(c: &Client) -> String {
     format!("http://127.0.0.1:{}", c.port)
 }
 
-/// Sends with the token, as one other Hub would: it remembers the launch each start gives and
-/// shows it with every later request about that session.
 pub fn send(c: &Client, method: &str, path: &str, body: Option<&str>) -> Resp {
     let (bearer, launch) = (c.bearer(), launch_for(path));
     let mut headers = vec![("Authorization", bearer.as_str()), JSON];
@@ -333,7 +300,6 @@ pub fn send(c: &Client, method: &str, path: &str, body: Option<&str>) -> Resp {
 
 const LAUNCH: &str = "x-alweice-launch";
 
-/// The launches given in this process, by session. The ids are ULIDs: no two cores share one.
 static LAUNCHES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 fn launch_for(path: &str) -> Option<String> {
@@ -364,8 +330,6 @@ pub fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
     );
 }
 
-/// A request signed in as the browser: the cookie, and for a write the page's `Origin` and a
-/// JSON body.
 pub fn browser(c: &Client, cookie: &str, method: &str, path: &str, body: Option<&str>) -> Resp {
     let origin = origin(c);
     let mut headers = vec![("Cookie", cookie)];
@@ -376,12 +340,10 @@ pub fn browser(c: &Client, cookie: &str, method: &str, path: &str, body: Option<
     c.req(method, path, &headers, body)
 }
 
-/// The same with the CLI's token ([`send`]).
 pub fn with_token(c: &Client, method: &str, path: &str, body: Option<&str>) -> Resp {
     send(c, method, path, body)
 }
 
-/// Asks `check` every 20 ms until it holds; fails the test after 20 seconds.
 pub fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !check() {
@@ -390,7 +352,6 @@ pub fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
     }
 }
 
-/// Polls `check` until it is true; panics after `within`.
 pub fn eventually(within: Duration, what: &str, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + within;
     while !check() {

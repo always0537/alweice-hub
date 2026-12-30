@@ -1,7 +1,3 @@
-//! `GET /api/events?since=<seq>&run=<run>` of [`super::PartCore`]: the events of the part's bus and
-//! nothing else. The whole core's socket (`events.rs` of hub-core) also pings, checks the sign-in
-//! and the lock again, relays and names the machines; tests of those need the whole core.
-
 use std::sync::Arc;
 
 use axum::Router;

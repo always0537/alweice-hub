@@ -38,7 +38,6 @@ fn an_agent_has_its_own_value_else_the_shared_one() {
     let dir = tempfile::tempdir().unwrap();
     let conn = crate::store::open(dir.path()).unwrap();
     let (work, off) = ("a1", "a2");
-    // Two agents of one kind.
     conn.execute_batch(
         "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
          VALUES ('a1', 'claude', NULL, '', 'work', 'work'), ('a2', 'claude', '/x', '/x', 'off', 'off')",
@@ -71,7 +70,6 @@ fn an_agent_has_its_own_value_else_the_shared_one() {
     assert!(of(off) == variables(&want));
 }
 
-/// A core with this part only and no variables, whose agents are in its temporary home.
 fn core() -> PartCore<SessionsState, Hooks> {
     PartCore::start(
         PathRules::new(crate::rules()),
@@ -90,7 +88,6 @@ fn core() -> PartCore<SessionsState, Hooks> {
     )
 }
 
-/// What an agent in `~/<name>` has: its settings file and how it is changed.
 fn place(c: &PartCore<SessionsState, Hooks>, name: &str) -> (PathBuf, Place) {
     let dir = c.home().join(name);
     fs::create_dir(&dir).unwrap();
@@ -116,7 +113,6 @@ fn a_file_someone_else_changes_meanwhile_is_read_again() {
     let c = core();
     let (path, place) = place(&c, "work");
     fs::write(&path, "{}").unwrap();
-    // Changes the file between reading and writing it, as often as `most`.
     let run = |most: usize| {
         let times = Arc::new(AtomicUsize::new(0));
         let (path, seen) = (path.clone(), times.clone());
@@ -169,7 +165,6 @@ async fn an_agent_whose_disk_hangs_keeps_nobody_waiting() {
     assert_eq!(got, (Duration::from_secs(5), too_long.clone(), None));
     assert_eq!(other.await.unwrap(), start);
 
-    // Still hung: nothing new is begun for it.
     let begun = Arc::new(AtomicUsize::new(0));
     let work = || -> Work {
         let begun = begun.clone();
@@ -183,7 +178,6 @@ async fn an_agent_whose_disk_hangs_keeps_nobody_waiting() {
     assert_eq!(begun.load(Ordering::SeqCst), 1);
 
     free.send(()).unwrap();
-    // The clock only moves on once the hung one has ended.
     tokio::time::sleep(Duration::from_millis(1)).await;
     let got = sync(vec![("a", work()), ("b", work())]).await;
     assert_eq!(got, (Duration::ZERO, None, None));
@@ -200,10 +194,8 @@ fn how_long_a_name_and_its_value_can_be() {
         };
         check(&new).err().map(|e| e.code)
     };
-    // One UTF-16 unit each, and three bytes.
     assert_eq!(code("X", "中".repeat(31_999)), None);
     assert_eq!(code("X", "中".repeat(32_000)), Some("BAD_VALUE"));
-    // Two units each.
     assert_eq!(code("XX", "🦀".repeat(15_999)), None);
     assert_eq!(code("XXX", "🦀".repeat(15_999)), Some("BAD_VALUE"));
     assert_eq!(code(&"X".repeat(32_000), String::new()), None);
@@ -236,7 +228,6 @@ fn nothing_is_deleted_while_an_agents_disk_hangs() {
     let has_x = |path: &PathBuf| fs::read_to_string(path).unwrap().contains("\"X\"");
     assert!(paths.iter().all(has_x));
 
-    // As a write that was given up on and still waits for the disk.
     let (free, waits) = oneshot::channel::<()>();
     let (begun_tx, begun) = oneshot::channel();
     let keeper = c.state().variables.clone();

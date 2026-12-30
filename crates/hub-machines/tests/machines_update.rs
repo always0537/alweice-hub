@@ -1,6 +1,3 @@
-//! Updating a remote machine's hub (PRD-35): this core `A` and the remote `B` in this process
-//! (`connect_to`), `B`'s update played by its fake `Updater`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -23,14 +20,11 @@ use serde_json::{Value, json};
 
 const WITHIN: Duration = Duration::from_secs(20);
 
-/// `A` with machine `m1` connected to `B`, which reports version `0.0.2` once asked again.
 fn pair() -> (TestCore, TestCore) {
     let a = common::start();
     let mut b = common::start();
     b.base_hooks_mut().version = Some("0.0.2".to_string());
     b.restart();
-    // Answered once B has taken over the result of the core before it (none): a result the
-    // test sets later would otherwise be taken for an update already running there.
     let bearer = b.bearer();
     let r = b.req(
         "GET",
@@ -129,7 +123,6 @@ fn the_state_said_again_after_an_update_keeps_the_relay_that_runs() {
     eventually(WITHIN, "the update ended", || {
         a.machines().update_of(&m1()).is_some() && !a.machines().is_updating(&m1())
     });
-    // Time for a relay started again to reach B and say `machine.resync` once more.
     std::thread::sleep(Duration::from_secs(2));
     let machines = a.machines();
     a.rt.block_on(machines.disconnect(&m1(), hub_machines::machines::Reason::Disconnected));
@@ -201,7 +194,6 @@ fn reconnecting_removing_or_redeploying_waits_for_the_update() {
     let view = a.machines().get(&m1()).expect("still on the list");
     assert_eq!(view.state, MachineState::Connected);
     assert!(a.machines().is_updating(&m1()));
-    // Renaming does not touch the remote.
     let r = browser(
         &a,
         &cookie,
@@ -216,7 +208,6 @@ fn reconnecting_removing_or_redeploying_waits_for_the_update() {
 #[test]
 fn without_an_update_they_go_ahead() {
     let mut a = common::start();
-    // The redeploy job runs on: an empty ssh config, and nothing to download from.
     let config = a.dir.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
     a.hooks_mut().ssh_config = Some(config);
@@ -236,7 +227,6 @@ fn without_an_update_they_go_ahead() {
     assert!(r.json()["job"].is_string());
 }
 
-/// The next `machine.update` or `machine.state` of `m1` on `socket` that `wanted` takes.
 fn next_of_m1(socket: &mut common::Socket, kind: &str, wanted: impl Fn(&Value) -> bool) -> Value {
     loop {
         let event = next(socket);
@@ -280,13 +270,11 @@ fn a_remote_core_started_over_as_another_version_is_read_again() {
     let (a, mut b) = pair();
     let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
-    // Said once the relay has B's first `hello`.
     next_of_m1(&mut socket, "machine.resync", |_| true);
     assert_eq!(
         a.machines().get(&m1()).unwrap().remote_version.as_deref(),
         Some("0.0.0-test")
     );
-    // Another version with another token, on the same port: as an install by hand.
     b.base_hooks_mut().version = Some("0.0.3".to_string());
     b.token = "another-test-token-0123456789".to_string();
     a.machines().set_token_for_test(&m1(), &b.token);
@@ -303,16 +291,10 @@ fn a_remote_core_started_over_as_another_version_is_read_again() {
     );
     let view = a.machines().get(&m1()).unwrap();
     assert_eq!(view.remote_version.as_deref(), Some("0.0.3"));
-    // Through the token read again.
     let resp = with_token(&a, "GET", "/api/machines/m1/api/hub", None);
     assert_eq!(resp.json()["version"], "0.0.3", "{}", resp.body);
 }
 
-// ---- a container machine (Linux only; `HUB_TEST_SSHD_IMAGE`) ----
-
-/// The container's hub as version `0.0.1` (the test build reads its version from
-/// `alweice-hub.test-version`; `update` compares `bin/VERSION`), its core stopped: the one
-/// `install_hub` started has none of what the connection's `start` gives it.
 fn old_remote(r: &Rig) {
     r.sh("~/.alweice-hub/bin/alweice-hub stop");
     r.sh(
@@ -321,7 +303,6 @@ fn old_remote(r: &Rig) {
     );
 }
 
-/// The remote's `GET /api/hub/update` straight through the forward, with its token.
 fn remote_update_state(r: &Rig, id: &str) -> Value {
     let Route::Up { base, host, token } = r.route(id) else {
         panic!("{id} is not up");
@@ -345,9 +326,6 @@ fn connecting_puts_back_an_update_cut_off_in_the_middle_of_the_swap() {
         return;
     };
     old_remote(&r);
-    // As `install` swaps: `VERSION`, the sidecar and the executable renamed to `.old` in that
-    // order, the new executable and its version put in, the new `VERSION` not written yet;
-    // the update that did it is gone.
     r.sh("cd ~/.alweice-hub/bin && mv VERSION VERSION.old \
          && mv alweice-hub.test-version alweice-hub.test-version.old \
          && mv alweice-hub alweice-hub.old && cp alweice-hub.old alweice-hub \
@@ -360,7 +338,6 @@ fn connecting_puts_back_an_update_cut_off_in_the_middle_of_the_swap() {
     assert_eq!(view.remote_version.as_deref(), Some("0.0.1"));
     assert_eq!(r.sh("ls ~/.alweice-hub/bin | grep '\\.old$' || true"), "");
     assert_eq!(r.sh("cat ~/.alweice-hub/bin/VERSION").trim(), "0.0.1");
-    // Not the file: the core that started took the result over and cleared it.
     assert_eq!(
         remote_update_state(&r, "m1"),
         json!({"status": "failed", "step": null,
@@ -369,13 +346,9 @@ fn connecting_puts_back_an_update_cut_off_in_the_middle_of_the_swap() {
     );
 }
 
-/// The container's Release name (the container is x86_64 Linux).
 const ASSET: &str = "alweice-hub-x86_64-unknown-linux-musl";
-/// A container update: the download, the swap, the new core starting (or the old one again).
 const UPDATE_WITHIN: Duration = Duration::from_secs(180);
 
-/// Machine `m1`, the container's hub at `0.0.1`, connected, and a Release server it updates
-/// from, whose releases `signer` signs.
 struct OldRemote {
     r: Rig,
     server: FakeRelease,
@@ -383,7 +356,6 @@ struct OldRemote {
 }
 
 impl OldRemote {
-    /// `None` (said why) when the container tests cannot run here.
     fn start() -> Option<OldRemote> {
         let mut r = rig(true)?;
         let server = FakeRelease::start_on(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
@@ -395,8 +367,6 @@ impl OldRemote {
              && printf '%s' '{}' > alweice-hub.test-update-key",
             signer.public_key_hex()
         ));
-        // For the remote core, which the connection's `start` starts over SSH, and the update
-        // it starts in turn.
         r.sshd
             .set_session_env(&[("HUB_TEST_RELEASE_BASE", base.as_str())]);
         r.add_container("m1");
@@ -405,7 +375,6 @@ impl OldRemote {
         Some(OldRemote { r, server, signer })
     }
 
-    /// Publishes `version` of the container's executable, signed by `signer`, as the latest.
     fn publish_by(&self, signer: &TestSigner, version: &str, extra: &[(&str, &[u8])]) {
         let exe = std::fs::read(Sshd::linux_exe().unwrap()).unwrap();
         release::publish(&self.server, signer, version, ASSET, &exe, true, extra);
@@ -415,8 +384,6 @@ impl OldRemote {
         self.publish_by(&self.signer, version, extra);
     }
 
-    /// Updates `m1` and waits for the result; with it, the `machine.state` and `machine.update`
-    /// events of `m1` from when it was asked (the `running` one first).
     fn update(&self) -> (Value, Vec<Value>) {
         let c = &self.r.c;
         {
@@ -455,7 +422,6 @@ impl OldRemote {
         }
     }
 
-    /// The remote hub's own log, for a failure's message.
     fn remote_log(&self) -> String {
         let out = self
             .r
@@ -501,7 +467,6 @@ fn a_container_machine_updates_to_the_next_version() {
         r.sh("test -e ~/.alweice-hub/bin/alweice-web && echo there || true"),
         ""
     );
-    // Through the same forward, without connecting again.
     let resp = with_token(&r.c, "GET", "/api/machines/m1/api/hub", None);
     assert_eq!(resp.status, 200, "{}", resp.body);
     assert_eq!(resp.json()["version"], "0.0.2");
@@ -515,7 +480,6 @@ fn a_failed_download_keeps_the_old_version() {
     o.publish("0.0.2", &[]);
     o.server.not_found("0.0.2", ASSET);
     let (result, _) = o.update();
-    // Nothing was swapped: `kept` is null (PRD35-S1 V7), the old version stays.
     assert_eq!(
         (&result["status"], &result["step"], &result["kept"]),
         (&json!("failed"), &json!("download"), &Value::Null),
@@ -585,7 +549,6 @@ fn a_remote_that_cannot_go_back_either_is_read_from_its_result_file() {
     };
     let fail_serve = format!("{ASSET}.test-fail-serve");
     o.publish("0.0.2", &[(&fail_serve, b"")]);
-    // The old version fails too once it is started again (the one running now already has).
     o.r.sh("touch ~/.alweice-hub/bin/alweice-hub.test-fail-serve");
     let (result, events) = o.update();
     assert_eq!(
@@ -639,7 +602,6 @@ fn a_remote_install_under_way_refuses_the_update() {
         return;
     };
     o.publish("0.0.2", &[]);
-    // Another install holds the lock: `flock` as `install` takes it.
     o.r.sh("setsid nohup flock ~/.alweice-hub/install.lock -c 'sleep 120' >/dev/null 2>&1 &");
     eventually(WITHIN, "the install lock is held", || {
         o.r.sshd
@@ -668,7 +630,6 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
         let _runtime = r.c.rt.enter();
         r.c.machines().update(&m1()).unwrap();
     }
-    // The remote update has started (it wrote its result file) before the network goes.
     eventually(WITHIN, "the remote update started", || {
         r.sshd
             .exec(Account::Key, "test -f ~/.alweice-hub/update-result.json")
@@ -679,7 +640,6 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     r.wait_state("m1", MachineState::Offline, OFFLINE_WITHIN);
     assert_eq!(r.c.machines().update_of(&m1()), None);
     r.sshd.reconnect_network();
-    // The update ends on the remote by itself, done or put back.
     eventually(UPDATE_WITHIN, "the remote update ended", || {
         let out = r.sshd.exec(
             Account::Key,
@@ -689,8 +649,6 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     });
     r.connect("m1");
     r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
-    // Connected again, the remote core says how the update stands: one still running is
-    // followed again until its result.
     let deadline = Instant::now() + UPDATE_WITHIN;
     let result = loop {
         match r.c.machines().update_of(&m1()) {
@@ -713,7 +671,6 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     );
     match &result {
         UpdateResult::Done { to, .. } => assert_eq!(Some(to.as_str()), status["version"].as_str()),
-        // The network gone, the download may fail too (no `kept` then): the old version stays.
         UpdateResult::Failed { kept, .. } => {
             assert_eq!(status["version"], "0.0.1", "{result:?}");
             if let Some(kept) = kept {
@@ -722,8 +679,6 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
         }
         other => panic!("not a result: {other:?}"),
     }
-    // No result went out while the machine was lost: only `running` until it was connected
-    // again.
     let mut socket = try_connect(&r.c, "since=0", &[("Authorization", &r.c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
     let mut updates = Vec::new();

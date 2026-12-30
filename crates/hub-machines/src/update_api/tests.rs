@@ -1,6 +1,5 @@
 use super::*;
 
-/// Dotted numbers, compared number by number, as the release versions are.
 fn is_newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
     matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
@@ -66,7 +65,6 @@ fn without_latest_nothing_has_an_update() {
         );
         assert!(!has_update, "{remote}");
     }
-    // Newer than this machine does not need `latest`.
     assert_eq!(
         machine_flags(
             &view(MachineState::Connected, Some("1.0.0")),

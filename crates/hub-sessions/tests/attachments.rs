@@ -1,6 +1,3 @@
-//! The pictures sent to agents (PRD-51 I1, I2) over real HTTP: `PUT /api/attachments` and
-//! `GET /api/attachments/{id}`. Another machine's, through the forward, are tested in hub-core.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -14,7 +11,6 @@ use common::{JSON, Resp, TestCore, files_under, sign_in};
 const URL: &str = "/api/attachments";
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-/// `sha256sum` of [`PNG`].
 const PNG_ID: &str = "f02a830cf03a1cf756c0461481db682bc9254a5a399f847494d33850c3ff7156.png";
 
 fn core() -> (TestCore, String) {
@@ -24,7 +20,6 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// Sends `body` to `url` with the header lines `headers`.
 fn put(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Resp {
     let port = c.port;
     let mut head = format!(
@@ -42,7 +37,6 @@ fn put(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Resp {
 const MARK: &str = "X-Alweice-Upload: 1";
 
 fn upload(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
-    // A browser names a picture's type; the core goes by the content alone.
     put(c, url, &[cookie, MARK, "Content-Type: image/bmp"], body)
 }
 

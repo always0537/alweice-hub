@@ -1,17 +1,11 @@
-//! New content for a file that exists (`crate::replace_contents`): what both systems share, and
-//! the last way left, writing into the file itself.
-
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::{ReplacePaths, Replaced, os_contents as os};
 
-/// What the system's own way of swapping a new file in did.
 pub(crate) enum Swap {
     Done(Replaced),
-    /// It cannot keep everything here, and has left nothing behind: write into the file, given
-    /// back open for reading and writing.
     InPlace(File),
 }
 
@@ -34,8 +28,6 @@ pub(crate) fn open_to_write(target: &Path) -> io::Result<File> {
     File::options().read(true).write(true).open(target)
 }
 
-/// The error of a folder where this user cannot make a file, whatever may be done with those in
-/// it.
 pub(crate) fn takes_no_file(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -43,8 +35,6 @@ pub(crate) fn takes_no_file(e: &io::Error) -> bool {
     )
 }
 
-/// A new file with `content` made by `create`, all of it on the disk; none is left on a failure.
-/// `finish` gets the file once the content is written.
 pub(crate) fn write_new(
     path: &Path,
     content: &[u8],
@@ -71,8 +61,6 @@ fn write_whole(file: &mut File, content: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Writes `content` into `file` with `write`, after a copy of what it holds is on the disk. The
-/// copy goes once the new content is there, or the old one is back.
 fn write_in_place(
     mut file: File,
     content: &[u8],

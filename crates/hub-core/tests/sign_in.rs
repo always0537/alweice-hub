@@ -1,7 +1,3 @@
-//! `/api/agents/sign-ins` and `/api/agents/{id}/sign-in*` (PRD-45), with fake CLIs in the
-//! core's own `bin`: no real CLI and no real account is ever touched. Another machine is another
-//! core in this process, or a fake (`common::remote`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -25,8 +21,6 @@ const AGY_URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=x&sta
 const CODEX_URL: &str = "https://auth.openai.com/codex/device?x=Wb37nRc4";
 const CODEX_CODE: &str = "QRST-UVWXY";
 
-/// What a CLI could print of the account, on stderr before the prompt and on stdout after the
-/// code.
 const SECRET_ERR: &str = "sk-ant-oat01-stderr-5fJ2kQ9xV7bN3mT8";
 const SECRET_OUT: &str = "sk-ant-ort01-stdout-8hL4wR6zC1pD5gS2";
 
@@ -65,7 +59,6 @@ fn agy() -> CliScript {
     }
 }
 
-/// A Codex that says the sign-in worked once the file `done` exists.
 fn codex(done: &Path) -> CliScript {
     let reply = |result: &str| format!(r#"{{"id":{{{{id}}}},"result":{}}}"#, result.trim());
     let init = include_str!("../../hub-agent-codex/tests/fixtures/codex/initialize.json");
@@ -86,7 +79,6 @@ fn codex(done: &Path) -> CliScript {
     }
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     core_with(|_| {})
 }
@@ -100,8 +92,6 @@ fn core_with(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
     (c, cookie)
 }
 
-/// An agent of `kind` in its default folder, with a fake CLI doing `script`: its id, and the
-/// CLI (for [`read_recording`]).
 fn agent(c: &TestCore, kind: &str, script: &CliScript) -> (String, PathBuf) {
     let cli = write_recording_cli(&c.bin(), kind, script).unwrap();
     (add(c, kind, None), cli)
@@ -118,7 +108,6 @@ fn sign_in_path(agent: &str) -> String {
     format!("/api/agents/{agent}/sign-in")
 }
 
-/// Starts a sign-in of `agent` (or finds the one that goes on).
 fn start(c: &TestCore, cookie: &str, agent: &str) -> Value {
     let r = browser(c, cookie, "POST", &sign_in_path(agent), Some("{}"));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -136,7 +125,6 @@ fn cancel(c: &TestCore, cookie: &str, agent: &str, attempt: &str) -> Resp {
     browser(c, cookie, "DELETE", &path, None)
 }
 
-/// The agent's sign-in in `GET /api/agents/sign-ins`; `null` without one.
 fn shown(c: &TestCore, cookie: &str, agent: &str) -> Value {
     let r = browser(c, cookie, "GET", LIST, None);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -146,7 +134,6 @@ fn shown(c: &TestCore, cookie: &str, agent: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Asks until the agent's sign-in is in `state`; what it shows then.
 fn until(c: &TestCore, cookie: &str, agent: &str, state: &str) -> Value {
     let mut last = Value::Null;
     wait_until(state, || {
@@ -156,7 +143,6 @@ fn until(c: &TestCore, cookie: &str, agent: &str, state: &str) -> Value {
     last
 }
 
-/// Starts a sign-in and waits until it asks for a code; its `attempt`.
 fn waiting(c: &TestCore, cookie: &str, agent: &str) -> String {
     let attempt = start(c, cookie, agent)["attempt"]
         .as_str()
@@ -186,7 +172,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// The core's events from the start of its run, and its machines'; the `hello` read.
 fn events(c: &TestCore) -> (Socket, Value) {
     let mut socket = try_connect(c, "since=0&m=", &[("Authorization", &c.bearer())]).unwrap();
     let hello = next(&mut socket);
@@ -194,7 +179,6 @@ fn events(c: &TestCore) -> (Socket, Value) {
     (socket, hello)
 }
 
-/// The next `agent.account`, and every event before it.
 fn until_told(socket: &mut Socket) -> Vec<Value> {
     let mut events = Vec::new();
     loop {
@@ -205,7 +189,6 @@ fn until_told(socket: &mut Socket) -> Vec<Value> {
     }
 }
 
-/// Every event of the core itself sent so far and not read yet.
 fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
     c.sessions().publish("test.marker", None, json!({}));
     let mut events = Vec::new();
@@ -218,7 +201,6 @@ fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
     }
 }
 
-/// None of `needles` in any file under the data folder, nor in `events`.
 fn assert_nowhere(c: &TestCore, events: &[Value], needles: &[&str]) {
     let files = files_under(&c.data_dir());
     assert!(files.iter().any(|f| f.ends_with("hub.db")));
@@ -334,7 +316,6 @@ fn a_second_start_is_the_same_sign_in() {
     assert_eq!(again["url"], CLAUDE_URL);
     assert_eq!(read_recording(&cli).unwrap().pid, pid);
 
-    // Another agent signs in at the same time.
     let (other, _) = agent(&c, "agy", &agy());
     waiting(&c, &cookie, &other);
     assert_eq!(shown(&c, &cookie, &id)["state"], "paste_code");
@@ -394,13 +375,11 @@ fn codes_that_are_not_taken() {
         let r = browser(&c, &cookie, "POST", &path, Some(body));
         assert_error(&r, 400, "BAD_REQUEST");
     }
-    // Looked at before the attempt is.
     let r = send_code(&c, &cookie, &id, "another", "");
     assert_error(&r, 400, "BAD_REQUEST");
     assert_eq!(shown(&c, &cookie, &id)["state"], "paste_code");
     assert!(read_recording(&cli).unwrap().stdin.is_empty());
 
-    // Characters are counted, not bytes.
     let r = send_code(&c, &cookie, &id, &attempt, &"é".repeat(4096));
     assert_eq!(r.status, 204, "{}", r.body);
 }
@@ -476,7 +455,6 @@ fn cancelling_what_is_gone() {
 
 #[test]
 fn it_times_out() {
-    // Long enough for the fake CLI to have started on a busy machine.
     let (c, cookie) = core_with(|c| c.sign_in_limit = Some(Duration::from_secs(8)));
     let (id, cli) = agent(&c, "claude", &claude());
     let attempt = waiting(&c, &cookie, &id);
@@ -593,7 +571,6 @@ fn a_restart_ends_it() {
     let run = browser(&c, &cookie, "GET", LIST, None).json()["run"].clone();
     c.restart();
     assert_gone(&[pid]);
-    // The cookie is named after the port, which is another one now.
     let cookie = sign_in(&c);
     let list = browser(&c, &cookie, "GET", LIST, None).json();
     assert_eq!(list["signIns"], json!([]));
@@ -620,7 +597,6 @@ fn a_machine_where_the_cli_never_ran() {
 #[test]
 fn a_running_turn_goes_on() {
     let c = live::core();
-    // The turn waits for an answer, so it runs for as long as the sign-in takes.
     let mut rest = live::on_prompt(json!([live::request("q1")]));
     rest["answers"] = json!([{"steps": [live::turn_done()]}]);
     live::write_script(&c, live::live(json!({}), rest));
@@ -737,8 +713,6 @@ fn the_new_account_is_told() {
     );
 }
 
-/// Two cores, the second one machine `m1` of the first, which hears its events: the first, a
-/// browser's cookie for it, and the second.
 fn two_machines() -> (TestCore, String, TestCore) {
     let (a, cookie) = core();
     let b = TestCore::start(&[]);
@@ -749,7 +723,6 @@ fn two_machines() -> (TestCore, String, TestCore) {
     (a, cookie, b)
 }
 
-/// Signs `agent` of machine `m1` in from a browser of `a`, with `code`.
 fn sign_in_there(a: &TestCore, cookie: &str, agent: &str, code: &str) {
     let there = |path: &str| path.replacen("/api/", "/api/machines/m1/api/", 1);
     let find = |state: &str| {

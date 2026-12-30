@@ -1,6 +1,3 @@
-//! The core: HTTP server, request checks, sign-in, the database, the web files and the
-//! connections to remote machines.
-
 mod adapters;
 pub mod auth;
 #[cfg(test)]

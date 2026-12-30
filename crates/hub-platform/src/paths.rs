@@ -1,9 +1,5 @@
-//! Folder paths typed by a user: what counts as absolute, and one spelling per folder. Purely
-//! textual (the file system is never asked), so both styles are tested on every OS.
-
 use std::fmt;
 
-/// The path is relative (or `~user`), so it cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotAbsolute;
 
@@ -15,13 +11,10 @@ impl fmt::Display for NotAbsolute {
 
 impl std::error::Error for NotAbsolute {}
 
-/// A build uses its own OS's style; the tests here use both.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Style {
-    /// `X:\…` and `\\server\share\…`; `/` means `\`; case does not matter.
     Windows,
-    /// `/…`; case matters.
     Unix,
 }
 
@@ -41,7 +34,6 @@ impl Style {
     }
 }
 
-/// Expands a leading `~` (alone or followed by a separator) to `home`.
 fn expand_home(raw: &str, home: &str, style: Style) -> String {
     let sep = style.sep();
     match raw.strip_prefix('~') {
@@ -51,14 +43,12 @@ fn expand_home(raw: &str, home: &str, style: Style) -> String {
     }
 }
 
-/// Splits an absolute path into its root (`C:\`, `\\server\share\` or `/`) and the rest.
 fn split_root(path: &str, style: Style) -> Option<(String, &str)> {
     match style {
         Style::Unix => path.strip_prefix('/').map(|rest| ("/".to_string(), rest)),
         Style::Windows => {
             // `\\?\C:\…` and `\\?\UNC\server\share\…` are other spellings of `C:\…` and
-            // `\\server\share\…`; device paths (`\\.\…`, `\\?\` with anything else) are not
-            // folders a user picks.
+            // `\\server\share\…`; `\\.\…` and `\\?\` with anything else are device paths.
             if let Some(verbatim) = path.strip_prefix("\\\\?\\") {
                 return match verbatim.strip_prefix("UNC\\") {
                     Some(unc) => unc_root(unc),
@@ -76,7 +66,6 @@ fn split_root(path: &str, style: Style) -> Option<(String, &str)> {
     }
 }
 
-/// `server\share\rest` (after the leading `\\`) → (`\\server\share\`, `rest`).
 fn unc_root(unc: &str) -> Option<(String, &str)> {
     let mut parts = unc.splitn(3, '\\');
     let server = parts.next().filter(|s| !s.is_empty())?;
@@ -85,7 +74,6 @@ fn unc_root(unc: &str) -> Option<(String, &str)> {
     Some((format!("\\\\{server}\\{share}\\"), rest))
 }
 
-/// `X:\rest` → (`X:\`, `rest`).
 fn drive_root(path: &str) -> Option<(String, &str)> {
     let b = path.as_bytes();
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
@@ -94,8 +82,6 @@ fn drive_root(path: &str) -> Option<(String, &str)> {
     None
 }
 
-/// The one spelling of `raw`: `~` expanded, Windows `/` turned into `\`, `.` and `..` resolved
-/// (never above the root), no trailing separator except on a root.
 pub(crate) fn normalize(raw: &str, home: &str, style: Style) -> Result<String, NotAbsolute> {
     let raw = style.unify(raw);
     let home = style.unify(home);
@@ -120,8 +106,6 @@ pub(crate) fn normalize(raw: &str, home: &str, style: Style) -> Result<String, N
     Ok(format!("{root}{}", parts.join(&sep.to_string())))
 }
 
-/// What two spellings of the same folder share, for finding duplicates: the normalized path,
-/// lower-cased on Windows.
 pub(crate) fn key(normalized: &str, style: Style) -> String {
     match style {
         Style::Windows => normalized.to_lowercase(),

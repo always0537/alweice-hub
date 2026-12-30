@@ -44,7 +44,6 @@ fn a_remote_notice_takes_the_machines_name_on_the_list() {
                "machine": {"id": "m1", "name": "dev-box"}})
     );
     assert_eq!(pushed.1, payload::remote_topic("m1", "S"));
-    // Renamed: the name it has now.
     let pushed = remote_push(&notice("m1"), &[machine("m1", "gpu")]).unwrap();
     assert_eq!(body(&pushed)["machine"]["name"], "gpu");
 }
@@ -71,10 +70,8 @@ fn a_machines_plugin_notice_takes_its_name() {
                 "machine": { "id": "m1", "name": "dev-box" } })
     );
     assert_eq!(pushed.1, payload::topic("plugins-01K"));
-    // Renamed: the name it has now.
     let pushed = push(&[machine("m1", "gpu")]).unwrap();
     assert_eq!(body(&pushed)["machine"]["name"], "gpu");
-    // Removed.
     assert_eq!(push(&[machine("m0", "other")]), None);
 }
 

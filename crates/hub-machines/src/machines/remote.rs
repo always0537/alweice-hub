@@ -1,7 +1,3 @@
-//! What the connection steps do to a remote machine, behind [`Remote`] so the unit tests can
-//! decide when each step ends: SSH commands and the forward (`hub_ssh::Ssh`), and the HTTP
-//! requests through the forward (the core's one HTTP client, [`HttpClient`]).
-
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -12,34 +8,28 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
-/// Plain HTTP/1.1 to the local ends of the forwards. One for the whole core (ADR-33-6).
 pub(crate) type HttpClient = Client<HttpConnector, Body>;
 
 pub(crate) fn http_client() -> HttpClient {
     Client::builder(TokioExecutor::new()).build_http()
 }
 
-/// Finds the sshd process this shell runs under, for [`windows_wait`]. Five steps up are enough:
-/// between them is only the remote's default shell.
+/// Five steps up are enough: between sshd and this shell is only the remote's default shell.
 macro_rules! windows_find_sshd {
     () => {
         r#"$sshd = $null; try { $id = $PID; for ($i = 0; ($i -lt 5) -and -not $sshd; $i++) { $p = [wmi]"Win32_Process.Handle=$id"; if ($p.Name -like 'sshd*') { $s = Get-Process -Id $id -ErrorAction Stop; [void]$s.Handle; $sshd = $s } else { $id = $p.ParentProcessId } } } catch { }; "#
     };
 }
 
-/// Waits until the connection ends: stdin closes, or the sshd process found by
-/// [`windows_find_sshd`] is gone. stdin alone is not enough: Windows' sshd does not close it for
-/// the command, neither when the client does nor when the connection is lost, and one
-/// PowerShell would be left behind per connection. Without an sshd process (another SSH server)
-/// only stdin is left.
+/// Windows' sshd does not close stdin for the command, neither when the client does nor when the
+/// connection is lost, and one PowerShell would be left behind per connection: so the sshd
+/// process is watched too. Another SSH server has none; then only stdin is left.
 macro_rules! windows_wait {
     () => {
         r#"$in = [Console]::OpenStandardInput().CopyToAsync([IO.Stream]::Null); while (-not $in.Wait(1000)) { if ($sshd -and $sshd.HasExited) { exit 0 } }"#
     };
 }
 
-/// The remote hub's file layout. Always its default data folder: the hub reaches a remote hub
-/// only there (ADR-33-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemoteKind {
     Linux,
@@ -47,7 +37,6 @@ pub(crate) enum RemoteKind {
 }
 
 impl RemoteKind {
-    /// From `machines.os`.
     pub(crate) fn of(os: &str) -> RemoteKind {
         if os == "windows" {
             RemoteKind::Windows
@@ -76,8 +65,6 @@ impl RemoteKind {
         }
     }
 
-    /// Whether the remote hub's executable is there: sh exits 0 or 1, PowerShell prints `True`
-    /// or `False`.
     pub(crate) fn has_hub(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(r#"test -x "$HOME/.alweice-hub/bin/alweice-hub""#),
@@ -87,8 +74,6 @@ impl RemoteKind {
         }
     }
 
-    /// Whether the remote hub's data folder is there (a hub uninstalled without `--purge`
-    /// leaves it): sh exits 0 or 1, PowerShell prints `True` or `False`.
     pub(crate) fn has_data(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(r#"test -d "$HOME/.alweice-hub""#),
@@ -98,7 +83,6 @@ impl RemoteKind {
         }
     }
 
-    /// Removes the remote hub and keeps its data folder.
     pub(crate) fn uninstall(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(r#""$HOME/.alweice-hub/bin/alweice-hub" uninstall"#),
@@ -108,7 +92,6 @@ impl RemoteKind {
         }
     }
 
-    /// Removes the remote hub and its data folder.
     pub(crate) fn purge(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => {
@@ -120,15 +103,9 @@ impl RemoteKind {
         }
     }
 
-    /// Downloads the install script from `base` and runs it with `--port auto` (the remote's
-    /// own ports are unknown here), the pid of the shell running it in
-    /// `~/.alweice-hub-install.pid` meanwhile, for [`RemoteKind::stop_install`].
-    ///
-    /// Linux: `setsid` makes that shell the leader of a process group of its own, so the whole
-    /// install (the download, `alweice-hub install`) can be ended at once by the group. `-w`, or
-    /// `setsid` returns at once when it has to fork and ssh would say the install is done. The
-    /// script is read whole before it runs: in `curl | sh` a failed download would end `sh`
-    /// with 0.
+    /// `setsid` gives the install a process group of its own, so all of it can be ended at once.
+    /// Without `-w` it returns at once when it has to fork, and ssh would say the install is done.
+    /// The script is read whole before it runs: in `curl | sh` a failed download ends `sh` with 0.
     pub(crate) fn install(self, base: &str) -> Result<RemoteCmd, SshError> {
         let cmd = match self {
             RemoteKind::Linux => RemoteCmd::sh(
@@ -141,10 +118,6 @@ impl RemoteKind {
         cmd.url("base", base)
     }
 
-    /// Ends a running [`RemoteKind::install`] and everything it started, and waits until it
-    /// has. Both wait up to 5 seconds for the pid file (the install may only be starting). Linux
-    /// sends TERM to the group, and KILL after 10 seconds; Windows stops the shell and every
-    /// process under it, children first. Nothing to end is not an error.
     pub(crate) fn stop_install(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(
@@ -156,11 +129,7 @@ impl RemoteKind {
         }
     }
 
-    /// Prints the SHA-256 of the program that listens on `port` there, a line per listener
-    /// (PRD-59). It looks for the process itself instead of asking the hub, which may be the one
-    /// that was replaced, and at the program that runs, not the file where it was installed. Only
-    /// a listener the forward can reach counts (`127.0.0.1` or every address): another program,
-    /// such as a proxy, may use the same port at an address of the network.
+    /// Another program, such as a proxy, may use the same port at an address of the network.
     ///
     /// Linux: `/proc/<pid>/exe` is the running program even when its file was replaced since.
     /// Windows knows only the path it was started from; a program that runs cannot be opened for
@@ -177,8 +146,6 @@ impl RemoteKind {
         .port("port", port)
     }
 
-    /// Prints the remote hub's update result file (PRD-35), for when its core does not answer.
-    /// No file is a failure (sh) or nothing printed (PowerShell).
     pub(crate) fn update_result(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(r#"cat "$HOME/.alweice-hub/update-result.json""#),
@@ -188,16 +155,11 @@ impl RemoteKind {
         }
     }
 
-    /// The forward's remote command: starts the core when it is not running, then waits until
-    /// its stdin closes, which is when the forward ends (Windows: [`windows_wait`]). Not a `sleep`
-    /// loop: without a terminal a lost connection sends it no SIGHUP, and one would be left behind
-    /// per connection.
+    /// Not a `sleep` loop: without a terminal a lost connection sends it no SIGHUP, and one would
+    /// be left behind per connection.
     ///
-    /// `update --recover` first (PRD-35, ADR-35-1): a remote core that lived only as long as
-    /// the last forward (no linger, or bound to the login session) may have been ended in the
-    /// middle of swapping versions; this puts the old one back before it starts. Its output and
-    /// exit code are dropped: whether a core then answers is what the steps after the forward
-    /// find out, as before.
+    /// `update --recover` first: a remote core that lived only as long as the last forward may have
+    /// been ended in the middle of swapping versions.
     ///
     /// Windows looks for sshd first: the connection may be gone by the time the core is started.
     pub(crate) fn hold(self) -> RemoteCmd {
@@ -215,8 +177,6 @@ impl RemoteKind {
 }
 
 impl RemoteKind {
-    /// The data link's remote command (ADR-39-1): only waits until the connection ends, as
-    /// the end of [`RemoteKind::hold`] does. It starts nothing: the connection's forward did.
     pub(crate) fn data_hold(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh("cat >/dev/null"),
@@ -227,17 +187,13 @@ impl RemoteKind {
     }
 }
 
-/// An open forward.
 #[async_trait::async_trait]
 pub(crate) trait Forward: Send {
     fn local_port(&self) -> u16;
-    /// Waits until the forward ends by itself, and says why.
     async fn closed(&mut self) -> SshError;
-    /// Ends the forward and waits until it has.
     async fn close(self: Box<Self>);
 }
 
-/// An HTTP answer: the status and the body.
 pub(crate) type Answer = (u16, Bytes);
 
 #[async_trait::async_trait]
@@ -249,8 +205,6 @@ pub(crate) trait Remote: Send + Sync {
         remote_port: u16,
         cmd: &RemoteCmd,
     ) -> Result<Box<dyn Forward>, SshError>;
-    /// `GET http://127.0.0.1:<local_port><path>` with `Host: <host>` and, when given, the bearer
-    /// token; an `Err` says why there was no answer within `timeout`.
     async fn get(
         &self,
         local_port: u16,
@@ -259,8 +213,6 @@ pub(crate) trait Remote: Send + Sync {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<Answer, String>;
-    /// `POST http://127.0.0.1:<local_port><path>` with the JSON body `{}`, otherwise as
-    /// [`Remote::get`].
     async fn post(
         &self,
         local_port: u16,
@@ -269,7 +221,6 @@ pub(crate) trait Remote: Send + Sync {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<Answer, String>;
-    /// The login name ssh uses for `t` (its config may set it).
     async fn login_user(&self, t: &Target) -> Option<String>;
 }
 
@@ -288,7 +239,6 @@ impl Forward for Tunnel {
     }
 }
 
-/// The real machines.
 pub(crate) struct SshRemote {
     pub ssh: Ssh,
     pub http: HttpClient,

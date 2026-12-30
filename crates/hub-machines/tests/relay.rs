@@ -1,7 +1,3 @@
-//! The remote machines' events relayed into this core (DESIGN-33 I5) and the session list kept
-//! for when a machine is offline. The remote is another core in this process (`connect_to`) or
-//! a fake event socket written here.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -21,7 +17,6 @@ use hub_machines::machines::Route;
 use hub_machines::machines::relay::Cursor;
 use serde_json::{Value, json};
 
-/// The local events from the start of this run, until `done`.
 fn local_events(c: &TestCore, mut done: impl FnMut(&[Value]) -> bool) -> Vec<Value> {
     let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
@@ -49,36 +44,26 @@ fn cache_of(c: &TestCore, id: &str) -> Option<String> {
         .unwrap()
 }
 
-/// How a fake remote's event socket ends.
 #[derive(Clone, Copy, PartialEq)]
 enum End {
-    /// It stays open, reading what the relay says.
     Open,
-    /// It closes once its messages are sent and the relay said something: closing with what
-    /// the relay said unread resets the connection, which may drop messages the relay has
-    /// not read yet.
+    /// Closing with what the relay said unread resets the connection, which may drop messages the
+    /// relay has not read yet.
     Close,
 }
 
-/// How a fake remote's event socket goes, per connection (from 0): the messages it sends, and
-/// how it ends.
 type Script = Arc<dyn Fn(usize) -> (Vec<Value>, End) + Send + Sync>;
 
-/// When a fake remote sends what comes after its first message (`hello`).
 #[derive(Clone, Copy, PartialEq)]
 enum Rest {
     AtOnce,
-    /// Once `GET /api/sessions` was read.
     AfterARead,
 }
 
 #[derive(Default)]
 struct Noted {
-    /// The query of each event socket opened.
     queries: Vec<String>,
-    /// How many times `GET /api/sessions` was read.
     lists: usize,
-    /// The text messages the relay sent, with the connection (from 0) each came on.
     told: Vec<(usize, Value)>,
 }
 
@@ -182,8 +167,6 @@ fn fake_events_sending(c: &TestCore, script: Script, rest: Rest) -> FakeEvents {
 #[test]
 fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
     let a = common::start();
-    // The changes wait for the read on connecting to have begun: any that came before it would be
-    // in what it reads, and no second read would be due.
     let fake = fake_events_sending(
         &a,
         Arc::new(|_| {
@@ -199,7 +182,6 @@ fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
         fake.lists() >= 1
     });
     let first = Instant::now();
-    // The ten changes came right after the read on connecting: one more read, two seconds on.
     eventually(Duration::from_secs(5), "the second read", || {
         fake.lists() >= 2
     });
@@ -208,8 +190,6 @@ fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
         "{:?}",
         first.elapsed()
     );
-    // And no third. The rule itself is tested on a paused clock (machines/cache/tests.rs); this
-    // one runs the real relay against a real socket, so only the real clock can wait for it.
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(fake.lists(), 2);
 }
@@ -227,8 +207,6 @@ fn streamed_events_do_not_read_the_list_again() {
     );
     connect_route(&a, "m1", route_to(fake.port, "t"));
     wait_relayed(&a, "R1", 5);
-    // Longer than a coalesced read would take to come: the real relay on a real socket, so only
-    // the real clock can wait for it.
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(fake.lists(), 1);
 }
@@ -273,7 +251,6 @@ fn a_remote_event_comes_after_the_machine_connected_and_resync() {
     );
 }
 
-/// Waits until the relay of `a` has taken in event `seq` of `m1` in run `run`.
 fn wait_relayed(a: &TestCore, run: &str, seq: u64) {
     let mut relayed = a.relay().subscribe(&[Cursor {
         id: "m1".into(),
@@ -329,12 +306,10 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
         "{:?}",
         opened.elapsed()
     );
-    // Each says it is a relay, the first and every one opened again.
     let queries = fake.queries();
     assert_eq!(queries[0], "since=0&relay=1");
     assert_eq!(queries[1], "since=2&run=R1&relay=1");
 
-    // connected, resync for connecting, resync for the new run; no other state.
     let mut events = Vec::new();
     while of_machine(&events, "machine.resync", "m1").len() < 2 {
         events.push(next(&mut watch));
@@ -363,7 +338,6 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
         a.machines().get(&"m1".to_string()).unwrap().state,
         hub_machines::machines::MachineState::Connected
     );
-    // No more resync or state for m1 while nothing changes.
     expect_quiet(&mut watch, "m1", Duration::from_millis(1500));
 }
 
@@ -386,7 +360,6 @@ fn the_relay_tells_the_remote_whether_any_browser_looks() {
     close(first);
     close(second);
     eventually(Duration::from_secs(5), "told of none", told(3));
-    // Nothing for the second browser: only none or some matters.
     assert_eq!(
         fake.told(),
         [(0, viewers(0)), (0, viewers(1)), (0, viewers(0))]
@@ -412,8 +385,6 @@ fn a_socket_opened_again_tells_the_viewers_again() {
     assert_eq!(fake.told()[..2], [(0, viewers(1)), (1, viewers(1))]);
 }
 
-/// Reads `socket` for `within`; fails on any event about `id`.
-/// Real clock: the relay and its remote run on real sockets in the core's runtime.
 fn expect_quiet(socket: &mut Socket, id: &str, within: Duration) {
     let stream = socket.get_mut();
     stream.set_read_timeout(Some(within)).unwrap();
@@ -467,12 +438,10 @@ fn a_remote_that_refuses_the_relay_takes_the_machine_offline() {
     });
 }
 
-// ---- this core's /api/events with each machine's cursor ----
 fn open(c: &TestCore, query: &str) -> Socket {
     try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap()
 }
 
-/// Reads until `done` says the last one read is it; all of them.
 fn read_until(socket: &mut Socket, done: impl Fn(&Value) -> bool) -> Vec<Value> {
     let mut events = Vec::new();
     loop {
@@ -489,7 +458,6 @@ fn is_resync_of(e: &Value, id: &str) -> bool {
     e["type"] == "machine.resync" && e["data"]["id"] == id
 }
 
-/// `m1` of `a` connected to `b` and relayed, read on a newer socket until `machine.resync`.
 fn relayed(a: &TestCore, b: &TestCore) -> Socket {
     let mut socket = open(a, "since=0&m=");
     connect_to(a, "m1", b);
@@ -527,7 +495,6 @@ fn a_newer_socket_gets_connected_then_resync_then_the_remotes_events() {
                 "session": null, "data": {"id": "m1"}})
     );
     assert!(about[0]["seq"].as_u64() < about[1]["seq"].as_u64());
-    // B's own, as B numbered it; B's `hello` was not passed on.
     assert_eq!(
         about[2],
         &json!({"machine": "m1", "seq": seq, "type": "session.text", "session": "S1",
@@ -572,7 +539,6 @@ fn each_machine_resumes_from_its_own_cursor() {
             "{e}"
         );
     }
-    // Nothing more: the next is this core's own new one.
     let mine = a.bus().publish("session.added", None, json!({}));
     let e = next(&mut socket);
     assert_eq!(
@@ -589,7 +555,6 @@ fn another_run_or_no_cursor_reads_the_machine_again() {
     drop(relayed(&a, &b));
     let a_run = a.bus().run().to_string();
     let theirs = b.bus().publish("session.text", Some("S1"), json!({}));
-    // Taken in before the sockets open, so none of them gets it as a new event.
     wait_relayed(&a, b.bus().run(), theirs);
     for m in [
         "m=m1:01JOTHERRUN:1",
@@ -607,7 +572,6 @@ fn another_run_or_no_cursor_reads_the_machine_again() {
                    "session": null, "data": {"id": "m1"}}),
             "{m}"
         );
-        // It took no number of this core's: the next one is the one after.
         let mine = a.bus().publish("session.added", None, json!({}));
         assert_eq!(mine, local_seq + 1);
         let e = next(&mut socket);
@@ -632,7 +596,6 @@ fn an_older_web_app_gets_this_cores_events_only() {
         json!({"run": a.bus().run(), "seq": hello["data"]["seq"], "machines": {"m1": b_run}})
     );
     let theirs = b.bus().publish("session.text", Some("S1"), json!({}));
-    // Taken in before this core's own event, so the socket would have had it by then.
     wait_relayed(&a, &b_run, theirs);
     let mine = a.bus().publish("session.added", None, json!({}));
     let events = read_until(&mut socket, |e| e["seq"] == mine && e["machine"] == "local");
@@ -640,15 +603,11 @@ fn an_older_web_app_gets_this_cores_events_only() {
         events.iter().all(|e| e["machine"] == "local"),
         "{events:#?}"
     );
-    // `machine.*` are this core's and do come.
     assert!(events.iter().any(|e| is_resync_of(e, "m1")), "{events:#?}");
 }
 
-// ---- a remote core that stops answering while its forward stays up ----
-
-/// A port that passes each connection on to another while open. While shut it accepts them and
-/// closes them at once, as an ssh forward does when nothing listens on the remote port; shutting
-/// it cuts the connections it passes on as well.
+/// While shut it accepts connections and closes them at once, as an ssh forward does when
+/// nothing listens on the remote port.
 struct Gate {
     port: u16,
     open: Arc<std::sync::atomic::AtomicBool>,
@@ -696,7 +655,6 @@ fn gate(c: &TestCore, to: u16) -> Gate {
     Gate { port, open, cut }
 }
 
-/// Machine `m1` of `a`, connected to `b` through `gate`.
 fn connect_through(a: &TestCore, gate: &Gate, b: &TestCore) {
     connect_route(
         a,
@@ -747,8 +705,6 @@ fn a_remote_core_back_within_a_few_seconds_keeps_the_machine_connected() {
     connect_through(&a, &gate, &b);
     let shut = Instant::now();
     gate.shut();
-    // Fixed waits on purpose: this checks that nothing happens, and the relay has no clock the
-    // test could move. Away for 3 s, as a restart is.
     std::thread::sleep(Duration::from_secs(3));
     gate.reopen();
     std::thread::sleep(

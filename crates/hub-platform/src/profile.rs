@@ -1,17 +1,4 @@
-//! Linux: the user's PATH for new login shells. `<data folder>/env` adds `<bin>` to PATH once,
-//! and one marked line at the end of the shell start files sources it:
-//!
-//! ```text
-//! . "<data folder>/env" # added by Alweice Hub
-//! ```
-//!
-//! `~/.profile` and `~/.bashrc` always get it (created when missing); `~/.bash_profile`,
-//! `~/.bash_login` and `~/.zshenv` only when they exist (bash reads only the first of
-//! `.bash_profile`, `.bash_login`, `.profile` that exists). Whether it was added is whether the
-//! whole line is there, so another data folder's line is another line. Removing deletes only
-//! lines equal to it, and the `env` file.
-//!
-//! Plain file work, so it is compiled (and tested) on every OS; only Linux uses it.
+//! bash reads only the first of `.bash_profile`, `.bash_login` and `.profile` that exists.
 
 use std::fs;
 use std::io;
@@ -19,12 +6,9 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const MARKER: &str = "# added by Alweice Hub";
 
-/// Start files that always get the line.
 const ALWAYS: [&str; 2] = [".profile", ".bashrc"];
-/// Start files that get it only when they exist.
 const IF_PRESENT: [&str; 3] = [".bash_profile", ".bash_login", ".zshenv"];
 
-/// `text` for inside double quotes in sh: `\`, `"`, `$` and `` ` `` escaped.
 fn in_double_quotes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -40,13 +24,11 @@ pub(crate) fn env_file(data_dir: &Path) -> PathBuf {
     data_dir.join("env")
 }
 
-/// What `env` holds: adds `bin` in front of PATH unless it is already in it.
 pub(crate) fn env_contents(bin: &Path) -> String {
     let bin = in_double_quotes(&bin.to_string_lossy());
     format!("case \":$PATH:\" in *\":{bin}:\"*) ;; *) export PATH=\"{bin}:$PATH\" ;; esac\n")
 }
 
-/// The marked line, without a line end.
 pub(crate) fn line(data_dir: &Path) -> String {
     format!(
         ". \"{}\" {MARKER}",
@@ -54,7 +36,6 @@ pub(crate) fn line(data_dir: &Path) -> String {
     )
 }
 
-/// The start files to look at: the two that always get the line, and the others that exist.
 fn start_files(home: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = ALWAYS.iter().map(|n| home.join(n)).collect();
     files.extend(
@@ -78,7 +59,6 @@ fn has_line(text: &str, wanted: &str) -> bool {
     text.lines().any(|l| l.trim_end_matches('\r') == wanted)
 }
 
-/// Writes `env` and adds the line where it is missing. `Ok(true)` when anything changed.
 pub(crate) fn add(bin: &Path, data_dir: &Path, home: &Path) -> io::Result<bool> {
     let mut changed = false;
     let env = env_file(data_dir);
@@ -105,7 +85,6 @@ pub(crate) fn add(bin: &Path, data_dir: &Path, home: &Path) -> io::Result<bool> 
     Ok(changed)
 }
 
-/// Deletes the lines equal to this folder's line from every start file, and `env`.
 pub(crate) fn remove(data_dir: &Path, home: &Path) -> io::Result<()> {
     let wanted = line(data_dir);
     for name in ALWAYS.iter().chain(IF_PRESENT.iter()) {
@@ -131,7 +110,6 @@ pub(crate) fn remove(data_dir: &Path, home: &Path) -> io::Result<()> {
     }
 }
 
-/// `env` is there for `bin` and `~/.profile` has the line.
 pub(crate) fn contains(bin: &Path, data_dir: &Path, home: &Path) -> bool {
     read_or_empty(&env_file(data_dir)).is_ok_and(|t| t == env_contents(bin))
         && read_or_empty(&home.join(".profile")).is_ok_and(|t| has_line(&t, &line(data_dir)))

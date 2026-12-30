@@ -1,8 +1,3 @@
-//! `cargo xtask web-tarball --version <v> --out <file>`: `alweice-web.tar.gz` from the web app
-//! already built in `web/dist` (the workflow runs `npm ci` and `npm run build` first), plus a
-//! `version.txt` holding `<v>`. The archive's root is the web app itself (`index.html`,
-//! `assets/`, `version.txt`), with no folder around it.
-
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,7 +10,6 @@ use crate::{repo_root, version};
 
 pub const VERSION_FILE: &str = "version.txt";
 
-/// Every file under `dir`, as `/`-separated paths relative to `dir`, sorted.
 fn files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -40,7 +34,6 @@ fn files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> io::Resu
     Ok(())
 }
 
-/// A header with fixed owner, mode and time, so the same input gives the same archive.
 fn header(size: u64) -> Header {
     let mut h = Header::new_gnu();
     h.set_entry_type(EntryType::Regular);
@@ -52,7 +45,6 @@ fn header(size: u64) -> Header {
     h
 }
 
-/// Packs `dist` and a `version.txt` into the gzipped tar `out`.
 pub fn web_tarball(dist: &Path, version: &str, out: &Path) -> Result<(), String> {
     version::check_arg(version)?;
     if !dist.join("index.html").is_file() {
@@ -166,7 +158,6 @@ mod tests {
         );
     }
 
-    /// What `web install` will do with it: `hub_client::release::extract_web` takes it.
     #[test]
     fn hub_client_unpacks_it() {
         let dist = fake_dist();

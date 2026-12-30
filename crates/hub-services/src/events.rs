@@ -1,19 +1,14 @@
-//! Reading the one answer waited for out of an event stream (SSE).
-
 use std::io::{self, BufRead, BufReader, Read};
 
 use crate::mcp::is_answer;
 
 pub(crate) enum Found {
     Answer(Vec<u8>),
-    /// One event has more than the limit.
     TooLarge,
-    /// The stream ended without it.
     End,
 }
 
-/// Reads until the answer to request `id` is there, not until the service closes the stream, which
-/// it may never do. No event may have more than `limit` bytes.
+/// The service may never close the stream.
 pub(crate) fn answer_in(stream: impl Read, id: u64, limit: usize) -> io::Result<Found> {
     let mut stream = BufReader::new(stream);
     let mut data = Vec::new();

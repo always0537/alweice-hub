@@ -1,6 +1,3 @@
-//! What the user lets the agents do: a setting for each tool, where a whole service is off, and what
-//! they allowed for a whole session. Every call is decided here, by how things are at that moment.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -23,37 +20,27 @@ const TURNED_OFF: &str = "The user turned this tool off in Alweice Hub.";
 const NOT_KEPT: &str =
     "Nothing was done: Alweice Hub could not save that the user allowed this. Try again.";
 
-/// What becomes of a call of a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Setting {
-    /// No agent gets it.
     Off,
-    /// The user is asked each time.
     Ask,
     Allow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Allowed {
-    /// The id of the machine the session runs on; `local` is this one.
     pub(crate) machine: String,
     pub(crate) session: String,
-    /// The tool's name at the service.
     pub(crate) tool: String,
 }
 
-/// What is known of a service, the same as in the database: whoever changes it holds the database
-/// and writes there first.
 #[derive(Default)]
 pub(crate) struct Known {
     pub(crate) sign_in: Option<SignIn>,
     pub(crate) app_client_id: Option<String>,
-    /// By the tool's name at the service, also for tools it does not have now; the others are
-    /// allowed.
     pub(crate) settings: HashMap<String, Setting>,
     pub(crate) allowed: HashSet<Allowed>,
-    /// By the id of the machine; only those with any.
     pub(crate) switches: BTreeMap<String, ServiceSwitches>,
 }
 
@@ -67,7 +54,6 @@ impl Known {
         self.settings.get(tool).copied().unwrap_or(Setting::Allow)
     }
 
-    /// Whether the service is on for an agent at `place` on `machine`.
     fn is_on(&self, machine: &str, place: &Place) -> bool {
         let switches = self.switches.get(machine);
         switches.is_none_or(|switches| switches.is_on(place))
@@ -79,7 +65,6 @@ impl Known {
     }
 }
 
-/// One change of where a service is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Switch {
     Agent {
@@ -89,7 +74,6 @@ pub(crate) enum Switch {
     Project {
         project: String,
         kind: String,
-        /// `None` is as it is for each agent.
         on: Option<bool>,
     },
 }
@@ -122,11 +106,9 @@ pub enum NotSet {
     NoService,
     NoTool(String),
     Connected,
-    /// Why the database did not do what it was asked; only for the log.
     Database(String),
 }
 
-/// The tools of the service of `slot` that are not turned off, wherever the agent is.
 fn usable(slot: &Slot, known: &Known) -> Vec<ToolDef> {
     named(slot.service.agent_prefix(), known.list())
         .into_iter()
@@ -136,24 +118,17 @@ fn usable(slot: &Slot, known: &Known) -> Vec<ToolDef> {
         .collect()
 }
 
-/// What comes of a call as things are now.
 enum Verdict {
     Go {
         slot: Arc<Slot>,
-        /// The tool's name at the service.
         tool: String,
-        /// The [`SignIn::number`] it was decided with.
         sign_in: u64,
     },
     Ask,
-    /// With what the agent is told.
     Refused(String),
 }
 
 impl Services {
-    /// The tools an agent that starts now at `place` on `machine` gets, those of a sign-in that no
-    /// longer works too: once the user signed in again they work without another start. Has the lists
-    /// read again for the next start.
     pub fn tools(&self, machine: &str, place: &Place) -> Vec<ToolDef> {
         self.refresh();
         let tools = |slot: &Arc<Slot>| {
@@ -167,9 +142,6 @@ impl Services {
         self.0.slots.iter().flat_map(tools).collect()
     }
 
-    /// The tools for a session that starts on `machine`, another one than this: that machine knows
-    /// where the agent is, so it gets the switches along with them. One entry for each service
-    /// somebody signed in to. Has the lists read again as [`Services::tools`] does.
     pub fn given(&self, machine: &str) -> Vec<GivenService> {
         self.refresh();
         let given = |slot: &Arc<Slot>| {
@@ -183,8 +155,6 @@ impl Services {
         self.0.slots.iter().filter_map(given).collect()
     }
 
-    /// Whether any service is on or off for a project on `machine`: without one, the project of an
-    /// agent that starts there changes nothing.
     pub fn has_project_switches(&self, machine: &str) -> bool {
         self.0.slots.iter().any(|slot| {
             let known = lock(&slot.known);
@@ -193,8 +163,6 @@ impl Services {
         })
     }
 
-    /// Does one call for an agent in `session` at `place` on `machine`, which knows the tool as
-    /// `tool`, or says that the user has to be asked first.
     pub async fn call_as(
         &self,
         machine: &str,
@@ -222,7 +190,6 @@ impl Services {
                 self.internal(e);
                 return Called::Done(ToolOutcome::Err(NOT_KEPT.to_string()));
             }
-            // The user may have turned it off meanwhile. What they said counts only if it was kept.
             verdict = judge(false);
         }
         let (slot, tool) = match verdict {
@@ -237,7 +204,6 @@ impl Services {
         })
     }
 
-    /// What [`Services::call_as`] would do without an approval. Asks no service.
     pub fn decide(&self, machine: &str, session: &str, place: &Place, tool: &str) -> Decision {
         match self.judge(machine, session, place, tool, false) {
             Verdict::Go { .. } => Decision::Go,
@@ -246,8 +212,6 @@ impl Services {
         }
     }
 
-    /// Goes up by one when a setting, a switch, a sign-in or what is allowed for a session
-    /// changes.
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.0.changes.subscribe()
     }
@@ -256,9 +220,6 @@ impl Services {
         self.0.changes.send_modify(|changes| *changes += 1);
     }
 
-    /// The sign-in comes before the setting: a user asked about a call that cannot be made would be
-    /// asked again after signing in. Neither an approval nor what a tool is set to turns on a service
-    /// that is off.
     fn judge(
         &self,
         machine: &str,
@@ -311,8 +272,6 @@ impl Services {
         }
     }
 
-    /// Keeps what the user allowed, unless the service is no longer signed in to as it was then
-    /// (`sign_in`): it was for that account.
     async fn allow(&self, slot: &Arc<Slot>, sign_in: u64, allowed: Allowed) -> Result<(), String> {
         let (services, slot) = (self.clone(), slot.clone());
         let kept = self.0.db.call(move |c| {
@@ -331,8 +290,6 @@ impl Services {
         kept.await
     }
 
-    /// Changes the settings of some tools of `service`, by their names there: all or none. What was
-    /// allowed for a session of a tool that gets another setting is over.
     pub async fn set_tools(
         &self,
         service: &str,
@@ -370,8 +327,6 @@ impl Services {
         done.await.unwrap_or_else(|e| Err(NotSet::Database(e)))
     }
 
-    /// Turns `service` on or off for an agent or a project on `machine`. What was allowed for a
-    /// session stays.
     pub(crate) async fn set_switch(
         &self,
         service: &str,
@@ -404,7 +359,6 @@ impl Services {
         done.await.map_err(NotSet::Database)
     }
 
-    /// Tells the browsers to read the services again.
     pub(crate) fn tell(&self) {
         if let Some(bus) = self.0.bus.upgrade() {
             bus.publish("services.changed", None, json!({}));

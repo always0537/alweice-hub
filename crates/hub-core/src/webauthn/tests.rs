@@ -7,15 +7,13 @@ use serde_json::{Value, json};
 
 use super::*;
 
-/// A 2048-bit RSA key made for these tests only (`openssl genpkey`, converted to PKCS#8); it
-/// signs nothing else.
+/// Made for these tests only; it signs nothing else.
 const TEST_ONLY_RSA_KEY: &[u8] = include_bytes!("fixtures/test_only_rsa_2048.pk8");
 
 const RP_ID: &str = "localhost";
 const ORIGIN: &str = "http://localhost:7801";
 const CHALLENGE: &[u8] = &[7; 32];
 
-/// A software authenticator.
 enum Signer {
     Es(EcdsaKeyPair),
     Rs(RsaKeyPair),
@@ -42,7 +40,6 @@ impl Signer {
         }
     }
 
-    /// Its COSE key.
     fn cose(&self) -> Vec<u8> {
         match self {
             Signer::Es(k) => {
@@ -79,7 +76,6 @@ impl Signer {
         }
     }
 
-    /// The signature of an assertion.
     fn sign_assertion(&self, auth_data: &[u8], client_data: &[u8]) -> Vec<u8> {
         let mut message = auth_data.to_vec();
         message.extend_from_slice(digest(&SHA256, client_data).as_ref());
@@ -108,7 +104,6 @@ fn client_data(kind: &str, challenge: &[u8], origin: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// `authData`; with `credential` (id, COSE key) the attested credential data is added.
 fn auth_data(rp_id: &str, flags: u8, count: u32, credential: Option<(&[u8], &[u8])>) -> Vec<u8> {
     let mut out = digest(&SHA256, rp_id.as_bytes()).as_ref().to_vec();
     out.push(flags);
@@ -136,7 +131,6 @@ fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
 const CREDENTIAL_ID: &[u8] = &[9; 20];
 const GOOD: u8 = UP | UV;
 
-/// A registration by `signer` with these parts changed from a good one.
 struct Registration<'a> {
     kind: &'a str,
     challenge: &'a [u8],
@@ -302,9 +296,7 @@ fn registration_rejects_malformed_bytes() {
     let check = |cd: &[u8], att: &[u8]| verify_registration(cd, att, CHALLENGE, ORIGIN, RP_ID);
     assert_eq!(check(&cd, b"not cbor"), Err(PasskeyError::Invalid));
     assert_eq!(check(b"not json", &[0xa0]), Err(PasskeyError::Invalid));
-    // A map without authData.
     assert_eq!(check(&cd, &[0xa0]), Err(PasskeyError::Invalid));
-    // authData cut short, in the head and in the credential.
     let key = Signer::es256().cose();
     let full = auth_data(RP_ID, GOOD | AT, 0, Some((CREDENTIAL_ID, &key)));
     for len in [10, 40, 60, full.len() - 1] {
@@ -321,21 +313,18 @@ fn registration_rejects_other_algorithms() {
     let signer = Signer::es256();
     let point = vec![1; 32];
     let keys = [
-        // EdDSA.
         cose(&[
             (1, Cbor::from(1)),
             (3, Cbor::from(-8)),
             (-1, Cbor::from(6)),
             (-2, Cbor::Bytes(point.clone())),
         ]),
-        // ES256 with an RSA key type.
         cose(&[
             (1, Cbor::from(3)),
             (3, Cbor::from(ES256)),
             (-1, Cbor::Bytes(point.clone())),
             (-2, Cbor::Bytes(vec![1, 0, 1])),
         ]),
-        // ES256 on another curve (P-384).
         cose(&[
             (1, Cbor::from(2)),
             (3, Cbor::from(ES256)),
@@ -343,7 +332,6 @@ fn registration_rejects_other_algorithms() {
             (-2, Cbor::Bytes(point.clone())),
             (-3, Cbor::Bytes(point.clone())),
         ]),
-        // RS256 with an EC2 key type.
         cose(&[
             (1, Cbor::from(2)),
             (3, Cbor::from(RS256)),
@@ -351,7 +339,6 @@ fn registration_rejects_other_algorithms() {
             (-2, Cbor::Bytes(point.clone())),
             (-3, Cbor::Bytes(point.clone())),
         ]),
-        // RS256 with a 1024-bit modulus.
         cose(&[
             (1, Cbor::from(3)),
             (3, Cbor::from(RS256)),
@@ -368,7 +355,6 @@ fn registration_rejects_other_algorithms() {
     }
 }
 
-/// An assertion by `signer` with these parts changed from a good one.
 struct Assertion<'a> {
     kind: &'a str,
     challenge: &'a [u8],
@@ -394,7 +380,6 @@ impl Default for Assertion<'_> {
 }
 
 impl Assertion<'_> {
-    /// The client data, authenticator data and signature.
     fn make(&self, signer: &Signer) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let cd = client_data(self.kind, self.challenge, self.origin);
         let ad = auth_data(self.rp_id, self.flags, self.count, None);
@@ -496,7 +481,6 @@ fn assertion_rejects_bad_signatures() {
     for signer in [Signer::es256(), Signer::rs256()] {
         let good = Assertion::default();
         let (cd, ad, sig) = good.make(&signer);
-        // One byte changed in the signature.
         let mut changed = sig.clone();
         let last = changed.len() - 1;
         changed[last] ^= 1;
@@ -504,20 +488,17 @@ fn assertion_rejects_bad_signatures() {
             check_assertion(&signer, &cd, &ad, &changed, 5),
             Err(PasskeyError::Invalid)
         );
-        // Signed over other data: another count.
         let other = auth_data(RP_ID, GOOD, 7, None);
         let signed_other = signer.sign_assertion(&other, &cd);
         assert_eq!(
             check_assertion(&signer, &cd, &ad, &signed_other, 5),
             Err(PasskeyError::Invalid)
         );
-        // Signed by another key.
         let stranger = Signer::es256();
         assert_eq!(
             check_assertion(&signer, &cd, &ad, &stranger.sign_assertion(&ad, &cd), 5),
             Err(PasskeyError::Invalid)
         );
-        // The key stored with another algorithm.
         let wrong_alg = if signer.alg() == ES256 { RS256 } else { ES256 };
         let got = verify_assertion(
             &cd,
@@ -531,7 +512,6 @@ fn assertion_rejects_bad_signatures() {
             5,
         );
         assert_eq!(got, Err(PasskeyError::Invalid));
-        // The good one still passes.
         assert_eq!(check_assertion(&signer, &cd, &ad, &sig, 5), Ok(6));
     }
 }
@@ -568,7 +548,6 @@ fn base64url_tolerates_padding() {
     assert_eq!(base64url("AQ+/"), None);
 }
 
-/// A sample of a real authenticator, from a WebAuthn library's tests (see `fixtures/README.md`).
 struct Sample(Value);
 
 impl Sample {
@@ -647,7 +626,6 @@ fn registers_real_authenticators() {
         assert_eq!(got.id, sample.bytes(&["credential", "rawId"]), "{name}");
         assert_eq!(got.alg, sample.expect("alg"), "{name}");
         assert_eq!(i64::from(got.count), sample.expect("count"), "{name}");
-        // A sample of the same credential is checked with the key the registration gives.
         let pair = ASSERTIONS
             .iter()
             .map(|(_, a)| Sample::read(a))
@@ -671,8 +649,6 @@ fn asserts_real_authenticators() {
 fn real_samples_without_user_verification_are_refused() {
     let mut registration = Sample::read(include_str!("fixtures/yubikey5-registration.json"));
     assert_eq!(registration.register(), Err(PasskeyError::Invalid));
-    // Refused for UV alone: with the flag set (a registration carries no signature checked
-    // here) it passes.
     let path = ["credential", "response", "attestationObject"];
     let Cbor::Map(mut entries) = ciborium::from_reader(&registration.bytes(&path)[..]).unwrap()
     else {

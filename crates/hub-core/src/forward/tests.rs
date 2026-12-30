@@ -89,7 +89,6 @@ fn this_cores_own_routes_are_not_forwarded() {
 
 #[test]
 fn sign_in_paths() {
-    // Decoded, as sent: either being one is enough.
     for (rest, raw) in [
         ("agents/sign-ins", "agents/sign-ins"),
         ("agents/x/sign-in", "agents/x/sign-in"),
@@ -98,7 +97,6 @@ fn sign_in_paths() {
         ("quotas/x/allow-extra", "quotas/x/allow%2Dextra"),
         ("agents/x/sign-in", "agents/x/sign%2Din"),
         ("agents/sign-ins", "%61gents/sign-ins"),
-        // One segment as sent, two once decoded.
         ("agents/x/y/sign-in", "agents/x%2Fy/sign-in"),
         ("files/list", "f%69les/list"),
     ] {
@@ -121,14 +119,12 @@ fn sign_in_paths() {
 
 #[test]
 fn prompt_paths() {
-    // Decoded, as sent: either being one is enough.
     for (rest, raw) in [
         ("agents/prompts", "agents/prompts"),
         ("agents/x/prompt", "agents/x/prompt"),
         ("agents/prompts", "agents/%70rompts"),
         ("agents/x/prompt", "%61gents/x/prompt"),
         ("agents/x/prompt", "agents/x%2Fprompt"),
-        // One segment as sent, two once decoded.
         ("agents/x/y/prompt", "agents/x%2Fy/prompt"),
     ] {
         assert!(is_browser_only(rest) || is_browser_only(raw), "{raw}");
@@ -141,7 +137,6 @@ fn prompt_paths() {
 
 #[test]
 fn variable_paths() {
-    // Decoded, as sent: either being one is enough.
     for (rest, raw) in [
         ("variables", "variables"),
         ("variables/value", "variables/value"),
@@ -160,7 +155,6 @@ fn variable_paths() {
 
 #[test]
 fn plugin_paths() {
-    // Decoded, as sent: either being one is enough.
     for (rest, raw) in [
         ("plugins", "plugins"),
         ("plugins/jobs", "plugins/jobs"),
@@ -178,7 +172,6 @@ fn plugin_paths() {
         ),
         ("plugins", "%70lugins"),
         ("plugins/jobs", "plugins%2Fjobs"),
-        // Something else once decoded.
         ("plugins\u{0}/jobs", "plugins/jobs"),
     ] {
         assert!(is_browser_only(rest) || is_browser_only(raw), "{raw}");

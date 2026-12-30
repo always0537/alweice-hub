@@ -1,8 +1,4 @@
-//! `/api/variables`: the list of the variables without their values, one value at a time,
-//! setting them, and deleting one.
-//!
-//! Only for a browser ([`hub_base::auth::allow_browser`]). A name can have a `/` in it, so it is
-//! always in the body.
+//! A variable's name can have a `/` in it, so it is always in the body.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -45,8 +41,6 @@ pub(crate) fn routes() -> Router<SessionsState> {
         ))
 }
 
-/// What a request names: with `null` for the agent the shared value, or the whole variable when it
-/// is to be deleted; else the agent's own value.
 struct Which {
     name: String,
     agent: Option<String>,
@@ -62,7 +56,6 @@ impl Which {
     }
 }
 
-/// `GET /api/variables`: the [`Listing`].
 async fn list(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -77,9 +70,6 @@ async fn list(
     }
 }
 
-/// `POST /api/variables/value` with `{"name": "...", "agent": "<id>" | null}`: `{"value": "..."}`,
-/// the shared value for `null`. An agent without a value of its own has none here, whatever it
-/// gets from the shared one.
 async fn value(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -106,7 +96,6 @@ async fn value(
     }
 }
 
-/// The values a `PUT` sets, in its order.
 fn parse_set(body: Result<Bytes, BytesRejection>) -> Result<Vec<NewValue>, ApiError> {
     let Some(Value::Array(set)) = object(body)?.remove("set") else {
         return Err(ApiError::bad_request("\"set\" must be a list."));
@@ -126,7 +115,6 @@ fn parse_set(body: Result<Bytes, BytesRejection>) -> Result<Vec<NewValue>, ApiEr
     Ok(set)
 }
 
-/// Whether the environment of a program takes it, on every system.
 pub(super) fn check(new: &NewValue) -> Result<(), ApiError> {
     let bad = |code, message| Err(ApiError::new(StatusCode::BAD_REQUEST, code, message));
     let NewValue { name, value, .. } = new;
@@ -142,9 +130,6 @@ pub(super) fn check(new: &NewValue) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `PUT /api/variables` with `{"set": [{"name": "...", "agent": "<id>" | null, "value": "..."}]}`:
-/// sets all of them or, when one is refused, none, and answers as [`list`]. A settings file that
-/// could not be changed is told there and fails nothing.
 async fn set(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -159,8 +144,8 @@ async fn set(
     if new.is_empty() {
         return list(State(state), auth, headers).await;
     }
-    // A task of its own: when the browser goes away this handler is dropped, and the files must
-    // still get what the database has.
+    // A task of its own: this handler is dropped when the browser goes away, while the writing
+    // must go on.
     let state_there = state.clone();
     match tokio::spawn(async move { set_in_turn(&state_there, new).await }).await {
         Ok(Ok(listing)) => Json(listing).into_response(),
@@ -176,7 +161,6 @@ async fn set_in_turn(state: &SessionsState, new: Vec<NewValue>) -> Result<Listin
     state
         .with_db(SAVING, move |c| db::set(c, &kinds, &new))
         .await?;
-    // Saved either way: the web app is told also when the files could not be looked at.
     let synced = turn.sync().await;
     let listing = turn.tell(true).await;
     synced.and(listing).map_err(internal)
@@ -184,14 +168,11 @@ async fn set_in_turn(state: &SessionsState, new: Vec<NewValue>) -> Result<Listin
 
 #[derive(Serialize)]
 struct Removed {
-    /// The agents whose settings file still has it. When there is one, nothing was deleted.
     failed: Vec<Failed>,
     #[serde(flatten)]
     listing: Listing,
 }
 
-/// `POST /api/variables/remove` with `{"name": "...", "agent": "<id>" | null}`: deletes the whole
-/// variable, or an agent's own value of it; `{"failed": [...]}` and what [`list`] gives.
 async fn remove(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -203,7 +184,6 @@ async fn remove(
         Ok(which) => which,
         Err(e) => return e.into_response(),
     };
-    // A task of its own, as in `set`: half of the files without it must not be left so.
     let state_there = state.clone();
     match tokio::spawn(async move { remove_in_turn(&state_there, which).await }).await {
         Ok(Ok(removed)) => Json(removed).into_response(),

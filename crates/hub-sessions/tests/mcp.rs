@@ -1,5 +1,3 @@
-//! `POST /mcp`, the agents' MCP endpoint: the key, the protocol, and the request checks.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -55,18 +53,15 @@ fn mcp_refuses_requests_without_a_live_key() {
         Some(ping),
     );
     assert_not_started(&r, "Basic");
-    // The key is checked before the body is read.
     assert_not_started(
         &post(&core, &"0".repeat(64), "{not json"),
         "a wrong key, a body that is not JSON",
     );
     assert_eq!(post(&core, &ticket.key, ping).status, 200);
 
-    // A new launch of the same conversation replaces the key.
     let newer = common::launch(&core, "S1", &core.data_dir());
     assert_not_started(&post(&core, &ticket.key, ping), "a replaced key");
     assert_eq!(post(&core, &newer.key, ping).status, 200);
-    // Dropping the older ticket leaves the newer key working.
     let replaced = ticket.key.clone();
     drop(ticket);
     assert_eq!(post(&core, &newer.key, ping).status, 200);
@@ -182,7 +177,6 @@ fn mcp_refuses_bad_bodies() {
 #[test]
 fn mcp_key_is_not_an_api_token() {
     let core = common::start();
-    // Without a password a wrong Bearer gets 403 NO_PASSWORD instead.
     core.set_password("pw");
     let ticket = common::launch(&core, "S1", &core.data_dir());
     let auth = format!("Bearer {}", ticket.key);

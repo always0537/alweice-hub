@@ -1,12 +1,3 @@
-//! Two checks of what `crates/workspace-hack` does to the build:
-//!
-//! - `check-hakari`: the workspace-hack is what cargo-hakari would write now, and every member
-//!   depends on it. An old one lets a build of some crates resolve other third-party features than
-//!   the whole workspace, and so miss the cache `cargo xtask warm` fills.
-//! - `check-release-features`: hakari also collects the features only tests need, and through the
-//!   workspace-hack they reach the release build. Its third-party features must be the ones in
-//!   `xtask/release-features.txt`, and no workspace crate in it may have a feature for tests.
-
 use std::collections::BTreeSet;
 
 use crate::changes::Workspace;
@@ -19,18 +10,14 @@ pub const HAKARI_VERSION: &str = "0.9.39";
 
 const RELEASE_FEATURES: &str = "xtask/release-features.txt";
 
-/// Features of workspace crates that only tests may turn on.
 pub(crate) const TEST_ONLY: &[&str] = &["fake", "test-hooks", "testing"];
 
 #[derive(Debug, PartialEq)]
 enum Installed {
     Yes,
-    /// The line to print.
     Skip(String),
 }
 
-/// `output` is what `cargo hakari --version` prints, `None` when it cannot run; the error is the
-/// line to print.
 fn check_installed(output: Option<&str>, ci: bool) -> Result<Installed, String> {
     let install =
         format!("install it with: cargo install cargo-hakari --locked --version {HAKARI_VERSION}");
@@ -65,7 +52,6 @@ fn installed_version_output() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `cargo xtask check-hakari`; `ci` is whether this runs on CI.
 pub fn run(ci: bool) -> bool {
     match check_installed(installed_version_output().as_deref(), ci) {
         Ok(Installed::Yes) => {}
@@ -93,11 +79,9 @@ pub fn run(ci: bool) -> bool {
     true
 }
 
-/// `(package, feature)`
 type Features = BTreeSet<(String, String)>;
 
-/// The features in the output of the `cargo tree` in [`release_tree`], where a line is
-/// `<package> v<version> [(<source or proc-macro>)] [<feature>,...]`.
+/// A line is `<package> v<version> [(<source or proc-macro>)] [<feature>,...]`.
 fn tree_features(tree: &str) -> Features {
     let mut found = Features::new();
     for line in tree.lines() {
@@ -116,7 +100,6 @@ fn tree_features(tree: &str) -> Features {
     found
 }
 
-/// The lines of `release-features.txt`: `<package> <feature>`, with a reason after `#`.
 fn listed_features(list: &str) -> Result<Features, String> {
     list.lines()
         .map(|line| line.split('#').next().unwrap_or("").trim())
@@ -132,8 +115,6 @@ fn listed_features(list: &str) -> Result<Features, String> {
         .collect()
 }
 
-/// The problems of the release tree `tree`, given the text of `release-features.txt` and the
-/// names of the workspace's packages.
 fn release_problems(tree: &str, list: &str, members: &BTreeSet<&str>) -> Vec<String> {
     let listed = match listed_features(list) {
         Ok(listed) => listed,
@@ -162,8 +143,7 @@ fn release_problems(tree: &str, list: &str, members: &BTreeSet<&str>) -> Vec<Str
     problems
 }
 
-/// Every crate of the release build of `alweice-hub`, for any target, so that the list is the
-/// same on every OS. Without `-e normal,build` the features of dev-dependencies would count too.
+/// Without `-e normal,build` the features of dev-dependencies would count too.
 fn release_tree() -> Result<String, String> {
     crate::changes::output_of(
         "cargo tree",
@@ -187,7 +167,6 @@ fn read_release_problems() -> Result<Vec<String>, String> {
     ))
 }
 
-/// `cargo xtask check-release-features`
 pub fn run_release_features() -> bool {
     let problems = read_release_problems().unwrap_or_else(|e| vec![e]);
     for problem in &problems {

@@ -1,7 +1,3 @@
-//! Each session's `folder`: what git says about its working folder, kept up to date while git
-//! changes outside the Hub, and kept across a restart. Real git runs in folders the tests make;
-//! every agent runs on the script driver (`Hooks::session_script`).
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -13,13 +9,11 @@ use common::TestCore;
 use common::live::*;
 use serde_json::{Value, json};
 
-/// The machine's git (CI has one).
 fn git() -> PathBuf {
     hub_platform::find_executable("git", std::env::var_os("PATH").as_deref())
         .unwrap_or_else(|| panic!("git is not on PATH"))
 }
 
-/// Runs git with `args`; fails the test when git fails.
 fn sh(args: &[&str]) {
     let out = std::process::Command::new(git())
         .args(args)
@@ -40,7 +34,6 @@ fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-/// A repo with one commit at `dir`.
 fn repo(dir: &Path) {
     sh(&["init", "-q", "-b", "main", s(dir)]);
     sh(&[
@@ -74,8 +67,6 @@ fn worktree(main: &Path, path: &Path, branch: &str) {
     ]);
 }
 
-/// A core looking at the folders every 100 ms, whose sessions each get an agent session id of
-/// their own; with an agent.
 fn polling() -> (TestCore, String) {
     let c = core_with(|c| c.hooks_mut().folders_poll = Some(Duration::from_millis(100)));
     write_script(&c, live(json!({"agentSessionId": null}), json!({})));
@@ -83,14 +74,12 @@ fn polling() -> (TestCore, String) {
     (c, agent)
 }
 
-/// A folder for the test's repos.
 fn place(c: &TestCore) -> PathBuf {
     let dir = c.dir.path().join("repos");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-/// Starts a session in `cwd`; returns its id.
 fn start_in(c: &TestCore, agent: &str, cwd: &Path) -> String {
     let r = send(
         c,
@@ -110,7 +99,6 @@ fn folder(c: &TestCore, id: &str) -> Value {
         .clone()
 }
 
-/// Asks `check` every 50 ms until it holds; fails the test after 5 seconds, with the last list.
 fn wait_for(c: &TestCore, what: &str, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !check() {
@@ -282,7 +270,6 @@ fn restart_keeps_the_last_known() {
         folder(&c, &main)["kind"] == "main" && folder(&c, &linked)["kind"] == "worktree"
     });
 
-    // No git: the last known stays, with the reason.
     c.hooks_mut().git = Some(PathBuf::new());
     c.restart();
     wait_for(&c, "git not found", || {
@@ -296,7 +283,6 @@ fn restart_keeps_the_last_known() {
     assert_eq!(f["repo"]["name"], "r");
     assert_eq!(folder(&c, &main)["kind"], "main");
 
-    // Gone before a restart: known as it was, and missing, from the first list.
     std::fs::remove_dir_all(&wt).unwrap();
     wait_for(&c, "missing", || folder(&c, &linked)["missing"] == true);
     c.restart();
@@ -305,8 +291,6 @@ fn restart_keeps_the_last_known() {
     assert_eq!(f["missing"], true);
 }
 
-/// A `folders` row no session uses (its session went while the core was not looking) goes at
-/// the next start; a new session in that folder then gets its folder within 5 seconds.
 #[test]
 fn left_rows_go_at_the_start() {
     let (mut c, agent) = polling();
@@ -326,7 +310,6 @@ fn left_rows_go_at_the_start() {
     };
     wait_for(&c, "the row", || rows(&c) == 1);
 
-    // The session leaves the list behind the core's back: its folder's row is left.
     c.db()
         .execute("DELETE FROM sessions WHERE id = ?1", [&first])
         .unwrap();

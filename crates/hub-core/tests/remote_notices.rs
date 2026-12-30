@@ -1,14 +1,3 @@
-//! Notices of sessions on a remote machine, pushed by the Hub that has the session and by no
-//! other (DESIGN-34 C2, PRD-57): the relay takes the remote's `session.notice`s, and this core
-//! pushes the new ones of its own sessions with the machine. The relay also says how many
-//! browsers look here. The remote is another core in this process (`connect_to`), whose relay is
-//! waited for on its side before anything happens there; only the test of a remote that restarts
-//! (on the same port) uses the container, over real SSH.
-//!
-//! "No push" is shown with a separator: after what must give nothing, a new session that ends
-//! well, whose push is the next one the service gets. What only shows as nothing happening for a
-//! while (the relay not closed, no idle quota read) is watched with a fixed wait.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -34,24 +23,18 @@ use hub_core::machines::MachineState;
 use hub_core::push_testing::TestBrowser;
 use serde_json::{Value, json};
 
-/// `a`'s machine `m1` connected to `b`, and the relay open on `b`'s side: until it is, `a` gets
-/// none of `b`'s notices.
 fn relayed(a: &TestCore, b: &TestCore) {
     let before = b.relays();
     connect_to(a, "m1", b);
     wait_until("the relay on the remote", || b.relays() == before + 1);
 }
 
-/// A write to session `id` on `hub`'s machine `m1`, as `hub` passes it on.
 fn ask(hub: &TestCore, id: &str, what: &str, body: &str, status: u16) {
     let path = format!("/api/machines/m1/api/sessions/{id}/{what}");
     let r = with_token(hub, "POST", &path, Some(body));
     assert_eq!(r.status, status, "{}", r.body);
 }
 
-/// Starts a session on `machine` of `hub` and sends it `text`; its id. Started empty: a turn
-/// started with the session may give its notice before `hub` got the answer that makes the
-/// session its own.
 fn start_on(hub: &TestCore, machine: &str, agent: &str, cwd: &str, text: &str) -> String {
     let sessions = format!("/api/machines/{machine}/api/sessions");
     let body = live::create_body(agent, cwd, "");
@@ -69,18 +52,15 @@ fn start_on(hub: &TestCore, machine: &str, agent: &str, cwd: &str, text: &str) -
     id
 }
 
-/// A session of `hub`'s on `b`, its machine `m1`, whose turns make `steps`; its id.
 fn session_from(hub: &TestCore, b: &TestCore, agent: &str, steps: Value) -> String {
     write_script(b, new_ids(steps));
     start_on(hub, "m1", agent, &live::work_text(b), "Fix login bug")
 }
 
-/// [`session_from`] whose turn ends well.
 fn done_session_from(hub: &TestCore, b: &TestCore, agent: &str) -> String {
     session_from(hub, b, agent, json!([live::turn_done()]))
 }
 
-/// The name `a` has for machine `id` now.
 fn name_of(a: &TestCore, id: &str) -> String {
     a.machines()
         .list()
@@ -90,13 +70,10 @@ fn name_of(a: &TestCore, id: &str) -> String {
         .name
 }
 
-/// A title as a notice gives it: `""` for none.
 fn as_notice_title(title: Value) -> Value {
     if title.is_null() { json!("") } else { title }
 }
 
-/// Checks that `got` is the push of `kind` about session `id` of machine `machine` named
-/// `name`, titled `title`, with its `Topic`.
 fn assert_remote_push(
     got: &Got,
     browser: &TestBrowser,
@@ -112,7 +89,6 @@ fn assert_remote_push(
     assert_eq!(got.header("Topic"), Some(expected.as_str()));
 }
 
-/// The `session` of what `got` says.
 fn session_of(got: &Got, browser: &TestBrowser) -> Value {
     got.payload(browser)["session"].clone()
 }
@@ -148,7 +124,6 @@ fn only_the_hub_that_started_a_session_pushes_its_notices() {
     relayed(&a, &b);
     relayed(&d, &b);
 
-    // Each one's first push is its own session's, though all three got every notice before it.
     let x = session_from(&a, &b, &agent, json!([request("r1")]));
     assert_eq!(session_of(&at_a.next(), &a_browser), x);
     let y = page_session(&b, &b_cookie, &agent, json!([request("r1")]));
@@ -156,7 +131,6 @@ fn only_the_hub_that_started_a_session_pushes_its_notices() {
     let z = done_session_from(&d, &b, &agent);
     assert_eq!(session_of(&at_d.next(), &d_browser), z);
 
-    // Nor did Y and Z reach A.
     let separator = done_session_from(&a, &b, &agent);
     assert_eq!(session_of(&at_a.next(), &a_browser), separator);
 }
@@ -199,7 +173,6 @@ fn the_remote_does_not_push_for_a_hub_that_is_gone() {
     let mut events = cli(&b);
     relayed(&a, &b);
 
-    // Long enough for the machine to be removed before the request.
     let x = session_from(&a, &b, &agent, json!([live::delay(5_000), request("r1")]));
     let r = as_browser(&a, &cookie, "DELETE", "/api/machines/m1", None);
     assert_eq!(r.status, 204, "{}", r.body);
@@ -242,7 +215,6 @@ fn what_the_remote_does_not_notify_is_not_pushed() {
     let mut events = cli(&b);
     relayed(&a, &b);
 
-    // A second request while the first is open: waiting already.
     let waiting = session_from(&a, &b, &agent, json!([request("r1"), request("r2")]));
     assert_eq!(session_of(&here.next(), &a_browser), waiting);
     until(&mut events, |e| {
@@ -252,7 +224,6 @@ fn what_the_remote_does_not_notify_is_not_pushed() {
                 .is_some_and(|r| r.ends_with("r2"))
     });
 
-    // A turn the user interrupts.
     let long = session_from(&a, &b, &agent, json!([live::delay(1_000_000)]));
     until(&mut events, |e| {
         e["type"] == "session.turn_started" && e["session"] == long
@@ -295,8 +266,6 @@ fn a_restarted_hub_does_not_push_the_remotes_old_notices_again() {
     assert_eq!(session_of(&here.next(), &a_browser), old);
 
     a.restart();
-    // Its row is still there, so the restarted core tries the real connection first, which
-    // fails (the target is made up); only then is the test's connection set.
     wait_until("the old relay to end", || b.relays() == 0);
     wait_until("m1 to be offline", || {
         a.machines()
@@ -304,12 +273,10 @@ fn a_restarted_hub_does_not_push_the_remotes_old_notices_again() {
             .is_some_and(|m| m.state == MachineState::Offline)
     });
     relayed(&a, &b);
-    // The relay starts from 0 and gets the old notice again; the next push is the new one.
     let new = done_session_from(&a, &b, &agent);
     assert_eq!(session_of(&here.next(), &a_browser), new);
 }
 
-/// Whether the core's log has a line ending in `text`.
 fn logged(c: &TestCore, text: &str) -> bool {
     std::fs::read_to_string(c.data_dir().join("logs").join("core.log"))
         .unwrap_or_default()
@@ -328,8 +295,6 @@ fn the_relay_answers_the_remotes_pings() {
     let (_, a_browser) = turned_on(&a, &here, "a");
     let agent = add_agent(&b, None, "Work");
     relayed(&a, &b);
-    // A fixed wait, four times the pong timeout: what is checked is that the remote does not
-    // close the relay meanwhile, and nothing would come to say it did not.
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(b.relays(), 1);
     assert!(!logged(&b, hub_core::events::RELAY_PONG_TIMEOUT_LOG));
@@ -353,13 +318,10 @@ fn a_browser_here_has_the_remote_read_its_quotas() {
         [format!("quota {agent} claude connect ok")]
     );
 
-    // Closed: the remote lets its browser go, and no idle read after that (one that had
-    // started may end).
     close(looking);
     wait_until("no browser on the remote", || b.browsers() == 0);
     std::thread::sleep(IDLE);
     let before = idle_lines(&b);
-    // A fixed wait: what is checked is that no line comes.
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(idle_lines(&b), before, "{:?}", quota_lines(&b));
 }
@@ -394,26 +356,18 @@ fn the_remotes_email_is_neither_pushed_nor_logged_here() {
     }
 }
 
-// ---- a remote that restarts: the container, over SSH ----
-
-/// Where the container's fake machine lives (as `xtask/src/e2e.rs`'s `fake_machine` makes it).
 const E2E: &str = "/home/keyuser/e2e";
 
-/// Writes `content` to `path` in the container: base64, so the shell reads none of it.
 fn put(r: &common::machines::Rig, path: &str, content: &str) {
     let b64 = STANDARD.encode(content);
     r.sh(&format!("echo {b64} | base64 -d > {path}"));
 }
 
-/// Through real SSH: the remote core restarts on the same port. Linux only (it needs a Linux
-/// `alweice-hub` for the container).
 #[test]
 fn a_remote_that_restarts_pushes_its_new_notices_only() {
     let Some(mut r) = rig(true) else {
         return;
     };
-    // A fake machine for the remote core: a signed-in Claude Code in a home of its own, a
-    // `claude` CLI, a work folder, sessions on the script driver, quotas from a script.
     r.sh(&format!(
         "mkdir -p {E2E}/home/.claude {E2E}/bin {E2E}/work && echo '{{}}' > \
          {E2E}/home/.claude/.credentials.json && echo '{{}}' > {E2E}/quota-script.json"
@@ -427,9 +381,7 @@ fn a_remote_that_restarts_pushes_its_new_notices_only() {
     let mut script = new_ids(json!([live::turn_done()]));
     script["log"] = json!(format!("{E2E}/script.log"));
     put(&r, &format!("{E2E}/script.json"), &script.to_string());
-    // The ssh sessions get these; `docker exec` does not. The data folder is given as well:
-    // with `HUB_TEST_HOME` alone it would be `<HUB_TEST_HOME>/.alweice-hub`, not the one the
-    // install made, whose token the hub reads.
+    // The ssh sessions get these; `docker exec` does not.
     let data = "/home/keyuser/.alweice-hub";
     r.sshd.set_session_env(&[
         ("HUB_DATA_DIR", data),
@@ -438,8 +390,6 @@ fn a_remote_that_restarts_pushes_its_new_notices_only() {
         ("HUB_TEST_PATH", &format!("{E2E}/bin")),
         ("HUB_TEST_QUOTA_SCRIPT", &format!("{E2E}/quota-script.json")),
     ]);
-    // The install started the core through `docker exec`, without them: the connection's
-    // `start` over SSH starts it again with them.
     r.sh("~/.alweice-hub/bin/alweice-hub stop");
 
     r.c.set_password(live::PASSWORD);
@@ -474,7 +424,6 @@ fn a_remote_that_restarts_pushes_its_new_notices_only() {
         ("done", &first, remote_title(&first)),
     );
 
-    // The remote restarts on the port it had; its token changes, which the relay reads again.
     let old_run = r.c.relay().runs()["box"].clone();
     r.sh("set -a; . /etc/environment; set +a; ~/.alweice-hub/bin/alweice-hub restart");
     eventually(CONNECT_WITHIN, "the relay of the restarted remote", || {
@@ -483,7 +432,6 @@ fn a_remote_that_restarts_pushes_its_new_notices_only() {
             .get("box")
             .is_some_and(|run| *run != old_run)
     });
-    // Counting from 1 again: the cut moved, or this one would not be pushed.
     let second = start("Fix the logout bug");
     let got = here.next();
     assert_remote_push(

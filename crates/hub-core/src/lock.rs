@@ -1,12 +1,9 @@
-//! The lock is `hub_base::lock`.
-
 use axum::response::Response;
 
 pub(crate) use hub_base::lock::*;
 
 use crate::server::AppState;
 
-/// The methods of the same name of [`hub_base::auth::AuthState`].
 impl AppState {
     pub(crate) async fn record_unlock_failure(
         &self,

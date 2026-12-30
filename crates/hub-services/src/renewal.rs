@@ -1,5 +1,5 @@
-//! Renewing a sign-in: the service takes back a refresh token once it was used, so what comes for
-//! it must never get lost.
+//! The service takes back a refresh token once it was used, so what comes for it must never get
+//! lost.
 
 use std::collections::HashMap;
 use std::mem;
@@ -15,25 +15,21 @@ use crate::secret::Secret;
 use crate::services::{Services, Slot, lock};
 use crate::store::{self, SignIn};
 
-/// An access token that ends within this many seconds is replaced before it is used.
 const SOON_SECS: i64 = 5 * 60;
 
-/// How often one nobody uses is renewed: some services end a refresh token after a while.
+/// Some services end a refresh token nobody uses after a while.
 const RENEW_SECS: i64 = 24 * 60 * 60;
 
 type Outcome = Result<(), ServiceError>;
 
-/// The renewals under way, by the access token each replaces.
 pub(crate) type Renewals = HashMap<Secret, watch::Receiver<Option<Outcome>>>;
 
-/// How many requests for tokens are under way, and whether more may start.
 #[derive(Debug, Default)]
 pub(crate) struct Exchanges {
     under_way: usize,
     stopping: bool,
 }
 
-/// A request for tokens; while it is there, the Hub waits a little before it stops.
 pub(crate) struct Exchange<'a>(&'a watch::Sender<Exchanges>);
 
 impl Drop for Exchange<'_> {
@@ -43,7 +39,6 @@ impl Drop for Exchange<'_> {
 }
 
 impl SignIn {
-    /// Without a refresh token there is no other to be had.
     pub(crate) fn ends_soon(&self, now: i64) -> bool {
         self.refresh_token.is_some() && self.expires_at.is_some_and(|at| at - now < SOON_SECS)
     }
@@ -54,7 +49,6 @@ impl SignIn {
 }
 
 impl Services {
-    /// Notes that tokens are asked for; `None` once the Hub stops.
     pub(crate) fn exchange_starts(&self) -> Option<Exchange<'_>> {
         let started = self.0.exchanges.send_if_modified(|exchanges| {
             exchanges.under_way += usize::from(!exchanges.stopping);
@@ -67,8 +61,6 @@ impl Services {
         self.0.exchanges.borrow().stopping
     }
 
-    /// Asks for no more tokens and waits until those asked for are kept, but not for long. Calls of
-    /// tools are not waited for.
     pub async fn stop(&self) {
         self.0.exchanges.send_modify(|e| e.stopping = true);
         let mut exchanges = self.0.exchanges.subscribe();
@@ -76,7 +68,6 @@ impl Services {
         let _ = timeout(self.0.limits.stop_wait, none).await;
     }
 
-    /// Renews each sign-in once a day, until the Hub stops.
     pub(crate) async fn renew_daily(self) {
         let mut exchanges = self.0.exchanges.subscribe();
         loop {
@@ -94,8 +85,6 @@ impl Services {
         }
     }
 
-    /// Waits until the access token `old` is replaced, at most until `deadline`: the renewal itself
-    /// goes on, also when this is dropped.
     pub(crate) async fn renew(
         &self,
         slot: &Arc<Slot>,
@@ -111,10 +100,8 @@ impl Services {
         }
     }
 
-    /// The renewal that replaces `old`, started when there is none.
     fn renewal(&self, slot: &Arc<Slot>, old: &Secret) -> watch::Receiver<Option<Outcome>> {
         let mut renewals = lock(&slot.renewals);
-        // One without a sender ended in a panic.
         let known = renewals.get(old).filter(|r| r.has_changed().is_ok());
         if let Some(renewal) = known {
             return renewal.clone();
@@ -132,7 +119,6 @@ impl Services {
 
     async fn replace(&self, slot: &Arc<Slot>, old: &Secret) -> Outcome {
         let _turn = slot.turn.lock().await;
-        // Someone may have signed out, in or renewed it while this waited.
         if slot.leaving.load(Ordering::SeqCst) > 0 {
             return Err(ServiceError::NotConnected);
         }
@@ -173,7 +159,6 @@ impl Services {
                 expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
                 refresh_token: tokens.refresh.or(sign_in.refresh_token),
                 renewed_at: Some(now),
-                // The old access token may have been given up meanwhile.
                 problem: None,
                 ..sign_in
             }))
@@ -184,8 +169,6 @@ impl Services {
         })
     }
 
-    /// The service refused the access token `access`: gets another, or when `renewed` says that this
-    /// is another already, ends the sign-in.
     pub(crate) async fn refused_sign_in(
         &self,
         slot: &Arc<Slot>,
@@ -204,7 +187,6 @@ impl Services {
         Err(self.end(slot, access, problem, None).await)
     }
 
-    /// The service gives no more tokens; `forgotten` when it does not know the Hub by this name.
     async fn ended(
         &self,
         slot: &Arc<Slot>,
@@ -219,8 +201,6 @@ impl Services {
         self.end(slot, access, problem, forgotten).await
     }
 
-    /// Gives up the sign-in with `access`, unless there is another by now: only the user can get one
-    /// that works.
     async fn end(
         &self,
         slot: &Arc<Slot>,

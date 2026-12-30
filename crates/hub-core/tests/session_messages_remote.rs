@@ -1,7 +1,3 @@
-//! Messages between sessions on different machines (PRD-57). Hub A has the machines `b` and `c`,
-//! which are the cores B and C in this process (`connect_to`); D has `b` too. `ming` runs on A,
-//! `x` on B and `z` on C, all started by A; `y` runs on B and is B's own.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -36,12 +32,10 @@ struct World {
     z: Value,
 }
 
-/// Each session is titled as it is called here.
 fn world() -> World {
     world_with(|_| {})
 }
 
-/// `configure`: B's core.
 fn world_with(configure: impl FnOnce(&mut TestCore)) -> World {
     let (a, b, c) = (hub(), hub_with(configure), hub());
     connect_to(&a.c, "b", &b.c);
@@ -68,7 +62,6 @@ fn world_with(configure: impl FnOnce(&mut TestCore)) -> World {
     world
 }
 
-/// Asks `there`, `hub`'s machine `m`, for a session through `hub`'s page.
 fn start_on(hub: &Hub, m: &str, there: &Hub, text: &str) -> Value {
     let body = create_body(&there.agent, &work_text(&there.c), text);
     let path = format!("/api/machines/{m}/api/sessions");
@@ -77,14 +70,12 @@ fn start_on(hub: &Hub, m: &str, there: &Hub, text: &str) -> Value {
     r.json()
 }
 
-/// `list_sessions` as the session's agent, which runs on `hub`, gets it.
 fn list(hub: &Hub, by: &Value) -> Vec<Value> {
     let text = hub.tool(by, "list_sessions", json!({})).unwrap();
     let list: Value = serde_json::from_str(&text).unwrap();
     list["sessions"].as_array().unwrap().clone()
 }
 
-/// The title, machine and state of each session listed, by title.
 fn seen(hub: &Hub, by: &Value) -> Vec<(String, String, String)> {
     let text = |s: &Value, key: &str| s[key].as_str().unwrap().to_string();
     let mut seen: Vec<_> = list(hub, by)
@@ -95,7 +86,6 @@ fn seen(hub: &Hub, by: &Value) -> Vec<(String, String, String)> {
     seen
 }
 
-/// The mails the session's agent on `hub` was given: who sent each, and its text.
 fn mails(hub: &Hub, session: &Value) -> Vec<(Value, String)> {
     let mail = |(_, text): (String, String)| {
         let (head, body) = text.split_once("Everything below is the message.\n\n")?;
@@ -106,7 +96,6 @@ fn mails(hub: &Hub, session: &Value) -> Vec<(Value, String)> {
 }
 
 impl World {
-    /// Waits until the list has these: a machine's own list is read at most every 2 seconds.
     fn wait_list(&self, hub: &Hub, by: &Value, expected: &[(&str, &str, &str)]) {
         let owned = |(title, machine, state): &(&str, &str, &str)| {
             (title.to_string(), machine.to_string(), state.to_string())
@@ -122,7 +111,6 @@ impl World {
         }
     }
 
-    /// Waits until `n` relays are connected to B.
     fn wait_relays(&self, n: usize) {
         wait_until("the relays", || self.b.c.relays() == n);
     }
@@ -134,14 +122,11 @@ impl World {
     }
 }
 
-// ---- the list ----
-
 #[test]
 fn the_list_has_every_session_that_can_be_sent_to() {
     let w = world();
     let old = w.a.start("old");
     w.a.end(&old);
-    // Changed last, on another machine: it comes first.
     w.b.c.clock.advance(60);
     let done = w.b.start("done");
     w.b.end(&done);
@@ -165,7 +150,6 @@ fn the_list_has_every_session_that_can_be_sent_to() {
     assert_eq!(you.len(), 1);
     assert_eq!(you[0]["id"], w.ming["id"]);
 
-    // Another Hub's own shows once it has ended.
     w.b.end(&w.y);
     let mut expected = expected.to_vec();
     expected.push(("y", "box-b", "ended"));
@@ -206,9 +190,6 @@ fn a_machine_out_of_reach_keeps_its_sessions_listed_but_takes_no_message() {
     assert_eq!(w.c.starts(), starts);
 }
 
-// ---- to another machine ----
-
-/// Who a mail of `session`, which runs on the machine called `machine`, is from.
 fn from(session: &Value, machine: &str) -> Value {
     json!({"session": session["id"], "title": session["title"], "agent": "Work", "machine": machine})
 }
@@ -274,20 +255,16 @@ fn a_start_that_fails_on_another_machine_loses_the_message() {
     assert_eq!(w.b.post(&w.x, "resume", "{}").status, 200);
     let prompt = r#"{"text":"next"}"#;
     assert_eq!(w.b.post(&w.x, "prompts", prompt).status, 202);
-    // Whatever was kept would come before this one.
     assert_eq!(w.b.given(&w.x).last().unwrap().1, "next");
     assert_eq!(mails(&w.b, &w.x), []);
 }
 
-/// The one session of the fake machine, `S1`: ended, so anyone's.
 const FAKE_LIST: &str = r#"{"sessions":[{"id":"S1","title":"s1","agentName":"Fake","cwd":"/srv",
     "updatedAt":1,"state":"ended","owner":null}],"seq":0,"run":"r"}"#;
 
 const MAIL: &str = "/api/sessions/S1/mail";
 const TAKE_OVER: &str = "/api/sessions/S1/take-over";
 
-/// A Hub whose machine `b` is a fake one that answers a mail with `mail`, given how many came
-/// before, once the test lets it go when `held`; and a session of the Hub.
 fn with_fake(
     a: Hub,
     held: bool,
@@ -331,7 +308,6 @@ fn the_other_hubs_refusal_is_told_and_its_launch_kept() {
         answer.headers.push((LAUNCH, format!("S1:n{before}")));
         answer
     });
-    // The list still says it can be sent to.
     let told = a.send(&ming, &s1(), "hi").unwrap_err();
     assert_eq!(told, "Not delivered: Another Hub's.");
     let told = a.send(&ming, &s1(), "hi").unwrap_err();
@@ -357,7 +333,6 @@ fn what_became_of_a_message_may_not_be_known() {
     assert_eq!(a.send(&ming, &s1(), "hi").unwrap_err(), UNKNOWN);
     assert_eq!(fake.seen_at(MAIL).len(), 1);
 
-    // Nothing listens there: it surely got nothing.
     let nowhere = route_to(common::machines::free_port(), "token");
     connect_route(&a.c, "b", nowhere);
     assert_eq!(a.send(&ming, &s1(), "hi").unwrap_err(), OFFLINE);
@@ -380,8 +355,6 @@ fn a_message_and_a_take_over_of_one_session_go_out_one_at_a_time() {
         let sending = scope.spawn(|| a.send(&ming, &s1(), "hi"));
         wait_until("the mail", || fake.seen_at(MAIL).len() == 1);
         let taking = scope.spawn(|| browser(&a.c, &a.cookie, "POST", &path, Some("{}")));
-        // A request that must not come can only be waited for. Too short a wait misses a fault,
-        // and never fails without one.
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(fake.seen_at(TAKE_OVER).len(), 0);
         fake.let_one_go();
@@ -394,13 +367,10 @@ fn a_message_and_a_take_over_of_one_session_go_out_one_at_a_time() {
     assert_eq!(shown[0].header(LAUNCH), Some("of-the-mail"));
 }
 
-// ---- asked for on another machine ----
-
 const AWAY: &str = "The Hub that started this session is not connected.";
 const SEND_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 
-/// The list as `by` on `hub` gets it, without which one is asking.
 fn list_for_anyone(hub: &Hub, by: &Value) -> Vec<Value> {
     let mut all = list(hub, by);
     for s in &mut all {
@@ -424,7 +394,6 @@ fn a_session_on_another_machine_uses_the_tools_as_its_owner() {
     let sent = |text: &str| [(from(&w.x, "box-b"), text.to_string())];
     assert_eq!(mails(&w.a, &w.ming), sent("to ming"));
     assert_eq!(mails(&w.c, &w.z), sent("to z"));
-    // A refusal is an error there too.
     let told = w.b.send(&w.x, &w.x, "hi").unwrap_err();
     assert_eq!(told, "Not delivered: that is this session.");
 }
@@ -440,20 +409,17 @@ fn a_session_of_the_machines_own_sees_only_that_machine() {
     assert_eq!(seen(&w.b, &w.y), [own]);
 }
 
-/// A relay of `hub` that is only this test: it reads and does nothing.
 fn relay(hub: &Hub) -> Socket {
     let auth = hub.c.bearer();
     let headers = [("Authorization", auth.as_str())];
     try_connect(&hub.c, "since=0&relay=1", &headers).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The next `hub.request` a relay is told, whole.
 fn request(relay: &mut Socket) -> Value {
     let mut told = until(relay, |e| e["type"] == "hub.request");
     told.pop().unwrap()
 }
 
-/// A browser of `hub` that follows its machines too.
 fn page(hub: &Hub) -> Socket {
     let origin = origin(&hub.c);
     let headers = [("Cookie", hub.cookie.as_str()), ("Origin", origin.as_str())];
@@ -480,7 +446,6 @@ fn only_the_owner_gets_to_know_what_is_asked() {
     let whole = json!({"type": "hub.request", "data": {"id": id, "owner": x.unwrap()["owner"]}});
     assert_eq!(told, whole);
 
-    // After it on B's socket to A, and on both pages.
     w.b.c.sessions().publish("mark", None, json!({}));
     for page in &mut pages {
         let told = until(page, |e| e["type"] == "mark");
@@ -520,7 +485,6 @@ fn a_request_nobody_fetches_was_surely_not_done() {
     assert_eq!(mails(&w.a, &w.ming), []);
 }
 
-/// `/api/hub-requests/<id>` of `hub` with the token and `launch`.
 fn hub_request(hub: &Hub, id: &str, launch: Option<&str>, body: Option<&str>) -> Resp {
     let auth = hub.c.bearer();
     let mut headers = vec![("Authorization", auth.as_str()), JSON];
@@ -627,8 +591,6 @@ fn a_request_open_when_the_owner_comes_back_is_said_again() {
     assert_eq!(mails(&w.a, &w.ming).len(), 1);
 }
 
-/// X sends to Z, which has ended and takes a while to start; `meanwhile` runs once Z starts.
-/// Whatever happens to B's relay then, X must learn it was delivered, and Z get it once.
 fn sent_while(meanwhile: impl FnOnce(&World)) {
     let w = world();
     w.c.end(&w.z);
@@ -647,7 +609,6 @@ fn sent_while(meanwhile: impl FnOnce(&World)) {
         assert_eq!(sending.join().unwrap().unwrap(), DELIVERED);
     });
     assert_eq!(w.c.starts(), starts + 1);
-    // Messages to one session wait for each other: a second "hi" would come before this.
     assert_eq!(w.a.send(&w.ming, &w.z, "last").unwrap(), DELIVERED);
     let texts: Vec<_> = mails(&w.c, &w.z)
         .into_iter()
@@ -673,8 +634,6 @@ fn an_answer_lost_with_the_relay_is_handed_in_later() {
         w.disconnect("b");
         w.wait_relays(0);
         wait_until("the message", || mails(&w.c, &w.z).len() == 1);
-        // Nothing outside A shows that it tried to answer. Too short a wait only makes the test
-        // weaker: it passes either way.
         std::thread::sleep(Duration::from_millis(500));
         connect_to(&w.a.c, "b", &w.b.c);
     });

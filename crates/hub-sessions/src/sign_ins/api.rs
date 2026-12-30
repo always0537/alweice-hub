@@ -1,6 +1,4 @@
-//! `/api/agents/sign-ins` and `/api/agents/{id}/sign-in*` (PRD-45): thin HTTP wrappers around
-//! [`super::SignIns`], for a browser only ([`allow_browser`]): their answers hold the link and
-//! the code. For the same reason they are never cached.
+//! The answers hold the link and the code of a sign-in: for a browser only, and never cached.
 
 use std::path::PathBuf;
 
@@ -29,7 +27,6 @@ pub(crate) const LIST_PATH: &str = "/api/agents/sign-ins";
 pub(crate) const SIGN_IN_PATH: &str = "/api/agents/{id}/sign-in";
 pub(crate) const CODE_PATH: &str = "/api/agents/{id}/sign-in/code";
 
-/// The longest code taken, in characters.
 const CODE_CHARS: usize = 4096;
 
 pub(crate) fn routes() -> Router<SessionsState> {
@@ -43,8 +40,6 @@ pub(crate) fn routes() -> Router<SessionsState> {
         ))
 }
 
-/// `GET /api/agents/sign-ins`: `{"run":"…","signIns":[…]}`. By `run` the web app tells a
-/// sign-in that is gone because the core started again.
 async fn list(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -56,7 +51,6 @@ async fn list(
     Json(json!({ "run": state.sessions.run(), "signIns": state.sign_ins.list() })).into_response()
 }
 
-/// `POST /api/agents/{id}/sign-in` with `{}`: the new sign-in, or the one that goes on.
 async fn start(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -67,8 +61,7 @@ async fn start(
     if let Err(e) = allow_browser(auth.as_deref(), &headers).and_then(|()| object(body)) {
         return e.into_response();
     }
-    // In a task of its own: a browser that goes away must not keep it from looking at the agent
-    // again at the end.
+    // A task of its own: this handler is dropped when the browser goes away.
     let task = {
         let state = state.clone();
         tokio::spawn(async move { start_now(&state, &id).await })
@@ -104,7 +97,6 @@ async fn start_now(state: &SessionsState, id: &str) -> Result<SignInView, Respon
         .sign_ins
         .start(account)
         .map_err(|Stopping| state.session_error("sign in", SessionError::ShuttingDown))?;
-    // Removed since it was read: removing it found no sign-in to end.
     if let Err(gone) = read_agent(state, id).await {
         state.sign_ins.forget(id);
         return Err(gone);
@@ -119,7 +111,6 @@ async fn read_agent(state: &SessionsState, id: &str) -> Result<Record, Response>
         .await
 }
 
-/// `POST /api/agents/{id}/sign-in/code` with `{"attempt":"…","code":"…"}`.
 async fn send_code(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,
@@ -138,8 +129,7 @@ async fn send_code(
     }
 }
 
-/// The attempt and the code, without the whitespace around it. No control character: a line
-/// end in it would hand the CLI a second line.
+/// No control character: a line end in the code would hand the CLI a second line.
 fn parse(body: Result<Bytes, BytesRejection>) -> Result<(String, String), ApiError> {
     let body = object(body)?;
     let attempt = string_field(&body, "attempt")?.to_string();
@@ -157,7 +147,6 @@ struct CancelQuery {
     attempt: String,
 }
 
-/// `DELETE /api/agents/{id}/sign-in?attempt=…`: 204 too when there is nothing to cancel.
 async fn cancel(
     State(state): State<SessionsState>,
     auth: Option<Extension<Auth>>,

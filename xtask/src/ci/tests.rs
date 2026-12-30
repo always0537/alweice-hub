@@ -4,7 +4,6 @@ use std::time::Duration;
 use super::*;
 use crate::warm;
 
-/// Recorded reports; `junit.rs` tests how they are read.
 const FAILED: &str = include_str!("../../testdata/nextest-junit/failed.xml");
 const TIMEOUT: &str = include_str!("../../testdata/nextest-junit/timeout.xml");
 const SKIPPED: &str = include_str!("../../testdata/nextest-junit/skipped.xml");
@@ -41,7 +40,6 @@ fn rust_test_steps_build_with_the_warm_args() {
         ),
     ] {
         assert_eq!(&step.build_args(), built, "{}", step.name);
-        // After `test --no-run`.
         let same = &built[2..];
         for (ci, profile) in [(false, &[][..]), (true, &["--profile", "ci"][..])] {
             assert_eq!(
@@ -112,7 +110,6 @@ fn all() -> Selection {
     Selection::everything("--all")
 }
 
-/// A selection of `crates`, with the real OS tests or not.
 fn only(crates: &[&str], real_os: bool) -> Selection {
     let rust = if crates.is_empty() {
         Rust::None
@@ -161,7 +158,6 @@ fn rust_tests_follow_the_selection() {
     );
 }
 
-/// Fields of `cargo metadata` for a small workspace.
 fn workspace() -> Workspace {
     let package = |name: &str, kind: &str, tests: &[&str], features: &[&str]| {
         let mut targets = vec![serde_json::json!({"name": name, "kind": [kind]})];
@@ -306,7 +302,6 @@ fn the_executable_is_built_with_one_cli_test() {
     assert_eq!(run[run.len() - 2..], ["-E", "binary_id(hub-core::http)"]);
 }
 
-/// A selection of `crates` in `workspace()`.
 fn part_of(crates: &[(&str, Pick)]) -> Selection {
     Selection {
         rust: Rust::Crates(picks(crates)),
@@ -538,7 +533,6 @@ fn times_only_the_nextest_call() {
         clock.set(clock.get() + 1000);
         base + Duration::from_millis(clock.get())
     };
-    // What comes before (the build) and after is not counted.
     clock.set(50_000);
     let runs = Cell::new(0);
     let (result, ms) = timed(now, || {

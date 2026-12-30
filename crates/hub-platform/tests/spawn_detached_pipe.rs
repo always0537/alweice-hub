@@ -1,11 +1,3 @@
-//! A caller whose stdout is a pipe must see the pipe close as soon as it exits, even while the
-//! process it started with `spawn_detached` keeps running.
-//!
-//! The test executable is its own helper: run again with `HUB_TEST_HELPER=spawn-parent` and the
-//! filter `helper_spawn_parent`, it starts itself once more (filter `helper_sleep3`, which
-//! inherits the variable) with `spawn_detached`, prints the child's pid and exits. Without the
-//! variable both helpers return at once.
-
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -67,7 +59,6 @@ fn pipe_closes_when_the_caller_exits_while_the_detached_child_lives() {
         .spawn()
         .unwrap();
     let stdout = parent.stdout.take().unwrap();
-    // Lines arrive one by one, so the child's pid is known even when EOF never comes.
     let (tx, rx) = mpsc::channel::<Option<String>>();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {

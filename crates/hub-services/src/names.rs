@@ -1,5 +1,3 @@
-//! What the agents call the tools of the services.
-
 use std::collections::HashMap;
 
 use hub_base::tool::ToolDef;
@@ -8,29 +6,25 @@ use serde_json::{Value, json};
 
 use crate::service::Service;
 
-/// What some agents put before the name of each of the Hub's tools: `mcp__`, the name of its MCP
-/// server (`SERVER_NAME` in hub-agent-base, which this crate may not use) and `__`.
+/// Some agents put `mcp__`, the name of the MCP server (`SERVER_NAME` in hub-agent-base) and
+/// `__` before the name of each tool.
 const AGENT_PREFIX: &str = "mcp__alweice-hub__";
 
 /// The most characters a name may have, that prefix included.
 const NAME_CHARS: usize = 64;
 
-/// Why no agent can use a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Unusable {
-    /// Its name is too long, or has something else than ASCII letters, digits, `_` and `-`: not
-    /// every agent takes more.
+    /// Too long, or has something else than ASCII letters, digits, `_` and `-`: not every agent
+    /// takes more.
     BadName,
-    /// The agents would call another tool the same.
     SameName,
 }
 
 pub(crate) struct Tool<'a> {
     described: &'a Value,
-    /// What the service calls it.
     pub(crate) own_name: &'a str,
-    /// What the agents call it.
     pub(crate) name: String,
     pub(crate) unusable: Option<Unusable>,
 }

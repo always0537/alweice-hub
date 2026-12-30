@@ -1,6 +1,3 @@
-//! `/api/files/roots` (PRD-43) of another machine, through the forward. The other tests of the
-//! route are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,7 +13,6 @@ use serde_json::json;
 const ROOTS: &str = "/api/files/roots";
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -24,14 +20,12 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// Makes the folder `rel` in the home folder.
 fn folder(c: &TestCore, rel: &str) -> PathBuf {
     let path = rel.split('/').fold(c.home(), |p, part| p.join(part));
     fs::create_dir_all(&path).unwrap();
     path
 }
 
-/// `path` as the core spells it.
 fn text(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -53,7 +47,6 @@ fn paths_in(r: &Resp) -> Vec<String> {
         .collect()
 }
 
-/// What the core keeps, for one no browser can ask.
 fn kept(c: &TestCore) -> i64 {
     c.db()
         .query_row("SELECT COUNT(*) FROM file_roots", [], |r| r.get(0))

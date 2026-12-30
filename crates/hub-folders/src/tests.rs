@@ -21,7 +21,6 @@ fn terminal(id: &str) -> Follower {
     Follower::Terminal(id.to_string())
 }
 
-/// Folders on the database in `data`, with what they publish collected.
 fn folders(data: &Path, git: Option<PathBuf>) -> (Arc<Folders>, Told) {
     let db = Db::new(store::open(data).unwrap());
     let told = Told::default();
@@ -32,7 +31,6 @@ fn folders(data: &Path, git: Option<PathBuf>) -> (Arc<Folders>, Told) {
     (folders, told)
 }
 
-/// Folders on a new data folder under `tmp`, looking every 50 ms.
 fn polling(tmp: &Path) -> (Arc<Folders>, Told) {
     let data = tmp.join("data");
     std::fs::create_dir_all(&data).unwrap();
@@ -55,7 +53,6 @@ fn last(told: &Told, id: &str) -> Option<FolderView> {
     told_to(told, id).pop()
 }
 
-/// Asks `check` every 20 ms until it holds; fails the test after 5 seconds.
 async fn wait_for(what: &str, told: &Told, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !check() {
@@ -76,7 +73,7 @@ fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-/// Renames, trying again for a while (Windows refuses while a git run is in the folder).
+/// Windows refuses while a git run is in the folder.
 fn rename(from: &Path, to: &Path) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -88,7 +85,6 @@ fn rename(from: &Path, to: &Path) {
     }
 }
 
-/// A repo `r` with a commit, its folder `web`, and its worktree `wt` on `feat-x`.
 fn repo_and_worktree(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let (r, wt) = (tmp.join("r"), tmp.join("wt"));
     repo(&r);
@@ -121,7 +117,6 @@ fn folders_table_round_trip() {
         ..Known::unknown()
     };
     db::save(&conn, "b", &plain).unwrap();
-    // The same key again: replaced, not added.
     db::save(&conn, "a", &main_known("other")).unwrap();
     assert_eq!(
         db::load_all(&conn).unwrap(),
@@ -132,7 +127,6 @@ fn folders_table_round_trip() {
     );
     db::delete(&conn, "a").unwrap();
     assert_eq!(db::load_all(&conn).unwrap().len(), 1);
-    // A kind this version does not know is unknown.
     conn.execute("UPDATE folders SET kind = 'odd'", []).unwrap();
     assert_eq!(db::load_all(&conn).unwrap()[0].1.kind, FolderKind::Unknown);
 }
@@ -164,12 +158,10 @@ async fn track_probes_and_publishes_once() {
     assert_eq!(linked[0].branch.as_deref(), Some("feat-x"));
     assert_eq!(folders.get(&r), last(&told, "s1").unwrap());
 
-    // Nothing changes: nothing more is sent.
     let sent = told.lock().unwrap().len();
     tokio::time::sleep(EVERY * 10).await;
     assert_eq!(told.lock().unwrap().len(), sent);
 
-    // A folder not followed.
     let other = tmp.path().join("other");
     std::fs::create_dir(&other).unwrap();
     let gone = tmp.path().join("gone");
@@ -289,7 +281,6 @@ async fn plain_becomes_repo_and_nested_git_is_seen() {
     })
     .await;
 
-    // The main checkout moves away: the worktree keeps what it was, with the error.
     rename(&r, &tmp.path().join("r-moved"));
     wait_for("the worktree unreadable", &told, || {
         last(&told, "wt").is_some_and(|v| v.git_error.is_some())
@@ -303,15 +294,12 @@ async fn plain_becomes_repo_and_nested_git_is_seen() {
     assert_eq!(view.branch.as_deref(), Some("feat-x"));
 }
 
-/// A `.git` folder git passes over (here one with only a `HEAD`, as `git init` leaves it for a
-/// moment) inside a folder's work tree.
+/// `git init` leaves a `.git` with only a `HEAD` for a moment, and git passes over it.
 fn half_made_git(dir: &Path) {
     std::fs::create_dir(dir.join(".git")).unwrap();
     std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
 }
 
-/// The race: a probe runs while `git init` is still writing the nested `.git`, so git answers
-/// with the outer repo. The folder still becomes a repo of its own once `git init` is done.
 #[tokio::test(flavor = "multi_thread")]
 async fn git_init_seen_through_a_probe_in_between() {
     let tmp = tempfile::tempdir().unwrap();
@@ -327,7 +315,6 @@ async fn git_init_seen_through_a_probe_in_between() {
     wait_for("a probe in between", &told, || runs() > before).await;
     assert_eq!(last(&told, "web").unwrap().subpath.as_deref(), Some("web"));
 
-    // `git init` finishes, into the `.git` already there.
     repo(&web);
     wait_for("web a repo of its own", &told, || {
         last(&told, "web").is_some_and(|v| v.kind == FolderKind::Main && v.subpath.is_none())
@@ -335,8 +322,6 @@ async fn git_init_seen_through_a_probe_in_between() {
     .await;
 }
 
-/// A `.git` git keeps passing over is asked about every round for a few rounds, then only as
-/// often as an unreadable folder; once it becomes a repo, that is seen.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unused_nested_git_is_asked_about_less_often() {
     let tmp = tempfile::tempdir().unwrap();
@@ -350,8 +335,7 @@ async fn an_unused_nested_git_is_asked_about_less_often() {
     let before = runs();
     let first = before + 1;
     wait_for("the probe that finds it", &told, || runs() >= first).await;
-    // One round's probe at a time: each runs git, and on a busy Windows machine a probe took
-    // 1.9 s on average (up to 5.5 s), so the five rounds together do not fit in one wait.
+    // On a busy Windows machine one probe can take over 5 s.
     for round in 1..=UNUSED_GIT_ROUNDS as usize {
         wait_for("a probe every round for a while", &told, || {
             runs() >= first + round
@@ -359,12 +343,9 @@ async fn an_unused_nested_git_is_asked_about_less_often() {
         .await;
     }
     let quick = runs();
-    // Then quiet: not every round any more.
     tokio::time::sleep(EVERY * 4).await;
     assert_eq!(runs(), quick, "asked every round past the first few");
-    // But not given up on either.
     wait_for("an occasional probe", &told, || runs() > quick).await;
-    // Unchanged all along: nothing was sent.
     assert_eq!(last(&told, "web").unwrap().subpath.as_deref(), Some("web"));
 
     repo(&web);
@@ -409,9 +390,7 @@ async fn unreadable_is_retried_every_15_rounds() {
     tokio::time::sleep(EVERY * 8).await;
     assert_eq!(runs(), 1);
     wait_for("the second probe", &told, || runs() == 2).await;
-    // 14 rounds without git (a round may be cut short by the start).
     assert!(first.elapsed() >= EVERY * 13, "{:?}", first.elapsed());
-    // The same answer: nothing more is sent.
     assert_eq!(told_to(&told, "s1").len(), 1);
 }
 
@@ -477,8 +456,6 @@ async fn last_known_is_loaded() {
     assert_eq!(view.repo, gone_known.repo);
 }
 
-/// One folder's patches go out in the order its probes ended, even when a table write is slow;
-/// a session taken off the list meanwhile is not told.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_folder_tells_its_changes_in_order() {
     let tmp = tempfile::tempdir().unwrap();
@@ -495,12 +472,10 @@ async fn one_folder_tells_its_changes_in_order() {
     let runs = || folders.probes_run.load(Ordering::SeqCst);
     let before = runs();
 
-    // Another connection holds the write lock: the next table write waits for it.
     let blocker = store::open(&data).unwrap();
     blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
     sh(&["-C", s(&r), "checkout", "-q", "-b", "one"]);
     wait_for("the probe of `one`", &told, || runs() == before + 1).await;
-    // Its patch waits for the write.
     assert!(
         told_to(&told, "s1")
             .iter()
@@ -508,7 +483,6 @@ async fn one_folder_tells_its_changes_in_order() {
     );
     folders.untrack(&session("s2"));
     sh(&["-C", s(&r), "checkout", "-q", "-b", "two"]);
-    // The folder stays busy until `one` is told: no other probe of it meanwhile.
     tokio::time::sleep(EVERY * 10).await;
     assert_eq!(runs(), before + 1);
     blocker.execute_batch("COMMIT").unwrap();
@@ -527,8 +501,6 @@ async fn one_folder_tells_its_changes_in_order() {
     assert_eq!(branches("s2"), [Some("main".to_string())]);
 }
 
-/// A row left in the table by a run that stopped before it went: a session new in that folder
-/// sees what the folders hold, so nothing is left unknown when the probe finds the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_left_row_is_what_a_new_session_sees() {
     let tmp = tempfile::tempdir().unwrap();
@@ -536,7 +508,6 @@ async fn a_left_row_is_what_a_new_session_sees() {
     repo(&r);
     let data = tmp.path().join("data");
     {
-        // A run that knew `r`, and stopped without taking its session off the list.
         let (folders, told) = polling(tmp.path());
         folders.track(&session("s0"), &r);
         let key = hub_platform::dir_key(&r);
@@ -556,12 +527,10 @@ async fn a_left_row_is_what_a_new_session_sees() {
     folders.track(&session("s1"), &r);
     let runs = || folders.probes_run.load(Ordering::SeqCst);
     wait_for("the probe", &told, || runs() >= 1).await;
-    // What `s1` knows last: its view, or a patch after it.
     let known = last(&told, "s1").unwrap_or(seen);
     assert_eq!(known, folders.get(&r));
 }
 
-/// Rows of folders no session is followed in go once the sessions are followed.
 #[tokio::test(flavor = "multi_thread")]
 async fn forget_unused_drops_left_rows() {
     let tmp = tempfile::tempdir().unwrap();
@@ -586,7 +555,6 @@ async fn forget_unused_drops_left_rows() {
     assert_eq!(folders.get(&used).kind, FolderKind::Main);
 }
 
-/// [`Folders::project_of`], asked again when git took too long on a busy machine.
 async fn project(folders: &Folders, cwd: &Path) -> Project {
     for _ in 0..4 {
         match folders.project_of(cwd).await {
@@ -604,7 +572,6 @@ async fn one_project_for_a_repo() {
     let deep = wt.join("a").join("b");
     std::fs::create_dir_all(&deep).unwrap();
     let (folders, told) = polling(tmp.path());
-    // Links, to a folder in the repo and to its root.
     std::fs::create_dir(web.join("sub")).unwrap();
     let (inner, whole) = (tmp.path().join("x/y/inner"), tmp.path().join("whole"));
     assert!(link(&web, &inner));
@@ -634,7 +601,6 @@ async fn one_project_for_a_repo() {
         };
         assert_eq!(project(&folders, cwd).await, expected);
     }
-    // The same once they are followed.
     for (at, (cwd, _)) in all.iter().enumerate() {
         folders.track(&session(&at.to_string()), cwd);
     }
@@ -664,7 +630,6 @@ fn the_top_is_found_in_any_case_the_system_ignores() {
     assert_eq!(top_above(&cwd, "web/sub"), expected);
     assert_eq!(top_above(&cwd, "other/Sub"), None);
     assert_eq!(top_above(Path::new("/"), "a"), None);
-    // Nobody can tell once it is gone.
     std::fs::remove_dir(&cwd).unwrap();
     assert_eq!(top_above(&cwd, "Web/Sub"), None);
 }
@@ -706,7 +671,6 @@ async fn projects_of_their_own() {
     assert_eq!(project(&folders, &one).await, alone(&one, "one"));
     assert_eq!(project(&folders, &two).await, alone(&two, "two"));
 
-    // Without git a repo is a folder like any other.
     let data = tmp.path().join("no-git");
     std::fs::create_dir(&data).unwrap();
     let (folders, _) = self::folders(&data, None);
@@ -732,7 +696,6 @@ async fn a_project_git_cannot_read() {
     assert_eq!(folders.project_of(&web).await, Err(why.to_string()));
     folders.untrack(&session("s1"));
 
-    // What the table held, whether or not it is followed.
     let known = Project {
         key: "k".into(),
         name: "r".into(),

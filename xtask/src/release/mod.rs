@@ -1,20 +1,3 @@
-//! `cargo xtask release <step>`: the steps of `.github/workflows/release.yml` that are more than
-//! a `gh` call, so they can be tested here.
-//!
-//! - `verify --tag <t>`: the tag is `v<x>.<y>.<z>` and equals the Cargo workspace and
-//!   `web/package.json` versions. (That the tag is on `master` the workflow checks with
-//!   `git merge-base --is-ancestor`.)
-//! - `is-latest --version <v> --published-json <file>`: prints `true` when `<v>` is larger than
-//!   every published `v<x>.<y>.<z>` Release, else `false`.
-//! - `sha256sums <folder>`: prints the `SHA256SUMS` of the files in the folder, leaving out
-//!   `SHA256SUMS` and `SHA256SUMS.sig`.
-//! - `sign --version <v> <SHA256SUMS>`: prints `SHA256SUMS.sig`, signed with the Ed25519 key in
-//!   the environment variable `UPDATE_SIGNING_KEY` (PKCS#8 PEM), after checking the signature
-//!   with the public key built into hub-client.
-//! - `pages-site --scripts <folder> --out <folder> --version <v>`: the whole GitHub Pages site:
-//!   the two install scripts, an `index.html` and `latest.json` (`{"version":"<v>"}`).
-//! - `smoke <executable> --version <v>`: the build's smoke test.
-
 mod smoke;
 
 use std::fs;
@@ -32,10 +15,8 @@ use crate::{repo_root, version};
 
 pub const SUMS_FILE: &str = "SHA256SUMS";
 
-/// The page `index.html` of the Pages site points to.
 pub const README_URL: &str = "https://github.com/always0537/alweice-hub#readme";
 
-/// The checks before anything is built: the tag's form and the three versions.
 pub fn verify_tag(tag: &str, root: &Path) -> Result<String, String> {
     if version::from_tag(tag).is_none() {
         return Err(format!(
@@ -53,9 +34,6 @@ pub fn verify_tag(tag: &str, root: &Path) -> Result<String, String> {
     Ok(workspace)
 }
 
-/// Whether `version` becomes the latest Release: larger than every published
-/// `v<x>.<y>.<z>` tag other than its own. Other tags (`desktop-v*`, pre-releases) do not count.
-/// `published_json` is `gh release list --json tagName`.
 pub fn is_latest(version: &str, published_json: &str) -> Result<bool, String> {
     let mine = Version::parse(version)
         .ok_or_else(|| format!("--version {version} is not <major>.<minor>.<patch>"))?;
@@ -80,8 +58,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `<sha256>  <name>` for every file in `dir` except `SHA256SUMS` and `SHA256SUMS.sig` (the
-/// signature of `SHA256SUMS`), sorted by name, LF endings.
 pub fn sha256sums(dir: &Path) -> Result<String, String> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))? {
@@ -107,11 +83,9 @@ pub fn sha256sums(dir: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// The environment variable `sign` reads the release signing key from.
 pub const SIGNING_KEY_VAR: &str = "UPDATE_SIGNING_KEY";
 
-/// The value of `UPDATE_SIGNING_KEY`, trimmed (a pasted secret often ends in an extra line,
-/// which the PEM parser rejects). Missing, empty and blank are all "not set".
+/// Trimmed: a pasted secret often ends in an extra line, which the PEM parser rejects.
 fn signing_key_text(value: Option<&str>) -> Result<&str, String> {
     match value.map(str::trim) {
         Some(text) if !text.is_empty() => Ok(text),
@@ -122,11 +96,7 @@ fn signing_key_text(value: Option<&str>) -> Result<&str, String> {
     }
 }
 
-/// The content of `SHA256SUMS.sig` for `sums` (the bytes of `SHA256SUMS`) of `version`: the
-/// standard base64 of the Ed25519 signature of `signing_message`, then `\n`. Signed with
-/// `key_pem` (PKCS#8 PEM), then checked with `public_key`; a signature that does not verify
-/// with it is an error, so a wrong key never yields a signature. No error holds any of
-/// `key_pem`.
+/// No error holds any of `key_pem`.
 pub fn sign(
     version: &str,
     sums: &[u8],
@@ -152,7 +122,6 @@ pub fn sign(
     Ok(format!("{}\n", BASE64.encode(signature.to_bytes())))
 }
 
-/// `sign`, checked with the public key every build of hub-client verifies Releases with.
 pub fn sign_release(version: &str, sums: &[u8], key_pem: &str) -> Result<String, String> {
     sign(version, sums, key_pem, &hub_client::release::PUBLIC_KEY)
 }
@@ -166,17 +135,12 @@ fn index_html() -> String {
     )
 }
 
-/// The file of the Pages site that names the latest release.
 pub const LATEST_FILE: &str = "latest.json";
 
-/// `{"version":"<version>"}`, no line ending: what `latest.json` holds.
 fn latest_json(version: &str) -> String {
     serde_json::json!({ "version": version }).to_string()
 }
 
-/// The Pages site in `out` (missing or empty), for the release `version` (`<x>.<y>.<z>`). Four
-/// files: the two install scripts from `scripts`, as they are; an `index.html` pointing to the
-/// README; and `latest.json` naming `version`. The version is checked before `out` is created.
 pub fn pages_site(scripts: &Path, out: &Path, version: &str) -> Result<(), String> {
     version::check_arg(version)?;
     if out.exists()
@@ -200,7 +164,6 @@ pub fn pages_site(scripts: &Path, out: &Path, version: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// `--name value` pairs and the other arguments.
 fn options<'a>(
     args: &'a [String],
     names: &[&str],

@@ -1,6 +1,3 @@
-//! `PUT /api/attachments` keeps a picture and answers its id; `GET /api/attachments/{id}` gives
-//! it back.
-
 use std::io;
 
 use axum::body::Body;
@@ -23,8 +20,6 @@ use hub_files::view::read_body;
 pub(crate) const UPLOAD_PATH: &str = "/api/attachments";
 const PICTURE_PATH: &str = "/api/attachments/{id}";
 
-/// The policy of a picture opened straight from its address; `machines::forward` puts it on a
-/// remote machine's picture too.
 pub(crate) const POLICY: HeaderValue = HeaderValue::from_static("sandbox; default-src 'none'");
 
 pub(crate) fn routes() -> Router<SessionsState> {

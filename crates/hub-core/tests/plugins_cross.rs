@@ -1,7 +1,3 @@
-//! Who may use `/api/plugins*` (PRD-53), the plugins of a session's project among them, and the
-//! same on another machine, which is a fake (`common::remote`). The other tests of these routes are
-//! in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -17,7 +13,6 @@ use hub_core::machines::{Reason, Route};
 use hub_platform::dir_key;
 use serde_json::json;
 
-/// Every endpoint: method, path, body, and what a browser gets.
 fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
     vec![
         ("GET", LIST, None, 200),
@@ -30,7 +25,6 @@ fn requests() -> Vec<(&'static str, &'static str, Option<&'static str>, u16)> {
             404,
         ),
         ("POST", CHECK, Some("{}"), 202),
-        // Allowed, and then refused: the test starts no download.
         ("POST", MARKETPLACES, Some(r#"{"url":"-x"}"#), 400),
         (
             "POST",
@@ -116,7 +110,6 @@ fn only_an_unlocked_browser() {
         }
     }
 
-    // Those that would work start nothing, and no agent is asked.
     let market = json!({ "name": "good", "plugins": [
         { "name": "good", "source": "./good" }, { "name": "there", "source": "./there" },
     ] });
@@ -187,7 +180,6 @@ fn only_an_unlocked_browser() {
     assert_eq!(count(), 1);
 }
 
-/// `path` of machine `m1`.
 fn there(path: &str) -> String {
     path.replacen("/api/", "/api/machines/m1/api/", 1)
 }
@@ -259,7 +251,6 @@ fn another_machines_plugins() {
         assert_eq!(via, ["browser"], "{method} {path}");
         assert_eq!(seen[0].header("cookie"), None);
     }
-    // Only what the browser asked for: a path the token was refused at is not there twice.
     let asked = remote
         .seen()
         .iter()

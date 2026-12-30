@@ -1,7 +1,3 @@
-//! `/api/files/*` routes that change files (PRD-38) and the zip of several items, of another
-//! machine through the forward; and a listing of the folder that also holds the web folder, which
-//! only the whole core has. The other tests of these routes are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -14,7 +10,6 @@ use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -28,7 +23,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -85,7 +79,6 @@ fn a_listing_says_what_hub_keeps() {
 
     let top = list(&c, &cookie, tmp);
     assert_eq!(top["lock"], Value::Null);
-    // `<tmp>` holds the data folder, so it is above it.
     assert_eq!(top["selfLock"], "hub");
     assert_eq!(entry(&top, "data")["lock"], "hub");
     assert_eq!(entry(&top, "data")["inside"], true);
@@ -111,7 +104,6 @@ fn a_listing_says_what_hub_keeps() {
     assert_eq!(home["selfLock"], "root");
 }
 
-/// The routes that change files, each with a body that would work.
 fn changes(c: &TestCore) -> [(&'static str, Value); 2] {
     let home = c.home();
     [
@@ -209,7 +201,6 @@ fn zip_names(r: &Resp) -> Vec<String> {
     unzip(&r.bytes).into_iter().map(|(n, _)| n).collect()
 }
 
-/// `<home>/shots` with `a.png` and the folder `b` (`b/c.txt`, `b/d/e.txt`).
 fn shots(c: &TestCore) -> std::path::PathBuf {
     let shots = c.home().join("shots");
     fs::create_dir_all(shots.join("b/d")).unwrap();

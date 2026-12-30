@@ -5,14 +5,12 @@ use tokio::time::Instant;
 
 use super::*;
 
-/// Answers `result()` from a list, the last answer again once the list is down to it.
 struct Fake {
     start: StdMutex<Result<(), StartFailure>>,
     results: StdMutex<VecDeque<Option<UpdateResult>>>,
     starts: StdMutex<usize>,
     clears: StdMutex<usize>,
     reads: StdMutex<Vec<Instant>>,
-    /// `start` and `clear`, in the order they finished.
     calls: StdMutex<Vec<&'static str>>,
 }
 
@@ -75,7 +73,6 @@ impl Updater for Fake {
     }
 
     fn clear(&self) {
-        // Real time, not paused: long enough for a `begin` to slip in if it could.
         std::thread::sleep(std::time::Duration::from_millis(50));
         *self.clears.lock().unwrap() += 1;
         self.calls.lock().unwrap().push("clear");
@@ -97,7 +94,6 @@ fn self_update(fake: &Arc<Fake>) -> SelfUpdate {
     SelfUpdate::new(fake.clone())
 }
 
-/// Waits (in paused time) until the state is no longer `running`.
 async fn ended(update: &SelfUpdate) -> Option<UpdateResult> {
     let mut rx = update.subscribe();
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -151,7 +147,6 @@ async fn the_file_is_read_every_second_until_it_holds_a_result() {
     let begun = Instant::now();
     assert_eq!(update.begin().await, Begin::Started);
     assert_eq!(ended(&update).await, Some(done()));
-    // Leave time for a fourth read, which must not come.
     tokio::time::sleep(Duration::from_secs(5)).await;
     let after: Vec<u64> = fake
         .reads()
@@ -207,7 +202,6 @@ async fn the_takeover_follows_an_update_still_running() {
     assert_eq!(update.current(), Some(UpdateResult::Running));
     assert_eq!(fake.clears(), 0);
     assert_eq!(ended(&update).await, Some(failed));
-    // The file goes just after the result is out.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(fake.clears(), 1);
 }
@@ -286,7 +280,6 @@ async fn the_takeover_after_a_begin_leaves_the_update_alone() {
     let update = self_update(&fake);
     update.begin().await;
     update.take_over().await;
-    // Only the polling read the file; the takeover did not start a second one.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(fake.reads().len(), 2);
 }
@@ -325,7 +318,6 @@ async fn a_begin_right_after_a_result_waits_for_its_file_to_go() {
     let update = self_update(&fake);
     update.begin().await;
     assert_eq!(ended(&update).await, Some(done()));
-    // The result is out; the old file may not be deleted yet.
     assert_eq!(update.begin().await, Begin::Started);
     assert_eq!(*fake.calls.lock().unwrap(), vec!["start", "clear", "start"]);
 }

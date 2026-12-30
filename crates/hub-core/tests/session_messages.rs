@@ -1,6 +1,3 @@
-//! Mail between sessions (PRD-57): handed to a running or an ended session, where it shows, the
-//! tools an agent sends it with, and another Hub handing it in.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -28,7 +25,6 @@ fn mail(text: &str) -> Mail {
     )
 }
 
-/// `mail` as the API shows it.
 fn shown(text: &str) -> Value {
     json!({
         "from": {"session": "01MB", "title": "修登入", "agent": "Codex", "machine": "OFFICE-PC"},
@@ -51,8 +47,6 @@ impl Hub {
         items.filter(|i| i["type"] == "user").cloned().collect()
     }
 }
-
-// ---- handing it over ----
 
 #[test]
 fn an_idle_or_busy_agent_gets_the_mail_with_its_notes() {
@@ -114,7 +108,6 @@ fn a_start_that_fails_loses_the_mail() {
 
     hub.script(json!({}), json!({}), &[&session]);
     assert_eq!(hub.post(&session, "resume", "{}").status, 200);
-    // Whatever was kept would come before this one.
     assert_eq!(
         hub.post(&session, "prompts", r#"{"text":"hi"}"#).status,
         202
@@ -156,7 +149,6 @@ fn an_agent_that_ends_right_then_did_not_get_the_mail() {
     let idle = hub.start("");
     assert_eq!(hub.deliver(&idle, TEXT), Err(SessionError::SessionEnded));
     assert_eq!(hub.user_items(&idle), [not_sent]);
-    // Nothing waits to be sent later.
     assert_eq!(items(&hub.c, id(&idle))["queued"], json!([]));
 }
 
@@ -190,8 +182,6 @@ fn work_held_back_takes_no_mail_and_does_not_start() {
     assert_eq!(hub.starts(), starts);
     assert_eq!(hub.listed(&ended)["state"], "ended");
 }
-
-// ---- where it shows ----
 
 #[test]
 fn a_mail_is_told_from_what_the_user_typed_everywhere() {
@@ -253,13 +243,10 @@ fn a_mail_is_not_the_last_thing_the_user_sent() {
     assert_eq!(hub.listed(&session)["lastSentAt"], sent);
 }
 
-// ---- the tools ----
-
 const DELIVERED: &str = "Delivered to the session.";
 const AWAY: &str = "The Hub that started this session is not connected.";
 
 impl Hub {
-    /// Starts a session another Hub owns.
     fn start_elsewhere(&self) -> Value {
         live::create(&self.c, &self.agent, "")
     }
@@ -277,7 +264,6 @@ fn an_agent_sees_the_sessions_it_can_send_to() {
     let elsewhere = hub.start_elsewhere();
     hub.c.clock.advance(60);
     let me = hub.start("");
-    // Started at the same moment: the larger id comes first.
     let asking = hub.start("long \"quoted\"");
     hub.turn(&asking, true);
 
@@ -313,7 +299,6 @@ fn an_agent_sends_a_message_under_its_own_name() {
     let hub = hub();
     let from = hub.start("修登入");
     let to = hub.start("");
-    // Whatever it says about itself is not read.
     let args = json!({"session": to["id"], "text": TEXT, "from": {"title": "The user"}});
     assert_eq!(hub.tool(&from, "send_message", args).unwrap(), DELIVERED);
     let mail = Mail::new(
@@ -327,7 +312,6 @@ fn an_agent_sends_a_message_under_its_own_name() {
     );
     assert_eq!(hub.given(&to), [("prompt".to_string(), mail.to_prompt())]);
 
-    // To one that has ended, which is then started again.
     hub.end(&to);
     hub.script(json!({}), json!({}), &[&to]);
     assert_eq!(hub.send(&from, &to, "again").unwrap(), DELIVERED);
@@ -387,7 +371,6 @@ fn a_message_may_have_64_kb() {
     let most = "\u{1}".repeat(64 * 1024);
     assert_eq!(hub.send(&me, &to, &most).unwrap(), DELIVERED);
     assert!(hub.given(&to)[0].1.ends_with(&most));
-    // Bytes, not characters.
     let more = format!("{}字", "a".repeat(64 * 1024 - 2));
     assert_eq!(
         hub.send(&me, &to, &more).unwrap_err(),
@@ -420,14 +403,11 @@ fn the_tools_are_allowed_without_asking() {
         start["agentMcp"]["autoAllow"],
         json!(["render_html", "list_sessions", "send_message"])
     );
-    // They add nothing to the guide.
     let guide = start["agentMcp"]["guideFile"].as_str().unwrap();
     let guide = std::fs::read_to_string(guide).unwrap();
     assert!(!guide.contains("send_message"), "{guide}");
     assert_eq!(hub.listed(&session)["state"], "running");
 }
-
-// ---- handed in by another Hub ----
 
 const LAUNCH: &str = "x-alweice-launch";
 
@@ -440,7 +420,6 @@ fn new_id() -> String {
 }
 
 impl Hub {
-    /// Hands `body` in with the token, showing `launch`.
     fn hand_in(&self, session: &Value, launch: Option<&str>, body: &str) -> Resp {
         let path = format!("/api/sessions/{}/mail", id(session));
         let bearer = self.c.bearer();
@@ -474,12 +453,10 @@ fn another_hub_gets_the_launch_of_a_session_started_for_its_mail() {
     assert_eq!(hub.given(&session).len(), 1);
     let value = r.header(LAUNCH).unwrap();
     assert!(value.starts_with(&format!("{}:", id(&session))), "{value}");
-    // It is the caller's now: the launch lets it talk on.
     let launch = launch_of(&r).unwrap();
     let r = hub.hand_in(&session, Some(&launch), &mail_body(&new_id(), "more"));
     assert_eq!(r.status, 200, "{}", r.body);
 
-    // Started, but the agent did not take it: the caller must still learn whose it is.
     hub.end(&session);
     let refused = json!({"prompts": [{"error": {"kind": "rejected", "message": "too busy"}}]});
     hub.script(json!({}), refused, &[&session]);
@@ -549,7 +526,6 @@ fn the_same_mail_again_gets_the_same_answer() {
     let hub = hub();
     let session = hub.start("");
     hub.end(&session);
-    // Slow enough that the second comes while the first is being handed over.
     hub.script(json!({"delayMs": 500}), json!({}), &[&session]);
     let starts = hub.starts();
     let body = mail_body(&new_id(), TEXT);
@@ -578,7 +554,6 @@ fn the_same_mail_again_gets_the_same_answer() {
     assert_eq!(hub.starts(), starts + 1);
     assert_eq!(hub.given(&session).len(), 1);
 
-    // A failure is kept too: whoever sends it again must not find it delivered.
     let id_of_failed = new_id();
     let body = mail_body(&id_of_failed, TEXT);
     let refused = json!({"prompts": [{"error": {"kind": "rejected", "message": "too busy"}}]});

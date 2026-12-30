@@ -1,6 +1,3 @@
-//! The device list (PRD-27) over real HTTP, with a clock the tests move: listing the signed-in
-//! browsers, renaming one and removing one.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -15,14 +12,12 @@ const CHROME_WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 const SAFARI_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
-/// A core with the password set.
 fn core() -> TestCore {
     let c = common::start();
     c.set_password(PASSWORD);
     c
 }
 
-/// Signs in from a browser with this User-Agent; the `Cookie` header value.
 fn sign_in_as(c: &TestCore, user_agent: &str) -> String {
     let body = json!({ "password": PASSWORD }).to_string();
     let r = c.req(
@@ -40,7 +35,6 @@ fn sign_in_as(c: &TestCore, user_agent: &str) -> String {
         .to_string()
 }
 
-/// A request with the cookie (and a JSON body `{}` for anything but GET).
 fn with_cookie(c: &TestCore, method: &str, path: &str, cookie: &str) -> Resp {
     with_cookie_as(c, method, path, cookie, None)
 }
@@ -62,14 +56,12 @@ fn with_cookie_as(
     c.req(method, path, &headers, (method != "GET").then_some("{}"))
 }
 
-/// `GET /api/devices` with the cookie; the list.
 fn devices(c: &TestCore, cookie: &str) -> Vec<Value> {
     let r = with_cookie(c, "GET", "/api/devices", cookie);
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()["devices"].as_array().unwrap().clone()
 }
 
-/// The `device_id` of the sign-in with this cookie.
 fn device_id(c: &TestCore, cookie: &str) -> String {
     c.db()
         .query_row(
@@ -80,7 +72,6 @@ fn device_id(c: &TestCore, cookie: &str) -> String {
         .unwrap()
 }
 
-/// The `id_hash` of the cookie `name=value`.
 fn id_hash(cookie: &str) -> String {
     let value = cookie.split_once('=').unwrap().1;
     Sha256::digest(value.as_bytes())
@@ -89,7 +80,6 @@ fn id_hash(cookie: &str) -> String {
         .collect()
 }
 
-/// A sign-in made before devices had names and use times: no name, never used. Its cookie.
 fn old_sign_in(c: &TestCore, device_id: &str) -> String {
     let cookie = format!("alweice_session_{}=old-sign-in-{device_id}", c.port);
     let now = c.clock.now();
@@ -160,7 +150,6 @@ fn sorts_this_device_first_then_by_last_use() {
     assert_eq!(list[1]["lastUsedAt"], START + 20);
     assert_eq!(list[2]["lastUsedAt"], START + 10);
     assert_eq!(list[3]["lastUsedAt"], Value::Null);
-    // The same order seen from another device starts with that one.
     let list = devices(&c, &b);
     assert_eq!(list[0]["id"], device_id(&c, &b));
     assert_eq!(list[0]["thisDevice"], true);
@@ -185,7 +174,6 @@ fn shows_in_use_and_locked() {
     assert_eq!(find(&list, &device_id(&c, &this))["state"], "in_use");
     assert_eq!(find(&list, &device_id(&c, &a))["state"], "locked");
     assert_eq!(find(&list, &device_id(&c, &b))["state"], "in_use");
-    // 350 seconds without use.
     assert_eq!(find(&list, &device_id(&c, &idle))["state"], "locked");
 }
 
@@ -265,7 +253,6 @@ fn only_the_new_sign_in_after_setting_the_password() {
     assert_eq!(list[0]["thisDevice"], true);
 }
 
-/// `PATCH /api/devices/{id}` with this body.
 fn rename(c: &TestCore, cookie: &str, id: &str, body: &str) -> Resp {
     c.req(
         "PATCH",
@@ -326,7 +313,6 @@ fn rename_checks_the_length() {
         );
     }
     assert_eq!(stored_name(&c, &id), before);
-    // 60 characters, counted as characters, not bytes.
     let sixty = format!("{}{}", "筆".repeat(30), "b".repeat(30));
     let body = json!({ "name": format!(" {sixty} ") }).to_string();
     let r = rename(&c, &this, &id, &body);
@@ -411,7 +397,6 @@ fn a_locked_device_cannot_rename() {
     assert_error(&r, 423, "LOCKED", "The Hub is locked.");
 }
 
-/// `DELETE /api/devices/{id}`.
 fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {
     c.req(
         "DELETE",
@@ -438,7 +423,6 @@ fn removing_closes_its_socket_with_4401() {
     use tokio_tungstenite::tungstenite::Message;
 
     let mut c = core();
-    // Pings a minute apart: only the removal can wake the socket.
     c.base_hooks_mut().events_ping = Some(Duration::from_secs(60));
     c.restart();
     let this = sign_in(&c);

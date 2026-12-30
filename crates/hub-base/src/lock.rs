@@ -1,13 +1,3 @@
-//! The lock on browser sign-ins (PRD-27). Each sign-in is a device: a row of `login_sessions`
-//! with a random `device_id` and a name taken from its browser's User-Agent.
-//!
-//! A device is locked when the core has no record of it in [`Locks`] (so every device is locked
-//! after the core starts), when it was locked by hand (`POST /api/lock`), or when its browser
-//! reported no use (`POST /api/activity`) for [`LOCK_AFTER_SECS`]. Only the core's clock counts.
-//! While locked, the gate refuses every `/api/*` request of its cookie with `423 LOCKED`, except
-//! those [`allowed_while_locked`]. The CLI's token is never locked. The lock lives in memory
-//! only (ADR-27-1); the count of wrong passwords on the lock screen is in `login_sessions`.
-
 pub mod device;
 
 use std::collections::HashMap;
@@ -37,22 +27,14 @@ mod tests;
 pub const ACTIVITY_PATH: &str = "/api/activity";
 pub const LOCK_PATH: &str = "/api/lock";
 pub const UNLOCK_PATH: &str = "/api/unlock";
-/// Routed by PRD27-S2; allowed while locked from now on.
 pub const UNLOCK_PASSKEY_OPTIONS_PATH: &str = "/api/unlock/passkey/options";
-/// Routed by PRD27-S2; allowed while locked from now on.
 pub const UNLOCK_PASSKEY_PATH: &str = "/api/unlock/passkey";
 
-/// How long a browser may go without reporting use before it is locked: 5 minutes.
 pub const LOCK_AFTER_SECS: i64 = 5 * 60;
-/// `last_used_at` is written at most this often per device.
 pub const LAST_USED_EVERY_SECS: i64 = 60;
-/// For how long after signing in a device may get a passkey without the password again.
 pub const PASSKEY_SETUP_SECS: i64 = 60;
-/// Wrong passwords in a row on the lock screen that end the sign-in.
 pub const MAX_UNLOCK_FAILURES: i64 = 5;
 
-/// The requests a locked device may still make: reading the state, signing in and out, and
-/// locking and unlocking.
 pub fn allowed_while_locked(method: &Method, path: &str) -> bool {
     let allowed: &[(Method, &str)] = &[
         (Method::GET, STATE_PATH),
@@ -66,17 +48,11 @@ pub fn allowed_while_locked(method: &Method, path: &str) -> bool {
     allowed.iter().any(|(m, p)| m == method && *p == path)
 }
 
-/// One device's lock.
 struct Entry {
-    /// Unix seconds of the last use the browser reported (or of the sign-in or unlock).
     last_activity: i64,
-    /// Locked by hand, until the next unlock.
     manual_locked: bool,
 }
 
-/// The lock of every device, by `id_hash`, in memory only: empty when the core starts, so every
-/// device starts locked. Every lock, unlock and removal adds one to a counter that event
-/// sockets watch.
 pub struct Locks {
     entries: Mutex<HashMap<String, Entry>>,
     changes: watch::Sender<u64>,
@@ -100,7 +76,6 @@ impl Locks {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// A sign-in: unlocked, used now. No socket has it yet, so no one is told.
     pub fn start(&self, id_hash: &str, now: i64) {
         self.entries().insert(
             id_hash.to_string(),
@@ -111,15 +86,12 @@ impl Locks {
         );
     }
 
-    /// Use reported: `last_activity = now`, when there is a record. Not told to the sockets:
-    /// they compute the time again when they next wake.
     pub fn touch(&self, id_hash: &str, now: i64) {
         if let Some(entry) = self.entries().get_mut(id_hash) {
             entry.last_activity = now;
         }
     }
 
-    /// Locked by hand, when there is a record (without one it is locked already).
     pub fn lock(&self, id_hash: &str) {
         if let Some(entry) = self.entries().get_mut(id_hash) {
             entry.manual_locked = true;
@@ -127,7 +99,6 @@ impl Locks {
         self.notify();
     }
 
-    /// Unlocked and used now; the record is made when missing.
     pub fn unlock(&self, id_hash: &str, now: i64) {
         self.entries().insert(
             id_hash.to_string(),
@@ -139,7 +110,6 @@ impl Locks {
         self.notify();
     }
 
-    /// The sign-in is gone.
     pub fn remove(&self, id_hash: &str) {
         self.entries().remove(id_hash);
         self.notify();
@@ -151,8 +121,6 @@ impl Locks {
             .is_none_or(|e| e.manual_locked || now - e.last_activity >= lock_after)
     }
 
-    /// When the device locks unless it is used again: `last_activity + lock_after`. `None`
-    /// when it has no record or was locked by hand.
     pub fn deadline(&self, id_hash: &str, lock_after: i64) -> Option<i64> {
         self.entries()
             .get(id_hash)
@@ -160,14 +128,12 @@ impl Locks {
             .map(|e| e.last_activity + lock_after)
     }
 
-    /// Changes every time a device is locked, unlocked or removed.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
 }
 
 impl AuthState {
-    /// How long a browser may go unused before it locks: [`LOCK_AFTER_SECS`], or the test hook.
     pub fn lock_after_secs(&self) -> i64 {
         self.hooks.lock_after_secs()
     }
@@ -181,7 +147,6 @@ pub fn routes(state: AuthState) -> Router {
         .with_state(state)
 }
 
-/// The `id_hash` of a request signed in with a cookie, or the `403 BROWSER_ONLY` to send.
 pub fn browser_sign_in(auth: Option<Extension<Auth>>) -> Result<String, Response> {
     match auth {
         Some(Extension(Auth::Cookie { id_hash })) => Ok(id_hash),
@@ -189,7 +154,6 @@ pub fn browser_sign_in(auth: Option<Extension<Auth>>) -> Result<String, Response
     }
 }
 
-/// `POST /api/activity`: the browser was used. The gate has refused it when locked.
 async fn activity(State(state): State<AuthState>, auth: Option<Extension<Auth>>) -> Response {
     let id_hash = match browser_sign_in(auth) {
         Ok(id_hash) => id_hash,
@@ -213,7 +177,6 @@ async fn activity(State(state): State<AuthState>, auth: Option<Extension<Auth>>)
     }
 }
 
-/// `POST /api/lock`: locks this device now (already locked: the same).
 async fn lock(State(state): State<AuthState>, auth: Option<Extension<Auth>>) -> Response {
     match browser_sign_in(auth) {
         Ok(id_hash) => {
@@ -224,8 +187,6 @@ async fn lock(State(state): State<AuthState>, auth: Option<Extension<Auth>>) -> 
     }
 }
 
-/// `POST /api/unlock` with `{"password": "..."}`. Checked and counted when not locked too: the
-/// page may lock a little before the core does, and no password may count as right then.
 async fn unlock(
     State(state): State<AuthState>,
     auth: Option<Extension<Auth>>,
@@ -248,30 +209,18 @@ async fn unlock(
     }
 }
 
-/// What a right password does besides resetting the count.
 pub enum OnMatch {
-    /// Unlocks the device (`POST /api/unlock`).
     Unlock,
-    /// Leaves the lock as it is (the password asked before adding a passkey).
     KeepLock,
 }
 
-/// Step 1 of a password check: the count after this attempt, or why there is none.
 enum Counted {
     Gone,
-    /// The count had reached the limit already: the sign-in was deleted.
     SignedOut,
     Now(i64),
 }
 
 impl AuthState {
-    /// I5 steps 1-4 for the sign-in `id_hash`: counts the attempt, then compares `password`.
-    /// `Ok(())` on a match (the count is back to 0; with `OnMatch::Unlock` the lock is also
-    /// cleared as in step 3). `Err` is the whole response to send: 401 WRONG_PASSWORD,
-    /// 401 UNLOCK_SIGNED_OUT (cookie cleared), 401 UNAUTHORIZED or 500.
-    ///
-    /// The attempt is counted (and committed) before the password is compared, so attempts
-    /// sent at the same time, and a count that cannot be written, end in a refusal.
     pub async fn record_unlock_failure(
         &self,
         id_hash: &str,
@@ -317,7 +266,6 @@ impl AuthState {
 
         let hash = match self.password_hash().await {
             Ok(Some(hash)) => hash,
-            // Setting the password ends every sign-in.
             Ok(None) => return Err(self.sign_in_gone(id_hash)),
             Err(e) => return Err(e.into_response()),
         };
@@ -352,9 +300,6 @@ impl AuthState {
         Err(self.unlock_signed_out(id_hash))
     }
 
-    /// I5 step 3 alone (S2's passkey unlock): in one transaction checks the sign-in is still
-    /// there, sets unlock_failures = 0 and last_used_at = now; after the commit clears the lock
-    /// in `Locks`. `Err`: 401 UNAUTHORIZED or 500.
     pub async fn finish_unlock(&self, id_hash: &str) -> Result<(), Response> {
         let now = self.config.clock.now();
         self.reset_unlock_failures(id_hash, Some(now)).await?;
@@ -362,8 +307,6 @@ impl AuthState {
         Ok(())
     }
 
-    /// Sets the count back to 0 (and `last_used_at` to `used_at` when given), if the sign-in
-    /// is still there. `Err`: 401 UNAUTHORIZED or 500.
     async fn reset_unlock_failures(
         &self,
         id_hash: &str,
@@ -392,8 +335,6 @@ impl AuthState {
         }
     }
 
-    /// 401 UNAUTHORIZED for a sign-in no longer in the database, as the gate answers: the
-    /// cookie is cleared and the lock record dropped.
     pub fn sign_in_gone(&self, id_hash: &str) -> Response {
         self.locks.remove(id_hash);
         let mut resp = ApiError::unauthorized().into_response();
@@ -402,8 +343,6 @@ impl AuthState {
         resp
     }
 
-    /// 401 UNLOCK_SIGNED_OUT once the sign-in was deleted for wrong passwords: the cookie is
-    /// cleared and the lock record dropped (which closes its event sockets).
     fn unlock_signed_out(&self, id_hash: &str) -> Response {
         self.locks.remove(id_hash);
         let mut resp = ApiError::unlock_signed_out().into_response();
@@ -413,18 +352,14 @@ impl AuthState {
     }
 }
 
-/// What `login_sessions` holds about a device, besides its expiry.
 #[derive(Debug, Clone)]
 pub struct Device {
-    /// `device_id`; `None` only for a row written without one (never by the core).
     pub id: Option<String>,
     pub name: String,
     pub created_at: i64,
-    /// Whether it has a passkey (`passkey_id` is set).
     pub passkey: bool,
 }
 
-/// The request's User-Agent; empty when there is none (or it is not text).
 pub fn user_agent(headers: &HeaderMap) -> &str {
     headers
         .get(header::USER_AGENT)
@@ -432,8 +367,7 @@ pub fn user_agent(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-/// Reads the device of the sign-in `id_hash`, which must exist. A row without a name (signed in
-/// before devices had names) gets one from `user_agent`, written back.
+/// Rows saved before devices had names lack one: it comes from `user_agent`, written back.
 pub fn read_device(c: &Connection, id_hash: &str, user_agent: &str) -> rusqlite::Result<Device> {
     let (id, name, created_at, passkey): (Option<String>, Option<String>, i64, bool) = c
         .query_row(
@@ -461,8 +395,6 @@ pub fn read_device(c: &Connection, id_hash: &str, user_agent: &str) -> rusqlite:
     })
 }
 
-/// `GET /api/auth/state`'s `locked`, `lockAfterSecs` and `device`, for the sign-in `id_hash`
-/// with `device` (`None`: not signed in).
 pub fn state_fields(
     state: &AuthState,
     headers: &HeaderMap,

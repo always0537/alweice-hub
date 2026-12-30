@@ -16,7 +16,6 @@ const NOW: i64 = 1_800_000_000;
 const OUTSIDE: &str = "Use /picture-lib/mermaid@11/mermaid.min.js or \
 /picture-lib/chart.js@4/chart.umd.min.js, or put it inline (data: URLs).";
 
-/// render_html's description (I7): how to draw and every rule of the file.
 const DESCRIPTION: &str = "Show a self-contained .html file as a picture in the Alweice Hub \
 conversation. Write the file in your drafts folder (its path is in the Alweice Hub guide in your \
 instructions), then call this with its path and a short title. The picture is saved when you call \
@@ -50,7 +49,6 @@ Rules (files that break the first three are refused with the reason):
 - Height follows the content: never size anything with vh or 100%-of-viewport heights; keep it
   compact.";
 
-/// The tool's part of the guide (I7), with `{drafts}` left in: only when to draw, and where.
 const GUIDE: &str = "## Drawing pictures (render_html)
 
 The conversation view can show HTML pictures. When the user is weighing options, or an explanation
@@ -69,7 +67,6 @@ fn external_resources_are_found() {
             "https://cdn.example/x.js",
         ),
         ("<img src=https://y/b.png>", "https://y/b.png"),
-        // The first candidate is a relative URL, which is from outside too.
         (r#"<img srcset="a.png 1x, https://z/c.png 2x">"#, "a.png"),
         (
             r#"<img srcset="data:image/png;base64,AA 1x, https://z/c.png 2x">"#,
@@ -136,9 +133,7 @@ fn external_resources_are_found() {
             r#"<style>a{background:url("https://a/b(1).png")}</style>"#,
             "https://a/b(1).png",
         ),
-        // Another named reference stays as it is: refused.
         (r#"<img src="&nbsp;data:x">"#, "&nbsp;data:x"),
-        // Two: only the first.
         (
             r#"<img src="https://one/a.png"><img src="https://two/b.png">"#,
             "https://one/a.png",
@@ -151,13 +146,11 @@ fn external_resources_are_found() {
     for (html, url) in cases {
         assert_eq!(first_external(html).as_deref(), Some(url), "{html}");
     }
-    // A style in two chunks is checked whole.
     let long = format!(
         "<style>{}a{{background:url(https://v/long)}}</style>",
         "b{color:red}".repeat(2000)
     );
     assert_eq!(first_external(&long).as_deref(), Some("https://v/long"));
-    // After markup lol_html's strict mode gives up on, the rest is still checked.
     let ambiguous = r#"<select><xmp>x</xmp></select><img src="https://x/y.png">"#;
     assert_eq!(super::check::scan(ambiguous, true), (None, false));
     assert_eq!(
@@ -191,8 +184,6 @@ fn inline_and_built_in_resources_pass() {
     }
 }
 
-/// A data folder with a database, a working folder (`<tmp>/work`, so `..` is still in the
-/// temporary folder) and the tool.
 struct Env {
     tmp: tempfile::TempDir,
     db: Db,
@@ -284,7 +275,6 @@ fn write(path: &Path, content: impl AsRef<[u8]>) {
     fs::write(path, content).unwrap();
 }
 
-/// The id in a success, which must be exactly the sentence.
 fn shown_id(outcome: &ToolOutcome) -> String {
     let ToolOutcome::Ok(text) = outcome else {
         panic!("{outcome:?}");
@@ -338,7 +328,6 @@ fn prepare_makes_and_cleans_the_drafts_folder() {
     assert_eq!(env.tool.description(), DESCRIPTION);
     assert!(drafts.is_absolute());
 
-    // Kept: pictures and anything below the top level, and other files.
     let kept = ["flow.html", "sub/a.html", "sub/AGENTS.md", "notes.txt"];
     for f in kept {
         write(&drafts.join(f), "x");
@@ -359,7 +348,6 @@ fn prepare_makes_and_cleans_the_drafts_folder() {
     }
     fs::create_dir_all(drafts.join(".agents")).unwrap();
     fs::create_dir_all(drafts.join(".gemini")).unwrap();
-    // A link to a folder outside: only the link goes.
     let outside = env.tmp.path().join("outside");
     write(&outside.join("keep.txt"), "x");
     let linked = symlink_dir(&outside, &drafts.join(".link"));
@@ -403,11 +391,9 @@ async fn render_html_saves_a_copy() {
     };
     assert_eq!(env.rows().await, vec![first.clone()]);
 
-    // The same file again: another picture.
     env.clock.advance(5);
     let id2 = shown_id(&env.call(json!({"path": path})).await);
     assert_ne!(id2, id);
-    // A changed file: the new picture has the new content, the old one stays.
     write(&flow, "<h1>Bye</h1>");
     let id3 = shown_id(&env.call(json!({"path": path})).await);
     let rows = env.rows().await;
@@ -419,7 +405,6 @@ async fn render_html_saves_a_copy() {
     assert_eq!(rows[2].id, id3);
     assert_eq!(rows[2].html, b"<h1>Bye</h1>");
 
-    // In the working folder; relative to it; .HTM.
     write(&env.work().join("w.html"), "<p>w</p>");
     shown_id(&env.show(&env.work().join("w.html")).await);
     write(&env.work().join("sub/flow.html"), "<p>s</p>");
@@ -429,7 +414,6 @@ async fn render_html_saves_a_copy() {
     shown_id(&env.show(&env.drafts().join("UP.HTM")).await);
     assert_eq!(env.rows().await.len(), 6);
 
-    // Titles: none, empty, too long (counted in characters).
     for (title, saved) in [
         (None, None),
         (Some("".to_string()), None),
@@ -529,7 +513,6 @@ async fn render_html_refuses_bad_files() {
     }
     assert!(env.rows().await.is_empty());
 
-    // Exactly 1 MB is fine.
     let max = drafts.join("max.html");
     write(&max, vec![b'a'; 1_048_576]);
     shown_id(&env.show(&max).await);
@@ -595,8 +578,7 @@ async fn cleanup_drops_old_drafts() {
     let data = tmp.path().join("data");
     fs::create_dir_all(&data).unwrap();
     let db = Db::new(store::open(&data).unwrap());
-    // Folders cannot be given a time: the clock is 31 days ahead instead, so every folder made
-    // now is 31 days old to it.
+    // Folders cannot be given a time: the clock is 31 days ahead instead.
     let real_now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

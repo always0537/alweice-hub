@@ -1,5 +1,3 @@
-//! Request checks, response headers and web files, over real HTTP.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -43,7 +41,6 @@ fn foreign_host_is_421() {
     assert_eq!(r.status, 421);
     assert_eq!(r.code(), "BAD_HOST");
     assert_eq!(r.json()["error"]["message"], "Unknown host.");
-    // Web files too.
     assert_eq!(c.req("GET", "/", &[("Host", &host)], None).status, 421);
 }
 
@@ -122,7 +119,6 @@ fn json_with_charset_passes_the_checks() {
         ],
         Some("{}"),
     );
-    // Past every check; the sign-in gate answers.
     assert_eq!(r.status, 403);
     assert_eq!(r.code(), "NO_PASSWORD");
 }
@@ -136,7 +132,6 @@ fn content_length_over_64_kib_is_413() {
     assert_eq!(r.status, 413, "{}", r.body);
     assert_eq!(r.code(), "PAYLOAD_TOO_LARGE");
     assert_eq!(r.json()["error"]["message"], "Request too large.");
-    // Only announced: answered before the body arrives.
     let head = format!(
         "POST /api/anything HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\nConnection: close\r\n\r\n"
     );

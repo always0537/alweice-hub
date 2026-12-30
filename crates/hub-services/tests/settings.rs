@@ -1,7 +1,5 @@
 #![cfg(feature = "testing")]
 
-//! What the user lets the agents do with each tool.
-
 mod common;
 
 use common::*;
@@ -22,7 +20,6 @@ fn with_tools(tools: &[Value]) -> (TestCore, String, FakeService) {
     (core, cookie, fake)
 }
 
-/// Signed in, with the tools `off`, `ask`, `ask2` and `allow`, set to what they are called.
 fn with_each_setting() -> (TestCore, String, FakeService) {
     let (core, cookie, fake) = with_tools(&["off", "ask", "ask2", "allow"].map(tool));
     let ask = Setting::Ask;
@@ -36,7 +33,6 @@ fn set(core: &TestCore, tools: &[(&str, Setting)]) {
     core.rt.block_on(set).unwrap();
 }
 
-/// Nothing is off there.
 fn place() -> Place {
     Place {
         agent: "a1".to_string(),
@@ -45,7 +41,6 @@ fn place() -> Place {
     }
 }
 
-/// What an agent that starts now gets.
 fn given(core: &TestCore) -> Vec<ToolDef> {
     core.state().services.tools("local", &place())
 }
@@ -67,7 +62,6 @@ fn call_in(
         .block_on(services.call_as(machine, session, &place(), tool, args, by))
 }
 
-/// A call of session `s1` on this machine.
 fn use_tool(core: &TestCore, tool: &str, approved: Option<Approved>) -> Called {
     call_in(core, "local", "s1", tool, approved)
 }
@@ -131,7 +125,6 @@ fn what_a_launch_gets() {
     assert_eq!(tools[..2], expected);
     assert_eq!((tools.len(), tools[2].name.as_str()), (3, "jira_ask"));
 
-    // Each start has the list read again for the next one.
     fake.set_tools(vec![tool("new")]);
     given(&core);
     wait_until("the new list", || given_names(&core) == ["jira_new"]);
@@ -145,7 +138,6 @@ fn what_a_launch_gets() {
 
 #[test]
 fn the_names_agents_see() {
-    // With `mcp__alweice-hub__jira_` before them: 64 characters and 65.
     let (fits, too_long) = ("a".repeat(41), "b".repeat(42));
     let names = [
         "plain",
@@ -183,7 +175,6 @@ fn the_names_agents_see() {
     let called: Vec<_> = fake.calls().into_iter().map(|call| call.tool).collect();
     assert_eq!(called, ["jira_done", "plain"]);
 
-    // The same list is not logged again.
     fake.set_tools(
         [names.as_slice(), &["last"]]
             .concat()
@@ -325,7 +316,6 @@ fn allowed_for_the_session() {
     others(&core);
     assert_eq!(fake.calls().len(), 3);
 
-    // What cannot be kept is not done.
     core.db().execute("DROP TABLE service_allowed", []).unwrap();
     let text =
         "Nothing was done: Alweice Hub could not save that the user allowed this. Try again.";
@@ -344,7 +334,6 @@ fn approval_does_not_beat_off() {
         assert_eq!(answer, told(TURNED_OFF));
     }
     assert!(fake.calls().is_empty());
-    // Nor was it kept for later.
     set(&core, &[("ask", Setting::Ask)]);
     assert_eq!(use_tool(&core, "jira_ask", None), Called::Ask);
 }
@@ -419,7 +408,6 @@ fn deciding_does_nothing() {
     assert_eq!(decide(&core, "jira_ask"), refused(NOT_CONNECTED));
     assert_eq!(fake.calls().len(), calls);
 
-    // It cannot see that nobody answers there.
     let (core, _, fake) = with_each_setting();
     fake.close();
     assert_eq!(decide(&core, "jira_allow"), Decision::Go);
@@ -435,7 +423,6 @@ fn changes_are_counted() {
     assert_eq!(count(), 0);
     fake.sign_in(&core, &cookie);
     assert_eq!(count(), 1);
-    // Signed in again without signing out.
     fake.sign_in(&core, &cookie);
     assert_eq!(count(), 2);
 
@@ -459,7 +446,6 @@ fn changes_are_counted() {
     use_tool(&core, name, Some(Approved::Session));
     assert_eq!(count(), 4);
     use_tool(&core, name, Some(Approved::Session));
-    // Another access token is the same sign-in.
     fake.expire();
     assert_eq!(use_tool(&core, name, None), done());
     assert_eq!(count(), 4);
@@ -488,7 +474,6 @@ fn put(core: &TestCore, cookie: &str, service: &str, body: &Value) -> Resp {
     browser(core, cookie, "PUT", &path, Some(&body.to_string()))
 }
 
-/// Changes settings as the page does; the service it answers with.
 fn change(core: &TestCore, cookie: &str, set: Value) -> Value {
     let r = put(core, cookie, "jira", &json!({ "set": set }));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -545,7 +530,6 @@ fn the_whole_answer() {
         "switches": {},
     });
     let all = |service: &Value| json!({ "services": [service] });
-    // What the Hub offers.
     let (core, cookie) = start(Hooks::default());
     let bitbucket = json!({
         "id": "bitbucket",
@@ -663,7 +647,6 @@ fn refreshing() {
     };
     refresh();
     fake.sign_in(&core, &cookie);
-    // Had it asked while nobody was signed in, there would be more.
     assert_eq!(fake.seen(Step::List).len(), 1);
 
     fake.set_tools(vec![tool("new")]);
@@ -690,7 +673,6 @@ fn settings_are_kept() {
     let all = json!({ "a": "ask", "b": "ask", "c": "off" });
     assert_eq!(shown(&change(&core, &cookie, all.clone())), all);
     assert_eq!(told(&core), before + 2);
-    // The same again is no change.
     change(&core, &cookie, all);
     assert_eq!(told(&core), before + 2);
 
@@ -721,7 +703,6 @@ fn settings_that_are_refused() {
             json!({ "set": { "nope": "off" } }),
             "Jira has no tool \"nope\".",
         ),
-        // Its name to the agents is not its name.
         (
             json!({ "set": { "jira_a": "off" } }),
             "Jira has no tool \"jira_a\".",
@@ -754,7 +735,6 @@ fn a_new_setting_asks_again() {
     for tool in ["jira_ask", "jira_ask2"] {
         assert_eq!(use_tool(&core, tool, Some(Approved::Session)), done());
     }
-    // `ask2` is sent along, but stays as it was.
     change(&core, &cookie, json!({ "ask": "allow", "ask2": "ask" }));
     change(&core, &cookie, json!({ "ask": "ask" }));
     for _ in 0..2 {

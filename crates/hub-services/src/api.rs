@@ -1,7 +1,3 @@
-//! `/api/services*` (PRD-72), for a browser signed in here only ([`browser_sign_in`]): neither this
-//! Hub's token nor another Hub may sign in to a service or out of it, or change what the agents may do
-//! there. An agent cannot turn on what the user turned off.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -36,7 +32,6 @@ const CONNECT_PATH: &str = "/api/services/{id}/connect";
 const CALLBACK_PATH: &str = "/api/services/callback";
 const SIGN_IN_PATH: &str = "/api/services/{id}/sign-in";
 
-/// The characters the id or the key of a switch may have.
 const ID_CHARS: usize = 4096;
 
 pub(crate) fn routes() -> Router<ServicesState> {
@@ -51,7 +46,6 @@ pub(crate) fn routes() -> Router<ServicesState> {
         .route(SIGN_IN_PATH, delete(sign_out))
 }
 
-/// The browser's sign-in and the service named `id`.
 fn asked(
     state: &ServicesState,
     auth: Option<Extension<Auth>>,
@@ -72,8 +66,6 @@ fn refusal(services: &Services, name: &str, error: SignInError) -> Response {
     .into_response()
 }
 
-/// `GET /api/services`: `{"services":[…]}`, each a [`ServiceView`](crate::status::ServiceView).
-/// Asks none of them.
 async fn list(State(state): State<ServicesState>, auth: Option<Extension<Auth>>) -> Response {
     match browser_sign_in(auth) {
         Ok(_) => Json(json!({ "services": state.services.views() })).into_response(),
@@ -81,7 +73,6 @@ async fn list(State(state): State<ServicesState>, auth: Option<Extension<Auth>>)
     }
 }
 
-/// `POST /api/services/refresh`: `202 {}`. What is new comes later, with `services.changed`.
 async fn refresh(State(state): State<ServicesState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(refused) = browser_sign_in(auth) {
         return refused;
@@ -90,8 +81,6 @@ async fn refresh(State(state): State<ServicesState>, auth: Option<Extension<Auth
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
 
-/// `PUT /api/services/{id}/tools` with `{"set":{"<tool>":"off"|"ask"|"allow",…}}`: all of them or
-/// none. The service as [`list`] has it.
 async fn set_tools(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,
@@ -110,7 +99,6 @@ async fn set_tools(
     now_set(&state.services, &slot, done)
 }
 
-/// The service as it is once something was set, or why that was not done.
 fn now_set(services: &Services, slot: &Slot, done: Result<(), NotSet>) -> Response {
     let name = &slot.service.name;
     let refused = match done {
@@ -140,9 +128,6 @@ fn read_settings(
     set.ok_or_else(|| ApiError::bad_request(message))
 }
 
-/// `PUT /api/services/{id}/switches` with `{"machine":"local","agent":"…","on":true|false}` or
-/// `{"machine":"local","project":"…","kind":"…","on":true|false|null}`, where `null` is as it is for
-/// each agent. Whether there are such is not checked. The service as [`list`] has it.
 async fn set_switch(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,
@@ -161,7 +146,6 @@ async fn set_switch(
     now_set(&state.services, &slot, done)
 }
 
-/// The id of the machine, and what to set there.
 fn read_switch(body: Result<Bytes, BytesRejection>) -> Result<(String, Switch), ApiError> {
     let body = object(body)?;
     let machine = id_field(&body, "machine")?;
@@ -229,7 +213,6 @@ fn read_client_id(body: Result<Bytes, BytesRejection>) -> Result<String, ApiErro
     valid_client_id(string_field(&body, "clientId")?)
 }
 
-/// `POST /api/services/{id}/connect` with `{}`: `{"url":"…"}`, the service's sign-in page.
 async fn connect(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,
@@ -245,7 +228,6 @@ async fn connect(
         return e.into_response();
     }
     let name = &slot.service.name;
-    // The request checks let one without it pass, as the CLI sends none.
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let Some(origin) = origin else {
         return refusal(&state.services, name, SignInError::NoOrigin);
@@ -256,8 +238,6 @@ async fn connect(
     }
 }
 
-/// `POST /api/services/callback` with `{"state":"…","code":"…"}` or `{"state":"…","error":"…"}`,
-/// the latter with an `errorDescription` perhaps: `{"service":"jira"}`.
 async fn callback(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,
@@ -297,7 +277,6 @@ fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<(String, Returne
     Ok((state, returned))
 }
 
-/// `DELETE /api/services/{id}/sign-in`: `204`, also when nobody is signed in.
 async fn sign_out(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,

@@ -1,7 +1,3 @@
-//! Web Push (PRD-25): the push core. The browsers' subscriptions (one per sign-in), the Hub's
-//! VAPID key, and sending a message: encrypted for one browser (RFC 8291), signed with the VAPID
-//! key (RFC 8292) and POSTed to the browser's push service through `hub-http`.
-
 pub(crate) mod api;
 mod crypto;
 mod notices;
@@ -30,48 +26,35 @@ use vapid::Vapid;
 #[cfg(test)]
 mod tests;
 
-/// A subscription as the browser gave it (`PushSubscription.toJSON()`), keys decoded.
 pub struct NewSubscription {
     pub endpoint: String,
     pub p256dh: Vec<u8>,
     pub auth: Vec<u8>,
 }
 
-/// A subscription to send to: checked when it was saved, its sign-in still valid, not gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subscription {
     pub endpoint: String,
     pub p256dh: [u8; 65],
     pub auth: [u8; 16],
     pub id_hash: String,
-    /// `login_sessions.name`, or "Unknown device" when it has none; for the log.
     pub device_name: String,
 }
 
-/// Why [`Push::save`] refused a subscription.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SaveError {
-    /// Not a subscription: the endpoint is not an https URL of at most 2048 characters with a
-    /// host, or the keys have the wrong length or form.
     Invalid,
-    /// The endpoint is not on one of the four push services.
     UnknownService,
-    /// The push service said this endpoint is gone (404 or 410); it is not taken back.
     Gone,
     Store(StoreError),
 }
 
-/// Why [`Push::send`] did not deliver.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// The push service answered 404 or 410; the subscription is marked gone.
     Gone,
-    /// Anything else: the status code (`"500"`) or what went wrong. Already logged.
     Failed(String),
 }
 
-/// A database error of the push core (not [`hub_base::store::StoreError`], which is about opening
-/// the database): the error's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError(pub String);
 
@@ -93,31 +76,21 @@ impl From<StoreError> for SaveError {
     }
 }
 
-/// The push services a subscription may point at (D2): an endpoint's host is one of these
-/// domains or a subdomain of one.
 const PUSH_SERVICES: &[&str] = &[
     // Google: Chrome, Chromium browsers other than Edge, Android.
     "fcm.googleapis.com",
     // Microsoft WNS: Edge.
     "notify.windows.com",
-    // Apple: Safari, iPhone home screen apps.
     "push.apple.com",
-    // Mozilla: Firefox.
     "push.services.mozilla.com",
 ];
 
-/// How long a push service keeps a message for a browser that is not reachable: 24 hours (D1).
 const TTL: u32 = 24 * 60 * 60;
 
-/// The longest endpoint taken, in characters.
 const MAX_ENDPOINT: usize = 2048;
 
-/// Whether `endpoint` is a URL the core may POST to: https (also http when `allow_local`), at
-/// most [`MAX_ENDPOINT`] characters, with a host (else [`SaveError::Invalid`]), and that host on
-/// one of [`PUSH_SERVICES`] (else [`SaveError::UnknownService`]). `allow_local` (test builds)
-/// also takes `127.0.0.1` and `localhost`, for the tests' push services; the core passes
-/// `cfg!(feature = "test-hooks")`. The list keeps the Hub from POSTing into the local network
-/// or anywhere a stored endpoint says.
+/// The list of services keeps the Hub from POSTing into the local network or anywhere a stored
+/// endpoint says.
 fn check_endpoint(endpoint: &str, allow_local: bool) -> Result<(), SaveError> {
     if endpoint.chars().count() > MAX_ENDPOINT {
         return Err(SaveError::Invalid);
@@ -144,8 +117,6 @@ fn check_endpoint(endpoint: &str, allow_local: bool) -> Result<(), SaveError> {
     }
 }
 
-/// A stored row as a [`Subscription`]; `None` when its keys do not have the lengths `save`
-/// checks (never stored that way).
 fn subscription(
     endpoint: String,
     p256dh: Vec<u8>,
@@ -162,8 +133,6 @@ fn subscription(
     })
 }
 
-/// The subscriptions with `gone = 0` that `filter` (an SQL condition on `s`, the subscription,
-/// and `l`, its sign-in) picks, with their device names.
 fn query_subscriptions(
     conn: &Connection,
     filter: &str,
@@ -192,7 +161,6 @@ fn query_subscriptions(
     Ok(out)
 }
 
-/// The timeouts of a push request.
 #[derive(Debug, Clone, Copy)]
 struct Timeouts {
     connect: Duration,
@@ -208,7 +176,6 @@ impl Default for Timeouts {
     }
 }
 
-/// The push core. Shared between tasks as `Arc<Push>`.
 pub struct Push {
     db: Db,
     log: Log,
@@ -226,16 +193,12 @@ impl Push {
         }
     }
 
-    /// Short timeouts, for the test of a push service that never answers. Only test builds
-    /// reach a local push service.
     #[cfg(all(test, feature = "test-hooks"))]
     fn with_timeouts(mut self, connect: Duration, total: Duration) -> Push {
         self.timeouts = Timeouts { connect, total };
         self
     }
 
-    /// The Hub's VAPID key, made and stored the first time it is needed. Two callers asking
-    /// for the first time at once both get the one that was stored.
     async fn key(&self) -> Result<Vapid, StoreError> {
         let stored = self
             .db
@@ -257,7 +220,6 @@ impl Push {
                              ON CONFLICT DO NOTHING",
                             [&made],
                         )?;
-                        // Whichever key got there first.
                         conn.query_row("SELECT pkcs8 FROM push_vapid WHERE id = 1", [], |r| {
                             r.get(0)
                         })
@@ -268,15 +230,10 @@ impl Push {
         Ok(Vapid::from_pkcs8(&pkcs8)?)
     }
 
-    /// The Hub's VAPID public key, base64url without padding (the browser's
-    /// `applicationServerKey`). Makes the key the first time.
     pub async fn public_key(&self) -> Result<String, StoreError> {
         Ok(self.key().await?.public_key_b64())
     }
 
-    /// Saves the subscription of sign-in `id_hash`: one per sign-in, so its other endpoint (if
-    /// any) goes; an endpoint already saved for another sign-in moves to this one, with the new
-    /// keys. An endpoint the push service said is gone stays out.
     pub async fn save(&self, id_hash: &str, sub: NewSubscription) -> Result<(), SaveError> {
         if sub.p256dh.len() != 65 || sub.p256dh[0] != 0x04 || sub.auth.len() != 16 {
             return Err(SaveError::Invalid);
@@ -316,7 +273,6 @@ impl Push {
         if saved { Ok(()) } else { Err(SaveError::Gone) }
     }
 
-    /// Deletes the subscription of sign-in `id_hash`; `Ok` also when it has none.
     pub async fn remove_for(&self, id_hash: &str) -> Result<(), StoreError> {
         let id_hash = id_hash.to_string();
         self.db
@@ -330,8 +286,6 @@ impl Push {
         Ok(())
     }
 
-    /// The sign-ins (`id_hash`) that have a subscription that is not gone. Whether the sign-in
-    /// is still valid is not checked: the device list only shows valid ones.
     pub async fn with_subscription(&self) -> Result<HashSet<String>, StoreError> {
         Ok(self
             .db
@@ -343,7 +297,6 @@ impl Push {
             .await?)
     }
 
-    /// The subscription of sign-in `id_hash`, if it has one that is not gone.
     pub async fn for_sign_in(&self, id_hash: &str) -> Result<Option<Subscription>, StoreError> {
         let id_hash = id_hash.to_string();
         let found = self
@@ -353,9 +306,6 @@ impl Push {
         Ok(found.into_iter().next())
     }
 
-    /// The subscriptions to send to: not gone, and their sign-in still valid. Deletes, in the
-    /// same transaction, every subscription (gone or not) whose sign-in has ended or is no
-    /// longer there (ADR-25-2: no hook where sign-ins are deleted, no foreign keys).
     pub async fn live(&self) -> Result<Vec<Subscription>, StoreError> {
         let now = self.clock.now();
         Ok(self
@@ -370,7 +320,6 @@ impl Push {
                      )",
                     [now],
                 )?;
-                // Every row left has a valid sign-in.
                 let live = query_subscriptions(&tx, "l.id_hash IS NOT NULL", [])?;
                 tx.commit()?;
                 Ok(live)
@@ -378,13 +327,8 @@ impl Push {
             .await?)
     }
 
-    /// Sends `payload` to `sub`: encrypted for its browser (RFC 8291), signed with the VAPID key
-    /// (RFC 8292), POSTed to its endpoint with `TTL` 24 hours, `Urgency: high` and `Topic` when
-    /// given (a newer message with the same topic replaces one not yet delivered). Any 2xx is
-    /// delivered. 404 and 410 mark the subscription gone and log at INFO. Anything else (another
-    /// status, no connection, a timeout, a payload over 3000 bytes) is logged as an ERROR and
-    /// returned as `Failed`. No retry (decision 24). The log has the device name and the
-    /// endpoint's host, never the whole endpoint: that is the device's push address.
+    /// The log has the endpoint's host, never the whole endpoint: that is the device's push
+    /// address.
     pub async fn send(
         &self,
         sub: &Subscription,
@@ -432,7 +376,6 @@ impl Push {
         Err(SendError::Failed(reason))
     }
 
-    /// Encrypts, signs and POSTs one push; the status the push service answered.
     async fn post(
         &self,
         sub: &Subscription,

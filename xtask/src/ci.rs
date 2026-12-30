@@ -1,10 +1,3 @@
-//! `cargo xtask ci`: every check CI runs, in order; stops at the first failure. The tests are only
-//! the ones the changes affect (`changes.rs`).
-//!
-//! When everything runs, clippy and the tests build the whole workspace, as `cargo xtask warm`
-//! does for the cache. For a selection they build only its crates; `crates/workspace-hack` keeps
-//! the features of the third-party crates the same, so those still come from that cache.
-
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -27,11 +20,10 @@ pub fn npm_program(name: &str) -> String {
     }
 }
 
-/// Variables `cargo run` sets for the package it runs (`CARGO_PKG_NAME`, `CARGO_MANIFEST_DIR`,
-/// ...). ring, which xtask uses through hub-client, is fingerprinted with some of them, so a
-/// nested cargo that sees them rebuilds ring and everything above it, xtask included; on Windows
-/// that fails while `cargo xtask` is running the executable.
-/// `crates/hub-client/src/testing/scripts.rs` keeps the same list for the cargo it runs.
+/// Variables `cargo run` sets for the package it runs. ring is fingerprinted with some of them,
+/// so a nested cargo that sees them rebuilds ring and everything above it, xtask included; on
+/// Windows that fails while `cargo xtask` is running the executable.
+/// `crates/hub-client/src/testing/scripts.rs` keeps the same list.
 fn is_package_variable(name: &str) -> bool {
     const PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"];
     const NAMES: &[&str] = &[
@@ -44,8 +36,6 @@ fn is_package_variable(name: &str) -> bool {
     PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
 }
 
-/// A cargo command without the package variables xtask was started with (see
-/// `is_package_variable`), so it builds as `cargo xtask` itself did.
 pub fn cargo_command() -> Command {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
     for (name, _) in std::env::vars_os() {
@@ -66,16 +56,13 @@ pub fn status_ok(cmd: &mut Command) -> bool {
     }
 }
 
-/// Reads `numTotalTests` from vitest's JSON report.
 pub fn count_vitest_total(json: &str) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     value["numTotalTests"].as_u64()
 }
 
-/// Tests and clippy also cover the code behind the test-only switches.
 pub(crate) const TEST_FEATURES: &[&str] = &["--features", "hub-cli/test-hooks"];
 
-/// The `cargo clippy` step's arguments; `cargo xtask warm` builds with the same ones.
 pub(crate) fn clippy_args() -> Vec<&'static str> {
     [
         &["clippy", "--workspace", "--all-targets"][..],
@@ -85,7 +72,6 @@ pub(crate) fn clippy_args() -> Vec<&'static str> {
     .concat()
 }
 
-/// What the `rust tests` step builds and runs; `cargo xtask warm` builds with the same arguments.
 pub(crate) fn workspace_test_args() -> Vec<&'static str> {
     [&["--workspace"][..], TEST_FEATURES].concat()
 }
@@ -94,9 +80,6 @@ pub fn npm(web: &Path, args: &[&str]) -> bool {
     status_ok(Command::new(npm_program("npm")).args(args).current_dir(web))
 }
 
-/// The release build of `hub-client`, without `test-hooks`: the code behind
-/// `#[cfg(not(feature = "test-hooks"))]` and `tests/production.rs`, which the steps above (with
-/// `test-hooks` on for the whole workspace) never build.
 pub(crate) const RELEASE_CLIPPY: &[&str] = &[
     "clippy",
     "-p",
@@ -108,17 +91,12 @@ pub(crate) const RELEASE_CLIPPY: &[&str] = &[
 ];
 pub(crate) const RELEASE_TEST: &[&str] = &["-p", "hub-client", "--test", "production"];
 
-/// What a step does with a selection.
 #[derive(Debug, PartialEq)]
 enum Plan {
     Skip,
-    /// `filterset` is nextest's `-E`; without one every test of the step runs.
-    Run {
-        filterset: Option<String>,
-    },
+    Run { filterset: Option<String> },
 }
 
-/// The nextest filterset for the tests of `crates`.
 fn filterset(crates: &BTreeMap<String, Pick>) -> String {
     let ids = |name: &str, binaries: &[String]| -> Vec<String> {
         binaries
@@ -140,7 +118,6 @@ fn filterset(crates: &BTreeMap<String, Pick>) -> String {
     tests.join(" | ")
 }
 
-/// The packages to build for the tests of `crates`, each with the integration tests to build.
 fn built_tests(
     crates: &BTreeMap<String, Pick>,
     workspace: &Workspace,
@@ -155,8 +132,7 @@ fn built_tests(
             (name.clone(), tests)
         })
         .collect();
-    // Cargo builds a package's executable only for its integration tests, so hub-cli needs one,
-    // also when none of its tests run.
+    // Cargo builds a package's executable only for its integration tests.
     let needs_the_executable = built.iter().any(|(name, tests)| {
         name == "hub-cli"
             || tests
@@ -179,7 +155,6 @@ fn package_args(built: &BTreeMap<String, Vec<String>>) -> Vec<String> {
         .collect()
 }
 
-/// The features for tests that the packages in `built` have.
 fn feature_args(built: &BTreeMap<String, Vec<String>>, workspace: &Workspace) -> Vec<String> {
     let features: Vec<_> = built
         .keys()
@@ -196,9 +171,8 @@ fn feature_args(built: &BTreeMap<String, Vec<String>>, workspace: &Workspace) ->
     vec!["--features".to_string(), features.join(",")]
 }
 
-/// Which packages, targets and features to build for the tests of `crates`, for both
-/// `cargo test --no-run` and `cargo nextest run`. It is all one cargo call: a second one could
-/// unify the features of the workspace's own crates differently and build them again.
+/// All one cargo call: a second one could unify the features of the workspace's own crates
+/// differently and build them again.
 fn selected_args(crates: &BTreeMap<String, Pick>, workspace: &Workspace) -> Vec<String> {
     let built = built_tests(crates, workspace);
     let mut args = package_args(&built);
@@ -225,7 +199,6 @@ fn selected_build_args(crates: &BTreeMap<String, Pick>, workspace: &Workspace) -
     args
 }
 
-/// The `cargo clippy` step's arguments for a selection; `None` when it has no crate.
 fn selected_clippy_args(selection: &Selection) -> Option<Vec<String>> {
     let crates = match &selection.rust {
         Rust::None => return None,
@@ -241,18 +214,14 @@ fn selected_clippy_args(selection: &Selection) -> Option<Vec<String>> {
     Some(args)
 }
 
-/// The crates with `#[ignore]` tests that change real OS settings.
 const REAL_OS_CRATES: &[&str] = &["hub-cli", "hub-platform"];
 
-/// What a step builds and runs of a selection.
 #[derive(Debug, PartialEq)]
 struct Part {
     build: BTreeMap<String, Pick>,
-    /// Empty when the step has none of the selected tests.
     run: BTreeMap<String, Pick>,
 }
 
-/// Where the report of a step that runs Rust tests goes.
 struct ReportTo {
     env: e2e_report::Env,
     summary: Option<PathBuf>,
@@ -267,7 +236,6 @@ impl ReportTo {
     }
 }
 
-/// What `run` returns, and how many milliseconds it took by the clock `now`.
 fn timed<T>(now: impl Fn() -> Instant, run: impl FnOnce() -> T) -> (T, u64) {
     let start = now();
     let result = run();
@@ -275,13 +243,11 @@ fn timed<T>(now: impl Fn() -> Instant, run: impl FnOnce() -> T) -> (T, u64) {
     (result, u64::try_from(ms).unwrap_or(u64::MAX))
 }
 
-/// A step that runs Rust tests with cargo-nextest.
 struct RustTests {
     name: &'static str,
-    /// Which packages, targets and features, for both `cargo test --no-run` and
-    /// `cargo nextest run`: with other arguments nextest would build again.
+    /// For both `cargo test --no-run` and `cargo nextest run`: with other arguments nextest would
+    /// build again.
     args: Vec<&'static str>,
-    /// The `#[ignore]` tests, and only those.
     real_os: bool,
 }
 
@@ -318,7 +284,6 @@ impl RustTests {
         match &selection.rust {
             Rust::None => Plan::Skip,
             Rust::All => everything,
-            // Already one test file of one package.
             Rust::Crates(crates) if self.args == RELEASE_TEST => {
                 if crates.contains_key("hub-client") {
                     everything
@@ -332,7 +297,6 @@ impl RustTests {
         }
     }
 
-    /// Everything of the step, as `cargo xtask warm` builds it.
     fn build_args(&self) -> Vec<&'static str> {
         [&["test", "--no-run"][..], &self.args].concat()
     }
@@ -341,7 +305,6 @@ impl RustTests {
         self.run_args_for(&self.args, threads, env)
     }
 
-    /// `built` is which packages, targets and features.
     fn run_args_for(
         &self,
         built: &[impl ToString],
@@ -373,8 +336,6 @@ impl RustTests {
         args
     }
 
-    /// Why the selected test files of `part` have nothing for this step, if so: only the real OS
-    /// step runs `#[ignore]` tests, and it runs no others.
     fn nothing_to_run(&self, part: &Part, found: &empty_binaries::Found) -> Option<&'static str> {
         let (without, why) = if self.real_os {
             (&found.none_ignored, "no #[ignore] tests selected")
@@ -385,7 +346,6 @@ impl RustTests {
             .iter()
             .all(|(name, pick)| match pick {
                 Pick::All => false,
-                // Unit tests are not `#[ignore]`.
                 Pick::UnitTestsAnd(_) if !self.real_os => false,
                 Pick::Binaries(tests) | Pick::UnitTestsAnd(tests) => tests
                     .iter()
@@ -394,7 +354,6 @@ impl RustTests {
             .then_some(why)
     }
 
-    /// What to build and run of `selection`; `None` when the step builds all it has.
     fn part(&self, selection: &Selection) -> Option<Part> {
         let crates = match &selection.rust {
             Rust::Crates(crates) if self.args != RELEASE_TEST => crates.clone(),
@@ -417,7 +376,6 @@ impl RustTests {
         })
     }
 
-    /// The arguments for `cargo nextest run` after a build of `part` with `selected_build_args`.
     fn part_run_args(
         &self,
         part: &Part,
@@ -430,8 +388,7 @@ impl RustTests {
         args
     }
 
-    /// The real OS step leaves out the skipped ones: with `--run-ignored only` those are all the
-    /// tests without `#[ignore]`.
+    /// With `--run-ignored only` the skipped ones are all the tests without `#[ignore]`.
     fn counts_line(&self, counts: Counts) -> String {
         let Counts {
             passed,
@@ -446,7 +403,6 @@ impl RustTests {
         }
     }
 
-    /// The report at `path`; the error is the line to print.
     fn read_report(&self, path: &Path) -> Result<Vec<TestCase>, String> {
         let unreadable = |e: String| format!("{}: cannot read {}: {e}", self.name, path.display());
         let xml = std::fs::read_to_string(path).map_err(|e| match e.kind() {
@@ -458,7 +414,6 @@ impl RustTests {
         junit::parse(&xml).map_err(unreadable)
     }
 
-    /// A step that was to run tests and ran none has failed; the error is the line to print.
     fn ran_any(&self, counts: Counts) -> Result<(), String> {
         if counts.passed + counts.failed == 0 {
             return Err(format!("{}: no test ran", self.name));
@@ -492,7 +447,6 @@ impl RustTests {
         }
     }
 
-    /// Whether every test passed; the error is the line to print.
     fn try_run(
         &self,
         root: &Path,
@@ -539,8 +493,6 @@ impl RustTests {
                 return Ok(true);
             }
         }
-        // Every run with this profile writes the same file: a run that writes none must not
-        // leave the numbers of the one before it.
         let report = nextest::junit_path(root, env.profile());
         match std::fs::remove_file(&report) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
@@ -571,7 +523,6 @@ impl RustTests {
     }
 }
 
-/// The arguments for `npx`; `None` when nothing is selected.
 fn vitest_args(selected: &Vitest, report: &Path) -> Option<Vec<String>> {
     let mut args = vec!["vitest".to_string()];
     match selected {
@@ -588,8 +539,6 @@ fn vitest_args(selected: &Vitest, report: &Path) -> Option<Vec<String>> {
     Some(args)
 }
 
-/// The line for a vitest run that succeeded with `total` tests; the error is the line for a
-/// failed step.
 fn vitest_line(selected: &Vitest, total: u64) -> Result<String, String> {
     match (selected, total) {
         (Vitest::Files(_), 0) => {
@@ -696,7 +645,6 @@ fn run_step(
     }
 }
 
-/// `cargo xtask ci`; `all` is `--all`.
 pub fn run(all: bool) -> bool {
     let root = repo_root();
     let web = root.join("web");
@@ -715,8 +663,6 @@ pub fn run(all: bool) -> bool {
     true
 }
 
-/// `cargo xtask real-os`: the `#[ignore]` tests, which change real OS settings. They do nothing
-/// without `HUB_TEST_REAL_OS=1`, which is left to the caller. `all` is `--all`.
 pub fn run_real_os(all: bool) -> bool {
     let root = repo_root();
     let selection = changes::read(&root, all);

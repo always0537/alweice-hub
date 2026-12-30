@@ -1,6 +1,3 @@
-//! `render-scripts`, and the functions of the rendered scripts: PowerShell on Windows, POSIX sh
-//! (dash where there is one) on Linux. Nothing here runs as far as the executable's `install`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -17,7 +14,6 @@ fn template(script: Script) -> String {
     fs::read_to_string(script.template()).unwrap()
 }
 
-/// Both scripts rendered into a new folder.
 fn rendered(base: &str, with_main: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     render_to(VERSION, base, dir.path(), with_main).unwrap();
@@ -40,8 +36,6 @@ fn entries(dir: &Path) -> Vec<String> {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect()
 }
-
-// ---- render ----
 
 #[test]
 fn render_fills_every_placeholder() {
@@ -179,13 +173,10 @@ fn sh_is_posix_with_set_eu() {
     }
 }
 
-// ---- PowerShell (Windows) ----
-
 #[cfg(windows)]
 mod powershell {
     use super::*;
 
-    /// Runs `body` in Windows PowerShell after dot-sourcing `script`.
     fn ps(script: &Path, body: &str, env: &[(&str, &str)]) -> Output {
         let quoted = script.display().to_string().replace('\'', "''");
         let mut cmd = Command::new("powershell.exe");
@@ -210,7 +201,6 @@ mod powershell {
         cmd.output().unwrap()
     }
 
-    /// Runs `call` and prints `THROWN: <message>` or `NO-THROW`.
     fn catching(call: &str) -> String {
         format!("try {{ {call}; 'NO-THROW' }} catch {{ 'THROWN: ' + $_.Exception.Message }}")
     }
@@ -306,8 +296,6 @@ mod powershell {
         assert!(!file.exists(), "a file that does not match is deleted");
     }
 
-    /// The whole script the way `irm | iex` runs it, against a Release that answers 404: it
-    /// fails at the first download, says so, and leaves its temporary folder behind nowhere.
     #[test]
     fn failed_download_fails_the_script_and_cleans_up() {
         let server = FakeRelease::start();
@@ -338,8 +326,6 @@ mod powershell {
     }
 }
 
-// ---- sh (Linux) ----
-
 #[cfg(unix)]
 mod sh {
     use std::os::unix::fs::PermissionsExt;
@@ -355,7 +341,6 @@ mod sh {
         }
     }
 
-    /// Runs `body` after `. <script>` and `set +e`, with `path` as PATH.
     fn sh(script: &Path, body: &str, path: &str) -> Output {
         Command::new(shell())
             .args([
@@ -372,7 +357,6 @@ mod sh {
         std::env::var("PATH").unwrap()
     }
 
-    /// A folder of fake tools: each `(name, body)` becomes an executable sh script.
     fn fake_bin(tools: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, body) in tools {
@@ -510,7 +494,6 @@ mod sh {
         assert!(!file.exists(), "a file that does not match is deleted");
     }
 
-    /// The whole script the way `curl | sh` runs it, against a Release that answers 404.
     #[test]
     fn failed_download_fails_the_script_and_cleans_up() {
         let server = FakeRelease::start();
@@ -539,13 +522,8 @@ mod sh {
     }
 }
 
-// ---- README ----
-
-/// Where GitHub Pages serves the scripts (`release.yml`'s pages job publishes them there).
 const PAGES_URL: &str = "https://always0537.github.io/alweice-hub";
 
-/// The README's install commands are the Pages addresses the scripts are published to, and the
-/// Release location it names is the base `render-scripts` gets in `release.yml`.
 #[test]
 fn readme_matches_what_is_published() {
     let readme = fs::read_to_string(repo_root().join("README.md")).unwrap();
@@ -563,7 +541,6 @@ fn readme_matches_what_is_published() {
         )),
         "README does not name the Release location"
     );
-    // The templates' own usage lines say the same.
     assert!(template(Script::Ps1).contains(commands[0].as_str()));
     assert!(template(Script::Sh).contains(commands[1].as_str()));
     let workflow = fs::read_to_string(

@@ -1,5 +1,3 @@
-//! `POST` and `GET /api/hub/update`: this machine's own update, through a fake `Updater`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -34,7 +32,6 @@ fn get(c: &TestCore) -> Value {
     r.json()
 }
 
-/// Asks `GET` until it says something other than `running`, for up to 5 seconds.
 fn ended(c: &TestCore) -> Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -47,8 +44,6 @@ fn ended(c: &TestCore) -> Value {
     }
 }
 
-/// A core that has taken over the (empty) result of the core before it, so what the test sets
-/// next is not read by that takeover.
 fn started() -> TestCore {
     let c = common::start();
     assert_eq!(get(&c), Value::Null);
@@ -170,7 +165,6 @@ fn get_says_how_the_update_stands() {
         assert_eq!(post(&c).status, 202);
         assert_eq!(get(&c), json!({"status":"running"}));
         assert_eq!(ended(&c), shown);
-        // The fake forgets its results when the file is deleted, just after the result is out.
         let deadline = Instant::now() + Duration::from_secs(5);
         while c.updater.clears() <= n {
             assert!(Instant::now() < deadline, "the result file was not deleted");

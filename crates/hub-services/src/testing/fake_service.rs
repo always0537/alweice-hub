@@ -1,5 +1,3 @@
-//! A service to sign in to: its MCP endpoint and its sign-in server, on `127.0.0.1`.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -18,58 +16,35 @@ use sha2::{Digest, Sha256};
 use super::fake_mcp::{Call, Mcp, message, step_of, token_of};
 use crate::service::{Service, jira};
 
-/// How long a test waits for a request, and a connection for the other end.
 const WAIT: Duration = Duration::from_secs(20);
 
-/// What a request is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
-    /// The first one, without a sign-in.
     Probe,
-    /// Either of the two documents about signing in.
     Metadata,
     Register,
-    /// A code for tokens.
     Exchange,
-    /// A refresh token for tokens.
     Renew,
     Revoke,
     Initialize,
-    /// The notification after it.
     Initialized,
     List,
-    /// A call of the tools the Hub itself uses, for whose account it is and where.
     Account,
-    /// Any other call.
     Call,
 }
 
-/// How to answer instead of as usual.
 #[derive(Debug, Clone)]
 pub enum Reply {
-    /// This, wrapped as the step's answers are.
     Result(Value),
-    /// A JSON-RPC error.
     RpcError(String),
-    /// An error of the sign-in server: its code and description.
     OAuthError(String, String),
-    /// An error without a body.
     Status(u16),
-    /// This status with an event stream that has other messages but no answer.
-    EventStream {
-        status: u16,
-        /// Whether the stream stays open.
-        open: bool,
-    },
-    /// To the other address ([`FakeService::elsewhere`]).
+    EventStream { status: u16, open: bool },
     Redirect(u16),
-    /// The connection closes.
     Drop,
-    /// Something that makes no sense.
     Garbled,
 }
 
-/// What the service lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Registration,
@@ -78,12 +53,10 @@ pub enum Part {
     ResourceMetadata,
 }
 
-/// One request as it came.
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub path: String,
     headers: Vec<(String, String)>,
-    /// The JSON, or the fields of the form.
     pub body: Value,
 }
 
@@ -95,12 +68,10 @@ impl Seen {
     }
 }
 
-/// One request held between its arrival and its answer; dropping this lets it go.
 pub struct Held(Arc<Gate>);
 
 #[derive(Default)]
 struct Gate {
-    /// Whether a request is there, and whether it may go on.
     state: Mutex<(bool, bool)>,
     changed: Condvar,
 }
@@ -119,7 +90,6 @@ impl Gate {
 }
 
 impl Held {
-    /// Waits until the request is there.
     pub fn reached(&self) {
         let state = lock(&self.0.state);
         let waited = self.0.changed.wait_timeout_while(state, WAIT, |s| !s.0);
@@ -142,7 +112,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a code was given for.
 struct Grant {
     client_id: String,
     redirect_uri: String,
@@ -173,22 +142,17 @@ pub(super) struct Shared {
     stop: AtomicBool,
 }
 
-/// It listens until it is dropped or closed.
 pub struct FakeService {
     shared: Arc<Shared>,
     ports: [u16; 2],
 }
 
-/// What goes back.
 pub(super) enum Out {
     Json(u16, Value),
     Text(u16, &'static str),
     Challenge(Option<String>),
-    /// A JSON-RPC message.
     Message(Value),
-    /// [`Reply::EventStream`].
     Stream(u16, bool),
-    /// The same, with the id of a new connection.
     Session(String, Value),
     Redirect(u16),
     Drop,
@@ -219,7 +183,6 @@ impl FakeService {
         FakeService { shared, ports }
     }
 
-    /// Jira, but at this address.
     pub fn service(&self) -> Service {
         Service {
             url: format!("{}/mcp", self.shared.base),
@@ -231,11 +194,9 @@ impl FakeService {
         format!("{}/own-revoke", self.shared.base)
     }
 
-    /// Nobody answers there any more; what was seen stays.
     pub fn close(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         for port in self.ports {
-            // Wakes the accepting thread, which then drops its listener.
             let _ = TcpStream::connect(("127.0.0.1", port));
         }
     }
@@ -248,7 +209,6 @@ impl FakeService {
         lock(&self.shared.state)
     }
 
-    /// The user signs in on the page at `url` and allows it; the code the browser is sent back with.
     pub fn authorize(&self, url: &str) -> String {
         let (page, query) = url.split_once('?').unwrap();
         assert_eq!(page, format!("{}/authorize", self.shared.base));
@@ -266,8 +226,6 @@ impl FakeService {
         code
     }
 
-    /// Signs in to the service as the user would with this Hub cookie, and waits until the Hub has
-    /// the list of tools and the account.
     pub fn sign_in(&self, core: &Client, cookie: &str) {
         self.sign_in_to(&self.service().id, core, cookie);
     }
@@ -290,14 +248,12 @@ impl FakeService {
         });
     }
 
-    /// Every request for `step` so far.
     pub fn seen(&self, step: Step) -> Vec<Seen> {
         let state = self.state();
         let of_step = state.seen.iter().filter(|(s, _)| *s == step);
         of_step.map(|(_, seen)| seen.clone()).collect()
     }
 
-    /// What the agents called so far: `seen(Step::Call)` in short.
     pub fn calls(&self) -> Vec<Call> {
         let call = |seen: Seen| Call {
             tool: seen.body["params"]["name"].as_str().unwrap().to_string(),
@@ -311,42 +267,35 @@ impl FakeService {
         self.state().mcp.tools = tools;
     }
 
-    /// How many tools one page of the list has.
     pub fn page_size(&self, tools: usize) {
         self.state().mcp.page_size = tools;
     }
 
-    /// Whether the MCP answers come in event streams, which are left open after them.
     pub fn sse(&self, on: bool) {
         self.state().mcp.sse = on;
     }
 
-    /// Whose account it is from now on, and the address of its site.
     pub fn set_account(&self, name: &str, site: &str) {
         let mut state = self.state();
         state.mcp.account = name.to_string();
         state.mcp.site = site.to_string();
     }
 
-    /// Holds the next request for `step`.
     pub fn hold(&self, step: Step) -> Held {
         let gate = Arc::<Gate>::default();
         self.state().holds.push((step, gate.clone()));
         Held(gate)
     }
 
-    /// Answers the next request for `step` with `reply`; more of them are for the ones after it.
     pub fn answer_next(&self, step: Step, reply: Reply) {
         let mut state = self.state();
         state.replies.entry(step).or_default().push_back(reply);
     }
 
-    /// Access tokens given from now on last `secs` seconds.
     pub fn tokens_last(&self, secs: i64) {
         self.state().lasts = Some(secs);
     }
 
-    /// The access tokens given so far are refused from now on.
     pub fn expire(&self) {
         self.state().access.clear();
     }
@@ -355,7 +304,6 @@ impl FakeService {
         self.state().without.insert(part);
     }
 
-    /// How many requests came to the address redirects point at.
     pub fn elsewhere(&self) -> usize {
         self.state().elsewhere
     }
@@ -368,12 +316,10 @@ impl FakeService {
         self.state().newest_refresh.clone()
     }
 
-    /// Everything given or received that must never be shown.
     pub fn secrets(&self) -> Vec<String> {
         self.state().secrets.clone()
     }
 
-    /// The first of the two documents about signing in, as it usually is.
     pub fn resource(&self) -> Value {
         self.shared.resource()
     }
@@ -385,7 +331,6 @@ impl Drop for FakeService {
     }
 }
 
-/// The `state` of a sign-in page.
 pub fn state_of(url: &str) -> String {
     let (_, query) = url.split_once('?').unwrap();
     fields(query)["state"].as_str().unwrap().to_string()
@@ -407,7 +352,6 @@ fn accept(
     });
 }
 
-/// The fields of a form or a query.
 fn fields(text: &str) -> Map<String, Value> {
     let pairs = text.split('&').filter_map(|pair| pair.split_once('='));
     pairs
@@ -431,7 +375,6 @@ fn decoded(text: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-/// One request; `None` when the other end went away first.
 fn read(reader: &mut impl BufRead) -> Option<(String, String, Seen)> {
     let mut line = String::new();
     reader.read_line(&mut line).ok().filter(|n| *n > 0)?;
@@ -510,7 +453,6 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     let _ = reader.read_to_end(&mut Vec::new());
 }
 
-/// An event stream with `message` in an event of several lines, after another message.
 fn stream_events(stream: &mut TcpStream, status: u16, message: Option<&Value>, open: bool) {
     let other = json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": {} });
     let mut events = format!(": hello\n\ndata: {other}\n\n");
@@ -631,7 +573,6 @@ impl Shared {
     }
 }
 
-/// The second of the two documents about signing in.
 fn server(base: &str, without: &HashSet<Part>) -> Value {
     let mut server = json!({
         "issuer": format!("{base}/tenant"),

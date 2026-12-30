@@ -1,5 +1,3 @@
-//! Keeping what is known of each service up to date: its tools, whose account it is and where.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -19,19 +17,15 @@ const LOGGED_CHARS: usize = 100;
 pub struct ServiceTools {
     pub id: String,
     pub name: String,
-    /// As the service describes them; empty until they were read.
     pub tools: Arc<Vec<Value>>,
 }
 
-/// Whether the tools of a service are being read.
 #[derive(Debug, Default)]
 pub(crate) struct Reading {
     under_way: bool,
-    /// Someone asked meanwhile: what comes may be older than that.
     again: bool,
 }
 
-/// What the lookups of a service gave.
 #[derive(Default)]
 struct Shown {
     sites: Option<Vec<String>>,
@@ -39,8 +33,6 @@ struct Shown {
 }
 
 impl Services {
-    /// The services somebody signed in to, also when the sign-in no longer works, with their last
-    /// list of tools. Asks none of them.
     pub fn catalog(&self) -> Vec<ServiceTools> {
         let tools = |slot: &Arc<Slot>| {
             Some(ServiceTools {
@@ -52,13 +44,10 @@ impl Services {
         self.0.slots.iter().filter_map(tools).collect()
     }
 
-    /// Reads the tools of every connected service again, in the background.
     pub fn refresh(&self) {
         self.0.slots.iter().for_each(|slot| self.read_again(slot));
     }
 
-    /// Only one read of a service runs at a time. Whoever asks during one gets another after it, one
-    /// for all of them.
     pub(crate) fn read_again(&self, slot: &Arc<Slot>) {
         if slot.sign_in().is_none_or(|s| s.access_token.is_none()) {
             return;
@@ -92,14 +81,11 @@ impl Services {
             Ok(tools) => Ok((tools, self.look(slot, &sign_in, deadline).await)),
             Err(ServiceError::Unreachable(reason)) => Err(reason.to_string()),
             Err(ServiceError::Refused(why)) => Err(format!("It refused: {}", sentence(&why))),
-            // The sign-in itself says what is wrong.
             Err(_) => return,
         };
         let (services, now) = (self.clone(), self.0.clock.now());
         let service = slot.service.clone();
         let kept = self.change(slot, move |_, current| {
-            // Another sign-in may be another account's, and once the Hub stops the next one may
-            // have the database.
             let ours = |current: &SignIn| current.number == sign_in.number;
             Ok(match current {
                 Some(current) if ours(&current) && !services.is_stopping() => Some(match read {
@@ -140,7 +126,7 @@ impl Services {
                 Unusable::BadName => "is too long or has a character that is not allowed",
                 Unusable::SameName => "is the same as another's",
             };
-            // Quoted, and no longer than it needs to be known by: it comes from outside.
+            // Quoted and cut: it comes from outside.
             let name: String = tool.own_name.chars().take(LOGGED_CHARS).collect();
             let log = &self.0.log;
             log.info(&format!(
@@ -150,7 +136,6 @@ impl Services {
         }
     }
 
-    /// Looks up what is not known yet. What cannot be read is only not shown.
     async fn look(&self, slot: &Arc<Slot>, sign_in: &SignIn, deadline: Instant) -> Shown {
         let mut shown = Shown::default();
         let mut kept = BTreeMap::new();
@@ -158,7 +143,6 @@ impl Services {
         if sign_in.sites.is_some() && sign_in.account.is_some() {
             return shown;
         }
-        // The account may need what the sites keep, also when those are known.
         if let Some(lookup) = &service.sites {
             let sites = self.look_up(slot, lookup, &mut kept, deadline).await;
             let bare = |site: String| site.trim_start_matches("https://").to_string();
@@ -174,7 +158,6 @@ impl Services {
         shown
     }
 
-    /// The texts `lookup` shows; adds what it keeps to `kept`.
     async fn look_up(
         &self,
         slot: &Arc<Slot>,
@@ -208,7 +191,6 @@ fn first_line(text: &str) -> Option<String> {
     lines.find(|line| !line.is_empty()).map(str::to_string)
 }
 
-/// The arguments with what was kept in place of each `{name}`; `None` when one was not.
 fn filled(args: &Map<String, Value>, kept: &BTreeMap<String, Value>) -> Option<Value> {
     let fill = |value: &Value| {
         let text = value.as_str().unwrap_or_default();
@@ -223,7 +205,6 @@ fn filled(args: &Map<String, Value>, kept: &BTreeMap<String, Value>) -> Option<V
     args.collect::<Option<Map<_, _>>>().map(Value::Object)
 }
 
-/// The JSON in the text of an answer.
 fn data(answer: &McpResult) -> Option<Value> {
     let texts = answer
         .content
@@ -233,7 +214,6 @@ fn data(answer: &McpResult) -> Option<Value> {
     data.next().filter(|_| !answer.is_error)
 }
 
-/// Everything at `pointer`, a JSON pointer in which `*` is every item of an array.
 fn pick<'a>(value: &'a Value, pointer: &str) -> Vec<&'a Value> {
     match pointer.split_once("/*") {
         None => value.pointer(pointer).into_iter().collect(),

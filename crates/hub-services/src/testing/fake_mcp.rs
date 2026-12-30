@@ -1,15 +1,11 @@
-//! The MCP endpoint of [`FakeService`](super::FakeService).
-
 use hub_base::random_secret;
 use serde_json::{Value, json};
 
 use super::fake_service::{Out, Seen, State, Step};
 
-/// What the tools and their answers look like to an agent.
 pub(super) struct Mcp {
     pub(super) tools: Vec<Value>,
     pub(super) page_size: usize,
-    /// Answers come in event streams.
     pub(super) sse: bool,
     pub(super) account: String,
     pub(super) site: String,
@@ -20,16 +16,13 @@ const SITES: &str = "getAccessibleAtlassianResources";
 const ACCOUNT: &str = "getJiraCurrentUser";
 const CLOUD_ID: &str = "11111111-2222-3333-4444-555555555555";
 
-/// One call of a tool, by an agent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
     pub tool: String,
     pub args: Value,
-    /// The access token it came with.
     pub token: String,
 }
 
-/// A tool as `tools/list` has it.
 pub fn tool(name: &str) -> Value {
     json!({
         "name": name,
@@ -53,7 +46,6 @@ impl Default for Mcp {
     }
 }
 
-/// What a request with a token is for.
 pub(super) fn step_of(message: &Value) -> Option<Step> {
     let tool = message["params"]["name"].as_str();
     match message["method"].as_str()? {
@@ -70,7 +62,6 @@ pub(super) fn token_of(seen: &Seen) -> Option<&str> {
     seen.header("authorization")?.strip_prefix("Bearer ")
 }
 
-/// The JSON-RPC message that answers `seen`: `answer` is its result or its error.
 pub(super) fn message(seen: &Seen, kind: &str, answer: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": seen.body["id"], kind: answer })
 }

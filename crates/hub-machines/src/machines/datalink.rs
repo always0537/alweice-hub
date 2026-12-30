@@ -1,13 +1,3 @@
-//! The file transfers' way to a remote machine (PRD-39, DESIGN-39 I9): a [`TransferClient`] over
-//! the machine's data link, the second forward that opens and closes with its connection
-//! (ADR-39-1). [`DataLinks::client`] says first why a machine cannot be used, in the order the
-//! waiting transfers need: updating, offline, incompatible; only then is the data link opened
-//! again when it ended by itself. It never connects a machine again (PRD-33 decision 16).
-//!
-//! Every request carries the machine's token and `X-Alweice-Via: browser` (a transfer is the
-//! user's, asked for in the browser) and nothing of this core's: no cookie, token or `Origin`.
-//! It has no overall time limit: a transfer fails only once its connection breaks.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -26,37 +16,22 @@ use super::{MachineId, MachineState, Machines, Route, close_both, pinned_of, wat
 #[cfg(test)]
 mod tests;
 
-/// The machine whose Hub is the older one: a machine's id, or [`LOCAL`] for this one.
 pub type Older = MachineId;
 
-/// [`Older`] naming this machine.
 pub const LOCAL: &str = "local";
 
-/// Why a machine gives no [`TransferClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
-    /// Not connected, or not on the list.
     MachineOffline,
-    /// Its Hub updates.
     Updating,
-    /// Connected, but its API is not this core's: `need` is the version the older Hub needs
-    /// (the newer one's), `older` which Hub that is.
     Incompatible { need: String, older: Older },
-    /// The data link could not be opened: why.
     Tunnel(String),
 }
 
-/// Why a [`TransferClient`] request has no answer to give back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransferError {
-    /// No answer: the connection could not be made or broke off (network, the remote core gone).
     Unreachable(String),
-    /// The remote's sign-in turned it away and its token could not be read again: the machine
-    /// was taken offline (`hub_missing`). Also when the machine was found offline before the
-    /// request went out, or after its token was read again.
     Offline,
-    /// A streamed request was turned away at the remote's sign-in, and a new token was read:
-    /// send it again from the start.
     Retry,
 }
 
@@ -76,13 +51,10 @@ impl From<NotSent> for TransferError {
     }
 }
 
-/// The data links of every machine. Cheap to clone; the clones share everything.
 #[derive(Clone)]
 pub struct DataLinks {
     machines: Machines,
-    /// This core's version, the one an older remote needs.
     local_version: String,
-    /// One per machine, held while its data link opens: two transfers asking at once open one.
     opening: Arc<Mutex<HashMap<MachineId, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
@@ -95,7 +67,6 @@ impl DataLinks {
         }
     }
 
-    /// A client for machine `m`'s data link, opened again when it is not open.
     pub async fn client(&self, m: &MachineId) -> Result<TransferClient, LinkError> {
         if self.machines.is_updating(m) {
             return Err(LinkError::Updating);
@@ -116,8 +87,6 @@ impl DataLinks {
         })
     }
 
-    /// For an incompatible machine `m`: the version the older Hub needs, and which Hub that is
-    /// (DESIGN-39 detail 22).
     pub fn incompatible(&self, m: &MachineId) -> (String, Older) {
         let view = self.machines.get(m);
         let remote_api = view.as_ref().and_then(|v| v.remote_api);
@@ -132,7 +101,6 @@ impl DataLinks {
     }
 
     async fn data_base(&self, m: &MachineId) -> Result<String, LinkError> {
-        // A machine of `connect_for_test` has no SSH: its route leads straight to the remote.
         #[cfg(feature = "test-hooks")]
         if self.machines.is_for_test(m)
             && let Route::Up { base, .. } = self.machines.route(m)
@@ -144,7 +112,6 @@ impl DataLinks {
         }
         let opening = self.opening_lock(m);
         let _held = opening.lock().await;
-        // Another transfer may have opened it while this one waited.
         if let Some(port) = self.machines.data_port(m) {
             return Ok(local_base(port));
         }
@@ -162,7 +129,6 @@ fn local_base(port: u16) -> String {
 }
 
 impl Machines {
-    /// The local port of machine `id`'s data link, while it is open.
     pub(super) fn data_port(&self, id: &MachineId) -> Option<u16> {
         let table = self.inner.table();
         let entry = table.entries.get(id)?;
@@ -172,8 +138,6 @@ impl Machines {
         entry.link.as_ref()?.data.as_ref().map(|d| d.local_port)
     }
 
-    /// Opens a data link for the connection machine `id` has now, to the remote core's port of
-    /// that connection; its local port.
     async fn open_data_link(&self, id: &MachineId) -> Result<u16, LinkError> {
         let found = {
             let table = self.inner.table();
@@ -224,11 +188,8 @@ impl Machines {
     }
 }
 
-/// Requests to one machine's hub over its data link, for the file transfers. The `Host` and
-/// token are the machine's route's when each request goes out.
 pub struct TransferClient {
     id: MachineId,
-    /// The data link's local end, `http://127.0.0.1:<port>`.
     base: String,
     machines: Machines,
 }
@@ -243,7 +204,6 @@ impl std::fmt::Debug for TransferClient {
 }
 
 impl TransferClient {
-    /// Lets the tests tell the data link from the connection's first forward.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn local_port(&self) -> u16 {
         self.base
@@ -253,8 +213,6 @@ impl TransferClient {
             .unwrap_or(0)
     }
 
-    /// `method` `path` (with its query) with a body that can be sent again (`None`, or JSON):
-    /// once more with a new token when the remote's sign-in turns it away.
     pub async fn send(
         &self,
         method: Method,
@@ -284,8 +242,6 @@ impl TransferClient {
         Ok(send_to(&self.machines, &self.id, first, Some(&self.base), &out).await?)
     }
 
-    /// A streamed body of `len` bytes (`application/octet-stream`, `X-Alweice-Upload: 1`), sent
-    /// once.
     pub async fn send_stream(
         &self,
         method: Method,
@@ -312,8 +268,6 @@ impl TransferClient {
         Ok(send_once(&self.machines, &self.id, req).await?)
     }
 
-    /// The data link with the route's `Host` and token as they are now: a token read again since
-    /// the client was made is the one that goes out.
     fn target(&self) -> Result<Target, TransferError> {
         match self.machines.route(&self.id) {
             Route::Up { host, token, .. } => Ok(Target {
@@ -331,8 +285,6 @@ impl TransferClient {
 
 #[cfg(feature = "testing")]
 impl TransferClient {
-    /// A client of a machine `m1` that is up, whose requests go to `base`
-    /// (`http://127.0.0.1:<port>`) with the token `t`. Needs a tokio runtime.
     pub fn for_test(base: &str) -> TransferClient {
         use super::{Entry, Link, MachineRow, Setup, SshRemote, http_client};
         let dir = std::env::temp_dir();

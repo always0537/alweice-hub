@@ -1,6 +1,5 @@
-//! Reads the JUnit report cargo-nextest writes (`target/nextest/<profile>/junit.xml`): each
-//! test's name, time and outcome. The counts on `<testsuite>` and in nextest's summary line are
-//! not used; they count other things (tests filtered out, time-outs on their own).
+//! The counts on `<testsuite>` and in nextest's summary line count other things (tests filtered
+//! out, time-outs on their own).
 
 use roxmltree::{Document, Node};
 
@@ -22,7 +21,6 @@ pub struct TestCase {
     pub outcome: Outcome,
 }
 
-/// Every `<testcase>`, in the report's order; the error names the field that cannot be read.
 pub fn parse(xml: &str) -> Result<Vec<TestCase>, String> {
     let doc = Document::parse(xml).map_err(|e| format!("not XML: {e}"))?;
     doc.descendants()
@@ -46,7 +44,6 @@ fn test_case(index: usize, node: Node) -> Result<TestCase, String> {
             Some(time) => {
                 millis(time).ok_or_else(|| format!("testcase[{index}].time is not a number"))?
             }
-            // It did not run.
             None if outcome == Outcome::Skipped => 0,
             None => return Err(format!("testcase[{index}].time is missing")),
         },

@@ -1,6 +1,3 @@
-//! `volume_of` on a real file system: a folder and what is in it are on one drive, whose root is
-//! above them.
-
 use std::fs;
 
 use hub_platform::volume_of;

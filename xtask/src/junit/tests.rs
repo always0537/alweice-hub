@@ -1,6 +1,6 @@
 use super::*;
 
-/// Recorded with cargo-nextest 0.9.154; each file says how.
+/// Recorded with cargo-nextest 0.9.154.
 const PASSED: &str = include_str!("../../testdata/nextest-junit/passed.xml");
 const FAILED: &str = include_str!("../../testdata/nextest-junit/failed.xml");
 const TIMEOUT: &str = include_str!("../../testdata/nextest-junit/timeout.xml");

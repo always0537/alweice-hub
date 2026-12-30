@@ -1,10 +1,4 @@
-//! What a push says of the plugins that update themselves (PRD-67, DESIGN-67 I5): which were
-//! updated, or what could not be updated or checked. A notice comes from this Hub's own plugins or
-//! from another machine's Hub, which is not trusted: both are read the same way, and only the fields
-//! known here go on.
-//!
-//! The form of a notice is what two versions of the Hub agree on (DESIGN-67 I3, I4): a newer one may
-//! add fields, so a field that is not known here is no reason to drop it.
+//! Another machine's Hub is not trusted: only the fields known here go on.
 
 use serde_json::{Value, json};
 
@@ -14,34 +8,24 @@ use super::payload;
 #[cfg(test)]
 mod tests;
 
-/// How many characters of a name, a version or a word are said.
 const NAME_CHARS: usize = 64;
 
-/// How many characters of each reason are said.
 const REASON_CHARS: usize = 200;
 
-/// How many of a plugin's agents, extras or failures are said.
 const DETAILS: usize = 5;
 
-/// More plugins or problems than fit in a push, as each takes more than 20 bytes. A machine can send
-/// any number.
 const TOO_MANY: usize = MAX_PAYLOAD / 20;
 
-/// A notice about plugins that makes sense, cut to what is said of it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PluginNotice {
     id: String,
     event: &'static str,
-    /// What the list is called: `plugins` or `problems`.
     of: &'static str,
-    /// At least one.
     items: Vec<Value>,
-    /// How many more there were.
     more: usize,
 }
 
 impl PluginNotice {
-    /// `None` when it makes no sense.
     pub(crate) fn read(data: &Value) -> Option<PluginNotice> {
         let id = word(&data["id"])?;
         let (event, of, mut items) = match data["event"].as_str()? {
@@ -55,7 +39,6 @@ impl PluginNotice {
         }
         items.truncate(TOO_MANY);
         if count > 1 {
-            // Of several problems only the names are shown.
             for item in items.iter_mut().filter_map(Value::as_object_mut) {
                 item.remove("why");
             }
@@ -69,14 +52,11 @@ impl PluginNotice {
         })
     }
 
-    /// The push's body, which always fits, and its `Topic`: another one for each notice, so none
-    /// replaces another. `machine`: the id and the name of the machine it is from, `None` for this
-    /// one.
     pub(crate) fn push(mut self, machine: Option<(&str, &str)>) -> (Vec<u8>, String) {
         let topic = payload::topic(&format!("plugins-{}", self.id));
         loop {
             let body = self.body(machine);
-            // Measured as it is sent: a character can take six bytes there.
+            // Measured as it is sent: JSON can take six bytes for a character.
             if body.len() <= MAX_PAYLOAD || !self.shorten() {
                 return (body, topic);
             }
@@ -98,7 +78,6 @@ impl PluginNotice {
         body.to_string().into_bytes()
     }
 
-    /// Leaves out a little more; `false` when nothing can be.
     fn shorten(&mut self) -> bool {
         if self.items.len() > 1 {
             self.items.pop();
@@ -149,7 +128,6 @@ fn problem(problem: &Value) -> Option<Value> {
     let why = &problem["why"];
     let code = word(&why["code"])?;
     let mut said = json!({ "code": code, "message": reason(&why["message"])? });
-    // A check can fail with the same codes, without the rest.
     match code.as_str() {
         "CANT_INSTALL" if kind == "update" => {
             said["blocked"] = json!(name(&why["blocked"])?);
@@ -172,12 +150,10 @@ fn failure(failure: &Value) -> Option<Value> {
     Some(json!({ "agent": agent, "message": message }))
 }
 
-/// Every item as `read` has it; `None` when one makes no sense.
 fn list<T>(items: &Value, read: fn(&Value) -> Option<T>) -> Option<Vec<T>> {
     items.as_array()?.iter().map(read).collect()
 }
 
-/// The first of a [`list`].
 fn details<T>(items: &Value, read: fn(&Value) -> Option<T>) -> Option<Vec<T>> {
     let mut items = list(items, read)?;
     items.truncate(DETAILS);
@@ -192,7 +168,6 @@ fn reason(reason: &Value) -> Option<String> {
     Some(cut(reason.as_str()?, REASON_CHARS))
 }
 
-/// One that would be another one when cut.
 fn word(word: &Value) -> Option<String> {
     let word = word.as_str()?;
     (word.chars().count() <= NAME_CHARS).then(|| word.to_string())

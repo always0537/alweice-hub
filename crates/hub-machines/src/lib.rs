@@ -1,9 +1,3 @@
-//! The other machines and what talks to them: adding and connecting machines over SSH and passing
-//! requests on to them ([`machines`]), the event sockets and the relays ([`events`], [`relays`]),
-//! the sessions started there ([`launches`]), the messages between sessions ([`messages`]), the
-//! tools of the services those sessions get ([`service_tools`]), Web Push ([`push`]), the updates of
-//! this Hub and the others ([`self_update`], [`update_api`]), what this Hub says of itself ([`hub`]) and the browsers signed in to it ([`devices`]).
-
 pub mod devices;
 mod errors;
 pub mod events;
@@ -49,7 +43,6 @@ pub use hooks::Hooks;
 pub use machines::paths::rules;
 pub use state::MachinesState;
 
-/// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 11,
@@ -69,23 +62,14 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// What this part needs of others. What it needs of the sessions it gets once those are made.
 pub struct Deps {
-    /// The rules of every part's paths: which of them are passed on to another machine, and how.
     pub rules: PathRules,
-    /// How the core updates its own install.
     pub updater: Arc<dyn Updater>,
-    /// How many browsers have an event socket open, here or at a Hub relaying this one.
     pub browsers: watch::Sender<usize>,
 }
 
-/// How long the part's stop waits for the event sockets to close.
 const SOCKETS_GRACE: Duration = Duration::from_secs(2);
 
-/// Makes the part. What waits for the routes to be up is left to [`MachinesState::connect`] and
-/// [`MachinesState::follow`], and what needs the sessions to [`MachinesState::set_inbox`] and
-/// [`MachinesState::set_notes`]. Its stop waits for the event sockets, which close once the server
-/// stops; [`MachinesState::shutdown_links`] comes before it.
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
@@ -110,7 +94,6 @@ pub async fn assemble(
     let machines = {
         let rows = machines::load(&env.db).await?;
         let ssh = hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());
-        // Weak: the bus must not outlive the server for this.
         let bus = Arc::downgrade(&env.bus);
         let http = machines::http_client();
         Arc::new(Machines::new(
@@ -136,10 +119,7 @@ pub async fn assemble(
         ))
     };
     messages.set_machines((*machines).clone());
-    // The relays give the notifier the notices of this Hub's sessions on the remote machines
-    // (DESIGN-34 I3), and of those machines' plugins (DESIGN-67 I4).
     let (remote_tx, remote_notices) = unbounded_channel();
-    // Before the machines connect: it follows their states from the bus.
     let relay = Relay::start(
         (*machines).clone(),
         Arc::downgrade(&env.bus),
@@ -186,7 +166,6 @@ pub async fn assemble(
         stop: Box::new(move || {
             Box::pin(async move {
                 let none_open = sockets.wait_for(|open| *open == 0);
-                // Err: every socket and the server are gone already.
                 let _ = tokio::time::timeout(SOCKETS_GRACE, none_open).await;
             })
         }),

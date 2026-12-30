@@ -1,7 +1,3 @@
-//! The transfer engine (PRD-39 C3a) between real cores in this process: A is this machine, and
-//! B (and C) are its remote machines, connected straight to their ports. A transfer is written
-//! and run as PRD39-S4b's queue will (`run_transfer_for_test`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -44,7 +40,6 @@ fn bytes(seed: u8, len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Sets the modification time of `path` to an hour ago, so a copy with the time of now differs.
 fn age(path: &Path) {
     let then = SystemTime::now() - Duration::from_secs(3600);
     fs::File::options()
@@ -55,7 +50,6 @@ fn age(path: &Path) {
         .unwrap();
 }
 
-/// The files under `dir`, by their path under it, with their SHA-256 and time in seconds.
 fn tree(dir: &Path) -> Vec<(String, String, u64)> {
     let mut found: Vec<(String, String, u64)> = files_under(dir)
         .into_iter()
@@ -73,7 +67,6 @@ fn tree(dir: &Path) -> Vec<(String, String, u64)> {
     found
 }
 
-/// A folder of a few files at `at`: one in a subfolder.
 fn some_files(at: &Path) {
     fs::create_dir_all(at.join("sub")).unwrap();
     for (name, seed, len) in [("a.txt", 1, 100), ("b.bin", 2, 300_000), ("sub/c", 3, 10)] {
@@ -82,8 +75,6 @@ fn some_files(at: &Path) {
         age(&p);
     }
 }
-
-// ---- V14 ----
 
 #[test]
 fn files_go_from_this_machine_to_another() {
@@ -122,15 +113,12 @@ fn files_go_from_this_machine_to_another() {
             PathBuf::from("/nonexistent/x")
         );
     }
-    // Nothing is left half written.
     let parts: Vec<PathBuf> = files_under(&dest)
         .into_iter()
         .filter(|p| p.to_string_lossy().contains(".alweice-part-"))
         .collect();
     assert!(parts.is_empty(), "{parts:?}");
 }
-
-// ---- V15 ----
 
 #[test]
 fn a_move_from_another_machine_leaves_the_originals_in_its_trash() {
@@ -169,8 +157,6 @@ fn a_move_from_another_machine_leaves_the_originals_in_its_trash() {
     assert_eq!(tree(&src), before);
 }
 
-// ---- V16 ----
-
 #[test]
 fn many_small_files_all_arrive() {
     const FILES: usize = 12_000;
@@ -192,8 +178,6 @@ fn many_small_files_all_arrive() {
         "11999"
     );
 }
-
-// ---- V17 ----
 
 #[test]
 fn a_transfer_runs_with_no_browser_open() {
@@ -217,8 +201,6 @@ fn a_transfer_runs_with_no_browser_open() {
     assert_eq!(row, ("done".to_string(), 3, 3));
 }
 
-// ---- V18 ----
-
 #[test]
 fn between_two_other_machines_it_goes_through_this_one() {
     let a = TestCore::start(&[]);
@@ -235,12 +217,9 @@ fn between_two_other_machines_it_goes_through_this_one() {
     let end = a.run_transfer("copy", "m1", vec![s(&src)], "m2", &s(&dest), None);
     assert_eq!(end, "done");
     assert_eq!(tree(&dest.join("src")), tree(&src));
-    // B and C know nothing of each other.
     assert!(b.machines().list().is_empty());
     assert!(c.machines().list().is_empty());
 }
-
-// ---- V19 ----
 
 #[test]
 fn the_item_delay_slows_each_file() {
@@ -266,14 +245,11 @@ fn the_item_delay_slows_each_file() {
     assert_eq!(end, "done");
     let with = started.elapsed();
     assert!(with >= Duration::from_millis(2900), "{with:?}");
-    // Compared with the same files sent without it, so a slow machine does not fail it.
     assert!(
         with >= without + Duration::from_millis(2500),
         "{with:?} vs {without:?}"
     );
 }
-
-// ---- V21: both sides answer a write the same ----
 
 #[test]
 fn a_write_is_answered_the_same_by_this_machine_and_another() {
@@ -282,7 +258,6 @@ fn a_write_is_answered_the_same_by_this_machine_and_another() {
     connect_to(&a, "m1", &b);
     let id = "01JF0000000000000000000000-1";
     let dest = s(&b.home().join("in").join("f"));
-    // A part of 5 bytes, written through A.
     assert_eq!(
         a.transfer_write("m1", id, &dest, 0, 5, b"hello".to_vec()),
         "Ok(())"
@@ -292,7 +267,6 @@ fn a_write_is_answered_the_same_by_this_machine_and_another() {
     assert_eq!(local, remote);
     assert!(remote.contains("OFFSET_MISMATCH"), "{remote}");
     assert!(remote.contains("length: Some(5)"), "{remote}");
-    // A part that ends up shorter than was to come broke off.
     let short = b.transfer_write("local", id, &dest, 5, 10, b"world".to_vec());
     assert!(short.starts_with("Err(Interrupted("), "{short}");
 }

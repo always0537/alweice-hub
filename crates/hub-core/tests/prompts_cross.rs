@@ -1,6 +1,3 @@
-//! Each agent's system prompt (PRD-65) on another machine, through the forward, and next to the
-//! file routes (`/api/files/*`). The other tests of the prompts are in hub-sessions.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -18,7 +15,6 @@ const PROMPTS: &str = "/api/agents/prompts";
 const REMOTE_PROMPTS: &str = "/api/machines/m1/api/agents/prompts";
 const LIMIT: usize = 512 * 1024;
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -38,7 +34,6 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Registers an agent; its id.
 fn add(c: &TestCore, cookie: &str, kind: &str, dir: Option<&Path>, name: &str) -> String {
     let body = json!({"kind": kind, "dir": dir.map(Path::to_string_lossy), "name": name});
     let r = browser(c, cookie, "POST", "/api/agents", Some(&body.to_string()));
@@ -46,8 +41,8 @@ fn add(c: &TestCore, cookie: &str, kind: &str, dir: Option<&Path>, name: &str) -
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-/// A new folder in the home folder, spelled as the system does: with a short name in it (`C:\
-/// Users\RUNNER~1`) a plain file looks like a link.
+/// Spelled as the system does: with a short name in it (`RUNNER~1`) a plain file looks like
+/// a link.
 fn folder(c: &TestCore, name: &str) -> PathBuf {
     let dir = c.home().join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -55,8 +50,6 @@ fn folder(c: &TestCore, name: &str) -> PathBuf {
     hub_platform::normalize_dir(&real.to_string_lossy(), &c.home()).unwrap()
 }
 
-/// A registered Claude Code agent in a folder of its own, `name` for both: its id and its prompt's
-/// path.
 fn claude(c: &TestCore, cookie: &str, name: &str) -> (String, PathBuf) {
     let dir = folder(c, name);
     let id = add(c, cookie, "claude", Some(&dir), name);
@@ -75,7 +68,6 @@ fn prompt(c: &TestCore, cookie: &str, id: &str) -> Value {
     all.iter().find(|p| p["id"] == id).unwrap().clone()
 }
 
-/// What `/api/files/stat` says of `path`.
 fn stat(c: &TestCore, cookie: &str, path: &Value) -> Value {
     let body = json!({ "paths": [path] }).to_string();
     let r = browser(c, cookie, "POST", "/api/files/stat", Some(&body));
@@ -173,7 +165,6 @@ fn what_cannot_be_read_is_said_of_it_alone() {
         assert_eq!((&p["content"], &p["hash"]), (&json!(null), &json!(null)));
         let stat = stat(&c, &cookie, &p["path"]);
         assert_eq!(p["mtime"], stat["mtime"], "{p}");
-        // `stat` leaves out the size of a folder.
         assert_eq!(p["size"], stat["size"], "{p}");
     }
     assert_eq!(prompt(&c, &cookie, &good)["content"], "fine");
@@ -216,8 +207,7 @@ fn a_browser_reads_another_cores_prompts() {
     assert_eq!(prompts(&a, &cookie), Vec::<Value>::new());
 }
 
-/// The answer to a `PUT` that says its body is `len` bytes. None of it is sent: the core turns it
-/// away before reading, and closing on unread bytes could lose the answer.
+/// The body is only announced: closing on unread bytes could lose the answer.
 fn put_declared(c: &TestCore, cookie: &str, url: &str, len: usize) -> Resp {
     let len = len.to_string();
     let headers = [("Cookie", cookie), JSON, ("Content-Length", &*len)];
@@ -247,7 +237,6 @@ fn a_whole_prompt_goes_to_a_remote() {
         let r = put_declared(&a, &cookie, &url(path), len);
         assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
     }
-    // Connecting asks the remote other things.
     let seen = remote.seen();
     let agents = seen.iter().filter(|s| s.path.starts_with("/api/agents/x"));
     assert_eq!(agents.count(), 1);
@@ -278,8 +267,6 @@ fn put(c: &TestCore, cookie: &str, id: &str, base: Value, content: Value) -> Res
     browser(c, cookie, "PUT", &put_url(id), Some(&body))
 }
 
-/// The answer is `200` with the agent's prompt as `GET` gives it now, and the file at `path` holds
-/// `want`.
 fn assert_written(c: &TestCore, cookie: &str, r: &Resp, id: &str, path: &Path, want: Option<&str>) {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.all("cache-control"), ["no-store"]);
@@ -319,7 +306,6 @@ fn a_browser_writes_another_cores_prompt() {
     assert_eq!(fs::read(&here).unwrap(), b"old");
 }
 
-/// The save the editor sends to `/api/files/edit` to put `insert` before `old`.
 fn editor_save(path: &Path, old: &str, insert: &str) -> String {
     let new = format!("{insert}{old}");
     let sum = new.encode_utf16().fold(2_166_136_261u32, |h, unit| {
@@ -340,7 +326,6 @@ fn editor_save(path: &Path, old: &str, insert: &str) -> String {
 fn the_editor_and_a_prompt_take_turns() {
     let (c, cookie) = core();
     let (id, path) = claude(&c, &cookie, "work");
-    // Big enough that the two overlap.
     let mut old = "line\n".repeat(100_000);
     fs::write(&path, &old).unwrap();
     for round in 0..5 {

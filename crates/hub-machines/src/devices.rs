@@ -1,11 +1,3 @@
-//! `/api/devices*` (PRD-27): the browsers signed in to this Hub. Each sign-in is a device (a row
-//! of `login_sessions`); any unlocked browser can list them. Only a signed-in browser may use
-//! these routes: the CLI's token gets `403 BROWSER_ONLY`, and a locked browser gets the gate's
-//! `423`.
-//!
-//! A device is named by its `device_id`, a random value that has nothing to do with its cookie,
-//! so handing it out gives no way to sign in. The list shows no cookie, `id_hash` or passkey key.
-
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
@@ -29,12 +21,8 @@ use crate::errors;
 pub const DEVICES_PATH: &str = "/api/devices";
 pub const DEVICE_PATH: &str = "/api/devices/{id}";
 
-/// The name shown for a device signed in before devices had names; the device itself gets its
-/// real name on its next request.
 pub(crate) const UNKNOWN_DEVICE: &str = "Unknown device";
 
-/// A device name is 1 to this many characters (Unicode scalar values), without the spaces
-/// around it.
 const NAME_MAX_CHARS: usize = 60;
 
 pub(crate) fn routes() -> Router<MachinesState> {
@@ -43,10 +31,8 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .route(DEVICE_PATH, patch(rename).delete(remove))
 }
 
-/// What the list shows of one sign-in, with the `id_hash` that tells whether it is locked.
 struct Device {
     id_hash: String,
-    /// `device_id`; `None` only for a row written without one (never by the core).
     id: Option<String>,
     name: Option<String>,
     last_used_at: Option<i64>,
@@ -66,8 +52,6 @@ fn device(r: &Row<'_>) -> rusqlite::Result<Device> {
 }
 
 impl MachinesState {
-    /// One device as the API shows it. `this` is the `id_hash` of the request's own sign-in;
-    /// `notifying`, the sign-ins with a push subscription (PRD-25 I4).
     fn device_json(&self, device: &Device, this: &str, notifying: &HashSet<String>) -> Value {
         let now = self.clock.now();
         let locked = self
@@ -86,8 +70,6 @@ impl MachinesState {
     }
 }
 
-/// Deletes the expired sign-ins, as signing in does, and lists the others. The `id_hash`es of
-/// the deleted ones come back too, for their lock records.
 fn live_devices(c: &mut Connection, now: i64) -> rusqlite::Result<(Vec<Device>, Vec<String>)> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let expired = tx
@@ -103,8 +85,6 @@ fn live_devices(c: &mut Connection, now: i64) -> rusqlite::Result<(Vec<Device>, 
     Ok((devices, expired))
 }
 
-/// `GET /api/devices`: `{"devices": [...]}`, this device first, then the others by last use,
-/// newest first, those never used last.
 async fn list(State(state): State<MachinesState>, auth: Option<Extension<Auth>>) -> Response {
     let this = match browser_sign_in(auth) {
         Ok(id_hash) => id_hash,
@@ -130,7 +110,6 @@ async fn list(State(state): State<MachinesState>, auth: Option<Extension<Auth>>)
     Json(json!({ "devices": devices })).into_response()
 }
 
-/// The name in a rename's body, without the spaces around it, or the 400 to send.
 fn new_name(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     let body = object(body)?;
     let name = string_field(&body, "name")?.trim();
@@ -143,7 +122,6 @@ fn new_name(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     }
 }
 
-/// `PATCH /api/devices/{id}` with `{"name": "..."}`: that device, renamed.
 async fn rename(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -163,7 +141,6 @@ async fn rename(
         .db
         .call(move |c| {
             let tx = c.transaction()?;
-            // An expired sign-in is as good as gone.
             let changed = tx.execute(
                 "UPDATE login_sessions SET name = ?1 WHERE device_id = ?2 AND expires_at > ?3",
                 params![name, id, now],
@@ -192,10 +169,6 @@ async fn rename(
     }
 }
 
-/// `DELETE /api/devices/{id}`: signs that device out, its passkey with it (the same row).
-/// The row is deleted and committed before the lock record is dropped: dropping it wakes the
-/// device's event sockets, which then find the sign-in gone and close with `4401`, not as
-/// locked (`4423`). Removing this device also clears its cookie, as signing out does.
 async fn remove(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,

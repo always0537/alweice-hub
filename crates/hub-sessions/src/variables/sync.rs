@@ -1,6 +1,3 @@
-//! Keeping the variables in the agents' settings files as the Hub has them: at the start of the
-//! core, every [`EVERY`] and after each change. A sync only sets; what the Hub does not have stays.
-
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,34 +16,26 @@ use super::db::{self, Values};
 use super::file::{Change, Place, could_not};
 use crate::SessionsState;
 
-/// How often the files are brought in step.
 pub(crate) const EVERY: Duration = Duration::from_secs(60);
-/// How long one agent's file may take: a hung network drive must not keep the others waiting.
+/// A network drive can hang: it must not keep the other agents waiting.
 const LIMIT: Duration = Duration::from_secs(5);
-/// How long a stopping core waits for the files being changed.
 const STOP_LIMIT: Duration = Duration::from_secs(2);
 const TOOK_TOO_LONG: &str = "it took too long";
 
-/// What the syncs and the changes share.
 #[derive(Default)]
 pub(crate) struct Keeper {
-    /// Held by a sync or a change from its start to its end: one at a time.
     turn: tokio::sync::Mutex<()>,
     held: Mutex<Held>,
 }
 
 #[derive(Default)]
 struct Held {
-    /// Why the last sync of an agent failed, by the agent's id; none when it went well.
     errors: HashMap<String, String>,
-    /// Locked while an agent's file is being changed, by the agent's id. That can go on long after
-    /// [`LIMIT`]: nothing stops a thread that waits for a disk.
+    /// Can stay locked long after [`LIMIT`]: nothing stops a thread that waits for a disk.
     busy: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-    /// What the web app was last told of; `None` before the first sync or change.
     told: Option<Listing>,
 }
 
-/// The variables without their values, and the agents.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Listing {
     variables: Vec<Listed>,
@@ -57,7 +46,6 @@ pub(super) struct Listing {
 struct Listed {
     name: String,
     shared: bool,
-    /// The ids of the agents with a value of their own.
     own: Vec<String>,
 }
 
@@ -65,12 +53,10 @@ struct Listed {
 struct ListedAgent {
     id: String,
     name: String,
-    /// Its settings take variables, so one started in a terminal has them too.
     terminal: bool,
     error: Option<String>,
 }
 
-/// The agents and the variables at one moment.
 struct Stored {
     records: Vec<Record>,
     values: Values,
@@ -91,9 +77,6 @@ impl Keeper {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Does each agent's work at the same time as the others', and says how each went. An agent
-    /// whose last work still runs gets no new one: every sync would leave one more thread waiting
-    /// for the same disk.
     pub(super) async fn each<W>(&self, works: Vec<(String, W)>) -> Vec<(String, Result<(), String>)>
     where
         W: Future<Output = Result<(), String>> + Send + 'static,
@@ -124,7 +107,6 @@ impl Keeper {
         }
     }
 
-    /// Notes how a sync of the agents went.
     pub(super) fn note(&self, results: Vec<(String, Result<(), String>)>) {
         let mut held = self.held();
         for (id, result) in results {
@@ -171,7 +153,6 @@ impl Keeper {
         }
     }
 
-    /// Drops what is kept of agents that are gone.
     fn forget_all_but(&self, records: &[Record]) {
         let ids: HashSet<&str> = records.iter().map(|record| record.id.as_str()).collect();
         let mut held = self.held();
@@ -179,7 +160,6 @@ impl Keeper {
         held.busy.retain(|id, _| ids.contains(id.as_str()));
     }
 
-    /// Returns once no file is being changed, or after [`STOP_LIMIT`].
     async fn settle(&self) {
         let busy: Vec<_> = self.held().busy.values().cloned().collect();
         let all = join_all(busy.iter().map(|busy| busy.lock()));
@@ -187,7 +167,6 @@ impl Keeper {
     }
 }
 
-/// The turn of one sync or change. What it does must end before it is dropped.
 pub(super) struct Turn<'a> {
     state: &'a SessionsState,
     _held: tokio::sync::MutexGuard<'a, ()>,
@@ -201,14 +180,12 @@ impl<'a> Turn<'a> {
             _held: keeper.turn.lock().await,
         };
         if keeper.held().told.is_none() {
-            // A window that has read the list before the first sync sees this.
             let listing = keeper.list(state).await?;
             keeper.held().told = Some(listing);
         }
         Ok(turn)
     }
 
-    /// Sets in every agent's file what it is to have.
     pub(super) async fn sync(&self) -> Result<(), String> {
         let state = self.state;
         let Some(env) = &state.agent_env else {
@@ -238,16 +215,12 @@ impl<'a> Turn<'a> {
         Ok(())
     }
 
-    /// [`Turn::sync`] after what is done already: the next sync does what this one could not.
     async fn sync_or_log(&self) {
         if let Err(e) = self.sync().await {
             log_failed(self.state, &e);
         }
     }
 
-    /// Deletes the whole variable (`None`), or the agent's own value of it: first from the files
-    /// that have it from the Hub, then, once it is out of all of them, from the database. So one
-    /// that could not be deleted is still there everywhere, and the user can try again.
     pub(super) async fn remove(
         &self,
         name: String,
@@ -255,7 +228,6 @@ impl<'a> Turn<'a> {
     ) -> Result<Removal, String> {
         let state = self.state;
         let Some(env) = &state.agent_env else {
-            // It would stay in files nobody can find.
             return Err(hub_platform::NO_HOME_MESSAGE.into());
         };
         let stored = Stored::read(state).await?;
@@ -267,12 +239,9 @@ impl<'a> Turn<'a> {
         if !is_there {
             return Ok(Removal::default());
         }
-        // The shared value takes its place in the file.
         let replaced = agent.is_some() && values.has(&name, None);
         let mut works = Vec::new();
         for record in &stored.records {
-            // Only from an agent that is to have it: one of that name in the file of another is
-            // the user's own.
             let affected = match &agent {
                 None => values.of(&record.id).0.contains_key(&name),
                 Some(id) => !replaced && *id == record.id,
@@ -297,7 +266,6 @@ impl<'a> Turn<'a> {
         });
         let failed: Vec<Failed> = failed.collect();
         if !failed.is_empty() {
-            // Puts it back where it is gone already.
             self.sync_or_log().await;
             return Ok(Removal {
                 failed,
@@ -316,8 +284,6 @@ impl<'a> Turn<'a> {
         })
     }
 
-    /// Tells the web app when values were `changed`, or the list is not as it was last told of; the
-    /// list.
     pub(super) async fn tell(&self, changed: bool) -> Result<Listing, String> {
         let keeper = &self.state.variables;
         let listing = keeper.list(self.state).await;
@@ -334,29 +300,24 @@ impl<'a> Turn<'a> {
     }
 }
 
-/// What came of deleting.
 #[derive(Default)]
 pub(super) struct Removal {
     pub failed: Vec<Failed>,
     pub deleted: bool,
 }
 
-/// An agent whose settings file could not be changed.
 #[derive(Serialize)]
 pub(super) struct Failed {
-    /// Its id.
     agent: String,
     message: String,
 }
 
-/// The syncs in the background.
 pub(crate) struct Syncing {
     keeper: Arc<Keeper>,
     task: Option<JoinHandle<()>>,
 }
 
 impl Syncing {
-    /// Without a home folder no agent's folder is known, and nothing is synced.
     pub(crate) fn start(state: &SessionsState, every: Duration) -> Syncing {
         let task = state
             .agent_env
@@ -368,8 +329,6 @@ impl Syncing {
         }
     }
 
-    /// Ends them. A file being changed is waited for, so that whoever opens the data folder next
-    /// is the only one that writes.
     pub(crate) async fn stop(self) {
         if let Some(task) = self.task {
             task.abort();

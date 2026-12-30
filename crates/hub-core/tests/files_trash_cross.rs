@@ -1,6 +1,3 @@
-//! The trash routes (PRD-38 I7 to I11) of another machine, through the forward. The other tests of
-//! the trash are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,7 +13,6 @@ use serde_json::{Value, json};
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const DELETE: &str = "/api/files/delete";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -52,7 +48,6 @@ fn rows(c: &TestCore) -> i64 {
         .unwrap()
 }
 
-/// Each trash route with a body that would change something; `id` is in the trash.
 fn routes(c: &TestCore, id: &str) -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (

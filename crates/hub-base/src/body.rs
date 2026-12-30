@@ -1,6 +1,3 @@
-//! Reading JSON request bodies, with the API's error bodies for what is wrong with them, and
-//! streamed ones that stop coming.
-
 use std::io;
 use std::time::Duration;
 
@@ -13,7 +10,6 @@ use serde_json::{Map, Value};
 
 use crate::error::ApiError;
 
-/// The whole body, or the 4xx to send.
 pub fn whole(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
     body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -24,7 +20,6 @@ pub fn whole(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
     })
 }
 
-/// The body as a JSON object, or the 4xx to send.
 pub fn object(body: Result<Bytes, BytesRejection>) -> Result<Map<String, Value>, ApiError> {
     match serde_json::from_slice(&whole(body)?) {
         Ok(Value::Object(map)) => Ok(map),
@@ -32,16 +27,12 @@ pub fn object(body: Result<Bytes, BytesRejection>) -> Result<Map<String, Value>,
     }
 }
 
-/// The string at `key`, or a 400 saying it must be one.
 pub fn string_field<'a>(body: &'a Map<String, Value>, key: &str) -> Result<&'a str, ApiError> {
     body.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::bad_request(format!("\"{key}\" must be a string.")))
 }
 
-/// `data`, failing with `TimedOut` once nothing comes for `idle`. With `throttle`, each chunk
-/// is handed on no faster than that many bytes a second; that wait is not idle time. Ends after
-/// its first error.
 pub fn idle_limited<S, E>(
     data: S,
     idle: Duration,

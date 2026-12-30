@@ -1,9 +1,3 @@
-//! Renaming a session over real HTTP (PRD-30 I5): the route, its errors, the gates in front of
-//! it, the name surviving a restart, and the name written back to the agent afterwards. Every
-//! agent runs on the script driver (`Hooks::session_script`), never on a real CLI. The rule
-//! that takes the agent's titles, the events, the timeouts and the queue of write-backs are
-//! tested in `src/sessions/rename/tests.rs`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -23,7 +17,6 @@ fn rename(c: &TestCore, id: &str, title: &str) -> common::Resp {
     send(c, "PUT", &title_path(id), Some(&body))
 }
 
-/// The session `id` of `GET /api/sessions`.
 fn listed(c: &TestCore, id: &str) -> Value {
     list(c)
         .into_iter()
@@ -31,7 +24,6 @@ fn listed(c: &TestCore, id: &str) -> Value {
         .unwrap_or_else(|| panic!("{id} is not listed"))
 }
 
-/// `(title, updated_at, title_by_user)` of a session as the database holds it.
 fn stored(c: &TestCore, id: &str) -> (String, i64, i64) {
     c.db()
         .query_row(
@@ -42,14 +34,11 @@ fn stored(c: &TestCore, id: &str) -> (String, i64, i64) {
         .unwrap()
 }
 
-/// `v` without `folder`: the core asks git about the work folder in the background, so it may
-/// change between two reads (`tests/folders.rs` tests it).
 fn without_folder(mut v: Value) -> Value {
     v.as_object_mut().unwrap().remove("folder");
     v
 }
 
-/// A script with an ended session `S1` titled `title` in the work folder, and its history.
 fn ended_script(title: &str, history_title: &str) -> Value {
     json!({
         "existing": [{"agentSessionId": S1, "title": title, "updatedAt": START - 100}],
@@ -59,14 +48,11 @@ fn ended_script(title: &str, history_title: &str) -> Value {
     })
 }
 
-/// `script` with its top-level `rename` (how the driver writes a name back) set.
 fn renaming(mut script: Value, rename: Value) -> Value {
     script["rename"] = rename;
     script
 }
 
-/// The write-backs the driver was asked for, in order: `(call, title)`, the call `rename`
-/// (offline) or `live_rename`.
 fn renames(c: &TestCore) -> Vec<(String, String)> {
     calls(c)
         .iter()
@@ -84,7 +70,6 @@ fn core_log(c: &TestCore) -> String {
     std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default()
 }
 
-/// The lines of the core's log about write-backs that failed.
 fn failures(c: &TestCore) -> Vec<String> {
     core_log(c)
         .lines()
@@ -97,7 +82,6 @@ fn failure(id: &str, reason: &str) -> String {
     format!("Couldn't write the new name of session {id} back to Claude Code: {reason}")
 }
 
-/// A core with an agent and the ended session `S1`, imported; returns it and the session's id.
 fn with_ended(title: &str) -> (TestCore, String, String) {
     let c = core();
     let agent = add_agent(&c, None, "Work");
@@ -153,7 +137,6 @@ fn rename_route_errors() {
     }
     assert_eq!(stored(&c, &id), before);
 
-    // The checks of the name come before the session is looked for.
     let missing = "01JF9Q0000000000000000000Z";
     let r = rename(&c, missing, "Name");
     assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
@@ -182,7 +165,6 @@ fn rename_db_failure_is_500_and_writes_nothing() {
     c.db().execute_batch("DROP TRIGGER fail_rename").unwrap();
     assert_eq!(stored(&c, &id), before);
 
-    // Nothing was written back: the next rename is the only one.
     write_script(
         &c,
         renaming(ended_script("Old", "Old"), json!({"result": "done"})),
@@ -193,7 +175,6 @@ fn rename_db_failure_is_500_and_writes_nothing() {
     assert_eq!(renames(&c), [("rename".to_string(), "Real".to_string())]);
 }
 
-/// Waits until no turn of session `id` runs.
 fn wait_turn_over(c: &TestCore, id: &str) {
     wait_until("the turn to end", || listed(c, id)["turnRunning"] == false);
 }
@@ -212,7 +193,6 @@ fn same_name_is_no_rename() {
     assert_eq!(before, ("Fix bug ".into(), START, 0));
     c.clock.advance(10);
 
-    // (1) The same name once normalized, or exactly as stored: nothing changes.
     for title in ["Fix bug", "Fix bug "] {
         let r = rename(&c, &id, title);
         assert_eq!(r.status, 200, "{}", r.body);
@@ -221,7 +201,6 @@ fn same_name_is_no_rename() {
         assert_eq!(stored(&c, &id), before);
     }
 
-    // (2) Still not the user's name: the agent's next title is taken.
     let title = ev("title", json!({"title": "Agent title", "byUser": false}));
     write_script(&c, live(json!({}), on_prompt(json!([title, turn_done()]))));
     let r = send(
@@ -236,7 +215,6 @@ fn same_name_is_no_rename() {
     });
     assert_eq!(stored(&c, &id).2, 0);
 
-    // (3) Nothing above was written back: the next rename is the only one.
     write_script(&c, live(json!({}), json!({"rename": {"reply": "ok"}})));
     let r = rename(&c, &id, "Sep");
     assert_eq!(r.status, 200, "{}", r.body);
@@ -292,7 +270,6 @@ fn renamed_survives_a_restart() {
     assert_eq!(r.status, 200, "{}", r.body);
     c.restart();
     assert_eq!(listed(&c, &id)["title"], "Mine");
-    // The agent's history holds another title, made up by the agent: the name stays.
     write_script(&c, ended_script("Old", "Agent's"));
     let view = items(&c, &id);
     assert_eq!(view["session"]["title"], "Mine");
@@ -318,9 +295,6 @@ fn rename_before_the_first_message() {
     assert_eq!(stored(&c, &id), ("Named".into(), START, 1));
 }
 
-/// A core with an agent and a running session, idle after its first turn; the script's
-/// `live.rename` is `live_rename` (how the running agent takes a name). Returns the core and
-/// the session's id.
 fn with_running(live_rename: Value) -> (TestCore, String) {
     let c = core();
     let agent = add_agent(&c, None, "Work");
@@ -336,8 +310,6 @@ fn running_script(live_rename: Value, steps: Value) -> Value {
     script
 }
 
-/// Renames session `id` once more, with a write-back that fails with `sep` (`script` sets that
-/// up), and waits for its line: every write-back before it is over then.
 fn separate(c: &TestCore, id: &str, script: Value) {
     write_script(c, script);
     let r = rename(c, id, "Separator");
@@ -427,7 +399,6 @@ fn live_not_supported_is_quiet() {
     let sep = json!({"reply": "reject", "message": "sep"});
     separate(&c, &id, running_script(sep, json!([turn_done()])));
     assert_eq!(failures(&c).len(), 1, "{:?}", failures(&c));
-    // Nothing went the offline way.
     assert_eq!(
         renames(&c),
         [
@@ -508,7 +479,6 @@ fn renaming_again_to_the_same_name_does_nothing() {
     assert_eq!(again.status, 200, "{}", again.body);
     assert_eq!(again.json()["updatedAt"], START + 10);
     assert_eq!(stored(&c, &id), ("Same".into(), START + 10, 1));
-    // A later rename shows the write-backs before it are over.
     let r = rename(&c, &id, "Other");
     assert_eq!(r.status, 200, "{}", r.body);
     wait_until("the write-backs", || renames(&c).len() >= 2);

@@ -53,7 +53,6 @@ pub(crate) fn swap_in(
     }
 }
 
-/// How many names the file has.
 fn links(file: &File) -> io::Result<u32> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open for as long as the call takes, and `info` is an out value.
@@ -65,8 +64,6 @@ fn is_code(e: &io::Error, code: WIN32_ERROR) -> bool {
     e.raw_os_error() == Some(code.0 as i32)
 }
 
-/// Puts `paths.temp` at `target` with `replace` (`ReplaceFileW`, given so that tests can make it
-/// fail half way).
 fn replace_with(
     target: &Path,
     paths: &ReplacePaths<'_>,
@@ -80,7 +77,6 @@ fn replace_with(
         // Of its failures only this one leaves the old file under the backup's name.
         Err(e) if is_code(e, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) => {
             if rename_no_replace(paths.aside, target).is_err() {
-                // Under the name it has now it would be cleaned up as a leftover.
                 let _ = rename_no_replace(paths.aside, paths.copy);
             }
         }

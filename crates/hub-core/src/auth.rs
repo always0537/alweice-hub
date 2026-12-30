@@ -1,5 +1,3 @@
-//! Signing in is `hub_base::auth`; its tests are here, as they need the store.
-
 pub use hub_base::auth::*;
 
 #[cfg(test)]
@@ -31,7 +29,6 @@ mod tests {
 
     #[test]
     fn length_counts_characters_not_bytes() {
-        // 8 characters, 24 bytes.
         let pw = "密碼密碼密碼密碼";
         assert_eq!(check_new_password(pw, pw), Ok(()));
         let pw = "密碼密碼密碼密";

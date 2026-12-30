@@ -15,7 +15,6 @@ fn place() -> Place {
     Place { dir, target, copy }
 }
 
-/// [`write_in_place`] with `write`, its copy at `p.copy`.
 fn run(p: &Place, content: &[u8], write: WriteWith<'_>) -> io::Result<Replaced> {
     let unused = p.dir.path().join("unused");
     let paths = ReplacePaths {
@@ -40,7 +39,6 @@ fn write_half(file: &mut File, content: &[u8]) -> io::Result<()> {
 
 #[test]
 fn a_failed_write_is_put_back() {
-    // Longer and shorter than the old content.
     for new in [&[b'n'; 100][..], b"new"] {
         let p = place();
         let mut writes = 0;

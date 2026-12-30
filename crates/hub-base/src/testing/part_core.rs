@@ -18,39 +18,30 @@ use crate::store::{Migration, open_partial};
 use crate::web::layers;
 use crate::{AuthState, BaseHooks, CoreConfig, Db, Part, PartEnv, auth, lock};
 
-/// How long open requests may take to finish when the server stops.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 type Build<S, H> =
     Box<dyn Fn(&PartEnv, H) -> BoxFuture<'static, Result<Part<S>, String>> + Send + Sync>;
 
-/// A core with one part only, served in-process on a free port: the part's routes, signing in and
-/// the lock, and the events of the part's bus, behind the same checks as in the whole core.
 pub struct PartCore<S, H> {
     pub rt: tokio::runtime::Runtime,
     pub dir: tempfile::TempDir,
     pub clock: Arc<ManualClock>,
-    /// The same as `Client::port`, which a `move` closure can only take with the whole core.
     pub port: u16,
     client: Client,
-    /// Serve as if the home folder could not be found. Takes effect on `restart()`.
     pub no_home: bool,
-    /// `CoreConfig::proxy_origins`. Takes effect on `restart()`.
     pub proxy_origins: Vec<ProxyOrigin>,
     rules: PathRules,
     migrations: Vec<Migration>,
     base_hooks: BaseHooks,
     hooks: H,
     build: Build<S, H>,
-    /// The part serves `/api/events` itself.
     own_events: bool,
     running: Option<Running<S>>,
 }
 
-/// One run of the server.
 struct Running<S> {
     state: S,
-    /// `Part::stop`; in a `Mutex` so that threads can share the core.
     stop_part: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     closing: watch::Sender<bool>,
     stop_server: oneshot::Sender<()>,
@@ -64,9 +55,6 @@ where
     S: Send + Sync,
     H: Clone + Default,
 {
-    /// `migrations`: every one the part needs, those of the base too. `build` makes the part, again
-    /// on each `restart()`; its future cannot borrow the `PartEnv`, only a clone of it. No password
-    /// is set. Panics when the core cannot start or `build` fails.
     pub fn start(
         rules: PathRules,
         migrations: Vec<Migration>,
@@ -79,7 +67,6 @@ where
         PartCore::start_new(rules, migrations, hooks, Box::new(build), false)
     }
 
-    /// [`PartCore::start`] for a part with its own `/api/events`: the one for tests is left out.
     pub fn start_with_own_events(
         rules: PathRules,
         migrations: Vec<Migration>,
@@ -126,7 +113,6 @@ where
         core
     }
 
-    /// Serves on `port`, or a new one with 0.
     fn serve_on(&mut self, port: u16) {
         let db = Db::new(self.db());
         let listener = self.rt.block_on(bind(port));
@@ -200,13 +186,11 @@ where
         });
     }
 
-    /// Stops the server and serves the same data folder again, on a new port.
     pub fn restart(&mut self) {
         self.stop();
         self.serve_on(0);
     }
 
-    /// [`PartCore::restart`] on the same port.
     pub fn restart_on_same_port(&mut self) {
         self.stop();
         self.serve_on(self.port);
@@ -214,12 +198,10 @@ where
 }
 
 impl<S, H> PartCore<S, H> {
-    /// Stops the server, then the part; `restart()` serves the same data folder again.
     pub fn stop(&mut self) {
         self.end().unwrap();
     }
 
-    /// How the server ended.
     fn end(&mut self) -> std::io::Result<()> {
         let Some(running) = self.running.take() else {
             return Ok(());
@@ -245,17 +227,14 @@ impl<S, H> PartCore<S, H> {
         })
     }
 
-    /// What the part gave as its state in this run. Panics when the core is stopped.
     pub fn state(&self) -> &S {
         &self.running.as_ref().expect("the core is stopped").state
     }
 
-    /// Takes effect on `restart()`.
     pub fn base_hooks_mut(&mut self) -> &mut BaseHooks {
         &mut self.base_hooks
     }
 
-    /// Takes effect on `restart()`.
     pub fn hooks_mut(&mut self) -> &mut H {
         &mut self.hooks
     }
@@ -264,7 +243,6 @@ impl<S, H> PartCore<S, H> {
         self.dir.path().join("home")
     }
 
-    /// The only folder searched for agent CLIs.
     pub fn bin(&self) -> PathBuf {
         self.dir.path().join("bin")
     }

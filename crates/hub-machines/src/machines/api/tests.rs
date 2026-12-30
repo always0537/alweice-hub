@@ -17,7 +17,6 @@ fn an_empty_or_too_long_name_is_invalid() {
     }
     let long = "a".repeat(41);
     assert_eq!(machine_name(&long).unwrap_err().code, "INVALID_NAME");
-    // Spaces around do not count.
     assert_eq!(
         machine_name(&format!("  {}  ", "a".repeat(40))).unwrap(),
         "a".repeat(40)
@@ -26,7 +25,6 @@ fn an_empty_or_too_long_name_is_invalid() {
 
 #[test]
 fn every_unicode_scalar_counts_as_one() {
-    // 38 ASCII, a CJK character and an emoji: 40 scalars, far more bytes.
     let forty = format!("{}機🚀", "a".repeat(38));
     assert_eq!(machine_name(&forty).unwrap(), forty);
     let forty_one = format!("{forty}x");

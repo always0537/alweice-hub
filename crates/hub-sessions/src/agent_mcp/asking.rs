@@ -1,10 +1,3 @@
-//! One call of a tool of a [`ToolSource`], from the agent's request to its answer. When the source
-//! says that the user has to be asked, they are, in the session of the agent. The source decides
-//! again whenever something changes meanwhile: the question goes once it is no longer needed.
-//!
-//! An agent that gives up on a call sooner than the user may answer is told to go on without it
-//! (ADR-72-1). The question stays, watched from here, and the agent gets a message in the end.
-
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,27 +14,20 @@ const SAID_NO: &str = "The user said no.";
 const WITHDRAWN: &str = "The question was withdrawn.";
 const NOT_YET: &str = "The user has not answered yet, and was not told no. The question stays open. Do not call this tool again now: end your turn or do other work. You will get a message once the user has answered.";
 
-/// What is left of the time an agent waits once the user may no longer answer: a call they allow
-/// in the last moment, also one passed on to another machine, still has its time.
 const FOR_THE_CALL: Duration = Duration::from_secs(75);
 
 pub(super) struct ServiceCall<'a> {
     pub(super) source: &'a Arc<dyn ToolSource>,
-    /// `None` once the core stops.
     pub(super) sessions: Option<Arc<Sessions>>,
     pub(super) asker: &'a Asker,
     pub(super) tool: &'a ToolDef,
     pub(super) args: Value,
-    /// How long the agent waits; `None` for as long as it takes.
     pub(super) tool_wait: Option<Duration>,
 }
 
-/// How asking the user went.
 enum Asked {
     Answered(Answered),
-    /// The source would no longer ask.
     Decided,
-    /// The time is over, and the question stays without the call.
     Kept,
 }
 
@@ -61,8 +47,6 @@ impl ServiceCall<'_> {
         let mut approved = None;
         loop {
             if approved.is_none() {
-                // Before the source decides: a change after this is looked at while the user is
-                // asked.
                 seen.mark();
                 let taken = sessions.take_allowed(&self.asker.session, call, name, args);
                 approved = taken.await;
@@ -81,7 +65,6 @@ impl ServiceCall<'_> {
         }
     }
 
-    /// Nobody can be asked.
     async fn run_unasked(&self) -> ToolOutcome {
         let args = self.args.clone();
         let made = self.source.call(self.asker, &self.tool.name, args, None);
@@ -131,7 +114,6 @@ impl ServiceCall<'_> {
         if watch.keep().await {
             Asked::Kept
         } else {
-            // The question was there, so it has its answer.
             Asked::Answered(asking.await)
         }
     }
@@ -144,20 +126,16 @@ async fn reached(until: Option<Instant>) {
     }
 }
 
-/// A question kept after its call.
 struct Watch {
     source: Arc<dyn ToolSource>,
     sessions: Arc<Sessions>,
     asker: Asker,
     tool: String,
     call: CallId,
-    /// What had changed as the source last decided.
     seen: Changes,
 }
 
 impl Watch {
-    /// Has the question kept and watches it from then on; `false` when it was answered. In a task
-    /// of its own: a question that is kept is watched, also when the agent goes away right now.
     async fn keep(self) -> bool {
         let (sender, kept) = oneshot::channel();
         tokio::spawn(async move {
@@ -177,7 +155,6 @@ impl Watch {
         let refused = loop {
             tokio::select! {
                 biased;
-                // Only ever ends by the sender being dropped.
                 _ = &mut stop => return,
                 decision = self.seen.decision(&self.source, &self.asker, &self.tool) => {
                     match decision {
@@ -193,7 +170,6 @@ impl Watch {
     }
 }
 
-/// What may change how the source decides, as far as it was looked at.
 #[derive(Clone)]
 struct Changes {
     source: watch::Receiver<u64>,
@@ -213,7 +189,6 @@ impl Changes {
         self.owners.mark_unchanged();
     }
 
-    /// Waits for a change and has the source decide again.
     async fn decision(
         &mut self,
         source: &Arc<dyn ToolSource>,
@@ -228,10 +203,8 @@ impl Changes {
     }
 }
 
-/// Waits for another number than the last one seen.
 async fn change(seen: &mut watch::Receiver<u64>) {
     if seen.changed().await.is_err() {
-        // Nobody changes it any more.
         std::future::pending::<()>().await;
     }
 }

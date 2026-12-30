@@ -20,14 +20,11 @@ use crate::sessions::{Caller, SessionError, Subscription};
 
 const OFF: &str = "The user turned this tool off in Alweice Hub.";
 
-/// Decides as it is set, and notes what it was asked.
 struct FakeSource {
     decision: Mutex<Decision>,
     calls: Mutex<Vec<(String, Value, Option<Approved>)>>,
     decides: Mutex<usize>,
-    /// What the next calls are answered with instead.
     answers: Mutex<VecDeque<Called>>,
-    /// The calls, and the decisions, that are not answered at once.
     held_calls: Mutex<VecDeque<Gate>>,
     held_decides: Mutex<VecDeque<Gate>>,
     changes: watch::Sender<u64>,
@@ -38,7 +35,6 @@ struct Gate {
     release: oneshot::Receiver<()>,
 }
 
-/// The test's end of a [`Gate`]; dropping it lets go too.
 struct Held {
     reached: Option<oneshot::Receiver<()>>,
     _release: oneshot::Sender<()>,
@@ -72,13 +68,11 @@ async fn pass(gates: &Mutex<VecDeque<Gate>>) {
 }
 
 impl FakeSource {
-    /// What it decides from now on.
     fn set(&self, decision: Decision) {
         *self.decision.lock().unwrap() = decision;
         self.changes.send_modify(|changes| *changes += 1);
     }
 
-    /// What each call was approved by.
     fn approvals(&self) -> Vec<Option<Approved>> {
         let calls = self.calls.lock().unwrap();
         calls.iter().map(|call| call.2).collect()
@@ -162,7 +156,6 @@ fn off() -> Decision {
     Decision::Refused(OFF.to_string())
 }
 
-/// A session in a turn that goes on, whose agent has the tools of a source that asks.
 struct Rig {
     fx: Fixture,
     source: Arc<FakeSource>,
@@ -177,12 +170,10 @@ impl Rig {
         Rig::start(None, "go").await
     }
 
-    /// Its agent waits for 170 seconds: 95 for the user.
     async fn hurried() -> Rig {
         Rig::start(Some(Duration::from_secs(170)), "go").await
     }
 
-    /// `text` starts the turn: one with `short` in it ends after 200 seconds.
     async fn start(tool_wait: Option<Duration>, text: &str) -> Rig {
         let fx = Fixture::new();
         let short = json!([delay(200_000), turn_done()]);
@@ -250,7 +241,6 @@ impl Rig {
         pending(&self.sessions, &self.id).await
     }
 
-    /// A question of a call with `args` the agent did not wait for.
     async fn kept(&mut self, args: Value) -> String {
         let call = self.call(args);
         let request = self.asked().await;
@@ -259,7 +249,6 @@ impl Rig {
         request
     }
 
-    /// The messages the Hub gave the agent.
     fn messages(&self) -> Vec<String> {
         let added = prompts_added(&self.fx).into_iter().map(|(_, text)| text);
         let all = prompts_sent(&self.fx).into_iter().chain(added);
@@ -267,13 +256,11 @@ impl Rig {
             .collect()
     }
 
-    /// Waits for the first message of the Hub.
     async fn message(&self) -> String {
         eventually("a message", || !self.messages().is_empty()).await;
         self.messages().remove(0)
     }
 
-    /// No message of the Hub went before one the user sends now.
     async fn no_message(&self) {
         self.sessions
             .prompt(&self.id, "by the way", &[])
@@ -282,9 +269,7 @@ impl Rig {
         assert!(self.messages().is_empty());
     }
 
-    /// The questions since the last look.
     async fn new_questions(&mut self) -> usize {
-        // Whatever was sent to the session before this is done.
         self.pending().await;
         let events = ready_now(&mut self.sub).await;
         let requests = events.iter().filter(|e| e["type"] == "session.request");
@@ -292,7 +277,6 @@ impl Rig {
     }
 }
 
-/// Waits until `check` holds, without moving the clock.
 async fn eventually(what: &str, check: impl Fn() -> bool) {
     let start = Instant::now();
     while !check() {
@@ -331,7 +315,6 @@ async fn ask_then_do() {
         assert_eq!(*rig.source.calls.lock().unwrap(), calls);
     }
 
-    // A tool without a title is shown by its name.
     let _call = rig.call_tool("jira_add", json!({}));
     rig.asked().await;
     let view = rig.sessions.items(&rig.id).await.unwrap();
@@ -458,7 +441,6 @@ async fn answered_right_at_the_limit() {
         assert_eq!(rig.source.approvals(), [None, ONCE], "{at}");
     }
 
-    // The answer comes first, and the call wants the question kept before it knows.
     let mut rig = Rig::hurried().await;
     let question = ToolQuestion {
         call: CallId::new(),
@@ -525,7 +507,6 @@ async fn said_no_later() {
     rig.answer(&request, "deny").await;
     assert_eq!(rig.message().await, NO);
     assert_eq!(rig.source.approvals(), [None]);
-    // The no was for that call.
     let _again = rig.call(json!({}));
     rig.asked().await;
 
@@ -543,7 +524,6 @@ async fn said_no_later() {
         assert_eq!(rig.closed(&request).await, json!(["cancelled", null]));
         assert_eq!(rig.message().await, message);
         assert_eq!(rig.source.approvals(), [None]);
-        // Nothing is left of it for a later call.
         rig.source.set(Decision::Ask);
         let _again = rig.call(json!({}));
         rig.asked().await;
@@ -591,7 +571,6 @@ async fn asked_again_before_the_answer() {
     rig.no_message().await;
     assert_eq!(rig.source.approvals(), [None, None, ONCE]);
 
-    // Kept once more when nobody answers that call either.
     let request = rig.kept(json!({"n": 2})).await;
     assert_eq!(rig.call(json!({"n": 2})).await.unwrap(), not_yet());
     assert_eq!(rig.pending().await, [request.as_str()]);
@@ -605,7 +584,6 @@ async fn asked_again_after_the_answer() {
     let request = rig.kept(json!({})).await;
     rig.answer(&request, "allow").await;
     assert_eq!(rig.call(json!({})).await.unwrap(), done());
-    // It reads this only now.
     assert_eq!(rig.message().await, ALLOWED);
     assert!(ALLOWED.contains("If you have not called jira_edit again since you asked"));
     assert_eq!(rig.source.approvals(), [None, ONCE]);
@@ -634,7 +612,6 @@ async fn how_long_a_kept_question_stays() {
     rig.asked().await;
 }
 
-/// The agent's work is held back: it would cost extra.
 async fn hold_back(rig: &Rig) -> watch::Sender<usize> {
     let browsers = watch::Sender::new(0);
     rig.sessions.start_quotas(QuotaSettings {
@@ -687,7 +664,6 @@ async fn taken_over_meanwhile() {
     taken.await.unwrap();
     eventually("a decision", || rig.source.decides() == 1).await;
     assert_eq!(rig.pending().await, [request.as_str()]);
-    // The next owner decides otherwise, and nothing else changes.
     *rig.source.decision.lock().unwrap() = off();
     let taken = rig.sessions.take_over(&rig.id, elsewhere());
     taken.await.unwrap();
@@ -701,7 +677,6 @@ async fn taken_over_meanwhile() {
     let _again = rig.call(json!({}));
     rig.asked().await;
 
-    // A kept question is decided again too.
     let mut rig = Rig::hurried().await;
     let request = rig.kept(json!({})).await;
     *rig.source.decision.lock().unwrap() = off();
@@ -789,7 +764,6 @@ async fn answered_while_calling_again() {
         rig.asked().await;
     }
 
-    // A no that the call did not need is not kept for another.
     let mut rig = Rig::hurried().await;
     let request = rig.kept(json!({})).await;
     let mut held = hold(&rig.source.held_calls);

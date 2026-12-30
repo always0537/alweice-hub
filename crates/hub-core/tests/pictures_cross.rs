@@ -1,6 +1,3 @@
-//! Pictures (PRD-24): `render_html` through `/mcp`, listed with the tools of the whole core. The
-//! other tests of the pictures are in hub-sessions.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -30,7 +27,6 @@ fn call(core: &TestCore, key: &str, args: Value) -> Value {
     mcp(core, key, &body).json()["result"].clone()
 }
 
-/// A working folder for the conversations.
 fn work(core: &TestCore) -> PathBuf {
     let work = core.dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -55,8 +51,6 @@ fn render_html_through_mcp() {
     assert_eq!(t.extra_dirs, vec![drafts(&core, "S1")]);
     assert!(t.guide_text.contains("## Drawing pictures (render_html)"));
 
-    // The guide says when to draw and where; the rules are in the description (word for word
-    // in the unit tests).
     assert!(!t.guide_text.contains("Rules ("));
     assert!(t.guide_text.contains(&path_str(&drafts(&core, "S1"))));
 

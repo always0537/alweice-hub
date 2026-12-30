@@ -1,4 +1,3 @@
-//! `PartCore`, with a part made up here.
 #![cfg(feature = "testing")]
 
 use std::path::PathBuf;
@@ -28,7 +27,6 @@ struct Hooks {
     note: String,
 }
 
-/// What `build` was given.
 struct Demo {
     version: String,
     note: String,
@@ -54,7 +52,6 @@ fn assemble(env: &PartEnv, hooks: Hooks, stops: Arc<AtomicUsize>) -> Part<Demo> 
             )
             .route("/api/demo/echo", post(|body: String| async { body }))
             .route("/api/demo/count", get(count))
-            // Publishes as many events as the body says.
             .route(
                 "/api/demo/publish",
                 post(|times: String| async move {
@@ -79,7 +76,6 @@ fn assemble(env: &PartEnv, hooks: Hooks, stops: Arc<AtomicUsize>) -> Part<Demo> 
     }
 }
 
-/// A core whose own table comes from `sql`; `stops` counts how often its part was stopped.
 fn start_with(sql: &'static str, stops: Arc<AtomicUsize>) -> PartCore<Demo, Hooks> {
     let mut echo = PathRule::new(PathMatch::Exact("/api/demo/echo"));
     echo.limit = Some(Limit {
@@ -173,10 +169,8 @@ fn part_core_applies_the_base_layers() {
     }
 }
 
-/// Threads share a `TestCore`, so they must be able to share a `PartCore` too.
 fn assert_send_sync<T: Send + Sync>(_: &T) {}
 
-/// What holds after either way to restart.
 fn assert_restarts(restart: impl FnOnce(&mut PartCore<Demo, Hooks>)) {
     let (mut core, stops) = start();
     core.db()
@@ -312,7 +306,6 @@ fn connect(c: &Client, query: &str) -> Socket {
     try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap()
 }
 
-/// The `run` of a `hello` that says `seq`.
 fn hello_run(hello: &Value, seq: u64) -> String {
     let run = hello["data"]["run"].as_str().unwrap();
     let expected = json!({
@@ -356,7 +349,6 @@ fn part_core_events_replay_from_since() {
     let run = hello_run(&next(&mut socket), 3);
     assert_eq!(next(&mut socket), event(3, 2));
 
-    // The first is no longer kept.
     publish(&core, BUFFER - 2);
     let last = BUFFER as u64 + 1;
     let mut socket = connect(&core, &format!("since=0&run={run}"));

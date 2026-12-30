@@ -1,9 +1,4 @@
-//! The picture routes the web app uses: the page a picture is shown in (I2) and whether a
-//! picture is still there (I3). Both sit under `/api`, behind the sign-in gate.
-//!
-//! The page runs the agent's scripts, so it is a sandbox of its own (ADR-24-4): its
-//! `Content-Security-Policy` makes it an opaque origin that can reach nothing but the built-in
-//! libraries, and the script put in front of the agent's (I5) blocks what the policy cannot.
+//! The page runs the agent's scripts: `frame.js` blocks what the `Content-Security-Policy` cannot.
 
 use axum::Json;
 use axum::Router;
@@ -22,13 +17,10 @@ use hub_base::error::ApiError;
 pub(crate) const PICTURE_PATH: &str = "/api/pictures/{id}";
 pub(crate) const VIEW_PATH: &str = "/api/pictures/{id}/view";
 
-/// The script put in front of every picture page (I5); `__T__` is replaced with the page's
-/// token.
 const FRAME_SCRIPT: &str = include_str!("frame.js");
 
 const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
 
-/// What the page of a missing or expired picture shows after the script.
 const EXPIRED: &str = r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Picture expired</title><p style="font:14px sans-serif">Picture expired</p>"#;
 
 pub(crate) fn routes() -> Router<SessionsState> {
@@ -40,7 +32,6 @@ pub(crate) fn routes() -> Router<SessionsState> {
     router
 }
 
-/// 32 lowercase hexadecimal characters: the form of every picture id.
 fn is_id(id: &str) -> bool {
     id.len() == 32
         && id
@@ -48,8 +39,6 @@ fn is_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The `t` of the query when it is 16 to 64 ASCII letters and digits; anything else is as if
-/// there were none.
 fn token(uri: &Uri) -> Option<&str> {
     uri.query()?
         .split('&')
@@ -58,11 +47,8 @@ fn token(uri: &Uri) -> Option<&str> {
         .filter(|t| (16..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// The policy of a picture page served under `host` (the request's `Host`, which the guard
-/// already checked). A sandboxed page has an opaque origin, so the sources name both schemes
-/// instead of relying on `'self'`.
-///
-/// `machines::forward` puts it on a remote machine's picture page too.
+/// A sandboxed page has an opaque origin: `'self'` does not match this host, so the sources name
+/// both schemes.
 pub(crate) fn policy(host: &str) -> HeaderValue {
     HeaderValue::from_str(&csp(host))
         .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"))
@@ -78,8 +64,7 @@ fn csp(host: &str) -> String {
     )
 }
 
-/// `<!DOCTYPE html>` and the I5 script with `token` in it. The doctype comes first: anything
-/// before it would put the page in quirks mode.
+/// The doctype comes first: anything before it would put the page in quirks mode.
 fn page_start(token: Option<&str>) -> String {
     format!(
         "<!DOCTYPE html><script>{}</script>",
@@ -89,7 +74,6 @@ fn page_start(token: Option<&str>) -> String {
     )
 }
 
-/// A picture page: `body` with the headers every picture page carries.
 fn page(status: StatusCode, headers: &HeaderMap, body: String) -> Response {
     let host = headers
         .get(header::HOST)
@@ -114,7 +98,6 @@ fn page(status: StatusCode, headers: &HeaderMap, body: String) -> Response {
     resp
 }
 
-/// The copy of picture `id` (empty unless `with_html`), unless it is missing or expired.
 async fn find(
     state: &SessionsState,
     id: &str,
@@ -140,7 +123,6 @@ async fn find(
         .map_err(|e| state.internal("Could not read a picture", e))
 }
 
-/// `GET /api/pictures/{id}/view?t=<token>` (I2).
 async fn view(
     State(state): State<SessionsState>,
     Path(id): Path<String>,
@@ -164,7 +146,6 @@ async fn view(
     page(StatusCode::OK, &headers, body)
 }
 
-/// `GET /api/pictures/{id}` (I3).
 async fn status(State(state): State<SessionsState>, Path(id): Path<String>) -> Response {
     match find(&state, &id, false).await {
         Ok(Some(_)) => Json(json!({ "id": id })).into_response(),
@@ -173,14 +154,9 @@ async fn status(State(state): State<SessionsState>, Path(id): Path<String>) -> R
     }
 }
 
-/// Stores a picture without any check, for the web app's browser tests (test builds only).
 #[cfg(feature = "test-hooks")]
 pub(crate) const TEST_PATH: &str = "/api/test/pictures";
 
-/// `POST /api/test/pictures` (test builds only): `{"session": string, "path": string,
-/// "title": string | null, "html": string, "createdAt": number | null}` is stored as is, as
-/// `render_html` would after its checks; `createdAt` (unix milliseconds) defaults to now.
-/// Answers `{"id": "<id>"}`.
 #[cfg(feature = "test-hooks")]
 async fn store_for_test(
     State(state): State<SessionsState>,

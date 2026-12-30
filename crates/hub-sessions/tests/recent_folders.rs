@@ -1,7 +1,3 @@
-//! `GET /api/agents/{id}/recent-folders` over real HTTP, and the sessions that fill it: new ones
-//! and ones added from the agent's own list. Every agent runs on the script driver
-//! (`Hooks::session_script`), never on a real CLI.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -12,14 +8,12 @@ use common::live::*;
 use common::{TestCore, sign_in};
 use serde_json::{Value, json};
 
-/// An agent id no agent has.
 const MISSING: &str = "01JF9Q0000000000000000000";
 
 fn path_of(agent_id: &str) -> String {
     format!("/api/agents/{agent_id}/recent-folders")
 }
 
-/// The paths of the agent's recent folders, in the order the core gives them.
 fn folders(c: &TestCore, agent_id: &str) -> Vec<String> {
     let r = get(c, &path_of(agent_id));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -32,19 +26,16 @@ fn folders(c: &TestCore, agent_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// `work/<name>`, made on disk; its path as typed.
 fn folder(c: &TestCore, name: &str) -> String {
     let dir = work(c).join(name);
     fs::create_dir_all(&dir).unwrap();
     dir.display().to_string()
 }
 
-/// A new agent's id for every start, so one agent can start more than one session.
 fn any_script() -> Value {
     live(json!({"agentSessionId": null}), json!({}))
 }
 
-/// [`any_script`] with these sessions to add, in every folder.
 fn script_with_existing(ids: &[String]) -> Value {
     let mut s = any_script();
     s["existing"] = ids
@@ -58,7 +49,6 @@ fn session_id(i: usize) -> String {
     format!("8f1c2a4e-0000-4000-8000-{i:012}")
 }
 
-/// Starts a new session in `cwd`; the response.
 fn start_in(c: &TestCore, agent_id: &str, cwd: &str) -> Value {
     let r = send(
         c,
@@ -74,7 +64,6 @@ fn import_body(agent_id: &str, agent_session_id: &str, cwd: &str) -> String {
     json!({ "agentId": agent_id, "agentSessionId": agent_session_id, "cwd": cwd }).to_string()
 }
 
-/// Adds the agent's session `agent_session_id` from `cwd`; the response.
 fn add_in(c: &TestCore, agent_id: &str, agent_session_id: &str, cwd: &str) -> Value {
     let body = import_body(agent_id, agent_session_id, cwd);
     let r = send(c, "POST", "/api/sessions/import", Some(&body));
@@ -86,7 +75,6 @@ fn cwd(session: &Value) -> String {
     session["cwd"].as_str().unwrap().to_string()
 }
 
-/// Adds an agent for `~/.claude-two`, signed in.
 fn add_two(c: &TestCore) -> String {
     let dir = c.home().join(".claude-two");
     fs::create_dir_all(&dir).unwrap();
@@ -94,8 +82,6 @@ fn add_two(c: &TestCore) -> String {
     add_agent(c, Some(&dir.display().to_string()), "Two")
 }
 
-/// A core whose agent `Work` has used `a`, then `b`: its list is `[b, a]`. Returns the agent's
-/// id and the paths of `a` and `b` as the core wrote them.
 fn core_with_two_folders() -> (TestCore, String, String, String) {
     let c = core();
     write_script(&c, any_script());
@@ -255,8 +241,6 @@ fn the_list_survives_a_restart() {
     assert_eq!(folders(&c, &agent), [b, a]);
 }
 
-/// `live` with a new agent's id for every start, and `history` for the given agents' ids, so
-/// those sessions can be resumed.
 fn resumable_script(agent_sessions: &[&Value]) -> Value {
     let mut script = any_script();
     let mut history = serde_json::Map::new();
@@ -340,7 +324,6 @@ fn recent_folders_errors() {
     let r = get(&c, &path_of(MISSING));
     assert_error(&r, 404, "AGENT_NOT_FOUND", "Agent not found.");
 
-    // Last: with the table gone, starting a session fails too.
     c.db().execute("DROP TABLE recent_folders", []).unwrap();
     let r = get(&c, &path_of(&agent));
     assert_eq!(r.status, 500, "{}", r.body);
@@ -386,8 +369,7 @@ fn recent_folders_need_sign_in_and_unlocked() {
     assert_eq!(r.json()["error"]["message"], "The Hub is locked.");
 }
 
-/// Windows tells folders apart without case: the same folder written two ways is one entry,
-/// shown the way it was written last.
+/// Windows tells folders apart without case.
 #[cfg(windows)]
 #[test]
 fn case_only_differences_are_one_folder() {
@@ -404,7 +386,6 @@ fn case_only_differences_are_one_folder() {
     assert_eq!(folders(&c, &agent), [last]);
 }
 
-/// The `used` of each of the agent's recent folders, in the order the core gives them.
 fn used_of(c: &TestCore, agent_id: &str) -> Vec<i64> {
     let r = get(c, &path_of(agent_id));
     assert_eq!(r.status, 200, "{}", r.body);
@@ -430,7 +411,6 @@ fn each_folder_has_a_number_that_orders_every_agent_together() {
     let other = used_of(&c, &two);
     assert_eq!(work.len(), 2);
     assert_eq!(other.len(), 1);
-    // b, then a: newest first, and the session in `c` came between them.
     assert!(work[0] > other[0], "{work:?} {other:?}");
     assert!(other[0] > work[1], "{work:?} {other:?}");
 }

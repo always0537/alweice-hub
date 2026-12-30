@@ -8,7 +8,6 @@ fn failed(problems: Value) -> Value {
     json!({ "id": "01K", "event": "failed", "problems": problems })
 }
 
-/// A notice of one update that failed because of `why`.
 fn not_updated(why: Value) -> Value {
     failed(json!([{ "kind": "update", "name": "qadb", "why": why }]))
 }
@@ -50,7 +49,6 @@ fn says_what_the_plugins_said() {
         ("check", in_use()),
         ("update", cant_install),
         ("update", agents_failed),
-        // Kept somewhere the Hub does not download from.
         ("check", json!({ "code": "CANT_INSTALL", "message": "No." })),
     ] {
         let problems = json!([{ "kind": kind, "name": "qadb", "why": why }]);
@@ -76,7 +74,6 @@ fn several_problems_have_no_reasons() {
 
 #[test]
 fn long_ones_are_cut() {
-    // Two bytes each: it is characters that count.
     let (long, name) = ("é".repeat(65), "é".repeat(64));
     let (long_reason, reason) = ("é".repeat(201), "é".repeat(200));
     let (six, five) = (vec![&long; 6], vec![&name; 5]);
@@ -104,7 +101,6 @@ fn long_ones_are_cut() {
         let failures = vec![failure; count];
         json!({ "code": "AGENTS_FAILED", "message": "No.", "failures": failures })
     };
-    // Six with long reasons would not fit, which is another rule.
     for (sent, expected) in [
         (failures("Codex", "no", 6), failures("Codex", "no", 5)),
         (
@@ -139,7 +135,6 @@ fn it_always_fits() {
     assert!(!kept.is_empty() && kept.len() < failures.len());
     assert_eq!(kept[..], failures[..kept.len()]);
 
-    // The most there can be: JSON takes six bytes for each of these characters.
     let (name, reason) = ("\u{1}".repeat(64), "\u{1}".repeat(200));
     let from = |mut data: Value| {
         data["id"] = json!(name);
@@ -173,7 +168,6 @@ fn names_the_machine() {
 #[test]
 fn what_makes_no_sense_is_dropped() {
     let id = |id: Value| json!({ "id": id, "event": "updated", "plugins": [jira()] });
-    // After one that is fine: every one is read.
     let plugin = |plugin: Value| updated(json!([jira(), plugin]));
     let off = |off: Value| plugin(json!({ "name": "a", "version": null, "off": off }));
     let problem = |kind: &str, why: Value| {
@@ -217,7 +211,6 @@ fn what_makes_no_sense_is_dropped() {
         plugin(json!({ "name": 7, "version": null, "off": [] })),
         plugin(json!({ "name": "a", "version": 7, "off": [] })),
         off(json!("B")),
-        // The last one would not be said.
         off(json!(["B", "B", "B", "B", "B", 7])),
         failed(json!([{ "kind": "check", "name": 7, "why": in_use() }])),
         problem("remove", in_use()),

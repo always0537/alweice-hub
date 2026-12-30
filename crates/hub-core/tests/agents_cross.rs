@@ -1,6 +1,3 @@
-//! The tests of the agent routes that send a `DELETE`: the sessions are what takes an agent off the
-//! list. The others are in hub-agents.
-
 mod common;
 
 use std::fs;
@@ -13,7 +10,6 @@ use sha2::{Digest, Sha256};
 
 const PASSWORD: &str = "pw-Kq7!zR2w";
 
-/// A core with a password, `~/.claude` and `~/.claude-person` folders, and a `claude` CLI.
 fn core() -> TestCore {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
@@ -152,7 +148,6 @@ fn broken_agents_stay_listed_and_can_be_renamed_and_removed() {
             path_text(&person)
         )
     );
-    // Fixed, then listed again: back to its real state.
     fs::create_dir(&person).unwrap();
     fs::write(person.join(".credentials.json"), "").unwrap();
     assert_eq!(get(&c, "/api/agents").json()["agents"][0]["status"], "ok");

@@ -1,21 +1,3 @@
-//! Updating hubs from the browser (PRD-35 C4): which machines have a newer version, the update
-//! batch, `POST /api/update`, and `POST /api/update/check` (PRD-61).
-//!
-//! A remote machine is updated only by a hub at least as new (decision 10), so a batch with
-//! remote machines updates this machine first when it is behind. That update stops the core
-//! that took the request, and a new core starts: what is left of the batch cannot live in this
-//! core's memory or in the browser, which may be closed by then. It goes in `update-plan.json`
-//! before the update begins (ADR-35-3), and the next core carries it on:
-//!
-//! 1. it waits until it has taken over the update's result from the file the update left;
-//! 2. no result or `failed`: the plan is dropped and the remote machines are left alone;
-//! 3. `done` or `up_to_date`: it waits until the connection the core's start tried for each
-//!    machine has ended (a machine still connecting would otherwise count as not connected);
-//!    then each connected one updates, the others get a failed result, and the plan goes.
-//!
-//! An update that finds this machine up to date does not stop the core, so the same core goes
-//! on with the remote machines as soon as it has that result.
-
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,7 +33,6 @@ mod tests;
 pub const UPDATE_PATH: &str = "/api/update";
 pub const CHECK_PATH: &str = "/api/update/check";
 
-/// The result of a machine that was to be updated after this one but was not connected.
 pub const NOT_CONNECTED: &str = "This machine was not connected after the local update.";
 
 pub(crate) fn routes() -> Router<MachinesState> {
@@ -60,45 +41,33 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .route(CHECK_PATH, post(check))
 }
 
-/// What one `POST /api/update` set out to update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Batch {
     pub id: String,
     pub local: bool,
     pub machines: Vec<MachineId>,
-    /// The remote machines' updates were started, or given up on with this machine's: from
-    /// then on, a machine of the batch without an update has none to come (its connection was
-    /// lost while it ran, PRD-35 decision 19). Before, it waits for this machine's update.
     pub started: bool,
 }
 
 #[derive(Default)]
 struct Kept {
     batch: Option<Batch>,
-    /// The results of machines whose update could not be started; `Machines` has none for
-    /// them. Each goes when the machine's next update starts.
     not_started: HashMap<MachineId, UpdateResult>,
-    /// The batch whose machines wait for this machine's update; its plan file is on disk.
     waiting: Option<Waiting>,
 }
 
 struct Waiting {
     plan: Plan,
-    /// Read from the plan file when this core started: carried on by [`carry_on`], not by
-    /// [`follow_local`].
     after_restart: bool,
 }
 
-/// The update batch and what goes with it, kept in memory.
 #[derive(Default)]
 pub(crate) struct Updates {
     state: Mutex<Kept>,
-    /// Held through a whole `POST /api/update`: two of them must not both pass the checks.
     gate: tokio::sync::Mutex<()>,
 }
 
 impl Updates {
-    /// With the batch the core before this one left in `plan`.
     pub(crate) fn new(plan: Option<Plan>) -> Updates {
         let updates = Updates::default();
         if let Some(plan) = plan {
@@ -125,7 +94,6 @@ impl Updates {
         self.state().batch.clone()
     }
 
-    /// The plan of batch `id` was carried out (or dropped): its machines no longer wait.
     pub(crate) fn plan_ended(&self, id: &str) {
         if let Some(batch) = self.state().batch.as_mut().filter(|b| b.id == id) {
             batch.started = true;
@@ -133,7 +101,6 @@ impl Updates {
     }
 }
 
-/// `update-plan.json`: the machines of batch `batch` still to update once this machine is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Plan {
     pub batch: String,
@@ -146,7 +113,6 @@ fn plan_path(data_dir: &Path) -> PathBuf {
     data_dir.join(PLAN_FILE)
 }
 
-/// Written whole or not at all: a core stopped halfway must not leave half a plan.
 async fn write_plan(data_dir: &Path, plan: &Plan) -> io::Result<()> {
     let bytes = serde_json::to_vec(plan).map_err(io::Error::other)?;
     let file = plan_path(data_dir);
@@ -169,12 +135,8 @@ async fn remove_plan(state: &MachinesState) {
     }
 }
 
-/// The id `machine.update` gives this machine.
 const LOCAL: &str = "local";
 
-/// Says every change of this machine's update with `machine.update` (whoever began it, and
-/// what the core took over from the one before it), and carries on the batch that waits for
-/// it. Ends when the server stops.
 pub(crate) fn follow_local(state: MachinesState) {
     let mut changes = state.self_update.subscribe();
     let mut closing = state.closing.clone();
@@ -195,8 +157,6 @@ pub(crate) fn follow_local(state: MachinesState) {
     });
 }
 
-/// This machine's update in this core has `result`. `Done` means this core is about to be
-/// stopped: the next one carries on from the plan.
 async fn local_ended(state: &MachinesState, result: &UpdateResult) {
     let carry_on = match result {
         UpdateResult::UpToDate { .. } => true,
@@ -204,8 +164,6 @@ async fn local_ended(state: &MachinesState, result: &UpdateResult) {
         UpdateResult::Running | UpdateResult::Done { .. } => return,
     };
     let _gate = state.updates.gate.lock().await;
-    // A `POST /api/update` that got the gate first may have begun the next update, with a plan
-    // of its own: this result is not that one's.
     if state.self_update.current().as_ref() != Some(result) {
         return;
     }
@@ -224,7 +182,6 @@ async fn local_ended(state: &MachinesState, result: &UpdateResult) {
     state.updates.plan_ended(&plan.batch);
 }
 
-/// How a machine's last update stands, as the list shows it.
 fn update_of(state: &MachinesState, id: &MachineId) -> Option<UpdateResult> {
     state
         .machines
@@ -232,7 +189,6 @@ fn update_of(state: &MachinesState, id: &MachineId) -> Option<UpdateResult> {
         .or_else(|| state.updates.state().not_started.get(id).cloned())
 }
 
-/// Whether this machine is behind `latest`; never without one.
 pub(crate) fn local_has_update(
     version: &str,
     latest: Option<&str>,
@@ -241,9 +197,6 @@ pub(crate) fn local_has_update(
     latest.is_some_and(|latest| is_newer(latest, version))
 }
 
-/// `(hasUpdate, newerThanLocal)` of a machine: its version against `latest` and against this
-/// machine's. Only a connected machine's version counts; one remembered from an earlier
-/// connection may be out of date.
 pub(crate) fn machine_flags(
     view: &MachineView,
     version: &str,
@@ -260,7 +213,6 @@ pub(crate) fn machine_flags(
     )
 }
 
-/// The latest version this machine knows of; reading it may touch the disk.
 async fn latest(state: &MachinesState) -> Option<String> {
     let updater = state.self_update.updater().clone();
     tokio::task::spawn_blocking(move || updater.latest())
@@ -269,8 +221,6 @@ async fn latest(state: &MachinesState) -> Option<String> {
         .flatten()
 }
 
-/// The body of `GET /api/machines`: the PRD-33 list with the versions and updates added. They
-/// stay out of `MachineView` so `machine.state` does not carry them.
 pub(crate) async fn machine_list(
     state: &MachinesState,
     views: Vec<MachineView>,
@@ -310,11 +260,9 @@ pub(crate) async fn machine_list(
     })
 }
 
-/// A `POST /api/update` body: `local` and `machines` may be left out.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub local: bool,
-    /// Each id once, in the order first given.
     pub machines: Vec<MachineId>,
 }
 
@@ -347,8 +295,6 @@ fn machines_not_strings() -> ApiError {
     ApiError::bad_request("\"machines\" must be a list of machine ids.")
 }
 
-/// Keeps a result for a machine whose update could not start, and says so as `Machines` says
-/// its own.
 fn not_started(state: &MachinesState, id: &MachineId, message: &str) {
     let result = UpdateResult::failed(message);
     state
@@ -361,7 +307,6 @@ fn not_started(state: &MachinesState, id: &MachineId, message: &str) {
         .publish("machine.update", update_data(id, &result));
 }
 
-/// Starts updating each machine, all at once; one that cannot start gets a result saying why.
 fn start_remotes(state: &MachinesState, ids: &[MachineId]) {
     for id in ids {
         match state.machines.update(id) {
@@ -377,9 +322,6 @@ fn start_remotes(state: &MachinesState, ids: &[MachineId]) {
     }
 }
 
-/// `POST /api/update/check`: looks for the latest release now instead of at the next regular
-/// check; 204 once done, also when it failed (`GET /api/machines` then has what was found last).
-/// Only a signed-in browser.
 async fn check(State(state): State<MachinesState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
@@ -391,8 +333,6 @@ async fn check(State(state): State<MachinesState>, auth: Option<Extension<Auth>>
     }
 }
 
-/// `POST /api/update` with `{"local": false, "machines": ["01J…"]}`: 202 with what is updated,
-/// `{"local": true, "machines": [...]}`. Only a signed-in browser.
 async fn update(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -418,7 +358,6 @@ async fn update(
             Some(_) => {}
         }
     }
-    // Decision 10: a remote machine is updated only by a hub at least as new.
     let local = wanted.local
         || (!wanted.machines.is_empty() && {
             let latest = latest(&state).await;
@@ -426,8 +365,10 @@ async fn update(
             local_has_update(state.base_hooks.version(), latest.as_deref(), &is_newer)
         });
     if state.self_update.current() == Some(UpdateResult::Running)
-        || wanted.machines.iter().any(|id| state.machines.is_updating(id))
-        // This core restarts with its update, which ends every forward an update runs through.
+        || wanted
+            .machines
+            .iter()
+            .any(|id| state.machines.is_updating(id))
         || (local
             && state
                 .machines
@@ -441,7 +382,6 @@ async fn update(
         id: ulid::Ulid::new().to_string(),
         local,
         machines: wanted.machines,
-        // A batch without this machine starts its remote machines at once, below.
         started: !local,
     };
     if local {
@@ -453,13 +393,11 @@ async fn update(
     (StatusCode::ACCEPTED, Json(answer)).into_response()
 }
 
-/// Updates this machine first; the batch's machines wait in the plan. Called with the gate held.
 async fn start_local(state: &MachinesState, batch: Batch) -> Response {
     let plan = Plan {
         batch: batch.id.clone(),
         machines: batch.machines.clone(),
     };
-    // Before `begin`: from then on this core may be stopped at any moment.
     if let Err(e) = write_plan(&state.config.data_dir, &plan).await {
         return state
             .internal(&format!("write {PLAN_FILE}"), e)
@@ -480,7 +418,6 @@ async fn start_local(state: &MachinesState, batch: Batch) -> Response {
         Begin::Busy(message) => errors::update_running(message),
         Begin::Other(message) => errors::update_start_failed(message),
     };
-    // The plan written over was that of a batch still waiting, if any.
     let waiting = state
         .updates
         .state()
@@ -500,14 +437,9 @@ async fn start_local(state: &MachinesState, batch: Batch) -> Response {
     refused.into_response()
 }
 
-/// How long the machines of a plan may take to connect after a restart before the ones not
-/// connected are given up on. Their connections end well before (`START_WAIT` and the ssh
-/// timeouts); this only keeps a machine that never tries from holding the rest back forever.
 const SETTLE_WITHIN: Duration = Duration::from_secs(300);
 const SETTLE_POLL: Duration = Duration::from_millis(200);
 
-/// The plan file a core before this one left, read when this core starts. One that cannot be
-/// read is deleted (ADR-35-3: a plan that does not fit is dropped).
 pub(crate) fn read_plan(data_dir: &Path, log: &Log) -> Option<Plan> {
     let file = plan_path(data_dir);
     let text = match std::fs::read(&file) {
@@ -530,9 +462,6 @@ pub(crate) fn read_plan(data_dir: &Path, log: &Log) -> Option<Plan> {
     }
 }
 
-/// Carries on the batch of `plan` after this core started: once the update the core before
-/// this one began has its result here, and the machines have connected. Ends when the server
-/// stops.
 pub(crate) fn carry_on(state: MachinesState, plan: Plan) {
     let mut closing = state.closing.clone();
     tokio::spawn(async move {
@@ -567,7 +496,6 @@ async fn carry_on_plan(state: &MachinesState, plan: Plan) {
         settle(state, &plan.machines).await;
     }
     let _gate = state.updates.gate.lock().await;
-    // A batch begun meanwhile wrote a plan of its own.
     let ours = state
         .updates
         .state()
@@ -584,8 +512,6 @@ async fn carry_on_plan(state: &MachinesState, plan: Plan) {
     state.updates.plan_ended(&plan.batch);
 }
 
-/// Waits until the connection each machine's core start tried has ended: connected, offline
-/// with a reason, or off the list.
 async fn settle(state: &MachinesState, ids: &[MachineId]) {
     let settled = |id: &MachineId| match state.machines.get(id) {
         None => true,

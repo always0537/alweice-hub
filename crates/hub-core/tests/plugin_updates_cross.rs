@@ -1,6 +1,3 @@
-//! Updating installed plugins (PRD-55) on another machine. The other tests of the updates are in
-//! hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,22 +13,18 @@ use common::plugins::{
 use hub_agent::plugins::Marker;
 use serde_json::{Value, json};
 
-/// A marketplace called `qa` offering each of `plugins` from the folder of its name.
 fn offering(plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "name": "qa", "plugins": plugins })
 }
 
-/// Installs the plugin, which works.
 fn install(c: &TestCore, cookie: &str, marketplace: &str, plugin: &str) {
     let body = json!({ "marketplace": marketplace, "plugin": plugin }).to_string();
     let id = started(&browser(c, cookie, "POST", INSTALLED, Some(&body)));
     assert_eq!(ended(c, cookie, &id), None, "{plugin}");
 }
 
-/// Three agents, `A` to `C`: one that keeps no copy, one where a copy that is installed is on,
-/// and one with folders and without off. `jira` 1 is installed in all of them.
 struct Hub {
     c: TestCore,
     cookie: String,
@@ -77,7 +70,6 @@ impl Hub {
         self.repo.commit(&files);
     }
 
-    /// The marketplace has another version now, with these files too.
     fn offer_newer(&mut self, more: &[(&str, &str)]) {
         self.commit(more);
         let job = started(&refresh(&self.c, &self.cookie, &self.market));
@@ -88,15 +80,12 @@ impl Hub {
         Marker::read(&store(&self.c).join("plugins/jira")).unwrap()
     }
 
-    /// The version of the skill in the store.
     fn in_store(&self) -> String {
         let skill = store(&self.c).join("plugins/jira/skills/a/SKILL.md");
         let text = fs::read_to_string(skill).unwrap();
         text.strip_prefix(SKILL).unwrap().to_string()
     }
 
-    /// Whether the copy of `kind` is what the store holds, and whether it is on; `None` without
-    /// one.
     fn copy(&self, kind: &str) -> Option<(bool, bool)> {
         let plugins = self.fake.plugins(kind);
         let own = plugins.iter().find(|p| p.name == "jira" && p.ours)?;

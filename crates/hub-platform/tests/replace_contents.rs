@@ -1,5 +1,3 @@
-//! `replace_contents` on a real file system: the content changes and nothing else does.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +11,6 @@ struct Place {
     far: PathBuf,
 }
 
-/// A folder with only `a.txt` in it, and a place for copies elsewhere.
 fn place() -> Place {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("dir");
@@ -142,7 +139,6 @@ mod linux {
 
     const ATTRIBUTE: &std::ffi::CStr = c"user.alweice-test";
 
-    /// `false` where the file system has no `user.` attributes.
     fn set_attribute(path: &Path, value: &[u8]) -> bool {
         let path = CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: both strings are NUL-terminated and `value` is `value.len()` bytes long.
@@ -214,10 +210,7 @@ mod linux {
         let p = place();
         set_mode(&p.target, 0o644);
         set_mode(&p.dir, 0o555);
-        let done = p.replace(b"new", &|| {
-            // By now the copy is made, and not beside the file.
-            names_in(&p.far) == ["a.txt.copy"]
-        });
+        let done = p.replace(b"new", &|| names_in(&p.far) == ["a.txt.copy"]);
         set_mode(&p.dir, 0o755);
         assert_eq!(done.unwrap(), Replaced::Done);
         assert_eq!(fs::read(&p.target).unwrap(), b"new");
@@ -225,7 +218,6 @@ mod linux {
     }
 }
 
-/// Denies making files in `dir`, and nothing else.
 #[cfg(windows)]
 fn take_no_new_file(dir: &Path) {
     windows::icacls(dir, &["/deny", "*S-1-1-0:(WD)"]);
@@ -292,7 +284,6 @@ mod windows {
         icacls(&p.target, &["/deny", "*S-1-1-0:(DE)"]);
         icacls(&p.dir, &["/deny", "*S-1-1-0:(DC)"]);
         assert!(fs::remove_file(&p.target).is_err());
-        // Only what is there may not be deleted: the files made on the way are this user's own.
         let done = p.replace(b"new", &|| true);
         let names = names_in(&p.dir);
         icacls(&p.dir, &["/remove:d", "*S-1-1-0"]);

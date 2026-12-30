@@ -1,7 +1,5 @@
 #![cfg(feature = "test-hooks")]
 
-//! The tools of the outside services (PRD-72) as the agents of the Hub get them.
-
 mod common;
 
 use common::messages::{Hub, id};

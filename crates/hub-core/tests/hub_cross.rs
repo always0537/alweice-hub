@@ -1,5 +1,3 @@
-//! `POST /api/hub/stop` ending a whole core, and web files that come and go while the core runs.
-
 mod common;
 
 use std::fs;
@@ -15,7 +13,6 @@ use hub_platform::{FakePlatform, Platform};
 
 const NOT_INSTALLED: &str = "Web app is not installed. Run alweice-hub web install.";
 
-/// A whole core (`startup::start`), stopped through the API.
 #[test]
 fn stop_with_the_token_ends_the_core_and_removes_core_json() {
     let dir = tempfile::tempdir().unwrap();
@@ -41,7 +38,6 @@ fn stop_with_the_token_ends_the_core_and_removes_core_json() {
     let port = running.port();
     let token = fs::read_to_string(data.join("token")).unwrap();
     assert!(data.join(CORE_FILE).exists());
-    // Never triggered: only the API stops it.
     let never = platform.wait_for_shutdown();
     let serving = rt.spawn(running.run_until(never));
 
@@ -68,7 +64,6 @@ fn stop_with_the_token_ends_the_core_and_removes_core_json() {
 
 #[test]
 fn web_files_that_appear_and_disappear_count_from_the_next_request() {
-    // The web folder does not exist when the core starts.
     let c = TestCore::start(&[]);
     let web = c.web_dir();
     fs::remove_dir_all(&web).unwrap();

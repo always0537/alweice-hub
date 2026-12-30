@@ -1,5 +1,3 @@
-//! Pictures (PRD-24): `render_html` through `/mcp`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -30,7 +28,6 @@ fn call(core: &TestCore, key: &str, args: Value) -> Value {
     mcp(core, key, &body).json()["result"].clone()
 }
 
-/// A working folder for the conversations.
 fn work(core: &TestCore) -> PathBuf {
     let work = core.dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -68,7 +65,6 @@ fn a_failed_save_through_mcp() {
     assert_eq!(n, 0);
 }
 
-/// Stores a picture made now (by the core's clock); its id.
 fn store(core: &TestCore, html: &str) -> String {
     let id = next_id(core);
     core.db()
@@ -81,7 +77,6 @@ fn store(core: &TestCore, html: &str) -> String {
     id
 }
 
-/// A new picture id: one more than the pictures there are.
 fn next_id(core: &TestCore) -> String {
     let n: i64 = core
         .db()
@@ -110,7 +105,6 @@ fn get(core: &TestCore, path: &str) -> Resp {
     core.req("GET", path, &[("Authorization", &bearer)], None)
 }
 
-/// The I5 script of a page, between `<!DOCTYPE html><script>` and `</script>`; and the rest.
 fn split_page(body: &str) -> (&str, &str) {
     let rest = body
         .strip_prefix("<!DOCTYPE html><script>")
@@ -118,7 +112,6 @@ fn split_page(body: &str) -> (&str, &str) {
     rest.split_once("</script>").unwrap()
 }
 
-/// The ready token in a page's script, `""` when it has none.
 fn ready_token(script: &str) -> &str {
     let rest = script.split_once("var T = \"").unwrap().1;
     rest.split_once('"').unwrap().0
@@ -150,7 +143,6 @@ fn picture_page_is_sandboxed() {
     let (script, rest) = split_page(&r.body);
     assert_eq!(ready_token(script), TOKEN);
     assert!(script.contains("alweice-picture"));
-    // It answers the card's ping after each load (I5); web/tests/picture-frame.test.ts runs it.
     assert!(script.contains(r#""alweice-picture-ping""#));
     assert_eq!(rest, format!("{VIEWPORT}{html}"));
 }

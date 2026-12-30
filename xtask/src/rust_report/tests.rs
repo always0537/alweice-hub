@@ -37,7 +37,6 @@ fn three() -> Vec<TestCase> {
     ]
 }
 
-/// A full run that passed.
 fn run<'a>(step: &'a str, cases: &'a [TestCase], ms: u64) -> Run<'a> {
     Run {
         step,
@@ -216,7 +215,6 @@ fn summary_is_appended_when_there_is_one() {
 fn a_summary_that_cannot_be_written_is_one_line_before_the_warning() {
     let cases = three();
     let over = run(REAL_OS, &cases, 600_000);
-    // A folder cannot be opened as a file.
     let dir = tempfile::tempdir().unwrap();
     let lines = lines(&over, &env(Some("Linux")), Some(dir.path()));
     assert_eq!(lines.len(), 5);

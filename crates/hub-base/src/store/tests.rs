@@ -19,7 +19,6 @@ fn tables(conn: &Connection) -> Vec<String> {
         .collect()
 }
 
-/// `open_all` refuses the list for `what`, and creates no database.
 fn assert_refused(list: &[(u32, &'static str)], what: &str) {
     let dir = tempfile::tempdir().unwrap();
     let err = open_all(dir.path(), &numbered(list)).unwrap_err();
@@ -48,7 +47,6 @@ fn open_all_refuses_a_start_other_than_one() {
 
 #[test]
 fn open_all_runs_in_number_order() {
-    // Each upgrade fails unless the one before it has run.
     let list = numbered(&[
         (3, "ALTER TABLE b RENAME TO c;"),
         (1, A),
@@ -63,7 +61,6 @@ fn open_all_runs_in_number_order() {
 #[cfg(feature = "testing")]
 #[test]
 fn open_partial_runs_only_the_given_migrations() {
-    // Out of order: 2 needs the table of 1.
     let list = numbered(&[(13, C), (2, "ALTER TABLE a RENAME TO b;"), (1, A)]);
     let dir = tempfile::tempdir().unwrap();
     let conn = open_partial(dir.path(), &list).unwrap();

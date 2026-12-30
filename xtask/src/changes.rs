@@ -1,12 +1,3 @@
-//! Which tests the files changed since a base commit affect. When in doubt it selects more: a
-//! test left out here is only found out by the full run before a release.
-//!
-//! For each crate a selection says whether all of its tests or only some of its test binaries run;
-//! `ci.rs` builds only those.
-//!
-//! `read` finds what changed: it reads the environment and runs git and cargo. The rules only
-//! take arguments.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
@@ -20,19 +11,14 @@ use crate::ci::cargo_command;
 use crate::repo_root;
 use crate::tags::{self, Tag, Tags};
 
-/// The tests to run, and why.
 #[derive(Debug, PartialEq)]
 pub struct Selection {
     pub rust: Rust,
     pub vitest: Vitest,
     pub e2e: bool,
     pub real_os: bool,
-    /// Everything runs without looking at what each change affects. False when the changes
-    /// happen to select every crate.
     pub all: bool,
-    /// The line to print.
     pub reasons: String,
-    /// The packages `rust` names are in; empty when everything runs.
     pub workspace: Workspace,
 }
 
@@ -40,17 +26,13 @@ pub struct Selection {
 pub enum Rust {
     All,
     None,
-    /// By package name; never empty.
     Crates(BTreeMap<String, Pick>),
 }
 
-/// Which tests of a package.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     All,
-    /// Only these integration tests (`tests/<name>.rs`), sorted; never empty.
     Binaries(Vec<String>),
-    /// Its unit tests, and these integration tests, sorted.
     UnitTestsAnd(Vec<String>),
 }
 
@@ -58,7 +40,6 @@ pub enum Pick {
 pub enum Vitest {
     All,
     None,
-    /// Changed files, relative to `web/`, sorted; never empty.
     Files(Vec<String>),
 }
 
@@ -79,16 +60,12 @@ impl Selection {
 #[derive(Clone, Debug, PartialEq)]
 struct Package {
     name: String,
-    /// Relative to the repo root, with `/`.
     folder: String,
-    /// The workspace packages it depends on, dev- and build-dependencies too.
     uses: BTreeSet<String>,
-    /// The names of its integration tests, sorted.
     tests: Vec<String>,
     has_lib: bool,
     has_bin: bool,
     features: BTreeSet<String>,
-    /// Empty until [`Workspace::with_tags`].
     tags: Tags,
 }
 
@@ -98,8 +75,6 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Reads what `cargo metadata --format-version 1 --no-deps` prints for the repo at `root`;
-    /// the error names the field that cannot be read.
     pub fn parse(json: &str, root: &str) -> Result<Workspace, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
         let members = array(&value, "workspace_members", "")?;
@@ -145,7 +120,6 @@ impl Workspace {
         Ok(Workspace { packages })
     }
 
-    /// The workspace at `root` with the tags of its tests; the error names what failed.
     pub fn read(root: &Path) -> Result<Workspace, String> {
         let metadata = output_of(
             "cargo metadata",
@@ -158,7 +132,6 @@ impl Workspace {
             .with_tags(|name| tags::read(root, name))
     }
 
-    /// With what `tags` gives for each package.
     pub fn with_tags(
         mut self,
         tags: impl Fn(&str) -> Result<Tags, String>,
@@ -169,14 +142,12 @@ impl Workspace {
         Ok(self)
     }
 
-    /// What the `tags.toml` of the package `name` says, also about tests that do not exist.
     pub fn tags_of(&self, name: &str) -> impl Iterator<Item = (&str, &Tag)> {
         self.package(name)
             .into_iter()
             .flat_map(|p| p.tags.iter().map(|(test, tag)| (test.as_str(), tag)))
     }
 
-    /// The tests of the package `name` whose tag `fits`, sorted.
     fn tagged(&self, name: &str, fits: impl Fn(&Tag) -> bool) -> BTreeSet<String> {
         let tests = self.tests_of(name);
         self.tags_of(name)
@@ -185,7 +156,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Whether `test` of the package `name` runs the built `alweice-hub`.
     pub fn runs_the_executable(&self, name: &str, test: &str) -> bool {
         self.tags_of(name)
             .any(|(tagged, tag)| tagged == test && tag.runs_the_executable)
@@ -199,7 +169,6 @@ impl Workspace {
         self.packages.iter().find(|p| p.name == name)
     }
 
-    /// The names of the integration tests of the package `name`, sorted.
     pub fn tests_of(&self, name: &str) -> &[String] {
         self.package(name).map_or(&[], |p| &p.tests)
     }
@@ -213,7 +182,6 @@ impl Workspace {
             .is_some_and(|p| p.features.contains(feature))
     }
 
-    /// The package whose folder is `crates/<folder>` for a path under it.
     fn package_in_crates(&self, path: &str) -> Option<&Package> {
         let (folder, _) = path.strip_prefix("crates/")?.split_once('/')?;
         self.packages
@@ -221,7 +189,6 @@ impl Workspace {
             .find(|p| p.folder.strip_prefix("crates/") == Some(folder))
     }
 
-    /// `changed` and every package that depends on one of them, directly or not.
     fn with_dependents(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
         let mut found = changed.clone();
         loop {
@@ -239,7 +206,6 @@ impl Workspace {
     }
 }
 
-/// The targets of a package of `cargo metadata` that are of `kind`.
 fn target_names(package: &Value, kind: &str) -> Vec<String> {
     package["targets"]
         .as_array()
@@ -267,7 +233,7 @@ pub(crate) fn string<'a>(value: &'a Value, field: &str, at: &str) -> Result<&'a 
         .ok_or_else(|| format!("{at}{field} is missing or not text"))
 }
 
-/// The folder of `manifest` relative to `root`, with `/`; on Windows cargo writes `\`.
+/// On Windows cargo writes `\`.
 fn package_folder(manifest: &str, root: &str) -> Option<String> {
     let manifest = manifest.replace('\\', "/");
     let root = root.replace('\\', "/");
@@ -278,13 +244,10 @@ fn package_folder(manifest: &str, root: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// What a changed path is.
 enum Class<'a> {
     E2e,
-    /// Every vitest test: a setting, or a file tests read with `fs`, which `vitest related` does
-    /// not follow.
+    /// `vitest related` does not follow a file that tests read with `fs`.
     WebAll,
-    /// The path relative to `web/`.
     Web(&'a str),
     Crate(&'a Package),
     Shared,
@@ -292,7 +255,6 @@ enum Class<'a> {
     Unclassified,
 }
 
-/// The first line that fits decides.
 fn classify<'a>(path: &'a str, workspace: &'a Workspace) -> Class<'a> {
     if let Some(web) = path.strip_prefix("web/") {
         return if web.starts_with("e2e/") {
@@ -315,7 +277,6 @@ fn classify<'a>(path: &'a str, workspace: &'a Workspace) -> Class<'a> {
         Class::Shared
     } else if path.starts_with("docs/")
         || path.starts_with("prd/")
-        // An xtask test reads the README.
         || (path.ends_with(".md") && path != "README.md")
     {
         Class::Docs
@@ -324,7 +285,6 @@ fn classify<'a>(path: &'a str, workspace: &'a Workspace) -> Class<'a> {
     }
 }
 
-/// `package*.json`, `vite*.config.*` (so `vitest*.config.*` too) and `tsconfig*.json`.
 fn is_web_setting(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     (name.ends_with(".json") && (name.starts_with("package") || name.starts_with("tsconfig")))
@@ -332,46 +292,31 @@ fn is_web_setting(path: &str) -> bool {
 }
 
 enum Reader {
-    /// Only this package, not the ones that depend on it.
     Crate(&'static str),
-    /// A test file, relative to `web/`.
     Vitest(&'static str),
 }
 
-/// Tests that read a file of another folder, which neither the crates' dependencies nor
-/// `vitest related` show: the start of the path, and who else reads it.
 const READ_ELSEWHERE: &[(&str, Reader)] = &[
     (
         "crates/hub-sessions/src/pictures/frame.js",
         Reader::Vitest("tests/picture-frame.test.ts"),
     ),
-    // The version, in xtask/src/version.rs and xtask/src/release/tests.rs
     ("web/package.json", Reader::Crate("xtask")),
 ];
 
-/// They put every part together, so their tests run by their tags, not by what the crates depend
-/// on (ADR-66-5).
 pub(crate) const ASSEMBLY: &[&str] = &["hub-core", "hub-cli"];
 
-/// Nearly every crate uses these, so a change to one selects everything.
 const BASE_CRATES: &[&str] = &["hub-base", "hub-mask", "workspace-hack"];
 
-/// Not part of what is released, so a change to them affects neither `basic` nor the e2e tests.
 const NOT_PRODUCT: &[&str] = &["xtask", "workspace-hack"];
 
-/// What starts, installs and updates the executable: the real OS tests are about these.
 const REAL_OS_READERS: &[&str] = &["hub-cli", "hub-client", "hub-core", "hub-platform"];
 
-/// The test of hub-core that every change to the product runs, with its unit tests: those look at
-/// the upgrades and the path rules of all parts together.
 const BASIC: &str = "basic";
 
-/// What a changed file of a crate in `ASSEMBLY` is.
 enum AssemblyFile<'a> {
-    /// Only this integration test.
     Test(&'a str),
     Tags,
-    /// Anything else, for all of the crate's tests.
     Crate,
 }
 
@@ -395,7 +340,6 @@ fn assembly_file<'a>(path: &'a str, package: &Package) -> AssemblyFile<'a> {
     }
 }
 
-/// By crate of `ASSEMBLY`, the tests whose tag is not the one of the base.
 type ChangedTags = BTreeMap<String, BTreeSet<String>>;
 
 fn changed_tags(before: &Tags, now: &Tags) -> BTreeSet<String> {
@@ -407,8 +351,6 @@ fn changed_tags(before: &Tags, now: &Tags) -> BTreeSet<String> {
         .collect()
 }
 
-/// The tests that `changed` (paths relative to the repo root, with `/`) affects. `base_label` is
-/// what they were compared with; `exists` tells whether a path is still in the working folder.
 pub fn select(
     changed: &[String],
     workspace: &Workspace,
@@ -432,7 +374,6 @@ pub fn select(
     let mut scopes = BTreeSet::new();
     let mut changed_crates = BTreeSet::new();
     let mut also_crates = BTreeSet::new();
-    // The crates of `ASSEMBLY` that changed themselves, and single tests of them.
     let mut assembly = BTreeSet::new();
     let mut single_tests: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let mut changed_cli_test = false;
@@ -526,7 +467,6 @@ pub fn select(
         .iter()
         .any(|name| !NOT_PRODUCT.contains(&name.as_str()));
     let e2e = e2e || product;
-    // A test file may have `#[ignore]` tests, which no other step runs.
     let real_os = changed_cli_test || REAL_OS_READERS.iter().any(|name| affected.contains(*name));
 
     for &name in ASSEMBLY {
@@ -544,7 +484,6 @@ pub fn select(
         if for_product && workspace.tests_of(name).iter().any(|t| t == BASIC) {
             tests.insert(BASIC.to_string());
         }
-        // The CLI's use what it depends on directly.
         let unit_tests = workspace.package(name).is_some_and(|p| {
             (p.has_lib || p.has_bin)
                 && (for_product || (name == "hub-cli" && !p.uses.is_disjoint(&affected)))
@@ -556,8 +495,6 @@ pub fn select(
         }
     }
     if has_changed_assembly {
-        // hub-cli depends on them, not they on it, so cargo does not show that a change to the
-        // executable affects the tests that run it.
         for name in workspace.names() {
             let tests = workspace.tagged(name, |tag| tag.runs_the_executable);
             if !ASSEMBLY.contains(&name) && !crates.contains_key(name) && !tests.is_empty() {
@@ -648,24 +585,19 @@ fn reasons(
     line
 }
 
-/// Which tests to run, before looking at any change.
 #[derive(Debug, PartialEq)]
 enum Start {
-    /// Why everything runs.
     Everything(String),
     Since(Base),
 }
 
 #[derive(Debug, PartialEq)]
 enum Base {
-    /// `HUB_TEST_BASE`
     Rev(String),
-    /// The merge-base with `origin/master`.
     Master,
 }
 
-/// `test_all` and `test_base` are `HUB_TEST_ALL` and `HUB_TEST_BASE`; empty is the same as not
-/// set, because ci.yml can only leave a variable empty.
+/// Empty is the same as not set, because ci.yml can only leave a variable empty.
 fn how_to_start(
     all_flag: bool,
     test_all: Option<String>,
@@ -686,7 +618,6 @@ fn how_to_start(
     }
 }
 
-/// The paths `git diff --name-only -z` prints.
 fn diff_paths(output: &str) -> Vec<String> {
     output
         .split('\0')
@@ -712,13 +643,11 @@ fn status_paths(output: &str) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-/// Sorted, each path once.
 fn merge_paths(diff: Vec<String>, status: Vec<String>) -> Vec<String> {
     let paths: BTreeSet<String> = diff.into_iter().chain(status).collect();
     paths.into_iter().collect()
 }
 
-/// What `command` prints; the error starts with `name`, the command as the user knows it.
 pub(crate) fn output_of(name: &str, command: &mut Command) -> Result<String, String> {
     let output = command
         .output()
@@ -731,7 +660,6 @@ pub(crate) fn output_of(name: &str, command: &mut Command) -> Result<String, Str
         };
         return Err(format!("{name} failed: {why}"));
     }
-    // A path that is not UTF-8 no longer matches its file, which only makes more tests run.
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -742,8 +670,6 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     )
 }
 
-/// The tags that are not the ones of `rev`, for the crates of `ASSEMBLY` whose `tags.toml` is in
-/// `changed`.
 fn read_changed_tags(root: &Path, rev: &str, changed: &[String]) -> Result<ChangedTags, String> {
     let mut found = ChangedTags::new();
     for &name in ASSEMBLY {
@@ -766,7 +692,6 @@ fn read_changed_tags(root: &Path, rev: &str, changed: &[String]) -> Result<Chang
     Ok(found)
 }
 
-/// The selection for the changes since `base`; the error names the command that failed.
 fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
     let (rev, label) = match base {
         Base::Rev(rev) => (rev.clone(), rev),
@@ -811,8 +736,6 @@ fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
     ))
 }
 
-/// `--all` taken out of `args`: whether it was there, and the rest. `None` when it is there
-/// twice.
 pub fn take_all(args: &[String]) -> Option<(bool, Vec<String>)> {
     let (all, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|arg| arg == "--all");
     (all.len() <= 1).then_some((!all.is_empty(), rest))
@@ -822,7 +745,6 @@ fn or_everything(selection: Result<Selection, String>) -> Selection {
     selection.unwrap_or_else(|e| Selection::everything(&format!("cannot tell what changed: {e}")))
 }
 
-/// The tests to run in the repo at `root`; `all_flag` is `--all`.
 pub fn read(root: &Path, all_flag: bool) -> Selection {
     let variable = |name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
     let ci = std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true");
@@ -838,7 +760,6 @@ pub fn read(root: &Path, all_flag: bool) -> Selection {
     }
 }
 
-/// The step outputs ci.yml turns the e2e and real-os jobs on with.
 fn github_output_lines(selection: &Selection) -> String {
     format!("e2e={}\nreal_os={}\n", selection.e2e, selection.real_os)
 }
@@ -852,7 +773,6 @@ fn append_github_output(path: &OsStr, selection: &Selection) -> std::io::Result<
         .write_all(github_output_lines(selection).as_bytes())
 }
 
-/// `cargo xtask changes [--github-output]`
 pub fn run(github_output: bool) -> bool {
     let selection = read(&repo_root(), false);
     println!("{}", selection.reasons);

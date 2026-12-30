@@ -1,5 +1,3 @@
-//! The request checks are `hub_base::guard`; here they are asked with this core's path rules.
-
 use axum::http::{HeaderMap, Method};
 
 pub use hub_base::guard::{
@@ -11,12 +9,10 @@ use crate::config::ProxyOrigin;
 use crate::error::ApiError;
 use crate::rules::path_rules;
 
-/// [`hub_base::guard::is_upload_request`] by [`path_rules`].
 pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     hub_base::guard::is_upload_request(path_rules(), method, path, headers)
 }
 
-/// [`hub_base::guard::check_request`] by [`path_rules`].
 pub fn check_request(
     method: &Method,
     path: &str,
@@ -211,7 +207,6 @@ mod tests {
             code(check_request(&Method::GET, "/api/events", &h, PORT, &[])),
             None
         );
-        // Not the API: the web files are not upgraded.
         let h = headers(&[
             ("host", "127.0.0.1:7801"),
             ("upgrade", "websocket"),
@@ -584,7 +579,6 @@ mod tests {
             code(check_request(&Method::GET, "/api/events", &h, PORT, &p)),
             Some("BAD_HOST")
         );
-        // A non-GET through the proxy passes Origin, then still needs JSON.
         let h = headers(&[
             ("host", "mypc.example.ts.net"),
             ("origin", "https://mypc.example.ts.net"),

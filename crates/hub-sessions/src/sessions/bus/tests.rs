@@ -10,7 +10,6 @@ async fn next_json(sub: &mut super::Subscription) -> Value {
     as_json(&sub.next().await.unwrap())
 }
 
-/// `hello` of `run`, sent when the bus was at `seq`.
 fn hello(run: &str, seq: u64) -> Value {
     json!({"machine": "local", "seq": 0, "type": "hello", "session": null,
            "data": {"run": run, "seq": seq}})
@@ -56,7 +55,6 @@ async fn subscribe_replays_after_since() {
     assert_eq!(next_json(&mut late).await, hello(&run, 3));
     assert_eq!(next_json(&mut late).await, fourth);
 
-    // Without a run: the same as this run.
     let mut none = sessions.subscribe(3, None);
     assert_eq!(next_json(&mut none).await, hello(&run, 4));
     assert_eq!(next_json(&mut none).await["seq"], 4);
@@ -74,14 +72,12 @@ async fn subscribe_resyncs_when_it_cannot_replay() {
     let run = sessions.run().to_string();
     let resync = |seq: u64| json!({"machine": "local", "seq": seq, "type": "resync", "session": null, "data": {}});
 
-    // Another run: hello, resync, then only new messages.
     let mut sub = sessions.subscribe(1, Some("01JF9Q0000000000000000000"));
     assert_eq!(next_json(&mut sub).await, hello(&run, 3));
     assert_eq!(next_json(&mut sub).await, resync(3));
     sessions.publish("session.x", None, json!({}));
     assert_eq!(next_json(&mut sub).await["seq"], 4);
 
-    // Older than the buffer.
     for _ in 4..10_005 {
         sessions.publish("session.x", None, json!({}));
     }
@@ -92,7 +88,6 @@ async fn subscribe_resyncs_when_it_cannot_replay() {
     sessions.publish("session.x", None, json!({}));
     assert_eq!(next_json(&mut sub).await["seq"], 10_006);
 
-    // seq 11 is still in the buffer (6..=10_006 are kept).
     let mut sub = sessions.subscribe(10, Some(&run));
     assert_eq!(next_json(&mut sub).await, hello(&run, 10_006));
     for seq in 11..=10_006 {
@@ -113,7 +108,6 @@ async fn lagging_subscribers_are_cut_off() {
         got += 1;
         assert!(got <= 101, "never cut off");
     }
-    // Cut off for good.
     assert!(sub.next().await.is_none());
     sessions.publish("session.x", None, json!({}));
     assert!(sub.next().await.is_none());
@@ -129,7 +123,6 @@ async fn hello_gives_the_seq_it_was_sent_at() {
     for _ in 0..3 {
         sessions.publish("session.x", None, json!({}));
     }
-    // What came before `hello.data.seq` is the replay; what comes after it, new.
     let mut sub = sessions.subscribe(0, Some(&run));
     assert_eq!(next_json(&mut sub).await, hello(&run, 3));
     for seq in 1..=3 {

@@ -1,13 +1,4 @@
-//! The sessions this Hub started or took over on its remote machines (PRD-57), in the table
-//! `started`: the launch each machine's Hub gave for them, which every later request about the
-//! session must show. A launch leaves this Hub only in those requests: the browser and the log
-//! never get it, only its SHA-256: a remote session's `owner` is the one of these when the
-//! session is still this Hub's.
-//!
-//! A session that ended, or that another Hub took over, is found out from its machine's list
-//! each time that is read ([`Launches::settle`]). Its last notice may come in only after that, so
-//! for a while a launch let go still counts as this Hub's, for the notices alone
-//! ([`Launches::owns`]).
+//! A launch is a secret: the browser and the log never get it, only its SHA-256.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -33,15 +24,12 @@ pub(crate) mod tests;
 
 pub const LAUNCHES_PATH: &str = "/api/launches";
 
-/// How long the notices still count a launch let go as this Hub's.
 const LET_GO_FOR: Duration = Duration::from_secs(60);
 
 pub(crate) fn routes() -> Router<MachinesState> {
     Router::new().route(LAUNCHES_PATH, get(list))
 }
 
-/// `GET /api/launches`: `{"owners": ["<SHA-256>", …]}`, the `owner` of every session on the
-/// machines that is this Hub's.
 async fn list(State(state): State<MachinesState>) -> Response {
     match state.machines.launches().owners().await {
         Ok(owners) => Json(json!({ "owners": owners })).into_response(),
@@ -49,11 +37,8 @@ async fn list(State(state): State<MachinesState>) -> Response {
     }
 }
 
-/// A session of a machine: the machine's id and the session's.
 type Key = (MachineId, String);
 
-/// The launches let go in the last [`LET_GO_FOR`], as the `owner` they were: their SHA-256 is all
-/// the notices need, and nothing can talk to a session with it.
 #[derive(Clone, Default)]
 struct LetGo(Arc<Mutex<Vec<(Key, String, Instant)>>>);
 
@@ -82,8 +67,6 @@ pub(crate) struct Launches {
     log: Log,
     publish: Publish,
     turns: Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>,
-    /// Added to while the database is held, so [`Launches::owns`] finds a launch in one or the
-    /// other at any time.
     let_go: LetGo,
 }
 
@@ -98,8 +81,6 @@ impl Launches {
         }
     }
 
-    /// Waits until nothing else starts or takes over this session; the next one waits until the
-    /// guard is dropped.
     pub(crate) async fn turn(&self, machine: &MachineId, session: &str) -> OwnedMutexGuard<()> {
         let turn = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
@@ -133,15 +114,11 @@ impl Launches {
         self.logged("read the launch of a session", found).flatten()
     }
 
-    /// Whether `owner`, as a notice of the machine gives it, says the session is this Hub's, or
-    /// was until a moment ago.
     pub(crate) async fn owns(&self, machine: &MachineId, session: &str, owner: &str) -> bool {
         let launch = self.get(machine, session).await;
         launch.is_some_and(|l| sha256_hex(&l) == owner) || self.let_go.has(machine, session, owner)
     }
 
-    /// Keeps the launch a machine's answer gave (`<session id>:<launch>`) in place of the one
-    /// before.
     pub(crate) async fn keep(&self, machine: &MachineId, given: &str) {
         let Some((session, launch)) = given.split_once(':') else {
             return;
@@ -187,9 +164,6 @@ impl Launches {
             .unwrap_or_default()
     }
 
-    /// Forgets those of `before` whose session is not this Hub's any more, as `owners` says: the
-    /// `owner` of each session in the machine's list. `before` was read before the list was asked
-    /// for: one that got its launch since may be missing there, and stays.
     pub(crate) async fn settle(
         &self,
         machine: &MachineId,
@@ -213,7 +187,6 @@ impl Launches {
                 let tx = conn.transaction()?;
                 let mut forgotten = Vec::new();
                 for (session, launch) in &lost {
-                    // The launch too: a newer one may have come meanwhile.
                     let deleted = tx.execute(
                         "DELETE FROM started
                          WHERE machine_id = ?1 AND session_id = ?2 AND launch = ?3",
@@ -233,7 +206,6 @@ impl Launches {
         self.say_changed(self.logged("forget launches", forgotten));
     }
 
-    /// Deletes the machine's row, and its launches with it; how many machines that were.
     pub(crate) async fn delete_machine(&self, machine: &MachineId) -> Result<usize, String> {
         let machine = machine.clone();
         let let_go = self.let_go.clone();
@@ -259,7 +231,6 @@ impl Launches {
         Ok(machines)
     }
 
-    /// The SHA-256 of every launch.
     async fn owners(&self) -> Result<Vec<String>, String> {
         let launches: Vec<String> = self
             .db
@@ -272,14 +243,12 @@ impl Launches {
         Ok(launches.iter().map(|l| sha256_hex(l)).collect())
     }
 
-    /// Tells the browsers when `rows` of the table changed.
     fn say_changed(&self, rows: Option<usize>) {
         if rows.is_some_and(|n| n > 0) {
             (self.publish)("launches.changed", json!({}));
         }
     }
 
-    /// `result`, or `None` once its error is logged.
     fn logged<T>(&self, what: &str, result: Result<T, String>) -> Option<T> {
         result
             .inspect_err(|e| self.log.error(&format!("Couldn't {what}: {e}")))

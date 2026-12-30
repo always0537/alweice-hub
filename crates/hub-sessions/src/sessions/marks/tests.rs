@@ -14,7 +14,6 @@ use crate::sessions::live::tests::{
 use crate::sessions::tests::{Fixture, S1, S2, START};
 use crate::sessions::{Attention, SessionError, Sessions, Subscription};
 
-/// A script whose sessions each get a new agent id, with these prompt rules.
 fn script(rules: Value) -> Value {
     live(json!({"agentSessionId": null}), rules)
 }
@@ -23,7 +22,6 @@ fn error_end() -> Value {
     ev("turn_ended", json!({"reason": "error", "message": "boom"}))
 }
 
-/// The three marks of a session as the database holds them, keyed as the API shows them.
 fn stored(fx: &Fixture, id: &str) -> Value {
     fx.conn()
         .query_row(
@@ -40,7 +38,6 @@ fn stored(fx: &Fixture, id: &str) -> Value {
         .unwrap()
 }
 
-/// A `session.patch` carries one key, with the value the database holds now (V10).
 fn check_patch(fx: &Fixture, event: &Value) {
     assert_eq!(event["type"], "session.patch", "{event}");
     let data = event["data"].as_object().unwrap();
@@ -51,7 +48,6 @@ fn check_patch(fx: &Fixture, event: &Value) {
     }
 }
 
-/// The next `session.patch` that carries `key`, checked against the database.
 async fn patch_of(fx: &Fixture, sub: &mut Subscription, key: &str) -> Value {
     let events = until(sub, "session.patch", |e| e["data"].get(key).is_some()).await;
     let patch = events.last().unwrap().clone();
@@ -59,7 +55,6 @@ async fn patch_of(fx: &Fixture, sub: &mut Subscription, key: &str) -> Value {
     patch
 }
 
-/// The `session.patch` messages among `events` that carry `key`.
 fn patches<'a>(events: &'a [Value], key: &str) -> Vec<&'a Value> {
     events
         .iter()
@@ -98,14 +93,12 @@ async fn views_carry_the_marks() {
     let opened = sessions.items("01A").await.unwrap();
     assert_eq!(opened.session, views[0]);
 
-    // A new session: the three keys, null.
     let id = fx.create(&sessions, "go").await;
     let added = until_kind(&mut sub, "session.added").await;
     let data = &added.last().unwrap()["data"];
     for key in ["attention", "pinnedAt", "lastSentAt"] {
         assert_eq!(data.get(key), Some(&Value::Null), "{key}: {data}");
     }
-    // `session.updated` carries what the database holds.
     let ended = until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
     let data = &ended.last().unwrap()["data"];
     assert_eq!(data["attention"], "done");
@@ -147,7 +140,6 @@ async fn turn_error_sets_failed_and_done_keeps_it() {
     assert_eq!(patch["data"], json!({"attention": "failed"}));
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
 
-    // A turn that ends well does not replace it; the patch still goes out.
     sessions.prompt(&id, "fine", &[]).await.unwrap();
     let patch = patch_of(&fx, &mut sub, "attention").await;
     assert_eq!(patch["data"], json!({"attention": "failed"}));
@@ -197,7 +189,6 @@ async fn agent_exit_sets_failed_only_with_a_reason() {
         assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
     }
 
-    // Exited with 0: no reason, nothing to see.
     fx.write_script(script(on_prompt(json!([exited(Value::Null)]))));
     let id = fx.create(&sessions, "go").await;
     let mut events = until_ended(&mut sub, &id).await;
@@ -205,7 +196,6 @@ async fn agent_exit_sets_failed_only_with_a_reason() {
     assert!(patches(&events, "attention").is_empty(), "{events:?}");
     assert_eq!(attention_of(&sessions, &id).await, None);
 
-    // Ended by the user, even when the CLI has to be killed (`terminated`): nothing either.
     let mut rules = on_prompt(json!([delay(1_000_000)]));
     rules["close"] = json!({"exit": false});
     fx.write_script(script(rules));
@@ -238,7 +228,6 @@ async fn resume_failure_leaves_no_attention() {
     assert_eq!(attention_of(&sessions, "01A").await, None);
 }
 
-/// A live session whose CLI ends with a reason before it is ready.
 struct ExitsFirst {
     events: Vec<SessionEvent>,
 }
@@ -281,7 +270,6 @@ impl LiveSession for ExitsFirst {
     fn kill(&mut self) {}
 }
 
-/// Reads through the script driver; starts [`ExitsFirst`].
 struct ExitsFirstDriver {
     inner: Arc<dyn SessionDriver>,
 }
@@ -358,7 +346,6 @@ async fn agent_status_alone_is_not_failed() {
     fx.write_script(script(rules));
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
-    // An agent that is not signed in is no failure.
     assert_eq!(attention_of(&sessions, "01A").await, None);
 
     let id = fx.create(&sessions, "go").await;
@@ -387,7 +374,6 @@ async fn last_sent_only_when_the_agent_got_it() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
 
-    // The first message of a new session is sent from the Hub.
     let id = fx.create(&sessions, "first").await;
     let patch = patch_of(&fx, &mut sub, "lastSentAt").await;
     assert_eq!(patch["session"], id.as_str());
@@ -395,14 +381,12 @@ async fn last_sent_only_when_the_agent_got_it() {
     until_kind(&mut sub, "session.turn_ended").await;
     until_kind(&mut sub, "session.updated").await;
 
-    // Started without one: nothing was sent.
     let blank = fx.create(&sessions, "").await;
     let _ = sessions.items(&blank).await.unwrap();
     let events = ready_now(&mut sub).await;
     assert!(patches(&events, "lastSentAt").is_empty(), "{events:?}");
     assert_eq!(stored(&fx, &blank)["lastSentAt"], Value::Null);
 
-    // A prompt sent at once.
     fx.clock.advance(5);
     sessions.prompt(&id, "more", &[]).await.unwrap();
     let patch = patch_of(&fx, &mut sub, "lastSentAt").await;
@@ -410,7 +394,6 @@ async fn last_sent_only_when_the_agent_got_it() {
     until_kind(&mut sub, "session.turn_ended").await;
     until_kind(&mut sub, "session.updated").await;
 
-    // Sending does not change the time of the session.
     fx.clock.advance(5);
     sessions.prompt(&id, "long", &[]).await.unwrap();
     let events = until_kind(&mut sub, "session.request").await;
@@ -425,7 +408,6 @@ async fn last_sent_only_when_the_agent_got_it() {
     assert_eq!(view.updated_at, START + 5);
     assert_eq!(view.last_sent_at, Some(START + 10));
 
-    // Given to the agent while it works: not read yet.
     fx.clock.advance(5);
     sessions.prompt(&id, "queued", &[]).await.unwrap();
     let _ = sessions.items(&id).await.unwrap();
@@ -436,7 +418,6 @@ async fn last_sent_only_when_the_agent_got_it() {
     );
     assert!(patches(&events, "lastSentAt").is_empty(), "{events:?}");
 
-    // An answer is not a message; the prompt is read after it, in the same turn.
     let answer = Answer::Option {
         option_id: "allow".to_string(),
     };
@@ -453,7 +434,6 @@ async fn last_sent_only_when_the_agent_got_it() {
     );
     until_kind(&mut sub, "session.updated").await;
 
-    // Refused by the agent: dropped, not sent.
     std::fs::write(&fx.script, "not json").unwrap();
     fx.clock.advance(5);
     let refused = sessions.prompt(&id, "refused", &[]).await;
@@ -471,7 +451,6 @@ async fn last_sent_only_when_the_agent_got_it() {
     fx.write_script(script(rules));
 }
 
-/// A prompt sent while the agent works counts from when the agent read it.
 #[tokio::test(start_paused = true)]
 async fn last_sent_is_when_it_was_read() {
     let fx = Fixture::new();
@@ -511,7 +490,6 @@ async fn pin_and_unpin() {
     assert_eq!(events[0]["session"], "01A");
     assert_eq!(events[0]["data"], json!({"pinnedAt": START}));
 
-    // Pinned already: its time stays, nothing goes out.
     fx.clock.advance(10);
     let view = sessions.set_pinned("01A", true).await.unwrap();
     assert_eq!(view.pinned_at, Some(START));
@@ -524,7 +502,6 @@ async fn pin_and_unpin() {
     check_patch(&fx, &events[0]);
     assert_eq!(events[0]["data"], json!({"pinnedAt": null}));
 
-    // Not pinned: nothing goes out.
     let view = sessions.set_pinned("01A", false).await.unwrap();
     assert_eq!(view.pinned_at, None);
     assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
@@ -536,7 +513,6 @@ async fn pin_and_unpin() {
         );
     }
     assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
-    // The session's time is not touched.
     assert_eq!(fx.rows()[0].4, START - 10);
 }
 
@@ -562,12 +538,10 @@ async fn seen_clears_once() {
     assert_eq!(events[0]["data"], json!({"attention": null}));
     assert_eq!(attention_of(&sessions, "01A").await, None);
 
-    // Seen again, or nothing to see: nothing goes out.
     sessions.mark_seen("01A").await.unwrap();
     sessions.mark_seen("01B").await.unwrap();
     assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
 
-    // Two at once: both fine, one message.
     done("01A");
     let (a, b) = tokio::join!(sessions.mark_seen("01A"), sessions.mark_seen("01A"));
     assert_eq!((a, b), (Ok(()), Ok(())));
@@ -602,7 +576,6 @@ async fn reply_arrived_sets_done() {
     let patch = patch_of(&fx, &mut sub, "attention").await;
     assert_eq!(patch["data"], json!({"attention": null}));
 
-    // An interrupted turn marks nothing: the `done` after it is the reply's.
     sessions.prompt(&id, "two", &[]).await.unwrap();
     until(&mut sub, "session.state", |e| {
         e["data"]["turnRunning"] == false
@@ -651,7 +624,6 @@ async fn reply_arrived_keeps_failed() {
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
 }
 
-/// A turn the agent starts by itself and ends well is a result to see, as one the Hub sent.
 #[tokio::test(start_paused = true)]
 async fn a_turn_the_agent_starts_sets_done() {
     let fx = Fixture::new();

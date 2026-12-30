@@ -1,10 +1,7 @@
 use super::*;
 
-/// `cargo metadata --format-version 1 --no-deps` at ad529e8, recorded 2026-12-25; only the fields
-/// `Workspace::parse` reads, with the repo root as `/repo` and `/` for `\`.
 const METADATA: &str = include_str!("../../testdata/cargo-metadata.json");
 
-/// The same at d05f9ef, recorded 2026-12-29: the workspace with a crate for each part.
 const PARTS_METADATA: &str = include_str!("../../testdata/cargo-metadata-parts.json");
 
 fn workspace() -> Workspace {
@@ -38,7 +35,6 @@ fn files(paths: &[&str]) -> Vitest {
     Vitest::Files(paths.iter().map(|p| p.to_string()).collect())
 }
 
-/// Everything but `reasons`.
 fn parts(s: Selection) -> (Rust, Vitest, bool, bool, bool) {
     (s.rust, s.vitest, s.e2e, s.real_os, s.all)
 }
@@ -144,7 +140,6 @@ fn selects_the_crates_that_depend_on_it() {
     ] {
         assert_eq!(selected(&[path]).rust, crates(expected), "{path}");
     }
-    // hub-core and hub-ssh only have hub-client as a dev-dependency.
     assert_eq!(
         Vec::from_iter(workspace().with_dependents(&BTreeSet::from(["hub-client".to_string()]))),
         ["hub-cli", "hub-client", "hub-core", "hub-ssh", "xtask"]
@@ -268,7 +263,6 @@ fn reasons_lines() {
     }
 }
 
-/// Fields of `cargo metadata` for a workspace that has the base crates.
 const BASE_CRATES_METADATA: &str = r#"{
     "workspace_members": ["base", "mask", "hack", "core"],
     "packages": [
@@ -368,7 +362,6 @@ fn reads_the_workspace_with_the_parts() {
     assert!(workspace.has_feature("hub-core", "test-hooks"));
 }
 
-/// Tags of some of the tests in `PARTS_METADATA`; the real ones change with the tests.
 fn tags_in_parts(name: &str) -> Result<Tags, String> {
     tags::parse(match name {
         "hub-core" => {
@@ -404,7 +397,6 @@ fn tagged_workspace() -> Workspace {
     parts_workspace().with_tags(tags_in_parts).unwrap()
 }
 
-/// `rows`: the changed tags of hub-core.
 fn selected_with_rows(changed: &[&str], rows: &[&str]) -> Selection {
     let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
     let rows = rows.iter().map(|row| row.to_string()).collect();
@@ -438,7 +430,6 @@ fn rust(picks: &[(&str, Pick)]) -> Rust {
     )
 }
 
-/// The pick of `name` when `path` changed.
 fn pick_of(path: &str, name: &str) -> Option<Pick> {
     match selected_in_parts(&[path]).rust {
         Rust::Crates(mut crates) => crates.remove(name),
@@ -495,7 +486,6 @@ fn the_base_picks_everything() {
 
 #[test]
 fn a_test_file_of_the_core_picks_only_itself() {
-    // `auth/x.rs`: a module of the test.
     for path in [
         "crates/hub-core/tests/auth.rs",
         "crates/hub-core/tests/auth/x.rs",
@@ -511,7 +501,6 @@ fn a_test_file_of_the_core_picks_only_itself() {
         selected_in_parts(&["crates/hub-cli/tests/manifest.rs"]).rust,
         rust(&[("hub-cli", only(&["manifest"]))])
     );
-    // With a crate that picks others.
     assert_eq!(
         selected_in_parts(&[
             "crates/hub-core/tests/auth.rs",
@@ -531,9 +520,7 @@ fn the_core_itself_picks_all_its_tests() {
         "crates/hub-core/src/server.rs",
         "crates/hub-core/Cargo.toml",
         "crates/hub-core/tests/common/mod.rs",
-        // Read by the unit tests.
         "crates/hub-core/tests/fixtures/hub-0.18.0/hub.db",
-        // Not a test any more.
         "crates/hub-core/tests/gone.rs",
     ] {
         assert_eq!(
@@ -552,7 +539,6 @@ fn the_core_itself_picks_all_its_tests() {
 #[test]
 fn a_changed_tag_picks_its_row() {
     let tags = "crates/hub-core/tests/tags.toml";
-    // A row whose test is gone has nothing to run.
     assert_eq!(
         selected_with_rows(&[tags], &["events", "gone"]).rust,
         rust(&[("hub-core", only(&["events"]))])
@@ -600,7 +586,6 @@ fn the_executable_tests_run_by_their_roll_call() {
     assert_eq!(of_cli("crates/hub-core/src/x.rs"), starts_it);
     assert_eq!(of_cli("crates/hub-cli/src/x.rs"), Some(Pick::All));
     assert_eq!(of_cli("crates/hub-machines/src/x.rs"), None);
-    // It depends on hub-ssh, but no test file of it is tagged with that here.
     assert_eq!(of_cli("crates/hub-ssh/src/x.rs"), Some(unit_and(&[])));
 
     for path in ["crates/hub-core/src/x.rs", "crates/hub-cli/src/x.rs"] {
@@ -614,7 +599,6 @@ fn the_executable_tests_run_by_their_roll_call() {
     assert_eq!(pick_of(ssh, "hub-ssh"), Some(Pick::All));
     assert_eq!(pick_of(ssh, "hub-machines"), Some(Pick::All));
     assert_eq!(pick_of("crates/hub-files/src/x.rs", "hub-machines"), None);
-    // A single test of the CLI is not a change of the executable.
     assert_eq!(
         pick_of("crates/hub-cli/tests/serve.rs", "hub-machines"),
         None

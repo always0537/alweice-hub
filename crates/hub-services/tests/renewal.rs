@@ -1,7 +1,5 @@
 #![cfg(feature = "testing")]
 
-//! Renewing a sign-in, and stopping while that is under way.
-
 mod common;
 
 use std::pin::pin;
@@ -15,7 +13,6 @@ use tokio::time::timeout;
 
 const DAY: i64 = 24 * 60 * 60;
 
-/// Signed in, with these hooks but one service.
 fn signed_in(hooks: Hooks) -> (TestCore, String, FakeService) {
     let fake = FakeService::start();
     let (core, cookie) = start(Hooks {
@@ -38,7 +35,6 @@ fn renewals(fake: &FakeService) -> usize {
 fn it_is_renewed_in_time() {
     let (core, _, fake) = signed_in(Hooks::default());
     let first = fake.newest_refresh_token();
-    // Just enough time left.
     core.clock.advance(3600 - 5 * 60);
     call(&core, "x", json!({})).unwrap();
     assert_eq!(renewals(&fake), 0);
@@ -53,7 +49,6 @@ fn it_is_renewed_in_time() {
     assert_eq!(kept_refresh_token(&core), Some(second.clone()));
 
     fake.expire();
-    // The refused one and the same again.
     let held = fake.hold(Step::Renew);
     let calls = fake.calls().len();
     let waiting = call_apart(&core);
@@ -73,7 +68,6 @@ fn an_old_refresh_token_stays_without_a_new_one() {
     let tokens = json!({ "access_token": "a", "expires_in": 3600 });
     fake.answer_next(Step::Renew, Reply::Result(tokens));
     fake.answer_next(Step::Call, Reply::Status(401));
-    // The fake does not know this access token, so the call itself is refused.
     assert_eq!(call(&core, "x", json!({})), Err(ServiceError::SignInAgain));
     assert_eq!(fake.seen(Step::Renew)[0].body["refresh_token"], first);
     assert_eq!(renewals(&fake), 1);
@@ -83,7 +77,6 @@ fn an_old_refresh_token_stays_without_a_new_one() {
 fn renewed_once_for_all() {
     let (core, _, fake) = signed_in(Hooks::default());
     call(&core, "x", json!({})).unwrap();
-    // All are there before the first is refused.
     let held: Vec<_> = (0..10).map(|_| fake.hold(Step::Call)).collect();
     let calls: Vec<_> = (0..10).map(|_| call_apart(&core)).collect();
     held.iter().for_each(Held::reached);
@@ -104,7 +97,6 @@ fn a_sign_in_that_no_longer_works() {
     for (step, reply, problem, clients) in [
         (Step::Renew, oauth_error("invalid_grant"), ended, 1),
         (Step::Renew, oauth_error("invalid_client"), ended, 0),
-        // The new one is refused too.
         (Step::Call, Reply::Status(401), refused, 1),
     ] {
         let (mut core, cookie, fake) = signed_in(Hooks::default());
@@ -201,8 +193,6 @@ fn disconnecting_during_a_renewal() {
     held.reached();
     std::thread::scope(|scope| {
         let disconnected = scope.spawn(|| disconnect(&core, &cookie));
-        // Once nothing new is done with the sign-in, the request to sign out is there. Before that
-        // a call waits for the renewal too.
         wait_until("the user to leave", || {
             let call = core.state().services.call("jira", "x", json!({}));
             let answer = async { timeout(Duration::from_millis(50), call).await };
@@ -238,7 +228,6 @@ fn renewed_every_day() {
     for day in 1..=2 {
         assert_eq!(renewals(&fake), day - 1);
         core.clock.advance(if day == 1 { 1 } else { DAY });
-        // One more would have come before the next day's.
         wait_until("the renewal", || {
             kept_refresh_token(&core) == Some(fake.newest_refresh_token()) && renewals(&fake) == day
         });
@@ -282,11 +271,9 @@ fn stopping_does_not_wait_for_ever() {
     renewal_held.reached();
     core.rt.block_on(core.state().services.stop());
     drop(core);
-    // Waiting for either request would take 30 seconds or more.
     assert!(started.elapsed() < Duration::from_secs(25));
 }
 
-/// Its body says nothing of the request, and may never end.
 #[test]
 fn a_refused_sign_in_in_an_event_stream_is_renewed() {
     let (core, _, fake) = signed_in(Hooks::default());

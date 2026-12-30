@@ -1,5 +1,3 @@
-//! Running a short command for the first line it prints: the parts every OS shares.
-
 use std::io::{self, BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -7,19 +5,11 @@ use std::time::{Duration, Instant};
 
 use crate::os;
 
-/// How often the child is checked for having exited.
 const POLL: Duration = Duration::from_millis(10);
 
-/// Runs `cmd` with no stdin and stderr thrown away, in its own process group. Returns the first
-/// line of stdout, trimmed, when the process exits with 0 within `timeout` and that line is not
-/// blank. On timeout the whole group is killed.
-///
-/// Stdout is read on another thread and the group is killed as soon as the process exits (before
-/// it is reaped, so its id cannot have been reused), so a grandchild that still holds the pipe
-/// (a `.cmd`'s children) cannot keep this waiting.
-///
-/// Blocks the thread until then: call it off the async threads. A plain function without a fake,
-/// like [`crate::run_version`]: tests replace the program it runs.
+/// The group is killed as soon as the process exits, before it is reaped, so its id cannot have
+/// been reused: a grandchild that still holds the pipe (a `.cmd`'s children) would keep this
+/// waiting.
 pub fn first_line(mut cmd: Command, timeout: Duration) -> Option<String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -49,7 +39,6 @@ pub fn first_line(mut cmd: Command, timeout: Duration) -> Option<String> {
             _ => break false,
         }
     };
-    // Whatever is left of the group goes now; what the process wrote stays in the pipe.
     if let Ok(group) = &group {
         group.kill();
     }

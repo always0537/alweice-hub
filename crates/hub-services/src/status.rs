@@ -11,14 +11,11 @@ use crate::settings::{Known, Setting};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServiceState {
-    /// Nobody is signed in.
     Off,
     Connected,
-    /// The sign-in no longer works; [`ServiceStatus::problem`] says why.
     SignInAgain,
 }
 
-/// One service as the user sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
@@ -29,30 +26,23 @@ pub struct ServiceStatus {
     pub app: Option<ServiceApp>,
     pub state: ServiceState,
     pub problem: Option<String>,
-    /// Whose sign-in it is; `None` until it was read, or when it could not be.
     pub account: Option<String>,
-    /// The addresses the sign-in reaches, without their `https://`.
     pub sites: Vec<String>,
-    /// Unix seconds when the tools were last read.
     pub listed_at: Option<i64>,
-    /// Why the tools could not be read since.
     pub list_problem: Option<String>,
 }
 
-/// A service with its tools, as the browsers get it.
 #[derive(Debug, Serialize)]
 pub(crate) struct ServiceView {
     #[serde(flatten)]
     status: ServiceStatus,
     tools: Vec<ToolView>,
-    /// By the id of the machine; those without any are left out.
     switches: BTreeMap<String, ServiceSwitches>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ToolView {
-    /// The tool's name at the service.
     name: String,
     title: Option<String>,
     description: String,
@@ -66,7 +56,6 @@ impl Services {
         self.0.slots.iter().map(|slot| slot.view()).collect()
     }
 
-    /// Every service as it is now; asks none of them.
     pub fn status(&self) -> Vec<ServiceStatus> {
         self.0
             .slots

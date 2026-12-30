@@ -1,5 +1,3 @@
-//! Linux: permissions are file modes.
-
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io;
@@ -20,12 +18,10 @@ pub(crate) fn has_hidden_attribute(_meta: &fs::Metadata) -> bool {
     false
 }
 
-/// Linux has one root.
 pub(crate) fn fs_roots() -> Vec<std::path::PathBuf> {
     vec![std::path::PathBuf::from("/")]
 }
 
-/// See `crate::release_asset_name`.
 pub(crate) fn release_asset_name() -> Option<&'static str> {
     if cfg!(target_arch = "x86_64") {
         Some("alweice-hub-x86_64-unknown-linux-musl")
@@ -36,7 +32,6 @@ pub(crate) fn release_asset_name() -> Option<&'static str> {
     }
 }
 
-/// Mode `0o755`.
 pub(crate) fn make_executable(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(0o755))
 }
@@ -46,8 +41,7 @@ pub(crate) fn is_file_in_use(_error: &io::Error) -> bool {
     false
 }
 
-/// `renameat2(RENAME_NOREPLACE)`, called through `syscall` because the musl the releases link
-/// against has no wrapper for it.
+/// Called through `syscall`: the musl the releases link against has no wrapper for it.
 fn renameat2_no_replace(from: &CStr, to: &CStr) -> io::Result<()> {
     // SAFETY: both paths are valid NUL-terminated strings that outlive the call.
     let rc = unsafe {
@@ -67,28 +61,23 @@ fn renameat2_no_replace(from: &CStr, to: &CStr) -> io::Result<()> {
     }
 }
 
-/// See `crate::rename_no_replace`.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     rename_no_replace_with(from, to, renameat2_no_replace)
 }
 
-/// See `crate::unix_mode`.
 pub(crate) fn unix_mode(meta: &fs::Metadata) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
     Some(meta.permissions().mode() & 0o7777)
 }
 
-/// See `crate::copy_link`.
 pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(fs::read_link(link)?, to)
 }
 
-/// See `crate::set_unix_mode`.
 pub(crate) fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))
 }
 
-/// See `crate::create_new_with_mode`.
 pub(crate) fn create_new_with_mode(path: &Path, mode: u32) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::File::options()
@@ -98,13 +87,12 @@ pub(crate) fn create_new_with_mode(path: &Path, mode: u32) -> io::Result<fs::Fil
         .open(path)
 }
 
-/// See `crate::set_modified`. Opened for reading, which a folder allows: the owner may set the
-/// times through any descriptor.
+/// Opened for reading, which a folder allows: the owner may set the times through any
+/// descriptor.
 pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
     fs::File::open(path)?.set_modified(time)
 }
 
-/// See `crate::make_link`.
 pub(crate) fn make_link(target: &str, at: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
@@ -114,8 +102,6 @@ fn c_path(path: &Path) -> io::Result<CString> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path holds a NUL byte"))
 }
 
-/// [`rename_no_replace`] with the `renameat2` call given, so tests can make it fail the way a
-/// file system without `RENAME_NOREPLACE` (or an old kernel) does.
 fn rename_no_replace_with(
     from: &Path,
     to: &Path,
@@ -161,8 +147,6 @@ fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// `<dir>/<name>` for each folder of `path_env`: the first that is a file with an execute bit.
-/// Relative folders in PATH are skipped.
 pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path_env)
         .filter(|dir| dir.is_absolute())
@@ -170,27 +154,23 @@ pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
         .find(|p| is_executable_file(p))
 }
 
-/// `<path> --version`, run directly (no shell).
 pub(crate) fn version_command(path: &Path) -> Option<Command> {
     let mut cmd = Command::new(path);
     cmd.arg("--version");
     Some(cmd)
 }
 
-/// The child leads a new process group, so it and everything it starts can be killed at once.
 pub(crate) fn prepare_group(cmd: &mut Command) {
     cmd.process_group(0);
 }
 
 pub(crate) const HOST_OS: crate::HostOs = crate::HostOs::Linux;
 
-/// Linux finds `ssh` on PATH.
 pub(crate) fn system_openssh_dir() -> Option<PathBuf> {
     None
 }
 
-/// The child gets `SIGKILL` when the thread that starts it ends (`PR_SET_PDEATHSIG`); see
-/// `crate::spawn_grouped_tied`.
+/// `PR_SET_PDEATHSIG`: the child is killed when the thread that starts it ends.
 #[cfg(feature = "process")]
 pub(crate) fn tie_to_parent(cmd: &mut Command) {
     // SAFETY: getpid(2) is always safe.
@@ -220,7 +200,6 @@ impl ProcessGroup {
             .map_err(io::Error::other)
     }
 
-    /// The group the tokio child leads (it was started with `process_group(0)`).
     #[cfg(feature = "process")]
     pub(crate) fn attach_tokio(child: &tokio::process::Child) -> io::Result<ProcessGroup> {
         let pid = child
@@ -262,7 +241,6 @@ pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
     create_private_dir(path)
 }
 
-/// See `crate::volume_of`.
 pub(crate) fn volume_of(path: &Path) -> io::Result<crate::Volume> {
     use std::os::unix::fs::MetadataExt;
     let path = fs::canonicalize(path)?;
@@ -309,7 +287,6 @@ pub(crate) fn wait_for_shutdown() -> crate::ShutdownFuture {
     })
 }
 
-/// Checks for tests here and in other crates.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) mod check {
     use super::*;
@@ -331,7 +308,6 @@ pub(crate) mod check {
         mode_problem(path, 0o700)
     }
 
-    /// Sends SIGINT, as Ctrl+C in a terminal does.
     pub(crate) fn interrupt(pid: u32) -> io::Result<bool> {
         let status = std::process::Command::new("kill")
             .args(["-INT", &pid.to_string()])
@@ -349,7 +325,6 @@ pub(crate) mod check {
         Ok(path)
     }
 
-    /// See `crate::testing::write_failing_cli`.
     pub(crate) fn write_failing_cli(
         dir: &Path,
         name: &str,
@@ -367,14 +342,8 @@ pub(crate) mod check {
         Ok(path)
     }
 
-    /// Writes `text` to `path` with mode 0o755, through a `sh` of its own.
-    ///
-    /// Linux refuses to run a file some process has open for writing (ETXTBSY, "Text file
-    /// busy"). Tests run in parallel threads of one process: when this process wrote the file
-    /// itself and another thread started a child while the file was open, that child would get
-    /// its own handle to it and keep it until it replaced itself with the program it runs, and
-    /// running the script in that moment would fail, however it was written and closed. Written
-    /// by a separate process, which starts nothing else, the file is never open in this one.
+    /// Written by a separate process: Linux refuses to run a file some process has open for writing
+    /// (ETXTBSY), and a child another test thread starts meanwhile would inherit this handle.
     pub(super) fn write_script(path: &Path, text: &str) -> io::Result<()> {
         use std::io::Write;
         use std::process::Stdio;
@@ -398,12 +367,10 @@ pub(crate) mod check {
         }
     }
 
-    /// `text` as a shell single-quoted word.
     fn sh_quote(text: &str) -> String {
         format!("'{}'", text.replace('\'', r"'\''"))
     }
 
-    /// A shell word for a reply line, its `{{key}}`s read from `$line`.
     fn sh_reply(line: &str) -> String {
         use crate::testing::Part;
         let parts: String = crate::testing::template(line)
@@ -420,8 +387,6 @@ pub(crate) mod check {
         }
     }
 
-    /// The shell command that prints `word` (a shell word made from `line`) as a line, after
-    /// the files the line waits for. `to` is where it goes: empty, or ` >&2`.
     fn sh_print(
         script: &crate::testing::CliScript,
         line: &str,
@@ -439,7 +404,6 @@ pub(crate) mod check {
         Ok(sh)
     }
 
-    /// See `crate::testing::write_recording_cli`.
     pub(crate) fn write_recording_cli(
         dir: &Path,
         name: &str,
@@ -503,7 +467,6 @@ pub(crate) mod check {
         Ok(cli)
     }
 
-    /// See `crate::testing::write_state_cli`.
     pub(crate) fn write_state_cli(
         dir: &Path,
         name: &str,
@@ -602,7 +565,6 @@ pub(crate) mod check {
         Ok(sh)
     }
 
-    /// Writes the recording's first part (see `crate::testing::parse_recording`).
     const SH_RECORD: &str = r#"{
   for a in "$@"; do printf 'arg\000%s\000' "$a"; done
   printf 'cwd\000%s\000' "$(pwd)"
@@ -613,8 +575,6 @@ pub(crate) mod check {
 } > "$rec"
 "#;
 
-    /// `field <line> <key>`: the JSON text of `key` at the top level of the line (a JSON
-    /// object): an integer as it is, a string without backslashes in its quotes, else `null`.
     const SH_FIELD: &str = r#"field() {
   printf '%s\n' "$1" | awk -v key="$2" '
 function value(s, i, n,   j, c, tok) {

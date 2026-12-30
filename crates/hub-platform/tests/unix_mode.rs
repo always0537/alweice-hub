@@ -1,6 +1,3 @@
-//! `unix_mode` and `create_new_with_mode` on a real file: the permission bits on Linux, nothing on
-//! Windows.
-
 use std::fs;
 
 use hub_platform::{create_new_with_mode, unix_mode};
@@ -34,7 +31,6 @@ fn a_file_is_made_with_a_mode() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("a.txt");
     let mut made = create_new_with_mode(&file, 0o600).unwrap();
-    // Asked of the open file: it has the mode before anything is written to it.
     let want = cfg!(unix).then_some(0o600);
     assert_eq!(unix_mode(&made.metadata().unwrap()), want);
     made.write_all(b"new").unwrap();

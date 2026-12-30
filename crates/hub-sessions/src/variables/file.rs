@@ -1,5 +1,3 @@
-//! Changing the variables in one agent's settings file, which its CLI and the user change too.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
@@ -20,38 +18,31 @@ use crate::SessionsState;
 use crate::prompts::agent_folder;
 
 const MAX_FILE: u64 = 1024 * 1024;
-/// How often a file that someone else changes meanwhile is read again.
 const TRIES: usize = 3;
 /// For a file made to hold variables: they can be secrets.
 const NEW_MODE: u32 = 0o600;
 const BOM: char = '\u{feff}';
 
-/// An agent's settings file, told without the file system.
 #[derive(Clone)]
 pub(super) struct Place {
     dir: PathBuf,
-    /// Whether the user picked `dir`. The kind's default one may be missing: the CLI makes it.
+    /// The kind's default folder may be missing: the CLI makes it.
     picked: bool,
     file: VariablesFile,
 }
 
-/// What to change in a file; no name is in both.
 #[derive(Clone, Default)]
 pub(super) struct Change {
     pub set: BTreeMap<String, String>,
     pub unset: BTreeSet<String>,
 }
 
-/// How one try to change a file went.
 enum Tried {
     Done,
-    /// It is not as it was when it was read.
     Changed,
 }
 
 impl Place {
-    /// `None` for an agent whose kind this version does not know, or takes no variables in its
-    /// settings.
     pub(super) fn of(record: &Record, home: &Path, kinds: &Kinds) -> Option<Place> {
         let kind = kinds.find(&record.kind)?;
         Some(Place {
@@ -61,8 +52,6 @@ impl Place {
         })
     }
 
-    /// Makes `change`, or says why not, for people to read. A default folder that is not there is
-    /// no error and is not made. `before_write` runs between reading the file and writing it.
     pub(super) async fn change(
         self,
         state: SessionsState,
@@ -98,7 +87,6 @@ impl Place {
             let (place, ctx, change) = (self.clone(), ctx.clone(), change.clone());
             let before_write = before_write.clone();
             let tried = blocking(name, move || {
-                // Again, after the wait: making the file would make the folder too.
                 if !place.has_folder()? {
                     return Ok(Tried::Done);
                 }
@@ -113,7 +101,6 @@ impl Place {
         Err(format!("{name} keeps changing"))
     }
 
-    /// Whether the folder is there; an error when it is missing and the user picked it.
     fn has_folder(&self) -> Result<bool, String> {
         match self.dir.is_dir() {
             false if self.picked => Err("its folder is missing".into()),
@@ -135,7 +122,6 @@ impl Place {
         let has_bom = bare != text;
         let mut new = match (self.file.edit)(bare, &change.set, &change.unset) {
             Ok(Edited::To(new)) => new,
-            // `edit` never says `Gone`.
             Ok(Edited::Same | Edited::Gone) => return Ok(Tried::Done),
             Err(ProjectProblem::Failed(why)) => return Err(why),
             Err(_) => return Err(could_not(self.file.name)),
@@ -143,7 +129,6 @@ impl Place {
         if has_bom {
             new.insert(0, BOM);
         }
-        // It could not be read again, so nothing could be taken out of it either.
         if new.len() as u64 > MAX_FILE {
             return Err(self.too_large());
         }
@@ -154,8 +139,6 @@ impl Place {
         });
         match written {
             Ok(_) => Ok(Tried::Done),
-            // It was a file of a good size when it was read, so the last two are changes as well;
-            // reading it again tells what it is now.
             Err(e) if matches!(e.code, "CHANGED" | "ITEM_GONE" | "TOO_BIG" | "NOT_A_FILE") => {
                 Ok(Tried::Changed)
             }
@@ -164,10 +147,9 @@ impl Place {
         }
     }
 
-    /// The bytes of the file at `path`; `None` when nothing is there.
     fn read(&self, path: &Path) -> Result<Option<Vec<u8>>, String> {
         let read = || -> io::Result<Result<Vec<u8>, String>> {
-            // Looked at before it is opened: opening a FIFO waits for a writer.
+            // Opening a FIFO waits for a writer.
             if !fs::metadata(path)?.is_file() {
                 return Ok(Err(format!("{} is not a file", self.file.name)));
             }

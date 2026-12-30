@@ -16,7 +16,6 @@ fn opts(dir: &Path) -> ServeOptions {
     }
 }
 
-/// Never asked: these tests do not update.
 struct NoUpdate;
 
 impl Updater for NoUpdate {
@@ -112,7 +111,6 @@ async fn start_listens_on_loopback_and_writes_core_json() {
         format!("http://127.0.0.1:{}/", running.port())
     );
     assert!(!running.web_found());
-    // The creation time comes from the platform (the fake's fixed value), not the clock.
     let hub_id = store::hub_id(&store::open(&data).unwrap()).unwrap();
     assert!(hub_id.is_some());
     assert_eq!(
@@ -416,9 +414,6 @@ async fn newer_database_stops_the_start() {
     assert!(!data.join(TOKEN_FILE).exists());
 }
 
-/// Opens `/api/events` with the token on another thread, reads until the server closes and
-/// answers the close code (0 for a close without a code). The returned receiver says when
-/// `hello` has come.
 #[cfg(feature = "test-hooks")]
 fn watch_events(
     port: u16,
@@ -443,9 +438,7 @@ fn watch_events(
             .unwrap();
         let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
         loop {
-            // A read on a socket with a timeout that a signal interrupts fails with EINTR
-            // instead of starting over; read again on that error only, as
-            // `hub_base::testing::read_message` does.
+            // A signal can end a read on a socket with a timeout with EINTR.
             let message = match socket.read() {
                 Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
                     continue;
@@ -496,7 +489,6 @@ async fn stop_ends_live_sessions_within_four_seconds() {
         let prepared = registry::prepare(&env, new, &Kinds::new(adapters::ALL)).unwrap();
         registry::insert(&mut conn, &prepared).unwrap()
     };
-    // A CLI that does not end when asked: it is killed after 3 seconds.
     let script = dir.path().join("script.json");
     let log = dir.path().join("script.log");
     fs::write(
@@ -553,8 +545,6 @@ async fn stop_ends_live_sessions_within_four_seconds() {
     assert_eq!(code, 1001);
 }
 
-/// `serve` drops its runtime as soon as `run_until` returns: the event sockets must have
-/// been closed by then, even when no session runs to keep the stop busy.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn stop_closes_event_sockets_before_returning() {

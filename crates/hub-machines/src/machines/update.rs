@@ -1,21 +1,3 @@
-//! Updating a remote machine's hub (PRD-35, DESIGN-35 I3). The remote core updates itself: this
-//! core asks it to through the machine's forward (`POST /api/hub/update` with the remote token)
-//! and then asks how it stands every [`POLL_EVERY`] until the update has ended (ADR-35-2).
-//!
-//! The update stops the remote core and starts the new one, so for a while nothing answers
-//! through the forward, and the new core may have a new token. None of that takes the machine
-//! offline: those requests are only tried again. As at any other time, only the forward ending
-//! (or `disconnect`) does; the update is then followed no more and gets no result here
-//! (decision 19) until the machine is connected again: the remote core is then asked how it
-//! stands. A `POST` that gets no answer is no result either: the remote may have started all
-//! the same, the 202 lost with the connection ([`NO_ANSWER_FOR`]). There is no time limit
-//! either. When the remote core stays silent for
-//! [`QUIET_FOR`], its result file is read over SSH as well: a remote whose new and old version
-//! both fail to start leaves its result only there.
-//!
-//! Once the update has ended, the steps through the forward run again (the version, the token and
-//! the API may have changed), then `machine.state` goes out, then `machine.update`.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,33 +12,23 @@ use super::{
 use crate::hub::UPDATE_PATH;
 use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
 
-/// How often the remote is asked how its update stands.
 pub const POLL_EVERY: Duration = Duration::from_secs(2);
-/// How long the remote core may give no answer before its result file is read as well.
 pub const QUIET_FOR: Duration = Duration::from_secs(30);
-/// How often the result file is read while the remote core gives no answer.
 pub const READ_FILE_EVERY: Duration = Duration::from_secs(10);
-/// How long the update is asked after its `POST` got no answer before it counts as not asked
-/// for. Longer than a lost connection takes to end the forward (the ssh keepalives give up
-/// after about 12 s), so a machine lost meanwhile goes offline without a result.
+/// Longer than a lost connection takes to end the forward: the ssh keepalives give up after
+/// about 12 s.
 pub const NO_ANSWER_FOR: Duration = Duration::from_secs(20);
-/// One `POST` or `GET` of `/api/hub/update`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The result when the update could not be asked for, or the machine was lost before it
-/// started.
 pub const LOST: &str = "Lost the connection to this machine.";
 
-/// Why [`Machines::update`] did not start an update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateRefused {
     NotFound,
-    /// Offline or connecting.
     Offline,
     Running,
 }
 
-/// `data` of `machine.update`: the machine's id, then the result's fields.
 pub(crate) fn update_data(id: &str, result: &UpdateResult) -> Value {
     let mut data = Map::new();
     data.insert("id".to_string(), Value::String(id.to_string()));
@@ -66,7 +38,6 @@ pub(crate) fn update_data(id: &str, result: &UpdateResult) -> Value {
     Value::Object(data)
 }
 
-/// The remote's sign-in turned the token away: its core restarted with a new one.
 fn token_refused(status: u16, body: &[u8]) -> bool {
     status == 401
         || (status == 403
@@ -74,13 +45,11 @@ fn token_refused(status: u16, body: &[u8]) -> bool {
                 .is_ok_and(|v| v["error"]["code"] == "NO_PASSWORD"))
 }
 
-/// `error.message` of an error body.
 fn error_message(body: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
     value["error"]["message"].as_str().map(str::to_string)
 }
 
-/// How the update is reached now; read again for every request, as the token may change.
 pub(super) struct Reach {
     pub row: MachineRow,
     pub generation: u64,
@@ -108,18 +77,12 @@ impl Reach {
     }
 }
 
-/// How following an update ended.
 enum Ended {
-    /// The remote core said: the steps through the forward run again before it goes out.
     Answered(UpdateResult),
-    /// Not started, or vanished: it goes out as it is.
     Plain(UpdateResult),
-    /// Read from the result file while the remote core gives no answer: the machine goes
-    /// offline (`start_failed`) before it goes out.
     FromFile(UpdateResult),
 }
 
-/// What the steps through the forward read again; `None` keeps what the machine has.
 pub(super) struct Reread {
     pub token: Option<String>,
     pub warnings: Option<Vec<Value>>,
@@ -130,12 +93,10 @@ pub(super) struct Reread {
 }
 
 impl Inner {
-    /// Called with the table locked, as [`Inner::emit`] is.
     fn emit_update(&self, id: &str, result: &UpdateResult) {
         (self.publish)("machine.update", update_data(id, result));
     }
 
-    /// Whether the update begun under the connection `generation` is still followed.
     fn following(&self, id: &str, generation: u64) -> bool {
         self.table().entries.get(id).is_some_and(|e| {
             e.generation == generation && e.update.as_ref() == Some(&UpdateResult::Running)
@@ -151,7 +112,6 @@ impl Inner {
         Reach::of(entry)
     }
 
-    /// How a connected machine whose hub does not update is reached now.
     pub(super) fn connected_reach(&self, id: &str) -> Option<Reach> {
         let table = self.table();
         let entry = table.entries.get(id)?;
@@ -161,8 +121,6 @@ impl Inner {
         Reach::of(entry)
     }
 
-    /// Whether the connection `generation` is still the machine's, its hub does not update, and
-    /// reread `ticket` is the machine's last.
     pub(super) fn latest_reread(&self, id: &str, generation: u64, ticket: u64) -> bool {
         self.table()
             .entries
@@ -170,7 +128,6 @@ impl Inner {
             .is_some_and(|e| Self::not_updating_entry(e, generation) && e.rereads == ticket)
     }
 
-    /// Whether the connection `generation` is still the machine's, and its hub does not update.
     pub(super) fn not_updating_entry(entry: &Entry, generation: u64) -> bool {
         entry.generation == generation
             && entry.state == MachineState::Connected
@@ -180,8 +137,6 @@ impl Inner {
 }
 
 impl Machines {
-    /// Starts updating the remote hub of a connected machine, compatible or not, and follows it
-    /// in the background: `machine.update` says `running` now and the result later.
     pub fn update(&self, id: &MachineId) -> Result<(), UpdateRefused> {
         let generation = {
             let mut table = self.inner.table();
@@ -202,8 +157,6 @@ impl Machines {
         Ok(())
     }
 
-    /// How the machine's last update stands: `Running`, its result, or `None` (no update since
-    /// it was added or this core started, or the connection was lost while it ran).
     pub fn update_of(&self, id: &MachineId) -> Option<UpdateResult> {
         self.inner
             .table()
@@ -229,11 +182,6 @@ impl Machines {
         self.end_update(id, generation, ended).await;
     }
 
-    /// The machine connected again after losing a running update ([`Entry::update_lost`]):
-    /// the remote core says how its update stands, in the background. One still running is
-    /// followed again; one that ended gets its result; when the remote core knows of none
-    /// (started since, or never reached), the machine stays without one. The result file is
-    /// not read: the core that took the result over deleted it.
     pub(super) fn pick_up_lost_update(&self, id: &MachineId) {
         let generation = {
             let mut table = self.inner.table();
@@ -291,7 +239,6 @@ impl Machines {
             let Some(entry) = table.entries.get_mut(id) else {
                 return;
             };
-            // An update begun meanwhile has a result of its own.
             if !Inner::not_updating_entry(entry, generation) || entry.update.is_some() {
                 return;
             }
@@ -325,8 +272,6 @@ impl Machines {
         }
     }
 
-    /// `POST /api/hub/update`: `Ok` once the remote said it started; `Err` the result when it
-    /// did not; `None` when the update is followed no more.
     async fn start_update(
         &self,
         id: &MachineId,
@@ -363,9 +308,6 @@ impl Machines {
                     }
                     format!("answered {status}, and its token could not be read again")
                 }
-                // A hub older than `/api/hub/update` answers 404 and lands here too, on purpose:
-                // remote machines came in the same release as this route, and adding a machine
-                // installs a hub that has it, so no machine is told apart as too old.
                 Ok((status, _)) => format!("answered {status}"),
                 Err(e) => match self.after_no_answer(id, generation).await? {
                     true => return Some(Ok(())),
@@ -380,11 +322,6 @@ impl Machines {
         }
     }
 
-    /// The `POST` got no answer: the remote may have started the update all the same, its answer
-    /// lost with the connection. Asks how the update stands every [`POLL_EVERY`] for up to
-    /// [`NO_ANSWER_FOR`]: `Some(true)` once the remote says it runs; `None` when the machine was
-    /// lost meanwhile (no result, decision 19); `Some(false)` when it stays connected and the
-    /// remote does not say so (the update was not asked for).
     async fn after_no_answer(&self, id: &MachineId, generation: u64) -> Option<bool> {
         let until = Instant::now() + NO_ANSWER_FOR;
         while Instant::now() < until {
@@ -419,7 +356,6 @@ impl Machines {
         Some(false)
     }
 
-    /// Asks how the update stands until it has ended; `None` when it is followed no more.
     async fn poll_update(&self, id: &MachineId, generation: u64) -> Option<Ended> {
         let mut read_file_at = Instant::now() + QUIET_FOR;
         loop {
@@ -439,13 +375,10 @@ impl Machines {
             if !self.inner.following(id, generation) {
                 return None;
             }
-            // A 502 is the remote core going away mid-request, not an answer.
             let answered = match answer {
                 Ok((200, body)) => match serde_json::from_slice::<Option<UpdateResult>>(&body) {
                     Ok(Some(UpdateResult::Running)) | Err(_) => true,
                     Ok(Some(result)) => return Some(Ended::Answered(result)),
-                    // The core that answers took over from the one before it and found no
-                    // result: the update vanished.
                     Ok(None) => {
                         return Some(Ended::Plain(UpdateResult::failed(ENDED_WITHOUT_RESULT)));
                     }
@@ -473,9 +406,6 @@ impl Machines {
         }
     }
 
-    /// The update's result as the remote's result file holds it; `None` while it runs, without
-    /// a file, or with one that cannot be read. A `running` file is not checked against its pid:
-    /// with the remote core silent, nothing here can tell whether the update still runs.
     async fn read_result_file(&self, reach: &Reach) -> Option<UpdateResult> {
         #[cfg(feature = "test-hooks")]
         if reach.for_test {
@@ -494,8 +424,6 @@ impl Machines {
         }
     }
 
-    /// The remote core answered with the update's result: the steps through the forward run
-    /// again before it goes out. When they fail, the machine goes offline first.
     async fn after_update(&self, id: &MachineId, generation: u64, result: UpdateResult) {
         let Some(reach) = self.inner.reach(id, generation) else {
             return;
@@ -547,7 +475,6 @@ impl Machines {
         }
     }
 
-    /// The steps through the open forward again.
     pub(super) async fn reread(
         &self,
         reach: &Reach,
@@ -573,7 +500,6 @@ impl Machines {
         })
     }
 
-    /// The update has `result`, and the machine goes offline for `reason` before it goes out.
     async fn end_offline(
         &self,
         id: &MachineId,
@@ -590,7 +516,6 @@ impl Machines {
             if entry.generation != generation || entry.update != Some(UpdateResult::Running) {
                 return;
             }
-            // Set first: going offline forgets an update that still runs.
             entry.update = Some(result.clone());
         }
         self.take_offline(id, reason, held).await;

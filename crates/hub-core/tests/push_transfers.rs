@@ -1,7 +1,3 @@
-//! The pushes of the transfers (PRD-39 I13): one when a transfer ends done, partly done or
-//! failed, and one when it is stuck; none when it is cancelled. A is this machine, signed in
-//! with notifications on; B is another core in this process, A's machine `m1` (`box-m1`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -27,7 +23,6 @@ fn core() -> TestCore {
     c
 }
 
-/// A, with notifications on at the push service's `a`, and B, its machine `m1`.
 struct Two {
     a: TestCore,
     b: TestCore,
@@ -36,7 +31,6 @@ struct Two {
     browser: TestBrowser,
 }
 
-/// [`Two`], each file of A's transfers taking `delay` when given.
 fn two(delay: Option<Duration>) -> Two {
     let mut a = core();
     let b = core();
@@ -67,7 +61,6 @@ impl Two {
         r.json()["transfers"].as_array().unwrap().clone()
     }
 
-    /// `<A home>/<name>` holding `n` small files.
     fn files(&self, name: &str, n: usize) -> String {
         let dir = self.a.home().join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -77,14 +70,12 @@ impl Two {
         s(&dir)
     }
 
-    /// `<B home>/<name>`, empty.
     fn dest(&self, name: &str) -> String {
         let dest = self.b.home().join(name);
         fs::create_dir_all(&dest).unwrap();
         s(&dest)
     }
 
-    /// Plans `paths` to `dest` at B and starts it: the transfer's id.
     fn start(&self, paths: &[&str], dest: &str) -> String {
         let r = self.post(
             "/api/transfers/plan",
@@ -97,7 +88,6 @@ impl Two {
         r.json()["transfer"]["id"].as_str().unwrap().to_string()
     }
 
-    /// Transfer `id` once it ended, within `secs`.
     fn ended(&self, id: &str, secs: u64) -> Value {
         let until = Instant::now() + Duration::from_secs(secs);
         loop {
@@ -110,7 +100,6 @@ impl Two {
         }
     }
 
-    /// The next push, decrypted, checked to be transfer `id`'s.
     fn pushed(&self, id: &str) -> Value {
         let got = self.service.next();
         assert_eq!(
@@ -137,7 +126,6 @@ fn a_transfer_that_ends_is_pushed() {
         json!({"v": 1, "kind": "transfer", "event": "done", "id": id, "name": "data",
                "to": "box-m1"})
     );
-    // A top item that is gone fails; the rest goes.
     let gone = s(&t.a.home().join("gone"));
     let id = t.start(&[&src, &gone], &t.dest("again"));
     assert_eq!(t.ended(&id, 60)["state"], "partial");
@@ -158,7 +146,6 @@ fn a_transfer_cancelled_is_not_pushed() {
     let r = t.post(&format!("/api/transfers/{id}/cancel"), &json!({}));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["transfer"]["state"], "cancelled");
-    // The queue tells each end in turn: had the cancelled one been pushed, it would come first.
     let next = t.start(&[&src], &t.dest("next"));
     assert_eq!(t.ended(&next, 60)["state"], "done");
     assert_eq!(t.pushed(&next)["event"], "done");
@@ -170,7 +157,6 @@ fn a_stuck_transfer_is_pushed_with_why_it_waits() {
     let src = t.files("data", 4);
     let dest = t.dest("in");
     let id = t.start(&[&src], &dest);
-    // m1 stays listed but is not connected again: the transfer waits for it.
     t.a.restart();
     (t.cookie, t.browser) = turned_on(&t.a, &t.service, "a");
     eventually(Duration::from_secs(30), "the transfer waits", || {

@@ -28,12 +28,10 @@ fn every_m_is_one_machines_cursor() {
             cursor("m2", "01JRUNB", 0)
         ])
     );
-    // Encoded as a browser's URLSearchParams does.
     assert_eq!(
         cursors("since=3&m=m1%3A01JRUNA%3A12"),
         Some(vec![cursor("m1", "01JRUNA", 12)])
     );
-    // The last two `:` split it.
     assert_eq!(cursors("m=a:b:RUN:7"), Some(vec![cursor("a:b", "RUN", 7)]));
 }
 

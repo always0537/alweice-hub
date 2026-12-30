@@ -1,25 +1,15 @@
-//! `cargo xtask check-workflows`: what the GitHub token may do in `.github/workflows/*.yml`.
-//!
-//! - Every workflow has top-level `permissions`, and none of them is `write`.
-//! - A job may ask for `write` only where the release needs it: `contents: write` in
-//!   `release.yml`'s `publish` (in the `release` environment), `pages: write` and
-//!   `id-token: write` in `release.yml`'s `pages` (in the `github-pages` environment).
-//!   Every other `write`, and `write-all` anywhere, fails.
-
 use std::path::Path;
 
 use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::repo_root;
 
-/// `(file, job, scope, environment the job must be in)`.
 const ALLOWED_WRITES: &[(&str, &str, &str, &str)] = &[
     ("release.yml", "publish", "contents", "release"),
     ("release.yml", "pages", "pages", "github-pages"),
     ("release.yml", "pages", "id-token", "github-pages"),
 ];
 
-/// The scopes a `permissions` value gives `write` to; `*` for `write-all`.
 fn writes(permissions: &Yaml) -> Vec<String> {
     match permissions {
         Yaml::String(s) if s == "write-all" => vec!["*".to_string()],
@@ -38,7 +28,6 @@ fn environment(job: &Yaml) -> Option<&str> {
         .or_else(|| job["environment"]["name"].as_str())
 }
 
-/// The problems of one workflow; `file` is its file name.
 pub fn check(file: &str, text: &str) -> Vec<String> {
     let docs = match YamlLoader::load_from_str(text) {
         Ok(docs) => docs,
@@ -81,7 +70,6 @@ pub fn check(file: &str, text: &str) -> Vec<String> {
     problems
 }
 
-/// Checks every `*.yml` and `*.yaml` in `dir`.
 pub fn check_dir(dir: &Path) -> Result<Vec<String>, String> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("Cannot read {}: {e}", dir.display()))?

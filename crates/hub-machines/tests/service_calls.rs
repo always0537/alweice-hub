@@ -1,7 +1,3 @@
-//! What this Hub does for `call_service` of a session of its own on another machine (PRD-72), whose
-//! Hub is a fake one that asks as the test says, also what a real one would not. The calls between
-//! two real Hubs are in hub-core (`services_remote`).
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -21,7 +17,6 @@ use hub_machines::service_tools::ServiceCalls;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
-/// What a call or a decision was asked for with, and the approval of a call.
 type Made = (
     String,
     String,
@@ -30,7 +25,6 @@ type Made = (
     Option<(Value, Option<Approved>)>,
 );
 
-/// Does every call; a decision is what the tool is called.
 #[derive(Default)]
 struct FakeCalls(Mutex<Vec<Made>>);
 
@@ -90,7 +84,6 @@ impl ServiceCalls for FakeCalls {
 
 const LAUNCH: &str = "the-launch";
 
-/// The remote: what it asks for, by the id, and what it was answered.
 #[derive(Clone)]
 struct Remote {
     requests: Arc<Mutex<Vec<(String, Value)>>>,
@@ -99,7 +92,6 @@ struct Remote {
 }
 
 impl Remote {
-    /// Says there is this request, and gives it to whoever fetches it.
     fn ask(&self, session: &str, args: Value) -> String {
         let mut requests = self.requests.lock().unwrap();
         let id = format!("01JF9QZZZZZZZZZZZZZZZZZZ{:02}", requests.len());
@@ -125,7 +117,6 @@ impl Remote {
     }
 }
 
-/// A Hub whose machine `m1` is the remote, where the Hub's session `S1` runs.
 fn with_remote(calls: Arc<FakeCalls>) -> (TestCore, Remote) {
     let a = common::start();
     {
@@ -234,7 +225,6 @@ fn a_call_that_must_not_be_done() {
     let calls = Arc::new(FakeCalls::default());
     let (_a, remote) = with_remote(calls.clone());
     let from = json!({"agent": "x", "kind": "k", "project": null});
-    // The launch is of S1.
     let of_another = remote.ask("S2", json!({"tool": "t", "arguments": {}, "from": from}));
 
     let text = "This call could not be read. Update Alweice Hub on this machine.";

@@ -1,6 +1,3 @@
-//! Editing a text file (PRD-40) of another machine, through the forward. The other tests of `GET`
-//! and `PUT /api/files/edit` are in hub-files.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -15,7 +12,6 @@ use common::{Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -28,7 +24,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -62,7 +57,6 @@ fn mtime_of(path: &Path) -> i64 {
     i64::try_from(since.as_millis()).unwrap()
 }
 
-/// `home/work/<name>` with `bytes`, in a folder of its own.
 fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     let dir = c.home().join("work");
     fs::create_dir_all(&dir).unwrap();
@@ -71,7 +65,6 @@ fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// Sends `body` to `url` as the web app does, with the header line `auth`.
 fn put_at(port: u16, auth: &str, url: &str, body: &[u8]) -> Resp {
     let head = format!(
         "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
@@ -154,7 +147,6 @@ fn this_cores_token_never_saves_on_a_remote() {
     assert!(remote.seen_at(EDIT).is_empty());
 }
 
-/// Length and 32-bit FNV-1a of `text` in UTF-16 units, as the web app counts them.
 fn check(text: &str) -> Value {
     let sum = text.encode_utf16().fold(2_166_136_261u32, |h, unit| {
         (h ^ u32::from(unit)).wrapping_mul(16_777_619)
@@ -162,7 +154,6 @@ fn check(text: &str) -> Value {
     json!({"length": text.encode_utf16().count(), "sum": sum})
 }
 
-/// `text` with `changes`, all of them ASCII positions in order.
 fn with_changes(text: &str, changes: &[(usize, usize, &str)]) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut out = Vec::new();
@@ -176,8 +167,6 @@ fn with_changes(text: &str, changes: &[(usize, usize, &str)]) -> String {
     String::from_utf16(&out).unwrap()
 }
 
-/// The save the web app sends for `changes` to a UTF-8 file with LF that holds `bytes`, which
-/// read as `text`.
 fn edits(path: &Path, bytes: &[u8], text: &str, changes: &[(usize, usize, &str)]) -> Value {
     let listed: Vec<Value> = changes
         .iter()
@@ -193,7 +182,6 @@ fn edits(path: &Path, bytes: &[u8], text: &str, changes: &[(usize, usize, &str)]
     })
 }
 
-/// The answer is `200` with what is on the disk at `path`, which is `want`.
 fn assert_saved(r: &Resp, path: &Path, want: &[u8]) {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(fs::read(path).unwrap(), want);

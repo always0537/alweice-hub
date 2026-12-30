@@ -1,9 +1,3 @@
-//! The connections to remote machines against the sshd container (`hub_ssh::testing`): the core
-//! connects every machine when it starts, keeps the remote core running through its forward,
-//! and takes a machine offline when the forward ends, without trying again by itself. Needs
-//! `HUB_TEST_SSHD_IMAGE`; the tests with a remote hub ("two cores") also need a Linux
-//! `alweice-hub` for the container (`Sshd::linux_exe`), so they run on Linux only.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -37,7 +31,6 @@ fn the_core_connects_every_machine_at_once_when_it_starts() {
         };
         ended("up") && ended("down")
     });
-    // Both started before either ended.
     let first_end = events
         .iter()
         .position(|e| e["data"]["state"] != "connecting")
@@ -83,7 +76,6 @@ fn the_core_connects_every_machine_at_once_when_it_starts() {
         (MachineState::Offline, Some(Reason::Unreachable))
     );
 
-    // The route reaches the remote core.
     let Route::Up { base, host, token } = r.route("up") else {
         panic!("{:?}", r.route("up"));
     };
@@ -114,17 +106,14 @@ fn the_forward_starts_a_stopped_remote_core_and_leaves_nothing_behind() {
     r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
     let status = r.sshd.hub_status(Account::Key);
     assert_eq!(status["running"], true, "{status}");
-    // Read once the remote core ran: the stopped one reported none.
     let hub_id = status["hubId"].as_str().unwrap().to_string();
     assert_eq!(r.db_hub_id("m"), (Some(hub_id.clone()), hub_id));
     assert!(r.remote_cat());
 
-    // Disconnecting ends the remote shell that waited.
     r.disconnect("m", Reason::Disconnected);
     assert_eq!(r.view("m").reason, Some(Reason::Disconnected));
     eventually(Duration::from_secs(10), "no remote cat", || !r.remote_cat());
 
-    // So does removing.
     r.connect("m");
     assert_eq!(r.view("m").state, MachineState::Connected);
     let port = r.local_port("m");
@@ -144,7 +133,6 @@ fn a_remote_core_that_does_not_start_is_start_failed() {
     };
     let status = r.sshd.hub_status(Account::Key);
     r.sh("~/.alweice-hub/bin/alweice-hub stop");
-    // `start` does nothing; `status --json` answers as before.
     let fake = format!(
         "#!/bin/sh\nif [ \"$1\" = status ]; then echo '{}'; fi\nexit 0\n",
         serde_json::json!({"version": status["version"], "api": status["api"],
@@ -180,8 +168,6 @@ fn a_lost_connection_stays_offline_until_connected_again() {
     assert_eq!(r.route("m"), Route::Offline);
 
     r.sshd.reconnect_network();
-    // A fixed wait on purpose: this checks that nothing happens in that time, and neither ssh
-    // nor the container has a clock the test could move.
     std::thread::sleep(Duration::from_secs(20));
     assert_eq!(r.logins(), logins, "the core logged in again by itself");
     assert_eq!(r.view("m").state, MachineState::Offline);
@@ -267,8 +253,6 @@ fn refresh_token_reads_the_restarted_remote_cores_token() {
     };
     assert_eq!(token, file);
 
-    // A relay still turned away with the old token reads the file too, and takes the machine
-    // offline when it is gone.
     eventually(CONNECT_WITHIN, "m relayed again", || {
         run().is_some_and(|now| Some(now) != old_run)
     });
@@ -354,7 +338,6 @@ fn a_remote_core_stopped_while_connected_is_offline_until_connected_again() {
     });
     let seen = state_events(&r.c, |events| states_of(events, "m").contains(&"connected")).len();
 
-    // The forward stays up: its remote command only waits for its stdin.
     let stopped = Instant::now();
     r.sh("~/.alweice-hub/bin/alweice-hub stop");
     let events = state_events(&r.c, |events| events.len() > seen);
@@ -374,7 +357,6 @@ fn a_remote_core_stopped_while_connected_is_offline_until_connected_again() {
     eventually(Duration::from_secs(10), "no remote cat", || !r.remote_cat());
     assert_eq!(r.sshd.hub_status(Account::Key)["running"], false);
 
-    // Connecting starts the remote core again.
     r.connect("m");
     assert_eq!(r.view("m").state, MachineState::Connected, "{}", r.log());
     assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
@@ -400,17 +382,12 @@ fn a_hub_installed_again_by_hand_while_connected_is_read_again() {
     assert_ne!(before.remote_version.as_deref(), Some("0.0.3"));
     let mut socket = try_connect(&r.c, "since=0", &[("Authorization", &r.c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
-    // Said once the relay has the remote core's first `hello`.
     loop {
         let event = next(&mut socket);
         if event["type"] == "machine.resync" && event["data"]["id"] == "m" {
             break;
         }
     }
-    // Purged and installed again as another version (`install` takes the test build's
-    // version sidecar along): a new core, token and hub id on the same port, the forward
-    // still up. Each step bounded, its output in a file (a core it starts keeps no pipe of
-    // this session open): one that fails or hangs says what it printed.
     let step = |script: &str| {
         r.sh(&format!(
             "cd ~ && (timeout 60 {script}) >/tmp/step.log 2>&1 </dev/null \
@@ -429,7 +406,6 @@ fn a_hub_installed_again_by_hand_while_connected_is_read_again() {
     eventually(CONNECT_WITHIN, "the new version is shown", || {
         r.view("m").remote_version.as_deref() == Some("0.0.3")
     });
-    // Seen as it went: the machine stayed connected.
     let mut states = Vec::new();
     loop {
         let event = next(&mut socket);

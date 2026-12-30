@@ -2,11 +2,8 @@ use serde_json::json;
 
 use super::*;
 
-/// Its name, and its dependencies as (name, kind).
 type Crate<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
 
-/// What cargo prints for a workspace of these crates;
-/// the dependencies named `hub-*` are in the workspace, the others from a registry.
 fn metadata(crates: &[Crate]) -> String {
     let id = |name: &str| format!("path+file:///repo/crates/{name}#1.0.0");
     let packages: Vec<_> = crates
@@ -41,7 +38,6 @@ fn edges_outside_the_table_fail() {
         ("hub-machines", &[("hub-base", None)]),
         ("hub-files", &[("hub-base", None), ("hub-machines", None)]),
         ("hub-folders", &[("hub-files", Some("build"))]),
-        // Allowed for a dev-dependency only.
         ("hub-plugins", &[("hub-agents", None)]),
         ("hub-agents", &[]),
     ]);
@@ -65,7 +61,6 @@ fn allowed_dev_edges_pass() {
             &[
                 ("hub-base", None),
                 ("hub-agents", Some("dev")),
-                // Again, to turn its `testing` feature on.
                 ("hub-base", Some("dev")),
             ],
         ),
@@ -88,7 +83,6 @@ fn dev_edges_outside_the_table_fail() {
 
 #[test]
 fn missing_crates_are_skipped() {
-    // Only two of the table's crates exist.
     let found = problems(&[("hub-base", &[]), ("hub-core", &[("hub-base", None)])]);
     assert_eq!(found, NONE);
 }
@@ -105,7 +99,6 @@ fn lower_crates_are_not_checked() {
                 ("tokio", None),
             ],
         ),
-        // Not in the table itself, so it may use any crate.
         ("hub-cli", &[("hub-core", None)]),
         ("hub-core", &[]),
         ("hub-client", &[]),

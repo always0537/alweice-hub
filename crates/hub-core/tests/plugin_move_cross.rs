@@ -1,6 +1,3 @@
-//! Moving plugins to the Hub (PRD-55) on another machine, and the backups once an agent was removed.
-//! The other tests of the moves are in hub-plugins.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -18,7 +15,6 @@ use common::{TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker};
 use serde_json::{Value, json};
 
-/// A marketplace called `name` offering each of `plugins` from the folder of its name.
 fn offering(name: &str, plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
@@ -28,10 +24,8 @@ fn offering(name: &str, plugins: &[&str]) -> Value {
 fn versioned(version: &str) -> String {
     json!({ "version": version }).to_string()
 }
-/// Goes by name alone.
 const ONLY: &str = "agy";
 
-/// One agent of a kind, with `jira` 1 of the user's own, which the store has as version 2.
 struct Hub {
     c: TestCore,
     cookie: String,
@@ -74,7 +68,6 @@ impl Hub {
         }
     }
 
-    /// Writes down that the user's own is to be moved.
     fn put_row(&self, on: bool, had_ours: bool) {
         let from = if self.kind == ONLY { "" } else { "qa" };
         let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
@@ -83,7 +76,6 @@ impl Hub {
         db.execute(sql, (&self.id, on, from, had_ours)).unwrap();
     }
 
-    /// `is_on own had_ours` of what is left to do.
     fn row(&self) -> Option<String> {
         let sql = "SELECT group_concat(is_on || ' ' || own || ' ' || had_ours) FROM plugin_pending";
         self.c.db().query_row(sql, [], |r| r.get(0)).unwrap()
@@ -94,7 +86,6 @@ impl Hub {
         self.cookie = sign_in(&self.c);
     }
 
-    /// Starts the core again and waits for what it goes on with, which it tries once.
     fn go_on(&mut self) {
         self.restart();
         wait_until("the start to go on", || {
@@ -103,7 +94,6 @@ impl Hub {
         });
     }
 
-    /// The versions in the agent, each with whether it is on, the user's own first.
     fn has(&self) -> Vec<(bool, String, bool)> {
         let mut plugins = self.fake.plugins(self.kind);
         plugins.retain(|p| p.name == "jira");
@@ -121,7 +111,6 @@ impl Hub {
         plugins_dir(&self.c, "backup").join(&self.id).join("jira")
     }
 
-    /// `backed_up` files are in the backup, and nothing unfinished is beside it.
     fn assert_backup(&self, backed_up: Option<&Files>) {
         let names = names_in(self.backup().parent().unwrap());
         match backed_up {
@@ -150,7 +139,6 @@ fn a_restart_keeps_the_backups() {
     let left = hub.backup().with_file_name(".tmp-01A");
     let mut files = some_files();
     files.insert("mine.txt".into(), "changed".into());
-    // The agent it was of is not in the Hub any more.
     let r = with_token(&hub.c, "DELETE", &format!("/api/agents/{}", hub.id), None);
     assert_eq!(r.status, 204, "{}", r.body);
     hub.put_backup(&files);
@@ -172,7 +160,6 @@ fn a_restart_keeps_the_backups() {
 
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
-/// Agents `A` to `C`, of [`KINDS`], and a marketplace `qa` that offers `jira` 3.
 struct Three {
     c: TestCore,
     cookie: String,
@@ -182,7 +169,6 @@ struct Three {
 }
 
 impl Three {
-    /// Each kind of `with_own` has `jira` 1 of the user's own, and whether that is on.
     fn new(with_own: &[(&str, bool)]) -> Three {
         Three::with(with_own, &[], |_| {})
     }
@@ -215,7 +201,6 @@ impl Three {
         }
     }
 
-    /// `ours 3.0.0 true` for each copy of `jira` in `kind`.
     fn has(&self, kind: &str) -> Vec<String> {
         let mut plugins = self.fake.plugins(kind);
         plugins.retain(|p| p.name == "jira");
@@ -231,7 +216,6 @@ impl Three {
         self.c.db().query_row(&sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// Neither the store nor an agent has the Hub's, and nothing is left to do.
     fn assert_untouched(&self) {
         assert_eq!(names_in(&store(&self.c).join("plugins")), [""; 0]);
         for kind in KINDS {

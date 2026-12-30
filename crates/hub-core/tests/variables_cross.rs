@@ -1,6 +1,3 @@
-//! The agents' variables (PRD-68) on another machine, through the forward. The other tests of the
-//! variables are in hub-sessions.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -20,7 +17,6 @@ const PATHS: [(&str, &str); 4] = [
     ("POST", "/api/variables/remove"),
 ];
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -63,7 +59,6 @@ fn this_cores_token_never_gets_to_a_remotes_variables() {
     assert_eq!(seen[0].header("x-alweice-via"), Some("browser"));
 }
 
-/// Registers a Claude Code agent in a folder of the core's temporary home; its settings file.
 fn agent(c: &TestCore, cookie: &str) -> PathBuf {
     let dir = c.home().join("work");
     fs::create_dir(&dir).unwrap();

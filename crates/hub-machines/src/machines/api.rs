@@ -1,11 +1,3 @@
-//! `/api/machines*` (PRD-33 C5): the machine list, and managing the machines on it.
-//!
-//! Anyone signed in may read the list, the CLI's token too. Changing it (renaming, removing,
-//! connecting, host keys) takes a signed-in browser: machines are managed only in the web app,
-//! and a program holding this Hub's token must not be able to point it at other machines or
-//! trust a host key for it. The token gets `403 BROWSER_ONLY`; a locked browser, the gate's
-//! `423`.
-
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -38,8 +30,6 @@ pub const HOST_KEY_PROBE_PATH: &str = "/api/machines/{id}/host-key/probe";
 pub const HOST_KEY_PATH: &str = "/api/machines/{id}/host-key";
 pub const TRUST_BUILD_PATH: &str = "/api/machines/{id}/trust-build";
 
-/// A machine name is 1 to this many characters (Unicode scalar values), without the spaces
-/// around it.
 const NAME_MAX_CHARS: usize = 40;
 
 pub(crate) fn routes() -> Router<MachinesState> {
@@ -53,9 +43,6 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .merge(super::add::routes())
 }
 
-/// `409 UPDATE_RUNNING` while the machine's hub updates (PRD-35 decision 20): reconnecting,
-/// removing or redeploying it would act on the remote hub in the middle of that. Renaming does
-/// not touch the remote and is not held back.
 pub(super) fn updating(state: &MachinesState, id: &MachineId) -> Option<Response> {
     state
         .machines
@@ -63,8 +50,6 @@ pub(super) fn updating(state: &MachinesState, id: &MachineId) -> Option<Response
         .then(|| errors::update_running(ALREADY_UPDATING).into_response())
 }
 
-/// A machine name as given (renaming, adding), without the spaces around it, or
-/// `INVALID_NAME`.
 pub(crate) fn machine_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim();
     if (1..=NAME_MAX_CHARS).contains(&name.chars().count()) {
@@ -74,9 +59,6 @@ pub(crate) fn machine_name(raw: &str) -> Result<String, ApiError> {
     }
 }
 
-/// `GET /api/machines`: `{"machines": [...], "configHosts": [...]}`, the machines oldest first
-/// and the `Host` names of the user's ssh config (for adding one), with the versions and
-/// updates of PRD-35 (`update_api`). This machine is not on the list.
 async fn list(State(state): State<MachinesState>) -> Response {
     let machines = state.machines.list();
     let ssh = state.machines.ssh().clone();
@@ -87,7 +69,6 @@ async fn list(State(state): State<MachinesState>) -> Response {
     Json(crate::update_api::machine_list(&state, machines, config_hosts).await).into_response()
 }
 
-/// The name in a rename's body; a missing or non-string one is `INVALID_NAME` too.
 fn new_name(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     let body = object(body)?;
     let raw = body
@@ -97,8 +78,6 @@ fn new_name(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     machine_name(raw)
 }
 
-/// `PATCH /api/machines/{id}` with `{"name": "..."}`: that machine, renamed. Its connection is
-/// not touched.
 async fn rename(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -140,8 +119,6 @@ async fn rename(
     }
 }
 
-/// `DELETE /api/machines/{id}`: takes the machine off this Hub only: its connection, its row
-/// and its host key go; the remote Hub keeps running as it is.
 async fn remove(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -156,15 +133,12 @@ async fn remove(
     if let Some(resp) = updating(&state, &id) {
         return resp;
     }
-    // A connected machine says it went offline (`disconnected`) just before `machine.removed`.
     state.machines.disconnect(&id, Reason::Disconnected).await;
     match state.machines.launches().delete_machine(&id).await {
         Ok(0) => return ApiError::machine_not_found().into_response(),
         Ok(_) => {}
         Err(e) => return state.internal("remove a machine", e).into_response(),
     }
-    // The row is gone, so the machine is: a host key line left behind is only logged. Its
-    // alias is never used again, so it cannot let anything in.
     if let Err(e) = state
         .machines
         .ssh()
@@ -185,7 +159,6 @@ async fn remove(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// The password of a reconnect's body: `{}` has none; `"password"` must be a non-empty string.
 fn reconnect_password(body: Result<Bytes, BytesRejection>) -> Result<Option<Secret>, ApiError> {
     let mut body = object(body)?;
     match body.remove("password") {
@@ -197,9 +170,6 @@ fn reconnect_password(body: Result<Bytes, BytesRejection>) -> Result<Option<Secr
     }
 }
 
-/// `POST /api/machines/{id}/connect` with `{}` or `{"password": "..."}`: `202 {}`, then the
-/// machine connects in the background (see `machine.state`). With a password the hub's key is
-/// put on the machine first, so the next connections need none.
 async fn connect(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -229,8 +199,6 @@ async fn connect(
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
 
-/// What a host key check (probe) that could not be made answers; `what` names it for the log
-/// ("check the host key of machine x"). Nothing is trusted or changed.
 pub(super) fn probe_failed(state: &MachinesState, what: &str, e: SshError) -> ApiError {
     if let SshError::Io(_) = e {
         return state.internal(what, e);
@@ -245,9 +213,6 @@ pub(super) fn probe_failed(state: &MachinesState, what: &str, e: SshError) -> Ap
     }
 }
 
-/// `POST /api/machines/{id}/host-key/probe`: connects once to see the machine's host key, and
-/// keeps what it found for [`accept_host_key`]: `{"probe", "fingerprint", "keyType"}`. Neither
-/// connects the machine nor trusts the key.
 async fn check_host_key(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -274,9 +239,6 @@ async fn check_host_key(
         .into_response()
 }
 
-/// `POST /api/machines/{id}/host-key` with `{"probe": "..."}`: the host key that check found
-/// replaces the machine's (under a new alias), and the machine connects in the background.
-/// Only a probe of this machine, younger than 10 minutes, will do.
 async fn accept_host_key(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,
@@ -297,7 +259,6 @@ async fn accept_host_key(
         return errors::probe_expired().into_response();
     };
     if probed.machine.as_deref() != Some(id.as_str()) {
-        // Still good for the machine it was made for.
         state.probes.put_back(probe_id, probed);
         return errors::probe_expired().into_response();
     }
@@ -321,7 +282,6 @@ async fn accept_host_key(
         .await;
     match written {
         Ok(0) => {
-            // Removed meanwhile: its new key goes too.
             let _ = ssh.forget_host_key(&pinned.alias).await;
             return ApiError::machine_not_found().into_response();
         }
@@ -334,10 +294,6 @@ async fn accept_host_key(
     Json(json!({})).into_response()
 }
 
-/// `POST /api/machines/{id}/trust-build` with `{"build": "..."}`: the program that keeps the
-/// machine offline as `unofficial` (its `heldBuild`) is the user's choice from now on, and the
-/// machine connects in the background. Another program there is held again. `409 BUILD_CHANGED`
-/// when that is no longer the one held.
 async fn trust_build(
     State(state): State<MachinesState>,
     auth: Option<Extension<Auth>>,

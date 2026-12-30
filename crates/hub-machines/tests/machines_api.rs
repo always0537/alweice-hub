@@ -1,8 +1,3 @@
-//! `/api/machines*` (PRD-33 C5). Most tests need no machine to reach: their machines are rows
-//! whose target nobody listens on, so they go offline right after the core starts. The rest run
-//! against the sshd container (`common::machines`; needs `HUB_TEST_SSHD_IMAGE`), those with a
-//! remote hub on Linux only.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -19,7 +14,6 @@ use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-/// A core with a password and an ssh config of its own holding `ssh_config`.
 fn core(ssh_config: &str) -> TestCore {
     let mut c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -30,7 +24,6 @@ fn core(ssh_config: &str) -> TestCore {
     c
 }
 
-/// A `machines` row whose target nobody listens on. Takes effect on `restart()`.
 fn add_row(c: &TestCore, id: &str, name: &str, created_at: i64) {
     c.db()
         .execute(
@@ -101,7 +94,6 @@ fn no_machines_is_an_empty_list() {
     let cookie = sign_in(&c);
     let r = browser(&c, &cookie, "GET", "/api/machines", None);
     assert_eq!(r.status, 200, "{}", r.body);
-    // `latest`, `local` and `batch` (PRD-35) are `tests/update_api.rs`'.
     let body = r.json();
     assert_eq!(body["machines"], serde_json::json!([]));
     assert_eq!(body["configHosts"], serde_json::json!(["dev-box"]));
@@ -122,7 +114,6 @@ fn listed(c: &TestCore, id: &str) -> Option<Value> {
         .cloned()
 }
 
-/// Waits until every machine has gone offline after the start (it then has a reason).
 fn wait_offline(c: &TestCore) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -139,7 +130,6 @@ fn wait_offline(c: &TestCore) {
     }
 }
 
-/// A core with machine `m` (named `box`), offline.
 fn core_with_machine() -> TestCore {
     let mut c = core("");
     add_row(&c, "m", "box", 1);
@@ -157,7 +147,6 @@ fn db_name(c: &TestCore, id: &str) -> Option<String> {
         .unwrap()
 }
 
-/// Every event from the start of this run up to and with the first of `kind`.
 fn events_until(c: &TestCore, kind: &str) -> Vec<Value> {
     let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
@@ -224,7 +213,6 @@ fn renaming_changes_the_name_and_says_so() {
     assert_eq!(r.status, 200, "{}", r.body);
     let mut expected = before.clone();
     expected["name"] = "gpu".into();
-    // The answer is the machine without what only the list adds (PRD-35).
     let mut answered = expected.clone();
     for key in ["update", "hasUpdate", "newerThanLocal"] {
         answered.as_object_mut().unwrap().remove(key);
@@ -245,7 +233,6 @@ fn renaming_changes_the_name_and_says_so() {
     assert_eq!(renamed["machine"], "local");
     assert_eq!(renamed["session"], Value::Null);
     assert_eq!(renamed["data"], json!({"id": "m", "name": "gpu"}));
-    // Only the start's: connecting, then offline.
     let states: Vec<&Value> = of_type(&events, "machine.state")
         .into_iter()
         .map(|e| &e["data"]["state"])
@@ -289,7 +276,6 @@ fn db_rows(c: &TestCore) -> i64 {
         .unwrap()
 }
 
-/// The writes of the machine routes besides renaming, with a body each takes.
 fn other_writes(id: &str) -> [(&'static str, String, &'static str); 5] {
     [
         ("DELETE", format!("/api/machines/{id}"), "{}"),
@@ -371,7 +357,6 @@ fn removing_takes_the_machine_and_its_host_key_off_this_hub() {
     assert_eq!(removed["machine"], "local");
     assert_eq!(removed["data"], json!({"id": "m", "name": "box"}));
 
-    // Gone for good: not back after a restart, and a second removal finds nothing.
     let r = browser(&c, &cookie, "DELETE", "/api/machines/m", None);
     assert_eq!(r.code(), "MACHINE_NOT_FOUND");
     c.restart();
@@ -401,7 +386,6 @@ fn reconnecting_answers_at_once_and_tries_in_the_background() {
     let r = browser(&c, &cookie, "POST", "/api/machines/m/connect", Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({}));
-    // The start's attempt, then this one: nobody listens, so offline again.
     let mut socket = try_connect(&c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
     let mut states = Vec::new();
@@ -414,12 +398,9 @@ fn reconnecting_answers_at_once_and_tries_in_the_background() {
     assert_eq!(states, ["connecting", "offline", "connecting", "offline"]);
 }
 
-// ---- against the sshd container ----
-
 const OTHER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee kept@box";
 
-/// An event socket that gets only what comes from now on.
 fn watch(c: &TestCore) -> Socket {
     let mut socket =
         try_connect(c, "since=999999999999", &[("Authorization", &c.bearer())]).unwrap();
@@ -427,8 +408,6 @@ fn watch(c: &TestCore) -> Socket {
     socket
 }
 
-/// The `data` of the next `n` `machine.state` events of `id`; read timeouts in between are
-/// waited out up to `within`.
 fn next_states(socket: &mut Socket, id: &str, n: usize, within: Duration) -> Vec<Value> {
     let deadline = Instant::now() + within;
     let mut out = Vec::new();
@@ -457,7 +436,6 @@ fn state_of(data: &Value) -> (&str, &Value) {
     (data["state"].as_str().unwrap(), &data["reason"])
 }
 
-/// A signed-in browser of the rig's core (after its last `restart()`).
 fn rig_cookie(r: &Rig) -> String {
     r.c.set_password(common::live::PASSWORD);
     sign_in(&r.c)
@@ -470,7 +448,6 @@ fn connect_body(password: Option<&str>) -> String {
     }
 }
 
-/// `pwuser`'s `authorized_keys`: one line that is not the hub's.
 fn give_pwuser_a_key(r: &Rig) {
     let out = r.sshd.exec(
         Account::Password,
@@ -487,7 +464,6 @@ fn pwuser_keys(r: &Rig) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// The key part (type and base64) of the hub's public key.
 fn hub_public_key(r: &Rig) -> String {
     let text = std::fs::read_to_string(r.c.data_dir().join("ssh").join("id_ed25519.pub")).unwrap();
     text.split_whitespace()
@@ -496,7 +472,6 @@ fn hub_public_key(r: &Rig) -> String {
         .join(" ")
 }
 
-/// No file under the core's folder (the database, the log, the ssh files) holds `secret`.
 fn nowhere_on_disk(r: &Rig, secret: &str) {
     for file in files_under(r.c.dir.path()) {
         let bytes = std::fs::read(&file).unwrap_or_default();
@@ -551,8 +526,6 @@ fn reconnecting_connects_an_offline_machine() {
     assert_eq!(states, ["connecting", "connected"]);
 }
 
-/// A machine for `pwuser`, whose `authorized_keys` does not have the hub's key: offline,
-/// `auth_failed`. With `remote_hub` (when there is a Linux `alweice-hub`), `pwuser` has a hub.
 fn password_rig() -> Option<(Rig, bool)> {
     let mut r = rig(false)?;
     let remote_hub = Sshd::linux_exe().is_some();
@@ -588,7 +561,6 @@ fn reconnecting_with_the_password_puts_the_hubs_key_there() {
     if remote_hub {
         assert_eq!(state_of(&states[1]).0, "connected", "{}", r.log());
     } else {
-        // The key is in; only the hub this container lacks stops it.
         assert_eq!(
             state_of(&states[1]),
             ("offline", &json!("hub_missing")),
@@ -602,7 +574,6 @@ fn reconnecting_with_the_password_puts_the_hubs_key_there() {
     assert_eq!(keys.lines().count(), 2, "{keys}");
     nowhere_on_disk(&r, PASSWORD);
 
-    // From now on the hub's key logs in.
     r.c.restart();
     if remote_hub {
         r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
@@ -696,7 +667,6 @@ fn checking_the_host_key_of_a_machine_nobody_answers_for_is_unreachable() {
         "/api/machines/m/host-key/probe",
         Some("{}"),
     );
-    // No ssh on this machine is the other answer that keeps the app usable.
     assert!(
         matches!(
             (r.status, r.code().as_str()),
@@ -746,7 +716,6 @@ fn a_changed_host_key_is_checked_then_accepted() {
         None,
     );
     r.sshd.replace_host_key();
-    // The clock goes past a probe's 10 minutes; the browser must not lock meanwhile.
     r.c.base_hooks_mut().lock_idle_secs = Some(24 * 3600);
     r.c.restart();
     let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);
@@ -760,14 +729,12 @@ fn a_changed_host_key_is_checked_then_accepted() {
         assert_eq!(host_key_lines(r), before);
     };
 
-    // An expired probe.
     let old = probe(&r, &cookie, "m");
     r.c.clock.advance(10 * 60 + 1);
     let resp = accept(&r, &cookie, "m", &old);
     assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
     unchanged(&r);
 
-    // The check shows the new key and changes nothing yet.
     let checked = probe(&r, &cookie, "m");
     assert!(ulid::Ulid::from_string(checked["probe"].as_str().unwrap()).is_ok());
     assert_eq!(checked["fingerprint"], r.sshd.host_fingerprint());
@@ -780,7 +747,6 @@ fn a_changed_host_key_is_checked_then_accepted() {
     );
     unchanged(&r);
 
-    // Another machine cannot use it; it still works for its own.
     let resp = accept(&r, &cookie, "other", &checked);
     assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
     unchanged(&r);
@@ -800,7 +766,6 @@ fn a_changed_host_key_is_checked_then_accepted() {
     if remote_hub {
         assert_eq!(state_of(&states[1]).0, "connected", "{}", r.log());
     } else {
-        // The key is trusted; only the hub this container lacks stops it.
         assert_eq!(
             state_of(&states[1]),
             ("offline", &json!("hub_missing")),
@@ -808,7 +773,6 @@ fn a_changed_host_key_is_checked_then_accepted() {
             r.log()
         );
     }
-    // Used up.
     let resp = accept(&r, &cookie, "m", &checked);
     assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
 }
@@ -823,7 +787,6 @@ fn a_connected_machine_is_renamed_then_removed_without_losing_its_hub() {
     r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
     let cookie = rig_cookie(&r);
 
-    // Renaming keeps the connection: the same forward, no state event.
     let port = r.local_port("m");
     let mut socket = watch(&r.c);
     let resp = browser(
@@ -837,14 +800,12 @@ fn a_connected_machine_is_renamed_then_removed_without_losing_its_hub() {
     assert_eq!(resp.json()["state"], "connected");
     assert_eq!(resp.json()["name"], "gpu");
     assert_eq!(r.local_port("m"), port);
-    // The next event on the socket is the rename itself.
     let event = next(&mut socket);
     assert_eq!(
         (event["type"].as_str(), &event["data"]),
         (Some("machine.renamed"), &json!({"id": "m", "name": "gpu"}))
     );
 
-    // The new name lasts; the machine connects again under it.
     r.c.restart();
     r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
     assert_eq!(listed(&r.c, "m").unwrap()["name"], "gpu");

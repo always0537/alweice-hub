@@ -1,11 +1,7 @@
-//! The SQL of the `folders` table: the last known kind and branch of each working folder.
-//! Synchronous; run through `Db::call`.
-
 use rusqlite::{Connection, params};
 
 use super::{FolderKind, Known, RepoView};
 
-/// Writes what is known of the folder `cwd_key`, replacing what was there.
 pub(crate) fn save(conn: &Connection, cwd_key: &str, known: &Known) -> rusqlite::Result<()> {
     let repo = known.repo.as_ref();
     conn.execute(
@@ -28,13 +24,11 @@ pub(crate) fn save(conn: &Connection, cwd_key: &str, known: &Known) -> rusqlite:
     Ok(())
 }
 
-/// Forgets the folder `cwd_key`.
 pub(crate) fn delete(conn: &Connection, cwd_key: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM folders WHERE cwd_key = ?1", [cwd_key])?;
     Ok(())
 }
 
-/// Every folder known, by key.
 pub(crate) fn load_all(conn: &Connection) -> rusqlite::Result<Vec<(String, Known)>> {
     let mut stmt = conn.prepare(
         "SELECT cwd_key, kind, repo_key, repo_name, repo_root, subpath, branch, head
@@ -71,7 +65,6 @@ fn kind_text(kind: FolderKind) -> &'static str {
     }
 }
 
-/// A stored kind; anything else is `Unknown`.
 fn kind_of(text: &str) -> FolderKind {
     match text {
         "main" => FolderKind::Main,

@@ -1,7 +1,3 @@
-//! `/api/machines/{id}/api/*` passed on to a remote hub (DESIGN-33 I4). The remote is another
-//! core in this process (`connect_to`) or a fake one (`common::remote`); only the container
-//! test goes through real SSH.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -17,7 +13,6 @@ use hub_machines::machines::{MachineState, Reason, Route};
 use hub_ssh::testing::Account;
 use serde_json::json;
 
-/// The policy of a remote's answer that is no picture and no file.
 const OPAQUE: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
 
 fn bearer(c: &TestCore) -> (&'static str, String) {
@@ -44,7 +39,6 @@ fn a_request_reaches_the_remote_hub() {
 
     let r = get(&a, "/api/machines/m1/api/hub");
     assert_eq!(r.status, 200, "{}", r.body);
-    // Both cores run in this process, so `pid` is the same: the version tells them apart.
     assert_eq!(r.json()["version"], "9.9.9-remote");
     assert_ne!(get(&a, "/api/hub").json()["version"], "9.9.9-remote");
 }
@@ -59,7 +53,6 @@ fn this_cores_sign_in_comes_first() {
     a.set_password(common::live::PASSWORD);
     let r = a.get("/api/machines/m1/api/hub");
     assert_eq!((r.status, r.code().as_str()), (401, "UNAUTHORIZED"));
-    // A browser signed in here is let through, and its cookie does not go on.
     let cookie = common::sign_in(&a);
     let r = a.req(
         "GET",
@@ -153,8 +146,6 @@ fn a_machine_not_on_the_list_is_404() {
     assert_eq!((r.status, r.code().as_str()), (404, "MACHINE_NOT_FOUND"));
 }
 
-/// Through real SSH: the container's core answers. Linux only (it needs a Linux
-/// `alweice-hub` for the container).
 #[test]
 fn a_request_reaches_the_containers_hub_over_ssh() {
     let Some(mut r) = rig(true) else {
@@ -170,7 +161,6 @@ fn a_request_reaches_the_containers_hub_over_ssh() {
     assert_ne!(resp.json()["pid"], json!(std::process::id()));
 }
 
-/// Answers `/api/hub` with `first` the first time and `then` after; everything else `200 {}`.
 fn remote_answering(
     c: &TestCore,
     first: (u16, &'static str),
@@ -357,7 +347,6 @@ fn a_forward_nobody_listens_on_is_424() {
     connect_route(&a, "m1", route_to(free_port(), "t"));
     let r = get(&a, "/api/machines/m1/api/hub");
     assert_eq!((r.status, r.code().as_str()), (424, "MACHINE_UNREACHABLE"));
-    // Not this request's to decide: the forward's watcher does.
     assert_eq!(
         a.machines().get(&"m1".to_string()).unwrap().state,
         MachineState::Connected

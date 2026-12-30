@@ -1,35 +1,7 @@
-//! The remote machines this Hub manages over SSH (PRD-33): each one's connection state, and the
-//! steps that connect it.
+//! A remote core the user's account cannot keep alive (no linger, or bound to the login
+//! session) lives only as long as the forward.
 //!
-//! A connection is one long-running ssh forward to the remote hub's port. Its remote command
-//! starts the remote core when it is not running and then waits for its stdin, which the forward
-//! holds: a remote core the user's account cannot keep alive (no linger, or bound to the login
-//! session) lives as long as this forward, which is what the warnings say. The local end of the
-//! forward answers as soon as ssh listens, so the remote core is asked through it
-//! (`/api/auth/state`) until it answers; only then are its `hubId` (which it reports only while
-//! running), token and API read.
-//!
-//! Each connection has a second forward, the data link (PRD-39, ADR-39-1), for the file
-//! transfers: ssh does not share connections, so it is another TCP connection, and a large file
-//! does not hold up the small requests and events of the first. It opens in the same steps, just
-//! before the machine is connected, and closes with the connection; one that cannot open, or
-//! ends by itself, leaves the machine connected (a transfer opens another).
-//!
-//! A machine goes offline when its forward ends (or by `disconnect`), and when its remote core
-//! stops answering through a forward that stays up ([`Machines::check_answers`], which the
-//! relay asks once its socket cannot be opened again for a while). Nothing connects it again
-//! by itself: only the core starting (each machine once, all at once) and `connect` do. That holds
-//! while its hub updates too (`update`): the remote core is away then, but the forward is not,
-//! so requests that get no answer are only tried again.
-//!
-//! Before a machine is connected, and after its remote core restarted, the program that runs
-//! there is compared with the official release it says it is (PRD-59). Another one is not
-//! connected to until the user chooses that very program (`trust_build`). An account that can
-//! replace the hub can also make this look right: it catches a damaged or wrong program, not
-//! everyone who has the account.
-//!
-//! `machine.*` events are this core's own: they go out on the local bus with the local `seq`
-//! (envelope `machine` is `"local"`), and `data.id` names the machine.
+//! ssh does not share connections, so the data link is another TCP connection.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -71,15 +43,10 @@ use crate::self_update::{Release, UpdateResult, Updater};
 #[cfg(test)]
 mod tests;
 
-/// How long the remote core may take to answer through a new forward.
 pub const START_WAIT: Duration = Duration::from_secs(30);
-/// How often `GET /api/auth/state` is tried while the remote core starts.
 const POLL_EVERY: Duration = Duration::from_millis(500);
-/// One of those tries.
 const POLL_TIMEOUT: Duration = Duration::from_secs(2);
-/// `GET /api/hub` once the remote core answers.
 const HUB_TIMEOUT: Duration = Duration::from_secs(10);
-/// Getting the checksums of an official release, once per version.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub type MachineId = String;
@@ -92,7 +59,6 @@ pub enum MachineState {
     Offline,
 }
 
-/// Why a machine is offline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
@@ -105,11 +71,9 @@ pub enum Reason {
     StartFailed,
     SshMissing,
     Disconnected,
-    /// The program that runs there is not the official release it says it is (PRD-59).
     Unofficial,
 }
 
-/// A row of `machines`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineRow {
     pub id: String,
@@ -118,14 +82,12 @@ pub struct MachineRow {
     pub host_key_alias: String,
     pub remote_hub_id: Option<String>,
     pub dedupe_key: String,
-    /// `linux` or `windows`.
     pub os: String,
     pub created_at: i64,
-    /// The build ([`MachineView::held_build`]) the user chose to connect to.
     pub trusted_build: Option<String>,
 }
 
-/// A machine as the API shows it. Never holds the remote token.
+/// Never holds the remote token.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineView {
@@ -134,34 +96,25 @@ pub struct MachineView {
     pub target: String,
     pub os: String,
     pub state: MachineState,
-    /// Only while offline.
     pub reason: Option<Reason>,
     pub actions: Vec<String>,
     pub warnings: Vec<Value>,
-    /// As last known while not connected (`true` before the first connection).
     pub compatible: bool,
     pub remote_version: Option<String>,
     pub remote_api: Option<u32>,
-    /// What the remote core's `GET /api/hub` lists under `features`, as last known; empty before
-    /// the first connection and from a core too old to list any.
     pub features: Vec<String>,
-    /// Only while offline as `unofficial`: the SHA-256 of the program found there, or `unknown`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_build: Option<String>,
 }
 
-/// Where requests for a machine go.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Route {
-    /// `base` is the local end of the forward (`http://127.0.0.1:<port>`); `host` the `Host`
-    /// the remote core expects; `token` its bearer token.
     Up {
         base: String,
         host: String,
         token: String,
     },
     Offline,
-    /// Connected, but its API is not this core's.
     Incompatible,
 }
 
@@ -179,24 +132,23 @@ impl std::fmt::Debug for Route {
     }
 }
 
-/// Sends a message on the core's event bus (`Sessions::publish` with no session).
 pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
-/// Why the first half of the connection steps did not give a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OpenError {
-    /// `detail` is for the log.
-    Offline { reason: Reason, detail: String },
-    /// As `Offline`, at the step that looks at the program that runs there: whether it is
-    /// official is not known.
-    NotChecked { reason: Reason, detail: String },
-    /// The program that runs there is not official, nor the one the user chose.
+    Offline {
+        reason: Reason,
+        detail: String,
+    },
+    NotChecked {
+        reason: Reason,
+        detail: String,
+    },
     Unofficial {
         build: String,
         hub_id: Option<String>,
         detail: String,
     },
-    /// The machine was disconnected or removed meanwhile; the forward is closed.
     Abandoned,
 }
 
@@ -214,19 +166,12 @@ fn start_failed(detail: impl Into<String>) -> OpenError {
     }
 }
 
-/// The first half of the connection steps done: the forward is open, the remote core answers
-/// through it, and its status, token and API were read. Becomes a machine's connection with
-/// [`Machines::attach`]; dropping it ends the forward.
 pub(crate) struct Opened {
     forward: Box<dyn Forward>,
-    /// The data link (ADR-39-1); `None` when it could not be opened.
     data: Option<Box<dyn Forward>>,
     token: String,
-    /// The remote core's port.
     pub remote_port: u16,
-    /// `None` from a remote too old to report one.
     pub hub_id: Option<String>,
-    // Nothing reads these two yet: what they mean reaches the user through `warnings`.
     #[allow(dead_code)]
     pub bound_to_session: bool,
     #[allow(dead_code)]
@@ -238,7 +183,6 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    /// Ends the forward and the data link, for a caller that does not attach it.
     pub(crate) async fn close(self) {
         close_both(self.forward, self.data).await;
     }
@@ -265,11 +209,8 @@ async fn close_both(forward: Box<dyn Forward>, data: Option<Box<dyn Forward>>) {
     }
 }
 
-/// A connected machine's second forward, for file data (ADR-39-1): ended through `stop`
-/// (sent, or dropped with the [`Link`]); `watcher` owns it.
 struct DataTunnel {
     local_port: u16,
-    /// Tells this tunnel from a later one of the same connection, for the watcher.
     serial: u64,
     stop: oneshot::Sender<()>,
     watcher: JoinHandle<()>,
@@ -282,24 +223,18 @@ impl DataTunnel {
     }
 }
 
-/// A connected machine's forward, ended through `stop`; `watcher` owns it.
 struct Link {
     base: String,
     host: String,
     token: String,
-    /// The forward's local end, which `base` names.
     local_port: u16,
-    /// The remote core's port, which `host` names.
     remote_port: u16,
     stop: oneshot::Sender<()>,
     watcher: JoinHandle<()>,
-    /// `None` once it ended by itself or could not open: the next transfer opens it again,
-    /// and nothing else does.
     data: Option<DataTunnel>,
 }
 
 impl Link {
-    /// Ends the forward and the data link, and waits until they have.
     async fn end(self) {
         let _ = self.stop.send(());
         match self.data {
@@ -312,7 +247,6 @@ impl Link {
         }
     }
 
-    /// Asks the forward and the data link to end, without waiting.
     fn stop(self) {
         let _ = self.stop.send(());
         if let Some(data) = self.data {
@@ -330,20 +264,12 @@ struct Entry {
     remote_version: Option<String>,
     remote_api: Option<u32>,
     features: Vec<String>,
-    /// The connection attempt the entry belongs to: every `connect`, `disconnect` and
-    /// `attach` takes a new one, and an attempt whose number is no longer here gives up.
     generation: u64,
     link: Option<Link>,
     held_build: Option<String>,
-    /// The remote hub's update (PRD-35): `Running` from `update` until its result, which then
-    /// stays until the next `update`. Losing the connection while it runs forgets it.
     update: Option<UpdateResult>,
-    /// A running update was forgotten that way: the next connection asks the remote core how
-    /// it stands ([`Machines::pick_up_lost_update`]).
     update_lost: bool,
-    /// How many rereads after a remote restart were started; only the last one counts.
     rereads: u64,
-    /// Connected by `connect_for_test`: its token comes from `set_token_for_test`.
     #[cfg(feature = "test-hooks")]
     for_test: bool,
 }
@@ -403,8 +329,6 @@ impl Entry {
         self.link.take()
     }
 
-    /// The connection an update runs through is gone: it is followed no more and has no result
-    /// here (PRD-35 decision 19).
     fn forget_running_update(&mut self) {
         if self.update == Some(UpdateResult::Running) {
             self.update = None;
@@ -413,7 +337,6 @@ impl Entry {
     }
 }
 
-/// `data` of `machine.state`: the view without what only the list shows.
 fn state_data(view: MachineView) -> Value {
     let mut data = serde_json::to_value(view).unwrap_or_default();
     if let Some(obj) = data.as_object_mut() {
@@ -431,7 +354,7 @@ fn pinned_of(row: &MachineRow) -> Result<Pinned, SshError> {
     })
 }
 
-/// The token file as read: one line, maybe with a byte order mark (PowerShell).
+/// PowerShell may put a byte order mark in front.
 fn clean_token(raw: &str) -> String {
     raw.trim().trim_start_matches('\u{feff}').trim().to_string()
 }
@@ -439,10 +362,7 @@ fn clean_token(raw: &str) -> String {
 #[derive(Default)]
 struct Table {
     entries: HashMap<MachineId, Entry>,
-    /// The last generation handed out, for every machine: a removed machine added again
-    /// never meets an old attempt's number.
     generation: u64,
-    /// The token `refresh_token` reads next for a machine of `connect_for_test`.
     #[cfg(feature = "test-hooks")]
     next_tokens: HashMap<MachineId, String>,
     data_serial: u64,
@@ -472,7 +392,6 @@ struct Inner {
     data_links: bool,
     releases: Option<Arc<dyn Updater>>,
     launches: Launches,
-    /// Per machine, fired once its attempt of [`Machines::connect_all`] is over.
     first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
 }
 
@@ -481,7 +400,6 @@ impl Inner {
         self.table.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Called with the table locked, so the events go out in the order the states changed.
     fn emit(&self, entry: &Entry) {
         (self.publish)("machine.state", state_data(entry.view()));
     }
@@ -493,7 +411,6 @@ impl Inner {
             .is_some_and(|e| e.generation == generation)
     }
 
-    /// The forward of a connected machine ended by itself.
     fn on_closed(&self, id: &str, generation: u64, e: &SshError) {
         let mut table = self.table();
         let Some(entry) = table.entries.get_mut(id) else {
@@ -505,14 +422,10 @@ impl Inner {
         let reason = rules::ended_reason(e);
         self.log
             .info(&format!("Machine {} went offline: {e}", entry.row.name));
-        // The watcher calling this owns the forward; dropping its handle does not stop it.
-        // Dropping the data link's handle does: its watcher closes it, outside this lock.
         drop(entry.go_offline(reason));
         self.emit(entry);
     }
 
-    /// The data link `serial` of a connected machine ended by itself. The machine stays as it
-    /// is: the next transfer opens another.
     fn on_data_closed(&self, id: &str, generation: u64, serial: u64, e: &SshError) {
         let mut table = self.table();
         let Some(entry) = table.entries.get_mut(id) else {
@@ -534,8 +447,6 @@ impl Inner {
     }
 }
 
-/// Makes `forward` the data link `serial` of the connection `generation` of machine `id`: a
-/// watcher owns it, and closes it once asked to (or once the handle is dropped).
 fn watch_data(
     inner: &Arc<Inner>,
     id: &MachineId,
@@ -569,13 +480,11 @@ fn watch_data(
     }
 }
 
-/// The machines and their connections. Cheap to clone; the clones share everything.
 #[derive(Clone)]
 pub struct Machines {
     inner: Arc<Inner>,
 }
 
-/// The settings [`Machines::new`] takes besides the rows.
 pub(crate) struct Setup {
     pub remote: Arc<dyn Remote>,
     pub ssh: Ssh,
@@ -584,14 +493,10 @@ pub(crate) struct Setup {
     pub log: Log,
     pub publish: Publish,
     pub start_wait: Duration,
-    /// Whether connecting opens a data link too (ADR-39-1). The unit tests that answer every
-    /// call to the remote in turn leave it out.
     pub data_links: bool,
-    /// Asked for the official release of a remote hub's version; `None` checks nothing.
     pub releases: Option<Arc<dyn Updater>>,
 }
 
-/// Every row of `machines`.
 pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
     db.call(|conn| {
         let mut stmt = conn.prepare(
@@ -644,27 +549,22 @@ impl Machines {
         }
     }
 
-    /// The SSH calls of this core, for the machine routes and adding machines.
     pub(crate) fn ssh(&self) -> &Ssh {
         &self.inner.ssh
     }
 
-    /// Sends a message on the core's event bus, as `machine.*` events go.
     pub(crate) fn publish(&self, kind: &str, data: Value) {
         (self.inner.publish)(kind, data);
     }
 
-    /// The core's HTTP client for the forwards.
     pub(crate) fn http(&self) -> &HttpClient {
         &self.inner.http
     }
 
-    /// The sessions this Hub started or took over on the machines.
     pub(crate) fn launches(&self) -> &Launches {
         &self.inner.launches
     }
 
-    /// Every machine, oldest first.
     pub fn list(&self) -> Vec<MachineView> {
         let table = self.inner.table();
         let mut entries: Vec<&Entry> = table.entries.values().collect();
@@ -672,17 +572,14 @@ impl Machines {
         entries.into_iter().map(Entry::view).collect()
     }
 
-    /// One machine as the list shows it.
     pub fn get(&self, id: &MachineId) -> Option<MachineView> {
         self.inner.table().entries.get(id).map(Entry::view)
     }
 
-    /// The row of a machine on the list, as the list holds it.
     pub(crate) fn row(&self, id: &MachineId) -> Option<MachineRow> {
         self.inner.table().entries.get(id).map(|e| e.row.clone())
     }
 
-    /// Connects every machine, all at once, each in its own task.
     pub(crate) fn connect_all(&self) {
         let ids: Vec<MachineId> = self.inner.table().entries.keys().cloned().collect();
         for id in ids {
@@ -703,8 +600,6 @@ impl Machines {
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Waits until the attempt [`Machines::connect_all`] made for the machine is over, however
-    /// it ended; at once when it made none.
     pub async fn first_try_over(&self, id: &MachineId) {
         let over = self.first_tries().get(id).cloned();
         if let Some(over) = over {
@@ -712,18 +607,12 @@ impl Machines {
         }
     }
 
-    /// Runs the connection steps. Returns at once when the machine is connecting or connected
-    /// already (it does not wait for that attempt), or not on the list.
     pub async fn connect(&self, id: &MachineId) {
         if let Some((row, generation)) = self.begin(id) {
             self.steps(id, row, generation).await;
         }
     }
 
-    /// [`Machines::connect`] after putting the hub's key on the machine for its login account
-    /// with `password` (the keys were refused). The machine is connecting meanwhile; when the
-    /// key cannot be put there, it goes offline for that reason (a wrong password is
-    /// `auth_failed`). The password goes nowhere else.
     pub(crate) async fn connect_with_password(&self, id: &MachineId, password: Secret) {
         let Some((row, generation)) = self.begin(id) else {
             return;
@@ -744,8 +633,6 @@ impl Machines {
         }
     }
 
-    /// Makes an offline machine connecting under a new generation; `None` when it is not
-    /// offline or not on the list.
     fn begin(&self, id: &MachineId) -> Option<(MachineRow, u64)> {
         let mut table = self.inner.table();
         let generation = table.next_generation();
@@ -763,8 +650,6 @@ impl Machines {
         }
     }
 
-    /// The attempt `generation` failed: the machine goes offline, unless another attempt
-    /// took over.
     fn fail(&self, id: &MachineId, generation: u64, e: OpenError) {
         let (reason, held, detail) = match e {
             OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail } => {
@@ -789,7 +674,6 @@ impl Machines {
         }
     }
 
-    /// The connection steps of the attempt `generation`, begun by [`Machines::begin`].
     async fn steps(&self, id: &MachineId, row: MachineRow, generation: u64) {
         let inner = Arc::clone(&self.inner);
         let wanted_id = id.clone();
@@ -804,12 +688,10 @@ impl Machines {
         }
     }
 
-    /// Takes the machine offline for `reason`, ending its forward (or the attempt to connect).
     pub async fn disconnect(&self, id: &MachineId, reason: Reason) {
         self.take_offline(id, reason, None).await;
     }
 
-    /// Takes the machine offline because `build` runs there, which is not official.
     pub(crate) async fn hold(&self, id: &MachineId, build: String) {
         self.take_offline(id, Reason::Unofficial, Some(build)).await;
     }
@@ -837,12 +719,7 @@ impl Machines {
         }
     }
 
-    /// Asks the remote core of a connected machine whether it still answers through the forward
-    /// (`GET /api/auth/state`, any answer will do). When it does not, the machine goes offline
-    /// (`disconnected`) and the forward ends: a remote core stopped on the remote leaves the
-    /// forward up, and only connecting starts it again. Returns `false` when it took the
-    /// machine offline. Asks nothing while the machine's hub updates (its core is away then)
-    /// or while it is not connected.
+    /// A remote core stopped on the remote leaves the forward up.
     pub(crate) async fn check_answers(&self, id: &MachineId) -> bool {
         let found = {
             let table = self.inner.table();
@@ -895,7 +772,6 @@ impl Machines {
             link
         };
         if let Some(link) = link {
-            // Not awaited: the caller may be the relay task, which going offline ends.
             tokio::spawn(link.end());
         }
         false
@@ -924,8 +800,6 @@ impl Machines {
         }
     }
 
-    /// Reads the remote token file again (the remote core restarted with a new one); `true`
-    /// when it was read and the machine is still connected. Never changes the state.
     pub async fn refresh_token(&self, id: &MachineId) -> bool {
         let found = {
             let table = self.inner.table();
@@ -977,7 +851,6 @@ impl Machines {
         }
     }
 
-    /// Adds a machine to the list, offline; the database row is the caller's.
     pub fn insert(&self, row: MachineRow) {
         let mut table = self.inner.table();
         match table.entries.get_mut(&row.id) {
@@ -988,8 +861,6 @@ impl Machines {
         }
     }
 
-    /// Takes the machine off the list and ends its forward (in the background); the database
-    /// row is the caller's.
     pub fn remove(&self, id: &MachineId) {
         let removed = self.inner.table().entries.remove(id);
         if let Some(Entry {
@@ -1000,30 +871,24 @@ impl Machines {
         }
     }
 
-    /// Changes the name on the list; the database row is the caller's.
     pub fn rename(&self, id: &MachineId, name: &str) {
         if let Some(entry) = self.inner.table().entries.get_mut(id) {
             entry.row.name = name.to_string();
         }
     }
 
-    /// Changes the host key alias on the list (a new host key was accepted); the database row
-    /// is the caller's.
     pub(crate) fn set_host_key_alias(&self, id: &MachineId, alias: &str) {
         if let Some(entry) = self.inner.table().entries.get_mut(id) {
             entry.row.host_key_alias = alias.to_string();
         }
     }
 
-    /// Changes the build the user chose to connect to on the list; the database row is the
-    /// caller's.
     pub(crate) fn set_trusted_build(&self, id: &MachineId, build: &str) {
         if let Some(entry) = self.inner.table().entries.get_mut(id) {
             entry.row.trusted_build = Some(build.to_string());
         }
     }
 
-    /// Ends every forward and waits until they have (the core is stopping).
     pub async fn shutdown(&self) {
         let links: Vec<Link> = {
             let mut table = self.inner.table();
@@ -1047,10 +912,7 @@ impl Machines {
         }
     }
 
-    /// The first half of the connection steps, for a machine not on the list yet (adding one):
-    /// see [`Opened`].
     pub(crate) async fn open(&self, p: &Pinned, os: &str) -> Result<Opened, OpenError> {
-        // Not on the list yet: only what the steps read of a row.
         let row = MachineRow {
             id: String::new(),
             name: p.target.host.clone(),
@@ -1065,14 +927,10 @@ impl Machines {
         self.open_while(p, &row, &|| true).await
     }
 
-    /// The second half: `opened` becomes the connection of machine `id` (on the list), which
-    /// is then connected; any attempt to connect it that is under way gives up.
     pub(crate) async fn attach(&self, id: &MachineId, opened: Opened) {
         self.attach_as(id, opened, None).await;
     }
 
-    /// The steps up to a connection. `wanted` is asked after each one; once it says no, the
-    /// forward is closed and the steps give up.
     async fn open_while(
         &self,
         p: &Pinned,
@@ -1107,8 +965,6 @@ impl Machines {
                 return Err(e);
             }
         };
-        // Before the machine is connected, not after: whatever counts the logins of a
-        // connection sees this one with it, and nothing logs in later by itself.
         let data = if self.inner.data_links {
             self.open_data(p, kind, port, &row.name).await
         } else {
@@ -1133,8 +989,6 @@ impl Machines {
         })
     }
 
-    /// Opens a data link to the remote core's `port`; `None` (logged) when it cannot be: the
-    /// connection does without, and a transfer tries again.
     async fn open_data(
         &self,
         p: &Pinned,
@@ -1153,7 +1007,6 @@ impl Machines {
         }
     }
 
-    /// The steps through an open forward.
     async fn through(
         &self,
         p: &Pinned,
@@ -1186,7 +1039,6 @@ impl Machines {
             }
             tokio::time::sleep(POLL_EVERY).await;
         }
-        // Read now, not before: the remote reports its hubId only while its core runs.
         let status = remote.exec(p, &kind.status()).await.map_err(ssh_failed)?;
         still(wanted)?;
         let status = rules::parse_status(&status.stdout)
@@ -1249,8 +1101,6 @@ impl Machines {
         })
     }
 
-    /// The program that runs on the remote's `port`, and how it stands to the official release
-    /// `version`.
     async fn check_build(
         &self,
         p: &Pinned,
@@ -1304,9 +1154,6 @@ impl Machines {
         }
     }
 
-    /// Records `hub_id` as the machine's when it is another than `row`'s: the remote hub was
-    /// installed again (purged first), and it is the same machine. Returns it once recorded;
-    /// the list's row is the caller's to change.
     async fn store_hub_id(&self, row: &MachineRow, hub_id: Option<&str>) -> Option<String> {
         let hub_id = hub_id.filter(|h| row.remote_hub_id.as_deref() != Some(*h))?;
         let (stored, row_id) = (hub_id.to_string(), row.id.clone());
@@ -1322,7 +1169,6 @@ impl Machines {
             .await;
         match result {
             Ok(_) => Some(hub_id.to_string()),
-            // Most likely another machine is that same hub (dedupe_key is UNIQUE).
             Err(e) => {
                 self.inner.log.error(&format!(
                     "Couldn't record the new hub id of machine {}: {e}",
@@ -1333,12 +1179,6 @@ impl Machines {
         }
     }
 
-    /// The remote core restarted while the machine stays connected (the relay saw another
-    /// `run`): maybe another version, or the hub installed again. Reads what connecting reads
-    /// through the forward again, in the background, and says what changed with
-    /// `machine.state`. Not while its hub updates: the update reads it again when it ends.
-    /// When the steps fail the machine stays as it is; the relay finds a core that does not
-    /// answer.
     pub(crate) fn reread_after_restart(&self, id: &MachineId) {
         let machines = self.clone();
         let id = id.clone();
@@ -1346,8 +1186,6 @@ impl Machines {
     }
 
     async fn reread_remote(&self, id: &MachineId) {
-        // A core that restarts again meanwhile starts another reread, which wins: this one
-        // could otherwise put the older core's version back.
         let ticket = {
             let mut table = self.inner.table();
             let Some(entry) = table.entries.get_mut(id) else {
@@ -1420,7 +1258,6 @@ impl Machines {
         }
     }
 
-    /// The program that runs since the core restarted was not checked: says so.
     fn warn_unchecked(&self, id: &MachineId, generation: u64, ticket: u64) {
         let unchecked = json!({ "kind": "unchecked" });
         let mut table = self.inner.table();
@@ -1434,8 +1271,6 @@ impl Machines {
         }
     }
 
-    /// Makes `opened` the connection of `id`, unless the machine is gone or (with
-    /// `generation`) another attempt took over; then it is given back.
     fn install(
         &self,
         id: &MachineId,
@@ -1478,7 +1313,6 @@ impl Machines {
         let watcher = tokio::spawn(async move {
             let ended = tokio::select! {
                 e = forward.closed() => Some(e),
-                // Sent, or the link dropped: either way the forward is no longer wanted.
                 _ = stopped => None,
             };
             match ended {
@@ -1498,7 +1332,6 @@ impl Machines {
         entry.remote_version = Some(version);
         entry.remote_api = Some(api);
         entry.features = features;
-        // A running update followed the forward this one replaces.
         entry.forget_running_update();
         #[cfg(feature = "test-hooks")]
         {
@@ -1520,7 +1353,6 @@ impl Machines {
     }
 }
 
-/// What the steps through the forward read.
 struct Through {
     status: rules::RemoteStatus,
     token: String,
@@ -1538,8 +1370,6 @@ fn still(wanted: &(dyn Fn() -> bool + Send + Sync)) -> Result<(), OpenError> {
     }
 }
 
-/// `api`, `version` and `features` of `GET /api/hub`. A core older than `features` has none;
-/// anything there that is not a string is skipped.
 fn parse_hub(body: &[u8]) -> Option<(u32, String, Vec<String>)> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let api = u32::try_from(value.get("api")?.as_u64()?).ok()?;

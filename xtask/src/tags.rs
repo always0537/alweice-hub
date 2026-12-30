@@ -1,20 +1,3 @@
-//! What `crates/<crate>/tests/tags.toml` says about the test binaries of a crate, a table for
-//! each:
-//!
-//! ```toml
-//! [plugin_flows]
-//! uses = ["hub-plugins", "hub-sessions"]
-//!
-//! [serve]
-//! uses = ["hub-cli", "hub-core"]
-//! runs_the_executable = "starts the built alweice-hub"
-//!
-//! [user_path]
-//! may_be_empty = "cfg(unix): no test on Windows"
-//! ```
-//!
-//! Other keys are not looked at.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -26,18 +9,13 @@ use crate::repo_root;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tag {
-    /// The crates its tests use; `None` when it does not say.
     pub uses: Option<BTreeSet<String>>,
-    /// Its tests run the built `alweice-hub`.
     pub runs_the_executable: bool,
-    /// It may have no test.
     pub may_be_empty: bool,
 }
 
-/// By the name of the test binary.
 pub type Tags = BTreeMap<String, Tag>;
 
-/// The error names the binary and the key that cannot be read.
 pub fn parse(tags: &str) -> Result<Tags, String> {
     let tags: toml::Table = tags.parse().map_err(|e: toml::de::Error| e.to_string())?;
     tags.into_iter()
@@ -70,12 +48,10 @@ fn texts(value: &Value) -> Option<BTreeSet<String>> {
         .collect()
 }
 
-/// Where the tags of the crate `name` are, relative to the repo root.
 pub fn path(name: &str) -> String {
     format!("crates/{name}/tests/tags.toml")
 }
 
-/// The tags of the crate `name` of the repo at `root`; empty when it has no `tags.toml`.
 pub fn read(root: &Path, name: &str) -> Result<Tags, String> {
     let path = root.join(path(name));
     let tags = match std::fs::read_to_string(&path) {
@@ -86,8 +62,6 @@ pub fn read(root: &Path, name: &str) -> Result<Tags, String> {
     parse(&tags).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// A line for each test of the core and the CLI that does not say what it uses, and for each tag
-/// that names a test or a crate that does not exist: its changes would run nothing.
 fn problems(workspace: &Workspace) -> Vec<String> {
     let crates: BTreeSet<&str> = workspace.names().collect();
     let mut problems = Vec::new();
@@ -124,7 +98,6 @@ fn problems(workspace: &Workspace) -> Vec<String> {
     problems
 }
 
-/// `cargo xtask check-tags`
 pub fn run() -> bool {
     let problems = match Workspace::read(&repo_root()) {
         Ok(workspace) => problems(&workspace),

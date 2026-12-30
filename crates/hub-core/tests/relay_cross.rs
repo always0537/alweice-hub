@@ -1,6 +1,3 @@
-//! The session list of a remote machine, kept for when it is offline: it follows the sessions of the
-//! remote, another core in this process (`connect_to`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -43,7 +40,6 @@ fn the_session_list_is_kept_and_follows_the_remotes_changes() {
         || cached() == Some(sessions_of(&b)),
     );
 
-    // A change on B: the list is read again (its `seq` is B's newest).
     let start = Instant::now();
     b.sessions()
         .publish("session.added", Some("S1"), json!({"id": "S1"}));
@@ -52,7 +48,6 @@ fn the_session_list_is_kept_and_follows_the_remotes_changes() {
         "the list after session.added",
         || cached() == Some(sessions_of(&b)),
     );
-    // Read at once when the last read is more than two seconds old, else within two seconds.
     assert!(
         start.elapsed() < Duration::from_secs(3),
         "{:?}",

@@ -1,9 +1,3 @@
-//! The machine tests' rig: a core and an sshd container (`hub_ssh::testing`) to add as a
-//! machine. Needs `HUB_TEST_SSHD_IMAGE`; a rig with a remote hub also needs a Linux
-//! `alweice-hub` for the container (`Sshd::linux_exe`), so those run on Linux only.
-//!
-//! Each crate makes its own kind of core, and says with [`MachinesCore`] what the rig needs of it.
-
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,26 +12,18 @@ use tokio::runtime::Runtime;
 
 use crate::machines::{MachineRow, MachineState, MachineView, Machines, Reason, Route};
 
-/// How long a connection may take: ssh, the remote core starting, the reads through it.
 pub const CONNECT_WITHIN: Duration = Duration::from_secs(60);
-/// How long noticing a lost connection may take (the keepalives give up after about 12 s).
 pub const OFFLINE_WITHIN: Duration = Duration::from_secs(15);
 
-/// Where the rig's core sends a machine being added for the install script unless the test
-/// serves one: nothing listens there, so no test ever downloads the real one.
 pub const NO_RELEASE: &str = "http://127.0.0.1:9";
 
-/// The ssh config of the rig's core, empty at first, in [`MachinesCore::dir`].
 pub const SSH_CONFIG: &str = "ssh_config";
 
-/// A core served in-process that has the machines.
 pub trait MachinesCore {
     fn rt(&self) -> &Runtime;
     fn data_dir(&self) -> PathBuf;
     fn db(&self) -> Connection;
-    /// Those of the core as it runs now.
     fn machines(&self) -> Arc<Machines>;
-    /// The folder of the test that holds the data folder.
     fn dir(&self) -> &Path;
 }
 
@@ -46,8 +32,6 @@ pub struct Rig<C> {
     pub sshd: Sshd,
 }
 
-/// The container of a rig; `None` (said why) when the container tests cannot run here.
-/// `remote_hub`: the container gets an `alweice-hub` installed for `keyuser`.
 pub fn container(remote_hub: bool) -> Option<Sshd> {
     if remote_hub && Sshd::linux_exe().is_none() {
         eprintln!("skipped: no Linux alweice-hub for the container");
@@ -77,13 +61,10 @@ impl<C: MachinesCore> Rig<C> {
         Ssh::new(self.c.data_dir(), askpass_exe()).with_config_file(self.c.dir().join(SSH_CONFIG))
     }
 
-    /// Puts the container's host key in the hub's `known_hosts` and the client key in place as
-    /// the hub's own, then adds a `machines` row for `keyuser`. Takes effect on `restart()`.
     pub fn add_container(&self, id: &str) {
         self.add_container_as(id, Account::Key);
     }
 
-    /// [`Rig::add_container`] for account `a`.
     pub fn add_container_as(&self, id: &str, a: Account) {
         self.sshd.put_hub_key(&self.c.data_dir());
         let target = self.sshd.target(a);
@@ -127,8 +108,6 @@ impl<C: MachinesCore> Rig<C> {
             .unwrap_or_else(|| panic!("{id} is not on the list"))
     }
 
-    /// Waits until the machine is `state`; offline counts once it has a reason (a machine
-    /// that was never connected is offline without one).
     pub fn wait_state(&self, id: &str, state: MachineState, within: Duration) -> MachineView {
         let deadline = Instant::now() + within;
         loop {
@@ -165,7 +144,6 @@ impl<C: MachinesCore> Rig<C> {
         self.c.machines().route(&id.to_string())
     }
 
-    /// The local port of the machine's forward.
     pub fn local_port(&self, id: &str) -> u16 {
         match self.route(id) {
             Route::Up { base, .. } => base.rsplit(':').next().unwrap().parse().unwrap(),
@@ -173,8 +151,6 @@ impl<C: MachinesCore> Rig<C> {
         }
     }
 
-    /// Whether `keyuser` has a `cat` running: the forward's remote command waiting for its
-    /// stdin.
     pub fn remote_cat(&self) -> bool {
         self.sshd
             .exec(Account::Key, "pgrep -u keyuser -x cat")
@@ -209,7 +185,6 @@ impl<C: MachinesCore> Rig<C> {
     }
 }
 
-/// The `machine.state` events from the start of this run, read until `done` says so.
 pub fn state_events(c: &Client, mut done: impl FnMut(&[Value]) -> bool) -> Vec<Value> {
     let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
@@ -231,7 +206,6 @@ pub fn states_of<'a>(events: &'a [Value], id: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// A `machines` row for a machine of `connect_for_test`.
 pub fn test_row(id: &str) -> MachineRow {
     MachineRow {
         id: id.to_string(),
@@ -246,14 +220,12 @@ pub fn test_row(id: &str) -> MachineRow {
     }
 }
 
-/// Machine `id` of `a`, connected with `route` (`Machines::connect_for_test`).
 pub fn connect_route<C: MachinesCore>(a: &C, id: &str, route: Route) {
     let machines = a.machines();
     a.rt()
         .block_on(machines.connect_for_test(test_row(id), route));
 }
 
-/// The route to the core listening on `port` with `token`, as a forward to it would give.
 pub fn route_to(port: u16, token: &str) -> Route {
     Route::Up {
         base: format!("http://127.0.0.1:{port}"),
@@ -262,7 +234,6 @@ pub fn route_to(port: u16, token: &str) -> Route {
     }
 }
 
-/// Machine `id` of `a`, connected straight to `b` (another core in this process).
 pub fn connect_to<C: MachinesCore>(a: &C, id: &str, b: &Client) {
     connect_route(a, id, route_to(b.port, &b.token));
 }

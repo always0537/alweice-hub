@@ -1,8 +1,3 @@
-//! A core with the sessions part and the agents part, served in-process on a free port, and the
-//! helpers of `hub_base::testing`. Every kind of agent is there; there are no plugins, so a session
-//! starts without those of its project, and `/mcp` has the tools of the sessions part only.
-
-// No test file uses all of it.
 #![allow(dead_code, unused_imports)]
 
 pub mod live;
@@ -28,14 +23,12 @@ use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
-/// Named as in `tests/common` of hub-core, so a test moved from there keeps its `use` lines.
 pub mod machines {
     pub use hub_base::testing::{browser, eventually, with_token};
 }
 
 pub type TestCore = PartCore<SessionsState, Hooks>;
 
-/// What the whole core does for the sessions when an agent is removed.
 struct SessionsChanges(SessionsState);
 
 #[async_trait]
@@ -57,14 +50,12 @@ impl AgentChanges for SessionsChanges {
     fn changed(&self) {}
 }
 
-/// The key and guide of an agent that starts for `session` in `cwd`.
 pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
     let agent_mcp = &core.state().agent_mcp;
     core.rt
         .block_on(agent_mcp.prepare_launch(asker(session, cwd), None, None))
 }
 
-/// No password is set.
 pub fn start() -> TestCore {
     let migrations = [
         hub_sessions::testing::migrations(),
@@ -104,7 +95,6 @@ pub fn start() -> TestCore {
     )
 }
 
-/// `/api/events?since=0` with the CLI's token, its `hello` read.
 pub fn connect(c: &TestCore) -> Socket {
     let url = format!("ws://127.0.0.1:{}/api/events?since=0", c.port);
     let mut request = url.into_client_request().unwrap();
@@ -120,7 +110,6 @@ pub fn connect(c: &TestCore) -> Socket {
     socket
 }
 
-/// The messages up to and including the first for which `pick` holds.
 pub fn until(socket: &mut Socket, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
     let mut seen = Vec::new();
     loop {

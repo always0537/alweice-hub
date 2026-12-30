@@ -1,6 +1,3 @@
-//! What was done lately for a request with an id: the same one again, because its answer was lost,
-//! gets the answer it got and is not done twice. Kept in memory only.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
@@ -16,7 +13,6 @@ pub struct Once<K, V>(Mutex<HashMap<K, Seen<V>>>);
 
 struct Seen<V> {
     at: Instant,
-    /// `None` while it is still being done.
     result: watch::Receiver<Option<V>>,
 }
 
@@ -27,8 +23,6 @@ impl<K, V> Default for Once<K, V> {
 }
 
 impl<K: Eq + Hash, V: Clone + Send + Sync + 'static> Once<K, V> {
-    /// What became of `key`: `run` is called only when it was not seen before. It runs in its own
-    /// task, so a request that is cut off leaves its result to the next one. `None`: it panicked.
     pub async fn once<F>(&self, key: K, run: impl FnOnce() -> F) -> Option<V>
     where
         F: Future<Output = V> + Send + 'static,

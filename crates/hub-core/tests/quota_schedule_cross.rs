@@ -1,7 +1,3 @@
-//! When the quota service reads an agent's quota (DESIGN-17 C3): a browser connecting, the
-//! start, an agent's first session, a turn of a kind whose turns bring no quota. Nothing here
-//! reads a real quota: every read goes through the quota script (`TestCore::quota_script`).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -19,14 +15,12 @@ use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite;
 
-/// Makes `~/<folder>` a signed-in Claude Code folder.
 fn claude_folder(c: &TestCore, folder: &str) {
     let dir = c.home().join(folder);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(".credentials.json"), "").unwrap();
 }
 
-/// The Antigravity sign-in file.
 fn agy_token(c: &TestCore) -> PathBuf {
     c.home()
         .join(".gemini")
@@ -34,7 +28,6 @@ fn agy_token(c: &TestCore) -> PathBuf {
         .join("antigravity-oauth-token")
 }
 
-/// A signed-in Antigravity agent (a fake `agy` and its sign-in file). Returns its id.
 fn add_agy(c: &TestCore) -> String {
     write_fake_cli(&c.bin(), "agy", "1.0").unwrap();
     let token = agy_token(c);
@@ -52,7 +45,6 @@ fn prompt(c: &TestCore, session: &Value, text: &str) {
     assert_eq!(r.status, 202, "{}", r.body);
 }
 
-/// Removes the fake CLI `name` from the core's PATH.
 fn remove_cli(c: &TestCore, name: &str) {
     for file in fs::read_dir(c.bin()).unwrap() {
         let path = file.unwrap().path();
@@ -62,7 +54,6 @@ fn remove_cli(c: &TestCore, name: &str) {
     }
 }
 
-/// Reads on until `n` `session.turn_ended` have come.
 fn turns_ended(socket: &mut Socket, n: usize) {
     for _ in 0..n {
         until(socket, |e| e["type"] == "session.turn_ended");
@@ -76,12 +67,10 @@ fn a_browser_connecting_reads_quota() {
     write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
     first_session(&c, &agent);
 
-    // No browser: nothing is read.
     std::thread::sleep(QUIET);
     assert_eq!(entry(&c, &agent).unwrap()["quota"], Value::Null);
     assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
 
-    // A browser connects: read once.
     let mut socket = browser(&c);
     let sent = until(&mut socket, |e| e["type"] == "agent.quota")
         .pop()
@@ -96,7 +85,6 @@ fn a_browser_connecting_reads_quota() {
         [format!("quota {agent} claude connect ok")]
     );
 
-    // Each time again: a reload, a reconnect.
     close(socket);
     let _socket = browser(&c);
     assert_eq!(
@@ -126,7 +114,6 @@ fn a_locked_browser_is_not_connected() {
     let connected = vec![format!("quota {agent} claude connect ok")];
     assert_eq!(wait_lines(&c, 1), connected);
 
-    // Locked: the socket closes, and the browser counts as gone.
     let r = c.req(
         "POST",
         "/api/lock",
@@ -143,12 +130,10 @@ fn a_locked_browser_is_not_connected() {
             break;
         }
     }
-    // Answers the close, so the core lets go of the socket at once.
     while socket.read().is_ok() {}
     std::thread::sleep(QUIET);
     assert_eq!(quota_lines(&c), connected);
 
-    // Unlocked, it connects again: one more read.
     let body = json!({ "password": PASSWORD }).to_string();
     let r = c.req(
         "POST",
@@ -189,7 +174,6 @@ fn starting_reads_when_browsers_are_there() {
     let socket = browser(&c);
     wait_lines(&c, 1);
 
-    // The core starts again: the browser comes back once it is up, so it is a connect.
     c.restart();
     drop(socket);
     let _socket = browser(&c);
@@ -215,12 +199,10 @@ fn a_new_agent_is_read_at_once() {
         json!({ &a: {"quota": quota(1500)}, &b: {"quota": quota(2500)} }),
     );
 
-    // A browser is there: the first session's agent is read at once.
     let socket = browser(&c);
     create(&c, &a, "hi");
     assert_eq!(wait_lines(&c, 1), [format!("quota {a} claude new ok")]);
 
-    // No browser: not read until one connects.
     close(socket);
     first_session(&c, &b);
     std::thread::sleep(QUIET);
@@ -248,10 +230,8 @@ fn agy_turns_read_quota() {
     );
     let mut socket = cli(&c);
 
-    // A Claude Code turn ends: its turns bring their quota, nothing is read.
     create(&c, &claude, "hi");
     until(&mut socket, |e| e["type"] == "session.turn_ended");
-    // An Antigravity turn ends: read, with no browser.
     create(&c, &agy, "hi");
     assert_eq!(wait_lines(&c, 1), [format!("quota {agy} agy turn ok")]);
     std::thread::sleep(QUIET);
@@ -267,7 +247,6 @@ fn quota_script_entries() {
     first_session(&c, &agent);
     let no_entry = json!({"kind": "unavailable", "message": "no quota script entry"});
 
-    // Each read is a browser connecting; the script is read again each time.
     let mut lines = 0;
     let mut read = |script: Option<&str>| {
         match script {
@@ -328,14 +307,12 @@ fn a_gone_agents_read_is_not_taken() {
     );
     let _socket = browser(&c);
 
-    // The first session: a read starts. The session goes while it runs.
     let first = create(&c, &agent, "hi");
     wait_until("the agent to be tracked", || entry(&c, &agent).is_some());
     let path = format!("/api/sessions/{}", first["id"].as_str().unwrap());
     assert_eq!(send(&c, "DELETE", &path, None).status, 204);
     wait_until("the agent to go", || entry(&c, &agent).is_none());
 
-    // A new first session: another read, done before the first.
     write_quotas(&c, json!({ &agent: {"quota": quota(2500), "delayMs": 200}}));
     write_script(
         &c,
@@ -347,7 +324,6 @@ fn a_gone_agents_read_is_not_taken() {
     create(&c, &agent, "hi");
     assert_eq!(wait_lines(&c, 1), [format!("quota {agent} claude new ok")]);
 
-    // The first read ends too, for an entry that is gone: dropped, not logged.
     std::thread::sleep(Duration::from_millis(2000));
     assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
     assert_eq!(entry(&c, &agent).unwrap()["quota"], quota(2500));
@@ -355,7 +331,6 @@ fn a_gone_agents_read_is_not_taken() {
 
 #[test]
 fn status_comes_first() {
-    // A folder of its own: the default one is not signed in, rather than missing, when gone.
     let c = quota_core(|c| claude_folder(c, ".claude-two"));
     let agent = add_agent(&c, Some("~/.claude-two"), "work");
     let folder = c.home().join(".claude-two");
@@ -370,7 +345,6 @@ fn status_comes_first() {
         (got.last().unwrap().clone(), entry(&c, &agent).unwrap())
     };
 
-    // Not signed in: the script is not used.
     let credentials = folder.join(".credentials.json");
     fs::remove_file(&credentials).unwrap();
     let (line, got) = connect();
@@ -381,7 +355,6 @@ fn status_comes_first() {
     );
     assert_eq!(got["quota"], Value::Null);
 
-    // The folder is gone.
     fs::write(&credentials, "").unwrap();
     let moved = c.home().join(".claude-moved");
     fs::rename(&folder, &moved).unwrap();
@@ -400,7 +373,6 @@ fn status_comes_first() {
     );
     assert_eq!(got["quota"], Value::Null);
 
-    // No CLI: reading Claude Code's quota does not need it.
     fs::rename(&moved, &folder).unwrap();
     remove_cli(&c, "claude");
     let (line, got) = connect();
@@ -408,7 +380,6 @@ fn status_comes_first() {
     assert_eq!(got["quota"], quota(1500));
     assert_eq!(got["error"], Value::Null);
 
-    // Reading Antigravity's does: the script is not used.
     let agy = add_agy(&c);
     write_quotas(&c, json!({ &agy: {"quota": quota(2500)} }));
     let mut socket = cli(&c);
@@ -440,7 +411,6 @@ fn agy_sign_in_hold() {
     write_quotas(&c, json!({ &agy: {"error": {"kind": "not_signed_in"}} }));
     let mut socket = cli(&c);
 
-    // Reading says it is not signed in.
     let session = create(&c, &agy, "hi");
     assert_eq!(
         wait_lines(&c, 1),
@@ -452,7 +422,6 @@ fn agy_sign_in_hold() {
     );
     turns_ended(&mut socket, 1);
 
-    // Not read again (nor logged) while the sign-in file stays the same.
     prompt(&c, &session, "two");
     turns_ended(&mut socket, 1);
     prompt(&c, &session, "three");
@@ -460,7 +429,6 @@ fn agy_sign_in_hold() {
     std::thread::sleep(QUIET);
     assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
 
-    // Signed in again: the file changed, read again.
     std::thread::sleep(Duration::from_millis(1100));
     fs::write(agy_token(&c), "another token").unwrap();
     prompt(&c, &session, "four");
@@ -480,7 +448,6 @@ fn turns_while_reading_read_once_more() {
     write_quotas(&c, json!({ &agy: {"quota": quota(2500), "delayMs": 800} }));
     let mut socket = cli(&c);
 
-    // Three turns end within the first read.
     let session = create(&c, &agy, "one");
     prompt(&c, &session, "two");
     prompt(&c, &session, "three");
@@ -497,13 +464,10 @@ fn turns_while_reading_read_once_more() {
     assert_eq!(quota_lines(&c).len(), 2, "{:?}", quota_lines(&c));
 }
 
-/// A core reading idle agents every [`IDLE`], with an agent whose quota the script gives
-/// (`answer`) and a session of it; the agent's id.
 fn idle_core(answer: impl FnOnce(&str) -> Value, script: Value) -> (TestCore, String) {
     idle_core_with(answer, script, |_| {})
 }
 
-/// [`idle_core`], with `configure` run on the core before it starts.
 fn idle_core_with(
     answer: impl FnOnce(&str) -> Value,
     script: Value,
@@ -524,11 +488,8 @@ fn every_turn_ends() -> Value {
     live(json!({}), on_prompt(json!([turn_done()])))
 }
 
-/// How long the reads take until the test has seen the `connect` line: the first idle read
-/// then ends well after that line, however late the test looks at the log.
 const FIRST_READS: Duration = Duration::from_millis(1000);
 
-/// When each idle read of `agent` the core noted started, in order.
 fn idle_starts(starts: &ReadStarts, agent: &str) -> Vec<Instant> {
     starts
         .lock()
@@ -554,14 +515,10 @@ fn idle_agents_are_read_every_interval() {
         wait_lines(&c, 1),
         [format!("quota {agent} claude connect ok")]
     );
-    // From now on every read is answered at once. Written in one step (a read never finds
-    // the script half written).
     let next = c.dir.path().join("quotas.json.next");
     fs::write(&next, json!({ &agent: answer(Duration::ZERO) }).to_string()).unwrap();
     fs::rename(&next, quota_script_path(&c)).unwrap();
 
-    // Watch for 2 seconds: the idle reads that start meanwhile, as the core noted their
-    // starts (it keeps them `IDLE` apart; their lines come when each read ends).
     let start = Instant::now();
     std::thread::sleep(Duration::from_secs(2));
     let end = Instant::now();
@@ -576,10 +533,6 @@ fn idle_agents_are_read_every_interval() {
         let apart = pair[1] - pair[0];
         assert!(apart >= Duration::from_millis(250), "{apart:?} apart");
     }
-    // Each read noted has one line, and each line a read noted. The reads of an agent run one
-    // at a time and no idle read starts once no browser looks: once the last one is over,
-    // every read but the last has its line, and `new` is what the last one added. (The lines
-    // are counted before the reads, so a read starting in between cannot add a line.)
     close(socket);
     let (mut lines, mut reads) = (0, 0);
     wait_until("the last idle read to end", || {
@@ -619,18 +572,15 @@ fn running_turns_pause_idle_reads() {
     wait_lines(&c, 1);
     let session = list(&c)[0].clone();
 
-    // A turn runs: no idle read.
     prompt(&c, &session, "slow");
     until(&mut socket, |e| {
         e["type"] == "session.state" && e["data"]["turnRunning"] == true
     });
-    // A read that started just before is let finish.
     std::thread::sleep(Duration::from_millis(100));
     let before = idle_lines(&c);
     std::thread::sleep(Duration::from_millis(1400));
     assert_eq!(idle_lines(&c), before, "{:?}", quota_lines(&c));
 
-    // It ends: idle reads again within a second.
     until(&mut socket, |e| e["type"] == "session.turn_ended");
     let ended = Instant::now();
     wait_until("an idle read", || idle_lines(&c) > before);
@@ -683,7 +633,6 @@ fn shutdown_drops_scripted_reads() {
     );
     first_session(&c, &agent);
 
-    // The read starts as the browser connects.
     let _socket = browser(&c);
     let read = Instant::now();
     std::thread::sleep(Duration::from_millis(300));
@@ -696,7 +645,6 @@ fn shutdown_drops_scripted_reads() {
         stopping.elapsed()
     );
 
-    // The read is gone: never logged.
     let after = read + Duration::from_secs(5);
     std::thread::sleep(after.saturating_duration_since(Instant::now()));
     assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));

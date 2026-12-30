@@ -1,11 +1,3 @@
-//! `cargo xtask release smoke <executable> --version <v>`: the release build's smoke test, on
-//! the runner that built it.
-//!
-//! On a new temporary data folder: `--version` prints `<v>`; `serve --port 0` prints its address
-//! and `GET /api/auth/state` answers 200; the core is then stopped and the folder removed. On
-//! Windows the executable must also carry the `consoleAllocationPolicy` manifest entry (the
-//! background core opens no console window).
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -58,7 +50,6 @@ fn hub(exe: &Path, data: &Path) -> Command {
     cmd
 }
 
-/// The first line of `--version` must name `version` as a whole word.
 pub fn version_matches(output: &str, version: &str) -> bool {
     output
         .lines()
@@ -82,7 +73,6 @@ fn check_version(exe: &Path, data: &Path, version: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `(host:port, path)` of an `http://host:port/...` address.
 pub fn host_and_path(url: &str) -> Option<(&str, &str)> {
     let rest = url.strip_prefix("http://")?;
     Some(match rest.find('/') {
@@ -125,7 +115,6 @@ fn check_serve(exe: &Path, data: &Path) -> Result<(), String> {
             }
         }
     });
-    // serve's stderr is not captured: its errors are in the log above this message.
     let first = rx
         .recv_timeout(Duration::from_secs(60))
         .map_err(|e| match e {

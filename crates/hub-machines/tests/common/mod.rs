@@ -1,8 +1,3 @@
-//! A core with the machines part only, served in-process on a free port, and the helpers of
-//! `hub_base::testing`. There are no sessions, files or agents, so a machine that is another core
-//! of these has none either.
-
-// No test file uses all of it.
 #![allow(dead_code, unused_imports)]
 
 pub mod live;
@@ -26,11 +21,9 @@ use serde_json::Value;
 
 pub struct TestCore {
     core: PartCore<MachinesState, Hooks>,
-    /// `Deps::updater`; the same one serves again on `restart()`.
     pub updater: Arc<FakeUpdater>,
 }
 
-/// No password is set.
 pub fn start() -> TestCore {
     let updater: Arc<FakeUpdater> = Arc::default();
     let given = updater.clone();
@@ -52,7 +45,6 @@ pub fn start() -> TestCore {
                 Ok(Part {
                     router: part.router,
                     state: part.state,
-                    // The whole core ends the links before the part's own stop.
                     stop: Box::new(move || {
                         Box::pin(async move {
                             state.shutdown_links().await;
@@ -71,27 +63,22 @@ impl TestCore {
         self.state().relay()
     }
 
-    /// The remote machines of the running core.
     pub fn machines(&self) -> Arc<Machines> {
         self.state().machines.clone()
     }
 
-    /// The bus of the running core, to publish events on.
     pub fn bus(&self) -> Arc<Bus> {
         self.state().bus.clone()
     }
 
-    /// How many event sockets another Hub relays this core through now (`relay=1`).
     pub fn relays(&self) -> usize {
         self.state().relays()
     }
 
-    /// How many browsers count for the quota service now.
     pub fn browsers(&self) -> usize {
         self.state().browsers()
     }
 
-    /// `DataLinks::request_for_test`.
     pub fn data_request(
         &self,
         id: &str,
@@ -104,7 +91,6 @@ impl TestCore {
             .block_on(links.request_for_test(id, method, path, body))
     }
 
-    /// `DataLinks::stream_for_test`.
     pub fn data_stream(
         &self,
         id: &str,

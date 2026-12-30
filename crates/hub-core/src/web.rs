@@ -1,13 +1,3 @@
-//! The web app's files, from the `alweice-web/` folder. A path that names no file gets
-//! `index.html`, so the app's own routes survive a reload. Paths are normalized first and must
-//! stay inside the folder.
-//!
-//! Whether the web app is there is checked on every request (one `stat` of `index.html`), so
-//! files put in or removed while the core runs count from the next request. The folder's
-//! canonical path is worked out the first time `index.html` is seen and kept from then on;
-//! before that nothing is kept (a folder that did not exist at start-up has no canonical path
-//! yet, and comparing against the plain one would fail on Windows' `\\?\` prefix).
-
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -18,12 +8,11 @@ use crate::error::ApiError;
 
 pub const INDEX: &str = "index.html";
 
-/// The body of every non-API answer while the web app is missing.
 pub const NOT_INSTALLED: &str = "Web app is not installed. Run alweice-hub web install.";
 
 pub struct WebFiles {
     dir: PathBuf,
-    /// The canonical folder, once `index.html` has been seen in it.
+    /// Canonical: on Windows that has a `\\?\` prefix, so a plain path does not compare with it.
     root: OnceLock<PathBuf>,
 }
 
@@ -33,7 +22,6 @@ enum Target {
     Index,
 }
 
-/// Decodes `%XX`; `None` for a bad escape or a result that is not UTF-8.
 fn percent_decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -75,7 +63,6 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// 404 in plain text, so a browser shows the sentence as is.
 fn not_installed() -> Response {
     let mut resp = (StatusCode::NOT_FOUND, NOT_INSTALLED).into_response();
     resp.headers_mut().insert(
@@ -93,13 +80,10 @@ impl WebFiles {
         }
     }
 
-    /// The folder has an `index.html` right now; without it every non-API path is 404.
     pub fn found(&self) -> bool {
         self.dir.join(INDEX).is_file()
     }
 
-    /// The folder to serve from: canonical, worked out once `index.html` exists. `None` while
-    /// there is no `index.html`.
     fn root(&self) -> Option<PathBuf> {
         if !self.found() {
             return None;
@@ -107,12 +91,10 @@ impl WebFiles {
         if let Some(root) = self.root.get() {
             return Some(root.clone());
         }
-        // Not kept when it fails, so the next request tries again.
         let canonical = self.dir.canonicalize().ok()?;
         Some(self.root.get_or_init(|| canonical).clone())
     }
 
-    /// `None` → 404.
     fn resolve(root: &Path, uri_path: &str) -> Option<Target> {
         let decoded = percent_decode(uri_path)?;
         let mut path = root.to_path_buf();
@@ -265,7 +247,6 @@ mod tests {
         assert_eq!(content_type(Path::new("x")), "application/octet-stream");
     }
 
-    /// The installable-app manifest (PRD-25) goes out with its own type.
     #[tokio::test]
     async fn webmanifest_content_type() {
         let (dir, web) = site();

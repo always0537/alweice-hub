@@ -1,5 +1,3 @@
-//! The recording fake CLI, run for real.
-
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -10,7 +8,6 @@ use hub_platform::testing::{
     write_recording_cli_waiting,
 };
 
-/// Runs `cli` with `args`, writes `stdin` to it, closes stdin and waits.
 fn run(cli: &PathBuf, args: &[&str], stdin: &[&str], setup: impl FnOnce(&mut Command)) -> Output {
     let mut cmd = Command::new(cli);
     cmd.args(args)
@@ -29,7 +26,6 @@ fn run(cli: &PathBuf, args: &[&str], stdin: &[&str], setup: impl FnOnce(&mut Com
     child.wait_with_output().unwrap()
 }
 
-/// stdout's lines, each without its line end.
 fn lines(out: &Output) -> Vec<String> {
     String::from_utf8(out.stdout.clone())
         .unwrap()
@@ -148,7 +144,6 @@ fn recording_cli_can_start_a_grandchild_and_outlive_stdin() {
         .unwrap();
     let platform = hub_platform::native();
 
-    // The grandchild's pid is recorded once it has started.
     let started = Instant::now();
     let rec = loop {
         if let Ok(rec) = read_recording(&cli)
@@ -163,7 +158,6 @@ fn recording_cli_can_start_a_grandchild_and_outlive_stdin() {
     assert_ne!(grandchild, rec.pid);
     assert!(platform.is_alive(grandchild));
 
-    // The end of stdin does not end it.
     drop(child.stdin.take());
     std::thread::sleep(Duration::from_secs(1));
     assert!(platform.is_alive(rec.pid));
@@ -193,7 +187,6 @@ fn failing_cli_prints_its_line_and_exits() {
     }
 }
 
-/// How long a test waits for something a fake CLI does (PowerShell can take seconds to start).
 const WAIT: Duration = Duration::from_secs(30);
 
 struct Running {
@@ -279,7 +272,6 @@ fn recording_cli_prompts_without_a_line_end() {
     };
     let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
     let mut running = Running::start(&cli);
-    // It waits for stdin now, so the prompt came without a line end after it.
     until(&format!("{link}\nPaste code > "), || running.out());
     assert!(running.child.try_wait().unwrap().is_none());
     running.stdin = None;
@@ -332,8 +324,6 @@ fn recording_cli_waits_for_a_file() {
     let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
     let mut running = Running::start(&cli);
     until("before\n", || running.out());
-    // That it holds the line back shows only as nothing coming; one that did not wait would
-    // print the next line at once.
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(running.out(), "before\n");
     std::fs::write(&first, "").unwrap();
@@ -345,7 +335,6 @@ fn recording_cli_waits_for_a_file() {
     until("before\nheld one\nafter\nreply\nheld null\n", || {
         running.out()
     });
-    // Both files are there now: nothing is waited for.
     running.send("go");
     until(
         "before\nheld one\nafter\nreply\nheld null\nreply\nheld null\n",

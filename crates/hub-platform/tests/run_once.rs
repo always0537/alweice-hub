@@ -1,16 +1,12 @@
-//! `run_once` against real processes: a command, and a grandchild it starts.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hub_platform::run_once;
 use tokio::process::Command;
 
-/// Long enough for PowerShell to start on a busy machine.
 const LIMIT: Duration = Duration::from_secs(60);
 const KEEP: usize = 1000;
 
-/// A command that runs `powershell` on Windows and `sh` on Linux.
 #[cfg(windows)]
 fn shell(powershell: &str, _sh: &str) -> Command {
     let mut cmd = Command::new("powershell");
@@ -25,8 +21,6 @@ fn shell(_powershell: &str, sh: &str) -> Command {
     cmd
 }
 
-/// Prints `ready`, starts a grandchild that sleeps 60 seconds, writes its own pid and the
-/// grandchild's to `pids`, then sleeps 60 seconds.
 fn sleeper(pids: &Path) -> Command {
     let file = pids.display();
     shell(
@@ -41,7 +35,6 @@ fn sleeper(pids: &Path) -> Command {
     )
 }
 
-/// The pids `sleeper` wrote, waiting up to 60 seconds for them.
 fn read_pids(file: &Path) -> Vec<u32> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -83,7 +76,6 @@ async fn keeps_output_and_the_exit_code() {
 
 #[tokio::test]
 async fn keeps_only_the_start_of_long_output() {
-    // More than any pipe holds, so it only ends when the rest is read too.
     let cmd = shell(
         "$rest = 'x' * 600000; [Console]::Out.Write('out' + $rest); \
          [Console]::Error.Write('err' + $rest)",
@@ -115,7 +107,6 @@ async fn a_timeout_ends_the_whole_group() {
     let run = run.unwrap();
     assert!(run.timed_out);
     assert_eq!(run.code, None);
-    // The grandchild prints to the same pipe.
     assert!(run.stdout.starts_with(b"ready"), "{:?}", run.stdout);
     assert_eq!(pids.len(), 2);
     assert_gone(&pids);

@@ -1,7 +1,3 @@
-//! When the quota service reads an agent's quota (DESIGN-17 C3) with no browser connected; the
-//! tests with an event socket are in hub-core. Nothing here reads a real quota: every read goes
-//! through the quota script (`Hooks::quota_script`).
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -10,7 +6,6 @@ use common::live::*;
 use common::quota::*;
 use serde_json::json;
 
-/// PRD-58: a turn may run for long without telling how much is used, with nobody looking.
 #[test]
 fn a_working_agent_that_may_spend_extra_usage_is_read_without_a_browser() {
     let extra = |available| json!({"available": available, "spendingUntil": null});

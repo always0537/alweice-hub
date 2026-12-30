@@ -1,7 +1,3 @@
-//! The notices (PRD-25 I9). "No notice" is shown with a separator, never by waiting: after
-//! what must give none, something that gives one (another session's `Done`), and that one is
-//! the next notice.
-
 use std::time::Duration;
 
 use hub_agent_base::session::Answer;
@@ -15,11 +11,8 @@ use crate::sessions::live::tests::{
 use crate::sessions::tests::{Fixture, S1, START};
 use crate::sessions::{Attention, Notice, NoticeKind, Sessions, Subscription};
 
-/// How long a test waits for a notice before it fails (the clock is paused: it advances only
-/// when every task waits).
 const WAIT: Duration = Duration::from_secs(600);
 
-/// A script whose sessions each get a new agent id, with these prompt rules.
 fn script(rules: Value) -> Value {
     live(json!({"agentSessionId": null}), rules)
 }
@@ -28,13 +21,11 @@ fn error_end() -> Value {
     ev("turn_ended", json!({"reason": "error", "message": "boom"}))
 }
 
-/// The fixture's sessions, giving their notices to the receiver returned.
 fn open(fx: &Fixture) -> (Sessions, UnboundedReceiver<Notice>) {
     let (tx, rx) = unbounded_channel();
     (fx.open().with_notices(tx), rx)
 }
 
-/// The next notice; fails the test when none comes.
 async fn next(rx: &mut UnboundedReceiver<Notice>) -> Notice {
     tokio::time::timeout(WAIT, rx.recv())
         .await
@@ -50,7 +41,6 @@ fn notice(id: &str, kind: NoticeKind) -> Notice {
     }
 }
 
-/// The next `session.patch` of session `id` that carries `attention`: its value.
 async fn attention_patch(sub: &mut Subscription, id: &str) -> Value {
     let events = until(sub, "session.patch", |e| {
         e["session"] == id && e["data"].get("attention").is_some()
@@ -64,8 +54,6 @@ async fn attention_of(sessions: &Sessions, id: &str) -> Option<Attention> {
     views.into_iter().find(|v| v.id == id).unwrap().attention
 }
 
-/// The separator: a new session whose turn ends well (a prompt matching no other rule of the
-/// tests' scripts) gives `Done`, and it is the next notice.
 async fn separator(fx: &Fixture, sessions: &Sessions, rx: &mut UnboundedReceiver<Notice>) {
     let other = fx.create(sessions, "separator").await;
     assert_eq!(next(rx).await, notice(&other, NoticeKind::Done));
@@ -95,7 +83,6 @@ async fn done_again_unseen_is_quiet() {
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Done));
     attention_patch(&mut sub, &id).await;
 
-    // A `done` not seen yet: the next turn's patch still goes out, no notice.
     sessions.prompt(&id, "again", &[]).await.unwrap();
     assert_eq!(
         attention_patch(&mut sub, &id).await,
@@ -103,7 +90,6 @@ async fn done_again_unseen_is_quiet() {
     );
     separator(&fx, &sessions, &mut rx).await;
 
-    // Seen: the next turn tells again.
     until_kind(&mut sub, "session.updated").await;
     sessions.mark_seen(&id).await.unwrap();
     sessions.prompt(&id, "third", &[]).await.unwrap();
@@ -119,7 +105,6 @@ async fn failed_every_time() {
     let id = fx.create(&sessions, "go").await;
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Failed));
     attention_patch(&mut sub, &id).await;
-    // Not seen yet: told again.
     sessions.prompt(&id, "again", &[]).await.unwrap();
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Failed));
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
@@ -139,7 +124,6 @@ async fn done_after_failed_is_quiet() {
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Failed));
     attention_patch(&mut sub, &id).await;
 
-    // A turn that ends well keeps the `failed`: the patch goes out, no notice.
     sessions.prompt(&id, "fine", &[]).await.unwrap();
     assert_eq!(
         attention_patch(&mut sub, &id).await,
@@ -168,7 +152,6 @@ async fn a_reply_between_turns_tells_done() {
     sessions.mark_seen(&id).await.unwrap();
     attention_patch(&mut sub, &id).await;
 
-    // The interrupted turn tells nothing; the reply after it, `Done`.
     sessions.prompt(&id, "two", &[]).await.unwrap();
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Done));
     assert_eq!(
@@ -213,7 +196,6 @@ async fn an_agent_exit_tells_failed_only_with_a_reason() {
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Failed));
     until_ended(&mut sub, &id).await;
 
-    // Exited with 0: no reason, no notice.
     fx.write_script(script(on_prompt(json!([exited(Value::Null)]))));
     let quiet = fx.create(&sessions, "go").await;
     until_ended(&mut sub, &quiet).await;
@@ -233,18 +215,15 @@ async fn ending_deleting_or_removing_tells_nothing() {
     let (sessions, mut rx) = open(&fx);
     let mut sub = subscribe(&sessions).await;
 
-    // Ended by the user in the middle of a turn.
     let ended = fx.create(&sessions, "long").await;
     until_kind(&mut sub, "session.turn_started").await;
     sessions.end(&ended).await.unwrap();
     until_ended(&mut sub, &ended).await;
 
-    // Deleted while it runs.
     let deleted = fx.create(&sessions, "long").await;
     until_kind(&mut sub, "session.turn_started").await;
     sessions.delete(&deleted).await.unwrap();
 
-    // Its agent removed while it runs.
     let removed = sessions
         .create(&other.id, &fx.work_str(), "long")
         .await
@@ -277,16 +256,13 @@ async fn needs_you_on_entering_waiting() {
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "ask").await;
 
-    // The first request: waiting now.
     assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::NeedsYou));
-    // The second while the first is open: waiting already.
     until(&mut sub, "session.request", |e| {
         e["data"]["requestId"] == "g1-q2"
     })
     .await;
     separator(&fx, &sessions, &mut rx).await;
 
-    // One of the two answered: still waiting.
     let allow = Answer::Option {
         option_id: "allow".to_string(),
     };
@@ -297,7 +273,6 @@ async fn needs_you_on_entering_waiting() {
     .await;
     separator(&fx, &sessions, &mut rx).await;
 
-    // Both answered, then another request: waiting again.
     let deny = Answer::Option {
         option_id: "deny".to_string(),
     };

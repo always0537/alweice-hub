@@ -1,6 +1,3 @@
-//! `create_trash_dir` on a real file system: a link at the folder's name is refused, and what it
-//! points to is left as it was.
-
 use std::fs;
 
 use hub_platform::create_trash_dir;

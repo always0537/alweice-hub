@@ -1,36 +1,4 @@
-//! `/api/machines/{id}/api/<rest>`: a request for a remote machine's hub, passed on as is to its
-//! `/api/<rest>` through the forward (DESIGN-33 I4). This core's own sign-in gate has let it
-//! through; what goes out carries the remote token instead of anything of this core's (cookie,
-//! token, `Origin`), and what comes back carries nothing that acts on the browser beyond its
-//! content: no cookie, no redirect, no policy of the remote's ([`response_headers`]). This core
-//! puts its own policy on it ([`policy_of`]).
-//!
-//! The routes that only make sense for this core (its events, stopping it, signing in, the
-//! browser's devices) are not passed on: [`is_forwarded`].
-//!
-//! A remote machine's files (`files/*`, PRD-37), signing in to its agents' accounts (PRD-45), its
-//! plugins (`plugins*`, PRD-53), its agents' prompts (`agents/prompts`, `agents/<id>/prompt`,
-//! PRD-65) and its agents' variables (`variables`, `variables/value`, `variables/remove`, PRD-68)
-//! are a browser's only ([`is_browser_only`]): the request must come with this core's sign-in
-//! cookie, and what goes out says so with `X-Alweice-Via: browser` (ADR-37-3). Without that check,
-//! this core's token would read every connected machine's disk, the links and codes of the sign-ins
-//! there and the secrets of its agents, and change what they run and are told.
-//!
-//! A request's body is read whole so it can be sent again with a new token, except an upload
-//! (`PUT files/upload`, ADR-38-3), a save (`PUT files/edit`) and a picture for an agent
-//! (`PUT attachments`): they may be large, so they are passed on as they come, with their `Content-Length`, and sent once only ([`send_upload`]).
-//!
-//! A session is talked to only by the Hub that started it or took it over (PRD-57). The remote
-//! gives this core a launch for each it starts or takes over: it is kept here (`launches`), goes
-//! out with every request about that session, and never reaches the browser. Before it asks for a
-//! session to be started, this core sends the remote the tools of its services for it
-//! (`service_tools`, PRD-72).
-//!
-//! Every answer that is not the remote's own comes with this core's error body and never as
-//! `502` or `504` (a proxy in front of this core replaces their body) or a bare 5xx (the web app
-//! takes those for this core being unreachable). A remote that fails is `424`. The remote's
-//! sign-in answers are never given back as they are: the browser would take them for its own
-//! sign-in here ([`is_auth_error`]).
+//! An answer of this core's own is never `502` or `504`: a proxy in front replaces their body.
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
@@ -62,20 +30,15 @@ pub(crate) fn routes() -> Router<MachinesState> {
     Router::new().route(FORWARD_PATH, any(forward))
 }
 
-/// Whether the remote's `/api/<rest>` is passed on. Not what the `rules` refuse, nor a path
-/// with a `.` or `..` segment, which could name one of those once resolved.
 pub fn is_forwarded(rules: &PathRules, rest: &str) -> bool {
     !rest.split('/').any(|s| s == "." || s == "..")
         && rules.forward_of(&format!("/api/{rest}")) != Forward::Refused
 }
 
-/// Whether the remote's `/api/<rest>` is for a browser only there (`auth::allow_browser`), so
-/// for one signed in here only.
 pub fn is_browser_only(rules: &PathRules, rest: &str) -> bool {
     rules.forward_of(&format!("/api/{rest}")) == Forward::BrowserOnly
 }
 
-/// Whether a `PUT` of the remote's `/api/<rest>` is streamed ([`send_upload`]).
 fn is_streamed(rules: &PathRules, rest: &str) -> bool {
     rules.is_upload(&format!("/api/{rest}"), true)
 }
@@ -87,7 +50,6 @@ fn session_of(rest: &str) -> Option<&str> {
     }
 }
 
-/// A request whose answer may give a launch.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Launching {
     Start,
@@ -105,7 +67,6 @@ fn launching(method: &Method, rest: &str) -> Option<Launching> {
     }
 }
 
-/// Never passed on in either direction: they are about one connection, not the request.
 const HOP_BY_HOP: [HeaderName; 8] = [
     header::CONNECTION,
     HeaderName::from_static("keep-alive"),
@@ -117,7 +78,6 @@ const HOP_BY_HOP: [HeaderName; 8] = [
     header::UPGRADE,
 ];
 
-/// `headers` without the hop-by-hop ones, those `Connection` names included, and `drop`.
 fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
     let named: Vec<HeaderName> = headers
         .get_all(header::CONNECTION)
@@ -136,11 +96,6 @@ fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
     out
 }
 
-/// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
-/// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a request
-/// is a browser's), `X-Alweice-Launch` and `X-Alweice-Services` (only this core has launches, and
-/// gives its sessions their tools), with the remote's `Host` and token. The body is sent whole, so its
-/// length is the client library's to set (an upload puts its own back, [`send_upload`]).
 pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
     let mut out = without(
         incoming,
@@ -165,10 +120,9 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
     out
 }
 
-/// The headers given back: the remote's without the hop-by-hop ones, the launch, which is for this
-/// core only, and those that would act on this core's origin in the browser. A `Location` is one: a `307` makes the browser send the
-/// same request again, signed in, to any route of this core.
-/// `NEL` and its kin would have it report this core's addresses elsewhere.
+/// A `Location` must not get through: a `307` makes the browser send the same request again,
+/// signed in, to any route of this core. `NEL` and its kin would have it report this core's
+/// addresses elsewhere.
 pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     without(
         incoming,
@@ -190,13 +144,11 @@ pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     )
 }
 
-/// Everything of a remote's that this core knows no rule for: nothing in it runs or loads.
 pub const OPAQUE: HeaderValue =
     HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'");
 
-/// The policy of the remote's `/api/<rest>` when a browser asks this core, at `host`, for it: what
-/// this core puts on its own content of that kind (PRD-60). The remote's own policy counts for
-/// nothing, since a hub that was replaced could send any, and its page would run as this core's.
+/// The remote's own policy counts for nothing: a hub that was replaced could send any, and its
+/// page would run as this core's.
 pub fn policy_of(rules: &PathRules, rest: &str, host: &str) -> HeaderValue {
     rules
         .policy_of(&format!("/api/{rest}"), host)
@@ -259,7 +211,6 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         return send_upload(state, &id, first, &raw, req, extra).await;
     }
     let (parts, body) = req.into_parts();
-    // Whole, so the request can be sent again; the body limit layer bounds it.
     let limit = rules.limit_of_request(parts.uri.path());
     let body = match axum::body::to_bytes(body, limit).await {
         Ok(body) => body,
@@ -281,7 +232,6 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
             }
             _ => None,
         };
-        // Read only now: the one before may have got another.
         if let Some(session) = session
             && let Some(launch) = machines.launches().get(&id, session).await
             && let Ok(launch) = HeaderValue::from_str(&launch)
@@ -294,7 +244,6 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
             extra.insert(SERVICES_HEADER, number);
         }
         let first = if launching.is_some() {
-            // The machine may have connected again meanwhile.
             match machines.route(&id) {
                 Route::Up { base, host, token } => Target { base, host, token },
                 gone => return NotSent::Gone(gone).into_response(),
@@ -316,17 +265,14 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
     if launching.is_none() {
         return sending.await;
     }
-    // In its own task: a browser that goes away meanwhile (a phone switching apps) must not lose
-    // the launch of a session that starts all the same.
+    // Its own task: a browser that goes away drops this handler, and the launch of a session that
+    // starts all the same would be lost.
     match tokio::spawn(sending).await {
         Ok(resp) => resp,
         Err(e) => state.internal("pass on a session start", e).into_response(),
     }
 }
 
-/// `GET /api/<rest>` of machine `id`, sent by this core itself rather than passed on from a
-/// client: `rest` holds the query, already percent-encoded (`files/raw?path=%2Fa.css`). Only
-/// `extra` goes out besides the remote's `Host` and token. Answers as [`forward`] would.
 pub async fn forward_get(
     rules: &PathRules,
     machines: &Machines,
@@ -360,7 +306,6 @@ pub async fn forward_get(
         .unwrap_or_else(NotSent::into_response)
 }
 
-/// Sends a request of this core's own to machine `id`, with `body` as JSON; the answer, read whole.
 pub(crate) async fn ask_machine(
     machines: &Machines,
     id: &MachineId,
@@ -391,28 +336,18 @@ pub(crate) async fn ask_machine(
     Ok((parts.status, body))
 }
 
-/// What became of a request that got no answer to give back (see [`send_to`]).
 #[derive(Debug)]
 pub(crate) enum NotSent {
-    /// The connection could not be made: the machine's hub got nothing.
     NotConnected(String),
-    /// The connection broke off before the whole answer: the machine's hub may have done what
-    /// was asked. Also when only the far end of the forward was gone, which looks the same.
+    /// Also when only the far end of the forward was gone, which looks the same.
     Unreachable(String),
-    /// The request could not be put together.
     Invalid,
-    /// Its token was read again, and then the machine was no longer up.
     Gone(Route),
-    /// The remote's sign-in turned it away and its token could not be read again: the machine
-    /// was taken offline (`hub_missing`).
     HubMissing,
-    /// A request sent once only was turned away at the remote's sign-in, and a new token was
-    /// read: it can be sent again from the start.
     TokenRenewed,
 }
 
 impl NotSent {
-    /// The answer [`forward`] gives for it.
     fn into_response(self) -> Response {
         match self {
             NotSent::NotConnected(_) | NotSent::Unreachable(_) | NotSent::TokenRenewed => {
@@ -426,9 +361,6 @@ impl NotSent {
     }
 }
 
-/// Sends `out` to machine `id` at `first`; when the remote's sign-in turns it away, reads the
-/// machine's token again and sends it once more, to `base` when given and otherwise to the
-/// route's (the `Host` and token are always the route's).
 pub(crate) async fn send_to(
     machines: &Machines,
     id: &MachineId,
@@ -440,8 +372,6 @@ pub(crate) async fn send_to(
         Tried::Answer(resp, launch) => return Ok(kept(machines, id, resp, launch).await),
         Tried::AuthError => {}
     }
-    // The remote core restarted with a new token, or its hub is gone: the request was turned
-    // away at its sign-in gate, so sending it again is safe whatever the method.
     if !machines.refresh_token(id).await {
         return Err(hub_missing(machines, id).await);
     }
@@ -463,9 +393,6 @@ pub(crate) async fn send_to(
     }
 }
 
-/// Sends `req`, whose body cannot be sent again, to machine `id`, once. When the
-/// remote's sign-in turns it away, the machine's token is read again for the next request
-/// ([`NotSent::TokenRenewed`]), or the machine goes offline when it cannot be.
 pub(crate) async fn send_once(
     machines: &Machines,
     id: &MachineId,
@@ -478,7 +405,6 @@ pub(crate) async fn send_once(
     }
 }
 
-/// `resp`, once the launch it came with is kept.
 async fn kept(
     machines: &Machines,
     id: &MachineId,
@@ -491,35 +417,25 @@ async fn kept(
     resp
 }
 
-/// Where one try goes: `base` (`http://127.0.0.1:<port>`) with the remote's `Host` and token.
 pub(crate) struct Target {
     pub(crate) base: String,
     pub(crate) host: String,
     pub(crate) token: String,
 }
 
-/// The request as it goes out, every try the same.
 pub(crate) struct Outgoing<'a> {
     pub(crate) method: &'a Method,
-    /// With the query.
     pub(crate) path: &'a str,
     pub(crate) headers: &'a HeaderMap,
-    /// Added after [`request_headers`], replacing any of the same name.
     pub(crate) extra: HeaderMap,
     pub(crate) body: Bytes,
 }
 
 enum Tried {
-    /// To give to the client as it is, and the launch the remote gave with it, whatever its
-    /// status.
     Answer(Response, Option<HeaderValue>),
-    /// The remote's sign-in turned it away ([`is_auth_error`]).
     AuthError,
 }
 
-/// An answer of the remote's sign-in gate that must not reach the browser: the web app signs
-/// out on `401`, takes `NO_PASSWORD` for this core having no password, and shows its lock
-/// screen on `423`.
 pub(crate) fn is_auth_error(status: StatusCode, body: &[u8]) -> bool {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::LOCKED => true,
@@ -530,13 +446,11 @@ pub(crate) fn is_auth_error(status: StatusCode, body: &[u8]) -> bool {
     }
 }
 
-/// The remote's hub no longer lets this core in: the machine goes offline (`hub_missing`).
 async fn hub_missing(machines: &Machines, id: &MachineId) -> NotSent {
     machines.disconnect(id, Reason::HubMissing).await;
     NotSent::HubMissing
 }
 
-/// One try.
 async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Tried, NotSent> {
     let mut req = axum::http::Request::builder()
         .method(out.method.clone())
@@ -548,9 +462,6 @@ async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Trie
     exchange(http, req).await
 }
 
-/// A `PUT` of a `rest` that [`is_streamed`] (ADR-38-3): the body goes on as it comes, never read
-/// whole, so the request cannot be sent again. When the remote's sign-in turns it away, the machine's token is read
-/// again for the next request and this one fails; the web app sends it once more.
 async fn send_upload(
     state: &MachinesState,
     id: &MachineId,
@@ -589,8 +500,6 @@ async fn send_upload(
         .unwrap_or_else(NotSent::into_response)
 }
 
-/// Sends `req` to the remote it names. Only an answer that may be an auth error is read whole
-/// (those are small); every other body is streamed.
 async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<Tried, NotSent> {
     let resp = http.request(req).await.map_err(|e| {
         if e.is_connect() {
@@ -620,8 +529,6 @@ async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<T
     Ok(Tried::Answer(answer, launch))
 }
 
-/// `GET api/sessions` of a machine that is offline or incompatible (`flag`): the list as last
-/// read from it, or an empty one. `seq` 0 and an empty `run` match no run of the remote.
 async fn cached_list(state: &MachinesState, id: &MachineId, flag: &str) -> Response {
     let cache = state.machines.session_cache(id).await;
     let sessions = cache

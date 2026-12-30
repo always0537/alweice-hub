@@ -1,7 +1,3 @@
-//! The quota service with real sessions (DESIGN-17 I5) and its reads: what the actors and the
-//! session list tell it, and reading an agent's quota once. Nothing here reads a real quota:
-//! every read goes through a [`Double`].
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,8 +17,6 @@ use crate::sessions::live::tests::{
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{Sessions, Subscription};
 
-/// The service's settings in these tests: idle reads an hour apart, and the number of
-/// browsers from `browsers` (the service ends once its sender is dropped, so a test keeps it).
 fn settings(
     fx: &Fixture,
     reader_override: Option<ReadOverride>,
@@ -38,8 +32,6 @@ fn settings(
     }
 }
 
-/// `Sessions` on the fixture with the quota service started and no browser (so nothing is
-/// read on its own); the sender of the number of browsers.
 fn open(fx: &Fixture) -> (Arc<Sessions>, watch::Sender<usize>) {
     let sessions = Arc::new(fx.open());
     let browsers = watch::Sender::new(0);
@@ -47,7 +39,6 @@ fn open(fx: &Fixture) -> (Arc<Sessions>, watch::Sender<usize>) {
     (sessions, browsers)
 }
 
-/// Waits (real time, up to 20 seconds) until `check` holds.
 async fn eventually(what: &str, check: impl Fn() -> bool) {
     for _ in 0..2000 {
         if check() {
@@ -58,8 +49,6 @@ async fn eventually(what: &str, check: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-/// Runs a turn of session `id` and waits until the service took everything it sent: the actor
-/// tells the service of the turn's end last.
 async fn run_turn(sessions: &Sessions, id: &str) {
     let before = sessions.quotas().turn_ends().len();
     sessions.prompt(id, "go", &[]).await.unwrap();
@@ -69,8 +58,6 @@ async fn run_turn(sessions: &Sessions, id: &str) {
     .await;
 }
 
-/// Waits until the service took every message sent before this call: it takes them in order,
-/// so once a marker sent now is seen, the ones before it were taken.
 async fn settle(sessions: &Sessions, marker: &str) {
     sessions.quotas().turn_ended(marker);
     eventually(marker, || {
@@ -93,7 +80,6 @@ async fn turn_ends_reach_the_service() {
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
 
-    // A turn ends (the actor tells the service after `session.turn_ended` went out).
     let id = fx.create(&sessions, "one").await;
     until_kind(&mut sub, "session.turn_ended").await;
     eventually("the turn's end", || {
@@ -103,14 +89,11 @@ async fn turn_ends_reach_the_service() {
     settle(&sessions, "m1").await;
     assert_eq!(sessions.quotas().turn_ends(), [ok.as_str(), "m1"]);
 
-    // The CLI ends while no turn runs: nothing. The actor would have told the service before
-    // the `session.updated` that says the session ended.
     sessions.end(&id).await.unwrap();
     until_ended(&mut sub, &id).await;
     settle(&sessions, "m2").await;
     assert_eq!(sessions.quotas().turn_ends(), [ok.as_str(), "m1", "m2"]);
 
-    // The CLI ends during a turn: that turn ended too (told before `session.updated`).
     fx.write_script(live(
         json!({"agentSessionId": S3}),
         json!({"prompts": [
@@ -160,18 +143,14 @@ async fn turn_running_is_read_from_live_sessions() {
     assert!(!sessions.turn_running(&fx.ok.id));
 }
 
-/// Reads in place of the agent's reader: notes the agent of each call and answers what the
-/// test set; when `held`, each call waits for [`Double::release`] first.
 #[derive(Clone)]
 struct Double {
     calls: Arc<Mutex<Vec<String>>>,
     answer: Arc<Mutex<Result<Quota, QuotaError>>>,
     gate: Option<Arc<Semaphore>>,
-    /// Set when a call's future is dropped.
     dropped: Arc<AtomicBool>,
 }
 
-/// Sets its flag when dropped.
 struct OnDrop(Arc<AtomicBool>);
 
 impl Drop for OnDrop {
@@ -201,7 +180,6 @@ impl Double {
         *self.answer.lock().unwrap() = answer;
     }
 
-    /// Lets one waiting (or the next) call answer.
     fn release(&self) {
         self.gate.as_ref().unwrap().add_permits(1);
     }
@@ -226,8 +204,6 @@ impl Double {
     }
 }
 
-/// `sessions` with the service started, reading through `double`, with `browsers` browsers;
-/// the sender of their number.
 fn start_with(
     sessions: Sessions,
     fx: &Fixture,
@@ -240,7 +216,6 @@ fn start_with(
     (sessions, count)
 }
 
-/// `sessions` with the service started, reading through `double`, and no browser.
 fn start(
     sessions: Sessions,
     fx: &Fixture,
@@ -258,7 +233,6 @@ fn window(id: &str, used_bp: u64) -> QuotaWindow {
     }
 }
 
-/// `main: [5h=1000, 7d=2000, model:Fable=0]`.
 fn read_quota() -> Quota {
     Quota {
         extra: None,
@@ -275,9 +249,6 @@ fn read_quota() -> Quota {
     }
 }
 
-/// The `quota ...` lines of the core's log, each checked against
-/// `^\S+ INFO quota <agentId> (claude|agy) (idle|turn|connect|start|new|sign_in)
-/// (ok|not_signed_in|stale|unavailable(: .+)?)$`, as `quota ...` (without the time and level).
 fn quota_lines(fx: &Fixture) -> Vec<String> {
     let log = std::fs::read_to_string(fx.data.join("logs").join("core.log")).unwrap_or_default();
     log.lines()
@@ -315,7 +286,6 @@ fn quota_lines(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The data of the next `agent.quota`.
 async fn next_quota(sub: &mut Subscription) -> Value {
     until_kind(sub, "agent.quota").await.pop().unwrap()["data"].clone()
 }
@@ -414,7 +384,6 @@ async fn one_read_at_a_time() {
     sessions.quotas().read_now(&ok, Trigger::Idle);
     sessions.quotas().read_now(&ok, Trigger::Connect);
     eventually("the first read", || double.calls().len() == 1).await;
-    // The other two have been taken once a marker sent after them is.
     settle(&sessions, "m1").await;
     assert_eq!(double.calls().len(), 1);
 
@@ -477,8 +446,6 @@ async fn reads_without_home_or_entry() {
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
 
-    // `off` has no session: not tracked, so nothing at all. The service takes the messages in
-    // order, so the read of `ok` after it shows it was taken.
     sessions.quotas().read_now(&fx.off.id, Trigger::New);
     sessions.quotas().read_now(&ok, Trigger::New);
     let sent = next_quota(&mut sub).await;
@@ -517,7 +484,6 @@ async fn shutdown_drops_reads() {
     })
     .await
     .expect("the read was not dropped");
-    // Even let go, a dropped read writes nothing.
     double.release();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(quota_lines(&fx).is_empty());
@@ -528,7 +494,6 @@ async fn starting_reads_when_browsers_are_there() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     let double = Double::new(Ok(read_quota()));
-    // A browser is connected before the service starts.
     let (_sessions, _browsers) = start_with(fx.open(), &fx, &double, 1);
     eventually("the read at the start", || quota_lines(&fx).len() == 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -554,7 +519,6 @@ async fn reply_arrived_is_not_a_turn_end() {
 
     let id = fx.create(&sessions, "one").await;
     until_kind(&mut sub, "session.turn_ended").await;
-    // The reply's mark is the second `done` after the turn's end (each sends a patch).
     for _ in 0..2 {
         until(&mut sub, "session.patch", |e| {
             e["session"] == id.as_str() && e["data"]["attention"] == "done"
@@ -566,7 +530,6 @@ async fn reply_arrived_is_not_a_turn_end() {
     assert_eq!(sessions.quotas().turn_ends(), [ok.as_str(), "m1"]);
 }
 
-/// A signed-in agent of a kind whose reads are held by its sign-in file.
 fn add_agy(fx: &Fixture) -> Record {
     write_fake_cli(&fx.bin, "agy", "1.0").unwrap();
     let folder = fx.home.join(".gemini").join("antigravity-cli");
@@ -581,12 +544,10 @@ fn add_agy(fx: &Fixture) -> Record {
     registry::insert(&mut fx.conn(), &prepared).unwrap()
 }
 
-/// The empty `agent.quota` of an agent whose account just changed.
 fn nothing_known(agent_id: &str) -> Value {
     json!({"agentId": agent_id, "quota": null, "updatedAt": null, "error": null})
 }
 
-/// A `quota` event of a turn: the `5h` window at `used_bp`.
 fn turn_quota(used_bp: u64) -> Value {
     ev(
         "quota",
@@ -596,7 +557,6 @@ fn turn_quota(used_bp: u64) -> Value {
     )
 }
 
-/// Another account's quota: `main: [5h=300]`.
 fn new_quota() -> Quota {
     let mut quota = read_quota();
     quota.groups[0].windows = vec![window("5h", 300)];
@@ -611,11 +571,9 @@ async fn a_new_account_is_read_at_once() {
         json!({"prompts": [{"steps": [turn_quota(4200), turn_done()]}]}),
     ));
     let double = Double::new(Ok(read_quota()));
-    // No browser: nothing else starts a read.
     let (sessions, _browsers) = start(fx.open(), &fx, &double);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
-    // A window a turn brought must not outlive the account it was of.
     fx.create(&sessions, "one").await;
     next_quota(&mut sub).await;
     double.answer(Err(QuotaError::Stale));
@@ -636,7 +594,6 @@ async fn a_new_account_is_read_at_once() {
         &format!("quota {ok} claude sign_in ok")
     );
 
-    // Sent even when nothing was known, so a browser always sees the change.
     double.answer(Err(QuotaError::Stale));
     sessions.quotas().account_changed(&ok);
     sessions.quotas().account_changed(&ok);
@@ -655,7 +612,6 @@ async fn a_new_account_ends_the_waiting() {
         message: "rate limited".to_string(),
         retry_after: Some(3600),
     }));
-    // The other agent is never asked to wait: its idle reads show that time went by.
     let free = Double::new(Ok(read_quota()));
     let (reader, free_reader, free_id) = (double.reader(), free.reader(), other.clone());
     let by_agent: ReadOverride = Arc::new(move |agent_id| {
@@ -671,12 +627,9 @@ async fn a_new_account_ends_the_waiting() {
         idle: Duration::from_millis(300),
         ..settings(&fx, Some(by_agent), &browsers)
     });
-    // Both are read at the start; by the other's third read, one that did not wait would have
-    // been read again.
     eventually("the other agent's idle reads", || free.calls().len() >= 3).await;
     assert_eq!(double.calls(), [ok.as_str()]);
 
-    // Read at once, and the idle reads go on: the wait was the old account's.
     double.answer(Ok(new_quota()));
     sessions.quotas().account_changed(&ok);
     eventually("the idle read", || {
@@ -692,7 +645,6 @@ async fn a_new_account_ends_the_waiting() {
         ]
     );
 
-    // Not signed in, with a sign-in file that stays as it is: held, so not read.
     let fx = Fixture::new();
     let agy = add_agy(&fx);
     fx.add_row("01A", &agy, S1, "a", START);
@@ -728,7 +680,6 @@ async fn the_old_accounts_read_is_dropped() {
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
     sessions.quotas().read_now(&ok, Trigger::New);
-    // Asked for with the old account: not run after the new one's read.
     sessions.quotas().read_now(&ok, Trigger::Idle);
     eventually("the old read", || double.calls().len() == 1).await;
 
@@ -747,7 +698,6 @@ async fn the_old_accounts_read_is_dropped() {
     );
     settle(&sessions, "m1").await;
     assert_eq!(double.calls().len(), 2);
-    // Not a word of the dropped one, least of all that it panicked.
     assert_eq!(quota_lines(&fx), [format!("quota {ok} claude sign_in ok")]);
     assert!(!fx.log_text().contains("ERROR"), "{}", fx.log_text());
 }
@@ -768,7 +718,6 @@ async fn an_old_process_brings_no_quota() {
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
     let id = fx.create(&sessions, "").await;
-    // Another agent's session, as old as that one.
     fx.write_script(script(S2, 5200));
     let other = sessions
         .create(&fx.off.id, &fx.work_str(), "")
@@ -786,11 +735,9 @@ async fn an_old_process_brings_no_quota() {
     };
     assert_eq!(used(&ok), Some(300));
 
-    // The other agent's account did not change.
     run_turn(&sessions, &other).await;
     assert_eq!(used(&fx.off.id), Some(5200));
 
-    // Started again, it uses the new account.
     sessions.end(&id).await.unwrap();
     until_ended(&mut sub, &id).await;
     let mut again = script(S1, 700);

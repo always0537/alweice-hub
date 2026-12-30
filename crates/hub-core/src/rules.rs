@@ -1,6 +1,3 @@
-//! The rules of this core's paths ([`PathRules`]): what the request checks, the body limit and
-//! the forwarding to other machines look up.
-
 use std::sync::LazyLock;
 
 use hub_base::paths::PathMatch::{Exact, Prefix};
@@ -27,8 +24,6 @@ fn all() -> Vec<PathRule> {
     rules
 }
 
-/// The paths of this core alone that no part above has: the browser's sign-in and lock are this
-/// core's.
 fn refused() -> Vec<PathRule> {
     [
         Exact("/api/auth"),

@@ -26,7 +26,6 @@ impl Place {
         }
     }
 
-    /// [`replace_with`], failing with 1177 after `meanwhile`: the old file is at `aside`.
     fn fail_half_way(&self, meanwhile: impl FnOnce()) -> io::Error {
         let paths = ReplacePaths {
             temp: &self.temp,
