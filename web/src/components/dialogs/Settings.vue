@@ -78,8 +78,8 @@ watch(
   { flush: 'post' },
 )
 
-// The machine picked in Agents, System prompt, Plugins or Variables was removed. Here, as it can be
-// while Machines is shown.
+// The machine picked in Agents, System prompt, Plugins, Services or Variables was removed. Here, as it
+// can be while Machines is shown.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && machineOf(ui.machine) === null,
   (isGone) => {

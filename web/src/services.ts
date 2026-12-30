@@ -9,7 +9,7 @@
 //
 // Kept outside the dialog, as locking and closing it unmount it.
 import { reactive } from 'vue'
-import { ApiError, reasonOf, request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from './api'
+import { ApiError, type MachineId, reasonOf, request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from './api'
 import { onAgentEvent, onResync } from './events'
 import { texts } from './texts'
 
@@ -26,6 +26,20 @@ export interface ServiceTool {
   unusable: 'badName' | 'sameName' | null
 }
 
+/** What is set for the agents of one machine; what is not there is on. */
+export interface ServiceSwitches {
+  /** The ids of the agents it is off for. */
+  off: string[]
+  /** By the project's key and the kind of agent: counts before what is set for the agent. */
+  projects: Record<string, Record<string, boolean>>
+}
+
+/** Whose switch: an agent's, or that of the agents of one kind in a project (its key). */
+export type SwitchPlace = { machine: MachineId } & (
+  | { agent: string }
+  | { project: string; kind: string }
+)
+
 export interface Service {
   id: string
   name: string
@@ -40,11 +54,14 @@ export interface Service {
   /** Why the tools could not be read since. */
   listProblem: string | null
   tools: ServiceTool[]
+  /** By the machine's id; one without any is not there. */
+  switches: Partial<Record<MachineId, ServiceSwitches>>
 }
 
 /** A setting the core has not answered for yet. */
 interface Change {
-  setting: ToolSetting
+  /** Of a tool, or of a switch, where `null` is that nothing is set for the project. */
+  value: ToolSetting | boolean | null
   /** The last request to set it. */
   put: number
 }
@@ -53,6 +70,8 @@ interface Problem {
   text: string
   /** The state that shows it was overcome after all. */
   until: Service['state'] | null
+  /** Only told where this is the page's `placeOf`; `null`: everywhere. */
+  at: string | null
 }
 
 const fresh = () => ({
@@ -60,7 +79,7 @@ const fresh = () => ({
   list: null as Service[] | null,
   /** Why the last reading failed. */
   loadProblem: null as string | null,
-  /** By service and tool (`changeKey`): shown instead of what was read. */
+  /** By service, and tool or switch (`toolKey`, `switchKey`): shown instead of what was read. */
   changes: new Map<string, Change>(),
   /** Why the last thing done with a service did not work, by its id. */
   problems: new Map<string, Problem>(),
@@ -89,7 +108,7 @@ const queues = new Map<string, Promise<void>>()
 let epoch = 0
 
 /** What to say of a call that failed. */
-function whyOf(e: unknown): string {
+export function whyOf(e: unknown): string {
   return e instanceof ApiError ? reasonOf(e) : texts.hubUnreachable
 }
 
@@ -103,8 +122,21 @@ function dropOvercome() {
 }
 
 function failed(service: string, e: unknown, until: Problem['until']) {
-  servicesState.problems.set(service, { text: whyOf(e), until })
+  servicesState.problems.set(service, { text: whyOf(e), until, at: null })
   dropOvercome()
+}
+
+const placeOf = (machine: MachineId, project: string | null) => JSON.stringify([machine, project])
+
+/** What to say at `service` while the page is about `project`, or all of them, on `machine`. */
+export function problemOf(
+  service: string,
+  machine: MachineId,
+  project: string | null,
+): string | null {
+  const problem = servicesState.problems.get(service)
+  if (!problem) return null
+  return problem.at === null || problem.at === placeOf(machine, project) ? problem.text : null
 }
 
 export async function loadServices(): Promise<void> {
@@ -137,46 +169,123 @@ export async function refreshServices(): Promise<void> {
   }
 }
 
-const changeKey = (service: string, tool: string) => `${service}/${tool}`
+const toolKey = (service: string, tool: string) => JSON.stringify([service, tool])
 
 /** What the agents may do with `tool`, as the user set it last. */
 export function settingOf(service: string, tool: ServiceTool): ToolSetting {
-  return servicesState.changes.get(changeKey(service, tool.name))?.setting ?? tool.setting
+  const change = servicesState.changes.get(toolKey(service, tool.name))
+  return change ? (change.value as ToolSetting) : tool.setting
 }
 
 /** Sets `tools` of `service`, all or none: shown at once, and taken back when it does not work. */
 export function setTools(service: string, tools: string[], setting: ToolSetting): Promise<void> {
+  return change(service, {
+    keys: tools.map((tool) => toolKey(service, tool)),
+    value: setting,
+    path: 'tools',
+    body: { set: Object.fromEntries(tools.map((tool) => [tool, setting])) },
+    copy(from, to) {
+      for (const tool of to.tools) {
+        if (!tools.includes(tool.name)) continue
+        tool.setting = from.tools.find((t) => t.name === tool.name)?.setting ?? tool.setting
+      }
+    },
+    failed: (e) => failed(service, e, null),
+  })
+}
+
+const switchKey = (service: string, place: SwitchPlace) =>
+  JSON.stringify(
+    'agent' in place
+      ? [service, place.machine, place.agent]
+      : [service, place.machine, place.project, place.kind],
+  )
+
+/** As read; `null` when nothing is set for the project. */
+function readSwitch({ switches }: Service, place: SwitchPlace): boolean | null {
+  const here = switches[place.machine]
+  if ('agent' in place) return !here?.off.includes(place.agent)
+  return here?.projects[place.project]?.[place.kind] ?? null
+}
+
+function writeSwitch({ switches }: Service, place: SwitchPlace, on: boolean | null) {
+  const here = (switches[place.machine] ??= { off: [], projects: {} })
+  if ('agent' in place) {
+    here.off = here.off.filter((id) => id !== place.agent)
+    if (on === false) here.off.push(place.agent)
+    return
+  }
+  const kinds = (here.projects[place.project] ??= {})
+  if (on === null) delete kinds[place.kind]
+  else kinds[place.kind] = on
+}
+
+/** Whether `service` is on there, as the user set it last; `null`: nothing is set for the project. */
+export function switchOf(service: Service, place: SwitchPlace): boolean | null {
+  const change = servicesState.changes.get(switchKey(service.id, place))
+  return change ? (change.value as boolean | null) : readSwitch(service, place)
+}
+
+/** Whether the core has not answered yet for what was set there last. */
+export const isSwitching = (service: string, place: SwitchPlace) =>
+  servicesState.changes.has(switchKey(service, place))
+
+/** Turns `service` on or off there, as `setTools` does; `null` takes back what a project has. */
+export function setSwitch(service: string, place: SwitchPlace, on: boolean | null): Promise<void> {
+  return change(service, {
+    keys: [switchKey(service, place)],
+    value: on,
+    path: 'switches',
+    body: { ...place, on },
+    copy: (from, to) => writeSwitch(to, place, readSwitch(from, place)),
+    failed(e) {
+      const at = placeOf(place.machine, 'project' in place ? place.project : null)
+      const text = texts.projectPluginNotSaved(whyOf(e))
+      servicesState.problems.set(service, { text, until: null, at })
+    },
+  })
+}
+
+/** Settings of one service that go to the core together. */
+interface Changed {
+  /** One of each, in `servicesState.changes`. */
+  keys: string[]
+  value: Change['value']
+  path: 'tools' | 'switches'
+  body: unknown
+  /** Copies these settings, and nothing else. */
+  copy: (from: Service, to: Service) => void
+  failed: (e: unknown) => void
+}
+
+function change(service: string, { keys, value, path, body, copy, failed }: Changed) {
   const { changes, problems } = servicesState
   const put = ++ticks
   const mine = epoch
-  for (const tool of tools) changes.set(changeKey(service, tool), { setting, put })
+  for (const key of keys) changes.set(key, { value, put })
   problems.delete(service)
   const send = async () => {
     if (mine !== epoch) return
     const asked = ++ticks
     try {
-      const path = `/api/services/${encodeURIComponent(service)}/tools`
-      const set = Object.fromEntries(tools.map((tool) => [tool, setting]))
-      const res = await request('PUT', path, { set }, TIMEOUT_MS, REASONED)
+      const at = `/api/services/${encodeURIComponent(service)}/${path}`
+      const res = await request('PUT', at, body, TIMEOUT_MS, REASONED)
       const now = (await res.json()) as Service
-      if (mine === epoch) takeSet(now, tools, asked)
+      if (mine === epoch) takeSet(now, copy, asked)
     } catch (e) {
       // Set again meanwhile, what became of this one no longer matters.
-      const isLast = tools.some((tool) => changes.get(changeKey(service, tool))?.put === put)
-      if (mine === epoch && isLast) failed(service, e, null)
+      const isLast = keys.some((key) => changes.get(key)?.put === put)
+      if (mine === epoch && isLast) failed(e)
     }
-    for (const tool of tools) {
-      const key = changeKey(service, tool)
-      if (changes.get(key)?.put === put) changes.delete(key)
-    }
+    for (const key of keys) if (changes.get(key)?.put === put) changes.delete(key)
   }
   const done = (queues.get(service) ?? Promise.resolve()).then(send)
   queues.set(service, done)
   return done
 }
 
-/** Takes the answer to setting `tools`, asked for at `asked`. */
-function takeSet(now: Service, tools: string[], asked: number) {
+/** Takes the answer to a change, asked for at `asked`. */
+function takeSet(now: Service, copy: Changed['copy'], asked: number) {
   const list = servicesState.list
   const at = list?.findIndex((s) => s.id === now.id) ?? -1
   if (!list || at < 0) return
@@ -187,10 +296,7 @@ function takeSet(now: Service, tools: string[], asked: number) {
     return
   }
   // Read again meanwhile, which can say more than this answer: only the settings are news.
-  for (const tool of list[at]!.tools) {
-    if (!tools.includes(tool.name)) continue
-    tool.setting = now.tools.find((t) => t.name === tool.name)?.setting ?? tool.setting
-  }
+  copy(now, list[at]!)
 }
 
 /** The page's own address, and leaving it; a test replaces them (jsdom cannot). */

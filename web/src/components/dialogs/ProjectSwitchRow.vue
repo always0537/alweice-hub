@@ -8,17 +8,15 @@ import { contentsText, pluginNotes, type PluginsContext, pluginFacts } from '../
 import type { Plugin, PluginProject } from '../../plugins'
 import { kindsOf, viewKind } from '../../projectSwitches'
 import { texts } from '../../texts'
-import Btn from '../ui/Btn.vue'
 import InfoTip from '../ui/InfoTip.vue'
-import ToggleChip from '../ui/ToggleChip.vue'
+import SetForProject from './SetForProject.vue'
+import SwitchGrid from './SwitchGrid.vue'
 
 const { plugin, project, context } = defineProps<{
   plugin: Plugin
   project: PluginProject
   context: PluginsContext
 }>()
-
-const PER_LINE = 3
 
 const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
@@ -28,6 +26,17 @@ const kinds = computed(() => {
   const agents = context.followed.state.list?.agents ?? []
   return kindsOf(agents).map((kind) => viewKind(plugin, kind, project, context))
 })
+const switches = computed(() =>
+  kinds.value.map(({ kind, name, isOn, isSet, busy, hint, canUse }) => ({
+    id: kind,
+    name,
+    isOn,
+    busy,
+    why: hint,
+    offLimits: !canUse,
+    mark: isSet ? texts.setForProject(name) : null,
+  })),
+)
 const changed = computed(() => kinds.value.filter(({ isSet }) => isSet))
 const hints = computed(() => kinds.value.filter(({ hint }) => hint !== null))
 const refused = computed(() => new Set(kinds.value.flatMap(({ refused }) => refused ?? [])))
@@ -43,6 +52,12 @@ const hasMore = computed(
 function set(all: typeof kinds.value, on: boolean | null) {
   for (const { id } of kinds.value) context.projectSwitches.forget(id)
   for (const { id } of all) context.projectSwitches.set(id, on)
+}
+function turn(kind: string, on: boolean) {
+  set(
+    kinds.value.filter((one) => one.kind === kind),
+    on,
+  )
 }
 </script>
 
@@ -88,54 +103,24 @@ function set(all: typeof kinds.value, on: boolean | null) {
           {{ pluginFacts(plugin, context) }}
         </p>
       </div>
-      <ul
+      <SwitchGrid
         v-if="kinds.length > 0"
-        :aria-label="texts.pluginAgents(plugin.name)"
-        class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,112px),1fr))] gap-1.5 @min-[341px]:grid-cols-[repeat(auto-fit,minmax(132px,1fr))] @min-[640px]:grid-cols-[repeat(var(--columns),156px)]"
-        :style="{ '--columns': Math.min(kinds.length, PER_LINE) }"
-        data-test="plugin-kinds"
-      >
-        <li
-          v-for="one in kinds"
-          :key="one.kind"
-          class="flex min-w-0"
-          data-test="plugin-kind"
-          :data-kind="one.kind"
-        >
-          <ToggleChip
-            class="w-full px-2! @max-[340px]:gap-1 @max-[340px]:text-xs"
-            :on="one.isOn"
-            :label="one.name"
-            :marked="one.isSet ? texts.setForProject(one.name) : null"
-            :why="one.hint"
-            :busy="one.busy"
-            :off-limits="!one.canUse"
-            turns-on
-            @change="set([one], $event)"
-          />
-        </li>
-      </ul>
+        of="plugin"
+        kinds
+        :label="texts.pluginAgents(plugin.name)"
+        :switches="switches"
+        @change="turn"
+      />
     </div>
     <p v-if="plugin.removing" class="text-xs text-muted" data-test="plugin-being-removed">
       {{ texts.pluginBeingRemoved }}
     </p>
-    <div
+    <SetForProject
       v-if="changed.length > 0"
-      class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted"
-    >
-      <p class="min-w-0 break-words" data-test="plugin-set">
-        {{ texts.setForThisProject(changed.map(({ name }) => name)) }}
-      </p>
-      <Btn
-        class="ml-auto"
-        size="sm"
-        variant="quiet"
-        data-test="plugin-use-default"
-        @click="set(changed, null)"
-      >
-        {{ texts.projectPluginUseDefault }}
-      </Btn>
-    </div>
+      of="plugin"
+      :kinds="changed.map(({ name }) => name)"
+      @use-default="set(changed, null)"
+    />
     <p
       v-for="why in refused"
       :key="why"

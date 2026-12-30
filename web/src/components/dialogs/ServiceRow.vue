@@ -1,27 +1,40 @@
 <script setup lang="ts">
-// One service of Services (PRD-72): whether it is connected and as whom, signing in and out, and its
-// tools, which show when asked for.
-import { computed, useId } from 'vue'
+// One service of Services (PRD-72): whether it is connected and as whom, a switch for each agent of the
+// machine the page is about, signing in and out, and its tools, which show when asked for.
+import { computed, useId, useTemplateRef } from 'vue'
+import type { MachineId } from '../../api'
+import { useKeptFocus } from '../../keptFocus'
 import { useNow } from '../../now'
+import type { HubAgent } from '../../plugins'
+import { viewAgents } from '../../serviceAgents'
 import {
   browser,
   connectService,
   disconnectService,
+  problemOf,
   type Service,
   servicesState,
+  setSwitch,
 } from '../../services'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
 import ServiceName from './ServiceName.vue'
 import ServiceTools from './ServiceTools.vue'
+import SwitchGrid from './SwitchGrid.vue'
 
-const { service, open } = defineProps<{
+const { service, machine, agents, open } = defineProps<{
   service: Service
+  machine: MachineId
+  /** Those of the machine; none while they are not known. */
+  agents: HubAgent[]
   /** Its tools are shown. */
   open: boolean
 }>()
 const emit = defineEmits<{ toggle: [] }>()
+
+const rowEl = useTemplateRef<HTMLElement>('row')
+useKeptFocus(rowEl)
 
 const now = useNow(30_000)
 const isConnected = computed(() => service.state === 'connected')
@@ -30,7 +43,10 @@ const button = computed(() => {
   return service.state === 'off' ? texts.connectService : texts.signInAgain
 })
 const isSigningIn = computed(() => servicesState.signingIn?.service === service.id)
-const error = computed(() => servicesState.problems.get(service.id)?.text ?? null)
+const error = computed(() => problemOf(service.id, machine, null))
+const switches = computed(() =>
+  service.state === 'off' ? [] : viewAgents(service, machine, agents),
+)
 // Said before Connect is pressed: a service that refuses the address does not send the browser back.
 const origin = browser.origin()
 const isLocal = ['localhost', '127.0.0.1'].includes(new URL(origin).hostname)
@@ -39,6 +55,9 @@ function press() {
   if (isConnected.value) void disconnectService(service.id)
   else void connectService(service.id)
 }
+
+const turn = (agent: string, on: boolean) =>
+  void setSwitch(service.id, { machine, agent }, on)
 
 const listProblem = computed(() => {
   const { listProblem: why, listedAt } = service
@@ -54,13 +73,27 @@ const groups = computed(() => [
 
 <template>
   <li
-    class="flex flex-col gap-2 py-2.5"
+    ref="row"
+    tabindex="-1"
+    class="flex flex-col gap-2 py-2.5 outline-none"
     :aria-label="service.name"
     :data-test="`service-${service.id}`"
   >
-    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2">
+    <!-- The last column is as wide in every row, so that the switches are in one place. -->
+    <div
+      class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2"
+      :class="switches.length > 0 && '@min-[640px]:grid-cols-[minmax(0,1fr)_auto_160px] @min-[640px]:gap-x-2.5'"
+    >
       <ServiceName class="col-start-1 row-start-1" :service="service" />
-      <div class="col-start-2 row-start-1 flex justify-end">
+      <SwitchGrid
+        v-if="switches.length > 0"
+        class="col-span-2 row-start-2 @min-[640px]:col-span-1 @min-[640px]:col-start-2 @min-[640px]:row-start-1"
+        of="service"
+        :label="texts.serviceAgents(service.name)"
+        :switches="switches"
+        @change="turn"
+      />
+      <div class="col-start-2 row-start-1 flex justify-end @min-[640px]:-col-end-1 @min-[640px]:col-start-auto">
         <Btn
           size="sm"
           :disabled="isSigningIn || servicesState.busy.has(service.id)"
@@ -90,7 +123,7 @@ const groups = computed(() => [
     </p>
     <p
       v-if="error !== null"
-      class="text-xs break-words text-error"
+      class="text-xs break-words whitespace-pre-line text-error"
       role="alert"
       data-test="service-error"
     >

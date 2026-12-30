@@ -6,6 +6,8 @@ import { texts } from '../../texts'
 import InfoTip from '../ui/InfoTip.vue'
 
 const { service } = defineProps<{ service: Service }>()
+/** More of what is behind the "i". */
+defineSlots<{ default?(): unknown }>()
 </script>
 
 <template>
@@ -13,7 +15,10 @@ const { service } = defineProps<{ service: Service }>()
     <div class="flex items-center gap-1">
       <h4 class="min-w-0 text-[14px] font-semibold break-words">{{ service.name }}</h4>
       <InfoTip :label="texts.aboutPlugin(service.name)">
-        <p class="break-words" data-test="service-about">{{ service.about }}</p>
+        <div class="flex flex-col gap-1.5 break-words">
+          <p class="text-fg" data-test="service-about">{{ service.about }}</p>
+          <slot />
+        </div>
       </InfoTip>
     </div>
     <div v-if="service.state !== 'off'" class="text-xs break-words text-muted">

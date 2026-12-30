@@ -1,8 +1,16 @@
 // Services of Settings (PRD-72): the services and their tools, what the agents may do with each, and
 // signing in and out.
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MachineView } from '../src/api'
 import { lockNow, markUnlocked, resetLock } from '../src/lock'
-import { browser, resetServices, type Service, type ServiceTool } from '../src/services'
+import type { HubAgent, PluginProject } from '../src/plugins'
+import {
+  browser,
+  resetServices,
+  type Service,
+  type ServiceSwitches,
+  type ServiceTool,
+} from '../src/services'
 import { resetSession, session } from '../src/session'
 import { closeDialog, openSettings, ui } from '../src/ui'
 import {
@@ -18,6 +26,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
+import { agent, machine, remote } from './plugins-helpers'
 
 useFakeCore()
 afterEach(() => vi.restoreAllMocks())
@@ -45,6 +54,7 @@ const OFF: Service = {
   listedAt: null,
   listProblem: null,
   tools: [],
+  switches: {},
 }
 const connected = (over: Partial<Service> = {}): Service => ({
   ...OFF,
@@ -290,6 +300,7 @@ describe('the page', () => {
     expect(byTest('services-notes').findAll('p').map((p) => p.text())).toEqual([
       'New tools reach a conversation when you start it, resume it or type /reload in it. Turning a tool off works at once.',
       'This only covers the tools the Hub gives your agents. Programs on your computer, such as jira-cli, are not affected.',
+      'Turn a service on or off for each agent here, for all projects or for one. The settings of its tools are the same everywhere.',
     ])
     const tips = byTest('services').findAll('[data-test=info-tip]')
     expect(tips.map((tip) => tip.attributes('aria-label'))).toEqual(['About services', 'About Jira'])
@@ -515,6 +526,347 @@ describe('what agents may do with a tool', () => {
     expect(rows().filter((r) => !before.includes(r))).toHaveLength(1)
     expect(rows()).toEqual(expect.arrayContaining(before))
     expect(document.activeElement).toBe(button)
+  })
+})
+
+describe('for which agents a service is on', () => {
+  const SWITCHES = '/api/services/jira/switches'
+  const PUT = `PUT ${SWITCHES}`
+  const HUB = '/api/plugins/hub'
+  const AGENTS = [
+    agent('A1', { name: 'work' }),
+    agent('A2', { name: 'cx', kind: 'codex', kindName: 'Codex', available: false }),
+    agent('A3', { name: 'home' }),
+  ]
+  const WEB = 'd:\\work\\web\\.git'
+  const API = 'd:\\work\\api\\.git'
+  const project = (key: string, name: string): PluginProject => ({
+    key,
+    name,
+    root: `<b>${name}</b>`,
+    set: {},
+    problems: {},
+  })
+  const PROJECTS = [project(WEB, 'web'), project(API, 'api')]
+  const hub = (agents: HubAgent[] = AGENTS, projects = PROJECTS) =>
+    ok({ git: true, agents, marketplaces: [], plugins: [], projects, jobs: [] })
+  const hubReads = (m = 'local') =>
+    sent('GET', m === 'local' ? HUB : `${remote(m)}/plugins/hub`).length
+
+  /** Connected, with these switches on this machine. */
+  const switched = (over: Partial<ServiceSwitches>, rest: Partial<Service> = {}) =>
+    connected({ switches: { local: { off: [], projects: {}, ...over } }, ...rest })
+  const inWeb = (kinds: Record<string, boolean>) => switched({ projects: { [WEB]: kinds } })
+
+  async function showHub(service: Service, answers = [hub()]) {
+    answer(`GET ${HUB}`, ...answers)
+    await show(list(service))
+  }
+  /** With these other machines, each with an agent of its own. */
+  async function showMachines(service: Service, ...machines: MachineView[]) {
+    answer('GET /api/machines', ok({ machines, configHosts: [] }))
+    for (const { id } of machines) {
+      answer(`GET ${remote(id)}/sessions`, ok({ sessions: [], seq: 0, run: `R-${id}` }))
+      answer(`GET ${remote(id)}/agents`, ok({ agents: [] }))
+      answer(`GET ${remote(id)}/quotas`, ok({ seq: 0, quotas: [] }))
+      const theirs = [agent('B1', { name: `on-${id}` })]
+      answer(`GET ${remote(id)}/plugins/hub`, hub(theirs, [project(API, 'theirs')]))
+    }
+    await showHub(service)
+  }
+
+  const optionsOf = (picker: string) =>
+    byTest(picker)
+      .findAll('[role=option]')
+      .map((one) => one.text())
+  async function pick(picker: string, name: string) {
+    await byTest(picker).get('button').trigger('click')
+    await settle()
+    const option = byTest(picker)
+      .findAll('[role=option]')
+      .find((one) => one.text().startsWith(name))
+    await option!.trigger('mousedown')
+    await settle()
+  }
+  const chips = () => card().findAll('[role=switch], [data-test=service-kind] button')
+  const chip = (name: string) => chips().find((one) => one.text() === name)!
+  const isOn = (name: string) => {
+    const mark = chip(name).find('[data-test=chip-check], [data-test=chip-unknown]')
+    if (!mark.exists()) return false
+    return mark.attributes('data-test') === 'chip-check' ? true : null
+  }
+  const shown = () => Object.fromEntries(chips().map((one) => [one.text(), isOn(one.text())]))
+  async function pressChip(name: string) {
+    await chip(name).trigger('click')
+    await settle()
+  }
+  const puts = () => sent('PUT', SWITCHES).map((c) => JSON.parse(c.body!))
+  const set = () => card().find('[data-test=service-set]')
+
+  it('the machine picker', async () => {
+    await showHub(connected())
+    expect(has('services-machine')).toBe(false)
+    expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
+    // None of the agents is asked for its plugins.
+    expect(calls.filter((c) => c.path.startsWith('/api/plugins')).map((c) => c.path)).toEqual([HUB])
+    leave()
+
+    const service = connected({ switches: { [BOX]: { off: ['B1'], projects: {} } } })
+    await showMachines(service, machine(BOX))
+    expect(hubReads(BOX)).toBe(0)
+    await press('service-tools-button')
+    const theirs = later()
+    answer(`GET ${remote(BOX)}/plugins/hub`, theirs.reply)
+    await pick('services-machine', `box-${BOX}`)
+    expect(shown()).toEqual({})
+    expect(has('services-project')).toBe(false)
+    theirs.give(hub([agent('B1', { name: 'theirs' })], [project(API, 'there')]))
+    await settle()
+    expect(shown()).toEqual({ theirs: false })
+    expect(optionsOf('services-project')).toEqual(['All projects', 'there<b>there</b>'])
+    expect(toolNames('read')).toHaveLength(2)
+
+    answer(PUT, ok(connected()))
+    await pressChip('theirs')
+    expect(puts()).toEqual([{ machine: BOX, agent: 'B1', on: true }])
+    expect(reads()).toBe(1)
+
+    await send('plugins.changed', { done: true })
+    expect(hubReads(BOX)).toBe(1)
+    await send('plugins.changed', { done: true }, BOX)
+    expect(hubReads(BOX)).toBe(2)
+    await pick('services-machine', 'This')
+    expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
+  })
+
+  it('is read again when it may have changed', async () => {
+    await showHub(connected())
+    expect(hubReads()).toBe(1)
+    const reading = later()
+    answer(`GET ${HUB}`, reading.reply)
+    await send('plugins.changed', { done: false })
+    expect(hubReads()).toBe(2)
+    expect(Object.keys(shown())).toHaveLength(3)
+    reading.give(hub([agent('A9', { name: 'new' })]))
+    await settle()
+    expect(shown()).toEqual({ new: true })
+    answer(`GET ${HUB}`, error(500, 'INTERNAL', 'No.'))
+    await send('resync')
+    expect(hubReads()).toBe(3)
+    expect(shown()).toEqual({ new: true })
+    expect(has('services-agents-error')).toBe(false)
+
+    await press('settings-nav-agents')
+    const before = hubReads()
+    await send('plugins.changed', { done: true })
+    expect(hubReads()).toBe(before)
+  })
+
+  it('a switch for each agent', async () => {
+    await showHub(switched({ off: ['A3'] }))
+    expect(shown()).toEqual({ work: true, cx: true, home: false })
+    expect(card().get('[data-test=service-agents]').attributes('aria-label')).toBe(
+      'Agents that can use Jira',
+    )
+    const saving = later()
+    answer(PUT, saving.reply)
+    await pressChip('cx')
+    expect(puts()).toEqual([{ machine: 'local', agent: 'A2', on: false }])
+    expect(shown()).toEqual({ work: true, cx: false, home: false })
+    saving.give(ok(switched({ off: ['A2', 'A3'] })))
+    await settle()
+    expect(shown()).toEqual({ work: true, cx: false, home: false })
+
+    answer(PUT, ok(switched({ off: ['A2'] })))
+    await pressChip('home')
+    expect(puts().at(-1)).toEqual({ machine: 'local', agent: 'A3', on: true })
+    expect(shown()).toEqual({ work: true, cx: false, home: true })
+  })
+
+  it('a switch for each kind in a project', async () => {
+    const service = switched({ off: ['A3'], projects: { [API]: { codex: false } } })
+    await showHub(service)
+    await press('service-tools-button')
+    await pick('services-project', 'web')
+    expect(shown()).toEqual({ 'Claude Code': null, Codex: true })
+    const why = 'Without a setting here: work is on, home is off.'
+    expect(card().findAll('[data-test=service-kind-hint]').map((one) => one.text())).toEqual([why])
+    expect(chip('Claude Code').attributes('aria-label')).toBe(`Claude Code: ${why}`)
+    for (const test of ['service-button', 'service-tools-button', 'service-tool']) {
+      expect(has(test)).toBe(false)
+    }
+    expect(set().exists()).toBe(false)
+
+    answer(PUT, ok(inWeb({ claude: true })), ok(inWeb({ claude: true, codex: false })))
+    await pressChip('Claude Code')
+    await pressChip('Codex')
+    expect(puts()).toEqual([
+      { machine: 'local', project: WEB, kind: 'claude', on: true },
+      { machine: 'local', project: WEB, kind: 'codex', on: false },
+    ])
+    expect(shown()).toEqual({ 'Claude Code': true, Codex: false })
+    expect(set().text()).toBe('Set for this project: Claude Code, Codex')
+    expect(chip('Codex').attributes('aria-label')).toBe('Codex, set for this project')
+
+    answer(PUT, ok(inWeb({ codex: false })), ok(connected()))
+    await press('service-use-default')
+    expect(puts().slice(2)).toEqual([
+      { machine: 'local', project: WEB, kind: 'claude', on: null },
+      { machine: 'local', project: WEB, kind: 'codex', on: null },
+    ])
+    expect(shown()).toEqual({ 'Claude Code': true, Codex: true })
+    expect(set().exists()).toBe(false)
+
+    await pick('services-project', 'All projects')
+    expect(toolNames('read')).toHaveLength(2)
+  })
+
+  /** The same switch for all projects and in one: its name, and the service with it off. */
+  const PLACES = [
+    { place: 'All projects', name: 'cx', off: switched({ off: ['A2'] }) },
+    { place: 'web', name: 'Codex', off: inWeb({ codex: false }) },
+  ]
+  async function showAt(place: string) {
+    await showHub(connected())
+    if (place !== 'All projects') await pick('services-project', place)
+  }
+
+  it.each(PLACES)('a switch that fails: $place', async ({ place, name }) => {
+    await showAt(place)
+    answer(PUT, error(400, 'BAD_REQUEST', 'No.'))
+    await pressChip(name)
+    expect(isOn(name)).toBe(true)
+    expect(byTest('service-error').text()).toBe("Couldn't save: No.")
+
+    answer(PUT, 'pending')
+    await after(10_000, async () => {
+      await chip(name).trigger('click')
+      expect(isOn(name)).toBe(false)
+      expect(has('service-error')).toBe(false)
+    })
+    expect(isOn(name)).toBe(true)
+    expect(byTest('service-error').text()).toBe(`Couldn't save: ${CANT_REACH}`)
+    expect(has('unreachable')).toBe(false)
+
+    // Only told where it was.
+    await pick('services-project', 'api')
+    expect(has('service-error')).toBe(false)
+    await pick('services-project', place)
+    expect(has('service-error')).toBe(true)
+  })
+
+  it.each(PLACES)('a switch under way is not undone: $place', async ({ place, name, off }) => {
+    await showAt(place)
+    const [first, second] = [later(), later()]
+    answer(PUT, first.reply, second.reply)
+    await pressChip(name)
+    await send('services.changed')
+    expect(reads()).toBe(2)
+    expect(isOn(name)).toBe(false)
+
+    // One after another, so that the core ends with the last.
+    await pressChip(name)
+    expect(puts().map(({ on }) => on)).toEqual([false])
+    first.give(ok(off))
+    await settle()
+    expect(isOn(name)).toBe(true)
+    expect(puts().map(({ on }) => on)).toEqual([false, true])
+    second.give(ok(connected()))
+    await settle()
+    expect(isOn(name)).toBe(true)
+  })
+
+  it.each(PLACES)('an answer that comes after a newer reading: $place', async (one) => {
+    const { place, name, off } = one
+    await showAt(place)
+    const saving = later()
+    answer(PUT, saving.reply)
+    await pressChip(name)
+    // As it was read, the switch was not set yet.
+    answer('GET /api/services', list(connected({ account: 'you@example.com' })))
+    await send('services.changed')
+    saving.give(ok(off))
+    await settle()
+    expect(isOn(name)).toBe(false)
+    expect(byTest('service-account').text()).toBe('Signed in as you@example.com')
+  })
+
+  it('a machine that cannot be asked', async () => {
+    const machines = [
+      machine('off', { state: 'offline' }),
+      machine('old', { features: ['plugins'] }),
+      machine('new', { compatible: false }),
+      machine('bad'),
+    ]
+    await showMachines(connected(), ...machines)
+    const update = (name: string) =>
+      `Update the Hub on ${name} to choose which of its agents can use the services.`
+    for (const [id, said] of [
+      ['off', 'box-off is offline. Connect it to choose which of its agents can use the services.'],
+      ['old', update('box-old')],
+      ['new', update('box-new')],
+    ] as const) {
+      await pick('services-machine', `box-${id}`)
+      expect(byTest('services-notice').text()).toBe(said)
+      expect(shown()).toEqual({})
+      expect(hubReads(id)).toBe(0)
+      expect(cardButton().text()).toBe('Disconnect')
+    }
+
+    answer(`GET ${remote('bad')}/plugins/hub`, error(500, 'INTERNAL', 'No.'))
+    await pick('services-machine', 'box-bad')
+    expect(has('services-notice')).toBe(false)
+    expect(byTest('services-agents-error').text()).toBe("Couldn't load the agents of box-bad: No.")
+    expect(shown()).toEqual({})
+    await press('service-tools-button')
+    expect(toolNames('read')).toHaveLength(2)
+    answer(`GET ${remote('bad')}/plugins/hub`, hub())
+    await press('services-agents-retry')
+    expect(has('services-agents-error')).toBe(false)
+    expect(Object.keys(shown())).toHaveLength(3)
+    expect(toolNames('read')).toHaveLength(2)
+  })
+
+  it('switches of a service', async () => {
+    const problem = 'Jira says this sign-in is no longer valid.'
+    await showHub(OFF)
+    expect(shown()).toEqual({})
+    expect(has('service-not-connected')).toBe(false)
+    await pick('services-project', 'web')
+    expect(shown()).toEqual({})
+    expect(byTest('service-not-connected').text()).toBe(
+      'Not connected. Choose All projects to connect it.',
+    )
+
+    answer('GET /api/services', list(connected({ state: 'signInAgain', problem })))
+    await send('services.changed')
+    expect(has('service-not-connected')).toBe(false)
+    expect(shown()).toEqual({ 'Claude Code': true, Codex: true })
+    expect(byTest('service-problem').text()).toBe(
+      `${problem} Choose All projects to sign in again.`,
+    )
+    await pick('services-project', 'All projects')
+    expect(byTest('service-problem').text()).toBe(problem)
+    expect(Object.keys(shown())).toHaveLength(3)
+  })
+
+  it('without projects', async () => {
+    await showHub(connected(), [hub(AGENTS, [])])
+    expect(has('services-project')).toBe(false)
+    expect(Object.keys(shown())).toHaveLength(3)
+
+    answer(`GET ${HUB}`, hub())
+    await send('plugins.changed', { done: true })
+    await pick('services-project', 'web')
+    expect(Object.keys(shown())).toEqual(['Claude Code', 'Codex'])
+    answer(`GET ${HUB}`, hub(AGENTS, [PROJECTS[1]!]))
+    await send('plugins.changed', { done: true })
+    expect(byTest('services-project').get('button').text()).toBe('All projects')
+    expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
+    // Nor does it come back by itself.
+    answer(`GET ${HUB}`, hub())
+    await send('plugins.changed', { done: true })
+    expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
   })
 })
 

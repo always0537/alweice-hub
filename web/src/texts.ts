@@ -81,6 +81,18 @@ export const texts = {
     'New tools reach a conversation when you start it, resume it or type /reload in it. Turning a tool off works at once.',
   servicesScope:
     'This only covers the tools the Hub gives your agents. Programs on your computer, such as jira-cli, are not affected.',
+  servicesPerProject:
+    'Turn a service on or off for each agent here, for all projects or for one. The settings of its tools are the same everywhere.',
+  /** `machine`: its name, as for the plugins. */
+  servicesOffline: (machine: string) =>
+    `${machine} is offline. Connect it to choose which of its agents can use the services.`,
+  servicesOutdated: (machine: string) =>
+    `Update the Hub on ${machine} to choose which of its agents can use the services.`,
+  couldntLoadServiceAgents: (machine: string, why: string) =>
+    `Couldn't load the agents of ${machine}: ${why}`,
+  serviceAgents: (service: string) => `Agents that can use ${service}`,
+  connectInAllProjects: 'Not connected. Choose All projects to connect it.',
+  signInInAllProjects: 'Choose All projects to sign in again.',
   loadingServices: 'Loading services…',
   couldntLoadServices: (why: string) => `Couldn't load services: ${why}`,
   hubUnreachable: "Can't reach the Hub. Check that it is running, then try again.",

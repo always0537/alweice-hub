@@ -321,6 +321,11 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === undefined && method === 'POST' && path === '/api/services/refresh') {
     reply = { status: 202, body: {} }
   }
+  // That page also reads the agents and projects of its machine: none, unless a test says.
+  if (reply === undefined && method === 'GET' && path === '/api/plugins/hub') {
+    const list = { git: true, agents: [], marketplaces: [], plugins: [], projects: [], jobs: [] }
+    reply = { status: 200, body: list }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   if (reply === 'redirect') {
