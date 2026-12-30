@@ -6,10 +6,12 @@ use std::time::Duration;
 use hub_agent_base::session::BackgroundKind;
 use hub_base::stop::StopReason;
 use hub_live::caller::Owner;
+use serde_json::json;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use super::actor::{number_of, shown};
 use super::live::{EndedBy, EndedInfo, Entry, Handle, Live, StartGuard, StartedAgain};
 use super::{Queued, SessionError, SessionState, Sessions, db};
 
@@ -45,13 +47,20 @@ pub(super) struct Returning {
     pub from_version: String,
     pub unfinished: Unfinished,
     pub settings: Settings,
-    pub queue: Vec<Queued>,
+    pub unread: Vec<Queued>,
+    pub sent_since: Vec<Queued>,
     pub over: watch::Sender<()>,
 }
 
 pub(super) struct Parked {
     pub id: String,
     pub done: watch::Sender<()>,
+}
+
+impl Returning {
+    pub(super) fn messages(&self) -> impl Iterator<Item = &Queued> {
+        self.unread.iter().chain(&self.sent_since)
+    }
 }
 
 impl Handle {
@@ -75,14 +84,15 @@ impl Entry {
             from_version: from_version.to_string(),
             unfinished: Unfinished::default(),
             settings: Settings::default(),
-            queue: Vec::new(),
+            unread: Vec::new(),
+            sent_since: Vec::new(),
             over: watch::Sender::default(),
         };
         match self {
             Entry::Running(handle) if !handle.ending => Some(Returning {
                 unfinished: handle.unfinished(),
                 settings: handle.settings.clone(),
-                queue: handle.unread.clone(),
+                unread: handle.unread.clone(),
                 ..nothing_done_yet(&handle.owner)
             }),
             Entry::Starting {
@@ -98,6 +108,10 @@ impl Entry {
 impl Live {
     fn keep_the_open_ones(&mut self, event: StopReason, version: &str) {
         self.drop_the_parked();
+        let entries = &self.entries;
+        self.returning.retain(
+            |id, _| !matches!(entries.get(id), Some(Entry::Running(handle)) if handle.ending),
+        );
         for returning in self.returning.values_mut() {
             returning.event = event;
         }
@@ -122,7 +136,7 @@ impl Live {
 
     pub(super) fn kept_messages(&self, id: &str) -> Option<Vec<String>> {
         let returning = self.returning.get(id).filter(|_| self.shutting_down)?;
-        let ids = returning.queue.iter().map(|queued| queued.queue_id.clone());
+        let ids = returning.messages().map(|queued| queued.queue_id.clone());
         Some(ids.collect())
     }
 }
@@ -207,7 +221,13 @@ impl Sessions {
             returning,
         } = taken;
         let owner = returning.owner.clone();
-        self.live().returning.insert(id.clone(), returning);
+        {
+            let mut live = self.live();
+            let last = returning.unread.last();
+            live.counters.entry(id.clone()).or_default().prompts =
+                last.map_or(0, |queued| number_of(&queued.queue_id));
+            live.returning.insert(id.clone(), returning);
+        }
         let gone = SessionError::SessionNotFound;
         if let Ok(Some(guard)) = self.register_start(&id, &agent_id, owner, true, gone) {
             guard.park();
@@ -272,7 +292,12 @@ impl Sessions {
                     let _ = over.changed().await;
                 }
             }
-            Err(e) => self.did_not_return(id, guard, e).await,
+            Err(e) => {
+                self.log
+                    .error(&format!("Session {id} did not come back: {e}"));
+                self.end_return(id, guard, EndedBy::Agent, Some(e.to_string()))
+                    .await;
+            }
         }
     }
 
@@ -290,8 +315,93 @@ impl Sessions {
         self.start_again(guard, row, facts).await
     }
 
-    async fn did_not_return(&self, id: &str, guard: StartGuard<'_>, error: SessionError) {
-        let exit_reason = Some(error.to_string());
+    pub(super) async fn cancel_return(&self, id: &str) -> bool {
+        let Some(guard) = self.unpark(id) else {
+            return false;
+        };
+        self.end_return(id, guard, EndedBy::User, None).await;
+        true
+    }
+
+    pub(super) async fn cancel_returns_of(&self, agent_id: &str) {
+        let of_the_agent: Vec<String> = {
+            let live = self.live();
+            let ids = live.parked.iter().map(|parked| &parked.id);
+            ids.filter(|id| {
+                matches!(live.entries.get(*id), Some(Entry::Starting { agent_id: of, .. }) if of == agent_id)
+            })
+            .cloned()
+            .collect()
+        };
+        for id in of_the_agent {
+            self.cancel_return(&id).await;
+        }
+    }
+
+    pub(super) fn drop_messages(&self, id: &str, returning: &Returning) -> Vec<Queued> {
+        let dropped = returning.messages();
+        dropped
+            .inspect(|queued| {
+                let data = json!({"queueId": queued.queue_id});
+                self.publish("session.prompt_dropped", Some(id), data);
+            })
+            .filter(|queued| queued.command.is_none())
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn queue_for_return(
+        &self,
+        id: &str,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<Option<String>, SessionError> {
+        let mut live = self.live();
+        if !live.is_returning(id) {
+            return Ok(None);
+        }
+        if live.shutting_down {
+            return Err(SessionError::ShuttingDown);
+        }
+        if let Some(Entry::Running(handle)) = live.entries.get(id)
+            && handle.ending
+        {
+            return Err(SessionError::SessionEnded);
+        }
+        let counters = live.counters.entry(id.to_string()).or_default();
+        counters.prompts += 1;
+        let queue_id = format!("p{}", counters.prompts);
+        let queued = Queued {
+            queue_id: queue_id.clone(),
+            text: text.to_string(),
+            pictures: pictures.to_vec(),
+            mail: None,
+            command: None,
+            deferred: false,
+            notes: Vec::new(),
+            note_ids: Vec::new(),
+            of_team: None,
+        };
+        self.publish("session.prompt_queued", Some(id), shown(&queued));
+        if let Some(returning) = live.returning.get_mut(id) {
+            returning.sent_since.push(queued);
+        }
+        Ok(Some(queue_id))
+    }
+
+    pub(super) fn queued_for_return(&self, id: &str) -> Option<(u64, Vec<Queued>)> {
+        let live = self.live();
+        let returning = live.returning.get(id)?;
+        Some((self.seq(), returning.messages().cloned().collect()))
+    }
+
+    async fn end_return(
+        &self,
+        id: &str,
+        guard: StartGuard<'_>,
+        by: EndedBy,
+        exit_reason: Option<String>,
+    ) {
         let view = self.ended_view(id, exit_reason.clone()).await;
         {
             let mut live = self.live();
@@ -300,12 +410,14 @@ impl Sessions {
                 return;
             }
             guard.give_up(&mut live);
-            live.returning.remove(id);
+            let returning = live.returning.remove(id);
+            let dropped = returning.map(|returning| self.drop_messages(id, &returning));
             live.ended.insert(
                 id.to_string(),
                 EndedInfo {
-                    by: EndedBy::Agent,
+                    by,
                     exit_reason,
+                    not_sent: dropped.unwrap_or_default(),
                 },
             );
             if let Some(view) = view {
@@ -313,8 +425,6 @@ impl Sessions {
                 self.publish("session.updated", Some(id), data);
             }
         }
-        self.log
-            .error(&format!("Session {id} did not come back: {error}"));
         self.forget_return(id).await;
     }
 

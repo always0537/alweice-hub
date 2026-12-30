@@ -34,6 +34,16 @@ impl Sessions {
     }
 
     pub async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {
+        let returning_for = {
+            let live = self.live();
+            let returning = live.returning.get(id);
+            returning.map(|returning| returning.owner.is(caller))
+        };
+        match returning_for {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(SessionError::StartedElsewhere),
+            None => {}
+        }
         match self.settle(id).await {
             Some(handle) if !handle.owner.is(caller) => Err(if handle.ending {
                 SessionError::SessionEnded

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
+use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry, Live};
 use super::reports::{FOR_QUOTA, StoppedAs, count_of};
 use super::returns::Settings;
 use super::team_mail::{KeptWhy, MailEnd};
@@ -171,8 +171,7 @@ impl Message {
 
     fn said_by_user(&self) -> Option<String> {
         match self.sender {
-            Sender::User if self.text.is_empty() => Some(PICTURE_TITLE.to_string()),
-            Sender::User => Some(self.text.clone()),
+            Sender::User => Some(said_by_user(&self.text)),
             Sender::Hub | Sender::Session(_) => None,
         }
     }
@@ -293,6 +292,7 @@ pub(super) struct Actor {
     /// The prompt sent while some were `deferred`: the agent reads those first.
     held: Option<Queued>,
     queue: VecDeque<Queued>,
+    to_give: VecDeque<Queued>,
     turn_running: bool,
     compacting: bool,
     sending: Option<Sending>,
@@ -362,6 +362,7 @@ impl Actor {
             deferred: Vec::new(),
             held: None,
             queue: VecDeque::new(),
+            to_give: VecDeque::new(),
             turn_running: false,
             compacting: false,
             sending: None,
@@ -455,12 +456,65 @@ impl Actor {
     async fn come_back(&mut self) {
         {
             let mut live = self.sessions.live();
-            if live.shutting_down || live.returning.remove(&self.id).is_none() {
+            if live.shutting_down {
                 return;
             }
+            let Some(returning) = live.returning.remove(&self.id) else {
+                return;
+            };
+            if let Some(counters) = live.counters.get(&self.id) {
+                self.prompts = counters.prompts;
+            }
+            self.to_give.extend(returning.sent_since);
+            self.show_messages(&mut live);
         }
         self.publish_as_it_is().await;
+        while let Some(queued) = self.to_give.pop_front() {
+            self.give_back(queued).await;
+            self.show_work();
+        }
         self.sessions.forget_return(&self.id).await;
+    }
+
+    async fn give_back(&mut self, mut queued: Queued) {
+        let id = queued.queue_id.clone();
+        let prompt = match &queued.mail {
+            Some(mail) => Ok(Prompt::from(mail.to_prompt().as_str())),
+            None => {
+                let (text, pictures) = (&queued.text, &queued.pictures);
+                self.sessions.with_attachments(text, pictures).await
+            }
+        };
+        let given = match prompt {
+            Ok(prompt) => self.deliver_with_kept_mail(&mut queued, prompt).await,
+            Err(e) => {
+                self.drop_queued(queued, Some(&e.to_string()));
+                Err(e)
+            }
+        };
+        if let Err(e) = given {
+            self.sessions
+                .log
+                .error(&format!("Session {}: {id} not sent: {e}", self.id));
+        }
+    }
+
+    async fn deliver_with_kept_mail(
+        &mut self,
+        queued: &mut Queued,
+        mut prompt: Prompt,
+    ) -> Result<(), SessionError> {
+        let is_command = queued.mail.is_none() && prompt.text.starts_with('/');
+        if !is_command && !queued.is_from_hub() {
+            let kept = self.sessions.take_kept_mail(&self.id).await;
+            (queued.note_ids, queued.notes) = kept.into_iter().unzip();
+            prompt.text = with_notes(&queued.notes, &prompt.text);
+        }
+        let given = self.deliver(queued.clone(), &prompt).await;
+        if given.is_err() {
+            self.keep_notes(&queued.note_ids, KeptWhy::Later, false);
+        }
+        given
     }
 
     async fn publish_as_it_is(&mut self) {
@@ -535,20 +589,33 @@ impl Actor {
         }
     }
 
-    fn show_work(&mut self) {
-        let settings = self.settings();
-        let mut unread: Vec<&Queued> = self.unread.iter().chain(&self.queue).collect();
-        unread.retain(|queued| !queued.is_from_hub() && queued.of_team.is_none());
+    fn show_messages(&self, live: &mut Live) {
+        let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) else {
+            return;
+        };
+        handle.settings = self.settings();
+        let mut unread: Vec<&Queued> = self
+            .unread
+            .iter()
+            .chain(&self.queue)
+            .chain(&self.to_give)
+            .filter(|queued| !queued.is_from_hub() && queued.of_team.is_none())
+            .collect();
         unread.sort_by_key(|queued| number_of(&queued.queue_id));
+        if !unread.iter().copied().eq(&handle.unread) {
+            handle.unread = unread.into_iter().cloned().collect();
+        }
+    }
+
+    fn show_work(&mut self) {
         let mut live = self.sessions.live();
+        self.show_messages(&mut live);
         if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
             handle.compacting = self.compacting;
-            handle.has_unread =
-                !self.unread.is_empty() || self.held.is_some() || !self.queue.is_empty();
-            handle.settings = settings;
-            if !unread.iter().copied().eq(&handle.unread) {
-                handle.unread = unread.into_iter().cloned().collect();
-            }
+            handle.has_unread = !self.unread.is_empty()
+                || self.held.is_some()
+                || !self.queue.is_empty()
+                || !self.to_give.is_empty();
         }
         self.stopped_at = if live.waited_for_without_work(&self.id) {
             self.stopped_at
@@ -1556,6 +1623,10 @@ impl Actor {
 
     async fn give(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         self.publish("session.prompt_queued", shown(&queued));
+        self.deliver(queued, prompt).await
+    }
+
+    async fn deliver(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         if gives_title(&queued) {
             self.title_if_untitled(&queued.text).await;
         }
@@ -1741,6 +1812,7 @@ impl Actor {
             .chain(&self.deferred)
             .chain(&self.held)
             .chain(&self.queue)
+            .chain(&self.to_give)
             .collect();
         waiting.sort_by_key(|queued| number_of(&queued.queue_id));
         waiting
@@ -1845,16 +1917,19 @@ impl Actor {
             .await;
         let mut live = self.sessions.live();
         live.entries.remove(&self.id);
-        live.returning.remove(&self.id);
+        let returning = live.returning.remove(&self.id);
+        let not_sent = returning.map(|one| self.sessions.drop_messages(&self.id, &one));
         live.publish_waiting();
         live.ended.insert(
             self.id.clone(),
             EndedInfo {
                 by: self.ended_by,
                 exit_reason,
+                not_sent: not_sent.unwrap_or_default(),
             },
         );
-        live.counters.entry(self.id.clone()).or_default().prompts = self.prompts;
+        let counters = live.counters.entry(self.id.clone()).or_default();
+        counters.prompts = counters.prompts.max(self.prompts);
         if let Some(view) = view {
             let data = serde_json::to_value(view).unwrap_or_default();
             self.sessions
@@ -1893,7 +1968,7 @@ fn interrupt_error(err: DriverError) -> SessionError {
     }
 }
 
-fn shown(queued: &Queued) -> Value {
+pub(super) fn shown(queued: &Queued) -> Value {
     let mut data = json!({"queueId": queued.queue_id, "text": queued.text});
     if !queued.pictures.is_empty() {
         data["pictures"] = json!(queued.pictures);
@@ -1905,6 +1980,10 @@ fn shown(queued: &Queued) -> Value {
         data["notes"] = json!(queued.notes);
     }
     data
+}
+
+pub(super) fn said_by_user(text: &str) -> String {
+    if text.is_empty() { PICTURE_TITLE } else { text }.to_string()
 }
 
 fn gives_title(queued: &Queued) -> bool {
@@ -1920,7 +1999,7 @@ fn take(prompts: &mut Vec<Queued>, queue_id: &str) -> Option<Queued> {
     Some(prompts.remove(at))
 }
 
-fn number_of(queue_id: &str) -> u64 {
+pub(super) fn number_of(queue_id: &str) -> u64 {
     queue_id.trim_start_matches('p').parse().unwrap_or(u64::MAX)
 }
 

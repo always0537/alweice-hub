@@ -805,6 +805,12 @@ impl Sessions {
     }
 
     async fn recorded_items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        while let Some((seq, queued)) = self.queued_for_return(id) {
+            let view = self.items_in_record(id, seq).await?;
+            if self.live().is_returning(id) {
+                return Ok(ItemsView { queued, ..view });
+            }
+        }
         if let Some(snapshot) = self.live_items(id).await {
             let key = id.to_string();
             let row = self
@@ -830,14 +836,35 @@ impl Sessions {
                 can_send_now: snapshot.can_send_now,
             });
         }
+        let mut view = self.items_in_record(id, self.seq()).await?;
+        view.items.extend(self.not_sent(id));
+        Ok(view)
+    }
+
+    async fn items_in_record(&self, id: &str, seq: u64) -> Result<ItemsView, SessionError> {
         let env = self.env()?;
-        let seq = self.seq();
         let key = id.to_string();
         let row = self
             .with_db(move |conn| db::find(conn, &key))
             .await?
             .ok_or(SessionError::SessionNotFound)?;
         self.ended_items(env, row, seq).await
+    }
+
+    fn not_sent(&self, id: &str) -> Vec<Item> {
+        let live = self.live();
+        let ended = live.ended.get(id).into_iter();
+        let not_sent = ended.flat_map(|ended| ended.not_sent.iter().cloned());
+        not_sent
+            .map(|queued| Item::User {
+                text: queued.text,
+                sent: false,
+                mid_turn: false,
+                pictures: queued.pictures,
+                mail: queued.mail,
+                notes: queued.notes,
+            })
+            .collect()
     }
 
     async fn ended_items(

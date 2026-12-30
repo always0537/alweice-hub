@@ -532,3 +532,165 @@ fn one_that_fails_holds_up_no_other() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
 }
+
+fn say(c: &TestCore, id: &str, text: &str) -> String {
+    c.rt.block_on(sessions(c).prompt(id, text, &[])).unwrap()
+}
+
+fn on_their_way(texts: &[&str]) -> (TestCore, String, Vec<String>) {
+    let (mut c, agent) = core_running(different_work());
+    let ids: Vec<String> = texts.iter().map(|text| own(&c, &agent, text)).collect();
+    ids.iter().for_each(|id| wait_idle(&c, id));
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+    (c, agent, ids)
+}
+
+fn let_them_come(c: &TestCore) {
+    fs::remove_file(install_file(c)).unwrap();
+}
+
+fn user_texts(view: &Value) -> Vec<(String, bool)> {
+    let items = view["items"].as_array().unwrap().iter();
+    let of_user = items.filter(|item| item["type"] == "user");
+    of_user
+        .map(|item| {
+            let text = item["text"].as_str().unwrap().to_string();
+            (text, item["sent"] != false)
+        })
+        .collect()
+}
+
+fn texts(of: &[(&str, bool)]) -> Vec<(String, bool)> {
+    of.iter()
+        .map(|(text, sent)| ((*text).to_string(), *sent))
+        .collect()
+}
+
+fn owner_and_state(session: &Value) -> [&Value; 3] {
+    [&session["state"], &session["returning"], &session["owner"]]
+}
+
+#[test]
+fn talking_to_one_on_its_way() {
+    let (mut c, agent, ids) = on_their_way(&["1", "2", "3", "4"]);
+    let [talked_to, resumed_too, ended, deleted] = &ids[..] else {
+        unreachable!()
+    };
+    let earlier = texts(&[("earlier", true)]);
+    assert_eq!(user_texts(&items(&c, talked_to)), earlier);
+
+    let mut socket = connect(&c);
+    let queue_id = say(&c, talked_to, "are you there?");
+    let opened = items(&c, talked_to);
+    assert_eq!(
+        opened["queued"],
+        json!([{"queueId": queue_id, "text": "are you there?"}])
+    );
+    assert_eq!(user_texts(&opened), earlier);
+    assert_eq!(opened["session"]["returning"], true);
+
+    c.rt.block_on(sessions(&c).end(ended)).unwrap();
+    assert_eq!(
+        owner_and_state(&view_of(&c, ended)),
+        [&json!("ended"), &json!(false), &Value::Null]
+    );
+    c.rt.block_on(sessions(&c).delete(deleted)).unwrap();
+    assert!(
+        list(&c)
+            .iter()
+            .all(|session| session["id"] != deleted.as_str())
+    );
+    assert_eq!(rows(&c).len(), 2);
+
+    let (all, id) = (sessions(&c), resumed_too.clone());
+    let resuming = c.rt.spawn(async move { all.resume(&id, None).await });
+    let_them_come(&c);
+    let again = c.rt.block_on(resuming).unwrap().unwrap();
+    wait_back(&c, talked_to);
+    wait_back(&c, resumed_too);
+    let session = view(&c, resumed_too)["agentSessionId"].clone();
+    assert_eq!(session, again.agent_session_id);
+    let starts = resumed(&c);
+    assert_eq!(starts.len(), 2);
+    assert_eq!(
+        starts
+            .iter()
+            .filter(|start| session == start.as_str())
+            .count(),
+        1
+    );
+    until(&mut socket, |event| {
+        event["type"] == "session.user_message" && event["data"]["queueId"] == queue_id.as_str()
+    });
+    wait_until("the message to be read", || {
+        let read = texts(&[("earlier", true), ("are you there?", true)]);
+        user_texts(&items(&c, talked_to)) == read
+    });
+    assert_ne!(say(&c, talked_to, "and now?"), queue_id);
+
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+    let r = send(&c, "DELETE", &format!("/api/agents/{agent}"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(list(&c), Vec::<Value>::new());
+    assert_eq!(rows(&c), Vec::<Value>::new());
+}
+
+fn view_of(c: &TestCore, id: &str) -> Value {
+    items(c, id)["session"].clone()
+}
+
+#[test]
+fn a_message_to_one_that_does_not_come_back() {
+    let (c, _, ids) = on_their_way(&["1"]);
+    let id = &ids[0];
+    let mut socket = connect(&c);
+    let queue_id = say(&c, id, "are you there?");
+    let boom = json!({"error": {"kind": "spawn", "message": "boom"}});
+    remember(&c, each_with_its_own_id(different_work()), &[(id, boom)]);
+    let_them_come(&c);
+    let seen = until(&mut socket, |event| event["data"]["state"] == "ended");
+    let dropped = seen
+        .iter()
+        .find(|event| event["type"] == "session.prompt_dropped");
+    assert_eq!(dropped.unwrap()["data"]["queueId"], queue_id.as_str());
+    remember(&c, each_with_its_own_id(different_work()), &[]);
+    let not_sent = texts(&[("earlier", true), ("are you there?", false)]);
+    assert_eq!(user_texts(&items(&c, id)), not_sent);
+}
+
+#[test]
+fn stopped_again_on_the_way() {
+    let (mut c, agent) = core_running(different_work());
+    let id = own(&c, &agent, "#question");
+    wait_asking(&c, &id);
+    say(&c, &id, "unread");
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+    say(&c, &id, "sent on the way");
+    c.base_hooks_mut().version = Some("9.9.9".to_string());
+    c.clock.advance(60);
+
+    shut_down(&c, Some(StopReason::Restart));
+    let kept = json!({
+        "event": "restart", "writtenAt": START + 60, "goOn": 1, "unanswered": 1,
+        "unread": [{"text": "unread"}, {"text": "sent on the way"}],
+    });
+    assert_eq!(rows(&c), [row(&id, kept.clone())]);
+    let session = view(&c, &id);
+    let [state, returning, owner] = owner_and_state(&session);
+    assert_eq!(
+        (state, returning, owner),
+        (&json!("running"), &json!(true), &json!("self"))
+    );
+    c.restart();
+    wait_back(&c, &id);
+
+    restart_for(&mut c, StopReason::Update, &[]);
+    assert_eq!(view(&c, &id)["returning"], true);
+    shut_down(&c, None);
+    c.restart();
+    assert_eq!(view(&c, &id)["state"], "ended");
+    assert_eq!(rows(&c), Vec::<Value>::new());
+}

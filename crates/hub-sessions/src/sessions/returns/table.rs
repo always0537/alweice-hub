@@ -102,7 +102,7 @@ impl UnreadCommand {
 
 impl Row {
     pub(super) fn new(session_id: &str, written_at: i64, returning: &Returning) -> Row {
-        let unread: Vec<Unread> = returning.queue.iter().map(Unread::from).collect();
+        let unread: Vec<Unread> = returning.messages().map(Unread::from).collect();
         Row {
             session_id: session_id.to_string(),
             event: returning.event,
@@ -228,9 +228,10 @@ fn taken_of(r: &rusqlite::Row) -> rusqlite::Result<Option<Taken>> {
                 model: r.get(9)?,
                 effort: r.get(10)?,
             },
-            queue: numbered
+            unread: numbered
                 .filter_map(|(number, unread)| unread.into_queued(number))
                 .collect(),
+            sent_since: Vec::new(),
             over: watch::Sender::default(),
         },
     }))

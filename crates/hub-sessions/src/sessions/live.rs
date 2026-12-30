@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
-use super::actor::{self, Command, Message, Sender, Snapshot};
+use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
 use super::returns::{Parked, Returning, Settings};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
@@ -122,6 +122,7 @@ pub(super) enum EndedBy {
 pub(super) struct EndedInfo {
     pub by: EndedBy,
     pub exit_reason: Option<String>,
+    pub not_sent: Vec<Queued>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -710,8 +711,15 @@ impl Sessions {
         }
         self.refuse_paused_session(id)?;
         let text = if is_blank { "" } else { text }.to_string();
+        let given = self.with_attachments(&text, pictures).await?;
+        if let Some(queue_id) = self.queue_for_return(id, &text, pictures)? {
+            if matches!(sender, Sender::User) {
+                self.user_said(id, said_by_user(&text)).await;
+            }
+            return Ok(queue_id);
+        }
         let message = Message {
-            given: self.with_attachments(&text, pictures).await?,
+            given,
             text,
             pictures: pictures.to_vec(),
             sender,
@@ -729,7 +737,7 @@ impl Sessions {
             .map(|_| ())
     }
 
-    async fn with_attachments(
+    pub(super) async fn with_attachments(
         &self,
         text: &str,
         pictures: &[String],
@@ -892,6 +900,9 @@ impl Sessions {
     }
 
     async fn end_as(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
+        if self.cancel_return(id).await {
+            return Ok(());
+        }
         if self.settle(id).await.is_some() && self.begin_end_as(id, END_GRACE, by_lead).is_some() {
             return Ok(());
         }
@@ -928,6 +939,7 @@ impl Sessions {
 
     pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
+        self.cancel_return(id).await;
         self.end_and_wait(id).await;
         let key = id.to_string();
         self.with_db(move |conn| db::delete(conn, &key)).await?;
@@ -937,6 +949,7 @@ impl Sessions {
 
     pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
         let _removing = Mark::new(self, agent_id, |live| &mut live.removing);
+        self.cancel_returns_of(agent_id).await;
         loop {
             let ids: Vec<String> = self
                 .live()
