@@ -10,6 +10,7 @@ pub mod quota;
 
 pub use hub_base::testing::*;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,6 +18,7 @@ use hub_agent::{Kinds, adapters};
 use hub_agents::{AgentChanges, ChangeError};
 use hub_base::Part;
 use hub_base::paths::PathRules;
+use hub_sessions::agent_mcp::LaunchTicket;
 use hub_sessions::sessions::SessionError;
 use hub_sessions::{Hooks, SessionsState};
 
@@ -47,6 +49,13 @@ impl AgentChanges for SessionsChanges {
     }
 
     fn changed(&self) {}
+}
+
+/// The key and guide of an agent that starts for `session` in `cwd`.
+pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
+    let agent_mcp = &core.state().agent_mcp;
+    core.rt
+        .block_on(agent_mcp.prepare_launch(asker(session, cwd), None))
 }
 
 /// No password is set.

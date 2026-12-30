@@ -15,6 +15,7 @@ use hub_agent_base::session::{
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, title_without_attachments, with_pictures,
 };
+use hub_base::tool::Asker;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -513,7 +514,9 @@ impl Sessions {
             .register_start(&id, &agent.id, owner, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         // Dropped on every way out before the actor holds it, which revokes its key.
-        let launch = self.prepare_launch(&id, &folder, &agent.kind);
+        let launch = self
+            .prepare_launch(&id, &agent.id, &agent.kind, &folder)
+            .await;
         let spec = StartSpec {
             cwd: folder.clone(),
             resume: None,
@@ -1093,7 +1096,9 @@ impl Sessions {
             }
             // Only now that this start holds the guard: a new key revokes the session's last one.
             let cwd = PathBuf::from(&row.cwd);
-            let launch = self.prepare_launch(id, &cwd, &row.kind);
+            let launch = self
+                .prepare_launch(id, &row.agent_id, &row.kind, &cwd)
+                .await;
             let spec = StartSpec {
                 cwd,
                 resume: Some(row.agent_session_id.clone()),
@@ -1130,14 +1135,25 @@ impl Sessions {
         }
     }
 
-    /// The launch ticket of session `id`, whose agent is of `kind`, working in `cwd` (PRD-24 I6): a new key, which revokes
-    /// the session's last one, and the guide written. `None` without the agent MCP endpoint.
-    fn prepare_launch(&self, id: &str, cwd: &Path, kind: &str) -> Option<LaunchTicket> {
+    /// The launch ticket of session `id` of the agent `agent`, which is of `kind`, working in `cwd`
+    /// (PRD-24 I6): a new key, which revokes the session's last one, and the guide written. `None` without the agent MCP endpoint.
+    async fn prepare_launch(
+        &self,
+        id: &str,
+        agent: &str,
+        kind: &str,
+        cwd: &Path,
+    ) -> Option<LaunchTicket> {
+        let agent_mcp = self.agent_mcp.as_ref()?;
         let of_kind = || self.kinds.find(kind)?.tool_wait();
         let tool_wait = self.tool_wait.or_else(of_kind);
-        self.agent_mcp
-            .as_ref()
-            .map(|agent_mcp| agent_mcp.prepare_launch(id, cwd, tool_wait))
+        let asker = Asker {
+            session: id.to_string(),
+            agent: agent.to_string(),
+            kind: kind.to_string(),
+            cwd: cwd.to_path_buf(),
+        };
+        Some(agent_mcp.prepare_launch(asker, tool_wait).await)
     }
 
     /// After a start: an error when its agent is being removed (`removing`) or the core stops.

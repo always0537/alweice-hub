@@ -51,7 +51,7 @@ fn a_failed_save_through_mcp() {
     core.hooks_mut().picture_save_fail = true;
     core.restart();
     let work = work(&core);
-    let t = core.state().agent_mcp.prepare_launch("S1", &work, None);
+    let t = common::launch(&core, "S1", &work);
     let flow = drafts(&core, "S1").join("flow.html");
     std::fs::write(&flow, "<h1>Hi</h1>").unwrap();
     let result = call(&core, &t.key, json!({"path": path_str(&flow)}));

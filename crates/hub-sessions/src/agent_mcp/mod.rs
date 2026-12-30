@@ -26,6 +26,7 @@ pub use hub_base::tool::{
 
 use hub_base::auth::{same_secret, sha256_hex};
 use hub_base::log::Log;
+use hub_base::tool::Asker;
 
 use crate::sessions::Sessions;
 
@@ -47,6 +48,7 @@ struct Launch {
     /// The SHA-256 of its key.
     hash: String,
     ctx: ToolContext,
+    asker: Asker,
     /// The tools mounted for this launch, in the order of the tool list.
     tools: Vec<Arc<dyn AgentTool>>,
     /// The tools of the [`ToolSource`] it got, listed after those.
@@ -141,21 +143,17 @@ impl AgentMcp {
         let _ = self.sessions.set(Arc::downgrade(sessions));
     }
 
-    /// A new key and guide for a launch of the agent of `session` in `cwd`. The previous key of
-    /// that conversation stops working. A tool whose `prepare` fails is left out; when the
+    /// A new key and guide for a launch of the agent `asker`. The previous key of that
+    /// conversation stops working. A tool whose `prepare` fails is left out; when the
     /// guide cannot be written no tool is mounted. Either way the key works. `tool_wait` is as
     /// [`AgentKind::tool_wait`](hub_agent_base::AgentKind::tool_wait).
-    pub fn prepare_launch(
-        &self,
-        session: &str,
-        cwd: &Path,
-        tool_wait: Option<Duration>,
-    ) -> LaunchTicket {
+    pub async fn prepare_launch(&self, asker: Asker, tool_wait: Option<Duration>) -> LaunchTicket {
+        let session = asker.session.as_str();
         let key = new_key();
         let hash = sha256_hex(&key);
         let ctx = ToolContext {
             session: session.to_string(),
-            cwd: cwd.to_path_buf(),
+            cwd: asker.cwd.clone(),
             data_dir: self.data_dir.clone(),
         };
         let mut mounted = Vec::new();
@@ -178,8 +176,10 @@ impl AgentMcp {
             }
         }
         guide.push('\n');
-        let source = self.source.get();
-        let mut given = source.map_or_else(Vec::new, |source| source.tools(session, None));
+        let mut given = match self.source.get() {
+            Some(source) => source.tools(&asker, None).await,
+            None => Vec::new(),
+        };
         let guide_file = self.guide_file(session);
         // Held while the guide is written: an older launch of this conversation that ends now
         // must not delete the new guide (see `LaunchTicket`'s `drop`).
@@ -206,11 +206,13 @@ impl AgentMcp {
         // agent that asked too would ask twice.
         let others = given.iter().map(|tool| (tool.name.clone(), true));
         let tools: Vec<(String, bool)> = own.chain(others).collect();
+        let session = asker.session.clone();
         keys.insert(
-            session.to_string(),
+            session.clone(),
             Launch {
                 hash: hash.clone(),
                 ctx,
+                asker,
                 tools: mounted,
                 given: Arc::new(given),
                 tool_wait,
@@ -231,7 +233,7 @@ impl AgentMcp {
             tools: tools.into_iter().map(|(name, _)| name).collect(),
             registry: Arc::downgrade(&self.registry),
             hash,
-            session: session.to_string(),
+            session,
         }
     }
 

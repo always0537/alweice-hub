@@ -40,14 +40,13 @@ fn assert_not_started(r: &common::Resp, case: &str) {
 #[test]
 fn mcp_refuses_requests_without_a_live_key() {
     let core = common::start();
-    let mcp = &core.state().agent_mcp;
     let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 
     let r = core.req("POST", "/mcp", &[JSON], Some(ping));
     assert_not_started(&r, "no key");
     assert_not_started(&post(&core, &"0".repeat(64), ping), "a wrong key");
 
-    let ticket = mcp.prepare_launch("S1", &core.data_dir(), None);
+    let ticket = common::launch(&core, "S1", &core.data_dir());
     let basic = format!("Basic {}", ticket.key);
     let r = core.req(
         "POST",
@@ -64,7 +63,7 @@ fn mcp_refuses_requests_without_a_live_key() {
     assert_eq!(post(&core, &ticket.key, ping).status, 200);
 
     // A new launch of the same conversation replaces the key.
-    let newer = mcp.prepare_launch("S1", &core.data_dir(), None);
+    let newer = common::launch(&core, "S1", &core.data_dir());
     assert_not_started(&post(&core, &ticket.key, ping), "a replaced key");
     assert_eq!(post(&core, &newer.key, ping).status, 200);
     // Dropping the older ticket leaves the newer key working.
@@ -81,10 +80,7 @@ fn mcp_refuses_requests_without_a_live_key() {
 #[test]
 fn mcp_initialize_negotiates_the_version() {
     let core = common::start();
-    let ticket = core
-        .state()
-        .agent_mcp
-        .prepare_launch("S1", &core.data_dir(), None);
+    let ticket = common::launch(&core, "S1", &core.data_dir());
 
     let claude_initialize = CLAUDE_REQUESTS.lines().nth(1).unwrap();
     let r = post(&core, &ticket.key, claude_initialize);
@@ -121,10 +117,7 @@ fn mcp_initialize_negotiates_the_version() {
 #[test]
 fn mcp_ping_and_unknown_methods() {
     let core = common::start();
-    let ticket = core
-        .state()
-        .agent_mcp
-        .prepare_launch("S1", &core.data_dir(), None);
+    let ticket = common::launch(&core, "S1", &core.data_dir());
 
     let r = post(
         &core,
@@ -149,10 +142,7 @@ fn mcp_ping_and_unknown_methods() {
 #[test]
 fn mcp_refuses_bad_bodies() {
     let core = common::start();
-    let ticket = core
-        .state()
-        .agent_mcp
-        .prepare_launch("S1", &core.data_dir(), None);
+    let ticket = common::launch(&core, "S1", &core.data_dir());
 
     let r = post(&core, &ticket.key, "{not json");
     assert_eq!(r.status, 400);
@@ -194,10 +184,7 @@ fn mcp_key_is_not_an_api_token() {
     let core = common::start();
     // Without a password a wrong Bearer gets 403 NO_PASSWORD instead.
     core.set_password("pw");
-    let ticket = core
-        .state()
-        .agent_mcp
-        .prepare_launch("S1", &core.data_dir(), None);
+    let ticket = common::launch(&core, "S1", &core.data_dir());
     let auth = format!("Bearer {}", ticket.key);
     let r = core.req("GET", "/api/sessions", &[("Authorization", &auth)], None);
     assert_eq!(r.status, 401, "{}", r.body);

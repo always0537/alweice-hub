@@ -169,7 +169,7 @@ impl AgentMcp {
         let call = ServiceCall {
             source,
             sessions: self.sessions.get().and_then(Weak::upgrade),
-            session: &ctx.session,
+            asker: &launch.asker,
             tool,
             args,
             tool_wait: launch.tool_wait,

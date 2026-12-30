@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use hub_base::tool::{Called, Decision, ToolDef, ToolOutcome, ToolSource};
+use hub_base::tool::{Asker, Called, Decision, ToolDef, ToolOutcome, ToolSource};
 
 use crate::sessions::{Answered, CallId, Sessions, ToolQuestion};
 
@@ -29,7 +29,7 @@ pub(super) struct ServiceCall<'a> {
     pub(super) source: &'a Arc<dyn ToolSource>,
     /// `None` once the core stops.
     pub(super) sessions: Option<Arc<Sessions>>,
-    pub(super) session: &'a str,
+    pub(super) asker: &'a Asker,
     pub(super) tool: &'a ToolDef,
     pub(super) args: Value,
     /// How long the agent waits; `None` for as long as it takes.
@@ -54,7 +54,7 @@ impl ServiceCall<'_> {
             return self.run_unasked().await;
         };
         let call = CallId::new();
-        let _over = sessions.over_when_dropped(self.session, call);
+        let _over = sessions.over_when_dropped(&self.asker.session, call);
         let refused = |why: &str| ToolOutcome::Err(why.to_string());
         let (name, args) = (&self.tool.name, &self.args);
         let mut seen = Changes::new(self.source, sessions);
@@ -64,10 +64,10 @@ impl ServiceCall<'_> {
                 // Before the source decides: a change after this is looked at while the user is
                 // asked.
                 seen.mark();
-                let taken = sessions.take_allowed(self.session, call, name, args);
+                let taken = sessions.take_allowed(&self.asker.session, call, name, args);
                 approved = taken.await;
             }
-            let made = self.source.call(self.session, name, args.clone(), approved);
+            let made = self.source.call(self.asker, name, args.clone(), approved);
             if let Called::Done(outcome) = made.await {
                 return outcome;
             }
@@ -84,7 +84,7 @@ impl ServiceCall<'_> {
     /// Nobody can be asked.
     async fn run_unasked(&self) -> ToolOutcome {
         let args = self.args.clone();
-        let made = self.source.call(self.session, &self.tool.name, args, None);
+        let made = self.source.call(self.asker, &self.tool.name, args, None);
         match made.await {
             Called::Done(outcome) => outcome,
             Called::Ask => ToolOutcome::Err(WITHDRAWN.to_string()),
@@ -106,14 +106,14 @@ impl ServiceCall<'_> {
             title: format!("{}: {shown}", tool.service),
             args: self.args.clone(),
         };
-        let mut asking = pin!(sessions.ask_user(self.session, question));
+        let mut asking = pin!(sessions.ask_user(&self.asker.session, question));
         loop {
             let mut next = seen.clone();
             tokio::select! {
                 biased;
                 answer = &mut asking => return Asked::Answered(answer),
                 () = reached(until) => break,
-                decision = next.decision(self.source, self.session, &tool.name) => match decision {
+                decision = next.decision(self.source, self.asker, &tool.name) => match decision {
                     Decision::Go | Decision::Refused(_) => return Asked::Decided,
                     Decision::Ask | Decision::Unreachable => {}
                 },
@@ -123,7 +123,7 @@ impl ServiceCall<'_> {
         let watch = Watch {
             source: self.source.clone(),
             sessions: sessions.clone(),
-            session: self.session.to_string(),
+            asker: self.asker.clone(),
             tool: tool.name.clone(),
             call,
             seen: seen.clone(),
@@ -148,7 +148,7 @@ async fn reached(until: Option<Instant>) {
 struct Watch {
     source: Arc<dyn ToolSource>,
     sessions: Arc<Sessions>,
-    session: String,
+    asker: Asker,
     tool: String,
     call: CallId,
     /// What had changed as the source last decided.
@@ -161,7 +161,10 @@ impl Watch {
     async fn keep(self) -> bool {
         let (sender, kept) = oneshot::channel();
         tokio::spawn(async move {
-            let stop = self.sessions.keep_question(&self.session, self.call).await;
+            let stop = self
+                .sessions
+                .keep_question(&self.asker.session, self.call)
+                .await;
             let _ = sender.send(stop.is_some());
             if let Some(stop) = stop {
                 self.run(stop).await;
@@ -176,7 +179,7 @@ impl Watch {
                 biased;
                 // Only ever ends by the sender being dropped.
                 _ = &mut stop => return,
-                decision = self.seen.decision(&self.source, &self.session, &self.tool) => {
+                decision = self.seen.decision(&self.source, &self.asker, &self.tool) => {
                     match decision {
                         Decision::Go => break None,
                         Decision::Refused(why) => break Some(why),
@@ -185,7 +188,8 @@ impl Watch {
                 }
             }
         };
-        self.sessions.decided(&self.session, self.call, refused);
+        self.sessions
+            .decided(&self.asker.session, self.call, refused);
     }
 }
 
@@ -213,14 +217,14 @@ impl Changes {
     async fn decision(
         &mut self,
         source: &Arc<dyn ToolSource>,
-        session: &str,
+        asker: &Asker,
         tool: &str,
     ) -> Decision {
         tokio::select! {
             () = change(&mut self.source) => {}
             () = change(&mut self.owners) => {}
         }
-        source.decide(session, tool).await
+        source.decide(asker, tool).await
     }
 }
 

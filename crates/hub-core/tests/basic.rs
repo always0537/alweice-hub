@@ -367,7 +367,7 @@ fn mail_reaches_the_sessions() {
 #[test]
 fn agents_get_the_message_tools() {
     let c = TestCore::start(&[]);
-    let ticket = c.agent_mcp().prepare_launch("s1", &c.data_dir(), None);
+    let ticket = common::launch(&c, "s1", &c.data_dir());
     let auth = format!("Bearer {}", ticket.key);
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
     let headers = [("Authorization", auth.as_str()), JSON];

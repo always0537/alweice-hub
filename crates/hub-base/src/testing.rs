@@ -14,10 +14,22 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
+use crate::tool::Asker;
+
 mod events;
 mod part_core;
 
 pub use part_core::PartCore;
+
+/// An agent that starts for `session` in `cwd`, when it does not matter which one.
+pub fn asker(session: &str, cwd: &Path) -> Asker {
+    Asker {
+        session: session.to_string(),
+        agent: "agent".to_string(),
+        kind: "kind".to_string(),
+        cwd: cwd.to_path_buf(),
+    }
+}
 
 /// What a test core's clock says at first.
 pub const START: i64 = 1_800_000_000;
