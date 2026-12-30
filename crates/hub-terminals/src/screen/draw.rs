@@ -1,11 +1,14 @@
 use std::io::Write as _;
+use std::ops::Range;
 
-use alacritty_terminal::grid::{Dimensions, Grid, Row};
+use alacritty_terminal::grid::{Charsets, Cursor, Dimensions, Grid, Row};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::color::{COUNT, Colors};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor};
+use alacritty_terminal::vte::ansi::{
+    CharsetIndex, Color, CursorShape, CursorStyle, NamedColor, StandardCharset,
+};
 
 const SGR_OF_LOOKS: [(Flags, &str); 11] = [
     (Flags::BOLD, "1"),
@@ -43,12 +46,20 @@ const TURN_OFF_AFTER_RESET: [(TermMode, &str); 4] = [
     (TermMode::URGENCY_HINTS, "\x1b[?1042l"),
 ];
 
-#[derive(Clone, Copy, PartialEq)]
+const CHARSETS: [(CharsetIndex, char); 4] = [
+    (CharsetIndex::G0, '('),
+    (CharsetIndex::G1, ')'),
+    (CharsetIndex::G2, '*'),
+    (CharsetIndex::G3, '+'),
+];
+
+#[derive(Clone, PartialEq)]
 struct Style {
     fg: Color,
     bg: Color,
     underline: Option<Color>,
     looks: Flags,
+    link: Option<Hyperlink>,
 }
 
 impl Style {
@@ -57,6 +68,7 @@ impl Style {
         bg: Color::Named(NamedColor::Background),
         underline: None,
         looks: Flags::empty(),
+        link: None,
     };
 
     fn of(cell: &Cell) -> Style {
@@ -68,6 +80,7 @@ impl Style {
             bg: cell.bg,
             underline: cell.underline_color(),
             looks: cell.flags & looks,
+            link: cell.hyperlink(),
         }
     }
 }
@@ -75,13 +88,19 @@ impl Style {
 pub struct Drawing {
     out: Vec<u8>,
     style: Style,
+    charsets: Charsets,
+    active_charset: CharsetIndex,
+    active_charset_at_the_end: CharsetIndex,
 }
 
 impl Drawing {
-    pub fn new() -> Drawing {
+    pub fn new(active_charset_at_the_end: CharsetIndex) -> Drawing {
         let mut drawing = Drawing {
             out: Vec::new(),
             style: Style::PLAIN,
+            charsets: Charsets::default(),
+            active_charset: CharsetIndex::G0,
+            active_charset_at_the_end,
         };
         // `ESC c` leaves the colors that programs changed.
         drawing.text("\x1bc\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\");
@@ -107,11 +126,32 @@ impl Drawing {
         }
     }
 
-    pub fn second_screen(&mut self) {
+    pub fn enter_second_screen(&mut self) {
         // `CSI ? 1049 h` fills the screen with the background in use and leaves the cursor in place.
         self.text("\x1b[?1049h");
-        self.style(Style::PLAIN);
+        self.write_plainly();
         self.text("\x1b[2J\x1b[H");
+    }
+
+    pub fn leave_second_screen(&mut self) {
+        self.text("\x1b[?1049l");
+    }
+
+    // xterm.js counts the saved row from the top of the history, which has to be drawn before.
+    pub fn save_cursor(&mut self, grid: &Grid<Cell>) {
+        let saved = &grid.saved_cursor;
+        if *saved == Cursor::default() {
+            return;
+        }
+        self.go_to_column_of(grid, saved);
+        self.continue_like(grid, saved);
+        self.text("\x1b7");
+        self.write_plainly();
+        let line = saved.point.line;
+        if waits_to_wrap(grid, saved) && wraps(grid, line) {
+            self.cell(&grid[line + 1], 0);
+            self.write_plainly();
+        }
     }
 
     pub fn rows(&mut self, grid: &Grid<Cell>) {
@@ -122,7 +162,7 @@ impl Drawing {
         while line <= bottom {
             let row = &grid[line];
             let last = &row[grid.last_column()];
-            let wraps = line < bottom && last.flags.contains(Flags::WRAPLINE);
+            let wraps = wraps(grid, line);
             let leaves_last_column_empty =
                 wraps && last.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
             let end = match (wraps, leaves_last_column_empty) {
@@ -217,29 +257,106 @@ impl Drawing {
         self.text(&format!("\x1b[{} q", steady - u8::from(style.blinking)));
     }
 
-    pub fn cursor(&mut self, grid: &Grid<Cell>, origin_row: usize) {
-        let cursor = &grid.cursor;
-        let Point { line, column } = cursor.point;
-        let Column(mut col) = column;
-        let row = &grid[line];
-        let waits_to_wrap = cursor.input_needs_wrap && column == grid.last_column();
-        if waits_to_wrap && col > 0 && has_whole_wide_character(row, col - 1) {
-            col -= 1;
+    pub fn cursor(&mut self, grid: &Grid<Cell>) {
+        self.go_to_column_of(grid, &grid.cursor);
+        self.continue_like(grid, &grid.cursor);
+    }
+
+    pub fn cursor_in_origin_mode(&mut self, grid: &Grid<Cell>, kept_in: Range<usize>) {
+        let line = grid.cursor.point.line.0 as usize;
+        let saved_line = grid.saved_cursor.point.line.0 as usize;
+        let both_above = line < kept_in.start && saved_line < kept_in.start;
+        let both_below = line >= kept_in.end && saved_line >= kept_in.end;
+        let col = column_to_continue_from(grid, &grid.cursor);
+        if both_above || both_below {
+            // In origin mode only `ESC 8` leaves the scroll region.
+            self.go_from_saved_cursor(&grid.saved_cursor, line, col);
+        } else {
+            self.go_to(line.saturating_sub(kept_in.start), col);
         }
-        let Line(line) = line;
-        let line = (line as usize).saturating_sub(origin_row);
+        self.continue_like(grid, &grid.cursor);
+    }
+
+    fn go_from_saved_cursor(&mut self, saved: &Cursor<Cell>, line: usize, col: usize) {
+        self.text("\x1b8");
+        self.style = Style::of(&saved.template);
+        self.charsets = saved.charsets;
+        let saved_line = saved.point.line.0 as usize;
+        self.text(&"\n".repeat(line.saturating_sub(saved_line)));
+        self.text(&"\x1bM".repeat(saved_line.saturating_sub(line)));
+        self.text("\r");
+        if col > 0 {
+            self.text(&format!("\x1b[{col}C"));
+        }
+    }
+
+    fn go_to(&mut self, line: usize, col: usize) {
         self.text(&format!("\x1b[{};{}H", line + 1, col + 1));
-        if waits_to_wrap {
-            self.cell(row, col);
+    }
+
+    fn go_to_column_of(&mut self, grid: &Grid<Cell>, cursor: &Cursor<Cell>) {
+        let Line(line) = cursor.point.line;
+        self.go_to(line as usize, column_to_continue_from(grid, cursor));
+    }
+
+    fn continue_like(&mut self, grid: &Grid<Cell>, cursor: &Cursor<Cell>) {
+        if waits_to_wrap(grid, cursor) {
+            self.write_plainly();
+            self.cell(
+                &grid[cursor.point.line],
+                column_to_continue_from(grid, cursor),
+            );
         }
+        self.write_like(cursor);
+    }
+
+    fn write_plainly(&mut self) {
+        self.style(Style::PLAIN);
+        self.charsets(Charsets::default(), CharsetIndex::G0);
+    }
+
+    fn write_like(&mut self, cursor: &Cursor<Cell>) {
         self.style(Style::of(&cursor.template));
+        self.charsets(cursor.charsets, self.active_charset_at_the_end);
+    }
+
+    fn charsets(&mut self, charsets: Charsets, active: CharsetIndex) {
+        for (index, designator) in CHARSETS {
+            if charsets[index] != self.charsets[index] {
+                let charset = match charsets[index] {
+                    StandardCharset::Ascii => 'B',
+                    StandardCharset::SpecialCharacterAndLineDrawing => '0',
+                };
+                self.text(&format!("\x1b{designator}{charset}"));
+            }
+        }
+        self.charsets = charsets;
+        if active != self.active_charset {
+            self.text(if active == CharsetIndex::G1 {
+                "\x0e"
+            } else {
+                "\x0f"
+            });
+        }
+        self.active_charset = active;
     }
 
     fn style(&mut self, style: Style) {
         if style == self.style {
             return;
         }
-        self.style = style;
+        let before = std::mem::replace(&mut self.style, style.clone());
+        if style.link != before.link {
+            self.link(style.link.as_ref());
+            if style
+                == (Style {
+                    link: style.link.clone(),
+                    ..before
+                })
+            {
+                return;
+            }
+        }
         self.text("\x1b[0");
         for (look, code) in SGR_OF_LOOKS {
             if style.looks.contains(look) {
@@ -252,6 +369,13 @@ impl Drawing {
             self.color(color, 50);
         }
         self.text("m");
+    }
+
+    fn link(&mut self, link: Option<&Hyperlink>) {
+        match link {
+            Some(link) => self.text(&format!("\x1b]8;id={};{}\x1b\\", link.id(), link.uri())),
+            None => self.text("\x1b]8;;\x1b\\"),
+        }
     }
 
     fn color(&mut self, color: Color, first_color_code: usize) {
@@ -277,6 +401,24 @@ impl Drawing {
     fn char(&mut self, c: char) {
         write!(self.out, "{c}").expect("writing to a Vec does not fail");
     }
+}
+
+fn waits_to_wrap(grid: &Grid<Cell>, cursor: &Cursor<Cell>) -> bool {
+    cursor.input_needs_wrap && cursor.point.column == grid.last_column()
+}
+
+fn wraps(grid: &Grid<Cell>, line: Line) -> bool {
+    let last = &grid[line][grid.last_column()];
+    line < grid.bottommost_line() && last.flags.contains(Flags::WRAPLINE)
+}
+
+fn column_to_continue_from(grid: &Grid<Cell>, cursor: &Cursor<Cell>) -> usize {
+    let Point { line, column } = cursor.point;
+    let Column(col) = column;
+    if waits_to_wrap(grid, cursor) && col > 0 && has_whole_wide_character(&grid[line], col - 1) {
+        return col - 1;
+    }
+    col
 }
 
 fn length_without_trailing_blanks(row: &Row<Cell>) -> usize {

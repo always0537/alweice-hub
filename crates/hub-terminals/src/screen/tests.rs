@@ -1,4 +1,4 @@
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Cursor, Dimensions};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -39,16 +39,20 @@ fn assert_same(got: &Screen, want: &Screen, when: &str) {
             );
         }
     }
-    let cursor = |screen: &Screen| {
-        let cursor = &screen.term.grid().cursor;
-        let point = (cursor.point.line.0, cursor.point.column.0);
-        (
-            point,
-            cursor.input_needs_wrap,
-            visible_parts(&cursor.template),
-        )
-    };
-    assert_eq!(cursor(got), cursor(want), "cursor {when}");
+    assert_eq!(
+        cursor_parts(&got_grid.cursor),
+        cursor_parts(&want_grid.cursor),
+        "cursor {when}"
+    );
+    assert_eq!(
+        cursor_parts(&got_grid.saved_cursor),
+        cursor_parts(&want_grid.saved_cursor),
+        "saved cursor {when}"
+    );
+    assert_eq!(
+        got.watch.seen.active_charset, want.watch.seen.active_charset,
+        "active character set {when}"
+    );
     assert_eq!(got.term.mode(), want.term.mode(), "modes {when}");
     assert_eq!(
         got.term.cursor_style(),
@@ -72,7 +76,18 @@ fn visible_parts(cell: &Cell) -> impl PartialEq + std::fmt::Debug + use<> {
     let c = if cell.c == '\t' { ' ' } else { cell.c };
     let marks = cell.zerowidth().unwrap_or_default().to_vec();
     let colors = (cell.fg, cell.bg, cell.underline_color());
-    (c, marks, colors, cell.flags)
+    let link = cell.hyperlink();
+    let link = link.map(|link| (link.id().to_owned(), link.uri().to_owned()));
+    (c, marks, colors, cell.flags, link)
+}
+
+fn cursor_parts(cursor: &Cursor<Cell>) -> impl PartialEq + std::fmt::Debug + use<> {
+    (
+        (cursor.point.line.0, cursor.point.column.0),
+        cursor.input_needs_wrap,
+        visible_parts(&cursor.template),
+        cursor.charsets,
+    )
 }
 
 fn copy(screen: &mut Screen) -> Screen {
@@ -366,7 +381,8 @@ fn a_snapshot_can_be_taken_anywhere() {
         "\x1b[3\n1mline feed inside\x1b[3\x18canceled\x1b[3\x1acanceled",
         "\x1b]0;cut \x1b[32moff\x1b[38;2;1;2;3mcolor\x1b[4:3mcurl\x1b[m",
         "\u{4e2d}\u{6587}e\u{301}\u{1f600}\r\n\x1b[2;5r\x1b[4;1H\n\nscrolled",
-        "\x1b(B\x1b[?2026hsynchronized\x1b[?2026l\x1b[?1049hsecond\x1b[?1049lfirst\x1b[?25l",
+        "\x1b(0qq\x1b)0\x0ex\x0f\x1b(B\x1b7\x1b]8;id=a;https://example.com\x07link\x1b]8;;\x07\x1b8",
+        "\x1b[?2026hsynchronized\x1b[?2026l\x1b[?1049hsecond\x1b[?1049lfirst\x1b[?25l",
     );
     let mut bytes = output.as_bytes().to_vec();
     let cut_off_by_a_character = b"\xe4\xb8\xe6\x96\x87 ";
@@ -429,4 +445,116 @@ fn a_color_that_is_too_long_does_no_harm() {
     let color = "0".repeat(60);
     let screen = screen(20, 8, &format!("\x1b]4;1;#{color}\x07text"));
     assert_eq!(text(&screen, 0), "text");
+}
+
+fn assert_goes_on_the_same(screen: &mut Screen, more: &str, when: &str) {
+    let mut copy = assert_copies(screen, when);
+    for screen in [&mut *screen, &mut copy] {
+        screen.feed(more.as_bytes());
+    }
+    assert_same(&copy, screen, &format!("{when}, then {more:?}"));
+}
+
+#[test]
+fn the_saved_cursor_goes_along() {
+    for before in [
+        "ab\x1b7\r\n\r\nstatus",
+        "ab\x1b[1;31;44m\x1b(0\x1b[s\x1b[m\x1b(B\r\nstatus",
+        "exactly twenty chars\x1b7 and more of it",
+        "eighteen chars 18.\u{4e2d}\x1b7\u{6587} and more of it",
+        "exactly twenty chars\x1b7\x1b[2;4r\x1b[?6hin the region",
+        "\x1b[?1049h\x1b[3;5H\x1b[32m\x1b7\x1b[7;1Hstatus",
+        "ab\x1b7\r\n\x1b[?1049h\x1b[3;5H\x1b7\x1b[7;1Hstatus",
+        "\x1b[?1049h\x1b[3;5H\x1b[32m\x1b7\x1b[?1049lab\x1b7\r\nstatus",
+    ] {
+        for more in [
+            "\x1b8cd",
+            "\x1b[?1049l\x1b8cd",
+            "\x1b[?1049h\x1b8cd\x1b[?1049l\x1b8ef",
+        ] {
+            assert_goes_on_the_same(&mut screen(20, 8, before), more, before);
+        }
+    }
+
+    let history = "history\r\n".repeat(30) + "ab\x1b7\r\nstatus";
+    let snapshot = String::from_utf8(screen(20, 8, &history).snapshot()).unwrap();
+    assert!(snapshot.find("\x1b7") > snapshot.find("status"));
+
+    let mut kept = screen(20, 8, "ab\x1b7\r\n\r\nstatus");
+    kept.snapshot();
+    kept.feed(b"\x1b8cd");
+    assert_eq!(text(&kept, 0), "abcd");
+}
+
+#[test]
+fn a_saved_cursor_about_to_wrap_can_be_resized() {
+    let mut screen = screen(20, 8, "exactly twenty chars\x1b7\r\nnext");
+    screen.resize(30, 8);
+    assert_goes_on_the_same(&mut screen, "\x1b8x", "wider");
+    assert_eq!(text(&screen, 0), "exactly twenty charsx");
+}
+
+#[test]
+fn a_cursor_outside_the_scroll_region_stays_there_in_origin_mode() {
+    for before in [
+        "ab\x1b7\x1b[4;6r\x1b[?6h\x1b8",
+        "ab\x1b7\x1b[4;6r\x1b[?6h\x1b8\ncd",
+        "\x1b[2;3H\x1b7\x1b[4;6r\x1b[?6h\x1b8\x1bM",
+        "\x1b[8;3H\x1b[31m\x1b7\x1b[4;6r\x1b[?6h\x1b8\x1bM",
+        "exactly twenty chars\x1b7\x1b[4;6r\x1b[?6h\x1b8",
+    ] {
+        let mut screen = screen(20, 8, before);
+        let line = screen.term.grid().cursor.point.line.0;
+        assert!(!(3..6).contains(&line), "row {line} {before}");
+        assert_goes_on_the_same(&mut screen, "x", before);
+    }
+}
+
+#[test]
+fn the_character_sets_go_along() {
+    for (before, more) in [
+        ("\x1b(0lqqk\r\nx", "  x\r\nmqqj"),
+        ("\x1b)0ab\x0eqq", "x\x0fx"),
+        ("\x1b)0\x0eqq\x0f", "x\x0ex"),
+        ("\x1b(0\x1b)B\x0eqq", "x\x0fx"),
+        ("\x1b*0\x1b+0ab", "x"),
+        ("\x1b(0\x1b[?1049hqq", "x\x1b[?1049lx"),
+        ("\x1b[?1049h\x1b(0qq\x1b)0\x0e", "x\x1b[?1049lx"),
+        ("\x1b(0qqqqqqqqqqqqqqqqqqqq", "x"),
+        ("\x1b)0\x0eqq\x1bcab", "x"),
+    ] {
+        assert_goes_on_the_same(&mut screen(20, 8, before), more, before);
+    }
+
+    let mut screen = screen(20, 8, "\x1b(0lqqk\r\nx");
+    let mut copy = copy(&mut screen);
+    copy.feed(b"  x");
+    assert_eq!(text(&copy, 0), "\u{250c}\u{2500}\u{2500}\u{2510}");
+    assert_eq!(text(&copy, 1), "\u{2502}  \u{2502}");
+}
+
+#[test]
+fn links_go_along() {
+    let wide = "\u{4e2d}\u{6587}".repeat(8);
+    for before in [
+        "\x1b]8;id=one;https://example.com/a;b?c=d\x07link\x1b]8;;\x07 text",
+        "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ text",
+        "\x1b]8;;https://example.com\x07a link that wraps to the next row\x1b]8;;\x07 text",
+        "\x1b]8;;https://example.com\x07two\r\nrows  \x1b]8;;\x07\r\ntext",
+        "\x1b]8;;https://a.example\x07a\x1b]8;;https://b.example\x07b\x1b[31mred\x1b]8;;\x07red",
+        "\x1b]8;;https://example.com\x07in the \x1b[1mmiddle",
+        "\x1b]8;;https://example.com\x07exactly twenty chars",
+        "\x1b]8;;https://example.com\x07\x1b7\x1b]8;;\x07\r\ntext",
+        &format!("a\x1b]8;;https://example.com\x07{wide}\x1b]8;;\x07"),
+        &format!("a{}\x1b]8;;https://example.com\x07{wide}", &wide[..27]),
+    ] {
+        for more in ["more", "\x1b]8;;\x07more", "\x1b8more"] {
+            assert_goes_on_the_same(&mut screen(20, 8, before), more, before);
+        }
+    }
+
+    let mut screen = screen(20, 8, "\x1b]8;;https://example.com\x07link");
+    let copy = copy(&mut screen);
+    let link = copy.term.grid()[Line(0)][Column(0)].hyperlink().unwrap();
+    assert_eq!(link.uri(), "https://example.com");
 }

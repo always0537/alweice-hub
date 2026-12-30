@@ -1,12 +1,16 @@
+use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Cursor, Dimensions, Grid};
+use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, Osc52, TermMode};
 pub use alacritty_terminal::vte::ansi::Rgb;
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Timeout};
+use alacritty_terminal::vte::ansi::{
+    CharsetIndex, CursorShape, CursorStyle, NamedColor, Processor, Timeout,
+};
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
 mod draw;
@@ -46,6 +50,8 @@ const CURSOR_NO_PROGRAM_CAN_CHOOSE: CursorStyle = CursorStyle {
 const ESC: u8 = 0x1b;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
+const SO: u8 = 0x0e;
+const SI: u8 = 0x0f;
 
 const MAX_UNFINISHED_BYTES: usize = 1024 * 1024;
 
@@ -107,12 +113,14 @@ impl Screen {
         self.watch.seen.resize(size.rows);
         self.term.resize(size);
 
-        // `Term` does not reflow the second screen: a cursor waiting to wrap ends up inside a wider row.
+        // `Term` leaves a saved cursor, or one on the second screen, waiting to wrap inside a wider row.
         let last_column = self.term.last_column();
-        let cursor = &mut self.term.grid_mut().cursor;
-        if cursor.input_needs_wrap && cursor.point.column < last_column {
-            cursor.input_needs_wrap = false;
-            cursor.point.column += 1;
+        let grid = self.term.grid_mut();
+        for cursor in [&mut grid.cursor, &mut grid.saved_cursor] {
+            if cursor.input_needs_wrap && cursor.point.column < last_column {
+                cursor.input_needs_wrap = false;
+                cursor.point.column += 1;
+            }
         }
     }
 
@@ -122,31 +130,60 @@ impl Screen {
     }
 
     pub fn snapshot(&mut self) -> Vec<u8> {
-        let mut drawing = Drawing::new();
+        let active_charset = self.watch.seen.active_charset;
+        let mut drawing = Drawing::new(active_charset);
         drawing.colors(self.term.colors());
         if self.term.mode().contains(TermMode::ALT_SCREEN) {
             // `Term` gives access only to the screen in use, and `swap_alt` empties the second one.
             let second = self.term.grid().clone();
             self.term.swap_alt();
             drawing.rows(self.term.grid());
-            drawing.cursor(self.term.grid(), 0);
+            drawing.cursor(self.term.grid());
             self.term.swap_alt();
             *self.term.grid_mut() = second;
-            drawing.second_screen();
+            drawing.enter_second_screen();
+        } else {
+            let second = self.empty_second_screen();
+            if second.saved_cursor != Cursor::default() {
+                drawing.enter_second_screen();
+                drawing.save_cursor(&second);
+                drawing.leave_second_screen();
+            }
         }
-        drawing.rows(self.term.grid());
-        let mode = *self.term.mode();
+        let grid = self.term.grid();
+        drawing.rows(grid);
+        drawing.save_cursor(grid);
         drawing.scroll_region(self.watch.seen.scroll_region);
-        drawing.modes(mode);
+        drawing.modes(*self.term.mode());
         drawing.cursor_style(self.term.cursor_style());
-        let origin_row = match self.watch.seen.scroll_region {
-            Some((top, _)) if mode.contains(TermMode::ORIGIN) => usize::from(top) - 1,
-            _ => 0,
-        };
-        drawing.cursor(self.term.grid(), origin_row);
+        match self.rows_the_cursor_is_kept_in() {
+            Some(rows) => drawing.cursor_in_origin_mode(grid, rows),
+            None => drawing.cursor(grid),
+        }
         let mut output = drawing.finish();
         output.extend(&self.watch.unfinished);
         output
+    }
+
+    fn empty_second_screen(&mut self) -> Grid<Cell> {
+        // `swap_alt` overwrites the cursor saved on the first screen.
+        let saved_on_first_screen = self.term.grid().saved_cursor.clone();
+        self.term.swap_alt();
+        let second = self.term.grid().clone();
+        self.term.swap_alt();
+        self.term.grid_mut().saved_cursor = saved_on_first_screen;
+        second
+    }
+
+    fn rows_the_cursor_is_kept_in(&self) -> Option<Range<usize>> {
+        if !self.term.mode().contains(TermMode::ORIGIN) {
+            return None;
+        }
+        let rows = self.term.screen_lines();
+        Some(match self.watch.seen.scroll_region {
+            Some((top, bottom)) => (usize::from(top) - 1).min(rows)..usize::from(bottom).min(rows),
+            None => 0..rows,
+        })
     }
 
     fn answer(&self, answers: &mut Vec<u8>) {
@@ -234,6 +271,7 @@ impl SequenceWatch {
             seen: ByteEffects {
                 rows,
                 scroll_region: None,
+                active_charset: CharsetIndex::G0,
                 last: Effect::Nothing,
             },
             unfinished: Vec::new(),
@@ -273,6 +311,7 @@ fn starts_utf8_character(byte: u8) -> bool {
 struct ByteEffects {
     rows: usize,
     scroll_region: Option<(u16, u16)>,
+    active_charset: CharsetIndex,
     last: Effect,
 }
 
@@ -296,7 +335,12 @@ impl Perform for ByteEffects {
         self.last = Effect::EndOfSequence;
     }
 
-    fn execute(&mut self, _: u8) {
+    fn execute(&mut self, byte: u8) {
+        match byte {
+            SO => self.active_charset = CharsetIndex::G1,
+            SI => self.active_charset = CharsetIndex::G0,
+            _ => {}
+        }
         if self.last == Effect::Nothing {
             self.last = Effect::ControlCharacter;
         }
@@ -337,6 +381,7 @@ impl Perform for ByteEffects {
         self.last = Effect::EndOfSequence;
         if (byte, intermediates) == (b'c', &[]) {
             self.scroll_region = None;
+            self.active_charset = CharsetIndex::G0;
         }
     }
 }
