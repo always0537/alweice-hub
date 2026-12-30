@@ -10,6 +10,9 @@ use crate::screen::Screen;
 use crate::terminals::lock;
 use crate::viewer::{Colors, Joining, Viewer};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) const FIRST_SIZE: Size = Size { cols: 80, rows: 24 };
 const HISTORY_LINES: usize = 10_000;
 
@@ -90,8 +93,10 @@ impl Display {
 
     pub(crate) fn output_is_over(&self) {
         let mut shown = self.shown();
-        shown.is_output_over = true;
-        shown.tell_end();
+        if !shown.is_output_over {
+            shown.is_output_over = true;
+            shown.tell_end();
+        }
     }
 
     pub(crate) fn end(&self, reason: EndReason, is_all_ended: bool) {
@@ -100,6 +105,13 @@ impl Display {
         shown.end = Some(reason);
         shown.is_output_over |= !is_all_ended;
         shown.tell_end();
+    }
+
+    pub(crate) fn send_everyone_away(&self, code: u16) {
+        self.shown()
+            .viewers()
+            .iter()
+            .for_each(|v| v.send_away(code));
     }
 
     pub(crate) fn join(&self, is_owner: bool) -> Arc<Viewer> {

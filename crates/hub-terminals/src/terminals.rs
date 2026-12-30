@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
@@ -22,6 +22,7 @@ use crate::Deps;
 use crate::db::{self, EndReason, LastUsed, Record};
 use crate::display::{Display, FIRST_SIZE, Size};
 use crate::errors::TerminalError;
+use crate::hooks::Hooks;
 use crate::input::Input;
 use crate::output;
 use crate::viewer::Viewer;
@@ -29,6 +30,9 @@ use crate::viewer::Viewer;
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 
 const FOLDER_VARIABLE: &str = "ALWEICE_HUB_TERMINAL";
+
+pub(crate) const REMOVED: u16 = 4404;
+const CONNECT_AGAIN: u16 = 4410;
 
 const PATCH: &str = "terminal.patch";
 
@@ -43,6 +47,10 @@ fn names(ptys: &[Arc<dyn Pty>]) -> io::Result<Vec<String>> {
         names.extend(pty.programs()?.into_iter().map(|program| program.name));
     }
     Ok(names)
+}
+
+fn is_due(last: Option<Instant>, every: Duration) -> bool {
+    last.is_none_or(|last| last.elapsed() >= every)
 }
 
 pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,6 +99,8 @@ struct State {
     run: Option<Run>,
     left: Vec<Arc<dyn Pty>>,
     display: Arc<Display>,
+    typing_told: Option<Instant>,
+    typing_kept: Option<Instant>,
     is_removed: bool,
 }
 
@@ -122,6 +132,8 @@ impl Terminal {
                 run: None,
                 left: Vec::new(),
                 display,
+                typing_told: None,
+                typing_kept: None,
                 is_removed: false,
             }),
         })
@@ -189,12 +201,17 @@ pub struct Terminals {
     pty: Arc<dyn PtyHost>,
     home: PathBuf,
     data_dir: PathBuf,
+    hooks: Hooks,
     list: Mutex<BTreeMap<String, Arc<Terminal>>>,
     stopping: RwLock<bool>,
 }
 
 impl Terminals {
-    pub(crate) async fn load(env: &PartEnv, deps: Deps) -> Result<Arc<Terminals>, String> {
+    pub(crate) async fn load(
+        env: &PartEnv,
+        deps: Deps,
+        hooks: Hooks,
+    ) -> Result<Arc<Terminals>, String> {
         let records = env.db.call(|conn| {
             db::end_all_running(conn)?;
             db::list(conn)
@@ -216,6 +233,7 @@ impl Terminals {
             pty: deps.pty,
             home: env.config.home.clone().unwrap_or_default(),
             data_dir: env.config.data_dir.clone(),
+            hooks,
             list: Mutex::new(list),
             stopping: RwLock::new(false),
         }))
@@ -244,9 +262,31 @@ impl Terminals {
     }
 
     pub(crate) fn note_typing(&self, terminal: &Terminal) {
-        let mut state = terminal.state();
-        if state.run.is_some() {
-            state.record.last_typed_at = Some(self.clock.now());
+        let is_to_keep = {
+            let mut state = terminal.state();
+            if state.run.is_none() {
+                return;
+            }
+            let now = self.clock.now();
+            state.record.last_typed_at = Some(now);
+            if is_due(state.typing_told, self.hooks.typed_told_every()) {
+                state.typing_told = Some(Instant::now());
+                let data = json!({ "id": terminal.id, "lastTypedAt": now });
+                self.bus.publish(PATCH, None, data);
+            }
+            let is_to_keep = is_due(state.typing_kept, self.hooks.typed_kept_every());
+            if is_to_keep {
+                state.typing_kept = Some(Instant::now());
+            }
+            is_to_keep
+        };
+        if is_to_keep {
+            let save = |conn: &mut Connection| db::save(conn, &terminal.state().record);
+            if let Err(e) = self.db.call_blocking(save) {
+                let id = &terminal.id;
+                self.log
+                    .error(&format!("Couldn't keep the use of terminal {id}: {e}"));
+            }
         }
     }
 
@@ -392,7 +432,8 @@ impl Terminals {
             record.end_reason = None;
             save(conn, &record)?;
             state.record = record;
-            state.display = display;
+            let old = std::mem::replace(&mut state.display, display);
+            old.send_everyone_away(CONNECT_AGAIN);
             state.run = Some(run);
             Ok(())
         });
@@ -529,6 +570,7 @@ impl Terminals {
             state.is_removed = true;
             state.run = None;
             state.left.clear();
+            state.display.send_everyone_away(REMOVED);
             Ok(())
         });
         removed.map_err(TerminalError::Internal)?;
@@ -624,6 +666,7 @@ impl Terminals {
                 return Ok((self.view(&terminal), launch));
             }
             run.owner = new_owner(caller);
+            state.display.send_everyone_away(CONNECT_AGAIN);
         }
         Ok(self.launched("terminal.updated", &terminal))
     }
@@ -678,7 +721,13 @@ impl Terminals {
             for terminal in &terminals {
                 ends.spawn(|| self.end_for_stop(terminal));
             }
-            if let Err(e) = self.db.call_blocking(|conn| db::end_all_running(conn)) {
+            let save = |conn: &mut Connection| {
+                for terminal in &terminals {
+                    db::save(conn, &terminal.state().record)?;
+                }
+                db::end_all_running(conn)
+            };
+            if let Err(e) = self.db.call_blocking(save) {
                 self.log
                     .error(&format!("Couldn't keep the end of the terminals: {e}"));
             }

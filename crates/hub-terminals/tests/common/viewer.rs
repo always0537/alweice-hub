@@ -14,6 +14,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 pub enum Got {
     Said(Value),
     Output(Vec<u8>),
+    Closed(u16),
 }
 
 pub struct Page {
@@ -42,13 +43,17 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn open(c: &Client, terminal: &Value, headers: &[(&str, &str)]) -> Viewer {
+        let mut viewer = Viewer::connect(c, terminal, headers);
+        viewer.wait_for_beat(1);
+        viewer
+    }
+
+    pub fn connect(c: &Client, terminal: &Value, headers: &[(&str, &str)]) -> Viewer {
         let path = format!("{}/socket", path_of(terminal));
         let origin = origin(c);
         let headers = [headers, &[("Origin", origin.as_str())]].concat();
         let socket = try_connect_at(c, &path, &headers).unwrap();
-        let mut viewer = Viewer { socket, beat: 0 };
-        viewer.wait_for_beat(1);
-        viewer
+        Viewer { socket, beat: 0 }
     }
 
     pub fn wait_for_beat(&mut self, n: u64) {
@@ -106,7 +111,7 @@ impl Viewer {
             quiet_beats = 0;
             match got {
                 Got::Output(output) => all.extend(output),
-                Got::Said(said) => panic!("unexpected {said}"),
+                got => panic!("unexpected {got:?}"),
             }
         }
         all
@@ -140,6 +145,7 @@ impl Viewer {
         match read_message(&mut self.socket).unwrap() {
             Message::Text(text) => Got::Said(serde_json::from_str(&text).unwrap()),
             Message::Binary(output) => Got::Output(output.to_vec()),
+            Message::Close(Some(frame)) => Got::Closed(frame.code.into()),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -147,14 +153,16 @@ impl Viewer {
     pub fn said(&mut self) -> Value {
         match self.next() {
             Got::Said(said) => said,
-            Got::Output(output) => panic!("unexpected {}", String::from_utf8_lossy(&output)),
+            got => panic!("unexpected {got:?}"),
         }
     }
 
     pub fn page(&mut self) -> Page {
         let start = loop {
-            if let Got::Said(said) = self.next() {
-                break said;
+            match self.next() {
+                Got::Said(said) => break said,
+                Got::Output(_) => {}
+                Got::Closed(code) => panic!("closed with {code}"),
             }
         };
         assert_eq!(start["type"], "screen", "{start}");
@@ -165,6 +173,7 @@ impl Viewer {
             match self.next() {
                 Got::Output(piece) => pieces.push(piece),
                 Got::Said(said) => break said,
+                Got::Closed(code) => panic!("closed with {code}"),
             }
         };
         assert_eq!(end, json!({ "type": "screen-end" }));
@@ -183,9 +192,23 @@ impl Viewer {
         while all.len() < length {
             match self.next() {
                 Got::Output(output) => all.extend(output),
-                Got::Said(said) => panic!("unexpected {said}"),
+                got => panic!("unexpected {got:?}"),
             }
         }
         all
+    }
+
+    pub fn closed(&mut self) -> (u16, Vec<u8>) {
+        let mut before = Vec::new();
+        loop {
+            match self.next() {
+                Got::Closed(code) => {
+                    while read_message(&mut self.socket).is_ok() {}
+                    return (code, before);
+                }
+                Got::Output(output) => before.extend(output),
+                Got::Said(_) => {}
+            }
+        }
     }
 }

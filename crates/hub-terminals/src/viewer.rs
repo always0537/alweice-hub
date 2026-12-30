@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
+use std::future::pending;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use axum::body::Bytes;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, watch};
 
 use crate::db::EndReason;
 use crate::input::Input;
@@ -51,6 +52,7 @@ pub(crate) struct Viewer {
     room: Arc<Semaphore>,
     state: Mutex<State>,
     changed: Notify,
+    sent_away: watch::Sender<Option<u16>>,
 }
 
 pub(crate) struct Joining {
@@ -85,6 +87,7 @@ impl Viewer {
                 colors: None,
             }),
             changed: Notify::new(),
+            sent_away: watch::Sender::new(None),
         }
     }
 
@@ -179,6 +182,22 @@ impl Viewer {
         self.state().end = Some(reason);
         self.stop_waiting_for_a_size();
         self.changed.notify_one();
+    }
+
+    pub(crate) fn send_away(&self, code: u16) {
+        self.sent_away.send_replace(Some(code));
+    }
+
+    pub(crate) async fn sent_away(&self) -> u16 {
+        let mut code = self.sent_away.subscribe();
+        loop {
+            if let Some(code) = *code.borrow_and_update() {
+                return code;
+            }
+            if code.changed().await.is_err() {
+                return pending().await;
+            }
+        }
     }
 
     pub(crate) async fn next(&self) -> ToSend {
