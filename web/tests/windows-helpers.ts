@@ -1,9 +1,12 @@
 import { vi } from 'vitest'
-import { effectScope, watch } from 'vue'
+import { type ComputedRef, effectScope, watch } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { FakeBroadcastChannel, sessionOf } from './harness'
 import type { Layout, PartBox } from '../src/workspace/parts'
 import type { Tab } from '../src/workspace/tabs'
+
+type TabButDiff = Exclude<Tab, { kind: 'diff' }>
+type PartWithoutDiffs = { id: string; tabs: readonly TabButDiff[]; active: TabButDiff | null }
 
 interface Hooks {
   AsyncLocalStorage: new () => { run<T>(at: Ctx, fn: () => T): T; getStore(): Ctx | undefined }
@@ -332,6 +335,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       startEvents: events.startEvents,
       machinesState: machines.machinesState,
       ...tabs,
+      parts: tabs.parts as ComputedRef<PartWithoutDiffs[]>,
       startEdits: drafts.startEdits,
       ctx: c,
       ref: c.ref,
@@ -353,7 +357,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       },
       get shown() {
         return inPart(tabs.layout.value.root).flatMap((p) =>
-          p.tabs.map((t) => (t.kind === 'file' ? t.path : t.id)),
+          p.tabs.map((t) => (t.kind === 'session' ? t.id : t.path)),
         )
       },
       go,

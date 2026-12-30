@@ -9,6 +9,7 @@ export const iconPaths = {
   bolt: '<path d="M9 1.8L3.5 9H8l-1 5.2L12.5 7H8z"/>',
   language: '<path d="M2 3.5h7M5.5 2v1.5M3.5 3.5c.6 2.4 2.2 4.3 4.5 5.3M7.5 3.5c-.6 2.6-2.4 4.7-5 5.8"/><path d="M8.5 14l2.5-6 2.5 6M9.3 12h3.4"/>',
   branch: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2.5-7 4.5"/>',
+  commit: '<path d="M1.5 8h4M10.5 8h4"/><circle cx="8" cy="8" r="2.5"/>',
   play: '<path d="M5.5 3.2v9.6L13 8z"/>',
   sidebar: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6.5 2.5v11"/>',
   panelPlus: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6 2.5v11M10 6v4M8 8h4"/>',

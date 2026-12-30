@@ -707,6 +707,7 @@ export const texts = {
     `Your browser blocked ${n} ${n === 1 ? 'window' : 'windows'}. Allow pop-ups for this site, then reload.`,
   tabCount: (n: number) => `${n} tabs`,
   linkGone: 'This link no longer works.',
+  diffGroup: { uncommitted: 'Not committed', committed: 'Committed' },
   fileEmpty: 'This file is empty.',
   noPreview: 'No preview for this file.',
   fileGone: 'This file is no longer here.',
