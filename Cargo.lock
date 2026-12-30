@@ -1427,6 +1427,7 @@ dependencies = [
  "hub-machines",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "ulid",
  "workspace-hack",

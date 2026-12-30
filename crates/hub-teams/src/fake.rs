@@ -19,6 +19,8 @@ use crate::session::{HandedBy, Member, Session, Team};
 
 pub(crate) const HERE: &str = "local";
 pub(crate) const THERE: &str = "m1";
+pub(crate) const HUB_HERE: &str = "01HUB";
+pub(crate) const HUB_THERE: &str = "01HUC";
 pub(crate) const WITHIN: Duration = Duration::from_secs(20);
 
 pub(crate) fn view(id: &str) -> Value {
@@ -369,6 +371,8 @@ impl FakeHubs {
     pub(crate) fn set_machine(&self, is_online: bool) {
         *self.machines.lock().unwrap() = vec![Machine {
             id: THERE.to_string(),
+            name: "dev-box".to_string(),
+            hub: Some(HUB_THERE.to_string()),
             is_online,
         }];
     }

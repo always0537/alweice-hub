@@ -215,9 +215,27 @@ impl Side {
 struct Live {
     clock: u64,
     machines: BTreeMap<String, Side>,
+    named: HashMap<(String, String), u64>,
 }
 
 impl Live {
+    fn note_names(&mut self) {
+        let sides = self.machines.values();
+        let leads = sides.flat_map(|side| side.sessions.values());
+        let names: Vec<(String, String)> = leads
+            .flat_map(|kept| {
+                let team = kept.session.team.iter();
+                let named = team.flat_map(|team| &team.elsewhere);
+                named.map(|worker| (kept.session.id.clone(), worker.session.clone()))
+            })
+            .collect();
+        self.named.retain(|name, _| names.contains(name));
+        let now = self.tick();
+        for name in names {
+            self.named.entry(name).or_insert(now);
+        }
+    }
+
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
@@ -254,7 +272,14 @@ impl LiveSessions {
     }
 
     fn change(&self, change: impl FnOnce(&mut Live) -> Change) {
-        let changed = change(&mut self.lock());
+        let changed = {
+            let mut live = self.lock();
+            let changed = change(&mut live);
+            if changed == Change::OfTeams {
+                live.note_names();
+            }
+            changed
+        };
         if changed >= Change::Something {
             self.changes.send_modify(|times| *times += 1);
         }
@@ -317,6 +342,13 @@ impl LiveSessions {
         side.is_some_and(|side| side.whole_since.is_some())
     }
 
+    pub(crate) fn was_read_since_named(&self, lead: &Place, worker: &Place) -> Option<bool> {
+        let live = self.lock();
+        let read = live.machines.get(&worker.machine)?.whole_since?;
+        let name = (lead.session.clone(), worker.session.clone());
+        live.named.get(&name).map(|named| read > *named)
+    }
+
     pub(crate) fn seed(&self, machine: &str, list: Listing) {
         self.change(|live| {
             let side = live.side(machine);
@@ -325,7 +357,7 @@ impl LiveSessions {
             }
             side.run = list.run;
             side.take_list(0, list.sessions);
-            Change::Something
+            Change::OfTeams
         });
     }
 

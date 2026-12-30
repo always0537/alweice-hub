@@ -2,22 +2,29 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hub_base::PartEnv;
 use hub_base::bus::Bus;
+use hub_base::log::Log;
 use tokio::sync::watch;
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
+use crate::check::{Check, Duties, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
+use crate::turns::Turns;
 
 struct Inner {
     is_on: bool,
-    acting: Acting,
+    own: Hub,
+    acting: Arc<Acting>,
     hubs: Arc<dyn Hubs>,
     live: Arc<LiveSessions>,
     follower: Follower,
     inbox: Mutex<Option<FollowerInbox>>,
+    turns: Arc<Turns>,
+    duties: Arc<dyn Duties>,
     bus: Weak<Bus>,
+    log: Log,
     closing: watch::Receiver<bool>,
 }
 
@@ -25,17 +32,28 @@ struct Inner {
 pub struct TeamsState(Arc<Inner>);
 
 impl TeamsState {
-    pub(crate) fn new(is_on: bool, env: &PartEnv, hubs: Arc<dyn Hubs>) -> TeamsState {
+    pub(crate) fn new(
+        is_on: bool,
+        env: &PartEnv,
+        own: Hub,
+        hubs: Arc<dyn Hubs>,
+        duties: Arc<dyn Duties>,
+    ) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
+        let acting = Acting::new(hubs.clone(), live.clone(), follower.clone());
         TeamsState(Arc::new(Inner {
             is_on,
-            acting: Acting::new(hubs.clone(), live.clone(), follower.clone()),
+            own,
+            acting: Arc::new(acting),
             hubs,
             live,
             follower,
             inbox: Mutex::new(Some(inbox)),
+            turns: Arc::default(),
+            duties,
             bus: Arc::downgrade(&env.bus),
+            log: env.log.clone(),
             closing: env.closing.clone(),
         }))
     }
@@ -72,5 +90,17 @@ impl TeamsState {
             closing: inner.closing.clone(),
         };
         tokio::spawn(following.run(inbox));
+        let check = Check {
+            own: inner.own.clone(),
+            live: inner.live.clone(),
+            hubs: inner.hubs.clone(),
+            acting: inner.acting.clone(),
+            follower: inner.follower.clone(),
+            turns: inner.turns.clone(),
+            duties: inner.duties.clone(),
+            log: inner.log.clone(),
+            closing: inner.closing.clone(),
+        };
+        tokio::spawn(Arc::new(check).run());
     }
 }

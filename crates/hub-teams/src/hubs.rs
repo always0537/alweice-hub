@@ -11,6 +11,8 @@ use crate::remote::RemoteSessions;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Machine {
     pub id: String,
+    pub name: String,
+    pub hub: Option<String>,
     pub is_online: bool,
 }
 
@@ -51,8 +53,13 @@ impl Hubs for OtherHubs {
         let machines = self.machines.list().into_iter();
         machines
             .map(|machine| Machine {
-                id: machine.id,
+                hub: self
+                    .machines
+                    .row(&machine.id)
+                    .and_then(|row| row.remote_hub_id),
                 is_online: machine.state == MachineState::Connected && machine.compatible,
+                id: machine.id,
+                name: machine.name,
             })
             .collect()
     }

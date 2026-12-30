@@ -25,6 +25,7 @@ ulid = "1.2.1"
 workspace-hack.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.
