@@ -407,6 +407,7 @@ async fn live_resume_replays_history_first() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             Item::plain_tool(
                 "Get-ChildItem -Force | Select-Object Name, Mode, Length",
@@ -808,6 +809,7 @@ async fn live_resume_goes_on_counting() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             Item::Assistant {
                 text: "one".to_string(),

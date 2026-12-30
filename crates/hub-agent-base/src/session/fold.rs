@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::{
     CompactionState, Item, Mail, RequestKind, SessionEvent, ToolPicture, TurnEnd, split_mail,
-    split_pictures,
+    split_notes, split_pictures,
 };
 
 /// The items of a conversation, built one event at a time:
@@ -232,9 +232,9 @@ impl Folder {
 
     /// Adds one user item for each call, never joined to the one before: joining the pieces of
     /// one message is the caller's job. `text` is as the agent got it: the lines of its pictures
-    /// become the item's `pictures` ([`split_pictures`]), and a mail ([`split_mail`]) its `mail`;
-    /// a mail has no pictures, whatever its last lines look like. `sent` is `false` for a prompt that never
-    /// reached the agent.
+    /// become the item's `pictures` ([`split_pictures`]), a mail ([`split_mail`]) its `mail`, and
+    /// the mails before it ([`split_notes`]) its `notes`; a mail has no pictures, whatever its last
+    /// lines look like. `sent` is `false` for a prompt that never reached the agent.
     pub fn push_user(&mut self, text: &str, sent: bool) {
         self.push_text(text, sent, false);
     }
@@ -245,22 +245,24 @@ impl Folder {
     }
 
     fn push_text(&mut self, text: &str, sent: bool, mid_turn: bool) {
+        let (notes, text) = split_notes(text).unwrap_or((Vec::new(), text));
         if let Some(mail) = split_mail(text) {
             let text = mail.text.clone();
-            self.push_prompt(&text, Vec::new(), Some(mail), sent, mid_turn);
+            self.push_prompt(&text, Vec::new(), Some(mail), notes, sent, mid_turn);
         } else {
             let (typed, pictures) = split_pictures(text);
-            self.push_prompt(typed, pictures, None, sent, mid_turn);
+            self.push_prompt(typed, pictures, None, notes, sent, mid_turn);
         }
     }
 
     /// As [`push_user`](Self::push_user), for a prompt whose text as `typed` and pictures (their
-    /// ids), or the mail it is, are known.
+    /// ids), or the mail it is, and the mails before it are known.
     pub fn push_prompt(
         &mut self,
         typed: &str,
         pictures: Vec<String>,
         mail: Option<Mail>,
+        notes: Vec<Mail>,
         sent: bool,
         mid_turn: bool,
     ) {
@@ -270,6 +272,7 @@ impl Folder {
             mid_turn,
             pictures,
             mail,
+            notes,
         });
     }
 

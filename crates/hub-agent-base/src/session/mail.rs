@@ -37,6 +37,12 @@ const REPORT_NOTE: &str =
 const NAME: &str = "[Alweice Hub] ";
 const HEADS: [&str; 4] = [HEAD, LEAD_HEAD, TASK_HEAD, REPORT_HEAD];
 
+/// Starts a message with others before it ([`with_notes`]).
+const NOTES_HEAD: &str = "[Alweice Hub] These messages came before the one at the end.";
+const LENGTHS: &str = "Lengths: ";
+const BETWEEN_NOTES: &str = "\n\n";
+const MESSAGE: &str = "[Alweice Hub] The message:";
+
 /// The most bytes of a worker's reply a report carries.
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 const CUT_REPLY: &str = "[The start of this reply was cut off.]\n";
@@ -249,7 +255,55 @@ pub fn split_mail(text: &str) -> Option<Mail> {
     })
 }
 
-/// Whether a mail may start somewhere in `text`: a cheap look before a dear one.
+/// What the agent is given of `message` (as it gets it alone) with the mails `notes`, which were
+/// kept for it, before it.
+pub fn with_notes(notes: &[Mail], message: &str) -> String {
+    if notes.is_empty() {
+        return message.to_string();
+    }
+    let notes: Vec<String> = notes.iter().map(Mail::to_prompt).collect();
+    let lengths: Vec<usize> = notes.iter().map(String::len).collect();
+    format!(
+        "{NOTES_HEAD}\n{LENGTHS}{}\n{}\n{MESSAGE}\n{message}",
+        json(&lengths),
+        notes.join(BETWEEN_NOTES)
+    )
+}
+
+/// The notes and the message `text` is made of, when it is one of [`with_notes`]. The lengths
+/// alone tell where a note ends: a worker can write a line like the one before the message, and
+/// what follows it must not pass for the user's words.
+pub fn split_notes(text: &str) -> Option<(Vec<Mail>, &str)> {
+    let mut lines = Lines {
+        rest: text,
+        exact: true,
+    };
+    lines.fixed(NOTES_HEAD)?;
+    let lengths: Vec<usize> = lines.json(LENGTHS)?;
+    let mut rest = lines.rest;
+    let mut notes = Vec::new();
+    for length in lengths {
+        if !notes.is_empty() {
+            rest = rest.strip_prefix(BETWEEN_NOTES)?;
+        }
+        let (note, after) = rest.split_at_checked(length)?;
+        notes.push(split_mail(note)?);
+        rest = after;
+    }
+    let message = rest
+        .strip_prefix('\n')?
+        .strip_prefix(MESSAGE)?
+        .strip_prefix('\n')?;
+    (!notes.is_empty()).then_some((notes, message))
+}
+
+/// Whether the whole `text` is a mail or a message with notes: what the Hub wrote the start of.
+pub fn is_from_hub(text: &str) -> bool {
+    split_mail(text).is_some() || split_notes(text).is_some()
+}
+
+/// Whether a mail, or a message with notes, may start somewhere in `text`: a cheap look before a
+/// dear one.
 pub fn may_hold_mail(text: &str) -> bool {
     text.match_indices(NAME)
         .any(|(at, _)| HEADS.iter().any(|head| text[at..].starts_with(head)))
@@ -345,10 +399,41 @@ impl Lines<'_> {
 }
 
 /// A title an agent made of a first message, as the title of what the user typed or a session
-/// wrote: without the lines of its files and pictures, or without what [`Mail::to_prompt`] adds. Empty
-/// when it was cut before the mail's own text.
+/// wrote: without the lines of its files and pictures, or without what [`Mail::to_prompt`] adds. Of a
+/// message with notes, the title of the message. Empty when it was cut before the own text.
 pub fn title_as_written(title: &str) -> String {
+    if title.starts_with(NOTES_HEAD) || is_cut_head(title, &[NOTES_HEAD]) {
+        let message = message_after_notes(title).unwrap_or_default();
+        return title_of_message(message);
+    }
+    title_of_message(title)
+}
+
+fn title_of_message(title: &str) -> String {
     title_of_mail(title).unwrap_or_else(|| title_without_attachments(title))
+}
+
+/// The message in a `title` made of one with notes. The agent may have put the lines on one line,
+/// which leaves the lengths as they were.
+fn message_after_notes(title: &str) -> Option<&str> {
+    let mut lines = Lines {
+        rest: title,
+        exact: false,
+    };
+    lines.fixed(NOTES_HEAD)?;
+    let lengths: Vec<usize> = lines.json(LENGTHS)?;
+    // The end of the line of the lengths, and what is between the notes.
+    let between = 1 + BETWEEN_NOTES.len() * lengths.len().checked_sub(1)?;
+    let before = lengths
+        .into_iter()
+        .try_fold(between, |sum, length| sum.checked_add(length))?;
+    let message = lines
+        .rest
+        .get(before..)?
+        .trim_start()
+        .strip_prefix(MESSAGE)?
+        .trim_start();
+    (!is_only_cut_mark(message)).then_some(message)
 }
 
 /// `None` when `title` is not of a mail. The agent may have put the lines on one line, and may

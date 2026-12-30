@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use hub_agent_base::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use hub_agent_base::adapters::rfc3339;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, team_prompts,
+    user_items,
 };
 use hub_agent_base::session::{
     AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
@@ -654,6 +655,7 @@ fn user(text: &str) -> Item {
         mid_turn: false,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     }
 }
 
@@ -1685,4 +1687,34 @@ async fn history_shows_mail() {
 #[test]
 fn agy_does_not_wait_for_the_user() {
     assert_eq!(Agy.tool_wait(), Some(Duration::from_secs(170)));
+}
+
+#[tokio::test]
+async fn history_shows_what_a_team_sends_as_live() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    // In the shape of `mail_replay.jsonl`: messages read together follow each other.
+    let mut replay = Vec::new();
+    let mut want = Vec::new();
+    for (prompt, item) in team_prompts() {
+        for text in ["typed", &prompt, "more"] {
+            replay.push(update(chunk("user_message_chunk", text)));
+        }
+        replay.push(update(chunk("agent_message_chunk", "OK")));
+        want.extend([user("typed"), item, user("more")]);
+    }
+    let (first, _) = team_prompts().remove(3);
+    let mut entry = s1_entry(&work);
+    entry["title"] = json!(first);
+    history_agy(&fake, json!([entry]), &replay, &reply(LOAD_RESULT));
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    assert_eq!(transcript.title.as_deref(), Some("How is\nit going?"));
+    let users: Vec<Item> = transcript
+        .items
+        .into_iter()
+        .filter(|item| matches!(item, Item::User { .. }))
+        .collect();
+    assert_eq!(users, want);
 }

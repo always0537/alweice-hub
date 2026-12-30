@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::project_files::Edited;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, read_mid_turn,
+    team_prompts, user_items,
 };
 use hub_agent_base::plugins::ProjectProblem;
 use hub_agent_base::session::{
@@ -365,6 +366,7 @@ fn user(text: &str) -> Item {
         mid_turn: false,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     }
 }
 
@@ -2713,6 +2715,7 @@ fn history_shows_the_pictures_the_text_names() {
         mid_turn,
         pictures: ids.iter().map(|n| picture_id(n)).collect(),
         mail: None,
+        notes: Vec::new(),
     };
     assert_eq!(
         transcript_items(&content.join("\n")),
@@ -2799,6 +2802,7 @@ fn history_tells_merged_messages_with_pictures_apart() {
         mid_turn,
         pictures: ids.iter().map(|n| picture_id(n)).collect(),
         mail: None,
+        notes: Vec::new(),
     };
     let (one, two) = (picture_line("01"), picture_line("02"));
     assert_eq!(
@@ -3004,4 +3008,45 @@ fn variables_in_the_settings() {
     let edited = edit(Some(r#"{"env": []}"#), &set, &unset);
     let why = "env in settings.json is not an object";
     assert_eq!(edited, Err(ProjectProblem::Failed(why.to_string())));
+}
+
+#[test]
+fn history_shows_what_a_team_sends_as_live() {
+    // In the shapes of `mail.jsonl`: alone, joined into one string, and in blocks.
+    let row = |content: serde_json::Value, merged: usize| {
+        let row = json!({"type": "user", "message": {"role": "user", "content": content},
+            "mergedSendUuids": vec!["x"; merged]});
+        entry_below(1, None, &row)
+    };
+    let enqueue = |text: &str| {
+        json!({"type": "queue-operation", "operation": "enqueue", "content": text}).to_string()
+    };
+    let block = |text: String| json!({"type": "text", "text": text});
+    for (prompt, item) in team_prompts() {
+        let alone = transcript_items(&row(json!(prompt), 0));
+        assert_eq!(alone, std::slice::from_ref(&item));
+
+        let typed = "typed\nby hand";
+        for (first, second, want) in [
+            (
+                prompt.as_str(),
+                typed,
+                [item.clone(), read_mid_turn(user(typed))],
+            ),
+            (
+                typed,
+                prompt.as_str(),
+                [user(typed), read_mid_turn(item.clone())],
+            ),
+        ] {
+            let lines = [
+                enqueue(first),
+                enqueue(second),
+                row(json!(format!("{first}\n{second}")), 1),
+            ];
+            assert_eq!(transcript_items(&lines.join("\n")), want);
+            let blocks = json!([block(format!("{first}\n")), block(second.to_string())]);
+            assert_eq!(transcript_items(&row(blocks, 1)), want);
+        }
+    }
 }

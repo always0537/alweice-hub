@@ -1523,6 +1523,7 @@ impl Actor {
             &queued.text,
             queued.pictures.clone(),
             queued.mail.clone(),
+            Vec::new(),
             true,
             mid_turn,
         );
@@ -1537,8 +1538,14 @@ impl Actor {
         }
         self.publish("session.prompt_dropped", data);
         if queued.command.is_none() {
-            self.folder
-                .push_prompt(&queued.text, queued.pictures, queued.mail, false, false);
+            self.folder.push_prompt(
+                &queued.text,
+                queued.pictures,
+                queued.mail,
+                Vec::new(),
+                false,
+                false,
+            );
         }
     }
 

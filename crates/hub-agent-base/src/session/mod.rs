@@ -25,8 +25,8 @@ pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables};
 pub use mail::{
-    LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply, may_hold_mail,
-    split_mail, title_as_written,
+    LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply, is_from_hub,
+    may_hold_mail, split_mail, split_notes, title_as_written, with_notes,
 };
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{
@@ -394,6 +394,11 @@ pub enum Item {
         /// JSON when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mail: Option<Mail>,
+        /// The mails kept for it, which the agent got before it (`with_notes`), in order:
+        /// `{"type":"user","text":"How is it going?","notes":[{"kind":"report",…}]}`. Left out of
+        /// the JSON when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<Mail>,
     },
     Assistant {
         text: String,

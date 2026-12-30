@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, picture_line, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, picture_line, read_mid_turn, team_prompts, user_items,
 };
 use hub_agent_base::session::{AgentCtx, DriverError, Item, ToolDiff, ToolKind};
 use hub_agent_base::{AgentEnv, AgentKind};
@@ -45,7 +45,8 @@ fn brief(item: &Item) -> String {
             mid_turn,
             pictures,
             mail: None,
-        } => {
+            notes,
+        } if notes.is_empty() => {
             let mid_turn = if *mid_turn { " mid-turn" } else { "" };
             let pictures = pictures.iter().map(|id| format!(" +{}", &id[..2]));
             format!("user{mid_turn}: {text}{}", pictures.collect::<String>())
@@ -342,6 +343,7 @@ fn history_messages() {
         mid_turn,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     };
     assert_eq!(
         items,
@@ -583,4 +585,20 @@ fn history_shows_mail() {
             (AFTER_BUSY_MAIL, true, None)
         ]
     );
+}
+
+#[test]
+fn history_shows_what_a_team_sends_as_live() {
+    // In the shape of `mail.json`.
+    for (prompt, item) in team_prompts() {
+        let entries = vec![
+            entry("t1", user("u1", json!([text(&prompt)])), Some(1)),
+            entry("t1", user("u2", json!([text("typed")])), Some(2)),
+            entry("t1", user("u3", json!([text(&prompt)])), Some(3)),
+        ];
+        let items = content_of(result_of(entries));
+        assert_eq!(items[0], item);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2], read_mid_turn(item));
+    }
 }

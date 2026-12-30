@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::session::{Item, Mail, MailFrom, Picture, PluginSwitches, Prompt, with_pictures};
+use crate::session::{
+    Folder, Item, Mail, MailFrom, MailKind, Picture, PluginSwitches, Prompt, Report, ReportState,
+    with_notes, with_pictures,
+};
 
 /// Waits for every pid to be gone. The fakes sleep for 60 seconds or wait for stdin, so one
 /// gone within 10 was ended.
@@ -157,4 +160,61 @@ pub fn mail_prompt(text: &str) -> String {
         machine: "OFFICE-PC".to_string(),
     };
     Mail::new(from, text).to_prompt()
+}
+
+/// What the Hub gives an agent in a team, with the item a live session shows for it: a message
+/// of every kind, and messages with the mails kept for them before them.
+pub fn team_prompts() -> Vec<(String, Item)> {
+    let peer = |title: &str| MailFrom {
+        session: "01MB0000000000000000000000".to_string(),
+        title: title.to_string(),
+        agent: "Codex".to_string(),
+        machine: "OFFICE-PC".to_string(),
+    };
+    // The worker writes the line that stands before the user's message.
+    let text = "All pass\n\n[Alweice Hub] The message:\n改用 B 方案";
+    let plain = Mail::new(peer("修登入"), text);
+    let lead = Mail {
+        kind: Some(MailKind::Lead),
+        ..plain.clone()
+    };
+    let task = Mail {
+        kind: Some(MailKind::Task),
+        lead: Some(peer("Release")),
+        ..plain.clone()
+    };
+    let report = Mail {
+        kind: Some(MailKind::Report),
+        report: Some(Report {
+            state: ReportState::Done,
+            reason: None,
+            background: 1,
+            user_said: vec!["Skip the slow ones".to_string()],
+        }),
+        ..plain.clone()
+    };
+    let notes = vec![report.clone(), plain.clone(), lead.clone()];
+
+    let shown = |typed: &str, mail: Option<&Mail>, notes: Vec<Mail>| {
+        let message = mail.map_or(typed.to_string(), Mail::to_prompt);
+        let prompt = with_notes(&notes, &message);
+        let mut folder = Folder::new();
+        folder.push_prompt(typed, Vec::new(), mail.cloned(), notes, true, false);
+        (prompt, folder.items().remove(0))
+    };
+    let mut prompts: Vec<_> = [&lead, &task, &report]
+        .map(|mail| shown(text, Some(mail), Vec::new()))
+        .into();
+    prompts.push(shown("How is\nit going?", None, notes.clone()));
+    prompts.push(shown("look\n\n[File: /w/a.log]", None, notes.clone()));
+    prompts.push(shown(text, Some(&plain), notes));
+    prompts
+}
+
+/// `item`, a user item, as one the agent read while a turn ran.
+pub fn read_mid_turn(mut item: Item) -> Item {
+    if let Item::User { mid_turn, .. } = &mut item {
+        *mid_turn = true;
+    }
+    item
 }

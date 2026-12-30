@@ -32,6 +32,7 @@ fn items_serialize_as_designed() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             json!({"type": "user", "text": "hi"}),
         ),
@@ -173,6 +174,7 @@ fn user(text: &str) -> Item {
         mid_turn: false,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     }
 }
 
@@ -611,6 +613,7 @@ fn live_items_serialize_as_designed() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             json!({"type": "user", "text": "hi", "sent": false}),
         ),
@@ -640,6 +643,7 @@ fn live_items_serialize_as_designed() {
             mid_turn: false,
             pictures: Vec::new(),
             mail: None,
+            notes: Vec::new(),
         }
     );
 }
@@ -978,6 +982,7 @@ fn folder_push_user_keeps_sent() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             Item::User {
                 text: "b".into(),
@@ -985,6 +990,7 @@ fn folder_push_user_keeps_sent() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
         ]
     );
@@ -2355,6 +2361,7 @@ fn user_item_mid_turn_json() {
         mid_turn,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     };
     let cases = [
         (
@@ -2397,6 +2404,7 @@ fn folder_mid_turn_user() {
             mid_turn: true,
             pictures: Vec::new(),
             mail: None,
+            notes: Vec::new(),
         }]
     );
 }

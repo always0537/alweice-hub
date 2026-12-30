@@ -77,6 +77,7 @@ async fn script_answers_listing_and_history() {
                     mid_turn: false,
                     pictures: Vec::new(),
                     mail: None,
+                    notes: Vec::new(),
                 },
                 Item::plain_tool("Read a.rs", Some(true), None),
             ],
@@ -538,6 +539,7 @@ async fn script_resumes_with_history_first() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             }],
         }
     );
