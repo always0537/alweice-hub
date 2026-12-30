@@ -15,6 +15,8 @@ pub mod push;
 pub mod quota;
 #[cfg(feature = "test-hooks")]
 pub mod remote;
+#[cfg(feature = "test-hooks")]
+pub mod services;
 pub mod updater;
 
 use std::ops::{Deref, DerefMut};

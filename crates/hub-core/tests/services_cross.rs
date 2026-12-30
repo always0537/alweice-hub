@@ -4,34 +4,15 @@
 
 mod common;
 
-use common::messages::{Hub, hub_with, id};
-use hub_services::testing::{FakeService, tool};
-use serde_json::{Value, json};
+use common::messages::{Hub, id};
+use common::services::{HUB_TOOLS, hub_with_jira, service_tools, set};
+use hub_services::testing::FakeService;
+use serde_json::json;
 
-const HUB_TOOLS: [&str; 3] = ["render_html", "list_sessions", "send_message"];
 const TURNED_OFF: &str = "The user turned this tool off in Alweice Hub.";
 
-/// A core signed in to a fake Jira with the tools `read` and `write`.
 fn hub() -> (Hub, FakeService) {
-    let fake = FakeService::start();
-    fake.set_tools(["read", "write"].map(tool).to_vec());
-    let hub = hub_with(|c| c.services = Some(vec![fake.service()]));
-    fake.sign_in(&hub.c, &hub.cookie);
-    (hub, fake)
-}
-
-fn set(hub: &Hub, tool: &str, setting: &str) {
-    let body = json!({ "set": { tool: setting } }).to_string();
-    let r = hub.page("PUT", "/api/services/jira/tools", &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-}
-
-/// The tools of the services the session's agent has, after the Hub's own.
-fn service_tools(hub: &Hub, session: &Value) -> Vec<String> {
-    let mut tools = hub.tools(session);
-    let others = tools.split_off(HUB_TOOLS.len());
-    assert_eq!(tools, HUB_TOOLS);
-    others
+    hub_with_jira(|_| {})
 }
 
 #[test]

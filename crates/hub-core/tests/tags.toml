@@ -152,6 +152,9 @@ uses = ["hub-machines", "hub-services", "hub-sessions"]
 [services_cross]
 uses = ["hub-machines", "hub-services", "hub-sessions"]
 
+[services_switches_cross]
+uses = ["hub-agents", "hub-folders", "hub-services", "hub-sessions"]
+
 [session_messages]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
 
