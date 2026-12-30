@@ -79,7 +79,6 @@ fn is_picture_tool(item: &Value) -> bool {
     hub_tool(item) == Some(RENDER_HTML)
 }
 
-/// The card of a call to one of the Hub's tools for teams ([`team_card`]).
 fn team_tool_card(item: &Value) -> Option<Card> {
     let mut cutter = Cutter::new();
     let arguments = item.get("arguments").unwrap_or(&Value::Null);

@@ -62,7 +62,7 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// How long what the decision `id` allows holds; `None` for a denial and for one this does not know.
+/// A decision this does not know has none: a lead may pick what is [`OptionRole::Once`].
 fn role_of(id: &str) -> Option<OptionRole> {
     match id {
         "accept" | "approved" | GRANT => Some(OptionRole::Once),

@@ -179,7 +179,6 @@ fn collect_texts<'a>(value: &'a mut Value, texts: &mut Vec<&'a mut String>) {
     }
 }
 
-/// How many bytes `c` takes inside a JSON string.
 fn json_char_len(c: char) -> usize {
     match c {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
@@ -192,7 +191,6 @@ fn json_len(text: &str) -> usize {
     text.chars().map(json_char_len).sum()
 }
 
-/// Cuts the end of `text` so that it takes at most `max` bytes inside a JSON string.
 fn cut_to_json_len(text: &mut String, max: usize) {
     let mut len = 0;
     let end = text.char_indices().find(|(_, c)| {

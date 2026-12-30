@@ -213,7 +213,6 @@ pub fn team_prompts() -> Vec<(String, Item)> {
     prompts
 }
 
-/// `item`, a user item, as one the agent read while a turn ran.
 pub fn read_mid_turn(mut item: Item) -> Item {
     if let Item::User { mid_turn, .. } = &mut item {
         *mid_turn = true;
@@ -221,7 +220,6 @@ pub fn read_mid_turn(mut item: Item) -> Item {
     item
 }
 
-/// A call to each of the Hub's tools for teams: the tool and its arguments.
 pub fn team_calls() -> [(&'static str, Value); 6] {
     let worker = "01MB0000000000000000000000";
     [

@@ -37,13 +37,11 @@ const REPORT_NOTE: &str =
 const NAME: &str = "[Alweice Hub] ";
 const HEADS: [&str; 4] = [HEAD, LEAD_HEAD, TASK_HEAD, REPORT_HEAD];
 
-/// Starts a message with others before it ([`with_notes`]).
 const NOTES_HEAD: &str = "[Alweice Hub] These messages came before the one at the end.";
 const LENGTHS: &str = "Lengths: ";
 const BETWEEN_NOTES: &str = "\n\n";
 const MESSAGE: &str = "[Alweice Hub] The message:";
 
-/// The most bytes of a worker's reply a report carries.
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 const CUT_REPLY: &str = "[The start of this reply was cut off.]\n";
 
@@ -108,7 +106,6 @@ pub enum ReportState {
     Asks {
         request: Box<Request>,
     },
-    /// It still waits for one.
     Reminder {
         request: Box<Request>,
     },
@@ -139,7 +136,6 @@ fn is_zero(count: &usize) -> bool {
 }
 
 impl Report {
-    /// The line that tells the lead what to do about it.
     fn what_to_do(&self) -> String {
         match &self.state {
             ReportState::Asks { .. } => format!("It waits for an answer. {HOW_TO_ANSWER}"),
@@ -198,7 +194,6 @@ struct ReadReportLine {
     report: Report,
 }
 
-/// `value` on one line.
 fn json(value: &impl Serialize) -> String {
     // Strings, numbers and lists of them always serialize.
     serde_json::to_string(value).unwrap_or_default()
@@ -295,7 +290,6 @@ pub fn split_notes(text: &str) -> Option<(Vec<Mail>, &str)> {
     (!notes.is_empty()).then_some((notes, message))
 }
 
-/// Whether the whole `text` is a mail or a message with notes: what the Hub wrote the start of.
 pub fn is_from_hub(text: &str) -> bool {
     split_mail(text).is_some() || split_notes(text).is_some()
 }
@@ -335,7 +329,6 @@ impl Lines<'_> {
         Some(())
     }
 
-    /// The JSON after `name`.
     fn json<T: DeserializeOwned>(&mut self, name: &str) -> Option<T> {
         if self.exact {
             let (json, rest) = self.rest.strip_prefix(name)?.split_once('\n')?;
@@ -443,13 +436,11 @@ fn title_of_mail(title: &str) -> Option<String> {
     Some(first_line_of_mail(title).unwrap_or_default().to_string())
 }
 
-/// Whether `title` is the start of one of `heads`, cut off.
 fn is_cut_head(title: &str, heads: &[&str]) -> bool {
     let cut = without_cut_mark(title);
     cut.len() > NAME.len() && heads.iter().any(|head| head.starts_with(cut))
 }
 
-/// The first line of the own text of the mail `title` is of.
 fn first_line_of_mail(title: &str) -> Option<&str> {
     let mut lines = Lines {
         rest: title,

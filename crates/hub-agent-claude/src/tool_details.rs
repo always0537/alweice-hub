@@ -66,7 +66,7 @@ fn is_picture_tool(name: &str) -> bool {
     hub_tool(name) == Some(RENDER_HTML)
 }
 
-/// Whether `name` is one of the Hub's tools for teams. The Hub's own rule too.
+/// The Hub's own rule; the SDK has no tool cards.
 fn is_team_tool(name: &str) -> bool {
     hub_tool(name).is_some_and(|tool| TEAM_TOOLS.contains(&tool))
 }

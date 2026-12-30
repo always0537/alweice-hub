@@ -224,7 +224,6 @@ fn hub_call(call: &Call) -> Option<(&str, &Value)> {
     Some((tool, raw_input.get("Arguments").unwrap_or(&Value::Null)))
 }
 
-/// The arguments of a call to the Hub's own picture tool ([`RENDER_HTML`]).
 fn picture_arguments(call: &Call) -> Option<&Value> {
     hub_call(call)
         .filter(|(tool, _)| *tool == RENDER_HTML)
