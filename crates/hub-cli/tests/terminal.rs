@@ -10,7 +10,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use common::install_env::{Env, real_os, run_timed};
+use common::update_env::{self, asset};
 use common::{DataDir, VERSION, free_port, hub, read_core_json, text};
+use hub_client::testing::signer::TestSigner;
 
 const TERMINAL_OF: &str = "ALWEICE_HUB_TERMINAL";
 const RESTARTING: &str = "Restarting. This terminal ends now.";
@@ -343,4 +345,126 @@ fn an_update_step_is_not_sent_apart() {
         "Alweice Hub 0.0.1 is installed, which is newer than 0.0.0. To install an older version, \
          run alweice-hub uninstall --purge first."
     );
+}
+
+const UPDATING: &str = "Updating in the background. This terminal ends when Alweice Hub restarts.";
+
+fn signer() -> TestSigner {
+    TestSigner::from_seed([1; 32])
+}
+
+fn started_with_releases() -> Env {
+    let e = Env::new();
+    installed_0_0_1_and_started(&e);
+    update_env::point_at(&e.exe(), &e.server, &signer());
+    e
+}
+
+#[test]
+fn nothing_to_update_is_said_at_once() {
+    let e = started_with_releases();
+    update_env::publish(&e.server, &signer(), "0.0.1", false, &[]);
+    let out = run_timed(in_terminal_of(&e, &e.exe(), &["update"]));
+    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
+    assert_eq!(text(&out.stdout), "Alweice Hub 0.0.1 is up to date.\n");
+    assert!(!e.data().join("update-result.json").exists());
+}
+
+#[test]
+fn an_update_finds_a_folder_named_from_here() {
+    let e = started_with_releases();
+    update_env::publish(&e.server, &signer(), "0.0.2", false, &[]);
+    e.server.not_found("0.0.2", asset());
+    let mut cmd = in_terminal_of(&e, &e.exe(), &["update"]);
+    cmd.current_dir(&e.tmp).env("HUB_DATA_DIR", "data");
+    let out = run_timed(cmd);
+    assert!(
+        text(&out.stderr).starts_with("Update failed at download: "),
+        "{}",
+        shown(&out)
+    );
+}
+
+fn assert_fails_as_outside(e: &Env, step: &str) {
+    let pid = pid_of(&e.d);
+    let out = run_timed(in_terminal_of(e, &e.exe(), &["update"]));
+    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
+    assert_eq!(text(&out.stdout), format!("{UPDATING}\n"));
+    let why = text(&out.stderr);
+    assert!(
+        why.starts_with(&format!("Update failed at {step}: ")),
+        "{why}"
+    );
+    wait_until("the end of the update", || {
+        hub_client::install_lock::acquire(&e.data()).is_ok()
+    });
+    let outside = e.run(&e.exe(), &["update"]);
+    assert_eq!(text(&outside.stderr), why);
+    assert_eq!(pid_of(&e.d), pid);
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+}
+
+#[test]
+fn an_update_that_fails_says_why() {
+    let e = started_with_releases();
+    update_env::publish(&e.server, &signer(), "0.0.2", false, &[]);
+    e.server.not_found("0.0.2", asset());
+    assert_fails_as_outside(&e, "download");
+
+    let other = TestSigner::from_seed([2; 32]);
+    update_env::publish(&e.server, &other, "0.0.2", false, &[]);
+    assert_fails_as_outside(&e, "verify");
+}
+
+fn installed_with_releases() -> Env {
+    let e = Env::new();
+    let first = e.downloaded("0.0.1", false);
+    update_env::point_at(&first, &e.server, &signer());
+    let port = free_port().to_string();
+    e.install(&first, &["--port", &port]);
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    e
+}
+
+#[test]
+#[ignore]
+fn an_update_from_the_terminal_is_done() {
+    if !real_os() {
+        return;
+    }
+    for terminal_ends in [false, true] {
+        let e = installed_with_releases();
+        update_env::publish(&e.server, &signer(), "0.0.2", false, &[]);
+        let cmd = in_terminal_of(&e, &e.exe(), &["update"]);
+        if terminal_ends {
+            assert_eq!(end_after_its_first_line(cmd), UPDATING);
+        } else {
+            let out = run_timed(cmd);
+            assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
+            assert_eq!(text(&out.stdout), format!("{UPDATING}\n"));
+        }
+        wait_until("the update", || {
+            fs::read_to_string(e.data().join("update-result.json"))
+                .is_ok_and(|result| result.contains(r#""status":"done""#))
+        });
+        assert_eq!(e.status()["runningVersion"], "0.0.2");
+        assert_eq!(e.installed_version(), "0.0.2");
+    }
+}
+
+#[test]
+#[ignore]
+fn an_update_that_goes_back_says_why() {
+    if !real_os() {
+        return;
+    }
+    let e = installed_with_releases();
+    let fail_serve = update_env::sidecar_asset("test-fail-serve");
+    update_env::publish(&e.server, &signer(), "0.0.2", false, &[(&fail_serve, b"")]);
+    let out = run_timed(in_terminal_of(&e, &e.exe(), &["update"]));
+    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
+    let why = text(&out.stderr);
+    assert!(why.starts_with("Update failed at start: "), "{why}");
+    assert!(why.contains("Kept 0.0.1."), "{why}");
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
 }

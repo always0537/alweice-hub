@@ -251,3 +251,38 @@ mod recovered {
         }
     }
 }
+
+mod settled {
+    use super::*;
+
+    #[test]
+    fn a_result_being_replaced_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(update_result::FILE);
+        std::fs::write(&file, "half").unwrap();
+        let done = UpdateResult::Done {
+            from: None,
+            to: "0.0.2".to_string(),
+        };
+        let writer = {
+            let (file, done) = (file.clone(), done.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                update_result::write(&file, &done).unwrap();
+            })
+        };
+        let found = read_settled(&file, Duration::from_secs(10));
+        writer.join().unwrap();
+        assert_eq!(found, Found::Ended(done));
+    }
+
+    #[test]
+    fn a_result_that_stays_away_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(update_result::FILE);
+        assert_eq!(
+            read_settled(&file, Duration::from_millis(1)),
+            Found::Missing
+        );
+    }
+}

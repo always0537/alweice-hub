@@ -199,7 +199,10 @@ fn main() -> ExitCode {
             } else if recover {
                 with_ctx(update::recover)
             } else {
-                with_ctx(|ctx| update::run(ctx, result_file.as_deref()))
+                with_ctx(|ctx| match terminal::hub_around(ctx) {
+                    Some(hub) if result_file.is_none() => update::run_in_terminal(ctx, hub),
+                    _ => update::run(ctx, result_file.as_deref()),
+                })
             }
         }
         Command::Uninstall { purge } => with_ctx(|ctx| {
