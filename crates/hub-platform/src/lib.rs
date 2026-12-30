@@ -17,6 +17,7 @@ mod paths;
 mod process;
 #[cfg(any(unix, test))]
 mod profile;
+pub mod pty;
 #[cfg(feature = "process")]
 mod run_once;
 #[cfg(unix)]
@@ -25,12 +26,16 @@ mod unix;
 mod unix_contents;
 #[cfg(unix)]
 mod unix_manage;
+#[cfg(unix)]
+mod unix_pty;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 mod win_contents;
 #[cfg(windows)]
 mod win_manage;
+#[cfg(windows)]
+mod win_pty;
 
 #[cfg(unix)]
 use unix as os;
