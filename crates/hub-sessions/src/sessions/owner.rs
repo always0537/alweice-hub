@@ -28,7 +28,7 @@ impl Sessions {
         }
     }
 
-    pub(crate) async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {
+    pub async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {
         match self.settle(id).await {
             Some(handle) if !handle.owner.is(caller) => Err(if handle.ending {
                 SessionError::SessionEnded

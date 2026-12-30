@@ -12,8 +12,10 @@ use ulid::Ulid;
 
 use super::requests::{Answer, REQUEST_WAIT, REQUESTS_PATH};
 use super::services::CALL_SERVICE;
-use super::{DELIVERED, InboxError, MACHINE_OFFLINE, Mail, Messages, UNKNOWN, not_delivered};
-use crate::machines::forward::{NotSent, ask_machine};
+use super::{
+    DELIVERED, InboxError, MACHINE_OFFLINE, MAIL_WAIT, Mail, Messages, UNKNOWN, not_delivered,
+};
+use crate::machines::forward::{Launching, NotSent, ask_machine};
 use crate::machines::{MachineId, Machines};
 use crate::service_tools::ServiceTools;
 
@@ -47,9 +49,106 @@ async fn ask_with(
     ask_machine(machines, machine, method, path, extra, body).await
 }
 
-pub(super) async fn hand_over(
+#[derive(Clone)]
+pub struct Asker {
     machines: Machines,
     services: Arc<ServiceTools>,
+}
+
+pub struct Asking {
+    pub session: Option<String>,
+    pub launching: Option<Launching>,
+    pub method: Method,
+    pub path: String,
+    pub body: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unasked {
+    Offline,
+    Unknown,
+}
+
+impl From<NotSent> for Unasked {
+    fn from(why: NotSent) -> Unasked {
+        match why {
+            NotSent::Unreachable(_) => Unasked::Unknown,
+            _ => Unasked::Offline,
+        }
+    }
+}
+
+impl Asker {
+    pub(crate) fn new(machines: Machines, services: Arc<ServiceTools>) -> Asker {
+        Asker { machines, services }
+    }
+
+    pub async fn ask(
+        &self,
+        machine: &str,
+        asking: Asking,
+        wait: Duration,
+    ) -> Result<(StatusCode, Bytes), Unasked> {
+        let (this, machine) = (self.clone(), machine.to_string());
+        let asked = tokio::spawn(async move { this.ask_to_the_end(&machine, asking).await });
+        match tokio::time::timeout(wait, asked).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) | Err(_) => Err(Unasked::Unknown),
+        }
+    }
+
+    async fn ask_to_the_end(
+        &self,
+        machine: &MachineId,
+        asking: Asking,
+    ) -> Result<(StatusCode, Bytes), Unasked> {
+        let _turn = match asking.launching {
+            Some(_) => {
+                let session = asking.session.as_deref().unwrap_or_default();
+                Some(self.machines.launches().turn(machine, session).await)
+            }
+            None => None,
+        };
+        match tokio::time::timeout(MAIL_WAIT, self.send(machine, asking)).await {
+            Ok(answer) => answer.map_err(Unasked::from),
+            Err(_) => Err(Unasked::Unknown),
+        }
+    }
+
+    async fn send(
+        &self,
+        machine: &MachineId,
+        asking: Asking,
+    ) -> Result<(StatusCode, Bytes), NotSent> {
+        let Asking {
+            session,
+            launching,
+            method,
+            path,
+            body,
+        } = asking;
+        let session = session.unwrap_or_default();
+        let mut extra = HeaderMap::new();
+        if launching == Some(Launching::Start)
+            && let Some(number) = self.services.send(&self.machines, machine).await
+        {
+            extra.insert(SERVICES_HEADER, number);
+        }
+        ask_with(
+            &self.machines,
+            machine,
+            &session,
+            method,
+            &path,
+            extra,
+            body,
+        )
+        .await
+    }
+}
+
+pub(super) async fn hand_over(
+    asker: Asker,
     machine: MachineId,
     to: &str,
     mail: Mail,
@@ -57,18 +156,17 @@ pub(super) async fn hand_over(
 ) -> Result<ToolOutcome, InboxError> {
     let to = to.to_string();
     let task = tokio::spawn(async move {
-        let _turn = machines.launches().turn(&machine, &to).await;
-        let path = format!("/api/sessions/{to}/mail");
-        let body = json!({"id": Ulid::new().to_string(), "from": mail.from, "text": mail.text});
-        let asking = async {
-            let mut extra = HeaderMap::new();
-            if let Some(number) = services.send(&machines, &machine).await {
-                extra.insert(SERVICES_HEADER, number);
-            }
-            let post = Method::POST;
-            ask_with(&machines, &machine, &to, post, &path, extra, Some(body)).await
+        let _turn = asker.machines.launches().turn(&machine, &to).await;
+        let asking = Asking {
+            path: format!("/api/sessions/{to}/mail"),
+            body: Some(
+                json!({"id": Ulid::new().to_string(), "from": mail.from, "text": mail.text}),
+            ),
+            session: Some(to),
+            launching: Some(Launching::Start),
+            method: Method::POST,
         };
-        match tokio::time::timeout(wait, asking).await {
+        match tokio::time::timeout(wait, asker.send(&machine, asking)).await {
             Ok(answer) => outcome(answer),
             Err(_) => ToolOutcome::Err(UNKNOWN.to_string()),
         }

@@ -576,7 +576,7 @@ impl Machines {
         self.inner.table().entries.get(id).map(Entry::view)
     }
 
-    pub(crate) fn row(&self, id: &MachineId) -> Option<MachineRow> {
+    pub fn row(&self, id: &MachineId) -> Option<MachineRow> {
         self.inner.table().entries.get(id).map(|e| e.row.clone())
     }
 

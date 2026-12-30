@@ -13,6 +13,11 @@ use super::{
 
 impl Machines {
     pub async fn connect_for_test(&self, row: MachineRow, route: Route) {
+        self.connect_with_for_test(row, route, crate::hub::FEATURES)
+            .await;
+    }
+
+    pub async fn connect_with_for_test(&self, row: MachineRow, route: Route, features: &[&str]) {
         let r = row.clone();
         let stored = self
             .inner
@@ -79,7 +84,7 @@ impl Machines {
             };
             entry.remote_api = Some(api);
             entry.remote_version = Some("0.0.0-test".to_string());
-            entry.features = crate::hub::FEATURES.iter().map(|f| f.to_string()).collect();
+            entry.features = features.iter().map(|f| f.to_string()).collect();
             entry.forget_running_update();
             entry.for_test = true;
             self.inner.emit(entry);

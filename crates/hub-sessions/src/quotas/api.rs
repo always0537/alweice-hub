@@ -19,8 +19,7 @@ pub(crate) fn routes() -> Router<SessionsState> {
 }
 
 async fn list(State(state): State<SessionsState>) -> Response {
-    let sessions = &state.sessions;
-    let (seq, quotas) = sessions.quotas().snapshot(|| sessions.seq());
+    let (seq, quotas) = state.sessions.quota_views();
     Json(json!({ "seq": seq, "quotas": quotas })).into_response()
 }
 

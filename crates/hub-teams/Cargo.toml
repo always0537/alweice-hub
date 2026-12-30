@@ -12,9 +12,14 @@ test-hooks = ["hub-base/test-hooks", "hub-machines/test-hooks"]
 testing = ["test-hooks", "hub-base/testing", "hub-machines/testing"]
 
 [dependencies]
+async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+hub-agent-base.workspace = true
 hub-base.workspace = true
 hub-machines.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ulid = "1.2.1"
 workspace-hack.workspace = true
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.

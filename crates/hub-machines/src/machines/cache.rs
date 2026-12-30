@@ -119,18 +119,15 @@ impl Machines {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn read_session_list(&self, id: &MachineId) {
+    pub async fn session_list(&self, id: &MachineId) -> Option<String> {
         let Route::Up { base, host, token } = self.route(id) else {
-            return;
+            return None;
         };
         let request = Request::get(format!("{base}/api/sessions"))
             .header(header::HOST, host)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .body(Body::empty());
-        let Ok(request) = request else {
-            return;
-        };
-        let before = self.launches().of_machine(id).await;
+            .body(Body::empty())
+            .ok()?;
         let read = async {
             let resp = self.http().request(request).await.ok()?;
             if resp.status() != StatusCode::OK {
@@ -139,7 +136,12 @@ impl Machines {
             let body = resp.into_body().collect().await.ok()?.to_bytes();
             String::from_utf8(body.to_vec()).ok()
         };
-        let Ok(Some(list)) = tokio::time::timeout(READ_TIMEOUT, read).await else {
+        tokio::time::timeout(READ_TIMEOUT, read).await.ok()?
+    }
+
+    pub(crate) async fn read_session_list(&self, id: &MachineId) {
+        let before = self.launches().of_machine(id).await;
+        let Some(list) = self.session_list(id).await else {
             return;
         };
         if let Ok(Owners { sessions }) = serde_json::from_str(&list) {

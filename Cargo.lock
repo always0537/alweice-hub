@@ -1419,9 +1419,14 @@ dependencies = [
 name = "hub-teams"
 version = "0.21.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "hub-agent-base",
  "hub-base",
  "hub-machines",
+ "serde",
+ "serde_json",
+ "ulid",
  "workspace-hack",
 ]
 

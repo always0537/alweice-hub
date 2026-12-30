@@ -175,6 +175,9 @@ uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 [sign_in]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
 
+[teams_base]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
 [terminals_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-terminals"]
 

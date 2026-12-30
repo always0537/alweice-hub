@@ -20,6 +20,7 @@ use hub_base::log::Log;
 use hub_base::once::Once;
 use hub_base::paths::MAX_TEXT;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
+pub use remote::{Asker, Asking, Unasked};
 use requests::{Answer, Requests, Unanswered};
 pub use tool::{ListSessions, SendMessage};
 
@@ -270,9 +271,8 @@ impl Messages {
             text: text.to_string(),
         };
         if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
-            let (machines, services) = (machines.clone(), self.services.clone());
-            let wait = self.mail_wait;
-            return remote::hand_over(machines, services, machine, to, mail, wait).await;
+            let asker = Asker::new(machines.clone(), self.services.clone());
+            return remote::hand_over(asker, machine, to, mail, self.mail_wait).await;
         }
         self.inbox()?.deliver(to, mail).await?;
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))

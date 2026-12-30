@@ -56,6 +56,7 @@ use crate::rules::path_rules;
 use crate::self_update::Updater;
 use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
+use crate::team_sessions::SessionsHere;
 use crate::transfers::TransfersState;
 use crate::web::WebFiles;
 #[cfg(feature = "test-hooks")]
@@ -466,6 +467,11 @@ pub async fn serve(
     .map_err(io::Error::other)?;
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
+    teams.state.set_here(Arc::new(SessionsHere {
+        sessions: Arc::downgrade(&sessions),
+        agents: agent_parts.clone(),
+        log: env.log.clone(),
+    }));
     let (notes, notices) = notices_for_push(&sessions, notices);
     let (plugin_notices_tx, plugin_notices) = tokio::sync::mpsc::unbounded_channel();
     machines_part

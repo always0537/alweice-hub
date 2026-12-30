@@ -619,7 +619,7 @@ impl Sessions {
         answer.await.ok()?
     }
 
-    pub(crate) async fn take_over(
+    pub async fn take_over(
         &self,
         id: &str,
         caller: Caller,

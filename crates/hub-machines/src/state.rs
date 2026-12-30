@@ -16,7 +16,7 @@ use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
-use crate::messages::{Messages, Received, SessionInbox};
+use crate::messages::{Asker, Messages, Received, SessionInbox};
 use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, Push, SessionNotes};
 use crate::relays::Relays;
@@ -65,6 +65,10 @@ impl MachinesState {
 
     pub fn set_inbox(&self, inbox: Arc<dyn SessionInbox>) {
         self.messages.set_inbox(inbox);
+    }
+
+    pub fn asker(&self) -> Asker {
+        Asker::new((*self.machines).clone(), self.services.clone())
     }
 
     pub fn set_service_calls(&self, calls: Arc<dyn ServiceCalls>) {
