@@ -18,6 +18,8 @@ use crate::SessionsState;
 use crate::sessions::{Caller, NewWorker, Team, TeamMember};
 use crate::sessions_api::{launched, may_talk, session_name};
 
+mod worker;
+
 const WORKERS_PATH: &str = "/api/team-sessions";
 const TEAM_PATH: &str = "/api/sessions/{id}/team";
 const LEAD_PATH: &str = "/api/sessions/{id}/team/lead";
@@ -30,6 +32,7 @@ pub(crate) fn routes() -> Router<SessionsState> {
         .route(WORKERS_PATH, post(start_worker))
         .route(TEAM_PATH, put(set_team))
         .route(LEAD_PATH, put(set_lead))
+        .merge(worker::routes())
 }
 
 fn fits(value: &Value) -> bool {
@@ -41,13 +44,18 @@ fn fits(value: &Value) -> bool {
     }
 }
 
+fn with_token(caller: &Caller) -> Result<(), ApiError> {
+    match caller {
+        Caller::Here => Err(ApiError::token_required()),
+        Caller::Elsewhere { .. } => Ok(()),
+    }
+}
+
 fn body_of(
     caller: &Caller,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Map<String, Value>, ApiError> {
-    if matches!(caller, Caller::Here) {
-        return Err(ApiError::token_required());
-    }
+    with_token(caller)?;
     let body = object(body)?;
     if !body.values().all(fits) {
         return Err(ApiError::bad_request("A text can be at most 64 KB."));

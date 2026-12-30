@@ -2,6 +2,7 @@
 
 pub mod live;
 pub mod quota;
+pub mod team;
 
 pub use hub_base::testing::*;
 

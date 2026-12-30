@@ -40,6 +40,7 @@ mod notices;
 mod owner;
 mod recent;
 mod rename;
+mod reports;
 mod stopping;
 mod teams;
 mod view;
@@ -52,6 +53,7 @@ pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
+pub use reports::ReportView;
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
 pub(crate) use stopping::STOPPED_AFTER;
@@ -324,6 +326,7 @@ pub enum SessionError {
     QuotaPaused,
     BadLead,
     TeamTaken,
+    NoSuchReport,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -350,7 +353,7 @@ impl SessionError {
             SessionError::UnknownEffort => "UNKNOWN_EFFORT",
             SessionError::ShuttingDown => "SHUTTING_DOWN",
             SessionError::EmptyPrompt => "EMPTY_PROMPT",
-            SessionError::BadPictures => "BAD_REQUEST",
+            SessionError::BadPictures | SessionError::NoSuchReport => "BAD_REQUEST",
             SessionError::PictureGone => "PICTURE_GONE",
             SessionError::AgentStartFailed(_) => "AGENT_START_FAILED",
             SessionError::AgentRejected(_) => "AGENT_REJECTED",
@@ -403,6 +406,7 @@ impl SessionError {
             | SessionError::EmptyPrompt
             | SessionError::BadPictures
             | SessionError::BadLead
+            | SessionError::NoSuchReport
             | SessionError::UnknownCommand => StatusCode::BAD_REQUEST,
             SessionError::ListFailed(_)
             | SessionError::AgentStartFailed(_)
@@ -474,6 +478,7 @@ impl fmt::Display for SessionError {
             ),
             SessionError::BadLead => f.write_str("This session can't be the lead."),
             SessionError::TeamTaken => f.write_str("Another Hub runs this team now."),
+            SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

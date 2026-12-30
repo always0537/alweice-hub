@@ -31,6 +31,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
+use super::reports::{FOR_QUOTA, StoppedAs, count_of};
+use super::teams::{Now, TeamMember};
 use super::{
     Caller, Launch, NoticeKind, Queued, SessionError, SessionState, SessionView, Sessions, Usage,
     db,
@@ -114,7 +116,7 @@ pub(super) enum Command {
     },
     /// Ends the session as [`Command::End`] does, but as something the user should see: it ends
     /// with `reason` (PRD-58).
-    Stop {
+    StopForQuota {
         reason: &'static str,
         grace: Duration,
     },
@@ -136,6 +138,10 @@ pub(super) enum Command {
     TakeOver {
         caller: Caller,
         reply: oneshot::Sender<Result<(SessionView, Option<Launch>), SessionError>>,
+    },
+    SetLead {
+        lead: Option<TeamMember>,
+        reply: oneshot::Sender<Result<SessionView, SessionError>>,
     },
     /// About a question of the Hub's own.
     Tool(ToolCommand),
@@ -318,8 +324,8 @@ pub(super) struct Actor {
     usage: Option<Usage>,
     state: SessionState,
     ended_by: EndedBy,
-    /// Why the Hub ended it ([`Command::Stop`]).
-    stopped: Option<&'static str>,
+    stopped_for_quota: Option<&'static str>,
+    is_worker: bool,
     /// Commands waiting for the agent's answer.
     waits: Vec<Wait>,
     /// Asked to end: commands other than `Items` are refused.
@@ -387,7 +393,8 @@ impl Actor {
             usage: None,
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
-            stopped: None,
+            stopped_for_quota: None,
+            is_worker: false,
             waits: Vec::new(),
             ending: false,
             kill_at: None,
@@ -402,10 +409,17 @@ impl Actor {
         // `session.state` goes out before any command is taken.
         loop {
             match self.live.next_event().await {
-                None => return self.finish(None).await,
-                Some(SessionEvent::Exited { reason }) => return self.finish(reason).await,
+                None => {
+                    self.is_worker = self.sessions.worker_runs(&self.id).await;
+                    return self.finish(None).await;
+                }
+                Some(SessionEvent::Exited { reason }) => {
+                    self.is_worker = self.sessions.worker_runs(&self.id).await;
+                    return self.finish(reason).await;
+                }
                 Some(event @ SessionEvent::Ready { .. }) => {
                     self.on_event(event).await;
+                    self.is_worker = self.sessions.worker_runs(&self.id).await;
                     self.ready = true;
                     break;
                 }
@@ -620,6 +634,12 @@ impl Actor {
                     TurnEnd::Error { .. } => self.sessions.attention_failed(&self.id).await,
                     TurnEnd::Interrupted => {}
                 }
+                self.count_stop(match end {
+                    TurnEnd::Done => StoppedAs::Done,
+                    TurnEnd::Error { message } => StoppedAs::Failed(message.clone()),
+                    TurnEnd::Interrupted => StoppedAs::Interrupted,
+                })
+                .await;
                 self.set_turn_running(false);
                 self.compacting = false;
                 self.in_flight.clear();
@@ -674,6 +694,7 @@ impl Actor {
             SessionEvent::ReplyArrived {} => {
                 self.stopped_at = None;
                 self.sessions.result_to_see(&self.id).await;
+                self.count_stop(StoppedAs::Done).await;
                 self.touch().await;
             }
             SessionEvent::Title { title, by_user } => {
@@ -819,16 +840,19 @@ impl Actor {
                 Command::EndIfEmpty { reply } => {
                     let _ = reply.send(false);
                 }
+                Command::SetLead { lead, reply } => {
+                    let _ = reply.send(self.set_lead(lead).await);
+                }
                 // Dropping the reply answers `SessionEnded` (a listing: its driver is asked instead).
                 _ => {}
             };
         }
         match command {
             Command::End { grace } => self.end(grace).await,
-            Command::Stop { reason, grace } => {
+            Command::StopForQuota { reason, grace } => {
                 self.end(grace).await;
                 self.ended_by = EndedBy::Agent;
-                self.stopped = Some(reason);
+                self.stopped_for_quota = Some(reason);
             }
             Command::EndIfEmpty { reply } => {
                 let empty = self.is_empty();
@@ -903,11 +927,52 @@ impl Actor {
             Command::TakeOver { caller, reply } => {
                 let _ = reply.send(self.take_over(&caller).await);
             }
+            Command::SetLead { lead, reply } => {
+                let _ = reply.send(self.set_lead(lead).await);
+            }
             Command::Tool(command) => self.on_tool(command),
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
         }
+    }
+
+    async fn count_stop(&mut self, stopped: StoppedAs) {
+        if self.is_worker && !self.ending {
+            let now = Now {
+                running: true,
+                background: count_of(&self.background),
+            };
+            self.sessions.worker_stopped(&self.id, stopped, now).await;
+        }
+    }
+
+    async fn count_end(&mut self, exit_reason: Option<&str>) {
+        if !self.is_worker {
+            return;
+        }
+        let stopped = match (self.stopped_for_quota, exit_reason) {
+            (Some(_), _) => StoppedAs::Failed(FOR_QUOTA.to_string()),
+            (None, Some(reason)) => StoppedAs::Failed(reason.to_string()),
+            (None, None) => StoppedAs::Ended,
+        };
+        self.sessions
+            .worker_stopped(&self.id, stopped, Now::default())
+            .await;
+    }
+
+    async fn set_lead(&mut self, lead: Option<TeamMember>) -> Result<SessionView, SessionError> {
+        let now = Now {
+            running: true,
+            background: count_of(&self.background),
+        };
+        let sessions = self.sessions.clone();
+        let row = {
+            let held = sessions.marks.lock().await;
+            sessions.write_lead(&held, &self.id, lead, now).await?.1
+        };
+        self.is_worker = row.lead.is_some();
+        self.sessions.view(row).await
     }
 
     async fn take_over(
@@ -1713,13 +1778,14 @@ impl Actor {
         self.waits.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
-            EndedBy::Agent => self.stopped.map(str::to_string).or(reason),
+            EndedBy::Agent => self.stopped_for_quota.map(str::to_string).or(reason),
             EndedBy::User => None,
         };
         // The CLI ended by itself with a reason after it had started: a failure to see.
         if self.ready && self.ended_by == EndedBy::Agent && exit_reason.is_some() {
             self.sessions.attention_failed(&self.id).await;
         }
+        self.count_end(exit_reason.as_deref()).await;
         let key = self.id.clone();
         let row = self
             .sessions

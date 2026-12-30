@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, pa
 use super::SessionError;
 use super::recent;
 use super::rename::normalize;
-use super::teams::{self, Reports, Team, TeamMember};
+use super::teams::{self, Now, Reports, Team, TeamMember};
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -261,7 +261,7 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
         Err(e) => return Err(internal(e)),
     }
     if let Some(lead) = &new.lead {
-        teams::set_lead(&tx, &new.id, Some(lead))?;
+        teams::set_lead(&tx, &new.id, Some(lead), Now::default())?;
     }
     recent::record(&tx, &new.agent_id, &new.cwd)?;
     let row = find(&tx, &new.id)?.ok_or_else(|| internal("the new session was not stored"))?;

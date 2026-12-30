@@ -270,7 +270,9 @@ impl Sessions {
             {
                 handle.begin_to_end();
                 let grace = SHUTDOWN_GRACE;
-                let _ = handle.commands.send(Command::Stop { reason, grace });
+                let _ = handle
+                    .commands
+                    .send(Command::StopForQuota { reason, grace });
                 stopped += 1;
             }
         }
@@ -1264,7 +1266,7 @@ impl Sessions {
 }
 
 /// Waits until the actor behind `handle` is done.
-async fn wait_ended(handle: Handle) {
+pub(super) async fn wait_ended(handle: Handle) {
     let mut ended = handle.ended;
     // Only ever ends by the sender being dropped.
     let _ = ended.changed().await;

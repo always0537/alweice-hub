@@ -1,0 +1,1 @@
+ALTER TABLE sessions ADD COLUMN last_report_no INTEGER NOT NULL DEFAULT 0;
