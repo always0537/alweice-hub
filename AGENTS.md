@@ -106,8 +106,16 @@ the ones that part may use, goes in that part instead.
    with `HUB_TEST_`. Release builds do not include them.
 4. **Tests do not change their own process's environment variables.** Pass settings as arguments
    or inject them; setting the environment of a child process a test starts is fine.
-5. **Comments and commit messages are in English.** Commit titles are imperative and at most 72
-   characters.
+5. **Write no comments.** When code needs explaining, change the code: a better name, a smaller
+   function, a test. Never excuse bad code in a comment. Only these may stay, in English and in one
+   line if possible:
+   - a limit from outside (the OS, a browser, ssh, an agent's CLI) that the code cannot show and
+     someone would break without knowing it;
+   - where ported code comes from and how it differs, as `REVIEW_RULE.md` asks;
+   - doc comments that are the CLI's `--help` text.
+
+   Reasons for our own choices go in the commit message. Commit messages are in English, with an
+   imperative title of at most 72 characters.
 6. **Do not use `git add -A` or `git add .`;** name the files. Never push `master`.
 7. **Every text the web app shows is in `web/src/texts.ts`.**
 8. **Agent kind names (for example `claude`, `agy`) appear only in the adapter crates
