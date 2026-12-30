@@ -9,9 +9,7 @@
 //! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
 //! working folder `work/`, and the core reads every agent's sessions from the script file
 //! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`) and their quota from
-//! `quota-script.json`. The core offers one service to sign in to, `Fake`, at a port of
-//! `127.0.0.1` where nothing listens (`HUB_TEST_SERVICES`): the test that signs in listens there
-//! itself. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
+//! `quota-script.json`. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
 //! whose element `i` is for the worker with `parallelIndex` `i`, with the core's `url` and
 //! `password`, and the paths of its `sessionScript` (the tests rewrite it), `quotaScript`,
 //! `workDir` and `home` (a test takes the signed-in account's `.credentials.json` away to see the
@@ -111,7 +109,6 @@ struct FakeMachine {
     quota_script: PathBuf,
     /// An empty folder the session tests use as their working folder.
     work: PathBuf,
-    /// The service the core offers (`HUB_TEST_SERVICES`).
     services: PathBuf,
 }
 
@@ -138,6 +135,12 @@ fn fake_machine(root: &Path, services_port: u16) -> std::io::Result<FakeMachine>
         "name": "Fake",
         "about": "A service of the tests",
         "signInHint": "On the sign-in page, choose only the workspace of the tests. The service refuses the sign-in when a_site_with_a_name_so_long_that_it_does_not_fit_on_a_phone_in_one_line is chosen too.",
+        "url": format!("http://127.0.0.1:{services_port}/mcp"),
+    }, {
+        "id": "own-app",
+        "name": "Own app",
+        "about": "A service of the tests that needs an app of the user's own",
+        "appHint": "In the settings of an_app_with_a_name_so_long_that_it_does_not_fit_on_a_phone_in_one_line: Credentials.",
         "url": format!("http://127.0.0.1:{services_port}/mcp"),
     }]);
     std::fs::write(&services, fake.to_string())?;

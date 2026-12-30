@@ -45,6 +45,7 @@ export interface Service {
   name: string
   about: string
   signInHint: string | null
+  app: { hint: string; clientId: string | null } | null
   state: 'off' | 'connected' | 'signInAgain'
   /** Why it is `signInAgain`. */
   problem: string | null
@@ -337,8 +338,17 @@ function whenNotLeft(stays: () => void) {
   window.addEventListener('pageshow', shownAgain)
 }
 
+async function saveClientId(service: string, clientId: string) {
+  const mine = epoch
+  const path = `/api/services/${encodeURIComponent(service)}/app`
+  const res = await request('PUT', path, { clientId }, TIMEOUT_MS, REASONED)
+  const { app } = (await res.json()) as Service
+  const shownService = serviceOf(service)
+  if (mine === epoch && shownService) shownService.app = app
+}
+
 /** Opens the sign-in page of `service` in this tab. */
-export async function connectService(service: string): Promise<void> {
+export async function connectService(service: string, clientId?: string): Promise<void> {
   const { busy, problems } = servicesState
   if (busy.has(service)) return
   const mine = epoch
@@ -347,6 +357,10 @@ export async function connectService(service: string): Promise<void> {
   problems.delete(UNKNOWN)
   let url: string
   try {
+    if (clientId !== undefined && clientId !== serviceOf(service)?.app?.clientId) {
+      await saveClientId(service, clientId)
+      if (mine !== epoch) return
+    }
     const path = `/api/services/${encodeURIComponent(service)}/connect`
     const res = await request('POST', path, {}, SLOW_TIMEOUT_MS, REASONED)
     url = ((await res.json()) as { url: string }).url

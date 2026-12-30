@@ -68,6 +68,7 @@ impl Services {
         origin: &str,
         id_hash: String,
     ) -> Result<String, SignInError> {
+        let own_client_id = slot.own_client_id()?;
         let (press, unreturned) = {
             let mut attempt = lock(&slot.attempt);
             attempt.presses += 1;
@@ -77,15 +78,15 @@ impl Services {
         // A service that forgot the Hub says so on its own page and does not send the browser back.
         // Before anything that may fail: the next press would not know of that one.
         if let Some(last) = unreturned.filter(|last| last.redirect_uri == redirect_uri)
-            && slot.service.client_id.is_none()
+            && !slot.needs_app()
         {
             self.forget_client(slot, last.client_id).await?;
         }
         let deadline = Instant::now() + self.0.limits.sign_in;
         let metadata = self.oauth(slot).find(deadline).await?;
         *lock(&slot.metadata) = Some(metadata.clone());
-        let client_id = match &slot.service.client_id {
-            Some(id) => id.clone(),
+        let client_id = match own_client_id {
+            Some(id) => id,
             None => {
                 self.registered(slot, &metadata, &redirect_uri, deadline)
                     .await?
@@ -214,9 +215,7 @@ impl Services {
         match oauth.tokens("sign in", &metadata, &fields, deadline).await {
             Ok(tokens) => self.signed_in(slot, client_id, tokens).await,
             Err(NoTokens::Grant(why)) => Err(SignInError::Refused(why)),
-            Err(NoTokens::Client) if slot.service.client_id.is_some() => {
-                Err(SignInError::Unsupported)
-            }
+            Err(NoTokens::Client) if slot.needs_app() => Err(SignInError::UnknownClientId),
             Err(NoTokens::Client) => {
                 self.forget_client(slot, client_id).await?;
                 Err(SignInError::Forgotten)
@@ -293,15 +292,12 @@ impl Services {
 
     /// Tells the service that a sign-in is over, as far as that works.
     async fn revoke(&self, slot: &Slot, old: SignIn) {
-        let Some(token) = old.refresh_token.or(old.access_token) else {
+        if old.refresh_token.is_none() && old.access_token.is_none() {
             return;
-        };
+        }
         let deadline = Instant::now() + self.0.limits.revoke;
         if let Ok(metadata) = self.metadata(slot, deadline).await {
-            let oauth = self.oauth(slot);
-            oauth
-                .revoke(&metadata, &old.client_id, &token, deadline)
-                .await;
+            self.oauth(slot).revoke(&metadata, &old, deadline).await;
         }
     }
 

@@ -11,6 +11,15 @@ fn a_star_is_every_item() {
 }
 
 #[test]
+fn the_first_line_is_the_first_with_words() {
+    assert_eq!(
+        first_line("\n  Mei Lin \r\nLead"),
+        Some("Mei Lin".to_string())
+    );
+    assert_eq!(first_line(" \n"), None);
+}
+
+#[test]
 fn arguments_are_filled_with_what_was_kept() {
     let Value::Object(args) = json!({ "id": "{cloudId}", "n": 1, "text": "a {b}" }) else {
         unreachable!()

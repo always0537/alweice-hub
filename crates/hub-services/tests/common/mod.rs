@@ -48,6 +48,27 @@ pub fn start_with_jira() -> (TestCore, String, FakeService) {
     (core, cookie, fake)
 }
 
+pub const APP: &str = "/api/services/jira/app";
+
+pub fn start_with_own_app() -> (TestCore, String, FakeService) {
+    let fake = FakeService::start();
+    let (core, cookie) = start(with(&[Service {
+        app_hint: Some("In the settings of your app.".to_string()),
+        ..fake.service()
+    }]));
+    (core, cookie, fake)
+}
+
+pub fn put_client_id(c: &Client, cookie: &str, client_id: &str) -> Resp {
+    let body = json!({ "clientId": client_id }).to_string();
+    browser(c, cookie, "PUT", APP, Some(&body))
+}
+
+pub fn set_client_id(c: &Client, cookie: &str, client_id: &str) {
+    let r = put_client_id(c, cookie, client_id);
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
 pub fn connect(c: &Client, cookie: &str) -> Resp {
     browser(c, cookie, "POST", "/api/services/jira/connect", Some("{}"))
 }

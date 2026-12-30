@@ -3,6 +3,7 @@
 //! an agent. The Hub is the MCP client; the agents never see a sign-in. [`assemble`] makes the part.
 
 mod api;
+mod app;
 mod client;
 mod errors;
 mod events;
@@ -28,6 +29,7 @@ use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 
+pub use app::ServiceApp;
 pub use errors::{Reason, ServiceError};
 pub use hooks::Hooks;
 pub use lists::ServiceTools;
@@ -46,6 +48,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 33,
         sql: include_str!("../migrations/0033_service_switches.sql"),
+    },
+    Migration {
+        number: 35,
+        sql: include_str!("../migrations/0035_service_apps.sql"),
     },
 ];
 

@@ -48,12 +48,45 @@ fn bitbucket_reads_from_json() {
 }
 
 #[test]
-fn a_service_may_lack_most_fields() {
+fn slack_reads_from_json() {
     let read: Service = serde_json::from_value(json!({
-        "id": "x", "name": "X", "about": "Y", "url": "https://x.example/mcp", "clientId": "hub"
+        "id": "slack",
+        "name": "Slack",
+        "about": "Search, read and send messages",
+        "url": "https://mcp.slack.com/mcp",
+        "appHint": "In your Slack app's settings: Basic Information, App Credentials. The app needs PKCE and MCP turned on.",
+        "revokeUrl": "https://slack.com/api/auth.revoke",
+        "scopes": [
+            "search:read.public", "search:read.private", "search:read.mpim", "search:read.im",
+            "search:read.users", "channels:read", "groups:read", "mpim:read", "im:read",
+            "channels:history", "groups:history", "mpim:history", "im:history", "users:read",
+            "users:read.email", "chat:write", "search:read.files", "files:read", "files:write",
+            "emoji:read", "reactions:read", "reactions:write", "channels:write", "groups:write",
+            "im:write", "mpim:write", "canvases:read", "canvases:write", "lists:read",
+            "lists:write"
+        ],
+        "account": {
+            "tool": "slack_read_user_profile",
+            "args": {
+                "response_format": "concise"
+            },
+            "show": "/result"
+        }
     }))
     .unwrap();
-    assert_eq!(read.client_id.as_deref(), Some("hub"));
+    assert_eq!(read, slack());
+}
+
+#[test]
+fn a_service_may_lack_most_fields() {
+    let read: Service = serde_json::from_value(json!({
+        "id": "x", "name": "X", "about": "Y", "url": "https://x.example/mcp", "appHint": "There."
+    }))
+    .unwrap();
+    assert_eq!(
+        (read.app_hint.as_deref(), read.revoke_url),
+        (Some("There."), None)
+    );
     assert!(read.scopes.is_empty() && read.sites.is_none() && read.account.is_none());
     assert!(read.tool_prefix.is_none() && read.sign_in_hint.is_none());
 }

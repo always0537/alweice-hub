@@ -136,6 +136,23 @@ fn a_sign_in_that_no_longer_works() {
 }
 
 #[test]
+fn another_word_for_an_ended_sign_in() {
+    let error = |code: &str| Reply::Result(json!({ "ok": false, "error": code }));
+    let (core, _, fake) = signed_in(Hooks::default());
+    fake.expire();
+    fake.answer_next(Step::Renew, error("ratelimited"));
+    let refused = Err(ServiceError::Refused("ratelimited".to_string()));
+    assert_eq!(call(&core, "x", json!({})), refused);
+    assert_eq!(status(&core).state, ServiceState::Connected);
+    assert_eq!(kept_refresh_token(&core), Some(fake.newest_refresh_token()));
+
+    fake.answer_next(Step::Renew, error("invalid_refresh_token"));
+    assert_eq!(call(&core, "x", json!({})), Err(ServiceError::SignInAgain));
+    assert_eq!(status(&core).state, ServiceState::SignInAgain);
+    assert_eq!(kept_refresh_token(&core), None);
+}
+
+#[test]
 fn a_renewal_that_could_not_be_made() {
     let (core, _, fake) = signed_in(Hooks::default());
     for (reply, reason) in [

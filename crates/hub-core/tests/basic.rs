@@ -75,13 +75,17 @@ fn the_services_are_offered() {
     };
     let before = services();
     let offered = before.as_array().unwrap().iter();
-    let offered: Vec<_> = offered.map(|s| (&s["id"], &s["state"])).collect();
+    let offered: Vec<_> = offered
+        .map(|s| (s["id"].clone(), s["state"].clone()))
+        .collect();
     let off = json!("off");
     assert_eq!(
         offered,
-        [(&json!("jira"), &off), (&json!("bitbucket"), &off)]
+        ["jira", "bitbucket", "slack"].map(|id| (json!(id), off.clone()))
     );
     assert!(before[0]["signInHint"].is_null() && before[1]["signInHint"].is_string());
+    assert!(before[0]["app"].is_null() && before[1]["app"].is_null());
+    assert!(before[2]["app"]["hint"].is_string() && before[2]["app"]["clientId"].is_null());
     let r = browser(&c, &cookie, "POST", "/api/services/refresh", Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(services(), before);

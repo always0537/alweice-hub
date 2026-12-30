@@ -169,7 +169,7 @@ impl Services {
             && sign_in.account.is_none()
         {
             let accounts = self.look_up(slot, lookup, &mut kept, deadline).await;
-            shown.account = accounts.into_iter().next();
+            shown.account = accounts.iter().find_map(|account| first_line(account));
         }
         shown
     }
@@ -201,6 +201,11 @@ impl Services {
             .map(str::to_string)
             .collect()
     }
+}
+
+fn first_line(text: &str) -> Option<String> {
+    let mut lines = text.lines().map(str::trim);
+    lines.find(|line| !line.is_empty()).map(str::to_string)
 }
 
 /// The arguments with what was kept in place of each `{name}`; `None` when one was not.

@@ -117,12 +117,8 @@ fn each_address_registers_once() {
 
 #[test]
 fn what_a_service_must_have() {
-    let fake = FakeService::start();
-    let service = Service {
-        client_id: Some("hub-7".to_string()),
-        ..fake.service()
-    };
-    let (core, cookie) = start(with(&[service]));
+    let (core, cookie, fake) = start_with_own_app();
+    set_client_id(&core, &cookie, "hub-7");
     let url = page(&core, &cookie);
     assert_eq!(query(&url, "client_id"), Some("hub-7"));
     assert!(fake.seen(Step::Register).is_empty());
@@ -297,16 +293,17 @@ fn a_forgotten_client_registers_again() {
     page(&core, &cookie);
     assert_eq!(fake.seen(Step::Register).len(), 2);
 
-    let fake = FakeService::start();
-    let service = Service {
-        client_id: Some("hub-7".to_string()),
-        ..fake.service()
-    };
-    let (core, cookie) = start(with(&[service]));
+    let (core, cookie, fake) = start_with_own_app();
+    set_client_id(&core, &cookie, "hub-7");
     let url = page(&core, &cookie);
     fake.answer_next(Step::Exchange, reply());
     let r = come_back(&core, &cookie, &fake, &url);
-    assert_error(&r, 409, "SERVICE_UNSUPPORTED", UNSUPPORTED);
+    assert_error(
+        &r,
+        424,
+        "SERVICE_FAILED",
+        "Jira does not know this Client ID.",
+    );
     assert!(fake.seen(Step::Register).is_empty());
 }
 
@@ -372,12 +369,8 @@ fn a_client_that_works_is_kept() {
     assert_eq!(press_at("localhost"), other);
     assert_eq!(fake.seen(Step::Register).len(), 2);
 
-    let fake = FakeService::start();
-    let service = Service {
-        client_id: Some("hub-7".to_string()),
-        ..fake.service()
-    };
-    let (core, cookie) = start(with(&[service]));
+    let (core, cookie, fake) = start_with_own_app();
+    set_client_id(&core, &cookie, "hub-7");
     for _ in 0..2 {
         assert_eq!(client_of(&page(&core, &cookie)), "hub-7");
     }
@@ -444,6 +437,45 @@ fn disconnecting() {
     add_settings(&core);
     assert_eq!(disconnect(&core, &cookie).status, 204);
     gone(&core);
+    fake.sign_in(&core, &cookie);
+    assert!(fake.seen(Step::Revoke).is_empty());
+}
+
+#[test]
+fn revoking_where_the_service_says() {
+    let start_with = |own_url: bool| {
+        let fake = FakeService::start();
+        let service = Service {
+            revoke_url: own_url.then(|| fake.own_revoke_url()),
+            ..fake.service()
+        };
+        let (core, cookie) = start(with(&[service]));
+        (core, cookie, fake)
+    };
+    let revoked = |core: &TestCore, cookie: &str, fake: &FakeService| {
+        assert_eq!(disconnect(core, cookie).status, 204);
+        wait_until("the revocation", || !fake.seen(Step::Revoke).is_empty());
+        let seen = fake.seen(Step::Revoke).remove(0);
+        (seen.path, seen.body)
+    };
+
+    let (core, cookie, fake) = start_with(true);
+    fake.without(Part::Revocation);
+    fake.sign_in(&core, &cookie);
+    let body = json!({ "token": fake.newest_access_token() });
+    let expected = ("/own-revoke".to_string(), body);
+    assert_eq!(revoked(&core, &cookie, &fake), expected);
+
+    let (core, cookie, fake) = start_with(true);
+    fake.sign_in(&core, &cookie);
+    let (path, body) = revoked(&core, &cookie, &fake);
+    assert_eq!(path, "/revoke");
+    assert_eq!(body["token"], fake.newest_refresh_token());
+
+    let (core, cookie, fake) = start_with(false);
+    fake.without(Part::Revocation);
+    fake.sign_in(&core, &cookie);
+    assert_eq!(disconnect(&core, &cookie).status, 204);
     fake.sign_in(&core, &cookie);
     assert!(fake.seen(Step::Revoke).is_empty());
 }
