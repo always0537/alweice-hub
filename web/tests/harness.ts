@@ -558,6 +558,11 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
       gitError: null,
       missing: false,
     },
+    lead: null,
+    team: null,
+    report: null,
+    unread: {},
+    asks: [],
     ...over,
   }
 }

@@ -1,6 +1,6 @@
 import type { MachineId, Session, SessionFolder } from '../../api'
 import { baseName, parentName } from '../../paths'
-import { STATUS_ORDER, statusOf, titleOf, type SessionStatus } from '../../sessions'
+import { STATUS_ORDER, statusOf, titleOf, type GroupStatus, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 
 export type GroupBy = 'project' | 'status'
@@ -46,7 +46,7 @@ export interface Project {
 }
 export interface StatusGroup {
   key: string
-  status: SessionStatus
+  status: GroupStatus
   cards: Card[]
   collapsed: boolean
   count: number
@@ -115,10 +115,25 @@ function byPin(a: Card, b: Card): number {
   return (b.session.pinnedAt ?? 0) - (a.session.pinnedAt ?? 0) || id
 }
 
+const MOST_URGENT_FIRST: readonly SessionStatus[] = [
+  'waiting',
+  'failed',
+  'done',
+  'working',
+  'waitingLead',
+  'background',
+  'idle',
+  'ended',
+]
+
 function worstOf(cards: Card[]): SessionStatus {
-  let worst = STATUS_ORDER.length - 1
-  for (const c of cards) worst = Math.min(worst, STATUS_ORDER.indexOf(c.status))
-  return STATUS_ORDER[worst]!
+  let worst = MOST_URGENT_FIRST.length - 1
+  for (const c of cards) worst = Math.min(worst, MOST_URGENT_FIRST.indexOf(c.status))
+  return MOST_URGENT_FIRST[worst]!
+}
+
+function groupOf(card: Card): GroupStatus {
+  return card.status === 'waitingLead' ? 'working' : card.status
 }
 
 function matches(card: Card, filter: Filter): boolean {
@@ -203,7 +218,7 @@ function projectsOf(cards: Card[], ctx: Context): Project[] {
 function statusGroupsOf(cards: Card[], ctx: Context): StatusGroup[] {
   return STATUS_ORDER.flatMap((status) => {
     const mine = cards
-      .filter((c) => c.status === status)
+      .filter((c) => groupOf(c) === status)
       .map((c) => ({ ...c, showWhere: true }))
     if (mine.length === 0) return []
     const key = `${ctx.prefix}st:${status}`

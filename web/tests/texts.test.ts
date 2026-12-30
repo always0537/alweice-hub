@@ -300,6 +300,7 @@ describe('texts', () => {
       background: 'Background tasks running',
       idle: 'Idle',
       waiting: 'Needs you',
+      waitingLead: 'Waiting for lead',
       ended: 'Ended',
       failed: 'Failed',
       done: 'Done',
@@ -313,7 +314,8 @@ describe('texts', () => {
       failed: 'Failed',
       done: 'Done',
     })
-    expect(texts.statusGroup).toEqual({ ...texts.statusMark, background: 'Background' })
+    const { waitingLead: _, ...grouped } = texts.statusMark
+    expect(texts.statusGroup).toEqual({ ...grouped, background: 'Background' })
     expect(texts.themeName).toEqual({ monokai: 'Dark', light: 'Light' })
     expect(texts.toolVerb).toEqual({
       read: 'Read',

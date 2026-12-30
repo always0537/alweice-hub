@@ -612,6 +612,7 @@ export const texts = {
     background: 'Background tasks running',
     idle: 'Idle',
     waiting: 'Needs you',
+    waitingLead: 'Waiting for lead',
     ended: 'Ended',
     failed: 'Failed',
     done: 'Done',

@@ -19,7 +19,7 @@ import {
   titleOf,
   watchSignIn,
 } from '../src/sessions'
-import type { BackgroundItem, Session } from '../src/api'
+import type { Ask, BackgroundItem, Session } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
 import { promptDraftsOf, savePromptDraft } from '../src/promptDrafts'
 import { closeDialog } from '../src/ui'
@@ -653,6 +653,54 @@ describe('live list', () => {
     })
     addSession(sessionOf('S3', { attention: 'failed', pinnedAt: 4 }))
     expect(of('S3')).toMatchObject({ attention: 'failed', pinnedAt: 4 })
+  })
+
+  const LEAD = { session: 'L1', hub: 'H1', title: 'Ship v1', machine: 'OFFICE-PC' }
+  const askOf = (requestId: string, to: Ask['to'], outcome: Ask['outcome'] = null): Ask => ({
+    requestId,
+    to,
+    by: null,
+    note: null,
+    request: { requestId, kind: 'permission', title: 'git push', body: null, options: [] },
+    outcome,
+  })
+
+  it('whose worker it is and what it waits for change only by patch', async () => {
+    const none = { lead: null, team: null, report: null, unread: {}, asks: [] }
+    const { lead: _l, team: _t, report: _r, unread: _u, asks: _a, ...bare } = sessionOf('S1')
+    await connected(bare as Session)
+    expect(of('S1')).toMatchObject(none)
+
+    const worker = {
+      lead: LEAD,
+      team: { hub: 'H1', held: false, elsewhere: [] },
+      report: { no: 4, read: 3 },
+      unread: { L1: 2 },
+      asks: [askOf('r1', 'lead')],
+    }
+    await send(ev(11, 'session.patch', 'S1', worker))
+    expect(of('S1')).toMatchObject(worker)
+
+    await send(ev(12, 'session.updated', 'S1', sessionOf('S1', { title: 'New' })))
+    expect(of('S1')).toMatchObject({ title: 'New', ...worker })
+
+    await send(ev(13, 'session.patch', 'S1', { lead: null, asks: [] }))
+    expect(of('S1')).toMatchObject({ ...worker, lead: null, asks: [] })
+    expect(of('S1').unread).toEqual({ L1: 2 })
+  })
+
+  it('waiting for the lead only while every open request waits for the lead', () => {
+    const waiting = (asks: Ask[]) => statusOf(sessionOf('S1', { state: 'waiting', asks }), false)
+    const done = { label: 'Allow', by: 'lead' as const }
+    expect(waiting([askOf('r1', 'lead'), askOf('r2', 'lead')])).toBe('waitingLead')
+    expect(waiting([askOf('r1', 'lead'), askOf('r2', 'user')])).toBe('waiting')
+    expect(waiting([askOf('r1', 'user', done), askOf('r2', 'lead')])).toBe('waitingLead')
+    expect(waiting([askOf('r1', 'lead', done)])).toBe('waiting')
+    expect(waiting([])).toBe('waiting')
+    const { asks: _, ...older } = sessionOf('S1', { state: 'waiting' })
+    expect(statusOf(older as Session, false)).toBe('waiting')
+    const answered = sessionOf('S1', { state: 'running', asks: [askOf('r1', 'lead')] })
+    expect(statusOf(answered, false)).toBe('idle')
   })
 
   it('list is ordered by when it was added', async () => {

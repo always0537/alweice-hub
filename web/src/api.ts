@@ -522,6 +522,39 @@ export interface Session {
   pinnedAt: number | null
   lastSentAt: number | null
   folder: SessionFolder
+  lead: TeamMember | null
+  team: Team | null
+  report: Reports | null
+  unread: Record<string, number>
+  asks: Ask[]
+}
+
+export interface TeamMember {
+  session: string
+  hub: string
+  title: string
+  machine: string
+}
+
+export interface Team {
+  hub: string
+  held: boolean
+  elsewhere: TeamMember[]
+}
+
+export interface Reports {
+  no: number
+  read: number
+}
+
+export interface Ask {
+  requestId: string
+  to: 'lead' | 'user'
+  by: 'lead' | 'hub' | null
+  userOnly?: boolean
+  note: string | null
+  request: Request
+  outcome: { label: string | null; by: 'user' | 'lead' | null } | null
 }
 
 export type FolderKind = 'main' | 'worktree' | 'plain' | 'unknown'

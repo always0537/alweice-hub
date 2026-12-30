@@ -540,6 +540,11 @@ function filled(s: Session): Session {
     pinnedAt: s.pinnedAt ?? null,
     lastSentAt: s.lastSentAt ?? null,
     folder: s.folder ?? unknownFolder(s.cwd),
+    lead: s.lead ?? null,
+    team: s.team ?? null,
+    report: s.report ?? null,
+    unread: s.unread ?? {},
+    asks: s.asks ?? [],
   }
 }
 
@@ -576,6 +581,11 @@ const PATCHABLE: Record<Exclude<keyof Session, 'id'>, true> = {
   pinnedAt: true,
   lastSentAt: true,
   folder: true,
+  lead: true,
+  team: true,
+  report: true,
+  unread: true,
+  asks: true,
 }
 const PATCH_KEYS = Object.keys(PATCHABLE) as (keyof Session)[]
 
@@ -596,6 +606,11 @@ function withMarksOf(s: Session, old: Session): Session {
     pinnedAt: old.pinnedAt,
     lastSentAt: old.lastSentAt,
     folder: old.folder,
+    lead: old.lead,
+    team: old.team,
+    report: old.report,
+    unread: old.unread,
+    asks: old.asks,
   }
 }
 
@@ -647,7 +662,7 @@ export function kindOf(agentId: string, m: MachineId = 'local'): string {
   return sessionsOf(m).agents?.find((a) => a.id === agentId)?.kind ?? ''
 }
 
-export type SessionStatus =
+export type GroupStatus =
   | 'waiting'
   | 'failed'
   | 'done'
@@ -656,7 +671,9 @@ export type SessionStatus =
   | 'idle'
   | 'ended'
 
-export const STATUS_ORDER: readonly SessionStatus[] = [
+export type SessionStatus = GroupStatus | 'waitingLead'
+
+export const STATUS_ORDER: readonly GroupStatus[] = [
   'waiting',
   'failed',
   'done',
@@ -679,8 +696,13 @@ export function isShown(m: MachineId, id: string): boolean {
   return shownRef.value.some((s) => s.machine === m && s.id === id)
 }
 
+function waitsForLead(s: Session): boolean {
+  const open = (s.asks ?? []).filter((a) => a.outcome === null)
+  return open.length > 0 && open.every((a) => a.to === 'lead')
+}
+
 export function statusOf(s: Session, shown: boolean = isShown('local', s.id)): SessionStatus {
-  if (s.state === 'waiting') return 'waiting'
+  if (s.state === 'waiting') return waitsForLead(s) ? 'waitingLead' : 'waiting'
   if (!shown) {
     if (s.attention === 'failed') return 'failed'
     if (s.attention === 'done') return 'done'
