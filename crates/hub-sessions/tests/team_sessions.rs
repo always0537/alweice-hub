@@ -507,3 +507,64 @@ fn the_same_id_starts_one() {
     assert_eq!(calls_named(&c, "start").len(), 1);
     assert_eq!(calls_named(&c, "prompt").len(), 1);
 }
+
+fn fill_the_team_tables(c: &TestCore, id: &str) {
+    let sql = format!(
+        "INSERT INTO workers (session, lead, lead_hub, lead_title, lead_machine)
+         VALUES ('{id}', '01LEADA', '01HUBA', 'x', 'm');
+         INSERT INTO teams (lead, hub) VALUES ('{id}', '01HUBA');
+         INSERT INTO team_elsewhere (lead, worker, hub, title, machine)
+         VALUES ('{id}', '01W1', '01HUBB', 'x', 'm'), ('{id}', '01W2', '01HUBB', 'x', 'm');
+         INSERT INTO team_mail (id, session, sender, mail)
+         VALUES ('one for {id}', '{id}', '01W1', '{{}}'), ('two for {id}', '{id}', '01W1', '{{}}');"
+    );
+    c.db().execute_batch(&sql).unwrap();
+}
+
+fn team_rows(c: &TestCore, id: &str) -> [i64; 4] {
+    [
+        "workers WHERE session",
+        "teams WHERE lead",
+        "team_elsewhere WHERE lead",
+        "team_mail WHERE session",
+    ]
+    .map(|of| {
+        let sql = format!("SELECT count(*) FROM {of} = ?1");
+        c.db().query_row(&sql, [id], |r| r.get(0)).unwrap()
+    })
+}
+
+#[test]
+fn removing_takes_its_rows() {
+    let (c, agent) = team_core();
+    let second_home = c.home().join(".claude-2");
+    std::fs::create_dir(&second_home).unwrap();
+    std::fs::write(second_home.join(".credentials.json"), "").unwrap();
+    let other_agent = add_agent(&c, Some(&second_home.display().to_string()), "Two");
+    let [stays, deleted] = [(); 2].map(|()| start(&c, &agent));
+    let of_the_agent = [(); 2].map(|()| start(&c, &other_agent));
+    let empty = create(&c, &agent, "")["id"].as_str().unwrap().to_string();
+    let every = [&stays, &deleted, &of_the_agent[0], &of_the_agent[1], &empty];
+    for id in every {
+        fill_the_team_tables(&c, id);
+        assert_eq!(team_rows(&c, id), [1, 1, 2, 2]);
+    }
+    let gone = |id: &str| {
+        assert_eq!(team_rows(&c, id), [0; 4]);
+        assert_eq!(team_rows(&c, &stays), [1, 1, 2, 2]);
+    };
+
+    let r = send(&c, "DELETE", &format!("/api/sessions/{deleted}"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    gone(&deleted);
+
+    let r = send(&c, "DELETE", &format!("/api/agents/{other_agent}"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    of_the_agent.iter().for_each(|id| gone(id));
+
+    let body = json!({ "replaces": empty }).to_string();
+    let resume = format!("/api/sessions/{stays}/resume");
+    ok(&send(&c, "POST", &resume, Some(&body)));
+    wait_until("the empty session to go", || list(&c).len() == 1);
+    gone(&empty);
+}

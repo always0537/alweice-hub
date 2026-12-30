@@ -115,6 +115,19 @@ fn set_team(
     Ok(())
 }
 
+pub(super) fn delete_rows(conn: &Connection, id: &str) -> Result<(), SessionError> {
+    for (table, column) in [
+        ("workers", "session"),
+        ("teams", "lead"),
+        ("team_elsewhere", "lead"),
+        ("team_mail", "session"),
+    ] {
+        conn.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [id])
+            .map_err(internal)?;
+    }
+    Ok(())
+}
+
 impl Sessions {
     pub async fn start_worker(
         &self,

@@ -120,7 +120,10 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
     {
         // Dropping the transaction rolls it back.
         0 => Err(SessionError::SessionNotFound),
-        _ => tx.commit().map_err(internal),
+        _ => {
+            teams::delete_rows(&tx, id)?;
+            tx.commit().map_err(internal)
+        }
     }
 }
 
@@ -140,13 +143,22 @@ pub(super) fn find_unmarked(conn: &Connection, id: &str) -> Result<Option<Row>, 
 }
 
 /// Removes one session from the list, unless the user named or pinned it; whether it did.
-pub(super) fn delete_unmarked(conn: &Connection, id: &str) -> Result<bool, SessionError> {
-    conn.execute(
-        &format!("DELETE FROM sessions WHERE id = ?1 AND {UNMARKED}"),
-        [id],
-    )
-    .map(|deleted| deleted > 0)
-    .map_err(internal)
+pub(super) fn delete_unmarked(conn: &mut Connection, id: &str) -> Result<bool, SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let deleted = tx
+        .execute(
+            &format!("DELETE FROM sessions WHERE id = ?1 AND {UNMARKED}"),
+            [id],
+        )
+        .map_err(internal)?
+        > 0;
+    if deleted {
+        teams::delete_rows(&tx, id)?;
+    }
+    tx.commit().map_err(internal)?;
+    Ok(deleted)
 }
 
 /// Removes an agent, its sessions and its recent folders together; returns the ids of the
@@ -177,6 +189,9 @@ pub(super) fn remove_agent(
         params![agent_id],
     )
     .map_err(internal)?;
+    for id in &ids {
+        teams::delete_rows(&tx, id)?;
+    }
     registry::remove(&tx, agent_id).map_err(|e| match e {
         AgentError::NotFound => SessionError::RemoveAgentNotFound,
         other => internal(other),
