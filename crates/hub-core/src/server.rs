@@ -531,6 +531,7 @@ pub async fn serve(
         .set_tool_source(Arc::new(ToolsOfServices {
             sessions: Arc::downgrade(&sessions),
             services: services.state.services.clone(),
+            elsewhere: machines_part.state.services.clone(),
             log: env.log.clone(),
         }));
     let transfers_part = hub_transfers::assemble(

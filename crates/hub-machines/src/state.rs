@@ -21,6 +21,7 @@ use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, Push, SessionNotes};
 use crate::relays::Relays;
 use crate::self_update::SelfUpdate;
+use crate::service_tools::ServiceTools;
 use crate::update_api::{self, Plan, Updates};
 
 /// What the routes of this part work with; its clones share everything.
@@ -45,6 +46,8 @@ pub struct MachinesState {
     pub(crate) received: Arc<Received>,
     /// The messages between sessions, and what other Hubs are asked for them.
     pub messages: Arc<Messages>,
+    /// The tools of the services for the sessions of one Hub on another's machine (PRD-72).
+    pub services: Arc<ServiceTools>,
     /// How many event sockets are open (or being opened); stopping waits for none.
     pub(crate) sockets: watch::Sender<usize>,
     /// How many of those are a browser's (signed in with a cookie, not the CLI's token); the

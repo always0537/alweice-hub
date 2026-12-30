@@ -84,6 +84,20 @@ fn path_rules_match_the_rules_before_hub_base() {
             None,
         ),
         (
+            "/api/service-tools",
+            (M1, K64),
+            (false, false),
+            Refused,
+            None,
+        ),
+        (
+            "/api/service-tools/t1",
+            (M1, K64),
+            (false, false),
+            Refused,
+            None,
+        ),
+        (
             "/api/hub-requestsx",
             (M1, K64),
             (false, false),

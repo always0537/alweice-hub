@@ -144,6 +144,14 @@ pub struct ToolDef {
     pub annotations: Option<Value>,
 }
 
+/// What one Hub gives a session it starts on another machine, for one service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenService {
+    pub tools: Vec<ToolDef>,
+    /// Those of the machine the session runs on.
+    pub switches: ServiceSwitches,
+}
+
 /// What the user said when asked about a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approved {

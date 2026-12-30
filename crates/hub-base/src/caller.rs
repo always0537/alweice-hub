@@ -14,6 +14,10 @@ use crate::auth::{Auth, sha256_hex};
 /// the requests that show it.
 pub const LAUNCH_HEADER: &str = "x-alweice-launch";
 
+/// With a request that starts a session: the number of the list of tools the Hub that asks gives
+/// it, which it sent before ([`Caller::Elsewhere`]).
+pub const SERVICES_HEADER: &str = "x-alweice-services";
+
 /// The secret one start or take-over gives the Hub that asked for it.
 #[derive(Clone)]
 pub struct Launch(String);
@@ -45,25 +49,34 @@ impl fmt::Debug for Launch {
 pub enum Caller {
     /// This Hub's own web app.
     Here,
-    /// Whoever holds the token (another Hub, or a program), with the launch it shows.
-    Elsewhere(Option<Launch>),
+    /// Whoever holds the token: another Hub, or a program.
+    Elsewhere {
+        /// The launch it shows.
+        launch: Option<Launch>,
+        /// The number of the list of tools it gives a session it starts: the SHA-256 of the list.
+        tools: Option<String>,
+    },
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Caller {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Infallible> {
+        let header = |name| parts.headers.get(name).and_then(|v| v.to_str().ok());
         Ok(match parts.extensions.get::<Auth>() {
             Some(Auth::Cookie { .. }) => Caller::Here,
-            Some(Auth::Bearer) | None => Caller::Elsewhere(
-                parts
-                    .headers
-                    .get(LAUNCH_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                    .map(Launch::from_header),
-            ),
+            Some(Auth::Bearer) | None => Caller::Elsewhere {
+                launch: header(LAUNCH_HEADER).map(Launch::from_header),
+                tools: header(SERVICES_HEADER)
+                    .filter(|number| is_sha256(number))
+                    .map(str::to_string),
+            },
         })
     }
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The header that gives the caller the `launch` it got of session `id`.

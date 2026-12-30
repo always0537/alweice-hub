@@ -11,6 +11,7 @@ use hub_agent::quota::mask;
 use hub_agent::session::{self, PluginSwitches};
 use hub_base::log::Log;
 use hub_base::tool::{Approved, Asker, Called, Decision, Place, ToolDef, ToolOutcome, ToolSource};
+use hub_machines::service_tools::ServiceTools;
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
 use serde_json::Value;
@@ -151,12 +152,13 @@ impl LaunchPlugins for PluginsOfLaunch {
     }
 }
 
-/// The tools of the services for the sessions of this Hub's own. Those of another Hub's get none:
-/// its user decides about them, not this one's.
+/// The tools of the services for the sessions on this machine. Those of another Hub's have the ones
+/// it gave: its user decides about them, not this one's.
 pub(crate) struct ToolsOfServices {
     /// Weak: the sessions hold this.
     pub sessions: Weak<Sessions>,
     pub services: Services,
+    pub elsewhere: Arc<ServiceTools>,
     pub log: Log,
 }
 
@@ -166,6 +168,27 @@ const HERE: &str = "local";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
 
 impl ToolsOfServices {
+    /// The tools of the list `number` for `asker`, whose session another Hub starts.
+    async fn given(&self, asker: &Asker, number: &str) -> Vec<ToolDef> {
+        let Some(services) = self.elsewhere.list(number) else {
+            self.log.error(&format!(
+                "Session {} starts without the tools of the services: the list {number} the Hub \
+                 that starts it gave is not known",
+                asker.session
+            ));
+            return Vec::new();
+        };
+        // By the list, not by what this Hub has set: the switches are the owner's.
+        let by_project = services.iter().any(|s| !s.switches.projects.is_empty());
+        let place = if by_project {
+            self.place(asker).await
+        } else {
+            without_project(asker)
+        };
+        let on = services.iter().filter(|s| s.switches.is_on(&place));
+        on.flat_map(|service| service.tools.clone()).collect()
+    }
+
     fn is_own(&self, session: &str) -> bool {
         let sessions = self.sessions.upgrade();
         sessions.is_some_and(|sessions| sessions.is_owner(session, &Caller::Here))
@@ -205,9 +228,12 @@ fn without_project(asker: &Asker) -> Place {
 
 #[async_trait]
 impl ToolSource for ToolsOfServices {
-    async fn tools(&self, asker: &Asker, _from: Option<&str>) -> Vec<ToolDef> {
+    async fn tools(&self, asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
         if !self.is_own(&asker.session) {
-            return Vec::new();
+            return match from {
+                Some(number) => self.given(asker, number).await,
+                None => Vec::new(),
+            };
         }
         // Git is asked about a folder that is not followed yet: starting takes no longer for it when
         // no project has anything set.

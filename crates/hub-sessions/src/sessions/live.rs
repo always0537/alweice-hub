@@ -515,7 +515,7 @@ impl Sessions {
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         // Dropped on every way out before the actor holds it, which revokes its key.
         let launch = self
-            .prepare_launch(&id, &agent.id, &agent.kind, &folder)
+            .prepare_launch(&guard, &agent.id, &agent.kind, &folder)
             .await;
         let spec = StartSpec {
             cwd: folder.clone(),
@@ -1104,7 +1104,7 @@ impl Sessions {
             // Only now that this start holds the guard: a new key revokes the session's last one.
             let cwd = PathBuf::from(&row.cwd);
             let launch = self
-                .prepare_launch(id, &row.agent_id, &row.kind, &cwd)
+                .prepare_launch(&guard, &row.agent_id, &row.kind, &cwd)
                 .await;
             let spec = StartSpec {
                 cwd,
@@ -1142,11 +1142,11 @@ impl Sessions {
         }
     }
 
-    /// The launch ticket of session `id` of the agent `agent`, which is of `kind`, working in `cwd`
-    /// (PRD-24 I6): a new key, which revokes the session's last one, and the guide written. `None` without the agent MCP endpoint.
+    /// The launch ticket of the session `guard` starts for the agent `agent`, which is of `kind`,
+    /// working in `cwd` (PRD-24 I6): a new key, which revokes the session's last one, and the guide written. `None` without the agent MCP endpoint.
     async fn prepare_launch(
         &self,
-        id: &str,
+        guard: &StartGuard<'_>,
         agent: &str,
         kind: &str,
         cwd: &Path,
@@ -1155,12 +1155,13 @@ impl Sessions {
         let of_kind = || self.kinds.find(kind)?.tool_wait();
         let tool_wait = self.tool_wait.or_else(of_kind);
         let asker = Asker {
-            session: id.to_string(),
+            session: guard.id.clone(),
             agent: agent.to_string(),
             kind: kind.to_string(),
             cwd: cwd.to_path_buf(),
         };
-        Some(agent_mcp.prepare_launch(asker, tool_wait).await)
+        let from = guard.owner.tools();
+        Some(agent_mcp.prepare_launch(asker, tool_wait, from).await)
     }
 
     /// After a start: an error when its agent is being removed (`removing`) or the core stops.

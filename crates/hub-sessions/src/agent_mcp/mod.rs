@@ -146,8 +146,14 @@ impl AgentMcp {
     /// A new key and guide for a launch of the agent `asker`. The previous key of that
     /// conversation stops working. A tool whose `prepare` fails is left out; when the
     /// guide cannot be written no tool is mounted. Either way the key works. `tool_wait` is as
-    /// [`AgentKind::tool_wait`](hub_agent_base::AgentKind::tool_wait).
-    pub async fn prepare_launch(&self, asker: Asker, tool_wait: Option<Duration>) -> LaunchTicket {
+    /// [`AgentKind::tool_wait`](hub_agent_base::AgentKind::tool_wait), `from` as of
+    /// [`ToolSource::tools`].
+    pub async fn prepare_launch(
+        &self,
+        asker: Asker,
+        tool_wait: Option<Duration>,
+        from: Option<&str>,
+    ) -> LaunchTicket {
         let session = asker.session.as_str();
         let key = new_key();
         let hash = sha256_hex(&key);
@@ -177,7 +183,7 @@ impl AgentMcp {
         }
         guide.push('\n');
         let mut given = match self.source.get() {
-            Some(source) => source.tools(&asker, None).await,
+            Some(source) => source.tools(&asker, from).await,
             None => Vec::new(),
         };
         let guide_file = self.guide_file(session);

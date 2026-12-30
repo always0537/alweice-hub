@@ -165,8 +165,10 @@ pub struct TestCore {
 
 /// The key and guide of an agent that starts for `session` in `cwd`.
 pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
-    core.rt
-        .block_on(core.agent_mcp().prepare_launch(asker(session, cwd), None))
+    core.rt.block_on(
+        core.agent_mcp()
+            .prepare_launch(asker(session, cwd), None, None),
+    )
 }
 
 impl TestCore {

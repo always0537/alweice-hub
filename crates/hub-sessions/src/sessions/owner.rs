@@ -18,14 +18,21 @@ pub(super) const OWN: &str = "self";
 #[derive(Debug, Clone)]
 pub(super) enum Owner {
     Here,
-    Elsewhere(Launch),
+    Elsewhere {
+        launch: Launch,
+        /// The number of the list of tools it gave as it started the session.
+        tools: Option<String>,
+    },
 }
 
 /// The owner `caller` makes of a session it starts or takes over.
 pub(super) fn new_owner(caller: &Caller) -> Owner {
     match caller {
         Caller::Here => Owner::Here,
-        Caller::Elsewhere(_) => Owner::Elsewhere(Launch::from_header(&new_key())),
+        Caller::Elsewhere { tools, .. } => Owner::Elsewhere {
+            launch: Launch::from_header(&new_key()),
+            tools: tools.clone(),
+        },
     }
 }
 
@@ -33,9 +40,13 @@ impl Owner {
     pub(super) fn is(&self, caller: &Caller) -> bool {
         match (self, caller) {
             (Owner::Here, Caller::Here) => true,
-            (Owner::Elsewhere(launch), Caller::Elsewhere(Some(shown))) => {
-                same_secret(launch.as_str(), shown.as_str())
-            }
+            (
+                Owner::Elsewhere { launch, .. },
+                Caller::Elsewhere {
+                    launch: Some(shown),
+                    ..
+                },
+            ) => same_secret(launch.as_str(), shown.as_str()),
             _ => false,
         }
     }
@@ -44,7 +55,7 @@ impl Owner {
     pub(super) fn label(&self) -> String {
         match self {
             Owner::Here => OWN.to_string(),
-            Owner::Elsewhere(launch) => launch.label(),
+            Owner::Elsewhere { launch, .. } => launch.label(),
         }
     }
 
@@ -52,7 +63,15 @@ impl Owner {
     pub(super) fn launch(&self) -> Option<Launch> {
         match self {
             Owner::Here => None,
-            Owner::Elsewhere(launch) => Some(launch.clone()),
+            Owner::Elsewhere { launch, .. } => Some(launch.clone()),
+        }
+    }
+
+    /// The number of the list of tools the session gets, when another Hub gave one.
+    pub(super) fn tools(&self) -> Option<&str> {
+        match self {
+            Owner::Here => None,
+            Owner::Elsewhere { tools, .. } => tools.as_deref(),
         }
     }
 }
@@ -70,7 +89,7 @@ impl Sessions {
     pub async fn owner_elsewhere(&self, id: &str) -> Option<String> {
         match self.settle(id).await?.owner {
             Owner::Here => None,
-            Owner::Elsewhere(launch) => Some(launch.label()),
+            Owner::Elsewhere { launch, .. } => Some(launch.label()),
         }
     }
 
