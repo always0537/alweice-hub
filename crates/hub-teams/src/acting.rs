@@ -1,13 +1,13 @@
 use std::sync::{Arc, OnceLock};
 
-use hub_machines::machines::Machines;
 use hub_machines::machines::datalink::LOCAL;
-use hub_machines::messages::Asker;
 
 use crate::act::{
     ActError, LeadAnswer, MailStatus, NewWorker, Report, TeamMail, TeamSessions, check_texts,
 };
-use crate::remote::RemoteSessions;
+use crate::follow::Follower;
+use crate::hubs::Hubs;
+use crate::live::LiveSessions;
 use crate::session::{HandedBy, Member, Session, Team};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -27,16 +27,18 @@ impl Place {
 
 pub struct Acting {
     here: OnceLock<Arc<dyn TeamSessions>>,
-    asker: Asker,
-    machines: Machines,
+    hubs: Arc<dyn Hubs>,
+    live: Arc<LiveSessions>,
+    follower: Follower,
 }
 
 impl Acting {
-    pub(crate) fn new(asker: Asker, machines: Machines) -> Acting {
+    pub(crate) fn new(hubs: Arc<dyn Hubs>, live: Arc<LiveSessions>, follower: Follower) -> Acting {
         Acting {
             here: OnceLock::new(),
-            asker,
-            machines,
+            hubs,
+            live,
+            follower,
         }
     }
 
@@ -46,21 +48,51 @@ impl Acting {
 
     pub fn on(&self, machine: &str) -> Result<Arc<dyn TeamSessions>, ActError> {
         if machine != LOCAL {
-            let (asker, machines) = (self.asker.clone(), self.machines.clone());
-            return Ok(Arc::new(RemoteSessions::new(asker, machines, machine)));
+            return Ok(self.hubs.on(machine));
         }
         let here = self.here.get().cloned();
         here.ok_or_else(|| ActError::refused("STARTING", "Alweice Hub is starting."))
     }
 
+    fn see<T>(
+        &self,
+        machine: &str,
+        done: Result<T, ActError>,
+        see: impl FnOnce(&T),
+    ) -> Result<T, ActError> {
+        match &done {
+            Ok(done) => {
+                see(done);
+                self.follower.read_again(machine);
+            }
+            Err(ActError::Unknown) => self.follower.read_again(machine),
+            Err(_) => {}
+        }
+        done
+    }
+
+    fn see_session(
+        &self,
+        machine: &str,
+        done: Result<Session, ActError>,
+    ) -> Result<Session, ActError> {
+        self.see(machine, done, |session| {
+            self.live.acted_on(machine, session.clone());
+        })
+    }
+
     pub async fn create(&self, machine: &str, worker: NewWorker) -> Result<Session, ActError> {
         check_texts(&worker)?;
-        self.on(machine)?.create(worker).await
+        let opened = self.on(machine)?.create(worker).await;
+        self.see(machine, opened, |session| {
+            self.live.opened(machine, session.clone());
+        })
     }
 
     pub async fn set_lead(&self, of: &Place, lead: Option<Member>) -> Result<Session, ActError> {
         check_texts(&lead)?;
-        self.on(&of.machine)?.set_lead(&of.session, lead).await
+        let side = self.on(&of.machine)?;
+        self.see_session(&of.machine, side.set_lead(&of.session, lead).await)
     }
 
     pub async fn set_team(
@@ -70,7 +102,8 @@ impl Acting {
         was: Option<String>,
     ) -> Result<Session, ActError> {
         check_texts(&team)?;
-        self.on(&of.machine)?.set_team(&of.session, team, was).await
+        let side = self.on(&of.machine)?;
+        self.see_session(&of.machine, side.set_team(&of.session, team, was).await)
     }
 
     pub async fn report(&self, of: &Place) -> Result<Report, ActError> {
@@ -78,7 +111,9 @@ impl Acting {
     }
 
     pub async fn read(&self, of: &Place, no: i64) -> Result<(), ActError> {
-        self.on(&of.machine)?.read(&of.session, no).await
+        self.on(&of.machine)?.read(&of.session, no).await?;
+        self.live.report_read(of, no);
+        Ok(())
     }
 
     pub async fn mail(&self, to: &Place, mail: TeamMail) -> Result<MailStatus, ActError> {
@@ -87,11 +122,17 @@ impl Acting {
     }
 
     pub async fn stop(&self, session: &Place) -> Result<(), ActError> {
-        self.on(&session.machine)?.stop(&session.session).await
+        let side = self.on(&session.machine)?;
+        self.live.told_to_stop(session);
+        let stopped = side.stop(&session.session).await;
+        stopped.inspect_err(|_| self.live.did_not_stop(session))
     }
 
     pub async fn end(&self, session: &Place) -> Result<(), ActError> {
-        self.on(&session.machine)?.end(&session.session).await
+        let side = self.on(&session.machine)?;
+        self.live.told_to_stop(session);
+        let ended = side.end(&session.session).await;
+        ended.inspect_err(|_| self.live.did_not_stop(session))
     }
 
     pub async fn ask_user(
@@ -118,18 +159,23 @@ impl Acting {
     }
 
     pub async fn take_over(&self, session: &Place) -> Result<Session, ActError> {
-        self.on(&session.machine)?.take_over(&session.session).await
+        let side = self.on(&session.machine)?;
+        self.see_session(&session.machine, side.take_over(&session.session).await)
     }
 
     pub async fn resume(&self, session: &Place) -> Result<Session, ActError> {
-        self.on(&session.machine)?.resume(&session.session).await
+        let side = self.on(&session.machine)?;
+        self.see_session(&session.machine, side.resume(&session.session).await)
     }
 
     pub async fn remove(&self, session: &Place) -> Result<(), ActError> {
-        self.on(&session.machine)?.remove(&session.session).await
+        let side = self.on(&session.machine)?;
+        let removed = side.remove(&session.session).await;
+        self.see(&session.machine, removed, |()| self.live.removed(session))
     }
 
     pub async fn remove_agent(&self, machine: &str, agent: &str) -> Result<(), ActError> {
-        self.on(machine)?.remove_agent(agent).await
+        let removed = self.on(machine)?.remove_agent(agent).await;
+        self.see(machine, removed, |()| {})
     }
 }

@@ -467,7 +467,7 @@ pub async fn serve(
     .map_err(io::Error::other)?;
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
-    teams.state.set_here(Arc::new(SessionsHere {
+    teams.state.start(Arc::new(SessionsHere {
         sessions: Arc::downgrade(&sessions),
         agents: agent_parts.clone(),
         log: env.log.clone(),

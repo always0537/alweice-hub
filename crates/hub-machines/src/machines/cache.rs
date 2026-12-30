@@ -89,7 +89,7 @@ struct Known {
 }
 
 impl Machines {
-    pub(crate) async fn session_cache(&self, id: &MachineId) -> Option<String> {
+    pub async fn session_cache(&self, id: &MachineId) -> Option<String> {
         let row_id = id.clone();
         let read = self
             .inner

@@ -1,0 +1,76 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use hub_machines::machines::relay::{Relay, RemoteEvent, RemoteSubscription};
+use hub_machines::machines::{MachineState, Machines};
+use hub_machines::messages::Asker;
+
+use crate::act::TeamSessions;
+use crate::remote::RemoteSessions;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Machine {
+    pub id: String,
+    pub is_online: bool,
+}
+
+#[async_trait]
+pub(crate) trait Feed: Send {
+    async fn next(&mut self) -> Option<Arc<RemoteEvent>>;
+}
+
+#[async_trait]
+impl Feed for RemoteSubscription {
+    async fn next(&mut self) -> Option<Arc<RemoteEvent>> {
+        RemoteSubscription::next(self).await
+    }
+}
+
+#[async_trait]
+pub(crate) trait Hubs: Send + Sync {
+    fn machines(&self) -> Vec<Machine>;
+
+    fn on(&self, machine: &str) -> Arc<dyn TeamSessions>;
+
+    fn feed(&self) -> Box<dyn Feed>;
+
+    fn run_of(&self, machine: &str) -> Option<String>;
+
+    async fn last_list(&self, machine: &str) -> Option<String>;
+}
+
+pub(crate) struct OtherHubs {
+    pub asker: Asker,
+    pub machines: Machines,
+    pub relay: Relay,
+}
+
+#[async_trait]
+impl Hubs for OtherHubs {
+    fn machines(&self) -> Vec<Machine> {
+        let machines = self.machines.list().into_iter();
+        machines
+            .map(|machine| Machine {
+                id: machine.id,
+                is_online: machine.state == MachineState::Connected && machine.compatible,
+            })
+            .collect()
+    }
+
+    fn on(&self, machine: &str) -> Arc<dyn TeamSessions> {
+        let (asker, machines) = (self.asker.clone(), self.machines.clone());
+        Arc::new(RemoteSessions::new(asker, machines, machine))
+    }
+
+    fn feed(&self) -> Box<dyn Feed> {
+        Box::new(self.relay.subscribe(&[]))
+    }
+
+    fn run_of(&self, machine: &str) -> Option<String> {
+        self.relay.runs().remove(machine)
+    }
+
+    async fn last_list(&self, machine: &str) -> Option<String> {
+        self.machines.session_cache(&machine.to_string()).await
+    }
+}
