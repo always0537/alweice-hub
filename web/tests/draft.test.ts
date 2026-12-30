@@ -10,6 +10,7 @@ import {
   OLD_DRAFT_KEY,
   onDraftsNeeded,
   saveDraft,
+  withoutSent,
 } from '../src/draft'
 
 const stored = () => localStorage.getItem(DRAFT_STORAGE_KEY)
@@ -21,6 +22,16 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+it.each([
+  ['go', 'go', ''],
+  ['go', 'go and more', 'and more'],
+  ['go', 'something else', 'something else'],
+  ['go', '', ''],
+  ['', 'typed after a picture', 'typed after a picture'],
+])('sent %j, now %j: %j is left', (sent, now, left) => {
+  expect(withoutSent(sent, now)).toBe(left)
 })
 
 describe('saving and loading', () => {

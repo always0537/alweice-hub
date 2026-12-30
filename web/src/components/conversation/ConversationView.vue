@@ -88,7 +88,14 @@ import {
   type ConversationUi,
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
-import { clearDraft, DRAFT_SAVE_MS, loadDraft, onDraftsNeeded, saveDraft } from '../../draft'
+import {
+  clearDraft,
+  DRAFT_SAVE_MS,
+  loadDraft,
+  onDraftsNeeded,
+  saveDraft,
+  withoutSent,
+} from '../../draft'
 import {
   eventsState,
   onMachineResync,
@@ -549,11 +556,12 @@ async function send() {
       if (refusedEarly.has(key)) showRefusal(at, refusedEarly.get(key))
       else sentHere.add(key)
     }
-    clearDraft(at)
+    const unsent = withoutSent(typed, at === shownKey.value ? text.value : (loadDraft(at) ?? ''))
+    if (session.signedIn) saveDraft(at, unsent)
     removePictures(at, sent)
     removeFiles(at, sentFiles)
     if (at === shownKey.value) {
-      text.value = ''
+      text.value = unsent
       notAdded.value = []
     }
   } catch (e) {
