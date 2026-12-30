@@ -220,3 +220,56 @@ fn a_branch_deleted_at_the_remote() {
         assert_eq!(w.changes(&repo)["ahead"], 0, "{name}");
     }
 }
+
+#[test]
+fn each_remote_on_its_own() {
+    let hooks = Hooks {
+        fetch_limit: Some(Duration::from_secs(5)),
+        ..Hooks::default()
+    };
+    let w = world_with(hooks, Some(git()));
+    let repo = w.pushed_repo("r");
+    let company = w.add_remote(&repo, "company");
+    let tree = w.at("tree");
+    worktree(&repo, &tree, "fix");
+    run(&tree, &["push", "-q", "-u", "company", "fix"]);
+    w.follow(&tree);
+    let clone = w.at("clone");
+    sh(&["clone", "-q", "-b", "fix", s(&company), s(&clone)]);
+    set_up(&clone);
+    let news = |name: &str| {
+        commit_file(&clone, name, "1\n");
+        run(&clone, &["push", "-q", "origin", "fix"]);
+    };
+    let problem_and_behind = |folder: &Path| {
+        let seen = w.changes(folder);
+        (seen["fetchProblem"].clone(), seen["behind"].clone())
+    };
+
+    news("1.txt");
+    assert_eq!(w.fetch(&repo)["problem"], Value::Null);
+    assert_eq!(w.fetch(&tree)["problem"], Value::Null);
+    assert_eq!(problem_and_behind(&tree), (Value::Null, json!(1)));
+
+    news("2.txt");
+    w.core.clock.advance(30);
+    let url = run(&repo, &["remote", "get-url", "origin"]);
+    let nowhere = w.at("no-such-repo");
+    run(&repo, &["remote", "set-url", "origin", s(&nowhere)]);
+    let failed = w.fetch(&repo)["problem"].take();
+    assert!(failed.is_string());
+    assert_eq!(problem_and_behind(&tree), (Value::Null, json!(1)));
+    assert_eq!(w.fetch(&tree)["problem"], Value::Null);
+    assert_eq!(problem_and_behind(&tree), (Value::Null, json!(2)));
+    assert_eq!(problem_and_behind(&repo).0, failed);
+
+    news("3.txt");
+    w.core.clock.advance(30);
+    run(&repo, &["remote", "set-url", "origin", &url]);
+    Remote::of(&w).never_answers(&repo);
+    let slow = w.fetch(&repo)["problem"].take();
+    assert_eq!(slow, "The remote did not answer within 5 seconds");
+    assert_eq!(w.fetch(&tree)["problem"], Value::Null);
+    assert_eq!(problem_and_behind(&tree), (Value::Null, json!(3)));
+    assert_eq!(problem_and_behind(&repo).0, slow);
+}

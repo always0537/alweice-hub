@@ -13,6 +13,7 @@ struct Upstream {
 }
 
 pub(crate) struct Compared {
+    pub(crate) remote: Option<String>,
     main: Option<Ref>,
     pub(crate) target: Option<String>,
     is_on_main: bool,
@@ -78,7 +79,10 @@ pub(crate) async fn read(git: &Reader, branch: Option<&str>) -> Result<Compared,
         None => "refs/heads/".to_string(),
     };
     let default = remote.is_some().then(|| format!("{place}HEAD"));
-    let same_name = remote.and(branch).map(|branch| format!("{place}{branch}"));
+    let same_name = remote
+        .as_ref()
+        .and(branch)
+        .map(|branch| format!("{place}{branch}"));
     let upstream = upstream.map(|upstream| upstream.name);
     let upstream = upstream.filter(|name| name.starts_with("refs/remotes/"));
     let usual = ["main", "master"].map(|name| format!("{place}{name}"));
@@ -121,6 +125,7 @@ pub(crate) async fn read(git: &Reader, branch: Option<&str>) -> Result<Compared,
         .filter(|upstream| is_on_main || Some(upstream) != main.as_ref())
         .or_else(|| same_name.as_ref().and_then(find));
     Ok(Compared {
+        remote,
         main,
         target,
         is_on_main,

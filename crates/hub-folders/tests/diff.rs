@@ -190,7 +190,7 @@ fn paths_stay_inside() {
 fn the_status_is_that_of_changes() {
     let w = world();
     let repo = w.repo("r");
-    for name in ["changed", "gone", "both", "still"] {
+    for name in ["changed", "gone", "both", "still", "they-deleted"] {
         write(&repo, name, format!("{name}\n1\n"));
     }
     write(&repo, "moved", "1\n2\n3\n4\n5\n");
@@ -199,8 +199,10 @@ fn the_status_is_that_of_changes() {
     write(&repo, "large", "x\n");
     commit_all(&repo);
     run(&repo, &["checkout", "-q", "-b", "other"]);
+    fs::remove_file(repo.join("they-deleted")).unwrap();
     commit_file(&repo, "both", "theirs\n");
     run(&repo, &["checkout", "-q", "main"]);
+    write(&repo, "they-deleted", "ours\n");
     commit_file(&repo, "both", "ours\n");
     let merge = ["-C", s(&repo), "merge", "-q", "other"];
     let merged = std::process::Command::new(git()).args(merge).output();
@@ -218,12 +220,14 @@ fn the_status_is_that_of_changes() {
 
     let changes = w.changes(&repo);
     let files = changes["uncommitted"]["files"].as_array().unwrap();
-    assert_eq!(files.len(), 9, "{changes}");
+    assert_eq!(files.len(), 10, "{changes}");
     for file in files {
         let path = file["path"].as_str().unwrap();
         let diff = w.diff(&repo, "uncommitted", path, file["from"].as_str());
         assert_eq!(diff["status"], file["status"], "{path}");
     }
+    let kept = w.diff(&repo, "uncommitted", "they-deleted", None);
+    assert_eq!(shown(&kept), ("noLines", Some("modified")));
     let same = w.diff(&repo, "uncommitted", "still", None);
     assert_eq!(shown(&same), ("none", None));
     assert_eq!(changed_rows(&same), NONE);

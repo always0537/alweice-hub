@@ -27,7 +27,7 @@ pub struct FoldersState {
     log: Log,
     reads: Arc<Semaphore>,
     changes: Arc<Turns<Result<Changes, Unreadable>>>,
-    fetches: Arc<Turns<Result<Fetched, Unreadable>>>,
+    fetches: Arc<Turns<Fetched>>,
     last_fetches: LastFetches,
 }
 
@@ -72,33 +72,36 @@ impl FoldersState {
         let _turn = self.reads.acquire().await;
         let deadline = Deadline::after(self.limits.time);
         let Place { root, repo } = deadline.hold(self.folders.place_of(&cwd)).await??;
-        let last_fetch = self.last_fetches.of(&repo);
-        let problem = last_fetch.and_then(|fetched| fetched.problem());
-        changes::read(&self.reader(root, deadline)?, problem).await
+        let problem_of = |remote: &str| {
+            let last_fetch = self.last_fetches.of(&fetch::key_of(&repo, remote));
+            last_fetch.and_then(|fetched| fetched.problem())
+        };
+        changes::read(&self.reader(root, deadline)?, problem_of).await
     }
 
     pub(crate) async fn fetch(&self, cwd: &Path) -> Result<Option<String>, ApiError> {
         let deadline = Deadline::after(self.limits.time);
         let Place { root, repo } = deadline.hold(self.folders.place_of(cwd)).await??;
-        let (state, of_repo) = (self.clone(), repo.clone());
-        let work = async move { state.fetch_unless_recent(root, &of_repo).await };
-        let fetched = self.fetches.join_or_start(&repo, work).await;
+        let git = self.reader(root, deadline)?;
+        let Some(remote) = compared::remote(&git).await? else {
+            return Ok(None);
+        };
+        let key = fetch::key_of(&repo, &remote);
+        let (state, of_remote) = (self.clone(), key.clone());
+        let work = async move { state.fetch_unless_recent(&git, &remote, &of_remote).await };
+        let fetched = self.fetches.join_or_start(&key, work).await;
         let fetched =
             fetched.ok_or_else(|| internal(&self.log, "fetch from a remote", "it ended early"))?;
-        Ok(fetched?.problem())
+        Ok(fetched.problem())
     }
 
-    async fn fetch_unless_recent(&self, root: PathBuf, repo: &str) -> Result<Fetched, Unreadable> {
-        if let Some(fetched) = self.last_fetches.recent(repo) {
-            return Ok(fetched);
+    async fn fetch_unless_recent(&self, git: &Reader, remote: &str, key: &str) -> Fetched {
+        if let Some(fetched) = self.last_fetches.recent(key) {
+            return fetched;
         }
-        let git = self.reader(root, Deadline::after(self.limits.time))?;
-        let Some(remote) = compared::remote(&git).await? else {
-            return Ok(Fetched::Updated);
-        };
-        let fetched = fetch::fetch(&git, &remote, self.limits.fetch).await;
-        self.last_fetches.keep(repo, fetched.clone());
-        Ok(fetched)
+        let fetched = fetch::fetch(git, remote, self.limits.fetch).await;
+        self.last_fetches.keep(key, fetched.clone());
+        fetched
     }
 
     fn reader(&self, root: PathBuf, deadline: Deadline) -> Result<Reader, Unreadable> {

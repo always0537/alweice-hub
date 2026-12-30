@@ -14,6 +14,7 @@ pub(crate) struct Tracked {
     pub(crate) path: String,
     pub(crate) from: Option<String>,
     pub(crate) change: Change,
+    pub(crate) is_conflicted: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -61,6 +62,7 @@ fn parse(output: &Output) -> Option<Status> {
                 path: rest.splitn(8, ' ').nth(7)?.to_string(),
                 from: None,
                 change: change_from_head(rest)?,
+                is_conflicted: false,
             }),
             "2" => {
                 let Some(from) = records.next() else { break };
@@ -68,12 +70,14 @@ fn parse(output: &Output) -> Option<Status> {
                     path: rest.splitn(9, ' ').nth(8)?.to_string(),
                     from: Some(from),
                     change: Change::Renamed,
+                    is_conflicted: false,
                 });
             }
             "u" => status.tracked.push(Tracked {
                 path: rest.splitn(10, ' ').nth(9)?.to_string(),
                 from: None,
                 change: Change::Modified,
+                is_conflicted: true,
             }),
             "?" => status.untracked.push(rest.to_string()),
             _ => {}

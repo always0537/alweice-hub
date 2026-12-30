@@ -13,6 +13,7 @@ fn tracked(path: &str, from: Option<&str>, change: Change) -> Tracked {
         path: path.to_string(),
         from: from.map(str::to_string),
         change,
+        is_conflicted: false,
     }
 }
 
@@ -40,7 +41,10 @@ fn every_kind_of_record() {
             tracked("a b.txt", None, Change::Modified),
             tracked("gone.txt", None, Change::Deleted),
             tracked("new name.txt", Some("old name.txt"), Change::Renamed),
-            tracked("both.txt", None, Change::Modified),
+            Tracked {
+                is_conflicted: true,
+                ..tracked("both.txt", None, Change::Modified)
+            },
         ],
         untracked: vec!["新 檔.txt".to_string()],
         is_cut: false,

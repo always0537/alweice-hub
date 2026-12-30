@@ -58,7 +58,7 @@ pub(crate) struct Group {
 
 pub(crate) async fn read(
     git: &Reader,
-    fetch_problem: Option<String>,
+    fetch_problem_of: impl Fn(&str) -> Option<String>,
 ) -> Result<Changes, Unreadable> {
     let status = status::read(git, &[]).await?;
     let compared = compared::read(git, status.branch.as_deref()).await?;
@@ -79,7 +79,7 @@ pub(crate) async fn read(
         target: compared.target,
         ahead,
         behind,
-        fetch_problem,
+        fetch_problem: compared.remote.as_deref().and_then(fetch_problem_of),
         uncommitted: listed(git, uncommitted).await?,
         committed,
     })
@@ -198,6 +198,13 @@ fn joined(status: &Status, counted: &AllCounted) -> Vec<ChangedFile> {
                 Lines::default(),
                 Kind::Tracked,
             ),
+            (None, None) if tracked.is_conflicted => {
+                let no_lines = Lines {
+                    added: Some(0),
+                    removed: Some(0),
+                };
+                file(&tracked.path, None, tracked.change, no_lines, Kind::Tracked)
+            }
             (None, None) => continue,
         };
         files.push(found);

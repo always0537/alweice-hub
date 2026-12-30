@@ -105,7 +105,14 @@ fn on_the_main_branch() {
 fn odd_files() {
     let w = world();
     let repo = w.repo("r");
-    for name in ["staged-and-more", "back-again", "both", "to-link", "cached"] {
+    for name in [
+        "staged-and-more",
+        "back-again",
+        "both",
+        "to-link",
+        "cached",
+        "they-deleted",
+    ] {
         write(&repo, name, "1\n");
     }
     write(&repo, "moved", "1\n2\n3\n");
@@ -120,8 +127,10 @@ fn odd_files() {
     commit_all(&repo);
 
     run(&repo, &["checkout", "-q", "-b", "other"]);
+    fs::remove_file(repo.join("they-deleted")).unwrap();
     commit_file(&repo, "both", "theirs\n");
     run(&repo, &["checkout", "-q", "main"]);
+    write(&repo, "they-deleted", "ours\n");
     commit_file(&repo, "both", "ours\n");
     let git_dir = ["-C", s(&repo)];
     let merge = [&git_dir[..], &["merge", "-q", "other"]].concat();
@@ -165,6 +174,7 @@ fn odd_files() {
         "renamed moved-by-hand +0 -0 from moved",
         "added nested +null -null",
         "modified staged-and-more +2 -0",
+        "modified they-deleted +0 -0",
     ];
     if linked {
         expected.push("modified to-link +1 -1");

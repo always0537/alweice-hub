@@ -41,6 +41,10 @@ impl Fetched {
     }
 }
 
+pub(crate) fn key_of(repo: &str, remote: &str) -> String {
+    format!("{repo}\n{remote}")
+}
+
 struct Last {
     at: i64,
     fetched: Fetched,
@@ -49,34 +53,43 @@ struct Last {
 #[derive(Clone)]
 pub(crate) struct LastFetches {
     clock: Arc<dyn Clock>,
-    by_repo: Arc<Mutex<HashMap<String, Last>>>,
+    by_remote: Arc<Mutex<HashMap<String, Last>>>,
 }
 
 impl LastFetches {
     pub(crate) fn new(clock: Arc<dyn Clock>) -> LastFetches {
         LastFetches {
             clock,
-            by_repo: Arc::default(),
+            by_remote: Arc::default(),
         }
     }
 
-    pub(crate) fn of(&self, repo: &str) -> Option<Fetched> {
-        let by_repo = self.by_repo.lock().unwrap_or_else(PoisonError::into_inner);
-        by_repo.get(repo).map(|last| last.fetched.clone())
+    pub(crate) fn of(&self, key: &str) -> Option<Fetched> {
+        let by_remote = self
+            .by_remote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        by_remote.get(key).map(|last| last.fetched.clone())
     }
 
-    pub(crate) fn recent(&self, repo: &str) -> Option<Fetched> {
-        let by_repo = self.by_repo.lock().unwrap_or_else(PoisonError::into_inner);
-        let last = by_repo.get(repo)?;
+    pub(crate) fn recent(&self, key: &str) -> Option<Fetched> {
+        let by_remote = self
+            .by_remote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let last = by_remote.get(key)?;
         let age = self.clock.now() - last.at;
         let is_recent = (0..last.fetched.holds_for()).contains(&age);
         is_recent.then(|| last.fetched.clone())
     }
 
-    pub(crate) fn keep(&self, repo: &str, fetched: Fetched) {
+    pub(crate) fn keep(&self, key: &str, fetched: Fetched) {
         let at = self.clock.now();
-        let mut by_repo = self.by_repo.lock().unwrap_or_else(PoisonError::into_inner);
-        by_repo.insert(repo.to_string(), Last { at, fetched });
+        let mut by_remote = self
+            .by_remote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        by_remote.insert(key.to_string(), Last { at, fetched });
     }
 }
 
