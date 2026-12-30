@@ -54,6 +54,8 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
+pub(crate) use stopping::STOPPED_AFTER;
+
 #[cfg(test)]
 pub(crate) use live::tests as live_tests;
 #[cfg(test)]
@@ -538,6 +540,8 @@ pub struct Sessions {
     tool_wait: Option<Duration>,
     /// The names being written back to the agents (`rename.rs`).
     write_backs: Arc<Mutex<rename::WriteBacks>>,
+    computer_name: String,
+    stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
 }
 
@@ -592,8 +596,20 @@ impl Sessions {
             taken_over: Arc::default(),
             tool_wait: None,
             write_backs: Arc::default(),
+            computer_name: String::new(),
+            stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_computer_name(mut self, computer_name: String) -> Sessions {
+        self.computer_name = computer_name;
+        self
+    }
+
+    pub(crate) fn with_stopped_after(mut self, stopped_after: Duration) -> Sessions {
+        self.stopped_after = stopped_after;
+        self
     }
 
     pub(crate) async fn start_folders(&self, poll: Duration) -> Result<(), SessionError> {
@@ -899,6 +915,12 @@ impl Sessions {
     /// title is taken by the rule of `db::take_title` (a name the user gave is kept over a title
     /// the agent made up); a change is sent as `session.updated`.
     pub async fn items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        let mut view = self.recorded_items(id).await?;
+        self.name_this_machine(&mut view.items);
+        Ok(view)
+    }
+
+    async fn recorded_items(&self, id: &str) -> Result<ItemsView, SessionError> {
         if let Some(snapshot) = self.live_items(id).await {
             let key = id.to_string();
             let row = self

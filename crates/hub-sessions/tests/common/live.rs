@@ -88,3 +88,8 @@ pub fn create(c: &TestCore, agent_id: &str, text: &str) -> Value {
     assert_eq!(r.status, 201, "{}", r.body);
     r.json()
 }
+
+pub fn background_item(id: &str, kind: &str, stoppable: bool) -> Value {
+    json!({"id": id, "kind": kind, "description": format!("Run {id}"), "startedAt": 1,
+           "stoppable": stoppable})
+}

@@ -147,7 +147,9 @@ pub async fn assemble(
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
     .with_agent_mcp(agent_mcp.clone())
-    .with_tool_wait(hooks.tool_wait());
+    .with_tool_wait(hooks.tool_wait())
+    .with_computer_name(env.config.computer_name.clone())
+    .with_stopped_after(hooks.stopped_after());
     if let Some(notices) = deps.notices {
         sessions = sessions.with_notices(notices);
     }

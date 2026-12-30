@@ -326,6 +326,7 @@ pub(super) struct Actor {
     ending: bool,
     /// When the CLI is killed if it has not ended by then.
     kill_at: Option<Instant>,
+    stopped_at: Option<Instant>,
     /// This start got to `ready`: a CLI that ends before it marks nothing (it failed to start,
     /// which the user sees at once).
     ready: bool,
@@ -390,6 +391,7 @@ impl Actor {
             waits: Vec::new(),
             ending: false,
             kill_at: None,
+            stopped_at: None,
             ready: false,
             launch,
         }
@@ -434,6 +436,11 @@ impl Actor {
                 }
                 () = tokio::time::sleep_until(send_now_due.unwrap_or_else(Instant::now)),
                     if send_now_due.is_some() => self.on_send_now_due().await,
+                () = tokio::time::sleep_until(self.stopped_at.unwrap_or_else(Instant::now)),
+                    if self.stopped_at.is_some() =>
+                {
+                    self.sessions.live().wait_no_longer_for(&self.id);
+                }
             }
         }
     }
@@ -491,12 +498,19 @@ impl Actor {
         self.publish_state();
     }
 
-    fn show_work(&self) {
-        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+    fn show_work(&mut self) {
+        let mut live = self.sessions.live();
+        if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
             handle.compacting = self.compacting;
             handle.has_unread =
                 !self.unread.is_empty() || self.held.is_some() || !self.queue.is_empty();
         }
+        self.stopped_at = if live.waited_for_without_work(&self.id) {
+            self.stopped_at
+                .or_else(|| Some(Instant::now() + self.sessions.stopped_after))
+        } else {
+            None
+        };
     }
 
     /// Sets running or waiting from the open requests; sends `session.state` when it changed.
@@ -658,6 +672,7 @@ impl Actor {
             // (DESIGN-19 I1). Not a turn: the turn state, the queue and the quota service are
             // left alone.
             SessionEvent::ReplyArrived {} => {
+                self.stopped_at = None;
                 self.sessions.attention_done(&self.id).await;
                 self.touch().await;
             }
@@ -834,14 +849,21 @@ impl Actor {
                 prompt,
                 reply,
             } => {
+                let from_hub = mail.as_ref().is_some_and(|mail| mail.hub.is_some());
                 let sent = self
                     .prompt(text, pictures, mail.map(|mail| *mail), prompt)
                     .await;
+                if sent.is_ok() && !from_hub {
+                    self.sessions.live().user_or_session_wrote(&self.id);
+                }
                 self.show_work();
                 let _ = reply.send(sent);
             }
             Command::Run { cmd, reply } => {
                 let queued = self.run_command(cmd).await;
+                if queued.is_ok() {
+                    self.sessions.live().user_or_session_wrote(&self.id);
+                }
                 self.show_work();
                 let _ = reply.send(queued);
             }
@@ -866,6 +888,9 @@ impl Actor {
                 reply,
             } => {
                 let sent = self.reply(&request_id, text).await;
+                if sent.is_ok() {
+                    self.sessions.live().user_or_session_wrote(&self.id);
+                }
                 self.show_work();
                 let _ = reply.send(sent);
             }
@@ -1082,6 +1107,7 @@ impl Actor {
     /// replied (or did not within [`REPLY_TIMEOUT`]). The unread prompts stay until the adapter
     /// says what became of each. Never kills the CLI.
     async fn interrupt(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
+        self.sessions.live().user_stopped(&self.id);
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
             return;
@@ -1407,7 +1433,9 @@ impl Actor {
             deferred: false,
         };
         self.publish("session.prompt_queued", shown(&queued));
-        self.title_if_untitled(&queued.text).await;
+        if queued.mail.as_ref().is_none_or(|mail| mail.hub.is_none()) {
+            self.title_if_untitled(&queued.text).await;
+        }
         if !self.turn_running && self.unread.is_empty() {
             return self.send(queued, &prompt).await.map(|()| queue_id);
         }
@@ -1724,6 +1752,7 @@ impl Actor {
         };
         let mut live = self.sessions.live();
         live.entries.remove(&self.id);
+        live.publish_waiting();
         live.ended.insert(
             self.id.clone(),
             EndedInfo {
