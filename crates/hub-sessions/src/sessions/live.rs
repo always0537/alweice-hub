@@ -24,6 +24,7 @@ use tokio::time::Instant;
 
 use super::actor::{self, Command, Message, Sender, Snapshot};
 use super::stopping::{Names, Stopping};
+use super::team_mail::Followed;
 use super::teams::TeamMember;
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
@@ -57,6 +58,7 @@ pub(super) struct Live {
     pub ended: HashMap<String, EndedInfo>,
     /// The numbers each session keeps across its starts in this run.
     pub counters: HashMap<String, Counters>,
+    pub mails: HashMap<String, HashMap<String, Followed>>,
     /// The agents being removed: their sessions are ended and no new one starts (K36).
     pub removing: HashMap<String, usize>,
     /// The sessions being deleted or replaced: they are not resumed (K36).
@@ -633,6 +635,7 @@ impl Sessions {
             pictures: Vec::new(),
             sender: Sender::User,
             given: Prompt::from(text),
+            of_team: None,
         };
         let prompt = Command::Prompt { message, reply };
         // A refused prompt is dropped by the actor (`session.prompt_dropped`); the session itself
@@ -764,6 +767,7 @@ impl Sessions {
             text,
             pictures: pictures.to_vec(),
             sender,
+            of_team: None,
         };
         self.ask(id, |reply| Command::Prompt { message, reply })
             .await
@@ -1001,6 +1005,7 @@ impl Sessions {
         let mut live = self.live();
         live.ended.remove(id);
         live.counters.remove(id);
+        live.mails.remove(id);
         self.publish("session.removed", Some(id), serde_json::json!({}));
         self.quotas.sessions_changed();
     }

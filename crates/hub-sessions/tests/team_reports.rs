@@ -5,18 +5,12 @@ mod common;
 use common::asking::{asking_core, last_started_calls_tool};
 use common::live::*;
 use common::team::*;
-use common::{START, TestCore, connect, until};
+use common::{TestCore, connect, until};
 use hub_agent_base::session::Mail;
 use serde_json::{Value, json};
 
 fn exited(reason: &str) -> Value {
     ev("exited", json!({ "reason": reason }))
-}
-
-fn nearly_full() -> Value {
-    let window = json!({"id": "5h", "label": "5h", "usedBp": 9600, "resetsAt": START + 3600});
-    let extra = json!({"available": true, "spendingUntil": null});
-    ev("quota", json!({"windows": [window], "extra": extra}))
 }
 
 fn stopping_script() -> Value {

@@ -166,6 +166,7 @@ impl Row {
             lead: self.lead.clone(),
             team: self.team.clone(),
             report: self.report,
+            unread: self.unread.clone(),
         }
     }
 }

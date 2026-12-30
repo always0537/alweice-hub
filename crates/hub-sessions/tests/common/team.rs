@@ -2,7 +2,7 @@ use hub_sessions::sessions::{Caller, Launch};
 use serde_json::{Value, json};
 
 use super::live::*;
-use super::{JSON, Resp, TestCore};
+use super::{JSON, Resp, START, TestCore};
 
 pub const LAUNCH: &str = "x-alweice-launch";
 pub const NOBODY: &str = "01JF9Q0000000000000000000";
@@ -170,4 +170,40 @@ pub fn report(c: &TestCore, id: &str) -> Value {
 pub fn wait_report(c: &TestCore, id: &str, no: i64) -> Value {
     wait_until("the report", || listed(c, id)["report"]["no"] == no);
     report(c, id)
+}
+
+pub fn nearly_full() -> Value {
+    let window = json!({"id": "5h", "label": "5h", "usedBp": 9600, "resetsAt": START + 3600});
+    let extra = json!({"available": true, "spendingUntil": null});
+    ev("quota", json!({"windows": [window], "extra": extra}))
+}
+
+pub fn report_mail(state: &str, text: &str) -> Value {
+    report_mail_from("01WORKER", json!({ "state": state }), text)
+}
+
+pub fn report_mail_from(session: &str, report: Value, text: &str) -> Value {
+    json!({"kind": "report", "from": peer(session, "Fix"), "report": report, "text": text})
+}
+
+pub fn plain_mail(session: &str, text: &str) -> Value {
+    json!({"from": peer(session, "Fix"), "text": text})
+}
+
+pub fn send_mail(c: &TestCore, to: &str, id: &str, mail: &Value) -> Value {
+    ok(&post_mail(c, to, id, mail, true, false))
+}
+
+pub fn post_mail(c: &TestCore, to: &str, id: &str, mail: &Value, wake: bool, start: bool) -> Resp {
+    let body = json!({"id": id, "mail": mail, "wake": wake, "start": start});
+    post(c, to, "team/mail", &body)
+}
+
+pub fn stored_mail(c: &TestCore, id: &str) -> Vec<String> {
+    let db = c.db();
+    let mut stmt = db
+        .prepare("SELECT id FROM team_mail WHERE session = ?1 ORDER BY seq")
+        .unwrap();
+    let ids = stmt.query_map([id], |r| r.get(0)).unwrap();
+    ids.map(Result::unwrap).collect()
 }

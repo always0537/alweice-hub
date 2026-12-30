@@ -62,6 +62,16 @@ impl Sessions {
         if mail.text.trim().is_empty() {
             return Err(SessionError::EmptyPrompt);
         }
+        self.ready_for(id, caller, launch).await?;
+        self.prompt_mail(id, mail).await
+    }
+
+    pub(super) async fn ready_for(
+        &self,
+        id: &str,
+        caller: Caller,
+        launch: &mut Option<Launch>,
+    ) -> Result<(), SessionError> {
         let (_, new) = self.resume_now(id, &caller, WhilePaused::Refuse).await?;
         launch.clone_from(&new);
         let caller = match new {
@@ -71,7 +81,6 @@ impl Sessions {
             },
             None => caller,
         };
-        self.may_talk(id, &caller).await?;
-        self.prompt_mail(id, mail).await
+        self.may_talk(id, &caller).await
     }
 }

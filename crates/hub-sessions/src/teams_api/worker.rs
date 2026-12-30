@@ -4,20 +4,26 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::json;
+use hub_agent_base::session::Mail;
+use hub_base::body::string_field;
+use hub_base::caller::launch_header;
+use hub_base::error::ApiError;
+use serde_json::{Map, Value, json};
 
 use super::{body_of, field, with_token};
 use crate::SessionsState;
-use crate::sessions::Caller;
+use crate::sessions::{Caller, TeamMail};
 use crate::sessions_api::may_talk;
 
 const REPORT_PATH: &str = "/api/sessions/{id}/team/report";
+const MAIL_PATH: &str = "/api/sessions/{id}/team/mail";
 const READ_PATH: &str = "/api/sessions/{id}/team/read";
 
 pub(super) fn routes() -> Router<SessionsState> {
     Router::new()
         .route(REPORT_PATH, get(report))
         .route(READ_PATH, post(read))
+        .route(MAIL_PATH, post(mail))
 }
 
 async fn report(
@@ -56,4 +62,43 @@ async fn read(
         Ok(()) => Json(json!({})).into_response(),
         Err(e) => state.session_error("read report", e),
     }
+}
+
+fn team_mail(body: &Map<String, Value>) -> Result<TeamMail, ApiError> {
+    let id = string_field(body, "id")?;
+    if id.is_empty() {
+        return Err(ApiError::bad_request("\"id\" can't be empty."));
+    }
+    let mail: Mail = field(
+        body,
+        "mail",
+        "\"mail\" must have \"from\", with the strings \"session\", \"title\", \"agent\" and \"machine\", and the string \"text\".",
+    )?;
+    Ok(TeamMail {
+        id: id.to_string(),
+        mail,
+        wake: field(body, "wake", "\"wake\" must be true or false.")?,
+        start: field(body, "start", "\"start\" must be true or false.")?,
+    })
+}
+
+async fn mail(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let sent = match body_of(&caller, body).and_then(|body| team_mail(&body)) {
+        Ok(sent) => sent,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    let (result, launch) = state.sessions.team_mail(&id, sent, caller).await;
+    let answer = match result {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => state.session_error("mail of a team", e),
+    };
+    (launch_header(&id, launch), answer).into_response()
 }

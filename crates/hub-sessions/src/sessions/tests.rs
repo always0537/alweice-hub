@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -420,6 +420,7 @@ async fn list_is_newest_first() {
             lead: None,
             team: None,
             report: None,
+            unread: BTreeMap::new(),
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -683,6 +684,7 @@ async fn import_adds_a_row() {
             lead: None,
             team: None,
             report: None,
+            unread: BTreeMap::new(),
         }
     );
     assert_eq!(

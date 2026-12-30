@@ -6,7 +6,7 @@
 //! Everything that happens to sessions goes out as numbered messages on the bus (`bus.rs`).
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -42,6 +42,7 @@ mod recent;
 mod rename;
 mod reports;
 mod stopping;
+mod team_mail;
 mod teams;
 mod view;
 
@@ -54,6 +55,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
+pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
 pub(crate) use stopping::STOPPED_AFTER;
@@ -121,6 +123,7 @@ pub struct SessionView {
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
     pub report: Option<Reports>,
+    pub unread: BTreeMap<String, i64>,
 }
 
 /// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
@@ -191,6 +194,8 @@ pub struct Queued {
     /// key when `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    #[serde(skip)]
+    pub of_team: Option<actor::team_mail::OfTeam>,
 }
 
 /// A queued command as the API shows it: its name only, `{"name":"compact"}`.

@@ -250,6 +250,7 @@ fn list_sessions() {
                 "team",
                 "title",
                 "turnRunning",
+                "unread",
                 "updatedAt"
             ]
         );

@@ -32,6 +32,7 @@ use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
 use super::reports::{FOR_QUOTA, StoppedAs, count_of};
+use super::team_mail::MailEnd;
 use super::teams::{Now, TeamMember};
 use super::{
     Caller, Launch, NoticeKind, Queued, SessionError, SessionState, SessionView, Sessions, Usage,
@@ -40,8 +41,10 @@ use super::{
 use crate::agent_mcp::LaunchTicket;
 
 pub(super) mod questions;
+pub(super) mod team_mail;
 
 use questions::{Answered, Question, ToolCommand, Unused};
+use team_mail::{OfTeam, Unread};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
@@ -151,6 +154,7 @@ pub(super) struct Message {
     pub pictures: Vec<String>,
     pub sender: Sender,
     pub given: Prompt,
+    pub of_team: Option<OfTeam>,
 }
 
 pub(super) enum Sender {
@@ -166,6 +170,14 @@ impl Message {
             pictures: Vec::new(),
             given: Prompt::from(mail.to_prompt().as_str()),
             sender: Sender::Session(Box::new(mail)),
+            of_team: None,
+        }
+    }
+
+    pub fn of_team(id: String, mail: Mail) -> Message {
+        Message {
+            of_team: Some(OfTeam { id, again: false }),
+            ..Message::mail(mail)
         }
     }
 
@@ -357,6 +369,10 @@ pub(super) struct Actor {
     ended_by: EndedBy,
     stopped_for_quota: Option<&'static str>,
     is_worker: bool,
+    stopping: bool,
+    reading: Vec<String>,
+    left_with_agent: Vec<String>,
+    to_give_again: Vec<Unread>,
     /// Commands waiting for the agent's answer.
     waits: Vec<Wait>,
     /// Asked to end: commands other than `Items` are refused.
@@ -426,6 +442,10 @@ impl Actor {
             ended_by: EndedBy::Agent,
             stopped_for_quota: None,
             is_worker: false,
+            stopping: false,
+            reading: Vec::new(),
+            left_with_agent: Vec::new(),
+            to_give_again: Vec::new(),
             waits: Vec::new(),
             ending: false,
             kill_at: None,
@@ -436,6 +456,7 @@ impl Actor {
     }
 
     pub(super) async fn run(mut self) {
+        self.left_with_agent = self.sessions.mail_with_agent(&self.id);
         // The start's events come first (`history` when resumed, then `ready`), so
         // `session.state` goes out before any command is taken.
         loop {
@@ -524,6 +545,9 @@ impl Actor {
             return;
         }
         self.turn_running = running;
+        if running {
+            self.stopping = false;
+        }
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.turn_running = running;
         }
@@ -659,6 +683,11 @@ impl Actor {
                 }
                 // `session.turn_ended` goes out before the `session.state` that says no turn runs.
                 self.forward(&event);
+                self.mail_turn_over(match end {
+                    TurnEnd::Done => MailEnd::Done,
+                    TurnEnd::Error { .. } => MailEnd::Failed,
+                    TurnEnd::Interrupted => MailEnd::Stopped,
+                });
                 // A result to see; an interrupted turn is none (the user stopped it).
                 match end {
                     TurnEnd::Done => self.sessions.result_to_see(&self.id).await,
@@ -677,6 +706,7 @@ impl Actor {
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch().await;
+                self.give_again_after(end).await;
                 self.send_next().await;
             }
             SessionEvent::CompactStarted { .. } => {
@@ -761,12 +791,17 @@ impl Actor {
 
     /// The agent will never read a prompt. May come after the end of the turn it was given in.
     async fn on_dropped(&mut self, prompt_id: &str, reason: Option<&str>) {
+        let by_agent = reason.is_some() || !self.stopping;
         if let Some(prompt) = take(&mut self.unread, prompt_id) {
+            let mail = Unread::of(&prompt);
             self.drop_queued(prompt, reason);
             self.no_longer_unread(prompt_id);
+            self.mail_dropped(mail, by_agent).await;
             self.send_next().await;
         } else if let Some(prompt) = take(&mut self.deferred, prompt_id) {
+            let mail = Unread::of(&prompt);
             self.drop_queued(prompt, reason);
+            self.mail_dropped(mail, by_agent).await;
             if self.deferred.is_empty() {
                 self.release_held().await;
             }
@@ -779,9 +814,11 @@ impl Actor {
             return;
         };
         prompt.deferred = true;
+        let mail = Unread::of(&prompt);
         self.deferred.push(prompt);
         self.publish("session.prompt_deferred", json!({"queueId": prompt_id}));
         self.no_longer_unread(prompt_id);
+        self.mail_deferred(mail).await;
         self.send_next().await;
     }
 
@@ -1207,6 +1244,7 @@ impl Actor {
         match sent {
             Ok(answer) => {
                 self.stops += 1;
+                self.stopping = true;
                 self.wait(answer, Then::Interrupt(reply));
             }
             Err(e) => {
@@ -1416,6 +1454,7 @@ impl Actor {
             pictures: Vec::new(),
             sender: Sender::User,
             given: Prompt::from(text.as_str()),
+            of_team: None,
         };
         self.prompt(message).await?;
         // No event is taken in between, so the request is still at `index`.
@@ -1458,7 +1497,10 @@ impl Actor {
                         "no reply to interrupt within 8s".to_string(),
                     )),
                     Some(Ok(())) => Ok(()),
-                    Some(Err(e)) => Err(interrupt_error(e)),
+                    Some(Err(e)) => {
+                        self.stopping = false;
+                        Err(interrupt_error(e))
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -1523,6 +1565,7 @@ impl Actor {
             pictures,
             sender,
             given: prompt,
+            of_team,
         } = message;
         let mail = match sender {
             Sender::User | Sender::Hub => None,
@@ -1537,6 +1580,7 @@ impl Actor {
             mail,
             command: None,
             deferred: false,
+            of_team,
         };
         self.publish("session.prompt_queued", shown(&queued));
         if queued.mail.as_ref().is_none_or(|mail| mail.hub.is_none()) {
@@ -1547,6 +1591,7 @@ impl Actor {
         }
         match self.live.add_prompt(&queue_id, &prompt).await {
             Ok(()) => {
+                self.mail_waits(&queued);
                 self.unread.push(queued);
                 Ok(queue_id)
             }
@@ -1592,6 +1637,7 @@ impl Actor {
             mail: None,
             command: Some(cmd),
             deferred: false,
+            of_team: None,
         };
         if self.turn_running || !self.unread.is_empty() || !self.queue.is_empty() {
             self.queue.push_back(queued);
@@ -1658,6 +1704,7 @@ impl Actor {
             Ok(()) => {
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
+                    self.mail_waits(&queued);
                     self.held = Some(queued);
                     self.set_turn_running(true);
                     return Ok(());
@@ -1697,6 +1744,7 @@ impl Actor {
         if queued.mail.is_none() {
             self.sessions.sent(&self.id).await;
         }
+        self.mail_read(queued).await;
         self.folder.push_prompt(
             &queued.text,
             queued.pictures.clone(),
@@ -1805,12 +1853,19 @@ impl Actor {
             self.publish("session.send_now", json!({"sending": false}));
         }
         self.release_held().await;
+        self.mail_turn_over(MailEnd::Failed);
         let mut left = std::mem::take(&mut self.unread);
         left.extend(std::mem::take(&mut self.queue));
         left.sort_by_key(|queued| number_of(&queued.queue_id));
+        let why = self.sessions.why_ended(&self.agent_id);
         for queued in left {
+            let mail = Unread::of(&queued);
             self.drop_queued(queued, None);
+            if let Some(mail) = mail {
+                self.keep_unread(mail, why).await;
+            }
         }
+        self.keep_all_to_give_again(why).await;
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }

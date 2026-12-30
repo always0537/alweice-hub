@@ -255,7 +255,7 @@ impl Sessions {
             if let Some(Entry::Running(_)) = self.live().entries.get(id) {
                 continue;
             }
-            let (_, row) = self.write_lead(&held, id, lead, Now::default()).await?;
+            let (_, row, ()) = self.write_lead(&held, id, lead, Now::default()).await?;
             drop(held);
             return self.view(row).await;
         }
@@ -267,7 +267,7 @@ impl Sessions {
         id: &str,
         lead: Option<TeamMember>,
         now: Now,
-    ) -> Result<(Row, Row), SessionError> {
+    ) -> Result<(Row, Row, ()), SessionError> {
         let patch = |row: &Row| {
             json!({
                 "lead": row.lead,
@@ -289,7 +289,7 @@ impl Sessions {
     ) -> Result<SessionView, SessionError> {
         let patch = |row: &Row| json!({ "team": row.team });
         let held = self.marks.lock().await;
-        let (_, row) = self
+        let (_, row, ()) = self
             .write_row(&held, id, patch, move |conn, id| {
                 set_team(conn, id, team.as_ref(), was.as_deref())
             })
@@ -298,33 +298,34 @@ impl Sessions {
         self.view(row).await
     }
 
-    pub(super) async fn write_row<F>(
+    pub(super) async fn write_row<T, F>(
         &self,
         _held: &MarksHeld<'_>,
         id: &str,
         patch: fn(&Row) -> Value,
         write: F,
-    ) -> Result<(Row, Row), SessionError>
+    ) -> Result<(Row, Row, T), SessionError>
     where
-        F: FnOnce(&Connection, &str) -> Result<(), SessionError> + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&Connection, &str) -> Result<T, SessionError> + Send + 'static,
     {
         let key = id.to_string();
-        let (before, row) = self
+        let (before, row, written) = self
             .with_db(move |conn| {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(internal)?;
                 let before = db::find(&tx, &key)?.ok_or(SessionError::SessionNotFound)?;
-                write(&tx, &key)?;
+                let written = write(&tx, &key)?;
                 let row = db::find(&tx, &key)?.ok_or(SessionError::SessionNotFound)?;
                 tx.commit().map_err(internal)?;
-                Ok((before, row))
+                Ok((before, row, written))
             })
             .await?;
         let now = patch(&row);
         if now != patch(&before) {
             self.publish("session.patch", Some(id), now);
         }
-        Ok((before, row))
+        Ok((before, row, written))
     }
 }
