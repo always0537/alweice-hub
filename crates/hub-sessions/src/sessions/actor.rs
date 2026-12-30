@@ -963,6 +963,7 @@ impl Actor {
                 self.release_held().await;
             }
         } else if let Some(prompt) = take(&mut self.unread, prompt_id) {
+            self.sessions.read_while_stopping(&self.id, prompt_id).await;
             self.release_held().await;
             self.show_sent(&prompt, mid_turn).await;
             self.no_longer_unread(prompt_id);
@@ -974,7 +975,9 @@ impl Actor {
         let by_agent = reason.is_some() || !self.stopping;
         if let Some(prompt) = take(&mut self.unread, prompt_id) {
             let mail = Carried::by(&prompt);
-            self.drop_queued(prompt, reason);
+            if !self.comes_back(&prompt) {
+                self.drop_queued(prompt, reason);
+            }
             self.no_longer_unread(prompt_id);
             self.mail_dropped(mail, by_agent).await;
             self.send_next().await;
@@ -992,6 +995,7 @@ impl Actor {
         let Some(mut prompt) = take(&mut self.unread, prompt_id) else {
             return;
         };
+        self.sessions.read_while_stopping(&self.id, prompt_id).await;
         prompt.deferred = true;
         let mail = Carried::by(&prompt);
         self.deferred.push(prompt);
@@ -1876,7 +1880,15 @@ impl Actor {
         Ok(())
     }
 
+    fn comes_back(&self, queued: &Queued) -> bool {
+        let kept = self.sessions.live().kept_messages(&self.id);
+        kept.is_some_and(|ids| ids.contains(&queued.queue_id))
+    }
+
     async fn send_next(&mut self) {
+        if self.sessions.live().shutting_down {
+            return;
+        }
         while !self.turn_running && self.unread.is_empty() && !self.ending {
             let Some(queued) = self.queue.pop_front() else {
                 return;
@@ -2033,17 +2045,16 @@ impl Actor {
         left.extend(std::mem::take(&mut self.queue));
         left.sort_by_key(|queued| number_of(&queued.queue_id));
         let why = self.sessions.why_ended(&self.agent_id);
-        let kept = self.sessions.live().kept_messages(&self.id);
         for queued in left {
             let mail = Carried::by(&queued);
-            let comes_back = |ids: &Vec<String>| ids.contains(&queued.queue_id);
-            if !kept.as_ref().is_some_and(comes_back) {
+            if !self.comes_back(&queued) {
                 self.drop_queued(queued, None);
             }
             self.keep_carried(mail, why).await;
         }
         self.keep_all_to_give_again(why).await;
         self.sessions.close_mail_left_with_agent(&self.id, why);
+        let kept = self.sessions.live().kept_messages(&self.id).is_some();
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }
@@ -2061,7 +2072,7 @@ impl Actor {
             self.sessions.attention_failed(&self.id).await;
         }
         self.count_end(exit_reason.as_deref()).await;
-        if kept.is_some() {
+        if kept {
             let mut live = self.sessions.live();
             live.entries.remove(&self.id);
             live.publish_waiting();

@@ -102,7 +102,6 @@ impl UnreadCommand {
 
 impl Row {
     pub(super) fn new(session_id: &str, written_at: i64, returning: &Returning) -> Row {
-        let unread: Vec<Unread> = returning.messages().map(Unread::from).collect();
         Row {
             session_id: session_id.to_string(),
             event: returning.event,
@@ -110,7 +109,7 @@ impl Row {
             written_at,
             unfinished: returning.unfinished,
             settings: returning.settings.clone(),
-            unread: serde_json::to_string(&unread).unwrap_or_default(),
+            unread: unread_of(returning),
             launch: returning
                 .owner
                 .launch()
@@ -118,6 +117,22 @@ impl Row {
             tools: returning.owner.tools().map(str::to_string),
         }
     }
+}
+
+fn unread_of(returning: &Returning) -> String {
+    let unread: Vec<Unread> = returning.messages().map(Unread::from).collect();
+    serde_json::to_string(&unread).unwrap_or_default()
+}
+
+pub(super) fn rewrite_unread(
+    conn: &Connection,
+    id: &str,
+    returning: &Returning,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE session_returns SET unread = ?2 WHERE session_id = ?1 AND taken = 0",
+        params![id, unread_of(returning)],
+    )
 }
 
 pub(super) fn write(

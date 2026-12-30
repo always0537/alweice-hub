@@ -209,14 +209,7 @@ impl Sessions {
     }
 
     pub(super) async fn write_returns(&self) {
-        let written_at = self.clock.now();
-        let rows = self
-            .live()
-            .returning
-            .iter()
-            .map(|(id, returning)| Row::new(id, written_at, returning))
-            .collect();
-        if let Err(e) = self.write_in_time(rows).await {
+        if let Err(e) = self.write_in_time().await {
             self.live().returning.clear();
             self.log.error(&format!(
                 "The open sessions will not come back after this stop: {e}"
@@ -224,13 +217,15 @@ impl Sessions {
         }
     }
 
-    async fn write_in_time(&self, rows: Vec<Row>) -> Result<(), String> {
+    async fn write_in_time(&self) -> Result<(), String> {
         let deadline = Instant::now() + WRITE_LIMIT;
         let state = Arc::new(Mutex::new(WriteState::Open));
         let of_the_write = state.clone();
-        let write = self
-            .db
-            .call(move |conn| table::write(conn, &rows, deadline.into_std(), &of_the_write));
+        let (this, written_at) = (self.clone(), self.clock.now());
+        let write = self.db.call(move |conn| {
+            let rows = this.rows_to_write(written_at);
+            table::write(conn, &rows, deadline.into_std(), &of_the_write)
+        });
         match tokio::time::timeout_at(deadline, write).await {
             Ok(written) => written,
             Err(_) => {
@@ -241,6 +236,42 @@ impl Sessions {
                 *state = WriteState::GivenUp;
                 Err("the database was busy".to_string())
             }
+        }
+    }
+
+    fn rows_to_write(&self, written_at: i64) -> Vec<Row> {
+        let live = self.live();
+        let returning = live.returning.iter();
+        returning
+            .map(|(id, returning)| Row::new(id, written_at, returning))
+            .collect()
+    }
+
+    pub(super) async fn read_while_stopping(&self, id: &str, queue_id: &str) {
+        {
+            let mut live = self.live();
+            if !live.shutting_down {
+                return;
+            }
+            let Some(returning) = live.returning.get_mut(id) else {
+                return;
+            };
+            let others = |queued: &Queued| queued.queue_id != queue_id;
+            returning.unread.retain(others);
+            returning.sent_since.retain(others);
+        }
+        let (this, key) = (self.clone(), id.to_string());
+        let rewritten = self.db.call(move |conn| {
+            let live = this.live();
+            match live.returning.get(&key) {
+                Some(returning) => table::rewrite_unread(conn, &key, returning),
+                None => Ok(0),
+            }
+        });
+        if let Err(e) = rewritten.await {
+            self.log.error(&format!(
+                "Session {id} may get a message again that it has read: {e}"
+            ));
         }
     }
 

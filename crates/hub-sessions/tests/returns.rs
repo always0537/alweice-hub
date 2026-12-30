@@ -1056,3 +1056,37 @@ fn what_happened_is_told() {
         assert_eq!(told(&c, &id), [news(event, want)]);
     }
 }
+
+#[test]
+fn one_read_while_stopping_is_not_given_again() {
+    let mut work = different_work();
+    work["prompts"] = json!([
+        {"match": "#slow", "steps": [delay(1500), turn_done()]},
+        {"steps": [turn_done()]},
+    ]);
+    work["addPrompts"] = json!([
+        {"match": "commit it", "read": "turn", "steps": [turn_done()]},
+        {"read": "never"},
+    ]);
+    work["close"] = json!({"exit": false});
+    let (mut c, agent) = core_running(work);
+    let id = own(&c, &agent, "#slow");
+    wait_until("its turn", || view(&c, &id)["turnRunning"] == true);
+    say(&c, &id, "commit it");
+    say(&c, &id, "never read");
+    let mut socket = connect(&c);
+    shut_down(&c, UPDATE);
+    sessions(&c).publish("test.over", None, json!({}));
+    let seen = until(&mut socket, |event| event["type"] == "test.over");
+    let read = |event: &Value| {
+        event["type"] == "session.user_message" && event["data"]["text"] == "commit it"
+    };
+    assert!(seen.iter().any(read));
+    assert_eq!(rows(&c)[0]["unread"], json!([{"text": "never read"}]));
+
+    remember(&c, each_with_its_own_id(different_work()), &[]);
+    c.restart();
+    wait_until("the row to go", || rows(&c).is_empty());
+    let go_on = news("not_updated", json!({}));
+    assert_eq!(told(&c, &id), ["never read".to_string(), go_on]);
+}
