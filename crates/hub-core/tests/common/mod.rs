@@ -15,17 +15,20 @@ pub mod push;
 pub mod quota;
 #[cfg(feature = "test-hooks")]
 pub mod remote;
+#[cfg(feature = "test-hooks")]
+pub mod services;
 pub mod updater;
 
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub use hub_base::testing::{
-    Client, JSON, Resp, START, Socket, askpass_exe, bind, files_under, next, origin, raw,
+    Client, JSON, Resp, START, Socket, asker, askpass_exe, bind, files_under, next, origin, raw,
     read_message, req, sign_in, try_connect,
 };
+use hub_core::agent_mcp::LaunchTicket;
 use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
@@ -158,6 +161,12 @@ pub struct TestCore {
     pub services: Option<Vec<hub_services::Service>>,
     /// `ServerConfig::updater`; the same one serves again on `restart()`.
     pub updater: Arc<updater::FakeUpdater>,
+}
+
+/// The key and guide of an agent that starts for `session` in `cwd`.
+pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
+    core.rt
+        .block_on(core.agent_mcp().prepare_launch(asker(session, cwd), None))
 }
 
 impl TestCore {

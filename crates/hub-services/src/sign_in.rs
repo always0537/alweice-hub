@@ -68,16 +68,22 @@ impl Services {
         origin: &str,
         id_hash: String,
     ) -> Result<String, SignInError> {
-        let press = {
+        let (press, unreturned) = {
             let mut attempt = lock(&slot.attempt);
-            attempt.pending = None;
             attempt.presses += 1;
-            attempt.presses
+            (attempt.presses, attempt.pending.take())
         };
+        let redirect_uri = format!("{origin}{CALLBACK_PAGE}");
+        // A service that forgot the Hub says so on its own page and does not send the browser back.
+        // Before anything that may fail: the next press would not know of that one.
+        if let Some(last) = unreturned.filter(|last| last.redirect_uri == redirect_uri)
+            && slot.service.client_id.is_none()
+        {
+            self.forget_client(slot, last.client_id).await?;
+        }
         let deadline = Instant::now() + self.0.limits.sign_in;
         let metadata = self.oauth(slot).find(deadline).await?;
         *lock(&slot.metadata) = Some(metadata.clone());
-        let redirect_uri = format!("{origin}{CALLBACK_PAGE}");
         let client_id = match &slot.service.client_id {
             Some(id) => id.clone(),
             None => {
@@ -111,7 +117,8 @@ impl Services {
         Ok(url)
     }
 
-    /// What the Hub is called at the service, which it registers itself with once for each address.
+    /// What the Hub is called at the service, which it registers itself with once for each address
+    /// until it is forgotten there.
     async fn registered(
         &self,
         slot: &Slot,

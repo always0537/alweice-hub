@@ -1,5 +1,6 @@
 //! What a tool the Hub gives its agents implements (I9), and the types around it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -65,22 +66,66 @@ pub enum ToolOutcome {
     },
 }
 
+/// Who calls a tool: known as the agent starts, and the same for as long as it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asker {
+    pub session: String,
+    /// The agent's id.
+    pub agent: String,
+    /// The kind of the agent.
+    pub kind: String,
+    /// The conversation's folder.
+    pub cwd: PathBuf,
+}
+
+/// Where a service is on or off. Goes from one Hub to another as JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    /// The agent's id.
+    pub agent: String,
+    /// The kind of the agent.
+    pub kind: String,
+    /// The key of the project the session works in; `None` when nobody can tell.
+    pub project: Option<String>,
+}
+
+/// Where the user turned one service off or on, on one machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceSwitches {
+    /// The ids of the agents it is off for.
+    pub off: BTreeSet<String>,
+    /// Whether it is on, by the key of the project and the kind of agent.
+    pub projects: BTreeMap<String, BTreeMap<String, bool>>,
+}
+
+impl ServiceSwitches {
+    /// What is set for the project counts before what is set for the agent; without either it is on.
+    pub fn is_on(&self, place: &Place) -> bool {
+        let project = place.project.as_ref();
+        let kinds = project.and_then(|project| self.projects.get(project));
+        let of_project = kinds.and_then(|kinds| kinds.get(&place.kind));
+        of_project.map_or_else(|| !self.off.contains(&place.agent), |on| *on)
+    }
+}
+
 /// Tools another part gives the agents besides the Hub's own, and what it decides about each call.
 #[async_trait::async_trait]
 pub trait ToolSource: Send + Sync {
-    /// The tools session `session` gets as its agent starts. `from`: the number of the list the Hub
-    /// that owns the session sent along, for one of another Hub.
-    fn tools(&self, session: &str, from: Option<&str>) -> Vec<ToolDef>;
+    /// The tools `asker` gets as it starts. `from`: the number of the list the Hub that owns the
+    /// session sent along, for one of another Hub.
+    async fn tools(&self, asker: &Asker, from: Option<&str>) -> Vec<ToolDef>;
     /// Does one call, or says that the user has to be asked first; `approved` is what they said.
     async fn call(
         &self,
-        session: &str,
+        asker: &Asker,
         tool: &str,
         args: Value,
         approved: Option<Approved>,
     ) -> Called;
     /// What [`ToolSource::call`] would do now without an approval. Does nothing.
-    async fn decide(&self, session: &str, tool: &str) -> Decision;
+    async fn decide(&self, asker: &Asker, tool: &str) -> Decision;
     /// Goes up by one when the settings, a sign-in or what is allowed changes.
     fn changed(&self) -> watch::Receiver<u64>;
 }
@@ -133,3 +178,6 @@ impl fmt::Display for ToolError {
         f.write_str(&self.0)
     }
 }
+
+#[cfg(test)]
+mod tests;

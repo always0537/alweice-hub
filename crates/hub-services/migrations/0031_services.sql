@@ -1,7 +1,8 @@
 -- The outside services the user signs in to, whose tools the Hub gives its agents (PRD-72).
 --
--- service_clients: what the Hub is called at a service it registered itself with. A row goes only when
--- the service answers a request for tokens with `invalid_client`; the next sign-in then registers again.
+-- service_clients: what the Hub is called at a service it registered itself with. A row goes when the
+-- service seems to have forgotten the Hub, and the next sign-in registers again: it answers a request
+-- for tokens with `invalid_client`, or the browser did not come back from its sign-in page.
 --   service:      the service's id.
 --   redirect_uri: the address the service sends the browser back to; each registers once.
 --   client_id:    the name the service gave.

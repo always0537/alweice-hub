@@ -1,12 +1,14 @@
 //! The tables of the services.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use hub_base::tool::ServiceSwitches;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
 use crate::secret::Secret;
-use crate::settings::{Allowed, Known, Setting};
+use crate::settings::{Allowed, Known, Setting, Switch};
 
 /// The sign-in to one service, and what was read with it; the columns say what each is.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +92,27 @@ pub(crate) fn known(c: &Connection, service: &str) -> rusqlite::Result<Known> {
         sign_in: sign_in(c, service)?,
         settings: settings.collect::<rusqlite::Result<_>>()?,
         allowed: allowed.collect::<rusqlite::Result<_>>()?,
+        switches: switches(c, service)?,
     })
+}
+
+fn switches(c: &Connection, service: &str) -> rusqlite::Result<BTreeMap<String, ServiceSwitches>> {
+    let mut switches = BTreeMap::<String, ServiceSwitches>::new();
+    let mut agents = c.prepare("SELECT machine, agent FROM service_agents WHERE service = ?1")?;
+    let mut rows = agents.query([service])?;
+    while let Some(r) = rows.next()? {
+        let on_machine = switches.entry(r.get(0)?).or_default();
+        on_machine.off.insert(r.get(1)?);
+    }
+    let mut projects =
+        c.prepare("SELECT machine, project, kind, is_on FROM service_projects WHERE service = ?1")?;
+    let mut rows = projects.query([service])?;
+    while let Some(r) = rows.next()? {
+        let on_machine = switches.entry(r.get(0)?).or_default();
+        let kinds = on_machine.projects.entry(r.get(1)?).or_default();
+        kinds.insert(r.get(2)?, r.get(3)?);
+    }
+    Ok(switches)
 }
 
 fn sign_in(c: &Connection, service: &str) -> rusqlite::Result<Option<SignIn>> {
@@ -180,6 +202,43 @@ pub(crate) fn save_setting(
         "INSERT OR REPLACE INTO service_tools (service, tool, setting) VALUES (?1, ?2, ?3)",
         [service, tool, setting],
     )?;
+    Ok(())
+}
+
+pub(crate) fn save_switch(
+    c: &Connection,
+    service: &str,
+    machine: &str,
+    switch: &Switch,
+) -> rusqlite::Result<()> {
+    match switch {
+        Switch::Agent { agent, on: true } => c.execute(
+            "DELETE FROM service_agents WHERE service = ?1 AND machine = ?2 AND agent = ?3",
+            [service, machine, agent],
+        )?,
+        Switch::Agent { agent, on: false } => c.execute(
+            "INSERT OR IGNORE INTO service_agents (service, machine, agent) VALUES (?1, ?2, ?3)",
+            [service, machine, agent],
+        )?,
+        Switch::Project {
+            project,
+            kind,
+            on: None,
+        } => c.execute(
+            "DELETE FROM service_projects
+             WHERE service = ?1 AND machine = ?2 AND project = ?3 AND kind = ?4",
+            [service, machine, project, kind],
+        )?,
+        Switch::Project {
+            project,
+            kind,
+            on: Some(on),
+        } => c.execute(
+            "INSERT OR REPLACE INTO service_projects (service, machine, project, kind, is_on)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![service, machine, project, kind, on],
+        )?,
+    };
     Ok(())
 }
 

@@ -6,3 +6,4 @@ Only this crate reads and writes these tables.
 | Number | File | Table | Why here |
 | :--- | :--- | :--- | :--- |
 | 31 | `0031_services.sql` | creates `service_clients`, `service_sign_ins`, `service_tools`, `service_allowed` | the sign-ins to the services, and what each of their tools may do |
+| 33 | `0033_service_switches.sql` | creates `service_agents`, `service_projects` | the agents and projects each service is off or on for |

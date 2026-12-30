@@ -58,7 +58,12 @@ impl Hub {
 
     /// Starts a session of the Hub's own.
     pub fn start(&self, text: &str) -> Value {
-        let body = create_body(&self.agent, &work_text(&self.c), text);
+        self.start_in(&self.agent, &work_text(&self.c), text)
+    }
+
+    /// The same with another agent, or in another folder.
+    pub fn start_in(&self, agent: &str, cwd: &str, text: &str) -> Value {
+        let body = create_body(agent, cwd, text);
         let r = self.page("POST", "/api/sessions", &body);
         assert_eq!(r.status, 201, "{}", r.body);
         r.json()

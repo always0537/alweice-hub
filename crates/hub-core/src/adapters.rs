@@ -7,8 +7,10 @@ use std::sync::{Arc, OnceLock, Weak};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use hub_agent::quota::mask;
 use hub_agent::session::{self, PluginSwitches};
-use hub_base::tool::{Approved, Called, Decision, ToolDef, ToolOutcome, ToolSource};
+use hub_base::log::Log;
+use hub_base::tool::{Approved, Asker, Called, Decision, Place, ToolDef, ToolOutcome, ToolSource};
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
 use serde_json::Value;
@@ -155,6 +157,7 @@ pub(crate) struct ToolsOfServices {
     /// Weak: the sessions hold this.
     pub sessions: Weak<Sessions>,
     pub services: Services,
+    pub log: Log,
 }
 
 /// What this machine is called where the services keep what the user allowed.
@@ -167,35 +170,80 @@ impl ToolsOfServices {
         let sessions = self.sessions.upgrade();
         sessions.is_some_and(|sessions| sessions.is_owner(session, &Caller::Here))
     }
+
+    /// Where `asker` works now: a folder may become part of another project while its agent runs.
+    async fn place(&self, asker: &Asker) -> Place {
+        Place {
+            project: self.project_of(&asker.cwd).await,
+            ..without_project(asker)
+        }
+    }
+
+    async fn project_of(&self, cwd: &Path) -> Option<String> {
+        let folders = self.sessions.upgrade()?.folders().clone();
+        match folders.project_of(cwd).await {
+            Ok(project) => Some(project.key),
+            Err(why) => {
+                self.log.error(&format!(
+                    "An agent has the services as they are set for it alone, not for its project, \
+                     as git cannot be read: {}",
+                    mask(&why)
+                ));
+                None
+            }
+        }
+    }
+}
+
+fn without_project(asker: &Asker) -> Place {
+    Place {
+        agent: asker.agent.clone(),
+        kind: asker.kind.clone(),
+        project: None,
+    }
 }
 
 #[async_trait]
 impl ToolSource for ToolsOfServices {
-    fn tools(&self, session: &str, _from: Option<&str>) -> Vec<ToolDef> {
-        if self.is_own(session) {
-            self.services.tools()
-        } else {
-            Vec::new()
+    async fn tools(&self, asker: &Asker, _from: Option<&str>) -> Vec<ToolDef> {
+        if !self.is_own(&asker.session) {
+            return Vec::new();
         }
+        // Git is asked about a folder that is not followed yet: starting takes no longer for it when
+        // no project has anything set.
+        let place = if self.services.has_project_switches(HERE) {
+            self.place(asker).await
+        } else {
+            without_project(asker)
+        };
+        self.services.tools(HERE, &place)
     }
 
     async fn call(
         &self,
-        session: &str,
+        asker: &Asker,
         tool: &str,
         args: Value,
         approved: Option<Approved>,
     ) -> Called {
+        let session = &asker.session;
+        // Also while no project has anything set: the first may be set while this call is on its way.
+        // Before looking at whose session it is, as that may change while git is asked.
+        let place = self.place(asker).await;
         if !self.is_own(session) {
             return Called::Done(ToolOutcome::Err(OWNER_AWAY.to_string()));
         }
         let services = &self.services;
-        services.call_as(HERE, session, tool, args, approved).await
+        services
+            .call_as(HERE, session, &place, tool, args, approved)
+            .await
     }
 
-    async fn decide(&self, session: &str, tool: &str) -> Decision {
+    async fn decide(&self, asker: &Asker, tool: &str) -> Decision {
+        let session = &asker.session;
+        let place = self.place(asker).await;
         if self.is_own(session) {
-            self.services.decide(HERE, session, tool)
+            self.services.decide(HERE, session, &place, tool)
         } else {
             Decision::Unreachable
         }

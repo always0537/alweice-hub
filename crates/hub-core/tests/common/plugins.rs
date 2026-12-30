@@ -62,6 +62,12 @@ impl Repo {
     }
 }
 
+/// The key of the project of the repo at `dir`, as git spells it.
+pub fn repo_key(dir: &Path) -> String {
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    hub_platform::dir_key(&hub_platform::normalize_dir(&sh(dir, &args), Path::new("/")).unwrap())
+}
+
 /// A git that waits for the file `gate`, and then is the machine's.
 pub fn waiting_git(c: &TestCore, gate: &Path) -> PathBuf {
     let dir = c.dir.path().join("waiting-git");

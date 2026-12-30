@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use hub_base::tool::{Approved, Called, Decision, ToolDef, ToolOutcome};
+use hub_base::tool::{Approved, Called, Decision, Place, ToolDef, ToolOutcome};
 use hub_services::{NotSet, Setting};
 use serde_json::{Value, json};
 
@@ -36,9 +36,18 @@ fn set(core: &TestCore, tools: &[(&str, Setting)]) {
     core.rt.block_on(set).unwrap();
 }
 
+/// Nothing is off there.
+fn place() -> Place {
+    Place {
+        agent: "a1".to_string(),
+        kind: "claude".to_string(),
+        project: None,
+    }
+}
+
 /// What an agent that starts now gets.
 fn given(core: &TestCore) -> Vec<ToolDef> {
-    core.state().services.tools()
+    core.state().services.tools("local", &place())
 }
 
 fn given_names(core: &TestCore) -> Vec<String> {
@@ -55,7 +64,7 @@ fn call_in(
     let services = &core.state().services;
     let args = json!({ "a": [1] });
     core.rt
-        .block_on(services.call_as(machine, session, tool, args, by))
+        .block_on(services.call_as(machine, session, &place(), tool, args, by))
 }
 
 /// A call of session `s1` on this machine.
@@ -64,7 +73,7 @@ fn use_tool(core: &TestCore, tool: &str, approved: Option<Approved>) -> Called {
 }
 
 fn decide(core: &TestCore, tool: &str) -> Decision {
-    core.state().services.decide("local", "s1", tool)
+    core.state().services.decide("local", "s1", &place(), tool)
 }
 
 fn done() -> Called {
@@ -76,17 +85,6 @@ fn done() -> Called {
 
 fn told(text: &str) -> Called {
     Called::Done(ToolOutcome::Err(text.to_string()))
-}
-
-/// The service ends the sign-in, which the Hub learns as it reads the list.
-fn end_sign_in(core: &TestCore, fake: &FakeService) {
-    fake.expire();
-    let reply = Reply::OAuthError("invalid_grant".to_string(), "No".to_string());
-    fake.answer_next(Step::Renew, reply);
-    core.state().services.refresh();
-    wait_until("the end of the sign-in", || {
-        status(core).state == ServiceState::SignInAgain
-    });
 }
 
 #[test]
@@ -393,14 +391,6 @@ fn only_what_is_there_can_be_set() {
     assert_eq!(set("jira", "a"), Ok(()));
 }
 
-const SERVICES: &str = "/api/services";
-
-fn services(core: &TestCore, cookie: &str) -> Value {
-    let r = browser(core, cookie, "GET", SERVICES, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()
-}
-
 fn put(core: &TestCore, cookie: &str, service: &str, body: &Value) -> Resp {
     let path = format!("{SERVICES}/{service}/tools");
     browser(core, cookie, "PUT", &path, Some(&body.to_string()))
@@ -462,6 +452,7 @@ fn the_whole_answer() {
         "listedAt": null,
         "listProblem": null,
         "tools": [],
+        "switches": {},
     });
     let all = |service: &Value| json!({ "services": [service] });
     assert_eq!(services(&core, &cookie), all(&expected));
@@ -546,17 +537,7 @@ fn refreshing() {
 #[test]
 fn settings_are_kept() {
     let (mut core, cookie, _fake) = with_tools(&["a", "b", "c"].map(tool));
-    // How many events there were: nothing else is on this bus.
-    let told = |core: &TestCore| {
-        let mut socket = try_connect(core, "since=0", &[("Cookie", &cookie)]).unwrap();
-        let count = next(&mut socket)["data"]["seq"].as_u64().unwrap();
-        for _ in 0..count {
-            let event = next(&mut socket);
-            assert_eq!(event["type"], "services.changed");
-            assert_eq!(event["data"], json!({}));
-        }
-        count
-    };
+    let told = |core: &TestCore| events(core, &cookie);
     let row = |tool: &str, setting: &str| (tool.to_string(), setting.to_string());
     let before = told(&core);
 

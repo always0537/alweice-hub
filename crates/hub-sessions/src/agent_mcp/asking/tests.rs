@@ -91,7 +91,7 @@ impl FakeSource {
 
 #[async_trait::async_trait]
 impl ToolSource for FakeSource {
-    fn tools(&self, _: &str, _: Option<&str>) -> Vec<ToolDef> {
+    async fn tools(&self, _: &Asker, _: Option<&str>) -> Vec<ToolDef> {
         let edit = ToolDef {
             service: "Jira".to_string(),
             name: "jira_edit".to_string(),
@@ -108,7 +108,7 @@ impl ToolSource for FakeSource {
         vec![edit, add]
     }
 
-    async fn call(&self, _: &str, tool: &str, args: Value, approved: Option<Approved>) -> Called {
+    async fn call(&self, _: &Asker, tool: &str, args: Value, approved: Option<Approved>) -> Called {
         let call = (tool.to_string(), args, approved);
         self.calls.lock().unwrap().push(call);
         let decision = self.decision.lock().unwrap().clone();
@@ -124,7 +124,7 @@ impl ToolSource for FakeSource {
         }
     }
 
-    async fn decide(&self, _: &str, _: &str) -> Decision {
+    async fn decide(&self, _: &Asker, _: &str) -> Decision {
         *self.decides.lock().unwrap() += 1;
         let decision = self.decision.lock().unwrap().clone();
         pass(&self.held_decides).await;

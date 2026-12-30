@@ -14,8 +14,8 @@ use common::live::{calls, live, script_path, send, wait_until, write_script};
 use common::machines::{browser, connect_to, with_token};
 use common::plugins::{
     FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
-    default_dir, ended, events, found, install as put_in_store, jobs, names_in, plugins_dir, sent,
-    sh, started, store,
+    default_dir, ended, events, found, install as put_in_store, jobs, names_in, plugins_dir,
+    repo_key, sent, sh, started, store,
 };
 use common::{Resp, TestCore, files_under};
 use hub_agent::plugins::Found;
@@ -215,12 +215,6 @@ fn new_dir(c: &TestCore, name: &str) -> PathBuf {
 
 fn new_repo(c: &TestCore, name: &str) -> PathBuf {
     Repo::new(c, name, &[("a.txt", "a")]).dir
-}
-
-/// The key of the project of the repo at `dir`, as git spells it.
-fn repo_key(dir: &Path) -> String {
-    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    dir_key(&hub_platform::normalize_dir(&sh(dir, &args), Path::new("/")).unwrap())
 }
 
 const CANT_APPLY: &str = "Couldn't apply this project's plugins: ";

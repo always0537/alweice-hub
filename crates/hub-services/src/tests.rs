@@ -10,6 +10,7 @@ fn no_path_goes_to_another_machine() {
         "/api/services/refresh",
         "/api/services/callback",
         "/api/services/jira/tools",
+        "/api/services/jira/switches",
         "/api/services/jira/connect",
         "/api/services/jira/sign-in",
     ] {
