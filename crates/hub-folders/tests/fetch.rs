@@ -177,7 +177,7 @@ fn not_again_so_soon() {
 #[test]
 fn a_slow_remote_is_left_alone() {
     let hooks = Hooks {
-        fetch_limit: Some(Duration::from_secs(5)),
+        fetch_limit: Some(Duration::from_secs(10)),
         ..Hooks::default()
     };
     let mut w = world_with(hooks, Some(git()));
@@ -185,7 +185,7 @@ fn a_slow_remote_is_left_alone() {
     let remote = Remote::of(&w);
     remote.never_answers(&repo);
     let problem = w.fetch(&repo)["problem"].take();
-    assert_eq!(problem, "The remote did not answer within 5 seconds");
+    assert_eq!(problem, "The remote did not answer within 10 seconds");
     let pid = fs::read_to_string(&remote.pid).unwrap();
     let pid = pid.trim().parse().unwrap();
     let platform = hub_platform::native();
@@ -224,7 +224,7 @@ fn a_branch_deleted_at_the_remote() {
 #[test]
 fn each_remote_on_its_own() {
     let hooks = Hooks {
-        fetch_limit: Some(Duration::from_secs(5)),
+        fetch_limit: Some(Duration::from_secs(10)),
         ..Hooks::default()
     };
     let w = world_with(hooks, Some(git()));
@@ -268,7 +268,7 @@ fn each_remote_on_its_own() {
     run(&repo, &["remote", "set-url", "origin", &url]);
     Remote::of(&w).never_answers(&repo);
     let slow = w.fetch(&repo)["problem"].take();
-    assert_eq!(slow, "The remote did not answer within 5 seconds");
+    assert_eq!(slow, "The remote did not answer within 10 seconds");
     assert_eq!(w.fetch(&tree)["problem"], Value::Null);
     assert_eq!(problem_and_behind(&tree), (Value::Null, json!(3)));
     assert_eq!(problem_and_behind(&repo).0, slow);

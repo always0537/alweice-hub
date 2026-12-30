@@ -31,7 +31,10 @@ pub fn world() -> World {
     world_with(Hooks::default(), Some(git()))
 }
 
-pub fn world_with(hooks: Hooks, git: Option<PathBuf>) -> World {
+const LESS_THAN_THE_CLIENT_WAITS: Duration = Duration::from_secs(18);
+
+pub fn world_with(mut hooks: Hooks, git: Option<PathBuf>) -> World {
+    hooks.time_limit.get_or_insert(LESS_THAN_THE_CLIENT_WAITS);
     let made: Arc<Mutex<Option<Arc<Folders>>>> = Arc::default();
     let keep = made.clone();
     let core = PartCore::start(

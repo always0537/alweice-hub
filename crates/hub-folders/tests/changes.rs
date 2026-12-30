@@ -471,10 +471,9 @@ fn watched_git(dir: &Path) -> WatchedGit {
         "case \"$3\" in --no-optional-locks) ;; *) exec '{real}' \"$@\" ;; esac\n\
          echo \"start $2\" >> '{log}'\n\
          while [ ! -e '{gate}' ]; do sleep 0.05; done\n\
-         '{real}' \"$@\"\n\
-         code=$?\n\
          echo \"end $2\" >> '{log}'\n\
-         exit $code\n",
+         echo \"fatal: run $$\" >&2\n\
+         exit 1\n",
         log = slashed(&log),
         gate = slashed(&gate),
     );
@@ -507,8 +506,11 @@ impl WatchedGit {
     }
 
     fn close(&self) {
-        fs::remove_file(&self.log).unwrap();
-        fs::remove_file(&self.gate).unwrap();
+        for file in [&self.log, &self.gate] {
+            if file.exists() {
+                fs::remove_file(file).unwrap();
+            }
+        }
     }
 
     fn started(&self) -> HashSet<String> {
@@ -521,23 +523,15 @@ impl WatchedGit {
 fn one_at_a_time_for_a_folder() {
     let bin = tempfile::tempdir().unwrap();
     let watched = watched_git(bin.path());
-    let hooks = Hooks {
-        time_limit: Some(Duration::from_secs(60)),
-        ..Hooks::default()
-    };
-    let w = world_with(hooks, Some(watched.path.clone()));
+    let w = world_with(Hooks::default(), Some(watched.path.clone()));
     let repos: Vec<_> = (0..6).map(|i| w.repo(&format!("r{i}"))).collect();
-    fs::write(&watched.gate, "").unwrap();
-    let alone = w.changes(&repos[0]);
-    let one_round = watched.events().len();
-    assert!(one_round > 0);
 
-    let ask_all = |folders: &[&PathBuf], busy: usize| -> Vec<Value> {
+    let ask_all = |folders: &[&PathBuf], busy: usize| -> Vec<String> {
         watched.close();
         std::thread::scope(|scope| {
             let asked = folders
                 .iter()
-                .map(|folder| scope.spawn(|| w.changes(folder)));
+                .map(|folder| scope.spawn(|| w.get(&changes_path(folder)).body));
             let asked: Vec<_> = asked.collect();
             wait_until("git to start", || watched.started().len() == busy);
             assert_eq!(w.get("/api/git/changes").status, 400);
@@ -545,10 +539,13 @@ fn one_at_a_time_for_a_folder() {
             asked.into_iter().map(|a| a.join().unwrap()).collect()
         })
     };
-    assert_eq!(ask_all(&[&repos[0]; 5], 1), vec![alone; 5]);
-    assert_eq!(watched.events().len(), one_round);
+    let answers = ask_all(&[&repos[0]; 5], 1);
+    assert!(answers[0].contains("fatal: run "), "{}", answers[0]);
+    assert_eq!(answers, vec![answers[0].clone(); 5]);
+    assert_eq!(watched.events().len(), 2);
 
-    ask_all(&repos.iter().collect::<Vec<_>>(), 4);
+    let answers = ask_all(&repos.iter().collect::<Vec<_>>(), 4);
+    assert_eq!(answers.iter().collect::<HashSet<_>>().len(), 6);
     let (mut running, mut most) = (0, 0);
     for (start, _) in watched.events() {
         running = if start { running + 1 } else { running - 1 };
