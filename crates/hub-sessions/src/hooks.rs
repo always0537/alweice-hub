@@ -45,6 +45,9 @@ pub struct Hooks {
     /// `None` is [`KEEP`].
     #[cfg(feature = "test-hooks")]
     pub sign_in_keep: Option<Duration>,
+    /// How long every agent waits for a call of a tool; `None` is what its kind says.
+    #[cfg(feature = "test-hooks")]
+    pub tool_wait: Option<Duration>,
     /// `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
@@ -122,6 +125,14 @@ impl Hooks {
             return keep;
         }
         KEEP
+    }
+
+    /// How long every agent waits for a call of a tool, when a test set it.
+    pub fn tool_wait(&self) -> Option<Duration> {
+        #[cfg(feature = "test-hooks")]
+        return self.tool_wait;
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// Whether `render_html` fails every time it saves a copy.

@@ -7,8 +7,14 @@
 //! adapters find the picture of a tool card by reading it back from the agent's own record, so
 //! changing it would leave the cards of older conversations without their pictures.
 
+use std::time::Duration;
+
 /// The name of the Hub's MCP server, as the agents know it.
 pub const SERVER_NAME: &str = "alweice-hub";
+
+/// How long an agent that takes a limit is told to wait for one call of the Hub's tools: the user
+/// may be asked first, and may be away for days.
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The name of the tool that shows an HTML file as a picture in the conversation.
 pub const RENDER_HTML: &str = "render_html";
 

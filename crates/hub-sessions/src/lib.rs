@@ -141,11 +141,13 @@ pub async fn assemble(
         env.bus.clone(),
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
-    .with_agent_mcp(agent_mcp.clone());
+    .with_agent_mcp(agent_mcp.clone())
+    .with_tool_wait(hooks.tool_wait());
     if let Some(notices) = deps.notices {
         sessions = sessions.with_notices(notices);
     }
     let sessions = Arc::new(sessions);
+    agent_mcp.set_sessions(&sessions);
     sessions.start_quotas(QuotaSettings {
         probe_dir: data_dir.join("quota-probe"),
         reader_override: hooks.quota_reader(),

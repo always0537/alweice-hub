@@ -7,9 +7,13 @@ use hub_agent_base::session::{
     SessionEvent, StartSpec, Transcript,
 };
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
-use crate::sessions::{Attention, SessionError, SessionState, Sessions, Subscription};
+use crate::sessions::{
+    Answered, Attention, CallId, NoticeKind, SessionError, SessionState, Sessions, Subscription,
+    ToolQuestion,
+};
 
 /// The agent's id of a new session in these tests.
 pub(crate) const AS: &str = "aaaaaaaa-0000-0000-0000-000000000001";
@@ -588,13 +592,13 @@ fn titles() {
     assert_eq!(title_of("[File: /w"), "[File: /w");
 }
 
-fn allow(option: &str) -> hub_agent_base::session::Answer {
+pub(crate) fn allow(option: &str) -> hub_agent_base::session::Answer {
     hub_agent_base::session::Answer::Option {
         option_id: option.into(),
     }
 }
 
-fn prompts_sent(fx: &Fixture) -> Vec<String> {
+pub(crate) fn prompts_sent(fx: &Fixture) -> Vec<String> {
     fx.driver
         .calls()
         .into_iter()
@@ -3944,7 +3948,7 @@ async fn a_session_named_or_pinned_while_ending_stays() {
 // Prompts sent while the agent works (PRD-49).
 
 /// The prompts the driver got with `add_prompt`: id and text.
-fn prompts_added(fx: &Fixture) -> Vec<(String, String)> {
+pub(crate) fn prompts_added(fx: &Fixture) -> Vec<(String, String)> {
     fx.driver
         .calls()
         .into_iter()
@@ -4003,7 +4007,7 @@ fn user(text: &str, sent: bool, mid_turn: bool) -> (String, bool, bool) {
 }
 
 /// The turn that says no turn runs any more, and what came with it.
-async fn until_idle(sub: &mut Subscription) -> Vec<Value> {
+pub(crate) async fn until_idle(sub: &mut Subscription) -> Vec<Value> {
     until_kind(sub, "session.updated").await
 }
 
@@ -5589,4 +5593,248 @@ async fn an_agent_whose_variables_cannot_be_read_does_not_start() {
     }
     assert!(driver.starts.lock().unwrap().is_empty());
     assert_eq!(fx.rows().len(), 1);
+}
+
+fn question(tool: &str) -> ToolQuestion {
+    ToolQuestion {
+        call: CallId::new(),
+        tool: tool.to_string(),
+        title: format!("Jira: {tool}"),
+        args: json!({"key": "A-1"}),
+    }
+}
+
+/// The Hub asks about a call of `tool`.
+fn ask(sessions: &Sessions, id: &str, tool: &str) -> JoinHandle<Answered> {
+    let (sessions, id, question) = (sessions.clone(), id.to_string(), question(tool));
+    tokio::spawn(async move { sessions.ask_user(&id, question).await })
+}
+
+/// Waits for the next request; its id.
+pub(crate) async fn asked(sub: &mut Subscription) -> String {
+    let events = until_kind(sub, "session.request").await;
+    let id = &events.last().unwrap()["data"]["requestId"];
+    id.as_str().unwrap().to_string()
+}
+
+/// Waits until the request is closed; how.
+pub(crate) async fn closed(sub: &mut Subscription, request_id: &str) -> Value {
+    let events = until(sub, "session.request_closed", |e| {
+        e["data"]["requestId"] == request_id
+    })
+    .await;
+    let data = &events.last().unwrap()["data"];
+    json!([data["outcome"], data["label"]])
+}
+
+pub(crate) async fn pending(sessions: &Sessions, id: &str) -> Vec<String> {
+    let view = sessions.items(id).await.unwrap();
+    view.pending.into_iter().map(|r| r.request_id).collect()
+}
+
+/// A session in a turn that goes on.
+async fn in_a_turn(fx: &Fixture) -> (Sessions, Feed, Subscription, String) {
+    let (sessions, feed) = Feed::open(fx);
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    feed.put("turn_started", json!({}));
+    until_kind(&mut sub, "session.turn_started").await;
+    (sessions, feed, sub, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hub_asks_in_the_session() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([]))));
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let sessions = fx.open().with_notices(tx);
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    let _first = ask(&sessions, &id, "Add comment");
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "waiting"
+    })
+    .await;
+    let request = json!({
+        "requestId": "g1-hub-1",
+        "kind": "permission",
+        "title": "Jira: Add comment",
+        "body": "```json\n{\n  \"key\": \"A-1\"\n}\n```",
+        "options": [
+            {"id": "allow", "label": "Allow once"},
+            {"id": "allow_session", "label": "Allow for this conversation"},
+            {"id": "deny", "label": "Deny"},
+        ],
+    });
+    assert_eq!(data_of(&events, "session.request"), [&request]);
+    let _second = ask(&sessions, &id, "Edit");
+    assert_eq!(asked(&mut sub).await, "g1-hub-2");
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(serde_json::to_value(&view.pending[0]).unwrap(), request);
+    assert_eq!(view.pending.len(), 2);
+    assert_eq!(view.session.state, SessionState::Waiting);
+    assert_eq!(notices.try_recv().unwrap().kind, NoticeKind::NeedsYou);
+    assert!(notices.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_answer() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    for (option, answer, label) in [
+        ("allow", Answered::Once, "Allow once"),
+        (
+            "allow_session",
+            Answered::Session,
+            "Allow for this conversation",
+        ),
+        ("deny", Answered::Denied, "Deny"),
+    ] {
+        let waiting = ask(&sessions, &id, "Edit");
+        let request = asked(&mut sub).await;
+        sessions.answer(&id, &request, allow(option)).await.unwrap();
+        assert_eq!(waiting.await.unwrap(), answer);
+        assert_eq!(closed(&mut sub, &request).await, json!(["answered", label]));
+        assert!(pending(&sessions, &id).await.is_empty());
+        let items = sessions.items(&id).await.unwrap().items;
+        let item = Item::Request {
+            kind: hub_agent_base::session::RequestKind::Permission,
+            title: "Jira: Edit".into(),
+            label: Some(label.into()),
+        };
+        assert_eq!(items.last(), Some(&item));
+    }
+    let answers = count_calls(&fx, |c| matches!(c, ScriptCall::Answer { .. }));
+    assert_eq!(answers, 0);
+    let state = sessions.items(&id).await.unwrap().session.state;
+    assert_eq!(state, SessionState::Running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_is_a_no() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let waiting = ask(&sessions, &id, "Edit");
+    let request = asked(&mut sub).await;
+    sessions.reply(&id, &request, "Not that one").await.unwrap();
+    assert_eq!(waiting.await.unwrap(), Answered::Denied);
+    let how = closed(&mut sub, &request).await;
+    assert_eq!(how, json!(["answered", "Replied"]));
+    assert_eq!(prompts_added(&fx), pairs(&[("p2", "Not that one")]));
+    let refusals = count_calls(&fx, |c| matches!(c, ScriptCall::Refuse { .. }));
+    assert_eq!(refusals, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn answered_once() {
+    let fx = Fixture::new();
+    let (sessions, _feed, mut sub, id) = in_a_turn(&fx).await;
+    let waiting = ask(&sessions, &id, "Edit");
+    let request = asked(&mut sub).await;
+    let bad = sessions.answer(&id, &request, allow("always")).await;
+    assert_eq!(bad, Err(SessionError::BadAnswer));
+    assert_eq!(pending(&sessions, &id).await, [request.as_str()]);
+    sessions
+        .answer(&id, &request, allow("allow"))
+        .await
+        .unwrap();
+    let again = sessions.answer(&id, &request, allow("deny")).await;
+    assert_eq!(again, Err(SessionError::AlreadyAnswered));
+    let again = sessions.reply(&id, &request, "No").await;
+    assert_eq!(again, Err(SessionError::AlreadyAnswered));
+    assert_eq!(waiting.await.unwrap(), Answered::Once);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_that_is_over() {
+    let fx = Fixture::new();
+    let (sessions, feed, mut sub, id) = in_a_turn(&fx).await;
+    let cancelled = json!(["cancelled", null]);
+
+    // Work in the background does not keep it when the user stops the turn.
+    feed.put("background", json!({"items": [bg_item("a", 1)]}));
+    let waiting = ask(&sessions, &id, "Edit");
+    let request = asked(&mut sub).await;
+    feed.put("turn_ended", json!({"reason": "interrupted"}));
+    assert_eq!(closed(&mut sub, &request).await, cancelled);
+    assert_eq!(waiting.await.unwrap(), Answered::Gone);
+
+    let waiting = ask(&sessions, &id, "Edit");
+    let request = asked(&mut sub).await;
+    waiting.abort();
+    assert_eq!(closed(&mut sub, &request).await, cancelled);
+    assert!(pending(&sessions, &id).await.is_empty());
+
+    let waiting = ask(&sessions, &id, "Edit");
+    let request = asked(&mut sub).await;
+    feed.put("exited", json!({"reason": null}));
+    assert_eq!(closed(&mut sub, &request).await, cancelled);
+    assert_eq!(waiting.await.unwrap(), Answered::Gone);
+    until_ended(&mut sub, &id).await;
+    let late = ask(&sessions, &id, "Edit");
+    assert_eq!(late.await.unwrap(), Answered::Gone);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_background_agent_goes_on_waiting() {
+    let fx = Fixture::new();
+    let (sessions, feed, mut sub, id) = in_a_turn(&fx).await;
+    let waiting = ask(&sessions, &id, "Edit");
+    let request = asked(&mut sub).await;
+    feed.put("turn_ended", json!({"reason": "done"}));
+    let how = closed(&mut sub, &request).await;
+    assert_eq!(how, json!(["cancelled", null]));
+    assert_eq!(waiting.await.unwrap(), Answered::Gone);
+
+    for reason in [
+        json!({"reason": "done"}),
+        json!({"reason": "error", "message": "x"}),
+    ] {
+        feed.put("turn_started", json!({}));
+        feed.put("background", json!({"items": [bg_item("a", 1)]}));
+        let waiting = ask(&sessions, &id, "Edit");
+        let request = asked(&mut sub).await;
+        feed.put("turn_ended", reason);
+        until_kind(&mut sub, "session.turn_ended").await;
+        assert_eq!(pending(&sessions, &id).await, [request.as_str()]);
+        let state = sessions.items(&id).await.unwrap().session.state;
+        assert_eq!(state, SessionState::Waiting);
+        sessions
+            .answer(&id, &request, allow("allow"))
+            .await
+            .unwrap();
+        assert_eq!(waiting.await.unwrap(), Answered::Once);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn beside_a_question_of_the_agent() {
+    let fx = Fixture::new();
+    let (sessions, feed, mut sub, id) = in_a_turn(&fx).await;
+    feed.put("background", json!({"items": [bg_item("a", 1)]}));
+    let of_agent = |id: &str| request(id)["data"].clone();
+    feed.put("request", of_agent("q1"));
+    assert_eq!(asked(&mut sub).await, "g1-q1");
+    let waiting = ask(&sessions, &id, "Edit");
+    let of_hub = asked(&mut sub).await;
+    sessions.answer(&id, &of_hub, allow("deny")).await.unwrap();
+    assert_eq!(waiting.await.unwrap(), Answered::Denied);
+    assert_eq!(pending(&sessions, &id).await, ["g1-q1"]);
+
+    let waiting = ask(&sessions, &id, "Edit");
+    let of_hub = asked(&mut sub).await;
+    sessions.answer(&id, "g1-q1", allow("allow")).await.unwrap();
+    feed.put("turn_ended", json!({"reason": "done"}));
+    let how = closed(&mut sub, "g1-q1").await;
+    assert_eq!(how, json!(["cancelled", null]));
+    assert_eq!(pending(&sessions, &id).await, [of_hub.as_str()]);
+    sessions.answer(&id, &of_hub, allow("allow")).await.unwrap();
+    assert_eq!(waiting.await.unwrap(), Answered::Once);
 }

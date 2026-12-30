@@ -6,6 +6,7 @@
 //! launch of the same conversation replaces it, and it stops working as soon as the
 //! [`LaunchTicket`] is dropped.
 
+mod asking;
 mod http;
 
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Duration;
 
 pub use http::MCP_PATH;
 pub(crate) use http::handle;
@@ -24,6 +26,8 @@ pub use hub_base::tool::{
 
 use hub_base::auth::{same_secret, sha256_hex};
 use hub_base::log::Log;
+
+use crate::sessions::Sessions;
 
 /// The folder under the data folder that holds one guide per running launch. No agent can
 /// write to it; the core empties it when it starts.
@@ -47,6 +51,8 @@ struct Launch {
     tools: Vec<Arc<dyn AgentTool>>,
     /// The tools of the [`ToolSource`] it got, listed after those.
     given: Arc<Vec<ToolDef>>,
+    /// How long its agent waits for a call; `None` for as long as it takes.
+    tool_wait: Option<Duration>,
 }
 
 /// The running launch of each conversation, by session.
@@ -67,6 +73,8 @@ pub struct AgentMcp {
     /// Set once at the start of the core: it is made after the sessions, as it asks them whose a
     /// session is. Until then there are no other tools.
     source: OnceLock<Arc<dyn ToolSource>>,
+    /// Where the user is asked. Weak: the sessions hold this.
+    sessions: OnceLock<Weak<Sessions>>,
     registry: Arc<Registry>,
 }
 
@@ -120,6 +128,7 @@ impl AgentMcp {
             log,
             tools,
             source: OnceLock::new(),
+            sessions: OnceLock::new(),
             registry: Arc::default(),
         }
     }
@@ -128,10 +137,20 @@ impl AgentMcp {
         let _ = self.source.set(source);
     }
 
+    pub(crate) fn set_sessions(&self, sessions: &Arc<Sessions>) {
+        let _ = self.sessions.set(Arc::downgrade(sessions));
+    }
+
     /// A new key and guide for a launch of the agent of `session` in `cwd`. The previous key of
     /// that conversation stops working. A tool whose `prepare` fails is left out; when the
-    /// guide cannot be written no tool is mounted. Either way the key works.
-    pub fn prepare_launch(&self, session: &str, cwd: &Path) -> LaunchTicket {
+    /// guide cannot be written no tool is mounted. Either way the key works. `tool_wait` is as
+    /// [`AgentKind::tool_wait`](hub_agent_base::AgentKind::tool_wait).
+    pub fn prepare_launch(
+        &self,
+        session: &str,
+        cwd: &Path,
+        tool_wait: Option<Duration>,
+    ) -> LaunchTicket {
         let key = new_key();
         let hash = sha256_hex(&key);
         let ctx = ToolContext {
@@ -194,6 +213,7 @@ impl AgentMcp {
                 ctx,
                 tools: mounted,
                 given: Arc::new(given),
+                tool_wait,
             },
         );
         drop(keys);

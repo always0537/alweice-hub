@@ -49,7 +49,7 @@ fn path_str(p: &Path) -> String {
 fn render_html_through_mcp() {
     let core = TestCore::start(&[]);
     let work = work(&core);
-    let t = core.agent_mcp().prepare_launch("S1", &work);
+    let t = core.agent_mcp().prepare_launch("S1", &work, None);
     assert_eq!(t.tools[0], "render_html");
     assert_eq!(t.auto_allow[0], "render_html");
     assert_eq!(t.extra_dirs, vec![drafts(&core, "S1")]);

@@ -1680,3 +1680,9 @@ async fn history_shows_mail() {
         );
     }
 }
+
+/// agy gives up on a call of a tool after 180 seconds.
+#[test]
+fn agy_does_not_wait_for_the_user() {
+    assert_eq!(Agy.tool_wait(), Some(Duration::from_secs(170)));
+}

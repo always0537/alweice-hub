@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -71,6 +72,11 @@ pub trait AgentKind: Send + Sync {
     /// How this kind's plugins are managed. An adapter that cannot do it yet returns
     /// [`plugins::UNSUPPORTED`].
     fn plugins(&self) -> &dyn plugins::PluginDriver;
+    /// How long this kind waits for one call of the Hub's tools before it gives up; `None` when it
+    /// waits as long as the user may take.
+    fn tool_wait(&self) -> Option<Duration> {
+        None
+    }
     /// How this kind's account quota is read; `None` for a kind that has none.
     fn quota(&self) -> Option<&dyn quota::QuotaReader>;
     /// The e-mail of the account signed in at `ctx`, for the usage panel; `None` when there is

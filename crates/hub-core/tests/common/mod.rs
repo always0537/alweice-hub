@@ -88,6 +88,9 @@ pub struct TestCore {
     /// `hub_sessions::Hooks::sign_in_keep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub sign_in_keep: Option<Duration>,
+    /// `hub_sessions::Hooks::tool_wait` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub tool_wait: Option<Duration>,
     /// `hub_plugins::Hooks::drivers`. Takes effect on `restart()`.
     #[cfg(feature = "test-hooks")]
     pub plugin_drivers: Option<hub_core::server::PluginDrivers>,
@@ -202,6 +205,7 @@ impl TestCore {
             quota_starts: None,
             sign_in_limit: None,
             sign_in_keep: None,
+            tool_wait: None,
             #[cfg(feature = "test-hooks")]
             plugin_drivers: None,
             plugin_job_limit: None,
@@ -281,6 +285,7 @@ impl TestCore {
         hooks.sessions.quota_starts = self.quota_starts.clone();
         hooks.sessions.sign_in_limit = self.sign_in_limit;
         hooks.sessions.sign_in_keep = self.sign_in_keep;
+        hooks.sessions.tool_wait = self.tool_wait;
         hooks.sessions.picture_save_fail = self.picture_save_fail;
         hooks.sessions.git = self.git.clone();
         hooks.plugins.drivers = self.plugin_drivers.clone();

@@ -3,6 +3,8 @@
 //! batches. The path is outside `/api`: no sign-in, only the Host check, and the key of a
 //! running launch as the Bearer token.
 
+use std::sync::Weak;
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -11,10 +13,11 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::asking::ServiceCall;
 use super::{AgentMcp, Launch};
 use crate::SessionsState;
 use hub_base::auth;
-use hub_base::tool::{Called, PROTOCOL_VERSIONS, ToolDef, ToolOutcome};
+use hub_base::tool::{PROTOCOL_VERSIONS, ToolDef, ToolOutcome};
 
 pub const MCP_PATH: &str = "/mcp";
 
@@ -154,20 +157,24 @@ impl AgentMcp {
     }
 
     /// Calls a tool the agent was given at its start; it can use no other.
-    async fn call(&self, launch: &Launch, name: &str, args: Value) -> ToolOutcome {
+    pub(super) async fn call(&self, launch: &Launch, name: &str, args: Value) -> ToolOutcome {
         let ctx = &launch.ctx;
         if let Some(tool) = launch.tools.iter().find(|t| t.name() == name) {
             return tool.call(ctx, args).await;
         }
-        let given = launch.given.iter().any(|tool| tool.name == name);
-        let Some(source) = self.source.get().filter(|_| given) else {
+        let given = launch.given.iter().find(|tool| tool.name == name);
+        let (Some(source), Some(tool)) = (self.source.get(), given) else {
             return ToolOutcome::Err(format!("Unknown tool: {name}"));
         };
-        match source.call(&ctx.session, name, args, None).await {
-            Called::Done(outcome) => outcome,
-            // PRD72-S3 asks the user here.
-            Called::Ask => ToolOutcome::Err("This tool needs the user's approval.".to_string()),
-        }
+        let call = ServiceCall {
+            source,
+            sessions: self.sessions.get().and_then(Weak::upgrade),
+            session: &ctx.session,
+            tool,
+            args,
+            tool_wait: launch.tool_wait,
+        };
+        call.run().await
     }
 }
 

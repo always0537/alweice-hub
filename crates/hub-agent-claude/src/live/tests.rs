@@ -4294,7 +4294,7 @@ fn expected_mcp_config(mcp: &AgentMcpSpec) -> Value {
         "type": "http",
         "url": "http://127.0.0.1:7801/mcp",
         "headers": {"Authorization": format!("Bearer {}", mcp.key)},
-        "timeout": 120_000,
+        "timeout": 604_800_000,
     }}})
 }
 

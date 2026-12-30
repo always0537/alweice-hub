@@ -342,6 +342,7 @@ async fn live_start_mounts_the_hub() {
         "alweice-hub": {
             "url": "http://127.0.0.1:7801/mcp",
             "http_headers": {"Authorization": "Bearer k1"},
+            "tool_timeout_sec": 604_800,
             "default_tools_approval_mode": "approve",
         }
     });
@@ -369,6 +370,7 @@ fn only_some_tools_need_no_question() {
         json!({
             "url": "http://127.0.0.1:7801/mcp",
             "http_headers": {"Authorization": "Bearer k1"},
+            "tool_timeout_sec": 604_800,
             "default_tools_approval_mode": "prompt",
             "tools": {"a": approve, "b": approve},
         })

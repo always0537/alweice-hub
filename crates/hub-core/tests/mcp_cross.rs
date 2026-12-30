@@ -34,7 +34,9 @@ fn initialize_result(version: &str) -> Value {
 #[test]
 fn mcp_answers_what_claude_and_agy_send() {
     let core = TestCore::start(&[]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
+    let ticket = core
+        .agent_mcp()
+        .prepare_launch("S1", &core.data_dir(), None);
 
     for requests in [CLAUDE_REQUESTS, AGY_REQUESTS] {
         for line in requests.lines() {
@@ -69,7 +71,9 @@ fn mcp_answers_what_claude_and_agy_send() {
 #[test]
 fn mcp_methods_and_guard() {
     let core = TestCore::start(&[("index.html", "<html>the web app</html>")]);
-    let ticket = core.agent_mcp().prepare_launch("S1", &core.data_dir());
+    let ticket = core
+        .agent_mcp()
+        .prepare_launch("S1", &core.data_dir(), None);
     let auth = format!("Bearer {}", ticket.key);
     let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 

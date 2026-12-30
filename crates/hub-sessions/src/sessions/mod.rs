@@ -42,6 +42,7 @@ mod recent;
 mod rename;
 mod view;
 
+pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
 pub use mail::{Delivered, Reachable};
@@ -51,7 +52,9 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 
 #[cfg(test)]
-mod tests;
+pub(crate) use live::tests as live_tests;
+#[cfg(test)]
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "quotas_tests/tests.rs"]
@@ -504,6 +507,10 @@ pub struct Sessions {
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
     /// Where the pictures of the prompts are.
     attachments: PathBuf,
+    /// Goes up by one when a session gets another owner.
+    taken_over: Arc<tokio::sync::watch::Sender<u64>>,
+    /// How long every agent waits for a call of a tool, whatever its kind says.
+    tool_wait: Option<Duration>,
     /// The names being written back to the agents (`rename.rs`).
     write_backs: Arc<Mutex<rename::WriteBacks>>,
 }
@@ -556,6 +563,8 @@ impl Sessions {
             launch_plugins: Arc::default(),
             notices: None,
             attachments,
+            taken_over: Arc::default(),
+            tool_wait: None,
             write_backs: Arc::default(),
         }
     }
@@ -609,6 +618,18 @@ impl Sessions {
     pub(crate) fn with_agent_mcp(mut self, agent_mcp: Arc<AgentMcp>) -> Sessions {
         self.agent_mcp = Some(agent_mcp);
         self
+    }
+
+    /// Has every agent wait this long for a call of a tool, whatever its kind; `None` leaves it to
+    /// the kind. Call it before any session starts.
+    pub(crate) fn with_tool_wait(mut self, tool_wait: Option<Duration>) -> Sessions {
+        self.tool_wait = tool_wait;
+        self
+    }
+
+    /// Goes up by one when a session gets another owner.
+    pub(crate) fn taken_over(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.taken_over.subscribe()
     }
 
     /// Has every start of an agent take its project's plugins from `plugins`. Call it once,

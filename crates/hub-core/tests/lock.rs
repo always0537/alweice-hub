@@ -257,7 +257,7 @@ fn mcp_is_never_locked() {
     let c = core();
     let cookie = sign_in(&c);
     with_cookie(&c, "POST", "/api/lock", &cookie);
-    let ticket = c.agent_mcp().prepare_launch("S1", &c.data_dir());
+    let ticket = c.agent_mcp().prepare_launch("S1", &c.data_dir(), None);
     let auth = format!("Bearer {}", ticket.key);
     let r = c.req(
         "POST",
