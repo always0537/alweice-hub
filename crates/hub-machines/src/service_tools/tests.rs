@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn the_lists_used_last_are_kept() {
-    let tools = ServiceTools::default();
+    let dir = tempfile::tempdir().unwrap();
+    let tools = ServiceTools::new(Log::new(dir.path()));
     let has = |n: usize| tools.list(&n.to_string()).is_some();
     for n in 0..KEPT {
         tools.keep(n.to_string(), Vec::new());

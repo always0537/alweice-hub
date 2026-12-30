@@ -306,7 +306,9 @@ impl Messages {
             text: text.to_string(),
         };
         if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
-            return remote::hand_over(machines.clone(), machine, to, mail, self.mail_wait).await;
+            let (machines, services) = (machines.clone(), self.services.clone());
+            let wait = self.mail_wait;
+            return remote::hand_over(machines, services, machine, to, mail, wait).await;
         }
         self.inbox()?.deliver(to, mail).await?;
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))

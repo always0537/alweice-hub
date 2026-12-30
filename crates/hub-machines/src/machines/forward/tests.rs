@@ -34,6 +34,7 @@ fn what_goes_out_has_the_remote_token_and_host_only() {
         ("X-Bar", "2"),
         ("X-Alweice-Via", "browser"),
         ("X-Alweice-Launch", "the-browsers"),
+        ("X-Alweice-Services", "the-browsers"),
     ]);
     let out = request_headers(&incoming, "127.0.0.1:9000", "remote-token");
     assert_eq!(out[header::HOST], "127.0.0.1:9000");
@@ -57,6 +58,7 @@ fn what_goes_out_has_the_remote_token_and_host_only() {
         "content-length",
         "x-alweice-via",
         "x-alweice-launch",
+        "x-alweice-services",
     ] {
         assert!(!out.contains_key(gone), "{gone}: {out:?}");
     }
@@ -122,9 +124,13 @@ fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
 
 #[test]
 fn starts_and_take_overs_give_launches() {
-    for rest in ["sessions", "sessions/S1/resume", "sessions/S1/take-over"] {
-        assert!(is_launch(&Method::POST, rest), "{rest}");
-        assert!(!is_launch(&Method::GET, rest), "{rest}");
+    for (rest, expected) in [
+        ("sessions", Launching::Start),
+        ("sessions/S1/resume", Launching::Start),
+        ("sessions/S1/take-over", Launching::TakeOver),
+    ] {
+        assert!(launching(&Method::POST, rest) == Some(expected), "{rest}");
+        assert!(launching(&Method::GET, rest).is_none(), "{rest}");
     }
     for rest in [
         "sessions/import",
@@ -133,7 +139,7 @@ fn starts_and_take_overs_give_launches() {
         "sessions/S1/resume/x",
         "agents/S1/resume",
     ] {
-        assert!(!is_launch(&Method::POST, rest), "{rest}");
+        assert!(launching(&Method::POST, rest).is_none(), "{rest}");
     }
     assert_eq!(session_of("sessions/S1"), Some("S1"));
     assert_eq!(session_of("sessions/S1/queue/p1"), Some("S1"));

@@ -5,10 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use hub_base::auth::sha256_hex;
-use hub_base::caller::LAUNCH_HEADER;
-use hub_base::paths::MESSAGE_BODY_LIMIT;
+use hub_base::caller::{LAUNCH_HEADER, SERVICES_HEADER};
 use hub_base::tool::ToolOutcome;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,8 +16,9 @@ use ulid::Ulid;
 use super::requests::{Answer, REQUEST_WAIT, REQUESTS_PATH};
 use super::services::CALL_SERVICE;
 use super::{DELIVERED, InboxError, MACHINE_OFFLINE, Mail, Messages, UNKNOWN, not_delivered};
-use crate::machines::forward::{NotSent, Outgoing, Target, send_to};
-use crate::machines::{MachineId, Machines, Route};
+use crate::machines::forward::{NotSent, ask_machine};
+use crate::machines::{MachineId, Machines};
+use crate::service_tools::ServiceTools;
 
 /// Sends `method` `path` to `machine` with the launch this Hub has now for `session`, if any; the
 /// answer, read whole.
@@ -30,41 +30,36 @@ async fn ask(
     path: &str,
     body: Option<Value>,
 ) -> Result<(StatusCode, Bytes), NotSent> {
-    let mut extra = HeaderMap::new();
+    let none = HeaderMap::new();
+    ask_with(machines, machine, session, method, path, none, body).await
+}
+
+/// [`ask`] with the headers `extra` too.
+async fn ask_with(
+    machines: &Machines,
+    machine: &MachineId,
+    session: &str,
+    method: Method,
+    path: &str,
+    mut extra: HeaderMap,
+    body: Option<Value>,
+) -> Result<(StatusCode, Bytes), NotSent> {
     if let Some(launch) = machines.launches().get(machine, session).await
         && let Ok(launch) = HeaderValue::from_str(&launch)
     {
         extra.insert(LAUNCH_HEADER, launch);
     }
-    if body.is_some() {
-        let json = HeaderValue::from_static("application/json");
-        extra.insert(header::CONTENT_TYPE, json);
-    }
-    let to = match machines.route(machine) {
-        Route::Up { base, host, token } => Target { base, host, token },
-        gone => return Err(NotSent::Gone(gone)),
-    };
-    let out = Outgoing {
-        method: &method,
-        path,
-        headers: &HeaderMap::new(),
-        extra,
-        body: body.map_or_else(Bytes::new, |body| body.to_string().into()),
-    };
-    let (parts, body) = send_to(machines, machine, to, None, &out)
-        .await?
-        .into_parts();
-    let body = axum::body::to_bytes(body, MESSAGE_BODY_LIMIT)
-        .await
-        .map_err(|e| NotSent::Unreachable(e.to_string()))?;
-    Ok((parts.status, body))
+    let body = body.map(|body| body.to_string().into());
+    ask_machine(machines, machine, method, path, extra, body).await
 }
 
 /// Hands `mail` to session `to` on `machine`, after whatever else this Hub starts or takes over
-/// there. `wait` counts from its turn. In its own task: a caller that goes away must not lose the
-/// launch of a session that was started for the mail.
+/// there; with the tools of the `services`, as the mail may start the session. `wait` counts from its
+/// turn. In its own task: a caller that goes away must not lose the launch of a session that was
+/// started for the mail.
 pub(super) async fn hand_over(
     machines: Machines,
+    services: Arc<ServiceTools>,
     machine: MachineId,
     to: &str,
     mail: Mail,
@@ -75,7 +70,14 @@ pub(super) async fn hand_over(
         let _turn = machines.launches().turn(&machine, &to).await;
         let path = format!("/api/sessions/{to}/mail");
         let body = json!({"id": Ulid::new().to_string(), "from": mail.from, "text": mail.text});
-        let asking = ask(&machines, &machine, &to, Method::POST, &path, Some(body));
+        let asking = async {
+            let mut extra = HeaderMap::new();
+            if let Some(number) = services.send(&machines, &machine).await {
+                extra.insert(SERVICES_HEADER, number);
+            }
+            let post = Method::POST;
+            ask_with(&machines, &machine, &to, post, &path, extra, Some(body)).await
+        };
         match tokio::time::timeout(wait, asking).await {
             Ok(answer) => outcome(answer),
             Err(_) => ToolOutcome::Err(UNKNOWN.to_string()),

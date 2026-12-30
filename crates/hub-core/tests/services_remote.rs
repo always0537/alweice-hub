@@ -7,21 +7,25 @@
 mod common;
 
 use std::fs;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::live::{create_body, wait_until, work_text};
-use common::machines::{browser, connect_to};
+use common::machines::{browser, connect_route, connect_to, route_to};
 use common::messages::{Hub, code, hub, hub_with, id};
 use common::quota::until;
+use common::remote::{Answer, FakeRemote, Seen, fake_remote};
 use common::services::{
-    Call, asked, give, hub_with_jira, questions, service_tools, set, tool_list,
+    Call, asked, give, hub_with_jira, other_claude, questions, repo, service_tools, set, switch,
+    tool_list,
 };
-use common::{JSON, Resp, Socket, TestCore, sha256, try_connect};
+use common::{JSON, Resp, Socket, TestCore, origin, sha256, try_connect};
 use hub_core::machines::Reason;
 use hub_services::testing::{FakeService, Reply, Step};
 use serde_json::{Value, json};
 
 const SERVICES: &str = "x-alweice-services";
+const NONE: [&str; 0] = [];
 const TOOLS: [&str; 2] = ["jira_read", "jira_write"];
 const AWAY: &str = "The Hub that started this session is not connected.";
 const UNKNOWN: &str = "It is not known whether this was done. Check before trying again.";
@@ -50,10 +54,13 @@ fn world_with(configure: impl FnOnce(&mut TestCore)) -> World {
 impl World {
     /// Starts a session of A's on B.
     fn start(&self, text: &str) -> Value {
-        let list = give(&self.b, &tool_list());
-        let body = create_body(&self.b.agent, &work_text(&self.b.c), text);
-        let path = "/api/machines/b/api/sessions";
-        let r = with_token(&self.a.c, "POST", path, &body, Some(&list));
+        self.start_in(&self.b.agent, &work_text(&self.b.c), text)
+    }
+
+    /// The same with another agent of B's, or in another folder there.
+    fn start_in(&self, agent: &str, cwd: &str, text: &str) -> Value {
+        let body = create_body(agent, cwd, text);
+        let r = self.a.page("POST", "/api/machines/b/api/sessions", &body);
         assert_eq!(r.status, 201, "{}", r.body);
         r.json()
     }
@@ -163,16 +170,239 @@ fn a_launch_with_a_list() {
     let b = hub();
     let number = give(&b, &tool_list());
     let given = |list: Option<&str>| service_tools(&b, &b.start_given(list).0);
-    let none: [&str; 0] = [];
     assert_eq!(given(Some(&number)), TOOLS);
     for without in [None, Some("x"), Some(&*number.to_uppercase())] {
-        assert_eq!(given(without), none);
+        assert_eq!(given(without), NONE);
     }
     assert!(!log(&b.c).contains("without the tools of the services"));
     let unknown = sha256("another list");
-    assert_eq!(given(Some(&unknown)), none);
+    assert_eq!(given(Some(&unknown)), NONE);
     let line = format!("starts without the tools of the services: the list {unknown}");
     assert_eq!(log(&b.c).matches(&line).count(), 1);
+}
+
+// ---- giving the list ----
+
+#[test]
+fn every_start_there_gets_the_tools() {
+    let w = world();
+    let x = w.start("x");
+    assert_eq!(service_tools(&w.b, &x), TOOLS);
+    let ming = w.a.start("ming");
+    // The next start gets the tools as they are then.
+    let again = |tools: &[&str], start: &dyn Fn()| {
+        w.b.end(&x);
+        w.b.script(json!({}), json!({}), &[&x]);
+        start();
+        assert_eq!(service_tools(&w.b, &x), tools);
+    };
+    set(&w.a, "write", "off");
+    again(&["jira_read"], &|| {
+        let path = format!("/api/machines/b/api/sessions/{}/resume", id(&x));
+        let r = w.a.page("POST", &path, "{}");
+        assert_eq!(r.status, 200, "{}", r.body);
+    });
+    set(&w.a, "write", "allow");
+    again(&TOOLS, &|| {
+        wait_until("the mail", || w.a.send(&ming, &x, "hi").is_ok());
+    });
+}
+
+/// A session of the fake machine: ended, so anyone's.
+const FAKE_LIST: &str = r#"{"sessions":[{"id":"S1","title":"s1","agentName":"Fake","cwd":"/srv",
+    "updatedAt":1,"state":"ended","owner":null}],"seq":0,"run":"r"}"#;
+
+/// Makes the machine `b` of `a` a fake one, which answers a list of tools with `put`.
+fn fake_b(a: &Hub, put: fn() -> Answer) -> FakeRemote {
+    let respond = move |seen: &Seen, _: usize| match (&*seen.method, &*seen.path) {
+        ("PUT", _) => put(),
+        ("GET", "/api/sessions") => Answer::json(200, FAKE_LIST),
+        _ => Answer::json(200, r#"{"id":"S1"}"#),
+    };
+    let fake = fake_remote(&a.c, Arc::new(respond));
+    connect_route(&a.c, "b", route_to(fake.port, &fake.token));
+    fake
+}
+
+fn taken() -> Answer {
+    Answer::json(204, "")
+}
+
+/// The changes `fake` was asked for since the first `after`, and the number each request showed.
+fn asked_for(fake: &FakeRemote, after: usize) -> Vec<(String, Option<String>)> {
+    let seen = fake.seen().into_iter();
+    let changes = seen.filter(|seen| seen.method != "GET").skip(after);
+    changes
+        .map(|seen| {
+            let number = seen.header(SERVICES).map(str::to_string);
+            (format!("{} {}", seen.method, seen.path), number)
+        })
+        .collect()
+}
+
+/// Starts, resumes and mails session `S1` of the fake machine `b`, and takes it over: the requests
+/// in that order.
+const STARTS: [&str; 3] = [
+    "POST /api/sessions",
+    "POST /api/sessions/S1/resume",
+    "POST /api/sessions/S1/mail",
+];
+const TAKE_OVER: &str = "POST /api/sessions/S1/take-over";
+
+fn start_all(a: &Hub) {
+    let post = |rest: &str| {
+        let r = a.page("POST", &format!("/api/machines/b/api/{rest}"), "{}");
+        assert_eq!(r.status, 200, "{}", r.body);
+    };
+    let ming = a.start("ming");
+    wait_until("the fake's session", || {
+        let list = a.tool(&ming, "list_sessions", json!({})).unwrap();
+        list.contains("\"S1\"")
+    });
+    post("sessions");
+    post("sessions/S1/resume");
+    a.send(&ming, &json!({"id": "S1"}), "hi").unwrap();
+    post("sessions/S1/take-over");
+}
+
+#[test]
+fn the_list_is_sent_before_each_start() {
+    let (a, _jira) = hub_with_jira(|_| {});
+    let off = json!({"machine": "b", "agent": "of-b", "on": false});
+    switch(&a, off);
+    let project = json!({"machine": "b", "project": "p", "kind": "codex", "on": false});
+    switch(&a, project);
+    switch(
+        &a,
+        json!({"machine": "local", "agent": "of-a", "on": false}),
+    );
+    let fake = fake_b(&a, taken);
+    start_all(&a);
+
+    let lists: Vec<Seen> = fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.method == "PUT")
+        .collect();
+    let number = sha256(&lists[0].body);
+    let list: Value = serde_json::from_str(&lists[0].body).unwrap();
+    let tool = |name: &str| {
+        json!({"service": "Jira", "name": format!("jira_{name}"), "title": null,
+            "description": format!("What {name} does."), "inputSchema": {"type": "object"},
+            "annotations": null})
+    };
+    let switches = json!({"off": ["of-b"], "projects": {"p": {"codex": false}}});
+    let tools = ["read", "write"].map(tool);
+    let service = json!({"tools": tools, "switches": switches});
+    assert_eq!(list, json!({ "services": [service] }));
+
+    let put = (format!("PUT /api/service-tools/{number}"), None);
+    let mut expected = Vec::new();
+    for start in STARTS {
+        expected.push(put.clone());
+        expected.push((start.to_string(), Some(number.clone())));
+    }
+    expected.push((TAKE_OVER.to_string(), None));
+    assert_eq!(asked_for(&fake, 0), expected);
+}
+
+/// The starts and the take-over without a list.
+fn without_a_list() -> Vec<(String, Option<String>)> {
+    let all = STARTS.into_iter().chain([TAKE_OVER]);
+    all.map(|request| (request.to_string(), None)).collect()
+}
+
+#[test]
+fn nothing_is_sent_when_it_is_of_no_use() {
+    // Signed in to nothing.
+    let a = hub();
+    let fake = fake_b(&a, taken);
+    start_all(&a);
+    assert_eq!(asked_for(&fake, 0), without_a_list());
+
+    let (a, _jira) = hub_with_jira(|_| {});
+    let fake = fake_b(&a, taken);
+    let machines = a.c.machines();
+    machines.set_features_for_test(&"b".to_string(), &["files", "request-replies"]);
+    start_all(&a);
+    assert_eq!(asked_for(&fake, 0), without_a_list());
+}
+
+#[test]
+fn a_list_not_taken_does_not_keep_a_session_from_starting() {
+    for put in [|| Answer::json(500, "{}"), Answer::cut_off] {
+        let (a, _jira) = hub_with_jira(|_| {});
+        let fake = fake_b(&a, put);
+        start_all(&a);
+        let mut asked = asked_for(&fake, 0);
+        asked.retain(|(request, _)| !request.starts_with("PUT"));
+        assert_eq!(asked, without_a_list());
+        let line = "starts without the tools of the services";
+        assert_eq!(log(&a.c).matches(line).count(), STARTS.len());
+    }
+}
+
+#[test]
+fn a_page_cannot_name_a_list() {
+    let (a, jira) = hub_with_jira(|_| {});
+    let fake = fake_b(&a, taken);
+    let origin = origin(&a.c);
+    let made_up = sha256("made up");
+    let headers = [
+        ("Cookie", a.cookie.as_str()),
+        ("Origin", origin.as_str()),
+        JSON,
+        (SERVICES, made_up.as_str()),
+    ];
+    let post = |rest: &str| {
+        let path = format!("/api/machines/b/api/{rest}");
+        let r = a.c.req("POST", &path, &headers, Some("{}"));
+        assert_eq!(r.status, 200, "{}", r.body);
+    };
+    post("sessions/S1/prompts");
+    post("sessions");
+    let asked = asked_for(&fake, 0);
+    let number = asked[1].0.strip_prefix("PUT /api/service-tools/").unwrap();
+    assert_ne!(number, made_up);
+    let expected = [
+        ("POST /api/sessions/S1/prompts".to_string(), None),
+        (format!("PUT /api/service-tools/{number}"), None),
+        ("POST /api/sessions".to_string(), Some(number.to_string())),
+    ];
+    assert_eq!(asked, expected);
+
+    let r = a.page("DELETE", "/api/services/jira/sign-in", "{}");
+    assert_eq!(r.status, 204, "{}", r.body);
+    post("sessions");
+    assert_eq!(
+        asked_for(&fake, 3),
+        [("POST /api/sessions".to_string(), None)]
+    );
+    assert!(jira.calls().is_empty());
+}
+
+#[test]
+fn off_for_an_agent_there() {
+    let w = world();
+    let other = other_claude(&w.b);
+    let work = work_text(&w.b.c);
+    let given = |agent: &str, cwd: &str| service_tools(&w.b, &w.start_in(agent, cwd, ""));
+    let agent = |on: bool| {
+        switch(&w.a, json!({"machine": "b", "agent": w.b.agent, "on": on}));
+    };
+    agent(false);
+    assert_eq!(given(&w.b.agent, &work), NONE);
+    assert_eq!(given(&other, &work), TOOLS);
+    agent(true);
+
+    let (repo, key) = repo(&w.b);
+    let repo = repo.to_str().unwrap();
+    let off = json!({"machine": "b", "project": key, "kind": "claude", "on": false});
+    switch(&w.a, off);
+    assert_eq!(given(&w.b.agent, repo), NONE);
+    assert_eq!(given(&w.b.agent, &work), TOOLS);
+    let own = w.a.start("");
+    assert_eq!(service_tools(&w.a, &own), TOOLS);
 }
 
 // ---- the calls ----

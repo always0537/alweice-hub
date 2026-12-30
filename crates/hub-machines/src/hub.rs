@@ -36,7 +36,8 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 /// the ones users installed in the agents themselves to the Hub (PRD-55); `plugin-settings`: keeping
 /// which plugins are on in the Hub, and listing them without asking the agents (PRD-64);
 /// `plugin-auto-update`: updating them by itself, and turning that off (PRD-67);
-/// `request-replies`: answering a request of an agent with a message (PRD-70).
+/// `request-replies`: answering a request of an agent with a message (PRD-70); `service-tools`:
+/// giving a session the tools of the services the Hub that starts it is signed in to (PRD-72).
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",
@@ -49,6 +50,7 @@ pub const FEATURES: &[&str] = &[
     "plugin-settings",
     "plugin-auto-update",
     "request-replies",
+    crate::service_tools::FEATURE,
 ];
 
 pub(crate) fn routes() -> Router<MachinesState> {
