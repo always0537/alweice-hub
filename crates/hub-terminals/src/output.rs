@@ -1,10 +1,11 @@
 use std::io::{self, ErrorKind, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::screen::Screen;
-use crate::terminals::lock;
+use crate::terminals::{SharedScreen, lock};
 
 const READ_BYTES: usize = 64 * 1024;
 const ANSWERS_WAITING: usize = 1024;
@@ -12,7 +13,8 @@ const ANSWERS_WAITING: usize = 1024;
 pub(crate) fn follow(
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
-    screen: Arc<Mutex<Screen>>,
+    screen: SharedScreen,
+    on_error: impl FnOnce(String) + Send + 'static,
 ) -> io::Result<()> {
     let (answers, waiting) = sync_channel(ANSWERS_WAITING);
     thread::Builder::new()
@@ -20,7 +22,14 @@ pub(crate) fn follow(
         .spawn(move || write_all(writer, &waiting))?;
     thread::Builder::new()
         .name("terminal output".to_string())
-        .spawn(move || read_all(reader, &screen, &answers))?;
+        .spawn(move || {
+            let read = || read_all(reader, &screen, &answers);
+            match catch_unwind(AssertUnwindSafe(read)) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => on_error(e.to_string()),
+                Err(_) => on_error("the screen failed".to_string()),
+            }
+        })?;
     Ok(())
 }
 

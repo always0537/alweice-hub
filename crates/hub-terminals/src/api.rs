@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
@@ -21,6 +21,7 @@ use crate::terminals::{TerminalView, Terminals};
 pub(crate) const TERMINALS_PATH: &str = "/api/terminals";
 const OPTIONS_PATH: &str = "/api/terminals/options";
 const TERMINAL_PATH: &str = "/api/terminals/{id}";
+const START_PATH: &str = "/api/terminals/{id}/start";
 const TAKE_OVER_PATH: &str = "/api/terminals/{id}/take-over";
 
 const NAME_CHARS: usize = 200;
@@ -29,7 +30,8 @@ pub(crate) fn routes() -> Router<TerminalsState> {
     Router::new()
         .route(TERMINALS_PATH, get(list).post(create))
         .route(OPTIONS_PATH, get(options))
-        .route(TERMINAL_PATH, patch(change))
+        .route(TERMINAL_PATH, patch(change).delete(remove))
+        .route(START_PATH, post(start))
         .route(TAKE_OVER_PATH, post(take_over))
         .route_layer(from_fn(only_browsers))
 }
@@ -126,6 +128,27 @@ async fn change(
         Change::Pinned(pinned) => terminals.set_pinned(&id, pinned),
     });
     Ok(Json(changed.await?).into_response())
+}
+
+async fn start(
+    State(state): State<TerminalsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Response> {
+    object(body).map_err(IntoResponse::into_response)?;
+    let started = ask(&state, move |terminals| terminals.start(&id, &caller));
+    Ok(launched(StatusCode::OK, started.await?))
+}
+
+async fn remove(
+    State(state): State<TerminalsState>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, Response> {
+    let force = query.is_some_and(|query| query.split('&').any(|field| field == "force=1"));
+    ask(&state, move |terminals| terminals.remove(&id, force)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn take_over(

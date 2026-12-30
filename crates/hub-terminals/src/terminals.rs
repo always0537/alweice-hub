@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use hub_base::caller::{Caller, Launch, Owner, new_owner};
 use hub_base::clock::Clock;
@@ -10,10 +11,11 @@ use hub_base::log::Log;
 use hub_base::{Db, PartEnv};
 use hub_folders::{FolderView, Folders, Follower};
 use hub_platform::pty::{Open, Opened, Pty, PtyHost, ShellInfo};
+use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::Deps;
-use crate::db::{self, LastUsed, Record};
+use crate::db::{self, EndReason, LastUsed, Record};
 use crate::errors::TerminalError;
 use crate::output;
 use crate::screen::Screen;
@@ -23,6 +25,14 @@ const FIRST_ROWS: u16 = 24;
 const HISTORY_LINES: usize = 10_000;
 
 const FOLDER_VARIABLE: &str = "ALWEICE_HUB_TERMINAL";
+
+fn names(ptys: &[Arc<dyn Pty>]) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for pty in ptys {
+        names.extend(pty.programs()?.into_iter().map(|program| program.name));
+    }
+    Ok(names)
+}
 
 pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,7 +72,14 @@ struct Run {
 struct State {
     record: Record,
     run: Option<Run>,
+    left: Vec<Arc<dyn Pty>>,
     screen: Option<SharedScreen>,
+    is_removed: bool,
+}
+
+enum Sign {
+    ShellExited,
+    LostSight(String),
 }
 
 struct Terminal {
@@ -83,7 +100,9 @@ impl Terminal {
             state: Mutex::new(State {
                 record,
                 run: None,
+                left: Vec::new(),
                 screen: None,
+                is_removed: false,
             }),
         })
     }
@@ -95,9 +114,30 @@ impl Terminal {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
+
+    fn state_if_there(&self) -> Result<MutexGuard<'_, State>, TerminalError> {
+        let state = self.state();
+        if state.is_removed {
+            return Err(TerminalError::NotFound);
+        }
+        Ok(state)
+    }
+
+    fn runs(&self, pty: &Arc<dyn Pty>) -> bool {
+        let state = self.state();
+        state
+            .run
+            .as_ref()
+            .is_some_and(|run| Arc::ptr_eq(&run.pty, pty))
+    }
 }
 
 impl State {
+    fn ptys(&self) -> Vec<Arc<dyn Pty>> {
+        let running = self.run.iter().map(|run| &run.pty);
+        running.chain(&self.left).cloned().collect()
+    }
+
     fn view(&self, folder: FolderView) -> TerminalView {
         let record = self.record.clone();
         TerminalView {
@@ -111,7 +151,7 @@ impl State {
                 None => "ended",
             },
             busy: false,
-            end_reason: record.end_reason.map(db::EndReason::as_str),
+            end_reason: record.end_reason.map(EndReason::as_str),
             owner: self.run.as_ref().map(|run| run.owner.label()),
             created_at: record.created_at,
             last_typed_at: record.last_typed_at,
@@ -190,7 +230,7 @@ impl Terminals {
     }
 
     pub(crate) fn create(
-        &self,
+        self: &Arc<Self>,
         shell: &str,
         cwd: &str,
         caller: &Caller,
@@ -208,9 +248,9 @@ impl Terminals {
             pinned_at: None,
             end_reason: None,
         };
-        let terminal = Terminal::new(record.clone());
+        let terminal = Terminal::new(record);
         let _turn = lock(&terminal.turn);
-        self.launch(&terminal, caller, |conn| db::insert(conn, &record))?;
+        self.launch(&terminal, caller, db::insert)?;
         let launched = self.launched(&terminal);
         lock(&self.list).insert(terminal.id.clone(), terminal.clone());
         self.folders.track(&terminal.follower(), &terminal.cwd);
@@ -226,39 +266,61 @@ impl Terminals {
         found.ok_or(TerminalError::ShellNotFound)
     }
 
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        id: &str,
+        caller: &Caller,
+    ) -> Result<Launched, TerminalError> {
+        let terminal = self.find(id)?;
+        let _turn = lock(&terminal.turn);
+        if terminal.state_if_there()?.run.is_some() {
+            return Err(TerminalError::AlreadyRunning);
+        }
+        self.startable(&terminal.shell, &terminal.cwd)?;
+        self.launch(&terminal, caller, db::save_started)?;
+        Ok(self.launched(&terminal))
+    }
+
     fn launch(
-        &self,
+        self: &Arc<Self>,
         terminal: &Arc<Terminal>,
         caller: &Caller,
-        save: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<()>,
+        save: fn(&mut Connection, &Record) -> rusqlite::Result<()>,
     ) -> Result<(), TerminalError> {
+        let id = &terminal.id;
         let (pty, screen) = self.open(terminal).map_err(|e| {
-            let id = &terminal.id;
             self.log
                 .error(&format!("Couldn't start terminal {id}: {e}"));
             TerminalError::StartFailed(e.to_string())
         })?;
-        if let Err(e) = self.db.call_blocking(save) {
-            self.end_unused(terminal, &*pty);
+        let run = Run {
+            pty: pty.clone(),
+            owner: new_owner(caller),
+        };
+        let saved = self.db.call_blocking(|conn| {
+            let mut state = terminal.state();
+            let mut record = state.record.clone();
+            record.end_reason = None;
+            save(conn, &record)?;
+            state.record = record;
+            state.screen = Some(screen);
+            state.run = Some(run);
+            Ok(())
+        });
+        if let Err(e) = saved {
+            self.end(terminal, &*pty);
             return Err(TerminalError::Internal(e));
         }
-        let mut state = terminal.state();
-        state.record.end_reason = None;
-        state.screen = Some(screen);
-        state.run = Some(Run {
-            pty,
-            owner: new_owner(caller),
-        });
-        self.log.info(&format!(
-            "Terminal {} started: {} in {}",
-            terminal.id,
-            terminal.shell,
-            terminal.cwd.display()
-        ));
+        let (shell, cwd) = (&terminal.shell, terminal.cwd.display());
+        self.log
+            .info(&format!("Terminal {id} started: {shell} in {cwd}"));
         Ok(())
     }
 
-    fn open(&self, terminal: &Terminal) -> io::Result<(Arc<dyn Pty>, SharedScreen)> {
+    fn open(
+        self: &Arc<Self>,
+        terminal: &Arc<Terminal>,
+    ) -> io::Result<(Arc<dyn Pty>, SharedScreen)> {
         let env: [(&str, &OsStr); 1] = [(FOLDER_VARIABLE, self.data_dir.as_os_str())];
         let Opened {
             pty,
@@ -273,18 +335,131 @@ impl Terminals {
         })?;
         let screen = Screen::new(FIRST_COLS, FIRST_ROWS, HISTORY_LINES);
         let screen = Arc::new(Mutex::new(screen));
-        if let Err(e) = output::follow(reader, writer, screen.clone()) {
-            self.end_unused(terminal, &*pty);
+        let shown = screen.clone();
+        let on_lost = self.on_sign(terminal, &pty);
+        let followed = output::follow(reader, writer, shown, |why| on_lost(Sign::LostSight(why)))
+            .and_then(|()| self.wait_for_exit(terminal, &pty));
+        if let Err(e) = followed {
+            self.end(terminal, &*pty);
             return Err(e);
         }
         Ok((pty, screen))
     }
 
-    fn end_unused(&self, terminal: &Terminal, pty: &dyn Pty) {
-        if let Err(e) = pty.end() {
+    fn on_sign(
+        self: &Arc<Self>,
+        terminal: &Arc<Terminal>,
+        pty: &Arc<dyn Pty>,
+    ) -> impl FnOnce(Sign) + Send + 'static {
+        let (terminals, terminal, pty) = (Arc::downgrade(self), terminal.clone(), pty.clone());
+        move |sign| {
+            if let Some(terminals) = terminals.upgrade() {
+                terminals.finish(&terminal, &pty, sign);
+            }
+        }
+    }
+
+    fn wait_for_exit(
+        self: &Arc<Self>,
+        terminal: &Arc<Terminal>,
+        pty: &Arc<dyn Pty>,
+    ) -> io::Result<()> {
+        let (shell, on_exit) = (pty.clone(), self.on_sign(terminal, pty));
+        let wait = move || {
+            on_exit(match shell.wait() {
+                Ok(()) => Sign::ShellExited,
+                Err(e) => Sign::LostSight(e.to_string()),
+            });
+        };
+        let waiting = thread::Builder::new().name("terminal exit".to_string());
+        waiting.spawn(wait).map(|_| ())
+    }
+
+    fn finish(&self, terminal: &Terminal, pty: &Arc<dyn Pty>, sign: Sign) {
+        let _turn = lock(&terminal.turn);
+        if !terminal.runs(pty) {
+            return;
+        }
+        if let Sign::LostSight(why) = &sign {
+            let id = &terminal.id;
+            self.log
+                .error(&format!("Lost sight of terminal {id}: {why}"));
+        }
+        let is_all_ended = self.end(terminal, &**pty);
+        if is_all_ended || matches!(sign, Sign::ShellExited) {
+            let left = (!is_all_ended).then(|| pty.clone());
+            self.set_ended(terminal, EndReason::Exit, left);
+        }
+    }
+
+    fn set_ended(&self, terminal: &Terminal, reason: EndReason, left: Option<Arc<dyn Pty>>) {
+        {
+            let mut state = terminal.state();
+            state.run = None;
+            state.left.extend(left);
+            state.record.end_reason = Some(reason);
+        }
+        let id = &terminal.id;
+        let save = |conn: &mut Connection| db::save(conn, &terminal.state().record);
+        if let Err(e) = self.db.call_blocking(save) {
+            self.log
+                .error(&format!("Couldn't keep the end of terminal {id}: {e}"));
+        }
+        self.log
+            .info(&format!("Terminal {id} ended: {}", reason.as_str()));
+    }
+
+    pub(crate) fn remove(&self, id: &str, force: bool) -> Result<(), TerminalError> {
+        let terminal = self.find(id)?;
+        let _turn = lock(&terminal.turn);
+        let ptys = terminal.state_if_there()?.ptys();
+        if !force {
+            let programs = names(&ptys).map_err(|e| TerminalError::Internal(e.to_string()))?;
+            if !programs.is_empty() {
+                return Err(TerminalError::Busy(programs));
+            }
+        }
+        self.end_all(&terminal, &ptys)?;
+        let removed = self.db.call_blocking(|conn| {
+            db::remove(conn, id)?;
+            let mut state = terminal.state();
+            state.is_removed = true;
+            state.run = None;
+            state.left.clear();
+            Ok(())
+        });
+        removed.map_err(TerminalError::Internal)?;
+        lock(&self.list).remove(id);
+        self.folders.untrack(&terminal.follower());
+        self.log.info(&format!("Terminal {id} removed"));
+        Ok(())
+    }
+
+    fn end_all(&self, terminal: &Terminal, ptys: &[Arc<dyn Pty>]) -> Result<(), TerminalError> {
+        let mut still_there = Vec::new();
+        for pty in ptys {
+            if !self.end(terminal, &**pty) {
+                let programs = names(std::slice::from_ref(pty)).unwrap_or_default();
+                if programs.is_empty() {
+                    still_there.push(terminal.shell.clone());
+                }
+                still_there.extend(programs);
+            }
+        }
+        if still_there.is_empty() {
+            Ok(())
+        } else {
+            Err(TerminalError::EndFailed(still_there))
+        }
+    }
+
+    fn end(&self, terminal: &Terminal, pty: &dyn Pty) -> bool {
+        let ended = pty.end();
+        if let Err(e) = &ended {
             let id = &terminal.id;
             self.log.error(&format!("Couldn't end terminal {id}: {e}"));
         }
+        ended.is_ok()
     }
 
     fn launched(&self, terminal: &Terminal) -> Launched {
@@ -314,14 +489,16 @@ impl Terminals {
     ) -> Result<TerminalView, TerminalError> {
         let terminal = self.find(id)?;
         let saved = self.db.call_blocking(|conn| {
-            let mut state = terminal.state();
+            let Ok(mut state) = terminal.state_if_there() else {
+                return Ok(Err(TerminalError::NotFound));
+            };
             let mut changed = state.record.clone();
             change(&mut changed);
             db::save(conn, &changed)?;
             state.record = changed;
-            Ok(())
+            Ok(Ok(()))
         });
-        saved.map_err(TerminalError::Internal)?;
+        saved.map_err(TerminalError::Internal)??;
         Ok(self.view(&terminal))
     }
 
@@ -329,7 +506,7 @@ impl Terminals {
         let terminal = self.find(id)?;
         let _turn = lock(&terminal.turn);
         {
-            let mut state = terminal.state();
+            let mut state = terminal.state_if_there()?;
             let run = state.run.as_mut().ok_or(TerminalError::HasEnded)?;
             if !run.owner.is(caller) {
                 run.owner = new_owner(caller);

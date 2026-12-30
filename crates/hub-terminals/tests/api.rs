@@ -194,7 +194,7 @@ fn only_browsers_use_terminals() {
         .iter()
         .map(|(method, path)| {
             let body = match *method {
-                "GET" => None,
+                "GET" | "DELETE" => None,
                 "PATCH" => Some(json!({ "name": "x" }).to_string()),
                 _ if *path == TERMINALS => Some(new(&work).to_string()),
                 _ => Some("{}".to_string()),
@@ -231,5 +231,7 @@ const PATHS: &[(&str, &str)] = &[
     ("GET", "/api/terminals/options"),
     ("POST", TERMINALS),
     ("PATCH", "/api/terminals/nope"),
+    ("DELETE", "/api/terminals/nope"),
+    ("POST", "/api/terminals/nope/start"),
     ("POST", "/api/terminals/nope/take-over"),
 ];
