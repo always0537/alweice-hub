@@ -1,3 +1,5 @@
+#![cfg(feature = "testing")]
+
 mod common;
 
 use std::io;
@@ -105,6 +107,16 @@ fn stopping_ends_every_terminal() {
         let ended = c.wait_for_end(id(&terminals[n]));
         assert_eq!(ended["endReason"], "hub-stopped");
     }
+
+    c.shell(1).set_programs(vec![Program {
+        pid: 7,
+        name: "node.exe".to_string(),
+    }]);
+    c.shell(1).exit();
+    let left = c.wait_for_end(id(&terminals[1]));
+    assert_eq!(left["endReason"], "hub-stopped");
+    let r = browser(&c, &c.cookie, "DELETE", &path_of(&left), None);
+    assert_eq!((r.status, r.code().as_str()), (409, "TERMINAL_BUSY"));
 
     let r = c.ask("POST", TERMINALS, new(&work));
     let message = "Couldn't start the shell: the Hub is stopping";

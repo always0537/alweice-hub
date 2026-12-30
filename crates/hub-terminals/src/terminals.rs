@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -224,6 +224,16 @@ impl Terminals {
         &self.log
     }
 
+    fn hold_off_stop(&self) -> Result<RwLockReadGuard<'_, bool>, TerminalError> {
+        let stopping = self.stopping.read().unwrap_or_else(PoisonError::into_inner);
+        if *stopping {
+            return Err(TerminalError::StartFailed(
+                "the Hub is stopping".to_string(),
+            ));
+        }
+        Ok(stopping)
+    }
+
     fn is_stopping(&self) -> bool {
         *self.stopping.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -295,6 +305,7 @@ impl Terminals {
         };
         let terminal = Terminal::new(record);
         let _turn = lock(&terminal.turn);
+        let _held_off = self.hold_off_stop()?;
         self.launch(&terminal, caller, db::insert)?;
         lock(&self.list).insert(terminal.id.clone(), terminal.clone());
         let launched = self.launched("terminal.added", &terminal);
@@ -322,6 +333,7 @@ impl Terminals {
             return Err(TerminalError::AlreadyRunning);
         }
         self.startable(&terminal.shell, &terminal.cwd)?;
+        let _held_off = self.hold_off_stop()?;
         self.launch(&terminal, caller, db::save_started)?;
         Ok(self.launched("terminal.updated", &terminal))
     }
@@ -333,12 +345,6 @@ impl Terminals {
         save: fn(&mut Connection, &Record) -> rusqlite::Result<()>,
     ) -> Result<(), TerminalError> {
         let id = &terminal.id;
-        let stopping = self.stopping.read().unwrap_or_else(PoisonError::into_inner);
-        if *stopping {
-            return Err(TerminalError::StartFailed(
-                "the Hub is stopping".to_string(),
-            ));
-        }
         let (pty, screen) = self.open(terminal).map_err(|e| {
             self.log
                 .error(&format!("Couldn't start terminal {id}: {e}"));
@@ -438,8 +444,9 @@ impl Terminals {
             self.log
                 .error(&format!("Lost sight of terminal {id}: {why}"));
         }
-        let is_all_ended = self.is_stopping() || self.end(terminal, &**pty);
-        if is_all_ended || matches!(sign, Sign::ShellExited) {
+        let is_stopping = self.is_stopping();
+        let is_all_ended = !is_stopping && self.end(terminal, &**pty);
+        if is_all_ended || is_stopping || matches!(sign, Sign::ShellExited) {
             let left = (!is_all_ended).then(|| pty.clone());
             let reason = if self.is_stopping() {
                 EndReason::HubStopped

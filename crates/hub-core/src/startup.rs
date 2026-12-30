@@ -188,9 +188,6 @@ impl Running {
         &self.web_dir
     }
 
-    /// Serves until `shutdown` completes or `POST /api/hub/stop` asks to stop, then removes
-    /// `core.json` and stops, ending the live sessions and the terminals at the same time. Returns
-    /// `shutdown`'s error when it could not wait for the signal.
     pub async fn run_until(self, shutdown: impl Future<Output = io::Result<()>>) -> io::Result<()> {
         let stop_requested = self.server.stop_requested();
         let result = tokio::select! {
@@ -209,8 +206,7 @@ impl Running {
         if read_core_file(&self.data_dir).is_some_and(|c| c.pid == std::process::id()) {
             let _ = fs::remove_file(self.data_dir.join(CORE_FILE));
         }
-        // The live sessions and the terminals end while the open requests finish, not after (K24):
-        // all are over within 4 seconds, under the 5 that systemd and Windows allow.
+        // systemd and Windows end the Hub 5 seconds after they ask it to stop.
         let sessions = self.server.sessions();
         let terminals = self.server.terminals();
         let (stopped, (), ()) = tokio::join!(

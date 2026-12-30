@@ -223,8 +223,6 @@ pub struct RunningServer {
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
     transfers: Weak<crate::transfers::TransfersInner>,
-    /// `Part::stop` of the transfers, of the machines, of the sessions, of the plugins, of the
-    /// services and of the terminals; the mutex only makes each `Sync`, as the tests share the server.
     stop_transfers: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_machines: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_sessions: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
@@ -371,10 +369,6 @@ impl RunningServer {
         }
     }
 
-    /// Stops accepting, closes the event sockets and the machines' forwards, ends the sign-ins and the
-    /// job of the plugins, lets open requests finish and the sockets close (up to a few seconds)
-    /// and returns. The live sessions and the terminals are not ended here: see
-    /// [`Sessions::shutdown`] and [`Terminals::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
         // First: an engine must write nothing once another core may run on the same data.
         let stop_transfers = self.stop_transfers.into_inner();
