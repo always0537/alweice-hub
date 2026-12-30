@@ -40,7 +40,8 @@ fn bitbucket_reads_from_json() {
         "scopes": [
             "offline_access", "read:me", "read:account", "read:bitbucket:agent-interface",
             "write:bitbucket:agent-interface"
-        ]
+        ],
+        "sites": { "tool": "listBitbucketWorkspaces", "show": "/data/values/*/slug" }
     }))
     .unwrap();
     assert_eq!(read, bitbucket());

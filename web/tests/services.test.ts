@@ -203,7 +203,7 @@ describe('the page', () => {
     await showTools(list(connected({ tools })))
     expect(card().text()).toContain('Connected')
     expect(byTest('service-account').text()).toBe('Signed in as me@example.com')
-    expect(byTest('service-sites').text()).toBe('Sites: example.atlassian.net, other.atlassian.net')
+    expect(byTest('service-sites').text()).toBe('Access to example.atlassian.net, other.atlassian.net')
     expect(cardButton().text()).toBe('Disconnect')
     expect(card().findAll('h5').map((h) => h.text())).toEqual(['Read', 'Write'])
     expect(toolNames('read')).toEqual(['Get an issue', 'search'])
