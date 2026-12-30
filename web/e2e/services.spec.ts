@@ -226,6 +226,7 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await project.getByRole('option', { name: 'All projects' }).click()
     await card.getByRole('button', { name: 'Disconnect' }).click()
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible()
+    await expect(card.getByTestId('service-sign-in-hint')).toBeVisible()
     await expectToFit(page)
 
     await page.setViewportSize(size)

@@ -65,9 +65,8 @@ fn the_services_part_is_wired() {
     assert_eq!(r.status, 204, "{}", r.body);
 }
 
-/// Nobody is signed in, so nothing is asked of it; what the agents get is in `mcp_cross.rs`.
 #[test]
-fn jira_is_offered() {
+fn the_services_are_offered() {
     let (c, cookie) = core();
     let services = || {
         let r = browser(&c, &cookie, "GET", "/api/services", None);
@@ -75,11 +74,14 @@ fn jira_is_offered() {
         r.json()["services"].take()
     };
     let before = services();
-    assert_eq!(before.as_array().unwrap().len(), 1, "{before}");
+    let offered = before.as_array().unwrap().iter();
+    let offered: Vec<_> = offered.map(|s| (&s["id"], &s["state"])).collect();
+    let off = json!("off");
     assert_eq!(
-        (&before[0]["id"], &before[0]["state"]),
-        (&json!("jira"), &json!("off"))
+        offered,
+        [(&json!("jira"), &off), (&json!("bitbucket"), &off)]
     );
+    assert!(before[0]["signInHint"].is_null() && before[1]["signInHint"].is_string());
     let r = browser(&c, &cookie, "POST", "/api/services/refresh", Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(services(), before);

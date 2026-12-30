@@ -15,6 +15,8 @@ pub struct Service {
     pub about: String,
     /// Its MCP endpoint.
     pub url: String,
+    pub tool_prefix: Option<String>,
+    pub sign_in_hint: Option<String>,
     /// What the Hub is called there; without one it registers itself.
     pub client_id: Option<String>,
     #[serde(default)]
@@ -23,6 +25,12 @@ pub struct Service {
     pub sites: Option<Lookup>,
     /// How to read whose sign-in it is.
     pub account: Option<Lookup>,
+}
+
+impl Service {
+    pub(crate) fn agent_prefix(&self) -> &str {
+        self.tool_prefix.as_deref().unwrap_or(&self.id)
+    }
 }
 
 /// Something to show of a sign-in. MCP has no way to ask who one is, so the data names a tool.
@@ -41,7 +49,7 @@ pub struct Lookup {
 }
 
 pub(crate) fn offered() -> Vec<Service> {
-    vec![jira()]
+    vec![jira(), bitbucket()]
 }
 
 /// The scopes for deleting and administering are left out: companies have those tools off.
@@ -51,6 +59,8 @@ pub(crate) fn jira() -> Service {
         name: "Jira".to_string(),
         about: "Read and change Jira issues".to_string(),
         url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
+        tool_prefix: None,
+        sign_in_hint: None,
         client_id: None,
         scopes: [
             "offline_access",
@@ -77,6 +87,33 @@ pub(crate) fn jira() -> Service {
             show: "/data/displayName".to_string(),
             keep: BTreeMap::new(),
         }),
+    }
+}
+
+pub(crate) fn bitbucket() -> Service {
+    Service {
+        id: "bitbucket".to_string(),
+        name: "Bitbucket".to_string(),
+        about: "Read, review and merge pull requests".to_string(),
+        url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
+        tool_prefix: Some("bb".to_string()),
+        sign_in_hint: Some(
+            "On the sign-in page, choose only your Bitbucket workspace. \
+             Atlassian refuses the sign-in when a Jira site is chosen too."
+                .to_string(),
+        ),
+        client_id: None,
+        scopes: [
+            "offline_access",
+            "read:me",
+            "read:account",
+            "read:bitbucket:agent-interface",
+            "write:bitbucket:agent-interface",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        sites: None,
+        account: None,
     }
 }
 

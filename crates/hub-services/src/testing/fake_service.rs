@@ -263,7 +263,11 @@ impl FakeService {
     /// Signs in to the service as the user would with this Hub cookie, and waits until the Hub has
     /// the list of tools and the account.
     pub fn sign_in(&self, core: &Client, cookie: &str) {
-        let path = format!("/api/services/{}/connect", self.service().id);
+        self.sign_in_to(&self.service().id, core, cookie);
+    }
+
+    pub fn sign_in_to(&self, id: &str, core: &Client, cookie: &str) {
+        let path = format!("/api/services/{id}/connect");
         let r = browser(core, cookie, "POST", &path, Some("{}"));
         assert_eq!(r.status, 200, "{}", r.body);
         let url = r.json()["url"].as_str().unwrap().to_string();
@@ -275,7 +279,7 @@ impl FakeService {
             assert_eq!(r.status, 200, "{}", r.body);
             let all = r.json();
             let mut services = all["services"].as_array().unwrap().iter();
-            let now = services.find(|s| s["id"] == self.service().id).unwrap();
+            let now = services.find(|s| s["id"] == id).unwrap();
             now["listedAt"].is_i64() && now["account"].is_string()
         });
     }

@@ -35,9 +35,8 @@ pub(crate) struct Tool<'a> {
     pub(crate) unusable: Option<Unusable>,
 }
 
-/// Whether the agents may know a tool of the service `id` as `name`.
-pub(crate) fn is_of(id: &str, name: &str) -> bool {
-    name.strip_prefix(id)
+pub(crate) fn has_prefix(prefix: &str, name: &str) -> bool {
+    name.strip_prefix(prefix)
         .is_some_and(|rest| rest.starts_with('_'))
 }
 
@@ -46,15 +45,15 @@ fn is_valid(name: &str) -> bool {
     AGENT_PREFIX.len() + name.len() <= NAME_CHARS && name.chars().all(allowed)
 }
 
-pub(crate) fn named<'a>(id: &str, list: &'a [Value]) -> Vec<Tool<'a>> {
+pub(crate) fn named<'a>(prefix: &str, list: &'a [Value]) -> Vec<Tool<'a>> {
     let mut tools: Vec<Tool> = list
         .iter()
         .filter_map(|described| {
             let own_name = described["name"].as_str()?;
-            let name = if is_of(id, own_name) {
+            let name = if has_prefix(prefix, own_name) {
                 own_name.to_string()
             } else {
-                format!("{id}_{own_name}")
+                format!("{prefix}_{own_name}")
             };
             Some(Tool {
                 described,
@@ -105,3 +104,6 @@ impl Tool<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -25,6 +25,7 @@ pub struct ServiceStatus {
     pub id: String,
     pub name: String,
     pub about: String,
+    pub sign_in_hint: Option<String>,
     pub state: ServiceState,
     pub problem: Option<String>,
     /// Whose sign-in it is; `None` until it was read, or when it could not be.
@@ -77,7 +78,7 @@ impl Services {
 impl Slot {
     pub(crate) fn view(&self) -> ServiceView {
         let known = lock(&self.known);
-        let tools = named(&self.service.id, known.list()).into_iter();
+        let tools = named(self.service.agent_prefix(), known.list()).into_iter();
         let tools = tools.map(|tool| ToolView {
             name: tool.own_name.to_string(),
             title: tool.title().map(str::to_string),
@@ -104,6 +105,7 @@ impl Slot {
             id: service.id.clone(),
             name: service.name.clone(),
             about: service.about.clone(),
+            sign_in_hint: service.sign_in_hint.clone(),
             state,
             problem: None,
             account: None,

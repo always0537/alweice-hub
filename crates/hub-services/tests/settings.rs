@@ -197,6 +197,98 @@ fn the_names_agents_see() {
 }
 
 #[test]
+fn a_short_prefix() {
+    let fake = FakeService::start();
+    let x = Service {
+        id: "x".to_string(),
+        name: "X".to_string(),
+        tool_prefix: Some("y".to_string()),
+        ..fake.service()
+    };
+    let (core, cookie) = start(with(&[x]));
+    fake.set_tools(["a", "y_b", "x_c", "a.b"].map(tool).to_vec());
+    fake.sign_in_to("x", &core, &cookie);
+    assert_eq!(given_names(&core), ["y_a", "y_b", "y_x_c"]);
+    let logged = "service x: the agents do not get the tool \"a.b\"";
+    assert!(core_log(&core).contains(logged));
+
+    for name in ["y_a", "y_b", "y_x_c"] {
+        assert_eq!(use_tool(&core, name, None), done());
+    }
+    let called: Vec<_> = fake.calls().into_iter().map(|call| call.tool).collect();
+    assert_eq!(called, ["a", "y_b", "x_c"]);
+    for name in ["x_a", "x_c"] {
+        let unknown = told(&format!("Unknown tool: {name}"));
+        assert_eq!(use_tool(&core, name, None), unknown);
+    }
+
+    let r = put(&core, &cookie, "x", &json!({ "set": { "y_a": "off" } }));
+    assert_error(&r, 400, "BAD_REQUEST", "X has no tool \"y_a\".");
+    let r = put(&core, &cookie, "x", &json!({ "set": { "a": "off" } }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(rows(&core), [("a".to_string(), "off".to_string())]);
+    assert_eq!(use_tool(&core, "y_a", None), told(TURNED_OFF));
+    assert_eq!(given_names(&core), ["y_b", "y_x_c"]);
+    assert_eq!(fake.calls().len(), 3);
+}
+
+#[test]
+fn two_services_do_not_touch_each_other() {
+    let (jira, wiki) = (FakeService::start(), FakeService::start());
+    let wiki_service = Service {
+        id: "wiki".to_string(),
+        name: "Wiki".to_string(),
+        ..wiki.service()
+    };
+    let (core, cookie) = start(with(&[jira.service(), wiki_service]));
+    for fake in [&jira, &wiki] {
+        fake.set_tools(["off", "ask", "allow"].map(tool).to_vec());
+    }
+    let shown = |n: usize| services(&core, &cookie)["services"][n].clone();
+    let jira_off = shown(0);
+    wiki.sign_in_to("wiki", &core, &cookie);
+    assert_eq!(shown(0), jira_off);
+    let r = put(
+        &core,
+        &cookie,
+        "wiki",
+        &json!({ "set": { "off": "off", "ask": "ask" } }),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    use_tool(&core, "wiki_ask", Some(Approved::Session));
+
+    let wiki_before = shown(1);
+    let wiki_is_as_before = |after: &str| {
+        assert_eq!(shown(1), wiki_before, "{after}");
+        let names = given_names(&core).into_iter();
+        let names: Vec<_> = names.filter(|name| name.starts_with("wiki_")).collect();
+        assert_eq!(names, ["wiki_ask", "wiki_allow"], "{after}");
+        assert_eq!(use_tool(&core, "wiki_off", None), told(TURNED_OFF));
+        for name in ["wiki_ask", "wiki_allow"] {
+            let calls = wiki.calls().len();
+            assert_eq!(use_tool(&core, name, None), done(), "{after}: {name}");
+            assert_eq!(wiki.calls().len(), calls + 1, "{after}: {name}");
+        }
+    };
+
+    jira.sign_in(&core, &cookie);
+    wiki_is_as_before("signing in");
+    change(&core, &cookie, json!({ "allow": "off", "ask": "ask" }));
+    wiki_is_as_before("changing tools");
+    let off = json!({ "machine": "local", "agent": "a1", "on": false }).to_string();
+    let path = format!("{SERVICES}/jira/switches");
+    let r = browser(&core, &cookie, "PUT", &path, Some(&off));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(given_names(&core).iter().all(|n| n.starts_with("wiki_")));
+    wiki_is_as_before("turning it off for an agent");
+    end_sign_in(&core, &jira);
+    wiki_is_as_before("the end of the sign-in");
+    assert_eq!(disconnect(&core, &cookie).status, 204);
+    wiki_is_as_before("signing out");
+    assert!(jira.calls().is_empty());
+}
+
+#[test]
 fn each_call_is_decided() {
     let (core, _, fake) = with_each_setting();
     assert_eq!(use_tool(&core, "jira_off", None), told(TURNED_OFF));
@@ -441,6 +533,7 @@ fn the_whole_answer() {
         "id": "jira",
         "name": "Jira",
         "about": "Read and change Jira issues",
+        "signInHint": null,
         "state": "off",
         "problem": null,
         "account": null,
@@ -453,7 +546,22 @@ fn the_whole_answer() {
     let all = |service: &Value| json!({ "services": [service] });
     // What the Hub offers.
     let (core, cookie) = start(Hooks::default());
-    assert_eq!(services(&core, &cookie), all(&expected));
+    let bitbucket = json!({
+        "id": "bitbucket",
+        "name": "Bitbucket",
+        "about": "Read, review and merge pull requests",
+        "signInHint": "On the sign-in page, choose only your Bitbucket workspace. Atlassian refuses the sign-in when a Jira site is chosen too.",
+        "state": "off",
+        "problem": null,
+        "account": null,
+        "sites": [],
+        "listedAt": null,
+        "listProblem": null,
+        "tools": [],
+        "switches": {},
+    });
+    let offered = json!({ "services": [&expected, bitbucket] });
+    assert_eq!(services(&core, &cookie), offered);
 
     let (core, cookie, fake) = start_with_jira();
     assert_eq!(services(&core, &cookie), all(&expected));

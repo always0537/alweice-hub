@@ -137,6 +137,7 @@ fn fake_machine(root: &Path, services_port: u16) -> std::io::Result<FakeMachine>
         "id": "fake",
         "name": "Fake",
         "about": "A service of the tests",
+        "signInHint": "On the sign-in page, choose only the workspace of the tests. The service refuses the sign-in when a_site_with_a_name_so_long_that_it_does_not_fit_on_a_phone_in_one_line is chosen too.",
         "url": format!("http://127.0.0.1:{services_port}/mcp"),
     }]);
     std::fs::write(&services, fake.to_string())?;
