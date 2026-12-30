@@ -13,6 +13,7 @@ testing = ["test-hooks", "hub-base/testing"]
 
 [dependencies]
 hub-base.workspace = true
+hub-mask.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true

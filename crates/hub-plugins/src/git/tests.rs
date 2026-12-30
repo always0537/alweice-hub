@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use hub_folders::probe::{has_ssh_command, has_ssh_variable};
 use hub_folders::testing::{git, init, sh};
 use hub_platform::testing::{
     CliScript, Recording, read_recording, write_failing_cli, write_recording_cli,

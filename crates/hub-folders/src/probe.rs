@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hub_mask::mask;
 use hub_platform::Finished;
 
 use super::{FolderKind, RepoView};
 
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 const KEEP_BYTES: usize = 64 * 1024;
 
@@ -73,6 +76,36 @@ pub fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Com
     cmd.arg("-C").arg(cwd).args(args);
     plain_env(&mut cmd);
     cmd
+}
+
+pub fn ask_nothing(cmd: &mut tokio::process::Command, ssh_is_set: bool) {
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        // Empty, not removed: without them git asks the program in `core.askPass`.
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+    if !ssh_is_set {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+}
+
+pub async fn ssh_is_set(git: &Path, cwd: &Path) -> Result<bool, String> {
+    Ok(has_ssh_variable(|name| std::env::var_os(name).is_some())
+        || has_ssh_command(git, cwd).await?)
+}
+
+/// With `GIT_SSH` set too: git would take the Hub's `GIT_SSH_COMMAND` over it.
+pub fn has_ssh_variable(is_set: impl Fn(&str) -> bool) -> bool {
+    ["GIT_SSH_COMMAND", "GIT_SSH"].into_iter().any(is_set)
+}
+
+pub async fn has_ssh_command(git: &Path, cwd: &Path) -> Result<bool, String> {
+    let cmd = git_command(git, cwd, &["config", "--get", "core.sshCommand"]);
+    let found = hub_platform::run_once(cmd, SSH_COMMAND_TIMEOUT, KEEP_BYTES).await;
+    let found = found.map_err(|e| mask(&format!("Couldn't run git: {e}")))?;
+    // git exits with 1 when there is none.
+    Ok(found.code == Some(0))
 }
 
 async fn run(git: &Path, cwd: &Path, args: &[&str]) -> Result<Finished, String> {

@@ -1262,6 +1262,7 @@ name = "hub-folders"
 version = "0.21.0"
 dependencies = [
  "hub-base",
+ "hub-mask",
  "hub-platform",
  "rusqlite",
  "serde",

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hub_agent_base::quota::mask;
 use hub_base::ids::new_hex_id;
-use hub_folders::probe::plain_env;
+use hub_folders::probe::{ask_nothing, plain_env, ssh_is_set};
 use hub_platform::{Finished, run_once};
 use tokio::process::Command;
 
@@ -104,24 +104,6 @@ fn commit_of(listed: &str, names: &[String]) -> Option<String> {
     is_id.then(|| commit.to_string())
 }
 
-async fn ssh_is_set(git: &Path, work: &Path) -> Result<bool, String> {
-    Ok(has_ssh_variable(|name| std::env::var_os(name).is_some())
-        || has_ssh_command(git, work).await?)
-}
-
-/// With `GIT_SSH` set too: git would take the Hub's `GIT_SSH_COMMAND` over it.
-fn has_ssh_variable(is_set: impl Fn(&str) -> bool) -> bool {
-    ["GIT_SSH_COMMAND", "GIT_SSH"].into_iter().any(is_set)
-}
-
-async fn has_ssh_command(git: &Path, cwd: &Path) -> Result<bool, String> {
-    let mut cmd = plain(git, cwd);
-    cmd.args(["config", "--get", "core.sshCommand"]);
-    let found = run_once(cmd, LIMIT, KEEP).await.map_err(not_started)?;
-    // git exits with 1 when there is none.
-    Ok(found.code == Some(0))
-}
-
 struct NoHooks(PathBuf);
 
 impl NoHooks {
@@ -194,17 +176,8 @@ fn limited(git: &Path, hooks: &Path, ssh_is_set: bool, cwd: &Path, args: &[&str]
     if ALLOW_FILE {
         cmd.args(["-c", "protocol.file.allow=always"]);
     }
-    cmd.args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        // Empty, not removed: without them git asks the program in `core.askPass`.
-        .env("GIT_ASKPASS", "")
-        .env("SSH_ASKPASS", "")
-        .env("SSH_ASKPASS_REQUIRE", "never")
-        .env("GIT_LFS_SKIP_SMUDGE", "1");
-    if !ssh_is_set {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
+    cmd.args(args).env("GIT_LFS_SKIP_SMUDGE", "1");
+    ask_nothing(&mut cmd, ssh_is_set);
     cmd
 }
 
