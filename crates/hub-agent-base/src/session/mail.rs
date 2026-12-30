@@ -186,14 +186,12 @@ pub struct Mail {
     pub text: String,
 }
 
-/// The JSON of a report's line.
 #[derive(Serialize)]
 struct ReportLine<'a> {
     from: &'a MailFrom,
     report: &'a Report,
 }
 
-/// [`ReportLine`], read.
 #[derive(Deserialize)]
 struct ReadReportLine {
     from: MailFrom,

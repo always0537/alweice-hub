@@ -73,7 +73,6 @@ fn role_of(id: &str) -> Option<OptionRole> {
     }
 }
 
-/// The option of the decision `id`.
 fn option(id: &str, label: impl Into<String>) -> RequestOption {
     RequestOption {
         id: id.to_string(),

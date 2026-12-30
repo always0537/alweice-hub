@@ -231,7 +231,6 @@ fn picture_arguments(call: &Call) -> Option<&Value> {
         .map(|(_, arguments)| arguments)
 }
 
-/// The name of the tool for teams a call is of.
 fn team_tool(call: &Call) -> Option<&str> {
     hub_call(call)
         .map(|(tool, _)| tool)
