@@ -431,6 +431,31 @@ fn kept_ones_go_with_the_next() {
         );
         assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
     }
+    keep(&c, &id, "waits", &letter);
+    let before = calls_named(&c, "prompt").len();
+    tell(&c, &id, "/my-skill args");
+    let events = until(&mut socket, |e| e["type"] == "session.user_message");
+    assert_eq!(events.last().unwrap()["data"].get("notes"), None);
+    assert!(
+        events
+            .iter()
+            .all(|e| e["data"]["id"] != "waits" || e["data"]["state"] == "kept")
+    );
+    assert_eq!(stored_mail(&c, &id), ["waits"]);
+    assert_eq!(send_mail(&c, &id, "waits", &letter), kept("waits", "later"));
+    tell(&c, &id, "Go on");
+    told_until(&mut socket, &over("waits", "done"));
+    let given_since = calls_named(&c, "prompt").split_off(before);
+    assert_eq!(given_since.len(), 2);
+    assert_eq!(given_since[0]["text"], "/my-skill args");
+    let with_letter = given_since[1]["text"].as_str().unwrap();
+    assert!(with_letter.contains("A question"), "{with_letter}");
+    assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
+
+    keep(&c, &id, "goes", &letter);
+    send_mail(&c, &id, "slash", &plain_mail("01W3", "/not-a-skill"));
+    told_until(&mut socket, &over("goes", "done"));
+
     tell(&c, &id, "Nothing kept");
     let events = until(&mut socket, |e| e["data"]["text"] == "Nothing kept");
     assert_eq!(events.last().unwrap()["data"].get("notes"), None);

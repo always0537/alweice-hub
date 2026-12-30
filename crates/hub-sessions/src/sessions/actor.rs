@@ -202,6 +202,10 @@ impl Message {
         matches!(&self.sender, Sender::Session(mail) if mail.hub.is_some())
     }
 
+    fn is_command_of_user(&self) -> bool {
+        matches!(self.sender, Sender::User) && self.given.text.starts_with('/')
+    }
+
     fn said_by_user(&self) -> Option<String> {
         match self.sender {
             Sender::User if self.text.is_empty() => Some(PICTURE_TITLE.to_string()),
@@ -1638,6 +1642,12 @@ impl Actor {
     }
 
     async fn hand_over(&mut self, message: Message) -> Result<String, SessionError> {
+        let kept = if message.is_command_of_user() {
+            Vec::new()
+        } else {
+            self.sessions.take_kept_mail(&self.id).await
+        };
+        let (note_ids, notes): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
         let Message {
             text,
             pictures,
@@ -1649,12 +1659,6 @@ impl Actor {
             Sender::User | Sender::Hub => None,
             Sender::Session(mail) => Some(*mail),
         };
-        let (note_ids, notes): (Vec<_>, Vec<_>) = self
-            .sessions
-            .take_kept_mail(&self.id)
-            .await
-            .into_iter()
-            .unzip();
         prompt.text = with_notes(&notes, &prompt.text);
         let taken = note_ids.clone();
         self.prompts += 1;
