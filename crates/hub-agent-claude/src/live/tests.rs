@@ -390,6 +390,27 @@ async fn live_start_env() {
     drop(live);
 }
 
+/// What the agent gets of the Hub's MCP server is not for its environment, which every program it
+/// runs can read.
+#[tokio::test]
+async fn live_start_env_has_no_agent_mcp() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let live = fake.start(None).await.unwrap();
+    let without = read_recording(&cli).unwrap().env;
+    drop(live);
+    let mcp = agent_mcp(&fake.work.join("hub data"));
+    let live = fake
+        .start_with(None, None, Some(mcp.clone()))
+        .await
+        .unwrap();
+    let with = read_recording(&cli).unwrap().env;
+    drop(live);
+    assert_eq!(with, without);
+    let of_mcp = |value: &&String| value.contains(&mcp.key) || value.contains(&mcp.mcp_url);
+    assert_eq!(with.values().find(of_mcp), None);
+}
+
 #[test]
 fn child_env_follows_the_sdk() {
     let os = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {

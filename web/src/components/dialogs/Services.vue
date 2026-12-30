@@ -4,13 +4,13 @@
 // as Plugins is: a service is turned on and off for the agents of the machine picked here
 // (`ui.machine`), for all projects or for one. The sign-ins and the tools are this Hub's whichever that
 // is, so a machine that cannot be asked only has no switches.
-import { computed, onMounted, reactive, useId, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, useId, useTemplateRef } from 'vue'
 import { useKeptFocus } from '../../keptFocus'
 import { machineOf } from '../../machines'
-import { machineNameOf } from '../../pluginView'
+import { insteadOfPlugins, machineNameOf } from '../../pluginView'
 import { pluginsSupport } from '../../plugins'
 import { useServiceAgents } from '../../serviceAgents'
-import { refreshServices, servicesState } from '../../services'
+import { followServices, refreshServices, servicesState } from '../../services'
 import { useSlow } from '../../slow'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
@@ -21,6 +21,7 @@ import ProjectPicker from './ProjectPicker.vue'
 import ProjectServiceRow from './ProjectServiceRow.vue'
 import ServiceRow from './ServiceRow.vue'
 
+onBeforeUnmount(followServices())
 onMounted(refreshServices)
 
 const rootEl = useTemplateRef<HTMLElement>('root')
@@ -38,6 +39,8 @@ const notice = computed(() => {
   // The machines are not read yet.
   if (ui.machine !== 'local' && machineOf(ui.machine) === null) return texts.loading
   if (support.value === 'ok') return isSlow.value ? texts.loading : null
+  // Either Hub may be the older one.
+  if (support.value === 'incompatible') return insteadOfPlugins(ui.machine, support.value)
   const say = support.value === 'offline' ? texts.servicesOffline : texts.servicesOutdated
   return say(machineNameOf(ui.machine))
 })

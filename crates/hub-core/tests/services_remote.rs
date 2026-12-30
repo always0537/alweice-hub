@@ -10,7 +10,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::live::{create_body, wait_until, work_text};
+use common::live::{create_body, log_path, wait_until, work_text};
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::messages::{Hub, code, hub, hub_with, id};
 use common::quota::until;
@@ -19,9 +19,9 @@ use common::services::{
     Call, asked, give, hub_with_jira, other_claude, questions, repo, service_tools, set, switch,
     tool_list,
 };
-use common::{JSON, Resp, Socket, TestCore, origin, sha256, try_connect};
+use common::{JSON, Resp, Socket, TestCore, files_under, origin, sha256, try_connect};
 use hub_core::machines::Reason;
-use hub_services::testing::{FakeService, Reply, Step};
+use hub_services::testing::{FakeService, Reply, Step, state_of};
 use serde_json::{Value, json};
 
 const SERVICES: &str = "x-alweice-services";
@@ -341,7 +341,7 @@ fn a_list_not_taken_does_not_keep_a_session_from_starting() {
         let mut asked = asked_for(&fake, 0);
         asked.retain(|(request, _)| !request.starts_with("PUT"));
         assert_eq!(asked, without_a_list());
-        let line = "starts without the tools of the services";
+        let line = "Machine box-b did not take the list of the services' tools";
         assert_eq!(log(&a.c).matches(line).count(), STARTS.len());
     }
 }
@@ -772,4 +772,125 @@ fn taken_over_the_permission_is_gone() {
     not_yet(write());
     asked(&w.b, &x, 1);
     assert!(jira.calls().is_empty() && w.jira.calls().is_empty());
+}
+
+// ---- the sign-in ----
+
+/// A browser of `hub` that follows its machines too.
+fn page(hub: &Hub) -> Socket {
+    let origin = origin(&hub.c);
+    let headers = [("Cookie", hub.cookie.as_str()), ("Origin", origin.as_str())];
+    try_connect(&hub.c, "since=0&m=", &headers).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// Whether one of the files under `dir` has `text` in it.
+fn is_in(dir: &std::path::Path, text: &str) -> bool {
+    let has = |file: std::path::PathBuf| {
+        let bytes = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    };
+    files_under(dir).into_iter().any(has)
+}
+
+/// The tokens, the codes and the verifiers stay in A's database: nothing A or B answers, says or
+/// logs has one, nor does what the agents are given, and nor does any file of B's.
+#[test]
+fn no_secret_leaves_this_hub() {
+    let mut w = world();
+    let mut sockets = [page(&w.a), page(&w.b), relay(&w.b)];
+    w.wait_relays(2);
+    let mut said = String::new();
+    let mut ask = |hub: &Hub, method: &str, path: &str, body: Option<&str>| {
+        let r = browser(&hub.c, &hub.cookie, method, path, body);
+        assert!(r.status < 300, "{method} {path}: {}", r.body);
+        said += &format!("{:?}{}", r.headers, r.body);
+        r
+    };
+
+    // Once more, to see what is answered.
+    ask(&w.a, "DELETE", "/api/services/jira/sign-in", None);
+    let r = ask(&w.a, "POST", "/api/services/jira/connect", Some("{}"));
+    let url = r.json()["url"].as_str().unwrap().to_string();
+    let back = json!({"state": state_of(&url), "code": w.jira.authorize(&url)}).to_string();
+    ask(&w.a, "POST", "/api/services/callback", Some(&back));
+    wait_until("the tools", || {
+        let r = browser(&w.a.c, &w.a.cookie, "GET", "/api/services", None);
+        r.json()["services"][0]["listedAt"].is_i64()
+    });
+
+    set(&w.a, "write", "ask");
+    let (own, x) = (w.a.start("long"), w.start("long"));
+    let read = |hub: &Hub, session: &Value| hub.tool(session, "jira_read", json!({}));
+    assert_eq!(read(&w.a, &own), done());
+    assert_eq!(read(&w.b, &x), done());
+    let call = Call::start(&w.b, &x, "jira_write");
+    w.answer(&x, &asked(&w.b, &x, 1), "allow_session");
+    assert_eq!(call.outcome(), done());
+    let first = w.jira.newest_refresh_token();
+    w.jira.expire();
+    assert_eq!(read(&w.b, &x), done());
+    let renewed = w.jira.newest_refresh_token();
+    assert_ne!(renewed, first);
+    // The search finds one where it is.
+    let has = |file: &str| {
+        let file = fs::read(w.a.c.data_dir().join(file)).unwrap_or_default();
+        file.windows(renewed.len())
+            .any(|part| part == renewed.as_bytes())
+    };
+    assert!(has("hub.db") || has("hub.db-wal"));
+
+    for hub in [&w.a, &w.b] {
+        for path in [
+            "services", "hub", "sessions", "agents", "machines", "launches",
+        ] {
+            ask(hub, "GET", &format!("/api/{path}"), None);
+        }
+    }
+    ask(
+        &w.a,
+        "GET",
+        &format!("/api/sessions/{}/items", id(&own)),
+        None,
+    );
+    let there = format!("sessions/{}/items", id(&x));
+    ask(&w.a, "GET", &format!("/api/machines/b/api/{there}"), None);
+    ask(&w.b, "GET", &format!("/api/{there}"), None);
+    ask(&w.a, "DELETE", "/api/services/jira/sign-in", None);
+    assert_eq!(read(&w.b, &x), err(NOT_CONNECTED));
+    let revoked = || {
+        w.jira
+            .seen(Step::Revoke)
+            .iter()
+            .any(|seen| seen.body["token"] == *renewed)
+    };
+    wait_until("the revocation", revoked);
+
+    // After everything else on the sockets of both.
+    for hub in [&w.a, &w.b] {
+        hub.c.sessions().publish("mark", None, json!({}));
+    }
+    for socket in &mut sockets {
+        let events = until(socket, |e| e["type"] == "mark" && e["machine"] == "local");
+        said += &json!(events).to_string();
+    }
+    for name in ["hub.request", "session.request_closed"] {
+        assert!(said.contains(name), "no {name}");
+    }
+    for hub in [&w.a, &w.b] {
+        said += &log(&hub.c);
+        said += &fs::read_to_string(log_path(&hub.c)).unwrap();
+    }
+    // No file is held any more, and what was only in the database's log is in the database.
+    w.b.c.stop();
+    let secrets = w.jira.secrets();
+    // Two sign-ins and a renewal: a code, a verifier and two tokens each, but for the renewal.
+    assert!(secrets.len() >= 10, "{}", secrets.len());
+    let theirs = w.b.c.dir.path();
+    assert!(is_in(theirs, id(&x)));
+    for secret in secrets {
+        assert!(!said.contains(&secret), "{secret} was said");
+        assert!(!is_in(theirs, &secret), "{secret} is in a file of B's");
+    }
 }

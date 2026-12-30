@@ -313,8 +313,8 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
     reply = { status: 204 }
   }
-  // Settings reads the services as it opens, and its Services page has the core ask them for their
-  // tools (PRD-72): none, unless a test says.
+  // The Services page of Settings reads them, and has the core ask them for their tools (PRD-72):
+  // none, unless a test says.
   if (reply === undefined && method === 'GET' && path === '/api/services') {
     reply = { status: 200, body: { services: [] } }
   }

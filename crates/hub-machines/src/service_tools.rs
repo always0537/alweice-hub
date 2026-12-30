@@ -131,7 +131,8 @@ impl ServiceTools {
             Ok(()) => HeaderValue::from_str(&number).ok(),
             Err(why) => {
                 self.log.error(&format!(
-                    "A session on machine {} starts without the tools of the services: {why}",
+                    "Machine {} did not take the list of the services' tools; a session that \
+                     starts there now has none of them: {why}",
                     view.name
                 ));
                 None

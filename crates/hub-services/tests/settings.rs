@@ -437,10 +437,6 @@ fn requests(fake: &FakeService) -> usize {
 
 #[test]
 fn the_whole_answer() {
-    let (core, cookie) = start(Hooks::default());
-    assert_eq!(services(&core, &cookie), json!({ "services": [] }));
-
-    let (core, cookie, fake) = start_with_jira();
     let mut expected = json!({
         "id": "jira",
         "name": "Jira",
@@ -455,6 +451,11 @@ fn the_whole_answer() {
         "switches": {},
     });
     let all = |service: &Value| json!({ "services": [service] });
+    // What the Hub offers.
+    let (core, cookie) = start(Hooks::default());
+    assert_eq!(services(&core, &cookie), all(&expected));
+
+    let (core, cookie, fake) = start_with_jira();
     assert_eq!(services(&core, &cookie), all(&expected));
     assert_eq!(requests(&fake), 0);
 
