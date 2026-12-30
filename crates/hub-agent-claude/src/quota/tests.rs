@@ -1,6 +1,3 @@
-//! Reading Claude's quota against a local HTTP server: never the real endpoint, never the
-//! user's own credentials.
-
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -16,9 +13,7 @@ use serde_json::{Value, json};
 
 use super::{CLAUDE_QUOTA, USAGE_URL, credentials, read_with, retry_after_seconds};
 
-/// A token no real account has; long enough that `mask` would hide it.
 const TOKEN: &str = "test-token-not-real-0123456789abcdef";
-/// 2026-12-11T05:00:00Z in milliseconds, the "now" of these tests.
 const NOW_MS: i64 = 1_796_965_200_000;
 const SHORT: Duration = Duration::from_secs(5);
 
@@ -36,7 +31,6 @@ fn w(id: &str, label: &str, used_bp: u64, resets_at: Option<i64>) -> QuotaWindow
     }
 }
 
-/// The recorded answer's extra usage.
 const EXTRA: Option<ExtraUsage> = Some(ExtraUsage {
     available: true,
     spending_until: None,
@@ -58,7 +52,6 @@ fn unavailable(message: &str) -> QuotaError {
     QuotaError::unavailable(message)
 }
 
-/// What one request to [`Server`] was.
 #[derive(Debug, Clone)]
 struct Request {
     line: String,
@@ -74,13 +67,11 @@ impl Request {
     }
 }
 
-/// What [`Server`] answers every request with.
 #[derive(Clone)]
 struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: String,
-    /// How long to wait before answering.
     delay: Duration,
 }
 
@@ -100,8 +91,6 @@ impl Reply {
     }
 }
 
-/// A local HTTP server on a free port that answers every request with one [`Reply`] and
-/// records what it was asked. Its thread ends with the test process.
 struct Server {
     url: String,
     connections: Arc<AtomicUsize>,
@@ -171,7 +160,6 @@ fn answer(mut stream: TcpStream, reply: &Reply, requests: &Mutex<Vec<Request>>) 
     let _ = stream.flush();
 }
 
-/// An account folder whose `.credentials.json` is `content`.
 fn account(content: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let account = dir.path().join(".claude-test");
@@ -188,7 +176,6 @@ fn credentials_json(expires_at: Option<i64>) -> String {
     json!({"claudeAiOauth": oauth}).to_string()
 }
 
-/// The bytes and modification time of a file, to check it was not written.
 fn snapshot(path: &Path) -> (Vec<u8>, SystemTime) {
     (
         std::fs::read(path).unwrap(),
@@ -196,7 +183,6 @@ fn snapshot(path: &Path) -> (Vec<u8>, SystemTime) {
     )
 }
 
-/// `read_with` against `server` with a valid token, checking the credentials stay untouched.
 fn read_from(server: &Server) -> Result<Quota, QuotaError> {
     let (_dir, account) = account(&credentials_json(Some(NOW_MS + 3_600_000)));
     let file = account.join(".credentials.json");
@@ -210,7 +196,6 @@ fn read_body(status: u16, body: &str) -> Result<Quota, QuotaError> {
     read_from(&Server::start(Reply::new(status, body)))
 }
 
-/// The recorded fixture with `change` applied to it.
 fn fixture_with(change: impl FnOnce(&mut Value)) -> String {
     let mut value: Value = serde_json::from_str(&fixture()).unwrap();
     change(&mut value);
@@ -254,21 +239,18 @@ fn usage_response_variants() {
     let five = w("5h", "5h", 2010, Some(1796979600));
     let seven = w("7d", "7d", 8680, Some(1797109200));
 
-    // No 5h window.
     let body = fixture_with(|v| v["five_hour"] = Value::Null);
     assert_eq!(
         read_body(200, &body),
         Ok(main_group(vec![seven.clone(), fable.clone()]))
     );
 
-    // Only the model's window.
     let body = fixture_with(|v| {
         v["five_hour"] = Value::Null;
         v["seven_day"] = Value::Null;
     });
     assert_eq!(read_body(200, &body), Ok(main_group(vec![fable.clone()])));
 
-    // No window at all.
     let body = fixture_with(|v| {
         v["five_hour"] = Value::Null;
         v["seven_day"] = Value::Null;
@@ -282,7 +264,6 @@ fn usage_response_variants() {
         })
     );
 
-    // Extra usage: off, used up, or not told.
     for (change, available) in [
         (json!({"is_enabled": false}), Some(false)),
         (json!({"spend_limit_reached": true}), Some(false)),
@@ -297,7 +278,6 @@ fn usage_response_variants() {
         assert_eq!(extra.map(|e| e.available), available, "{change}");
     }
 
-    // No precise share: the rounded one.
     let body = fixture_with(|v| {
         v["five_hour"]
             .as_object_mut()
@@ -313,7 +293,6 @@ fn usage_response_variants() {
         ]))
     );
 
-    // No limits, or null.
     for limits in [None, Some(Value::Null)] {
         let body = fixture_with(|v| match limits {
             None => {
@@ -327,7 +306,6 @@ fn usage_response_variants() {
         );
     }
 
-    // Two models, in the array's order; others skipped.
     let body = fixture_with(|v| {
         let scoped = |name: Value, percent: f64| {
             json!({"kind": "weekly_scoped", "percent": 1, "percent_precise": percent,
@@ -352,7 +330,6 @@ fn usage_response_variants() {
         ]))
     );
 
-    // No reset time; fields it does not know.
     let body = fixture_with(|v| {
         v["five_hour"]["resets_at"] = Value::Null;
         v["seven_day"].as_object_mut().unwrap().remove("resets_at");
@@ -424,7 +401,6 @@ fn usage_status_codes() {
 
 #[test]
 fn usage_network_errors() {
-    // A port nobody listens on.
     let port = {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
@@ -441,7 +417,6 @@ fn usage_network_errors() {
         other => panic!("{other:?}"),
     }
 
-    // A server that does not answer within the whole time allowed.
     let mut reply = Reply::new(200, &fixture());
     reply.delay = Duration::from_secs(2);
     let server = Server::start(reply);
@@ -473,14 +448,12 @@ fn credentials_rules() {
     let server = Server::start(Reply::new(200, &fixture()));
     let unreadable = Err(unavailable("credentials unreadable"));
 
-    // No file.
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
         read_with(dir.path(), NOW_MS, &server.url, SHORT, SHORT),
         Err(QuotaError::Stale)
     );
 
-    // Broken files: unavailable, nothing asked.
     for content in [
         "".to_string(),
         "{\"claudeAiOauth\": {".to_string(),
@@ -501,7 +474,6 @@ fn credentials_rules() {
         assert_eq!(snapshot(&file), before);
     }
 
-    // Expired: stale, nothing asked.
     let (_dir, expired) = account(&credentials_json(Some(NOW_MS - 1)));
     let file = expired.join(".credentials.json");
     let before = snapshot(&file);
@@ -512,7 +484,6 @@ fn credentials_rules() {
     assert_eq!(snapshot(&file), before);
     assert_eq!(server.connections(), 0, "a request was made");
 
-    // Not expired, or no expiry: asked.
     let (_dir, fresh) = account(&credentials_json(Some(NOW_MS + 1)));
     assert!(read_with(&fresh, NOW_MS, &server.url, SHORT, SHORT).is_ok());
     assert_eq!(server.connections(), 1);
@@ -520,7 +491,6 @@ fn credentials_rules() {
     assert!(read_with(&no_expiry, NOW_MS, &server.url, SHORT, SHORT).is_ok());
     assert_eq!(server.connections(), 2);
 
-    // A fractional expiry counts as a number.
     let (_dir, fractional) = account(
         &json!({"claudeAiOauth": {"accessToken": TOKEN, "expiresAt": (NOW_MS - 10) as f64 + 0.5}})
             .to_string(),

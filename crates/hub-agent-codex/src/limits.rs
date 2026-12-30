@@ -1,16 +1,9 @@
-//! Codex's rate limits as Hub's quota windows.
-
 use hub_agent_base::quota::{ExtraUsage, QuotaWindow};
 use serde_json::Value;
 
-/// The windows Hub shows, by their length in minutes, in the order they are returned.
 const WINDOWS: [(u64, &str); 2] = [(300, "5h"), (10080, "7d")];
 
-/// The windows in the `result` of `account/rateLimits/read` or the `params` of
-/// `account/rateLimits/updated` (the same shape). Only `rateLimits` is read: the `codex` limit,
-/// the one the other per-limit entries repeat. A window is matched by its length, not by being
-/// `primary` or `secondary`, which is not relied on to say its length; a window of another
-/// length is left out, and of two with the same length the first (`primary`) is kept.
+/// `rateLimits` is the `codex` limit, the one the other per-limit entries repeat.
 pub(super) fn windows(value: &Value) -> Vec<QuotaWindow> {
     let limits = value.get("rateLimits");
     let reported: Vec<&Value> = ["primary", "secondary"]
@@ -28,8 +21,6 @@ pub(super) fn windows(value: &Value) -> Vec<QuotaWindow> {
         .collect()
 }
 
-/// Whether the account has credits to go on with once a window is full (PRD-58), from the same
-/// value as [`windows`]; `None` when it does not say. Codex does not say when it uses them.
 pub(super) fn extra(value: &Value) -> Option<ExtraUsage> {
     let credits = value.get("rateLimits")?.get("credits")?.as_object()?;
     let flag = |name: &str| credits.get(name).and_then(Value::as_bool);
@@ -39,7 +30,6 @@ pub(super) fn extra(value: &Value) -> Option<ExtraUsage> {
     })
 }
 
-/// One window; `None` when its `usedPercent` is not a number at least 0.
 fn window(value: &Value, label: &str) -> Option<QuotaWindow> {
     let percent = value.get("usedPercent").and_then(Value::as_f64)?;
     if percent < 0.0 {

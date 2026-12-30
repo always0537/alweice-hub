@@ -1,6 +1,3 @@
-//! Signing in with `agy login --no-browser` (as of agy 1.6.3): it prints a link, and reads the
-//! code the web page shows from stdin.
-
 use std::path::Path;
 
 use hub_agent_base::adapters::sign_in::{LINK_LIMIT, run};

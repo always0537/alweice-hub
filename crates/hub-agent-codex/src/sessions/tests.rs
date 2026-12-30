@@ -1,6 +1,3 @@
-//! Listing and reading Codex's conversations, against fake `codex` CLIs: the list as Codex
-//! 0.149.1 gave it, a conversation's saved items as 0.180.0 did.
-
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use hub_agent_base::adapters::testing::mail_prompt;
@@ -24,18 +21,14 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &Value) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{result}}}"#)
 }
 
-/// An error response line to the request read.
 fn error_reply(code: i64, message: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"error":{{"code":{code},"message":"{message}"}}}}"#)
 }
 
-/// A temporary home folder with a working folder in it, and an empty `bin/` that is the whole
-/// PATH.
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -67,8 +60,6 @@ impl Fake {
         self.home.join("work")
     }
 
-    /// Puts a fake `codex` in `bin/` that answers `initialize` as Codex does, then by
-    /// `replies` (the first rule whose text is in the line read wins).
     fn codex(&self, replies: Vec<(&str, String)>) -> PathBuf {
         let init = std::fs::read_to_string(fixture_path("initialize.json")).unwrap();
         let init: Value = serde_json::from_str(&init).unwrap();
@@ -85,7 +76,6 @@ impl Fake {
         write_recording_cli(&self.bin, Codex.executable(), &script).unwrap()
     }
 
-    /// `thread_list.json` with `__CWD__` made the working folder.
     fn thread_list(&self) -> Value {
         let text = std::fs::read_to_string(fixture_path("thread_list.json")).unwrap();
         let cwd = serde_json::to_string(&self.cwd()).unwrap();
@@ -97,7 +87,6 @@ fn ctx(env: &AgentEnv) -> AgentCtx<'_> {
     AgentCtx { env, dir: None }
 }
 
-/// The params of each request named `method` the fake CLI at `cli` read.
 fn sent(cli: &Path, method: &str) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -158,7 +147,6 @@ async fn list_keeps_this_folder() {
             "limit": 100,
         })]
     );
-    // Codex leaves subagents' conversations out when no `subAgent…` source is asked for.
     assert!(
         params[0]["sourceKinds"]
             .as_array()
@@ -246,7 +234,6 @@ async fn list_compares_folders_by_key() {
         thread(ID, &trailing, json!("slash"), json!(null), 1),
         thread(case_id, &upper, json!("case"), json!(null), 2),
     ];
-    // Folders differ only in case on Windows; on Linux another case is another folder.
     let expected = if cfg!(windows) {
         vec![existing(ID, "slash", 1), existing(case_id, "case", 2)]
     } else {
@@ -282,7 +269,6 @@ async fn list_errors() {
     );
 }
 
-/// The `thread/read` result of a conversation in Codex's new format.
 fn read_result(name: Value, preview: Value) -> Value {
     json!({"thread": {
         "id": ID,
@@ -298,7 +284,6 @@ fn proj() -> &'static Path {
     Path::new("C:\\work\\proj")
 }
 
-/// The rules of a `codex` that knows [`saved_conversation`] by `name` and `preview`.
 fn reopening(name: Value, preview: Value) -> Vec<(&'static str, String)> {
     vec![
         ("\"thread/read\"", reply(&read_result(name, preview))),
@@ -431,7 +416,6 @@ async fn sessions_driver_is_codex_sessions() {
         plugins: None,
         variables: Variables::default(),
     };
-    // Starting is supported now: without codex on PATH it fails as any start would.
     assert_eq!(
         driver.start(ctx(&env), spec).await.err(),
         Some(DriverError::CliNotFound)
@@ -458,7 +442,6 @@ fn a_title_never_shows_the_line_of_a_picture() {
 #[test]
 fn a_title_is_of_the_mails_own_text() {
     let title = |preview: &str| super::title_of(&json!({"name": null, "preview": preview}));
-    // PRD-57 R1 (Codex 0.180.0, 2026-12-26), de-identified.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/mail_thread.json");
     let thread: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let recorded = super::title_of(&thread);

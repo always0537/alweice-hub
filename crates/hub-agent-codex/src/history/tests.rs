@@ -1,6 +1,3 @@
-//! Codex's saved items as a conversation's content, from what `thread/items/list` of Codex
-//! 0.180.0 gave (`tests/fixtures/codex/history/`). Only paging and errors run a fake `codex`.
-
 use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::testing::{
@@ -29,14 +26,12 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The content made from one whole `thread/items/list` result.
 fn content_of(result: Value) -> Vec<Item> {
     let (saved, next) = page(result).unwrap();
     assert_eq!(next, None);
     content(saved, cwd())
 }
 
-/// A short form of an item, for comparing a conversation's order.
 fn brief(item: &Item) -> String {
     match item {
         Item::User {
@@ -68,7 +63,6 @@ fn briefs_of(result: Value) -> Vec<String> {
     briefs(&content_of(result))
 }
 
-/// An entry of `thread/items/list` in turn `turn`.
 fn entry(turn: &str, item: Value, started_at: Option<i64>) -> Value {
     json!({"turnId": turn, "item": item, "startedAtMs": started_at, "completedAtMs": started_at})
 }
@@ -220,7 +214,6 @@ fn history_compactions() {
             "assistant: DONE",
         ]
     );
-    // Written by hand: the message comes after the compaction, and holds only a picture.
     assert_eq!(
         briefs_of(result_of(vec![
             entry("t1", json!({"type": "contextCompaction", "id": "c1"}), None),
@@ -255,7 +248,6 @@ fn history_orders_by_start() {
 
 #[test]
 fn history_without_times() {
-    // Changed by hand: no times, as Codex 0.149.1 saved them.
     let mut result = fixture("steer_command.json");
     for one in result["data"].as_array_mut().unwrap() {
         one["startedAtMs"] = Value::Null;
@@ -272,7 +264,6 @@ fn history_without_times() {
         ]
     );
 
-    // Written by hand: some without a time.
     let one = |text: &str, at| entry("t1", says(text, text), at);
     assert_eq!(
         briefs_of(result_of(vec![
@@ -297,7 +288,6 @@ fn history_without_times() {
 #[test]
 fn history_stopped_command() {
     let recorded = fixture("stop_like_hub.json");
-    // Changed by hand: the stopped command saved only after the next turn's message.
     let mut late = recorded.clone();
     let data = late["data"].as_array_mut().unwrap();
     let command = data.remove(2);
@@ -321,7 +311,6 @@ fn history_stopped_command() {
 
 #[test]
 fn history_messages() {
-    // Written by hand.
     let items = content_of(result_of(vec![
         entry("t1", user("u1", json!([picture()])), None),
         entry("t1", user("u2", json!([text("a")])), None),
@@ -358,7 +347,6 @@ fn history_messages() {
     );
 }
 
-/// A fake `codex` in a temporary folder, started and greeted.
 struct Fake {
     _dir: TempDir,
     cli: PathBuf,
@@ -366,7 +354,6 @@ struct Fake {
 }
 
 impl Fake {
-    /// `replies` and `exits` as in [`CliScript`].
     async fn start(replies: Vec<(&str, String)>, exits: Vec<(String, i32)>) -> Fake {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
@@ -406,7 +393,6 @@ impl Fake {
         read(self.codex.client(), thread, cwd()).await
     }
 
-    /// The params of each `thread/items/list` it read.
     fn asked(&self) -> Vec<Value> {
         read_recording(&self.cli)
             .unwrap()
@@ -419,7 +405,6 @@ impl Fake {
     }
 }
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &Value) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{result}}}"#)
 }
@@ -431,7 +416,6 @@ fn thread() -> Value {
     json!({"id": ID, "historyMode": "paginated", "preview": "p"})
 }
 
-/// The first of two pages.
 fn first_page() -> String {
     reply(&json!({
         "data": [
@@ -500,7 +484,6 @@ async fn history_fails_as_a_whole() {
     assert_eq!(fake.asked().len(), 2);
 
     let mut fake = Fake::start(
-        // An empty line for the second page: the process ends without an answer.
         vec![(SECOND_PAGE, String::new()), (LIST, first_page())],
         vec![(SECOND_PAGE.to_string(), 3)],
     )
@@ -526,7 +509,6 @@ async fn history_unexpected_replies() {
         );
     }
 
-    // Every page says `c2` comes next.
     let mut fake = Fake::start(vec![(LIST, first_page())], vec![]).await;
     let stuck = fake.read(&thread()).await;
     assert!(matches!(stuck, Err(DriverError::Protocol(_))), "{stuck:?}");
@@ -573,7 +555,6 @@ fn history_shows_the_pictures_the_text_names() {
 
 #[test]
 fn history_shows_mail() {
-    // PRD-57 R1 and R2 (Codex 0.180.0, 2026-12-26), de-identified.
     let items = content_of(fixture("mail.json"));
     let users = user_items(&items);
     assert_eq!(users[0], (IDLE_MAIL.1, false, Some(IDLE_MAIL.0)));
@@ -589,7 +570,6 @@ fn history_shows_mail() {
 
 #[test]
 fn history_shows_what_a_team_sends_as_live() {
-    // In the shape of `mail.json`.
     for (prompt, item) in team_prompts() {
         let entries = vec![
             entry("t1", user("u1", json!([text(&prompt)])), Some(1)),

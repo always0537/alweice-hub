@@ -1,7 +1,3 @@
-//! Claude's session driver: the sessions Claude Code already has in a folder, and their
-//! content, read from its own files (`<account folder>/projects/<encoded cwd>/<id>.jsonl`)
-//! with no `claude` run and no sign-in needed; and live sessions (see `live.rs`).
-
 use std::fs;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -20,35 +16,27 @@ use super::title::{
 };
 use super::transcript::transcript_items;
 
-/// Reads Claude Code's sessions. Keeps no timer: callers bound each call.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ClaudeSessions;
 
-/// The one driver [`Claude`] returns.
 pub(crate) static CLAUDE_SESSIONS: ClaudeSessions = ClaudeSessions;
 
 const SESSION_EXT: &str = ".jsonl";
 
-/// The account's folder: the one asked for, else `~/.claude`.
-///
-/// Difference from the SDK, on purpose: the SDK reads `CLAUDE_CONFIG_DIR`; the Hub picks the
-/// account itself and passes its folder.
+/// Difference from the SDK, on purpose: it reads `CLAUDE_CONFIG_DIR`; the Hub picks the account
+/// itself and passes its folder.
 pub(super) fn account_dir(ctx: AgentCtx<'_>) -> PathBuf {
     hub_agent_base::dir_path(&Claude, &ctx.env.home, ctx.dir)
 }
 
-/// A session file's head, tail and last change, read without reading the rest.
 struct Lite {
     head: String,
     tail: String,
     modified: Option<i64>,
 }
 
-/// `None` for an empty or unreadable file.
-///
-/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_lite (the last
-/// change in unix seconds, the Hub's unit, instead of milliseconds; the head as [`read_head`]
-/// has it)
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_lite (the last change
+/// in unix seconds, the Hub's unit, instead of milliseconds)
 fn read_session_lite(path: &Path) -> Option<Lite> {
     let mut file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -60,7 +48,6 @@ fn read_session_lite(path: &Path) -> Option<Lite> {
     if head.is_empty() {
         return None;
     }
-    // A file of 64 KiB or less is its own tail.
     let tail_offset = size.saturating_sub(LITE_READ_BUF_SIZE as u64);
     file.seek(SeekFrom::Start(tail_offset)).ok()?;
     let mut tail_bytes = Vec::new();
@@ -75,25 +62,17 @@ fn read_session_lite(path: &Path) -> Option<Lite> {
     })
 }
 
-/// What `cwd` is compared by: its normalized spelling's key (lower-cased on Windows).
 fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
     hub_platform::normalize_dir(raw, home)
         .ok()
         .map(|normalized| hub_platform::dir_key(&normalized))
 }
 
-/// One session file of the project folder, when it belongs in the list.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _parse_session_info_from_lite
-/// (only what the list shows: sub-agent sessions are skipped, so are sessions with no title,
-/// as the SDK skips those with no summary)
 ///
-/// Difference, on purpose: the file's working folder (the first `"cwd":"` in its head,
-/// [`read_head`]) must be the folder asked about, once both are normalized; a file without one is
-/// skipped. Encoded names collide (`a-b` and `a/b` are both `a-b`), so the folder name alone
-/// does not tell. `cwd_keys` holds the folder as asked and as its realpath: the project folder
-/// is found by the realpath, and Claude Code may have written either (on Linux `getcwd`
-/// returns the path with symbolic links resolved).
+/// Difference, on purpose: the first `cwd` in the file must be the folder asked about, as encoded
+/// names collide (`a-b` and `a/b` are both `a-b`). Claude Code may have written the folder as asked
+/// or its realpath: on Linux `getcwd` returns the path with symbolic links resolved.
 fn existing_session(
     id: &str,
     lite: &Lite,
@@ -116,18 +95,14 @@ fn existing_session(
     })
 }
 
-/// The sessions of `cwd` in the account folder, in no order. Folders or files that cannot be
-/// read give nothing.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _list_sessions_for_project and
-/// _read_sessions_from_dir (only the top level of the project folder is read, so sub-agents'
-/// files in `<id>/subagents/` are not; no sorting, the caller sorts)
+/// _read_sessions_from_dir (no sorting, the caller sorts)
 ///
-/// Differences, each on purpose:
-/// - No git worktree scan and no `git` run (the SDK's `include_worktrees=True`): the Hub lists
-///   only the sessions of exactly this folder; a worktree is another folder.
-/// - No NFC normalization (see [`canonicalize_path`]).
-/// - The working folder of each file is checked (see [`existing_session`]).
+/// Differences, on purpose:
+/// - No git worktree scan (the SDK's `include_worktrees=True`): the Hub lists only the sessions of
+///   exactly this folder.
+/// - No NFC normalization (see `canonicalize_path`).
+/// - The working folder of each file is checked (see `existing_session`).
 fn list_sessions(account: &Path, cwd: &Path, home: &Path) -> Vec<ExistingSession> {
     let raw_cwd = cwd.to_string_lossy();
     let canonical = canonicalize_path(cwd);
@@ -156,7 +131,6 @@ fn list_sessions(account: &Path, cwd: &Path, home: &Path) -> Vec<ExistingSession
         .collect()
 }
 
-/// A session's content, title and last change, all from one read of its file.
 pub(super) fn read_history(
     account: &Path,
     cwd: &Path,
@@ -164,7 +138,6 @@ pub(super) fn read_history(
 ) -> Result<Transcript, DriverError> {
     let file = read_session_file(account, cwd, id).ok_or(DriverError::HistoryMissing)?;
     let (_, tail) = head_and_tail(file.content.as_bytes());
-    // Reading from memory does not fail.
     let head = read_head(file.content.as_bytes()).unwrap_or_default();
     Ok(Transcript {
         items: transcript_items(&file.content),
@@ -188,7 +161,6 @@ impl SessionDriver for ClaudeSessions {
         let account = account_dir(ctx);
         let cwd = cwd.to_path_buf();
         let id = agent_session_id.to_string();
-        // The file may be several MB.
         tokio::task::spawn_blocking(move || read_history(&account, &cwd, &id))
             .await
             .map_err(|e| DriverError::Protocol(format!("reading the session file failed: {e}")))?
@@ -215,7 +187,6 @@ impl SessionDriver for ClaudeSessions {
         super::live::start(ctx, spec).await
     }
 
-    /// See [`rename_session`].
     async fn rename(
         &self,
         ctx: AgentCtx<'_>,

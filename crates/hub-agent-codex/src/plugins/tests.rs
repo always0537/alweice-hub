@@ -1,6 +1,3 @@
-//! Codex's plugins against a fake `codex` that changes a `config.toml` of its own, its output
-//! taken from codex-cli 0.180.0.
-
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -28,10 +25,8 @@ fn sample(name: &str) -> String {
     fixture(&format!("codex/plugins/{name}"))
 }
 
-/// Someone else's plugin called `demo`, in `config.toml`.
 const OTHER_DEMO: &str = "\n[plugins.\"demo@team\"]\nenabled = true\n";
 
-/// `config.toml` with the Hub's `demo` (`None`: not installed) and `rest`.
 fn config(demo: Option<bool>, rest: &str) -> String {
     let all = sample("config.toml");
     let (store, _) = all.split_once("[plugins").unwrap();
@@ -41,7 +36,6 @@ fn config(demo: Option<bool>, rest: &str) -> String {
     }
 }
 
-/// The rig's account folder.
 fn folder(rig: &Rig) -> PathBuf {
     dir_path(&Codex, &rig.ctx().env.home, rig.ctx().dir)
 }
@@ -50,14 +44,12 @@ fn copies(rig: &Rig) -> PathBuf {
     folder(rig).join("plugins/cache").join(MARKET).join("demo")
 }
 
-/// Makes the folder `copy` an hour older than one made now.
 fn make_older(copy: &Path) {
     let hour_ago = SystemTime::now() - Duration::from_secs(3600);
     let ms = hour_ago.duration_since(SystemTime::UNIX_EPOCH).unwrap();
     hub_platform::set_modified(copy, ms.as_millis() as i64).unwrap();
 }
 
-/// Puts the marker of a packing of `commit` into the plugin folder `dir`.
 fn write_marker(dir: &Path, commit: &str) {
     let marker = json!({
         "plugin": "demo",
@@ -85,7 +77,6 @@ fn add_store(rig: &Rig) -> StateRule {
     StateRule::args(&["plugin", "marketplace", "add", store, "--json"])
 }
 
-/// The line that switches the Hub's `demo`.
 fn write_line(on: bool) -> StateRule {
     let value = format!("\"value\":{on}");
     StateRule::line(&[
@@ -96,8 +87,6 @@ fn write_line(on: bool) -> StateRule {
     ])
 }
 
-/// A `codex` for an account whose `config.toml` holds the Hub's `demo` as `demo` says, and
-/// `rest`. `first` goes before its own rules.
 fn codex(rig: &Rig, demo: Option<bool>, rest: &str, first: Vec<StateRule>) -> PathBuf {
     write_config(rig, &config(demo, rest));
     let to = |demo| Change::Write(folder(rig).join("config.toml"), config(demo, rest));
@@ -218,7 +207,6 @@ async fn reads_the_marker_of_the_copy() {
     let packed = demo.packed.unwrap();
     assert_eq!((&*packed.commit, &*packed.hub), ("4d5e6f7", HUB_ID));
 
-    // Never the marker of a copy other than the one the version is of.
     std::fs::write(new.join(MARKER_FILE), "{").unwrap();
     assert_eq!(rig.found().await.unwrap().packed, None);
     std::fs::remove_file(new.join(MARKER_FILE)).unwrap();
@@ -280,7 +268,6 @@ async fn reads_config_toml() {
     );
     assert!(!message.contains("secret-value"), "{message}");
 
-    // Another account has its own.
     rig.account = Some(rig.dir.path().join("other"));
     write_config(&rig, &config(Some(false), ""));
     assert_eq!(rig.demo().await, Some(false));
@@ -288,7 +275,6 @@ async fn reads_config_toml() {
 
 #[tokio::test]
 async fn it_gives_up_at_the_limits() {
-    // The list is read from here: without either plugin nothing would be asked of the CLI.
     check_limits(&Codex, false, |rig| {
         write_config(rig, &config(Some(true), OTHER_DEMO));
     })
@@ -351,7 +337,6 @@ async fn the_store_moved() {
     );
     assert_eq!(rig.demo().await, Some(true));
 
-    // Only once.
     rig.set_state(&["elsewhere"]);
     codex(&rig, None, "", moved(true));
     let before = runs(&cli).len();
@@ -387,7 +372,6 @@ async fn turn_off_ends_off() {
     assert_eq!(rig.commands(&cli, 0), [SERVER]);
     assert_eq!(rig.demo().await, Some(false));
 
-    // Codex would write down one that is not installed, too: it is not asked to.
     for (demo, commands) in [(Some(false), &[SERVER][..]), (None, &[])] {
         write_config(&rig, &config(demo, ""));
         let before = runs(&cli).len();
@@ -431,7 +415,6 @@ async fn another_source_is_left_alone() {
     assert!(rig.commands(&cli, before).is_empty());
     assert_eq!(rig.demo().await, None);
 
-    // Both are installed.
     let theirs = rig.others().await;
     assert_eq!(theirs.len(), 1);
     write_config(&rig, &config(Some(false), OTHER_DEMO));
@@ -473,7 +456,6 @@ async fn a_change_that_fails() {
     codex(&rig, Some(false), "", failing());
     assert_eq!(rig.turn_on(false).await, said);
     codex(&rig, Some(true), "", failing());
-    // It is on, but not known to be the new content.
     assert_eq!(rig.turn_on(true).await, said);
     assert_eq!(rig.turn_off().await, said);
     assert_eq!(rig.remove().await, said);
@@ -532,7 +514,6 @@ async fn install_copy_takes_the_stores_content() {
             assert_eq!(rig.commands(&cli, before), [ADD_STORE, ADD]);
             let found = rig.found().await.unwrap();
             assert_eq!(found.packed, Some(rig.store_marker()));
-            // As Codex leaves it, also when it was off.
             assert!(found.enabled);
             assert_eq!(rig.others().await, theirs);
         }
@@ -559,12 +540,10 @@ async fn install_copy_that_fails() {
         assert_eq!(rig.install_copy().await.unwrap_err().message, said);
     }
 
-    // What counts is the content, not how the CLI ended.
     write_marker(&copy, "4d5e6f7");
     codex(&rig, Some(true), "", vec![add(1, no)]);
     rig.install_copy().await.unwrap();
 
-    // Without a marker in the store nothing tells whether the copy is that one.
     std::fs::remove_file(rig.store.join("plugins/demo").join(MARKER_FILE)).unwrap();
     codex(&rig, Some(true), "", vec![]);
     assert!(rig.install_copy().await.is_err());
@@ -677,7 +656,6 @@ async fn runs_in_the_work_folder() {
     let mut rig = Rig::new(&Codex);
     let cli = codex(&rig, Some(true), "", vec![]);
     assert!(!rig.work.exists());
-    // The app-server, then an ordinary command.
     rig.turn_off().await.unwrap();
     rig.remove().await.unwrap();
     let default = runs(&cli).len();
@@ -694,7 +672,6 @@ async fn runs_in_the_work_folder() {
         assert_eq!(dir, (i >= default).then(|| account.clone()));
     }
 
-    // One from the environment the Hub was started in goes.
     let mut cmd = Command::new("x");
     CODEX_PLUGINS.0.set_env(&mut cmd, None);
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
@@ -708,7 +685,6 @@ async fn without_the_cli() {
         message: "codex not found on PATH. Install it, then refresh.".into(),
     });
     assert_eq!(rig.turn_on(true).await, hint);
-    // What is installed is known without it, but not changed.
     write_config(&rig, &config(Some(true), ""));
     assert_eq!(rig.demo().await, Some(true));
     assert_eq!(rig.turn_off().await, hint);
@@ -733,7 +709,6 @@ fn writes_a_project() {
     };
     assert_eq!(ours, expected);
 
-    // A file of the user's, with plugins of others in it.
     let own = "# ours\r\nmodel = \"x\" # why\r\n\r\n[plugins.\"jira@team\"]\r\nenabled = false\r\n";
     project.put(PROJECT_CONFIG, own);
     let theirs = project.write(&[("jira", true)], &none, &[PROJECT_CONFIG]);

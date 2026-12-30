@@ -1,6 +1,3 @@
-//! Signing in to Codex, against a fake `codex app-server` that answers as 0.149.1 does. The
-//! notification of a sign-in that worked is written from Codex's schema, not recorded.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,7 +13,6 @@ use serde_json::{Value, json};
 use super::sign_in_within;
 use crate::Codex;
 
-/// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/codex/initialize.json"
@@ -26,7 +22,6 @@ const LOGIN: &str = r#"{"type":"chatgptDeviceCode","loginId":"id-1","verificatio
 
 const START: &str = "\"account/login/start\"";
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{}}}"#, result.trim())
 }
@@ -42,7 +37,6 @@ fn completed(login_id: &str, success: bool) -> String {
     )
 }
 
-/// Answers the handshake, and `account/login/start` with `lines`.
 fn script(lines: Vec<String>) -> CliScript {
     CliScript {
         replies: vec![
@@ -60,7 +54,6 @@ fn enter_code() -> SignInStep {
     }
 }
 
-/// The lines the fake at `cli` read, parsed.
 fn sent(cli: &Path) -> Vec<Value> {
     let recording = read_recording(cli).unwrap();
     let lines = recording.stdin.iter();
@@ -79,7 +72,6 @@ async fn a_device_code_signs_in() {
             ..script(vec![
                 reply(LOGIN),
                 r#"{"id":"r1","method":"some/request","params":{}}"#.into(),
-                // Someone else's: taken for ours, it would be a refusal.
                 completed("id-2", false),
                 own,
             ])
@@ -106,7 +98,6 @@ async fn a_device_code_signs_in() {
 
 #[tokio::test]
 async fn a_device_code_that_fails() {
-    // Refused on the web page.
     let fake = Fake::new();
     let cli = fake.cli(
         &Codex,
@@ -117,7 +108,6 @@ async fn a_device_code_that_fails() {
     assert_eq!(running.end().await, (Err(SignInError::Refused), vec![]));
     assert_gone(&[read_recording(&cli).unwrap().pid]).await;
 
-    // It ends before it answers, and while the user is at the web page.
     let ended = Err(SignInError::Ended { code: Some(3) });
     for (lines, steps) in [(vec![], vec![]), (vec![reply(LOGIN)], vec![enter_code()])] {
         let fake = Fake::new();
@@ -129,7 +119,6 @@ async fn a_device_code_that_fails() {
         assert_eq!(fake.sign_in(&Codex, None).end().await, (ended, steps));
     }
 
-    // It never answers.
     let fake = Fake::new();
     let cli = fake.cli(&Codex, &script(vec![]));
     let env = fake.env();
@@ -138,7 +127,6 @@ async fn a_device_code_that_fails() {
             env: &env,
             dir: None,
         };
-        // Long enough for the fake to have started, so there is a process to see ended.
         sign_in_within(ctx, io, Duration::from_secs(10)).await
     });
     assert_eq!(running.end().await, (Err(SignInError::NoLink), vec![]));

@@ -1,6 +1,5 @@
-//! Signing in with `claude auth login` (as of Claude Code 2.1.356): it prints a link, and
-//! reads the code the web page shows from stdin. Given something else (part of a code, a web
-//! address), it says so on stderr and reads again. It also tries to open a browser itself.
+//! As of Claude Code 2.1.356, `claude auth login` reads the code from stdin; given something else
+//! it says so on stderr and reads again. It also tries to open a browser itself.
 
 use std::path::Path;
 

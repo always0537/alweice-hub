@@ -1,6 +1,3 @@
-//! Renaming a Codex conversation that is not running, against fake `codex` CLIs answering as
-//! Codex 0.149.1 did (`tests/fixtures/codex/name_set.jsonl`).
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,7 +19,6 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &Value) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{result}}}"#)
 }
@@ -31,7 +27,6 @@ fn error_reply(code: i64, message: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"error":{{"code":{code},"message":"{message}"}}}}"#)
 }
 
-/// What Codex answers `thread/name/set` with: `{}`, then `thread/name/updated`.
 fn name_set() -> Vec<String> {
     fixture("name_set.jsonl")
         .lines()
@@ -39,8 +34,6 @@ fn name_set() -> Vec<String> {
         .collect()
 }
 
-/// A temporary home folder (with a marker file in it) with a working folder, and an empty
-/// `bin/` that is the whole PATH.
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -73,8 +66,6 @@ impl Fake {
         self.home.join("work")
     }
 
-    /// Puts a fake `codex` in `bin/` that answers `initialize` as Codex does and
-    /// `thread/name/set` with `name_set`.
     fn codex(&self, name_set: Vec<String>) -> PathBuf {
         let init: Value = serde_json::from_str(&fixture("initialize.json")).unwrap();
         let script = CliScript {
@@ -92,7 +83,6 @@ fn ctx(env: &AgentEnv) -> AgentCtx<'_> {
     AgentCtx { env, dir: None }
 }
 
-/// Every line the fake read, as JSON.
 fn sent(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -102,7 +92,6 @@ fn sent(cli: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// Waits up to 5 seconds for `pid` to be gone.
 fn wait_gone(pid: u32) {
     let platform = hub_platform::native();
     let deadline = Instant::now() + Duration::from_secs(5);

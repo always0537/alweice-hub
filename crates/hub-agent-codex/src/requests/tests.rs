@@ -1,6 +1,3 @@
-//! Codex requests as Hub requests and back, from requests Codex 0.149.1 sent
-//! (`tests/fixtures/codex/requests/`) and hand-written ones for requests it did not send.
-
 use std::path::Path;
 
 use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
@@ -8,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::{on_interrupt, to_request, to_result};
 
-/// A recorded request: its method and params.
 fn fixture(name: &str) -> (String, Value) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/codex/requests")
@@ -41,7 +37,6 @@ fn strings(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
-/// `item/permissions/requestApproval`, not in the recordings; shaped after the protocol schema.
 fn permissions_params() -> Value {
     json!({
         "threadId": "t", "turnId": "u", "itemId": "i", "cwd": "C:\\work\\proj",
@@ -50,7 +45,6 @@ fn permissions_params() -> Value {
     })
 }
 
-/// `execCommandApproval`, not in the recordings; shaped after the protocol schema.
 fn exec_legacy_params() -> Value {
     json!({
         "conversationId": "t", "callId": "c", "command": ["git", "push"],
@@ -58,7 +52,6 @@ fn exec_legacy_params() -> Value {
     })
 }
 
-/// `applyPatchApproval`, not in the recordings; shaped after the protocol schema.
 fn patch_legacy_params() -> Value {
     json!({
         "conversationId": "t", "callId": "c",
@@ -117,7 +110,6 @@ fn command_approval_with_reason() {
 
 #[test]
 fn command_approval_full_set() {
-    // Codex 0.149.1 never offered all four; the list is written by hand.
     let (method, mut params) = fixture("command.json");
     params["availableDecisions"] = json!(["accept", "acceptForSession", "decline", "cancel"]);
     assert_eq!(
@@ -252,7 +244,6 @@ fn mcp_elicitation() {
 
 #[test]
 fn mcp_elicitation_with_fields() {
-    // The recorded form asks for nothing; one field is added by hand.
     let (method, mut params) = fixture("mcp_elicitation.json");
     params["requestedSchema"]["properties"] = json!({"name": {"type": "string"}});
     assert_eq!(
@@ -261,7 +252,6 @@ fn mcp_elicitation_with_fields() {
     );
 }
 
-/// An elicitation in `url` mode, not in the recordings: the recorded one with its mode changed.
 fn url_elicitation_params() -> Value {
     json!({
         "threadId": "01a27259-096c-7e83-be15-98af1cc980a6",
@@ -599,7 +589,6 @@ fn interrupt_answers() {
     );
 }
 
-/// The result each option of a permission request must send, from the contract's tables.
 fn expected_results(method: &str) -> Vec<(&'static str, Value)> {
     let amendment =
         json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["mkdir", "newdir"]}});
@@ -691,8 +680,6 @@ fn every_option_round_trips() {
         }
     }
 
-    // A question request: for each question and each of its options, that option with the
-    // first option of every other question.
     let (method, params) = fixture("user_input.json");
     let request = to_request("c0", &method, &params, "", None).unwrap();
     let labels = |question: &Value| -> Vec<String> {

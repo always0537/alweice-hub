@@ -1,5 +1,4 @@
-//! Claude Code's plugins against a fake `claude` that keeps what is installed in files, its
-//! output taken from Claude Code 2.1.356.
+//! The output of the fake `claude` is taken from Claude Code 2.1.356.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -28,7 +27,6 @@ fn sample(name: &str) -> String {
     fixture(&format!("claude/plugins/{name}.json"))
 }
 
-/// The Hub's `demo` as Claude lists it.
 fn demo(enabled: bool) -> Value {
     let mut all: Value = serde_json::from_str(&sample("list")).unwrap();
     let mut demo = all[0].take();
@@ -40,8 +38,6 @@ fn change(verb: &str) -> StateRule {
     StateRule::args(&["plugin", verb, DEMO, "--scope", "user", "--json"])
 }
 
-/// A `claude` with the Hub's `demo` installed when the state `installed` is there, and on when
-/// `on` is. `others` are listed too. `first` goes before its own rules.
 fn claude(rig: &Rig, others: &[Value], first: Vec<StateRule>) -> PathBuf {
     let (installed, on) = (rig.state("installed"), rig.state("on"));
     let list = |ours: Option<Value>| {
@@ -103,7 +99,6 @@ fn claude(rig: &Rig, others: &[Value], first: Vec<StateRule>) -> PathBuf {
     rig.cli(&rules)
 }
 
-/// Someone else's plugin called `demo`.
 fn other_demo() -> Value {
     json!({"id": "demo@team", "version": "3.0.0", "scope": "user", "enabled": true})
 }
@@ -158,7 +153,6 @@ async fn lists_what_is_installed() {
     list(sample("list"));
     assert_eq!(rig.list().await.unwrap(), std::slice::from_ref(&ours));
 
-    // The store has a newer one, and it is off.
     let mut newer = demo(false);
     newer["folderVersion"] = json!("2.0.0");
     let all = json!([
@@ -396,7 +390,7 @@ async fn another_source_is_left_alone() {
     let cli = claude(&rig, &[other_demo()], vec![]);
     let refused = "a plugin named demo from another source (team) is already installed";
     for (reinstall, commands) in [
-        // Claude Code notes `demo` of the Hub as on, although it is not installed: that is undone.
+        // Claude Code notes a plugin as on, although it is not installed.
         (false, &[ENABLE, LIST, ADD_STORE, LIST, DISABLE][..]),
         (true, &[ADD_STORE, LIST]),
     ] {
@@ -409,7 +403,6 @@ async fn another_source_is_left_alone() {
     rig.remove().await.unwrap();
     assert_eq!(rig.commands(&cli, before), [DISABLE, LIST, LIST]);
 
-    // Both are installed: only the Hub's id is ever named.
     let theirs = rig.others().await;
     rig.set_state(&["installed"]);
     let before = runs(&cli).len();
@@ -438,7 +431,6 @@ async fn another_source_with_other_capitals_is_the_same_name() {
     assert_eq!(rig.demo().await, None);
 }
 
-/// `verb` ends with `exit_code`, prints `stdout`, and changes nothing.
 fn broken(verb: &str, exit_code: i32, stdout: &str) -> StateRule {
     StateRule {
         stdout: stdout.into(),
@@ -460,7 +452,6 @@ async fn a_change_that_fails() {
     rig.set_state(&["installed"]);
     assert_eq!(rig.turn_on(false).await, said);
     rig.set_state(&["installed", "on"]);
-    // It is on, but not known to be the new content.
     assert_eq!(rig.turn_on(true).await, said);
     assert_eq!(rig.turn_off().await, said);
     assert_eq!(rig.remove().await, said);
@@ -517,7 +508,6 @@ async fn success_is_checked() {
 
 #[tokio::test]
 async fn install_copy_takes_the_stores_content() {
-    // Not installed, then installed.
     let rig = Rig::new(&Claude);
     let cli = claude(&rig, &[], vec![]);
     for _ in 0..2 {
@@ -527,7 +517,6 @@ async fn install_copy_takes_the_stores_content() {
         assert!(rig.found().await.is_some());
     }
 
-    // Next to the user's own.
     rig.set_state(&[]);
     claude(&rig, &[other_demo()], vec![]);
     let theirs = rig.others().await;
@@ -610,7 +599,6 @@ async fn remove_own_leaves_the_rest() {
     let rig = Rig::new(&Claude);
     rig.set_state(&["own"]);
     let own = rig.state("own");
-    // The same plugin in a project stays when the user's is removed.
     let mut in_a_project = other_demo();
     in_a_project["scope"] = json!("project");
     let elsewhere = json!({"id": "demo@elsewhere", "scope": "user", "enabled": false});
@@ -708,7 +696,6 @@ fn stamps() {
             assert_eq!(stamp(), with);
             std::fs::write(&path, r#"{"a":1}"#).unwrap();
             assert_ne!(stamp(), with, "{file}");
-            // The same length, at another time.
             let changed = stamp();
             let later = std::time::SystemTime::now() + std::time::Duration::from_secs(9);
             let written = std::fs::File::options().write(true).open(&path).unwrap();
@@ -746,7 +733,6 @@ async fn runs_in_the_work_folder() {
         assert_eq!(dir, (i > 0).then(|| account.clone()));
     }
 
-    // One from the environment the Hub was started in goes.
     let env = |dir: Option<&Path>| {
         let mut cmd = Command::new("x");
         CLAUDE_PLUGINS.0.set_env(&mut cmd, dir);
@@ -800,7 +786,6 @@ fn writes_a_project() {
     };
     assert_eq!(ours, expected);
 
-    // A file of the user's, with plugins of others in it.
     let own = "{\r\n  \"model\": \"opus\",\r\n  \"enabledPlugins\": {\r\n    \"jira@team\": false,\r\n    \"jira@alweice-hub-ffffff\": true\r\n  },\r\n  \"env\": {}\r\n}";
     project.put(SETTINGS, own);
     let theirs = project.write(&[("jira", true)], &none, &[SETTINGS]);
@@ -826,7 +811,6 @@ fn leaves_nothing_behind() {
     assert_eq!(project.write(&[], &ours, &[SETTINGS]), none);
     assert!(project.names_in("").is_empty());
 
-    // The folder was there, or someone put something in it.
     project.put(".claude/settings.json", "{}");
     let ours = project.write(&[("jira", true)], &none, &[SETTINGS]);
     assert_eq!(project.write(&[], &ours, &[SETTINGS]), none);
@@ -838,7 +822,6 @@ fn leaves_nothing_behind() {
     assert_eq!(project.write(&[], &with_folder, &[SETTINGS]), none);
     assert_eq!(project.names_in(".claude"), ["settings.json"]);
 
-    // Nobody wrote down that the Hub's are there.
     let ours = project.write(&[("jira", true)], &none, &[SETTINGS]);
     assert_eq!(ours.files.len(), 1);
     assert_eq!(project.write(&[], &none, &[SETTINGS]), none);
@@ -881,9 +864,8 @@ fn a_tracked_file_is_left_alone() {
 
 const TEAM_SETTINGS: &str = ".claude/settings.json";
 
-/// A plugin as Claude lists it for the project at `root`.
 fn in_project(id: &str, scope: &str, root: &Path) -> Value {
-    // What it says of `enabled` is never right here.
+    // What Claude Code says of `enabled` is never right for a project's plugin.
     json!({"id": id, "version": "1.0.0", "scope": scope, "enabled": true, "projectPath": root})
 }
 
@@ -894,7 +876,6 @@ fn lists(all: &[Value]) -> StateRule {
     }
 }
 
-/// `name files enabled` of each of the project's plugins.
 async fn copies(project: &ProjectRig) -> Vec<String> {
     let copies = project.list().await.unwrap().into_iter();
     let text = |copy: hub_agent_base::plugins::ProjectCopy| {
@@ -927,7 +908,6 @@ async fn lists_what_a_project_has() {
         in_project("shouted@team", "local", &shouted),
         no_path,
     ])]);
-    // The local file goes before the team's.
     let local = json!({"enabledPlugins": {"local@team": true, "both@team": false, DEMO: true}});
     project.put(SETTINGS, &local.to_string());
     let team = json!({"enabledPlugins": {"team@team": true, "both@team": true}});
@@ -964,7 +944,6 @@ async fn lists_what_a_project_has() {
         expected.insert(3, shouted);
     }
     assert_eq!(project.list().await.unwrap(), expected);
-    // The user's are what they were.
     let names = project.rig.list().await.unwrap().into_iter();
     let names: Vec<String> = names.map(|found| found.name).collect();
     assert_eq!(names, ["mine"]);
@@ -973,7 +952,6 @@ async fn lists_what_a_project_has() {
         .rig
         .cli(&[lists(&[in_project("a@team", "local", root)])]);
     let on = r#"{"enabledPlugins": {"a@team": true}}"#;
-    // A file that makes no sense says nothing.
     for (local, team, is_on) in [
         ("{}", on, true),
         ("{ // mine\n}", on, true),
@@ -985,7 +963,6 @@ async fn lists_what_a_project_has() {
         let shown = copies(&project).await;
         assert_eq!(shown, [format!("a {SETTINGS} {is_on}")], "{local} {team}");
     }
-    // Nor does one that is reached through a link.
     let away = project.rig.dir.path().join("away");
     std::fs::rename(root.join(".claude"), &away).unwrap();
     std::fs::write(away.join("settings.json"), on).unwrap();
@@ -1007,7 +984,6 @@ async fn removes_a_projects_copy() {
         changes: vec![Change::Remove(state.clone())],
         ..uninstall(scope)
     };
-    // What stays whatever is removed.
     let rest = [
         json!({"id": "demo@team", "scope": "user", "enabled": true}),
         in_project("demo@elsewhere", "local", root),
@@ -1057,7 +1033,6 @@ async fn removes_a_projects_copy() {
         }
     }
 
-    // What the CLI says of how it went does not count: only whether it is still there.
     rig.set_state(&["local"]);
     let says_no = r#"{"outcome":"failed","message":"it is in use"}"#;
     states(vec![StateRule {

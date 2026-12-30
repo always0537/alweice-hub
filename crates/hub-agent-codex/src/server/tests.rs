@@ -1,5 +1,3 @@
-//! Starting and greeting `codex app-server`, against fake `codex` CLIs.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,18 +12,15 @@ use super::{CLIENT_NAME, ShortLived, command, handshake, spawn};
 use crate::Codex;
 use crate::tests::{early_exit_codex, wait_gone};
 
-/// The `result` of Codex 0.149.1's `initialize` response.
 fn init_result() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/initialize.json");
     std::fs::read_to_string(path).unwrap().trim().to_string()
 }
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{result}}}"#)
 }
 
-/// An error response line to the request read.
 fn error_reply(code: i64, message: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"error":{{"code":{code},"message":"{message}"}}}}"#)
 }
@@ -33,7 +28,6 @@ fn error_reply(code: i64, message: &str) -> String {
 /// What Codex sends unasked right after starting.
 const STATUS_CHANGED: &str = r#"{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"host","installationId":"00000000-0000-4000-8000-000000000001","environmentId":null},"emittedAtMs":1797214200225}"#;
 
-/// A temporary home folder and an empty `bin/` that is the whole PATH.
 struct Fake {
     _dir: TempDir,
     home: PathBuf,
@@ -61,8 +55,6 @@ impl Fake {
         }
     }
 
-    /// Puts a fake `codex` in `bin/` that answers `initialize` as Codex does (a notification
-    /// first), then by `replies`.
     fn codex(&self, replies: &[(&str, &[String])]) -> PathBuf {
         let mut rules = vec![(
             "\"initialize\"".to_string(),
@@ -76,7 +68,6 @@ impl Fake {
         self.codex_with(rules)
     }
 
-    /// Puts a fake `codex` in `bin/` that answers only by `rules`.
     fn codex_with(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
         let script = CliScript {
             replies: rules,
@@ -90,7 +81,6 @@ fn ctx(env: &AgentEnv) -> AgentCtx<'_> {
     AgentCtx { env, dir: None }
 }
 
-/// The lines the fake CLI at `cli` has read so far, parsed.
 fn recorded(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -300,7 +290,6 @@ async fn end_closes_stdin() {
     let started = Instant::now();
     codex.end().await;
 
-    // The fake exits only at the end of its stdin; killing it would take the full 3 seconds.
     assert!(started.elapsed() < Duration::from_secs(3));
     wait_gone(read_recording(&cli).unwrap().pid);
 }

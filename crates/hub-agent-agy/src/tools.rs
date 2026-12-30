@@ -1,11 +1,3 @@
-//! agy's tool calls as tool cards (DESIGN-07 I1): the kind, what the tool acts on, its input,
-//! output and diff, from ACP's `tool_call` and `tool_call_update`. The Hub's own rule; ACP has
-//! no tool cards. An `update_steps` call is agy's to-do list: it becomes a to-do update (kind
-//! `todos`, the whole list), as Claude's `TodoWrite` does (ADR-12-4).
-//! A call to the Hub's own picture tool ([`picture_arguments`]) becomes a picture card (kind
-//! `picture`, ADR-24-3): its title is the picture's, and its result carries the picture it showed.
-//! One to a tool for teams becomes a card of kind `team` ([`team_card`]).
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -18,30 +10,20 @@ use hub_agent_base::session::{
     picture_card, shown_picture, target_text, team_card,
 };
 
-/// What is known of a tool call that has not ended, from its `tool_call` and the
-/// `tool_call_update`s after it; each update replaces what it carries.
 #[derive(Debug, Default)]
 struct Call {
-    /// The latest `name` (agy's own name of the tool, such as `call_mcp_tool`).
     name: Option<String>,
     title: Option<String>,
     kind: Option<ToolKind>,
-    /// The latest `locations`.
     locations: Option<Value>,
-    /// The latest `rawInput`.
     raw_input: Option<Value>,
     output: Option<String>,
     diff: Option<ToolDiff>,
-    /// The diff the `tool_call` event carried, so the result does not send it again.
     sent_diff: Option<ToolDiff>,
-    /// Whether the `tool_call` became a to-do update ([`todos_of_steps`]): its kind stays
-    /// `todos` whatever the updates after it say.
     todos: bool,
 }
 
 impl Call {
-    /// Takes what `update` carries besides `title` and `kind`: `name`, `locations`, `rawInput`,
-    /// the output and the diff.
     fn take(&mut self, update: &Value) {
         if let Some(name) = str_field(update, "name") {
             self.name = Some(name.to_string());
@@ -61,8 +43,6 @@ impl Call {
     }
 }
 
-/// The tool calls of one session that have not ended, by id, and the working folder their
-/// paths are shown relative to.
 pub(super) struct Tools {
     cwd: String,
     calls: HashMap<String, Call>,
@@ -76,14 +56,6 @@ impl Tools {
         }
     }
 
-    /// A `tool_call`: a `tool_call` event with its title (empty when it has none), kind
-    /// (`other` when it has none or one not in the set), target, diff, and input when there
-    /// is no diff; then, when it carries a final `status` itself (a replay), its `tool_result`.
-    /// An `update_steps` call with steps is a to-do update instead: kind `todos` and the whole
-    /// list ([`todos_of_steps`]). A call to the picture tool ([`picture_arguments`]) is a
-    /// picture card instead: kind `picture`, its title and target the picture's
-    /// ([`picture_card`], not agy's `MCP Tool render_html`), and the picture's `path` and
-    /// `title`. One to a tool for teams has the title, target and input of [`team_card`].
     pub(super) fn call(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let todos = todos_of_steps(update);
         let kind = match todos {
@@ -134,10 +106,7 @@ impl Tools {
         events
     }
 
-    /// A `tool_call_update`: what it carries replaces what is known of the call, except the
-    /// kind of a to-do update (agy's updates of `update_steps` say `other`) and of a picture
-    /// or team card (they say `execute`); no event until it carries a final `status`, then the
-    /// `tool_result`.
+    /// agy's updates of `update_steps` say the kind `other`, those of MCP tools `execute`.
     pub(super) fn update(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let call = self.calls.entry(id.to_string()).or_default();
         if let Some(title) = str_field(update, "title") {
@@ -155,14 +124,6 @@ impl Tools {
         self.end(id, update).into_iter().collect()
     }
 
-    /// When `update` has a final `status` (`completed`, `failed`): the call's `tool_result`,
-    /// with its output, the latest title, kind and target (always, DESIGN-07 K12), and its diff
-    /// when the `tool_call` did not carry that one. The call is then forgotten. A to-do
-    /// update's result keeps the kind `todos` and carries no list: the call's list stays. A
-    /// picture card's result has the kind `picture` and the same title and target as its call
-    /// (from the latest `rawInput`, not agy's title), and the picture it showed when it
-    /// succeeded with the tool's sentence ([`shown_picture`], read before the output is cut). A
-    /// team card's result has the title, kind and target of its call.
     fn end(&mut self, id: &str, update: &Value) -> Option<SessionEvent> {
         let ok = match str_field(update, "status") {
             Some("completed") => true,
@@ -211,11 +172,7 @@ impl Tools {
     }
 }
 
-/// The Hub's own tool a call is of, and its arguments: agy's `call_mcp_tool` whose `rawInput` names
-/// the Hub's server ([`SERVER_NAME`]) and the tool; the arguments are `rawInput.Arguments` (`null`
-/// when missing). `None` for any other call.
-///
-/// The Hub's own rule (ADR-24-3): agy 1.5.27 reports every MCP tool as `call_mcp_tool`.
+/// agy 1.5.27 reports every MCP tool as `call_mcp_tool`.
 fn hub_call(call: &Call) -> Option<(&str, &Value)> {
     let raw_input = call.raw_input.as_ref()?;
     let is_hub = call.name.as_deref() == Some("call_mcp_tool")
@@ -236,14 +193,7 @@ fn team_tool(call: &Call) -> Option<&str> {
         .filter(|tool| TEAM_TOOLS.contains(tool))
 }
 
-/// The to-do list an `update_steps` call carries, as the whole list (`replace`): each of
-/// `args.steps` in order, its `title` trimmed as the text, its `status` (`pending`,
-/// `in_progress`, `done` or `completed`), no id. A step that is not an object, has a blank or
-/// non-string `title`, or another status is left out. `None` for any other tool, when
-/// `args.steps` is not an array, or when no step is left (an empty list would read as
-/// "Created 0 tasks").
-///
-/// The Hub's own rule (ADR-12-4): agy 1.5.27 reports its to-do list as the update_steps tool.
+/// agy 1.5.27 reports its to-do list as the `update_steps` tool.
 fn todos_of_steps(update: &Value) -> Option<ToolTodos> {
     if str_field(update, "name") != Some("update_steps") {
         return None;
@@ -278,9 +228,6 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// What a call acts on, each value shown by [`target_text`]: the path of its first location
-/// (relative to `cwd` when it is under it), else the first of its input's `CommandLine`,
-/// `command`, `Path` and `path`, else its title.
 fn target_of(call: &Call, cwd: &str) -> Option<String> {
     let location = call
         .locations
@@ -298,8 +245,6 @@ fn target_of(call: &Call, cwd: &str) -> Option<String> {
         .or_else(|| call.title.as_deref().and_then(target_text))
 }
 
-/// The output an update carries: the text blocks of its `content` joined with `\n`, else its
-/// `rawOutput.output`. `None` when it carries neither.
 fn output_of(update: &Value) -> Option<String> {
     let texts: Vec<&str> = update
         .get("content")
@@ -320,8 +265,6 @@ fn output_of(update: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The first `diff` block of an update's `content` (`{path, oldText?, newText}`), its path as
-/// it is. `None` when there is none, or it lacks `path` or `newText`.
 fn diff_of(update: &Value) -> Option<ToolDiff> {
     let block = update
         .get("content")?

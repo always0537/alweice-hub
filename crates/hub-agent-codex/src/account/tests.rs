@@ -1,5 +1,3 @@
-//! The Codex account e-mail: the result of `account/read`, and asking a fake `codex` for it.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,7 +10,6 @@ use tempfile::TempDir;
 use super::email_of;
 use crate::Codex;
 
-/// The `result` of Codex 0.149.1's `initialize` response.
 const INIT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/codex/initialize.json"
@@ -20,7 +17,6 @@ const INIT: &str = include_str!(concat!(
 
 const CHATGPT: &str = r#"{"account":{"type":"chatgpt","email":" someone@example.com ","planType":"plus"},"requiresOpenaiAuth":true}"#;
 
-/// A response line to the request read, without `jsonrpc` as Codex writes it.
 fn reply(result: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{}}}"#, result.trim())
 }
@@ -37,7 +33,6 @@ fn account_rule(line: String) -> (String, Vec<String>) {
     ("\"account/read\"".to_string(), vec![line])
 }
 
-/// A temporary home folder and an empty `bin/` that is the whole PATH.
 struct Fake {
     dir: TempDir,
     home: PathBuf,
@@ -61,7 +56,6 @@ impl Fake {
         }
     }
 
-    /// Puts a fake `codex` in `bin/` that answers only by `rules`.
     fn codex(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
         let script = CliScript {
             replies: rules,
@@ -71,7 +65,6 @@ impl Fake {
     }
 }
 
-/// Waits up to 5 seconds for `pid` to be gone.
 fn wait_gone(pid: u32) {
     let platform = hub_platform::native();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -81,7 +74,6 @@ fn wait_gone(pid: u32) {
     }
 }
 
-/// The lines the fake CLI at `cli` read, parsed.
 fn recorded(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -212,7 +204,6 @@ async fn no_codex_is_none() {
 #[tokio::test]
 async fn dropping_it_ends_codex() {
     let fake = Fake::new();
-    // `account/read` is never answered.
     let cli = fake.codex(vec![init_rule()]);
     let env = fake.env();
     let mut email = Box::pin(Codex.account_email(AgentCtx {
@@ -220,7 +211,6 @@ async fn dropping_it_ends_codex() {
         dir: None,
     }));
 
-    // Driven until `account/read` is sent; PowerShell may take a while to start the fake.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let polled = tokio::time::timeout(Duration::from_millis(50), &mut email).await;

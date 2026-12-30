@@ -1,11 +1,5 @@
-//! Codex's account quota, asked from a short-lived `codex app-server` with
-//! `account/rateLimits/read`.
-//!
-//! Codex 0.149.1 answers with an "authentication required" error both when the account is
-//! signed out and when it is signed in with something other than ChatGPT (an API key, which
-//! has no plan limits). Such an error is told apart by asking the same process
-//! `account/read`: no account is signed out; anything else, or no answer, is `Unavailable`
-//! with Codex's own message.
+//! Codex 0.149.1 answers "authentication required" both when signed out and when signed in
+//! with an API key, which has no plan limits; `account/read` tells them apart.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,13 +21,10 @@ pub(super) struct CodexQuota;
 
 pub(super) static CODEX_QUOTA: CodexQuota = CodexQuota;
 
-/// The whole read, start and handshake included. The core puts no limit on a read, so a
-/// `codex` that never answers would hold the account's reading forever.
 const READ_LIMIT: Duration = Duration::from_secs(30);
 
 const METHOD: &str = "account/rateLimits/read";
 
-/// Lowercased parts of an error message that may mean the account is not signed in.
 const SIGN_IN_WORDS: [&str; 3] = ["auth", "login", "401"];
 
 impl QuotaReader for CodexQuota {
@@ -55,15 +46,11 @@ impl QuotaReader for CodexQuota {
         false
     }
 
-    /// A custom folder's `auth.json` cannot be named from the home folder alone, so a
-    /// `NotSignedIn` does not stop the reading; the next idle read tries again.
     fn sign_in_file(&self, _home: &Path) -> Option<PathBuf> {
         None
     }
 }
 
-/// Reads the quota once with `codex app-server` running in `probe_dir`, giving up after
-/// `limit`. Giving up drops the process, which kills it and everything it started.
 async fn read_with(
     env: &AgentEnv,
     dir: Option<&Path>,
@@ -118,9 +105,7 @@ fn mentions_sign_in(message: &str) -> bool {
     SIGN_IN_WORDS.iter().any(|word| lower.contains(word))
 }
 
-/// What a rate limits error that speaks of signing in means, by what `account/read` says.
 async fn sign_in_error(server: &mut ShortLived, message: &str) -> QuotaError {
-    // `refreshToken: false`: only what Codex already has, never a token refresh.
     let account = server
         .call("account/read", json!({ "refreshToken": false }))
         .await;
@@ -130,8 +115,6 @@ async fn sign_in_error(server: &mut ShortLived, message: &str) -> QuotaError {
     }
 }
 
-/// A JSON-RPC error is shown with Codex's message alone; any other failure, including kinds
-/// added to `DriverError` later, as it is.
 fn to_quota_error(error: DriverError) -> QuotaError {
     match error {
         DriverError::Rejected(message) => QuotaError::unavailable(mask(&message)),

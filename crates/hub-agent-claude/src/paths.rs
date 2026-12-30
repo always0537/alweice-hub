@@ -1,6 +1,4 @@
-//! Where Claude Code keeps a session: `<account folder>/projects/<encoded cwd>/<id>.jsonl`.
-//! Ported from the official Claude Agent SDK (Python), which is the only description of the
-//! format.
+//! The official Claude Agent SDK (Python) is the only description of where a session is kept.
 
 use std::fs;
 use std::io::Read;
@@ -15,22 +13,16 @@ pub(super) const MAX_SANITIZED_LENGTH: usize = 200;
 const PROJECTS_DIR: &str = "projects";
 const SESSION_EXT: &str = ".jsonl";
 
-/// A session file found and read in one go: its content and last change come from the same
-/// open file, so nothing can change in between.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SessionFile {
     pub path: PathBuf,
-    /// The whole file as UTF-8; invalid bytes are replaced (lossy).
     pub content: String,
-    /// The file's last change, unix seconds; `None` when it cannot be read.
     pub modified: Option<i64>,
 }
 
-/// The 32-bit hash Claude Code adds to a long folder name, in base 36.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _simple_hash
 pub(super) fn simple_hash(s: &str) -> String {
-    // Python iterates code points; `chars()` does the same. JS `hash |= 0` is a wrapping i32.
+    // JS `hash |= 0` is a wrapping i32.
     let mut h: i32 = 0;
     for ch in s.chars() {
         h = h.wrapping_shl(5).wrapping_sub(h).wrapping_add(ch as i32);
@@ -50,12 +42,8 @@ pub(super) fn simple_hash(s: &str) -> String {
     String::from_utf8(out).expect("base-36 digits are ASCII")
 }
 
-/// The folder name Claude Code uses for a working folder: every character that is not an ASCII
-/// letter or digit becomes `-`; a name longer than 200 characters is cut and gets the hash.
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _sanitize_path
 pub(super) fn sanitize_path(name: &str) -> String {
-    // `_SANITIZE_RE = [^a-zA-Z0-9]`, applied per code point.
     let sanitized: Vec<char> = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -67,9 +55,8 @@ pub(super) fn sanitize_path(name: &str) -> String {
     format!("{cut}-{}", simple_hash(name))
 }
 
-/// `path` written as Python's `os.path.realpath` writes it: Rust's `canonicalize` gives
-/// Windows paths the verbatim prefix (`\\?\C:\…`, `\\?\UNC\server\…`), which Python's
-/// result does not have and which would encode as `----C--…`. Plain string work.
+/// Rust's `canonicalize` gives Windows paths the verbatim prefix (`\\?\C:\…`, `\\?\UNC\server\…`),
+/// which Python's `os.path.realpath` does not.
 fn strip_verbatim(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -80,18 +67,13 @@ fn strip_verbatim(path: &str) -> String {
     }
 }
 
-/// The working folder as the file system spells it (on Windows that fixes the letter case,
-/// which the encoded name and the long-path prefix search compare exactly).
-///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _canonicalize_path
 ///
-/// Differences, each on purpose:
-/// - The SDK then applies NFC normalization; not ported (only macOS file systems hand out
-///   decomposed names, and the core does not run there).
-/// - Python's non-strict `os.path.realpath` resolves the longest part of the path that exists
-///   and keeps the rest as written; `canonicalize` fails on a missing path, so the same is done
-///   here by resolving the nearest existing ancestor. When nothing resolves, the string is used
-///   as given, as the SDK's `except OSError` branch does.
+/// Differences, on purpose:
+/// - No NFC normalization: only macOS file systems hand out decomposed names, and the core does not
+///   run there.
+/// - `canonicalize` fails on a missing path, where Python's `os.path.realpath` keeps the missing
+///   part as written: the nearest existing ancestor is resolved instead.
 pub(super) fn canonicalize_path(dir: &Path) -> String {
     let mut existing = dir.to_path_buf();
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
@@ -120,14 +102,11 @@ fn projects_dir(account: &Path) -> PathBuf {
     account.join(PROJECTS_DIR)
 }
 
-/// The project folder of a canonical working folder: the exact encoded name when that folder
-/// exists; else, only for names longer than 200 characters, the first folder whose name starts
-/// with the cut name and `-` (the hash Claude Code wrote may differ from this one); else
-/// `None`.
+/// The hash Claude Code wrote in a long name may differ from this one.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _find_project_dir (the projects
-/// folder comes from the account folder given, not `CLAUDE_CONFIG_DIR`: the Hub picks the
-/// account itself)
+/// folder comes from the account folder given, not `CLAUDE_CONFIG_DIR`: the Hub picks the account
+/// itself)
 pub(super) fn find_project_dir(account: &Path, canonical_cwd: &str) -> Option<PathBuf> {
     let sanitized = sanitize_path(canonical_cwd);
     let exact = projects_dir(account).join(&sanitized);
@@ -137,7 +116,6 @@ pub(super) fn find_project_dir(account: &Path, canonical_cwd: &str) -> Option<Pa
     if sanitized.chars().count() <= MAX_SANITIZED_LENGTH {
         return None;
     }
-    // The encoded name is ASCII, so cutting by bytes is cutting by characters.
     let prefix = format!("{}-", &sanitized[..MAX_SANITIZED_LENGTH]);
     let entries = fs::read_dir(projects_dir(account)).ok()?;
     entries.filter_map(Result::ok).find_map(|entry| {
@@ -146,7 +124,6 @@ pub(super) fn find_project_dir(account: &Path, canonical_cwd: &str) -> Option<Pa
     })
 }
 
-/// Unix seconds of a file's last change.
 pub(super) fn modified_secs(meta: &fs::Metadata) -> Option<i64> {
     let modified = meta.modified().ok()?;
     let secs = match modified.duration_since(UNIX_EPOCH) {
@@ -156,11 +133,9 @@ pub(super) fn modified_secs(meta: &fs::Metadata) -> Option<i64> {
     Some(secs)
 }
 
-/// Reads one candidate file. Like the SDK, an empty or unreadable file counts as not there.
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _try_read_session_file
 ///
-/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _try_read_session_file (the
-/// content is decoded lossily instead of failing on invalid UTF-8, and the last change is read
-/// from the same open file)
+/// Difference: invalid UTF-8 is decoded lossily instead of failing.
 fn try_read(path: PathBuf) -> Option<SessionFile> {
     let mut file = fs::File::open(&path).ok()?;
     let meta = file.metadata().ok()?;
@@ -179,21 +154,12 @@ fn try_read(path: PathBuf) -> Option<SessionFile> {
     })
 }
 
-/// Finds `<id>.jsonl` of a session in `cwd`: first in the project folder of `cwd`, then in
-/// every other project folder; the first path `try_at` takes wins, with what it gave. `None`
-/// when `id` is not a UUID (without touching the file system) or `try_at` takes none. Reading
-/// a session and writing its new name both find the file here, so a name written is the one
-/// read back.
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_file (the search)
 ///
-/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_file (the search;
-/// what makes a candidate count is `try_at`'s)
-///
-/// Differences, each on purpose:
-/// - No git worktree lookup and no `git` run: the Hub shows only the sessions of exactly the
-///   folder asked about; a worktree is another folder.
-/// - When the project folder does not have it, every `projects/*/` folder is searched (the
-///   SDK does that only when no folder is given): encoded names collide and long ones are cut,
-///   so a session the user just added is not reported missing.
+/// Differences, on purpose:
+/// - No git worktree lookup: the Hub shows only the sessions of exactly the folder asked about.
+/// - Every `projects/*/` folder is searched when the project folder does not have it (the SDK does
+///   that only when no folder is given): encoded names collide and long ones are cut.
 pub(super) fn find_session<T>(
     account: &Path,
     cwd: &Path,
@@ -211,8 +177,6 @@ pub(super) fn find_session<T>(
     {
         return Some(found);
     }
-    // Same as the SDK's search when no folder is given: every entry of `projects/`, in the
-    // order the file system lists them, first file taken wins.
     let entries = fs::read_dir(projects_dir(account)).ok()?;
     entries
         .filter_map(Result::ok)
@@ -221,8 +185,6 @@ pub(super) fn find_session<T>(
         .find_map(|dir| try_at(dir.join(&file_name)))
 }
 
-/// Finds `<id>.jsonl` of a session in `cwd` ([`find_session`]) and reads it: the first
-/// non-empty file that can be read. `None` when `id` is not a UUID or there is none.
 pub(super) fn read_session_file(account: &Path, cwd: &Path, id: &str) -> Option<SessionFile> {
     find_session(account, cwd, id, try_read)
 }

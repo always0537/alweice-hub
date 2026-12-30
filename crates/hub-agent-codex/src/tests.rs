@@ -1,5 +1,3 @@
-//! The Codex kind's folder, sign-in and hint rules, on temporary home folders.
-
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,7 +15,6 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
-/// A saved conversation: the result of `thread/items/list`, and its content as the Hub shows it.
 pub(super) fn saved_conversation() -> (Value, Vec<Item>) {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/history/compact.json");
@@ -117,7 +114,6 @@ fn signed_in_follows_the_credentials_store() {
     fs::remove_file(&config).unwrap();
     assert!(!Codex.signed_in(&env_at(h), Some(&dir)));
 
-    // The default folder reads its own config.toml.
     write(
         &h.join(".codex").join("config.toml"),
         "cli_auth_credentials_store = \"keyring\"\n",
@@ -156,7 +152,6 @@ async fn sessions_and_quota_come_later() {
         env: &env,
         dir: None,
     };
-    // Sessions are read now (no codex on PATH here).
     assert_ne!(
         Codex.sessions().list_existing(ctx, home.path()).await,
         Err(not_supported())
@@ -165,9 +160,6 @@ async fn sessions_and_quota_come_later() {
     assert!(std::ptr::addr_eq(quota, &super::quota::CODEX_QUOTA));
 }
 
-// Shared with the tests of the modules below.
-
-/// Waits up to 5 seconds for `pid` to be gone.
 pub(super) fn wait_gone(pid: u32) {
     let platform = hub_platform::native();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -177,8 +169,6 @@ pub(super) fn wait_gone(pid: u32) {
     }
 }
 
-/// Puts into `bin` a `codex` that does not read stdin: it prints `boom` to stderr and exits
-/// with 1 at once.
 #[cfg(windows)]
 pub(super) fn early_exit_codex(bin: &Path) {
     // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.
@@ -208,7 +198,6 @@ pub(super) fn early_exit_codex(bin: &Path) {
 #[test]
 fn variables_in_the_settings() {
     let edit = Codex.variables_file().unwrap().edit;
-    // None is special, not even one that says where the account is.
     let names = [
         "ANTHROPIC_API_KEY",
         "CLAUDE_CONFIG_DIR",

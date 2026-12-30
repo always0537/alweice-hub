@@ -1,6 +1,3 @@
-//! The running Codex conversation against a fake `codex` (`write_recording_cli`), its answers
-//! cut from what Codex 0.149.1 and 0.180.0 printed (`tests/fixtures/codex/live/`).
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,11 +19,8 @@ use super::super::tests::saved_conversation;
 use super::super::{Codex, items};
 use super::{COMPACTION, thread_params};
 
-/// The main conversation's thread id in every fixture.
 const ID: &str = "01a27250-adad-7470-b315-78e2f547426a";
 
-/// A temporary folder with a home folder, an empty `bin/` that is the whole PATH, a working
-/// folder, and a folder outside it.
 struct Fake {
     _dir: TempDir,
     root: PathBuf,
@@ -65,12 +59,10 @@ impl Fake {
         self.work.to_string_lossy().into_owned()
     }
 
-    /// The file outside the working folder that `__OUTSIDE_FILE__` stands for.
     fn outside_file(&self) -> PathBuf {
         self.root.join("outside").join("note.txt")
     }
 
-    /// A fixture of `tests/fixtures/codex/live/` with its placeholders filled in.
     fn fixture(&self, name: &str) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/codex/live")
@@ -88,18 +80,14 @@ impl Fake {
         serde_json::from_str(&self.fixture(name)).unwrap()
     }
 
-    /// The lines of a `.jsonl` fixture.
     fn jsonl(&self, name: &str) -> Vec<String> {
         self.fixture(name).lines().map(str::to_string).collect()
     }
 
-    /// `rules` (the first rule whose text is in the line read wins), then the ones answering
-    /// the start as Codex on `platform_os` does.
     fn rules(&self, rules: Vec<(String, Vec<String>)>, platform_os: &str) -> CliScript {
         let mut init = initialize_result();
         init["platformOs"] = json!(platform_os);
         let defaults = vec![
-            // With its quotes and colon, so the `initialized` notification does not match.
             (r#""method":"initialize""#.to_string(), vec![reply(&init)]),
             on("thread/start", vec![reply(&self.json("thread_start.json"))]),
             on(
@@ -113,7 +101,6 @@ impl Fake {
                 vec![reply(&json!({"status": "ready"}))],
             ),
         ];
-        // A rule given replaces the default with the same text: the fake takes each text once.
         let mut all = rules;
         for rule in defaults {
             if !all.iter().any(|(text, _)| *text == rule.0) {
@@ -126,8 +113,6 @@ impl Fake {
         }
     }
 
-    /// Puts a fake `codex` (on Linux, as Codex reports it) in `bin/` answering by `rules` after
-    /// the start.
     fn codex(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
         self.codex_with(self.rules(rules, "linux"))
     }
@@ -173,7 +158,6 @@ impl Fake {
         Codex.sessions().start(ctx, spec).await
     }
 
-    /// The Hub's MCP endpoint with one draft folder and `render_html` allowed.
     fn agent_mcp(&self) -> AgentMcpSpec {
         AgentMcpSpec {
             mcp_url: "http://127.0.0.1:7801/mcp".to_string(),
@@ -191,28 +175,23 @@ impl Fake {
     }
 }
 
-/// The result of `initialize` Codex 0.149.1 gave (on Windows).
 fn initialize_result() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/initialize.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// A rule answering lines that hold `"<method>"`.
 fn on(method: &str, out: Vec<String>) -> (String, Vec<String>) {
     (format!("\"{method}\""), out)
 }
 
-/// A response to the line read, without `jsonrpc` as Codex writes it.
 fn reply(result: &Value) -> String {
     format!(r#"{{"id":{{{{id}}}},"result":{result}}}"#)
 }
 
-/// An error response to the line read.
 fn error_reply(code: i64, message: &str) -> String {
     format!(r#"{{"id":{{{{id}}}},"error":{{"code":{code},"message":"{message}"}}}}"#)
 }
 
-/// Every line the fake read, as JSON.
 fn sent(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
@@ -222,21 +201,18 @@ fn sent(cli: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// The methods of the lines the fake read, in order (`""` for a response).
 fn methods(sent: &[Value]) -> Vec<&str> {
     sent.iter()
         .map(|line| line["method"].as_str().unwrap_or_default())
         .collect()
 }
 
-/// The request with `method` the fake read.
 fn request<'a>(sent: &'a [Value], method: &str) -> &'a Value {
     sent.iter()
         .find(|line| line["method"] == method)
         .unwrap_or_else(|| panic!("no {method} in {sent:?}"))
 }
 
-/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
 async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
     let started = Instant::now();
     loop {
@@ -258,7 +234,6 @@ async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-/// Waits (up to 5 seconds) until the process `pid` is gone.
 fn assert_gone(pid: u32) {
     let platform = hub_platform::native();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -286,13 +261,11 @@ fn ready() -> SessionEvent {
             choice("full-access", "Full Access"),
         ],
         mode: Some("auto".to_string()),
-        // The model in use is not in `model/list`.
         efforts: vec![],
         effort: None,
     }
 }
 
-/// The `thread/start` params without the Hub's MCP endpoint.
 fn plain_thread_params(fake: &Fake) -> Value {
     json!({
         "cwd": fake.cwd(),
@@ -303,7 +276,6 @@ fn plain_thread_params(fake: &Fake) -> Value {
     })
 }
 
-/// A conversation started on a fake answering by `rules`, past its `Ready`.
 async fn started(
     fake: &Fake,
     rules: Vec<(String, Vec<String>)>,
@@ -332,8 +304,7 @@ async fn live_start_new() {
     assert_eq!(request(&sent, "model/list")["params"], json!({}));
 }
 
-/// What the agent gets of the Hub's MCP server is not for its environment, which every program it
-/// runs can read.
+/// Every program the agent runs can read its environment: no key of the Hub's may be there.
 #[tokio::test]
 async fn live_start_env_has_no_agent_mcp() {
     let fake = Fake::new();
@@ -493,7 +464,6 @@ async fn live_resume_without_history_fails() {
     ];
     for (mode, listed, expected) in cases {
         let fake = Fake::new();
-        // Changed by hand: the history mode.
         let mut resumed = fake.json("thread_resume.json");
         resumed["thread"]["historyMode"] = json!(mode);
         let mut rules = vec![on("thread/resume", vec![reply(&resumed)])];
@@ -570,7 +540,6 @@ async fn live_close_and_kill() {
     assert_gone(read_recording(&cli).unwrap().pid);
 }
 
-/// The events up to and with the next `TurnEnded`.
 async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     let mut events = Vec::new();
     loop {
@@ -583,12 +552,10 @@ async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
     }
 }
 
-/// A notification line as Codex writes it.
 fn note(method: &str, params: Value) -> String {
     json!({"method": method, "params": params}).to_string()
 }
 
-/// The response to `turn/start` and this thread's `turn/started` of turn `turn`.
 fn turn_begins(turn: &str) -> Vec<String> {
     vec![
         reply(&json!({"turn": {"id": turn, "items": [], "status": "inProgress", "error": null}})),
@@ -599,7 +566,6 @@ fn turn_begins(turn: &str) -> Vec<String> {
     ]
 }
 
-/// This thread's `turn/completed` of turn `turn` with `status`.
 fn turn_ends(turn: &str, status: &str) -> String {
     note(
         "turn/completed",
@@ -607,7 +573,6 @@ fn turn_ends(turn: &str, status: &str) -> String {
     )
 }
 
-/// A short form of an event, for comparing the order of a turn's events.
 fn brief(event: &SessionEvent) -> String {
     match event {
         SessionEvent::TurnStarted {} => "turn_started".to_string(),
@@ -639,7 +604,6 @@ fn briefs(events: &[SessionEvent]) -> Vec<String> {
     events.iter().map(brief).collect()
 }
 
-/// The params of each line of `lines` that is the notification `method`.
 fn notes_of(lines: &[String], method: &str) -> Vec<Value> {
     lines
         .iter()
@@ -743,7 +707,6 @@ async fn live_reasoning_maps_to_thinking() {
     let fake = Fake::new();
     let lines = fake.jsonl("turn_reasoning.jsonl");
     let item = "rs_00942c1abd1796a6016b1f529a9f4487d0bcf927b685c0eb14";
-    // Hand-written: empty pieces, and a part whose first piece is empty.
     let mut second = turn_begins("t2");
     for (index, delta) in [(0, ""), (0, "a"), (0, "b"), (1, ""), (1, "c")] {
         second.push(note(
@@ -967,7 +930,6 @@ async fn live_finished_subagent_has_no_card() {
             ("Wait for subagents".to_string(), Some(true)),
         ]
     );
-    // A result without its card folds to nothing, so the events are looked at too.
     let briefs = briefs(&events);
     assert!(
         !briefs.iter().any(|b| b.contains("subagent-completed-")),
@@ -1057,7 +1019,6 @@ async fn live_skips_unknown_notifications() {
     );
 }
 
-/// The `turn/start` lines the fake read, in order.
 fn turn_starts(cli: &Path) -> Vec<Value> {
     sent(cli)
         .into_iter()
@@ -1066,7 +1027,6 @@ fn turn_starts(cli: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// A rule that runs each turn to its end at once.
 fn quick_turns() -> Vec<(String, Vec<String>)> {
     let mut lines = turn_begins("t1");
     lines.push(turn_ends("t1", "completed"));
@@ -1178,8 +1138,6 @@ async fn live_model_rides_on_the_next_turn() {
     assert_eq!(turn_starts(&cli)[0]["model"], "gpt-5.6-luna");
 }
 
-/// `model/list` with the models `sol` (the one of the start, `gpt-5.6-sol`), `mini` and `plain`,
-/// each with its efforts and default; written by hand after `model_list.json`.
 fn effort_models() -> (String, Vec<String>) {
     let model = |id: &str, efforts: &[&str], default: &str| {
         let efforts: Vec<Value> = efforts
@@ -1201,7 +1159,6 @@ fn effort_models() -> (String, Vec<String>) {
     )
 }
 
-/// The efforts of the model in `model_list.json`.
 const LUNA: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const SOL: [&str; 3] = ["low", "medium", "xhigh"];
 const MINI: [&str; 2] = ["low", "high"];
@@ -1220,7 +1177,6 @@ fn model_changed(model: &str) -> SessionEvent {
     }
 }
 
-/// A conversation on [`effort_models`] answering by `rules`, past its `Ready`: `medium` is in use.
 async fn started_with_efforts(
     fake: &Fake,
     mut rules: Vec<(String, Vec<String>)>,
@@ -1264,15 +1220,12 @@ async fn live_resume_tells_the_effort() {
     ));
 }
 
-/// The rule answering `method` (`fixture`) with no effort: the user's config has none.
 fn unset_effort(fake: &Fake, method: &str, fixture: &str) -> (String, Vec<String>) {
     let mut result = fake.json(fixture);
     result["reasoningEffort"] = Value::Null;
     on(method, vec![reply(&result)])
 }
 
-/// A new conversation on [`effort_models`] whose effort is not set, past its `Ready`: `low`, the
-/// default of its model, is in use.
 async fn started_unset(
     fake: &Fake,
     mut rules: Vec<(String, Vec<String>)>,
@@ -1288,7 +1241,6 @@ async fn started_unset(
     (live, cli)
 }
 
-/// The efforts of the `Ready`, which comes next or after the history.
 async fn ready_effort(live: &mut Box<dyn LiveSession>) -> SessionEvent {
     loop {
         match live.next_event().await {
@@ -1307,7 +1259,6 @@ async fn live_an_effort_not_set_is_the_models_default() {
     let (mut live, cli) = started_unset(&fake, quick_turns()).await;
     live.prompt(&Prompt::from("x")).await.unwrap();
     turn(&mut live).await;
-    // Only shown: the user picked none.
     assert!(turn_starts(&cli)[0].get("effort").is_none());
 
     let fake = Fake::new();
@@ -1321,7 +1272,6 @@ async fn live_an_effort_not_set_is_the_models_default() {
         effort_changed(&SOL, Some("low"))
     );
 
-    // A default the model does not list, as Codex gives one without any.
     let fake = Fake::new();
     let (on_list, lines) = effort_models();
     let default = "\"defaultReasoningEffort\":\"low\"";
@@ -1366,7 +1316,6 @@ async fn live_a_refused_switch_goes_back_to_the_default() {
 
 #[tokio::test]
 async fn live_an_effort_not_set_is_never_sent() {
-    // The model in use is not in `model/list`, as one of the user's own provider.
     let fake = Fake::new();
     let mut own = fake.json("thread_start.json");
     own["reasoningEffort"] = Value::Null;
@@ -1377,7 +1326,6 @@ async fn live_an_effort_not_set_is_never_sent() {
     let mut live = fake.start(None).await.unwrap();
     assert_eq!(ready_effort(&mut live).await, effort_changed(&[], None));
 
-    // `mini` has the default of `gpt-5.6-sol` too, but Codex works with its own.
     let models = [
         ("gpt-5.6-sol", effort_changed(&SOL, Some("low"))),
         ("mini", effort_changed(&MINI, Some("high"))),
@@ -1398,7 +1346,6 @@ async fn live_an_effort_not_set_is_never_sent() {
         assert!(start.get("effort").is_none(), "{start}");
     }
 
-    // Once picked, it is set.
     live.set_model("wide").await.unwrap();
     live.set_effort("xhigh").await.unwrap();
     live.prompt(&Prompt::from("x")).await.unwrap();
@@ -1413,7 +1360,6 @@ async fn live_an_effort_not_set_is_never_sent() {
 
 #[tokio::test]
 async fn live_a_refused_pick_is_not_set_for_a_newer_model() {
-    // The model picked meanwhile has the refused effort, or not and its default took its place.
     for (model, changed) in [
         ("wide", effort_changed(&WIDE, Some("medium"))),
         ("mini", effort_changed(&MINI, Some("high"))),
@@ -1457,27 +1403,23 @@ async fn live_effort_rides_on_the_next_turn() {
     let starts = turn_starts(&cli);
     assert_eq!(starts[0]["effort"], "xhigh");
     assert!(starts[0].get("model").is_none());
-    // Sent once: Codex keeps it.
     assert!(starts[1].get("effort").is_none());
 }
 
 #[tokio::test]
 async fn live_another_model_has_its_own_efforts() {
-    // The model picked, the events, and what the next `turn/start` carries as its effort.
     let cases = [
         (
             "mini",
             Some(effort_changed(&MINI, Some("high"))),
             json!("high"),
         ),
-        // It has the one in use, which Codex keeps.
         (
             "wide",
             Some(effort_changed(&WIDE, Some("medium"))),
             Value::Null,
         ),
         ("plain", Some(effort_changed(&[], None)), Value::Null),
-        // Not in `model/list`.
         ("own", Some(effort_changed(&[], None)), Value::Null),
     ];
     for (model, changed, carried) in cases {
@@ -1502,7 +1444,6 @@ async fn live_an_effort_picked_before_the_model_is_not_sent_without_it() {
     let (mut live, cli) = started_with_efforts(&fake, quick_turns()).await;
     live.set_effort("xhigh").await.unwrap();
     live.set_model("plain").await.unwrap();
-    // Back at a model with efforts: which one Codex would use is not known, so the default.
     live.prompt(&Prompt::from("x")).await.unwrap();
     turn(&mut live).await;
     live.set_model("gpt-5.6-sol").await.unwrap();
@@ -1519,7 +1460,6 @@ async fn live_an_effort_picked_before_the_model_is_not_sent_without_it() {
     assert_eq!(starts[1]["effort"], "low");
 }
 
-/// Refuses the `turn/start` that says `refused`; the others run.
 fn refusing() -> Vec<(String, Vec<String>)> {
     let mut rules = vec![(
         "\"refused\"".to_string(),
@@ -1539,7 +1479,6 @@ async fn live_refused_effort_goes_back() {
             message: "not allowed".to_string(),
         }),
     ];
-    // Alone.
     live.set_effort("xhigh").await.unwrap();
     live.prompt(&Prompt::from("refused")).await.unwrap();
     let mut expected = vec![
@@ -1549,7 +1488,6 @@ async fn live_refused_effort_goes_back() {
     expected.extend(refused.clone());
     assert_eq!(turn(&mut live).await, expected);
 
-    // With the model it came with.
     live.set_model("mini").await.unwrap();
     live.prompt(&Prompt::from("refused")).await.unwrap();
     let mut expected = vec![
@@ -1571,7 +1509,6 @@ async fn live_refused_effort_goes_back() {
 
 #[tokio::test]
 async fn live_refused_effort_keeps_a_newer_pick() {
-    // A newer effort of the model that is refused: not one of the model gone back to.
     let fake = Fake::new();
     let (mut live, cli) = started_with_efforts(&fake, refusing()).await;
     live.set_model("wide").await.unwrap();
@@ -1584,7 +1521,6 @@ async fn live_refused_effort_keeps_a_newer_pick() {
     assert!(start.get("model").is_none());
     assert_eq!(start["effort"], "low");
 
-    // A newer model, which has the effort that is still in use.
     let fake = Fake::new();
     let (mut live, cli) = started_with_efforts(&fake, refusing()).await;
     live.set_effort("xhigh").await.unwrap();
@@ -1607,7 +1543,6 @@ async fn live_refused_effort_keeps_a_newer_pick() {
     assert!(start.get("effort").is_none());
 }
 
-/// The events up to and with the next `Request`, and that request.
 async fn until_request(live: &mut Box<dyn LiveSession>) -> (Vec<SessionEvent>, Request) {
     let mut events = Vec::new();
     loop {
@@ -1636,13 +1571,10 @@ fn closed(request_id: &str, outcome: RequestOutcome, label: Option<&str>) -> Ses
     }
 }
 
-/// The line the fake read that answers Codex's request `id`, once it has.
 async fn answer_to(cli: &Path, id: i64) -> Value {
     wait_sent(cli, |line| line["id"] == id && line.get("method").is_none()).await
 }
 
-/// The `result` of the `out` line of a recorded sample that answered a request: the same as
-/// what the Hub must send.
 fn recorded_answer(result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": 0, "result": result})
 }
@@ -1678,7 +1610,6 @@ async fn live_permission_requests() {
         events[0],
         closed("c0", RequestOutcome::Answered, Some("Allow once"))
     );
-    // Codex confirms the answered request: nothing more is closed.
     assert!(
         !events[1..]
             .iter()
@@ -1686,7 +1617,6 @@ async fn live_permission_requests() {
         "{events:?}"
     );
     assert_eq!(request.request_id, "c1");
-    // Outside the working folder: the path as Codex gave it.
     assert_eq!(
         request.title,
         format!("Edit {}", fake.outside_file().to_string_lossy())
@@ -1722,7 +1652,6 @@ async fn live_elicitation_and_question() {
         "Allow the hub MCP server to run tool \"hub_echo\"?"
     );
     live.answer("c0", option("accept")).await.unwrap();
-    // mcp_inject.jsonl:46.
     assert_eq!(
         answer_to(&cli, 0).await,
         recorded_answer(json!({"action": "accept", "content": null, "_meta": null}))
@@ -1759,7 +1688,6 @@ async fn live_elicitation_and_question() {
     )
     .await
     .unwrap();
-    // user_input.jsonl:41.
     assert_eq!(
         answer_to(&cli, 0).await,
         recorded_answer(json!({"answers": {"language": {"answers": ["Python (Recommended)"]}}}))
@@ -1772,7 +1700,6 @@ async fn live_elicitation_and_question() {
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
 }
 
-/// A request of `method` with Codex's JSON-RPC id `id` and `params`, of this thread.
 fn asks(id: i64, method: &str, mut params: Value) -> String {
     params["threadId"] = json!(ID);
     params["turnId"] = json!("t1");
@@ -1816,7 +1743,6 @@ async fn live_refuses_requests() {
     let kinds = [
         (
             "item/commandExecution/requestApproval",
-            // `decline` is not in the list, and Codex takes it all the same.
             json!({"command": "ls", "availableDecisions": ["accept", "cancel"]}),
             json!({"decision": "decline"}),
         ),
@@ -1908,7 +1834,6 @@ async fn live_child_requests_are_shown() {
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
 }
 
-/// A command approval of this thread with Codex's JSON-RPC id `id`.
 fn command_approval(id: i64, turn: &str) -> String {
     json!({
         "method": "item/commandExecution/requestApproval",
@@ -1934,14 +1859,12 @@ fn resolved(id: i64) -> String {
 #[tokio::test]
 async fn live_resolved_requests_close() {
     let fake = Fake::new();
-    // Codex takes back a request not answered yet.
     let mut first = turn_begins("t1");
     first.extend([
         command_approval(0, "t1"),
         resolved(0),
         turn_ends("t1", "completed"),
     ]);
-    // Codex confirms a request answered.
     let mut second = turn_begins("t2");
     second.push(command_approval(1, "t2"));
     let rules = vec![
@@ -2025,7 +1948,6 @@ async fn live_compact_runs_codex_compaction() {
     live.run_command(&compact()).await.unwrap();
     let events = turn(&mut live).await;
 
-    // The instruction is not sent: Codex's compaction takes none.
     assert_eq!(
         request(&sent(&cli), "thread/compact/start")["params"],
         json!({"threadId": ID})
@@ -2044,8 +1966,6 @@ async fn live_compact_runs_codex_compaction() {
 #[tokio::test]
 async fn live_auto_compaction() {
     let fake = Fake::new();
-    // compact_auto.jsonl:3049-3052 inside the turn they belong to (its response, its
-    // `turn/started` and its `turn/completed`, lines 26, 28 and 3067).
     let rules = vec![on("turn/start", fake.jsonl("compact_auto_mid_turn.jsonl"))];
     let (mut live, _cli) = started(&fake, rules).await;
     live.prompt(&Prompt::from("x")).await.unwrap();
@@ -2109,7 +2029,6 @@ async fn live_compact_failures() {
 const PING: &str = "exec-0cee1e35-f5f1-4c60-a52d-bd18b939a943";
 const CHILD: &str = "01a272c6-47c0-74c0-9ac3-5b3d4990e26f";
 
-/// Reads events until `reply` is answered; returns the answer and the events read meanwhile.
 async fn reply_of(
     live: &mut Box<dyn LiveSession>,
     mut reply: Reply,
@@ -2123,7 +2042,6 @@ async fn reply_of(
     }
 }
 
-/// Reads events until one `matches` accepts; returns them all.
 async fn until(
     live: &mut Box<dyn LiveSession>,
     matches: impl Fn(&SessionEvent) -> bool,
@@ -2139,7 +2057,6 @@ async fn until(
     }
 }
 
-/// The one `Background` among `events` read so far, or read next.
 async fn background_settled(
     live: &mut Box<dyn LiveSession>,
     mut events: Vec<SessionEvent>,
@@ -2162,7 +2079,6 @@ fn background_of(events: &[SessionEvent]) -> Vec<&Vec<BackgroundItem>> {
         .collect()
 }
 
-/// The params of each request `method` the fake read, in order.
 fn requests_of(cli: &Path, method: &str) -> Vec<Value> {
     sent(cli)
         .into_iter()
@@ -2171,8 +2087,6 @@ fn requests_of(cli: &Path, method: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A line that makes an event of its own, after lines that make none: once it is read, so
-/// are they. Hand-written.
 fn marker() -> String {
     note(
         "account/rateLimits/updated",
@@ -2180,8 +2094,6 @@ fn marker() -> String {
     )
 }
 
-/// Runs the first turn of `background.jsonl` (`ping -t` left running) and checks the
-/// background it ends with.
 async fn ping_left_running(live: &mut Box<dyn LiveSession>) {
     live.prompt(&Prompt::from("x")).await.unwrap();
     let events = turn(live).await;
@@ -2253,7 +2165,6 @@ async fn live_stop_a_background_command() {
 #[tokio::test]
 async fn live_stop_finds_the_process_id() {
     let fake = Fake::new();
-    // Hand-changed: the command's start without its process id.
     let lines: Vec<String> = fake
         .jsonl("background.jsonl")
         .into_iter()
@@ -2308,8 +2219,6 @@ async fn live_stop_finds_the_process_id() {
     );
 }
 
-/// The turn of `subagent_stop_turn.jsonl`: the subagent `/root/run_ping` still runs when the
-/// main turn ends, then starts `ping -n 30`. Returns once all of it is read.
 async fn subagent_left_running(live: &mut Box<dyn LiveSession>) {
     live.prompt(&Prompt::from("x")).await.unwrap();
     let events = turn(live).await;
@@ -2321,7 +2230,6 @@ async fn subagent_left_running(live: &mut Box<dyn LiveSession>) {
     assert_eq!(items[0].id, CHILD);
     assert_eq!(items[0].kind, BackgroundKind::Subagent);
     assert_eq!(items[0].description, "/root/run_ping");
-    // The subagent's `ping -n 30` shows as the subagent.
     let rest = until(live, |e| matches!(e, SessionEvent::Quota { .. })).await;
     assert!(background_of(&rest).is_empty(), "{rest:?}");
 }
@@ -2372,7 +2280,6 @@ async fn live_stop_a_subagent() {
         vec![json!({"threadId": CHILD, "processId": "73821"})]
     );
 
-    // The subagent's turn had already ended: stopped all the same.
     let fake = Fake::new();
     let rules = vec![
         on("turn/start", subagent_turn(&fake)),
@@ -2425,7 +2332,6 @@ async fn live_stop_unknown_task() {
 const STOPPED_TURN: &str = "01a27253-2102-7223-ab85-b7540172ab19";
 const STOPPED_PING: &str = "exec-cbcd38d6-0aff-47cc-b5d0-ce5f5102095d";
 
-/// The lines the fake read from the first one with `method` on.
 fn sent_from(cli: &Path, method: &str) -> Vec<Value> {
     let sent = sent(cli);
     let at = sent
@@ -2435,7 +2341,6 @@ fn sent_from(cli: &Path, method: &str) -> Vec<Value> {
     sent[at..].to_vec()
 }
 
-/// `events`, and more read until one `matches` accepts unless `events` has one already.
 async fn seen(
     live: &mut Box<dyn LiveSession>,
     mut events: Vec<SessionEvent>,
@@ -2447,7 +2352,6 @@ async fn seen(
     events
 }
 
-/// Reads on until `TurnEnded` unless `events` has it already.
 async fn to_turn_end(
     live: &mut Box<dyn LiveSession>,
     mut events: Vec<SessionEvent>,
@@ -2461,7 +2365,6 @@ async fn to_turn_end(
     events
 }
 
-/// The turn of `interrupt.jsonl`, read up to the start of its `ping -n 30`.
 async fn ping_running(live: &mut Box<dyn LiveSession>) {
     live.prompt(&Prompt::from("x")).await.unwrap();
     until(live, |e| {
@@ -2491,7 +2394,6 @@ async fn live_interrupt_stops_the_turns_commands() {
         events.last(),
         Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
     );
-    // The command being stopped never shows as background.
     assert!(background_of(&events).is_empty(), "{events:?}");
 
     wait_sent(&cli, |line| {
@@ -2525,9 +2427,6 @@ async fn live_interrupt_stops_the_turns_commands() {
 #[tokio::test]
 async fn live_interrupt_cancels_requests_first() {
     let fake = Fake::new();
-    // `interrupt_requests_*.jsonl`: the command approval is approval.jsonl:37 moved into this
-    // turn, the question user_input_interrupt.jsonl:21 with its id changed to 1 (and the
-    // `serverRequest/resolved` of :29 with it), by hand, so the two do not share an id.
     let mut replies = fake.jsonl("interrupt_requests_reply.jsonl");
     replies.push(marker());
     let rules = vec![
@@ -2546,7 +2445,6 @@ async fn live_interrupt_cancels_requests_first() {
     let stopping = live.interrupt().await.unwrap();
     let (answer, events) = reply_of(&mut live, stopping).await;
     assert_eq!(answer, Ok(()));
-    // The marker comes after the end of the turn and Codex's `serverRequest/resolved`.
     let events = seen(&mut live, events, |e| {
         matches!(e, SessionEvent::Quota { .. })
     })
@@ -2574,7 +2472,6 @@ async fn live_interrupt_cancels_requests_first() {
         after_turn[2]["params"],
         json!({"threadId": ID, "turnId": "01a272cb-fffd-71f1-b36d-aadfee07974d"})
     );
-    // The question is not answered.
     assert_eq!(after_turn.len(), 3, "{after_turn:?}");
 }
 
@@ -2618,8 +2515,6 @@ async fn live_interrupt_keeps_what_it_could_not_stop() {
         let (answer, events) = reply_of(&mut live, stopping).await;
         assert_eq!(answer, Ok(()));
         let events = to_turn_end(&mut live, events).await;
-        // Events read before the answer arrived may already go past the end of the turn: the
-        // end is looked for among them, and the background only after it.
         let end = events
             .iter()
             .position(|e| matches!(e, SessionEvent::TurnEnded(_)))
@@ -2652,7 +2547,6 @@ async fn live_interrupt_leaves_subagents() {
     let child = "01a272b9-3567-7040-8956-fbc3ce931c28";
     let mut lines = fake.jsonl("subagent_bg_turn.jsonl");
     lines.push(marker());
-    // Hand-written: Codex's answer to the Stop and the end of the main turn.
     let stopped = vec![reply(&json!({})), turn_ends(main_turn, "interrupted")];
     let rules = vec![on("turn/start", lines), on("turn/interrupt", stopped)];
     let (mut live, cli) = started(&fake, rules).await;
@@ -2684,7 +2578,6 @@ async fn live_interrupt_leaves_subagents() {
 async fn live_interrupt_leaves_child_requests() {
     let fake = Fake::new();
     let main_turn = "01a272c5-d115-7233-b008-bf9d1c8a4a32";
-    // Hand-written: Codex's answer to the Stop and the end of the main turn.
     let stopped = vec![reply(&json!({})), turn_ends(main_turn, "interrupted")];
     let rules = vec![
         on("turn/start", fake.jsonl("requests_child_turn.jsonl")),
@@ -2700,7 +2593,6 @@ async fn live_interrupt_leaves_child_requests() {
     let (answer, events) = reply_of(&mut live, stopping).await;
     assert_eq!(answer, Ok(()));
     let events = to_turn_end(&mut live, events).await;
-    // Refused when the main turn ends, just before its end, so the subagent goes on (W38).
     assert_eq!(
         events[events.len() - 2..],
         [
@@ -2712,7 +2604,6 @@ async fn live_interrupt_leaves_child_requests() {
         answer_to(&cli, 0).await,
         json!({"jsonrpc": "2.0", "id": 0, "result": {"decision": "decline"}})
     );
-    // The Stop itself went out with nothing before it: the child's request was left alone.
     let after_turn = sent_from(&cli, "turn/start");
     assert_eq!(after_turn[1]["method"], "turn/interrupt");
     assert_eq!(
@@ -2762,8 +2653,6 @@ async fn live_turn_end_closes_child_questions() {
         ]
     );
     assert!(matches!(&events[1], SessionEvent::Request(r) if r.request_id == "c0"));
-    // A question has no refusal: nothing answers it. A later turn's lines are read after
-    // anything queued at the end of this one.
     live.prompt(&Prompt::from("second")).await.unwrap();
     turn(&mut live).await;
     let answers: Vec<Value> = sent(&cli)
@@ -2776,7 +2665,6 @@ async fn live_turn_end_closes_child_questions() {
 #[tokio::test]
 async fn live_refused_switch_goes_back() {
     let fake = Fake::new();
-    // The first `turn/start` (with the switches) is refused, the next ones run.
     let mut accepted = turn_begins("t2");
     accepted.push(turn_ends("t2", "completed"));
     let rules = vec![
@@ -2803,7 +2691,6 @@ async fn live_refused_switch_goes_back() {
     };
     let mut expected = changed("full-access", "gpt-5.6-luna");
     expected.push(effort_changed(&LUNA, Some("medium")));
-    // Back to what Codex took at the start, a model it does not list.
     expected.extend(changed("auto", "gpt-5.6-sol"));
     expected.push(effort_changed(&[], None));
     expected.extend([
@@ -2841,7 +2728,6 @@ async fn live_refused_switch_keeps_a_newer_pick() {
     let (mut live, cli) = started(&fake, rules).await;
     live.set_mode("full-access").await.unwrap();
     live.prompt(&Prompt::from("one")).await.unwrap();
-    // Picked while the refused turn/start is on its way.
     live.set_mode("read-only").await.unwrap();
     let events = turn(&mut live).await;
     assert_eq!(
@@ -2917,7 +2803,6 @@ fn child_refusals_never_end_the_child_turn() {
     }
 }
 
-/// This thread's `thread/name/updated` to `name`, as Codex sends it after `thread/name/set`.
 fn name_updated(name: &str) -> String {
     note(
         "thread/name/updated",
@@ -2925,7 +2810,6 @@ fn name_updated(name: &str) -> String {
     )
 }
 
-/// The rename's `Reply`: `rename` must not say it is unsupported.
 async fn renaming(live: &mut Box<dyn LiveSession>, title: &str) -> Reply {
     live.rename(title)
         .await
@@ -2997,7 +2881,6 @@ async fn live_rename_error_is_rejected() {
 #[tokio::test]
 async fn live_rename_during_a_turn() {
     let fake = Fake::new();
-    // The turn ends only after the rename is answered, so the rename lands inside it.
     let rules = vec![
         on("turn/start", turn_begins("t1")),
         on(
@@ -3045,7 +2928,6 @@ async fn live_rename_after_exit() {
     ));
     assert!(matches!(live.rename("x").await, Err(DriverError::Exited)));
 
-    // No rule for `thread/name/set`: the answer never comes before the exit.
     let fake = Fake::new();
     let (mut live, _cli) = started(&fake, vec![]).await;
     let renamed = renaming(&mut live, "x").await;
@@ -3060,10 +2942,7 @@ async fn live_rename_after_exit() {
     assert!(renamed.await.is_err());
 }
 
-/// A rule for the `turn/steer` or `turn/start` that carries the message `prompt_id`.
 fn on_message(method: &str, prompt_id: &str, out: Vec<String>) -> (String, Vec<String>) {
-    // The fake looks for one text only, and the Hub writes a line's keys sorted: the method
-    // and the params are next to each other, the message's id first among the params.
     let rule = format!(r#""method":"{method}","params":{{"clientUserMessageId":"{prompt_id}""#);
     (rule, out)
 }
@@ -3072,7 +2951,6 @@ fn steer_accepted(turn: &str) -> String {
     reply(&json!({"turnId": turn}))
 }
 
-/// What Codex 0.180.0 prints when it reads the message `prompt_id`.
 fn message_read(turn: &str, prompt_id: &str) -> Vec<String> {
     let params = json!({
         "threadId": ID,
@@ -3139,7 +3017,6 @@ fn started_and(rest: Vec<SessionEvent>) -> Vec<SessionEvent> {
     events
 }
 
-/// The ids of the messages in the `method` lines the fake read, in order.
 fn message_ids(cli: &Path, method: &str) -> Vec<Value> {
     requests_of(cli, method)
         .into_iter()
@@ -3147,7 +3024,6 @@ fn message_ids(cli: &Path, method: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Once this returns, the fake has read everything the Hub wrote before.
 async fn all_written(live: &mut Box<dyn LiveSession>, cli: &Path) {
     let name = format!("mark-{}", sent(cli).len());
     live.rename(&name).await.unwrap();
@@ -3265,7 +3141,6 @@ async fn live_add_prompt_waits_for_a_compaction() {
         } else {
             "compact_auto_mid_turn.jsonl"
         });
-        // Codex's own compaction leaves the turn running: it ends after the messages are read.
         let last = if manual {
             turn_ends("t2", "completed")
         } else {
@@ -3399,7 +3274,6 @@ async fn live_add_prompt_after_the_turn() {
 async fn live_steer_racing_the_end() {
     let refused = || error_reply(-32600, "no active turn to steer");
     let end = || turn_ends("t1", "completed");
-    // Codex's refusal may overtake its `turn/completed`.
     for steered in [vec![end(), refused()], vec![refused(), end()]] {
         let fake = Fake::new();
         let rules = vec![
@@ -3437,7 +3311,6 @@ async fn live_steer_racing_the_end() {
 async fn live_refused_steer() {
     let fake = Fake::new();
     let rules = vec![
-        // The one refusal recorded; the Hub never steers a compaction itself.
         on_message(
             "turn/steer",
             "p1",
@@ -3545,7 +3418,6 @@ async fn live_add_prompt_waits_for_an_answer() {
     live.prompt(&Prompt::from("go")).await.unwrap();
     until_request(&mut live).await;
     live.add_prompt("p1", &Prompt::from("one")).await.unwrap();
-    // The marker follows Codex's answer to the steer: nothing else came of it.
     assert!(matches!(
         live.next_event().await,
         Some(SessionEvent::Quota { .. })
@@ -3563,7 +3435,6 @@ async fn live_add_prompt_waits_for_an_answer() {
 
 #[tokio::test]
 async fn live_steer_leaves_a_switch_for_the_next_turn() {
-    // The next turn is the core's, or one the adapter opens for a message.
     for added in [false, true] {
         let fake = Fake::new();
         let rules = vec![
@@ -3666,7 +3537,6 @@ async fn live_accepted_but_never_read() {
     let end = || turn_ends("t1", "completed");
     let drop = dropped("p1", Some(ENDED_UNREAD));
     let done = SessionEvent::TurnEnded(TurnEnd::Done);
-    // The answer may also come after the end of the turn, and so does the event then.
     for (steered, expected) in [
         (
             vec![steer_accepted("t1"), end()],
@@ -3692,7 +3562,6 @@ async fn live_accepted_but_never_read() {
     }
 }
 
-/// Codex starting to compact by itself in turn `t1`: it takes no message from here on.
 fn auto_compaction_begins() -> String {
     note(
         "item/started",
@@ -3700,8 +3569,6 @@ fn auto_compaction_begins() -> String {
     )
 }
 
-/// A conversation in turn `t1` with `m1` accepted but unread and `m2` kept by the adapter;
-/// Codex answers a Stop with `stopped`.
 async fn unread_two(
     fake: &Fake,
     stopped: Vec<String>,
@@ -3731,7 +3598,6 @@ async fn unread_two(
 
 #[tokio::test]
 async fn live_interrupt_drops_unread() {
-    // Also when the turn ends by itself just before the Stop reaches it.
     for (stopped, end) in [
         (
             vec![reply(&json!({})), turn_ends("t1", "interrupted")],
@@ -3784,8 +3650,6 @@ async fn live_read_just_before_the_stop() {
     );
 }
 
-/// A conversation whose `turn/started` waits for the returned file, Stop asked for before it
-/// with `p1` kept; Codex answers the Stop with `stopped`.
 async fn stopped_before_the_turn(
     fake: &Fake,
     stopped: Vec<String>,
@@ -3843,8 +3707,6 @@ async fn live_failed_interrupt_keeps_unread() {
     let boom = Err(DriverError::Rejected("boom".to_string()));
     let done = SessionEvent::TurnEnded(TurnEnd::Done);
 
-    // One Codex had accepted is read as if there had been no Stop, one kept goes out as soon as
-    // Codex takes it.
     let fake = Fake::new();
     let stopped = lines(vec![
         vec![refused()],
@@ -3877,7 +3739,6 @@ async fn live_failed_interrupt_keeps_unread() {
         ]
     );
 
-    // One held back only by the Stop goes out when the Stop fails.
     let fake = Fake::new();
     let (mut live, _cli, gate, stopping) = stopped_before_the_turn(&fake, vec![refused()]).await;
     std::fs::write(&gate, "").unwrap();
@@ -3893,7 +3754,6 @@ async fn live_failed_interrupt_keeps_unread() {
 async fn live_interrupt_between_turns() {
     let fake = Fake::new();
     let gate = fake.root.join("steer-answered");
-    // Codex ends the turn first and refuses the steer only once the Stop is done.
     let mut script = fake.rules(
         vec![
             on_message(
@@ -3927,7 +3787,6 @@ async fn live_interrupt_between_turns() {
     assert_eq!(live.next_event().await, Some(dropped("p1", None)));
     assert_eq!(live.next_event().await, Some(dropped("p2", None)));
     std::fs::write(&gate, "").unwrap();
-    // The marker follows the late refusal: nothing else came of it.
     assert!(matches!(
         live.next_event().await,
         Some(SessionEvent::Quota { .. })
@@ -3940,7 +3799,6 @@ async fn live_interrupt_between_turns() {
 #[tokio::test]
 async fn live_pictures_go_before_the_text() {
     let fake = Fake::new();
-    // The turn starts only once a rename is asked for, so the message in between is kept.
     let turn = json!({"method": "turn/started",
         "params": {"threadId": ID, "turn": {"id": "t1"}}});
     let rules = vec![on(
@@ -3961,12 +3819,10 @@ async fn live_pictures_go_before_the_text() {
     let sent = wait_sent(&cli, |line| line["method"] == "turn/start").await;
     assert_eq!(sent["params"]["input"], input(&prompt.text));
 
-    // Kept until the turn has started, and with nothing typed.
     let prompt = with_two_pictures("");
     live.add_prompt("p2", &prompt).await.unwrap();
     let _renamed = live.rename("x").await.unwrap();
     assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
-    // Reading on writes what is due.
     let sent = tokio::select! {
         event = live.next_event() => panic!("{event:?}"),
         sent = wait_sent(&cli, |line| line["method"] == "turn/steer") => sent,
@@ -3975,8 +3831,6 @@ async fn live_pictures_go_before_the_text() {
     assert_eq!(sent["params"]["clientUserMessageId"], "p2");
 }
 
-/// The params of `method` a start sends, with and without the Hub's MCP endpoint, when some
-/// plugins are switched: `config.plugins` is there, and the rest is as without switches.
 async fn assert_switches_plugins(resume: Option<&str>, method: &str) {
     let fake = Fake::new();
     let on_and_off = plugin_switches(&fake.root);
@@ -4032,7 +3886,6 @@ async fn live_plugins_leave_the_project_alone() {
     assert_eq!(tree(&fake.work), before);
 }
 
-/// Variables with values that something on the way could change.
 fn variables() -> Variables {
     let all = [
         ("FAKE_TOKEN", "fake a=b;c %FAKE_TOKEN% \"q\" \\"),

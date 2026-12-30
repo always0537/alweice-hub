@@ -1,13 +1,7 @@
-//! agy's plugins, with `agy plugin ...` (as of agy 1.6.4). It goes by name alone and has no
-//! marketplaces: a plugin is installed from its folder, over whatever has its name, and copied.
-//! It lists every plugin's `source` as `claude-code`, so the Hub's are told by the marker file
-//! that was copied with them.
-//!
-//! Turning a plugin off uninstalls it; turning it on installs it again.
-//!
-//! For one project agy has no switches, but it reads `.agents/` in every folder a session is
-//! given: `.agents/plugins/<name>/` is a plugin to load, as `agy plugin install` leaves it, and
-//! `exclude` in `.agents/plugins.json` names the plugins not to load (ADR-54-2).
+//! agy 1.6.4 knows a plugin by its name alone: an install copies the folder over whatever has
+//! that name, and every `source` is listed as `claude-code`. It has no switches for a project,
+//! but reads `.agents/plugins/<name>/` and `exclude` in `.agents/plugins.json` in every folder
+//! a session is given.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
@@ -41,13 +35,10 @@ const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}/";
 
 const MANIFEST: &str = ".claude-plugin/plugin.json";
 const MCP_FILE: &str = ".mcp.json";
-/// The manifest agy makes of that.
 const CONVERTED: &str = "plugin.json";
 
-/// The most read of a project's `.agents/plugins.json`.
 const MAX_PROJECT_FILE: u64 = 1024 * 1024;
 
-/// A plugin in `agy plugin list --json`.
 #[derive(Deserialize)]
 struct Listed {
     name: String,
@@ -249,10 +240,6 @@ impl PluginCli for AgyPlugins {
     }
 }
 
-/// The folders a session is given so that `plugins` are on and off in it. `takes_folders`:
-/// whether this agy takes any. A plugin that cannot be turned on is left out; one that cannot
-/// be turned off is an error saying why, as the user would go on with a plugin they turned off.
-/// Blocks: call it in `spawn_blocking`.
 pub(super) fn switched_folders(
     home: &Path,
     plugins: &PluginSwitches,
@@ -287,13 +274,10 @@ pub(super) fn switched_folders(
     Ok(folders)
 }
 
-/// Where agy keeps the plugin `name` installed for the user.
 fn installed_dir(home: &Path, name: &str) -> PathBuf {
     Agy.default_dir(home).join("config/plugins").join(name)
 }
 
-/// Copies the folder `from` to `to`, which is there only once all of it is. One already there
-/// is from an earlier call and stays.
 fn copy_whole(from: &Path, to: &Path) -> Result<(), PluginError> {
     let is_there = || std::fs::symlink_metadata(to).is_ok();
     if is_there() {
@@ -305,7 +289,6 @@ fn copy_whole(from: &Path, to: &Path) -> Result<(), PluginError> {
     }
     let parent = to.parent().unwrap_or(to);
     std::fs::create_dir_all(parent).map_err(failed)?;
-    // A new name each time: a copy whose caller gave up waiting goes on until it is done.
     let temp = parent.join(format!(".tmp-{}", ulid::Ulid::new()));
     let copied = copy_all(from, &temp)
         .and_then(|()| hub_platform::rename_no_replace(&temp, to).map_err(failed));
@@ -318,8 +301,6 @@ fn copy_whole(from: &Path, to: &Path) -> Result<(), PluginError> {
     copied
 }
 
-/// Copies the file or folder `from` to `to`, where nothing is. Follows no link: anything but a
-/// file or a folder is an error.
 fn copy_all(from: &Path, to: &Path) -> Result<(), PluginError> {
     let failed = |e| cannot_copy(from, &e);
     let meta = std::fs::symlink_metadata(from).map_err(failed)?;
@@ -348,9 +329,6 @@ fn cannot_copy(path: &Path, why: &dyn std::fmt::Display) -> PluginError {
     PluginError::new(&format!("cannot copy {}: {why}", path.display()))
 }
 
-/// Whether the plugin `name` installed for the user is surely not from the Hub `hub`: it has no
-/// marker, or another Hub's. One whose marker cannot be read counts as the Hub's, so that
-/// turning it off is not skipped.
 fn is_someone_elses(home: &Path, name: &str, hub: &str) -> bool {
     let dir = installed_dir(home, name);
     if !dir.is_dir() {
@@ -362,12 +340,10 @@ fn is_someone_elses(home: &Path, name: &str, hub: &str) -> bool {
     }
 }
 
-/// Where agy reads which plugins the folder `dir` turns off.
 fn project_file(dir: &Path) -> PathBuf {
     dir.join(".agents").join("plugins.json")
 }
 
-/// The JSON object in the plugin's file `rel`; `None` when there is no such file.
 fn read_object(dir: &Path, rel: &str) -> Result<Option<Map<String, Value>>, PluginError> {
     let bytes = match std::fs::read(dir.join(rel)) {
         Ok(bytes) => bytes,
@@ -384,8 +360,7 @@ fn write_json(dir: &Path, rel: &str, value: &Value) -> Result<(), PluginError> {
         .map_err(|e| PluginError::new(&format!("cannot write {rel}: {e}")))
 }
 
-/// Puts `root` in place of `${CLAUDE_PLUGIN_ROOT}` in every string in `value`. What follows it
-/// stays as it is, so a path on Windows can have both `\` and `/`, as agy's own do.
+/// A path on Windows can then have both `\` and `/`, as agy's own do.
 fn fill_in_root(value: &mut Value, root: &str) {
     match value {
         Value::String(text) => *text = text.replace(PLUGIN_ROOT.trim_end_matches('/'), root),
@@ -395,8 +370,7 @@ fn fill_in_root(value: &mut Value, root: &str) {
     }
 }
 
-/// The names in `exclude` of `.agents/plugins.json` in `dir`. Whoever wrote the project wrote
-/// that file, so nothing but a plain file of a sensible size is read.
+/// Untrusted: whoever wrote the project wrote that file.
 fn excluded_in(dir: &Path) -> Vec<String> {
     let read = || {
         let path = project_file(dir);
