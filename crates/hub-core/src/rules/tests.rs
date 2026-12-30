@@ -311,6 +311,15 @@ fn path_rules_match_the_rules_before_hub_base() {
             BrowserOnly,
             None,
         ),
+        ("/api/git", (K64, K64), (false, false), BrowserOnly, None),
+        (
+            "/api/git/changes",
+            (K64, K64),
+            (false, false),
+            BrowserOnly,
+            None,
+        ),
+        ("/api/gitx", (K64, K64), (false, false), Allowed, None),
         (
             "/api/agents/sign-ins",
             (K64, K64),

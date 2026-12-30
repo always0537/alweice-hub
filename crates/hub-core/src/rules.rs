@@ -13,6 +13,7 @@ pub(crate) fn path_rules() -> &'static PathRules {
 
 fn all() -> Vec<PathRule> {
     let mut rules = hub_files::rules();
+    rules.extend(hub_folders::rules());
     rules.extend(hub_agents::rules());
     rules.extend(hub_plugins::rules());
     rules.extend(hub_services::rules());

@@ -7,7 +7,7 @@ use hub_platform::testing::write_failing_cli;
 
 use super::*;
 use crate::store;
-use crate::testing::{git, link, repo, sh, worktree};
+use crate::testing::{as_git_spells, git, link, repo, sh, worktree};
 
 const EVERY: Duration = Duration::from_millis(50);
 
@@ -858,4 +858,29 @@ async fn a_terminals_folder_is_not_forgotten() {
     folders.forget_unused().await;
     assert_eq!(rows(&data), [(key, main_known("main"))]);
     assert_eq!(folders.get(&used).kind, FolderKind::Main);
+}
+
+#[tokio::test]
+async fn nobody_waits_for_a_folder_that_is_gone_from_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (folders, _) = folders(tmp.path(), Some(git()));
+    folders.track(&session("1"), tmp.path());
+    let untrack = async { folders.untrack(&session("1")) };
+    let waiting = async { tokio::join!(folders.followed_root(s(tmp.path())), untrack) };
+    let ended = tokio::time::timeout(Duration::from_secs(20), waiting).await;
+    assert_eq!(ended.unwrap().0, None);
+}
+
+#[tokio::test]
+async fn a_root_found_after_a_failed_look_is_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = as_git_spells(tmp.path()).join("r");
+    repo(&r);
+    let (folders, _) = folders(tmp.path(), Some(git()));
+    folders.track(&session("1"), &r);
+    let failed = Probe::Unreadable("busy".to_string());
+    folders.take(&hub_platform::dir_key(&r), 0, failed).await;
+    assert_eq!(folders.followed_root(s(&r)).await, None);
+    let place = folders.place_of(&r).await.unwrap();
+    assert_eq!(folders.followed_root(s(&r)).await, Some(place.root));
 }

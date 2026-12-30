@@ -67,6 +67,9 @@ uses = ["hub-files", "hub-machines"]
 [forward_cross]
 uses = ["hub-agents", "hub-files", "hub-machines", "hub-plugins", "hub-sessions", "hub-transfers"]
 
+[git_cross]
+uses = ["hub-folders", "hub-machines", "hub-sessions"]
+
 [http]
 uses = ["hub-base"]
 

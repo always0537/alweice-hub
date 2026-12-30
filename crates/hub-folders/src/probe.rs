@@ -1,17 +1,24 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hub_mask::mask;
 use hub_platform::Finished;
 
 use super::{FolderKind, RepoView};
 
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-const KEEP_BYTES: usize = 64 * 1024;
+const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+pub(crate) const KEEP_BYTES: usize = 64 * 1024;
 
 pub const GIT_NOT_FOUND: &str = "git not found";
 
 pub const GIT_TIMED_OUT: &str = "git did not answer within 5 seconds";
+
+/// What git says after the reason when ssh could not read a repository.
+const RIGHTS: &str = "Please make sure you have the correct access rights";
+const NOT_READ: &str = "fatal: Could not read from remote repository.";
 
 pub(crate) const CLEARED_VARS: [&str; 4] = [
     "GIT_DIR",
@@ -75,6 +82,36 @@ pub fn git_command(git: &Path, cwd: &Path, args: &[&str]) -> tokio::process::Com
     cmd
 }
 
+pub fn ask_nothing(cmd: &mut tokio::process::Command, ssh_is_set: bool) {
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        // Empty, not removed: without them git asks the program in `core.askPass`.
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+    if !ssh_is_set {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+}
+
+pub async fn ssh_is_set(git: &Path, cwd: &Path) -> Result<bool, String> {
+    Ok(has_ssh_variable(|name| std::env::var_os(name).is_some())
+        || has_ssh_command(git, cwd).await?)
+}
+
+/// With `GIT_SSH` set too: git would take the Hub's `GIT_SSH_COMMAND` over it.
+pub fn has_ssh_variable(is_set: impl Fn(&str) -> bool) -> bool {
+    ["GIT_SSH_COMMAND", "GIT_SSH"].into_iter().any(is_set)
+}
+
+pub async fn has_ssh_command(git: &Path, cwd: &Path) -> Result<bool, String> {
+    let cmd = git_command(git, cwd, &["config", "--get", "core.sshCommand"]);
+    let found = hub_platform::run_once(cmd, SSH_COMMAND_TIMEOUT, KEEP_BYTES).await;
+    let found = found.map_err(|e| mask(&format!("Couldn't run git: {e}")))?;
+    // git exits with 1 when there is none.
+    Ok(found.code == Some(0))
+}
+
 async fn run(git: &Path, cwd: &Path, args: &[&str]) -> Result<Finished, String> {
     let output = hub_platform::run_once(git_command(git, cwd, args), GIT_TIMEOUT, KEEP_BYTES)
         .await
@@ -85,7 +122,7 @@ async fn run(git: &Path, cwd: &Path, args: &[&str]) -> Result<Finished, String> 
     Ok(output)
 }
 
-fn first_error_line(output: &Finished) -> String {
+pub(crate) fn first_error_line(output: &Finished) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     match stderr.lines().next().map(|l| l.trim_end_matches('\r')) {
         Some(line) if !line.is_empty() => line.to_string(),
@@ -96,7 +133,28 @@ fn first_error_line(output: &Finished) -> String {
     }
 }
 
-fn first_line(output: &Finished) -> String {
+/// After an ssh error git ends with advice that is the same for every reason; advice can follow
+/// its other errors too.
+pub fn why(stderr: &str) -> Option<&str> {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let is_error = |line: &&str| line.starts_with("error:") || line.starts_with("fatal:");
+    let end = lines
+        .iter()
+        .position(|line| line.starts_with(RIGHTS))
+        .or_else(|| Some(lines.iter().position(is_error)? + 1))
+        .unwrap_or(lines.len());
+    match &lines[..end] {
+        [.., reason, last] if *last == NOT_READ => Some(reason),
+        [.., last] => Some(last),
+        [] => None,
+    }
+}
+
+pub(crate) fn first_line(output: &Finished) -> String {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .next()

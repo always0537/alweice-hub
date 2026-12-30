@@ -4,20 +4,39 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, watch};
 
-use hub_base::Db;
 use hub_base::log::Log;
-use hub_base::paths::PathRule;
+use hub_base::paths::PathMatch::{Exact, Prefix};
+use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
+use hub_base::{Db, Part, PartEnv};
 
+mod api;
+mod changes;
+mod compared;
+mod counted;
 mod db;
+mod diff;
+mod fetch;
+mod followed;
+mod hooks;
+mod patch;
 pub mod probe;
+mod reader;
+mod state;
+mod status;
 #[cfg(test)]
 mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod turns;
+mod untracked;
 
+pub use hooks::Hooks;
+pub use state::FoldersState;
+
+use followed::Place;
 use probe::{Probe, dot_git_above, read_head};
 
 pub const MIGRATIONS: &[Migration] = &[Migration {
@@ -26,7 +45,30 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 pub fn rules() -> Vec<PathRule> {
-    Vec::new()
+    [Exact("/api/git"), Prefix("/api/git/")]
+        .map(|path| PathRule {
+            forward: Forward::BrowserOnly,
+            ..PathRule::new(path)
+        })
+        .to_vec()
+}
+
+pub struct Deps {
+    pub folders: Arc<Folders>,
+}
+
+pub async fn assemble(
+    env: &PartEnv,
+    deps: Deps,
+    hooks: Hooks,
+) -> Result<Part<FoldersState>, String> {
+    let state = FoldersState::new(env, deps.folders, &hooks);
+    let stopped = state.clone();
+    Ok(Part {
+        router: api::routes().with_state(state.clone()),
+        state,
+        stop: Box::new(move || Box::pin(async move { stopped.stop().await })),
+    })
 }
 
 pub const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -234,6 +276,7 @@ struct Entry {
     busy: bool,
     epoch: u64,
     checked: bool,
+    place: Option<Place>,
 }
 
 impl Entry {
@@ -291,6 +334,7 @@ pub struct Folders {
     log: Mutex<Option<Log>>,
     state: Mutex<State>,
     wake: Arc<Notify>,
+    looked: watch::Sender<()>,
     poll: Mutex<Duration>,
     probes: Arc<Semaphore>,
     #[cfg(test)]
@@ -313,6 +357,7 @@ impl Folders {
             log: Mutex::new(None),
             state: Mutex::default(),
             wake: Arc::new(Notify::new()),
+            looked: watch::Sender::new(()),
             poll: Mutex::new(POLL_EVERY),
             probes: Arc::new(Semaphore::new(PROBES_AT_ONCE)),
             #[cfg(test)]
@@ -465,6 +510,7 @@ impl Folders {
                 busy: false,
                 epoch,
                 checked: false,
+                place: None,
             });
             entry.followers.insert(follower.clone());
             if entry.checked {
@@ -491,6 +537,7 @@ impl Folders {
                 return;
             }
             state.entries.remove(&key);
+            self.looked.send_replace(());
             state.loaded.remove(&key);
             self.list_projects(&mut state);
             key
@@ -638,6 +685,7 @@ impl Folders {
             return;
         };
         entry.checked = true;
+        self.looked.send_replace(());
         entry.watch = Watch::New;
         if !entry.view.missing {
             entry.view.missing = true;
@@ -653,10 +701,12 @@ impl Folders {
                 return;
             };
             entry.checked = true;
+            self.looked.send_replace(());
             let mut view = entry.view.clone();
             view.missing = false;
             match found {
                 Probe::Repo(p) => {
+                    entry.place = Some(Place::of(&p));
                     view.kind = p.kind;
                     view.repo = Some(p.repo);
                     view.branch = p.branch;
@@ -687,6 +737,7 @@ impl Folders {
                     view.branch = None;
                     view.head = None;
                     view.git_error = None;
+                    entry.place = None;
                     entry.watch = Watch::Plain { dot_git };
                 }
                 Probe::Unreadable(why) => {

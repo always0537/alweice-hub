@@ -52,6 +52,7 @@ pub const FEATURES: &[&str] = &[
     "plugin-auto-update",
     "request-replies",
     crate::service_tools::FEATURE,
+    "git-changes",
 ];
 
 pub(crate) fn routes() -> Router<MachinesState> {

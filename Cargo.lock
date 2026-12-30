@@ -1261,10 +1261,13 @@ dependencies = [
 name = "hub-folders"
 version = "0.21.0"
 dependencies = [
+ "axum",
  "hub-base",
+ "hub-mask",
  "hub-platform",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "workspace-hack",

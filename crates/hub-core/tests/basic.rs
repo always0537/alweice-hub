@@ -67,6 +67,22 @@ fn the_services_part_is_wired() {
 }
 
 #[test]
+fn the_folders_part_is_wired() {
+    let (c, cookie) = core();
+    let r = browser(&c, &cookie, "GET", "/api/git/changes", None);
+    assert_error(&r, 400, "BAD_REQUEST", "Bad query.");
+    let r = browser(&c, &cookie, "GET", "/api/git/diff", None);
+    assert_error(&r, 400, "BAD_REQUEST", "Bad query.");
+    let r = browser(&c, &cookie, "POST", "/api/git/fetch", Some("{}"));
+    assert_error(&r, 400, "BAD_REQUEST", "\"folder\" must be a string.");
+
+    let r = with_token(&c, "GET", "/api/hub", None);
+    let features = r.json()["features"].take();
+    let features = features.as_array().unwrap();
+    assert!(features.contains(&json!("git-changes")), "{features:?}");
+}
+
+#[test]
 fn the_services_are_offered() {
     let (c, cookie) = core();
     let services = || {

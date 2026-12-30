@@ -290,3 +290,92 @@ fn cmd_and_bat_count_as_not_found() {
     }
     assert_eq!(usable_git(None), None);
 }
+
+#[test]
+fn nobody_is_asked() {
+    let env_of = |ssh_is_set| {
+        let mut cmd = tokio::process::Command::new("git");
+        ask_nothing(&mut cmd, ssh_is_set);
+        let text = |v: &std::ffi::OsStr| v.to_str().unwrap().to_string();
+        let envs = cmd.as_std().get_envs();
+        let envs = envs.map(|(name, value)| (text(name), value.map(text)));
+        envs.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let mut expected: std::collections::BTreeMap<_, _> = [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GCM_INTERACTIVE", "never"),
+        ("GIT_ASKPASS", ""),
+        ("SSH_ASKPASS", ""),
+        ("SSH_ASKPASS_REQUIRE", "never"),
+    ]
+    .map(|(name, value)| (name.to_string(), Some(value.to_string())))
+    .into();
+    assert_eq!(env_of(true), expected);
+    let batch = Some("ssh -o BatchMode=yes".to_string());
+    expected.insert("GIT_SSH_COMMAND".to_string(), batch);
+    assert_eq!(env_of(false), expected);
+}
+
+#[tokio::test]
+async fn the_ssh_of_the_user_is_found() {
+    for name in ["GIT_SSH_COMMAND", "GIT_SSH"] {
+        assert!(has_ssh_variable(|asked| asked == name), "{name}");
+    }
+    assert!(!has_ssh_variable(|_| false));
+
+    let tmp = tempfile::tempdir().unwrap();
+    init(tmp.path());
+    sh(&["-C", s(tmp.path()), "config", "core.sshCommand", "my-ssh"]);
+    assert_eq!(has_ssh_command(&git(), tmp.path()).await, Ok(true));
+    let none = write_failing_cli(tmp.path(), "none", "none", 1).unwrap();
+    assert_eq!(has_ssh_command(&none, tmp.path()).await, Ok(false));
+}
+
+#[test]
+fn the_line_that_says_why() {
+    let rights =
+        "\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+    for (stderr, line) in [
+        (
+            format!(
+                "Cloning into 'x'...\ngit@github.com: Permission denied (publickey).\r\n\
+                 fatal: Could not read from remote repository.\n{rights}"
+            ),
+            Some("git@github.com: Permission denied (publickey)."),
+        ),
+        (
+            format!("ERROR: Repository not found.\n{NOT_READ}\n{rights}"),
+            Some("ERROR: Repository not found."),
+        ),
+        (
+            format!("fatal: something else\n{rights}"),
+            Some("fatal: something else"),
+        ),
+        (format!("{NOT_READ}\n{rights}"), Some(NOT_READ)),
+        (
+            format!("ssh: connect to host x port 22: Connection refused\n{NOT_READ}"),
+            Some("ssh: connect to host x port 22: Connection refused"),
+        ),
+        (
+            "Cloning into 'x'...\nfatal: repository 'https://x/y.git/' not found\n\n".to_string(),
+            Some("fatal: repository 'https://x/y.git/' not found"),
+        ),
+        (
+            "Cloning into 'x'...\nerror: invalid path 'a:b.txt'\n\
+             fatal: unable to checkout working tree\n\
+             warning: Clone succeeded, but checkout failed.\n\
+             You can inspect what was checked out with 'git status'\n\
+             and retry with 'git restore --source=HEAD :/'\n\n"
+                .to_string(),
+            Some("error: invalid path 'a:b.txt'"),
+        ),
+        (
+            "warning: one\nsomething else\n".to_string(),
+            Some("something else"),
+        ),
+        (rights.to_string(), None),
+        (" \n\n".to_string(), None),
+    ] {
+        assert_eq!(why(&stderr), line, "{stderr}");
+    }
+}
