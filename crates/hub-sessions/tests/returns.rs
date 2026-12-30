@@ -13,7 +13,7 @@ use common::{INSTALLING, JSON, Resp, TestCore, connect, until};
 use hub_agent_base::session::{Answer, HubCommand, Mail, MailFrom, split_mail};
 use hub_base::stop::StopReason;
 use hub_base::testing::START;
-use hub_sessions::sessions::{NO_RETURN_FILE, Sessions};
+use hub_sessions::sessions::{Caller, MailState, NO_RETURN_FILE, Sessions, TeamMail};
 use serde_json::{Value, json};
 
 const LAUNCH: &str = "x-alweice-launch";
@@ -1193,4 +1193,43 @@ fn a_command_cancelled_while_stopping_does_not_run_later() {
     let kept = &rows(&c)[0];
     assert_eq!(kept["id"], id);
     assert_eq!(kept["unread"], json!([]));
+}
+
+#[test]
+fn a_letter_of_the_team_waits_where_the_team_keeps_it() {
+    let (mut c, agent) = core_running(different_work());
+    let id = own(&c, &agent, "#question");
+    wait_asking(&c, &id);
+    say(&c, &id, "typed");
+    let from = MailFrom {
+        session: "01W1".to_string(),
+        title: "Tests".to_string(),
+        agent: "Work".to_string(),
+        machine: "TEST-PC".to_string(),
+    };
+    let letter = TeamMail {
+        id: "m1".to_string(),
+        mail: Mail::new(from, "from the team"),
+        wake: true,
+        start: false,
+    };
+    let sent = sessions(&c);
+    let (status, _) = c.rt.block_on(sent.team_mail(&id, letter, Caller::Here));
+    assert_eq!(status.unwrap().state, MailState::Waiting);
+
+    restart_for(&mut c, StopReason::Update, &[]);
+    wait_until("the row to go", || rows(&c).is_empty());
+    let after = calls_after_the_return(&c);
+    let texts: Vec<&str> = after
+        .iter()
+        .filter_map(|call| call["text"].as_str())
+        .collect();
+    let with_letter = |text: &&&str| text.contains("from the team");
+    assert_eq!(texts.iter().filter(with_letter).count(), 1, "{texts:?}");
+    assert!(texts[0].ends_with("typed"), "{texts:?}");
+    let left: i64 = c
+        .db()
+        .query_row("SELECT COUNT(*) FROM team_mail", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }
