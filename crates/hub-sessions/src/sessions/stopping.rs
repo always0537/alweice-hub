@@ -199,6 +199,18 @@ impl Sessions {
         });
     }
 
+    pub(super) async fn result_to_see(&self, id: &str) {
+        if !self.is_waited_for(id) {
+            self.attention_done(id).await;
+        }
+    }
+
+    fn is_waited_for(&self, id: &str) -> bool {
+        self.live()
+            .running(id)
+            .is_some_and(|handle| handle.stopping.waited_for.is_some())
+    }
+
     pub(super) fn name_this_machine(&self, items: &mut [Item]) {
         for item in items {
             if let Item::User {

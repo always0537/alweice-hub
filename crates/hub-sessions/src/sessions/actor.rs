@@ -616,7 +616,7 @@ impl Actor {
                 self.forward(&event);
                 // A result to see; an interrupted turn is none (the user stopped it).
                 match end {
-                    TurnEnd::Done => self.sessions.attention_done(&self.id).await,
+                    TurnEnd::Done => self.sessions.result_to_see(&self.id).await,
                     TurnEnd::Error { .. } => self.sessions.attention_failed(&self.id).await,
                     TurnEnd::Interrupted => {}
                 }
@@ -673,7 +673,7 @@ impl Actor {
             // left alone.
             SessionEvent::ReplyArrived {} => {
                 self.stopped_at = None;
-                self.sessions.attention_done(&self.id).await;
+                self.sessions.result_to_see(&self.id).await;
                 self.touch().await;
             }
             SessionEvent::Title { title, by_user } => {
