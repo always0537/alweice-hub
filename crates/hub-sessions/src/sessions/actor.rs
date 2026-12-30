@@ -52,7 +52,6 @@ use team_mail::{Carried, Letter, OfTeam};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
-    /// Hands a prompt to the agent; answers its queue id.
     Prompt {
         message: Message,
         reply: oneshot::Sender<Result<String, SessionError>>,
