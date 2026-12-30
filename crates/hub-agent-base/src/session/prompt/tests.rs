@@ -128,15 +128,12 @@ fn titles_lose_the_lines_wherever_they_were_cut() {
             let squeezed = flat.replace("  ", " ");
             for text in [whole, flat, squeezed] {
                 assert_eq!(title_without_attachments(&text), want, "{text}");
-                // One character is left of the marker at the least, and the cut may be marked.
                 let marker = text.find("[Picture").unwrap();
                 for (end, _) in text.char_indices().filter(|(at, _)| *at > marker) {
                     for mark in ["…", "..."] {
                         let cut = format!("{}{mark}", &text[..end]);
                         assert_eq!(title_without_attachments(&cut), want, "{cut}");
                     }
-                    // Cut just after a `]` of the folder's name, nothing tells it from a line the
-                    // user typed.
                     if end > marker + 1 && !text[..end].ends_with(']') {
                         assert_eq!(
                             title_without_attachments(&text[..end]),
@@ -209,7 +206,6 @@ fn titles_cut_in_the_line_of_a_file_have_no_path() {
     for (end, _) in lines.char_indices().skip(2) {
         for mark in ["", "…", "..."] {
             let cut = format!("{}{mark}", &lines[..end]);
-            // Just after the `]` in the name, nothing tells it from the end of the line.
             if lines[..end].ends_with("[v2]") {
                 continue;
             }

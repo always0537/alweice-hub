@@ -231,7 +231,6 @@ async fn script_can_hang() {
             .await
             .is_err()
     );
-    // Both calls were recorded before hanging.
     assert_eq!(driver.calls().len(), 2);
 }
 
@@ -308,7 +307,6 @@ async fn broken_script_is_a_protocol_error() {
     let env = env(dir.path());
     let is_protocol = |r: &Result<_, DriverError>| matches!(r, Err(DriverError::Protocol(m)) if m.starts_with("script: "));
 
-    // Missing.
     assert!(is_protocol(
         &driver
             .list_existing(ctx(&env), dir.path())
@@ -319,7 +317,6 @@ async fn broken_script_is_a_protocol_error() {
         &driver.history(ctx(&env), ID1, dir.path()).await.map(|_| ())
     ));
 
-    // Not JSON, and JSON of the wrong shape.
     for text in ["{not json", "[1, 2]", r#"{"existing": [{"title": 1}]}"#] {
         std::fs::write(&path, text).unwrap();
         assert!(
@@ -337,23 +334,18 @@ async fn broken_script_is_a_protocol_error() {
         );
     }
 
-    // A history entry of the wrong shape.
     write(&path, &json!({"history": {ID1: {"items": "nope"}}}));
     assert!(is_protocol(
         &driver.history(ctx(&env), ID1, dir.path()).await.map(|_| ())
     ));
 }
 
-// Live sessions.
-
 use crate::session::{
     LiveSession, Question, Reply, Request, RequestKind, RequestOption, RequestOutcome, StartSpec,
     TurnEnd, Variables, valid_session_id,
 };
 
-/// How long a test waits for an event that must come.
 const EVENT_WAIT: Duration = Duration::from_secs(5);
-/// How long a test waits to see that nothing comes.
 const QUIET: Duration = Duration::from_millis(100);
 
 fn spec(cwd: &Path, resume: Option<&str>) -> StartSpec {
@@ -392,7 +384,6 @@ async fn quiet(live: &mut Box<dyn LiveSession>) {
     assert!(got.is_err(), "unexpected {got:?}");
 }
 
-/// Starts a session and takes its `ready` event.
 async fn ready(driver: &ScriptDriver, env: &AgentEnv, cwd: &Path) -> Box<dyn LiveSession> {
     let mut live = start(driver, env, spec(cwd, None)).await;
     assert!(matches!(next(&mut live).await, SessionEvent::Ready { .. }));
@@ -562,7 +553,6 @@ async fn script_resumes_with_history_first() {
         .await,
         DriverError::HistoryMissing
     );
-    // A new session takes the script's id.
     let new = start(&driver, &env, spec(dir.path(), None)).await;
     assert_eq!(new.agent_session_id(), ID3);
     assert_eq!(
@@ -789,7 +779,6 @@ async fn script_answer_closes_the_request_with_its_label() {
             by: None,
         }
     );
-    // No answer rule matches: nothing else.
     quiet(&mut live).await;
 
     live.prompt(&Prompt::from("multi")).await.unwrap();
@@ -812,7 +801,6 @@ async fn script_answer_closes_the_request_with_its_label() {
         live.answer("q9", pick("allow")).await,
         Err(DriverError::Protocol(_))
     ));
-    // A closed request cannot be answered again.
     assert!(matches!(
         live.answer("q1", pick("allow")).await,
         Err(DriverError::Protocol(_))
@@ -849,8 +837,6 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
         assert_eq!(next(live).await, SessionEvent::Request(permission("q1")));
     }
 
-    // Default: the reply comes with the first event, the request is cancelled, the turn ends,
-    // and the steps not handed out are gone.
     write(&path, &script(json!({})));
     let mut live = ready(&driver, &env, dir.path()).await;
     asked(&mut live).await;
@@ -863,12 +849,10 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
         SessionEvent::TurnEnded(TurnEnd::Interrupted)
     );
     quiet(&mut live).await;
-    // No turn running: no turn_ended.
     let rx = live.interrupt().await.unwrap();
     quiet(&mut live).await;
     assert_eq!(rx.await, Ok(Ok(())));
 
-    // endTurn false: only the request is cancelled.
     write(&path, &script(json!({"endTurn": false})));
     let mut live = ready(&driver, &env, dir.path()).await;
     asked(&mut live).await;
@@ -877,7 +861,6 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
     quiet(&mut live).await;
     assert_eq!(rx.await, Ok(Ok(())));
 
-    // The steps of the interrupt come after the cancelled requests.
     write(&path, &script(json!({"steps": [text_step("stopped")]})));
     let mut live = ready(&driver, &env, dir.path()).await;
     asked(&mut live).await;
@@ -889,7 +872,6 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
         SessionEvent::TurnEnded(TurnEnd::Interrupted)
     );
 
-    // reject: the turn goes on as it was.
     write(
         &path,
         &script(json!({"reply": "reject", "message": "busy"})),
@@ -902,7 +884,6 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
     quiet(&mut live).await;
     assert_eq!(rx.await, Ok(Err(DriverError::Rejected("busy".into()))));
 
-    // hang: no reply until the session ends.
     write(&path, &script(json!({"reply": "hang"})));
     let mut live = ready(&driver, &env, dir.path()).await;
     asked(&mut live).await;
@@ -917,7 +898,6 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
         }
     );
 
-    // delayMs: the reply and what follows come that much later.
     write(&path, &script(json!({"delayMs": 300})));
     let mut live = ready(&driver, &env, dir.path()).await;
     asked(&mut live).await;
@@ -939,7 +919,6 @@ async fn script_interrupt_replies_cancels_and_ends_the_turn() {
     assert_eq!(interrupts, 7);
 }
 
-/// `set_model`, `set_mode` or `set_effort` with `m2`, by the script key of its switch.
 async fn switch(live: &mut Box<dyn LiveSession>, key: &str) -> Result<Reply, DriverError> {
     match key {
         "setModel" => live.set_model("m2").await,
@@ -1051,7 +1030,6 @@ async fn script_rename_answers_as_told() {
     let rename = driver.rename(ctx(&env), ID1, dir.path(), "N");
     assert!(tokio::time::timeout(QUIET, rename).await.is_err());
 
-    // Recorded before the script is read; a script that cannot be read is a protocol error.
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(
         driver.rename(ctx(&env), ID1, dir.path(), "N").await,
@@ -1076,7 +1054,6 @@ async fn script_live_rename_answers_as_told() {
         {"type": "turn_ended", "data": {"reason": "done"}}
     ]}]);
 
-    // `ok`: only the answer, then a prompt's turn has nothing more than its steps.
     write(
         &path,
         &json!({"live": {"rename": {"reply": "ok"}, "prompts": prompts}}),
@@ -1098,7 +1075,6 @@ async fn script_live_rename_answers_as_told() {
     assert_eq!(next(&mut live).await, done());
     quiet(&mut live).await;
 
-    // `ok` after `delayMs`.
     write(
         &path,
         &json!({"live": {"rename": {"reply": "ok", "delayMs": 300}}}),
@@ -1110,7 +1086,6 @@ async fn script_live_rename_answers_as_told() {
     assert!(rest.is_err(), "unexpected {rest:?}");
     assert_eq!(rx.try_recv(), Ok(Ok(())));
 
-    // `reject`.
     write(
         &path,
         &json!({"live": {"rename": {"reply": "reject", "message": "no"}}}),
@@ -1119,7 +1094,6 @@ async fn script_live_rename_answers_as_told() {
     quiet(&mut live).await;
     assert_eq!(rx.await, Ok(Err(DriverError::Rejected("no".into()))));
 
-    // `not_supported`, or nothing said.
     for script in [
         json!({"live": {"rename": {"reply": "not_supported"}}}),
         json!({"live": {}}),
@@ -1129,7 +1103,6 @@ async fn script_live_rename_answers_as_told() {
     }
     quiet(&mut live).await;
 
-    // `hang`: never; the sender goes when the session ends, and then it is exited.
     write(&path, &json!({"live": {"rename": {"reply": "hang"}}}));
     let mut rx = live.rename("My name").await.unwrap().expect("a reply");
     assert!(tokio::time::timeout(QUIET, &mut rx).await.is_err());
@@ -1142,7 +1115,6 @@ async fn script_live_rename_answers_as_told() {
     );
 }
 
-/// The outcome of one `listExisting` script, asked of a new live session, and that session.
 async fn live_list(
     list_existing: serde_json::Value,
 ) -> (
@@ -1152,7 +1124,6 @@ async fn live_list(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.json");
-    // The top-level list is another one: it must never be what a live session answers.
     let mut script = designed_script();
     script["live"] = json!({ "listExisting": list_existing });
     write(&path, &script);
@@ -1236,7 +1207,6 @@ async fn script_sessions_end_by_close_kill_or_themselves() {
     assert_eq!(live.next_event().await, None);
     assert_eq!(live.next_event().await, None);
 
-    // An interrupt after close or kill, before the end was handed out, still ends the session.
     for kill in [false, true] {
         let mut live = ready(&driver, &env, dir.path()).await;
         if kill {
@@ -1246,7 +1216,6 @@ async fn script_sessions_end_by_close_kill_or_themselves() {
         }
         let rx = live.interrupt().await.unwrap();
         assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
-        // The session ended first: the reply is dropped with it.
         assert!(rx.await.is_err());
         assert_eq!(live.next_event().await, None);
     }
@@ -1343,7 +1312,6 @@ async fn script_next_event_survives_being_cancelled() {
     }
     let texts: Vec<_> = got.iter().map(|(event, _)| event.clone()).collect();
     assert_eq!(texts, [text("m1", "a"), text("m1", "b"), text("m1", "c")]);
-    // The delay ran once, not again after each cancelled call.
     let b_at = got[1].1;
     assert!(
         b_at >= Duration::from_millis(100) && b_at < Duration::from_millis(200),
@@ -1370,7 +1338,6 @@ async fn script_is_read_again_on_each_command() {
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, text("m1", "two"));
 
-    // A script that cannot be read fails the command, which is still recorded.
     std::fs::write(&path, "{not json").unwrap();
     assert!(matches!(
         live.prompt(&Prompt::from("x")).await,
@@ -1406,7 +1373,6 @@ async fn script_appends_calls_to_the_log() {
     let mut live = start(&driver, &env, spec(&cwd, None)).await;
     let id = live.agent_session_id().to_string();
     live.prompt(&Prompt::from("hi")).await.unwrap();
-    // kill reads no script: it logs to the path read before, even once the script is gone.
     std::fs::remove_file(&path).unwrap();
     live.kill();
     assert_eq!(
@@ -1418,7 +1384,6 @@ async fn script_appends_calls_to_the_log() {
         ]
     );
 
-    // Every call, with its fields in camelCase.
     write(
         &path,
         &json!({"log": log, "live": {"prompts": [{"steps": [request_step(&permission("q1"))]}]}}),
@@ -1452,7 +1417,6 @@ async fn script_appends_calls_to_the_log() {
         ]
     );
 
-    // No log: no file is written.
     let quiet_dir = tempfile::tempdir().unwrap();
     let quiet_script = quiet_dir.path().join("script.json");
     write(&quiet_script, &json!({}));
@@ -1463,7 +1427,6 @@ async fn script_appends_calls_to_the_log() {
     let files: Vec<_> = std::fs::read_dir(quiet_dir.path()).unwrap().collect();
     assert_eq!(files.len(), 1);
 
-    // A log that cannot be written changes nothing else.
     write(&path, &json!({"log": dir.path()}));
     let before = driver.calls().len();
     let mut live = start(&driver, &env, spec(&cwd, None)).await;
@@ -1472,7 +1435,6 @@ async fn script_appends_calls_to_the_log() {
     assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
     assert_eq!(driver.calls().len(), before + 3);
 
-    // A stop of one piece of background work.
     write(&path, &json!({"log": log}));
     let mut live = ready(&driver, &env, dir.path()).await;
     let id = live.agent_session_id().to_string();
@@ -1482,7 +1444,6 @@ async fn script_appends_calls_to_the_log() {
         &json!({"call": "stop_task", "agentSessionId": id, "taskId": "b1"})
     );
 
-    // Renames: of a live session, and of one not running.
     write(
         &path,
         &json!({"log": log, "live": {"rename": {"reply": "ok"}}}),
@@ -1588,7 +1549,6 @@ async fn script_steps_carry_todos() {
     let driver = ScriptDriver::new(path);
     let env = env(dir.path());
 
-    // A history item keeps its todos.
     let items = driver
         .history(ctx(&env), ID1, dir.path())
         .await
@@ -1599,7 +1559,6 @@ async fn script_steps_carry_todos() {
         [Item::Tool { todos: Some(todos), .. }] if *todos == read()
     ));
 
-    // A live step sends its todos.
     let mut live = ready(&driver, &env, dir.path()).await;
     live.prompt(&Prompt::from("go")).await.unwrap();
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
@@ -1688,7 +1647,6 @@ async fn script_command_follows_the_first_matching_rule() {
     let path = dir.path().join("script.json");
     let log = dir.path().join("calls.jsonl");
 
-    // No rule: the whole compaction, done.
     write(&path, &json!({"log": log}));
     let driver = ScriptDriver::new(path.clone());
     let env = env(dir.path());
@@ -1701,7 +1659,6 @@ async fn script_command_follows_the_first_matching_rule() {
     assert_eq!(next(&mut live).await, done());
     quiet(&mut live).await;
 
-    // The first rule whose match is in the text, or with no match.
     write(
         &path,
         &json!({"log": log, "live": {"commands": [
@@ -1775,7 +1732,6 @@ async fn script_command_can_be_refused() {
         args: Some("refuse".into()),
     }));
 
-    // A script that cannot be read: a protocol error, and no event.
     std::fs::write(&path, "not json").unwrap();
     assert!(matches!(
         live.run_command(&compact(None)).await,
@@ -1783,7 +1739,6 @@ async fn script_command_can_be_refused() {
     ));
     quiet(&mut live).await;
 
-    // Once `exited` was handed out: exited.
     write(&path, &json!({}));
     live.kill();
     assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
@@ -1820,7 +1775,6 @@ async fn script_command_can_be_interrupted() {
     quiet(&mut live).await;
 }
 
-/// The stops of one piece of background work `driver` recorded, by task id.
 fn stopped_tasks(driver: &ScriptDriver) -> Vec<String> {
     driver
         .calls()
@@ -1848,20 +1802,17 @@ async fn script_stop_task_follows_the_first_matching_rule() {
     let mut live = ready(&driver, &env, dir.path()).await;
     let id = live.agent_session_id().to_string();
 
-    // `match` is in the task id: refused; the steps of the next rule are not put.
     let mut rx = live.stop_task("xb1y").await.unwrap();
     assert!(rx.try_recv().is_err(), "replied before next_event");
     quiet(&mut live).await;
     assert_eq!(rx.try_recv(), Ok(Err(DriverError::Rejected("busy".into()))));
 
-    // The rule with no `match`: ok, then its steps.
     let mut rx = live.stop_task("c2").await.unwrap();
     assert!(rx.try_recv().is_err(), "replied before next_event");
     assert_eq!(next(&mut live).await, text("m1", "stopped"));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     quiet(&mut live).await;
 
-    // No `stopTask`: ok, and no event.
     write(&path, &json!({}));
     let mut rx = live.stop_task("b1").await.unwrap();
     quiet(&mut live).await;
@@ -1873,7 +1824,6 @@ async fn script_stop_task_follows_the_first_matching_rule() {
         task_id: "b1".into(),
     }));
 
-    // A script that cannot be read: a protocol error, and no event.
     std::fs::write(&path, "not json").unwrap();
     assert!(matches!(
         live.stop_task("b1").await,
@@ -1922,7 +1872,6 @@ async fn script_stop_task_can_hang() {
         rx.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     );
-    // kill drops the sender at once.
     live.kill();
     assert!(rx.await.is_err(), "the sender was dropped");
     assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
@@ -1951,7 +1900,6 @@ async fn script_stop_task_leaves_the_turn() {
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(next(&mut live).await, text("m1", "a"));
     let mut rx = live.stop_task("b1").await.unwrap();
-    // The steps not handed out stay, and the turn ends as it would have.
     assert_eq!(next(&mut live).await, done());
     assert!(rx.try_recv().is_err(), "replied before the steps before it");
     quiet(&mut live).await;
@@ -2055,7 +2003,6 @@ async fn script_logs_the_agent_mcp() {
                 "autoAllow": ["render_html"],
                 "allowAll": true,
             }}),
-            // Without one, the line is as it always was.
             json!({"call": "start", "cwd": cwd, "resume": null, "dir": null}),
         ]
     );
@@ -2175,12 +2122,10 @@ fn done_step() -> serde_json::Value {
     json!({"type": "turn_ended", "data": {"reason": "done"}})
 }
 
-/// A turn that works for a second, says `late` and ends.
 fn working() -> serde_json::Value {
     json!([{"match": "go", "steps": [{"delayMs": 1000}, text_step("late"), done_step()]}])
 }
 
-/// A session of a script with `live`, in the folder it keeps.
 struct Played {
     dir: tempfile::TempDir,
     driver: ScriptDriver,
@@ -2240,8 +2185,6 @@ async fn script_add_prompt_is_read_after_the_step() {
     p.expect(&[text("m1", "late"), done()]).await;
     p.quiet().await;
 
-    // Before `turn_started` is handed out the prompt is already in the turn; with nothing being
-    // waited for it is read at once, and its steps come before the rest of the turn.
     let mut p = Played::new(json!({
         "prompts": [{"steps": [text_step("a"), done_step()]}],
         "addPrompts": [{"match": "p2", "steps": [text_step("b")]}]
@@ -2358,7 +2301,6 @@ async fn script_add_prompt_read_modes() {
     p.expect(&[text("m1", "late"), done()]).await;
     p.quiet().await;
 
-    // No turn: a new one, played by the rule.
     let mut p = Played::new(json!({
         "addPrompts": [{"match": "p2", "steps": [text_step("b"), done_step()]}]
     }))
@@ -2431,7 +2373,6 @@ async fn script_send_now() {
             p
         }
 
-        // Nothing unread: answered already, and the request stays open.
         let mut p = Played::new(asking(json!({"reply": "hang"}))).await;
         assert!(p.live.can_send_now());
         p.live.prompt(&Prompt::from("ask")).await.unwrap();
@@ -2441,7 +2382,6 @@ async fn script_send_now() {
         assert_eq!(rx.try_recv(), Ok(Ok(())));
         p.quiet().await;
 
-        // ok: the request is cancelled, then the wait, then everything is read, then the answer.
         let mut p = asked(asking(json!({"delayMs": 1500}))).await;
         let begin = tokio::time::Instant::now();
         let mut rx = p.live.send_now(force).await.unwrap();
@@ -2457,7 +2397,6 @@ async fn script_send_now() {
         p.quiet().await;
         assert_eq!(rx.try_recv(), Ok(Ok(())));
 
-        // ok without reading: the request is cancelled all the same.
         let mut p = asked(asking(json!({"delayMs": 1500, "read": false}))).await;
         let mut rx = p.live.send_now(force).await.unwrap();
         p.expect(&[cancelled("q1")]).await;
@@ -2468,7 +2407,6 @@ async fn script_send_now() {
         assert_eq!(rx.try_recv(), Ok(Ok(())));
         p.quiet().await;
 
-        // reject and hang change nothing.
         for reply in ["reject", "hang"] {
             let mut p = asked(asking(
                 json!({"reply": reply, "message": "busy", "delayMs": 1500}),
@@ -2499,8 +2437,6 @@ async fn script_send_now() {
             p.quiet().await;
         }
 
-        // While a step is waited for: that wait is over when the prompts are read, and goes on
-        // when they are not.
         for read in [true, false] {
             let mut p = Played::new(asking(json!({
                 "delayMs": 1500, "read": read, "steps": [text_step("forced"), done_step()]
@@ -2541,7 +2477,6 @@ async fn script_add_prompt_between_turns() {
     p.add("p4").await;
     p.expect(&[started()]).await;
     assert_eq!(since(begin), 1000);
-    // One turn, ended by the steps of the prompt that started it.
     p.expect(&[
         taken("p2", false),
         taken("p3", true),
@@ -2553,7 +2488,6 @@ async fn script_add_prompt_between_turns() {
     .await;
     p.quiet().await;
 
-    // send_now does not wait for the rest of the time between the turns.
     let mut p = Played::new(script).await;
     p.go().await;
     p.add("p2").await;
@@ -2616,7 +2550,6 @@ async fn script_interrupt_and_unread() {
     }
     let interrupted = SessionEvent::TurnEnded(TurnEnd::Interrupted);
 
-    // drop, before the steps of the interrupt. A prompt added after the stop is for a new turn.
     let mut p = waiting(script(json!({"steps": [text_step("stopped")]}))).await;
     let rx = p.live.interrupt().await.unwrap();
     p.add("p4").await;
@@ -2634,7 +2567,6 @@ async fn script_interrupt_and_unread() {
     p.quiet().await;
     assert_eq!(rx.await, Ok(Ok(())));
 
-    // A prompt due to be read already, with its event not handed out, is dropped as well.
     let mut p = waiting(script(json!({}))).await;
     p.expect(&[taken("p1", true)]).await;
     p.add("p4").await;
@@ -2648,7 +2580,6 @@ async fn script_interrupt_and_unread() {
     .await;
     p.quiet().await;
 
-    // defer: read with the next prompt, not with a compaction.
     let mut p = waiting(script(json!({"unread": "defer"}))).await;
     drop(p.live.interrupt().await.unwrap());
     p.expect(&[
@@ -2669,7 +2600,6 @@ async fn script_interrupt_and_unread() {
     p.go().await;
     p.expect(&[text("m1", "late"), done()]).await;
 
-    // Refused: they stay unread.
     let mut p = waiting(script(json!({"reply": "reject", "message": "busy"}))).await;
     let rx = p.live.interrupt().await.unwrap();
     p.expect(&[
@@ -2684,7 +2614,6 @@ async fn script_interrupt_and_unread() {
     p.quiet().await;
     assert_eq!(rx.await, Ok(Err(DriverError::Rejected("busy".into()))));
 
-    // A prompt a step of the script dropped is no longer unread.
     let mut p = Played::new(json!({"prompts": [{"steps": [
         {"delayMs": 1000},
         {"type": "prompt_dropped", "data": {"promptId": "p2", "reason": "no"}},
@@ -2740,7 +2669,6 @@ async fn script_logs_mid_turn_calls() {
         ]
     );
 
-    // Once the session has ended there is nothing to give a prompt to.
     p.live.kill();
     while p.live.next_event().await.is_some() {}
     assert_eq!(
@@ -2843,7 +2771,6 @@ async fn script_send_now_closes_a_request_once() {
         p
     }
 
-    // Answered just before.
     for force in [false, true] {
         let mut p = asked().await;
         p.live.answer("q1", pick("allow")).await.unwrap();
@@ -2856,7 +2783,6 @@ async fn script_send_now_closes_a_request_once() {
         p.quiet().await;
     }
 
-    // Asked for twice; an answer then comes too late.
     let mut p = asked().await;
     drop(p.live.send_now(false).await.unwrap());
     drop(p.live.send_now(false).await.unwrap());
@@ -2867,7 +2793,6 @@ async fn script_send_now_closes_a_request_once() {
     p.expect(&[cancelled("q1"), taken("p1", true)]).await;
     p.quiet().await;
 
-    // Interrupted just before.
     let mut p = asked().await;
     drop(p.live.interrupt().await.unwrap());
     p.add("p2").await;

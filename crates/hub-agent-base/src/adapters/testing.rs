@@ -1,5 +1,3 @@
-//! What the tests of several adapters share.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -11,8 +9,6 @@ use crate::session::{
     SessionEvent, ToolKind, with_notes, with_pictures,
 };
 
-/// Waits for every pid to be gone. The fakes sleep for 60 seconds or wait for stdin, so one
-/// gone within 10 was ended.
 pub async fn assert_gone(pids: &[u32]) {
     let platform = hub_platform::native();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -26,7 +22,6 @@ pub async fn assert_gone(pids: &[u32]) {
     }
 }
 
-/// The switches of a project with `jenkins` on and `jira` off.
 pub fn plugin_switches(folders: &Path) -> PluginSwitches {
     PluginSwitches {
         market: "alweice-hub-1a2b".into(),
@@ -36,7 +31,6 @@ pub fn plugin_switches(folders: &Path) -> PluginSwitches {
     }
 }
 
-/// Gives the project `dir` plugin settings of its own for every kind of agent.
 pub fn write_project_settings(dir: &Path) {
     for (file, content) in [
         (
@@ -55,8 +49,7 @@ pub fn write_project_settings(dir: &Path) {
     }
 }
 
-/// A link at `at` to `target`. Where this Windows user may not make one, a folder gets a junction,
-/// which needs no right; for a file it is `false`, and says so.
+/// Where this Windows user may not make a link, a folder gets a junction, which needs no right.
 pub fn link(target: &Path, at: &Path) -> bool {
     use std::io::ErrorKind::Unsupported;
     match hub_platform::make_link(target.to_str().unwrap(), at) {
@@ -77,7 +70,6 @@ pub fn link(target: &Path, at: &Path) -> bool {
     }
 }
 
-/// Every file and folder under `dir`; a file with its content.
 pub fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut all = BTreeMap::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -93,7 +85,6 @@ pub fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     all
 }
 
-/// The line of the picture whose id is `n` (two hex digits) 32 times.
 pub fn picture_line(n: &str) -> String {
     with_pictures("", &[picture_path(n)])
 }
@@ -106,7 +97,6 @@ pub fn picture_id(n: &str) -> String {
     format!("{}.png", n.repeat(32))
 }
 
-/// `typed` with the pictures `01` (a PNG, content `AAAA`) and `02` (a JPEG, content `BBBB`).
 pub fn with_two_pictures(typed: &str) -> Prompt {
     let picture = |media_type, base64: &str| Picture {
         media_type,
@@ -118,8 +108,6 @@ pub fn with_two_pictures(typed: &str) -> Prompt {
     }
 }
 
-/// Of each user item: its text, whether it was read in a turn, and the title of the session that
-/// sent it.
 pub fn user_items(items: &[Item]) -> Vec<(&str, bool, Option<&str>)> {
     items
         .iter()
@@ -144,16 +132,13 @@ pub fn user_items(items: &[Item]) -> Vec<(&str, bool, Option<&str>)> {
         .collect()
 }
 
-/// The recorded mail to an idle agent: its sender's title and its text.
 pub const IDLE_MAIL: (&str, &str) = (
     "修 \"登入\"\n第二行",
     "測試跑完了嗎？\n\n  第二段 \"引號\" <b>x</b>\n- a\n- b\n(No tools are needed: just reply OK.)",
 );
-/// The recorded mail to a busy agent, and what the user sent right after it.
 pub const BUSY_MAIL: (&str, &str) = ("修登入", "忙碌時的信\n\n第二段，請在回答裡寫 APPLE。");
 pub const AFTER_BUSY_MAIL: &str = "Also include the word BANANA.\nThis is the user's second line.";
 
-/// A mail as an agent is given it.
 pub fn mail_prompt(text: &str) -> String {
     let from = MailFrom {
         session: "01MB0000000000000000000000".to_string(),
@@ -164,8 +149,6 @@ pub fn mail_prompt(text: &str) -> String {
     Mail::new(from, text).to_prompt()
 }
 
-/// What the Hub gives an agent in a team, with the item a live session shows for it: a message
-/// of every kind, and messages with the mails kept for them before them.
 pub fn team_prompts() -> Vec<(String, Item)> {
     let peer = |title: &str| MailFrom {
         session: "01MB0000000000000000000000".to_string(),
@@ -173,7 +156,6 @@ pub fn team_prompts() -> Vec<(String, Item)> {
         agent: "Codex".to_string(),
         machine: "OFFICE-PC".to_string(),
     };
-    // The worker writes the line that stands before the user's message.
     let text = "All pass\n\n[Alweice Hub] The message:\n改用 B 方案";
     let plain = Mail::new(peer("修登入"), text);
     let lead = Mail {
@@ -241,14 +223,12 @@ pub fn team_calls() -> [(&'static str, Value); 6] {
     ]
 }
 
-/// The server and tool of calls that look like the Hub's own to a tool for teams and are not.
 pub const NOT_TEAM_CALLS: [(&str, &str); 3] = [
     ("other", "ask_user"),
     ("alweice-hub", "list_sessions"),
     ("alweice-hub", "send_message"),
 ];
 
-/// The card of [`team_calls`]: how an agent's `events` for one call must look.
 pub fn assert_team_card(events: &[SessionEvent], tool: &str, arguments: &Value) {
     let [call, result] = events else {
         panic!("{events:?}");

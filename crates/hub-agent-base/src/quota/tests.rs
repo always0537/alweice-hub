@@ -1,5 +1,3 @@
-//! The quota types' JSON.
-
 use serde_json::{Value, json};
 
 use super::{MAIN_GROUP, Quota, QuotaGroup, QuotaWindow};

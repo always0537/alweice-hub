@@ -1,6 +1,3 @@
-//! "Scan": which agent CLIs this machine has, their versions, and folders that could be
-//! registered. Nothing found here is registered.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +11,6 @@ pub struct FoundCli {
     pub kind: &'static str,
     pub kind_name: &'static str,
     pub path: String,
-    /// `None` when `--version` failed or took too long.
     pub version: Option<String>,
 }
 
@@ -22,7 +18,6 @@ pub struct FoundCli {
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub kind: &'static str,
-    /// `None` for the kind's default folder.
     pub dir: Option<String>,
     pub label: String,
 }
@@ -33,8 +28,6 @@ pub struct ScanResult {
     pub candidates: Vec<Candidate>,
 }
 
-/// The version in the first line of `--version`: the first `\d+(\.\d+)+`
-/// (`2.1.337 (Claude Code)` → `2.1.337`), otherwise the whole line trimmed.
 pub fn version_from_line(line: &str) -> String {
     let b = line.as_bytes();
     let digits = |mut i: usize| {
@@ -60,7 +53,6 @@ pub fn version_from_line(line: &str) -> String {
     line.trim().to_string()
 }
 
-/// `~/<path>` (always with `/`; only for showing) for a folder under `home`, otherwise the path.
 fn label_of(dir: &Path, home: &Path) -> String {
     match dir.strip_prefix(home) {
         Ok(rest) if !rest.as_os_str().is_empty() => {
@@ -75,7 +67,6 @@ fn label_of(dir: &Path, home: &Path) -> String {
     }
 }
 
-/// Every kind's existing candidate folders, sorted by kind, then label.
 pub fn candidates(home: &Path, kinds: &Kinds) -> Vec<Candidate> {
     let mut out = Vec::new();
     for kind in kinds.iter() {
@@ -108,8 +99,6 @@ fn found_cli(kind: &dyn AgentKind, env: &AgentEnv, timeout: Duration) -> Option<
     })
 }
 
-/// Looks for every kind's CLI and runs their `--version` at the same time, each limited to
-/// `timeout`. Candidate folders are listed whether or not the CLI was found.
 pub fn scan(env: &AgentEnv, timeout: Duration, kinds: &Kinds) -> ScanResult {
     let clis = std::thread::scope(|s| {
         let handles: Vec<_> = kinds

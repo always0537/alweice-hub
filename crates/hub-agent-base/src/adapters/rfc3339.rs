@@ -1,8 +1,3 @@
-//! RFC 3339 times to unix seconds, by hand: one function is not worth a time crate.
-
-/// Unix seconds of an RFC 3339 time such as `2026-12-08T11:04:05.123+08:00`: date, `T` (or `t`
-/// or a space), time with optional fractional seconds (dropped), then `Z`, `z` or `±HH:MM`.
-/// `None` when it is not one.
 pub fn parse(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
@@ -52,7 +47,6 @@ pub fn parse(s: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
-/// The number the ASCII digits in `b` spell; `None` when one is not a digit.
 fn digits(b: &[u8]) -> Option<i64> {
     b.iter().try_fold(0i64, |n, c| {
         c.is_ascii_digit().then(|| n * 10 + i64::from(c - b'0'))
@@ -68,8 +62,6 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-/// Days from 1970-01-01 to the given date of the proleptic Gregorian calendar.
-///
 /// ported from Howard Hinnant's `days_from_civil` (chrono-Compatible Low-Level Date
 /// Algorithms, public domain)
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {

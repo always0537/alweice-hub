@@ -1,5 +1,3 @@
-//! Relative paths, compared as text.
-
 use super::relative_to;
 
 #[test]

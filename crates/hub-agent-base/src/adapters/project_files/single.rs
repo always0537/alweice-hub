@@ -1,15 +1,11 @@
-//! An agent that reads a project's plugins from one file.
-
 use std::collections::BTreeMap;
 
 use super::{Changed, Edited, Project, folder_of};
 use crate::plugins::{NotWritten, Plan, ProjectAt, ProjectProblem, Written};
 
-/// Leaves in a file's text, of the plugins whose id has this ending, those of the map.
 type Edit = fn(Option<&str>, &str, &BTreeMap<String, bool>) -> Result<Edited, ProjectProblem>;
 
 pub struct SingleFile {
-    /// Where it is in the project.
     pub path: &'static str,
     pub edit: Edit,
 }
@@ -27,7 +23,6 @@ impl SingleFile {
         (self.edit)(text, &ending, &wanted.collect())
     }
 
-    /// See [`crate::plugins::PluginDriver::plan_project`].
     pub fn plan(
         &self,
         at: ProjectAt<'_>,
@@ -48,7 +43,6 @@ impl SingleFile {
         })
     }
 
-    /// See [`crate::plugins::PluginDriver::write_project`].
     pub fn write(
         &self,
         at: ProjectAt<'_>,
@@ -85,8 +79,6 @@ impl SingleFile {
         Ok(self.written(switches, before, is_new, made))
     }
 
-    /// What of the Hub's is there when the file says `switches`. `is_new`: the Hub makes it, and
-    /// `folders`.
     fn written(
         &self,
         switches: &BTreeMap<String, bool>,

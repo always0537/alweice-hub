@@ -698,7 +698,6 @@ fn answers(pairs: &[(&str, &[&str])]) -> Answer {
     own_answers(pairs, &[])
 }
 
-/// An answer to questions with the person's own words for some.
 fn own_answers(pairs: &[(&str, &[&str])], own: &[(&str, &str)]) -> Answer {
     Answer::Answers {
         own: own
@@ -919,7 +918,6 @@ fn folder_turns_closed_requests_into_items() {
     };
     assert_eq!(folder.items(), [answered.clone(), cancelled.clone()]);
 
-    // Never requested, or already closed: nothing.
     folder.push_event(&closed("q9", RequestOutcome::Answered, Some("Allow once")));
     folder.push_event(&closed("q1", RequestOutcome::Cancelled, None));
     assert_eq!(folder.items(), [answered, cancelled]);
@@ -1136,7 +1134,6 @@ fn tool_events_serialize_with_details() {
         assert_eq!(to_json(&event), want);
         assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
     }
-    // Every kind's JSON name, and back.
     let names = [
         (ToolKind::Read, "read"),
         (ToolKind::Edit, "edit"),
@@ -1186,7 +1183,6 @@ fn old_tool_json_still_reads() {
         .unwrap(),
         Item::plain_tool("Read a.rs", Some(true), Some("t1".into()))
     );
-    // Without `todos`: none.
     let old = [
         json!({"type": "tool_call", "data": {"toolCallId": "t1", "title": "TaskList", "kind": "todos"}}),
         json!({"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}}),
@@ -1233,13 +1229,11 @@ fn fold_merges_tool_details() {
         picture: None,
         truncated: true,
     };
-    // A result with no details keeps the call's; `truncated` stays true (OR).
     assert_eq!(
         fold(&[call.clone(), SessionEvent::plain_tool_result("t1", true)]),
         vec![merged.clone()]
     );
 
-    // A result's details replace the call's when they are not null; `output` is the result's.
     let new_diff = ToolDiff {
         path: "src/lib.rs".into(),
         old_text: None,
@@ -1274,7 +1268,6 @@ fn fold_merges_tool_details() {
         }]
     );
 
-    // A truncated result marks a call that was not.
     let plain_call = SessionEvent::plain_tool_call("t2", "Run x");
     let cut_result = SessionEvent::ToolResult {
         tool_call_id: "t2".into(),
@@ -1352,7 +1345,6 @@ fn tool_todos_serialize() {
         assert_eq!(to_json(&value), want);
         assert_eq!(serde_json::from_value::<ToolTodos>(want).unwrap(), value);
     }
-    // The three statuses, and nothing else.
     for (status, name) in [
         (TodoStatus::Pending, "pending"),
         (TodoStatus::InProgress, "in_progress"),
@@ -1404,17 +1396,14 @@ fn fold_merges_tool_todos() {
         [Item::Tool { todos, .. }] => todos.clone(),
         other => panic!("not one tool item: {other:?}"),
     };
-    // The call's, kept by a result without any.
     assert_eq!(
         folded_todos(&[call(Some(a.clone())), result(None)]),
         Some(a.clone())
     );
-    // Only the result's.
     assert_eq!(
         folded_todos(&[call(None), result(Some(b.clone()))]),
         Some(b.clone())
     );
-    // The result's replaces the call's.
     assert_eq!(
         folded_todos(&[call(Some(a)), result(Some(b.clone()))]),
         Some(b)
@@ -1427,7 +1416,6 @@ fn truncation_keeps_char_boundaries() {
     assert_eq!(truncate(&exact, MAX_INPUT_BYTES), (exact.clone(), false));
     let over = "a".repeat(MAX_INPUT_BYTES + 1);
     assert_eq!(truncate(&over, MAX_INPUT_BYTES), (exact.clone(), true));
-    // A three-byte character across the limit is left out whole.
     let mut wide = "a".repeat(MAX_INPUT_BYTES - 1);
     wide.push('繁');
     let (kept, cut) = truncate(&wide, MAX_INPUT_BYTES);
@@ -1439,7 +1427,6 @@ fn truncation_keeps_char_boundaries() {
     assert_eq!(MAX_OLD_TEXT_BYTES, 32768);
     assert_eq!(MAX_NEW_TEXT_BYTES, 32768);
 
-    // The cutter applies each limit and remembers any cut.
     let mut cutter = Cutter::new();
     assert_eq!(cutter.input(Some(exact.clone())), Some(exact));
     assert_eq!(
@@ -1533,7 +1520,6 @@ fn fold_joins_thinking() {
         to_json(&items[0]),
         json!({"type": "thinking", "text": "AB\n\nCD", "messageId": "m4"})
     );
-    // The item's current id is compared, not its first one.
     assert_eq!(
         fold(&[
             thinking("m3", "A"),
@@ -1607,7 +1593,6 @@ fn usage_adds_no_item() {
     assert_eq!(fold(&[usage(1)]), []);
 }
 
-/// The quota event of DESIGN-17 I1: one window that resets at a known time, one that does not.
 fn quota_event() -> SessionEvent {
     SessionEvent::Quota {
         windows: vec![
@@ -1662,8 +1647,6 @@ fn background_item(
     }
 }
 
-/// The background event of DESIGN-19 I1: a shell, a subagent, and a scheduled reply whose start
-/// is not known. The shell can be stopped (PRD-20 I1).
 fn background_event() -> SessionEvent {
     SessionEvent::Background {
         items: vec![
@@ -1845,7 +1828,6 @@ fn commands_list_reload_for_the_web_app() {
 
 #[test]
 fn every_hub_command_has_a_spec() {
-    // One example of each variant; a new variant must be added here.
     let examples = [
         HubCommand::Compact { instruction: None },
         HubCommand::Compact {
@@ -1869,7 +1851,6 @@ fn every_hub_command_has_a_spec() {
     assert_eq!(names.len(), command::COMMANDS.len());
 }
 
-/// A live session that overrides nothing it need not.
 struct Bare;
 
 #[async_trait::async_trait]
@@ -2043,14 +2024,12 @@ fn folder_marks_compactions() {
         [compaction(Trigger::Manual, failed)]
     );
 
-    // None pending: nothing changes.
     assert_eq!(fold(&[ended(true)]), []);
     assert_eq!(
         fold(&[started(Trigger::Auto), ended(true), ended(false)]),
         [compaction(Trigger::Auto, None)]
     );
 
-    // Two pending: only the last one.
     assert_eq!(
         fold(&[started(Trigger::Auto), started(Trigger::Auto), ended(true)]),
         [
@@ -2102,7 +2081,6 @@ fn folder_fails_compactions_left_open_at_turn_end() {
             },
         ]
     );
-    // One that already succeeded stays so.
     assert_eq!(
         fold(&[
             SessionEvent::CompactStarted {
@@ -2183,7 +2161,6 @@ fn picture_json_shapes() {
         to_json(&call),
         json!({"type":"tool_call","data":{"toolCallId":"toolu_01","title":"Pinia vs composable","kind":"picture","target":"Pinia vs composable","input":"{\n  \"path\": \"C:\\\\d\\\\flow.html\"\n}","diff":null,"todos":null,"picture":{"path":"C:\\d\\flow.html","title":"Pinia vs composable"},"truncated":false}})
     );
-    // A picture without a title: `title` is written as null, not left out.
     assert_eq!(
         to_json(&picture_call("toolu_02", None))["data"]["picture"],
         json!({"path":"C:\\d\\flow.html","title":null})
@@ -2203,7 +2180,6 @@ fn picture_json_shapes() {
         to_json(&pending[0])["picture"],
         json!({"id":null,"path":"C:\\d\\flow.html","title":null})
     );
-    // And back.
     for event in [call, result] {
         assert_eq!(
             serde_json::from_value::<SessionEvent>(to_json(&event)).unwrap(),
@@ -2216,7 +2192,6 @@ fn picture_json_shapes() {
             item
         );
     }
-    // Without a picture there is no `picture` key at all.
     assert!(
         to_json(&SessionEvent::plain_tool_call("t1", "Read a.rs"))["data"]
             .get("picture")
@@ -2236,7 +2211,6 @@ fn picture_json_shapes() {
         .get("picture")
         .is_none()
     );
-    // Older JSON without it reads as none.
     assert!(matches!(
         serde_json::from_value::<SessionEvent>(
             json!({"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs", "kind": "read"}})
@@ -2282,7 +2256,6 @@ fn folder_merges_picture() {
         title: Some("Pinia vs composable".into()),
     };
     let call = picture_call("toolu_01", Some("Pinia vs composable"));
-    // A call and its picture.
     let items = fold(&[
         call.clone(),
         picture_result("toolu_01", true, &agent_mcp_sentence(), Some(PICTURE_ID)),
@@ -2295,13 +2268,11 @@ fn folder_merges_picture() {
             Some(titled(Some(PICTURE_ID)))
         )
     );
-    // The result's null title and target keep the call's.
     assert!(matches!(
         &items[0],
         Item::Tool { title, kind: Some(ToolKind::Picture), target: Some(target), .. }
             if title == "Pinia vs composable" && target == "Pinia vs composable"
     ));
-    // A failed call: no id, the reason is the output.
     let reason = "Pictures cannot load anything from outside: https://cdn.example/x.js. Use /picture-lib/... or put it inline.";
     let items = fold(&[
         call.clone(),
@@ -2311,10 +2282,8 @@ fn folder_merges_picture() {
         picture_of(&items[0]),
         (Some(false), Some(reason.into()), Some(titled(None)))
     );
-    // A call alone.
     let items = fold(std::slice::from_ref(&call));
     assert_eq!(picture_of(&items[0]), (None, None, Some(titled(None))));
-    // A result with a picture never makes one for a call that had none.
     let items = fold(&[
         SessionEvent::plain_tool_call("t1", "Read a.rs"),
         picture_result("t1", true, &agent_mcp_sentence(), Some(PICTURE_ID)),
@@ -2460,7 +2429,6 @@ fn variables_win_over_inherited_ones() {
     let mut cmd = tokio::process::Command::new("agent");
     Variables::default().give_to(&mut cmd);
     assert_eq!(cmd.as_std().get_envs().count(), 0);
-    // Every process has this one, with another value.
     let variables = Variables([("PATH".into(), "fake".into())].into());
     variables.give_to(&mut cmd);
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
@@ -2552,7 +2520,6 @@ fn a_team_card_keeps_its_input_whole_json() {
         let read: serde_json::Value = serde_json::from_str(&input).unwrap();
         (read, input.len())
     };
-    // Texts that take one, two, three and six bytes of JSON for each character or more.
     for piece in ["a", "\"\n\\", "測", "\u{1}", "a\"測\u{1}"] {
         let note = piece.repeat(60 * 1024 / piece.len());
         let (read, len) = card(&json!({"worker": "01MB", "request": "g1-q1", "note": note}));
@@ -2560,18 +2527,14 @@ fn a_team_card_keeps_its_input_whole_json() {
         assert_eq!(read["request"], "g1-q1");
         let kept = read["note"].as_str().unwrap();
         assert!(note.starts_with(kept));
-        // No more than the character that did not fit is lost.
         assert!(len > MAX_INPUT_BYTES - 6, "{len}");
     }
-    // Two long ones, one of them deeper.
     let long = "b".repeat(20 * 1024);
     let (read, _) = card(&json!({"worker": "01MB", "more": [{"note": long}], "note": long}));
     assert_eq!(read["worker"], "01MB");
-    // Nothing to cut.
     let (read, _) = card(&json!({"numbers": vec![1; 5000]}));
     assert_eq!(read, json!({}));
 
-    // As long as it may be: nothing is cut.
     let mut cutter = Cutter::new();
     let empty = input_json(&json!({"note": ""})).unwrap().len();
     let fits = json!({"note": "a".repeat(MAX_INPUT_BYTES - empty)});

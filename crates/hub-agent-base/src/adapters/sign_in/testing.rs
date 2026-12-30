@@ -1,6 +1,3 @@
-//! What the sign-in tests of the runner and of each adapter share: a home folder and a PATH of
-//! their own, and a sign-in that runs while the test looks on.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,11 +11,9 @@ use crate::session::AgentCtx;
 use crate::sign_in::{SignInError, SignInIo, SignInStep};
 use crate::{AgentEnv, AgentKind};
 
-/// How long a test waits for a process to do something. Windows PowerShell, which runs the fake
-/// CLI there, can take seconds to start on a busy machine.
+/// Windows PowerShell, which runs the fake CLI, can take seconds to start on a busy machine.
 pub const WAIT: Duration = Duration::from_secs(30);
 
-/// A temporary home folder, and an empty `bin` that is the whole PATH, so no real CLI is found.
 pub struct Fake {
     pub dir: TempDir,
     pub home: PathBuf,
@@ -91,7 +86,6 @@ impl Running {
         self.codes.send(code.to_string()).unwrap();
     }
 
-    /// The result, and the steps not taken with [`Running::step`].
     pub async fn end(mut self) -> (Result<(), SignInError>, Vec<SignInStep>) {
         let result = tokio::time::timeout(WAIT, &mut self.task)
             .await
@@ -114,8 +108,6 @@ pub fn is_alive(pid: u32) -> bool {
     hub_platform::native().is_alive(pid)
 }
 
-/// Which account folder a sign-in of `kind` makes: the default one, and only when there is a
-/// CLI to sign in with.
 pub async fn check_folders(kind: &'static dyn AgentKind) {
     let fake = Fake::new();
     let default = kind.default_dir(&fake.home);
@@ -125,7 +117,6 @@ pub async fn check_folders(kind: &'static dyn AgentKind) {
     assert_eq!(result, Err(SignInError::CliNotFound));
     assert!(!default.exists());
 
-    // How the sign-in of a CLI that only exits ends is not what this is about.
     write_failing_cli(&fake.bin, kind.executable(), "bye", 0).unwrap();
     let _ = fake.sign_in(kind, Some(&missing)).end().await;
     assert!(!missing.exists());
@@ -140,7 +131,6 @@ pub async fn check_folders(kind: &'static dyn AgentKind) {
     assert_eq!(result, Err(SignInError::Start));
 }
 
-/// Cancels a sign-in of `kind` at its first step; `script` must get there and then wait.
 pub async fn check_dropping(kind: &'static dyn AgentKind, script: CliScript) {
     let fake = Fake::new();
     let script = CliScript {

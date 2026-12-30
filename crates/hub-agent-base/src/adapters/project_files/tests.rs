@@ -16,7 +16,6 @@ fn wanted(all: &[(&str, bool)]) -> BTreeMap<String, bool> {
 }
 
 fn json(text: &str, all: &[(&str, bool)]) -> Result<Edited, ProjectProblem> {
-    // `~` is the Hub's marketplace in every text here.
     let text = text.replace('~', MARKET);
     set_members(Some(&text), "enabledPlugins", MARKET, &wanted(all))
 }
@@ -31,7 +30,6 @@ fn to(text: &str) -> Result<Edited, ProjectProblem> {
 
 type Edit = fn(&str, &[(&str, bool)]) -> Result<Edited, ProjectProblem>;
 
-/// `text` with `jira` on is `with`, and is as it was once that is taken out again.
 fn there_and_back(edit: Edit, text: &str, with: &str) {
     assert_eq!(edit(text, &[("jira", true)]), to(with), "{text}");
     assert_eq!(edit(with, &[("jira", true)]), Ok(Edited::Same), "{text}");
@@ -57,12 +55,10 @@ fn a_new_file() {
 #[test]
 fn json_is_changed_in_place() {
     for (text, with) in [
-        // Neither the order of the keys nor the odd spaces change.
         (
             "{\n  \"z\": 1,\n  \"enabledPlugins\": {\n    \"b@team\" : true,\n    \"a@team\": false\n  },\n  \"a\": [1,2]\n}\n",
             "{\n  \"z\": 1,\n  \"enabledPlugins\": {\n    \"b@team\" : true,\n    \"a@team\": false,\n    \"jira~\": true\n  },\n  \"a\": [1,2]\n}\n",
         ),
-        // Line ends of Windows, tabs, no line end at the end.
         (
             "{\r\n\t\"z\": 1.50\r\n}",
             "{\r\n\t\"z\": 1.50,\r\n\t\"enabledPlugins\": {\r\n\t\t\"jira~\": true\r\n\t}\r\n}",
@@ -78,14 +74,12 @@ fn json_is_changed_in_place() {
     ] {
         there_and_back(json, text, with);
     }
-    // One of the user's that is empty is laid out as the rest, and goes with the last setting.
     let text = "{\n    \"enabledPlugins\": {},\n    \"z\": 1\n}\n";
     let with = "{\n    \"enabledPlugins\": {\n        \"jira~\": true\n    },\n    \"z\": 1\n}\n";
     assert_eq!(json(text, &[("jira", true)]), to(with));
     assert_eq!(json(with, &[]), to("{\n    \"z\": 1\n}\n"));
     let filled = "{\n  \"enabledPlugins\": {\n    \"jira~\": true\n  }\n}";
     assert_eq!(json("{}", &[("jira", true)]), to(filled));
-    // Nothing of the Hub's was in it.
     assert_eq!(json("{}", &[]), Ok(Edited::Same));
 }
 
@@ -96,7 +90,6 @@ fn json_members_come_and_go() {
     assert_eq!(json(text, &[("jira", false), ("wiki", true)]), to(now));
     let none = "{\"enabledPlugins\": {\n\n  \"a@team\": true,\n  \"b@team\": [ 1 ]\n}}";
     assert_eq!(json(now, &[]), to(none));
-    // Whatever stood there for it.
     let odd = "{\"enabledPlugins\": {\"jira~\": [\"1.0\"]}}";
     let right = "{\"enabledPlugins\": {\"jira~\": true}}";
     assert_eq!(json(odd, &[("jira", true)]), to(right));
@@ -120,7 +113,6 @@ fn json_names() {
     let with = "{ \"exclude\": [\"own\", \"x\", \"jira\"], \"b\": 1, \"a\": 2 }";
     assert_eq!(change(text, &["jira"], &[]), to(with));
     assert_eq!(change(with, &[], &["jira"]), to(text));
-    // One of two that are the same.
     let twice = "{ \"exclude\": [\"jira\", \"jira\"] }";
     let once = "{ \"exclude\": [\"jira\"] }";
     assert_eq!(change(twice, &[], &["jira"]), to(once));
@@ -186,7 +178,6 @@ fn toml_is_changed_in_place() {
 
 #[test]
 fn toml_plugins_come_and_go() {
-    // Comments are the user's, wherever they are.
     let text = "# top\n\n# about jira\n[plugins.\"jira~\"] # here\n# why\nenabled = true # on\n\n# about b\n[plugins.\"b@team\"]\nenabled = false\n";
     let off = text.replace("enabled = true", "enabled = false");
     assert_eq!(toml(text, &[("jira", false)]), to(&off));
@@ -194,7 +185,6 @@ fn toml_plugins_come_and_go() {
     assert_eq!(toml(text, &[]), to(none));
 
     for (text, left) in [
-        // Every way it can be written.
         (
             "[plugins]\n\"jira~\" = { enabled = true }\nother = { x = 1 }\n",
             "[plugins]\nother = { x = 1 }\n",
@@ -220,7 +210,6 @@ fn toml_plugins_come_and_go() {
             "[plugins.\"jira~\"]\nenabled = true\nmore = [\n  1,\n]\n[plugins.\"jira~\".sub]\nx = 1\n[z]\n",
             "[z]\n",
         ),
-        // Two in a row, and a table in between.
         (
             "[plugins.\"jira~\"]\nenabled = true\n\n[plugins.\"old~\"]\nenabled = true\n\n[z]\n",
             "\n[z]\n",
@@ -228,14 +217,12 @@ fn toml_plugins_come_and_go() {
     ] {
         assert_eq!(toml(text, &[]), to(left), "{text}");
     }
-    // Only comments are left: they are something.
     let text = "# mine\n[plugins.\"jira~\"]\nenabled = true\n";
     assert_eq!(toml(text, &[]), to("# mine\n"));
     let text = "[plugins]\n\"jira~\".enabled = true\n";
     assert_eq!(toml(text, &[]), Ok(Edited::Gone));
     assert_eq!(toml("\n", &[]), Ok(Edited::Same));
 
-    // Without the setting, or with an odd one.
     for odd in ["", "enabled = \"yes\"\n"] {
         let text = format!("[plugins.\"jira~\"]\n{odd}");
         let right = "[plugins.\"jira~\"]\nenabled = true\n";
@@ -280,7 +267,6 @@ fn own(set: &[(&str, &str)], unset: &[&str]) -> (BTreeMap<String, String>, BTree
     )
 }
 
-/// `text` becomes `with`, which the same change leaves alone.
 fn becomes(edit: Strings, text: &str, set: &[(&str, &str)], unset: &[&str], with: &str) {
     let edited = edit(Some(text), set, unset);
     assert_eq!(edited, Ok(Edited::To(with.into())), "{text}");
@@ -295,7 +281,6 @@ fn fails(edit: Strings, text: &str, why: &str) {
     }
 }
 
-/// Names and values that have to be written with care.
 const HARD: [(&str, &str); 12] = [
     ("QUOTES", "a \"b\" 'c' \"\"\""),
     ("BACKSLASH", "C:\\new\\table\\"),
@@ -327,12 +312,10 @@ fn json_strings_come() {
             "{\n  \"env\": {},\n  \"z\": 1\n}\n",
             "{\n  \"env\": {\n    \"A\": \"1\"\n  },\n  \"z\": 1\n}\n",
         ),
-        // Neither the order of the keys, the odd spaces nor the numbers change.
         (
             "{\n  \"z\" : 1.50,\n  \"env\": {\n    \"Z\" :  \"\\u0041\",\n    \"B\": \"x\"\n  },\n  \"a\": [1,2]\n}\n",
             "{\n  \"z\" : 1.50,\n  \"env\": {\n    \"Z\" :  \"\\u0041\",\n    \"B\": \"x\",\n    \"A\": \"1\"\n  },\n  \"a\": [1,2]\n}\n",
         ),
-        // Line ends of Windows, tabs, no line end at the end.
         (
             "{\r\n\t\"env\": {\r\n\t\t\"B\": \"x\"\r\n\t}\r\n}",
             "{\r\n\t\"env\": {\r\n\t\t\"B\": \"x\",\r\n\t\t\"A\": \"1\"\r\n\t}\r\n}",
@@ -341,7 +324,6 @@ fn json_strings_come() {
             "{\"z\":1,\"env\":{\"B\":\"x\"}}",
             "{\"z\":1,\"env\":{\"B\":\"x\",\"A\": \"1\"}}",
         ),
-        // Only the value of one that is there.
         (
             "{ \"env\": { \"A\" :\"0\" , \"B\": \"x\" } }",
             "{ \"env\": { \"A\" :\"1\" , \"B\": \"x\" } }",
@@ -371,10 +353,8 @@ fn json_strings_go() {
     let with = "{\n  \"env\": {\n    \"A\": \"9\",\n    \"D\": \"4\"\n  },\n  \"z\": 1\n}\n";
     becomes(in_json, text, &[("A", "9"), ("D", "4")], &["B", "C"], with);
     becomes(in_json, text, &[], &["A", "B", "C"], "{\n  \"z\": 1\n}\n");
-    // The object stays where it is when all that was in it is replaced.
     let with = "{\n  \"env\": {\n    \"D\": \"4\"\n  },\n  \"z\": 1\n}\n";
     becomes(in_json, text, &[("D", "4")], &["A", "B", "C"], with);
-    // The file stays, even with nothing in it.
     becomes(in_json, "{\"env\": {\"A\": \"1\"}}\n", &[], &["A"], "{}\n");
 }
 
@@ -450,7 +430,6 @@ fn in_toml(
     set_table_strings(text, "config.toml", ["policy", "set"], &set, &unset)
 }
 
-/// `B` is added to `text`, which gives `with`, and taken out again.
 fn comes_and_goes(text: &str, with: &str) {
     becomes(in_toml, text, &[("B", "2")], &[], with);
     becomes(in_toml, with, &[], &["B"], text);
@@ -459,7 +438,6 @@ fn comes_and_goes(text: &str, with: &str) {
 #[test]
 fn toml_strings_come_and_go() {
     for (text, with) in [
-        // A table with a header.
         (
             "[policy.set]\n  A = \"1\" # one\n\n# z\n[z]\nx = 1\n",
             "[policy.set]\n  A = \"1\" # one\n  B = \"2\"\n\n# z\n[z]\nx = 1\n",
@@ -472,7 +450,6 @@ fn toml_strings_come_and_go() {
             "[policy.set]\nA = \"1\"",
             "[policy.set]\nA = \"1\"\nB = \"2\"",
         ),
-        // An inline one.
         (
             "[policy]\nset = { A = \"1\" } # c\ninherit = \"all\"\n",
             "[policy]\nset = { A = \"1\", B = \"2\" } # c\ninherit = \"all\"\n",
@@ -481,7 +458,6 @@ fn toml_strings_come_and_go() {
             "policy.set = {A = \"1\"}\n[z]\nx = 1\n",
             "policy.set = {A = \"1\", B = \"2\"}\n[z]\nx = 1\n",
         ),
-        // Dotted keys, also apart from each other.
         (
             "[policy]\n  set.A = \"1\" # c\n  inherit = \"all\"\n\n[z]\n",
             "[policy]\n  set.A = \"1\" # c\n  set.B = \"2\"\n  inherit = \"all\"\n\n[z]\n",
@@ -494,7 +470,6 @@ fn toml_strings_come_and_go() {
             "policy.set.A = \"1\"",
             "policy.set.A = \"1\"\npolicy.set.B = \"2\"",
         ),
-        // All of it in one.
         (
             "policy = { inherit = \"all\", set = { A = \"1\" } }\n[z]\n",
             "policy = { inherit = \"all\", set = { A = \"1\", B = \"2\" } }\n[z]\n",
@@ -519,7 +494,6 @@ fn toml_strings_come_and_go() {
             "policy = {\n  inherit = \"all\", # why\n  set = {\n    A = \"1\",\n  },\n}\n",
             "policy = {\n  inherit = \"all\", # why\n  set = {\n    A = \"1\", B = \"2\",\n  },\n}\n",
         ),
-        // Not there: at the end, whatever is before.
         ("z = 1", "z = 1\n\n[policy.set]\nB = \"2\""),
         (
             "[z]\r\nx = 1\r\n",
@@ -538,11 +512,9 @@ fn toml_strings_come_and_go() {
     }
     let new = "[policy.set]\nA = \"1\"\nB = \"2\"\n";
     assert_eq!(in_toml(None, &[("A", "1"), ("B", "2")], &["C"]), to(new));
-    // Only tables in it, which have no header above them.
     let tables = "[policy.set.A]\nx = 1\n";
     let with = format!("{tables}\n[policy.set]\nB = \"2\"\n");
     becomes(in_toml, tables, &[("B", "2")], &[], &with);
-    // The file stays, even with nothing in it.
     becomes(in_toml, new, &[], &["A", "B"], "");
 }
 
@@ -601,14 +573,12 @@ fn toml_strings_that_are_the_last() {
     ] {
         becomes(in_toml, text, &[], &["A"], left);
     }
-    // Several at once, in and out.
     let text = "policy = { set.A = \"1\", set.B = \"2\", x = 1, set.C = \"3\", set.D = \"4\" }\n";
     let with = "policy = { set.B = \"2\", x = 1 }\n";
     becomes(in_toml, text, &[], &["A", "C", "D"], with);
     let with = "policy = { set.B = \"9\", x = 1, set.E = \"5\" }\n";
     let set = [("B", "9"), ("E", "5")];
     becomes(in_toml, text, &set, &["A", "C", "D"], with);
-    // The table stays where it is when all that was in it is replaced.
     let text = "[policy.set]\nA = \"1\"\n\n[z]\n";
     let with = "[policy.set]\nB = \"2\"\n\n[z]\n";
     becomes(in_toml, text, &[("B", "2")], &["A"], with);
@@ -746,7 +716,6 @@ fn toml_strings_have_no_place() {
     ] {
         fails(in_toml, text, "policy.set in config.toml is not a table");
     }
-    // A comment that would go too, or be about something else.
     for text in [
         "policy.set = { # why\n  A = \"fake-secret\" }\n",
         "policy = { x = 1, set = { A = \"fake-secret\" # why\n } }\n",
@@ -760,14 +729,12 @@ fn toml_strings_have_no_place() {
     }
 }
 
-/// Of a plugin whose dotted keys are on both sides of another one.
 #[test]
 fn toml_plugins_between_each_other() {
     let text = "plugins = { b.x = 1, \"jira~\" = { enabled = true }, b.y = 2 }\n";
     assert_eq!(toml(text, &[]), Err(ProjectProblem::Unreadable));
 }
 
-/// A project of its own, with the folder `f` in it.
 fn project() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");
@@ -791,7 +758,6 @@ fn a_file_comes_and_goes() {
         let text = text.to_string();
         project.change("f/x", &move |_| Ok(Edited::To(text.clone())))
     };
-    // What an earlier change left goes with the next.
     fs::write(root.join("f/.alweice-hub-1"), "old").unwrap();
     fs::create_dir_all(root.join("f/.alweice-hub-2/x")).unwrap();
     assert_eq!(write("one"), Ok(Changed::Written(true)));
@@ -819,7 +785,6 @@ fn a_file_comes_and_goes() {
     assert_eq!(project.remove_empty("f/a"), Ok(true));
 }
 
-/// A write that failed halfway leaves the user's file under another name.
 #[test]
 fn what_the_user_had_is_never_deleted() {
     let (dir, root) = project();
@@ -828,7 +793,6 @@ fn what_the_user_had_is_never_deleted() {
     fs::write(&old, "mine").unwrap();
     fs::write(root.join("f").join(tmp_name()), "new").unwrap();
     let write = |rel: &str| project.change(rel, &|_| Ok(Edited::To("new".into())));
-    // The file is not made anew without it.
     for _ in 0..2 {
         let Err(ProjectProblem::Failed(why)) = write("f/x") else {
             panic!("written");
@@ -839,7 +803,6 @@ fn what_the_user_had_is_never_deleted() {
         assert_eq!(names_of(&root.join("f")), [name]);
     }
     assert_eq!(write("f/other"), Ok(Changed::Written(true)));
-    // Another one has the name by now.
     fs::write(root.join("f/x"), "other").unwrap();
     assert!(!put_back(&old, &root.join("f/x")));
     assert_eq!(write("f/x"), Ok(Changed::Written(false)));
@@ -872,7 +835,6 @@ fn someone_else_writes_too() {
     let project = Project::new(&root, dir.path());
     let file = root.join("f/x");
     let asked = Cell::new(0);
-    // As the Hub decides, the user saves: for the first `times`.
     let change = |times: usize| {
         asked.set(0);
         project.change("f/x", &|text| {
@@ -883,24 +845,20 @@ fn someone_else_writes_too() {
             set_members(text, "enabledPlugins", MARKET, &wanted(&[("jira", true)]))
         })
     };
-    // It appears; both are in it then.
     assert_eq!(change(1), Ok(Changed::Written(false)));
     let both = "{\"user\": 1, \"enabledPlugins\": {\"jira~\": true}}".replace('~', MARKET);
     assert_eq!(fs::read_to_string(&file).unwrap(), both);
-    // It changes.
     fs::write(&file, "{\"user\": 0}").unwrap();
     assert_eq!(change(2), Ok(Changed::Written(false)));
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         both.replace('1', "2").replace("a2b2", "a1b2")
     );
-    // It never stops.
     fs::write(&file, "{\"user\": 0}").unwrap();
     assert_eq!(change(usize::MAX), Err(ProjectProblem::Busy));
     assert_eq!(fs::read_to_string(&file).unwrap(), "{\"user\": 3}");
     assert_eq!(names_of(&root.join("f")), ["x"]);
 
-    // Nor is what someone wrote meanwhile deleted.
     let text = "{\"enabledPlugins\": {\"jira~\": true}}".replace('~', MARKET);
     fs::write(&file, text).unwrap();
     asked.set(0);
@@ -918,7 +876,6 @@ fn someone_else_writes_too() {
 #[test]
 fn a_link_is_not_followed() {
     let link_error = Err(ProjectProblem::Link);
-    // Each part of the way in turn: a folder above, the folder, the file.
     for at in ["a", "a/b", "a/b/x"] {
         let (dir, root) = project();
         let outside = dir.path().join("outside");

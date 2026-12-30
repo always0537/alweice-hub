@@ -1,28 +1,18 @@
-//! Why adding, renaming or removing an agent was refused. The messages are shown as they are by
-//! the web app and the CLI.
-
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentError {
-    /// The kind asked for.
     UnknownKind(String),
-    /// The kind's display name.
     DirNotSupported(String),
     DirNotAbsolute,
-    /// The folder.
     DirNotFound(String),
     InvalidName,
-    /// The folder, and the name of the agent that already uses it.
     DuplicateDir(String, String),
-    /// The name asked for.
     DuplicateName(String),
     NotFound,
-    /// The database failed; not shown to anyone, the caller logs it.
     Db(String),
 }
 
-/// What kind of HTTP answer an error becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorClass {
     BadRequest,
