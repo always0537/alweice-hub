@@ -13,6 +13,14 @@ const EVERY: Duration = Duration::from_millis(50);
 
 type Told = Arc<Mutex<Vec<(String, FolderView)>>>;
 
+fn session(id: &str) -> Follower {
+    Follower::Session(id.to_string())
+}
+
+fn terminal(id: &str) -> Follower {
+    Follower::Terminal(id.to_string())
+}
+
 /// Folders on the database in `data`, with what they publish collected.
 fn folders(data: &Path, git: Option<PathBuf>) -> (Arc<Folders>, Told) {
     let db = Db::new(store::open(data).unwrap());
@@ -134,9 +142,9 @@ async fn track_probes_and_publishes_once() {
     let tmp = tempfile::tempdir().unwrap();
     let (r, _, wt) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
-    folders.track("s1", &r);
-    folders.track("s2", &r);
-    folders.track("s3", &wt);
+    folders.track(&session("s1"), &r);
+    folders.track(&session("s2"), &r);
+    folders.track(&session("s3"), &wt);
     wait_for("the first probes", &told, || {
         ["s1", "s2", "s3"]
             .iter()
@@ -187,8 +195,8 @@ async fn head_change_is_seen() {
     let tmp = tempfile::tempdir().unwrap();
     let (r, _, _) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
-    folders.track("s1", &r);
-    folders.track("s2", &r);
+    folders.track(&session("s1"), &r);
+    folders.track(&session("s2"), &r);
     wait_for("the first probe", &told, || {
         last(&told, "s2").is_some_and(|v| v.kind == FolderKind::Main)
     })
@@ -218,7 +226,7 @@ async fn missing_and_back() {
     let tmp = tempfile::tempdir().unwrap();
     let (r, _, wt) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
-    folders.track("s3", &wt);
+    folders.track(&session("s3"), &wt);
     wait_for("the first probe", &told, || last(&told, "s3").is_some()).await;
     let before = last(&told, "s3").unwrap();
     assert_eq!(before.kind, FolderKind::Worktree);
@@ -249,10 +257,10 @@ async fn plain_becomes_repo_and_nested_git_is_seen() {
     let p = tmp.path().join("p");
     std::fs::create_dir(&p).unwrap();
     let (folders, told) = polling(tmp.path());
-    folders.track("p", &p);
-    folders.track("r", &r);
-    folders.track("web", &web);
-    folders.track("wt", &wt);
+    folders.track(&session("p"), &p);
+    folders.track(&session("r"), &r);
+    folders.track(&session("web"), &web);
+    folders.track(&session("wt"), &wt);
     wait_for("the first probes", &told, || {
         ["p", "r", "web", "wt"]
             .iter()
@@ -309,7 +317,7 @@ async fn git_init_seen_through_a_probe_in_between() {
     let tmp = tempfile::tempdir().unwrap();
     let (_r, web, _wt) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
-    folders.track("web", &web);
+    folders.track(&session("web"), &web);
     let runs = || folders.probes_run.load(Ordering::SeqCst);
     wait_for("the first probe", &told, || last(&told, "web").is_some()).await;
     assert_eq!(last(&told, "web").unwrap().subpath.as_deref(), Some("web"));
@@ -334,7 +342,7 @@ async fn an_unused_nested_git_is_asked_about_less_often() {
     let tmp = tempfile::tempdir().unwrap();
     let (_r, web, _wt) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
-    folders.track("web", &web);
+    folders.track(&session("web"), &web);
     let runs = || folders.probes_run.load(Ordering::SeqCst);
     wait_for("the first probe", &told, || last(&told, "web").is_some()).await;
 
@@ -385,7 +393,7 @@ async fn unreadable_is_retried_every_15_rounds() {
     std::fs::create_dir(&p).unwrap();
     let (folders, told) = folders(&data, Some(fake));
     folders.set_poll(EVERY);
-    folders.track("s1", &p);
+    folders.track(&session("s1"), &p);
     folders.spawn();
     let runs = || folders.probes_run.load(Ordering::SeqCst);
     wait_for("the first probe", &told, || runs() == 1).await;
@@ -413,9 +421,9 @@ async fn untrack_forgets_the_last_one() {
     let (r, _, wt) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
     let data = tmp.path().join("data");
-    folders.track("s1", &r);
-    folders.track("s2", &r);
-    folders.track("s3", &wt);
+    folders.track(&session("s1"), &r);
+    folders.track(&session("s2"), &r);
+    folders.track(&session("s3"), &wt);
     let (r_key, wt_key) = (hub_platform::dir_key(&r), hub_platform::dir_key(&wt));
     wait_for("both rows", &told, || {
         let keys: Vec<String> = rows(&data).into_iter().map(|(k, _)| k).collect();
@@ -423,7 +431,7 @@ async fn untrack_forgets_the_last_one() {
     })
     .await;
 
-    folders.untrack("s3");
+    folders.untrack(&session("s3"));
     wait_for("the worktree's row gone", &told, || {
         rows(&data).iter().all(|(k, _)| *k != wt_key)
     })
@@ -433,7 +441,7 @@ async fn untrack_forgets_the_last_one() {
     tokio::time::sleep(EVERY * 10).await;
     assert_eq!(told_to(&told, "s3").len(), sent);
 
-    folders.untrack("s1");
+    folders.untrack(&session("s1"));
     tokio::time::sleep(EVERY * 4).await;
     assert!(rows(&data).iter().any(|(k, _)| *k == r_key));
 }
@@ -457,8 +465,8 @@ async fn last_known_is_loaded() {
     }
     let (folders, _) = folders(&data, Some(git()));
     folders.load().await;
-    folders.track("s1", &r);
-    folders.track("s2", &gone);
+    folders.track(&session("s1"), &r);
+    folders.track(&session("s2"), &gone);
     let view = folders.get(&r);
     assert_eq!(view.kind, FolderKind::Main);
     assert_eq!(view.branch.as_deref(), Some("main"));
@@ -478,8 +486,8 @@ async fn one_folder_tells_its_changes_in_order() {
     repo(&r);
     let (folders, told) = polling(tmp.path());
     let data = tmp.path().join("data");
-    folders.track("s1", &r);
-    folders.track("s2", &r);
+    folders.track(&session("s1"), &r);
+    folders.track(&session("s2"), &r);
     wait_for("the first probe", &told, || {
         ["s1", "s2"].iter().all(|id| last(&told, id).is_some())
     })
@@ -498,7 +506,7 @@ async fn one_folder_tells_its_changes_in_order() {
             .iter()
             .all(|v| v.branch.as_deref() != Some("one"))
     );
-    folders.untrack("s2");
+    folders.untrack(&session("s2"));
     sh(&["-C", s(&r), "checkout", "-q", "-b", "two"]);
     // The folder stays busy until `one` is told: no other probe of it meanwhile.
     tokio::time::sleep(EVERY * 10).await;
@@ -530,7 +538,7 @@ async fn a_left_row_is_what_a_new_session_sees() {
     {
         // A run that knew `r`, and stopped without taking its session off the list.
         let (folders, told) = polling(tmp.path());
-        folders.track("s0", &r);
+        folders.track(&session("s0"), &r);
         let key = hub_platform::dir_key(&r);
         wait_for("the row", &told, || {
             rows(&data).iter().any(|(k, _)| *k == key)
@@ -545,7 +553,7 @@ async fn a_left_row_is_what_a_new_session_sees() {
     let seen = folders.get(&r);
     assert_eq!(seen.kind, FolderKind::Main);
     assert_eq!(seen.branch.as_deref(), Some("main"));
-    folders.track("s1", &r);
+    folders.track(&session("s1"), &r);
     let runs = || folders.probes_run.load(Ordering::SeqCst);
     wait_for("the probe", &told, || runs() >= 1).await;
     // What `s1` knows last: its view, or a patch after it.
@@ -570,7 +578,7 @@ async fn forget_unused_drops_left_rows() {
     }
     let (folders, _) = folders(&data, Some(git()));
     folders.load().await;
-    folders.track("s1", &used);
+    folders.track(&session("s1"), &used);
     folders.forget_unused().await;
     let keys: Vec<String> = rows(&data).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, [hub_platform::dir_key(&used)]);
@@ -628,7 +636,7 @@ async fn one_project_for_a_repo() {
     }
     // The same once they are followed.
     for (at, (cwd, _)) in all.iter().enumerate() {
-        folders.track(&at.to_string(), cwd);
+        folders.track(&session(&at.to_string()), cwd);
     }
     wait_for("the probes", &told, || {
         (0..all.len()).all(|at| {
@@ -720,9 +728,9 @@ async fn a_project_git_cannot_read() {
     std::fs::create_dir_all(&web).unwrap();
     let (folders, _) = folders(&data, Some(fake));
     assert_eq!(folders.project_of(&web).await, Err(why.to_string()));
-    folders.track("s1", &web);
+    folders.track(&session("s1"), &web);
     assert_eq!(folders.project_of(&web).await, Err(why.to_string()));
-    folders.untrack("s1");
+    folders.untrack(&session("s1"));
 
     // What the table held, whether or not it is followed.
     let known = Project {
@@ -734,7 +742,7 @@ async fn a_project_git_cannot_read() {
     let key = hub_platform::dir_key(&web);
     folders.lock().loaded.insert(key, main_known("main"));
     assert_eq!(folders.project_of(&web).await, Ok(known.clone()));
-    folders.track("s1", &web);
+    folders.track(&session("s1"), &web);
     assert_eq!(folders.project_of(&web).await, Ok(known));
 }
 
@@ -744,7 +752,7 @@ async fn asks_git_only_when_needed() {
     let (r, web, _) = repo_and_worktree(tmp.path());
     let (folders, told) = polling(tmp.path());
     let runs = || folders.probes_run.load(Ordering::SeqCst);
-    folders.track("s1", &r);
+    folders.track(&session("s1"), &r);
     wait_for("the first probe", &told, || {
         last(&told, "s1").is_some_and(|view| view.kind == FolderKind::Main)
     })
@@ -754,4 +762,137 @@ async fn asks_git_only_when_needed() {
     assert_eq!(runs(), before);
     let _ = folders.project_of(&web).await;
     assert_eq!(runs(), before + 1);
+}
+
+fn told_terminals(folders: &Folders) -> Told {
+    let told = Told::default();
+    let into = told.clone();
+    folders.on_terminals(move |id, view| {
+        into.lock().unwrap().push((id.to_string(), view.clone()));
+    });
+    told
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_is_followed_until_both_have_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, _, wt) = repo_and_worktree(tmp.path());
+    let (folders, told) = polling(tmp.path());
+    let told_terminals = told_terminals(&folders);
+    let data = tmp.path().join("data");
+    let has_row = |dir: &Path| {
+        let key = hub_platform::dir_key(dir);
+        rows(&data).iter().any(|(k, _)| *k == key)
+    };
+    let (s1, t1) = (session("1"), terminal("1"));
+    for (dir, first, last_one, told_last) in
+        [(&r, &s1, &t1, &told_terminals), (&wt, &t1, &s1, &told)]
+    {
+        folders.track(first, dir);
+        folders.track(last_one, dir);
+        wait_for("the row", told_last, || has_row(dir)).await;
+
+        folders.untrack(first);
+        sh(&["-C", s(dir), "checkout", "-q", "--detach"]);
+        wait_for("the change", told_last, || {
+            last(told_last, "1").is_some_and(|v| v.head.is_some())
+        })
+        .await;
+        assert!(has_row(dir));
+
+        folders.untrack(last_one);
+        wait_for("the row gone", told_last, || !has_row(dir)).await;
+        assert!(folders.lock().entries.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminals_are_told_apart_from_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (r, _, _) = repo_and_worktree(tmp.path());
+    let (folders, told) = polling(tmp.path());
+    let told_terminals = told_terminals(&folders);
+    folders.track(&session("s1"), &r);
+    folders.track(&terminal("t1"), &r);
+    wait_for("the first probe", &told_terminals, || {
+        last(&told, "s1").is_some() && last(&told_terminals, "t1").is_some()
+    })
+    .await;
+    folders.track(&terminal("t2"), &r);
+    assert_eq!(last(&told_terminals, "t2"), Some(folders.get(&r)));
+
+    sh(&["-C", s(&r), "checkout", "-q", "-b", "other"]);
+    let is_other =
+        |view: Option<FolderView>| view.is_some_and(|v| v.branch.as_deref() == Some("other"));
+    wait_for("the new branch", &told_terminals, || {
+        is_other(last(&told, "s1"))
+            && is_other(last(&told_terminals, "t1"))
+            && is_other(last(&told_terminals, "t2"))
+    })
+    .await;
+    let ids = |told: &Told| -> BTreeSet<String> {
+        let told = told.lock().unwrap();
+        told.iter().map(|(id, _)| id.clone()).collect()
+    };
+    assert_eq!(ids(&told), BTreeSet::from(["s1".to_string()]));
+    assert_eq!(
+        ids(&told_terminals),
+        BTreeSet::from(["t1".to_string(), "t2".to_string()])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_makes_no_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path().join("r");
+    repo(&r);
+    let (folders, told) = polling(tmp.path());
+    let told_terminals = told_terminals(&folders);
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = changes.clone();
+    folders.on_projects(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let now = || {
+        let names: Vec<String> = folders.projects().into_iter().map(|p| p.name).collect();
+        (names, changes.load(Ordering::SeqCst))
+    };
+    let in_list = || vec!["r".to_string()];
+
+    folders.track(&terminal("t1"), &r);
+    wait_for("the first probe", &told_terminals, || {
+        last(&told_terminals, "t1").is_some_and(|v| v.kind == FolderKind::Main)
+    })
+    .await;
+    assert_eq!(now(), (vec![], 0));
+
+    folders.track(&session("s1"), &r);
+    assert_eq!(now(), (in_list(), 1));
+    folders.track(&session("s2"), &r);
+    folders.track(&terminal("t2"), &r);
+    folders.untrack(&terminal("t2"));
+    folders.untrack(&session("s1"));
+    assert_eq!(now(), (in_list(), 1));
+    folders.untrack(&session("s2"));
+    assert_eq!(now(), (vec![], 2));
+    folders.untrack(&terminal("t1"));
+    assert_eq!(now(), (vec![], 2));
+    assert!(last(&told, "s1").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminals_folder_is_not_forgotten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let used = tmp.path().join("used");
+    std::fs::create_dir(&used).unwrap();
+    let key = hub_platform::dir_key(&used);
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    db::save(&store::open(&data).unwrap(), &key, &main_known("main")).unwrap();
+    let (folders, _) = folders(&data, Some(git()));
+    folders.load().await;
+    folders.track(&terminal("t1"), &used);
+    folders.forget_unused().await;
+    assert_eq!(rows(&data), [(key, main_known("main"))]);
+    assert_eq!(folders.get(&used).kind, FolderKind::Main);
 }

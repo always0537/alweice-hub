@@ -162,6 +162,17 @@ fn the_files_part_starts_its_work() {
 }
 
 #[test]
+fn a_folder_nobody_follows_is_forgotten_at_the_start() {
+    let (mut c, _) = core();
+    let add = "INSERT INTO folders (cwd_key, kind) VALUES ('left', 'plain')";
+    c.db().execute(add, []).unwrap();
+    c.restart();
+    let count = "SELECT COUNT(*) FROM folders";
+    let left: i64 = c.db().query_row(count, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
 fn remote_previews_go_through_the_machines() {
     let (mut c, _) = core();
     // Nothing listens there, so it stays offline.

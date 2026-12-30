@@ -82,6 +82,7 @@ pub fn start() -> TestCore {
                     ..hub_sessions::Deps::for_test(&env).await
                 };
                 let sessions = hub_sessions::assemble(&env, deps, hooks).await?;
+                sessions.state.sessions.folders().forget_unused().await;
                 let deps = hub_agents::Deps {
                     kinds: Kinds::new(adapters::ALL),
                     changes: Arc::new(SessionsChanges(sessions.state.clone())),

@@ -28,7 +28,7 @@ use crate::quotas::{self, QuotaAgent, QuotaSettings, Quotas};
 use hub_base::Db;
 use hub_base::clock::Clock;
 use hub_base::log::Log;
-use hub_folders::{FolderView, Folders};
+use hub_folders::{FolderView, Folders, Follower};
 
 mod actor;
 mod bus;
@@ -576,17 +576,13 @@ impl Sessions {
         }
     }
 
-    /// Starts following the working folders (at the start of the core, before any request):
-    /// what the `folders` table knows first, then every session in the list (the rows of other
-    /// folders go), then the look every `poll` in the background.
     pub(crate) async fn start_folders(&self, poll: Duration) -> Result<(), SessionError> {
         self.folders.load().await;
         let rows = self.with_db(|conn| db::list(conn)).await?;
         for row in &rows {
-            self.folders.track(&row.id, Path::new(&row.cwd));
+            let follower = Follower::Session(row.id.clone());
+            self.folders.track(&follower, Path::new(&row.cwd));
         }
-        // Rows of folders no session is in (left by a run that stopped first) go.
-        self.folders.forget_unused().await;
         self.folders.set_poll(poll);
         self.folders.spawn();
         Ok(())
@@ -869,7 +865,8 @@ impl Sessions {
         self.publish("session.added", Some(&view.id), data);
         self.quotas.sessions_changed();
         // After `session.added`: its folder's first `session.patch` must not come before it.
-        self.folders.track(&view.id, &folder);
+        let follower = Follower::Session(view.id.clone());
+        self.folders.track(&follower, &folder);
         Ok(view)
     }
 
