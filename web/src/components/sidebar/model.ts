@@ -18,6 +18,7 @@ export interface Card {
   machine: MachineId
   session: Session
   status: SessionStatus
+  light: SessionStatus
   group: GroupStatus
   showWhere: boolean
   where: string
@@ -26,6 +27,7 @@ export interface Card {
 export interface Team {
   key: string
   workers: Card[]
+  foldable: boolean
   collapsed: boolean
   count: number
   working: number
@@ -168,6 +170,7 @@ function cardOf(machine: MachineId, session: Session, shown: boolean): Card {
     machine,
     session,
     status,
+    light: status,
     group: groupOf(status),
     showWhere: false,
     where: whereOf(session),
@@ -175,31 +178,48 @@ function cardOf(machine: MachineId, session: Session, shown: boolean): Card {
   }
 }
 
+function teamKey(prefix: string, lead: string): string {
+  return `${prefix}tm:${lead}`
+}
+
 function withTeam(lead: Card, workers: Card[], ctx: Pick<Context, 'collapsed' | 'prefix'>): Card {
-  const key = `${ctx.prefix}tm:${lead.session.id}`
+  const key = teamKey(ctx.prefix, lead.session.id)
   const elsewhere = (w: Card) =>
     w.machine !== lead.machine || w.session.folder.key !== lead.session.folder.key
   const all = [lead, ...workers]
+  const collapsed = ctx.collapsed.has(key)
   return {
     ...lead,
+    light: collapsed ? worstOf(all) : lead.status,
     group: groupOfTeam(lead, workers),
     team: {
       key,
       workers: workers.map((w) => ({ ...w, showWhere: elsewhere(w) })),
-      collapsed: ctx.collapsed.has(key),
+      foldable: true,
+      collapsed,
       count: all.length,
       working: all.filter((c) => hasWork(c.session)).length,
     },
   }
 }
 
-function matches(card: Card, filter: Filter): boolean {
-  const q = filter.query.trim().toLowerCase()
-  if (!q) return true
+function matches(card: Card, q: string): boolean {
   const s = card.session
   return [titleOf(s), s.cwd, s.agentName, s.folder.branch ?? ''].some((x) =>
     x.toLowerCase().includes(q),
   )
+}
+
+function found(cards: Card[], filter: Filter): Card[] {
+  const q = filter.query.trim().toLowerCase()
+  if (!q) return cards
+  return cards.flatMap((card) => {
+    if (card.team === null) return matches(card, q) ? [card] : []
+    const workers = card.team.workers.filter((w) => matches(w, q))
+    if (workers.length === 0 && !matches(card, q)) return []
+    const team = { ...card.team, workers, foldable: false, collapsed: false }
+    return [{ ...card, light: card.status, team }]
+  })
 }
 
 function groupBy<T>(items: T[], keyOf: (item: T) => string): T[][] {
@@ -288,7 +308,7 @@ function statusGroupsOf(cards: Card[], ctx: Context): StatusGroup[] {
 }
 
 function layout(ctx: Context, filter: Filter): Pick<Tree, 'pinned' | 'groups'> {
-  const shown = ctx.cards.filter((c) => matches(c, filter))
+  const shown = found(ctx.cards, filter)
   const pinnedCards = shown
     .filter((c) => c.session.pinnedAt !== null)
     .map((c) => ({ ...c, showWhere: true }))
@@ -307,16 +327,24 @@ function layout(ctx: Context, filter: Filter): Pick<Tree, 'pinned' | 'groups'> {
   return { pinned, groups }
 }
 
+function walkTeams(cards: Card[], keys: string[]): [Card, string[]][] {
+  return cards.flatMap((c) => {
+    const { team } = c
+    const workers = team?.workers.map((w): [Card, string[]] => [w, [...keys, team.key]]) ?? []
+    return [[c, keys], ...workers]
+  })
+}
+
 function walk(tree: Pick<Tree, 'pinned' | 'groups'>): [Card, string[]][] {
   const { pinned } = tree
-  const out: [Card, string[]][] = pinned ? pinned.cards.map((c) => [c, [pinned.key]]) : []
+  const out = pinned ? walkTeams(pinned.cards, [pinned.key]) : []
   for (const g of tree.groups) {
     if ('status' in g) {
-      for (const c of g.cards) out.push([c, [g.key]])
+      out.push(...walkTeams(g.cards, [g.key]))
     } else if (g.single !== null) {
-      for (const c of g.single.cards) out.push([c, [g.key]])
+      out.push(...walkTeams(g.single.cards, [g.key]))
     } else {
-      for (const w of g.workspaces) for (const c of w.cards) out.push([c, [g.key, w.key]])
+      for (const w of g.workspaces) out.push(...walkTeams(w.cards, [g.key, w.key]))
     }
   }
   return out
@@ -340,6 +368,10 @@ function hintsOf(sessions: Session[]): Map<string, string | null> {
 /** This machine's keys have no prefix: those saved before there were other machines have none. */
 export function keyPrefix(m: MachineId): string {
   return m === 'local' ? '' : `m:${m}:`
+}
+
+function keyIn(tree: MachineId, m: MachineId, id: string): string {
+  return tree === m ? id : `${m}/${id}`
 }
 
 export function buildTree(
@@ -369,7 +401,7 @@ export function buildTree(
 
   const whole = walk(layout(ctx, NO_FILTER))
   const keysOf: Record<string, string[]> = {}
-  for (const [c, keys] of whole) keysOf[c.session.id] = keys
+  for (const [c, keys] of whole) keysOf[keyIn(machine, c.machine, c.session.id)] = keys
 
   return {
     ...layout(ctx, filter),
@@ -437,15 +469,26 @@ export function buildMachines(
   return rostersOf(lists, isShown).map(({ machine, sessions, workersOf }) => {
     const here = new Set(shown?.filter((s) => s.machine === machine).map((s) => s.id))
     const tree = buildTree(sessions, here, prefs, filter, machine, workersOf)
-    const { count, worst } = countAndWorst(walk(tree).map(([c]) => c))
+    const cards = walk(tree).map(([c]) => c)
     return {
       machine,
       tree,
       collapsed: collapsedMachines.includes(machine),
-      count,
-      worst: count > 0 ? worst : null,
+      count: cards.length,
+      worst: cards.length > 0 ? worstOf(cards) : null,
     }
   })
+}
+
+export function placeOf(
+  machines: readonly MachineTree[],
+  at: { machine: MachineId; id: string },
+): { machine: MachineId; keys: string[] } | null {
+  for (const { machine, tree } of machines) {
+    const keys = tree.keysOf[keyIn(machine, at.machine, at.id)]
+    if (keys) return { machine, keys }
+  }
+  return null
 }
 
 export function keysStillThere(
@@ -456,18 +499,22 @@ export function keysStillThere(
   const present = new Set<string>()
   const unknown = new Set<string>()
   const prefixes = new Set<string>()
+  const read: MachineList[] = []
   for (const { machine, sessions } of lists) {
     const prefix = keyPrefix(machine)
     prefixes.add(prefix)
-    if (sessions === null) {
-      unknown.add(prefix)
-      continue
-    }
+    if (sessions === null) unknown.add(prefix)
+    else read.push({ machine, sessions })
+  }
+  const workersMayCome = unknown.size > 0 || !machinesKnown
+  for (const { machine, sessions, workersOf } of rostersOf(read, () => false)) {
+    const prefix = keyPrefix(machine)
     present.add(prefix + PINNED_KEY)
     for (const s of STATUS_ORDER) present.add(`${prefix}st:${s}`)
     const byProject: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [] }
-    const tree = buildTree(sessions, null, byProject, NO_FILTER, machine)
+    const tree = buildTree(sessions, null, byProject, NO_FILTER, machine, workersOf)
     for (const keys of Object.values(tree.keysOf)) for (const k of keys) present.add(k)
+    if (workersMayCome) for (const s of sessions) present.add(teamKey(prefix, s.id))
   }
   for (const k of collapsed) {
     const prefix = machinePrefixOf(k)

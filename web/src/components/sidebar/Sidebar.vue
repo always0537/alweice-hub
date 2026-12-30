@@ -16,7 +16,7 @@ import Icon from '../ui/Icon.vue'
 import DeleteConversation from './DeleteConversation.vue'
 import { useMachinePrefs } from './machinePrefs'
 import MachineSection from './MachineSection.vue'
-import { buildMachines, keysStillThere } from './model'
+import { buildMachines, keysStillThere, placeOf } from './model'
 import { usePrefs } from './prefs'
 import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
@@ -30,8 +30,6 @@ const route = useRoute()
 const theme = useTheme()
 
 const selected = computed(() => shownSession(route))
-const selectedId = computed(() => selected.value?.id ?? '')
-const selectedOn = computed(() => selected.value?.machine ?? 'local')
 
 const now = useNow(30_000)
 
@@ -94,16 +92,15 @@ watch(
   },
   { immediate: true },
 )
-const selectedKeys = computed(
-  () =>
-    machines.value.find((x) => x.machine === selectedOn.value)?.tree.keysOf[selectedId.value] ?? [],
+const selectedPlace = computed(() =>
+  selected.value === null ? null : placeOf(machines.value, selected.value),
 )
 watch(
-  () => `${selectedOn.value}\n${selectedId.value}\n${selectedKeys.value.join(',')}`,
+  () => JSON.stringify([selected.value, selectedPlace.value]),
   () => {
-    if (selectedKeys.value.length === 0) return
-    expand(selectedKeys.value)
-    machinePrefs.expand(selectedOn.value)
+    if (selectedPlace.value === null) return
+    expand(selectedPlace.value.keys)
+    machinePrefs.expand(selectedPlace.value.machine)
   },
   { immediate: true },
 )

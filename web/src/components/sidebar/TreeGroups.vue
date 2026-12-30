@@ -54,6 +54,7 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
         :listed-on="machine"
         :selected="selected"
         :now="now"
+        @toggle="(key) => emit('toggle', key)"
         @delete="(card) => emit('delete', card)"
       />
     </ul>
@@ -82,6 +83,7 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
           :listed-on="machine"
           :selected="selected"
           :now="now"
+          @toggle="(key) => emit('toggle', key)"
           @delete="(card) => emit('delete', card)"
         />
       </ul>
@@ -111,6 +113,7 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
             :listed-on="machine"
             :selected="selected"
             :now="now"
+            @toggle="(key) => emit('toggle', key)"
             @delete="(card) => emit('delete', card)"
           />
         </ul>
@@ -144,6 +147,7 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
         :listed-on="machine"
         :selected="selected"
         :now="now"
+        @toggle="(key) => emit('toggle', key)"
         @delete="(card) => emit('delete', card)"
       />
     </ul>

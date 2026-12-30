@@ -5,6 +5,7 @@ import { createMemoryHistory, type Router } from 'vue-router'
 import type { Ask, MachineView, Session, SessionFolder } from '../src/api'
 import {
   buildMachines,
+  keysStillThere,
   type Card,
   type Filter,
   type Prefs,
@@ -197,6 +198,108 @@ describe('teams in the model', () => {
     expect(local!.tree.pinned!.count).toBe(3)
     expect(nested(local!.tree)).toEqual([{ L1: ['a/W2', 'local/W1'] }, 'N1'])
   })
+
+  it('a team folds by the key of its lead, open at first (V10)', () => {
+    const lists = {
+      local: [inFolder('L1', '/app'), inFolder('W1', '/app', under('L1'))],
+      a: [inFolder('L2', '/app'), inFolder('W2', '/app', under('L2'))],
+    }
+    const teams = (collapsed: string[]) =>
+      build(lists, { ...P, collapsed }).map(({ tree }) => {
+        const { key, collapsed: folded } = cardsOf(tree)[0]!.team!
+        return [key, folded]
+      })
+    expect(teams([])).toEqual([
+      ['tm:L1', false],
+      ['m:a:tm:L2', false],
+    ])
+    expect(teams(['m:a:tm:L2'])).toEqual([
+      ['tm:L1', false],
+      ['m:a:tm:L2', true],
+    ])
+    expect(build(lists)[0]!.tree.keysOf).toEqual({
+      L1: ['pj:/app'],
+      W1: ['pj:/app', 'tm:L1'],
+    })
+  })
+
+  it('the key of a team goes only when the team is surely gone (V10)', () => {
+    const lead = inFolder('L1', '/app')
+    const worker = inFolder('W1', '/app', under('L1'))
+    const kept = (sessions: Session[], a: Session[] | null, machinesKnown = true) =>
+      keysStillThere(
+        ['tm:L1'],
+        [
+          { machine: 'local', sessions },
+          { machine: 'a', sessions: a },
+        ],
+        machinesKnown,
+      ).has('tm:L1')
+    expect(kept([lead, worker], [])).toBe(true)
+    expect(kept([lead], [worker])).toBe(true)
+    expect(kept([lead], null)).toBe(true)
+    expect(kept([lead], [], false)).toBe(true)
+    expect(kept([lead], [])).toBe(false)
+    expect(kept([worker], null)).toBe(false)
+  })
+
+  it('a folded team shows its most urgent light on the lead (V11)', () => {
+    const light = (collapsed: string[], ...workers: Partial<Session>[]) => {
+      const [local] = build(
+        {
+          local: [
+            inFolder('L1', '/app'),
+            ...workers.map((w, i) => inFolder(`W${i}`, '/app', { ...under('L1'), ...w })),
+          ],
+        },
+        { ...P, collapsed },
+      )
+      return cardsOf(local!.tree)[0]!.light
+    }
+    const failed: Partial<Session> = { attention: 'failed' }
+    const folded = ['tm:L1']
+    expect(light(folded, failed, WAITS_FOR_USER)).toBe('waiting')
+    expect(light(folded, failed, WAITS_FOR_LEAD)).toBe('failed')
+    expect(light(folded, { turnRunning: true }, WAITS_FOR_LEAD)).toBe('working')
+    expect(light(folded, BACKGROUND, WAITS_FOR_LEAD)).toBe('waitingLead')
+    expect(light(folded, { state: 'ended' })).toBe('idle')
+    expect(light([], failed, WAITS_FOR_USER)).toBe('idle')
+  })
+
+  it('a folded project lights up for a worker inside (V11)', () => {
+    const [local] = build(
+      { local: [inFolder('L1', '/app')], a: [inFolder('W1', '/x', { ...under('L1'), ...WAITS_FOR_LEAD })] },
+      { ...P, collapsed: ['pj:/app'] },
+    )
+    expect((local!.tree.groups as Project[])[0]).toMatchObject({ count: 2, worst: 'waitingLead' })
+    expect(local!.worst).toBe('waitingLead')
+  })
+
+  it('a search finds a worker with its lead, or the lead alone (V13)', () => {
+    const lists = {
+      local: [
+        inFolder('L1', '/app', { title: 'Ship it' }),
+        inFolder('W1', '/app', { ...under('L1'), title: 'Fix tests', ...WAITS_FOR_USER }),
+        inFolder('N1', '/app', { title: 'Other' }),
+      ],
+      a: [inFolder('W2', '/tool', { ...under('L1'), title: 'Write docs' })],
+    }
+    for (const prefs of [P, S]) {
+      const search = (query: string) => {
+        const [local] = build(lists, { ...prefs, collapsed: ['tm:L1'] }, { query })
+        return local!
+      }
+      expect(nested(search('docs').tree)).toEqual([{ L1: ['a/W2'] }])
+      expect(search('docs').count).toBe(2)
+      expect(cardsOf(search('docs').tree)[0]!.team).toMatchObject({ collapsed: false, count: 3 })
+      expect(nested(search('ship').tree)).toEqual([{ L1: [] }])
+      expect(cardsOf(search('ship').tree)[0]!.light).toBe('idle')
+      expect(nested(search('nothing').tree)).toEqual([])
+      expect(cardsOf(search('').tree).find((c) => c.team)!.team!.collapsed).toBe(true)
+    }
+    const [local] = build(lists, S, { query: 'docs' })
+    expect((local!.tree.groups as StatusGroup[]).map((g) => g.status)).toEqual(['waiting'])
+  })
 })
 
 describe('teams in the sidebar', () => {
@@ -379,5 +482,110 @@ describe('teams in the sidebar', () => {
       '/sessions/L2',
       '/sessions/L1',
     ])
+  })
+
+  const toggleOf = (id: string) => itemOf(id).get('[data-test=team-toggle]')
+  const lightOf = (id: string) => itemOf(id).get('a .mark').attributes('aria-label')
+  const saved = () =>
+    (JSON.parse(localStorage.getItem('alweice-hub-sidebar-view') ?? '{}') as Partial<Prefs>)
+      .collapsed ?? []
+
+  it('a team folds, lights its lead and stays folded on reload (V10, V11)', async () => {
+    await show({
+      local: [inFolder('L1', '/app')],
+      a: [inFolder('W1', '/app', { ...under('L1'), ...WAITS_FOR_LEAD })],
+    })
+    expect(toggleOf('L1').attributes('aria-expanded')).toBe('true')
+    expect(lightOf('L1')).toBe('Idle')
+    expect(lightOf('W1')).toBe('Waiting for lead')
+
+    await toggleOf('L1').trigger('click')
+    expect(saved()).toEqual(['tm:L1'])
+    expect(toggleOf('L1').attributes('aria-expanded')).toBe('false')
+    expect(w.find('[data-test=team-workers]').exists()).toBe(false)
+    expect(lightOf('L1')).toBe('Waiting for lead')
+    expect(summaryOf('L1')).toBe('2 sessions')
+    await patch('W1', { state: 'running', asks: [], attention: 'failed' }, 'a')
+    expect(lightOf('L1')).toBe('Failed')
+
+    w.unmount()
+    await mountAt('/')
+    expect(toggleOf('L1').attributes('aria-expanded')).toBe('false')
+    await toggleOf('L1').trigger('click')
+    expect(saved()).toEqual([])
+    expect(lightOf('L1')).toBe('Idle')
+
+    await toggleOf('L1').trigger('click')
+    await patch('W1', { lead: null }, 'a')
+    expect(saved()).toEqual([])
+  })
+
+  it('a search opens a folded team, and leaves it folded after (V13)', async () => {
+    localStorage.setItem('alweice-hub-sidebar-view', JSON.stringify({ ...P, collapsed: ['tm:L1'] }))
+    await show({
+      local: [
+        inFolder('L1', '/app', { title: 'Ship it' }),
+        inFolder('W1', '/app', { ...under('L1'), title: 'Fix tests' }),
+        inFolder('W2', '/app', { ...under('L1'), title: 'Write docs' }),
+      ],
+    })
+    expect(hrefs('aside')).toEqual(['/sessions/L1'])
+    await w.get('[data-test=search]').setValue('docs')
+    expect(hrefs('aside')).toEqual(['/sessions/L1', '/sessions/W2'])
+    expect(toggleOf('L1').attributes('disabled')).toBeDefined()
+    await w.get('[data-test=search]').setValue('ship')
+    expect(hrefs('aside')).toEqual(['/sessions/L1'])
+    await w.get('[data-test=clear-search]').trigger('click')
+    expect(hrefs('aside')).toEqual(['/sessions/L1'])
+    expect(toggleOf('L1').attributes('aria-expanded')).toBe('false')
+    expect(saved()).toEqual(['tm:L1'])
+  })
+
+  const selectedHrefs = () => w.findAll('[aria-current=page]').map((c) => c.attributes('href'))
+
+  it('opening a worker by its address opens what it is folded in (V14)', async () => {
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ ...P, collapsed: ['tm:L1', 'pj:/app', 'pj:/tool'] }),
+    )
+    localStorage.setItem('alweice-hub-sidebar-machines', '["local","a"]')
+    await show(
+      {
+        local: [inFolder('L1', '/app'), inFolder('N1', '/tool')],
+        a: [inFolder('W1', '/app', under('L1'))],
+      },
+      { path: '/m/a/sessions/W1' },
+    )
+    expect(saved()).toEqual(['pj:/tool'])
+    expect(localStorage.getItem('alweice-hub-sidebar-machines')).toBe('["a"]')
+    expect(selectedHrefs()).toEqual(['/m/a/sessions/W1'])
+  })
+
+  it('the selected session moved into a folded team stays selected and in sight (V14)', async () => {
+    await show(
+      {
+        local: [
+          inFolder('L1', '/app'),
+          inFolder('W1', '/app', under('L1')),
+          inFolder('N1', '/tool'),
+        ],
+      },
+      { path: '/sessions/N1' },
+    )
+    await toggleOf('L1').trigger('click')
+    expect(saved()).toEqual(['tm:L1'])
+    const scroller = w.get('.scroll-thin').element
+    scroller.scrollTop = 40
+
+    await patch('N1', under('L1'))
+    expect(saved()).toEqual([])
+    expect(selectedHrefs()).toEqual(['/sessions/N1'])
+    expect(router.currentRoute.value.path).toBe('/sessions/N1')
+    expect(scroller.scrollTop).toBe(40)
+
+    await toggleOf('L1').trigger('click')
+    expect(saved()).toEqual(['tm:L1'])
+    await patch('W1', { turnRunning: true })
+    expect(saved()).toEqual(['tm:L1'])
   })
 })
