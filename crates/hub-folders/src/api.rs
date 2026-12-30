@@ -11,9 +11,12 @@ use serde::Deserialize;
 
 use crate::FoldersState;
 use crate::changes::Changes;
+use crate::diff::{Asked, Diff, GroupName, is_inside};
 
 pub(crate) fn routes() -> Router<FoldersState> {
-    Router::new().route("/api/git/changes", get(changes))
+    Router::new()
+        .route("/api/git/changes", get(changes))
+        .route("/api/git/diff", get(diff))
 }
 
 fn bad_query(_: QueryRejection) -> ApiError {
@@ -55,4 +58,43 @@ async fn changes(
     let cwd = state.folders.followed(&folder).ok_or_else(not_followed)?;
     must_exist(&cwd).await?;
     Ok(Json(state.changes(&cwd).await?))
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    root: String,
+    group: GroupName,
+    path: String,
+    from: Option<String>,
+}
+
+fn read_asked(query: DiffQuery) -> Result<(String, Asked), ApiError> {
+    let from = query.from.filter(|from| !from.is_empty());
+    if ![Some(&query.path), from.as_ref()]
+        .into_iter()
+        .flatten()
+        .all(|path| is_inside(path))
+    {
+        return Err(ApiError::bad_request("The path must be inside the folder."));
+    }
+    let asked = Asked {
+        group: query.group,
+        path: query.path,
+        from,
+    };
+    Ok((query.root, asked))
+}
+
+async fn diff(
+    State(state): State<FoldersState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    query: Result<Query<DiffQuery>, QueryRejection>,
+) -> Result<Json<Diff>, ApiError> {
+    allow_browser(auth.as_deref(), &headers)?;
+    let Query(query) = query.map_err(bad_query)?;
+    let (root, asked) = read_asked(query)?;
+    let root = state.followed_root(&root).await?.ok_or_else(not_followed)?;
+    must_exist(&root).await?;
+    Ok(Json(state.diff(root, &asked).await?))
 }

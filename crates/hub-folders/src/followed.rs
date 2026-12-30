@@ -35,6 +35,24 @@ impl Folders {
         Some(entry.cwd.clone())
     }
 
+    pub(crate) async fn followed_root(&self, root: &str) -> Option<PathBuf> {
+        let key = key_of(root)?;
+        let mut looked = self.looked.subscribe();
+        loop {
+            {
+                let state = self.lock();
+                let mut places = state.entries.values().filter_map(|e| e.place.as_ref());
+                if let Some(place) = places.find(|place| dir_key(&place.root) == key) {
+                    return Some(place.root.clone());
+                }
+                if state.entries.values().all(|entry| entry.checked) {
+                    return None;
+                }
+            }
+            looked.changed().await.ok()?;
+        }
+    }
+
     pub(crate) async fn place_of(&self, cwd: &Path) -> Result<Place, Unreadable> {
         let key = dir_key(cwd);
         let mut looked = self.looked.subscribe();

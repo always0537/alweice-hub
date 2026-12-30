@@ -67,6 +67,12 @@ pub fn changes_path(folder: &Path) -> String {
     format!("/api/git/changes?folder={}", encoded(s(folder)))
 }
 
+pub fn diff_path(root: &Path, group: &str, path: &str, from: Option<&str>) -> String {
+    let (root, path) = (encoded(s(root)), encoded(path));
+    let from = from.map_or(String::new(), |from| format!("&from={}", encoded(from)));
+    format!("/api/git/diff?root={root}&group={group}&path={path}{from}")
+}
+
 impl World {
     pub fn at(&self, name: &str) -> PathBuf {
         self.tmp.path().join(name)
@@ -107,6 +113,20 @@ impl World {
         assert_eq!(r.status, 200, "{}", r.body);
         r.json()
     }
+
+    pub fn diff(&self, root: &Path, group: &str, path: &str, from: Option<&str>) -> Value {
+        let r = self.get(&diff_path(root, group, path, from));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()
+    }
+}
+
+pub fn changed_rows(diff: &Value) -> Vec<String> {
+    let rows = diff["rows"].as_array().unwrap().iter();
+    let rows = rows.map(|row| (row["kind"].as_str().unwrap(), row["text"].as_str().unwrap()));
+    rows.filter(|(kind, _)| ["add", "del"].contains(kind))
+        .map(|(kind, text)| format!("{kind} {text}"))
+        .collect()
 }
 
 pub fn s(path: &Path) -> &str {

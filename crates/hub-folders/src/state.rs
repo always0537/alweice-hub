@@ -8,6 +8,7 @@ use hub_platform::dir_key;
 use tokio::sync::Semaphore;
 
 use crate::changes::{self, Changes};
+use crate::diff::{self, Asked, Diff};
 use crate::followed::Place;
 use crate::hooks::Limits;
 use crate::probe::GIT_NOT_FOUND;
@@ -47,6 +48,17 @@ impl FoldersState {
         let read = self.changes.join_or_start(&dir_key(cwd), work).await;
         let read = read.ok_or_else(|| internal(&self.log, "read git changes", "it ended early"))?;
         Ok(read?)
+    }
+
+    pub(crate) async fn followed_root(&self, root: &str) -> Result<Option<PathBuf>, ApiError> {
+        let deadline = Deadline::after(self.limits.time);
+        Ok(deadline.hold(self.folders.followed_root(root)).await?)
+    }
+
+    pub(crate) async fn diff(&self, root: PathBuf, asked: &Asked) -> Result<Diff, ApiError> {
+        let _turn = self.reads.acquire().await;
+        let deadline = Deadline::after(self.limits.time);
+        Ok(diff::read(&self.reader(root, deadline)?, asked).await?)
     }
 
     async fn read_changes(&self, cwd: PathBuf) -> Result<Changes, Unreadable> {

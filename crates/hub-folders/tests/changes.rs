@@ -314,7 +314,17 @@ fn the_settings_of_the_repo_change_nothing() {
     run(&repo, &["mv", "old.txt", "new.txt"]);
     let sub = repo.join("sub");
     w.follow(&sub);
-    let before = w.changes(&sub);
+    let read = || {
+        let diff = |group, path, from| w.diff(&repo, group, path, from);
+        [
+            w.changes(&sub),
+            diff("uncommitted", "sub/a.txt", None),
+            diff("uncommitted", "new.txt", Some("old.txt")),
+            diff("committed", "b.txt", None),
+        ]
+    };
+    let before = read();
+    assert_eq!(changed_rows(&before[1]), ["del 2", "add 3"]);
 
     let (program, ran) = leaves_a_file(w.tmp.path());
     for (name, value) in [
@@ -328,7 +338,7 @@ fn the_settings_of_the_repo_change_nothing() {
     ] {
         run(&repo, &["config", name, value]);
     }
-    assert_eq!(w.changes(&sub), before);
+    assert_eq!(read(), before);
     assert!(!ran.exists());
     run(&repo, &["diff"]);
     assert!(ran.exists());
@@ -349,9 +359,16 @@ fn reading_changes_nothing() {
     write(&repo, "a.txt", "2\n");
     hub_platform::set_modified(&repo.join("b.txt"), 1_600_000_000_000).unwrap();
     write(&repo, "new.txt", "1\n");
-    w.changes(&repo);
     let before = state_of(&repo);
     w.changes(&repo);
+    for (group, path) in [
+        ("uncommitted", "a.txt"),
+        ("uncommitted", "b.txt"),
+        ("uncommitted", "new.txt"),
+        ("committed", "a.txt"),
+    ] {
+        w.diff(&repo, group, path, None);
+    }
     assert_eq!(state_of(&repo), before);
     run(&repo, &["status"]);
     assert_ne!(state_of(&repo), before);
