@@ -33,7 +33,8 @@ use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetProcessTimes,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+    PROCESS_CREATE_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject,
@@ -49,7 +50,7 @@ pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run
 pub(crate) const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -62,13 +63,13 @@ fn win32_error(err: WIN32_ERROR) -> io::Error {
     io::Error::from_raw_os_error(err.0 as i32)
 }
 
-fn wide(s: &OsStr) -> Vec<u16> {
+pub(crate) fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 /// A handle to a running process with the given rights; `None` when there is no such process
 /// (or it has exited and only its handle lingers).
-fn open_running(
+pub(crate) fn open_running(
     pid: u32,
     rights: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
 ) -> Option<OwnedHandle> {
@@ -170,9 +171,9 @@ pub(crate) fn command_line(exe: &Path, args: &[OsString]) -> Vec<u16> {
     out
 }
 
-/// This process's environment without the `remove` names (compared ignoring case, as Windows
-/// does), as a Unicode environment block: `NAME=value\0...\0\0`, sorted by name.
-fn environment_block(remove: &[&str]) -> Vec<u16> {
+/// Windows compares the names ignoring case, and wants the block as `NAME=value\0...\0\0`, sorted
+/// by name.
+pub(crate) fn environment_block(remove: &[&str], set: &[(&str, &OsStr)]) -> Vec<u16> {
     let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             !remove
@@ -180,6 +181,10 @@ fn environment_block(remove: &[&str]) -> Vec<u16> {
                 .any(|r| name.to_string_lossy().eq_ignore_ascii_case(r))
         })
         .collect();
+    for (name, value) in set {
+        vars.retain(|(n, _)| !n.to_string_lossy().eq_ignore_ascii_case(name));
+        vars.push((OsString::from(name), value.to_os_string()));
+    }
     vars.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
     let mut block = Vec::new();
     for (name, value) in vars {
@@ -218,46 +223,49 @@ fn open_nul(access: u32) -> io::Result<OwnedHandle> {
     Ok(OwnedHandle(handle))
 }
 
-/// A process-thread attribute list whose only attribute is the list of handles to inherit.
-struct HandleList {
-    buf: Vec<usize>,
-    handles: Box<[HANDLE; 3]>,
-}
+pub(crate) struct AttributeList(Vec<usize>);
 
-impl HandleList {
-    fn new(handles: [HANDLE; 3]) -> io::Result<HandleList> {
-        let mut size = 0usize;
+impl AttributeList {
+    /// # Safety
+    /// `value` and `size` must be what `attribute` takes; what `value` points at must stay valid
+    /// as long as the list.
+    pub(crate) unsafe fn new(
+        attribute: u32,
+        value: *const c_void,
+        size: usize,
+    ) -> io::Result<AttributeList> {
+        let mut bytes = 0usize;
         // SAFETY: a size query with no list; it fails with ERROR_INSUFFICIENT_BUFFER by design.
-        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
-        let mut this = HandleList {
-            buf: vec![0usize; size.div_ceil(size_of::<usize>())],
-            handles: Box::new(handles),
-        };
-        // SAFETY: `buf` has at least `size` bytes and is aligned for the list.
-        unsafe { InitializeProcThreadAttributeList(Some(this.list()), 1, None, &mut size) }
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut bytes) };
+        let mut buf = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr().cast());
+        // SAFETY: `buf` has at least `bytes` bytes and is aligned for the list.
+        unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut bytes) }
             .map_err(|e| io::Error::other(format!("cannot create the attribute list: {e}")))?;
-        // SAFETY: the handle array lives in `this` as long as the list does.
+        let mut this = AttributeList(buf);
+        // SAFETY: the list is initialised with room for one attribute; the caller vouches for
+        // the value.
         unsafe {
             UpdateProcThreadAttribute(
                 this.list(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                Some(this.handles.as_ptr().cast::<c_void>()),
-                size_of::<[HANDLE; 3]>(),
+                attribute as usize,
+                Some(value),
+                size,
                 None,
                 None,
             )
         }
-        .map_err(|e| io::Error::other(format!("cannot set the handle list: {e}")))?;
+        .map_err(|e| io::Error::other(format!("cannot set the process attribute: {e}")))?;
         Ok(this)
     }
 
-    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        LPPROC_THREAD_ATTRIBUTE_LIST(self.buf.as_mut_ptr().cast())
+    pub(crate) fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.0.as_mut_ptr().cast())
     }
 }
 
-impl Drop for HandleList {
+impl Drop for AttributeList {
     fn drop(&mut self) {
         // SAFETY: the list was initialised in `new`.
         unsafe { DeleteProcThreadAttributeList(self.list()) }
@@ -288,7 +296,15 @@ pub(crate) fn spawn_detached(
     let stdin = open_nul(FILE_GENERIC_READ.0)?;
     let stdout = open_nul(FILE_GENERIC_WRITE.0)?;
     let stderr = open_nul(FILE_GENERIC_WRITE.0)?;
-    let mut handles = HandleList::new([stdin.0, stdout.0, stderr.0])?;
+    let inherited = [stdin.0, stdout.0, stderr.0];
+    // SAFETY: this attribute takes an array of handles; `inherited` outlives the list.
+    let mut attributes = unsafe {
+        AttributeList::new(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherited.as_ptr().cast(),
+            size_of_val(&inherited),
+        )
+    }?;
 
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -296,46 +312,82 @@ pub(crate) fn spawn_detached(
     si.StartupInfo.hStdInput = stdin.0;
     si.StartupInfo.hStdOutput = stdout.0;
     si.StartupInfo.hStdError = stderr.0;
-    si.lpAttributeList = handles.list();
+    si.lpAttributeList = attributes.list();
 
-    let app = wide(exe.as_os_str());
-    let dir = wide(cwd.as_os_str());
-    let env = environment_block(env_remove);
-    let base: PROCESS_CREATION_FLAGS = CREATE_NO_WINDOW
-        | DETACHED_PROCESS
-        | CREATE_NEW_PROCESS_GROUP
-        | EXTENDED_STARTUPINFO_PRESENT
-        | CREATE_UNICODE_ENVIRONMENT;
-
-    let create = |flags: PROCESS_CREATION_FLAGS| -> windows::core::Result<PROCESS_INFORMATION> {
-        // CreateProcessW may write to the command line buffer, so each attempt gets a fresh one.
-        let mut cmd = command_line(exe, args);
-        let mut pi = PROCESS_INFORMATION::default();
-        // SAFETY: every pointer refers to a live, NUL-terminated buffer or initialised struct;
-        // the attribute list in `si` lives in `handles`.
-        unsafe {
-            CreateProcessW(
-                PCWSTR(app.as_ptr()),
-                Some(PWSTR(cmd.as_mut_ptr())),
-                None,
-                None,
-                true,
-                flags,
-                Some(env.as_ptr().cast()),
-                PCWSTR(dir.as_ptr()),
-                &si.StartupInfo,
-                &mut pi,
-            )
-        }?;
-        Ok(pi)
-    };
-
+    let create = |flags| create_background(exe, args, cwd, env_remove, &si, true, flags);
     // A job that forbids breakaway makes the first attempt fail with access denied.
-    let pi = match create(base | CREATE_BREAKAWAY_FROM_JOB) {
-        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => create(base),
+    match create(CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => create(Default::default()),
         other => other,
     }
-    .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))?;
+    .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))
+}
+
+pub(crate) fn spawn_beside(
+    beside: u32,
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> io::Result<u32> {
+    let parent = open_running(beside, PROCESS_CREATE_PROCESS).ok_or_else(|| {
+        io::Error::other(format!(
+            "cannot start {} beside process {beside}: it has exited or may not be used",
+            exe.display()
+        ))
+    })?;
+    // SAFETY: this attribute takes a process handle; `parent.0` outlives the list.
+    let mut attributes = unsafe {
+        AttributeList::new(
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+            (&raw const parent.0).cast(),
+            size_of::<HANDLE>(),
+        )
+    }?;
+    let mut si = STARTUPINFOEXW::default();
+    si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    // Handles would be inherited from `beside`, where the ones of this process mean nothing.
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.lpAttributeList = attributes.list();
+    create_background(exe, args, cwd, env_remove, &si, false, Default::default())
+        .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))
+}
+
+fn create_background(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+    si: &STARTUPINFOEXW,
+    inherit_handles: bool,
+    flags: PROCESS_CREATION_FLAGS,
+) -> windows::core::Result<u32> {
+    let app = wide(exe.as_os_str());
+    let dir = wide(cwd.as_os_str());
+    let env = environment_block(env_remove, &[]);
+    let mut cmd = command_line(exe, args);
+    let mut pi = PROCESS_INFORMATION::default();
+    // SAFETY: every pointer refers to a live, NUL-terminated buffer or initialised struct; the
+    // caller keeps the attribute list in `si`.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(app.as_ptr()),
+            Some(PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            inherit_handles,
+            flags
+                | CREATE_NO_WINDOW
+                | DETACHED_PROCESS
+                | CREATE_NEW_PROCESS_GROUP
+                | EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_UNICODE_ENVIRONMENT,
+            Some(env.as_ptr().cast()),
+            PCWSTR(dir.as_ptr()),
+            &si.StartupInfo,
+            &mut pi,
+        )
+    }?;
     drop(OwnedHandle(pi.hThread));
     drop(OwnedHandle(pi.hProcess));
     Ok(pi.dwProcessId)
@@ -875,7 +927,7 @@ mod tests {
 
     #[test]
     fn environment_block_drops_names_ignoring_case() {
-        let block = environment_block(&["path"]);
+        let block = environment_block(&["path"], &[]);
         let text = String::from_utf16_lossy(&block);
         assert!(text.ends_with("\0\0"));
         assert!(

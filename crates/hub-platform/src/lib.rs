@@ -17,6 +17,7 @@ mod paths;
 mod process;
 #[cfg(any(unix, test))]
 mod profile;
+pub mod pty;
 #[cfg(feature = "process")]
 mod run_once;
 #[cfg(unix)]
@@ -25,12 +26,16 @@ mod unix;
 mod unix_contents;
 #[cfg(unix)]
 mod unix_manage;
+#[cfg(unix)]
+mod unix_pty;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 mod win_contents;
 #[cfg(windows)]
 mod win_manage;
+#[cfg(windows)]
+mod win_pty;
 
 #[cfg(unix)]
 use unix as os;
@@ -517,6 +522,17 @@ pub trait Platform: Send + Sync {
         under_service: bool,
     ) -> io::Result<u32>;
 
+    /// Windows: a program in a terminal of the Hub cannot start one outside that terminal's job,
+    /// except as a child of a process that is outside, `beside`.
+    fn spawn_beside(
+        &self,
+        beside: u32,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32>;
+
     /// Whether this process ends when the session that started it ends. Windows: it is in a
     /// job (`IsProcessInJob`) whose limits hold `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and neither
     /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` (an SSH
@@ -748,6 +764,17 @@ impl Platform for NativePlatform {
         under_service: bool,
     ) -> io::Result<u32> {
         manage::spawn_outside_service(exe, args, cwd, env_remove, under_service)
+    }
+
+    fn spawn_beside(
+        &self,
+        beside: u32,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32> {
+        manage::spawn_beside(beside, exe, args, cwd, env_remove)
     }
 
     fn bound_to_session(&self) -> bool {

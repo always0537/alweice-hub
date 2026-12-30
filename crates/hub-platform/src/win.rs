@@ -247,7 +247,7 @@ fn is_batch_file(path: &Path) -> bool {
 
 /// The system folder's `cmd.exe`. Named in full: a bare `cmd.exe` would be looked for in this
 /// program's own folder first.
-fn system_cmd() -> Option<PathBuf> {
+pub(crate) fn system_cmd() -> Option<PathBuf> {
     let mut buf = [0u16; 260];
     // SAFETY: the buffer and its length are passed together; the result is the length written.
     let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;

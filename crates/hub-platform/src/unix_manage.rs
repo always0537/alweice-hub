@@ -1,9 +1,10 @@
 //! Linux: processes (creation time, alive, terminate, detached start), systemd user services
 //! and linger. Run values do not exist here.
 
-use std::ffi::{CStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -23,12 +24,18 @@ fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "not available on Linux")
 }
 
-/// Fields of `/proc/<pid>/stat` after the command name (which may hold spaces and parentheses):
-/// index 0 is field 3 (state), so field `n` is at `n - 3`.
+/// The command name in `/proc/<pid>/stat`, which may hold spaces and parentheses and which the
+/// kernel cuts at 15 bytes, also inside a character; then the fields from field 3 (state) on.
+pub(crate) fn stat(pid: u32) -> Option<(String, Vec<String>)> {
+    let bytes = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (start, end) = (text.find('(')?, text.rfind(')')?);
+    let fields = text[end + 1..].split_whitespace().map(str::to_string);
+    Some((text.get(start + 1..end)?.to_string(), fields.collect()))
+}
+
 fn stat_fields(pid: u32) -> Option<Vec<String>> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &text[text.rfind(')')? + 1..];
-    Some(rest.split_whitespace().map(str::to_string).collect())
+    stat(pid).map(|(_, fields)| fields)
 }
 
 fn boot_time_secs() -> Option<u64> {
@@ -83,7 +90,7 @@ pub(crate) fn terminate(pid: u32) -> io::Result<()> {
 
 /// Marks every fd from 3 up close-on-exec. Runs between fork and exec, so it only makes
 /// async-signal-safe calls.
-fn cloexec_from_3() {
+pub(crate) fn cloexec_from_3() {
     // SAFETY: close_range(2) through syscall(2); fails with ENOSYS on kernels before 5.11.
     let done = unsafe {
         libc::syscall(
@@ -166,6 +173,16 @@ pub(crate) fn spawn_outside_service(
         cwd,
         env_remove,
     )
+}
+
+pub(crate) fn spawn_beside(
+    _beside: u32,
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> io::Result<u32> {
+    spawn_detached(exe, args, cwd, env_remove)
 }
 
 /// Runs a program directly (no shell), with stdin on `/dev/null`, and waits up to 5 s; on
@@ -334,10 +351,9 @@ pub(crate) fn enable_linger_no_ask(user: &str) -> io::Result<()> {
     }
 }
 
-/// The name of the effective user, from the password database (not `$USER`).
-pub(crate) fn current_user_name() -> io::Result<String> {
+fn password_entry<T>(f: impl FnOnce(&libc::passwd) -> Option<T>) -> io::Result<T> {
     // SAFETY: getpwuid_r writes into `pwd` and `buf`, whose sizes are passed; `result` points
-    // at `pwd` on success.
+    // at `pwd` on success, whose strings are in `buf`.
     unsafe {
         let uid = libc::geteuid();
         let mut pwd: libc::passwd = std::mem::zeroed();
@@ -347,11 +363,28 @@ pub(crate) fn current_user_name() -> io::Result<String> {
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));
         }
-        if result.is_null() || pwd.pw_name.is_null() {
-            return Err(io::Error::other(format!("no user with id {uid}")));
-        }
-        Ok(CStr::from_ptr(pwd.pw_name).to_string_lossy().into_owned())
+        (!result.is_null())
+            .then(|| f(&pwd))
+            .flatten()
+            .ok_or_else(|| io::Error::other(format!("no user with id {uid}")))
     }
+}
+
+/// The name of the effective user, from the password database (not `$USER`).
+pub(crate) fn current_user_name() -> io::Result<String> {
+    password_entry(|pwd| {
+        // SAFETY: a string of the entry, which is NUL-terminated when it is there.
+        let name = (!pwd.pw_name.is_null()).then(|| unsafe { CStr::from_ptr(pwd.pw_name) })?;
+        Some(name.to_string_lossy().into_owned())
+    })
+}
+
+pub(crate) fn login_shell() -> io::Result<PathBuf> {
+    password_entry(|pwd| {
+        // SAFETY: as in `current_user_name`.
+        let shell = (!pwd.pw_shell.is_null()).then(|| unsafe { CStr::from_ptr(pwd.pw_shell) })?;
+        Some(PathBuf::from(OsStr::from_bytes(shell.to_bytes())))
+    })
 }
 
 pub(crate) fn computer_name() -> io::Result<String> {
@@ -490,6 +523,21 @@ mod tests {
         assert!(!is_alive(pid));
         assert_eq!(process_started_at(pid), None);
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_process_is_read_whatever_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        // The kernel keeps 15 bytes of the name, which cuts the last character.
+        let program = dir.path().join("a) (終端機x");
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = Command::new(&program).arg("30").spawn().unwrap();
+        let found = stat(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let (name, fields) = found.unwrap();
+        assert!(name.starts_with("a) (終端"), "{name}");
+        assert_eq!(fields[1], std::process::id().to_string(), "its parent");
     }
 
     #[test]
