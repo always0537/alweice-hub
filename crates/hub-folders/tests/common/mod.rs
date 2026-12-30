@@ -9,7 +9,8 @@ use std::time::Duration;
 
 pub use hub_base::testing::*;
 pub use hub_folders::testing::{
-    changes_path, commit, diff_path, encoded, git, init, junction, link, sh, worktree,
+    as_git_spells, changes_path, commit, diff_path, encoded, git, init, junction, link, sh,
+    worktree,
 };
 pub use hub_folders::{Deps, Folders, FoldersState, Follower, Hooks};
 
@@ -65,7 +66,7 @@ pub fn world_with(mut hooks: Hooks, git: Option<PathBuf>) -> World {
 
 impl World {
     pub fn at(&self, name: &str) -> PathBuf {
-        self.tmp.path().join(name)
+        as_git_spells(self.tmp.path()).join(name)
     }
 
     pub fn follow(&self, folder: &Path) {

@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::messages::{Hub, code, hub};
 use common::remote::ok_remote;
-use hub_folders::testing::{changes_path, diff_path, repo};
+use hub_folders::testing::{as_git_spells, changes_path, diff_path, repo};
 use serde_json::json;
 
 fn session_in_a_repo_with(hub: &Hub, text: &str) -> PathBuf {
-    let folder = hub.c.dir.path().join("repo");
+    let folder = as_git_spells(hub.c.dir.path()).join("repo");
     repo(&folder);
     fs::write(folder.join("a.txt"), text).unwrap();
     hub.start_in(&hub.agent, folder.to_str().unwrap(), "x");

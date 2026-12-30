@@ -7,7 +7,7 @@ use hub_platform::testing::write_failing_cli;
 
 use super::*;
 use crate::store;
-use crate::testing::{git, link, repo, sh, worktree};
+use crate::testing::{as_git_spells, git, link, repo, sh, worktree};
 
 const EVERY: Duration = Duration::from_millis(50);
 
@@ -874,7 +874,7 @@ async fn nobody_waits_for_a_folder_that_is_gone_from_the_list() {
 #[tokio::test]
 async fn a_root_found_after_a_failed_look_is_followed() {
     let tmp = tempfile::tempdir().unwrap();
-    let r = tmp.path().join("r");
+    let r = as_git_spells(tmp.path()).join("r");
     repo(&r);
     let (folders, _) = folders(tmp.path(), Some(git()));
     folders.track(&session("1"), &r);

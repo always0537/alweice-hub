@@ -27,6 +27,11 @@ pub fn link(target: &Path, at: &Path) -> bool {
     }
 }
 
+pub fn as_git_spells(folder: &Path) -> PathBuf {
+    let real = fs::canonicalize(folder).unwrap();
+    hub_platform::normalize_dir(&real.to_string_lossy(), Path::new("/")).unwrap()
+}
+
 pub fn junction(target: &Path, at: &Path) {
     let made = std::process::Command::new("cmd")
         .args(["/d", "/c", "mklink", "/J"])
