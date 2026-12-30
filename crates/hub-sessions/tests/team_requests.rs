@@ -242,6 +242,7 @@ fn moving_changes_whom_it_waits_for() {
 #[test]
 fn only_the_user_answers_the_hub() {
     let mut rig = Rig::new();
+    write_script(&rig.c, new_script(on_prompt(json!([turn_done()]))));
     let id = rig.worker();
     last_started_calls_tool(&rig.c);
     let request = wait_request(&rig.c, &id);
