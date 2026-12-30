@@ -1,13 +1,18 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use axum::body::Bytes;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 use crate::db::EndReason;
 use crate::input::Input;
 use crate::screen::Rgb;
 use crate::terminals::lock;
+
+const MAX_UNACKED: usize = 512 * 1024;
+const CAUGHT_UP_BELOW: usize = 64 * 1024;
+
+const MAX_INPUT_WAITING: usize = 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
@@ -24,6 +29,7 @@ pub(crate) enum ToSend {
 #[derive(Clone, Copy, PartialEq)]
 enum Next {
     FirstSize,
+    CatchUp,
     Screen,
     Output,
 }
@@ -31,6 +37,8 @@ enum Next {
 struct State {
     next: Next,
     output: VecDeque<Bytes>,
+    unsent: usize,
+    unacked: usize,
     end: Option<EndReason>,
     is_alone: bool,
     has_the_size: bool,
@@ -40,6 +48,7 @@ struct State {
 pub(crate) struct Viewer {
     is_owner: bool,
     input: Weak<Input>,
+    room: Arc<Semaphore>,
     state: Mutex<State>,
     changed: Notify,
 }
@@ -64,9 +73,12 @@ impl Viewer {
         Viewer {
             is_owner: joining.is_owner,
             input: joining.input,
+            room: Arc::new(Semaphore::new(MAX_INPUT_WAITING)),
             state: Mutex::new(State {
                 next,
                 output: VecDeque::new(),
+                unsent: 0,
+                unacked: 0,
                 end: joining.end,
                 is_alone: joining.is_alone,
                 has_the_size: false,
@@ -84,9 +96,21 @@ impl Viewer {
         self.is_owner
     }
 
-    pub(crate) fn write(&self, data: String) -> bool {
+    pub(crate) async fn write(&self, data: String) -> bool {
+        let needed = data.len() as u32;
+        let Ok(room) = self.room.clone().acquire_many_owned(needed).await else {
+            return false;
+        };
         let input = self.input.upgrade();
-        input.map(|input| input.typed(data.into_bytes())).is_some()
+        input
+            .map(|input| input.write(data.into_bytes(), room))
+            .is_some()
+    }
+
+    pub(crate) fn acked(&self, bytes: usize) {
+        let mut state = self.state();
+        state.unacked = state.unacked.saturating_sub(bytes);
+        self.changed.notify_one();
     }
 
     pub(crate) fn takes_the_size_by_opening(&self) -> bool {
@@ -119,23 +143,36 @@ impl Viewer {
 
     pub(crate) fn needs_screen(&self) {
         let mut state = self.state();
-        state.output.clear();
+        state.drop_unsent();
         if state.next == Next::Output {
-            state.next = Next::Screen;
+            state.next = if state.unacked > MAX_UNACKED {
+                Next::CatchUp
+            } else {
+                Next::Screen
+            };
         }
         self.changed.notify_one();
     }
 
     pub(crate) fn show(&self, output: Bytes) {
         let mut state = self.state();
-        if state.next == Next::Output {
-            state.output.push_back(output);
-            self.changed.notify_one();
+        if state.next != Next::Output {
+            return;
         }
+        if state.unacked + state.unsent + output.len() > MAX_UNACKED {
+            state.drop_unsent();
+            state.next = Next::CatchUp;
+        } else {
+            state.unsent += output.len();
+            state.output.push_back(output);
+        }
+        self.changed.notify_one();
     }
 
-    pub(crate) fn takes_screen(&self) {
-        self.state().next = Next::Output;
+    pub(crate) fn takes_screen(&self, length: usize) {
+        let mut state = self.state();
+        state.next = Next::Output;
+        state.unacked += length;
     }
 
     pub(crate) fn ended(&self, reason: EndReason) {
@@ -158,11 +195,21 @@ impl State {
     fn take(&mut self) -> Option<ToSend> {
         match self.next {
             Next::FirstSize => None,
-            Next::Screen => Some(ToSend::Screen),
+            Next::CatchUp if self.unacked >= CAUGHT_UP_BELOW => None,
+            Next::CatchUp | Next::Screen => Some(ToSend::Screen),
             Next::Output => {
-                let output = self.output.pop_front().map(ToSend::Output);
-                output.or_else(|| self.end.take().map(ToSend::Ended))
+                let Some(output) = self.output.pop_front() else {
+                    return self.end.take().map(ToSend::Ended);
+                };
+                self.unsent -= output.len();
+                self.unacked += output.len();
+                Some(ToSend::Output(output))
             }
         }
+    }
+
+    fn drop_unsent(&mut self) {
+        self.output.clear();
+        self.unsent = 0;
     }
 }

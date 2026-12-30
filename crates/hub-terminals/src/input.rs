@@ -9,7 +9,7 @@ const ANSWERS_WAITING: usize = 1024;
 
 struct Written {
     bytes: Vec<u8>,
-    _room: Option<OwnedSemaphorePermit>,
+    _room: OwnedSemaphorePermit,
 }
 
 pub(crate) struct Input {
@@ -34,15 +34,12 @@ impl Input {
             return;
         }
         if let Ok(room) = self.room_for_answers.clone().try_acquire_owned() {
-            let _ = self.waiting.send(Written {
-                bytes,
-                _room: Some(room),
-            });
+            self.write(bytes, room);
         }
     }
 
-    pub(crate) fn typed(&self, bytes: Vec<u8>) {
-        let _ = self.waiting.send(Written { bytes, _room: None });
+    pub(crate) fn write(&self, bytes: Vec<u8>, room: OwnedSemaphorePermit) {
+        let _ = self.waiting.send(Written { bytes, _room: room });
     }
 }
 

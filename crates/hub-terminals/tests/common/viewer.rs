@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use hub_base::testing::{Client, Socket, origin, read_message, try_connect_at};
 use hub_terminals::screen::Screen;
 use serde_json::{Value, json};
@@ -6,6 +8,7 @@ use tokio_tungstenite::tungstenite::Message;
 use super::path_of;
 
 const HISTORY_LINES: usize = 10_000;
+const LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, PartialEq)]
 pub enum Got {
@@ -87,6 +90,28 @@ impl Viewer {
         self.say(json!({ "type": "colors", "fg": fg, "bg": bg }));
     }
 
+    pub fn ack(&mut self, bytes: usize) {
+        self.say(json!({ "type": "ack", "bytes": bytes }));
+    }
+
+    pub fn output_until_quiet(&mut self) -> Vec<u8> {
+        let mut all = Vec::new();
+        let mut quiet_beats = 0;
+        while quiet_beats < 2 {
+            let got = self.read();
+            if self.is_beat(&got) {
+                quiet_beats += 1;
+                continue;
+            }
+            quiet_beats = 0;
+            match got {
+                Got::Output(output) => all.extend(output),
+                Got::Said(said) => panic!("unexpected {said}"),
+            }
+        }
+        all
+    }
+
     pub fn type_in(&mut self, data: &str) {
         self.input(data, true);
     }
@@ -101,7 +126,9 @@ impl Viewer {
     }
 
     pub fn next(&mut self) -> Got {
+        let deadline = Instant::now() + LIMIT;
         loop {
+            assert!(Instant::now() < deadline, "only beats came");
             let got = self.read();
             if !self.is_beat(&got) {
                 return got;

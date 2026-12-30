@@ -55,6 +55,9 @@ enum Said {
         fg: String,
         bg: String,
     },
+    Ack {
+        bytes: usize,
+    },
 }
 
 pub(crate) async fn open(
@@ -142,8 +145,11 @@ async fn send_all(
     loop {
         let message = tokio::select! {
             biased;
-            _ = beat.tick() => next_beat(beats),
+            _ = beat.tick() => Some(next_beat(beats)),
             message = outgoing.next() => message,
+        };
+        let Some(message) = message else {
+            return;
         };
         if sink.send(message).await.is_err() {
             return;
@@ -157,36 +163,35 @@ fn next_beat(beats: &Beats) -> Message {
 
 struct Outgoing<'a> {
     watching: &'a Watching,
-    page: Option<JoinHandle<VecDeque<Message>>>,
+    page: Option<JoinHandle<Option<VecDeque<Message>>>>,
     waiting: VecDeque<Message>,
 }
 
 impl Outgoing<'_> {
-    async fn next(&mut self) -> Message {
+    async fn next(&mut self) -> Option<Message> {
         loop {
             if let Some(message) = self.waiting.pop_front() {
-                return message;
+                return Some(message);
             }
             if let Some(page) = &mut self.page {
-                self.waiting = page.await.unwrap_or_default();
+                self.waiting = page.await.ok()??;
                 self.page = None;
                 continue;
             }
             match self.watching.watched.viewer.next().await {
                 ToSend::Screen => self.page = Some(self.watching.run(|_, watched| page(watched))),
-                ToSend::Output(output) => return Message::Binary(output),
+                ToSend::Output(output) => return Some(Message::Binary(output)),
                 ToSend::Ended(reason) => {
-                    return text(&json!({ "type": "ended", "reason": reason.as_str() }));
+                    let ended = json!({ "type": "ended", "reason": reason.as_str() });
+                    return Some(text(&ended));
                 }
             }
         }
     }
 }
 
-fn page(watched: &Watched) -> VecDeque<Message> {
-    let Some(page) = watched.display.page(&watched.viewer) else {
-        return VecDeque::new();
-    };
+fn page(watched: &Watched) -> Option<VecDeque<Message>> {
+    let page = watched.display.page(&watched.viewer)?;
     let mut drawing = Bytes::from(page.drawing);
     let mut messages = VecDeque::from([text(&json!({
         "type": "screen",
@@ -199,7 +204,7 @@ fn page(watched: &Watched) -> VecDeque<Message> {
     }
     messages.push_back(Message::Binary(drawing));
     messages.push_back(text(&json!({ "type": "screen-end" })));
-    messages
+    Some(messages)
 }
 
 async fn receive_all(stream: &mut SplitStream<WebSocket>, watching: &Watching, beats: &Beats) {
@@ -225,7 +230,7 @@ async fn hear(said: Said, watching: &Watching, beats: &Beats) {
             if data.len() > MAX_INPUT || !beats.is_fresh(beat) || is_anothers_focus {
                 return;
             }
-            if viewer.write(data) && typed {
+            if viewer.write(data).await && typed {
                 let noted = watching.run(|terminals, watched| {
                     terminals.note_typing(&watched.terminal);
                 });
@@ -244,6 +249,7 @@ async fn hear(said: Said, watching: &Watching, beats: &Beats) {
                 let _ = resized.await;
             }
         }
+        Said::Ack { bytes } => viewer.acked(bytes),
         Said::Colors { fg, bg } => {
             if let (Some(fg), Some(bg)) = (color(&fg), color(&bg)) {
                 let colored = watching.run(move |_, watched| {

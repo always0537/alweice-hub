@@ -142,7 +142,7 @@ impl Display {
         let mut shown = self.shown();
         let size = shown.size;
         let drawing = shown.screen.as_mut()?.snapshot();
-        viewer.takes_screen();
+        viewer.takes_screen(drawing.len());
         Some(Page {
             size,
             mine: viewer.has_the_size(),
