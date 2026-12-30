@@ -32,6 +32,7 @@ use hub_core::agent_mcp::LaunchTicket;
 use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
+use hub_platform::pty::FakePtyHost;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -161,6 +162,7 @@ pub struct TestCore {
     pub services: Option<Vec<hub_services::Service>>,
     /// `ServerConfig::updater`; the same one serves again on `restart()`.
     pub updater: Arc<updater::FakeUpdater>,
+    pub pty: FakePtyHost,
 }
 
 /// The key and guide of an agent that starts for `session` in `cwd`.
@@ -243,6 +245,7 @@ impl TestCore {
             #[cfg(feature = "test-hooks")]
             services: None,
             updater: Arc::default(),
+            pty: FakePtyHost::default(),
         };
         core.serve();
         core
@@ -266,6 +269,7 @@ impl TestCore {
             proxy_origins: self.proxy_origins.clone(),
             askpass_exe: askpass_exe(),
             updater: self.updater.clone(),
+            pty: Arc::new(self.pty.clone()),
             computer_name: "TEST-PC".to_string(),
         };
         let server = self.rt.block_on(async {

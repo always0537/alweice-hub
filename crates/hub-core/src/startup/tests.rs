@@ -1,5 +1,6 @@
 use super::*;
 use crate::clock::SystemClock;
+use hub_platform::pty::FakePtyHost;
 use hub_platform::{FAKE_STARTED_AT, FakePlatform};
 
 fn opts(dir: &Path) -> ServeOptions {
@@ -11,6 +12,7 @@ fn opts(dir: &Path) -> ServeOptions {
         search_path: None,
         hooks: TestHooks::default(),
         updater: Arc::new(NoUpdate),
+        pty: Arc::new(FakePtyHost::default()),
     }
 }
 
@@ -132,6 +134,40 @@ async fn start_listens_on_loopback_and_writes_core_json() {
     let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
     assert!(log.contains(" INFO Started: pid "), "{log}");
     assert!(log.contains(" INFO Stopped."), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_ends_the_terminals_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let platform = FakePlatform::new(dir.path());
+    let pty = FakePtyHost::default();
+    let opts = ServeOptions {
+        pty: Arc::new(pty.clone()),
+        ..opts(dir.path())
+    };
+    let running = start(opts, &platform, Arc::new(SystemClock)).await.unwrap();
+    let data = dir.path().join("data");
+    let mut conn = store::open(&data).unwrap();
+    hub_base::auth::set_password(&mut conn, hub_base::testing::PASSWORD).unwrap();
+    let token = fs::read_to_string(data.join(TOKEN_FILE)).unwrap();
+    let body = serde_json::json!({ "shell": "cmd", "cwd": dir.path() }).to_string();
+    let port = running.port();
+    let asked = tokio::task::spawn_blocking(move || {
+        let headers = [
+            ("Authorization", &*format!("Bearer {token}")),
+            ("X-Alweice-Via", "browser"),
+            hub_base::testing::JSON,
+        ];
+        hub_base::testing::req(port, "POST", "/api/terminals", &headers, Some(&body))
+    });
+    let created = asked.await.unwrap();
+    assert_eq!(created.status, 201, "{}", created.body);
+
+    running.run_until(async { Ok(()) }).await.unwrap();
+    assert_eq!(pty.opened()[0].ends(), 1);
+    let sql = "SELECT end_reason FROM terminals";
+    let reason: String = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(reason, "hub-stopped");
 }
 
 #[tokio::test]
