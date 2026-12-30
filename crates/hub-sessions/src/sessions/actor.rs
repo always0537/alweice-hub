@@ -1645,7 +1645,7 @@ impl Actor {
     }
 
     async fn hand_over(&mut self, message: Message) -> Result<String, SessionError> {
-        let kept = if message.is_command_of_user() {
+        let kept = if message.is_command_of_user() || message.is_hub_news() {
             Vec::new()
         } else {
             self.sessions.take_kept_mail(&self.id).await
@@ -1966,6 +1966,7 @@ impl Actor {
             self.keep_carried(mail, why).await;
         }
         self.keep_all_to_give_again(why).await;
+        self.sessions.close_mail_left_with_agent(&self.id, why);
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }

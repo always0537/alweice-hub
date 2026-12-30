@@ -5,6 +5,7 @@ mod common;
 use common::live::*;
 use common::team::*;
 use common::{Socket, TestCore, connect, until};
+use hub_agent_base::session::{HubEvent, HubNews, Mail};
 use serde_json::{Value, json};
 
 fn status(id: &str, state: &str) -> Value {
@@ -534,4 +535,134 @@ fn a_report_without_text_gives_no_title() {
     wait_until("the title", || {
         listed(&c, &id)["title"] == "Ship version two"
     });
+}
+
+#[test]
+fn a_failed_turn_leaves_mail_for_later_not_for_the_end() {
+    let (c, agent) = team_core();
+    let deferred = ev("prompt_deferred", json!({"promptId": "p2"}));
+    let steps = json!([deferred, turn_failed("no network")]);
+    let never = json!({"addPrompts": [{"read": "never"}]});
+    write_script(&c, asking_script(steps, never));
+    let mut socket = connect(&c);
+    let id = waiting_for_an_answer(&c, &agent);
+    send_mail(&c, &id, "m1", &plain_mail("01W1", "A question"));
+    allow(&c, &id);
+    let told = told_until(&mut socket, &kept("m1", "later"));
+    assert_eq!(told, [status("m1", "waiting"), kept("m1", "later")]);
+    wait_until("the end of the turn", || {
+        listed(&c, &id)["turnRunning"] == false
+    });
+    assert_eq!(listed(&c, &id)["state"], "running");
+    end(&c, &id);
+    let again = send_mail(&c, &id, "m1", &plain_mail("01W1", "A question"));
+    assert_eq!(again, kept("m1", "ended"));
+}
+
+fn news(event: HubEvent) -> String {
+    let news = HubNews {
+        event,
+        schedules: false,
+        unanswered: false,
+        idle: false,
+    };
+    Mail::from_hub("TEST-PC", news).to_prompt()
+}
+
+fn ask_to_stop(c: &TestCore) {
+    c.rt.block_on(c.state().sessions.ask_to_stop());
+}
+
+fn is_told_to_go_on(c: &TestCore, id: &str) -> bool {
+    let of_agent = listed(c, id)["agentSessionId"].clone();
+    c.rt.block_on(c.state().sessions.go_on());
+    items(c, id);
+    let go_on = news(HubEvent::NotUpdated);
+    calls(c)
+        .iter()
+        .any(|call| call["agentSessionId"] == of_agent && call["text"] == go_on)
+}
+
+#[test]
+fn the_hubs_own_message_carries_no_mail() {
+    let (c, agent) = team_core();
+    let never = json!({"addPrompts": [{"read": "never"}]});
+    write_script(&c, asking_script(json!([]), never));
+    let id = waiting_for_an_answer(&c, &agent);
+    let letter = plain_mail("01W1", "New work");
+    keep(&c, &id, "m1", &letter);
+    ask_to_stop(&c);
+    wait_until("the message of the Hub", || {
+        calls_named(&c, "add_prompt").len() == 1
+    });
+    let told = calls_named(&c, "add_prompt");
+    assert_eq!(told[0]["text"], news(HubEvent::Stop));
+    assert_eq!(stored_mail(&c, &id), ["m1"]);
+    assert_eq!(send_mail(&c, &id, "m1", &letter), kept("m1", "later"));
+
+    tell(&c, &id, "Go on");
+    let told = calls_named(&c, "add_prompt");
+    assert_eq!(told.len(), 2);
+    let next = told[1]["text"].as_str().unwrap();
+    assert!(next.contains("New work"), "{next}");
+}
+
+fn asked_then_stopped_by_the_lead(c: &TestCore, agent: &str, interrupt: Value) -> String {
+    let rest = json!({"interrupt": interrupt, "addPrompts": [{"read": "never"}]});
+    write_script(c, asking_script(json!([]), rest));
+    let id = waiting_for_an_answer(c, agent);
+    ok(&put_lead(c, &id, &member("01LEADA", "Ship v1")));
+    send_mail(
+        c,
+        &id,
+        &format!("before {id}"),
+        &plain_mail("01W1", "Before"),
+    );
+    ask_to_stop(c);
+    let r = post(c, &id, "team/stop", &json!({}));
+    assert_eq!(r.status, 202, "{}", r.body);
+    id
+}
+
+#[test]
+fn who_writes_after_the_leads_stop_decides_whether_it_goes_on() {
+    let (c, agent) = team_core();
+    let id = asked_then_stopped_by_the_lead(&c, &agent, json!({}));
+    assert!(!is_told_to_go_on(&c, &id));
+
+    let id = asked_then_stopped_by_the_lead(&c, &agent, json!({}));
+    send_mail(&c, &id, "after", &plain_mail("01W1", "Go on"));
+    assert!(is_told_to_go_on(&c, &id));
+
+    let asks_again = json!({"endTurn": false, "steps": [request("q2")]});
+    for (reason, goes_on) in [("Use a copy", true), ("", false)] {
+        let id = asked_then_stopped_by_the_lead(&c, &agent, asks_again.clone());
+        wait_until("the next request", || requests(&c, &id) == ["g1-q2"]);
+        let from = peer("01LEADA", "Ship v1");
+        let refusal = json!({"requestId": "g1-q2", "refuse": reason, "from": from});
+        ok(&post(&c, &id, "team/answer", &refusal));
+        assert_eq!(is_told_to_go_on(&c, &id), goes_on, "{reason:?}");
+    }
+
+    let drops = json!({"unread": "defer", "endTurn": false,
+                       "steps": [dropped("p2"), turn_done()]});
+    let before = given(&c, "Before");
+    let id = asked_then_stopped_by_the_lead(&c, &agent, drops);
+    wait_until("the mail to be given again", || {
+        given(&c, "Before") == before + 2
+    });
+    assert!(!is_told_to_go_on(&c, &id));
+}
+
+#[test]
+fn one_the_lead_ends_is_not_waited_for() {
+    let (c, agent) = team_core();
+    let stays = json!({"close": {"exit": false}, "addPrompts": [{"read": "never"}]});
+    write_script(&c, asking_script(json!([]), stays));
+    let id = waiting_for_an_answer(&c, &agent);
+    ask_to_stop(&c);
+    let waiting = c.state().sessions.waiting();
+    assert_eq!(waiting.borrow().len(), 1);
+    assert_eq!(post(&c, &id, "team/end", &json!({})).status, 202);
+    assert!(waiting.borrow().is_empty());
 }

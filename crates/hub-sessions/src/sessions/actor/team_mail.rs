@@ -69,10 +69,10 @@ impl Actor {
     }
 
     pub(super) async fn mail_deferred(&mut self, carried: Carried) {
-        let why = if self.stopping {
-            KeptWhy::Stopped
-        } else {
-            self.sessions.why_ended(&self.agent_id)
+        let why = match self.sessions.why_ended(&self.agent_id) {
+            _ if self.stopping => KeptWhy::Stopped,
+            KeptWhy::Quota => KeptWhy::Quota,
+            _ => KeptWhy::Later,
         };
         let state = MailState::Kept { why };
         self.keep_notes(&carried.notes, why, true);

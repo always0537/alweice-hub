@@ -348,6 +348,23 @@ impl Sessions {
         kept
     }
 
+    pub(super) fn close_mail_left_with_agent(&self, session: &str, why: KeptWhy) {
+        let later = Some(MailState::Kept {
+            why: KeptWhy::Later,
+        });
+        let left: Vec<String> = {
+            let live = self.live();
+            let mails = live.mails.get(session).into_iter().flatten();
+            mails
+                .filter(|(_, followed)| followed.with_agent && followed.state == later)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in left {
+            self.follow_mail(session, &id, MailState::Kept { why }, true);
+        }
+    }
+
     pub(super) fn mail_with_agent(&self, session: &str) -> Vec<String> {
         let live = self.live();
         let mails = live.mails.get(session).into_iter().flatten();
