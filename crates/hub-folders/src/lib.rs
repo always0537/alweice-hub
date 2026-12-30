@@ -1,11 +1,5 @@
 //! What git says about each session's working folder: which repo, the main checkout or a
 //! worktree, the folder under its root, the branch (or the commit when detached).
-//!
-//! [`Folders`] follows the working folders of the sessions in the list (DESIGN-10 I7). A
-//! background task looks at each one every 2 seconds without running git (is it a folder, what
-//! its `HEAD` file holds, whether a `.git` appeared above it) and asks git again only when
-//! something changed. What it learns goes out as `session.patch {"folder": …}` to each session
-//! in that folder, and the part worth keeping across restarts goes in the `folders` table.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -279,11 +273,16 @@ enum Watch {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Follower {
+    Session(String),
+    Terminal(String),
+}
+
 /// A folder followed.
 struct Entry {
     cwd: PathBuf,
-    sessions: BTreeSet<String>,
-    /// What the sessions were last told (or the start value).
+    followers: BTreeSet<Follower>,
     view: FolderView,
     /// What the `folders` table holds for it.
     saved: Option<Known>,
@@ -298,12 +297,18 @@ struct Entry {
     checked: bool,
 }
 
+impl Entry {
+    fn has_session(&self) -> bool {
+        let mut followers = self.followers.iter();
+        followers.any(|follower| matches!(follower, Follower::Session(_)))
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// By `dir_key` of the folder.
     entries: HashMap<String, Entry>,
-    /// Session id → key of its folder.
-    ids: HashMap<String, String>,
+    keys: HashMap<Follower, String>,
     /// What the table held at the start, by key.
     loaded: HashMap<String, Known>,
     /// The `epoch` of the next entry made.
@@ -314,7 +319,8 @@ struct State {
 
 impl State {
     fn projects(&self) -> Vec<Listed> {
-        let mut entries: Vec<(&String, &Entry)> = self.entries.iter().collect();
+        let entries = self.entries.iter();
+        let mut entries: Vec<_> = entries.filter(|(_, entry)| entry.has_session()).collect();
         // The spelling of a repo's root comes from its main checkout when there is a session.
         entries.sort_by_key(|(key, entry)| (entry.view.kind != FolderKind::Main, *key));
         let mut found: Vec<Listed> = Vec::new();
@@ -345,13 +351,13 @@ enum Look {
 
 type Publish = Box<dyn Fn(&str, &FolderView) + Send + Sync>;
 
-/// The working folders of the sessions in the list (see the module docs).
 pub struct Folders {
     /// The `Arc` these folders live in, for work that outlives a call.
     me: Weak<Folders>,
     db: Db,
     git: Option<PathBuf>,
     publish: Publish,
+    on_terminals: OnceLock<Publish>,
     /// Told that [`Folders::projects`] has changed.
     on_projects: OnceLock<Box<dyn Fn() + Send + Sync>>,
     log: Mutex<Option<Log>>,
@@ -377,6 +383,7 @@ impl Folders {
             db,
             git,
             publish: Box::new(publish),
+            on_terminals: OnceLock::new(),
             on_projects: OnceLock::new(),
             log: Mutex::new(None),
             state: Mutex::default(),
@@ -390,6 +397,10 @@ impl Folders {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn on_terminals(&self, f: impl Fn(&str, &FolderView) + Send + Sync + 'static) {
+        let _ = self.on_terminals.set(Box::new(f));
     }
 
     /// The projects the sessions in the list belong to, by name. Runs no git: a folder nobody has
@@ -457,9 +468,6 @@ impl Folders {
         }
     }
 
-    /// Drops what the `folders` table holds of folders no session is followed in: rows left
-    /// when the core stopped before a row of the last session's folder went, or that delete
-    /// failed. Call it once every session in the list is followed. A failure is logged.
     pub async fn forget_unused(&self) {
         let unused: Vec<String> = {
             let mut state = self.lock();
@@ -519,20 +527,16 @@ impl Folders {
         });
     }
 
-    /// Follows the folder of a session put in the list (or found there at the start). A new
-    /// folder is looked at in the next round, which starts now; git is not run here. A session
-    /// joining a folder looked at already is sent its folder at once. Following the same
-    /// session in the same folder again changes nothing.
-    pub fn track(&self, session_id: &str, cwd: &Path) {
+    pub fn track(&self, follower: &Follower, cwd: &Path) {
         let key = hub_platform::dir_key(cwd);
         {
             let mut state = self.lock();
-            if state.ids.get(session_id) == Some(&key) {
+            if state.keys.get(follower) == Some(&key) {
                 return;
             }
-            if state.ids.contains_key(session_id) {
+            if state.keys.contains_key(follower) {
                 drop(state);
-                self.untrack(session_id);
+                self.untrack(follower);
                 state = self.lock();
             }
             let loaded = state.loaded.get(&key).cloned();
@@ -542,7 +546,7 @@ impl Folders {
             }
             let entry = state.entries.entry(key.clone()).or_insert_with(|| Entry {
                 cwd: cwd.to_path_buf(),
-                sessions: BTreeSet::new(),
+                followers: BTreeSet::new(),
                 view: loaded.clone().unwrap_or_else(Known::unknown).view(&key),
                 saved: loaded,
                 watch: Watch::New,
@@ -550,32 +554,31 @@ impl Folders {
                 epoch,
                 checked: false,
             });
-            entry.sessions.insert(session_id.to_string());
+            entry.followers.insert(follower.clone());
             // A folder looked at already may have changed after the session's view was made,
             // and its next `session.patch` only comes with its next change: tell it now. Under
             // the lock, so a newer view taken in later is told after this one.
             if entry.checked {
-                (self.publish)(session_id, &entry.view);
+                self.publish_to(follower, &entry.view);
             }
-            state.ids.insert(session_id.to_string(), key);
+            state.keys.insert(follower.clone(), key);
             self.list_projects(&mut state);
         }
         self.wake.notify_one();
     }
 
-    /// Stops following a session taken off the list. When its folder has no other session,
-    /// the folder is no longer looked at and its row in the `folders` table goes.
-    pub fn untrack(&self, session_id: &str) {
+    pub fn untrack(&self, follower: &Follower) {
         let key = {
             let mut state = self.lock();
-            let Some(key) = state.ids.remove(session_id) else {
+            let Some(key) = state.keys.remove(follower) else {
                 return;
             };
             let Some(entry) = state.entries.get_mut(&key) else {
                 return;
             };
-            entry.sessions.remove(session_id);
-            if !entry.sessions.is_empty() {
+            entry.followers.remove(follower);
+            if !entry.followers.is_empty() {
+                self.list_projects(&mut state);
                 return;
             }
             state.entries.remove(&key);
@@ -840,11 +843,20 @@ impl Folders {
         entry.busy = false;
     }
 
-    /// Sends the entry's view to each of its sessions. Called under the state lock, so what one
-    /// folder sends goes out in the order it was decided.
     fn tell(&self, entry: &Entry) {
-        for id in &entry.sessions {
-            (self.publish)(id, &entry.view);
+        for follower in &entry.followers {
+            self.publish_to(follower, &entry.view);
+        }
+    }
+
+    fn publish_to(&self, follower: &Follower, view: &FolderView) {
+        match follower {
+            Follower::Session(id) => (self.publish)(id, view),
+            Follower::Terminal(id) => {
+                if let Some(publish) = self.on_terminals.get() {
+                    publish(id, view);
+                }
+            }
         }
     }
 }

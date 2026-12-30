@@ -25,6 +25,7 @@ pub use hub_base::tool::{
 };
 
 use hub_base::auth::{same_secret, sha256_hex};
+use hub_base::caller::new_key;
 use hub_base::log::Log;
 use hub_base::tool::Asker;
 
@@ -296,14 +297,6 @@ impl fmt::Debug for LaunchTicket {
             .field("session", &self.session)
             .finish_non_exhaustive()
     }
-}
-
-/// 32 random bytes as 64 lowercase hexadecimal characters.
-pub(crate) fn new_key() -> String {
-    rand::random::<[u8; 32]>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn write_guide(file: &Path, text: &str) -> io::Result<()> {

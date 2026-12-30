@@ -1301,7 +1301,6 @@ dependencies = [
  "hub-folders",
  "hub-platform",
  "lol_html",
- "rand 0.10.4",
  "rusqlite",
  "serde",
  "serde_json",

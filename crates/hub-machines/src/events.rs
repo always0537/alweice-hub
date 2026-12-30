@@ -56,8 +56,8 @@ use axum::routing::get;
 use axum::{Extension, Router};
 use hub_base::auth::Auth;
 use hub_base::bus::Subscription;
-use hub_base::clock::Clock;
 use hub_base::error::ApiError;
+use hub_base::sign_in_watch::SignInWatch;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
@@ -73,14 +73,7 @@ mod tests;
 pub const EVENTS_PATH: &str = "/api/events";
 
 pub use hub_base::hooks::PING_EVERY;
-
-/// The close code when the sign-in of the socket is no longer valid; the web app then goes to
-/// the sign-in page.
-pub const SIGNED_OUT: u16 = 4401;
-
-/// The close code when the device of the socket's sign-in is locked; the web app then shows the
-/// lock screen.
-pub const LOCKED: u16 = 4423;
+pub use hub_base::sign_in_watch::{LOCKED, SIGNED_OUT};
 
 /// How long the browser the last relay held is kept after its socket ends (DESIGN-34 I2), for a
 /// relay that reconnects.
@@ -308,24 +301,24 @@ async fn stream(
     let every = state.base_hooks.events_ping();
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut lock_changes = state.auth.locks.subscribe();
-    // Checked once at the start too: a lock between the gate and this subscription would
-    // otherwise wait for the next ping.
-    lock_changes.mark_changed();
-    let lock_after = state.auth.lock_after_secs();
-    // Off after a check that could not read the database, until the next ping: the time may
-    // have passed already, and waiting for it would not wait.
-    let mut watch_due = true;
+    let mut sign_in = SignInWatch::new(
+        &state.auth,
+        state.clock.clone(),
+        sign_in,
+        state.closing.clone(),
+        every,
+    );
     let pong_timeout = state.hooks.relay_pong_timeout();
     let mut last_pong = Instant::now();
     loop {
-        let due = sign_in
-            .as_deref()
-            .and_then(|id_hash| state.auth.locks.deadline(id_hash, lock_after));
-        // `None`: a lock change, or the device's time to lock, woke it.
-        let message: Option<Message> = tokio::select! {
-            () = server_stops(&mut closing) => {
-                close(&mut socket, close_code::AWAY).await;
+        let message = tokio::select! {
+            code = sign_in.ended() => {
+                match code {
+                    SIGNED_OUT => state.log.info(SIGNED_OUT_LOG),
+                    LOCKED => state.log.info(LOCKED_LOG),
+                    _ => {}
+                }
+                close(&mut socket, code).await;
                 return;
             }
             event = subscription.next() => {
@@ -336,14 +329,14 @@ async fn stream(
                     return;
                 };
                 match event {
-                    Ok(text) => Some(Message::Text(text.into())),
+                    Ok(text) => Message::Text(text.into()),
                     Err(e) => {
                         state.log.error(&format!("Cannot send an event: {e}"));
                         return;
                     }
                 }
             }
-            text = said(&mut relay) => Some(Message::Text(text.into())),
+            text = said(&mut relay) => Message::Text(text.into()),
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(Message::Pong(_))) => {
@@ -365,33 +358,7 @@ async fn stream(
                 close(&mut socket, close_code::AWAY).await;
                 return;
             }
-            // Only a browser's socket watches the locks.
-            _ = lock_changes.changed(), if sign_in.is_some() => None,
-            () = lock_due(&*state.clock, due), if sign_in.is_some() && watch_due => None,
-            _ = ping.tick() => {
-                watch_due = true;
-                // A database that could not be read: the next ping checks again.
-                if let Some(id_hash) = &sign_in
-                    && let Ok(Some(code)) = check_sign_in(&state, id_hash, lock_after).await
-                {
-                    close(&mut socket, code).await;
-                    return;
-                }
-                Some(Message::Ping(Default::default()))
-            }
-        };
-        let Some(message) = message else {
-            if let Some(id_hash) = &sign_in {
-                match check_sign_in(&state, id_hash, lock_after).await {
-                    Ok(Some(code)) => {
-                        close(&mut socket, code).await;
-                        return;
-                    }
-                    Ok(None) => {}
-                    Err(()) => watch_due = false,
-                }
-            }
-            continue;
+            _ = ping.tick() => Message::Ping(Default::default()),
         };
         // A client that reads nothing must not keep its socket open once the server stops, nor
         // a relay that answers no ping: a peer gone without a word stops reading too.
@@ -423,45 +390,6 @@ async fn said(relay: &mut Option<RelayGuard>) -> String {
         Some(relay) => relay.said().await,
         None => std::future::pending().await,
     }
-}
-
-/// Completes when the device is due to lock (`deadline`, unix seconds on `clock`); never for
-/// `None`.
-async fn lock_due(clock: &dyn Clock, deadline: Option<i64>) {
-    match deadline {
-        Some(at) => {
-            let secs = u64::try_from(at - clock.now()).unwrap_or(0);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
-        }
-        None => std::future::pending().await,
-    }
-}
-
-/// The close code for a browser's socket whose sign-in is gone ([`SIGNED_OUT`]) or whose device
-/// is locked ([`LOCKED`]), in that order, with its log line written; `None` to keep it open.
-/// `Err` when the database could not be read (logged; not a reason to drop the client).
-async fn check_sign_in(
-    state: &MachinesState,
-    id_hash: &str,
-    lock_after: i64,
-) -> Result<Option<u16>, ()> {
-    match state.auth.sign_in_alive(id_hash).await {
-        Ok(true) => {}
-        Ok(false) => {
-            state.log.info(SIGNED_OUT_LOG);
-            return Ok(Some(SIGNED_OUT));
-        }
-        Err(e) => {
-            state.log.error(&format!("Cannot check a sign-in: {e}"));
-            return Err(());
-        }
-    }
-    let now = state.clock.now();
-    if state.auth.locks.is_locked(id_hash, now, lock_after) {
-        state.log.info(LOCKED_LOG);
-        return Ok(Some(LOCKED));
-    }
-    Ok(None)
 }
 
 /// Completes once the server stops (or is gone).

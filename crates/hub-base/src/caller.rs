@@ -8,7 +8,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderValue;
 use axum::http::request::Parts;
 
-use crate::auth::{Auth, sha256_hex};
+use crate::auth::{Auth, same_secret, sha256_hex};
 
 /// A launch on its way: `<session id>:<launch>` in the answer that gives it, `<launch>` alone in
 /// the requests that show it.
@@ -84,4 +84,69 @@ pub fn launch_header(id: &str, launch: Option<Launch>) -> Option<[(&'static str,
     launch
         .and_then(|l| HeaderValue::from_str(&format!("{id}:{}", l.as_str())).ok())
         .map(|value| [(LAUNCH_HEADER, value)])
+}
+
+pub const OWN: &str = "self";
+
+#[derive(Debug, Clone)]
+pub enum Owner {
+    Here,
+    Elsewhere {
+        launch: Launch,
+        tools: Option<String>,
+    },
+}
+
+pub fn new_owner(caller: &Caller) -> Owner {
+    match caller {
+        Caller::Here => Owner::Here,
+        Caller::Elsewhere { tools, .. } => Owner::Elsewhere {
+            launch: Launch::from_header(&new_key()),
+            tools: tools.clone(),
+        },
+    }
+}
+
+impl Owner {
+    pub fn is(&self, caller: &Caller) -> bool {
+        match (self, caller) {
+            (Owner::Here, Caller::Here) => true,
+            (
+                Owner::Elsewhere { launch, .. },
+                Caller::Elsewhere {
+                    launch: Some(shown),
+                    ..
+                },
+            ) => same_secret(launch.as_str(), shown.as_str()),
+            _ => false,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Owner::Here => OWN.to_string(),
+            Owner::Elsewhere { launch, .. } => launch.label(),
+        }
+    }
+
+    pub fn launch(&self) -> Option<Launch> {
+        match self {
+            Owner::Here => None,
+            Owner::Elsewhere { launch, .. } => Some(launch.clone()),
+        }
+    }
+
+    pub fn tools(&self) -> Option<&str> {
+        match self {
+            Owner::Here => None,
+            Owner::Elsewhere { tools, .. } => tools.as_deref(),
+        }
+    }
+}
+
+pub fn new_key() -> String {
+    rand::random::<[u8; 32]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

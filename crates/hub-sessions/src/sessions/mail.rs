@@ -1,9 +1,9 @@
 //! Handing a session's agent a mail from another session (PRD-57 I5).
 
 use hub_agent_base::session::Mail;
+use hub_base::caller::OWN;
 
 use super::live::WhilePaused;
-use super::owner::OWN;
 use super::{Caller, Launch, SessionError, Sessions, db};
 
 /// What became of a mail, and the launch the caller got when an ended session was started for it,

@@ -15,12 +15,13 @@ use hub_agent_base::session::{
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, title_without_attachments, with_pictures,
 };
+use hub_base::caller::{Owner, new_owner};
 use hub_base::tool::Asker;
+use hub_folders::Follower;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
-use super::owner::{Owner, new_owner};
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
@@ -570,7 +571,8 @@ impl Sessions {
         );
         let commands = self.run_actor(guard, &agent.id, started, launch, "session.added", &view);
         // After `session.added`: its folder's first `session.patch` must not come before it.
-        self.folders.track(&view.id, &folder);
+        let follower = Follower::Session(view.id.clone());
+        self.folders.track(&follower, &folder);
         if text.trim().is_empty() {
             return Ok(view);
         }
@@ -930,7 +932,7 @@ impl Sessions {
 
     /// What follows once a session's row is deleted.
     fn gone(&self, id: &str) {
-        self.folders.untrack(id);
+        self.folders.untrack(&Follower::Session(id.to_string()));
         self.forget(id);
     }
 
@@ -1121,7 +1123,8 @@ impl Sessions {
                 started.live.kill();
                 return Err(e);
             }
-            self.folders.track(&row.id, Path::new(&row.cwd));
+            let follower = Follower::Session(row.id.clone());
+            self.folders.track(&follower, Path::new(&row.cwd));
             let view = row.view(
                 SessionState::Running,
                 false,

@@ -3,10 +3,10 @@
 //! it is and what it replaced (ADR-25-4), not read back from the bus. Not stored: a restart of
 //! the core gives none of the old ones again.
 
+use hub_base::caller::OWN;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::Sessions;
-use super::owner::OWN;
 
 /// What a notice tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

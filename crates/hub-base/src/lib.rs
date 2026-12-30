@@ -16,6 +16,7 @@ pub mod lock;
 pub mod log;
 mod part;
 pub mod paths;
+pub mod sign_in_watch;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

@@ -573,6 +573,7 @@ pub async fn serve(
         plugins: plugins.state,
     });
     agent_parts.connect(&state);
+    sessions.folders().forget_unused().await;
     #[cfg(feature = "test-hooks")]
     let transfers = state.transfers.downgrade();
     let parts = files
