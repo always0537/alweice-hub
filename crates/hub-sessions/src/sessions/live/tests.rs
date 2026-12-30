@@ -891,7 +891,8 @@ async fn turn_end_closes_leftover_requests() {
     assert!(view.items.contains(&Item::Request {
         kind: hub_agent_base::session::RequestKind::Permission,
         title: "Run cargo test".into(),
-        label: None
+        label: None,
+        by: None,
     }));
     // Only the Hub's own state changed: nothing was written to the agent.
     let calls = fx.driver.calls();
@@ -5670,6 +5671,7 @@ pub(crate) async fn closed(sub: &mut Subscription, request_id: &str) -> Value {
     })
     .await;
     let data = &events.last().unwrap()["data"];
+    assert!(data.get("by").is_none(), "{data}");
     json!([data["outcome"], data["label"]])
 }
 
@@ -5708,8 +5710,8 @@ async fn the_hub_asks_in_the_session() {
         "title": "Jira: Add comment",
         "body": "```json\n{\n  \"key\": \"A-1\"\n}\n```",
         "options": [
-            {"id": "allow", "label": "Allow once"},
-            {"id": "allow_session", "label": "Allow for this conversation"},
+            {"id": "allow", "label": "Allow once", "role": "once"},
+            {"id": "allow_session", "label": "Allow for this conversation", "role": "always"},
             {"id": "deny", "label": "Deny"},
         ],
     });
@@ -5751,6 +5753,7 @@ async fn each_answer() {
             kind: hub_agent_base::session::RequestKind::Permission,
             title: "Jira: Edit".into(),
             label: Some(label.into()),
+            by: None,
         };
         assert_eq!(items.last(), Some(&item));
     }

@@ -69,12 +69,27 @@ pub enum RequestKind {
     Plan,
 }
 
+/// How long what an option allows holds. JSON: `"once"`, `"always"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionRole {
+    /// Only what is asked now.
+    Once,
+    /// The like of it later too, if only in this session.
+    Always,
+}
+
 /// One answer a request offers. Every option stands for an answer the agent or its protocol
 /// gives; the label is the adapter's text for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestOption {
     pub id: String,
     pub label: String,
+    /// `None` for one that allows nothing, an option of a question, and one the adapter does not
+    /// know: a lead may only pick [`OptionRole::Once`], so a guess would let it allow too much.
+    /// Left out of the JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<OptionRole>,
 }
 
 /// One question of a [`RequestKind::Question`] request.

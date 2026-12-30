@@ -332,6 +332,7 @@ fn option(id: &str, label: &str) -> RequestOption {
     RequestOption {
         id: id.into(),
         label: label.into(),
+        role: None,
     }
 }
 
@@ -431,6 +432,7 @@ fn live_events_serialize_as_designed() {
                 request_id: "q1".into(),
                 outcome: RequestOutcome::Answered,
                 label: Some("Allow once".into()),
+                by: None,
             },
             json!({"type": "request_closed", "data": {
                 "requestId": "q1", "outcome": "answered", "label": "Allow once"
@@ -441,6 +443,7 @@ fn live_events_serialize_as_designed() {
                 request_id: "q1".into(),
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             },
             json!({"type": "request_closed", "data": {
                 "requestId": "q1", "outcome": "cancelled", "label": null
@@ -588,6 +591,7 @@ fn live_items_serialize_as_designed() {
                 kind: RequestKind::Permission,
                 title: "Run cargo test".into(),
                 label: None,
+                by: None,
             },
             json!({"type": "request", "kind": "permission", "title": "Run cargo test", "label": null}),
         ),
@@ -596,6 +600,7 @@ fn live_items_serialize_as_designed() {
                 kind: RequestKind::Question,
                 title: "Pick".into(),
                 label: Some("a.rs".into()),
+                by: None,
             },
             json!({"type": "request", "kind": "question", "title": "Pick", "label": "a.rs"}),
         ),
@@ -627,6 +632,7 @@ fn live_items_serialize_as_designed() {
         kind: RequestKind::Plan,
         title: "t".into(),
         label: None,
+        by: None,
     });
     assert!(cancelled.as_object().unwrap().contains_key("label"));
     assert!(
@@ -885,6 +891,7 @@ fn closed(id: &str, outcome: RequestOutcome, label: Option<&str>) -> SessionEven
         request_id: id.into(),
         outcome,
         label: label.map(str::to_string),
+        by: None,
     }
 }
 
@@ -898,6 +905,7 @@ fn folder_turns_closed_requests_into_items() {
         kind: RequestKind::Permission,
         title: "Run x".into(),
         label: Some("Allow once".into()),
+        by: None,
     };
     assert_eq!(folder.items(), std::slice::from_ref(&answered));
 
@@ -907,6 +915,7 @@ fn folder_turns_closed_requests_into_items() {
         kind: RequestKind::Question,
         title: "Pick".into(),
         label: None,
+        by: None,
     };
     assert_eq!(folder.items(), [answered.clone(), cancelled.clone()]);
 
@@ -2456,4 +2465,56 @@ fn variables_win_over_inherited_ones() {
     variables.give_to(&mut cmd);
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
     assert_eq!(envs, [("PATH".as_ref(), Some("fake".as_ref()))]);
+}
+
+#[test]
+fn an_option_has_a_role_only_when_it_is_known() {
+    for (role, want) in [
+        (
+            Some(OptionRole::Once),
+            json!({"id": "a", "label": "A", "role": "once"}),
+        ),
+        (
+            Some(OptionRole::Always),
+            json!({"id": "a", "label": "A", "role": "always"}),
+        ),
+        (None, json!({"id": "a", "label": "A"})),
+    ] {
+        let option = RequestOption {
+            role,
+            ..option("a", "A")
+        };
+        assert_eq!(to_json(&option), want);
+        assert_eq!(
+            serde_json::from_value::<RequestOption>(want).unwrap(),
+            option
+        );
+    }
+}
+
+#[test]
+fn a_closed_request_says_when_the_lead_answered() {
+    for by in [Some(AnsweredBy::Lead), None] {
+        let event = SessionEvent::RequestClosed {
+            request_id: "q1".into(),
+            outcome: RequestOutcome::Answered,
+            label: Some("Allow once".into()),
+            by,
+        };
+        let mut data = json!({"requestId": "q1", "outcome": "answered", "label": "Allow once"});
+        let mut item = json!({"type": "request", "kind": "permission", "title": "Run x",
+            "label": "Allow once"});
+        if by.is_some() {
+            data["by"] = json!("lead");
+            item["by"] = json!("lead");
+        }
+        let want = json!({"type": "request_closed", "data": data});
+        assert_eq!(to_json(&event), want);
+        assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
+
+        let items = fold(&[request_event("q1", RequestKind::Permission, "Run x"), event]);
+        assert_eq!(serde_json::to_value(&items).unwrap(), json!([item]));
+        let read: Vec<Item> = serde_json::from_value(json!([item])).unwrap();
+        assert_eq!(read, items);
+    }
 }

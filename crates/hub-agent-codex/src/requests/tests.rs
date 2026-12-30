@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use hub_agent_base::session::{Answer, Question, Request, RequestKind, RequestOption};
+use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
 use super::{on_interrupt, to_request, to_result};
@@ -20,12 +20,15 @@ fn fixture(name: &str) -> (String, Value) {
     )
 }
 
-fn options(pairs: &[(&str, &str)]) -> Vec<RequestOption> {
-    pairs
-        .iter()
-        .map(|(id, label)| RequestOption {
+const ONCE: Option<OptionRole> = Some(OptionRole::Once);
+const ALWAYS: Option<OptionRole> = Some(OptionRole::Always);
+
+fn options(all: &[(&str, &str, Option<OptionRole>)]) -> Vec<RequestOption> {
+    all.iter()
+        .map(|(id, label, role)| RequestOption {
             id: id.to_string(),
             label: label.to_string(),
+            role: *role,
         })
         .collect()
 }
@@ -68,17 +71,21 @@ fn patch_legacy_params() -> Value {
 
 fn command_options() -> Vec<RequestOption> {
     options(&[
-        ("accept", "Allow once"),
-        ("acceptWithExecpolicyAmendment", "Always allow mkdir newdir"),
-        ("cancel", "Deny and stop"),
+        ("accept", "Allow once", ONCE),
+        (
+            "acceptWithExecpolicyAmendment",
+            "Always allow mkdir newdir",
+            ALWAYS,
+        ),
+        ("cancel", "Deny and stop", None),
     ])
 }
 
 fn legacy_options() -> Vec<RequestOption> {
     options(&[
-        ("approved", "Allow once"),
-        ("approved_for_session", "Allow for this session"),
-        ("abort", "Deny and stop"),
+        ("approved", "Allow once", ONCE),
+        ("approved_for_session", "Allow for this session", ALWAYS),
+        ("abort", "Deny and stop", None),
     ])
 }
 
@@ -116,10 +123,10 @@ fn command_approval_full_set() {
     assert_eq!(
         request(&method, &params).options,
         options(&[
-            ("accept", "Allow once"),
-            ("acceptForSession", "Allow for this session"),
-            ("decline", "Deny"),
-            ("cancel", "Deny and stop"),
+            ("accept", "Allow once", ONCE),
+            ("acceptForSession", "Allow for this session", ALWAYS),
+            ("decline", "Deny", None),
+            ("cancel", "Deny and stop", None),
         ])
     );
 }
@@ -148,8 +155,12 @@ fn command_approval_keeps_unknown_decisions_and_skips_broken_ones() {
     assert_eq!(
         request(&method, &params).options,
         options(&[
-            ("applyNetworkPolicyAmendment", "applyNetworkPolicyAmendment"),
-            ("cancel", "Deny and stop"),
+            (
+                "applyNetworkPolicyAmendment",
+                "applyNetworkPolicyAmendment",
+                None
+            ),
+            ("cancel", "Deny and stop", None),
         ])
     );
 }
@@ -184,10 +195,10 @@ fn file_change_approval() {
             title: "Edit note.txt".to_string(),
             body: None,
             options: options(&[
-                ("accept", "Allow once"),
-                ("acceptForSession", "Allow for this session"),
-                ("decline", "Deny"),
-                ("cancel", "Deny and stop"),
+                ("accept", "Allow once", ONCE),
+                ("acceptForSession", "Allow for this session", ALWAYS),
+                ("decline", "Deny", None),
+                ("cancel", "Deny and stop", None),
             ]),
             questions: Vec::new(),
         }
@@ -211,7 +222,10 @@ fn file_change_with_decisions_offers_them() {
     let got = request(&method, &params);
     assert_eq!(
         got.options,
-        options(&[("accept", "Allow once"), ("cancel", "Deny and stop")])
+        options(&[
+            ("accept", "Allow once", ONCE),
+            ("cancel", "Deny and stop", None)
+        ])
     );
     assert_eq!(got.body.as_deref(), Some("why"));
 }
@@ -227,9 +241,9 @@ fn mcp_elicitation() {
             title: "Allow the hub MCP server to run tool \"hub_echo\"?".to_string(),
             body: None,
             options: options(&[
-                ("accept", "Allow"),
-                ("decline", "Deny"),
-                ("cancel", "Cancel")
+                ("accept", "Allow", ONCE),
+                ("decline", "Deny", None),
+                ("cancel", "Cancel", None)
             ]),
             questions: Vec::new(),
         }
@@ -243,7 +257,7 @@ fn mcp_elicitation_with_fields() {
     params["requestedSchema"]["properties"] = json!({"name": {"type": "string"}});
     assert_eq!(
         request(&method, &params).options,
-        options(&[("decline", "Deny"), ("cancel", "Cancel")])
+        options(&[("decline", "Deny", None), ("cancel", "Cancel", None)])
     );
 }
 
@@ -270,7 +284,7 @@ fn url_elicitation_params() -> Value {
 fn mcp_elicitation_in_url_mode() {
     assert_eq!(
         request("mcpServer/elicitation/request", &url_elicitation_params()).options,
-        options(&[("decline", "Deny"), ("cancel", "Cancel")])
+        options(&[("decline", "Deny", None), ("cancel", "Cancel", None)])
     );
 }
 
@@ -289,8 +303,8 @@ fn user_input_question() {
                 id: "language".to_string(),
                 text: "Which language should the hello-world script use?".to_string(),
                 options: options(&[
-                    ("Python (Recommended)", "Python (Recommended)"),
-                    ("PowerShell", "PowerShell"),
+                    ("Python (Recommended)", "Python (Recommended)", None),
+                    ("PowerShell", "PowerShell", None),
                 ]),
                 multi: false,
                 own: true,
@@ -340,7 +354,7 @@ fn legacy_and_permission_approvals() {
             kind: RequestKind::Permission,
             title: "need net".to_string(),
             body: None,
-            options: options(&[("grant", "Allow"), ("deny", "Deny")]),
+            options: options(&[("grant", "Allow", ONCE), ("deny", "Deny", None)]),
             questions: Vec::new(),
         }
     );

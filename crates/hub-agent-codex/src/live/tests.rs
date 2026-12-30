@@ -1632,6 +1632,7 @@ fn closed(request_id: &str, outcome: RequestOutcome, label: Option<&str>) -> Ses
         request_id: request_id.to_string(),
         outcome,
         label: label.map(str::to_string),
+        by: None,
     }
 }
 

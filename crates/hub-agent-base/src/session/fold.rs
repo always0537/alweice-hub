@@ -22,7 +22,8 @@ use super::{
 ///   gives the item's picture its `id` (only when the item has a picture, from its call: a result
 ///   never makes one);
 /// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
-///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
+///   label (`None` when cancelled) and who gave it. A `request_closed` for a request never seen
+///   adds nothing;
 /// - `compact_started` adds a compaction item with its trigger, `pending`;
 /// - `compact_ended` marks the last `pending` compaction item: succeeded (no state) when `ok`,
 ///   else `failed`. With none `pending`, nothing changes;
@@ -168,13 +169,17 @@ impl Folder {
                 );
             }
             SessionEvent::RequestClosed {
-                request_id, label, ..
+                request_id,
+                label,
+                by,
+                ..
             } => {
                 if let Some((kind, title)) = self.open_requests.remove(request_id) {
                     self.items.push(Item::Request {
                         kind,
                         title,
                         label: label.clone(),
+                        by: *by,
                     });
                 }
             }

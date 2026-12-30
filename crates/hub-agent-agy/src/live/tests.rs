@@ -11,9 +11,9 @@ use hub_agent_base::adapters::testing::{
 use hub_agent_base::plugins::{MARKER_FILE, Marker};
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
-    LiveSession, PictureCall, PictureShown, PluginSwitches, Prompt, Request, RequestKind,
-    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
-    Trigger, TurnEnd, Variables,
+    LiveSession, OptionRole, PictureCall, PictureShown, PluginSwitches, Prompt, Request,
+    RequestKind, RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff,
+    ToolKind, Trigger, TurnEnd, Variables,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -945,10 +945,11 @@ fn permission_request(fake: &Fake, id: Value) -> String {
     request.to_string()
 }
 
-fn option(id: &str, label: &str) -> RequestOption {
+fn option(id: &str, label: &str, role: Option<OptionRole>) -> RequestOption {
     RequestOption {
         id: id.to_string(),
         label: label.to_string(),
+        role,
     }
 }
 
@@ -960,9 +961,9 @@ fn fixture_request(request_id: &str) -> SessionEvent {
         title: "echo hi".to_string(),
         body: None,
         options: vec![
-            option("allow-once", "Allow"),
-            option("allow-always", "Always allow"),
-            option("reject-once", "Reject"),
+            option("allow-once", "Allow", Some(OptionRole::Once)),
+            option("allow-always", "Always allow", Some(OptionRole::Always)),
+            option("reject-once", "Reject", None),
         ],
         questions: vec![],
     })
@@ -982,7 +983,11 @@ async fn live_permission_requests() {
         "jsonrpc": "2.0",
         "id": 9,
         "method": "session/request_permission",
-        "params": {"sessionId": ID, "toolCall": {"toolCallId": "c"}, "options": [{"optionId": "ok"}]},
+        "params": {"sessionId": ID, "toolCall": {"toolCallId": "c"}, "options": [
+            {"optionId": "ok"},
+            {"optionId": "no", "kind": "reject_always"},
+            {"optionId": "new", "kind": "allow_forever"},
+        ]},
     })
     .to_string();
     let asks = vec![
@@ -1004,7 +1009,11 @@ async fn live_permission_requests() {
             kind: RequestKind::Permission,
             title: String::new(),
             body: None,
-            options: vec![option("ok", "ok")],
+            options: vec![
+                option("ok", "ok", None),
+                option("no", "no", None),
+                option("new", "new", None)
+            ],
             questions: vec![],
         }))
     );
@@ -1034,6 +1043,7 @@ async fn live_answers_permission_requests() {
             request_id: "q1".to_string(),
             outcome: RequestOutcome::Answered,
             label: Some("Allow".to_string()),
+            by: None,
         })
     );
 
@@ -1095,6 +1105,7 @@ async fn live_refuses_with_the_option_that_rejects() {
                 request_id: "q1".to_string(),
                 outcome: RequestOutcome::Answered,
                 label: Some("Replied".to_string()),
+                by: None,
             })
         );
         assert!(matches!(
@@ -1164,6 +1175,7 @@ async fn live_interrupt_cancels_requests() {
                 request_id: "q1".to_string(),
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             },
             text("m1", "1\n2"),
             usage(15631, 1048576),

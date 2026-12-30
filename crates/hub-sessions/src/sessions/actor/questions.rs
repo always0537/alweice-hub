@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hub_agent_base::session::{
-    Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, TurnEnd,
+    OptionRole, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, TurnEnd,
 };
 use hub_base::tool::Approved;
 use serde_json::Value;
@@ -341,9 +341,10 @@ impl Actor {
             return;
         }
         self.questions += 1;
-        let option = |id: &str, label: &str| RequestOption {
+        let option = |id: &str, label: &str, role| RequestOption {
             id: id.to_string(),
             label: label.to_string(),
+            role,
         };
         let request = Request {
             request_id: format!("hub-{}", self.questions),
@@ -351,9 +352,13 @@ impl Actor {
             title,
             body: Some(shown_args(&args)),
             options: vec![
-                option(ALLOW, "Allow once"),
-                option(ALLOW_SESSION, "Allow for this conversation"),
-                option(DENY, "Deny"),
+                option(ALLOW, "Allow once", Some(OptionRole::Once)),
+                option(
+                    ALLOW_SESSION,
+                    "Allow for this conversation",
+                    Some(OptionRole::Always),
+                ),
+                option(DENY, "Deny", None),
             ],
             questions: Vec::new(),
         };

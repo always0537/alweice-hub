@@ -373,6 +373,7 @@ impl ScriptLive {
                 request_id: request_id.to_string(),
                 outcome: RequestOutcome::Answered,
                 label: Some(label),
+                by: None,
             }));
     }
 
@@ -673,6 +674,7 @@ impl LiveSession for ScriptLive {
                                 request_id,
                                 outcome,
                                 label,
+                                by: None,
                             });
                         }
                     }
@@ -890,6 +892,7 @@ impl LiveSession for ScriptLive {
                         request_id: request.request_id.clone(),
                         outcome: RequestOutcome::Cancelled,
                         label: None,
+                        by: None,
                     }));
             }
             for unread in &mut self.unread {

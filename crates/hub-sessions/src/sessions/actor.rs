@@ -1337,6 +1337,7 @@ impl Actor {
             request_id: request_id.to_string(),
             outcome,
             label,
+            by: None,
         };
         self.closed.insert(request_id.to_string());
         self.folder.push_event(&event);

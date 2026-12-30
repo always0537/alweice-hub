@@ -35,8 +35,8 @@ pub use prompt::{
     title_without_attachments, with_pictures,
 };
 pub use request::{
-    Answer, AnsweredBy, BadAnswer, Choice, Question, REPLIED, Request, RequestKind, RequestOption,
-    RequestOutcome, TurnEnd,
+    Answer, AnsweredBy, BadAnswer, Choice, OptionRole, Question, REPLIED, Request, RequestKind,
+    RequestOption, RequestOutcome, TurnEnd,
 };
 pub use tool::{
     Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, PictureCall,
@@ -154,11 +154,14 @@ pub enum SessionEvent {
     /// The agent waits for an answer.
     Request(Request),
     /// A request ended: answered (with the label of the answer), or cancelled (`label` is
-    /// `null`).
+    /// `null`). `by` is `"lead"` when the lead of the session's team answered; left out of the JSON
+    /// when it was the user or is not known.
     RequestClosed {
         request_id: String,
         outcome: RequestOutcome,
         label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<AnsweredBy>,
     },
     /// The agent finished with a prompt.
     TurnEnded(TurnEnd),
@@ -445,11 +448,13 @@ pub enum Item {
         truncated: bool,
     },
     /// A request that ended. `label` is the answer's label; `null` (written, not left out) when
-    /// it was cancelled.
+    /// it was cancelled. `by` as in [`SessionEvent::RequestClosed`].
     Request {
         kind: RequestKind,
         title: String,
         label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<AnsweredBy>,
     },
     /// Something that happened to the conversation, such as `Interrupted.`:
     /// `{"type":"notice","text":"Interrupted."}`.

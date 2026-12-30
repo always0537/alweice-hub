@@ -176,6 +176,7 @@ fn request() -> Box<Request> {
     let option = |id: &str, label: &str| RequestOption {
         id: id.into(),
         label: label.into(),
+        role: None,
     };
     Box::new(Request {
         request_id: "q1".into(),
