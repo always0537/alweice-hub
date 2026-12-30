@@ -6,6 +6,7 @@ import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import Icon from '../ui/Icon.vue'
 import DiffView from './DiffView.vue'
+import { diffRows } from './tools'
 import type { ChangedFile } from './turns'
 
 const props = defineProps<{
@@ -122,7 +123,7 @@ function toggle(path: string) {
             data-test="changed-file-body"
           >
             <template v-for="i in f.diffs" :key="i">
-              <DiffView v-if="diffAt(i)" :diff="diffAt(i)!" />
+              <DiffView v-if="diffAt(i)" :rows="diffRows(diffAt(i)!)" />
             </template>
           </div>
         </li>

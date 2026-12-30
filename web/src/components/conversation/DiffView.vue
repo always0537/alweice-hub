@@ -1,19 +1,20 @@
 <script setup lang="ts">
 // Whitespace inside the <pre> shows: only the line break before each row's </span> may be there.
-import { computed } from 'vue'
-import type { ToolDiff } from '../../api'
-import { codePre, diffRows, stripAnsi } from './tools'
+import { codePre, type DiffRow, stripAnsi } from './tools'
 
-const props = defineProps<{ diff: ToolDiff }>()
+const { frame = codePre } = defineProps<{ rows: DiffRow[]; frame?: string }>()
 
-const rows = computed(() => diffRows(props.diff))
-
-const rowTone = { add: 'bg-add text-add-ink', del: 'bg-del text-del-ink', ctx: 'text-fg-2' }
-const sign = { add: '+', del: '−', ctx: ' ' }
+const rowTone = {
+  add: 'bg-add text-add-ink',
+  del: 'bg-del text-del-ink',
+  ctx: 'text-fg-2',
+  gap: 'text-faint',
+}
+const sign = { add: '+', del: '−', ctx: ' ', gap: ' ' }
 </script>
 
 <template>
-  <pre :class="[codePre, 'py-2']"><span
+  <pre :class="[frame, 'py-2']"><span
       v-for="(r, i) in rows"
       :key="i"
       class="block px-3"

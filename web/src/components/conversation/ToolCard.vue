@@ -164,7 +164,7 @@ const buttons = useOpenButtons(
         <CopyBtn v-if="diff" :text="diff.newText" :label="texts.copyEditedCode" />
         <CopyBtn v-else-if="'text' in body" :text="body.text" :label="texts.copyToolOutput" />
       </div>
-      <DiffView v-if="diff && 'diff' in body" :diff="diff" />
+      <DiffView v-if="diff && 'diff' in body" :rows="rows" />
       <pre v-else-if="'text' in body" :class="[codePre, 'px-3 py-2 text-fg-2']">{{ body.text }}</pre>
       <p
         v-if="tool.truncated"
