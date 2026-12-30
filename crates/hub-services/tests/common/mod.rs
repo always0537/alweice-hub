@@ -165,3 +165,35 @@ pub fn tools(c: &TestCore) -> Option<Vec<String>> {
     assert_eq!((jira.id.as_str(), jira.name.as_str()), ("jira", "Jira"));
     Some(jira.tools.iter().map(name).collect())
 }
+
+/// The service ends the sign-in, which the Hub learns as it reads the list.
+pub fn end_sign_in(core: &TestCore, fake: &FakeService) {
+    fake.expire();
+    let reply = Reply::OAuthError("invalid_grant".to_string(), "No".to_string());
+    fake.answer_next(Step::Renew, reply);
+    core.state().services.refresh();
+    wait_until("the end of the sign-in", || {
+        status(core).state == ServiceState::SignInAgain
+    });
+}
+
+pub const SERVICES: &str = "/api/services";
+
+/// What the page of the services reads.
+pub fn services(core: &TestCore, cookie: &str) -> Value {
+    let r = browser(core, cookie, "GET", SERVICES, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+/// How many times the browsers were told to read the services again: nothing else is on this bus.
+pub fn events(core: &TestCore, cookie: &str) -> u64 {
+    let mut socket = try_connect(core, "since=0", &[("Cookie", cookie)]).unwrap();
+    let count = next(&mut socket)["data"]["seq"].as_u64().unwrap();
+    for _ in 0..count {
+        let event = next(&mut socket);
+        assert_eq!(event["type"], "services.changed");
+        assert_eq!(event["data"], json!({}));
+    }
+    count
+}

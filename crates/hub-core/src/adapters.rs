@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use hub_agent::session::{self, PluginSwitches};
-use hub_base::tool::{Approved, Asker, Called, Decision, ToolDef, ToolOutcome, ToolSource};
+use hub_base::tool::{Approved, Asker, Called, Decision, Place, ToolDef, ToolOutcome, ToolSource};
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
 use serde_json::Value;
@@ -169,11 +169,19 @@ impl ToolsOfServices {
     }
 }
 
+fn place(asker: &Asker) -> Place {
+    Place {
+        agent: asker.agent.clone(),
+        kind: asker.kind.clone(),
+        project: None,
+    }
+}
+
 #[async_trait]
 impl ToolSource for ToolsOfServices {
     async fn tools(&self, asker: &Asker, _from: Option<&str>) -> Vec<ToolDef> {
         if self.is_own(&asker.session) {
-            self.services.tools()
+            self.services.tools(HERE, &place(asker))
         } else {
             Vec::new()
         }
@@ -191,13 +199,15 @@ impl ToolSource for ToolsOfServices {
             return Called::Done(ToolOutcome::Err(OWNER_AWAY.to_string()));
         }
         let services = &self.services;
-        services.call_as(HERE, session, tool, args, approved).await
+        services
+            .call_as(HERE, session, &place(asker), tool, args, approved)
+            .await
     }
 
     async fn decide(&self, asker: &Asker, tool: &str) -> Decision {
         let session = &asker.session;
         if self.is_own(session) {
-            self.services.decide(HERE, session, tool)
+            self.services.decide(HERE, session, &place(asker), tool)
         } else {
             Decision::Unreachable
         }

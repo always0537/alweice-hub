@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use hub_base::tool::ServiceSwitches;
 use serde::Serialize;
 
 use crate::names::{Unusable, named};
@@ -40,6 +43,8 @@ pub(crate) struct ServiceView {
     #[serde(flatten)]
     status: ServiceStatus,
     tools: Vec<ToolView>,
+    /// By the id of the machine; those without any are left out.
+    switches: BTreeMap<String, ServiceSwitches>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,6 +88,7 @@ impl Slot {
         });
         ServiceView {
             tools: tools.collect(),
+            switches: known.switches.clone(),
             status: self.status(known.sign_in.clone()),
         }
     }

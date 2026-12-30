@@ -1,11 +1,11 @@
-//! What the user lets the agents do: a setting for each tool, and what they allowed for a whole
-//! session. Every call is decided here, by how things are at that moment.
+//! What the user lets the agents do: a setting for each tool, where a whole service is off, and what
+//! they allowed for a whole session. Every call is decided here, by how things are at that moment.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use hub_base::tool::{Approved, Called, Decision, ToolDef, ToolOutcome};
+use hub_base::tool::{Approved, Called, Decision, Place, ServiceSwitches, ToolDef, ToolOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -50,6 +50,8 @@ pub(crate) struct Known {
     /// allowed.
     pub(crate) settings: HashMap<String, Setting>,
     pub(crate) allowed: HashSet<Allowed>,
+    /// By the id of the machine; only those with any.
+    pub(crate) switches: BTreeMap<String, ServiceSwitches>,
 }
 
 impl Known {
@@ -57,9 +59,53 @@ impl Known {
         self.settings.get(tool).copied().unwrap_or(Setting::Allow)
     }
 
+    /// Whether the service is on for an agent at `place` on `machine`.
+    fn is_on(&self, machine: &str, place: &Place) -> bool {
+        let switches = self.switches.get(machine);
+        switches.is_none_or(|switches| switches.is_on(place))
+    }
+
     pub(crate) fn list(&self) -> &[Value] {
         let tools = self.sign_in.as_ref().and_then(|s| s.tools.as_ref());
         tools.map_or(&[], |tools| tools.as_slice())
+    }
+}
+
+/// One change of where a service is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Switch {
+    Agent {
+        agent: String,
+        on: bool,
+    },
+    Project {
+        project: String,
+        kind: String,
+        /// `None` is as it is for each agent.
+        on: Option<bool>,
+    },
+}
+
+impl Switch {
+    fn apply(&self, switches: &mut ServiceSwitches) {
+        match self {
+            Switch::Agent { agent, on: true } => {
+                switches.off.remove(agent);
+            }
+            Switch::Agent { agent, on: false } => {
+                switches.off.insert(agent.clone());
+            }
+            Switch::Project { project, kind, on } => {
+                let kinds = switches.projects.entry(project.clone()).or_default();
+                match on {
+                    Some(on) => kinds.insert(kind.clone(), *on),
+                    None => kinds.remove(kind),
+                };
+                if kinds.is_empty() {
+                    switches.projects.remove(project);
+                }
+            }
+        }
     }
 }
 
@@ -86,13 +132,16 @@ enum Verdict {
 }
 
 impl Services {
-    /// The tools an agent that starts now gets, those of a sign-in that no longer works too: once
-    /// the user signed in again they work without another start. Has the lists read again for the
-    /// next start.
-    pub fn tools(&self) -> Vec<ToolDef> {
+    /// The tools an agent that starts now at `place` on `machine` gets, those of a sign-in that no
+    /// longer works too: once the user signed in again they work without another start. Has the lists
+    /// read again for the next start.
+    pub fn tools(&self, machine: &str, place: &Place) -> Vec<ToolDef> {
         self.refresh();
         let tools = |slot: &Arc<Slot>| {
             let known = lock(&slot.known);
+            if !known.is_on(machine, place) {
+                return Vec::new();
+            }
             let tools = named(&slot.service.id, known.list()).into_iter();
             tools
                 .filter(|tool| tool.unusable.is_none())
@@ -103,17 +152,28 @@ impl Services {
         self.0.slots.iter().flat_map(tools).collect()
     }
 
-    /// Does one call for an agent in `session` on `machine`, which knows the tool as `tool`, or says
-    /// that the user has to be asked first.
+    /// Whether any service is on or off for a project on `machine`: without one, the project of an
+    /// agent that starts there changes nothing.
+    pub fn has_project_switches(&self, machine: &str) -> bool {
+        self.0.slots.iter().any(|slot| {
+            let known = lock(&slot.known);
+            let switches = known.switches.get(machine);
+            switches.is_some_and(|switches| !switches.projects.is_empty())
+        })
+    }
+
+    /// Does one call for an agent in `session` at `place` on `machine`, which knows the tool as
+    /// `tool`, or says that the user has to be asked first.
     pub async fn call_as(
         &self,
         machine: &str,
         session: &str,
+        place: &Place,
         tool: &str,
         args: Value,
         approved: Option<Approved>,
     ) -> Called {
-        let judge = |approved| self.judge(machine, session, tool, approved);
+        let judge = |approved| self.judge(machine, session, place, tool, approved);
         let mut verdict = judge(approved.is_some());
         if approved == Some(Approved::Session)
             && let Verdict::Go {
@@ -147,15 +207,16 @@ impl Services {
     }
 
     /// What [`Services::call_as`] would do without an approval. Asks no service.
-    pub fn decide(&self, machine: &str, session: &str, tool: &str) -> Decision {
-        match self.judge(machine, session, tool, false) {
+    pub fn decide(&self, machine: &str, session: &str, place: &Place, tool: &str) -> Decision {
+        match self.judge(machine, session, place, tool, false) {
             Verdict::Go { .. } => Decision::Go,
             Verdict::Ask => Decision::Ask,
             Verdict::Refused(why) => Decision::Refused(why),
         }
     }
 
-    /// Goes up by one when a setting, a sign-in or what is allowed for a session changes.
+    /// Goes up by one when a setting, a switch, a sign-in or what is allowed for a session
+    /// changes.
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.0.changes.subscribe()
     }
@@ -165,8 +226,16 @@ impl Services {
     }
 
     /// The sign-in comes before the setting: a user asked about a call that cannot be made would be
-    /// asked again after signing in.
-    fn judge(&self, machine: &str, session: &str, name: &str, approved: bool) -> Verdict {
+    /// asked again after signing in. Neither an approval nor what a tool is set to turns on a service
+    /// that is off.
+    fn judge(
+        &self,
+        machine: &str,
+        session: &str,
+        place: &Place,
+        name: &str,
+        approved: bool,
+    ) -> Verdict {
         let unknown = || Verdict::Refused(format!("Unknown tool: {name}"));
         let mut slots = self.0.slots.iter();
         let Some(slot) = slots.find(|slot| is_of(&slot.service.id, name)) else {
@@ -180,6 +249,11 @@ impl Services {
         };
         if sign_in.access_token.is_none() {
             return refused(ServiceError::SignInAgain);
+        }
+        if !known.is_on(machine, place) {
+            let name = &slot.service.name;
+            let why = format!("The user turned {name} off for this session in Alweice Hub.");
+            return Verdict::Refused(why);
         }
         let number = sign_in.number;
         let mut tools = named(&slot.service.id, known.list()).into_iter();
@@ -263,6 +337,40 @@ impl Services {
             Ok(Ok(()))
         });
         done.await.unwrap_or_else(|e| Err(NotSet::Database(e)))
+    }
+
+    /// Turns `service` on or off for an agent or a project on `machine`. What was allowed for a
+    /// session stays.
+    pub(crate) async fn set_switch(
+        &self,
+        service: &str,
+        machine: String,
+        switch: Switch,
+    ) -> Result<(), NotSet> {
+        let slot = self.slot(service).ok_or(NotSet::NoService)?;
+        let services = self.clone();
+        let done = self.0.db.call(move |c| {
+            let before = lock(&slot.known).switches.get(&machine).cloned();
+            let before = before.unwrap_or_default();
+            let mut after = before.clone();
+            switch.apply(&mut after);
+            if after == before {
+                return Ok(());
+            }
+            store::save_switch(c, &slot.service.id, &machine, &switch)?;
+            {
+                let switches = &mut lock(&slot.known).switches;
+                if after == ServiceSwitches::default() {
+                    switches.remove(&machine);
+                } else {
+                    switches.insert(machine, after);
+                }
+            }
+            services.note_change();
+            services.tell();
+            Ok(())
+        });
+        done.await.map_err(NotSet::Database)
     }
 
     /// Tells the browsers to read the services again.

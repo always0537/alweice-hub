@@ -38,10 +38,16 @@ pub use settings::{NotSet, Setting};
 pub use status::{ServiceState, ServiceStatus};
 
 /// See `migrations/README.md`.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    number: 31,
-    sql: include_str!("../migrations/0031_services.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 31,
+        sql: include_str!("../migrations/0031_services.sql"),
+    },
+    Migration {
+        number: 33,
+        sql: include_str!("../migrations/0033_service_switches.sql"),
+    },
+];
 
 /// The rules of this part's paths: each Hub has its own services.
 pub fn rules() -> Vec<PathRule> {

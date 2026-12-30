@@ -1,6 +1,6 @@
 //! `/api/services*` (PRD-72), for a browser signed in here only ([`browser_sign_in`]): neither this
 //! Hub's token nor another Hub may sign in to a service or out of it, or change what the agents may do
-//! there.
+//! there. An agent cannot turn on what the user turned off.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,27 +17,32 @@ use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::ServicesState;
 use crate::errors::{SignInError, over};
 use crate::secret::Secret;
 use crate::services::{Services, Slot};
-use crate::settings::{NotSet, Setting};
+use crate::settings::{NotSet, Setting, Switch};
 use crate::sign_in::Returned;
 
 const SERVICES_PATH: &str = "/api/services";
 const REFRESH_PATH: &str = "/api/services/refresh";
 const TOOLS_PATH: &str = "/api/services/{id}/tools";
+const SWITCHES_PATH: &str = "/api/services/{id}/switches";
 const CONNECT_PATH: &str = "/api/services/{id}/connect";
 const CALLBACK_PATH: &str = "/api/services/callback";
 const SIGN_IN_PATH: &str = "/api/services/{id}/sign-in";
+
+/// The characters the id or the key of a switch may have.
+const ID_CHARS: usize = 4096;
 
 pub(crate) fn routes() -> Router<ServicesState> {
     Router::new()
         .route(SERVICES_PATH, get(list))
         .route(REFRESH_PATH, post(refresh))
         .route(TOOLS_PATH, put(set_tools))
+        .route(SWITCHES_PATH, put(set_switch))
         .route(CONNECT_PATH, post(connect))
         .route(CALLBACK_PATH, post(callback))
         .route(SIGN_IN_PATH, delete(sign_out))
@@ -98,14 +103,20 @@ async fn set_tools(
         Ok(set) => set,
         Err(e) => return e.into_response(),
     };
+    let done = state.services.set_tools(&id, set).await;
+    now_set(&state.services, &slot, done)
+}
+
+/// The service as it is once something was set, or why that was not done.
+fn now_set(services: &Services, slot: &Slot, done: Result<(), NotSet>) -> Response {
     let name = &slot.service.name;
-    let refused = match state.services.set_tools(&id, set).await {
+    let refused = match done {
         Ok(()) => return Json(slot.view()).into_response(),
         Err(NotSet::NoService) => ApiError::not_found(),
         Err(NotSet::NoTool(tool)) => {
             ApiError::bad_request(format!("{name} has no tool \"{tool}\"."))
         }
-        Err(NotSet::Database(e)) => state.services.internal(e),
+        Err(NotSet::Database(e)) => services.internal(e),
     };
     refused.into_response()
 }
@@ -123,6 +134,69 @@ fn read_settings(
     let set: Option<_> = set.iter().map(setting).collect();
     let message = "Each setting must be \"off\", \"ask\" or \"allow\".";
     set.ok_or_else(|| ApiError::bad_request(message))
+}
+
+/// `PUT /api/services/{id}/switches` with `{"machine":"local","agent":"…","on":true|false}` or
+/// `{"machine":"local","project":"…","kind":"…","on":true|false|null}`, where `null` is as it is for
+/// each agent. Whether there are such is not checked. The service as [`list`] has it.
+async fn set_switch(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (_, slot) = match asked(&state, auth, &id) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    let (machine, switch) = match read_switch(body) {
+        Ok(read) => read,
+        Err(e) => return e.into_response(),
+    };
+    let done = state.services.set_switch(&id, machine, switch).await;
+    now_set(&state.services, &slot, done)
+}
+
+/// The id of the machine, and what to set there.
+fn read_switch(body: Result<Bytes, BytesRejection>) -> Result<(String, Switch), ApiError> {
+    let body = object(body)?;
+    let machine = id_field(&body, "machine")?;
+    let on = body.get("on");
+    let of_project = body.contains_key("project") || body.contains_key("kind");
+    let switch = match (body.contains_key("agent"), of_project) {
+        (true, false) => Switch::Agent {
+            agent: id_field(&body, "agent")?,
+            on: on
+                .and_then(Value::as_bool)
+                .ok_or_else(|| ApiError::bad_request("\"on\" must be true or false."))?,
+        },
+        (false, true) => Switch::Project {
+            project: id_field(&body, "project")?,
+            kind: id_field(&body, "kind")?,
+            on: match on {
+                Some(Value::Null) => None,
+                Some(Value::Bool(on)) => Some(*on),
+                _ => {
+                    let message = "\"on\" must be true, false or null.";
+                    return Err(ApiError::bad_request(message));
+                }
+            },
+        },
+        _ => {
+            let message = "Give either \"agent\", or \"project\" and \"kind\".";
+            return Err(ApiError::bad_request(message));
+        }
+    };
+    Ok((machine, switch))
+}
+
+fn id_field(body: &Map<String, Value>, key: &str) -> Result<String, ApiError> {
+    let id = string_field(body, key)?;
+    if id.is_empty() || id.chars().count() > ID_CHARS {
+        let message = format!("\"{key}\" must have 1 to {ID_CHARS} characters.");
+        return Err(ApiError::bad_request(message));
+    }
+    Ok(id.to_string())
 }
 
 /// `POST /api/services/{id}/connect` with `{}`: `{"url":"…"}`, the service's sign-in page.
