@@ -67,3 +67,8 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# It shifts too far on a long color (`OSC 4;1;#000...`), and what a program writes to a terminal must
+# not stop the Hub. Release builds have no such checks.
+[profile.dev.package.vte]
+overflow-checks = false
