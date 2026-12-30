@@ -269,7 +269,7 @@ impl Drawing {
         let both_below = line >= kept_in.end && saved_line >= kept_in.end;
         let col = column_to_continue_from(grid, &grid.cursor);
         if both_above || both_below {
-            // In origin mode only `ESC 8` leaves the scroll region.
+            // In origin mode `Term` leaves the scroll region only on `ESC 8`; xterm.js never does.
             self.go_from_saved_cursor(&grid.saved_cursor, line, col);
         } else {
             self.go_to(line.saturating_sub(kept_in.start), col);
