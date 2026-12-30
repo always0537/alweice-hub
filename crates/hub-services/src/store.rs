@@ -177,6 +177,7 @@ pub(crate) fn save_sign_in(c: &Connection, service: &str, s: &SignIn) -> rusqlit
 
 pub(crate) fn remove_sign_in(c: &Connection, service: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM service_sign_ins WHERE service = ?1", [service])?;
+    c.execute("DELETE FROM service_clients WHERE service = ?1", [service])?;
     Ok(())
 }
 

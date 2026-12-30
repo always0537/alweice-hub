@@ -91,7 +91,7 @@ impl OAuth<'_> {
     ) -> Result<String, SignInError> {
         let endpoint = usable(metadata.registration_endpoint.as_deref())?;
         let client = json!({
-            "client_name": "Alweice Hub",
+            "client_name": crate::mcp::BRAND,
             "redirect_uris": [redirect_uri],
             "response_types": ["code"],
             "grant_types": ["authorization_code", "refresh_token"],

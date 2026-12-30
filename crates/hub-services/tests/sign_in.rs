@@ -59,7 +59,7 @@ fn connect_gives_the_sign_in_page() {
     assert_eq!(
         *registered,
         json!({
-            "client_name": "Alweice Hub",
+            "client_name": "Alweice",
             "redirect_uris": [back],
             "response_types": ["code"],
             "grant_types": ["authorization_code", "refresh_token"],
@@ -412,6 +412,7 @@ fn leaving_does_not_lose_a_sign_in() {
 fn disconnecting() {
     let gone = |core: &TestCore| {
         assert_eq!(count(core, "service_sign_ins"), 0);
+        assert_eq!(count(core, "service_clients"), 0);
         assert_eq!(settings(core), (vec!["x".to_string()], 1));
     };
     let (core, cookie, fake) = start_with_jira();
@@ -428,6 +429,7 @@ fn disconnecting() {
     assert_eq!(disconnect(&core, &cookie).status, 204);
 
     fake.sign_in(&core, &cookie);
+    assert_eq!(fake.seen(Step::Register).len(), 2);
     fake.answer_next(Step::Revoke, Reply::Status(500));
     assert_eq!(disconnect(&core, &cookie).status, 204);
     wait_until("the failure in the log", || {

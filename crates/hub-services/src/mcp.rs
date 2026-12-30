@@ -28,6 +28,8 @@ pub(crate) enum Message {
     Error(String),
 }
 
+pub(crate) const BRAND: &str = "Alweice";
+
 pub(crate) fn request(id: u64, method: &str, params: Value) -> Vec<u8> {
     let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
     message.to_string().into_bytes()
@@ -37,7 +39,7 @@ pub(crate) fn initialize(id: u64) -> Vec<u8> {
     let params = json!({
         "protocolVersion": VERSION,
         "capabilities": {},
-        "clientInfo": { "name": "Alweice Hub", "version": env!("CARGO_PKG_VERSION") },
+        "clientInfo": { "name": BRAND, "version": env!("CARGO_PKG_VERSION") },
     });
     request(id, "initialize", params)
 }
