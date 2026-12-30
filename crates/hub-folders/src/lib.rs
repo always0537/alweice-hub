@@ -537,6 +537,7 @@ impl Folders {
                 return;
             }
             state.entries.remove(&key);
+            self.looked.send_replace(());
             state.loaded.remove(&key);
             self.list_projects(&mut state);
             key

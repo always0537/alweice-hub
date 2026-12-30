@@ -859,3 +859,14 @@ async fn a_terminals_folder_is_not_forgotten() {
     assert_eq!(rows(&data), [(key, main_known("main"))]);
     assert_eq!(folders.get(&used).kind, FolderKind::Main);
 }
+
+#[tokio::test]
+async fn nobody_waits_for_a_folder_that_is_gone_from_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (folders, _) = folders(tmp.path(), Some(git()));
+    folders.track(&session("1"), tmp.path());
+    let untrack = async { folders.untrack(&session("1")) };
+    let waiting = async { tokio::join!(folders.followed_root(s(tmp.path())), untrack) };
+    let ended = tokio::time::timeout(Duration::from_secs(20), waiting).await;
+    assert_eq!(ended.unwrap().0, None);
+}
