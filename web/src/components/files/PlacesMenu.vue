@@ -20,6 +20,7 @@ import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 import Icon from '../ui/Icon.vue'
+import { iconButton } from './iconButton'
 
 const { machine } = defineProps<{ machine: MachineId }>()
 const pane = usePane()
@@ -124,16 +125,16 @@ const item =
   <button
     ref="button"
     type="button"
-    class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
-    :class="open ? 'bg-sunken text-fg' : ''"
+    :class="iconButton(open ? 'open' : 'plain')"
+    :aria-label="texts.places"
+    :data-tip="texts.places"
     :aria-expanded="open"
     :aria-controls="panelId"
     data-test="panel-places"
     @click="toggle"
     @keydown="onKey"
   >
-    <Icon name="home" :size="14" />
-    {{ texts.places }}
+    <Icon name="home" />
   </button>
   <div
     :id="panelId"

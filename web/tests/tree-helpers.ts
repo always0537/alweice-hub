@@ -118,6 +118,12 @@ export async function openPanel(path = '/sessions/S1') {
 export const listOf = (id: string) => wrapper.get(`[data-test=file-pane][data-pane="${id}"]`)
 export type List = ReturnType<typeof listOf>
 
+/** The buttons of a row at the top of a list: not the machine's, nor those in what drops down. */
+export const topIcons = (row: Pick<List, 'findAll'>) =>
+  row
+    .findAll('button')
+    .filter((b) => b.element.closest('[data-test=panel-machine], [popover]') === null)
+
 export const byTest = (t: string) => wrapper.find(`[data-test=${t}]`)
 export const rows = () => wrapper.findAll('[data-test=tree-row]')
 export const names = () => rows().map((r) => r.find('[data-test=tree-name]').text())

@@ -6,6 +6,7 @@ import { addPane, focusDrawn, paneElement } from '../../files/extraPanes'
 import { panes } from '../../files/panes'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import { iconButton } from './iconButton'
 
 const waiting = computed(() => panes.main.location === null)
 
@@ -22,13 +23,13 @@ function addList() {
   <!-- `aria-disabled`, not `disabled`: a button disabled while it has the focus would lose it. -->
   <button
     type="button"
-    class="inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted not-aria-disabled:hover:bg-sunken not-aria-disabled:hover:text-fg aria-disabled:opacity-40"
+    :class="iconButton()"
     :aria-disabled="waiting || undefined"
     :aria-label="texts.newPanel"
     :data-tip="texts.newPanel"
     data-test="panel-new"
     @click="addList"
   >
-    <Icon name="sidebar" :size="14" />
+    <Icon name="panelPlus" />
   </button>
 </template>

@@ -177,18 +177,70 @@ for (const added of [0, 1]) {
   }
 }
 
-test('the buttons of a list wrap where they do not fit, its machine staying wide enough', async ({
+test('the top of a list keeps to three rows at 280px and to the list at 220px', async ({
   page,
 }) => {
   await openLists(page, 1280, 1)
-  const last = lists(page).last()
+  const [main, last] = [lists(page).first(), lists(page).last()]
+  // Something copied, so that Paste is there too.
+  await main.getByTestId('tree-item').filter({ hasText: 'f00' }).click({ modifiers: ['Control'] })
+  await main.locator('[data-test=selection-bar] [data-action=copy]').click()
+
+  /** The buttons and the path of a list's top, how many lines each row takes, and its machine. */
+  const topOf = (list: Locator) =>
+    list.getByTestId('panel-top').evaluate((top) => {
+      const drawn = (el: Element) =>
+        [...el.querySelectorAll<HTMLElement>('button, input')].filter((b) => b.offsetParent !== null)
+      const { left, right } = top.getBoundingClientRect()
+      return {
+        // The drives are this computer's own: only Windows has them.
+        names: drawn(top)
+          .map((b) => b.dataset.action ?? b.dataset.test ?? 'machine')
+          .filter((name) => name !== 'panel-drive'),
+        outside: drawn(top)
+          .filter((b) => {
+            const box = b.getBoundingClientRect()
+            return box.left < left || box.right > right
+          })
+          .map((b) => b.dataset.action ?? b.dataset.test),
+        lines: [...top.querySelectorAll('[data-test=panel-top-row]')].map((row) => {
+          const boxes = drawn(row).map((b) => b.getBoundingClientRect())
+          const first = Math.min(...boxes.map((b) => b.bottom))
+          return boxes.some((b) => b.top >= first) ? 'wrapped' : 'one line'
+        }),
+        machine: top.querySelector('[data-test=panel-machine]')!.getBoundingClientRect().width,
+      }
+    })
+  const row3 = ['panel-places', 'upload', 'upload-more', 'new-folder', 'paste-root']
+  const names = {
+    main: ['machine', 'panel-pin', 'panel-new', 'panel-up', 'panel-path', ...row3, 'transfers-button'],
+    last: ['machine', 'panel-close', 'panel-up', 'panel-path', ...row3],
+  }
+  const oneLine = ['one line', 'one line', 'one line']
+  await expect(last.locator('[data-action=paste-root]')).toBeVisible()
+  for (const [list, expected] of [
+    [main, names.main],
+    [last, names.last],
+  ] as const) {
+    // The panel's own edge takes 1px of the main one.
+    expect((await boxOf(list)).width).toBeLessThanOrEqual(280)
+    expect(await topOf(list)).toMatchObject({ names: expected, outside: [], lines: oneLine })
+  }
+
   await last.getByTestId('pane-resize').press('Home')
   await expect.poll(async () => (await boxOf(last)).width).toBe(220)
-  const { right } = await boxOf(last)
-  for (const name of ['panel-places', 'panel-close', 'panel-go']) {
-    expect((await boxOf(last.getByTestId(name))).right, name).toBeLessThanOrEqual(right)
-  }
-  expect((await boxOf(last.getByTestId('panel-machine'))).width).toBeGreaterThanOrEqual(96)
+  const added = await topOf(last)
+  expect(added).toMatchObject({ names: names.last, outside: [] })
+  expect(added.machine).toBeGreaterThanOrEqual(96)
+
+  // The main list alone, at its narrowest.
+  await last.getByTestId('panel-close').click()
+  await expect(lists(page)).toHaveCount(1)
+  await page.getByTestId('right-resize').press('Home')
+  await expect.poll(async () => (await boxOf(main)).width).toBeLessThanOrEqual(220)
+  const alone = await topOf(main)
+  expect(alone).toMatchObject({ names: names.main, outside: [] })
+  expect(alone.machine).toBeGreaterThanOrEqual(96)
 })
 
 test('a file dragged from one list to another says Move on the way, and is moved', async ({

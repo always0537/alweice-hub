@@ -43,12 +43,11 @@ async function openFolder(page: Page) {
   await expect(treeOf(page).getByText('f00', { exact: true })).toBeVisible()
 }
 
-/** What is wrong with the buttons beside the machine list, and that list's width. */
+/** What is wrong with the buttons at the top, and the machine list's width. */
 const topOf = (page: Page) =>
-  page.getByTestId('panel-pin').evaluate((pin) => {
-    const row = pin.parentElement!
-    const right = row.closest('[data-test=right-panel]')!.getBoundingClientRect().right
-    const buttons = [...row.querySelectorAll('button')].filter((b) => b.offsetParent !== null)
+  page.getByTestId('panel-top').evaluate((top) => {
+    const right = top.closest('[data-test=right-panel]')!.getBoundingClientRect().right
+    const buttons = [...top.querySelectorAll('button')].filter((b) => b.offsetParent !== null)
     const wrong: string[] = []
     const boxes = buttons.map((b) => ({
       name: b.dataset.test ?? b.id,
@@ -69,11 +68,11 @@ const topOf = (page: Page) =>
         }
       }
     }
-    const machine = row.querySelector('[data-test=panel-machine] button')!.getBoundingClientRect()
+    const machine = top.querySelector('[data-test=panel-machine] button')!.getBoundingClientRect()
     return { wrong, names: boxes.map((b) => b.name), machine: machine.width }
   })
 
-test('the buttons at the top wrap where they do not fit, the tree staying where it is (V9a)', async ({
+test('the buttons at the top fit at every width, the tree staying where it is (V9a)', async ({
   page,
 }) => {
   await openFolder(page)
@@ -97,9 +96,8 @@ test('the buttons at the top wrap where they do not fit, the tree staying where 
     expect(Math.abs((await scrollTopOf(page)) - top)).toBeLessThanOrEqual(1)
     heights.push(await treeHeight())
   }
-  // One line at 480px, more below: the tree gave the room.
-  expect(heights[1]).toBeLessThan(heights[0]!)
-  expect(heights[2]).toBeLessThan(heights[0]!)
+  // As many lines at 280px as at 480px.
+  expect(heights[1]).toBe(heights[0]!)
 })
 
 /** The name of the row drawn at the top edge of the tree. */

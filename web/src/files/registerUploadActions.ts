@@ -21,7 +21,7 @@ addPanelFooter('upload', 30, UploadProgress, 'area')
 registerTopAction({
   id: 'upload',
   label: () => texts.upload,
-  icon: 'arrowUp',
+  icon: 'upload',
   order: 10,
   mutates: true,
   run: ({ machine, root }) => pickFiles(machine, root),

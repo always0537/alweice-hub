@@ -143,7 +143,7 @@ registerRowAction({
 registerTopAction({
   id: 'new-folder',
   label: () => texts.newFolder,
-  icon: 'plus',
+  icon: 'folderPlus',
   order: 20,
   mutates: true,
   run: ({ machine, root, pane }) => startNewFolder(machine, root, true, pane),

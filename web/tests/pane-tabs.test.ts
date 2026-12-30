@@ -30,7 +30,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
-import { byTest, dir, file, hello, LIST, listOf, m1, page } from './tree-helpers'
+import { byTest, dir, file, hello, LIST, listOf, m1, page, topIcons } from './tree-helpers'
 
 useFakeCore()
 useAnyCore()
@@ -367,6 +367,26 @@ describe('the tabs (V4)', () => {
     }
     expect(listOf(MAIN).find('[data-test=panel-pin]').exists()).toBe(true)
     expect(listOf(panes.extra[0]!.id).find('[data-test=panel-close]').exists()).toBe(true)
+  })
+
+  it('Transfers and New panel are icons there too, with a name and a tip', async () => {
+    await start()
+    for (const [one, name] of [
+      ['transfers-button', 'Transfers'],
+      ['panel-new', 'New panel'],
+    ] as const) {
+      const button = byTest('pane-tabs').get(`[data-test=${one}]`)
+      expect(button.text()).toBe('')
+      expect(button.find('svg').exists()).toBe(true)
+      expect(button.attributes('aria-label')).toBe(name)
+      expect(button.attributes('data-tip')).toBe(name)
+    }
+    const rows = listOf(MAIN).findAll('[data-test=panel-top-row]')
+    expect(rows.map((row) => topIcons(row).map((b) => b.attributes('aria-label')))).toEqual([
+      ['Pin this panel'],
+      ['Up one level'],
+      ['Places', 'Upload', 'Upload', 'New folder'],
+    ])
   })
 })
 

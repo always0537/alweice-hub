@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// The files panel's top (PRD-37 C5): which machine, Places, up one level, the root's path to
-// type over, and the drives of a machine with more than one; the main list's also has its pin and,
-// on a wide screen, New panel and the transfers between machines (PaneTabs has those two on a
-// narrow one); one added has its Close. A typed path that is a file opens it and makes its folder
+// The files panel's top (PRD-37 C5), in three rows: which machine; up one level and the root's path
+// to type over; Places and what is done in the root. Below them the drives of a machine with more
+// than one. The main list's also has its pin and, on a wide screen, New panel and the transfers
+// between machines (PaneTabs has those two on a narrow one); one added has its Close. A typed path that is a file opens it and makes its folder
 // the root (decision 33); one that cannot be opened says why (`fail`) and leaves the panel where it
 // was.
 import { computed, ref, useId, watch } from 'vue'
@@ -19,9 +19,9 @@ import { machinesState, machineOf } from '../../machines'
 import { texts } from '../../texts'
 import { narrowScreen } from '../../workspace/layout'
 import { openFile } from '../../workspace/tabs'
-import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import Select, { type SelectOption } from '../ui/Select.vue'
+import { iconButton, iconDivider } from './iconButton'
 import NewPanelButton from './NewPanelButton.vue'
 import PlacesMenu from './PlacesMenu.vue'
 import TopActions from './TopActions.vue'
@@ -104,7 +104,7 @@ watch(
   },
 )
 
-// Each Go takes a number: an answer for an earlier one, or one after the panel moved meanwhile
+// Each Enter takes a number: an answer for an earlier one, or one after the panel moved meanwhile
 // (to another folder, machine or conversation), is dropped.
 let generation = 0
 
@@ -168,16 +168,13 @@ function closeList() {
 const uid = useId()
 const machineId = `panel-machine-${uid}`
 const pathId = `panel-path-${uid}`
-
-const iconBtn =
-  'inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
 </script>
 
 <template>
-  <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
-    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+  <div class="flex shrink-0 flex-col gap-1.5 border-b border-line p-2" data-test="panel-top">
+    <div class="flex min-w-0 flex-wrap items-center gap-0.5" data-test="panel-top-row">
       <span :id="`${machineId}-label`" class="sr-only">{{ texts.panelMachine }}</span>
-      <div class="min-w-24 flex-1" data-test="panel-machine">
+      <div class="mr-0.5 min-w-24 flex-1" data-test="panel-machine">
         <Select
           :id="machineId"
           v-model="picked"
@@ -186,20 +183,12 @@ const iconBtn =
           :options="options"
         />
       </div>
-      <PlacesMenu :machine="machine" />
-      <TopActions :machine="machine" />
-      <TransfersButton v-if="pane.id === MAIN && !narrowScreen" />
       <!-- `aria-disabled`, not `disabled`: unpinned, the list may wait for its place, and a button
       disabled then would lose the focus. -->
       <button
         v-if="pane.id === MAIN"
         type="button"
-        class="inline-grid size-8 shrink-0 place-items-center rounded-lg border aria-disabled:opacity-40"
-        :class="
-          pinned
-            ? 'border-accent bg-accent text-accent-ink'
-            : 'border-line text-muted not-aria-disabled:hover:bg-sunken not-aria-disabled:hover:text-fg'
-        "
+        :class="iconButton(pinned ? 'on' : 'plain')"
         :aria-disabled="loc === null || undefined"
         :aria-label="pinLabel"
         :data-tip="pinLabel"
@@ -207,32 +196,32 @@ const iconBtn =
         data-test="panel-pin"
         @click="pinned ? unpinMain() : pinMain()"
       >
-        <Icon name="pin" :size="14" />
+        <Icon name="pin" />
       </button>
       <NewPanelButton v-if="pane.id === MAIN && !narrowScreen" />
       <button
         v-if="pane.id !== MAIN"
         type="button"
-        :class="iconBtn"
+        :class="iconButton()"
         :aria-label="texts.closePanel"
         :data-tip="texts.closePanel"
         data-test="panel-close"
         @click="closeList"
       >
-        <Icon name="close" :size="14" />
+        <Icon name="close" />
       </button>
     </div>
-    <div class="flex min-w-0 items-center gap-1.5">
+    <div class="flex min-w-0 items-center gap-0.5" data-test="panel-top-row">
       <button
         type="button"
-        :class="iconBtn"
+        :class="iconButton()"
         :disabled="up === null"
         :aria-label="texts.upOneLevel"
         :data-tip="texts.upOneLevel"
         data-test="panel-up"
         @click="up !== null && goUpTo(up)"
       >
-        <Icon name="arrowUp" :size="14" />
+        <Icon name="arrowUp" />
       </button>
       <label class="sr-only" :for="pathId">{{ texts.folderCurrent }}</label>
       <input
@@ -240,10 +229,16 @@ const iconBtn =
         v-model="typed"
         class="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 font-mono text-[12.5px] text-fg focus:border-accent focus:outline-none"
         spellcheck="false"
+        enterkeyhint="go"
         data-test="panel-path"
         @keydown.enter.prevent="go"
       />
-      <Btn size="sm" variant="quiet" data-test="panel-go" @click="go">{{ texts.folderGo }}</Btn>
+    </div>
+    <div class="flex min-w-0 flex-wrap items-center gap-0.5" data-test="panel-top-row">
+      <PlacesMenu :machine="machine" />
+      <span :class="iconDivider" aria-hidden="true" />
+      <TopActions :machine="machine" />
+      <TransfersButton v-if="pane.id === MAIN && !narrowScreen" class="ml-auto" />
     </div>
     <div v-if="drives.length > 0" class="flex flex-wrap gap-1.5" role="group" :aria-label="texts.folderDrives">
       <button

@@ -228,6 +228,10 @@ describe('an older remote Hub, and offline (V4)', () => {
     expect(menuItems()).toEqual(['Copy path', 'Download as zip', 'Set as root'])
     expect(newFolder().attributes()).toHaveProperty('disabled')
     expect(newFolder().attributes('data-tip')).toBe(outdated)
+    // The arrow beside Upload too.
+    const arrow = wrapper.get('[data-test=panel-action-more]')
+    expect(arrow.attributes()).toHaveProperty('disabled')
+    expect(arrow.attributes('data-tip')).toBe(outdated)
   })
 
   it('offline, "⋯" cannot be pressed', async () => {
