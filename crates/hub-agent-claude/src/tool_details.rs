@@ -2,10 +2,10 @@
 //! input, its output and the diff of the file it changes. The Hub's own rule; the SDK has no
 //! tool cards. A session's history and a live session both make their tool events here.
 
-use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME};
+use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME, TEAM_TOOLS};
 use hub_agent_base::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
-    picture_card, shown_picture, target_text,
+    picture_card, shown_picture, target_text, team_card,
 };
 use serde_json::Value;
 
@@ -29,10 +29,12 @@ use super::transcript::truthy;
 /// | `Task`, `Agent` | `agent` | `description` |
 /// | `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList` | `todos` | nothing |
 /// | `mcp__alweice-hub__render_html` ([`is_picture_tool`]) | `picture` | its title, else its file |
+/// | `mcp__alweice-hub__` and a tool for teams ([`is_team_tool`]) | `team` | the tool's name |
 /// | any other | `other` | the first string field |
 fn kind_of(name: &str) -> (ToolKind, Option<&'static str>) {
     match name {
         name if is_picture_tool(name) => (ToolKind::Picture, None),
+        name if is_team_tool(name) => (ToolKind::Team, None),
         "Bash" | "PowerShell" => (ToolKind::Execute, Some("command")),
         "Read" => (ToolKind::Read, Some("file_path")),
         "Edit" | "MultiEdit" => (ToolKind::Edit, Some("file_path")),
@@ -50,12 +52,23 @@ fn kind_of(name: &str) -> (ToolKind, Option<&'static str>) {
     }
 }
 
-/// Whether `name` is the Hub's own picture tool, as Claude names an MCP tool:
-/// `mcp__<server>__<tool>`, here `mcp__alweice-hub__render_html` (from [`SERVER_NAME`] and
-/// [`RENDER_HTML`]). The Hub's own rule (ADR-24-3): its card shows the picture; the SDK has no
-/// tool cards.
+/// The Hub's own tool that `name` is, as Claude names an MCP tool: `mcp__<server>__<tool>`, here
+/// `mcp__alweice-hub__render_html` (from [`SERVER_NAME`]).
+fn hub_tool(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp__")?
+        .strip_prefix(SERVER_NAME)?
+        .strip_prefix("__")
+}
+
+/// Whether `name` is the Hub's own picture tool ([`RENDER_HTML`]). The Hub's own rule (ADR-24-3):
+/// its card shows the picture; the SDK has no tool cards.
 fn is_picture_tool(name: &str) -> bool {
-    name == format!("mcp__{SERVER_NAME}__{RENDER_HTML}")
+    hub_tool(name) == Some(RENDER_HTML)
+}
+
+/// Whether `name` is one of the Hub's tools for teams. The Hub's own rule too.
+fn is_team_tool(name: &str) -> bool {
+    hub_tool(name).is_some_and(|tool| TEAM_TOOLS.contains(&tool))
 }
 
 /// What a call to `name` with `input` acts on, by [`kind_of`]; each value is shown by
@@ -203,7 +216,8 @@ fn todo_status(name: &str) -> Option<TodoStatus> {
 /// input's JSON when there is no diff (the diff shows the same text). Cut to the limits. A call
 /// to the picture tool ([`is_picture_tool`]; the Hub's own rule, ADR-24-3) is a picture card:
 /// its title and target are the picture's ([`picture_card`], from `input`) and it has the
-/// picture's `path` and `title`.
+/// picture's `path` and `title`. One to a tool for teams has the title, target and input of
+/// [`team_card`].
 pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEvent {
     let (kind, _) = kind_of(name);
     let diff = diff_of(name, input);
@@ -214,12 +228,26 @@ pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEve
     };
     let mut cutter = Cutter::new();
     let diff = cutter.diff(diff);
-    let input_text = cutter.input(input_text);
-    let (title, target, picture) = if is_picture_tool(name) {
+    let team = hub_tool(name).and_then(|tool| team_card(tool, input, &mut cutter));
+    let (title, target, input_text, picture) = if let Some((tool, input_text)) = team {
+        (tool.clone(), Some(tool), Some(input_text), None)
+    } else if is_picture_tool(name) {
         let (title, picture) = picture_card(input);
-        (title.clone(), Some(title), Some(Box::new(picture)))
+        let input_text = cutter.input(input_text);
+        (
+            title.clone(),
+            Some(title),
+            input_text,
+            Some(Box::new(picture)),
+        )
     } else {
-        (tool_title(name, input), target_of(name, input), None)
+        let input_text = cutter.input(input_text);
+        (
+            tool_title(name, input),
+            target_of(name, input),
+            input_text,
+            None,
+        )
     };
     SessionEvent::ToolCall {
         tool_call_id: id.to_string(),
@@ -258,7 +286,8 @@ fn output_of(content: Option<&Value>) -> Option<String> {
 /// without a `tool_use_id`. When `name` is the picture tool ([`is_picture_tool`]; the Hub's own
 /// rule, ADR-24-3) its kind is `picture`, and it has the picture it showed when it succeeded
 /// with the tool's sentence ([`shown_picture`], read before the output is cut). Its title and
-/// target stay `None`: the result does not have the call's input, and the call's stay.
+/// target stay `None`: the result does not have the call's input, and the call's stay. A
+/// tool for teams ([`is_team_tool`]) keeps its kind the same way.
 pub(super) fn tool_result_event(
     block: &Value,
     name: Option<&str>,
@@ -270,6 +299,8 @@ pub(super) fn tool_result_event(
     let (kind, picture) = if name.is_some_and(is_picture_tool) {
         let shown = shown_picture(ok, full_output.as_deref());
         (Some(ToolKind::Picture), shown.map(Box::new))
+    } else if name.is_some_and(is_team_tool) {
+        (Some(ToolKind::Team), None)
     } else {
         (None, None)
     };

@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 use crate::session::{
     Folder, Item, Mail, MailFrom, MailKind, Picture, PluginSwitches, Prompt, Report, ReportState,
-    with_notes, with_pictures,
+    SessionEvent, ToolKind, with_notes, with_pictures,
 };
 
 /// Waits for every pid to be gone. The fakes sleep for 60 seconds or wait for stdin, so one
@@ -217,4 +219,76 @@ pub fn read_mid_turn(mut item: Item) -> Item {
         *mid_turn = true;
     }
     item
+}
+
+/// A call to each of the Hub's tools for teams: the tool and its arguments.
+pub fn team_calls() -> [(&'static str, Value); 6] {
+    let worker = "01MB0000000000000000000000";
+    [
+        ("list_agents", json!({})),
+        (
+            "create_worker",
+            json!({"agent": "Work", "title": "Fix tests", "task": "Run them\nall"}),
+        ),
+        ("stop_worker", json!({"worker": worker})),
+        ("end_worker", json!({"worker": worker})),
+        (
+            "answer_worker",
+            json!({"worker": worker, "request": "g1-q1", "option": "allow"}),
+        ),
+        (
+            "ask_user",
+            json!({"worker": worker, "request": "g1-q1", "note": "要裝這個嗎？"}),
+        ),
+    ]
+}
+
+/// The server and tool of calls that look like the Hub's own to a tool for teams and are not.
+pub const NOT_TEAM_CALLS: [(&str, &str); 3] = [
+    ("other", "ask_user"),
+    ("alweice-hub", "list_sessions"),
+    ("alweice-hub", "send_message"),
+];
+
+/// The card of [`team_calls`]: how an agent's `events` for one call must look.
+pub fn assert_team_card(events: &[SessionEvent], tool: &str, arguments: &Value) {
+    let [call, result] = events else {
+        panic!("{events:?}");
+    };
+    let SessionEvent::ToolCall {
+        title,
+        kind: Some(ToolKind::Team),
+        target: Some(target),
+        input: Some(input),
+        diff: None,
+        todos: None,
+        picture: None,
+        truncated: false,
+        ..
+    } = call
+    else {
+        panic!("{call:?}");
+    };
+    assert_eq!((title.as_str(), target.as_str()), (tool, tool));
+    assert_eq!(serde_json::from_str::<Value>(input).unwrap(), *arguments);
+
+    let mut before = Folder::new();
+    before.push_event(call);
+    let mut after = before.clone();
+    after.push_event(result);
+    let mut want = before.items().remove(0);
+    let ended = after.items().remove(0);
+    if let (
+        Item::Tool { ok, output, .. },
+        Item::Tool {
+            ok: ended_ok,
+            output: ended_output,
+            ..
+        },
+    ) = (&mut want, &ended)
+    {
+        assert_eq!(*ended_ok, Some(true));
+        (*ok, *output) = (*ended_ok, ended_output.clone());
+    }
+    assert_eq!(ended, want, "only the result is new");
 }

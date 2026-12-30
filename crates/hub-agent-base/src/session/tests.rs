@@ -2518,3 +2518,64 @@ fn a_closed_request_says_when_the_lead_answered() {
         assert_eq!(read, items);
     }
 }
+
+#[test]
+fn a_team_card_is_only_for_the_tools_of_a_team() {
+    let mut cutter = Cutter::new();
+    for tool in crate::agent_mcp::TEAM_TOOLS {
+        let input = json!({"worker": "01MB"});
+        assert_eq!(
+            team_card(tool, &input, &mut cutter),
+            Some((tool.to_string(), input_json(&input).unwrap()))
+        );
+        // Codex may give no arguments.
+        assert_eq!(
+            team_card(tool, &serde_json::Value::Null, &mut cutter),
+            Some((tool.to_string(), "{}".to_string()))
+        );
+    }
+    for tool in ["render_html", "list_sessions", "send_message", ""] {
+        assert_eq!(team_card(tool, &json!({}), &mut cutter), None, "{tool}");
+    }
+    assert!(!cutter.truncated());
+    assert_eq!(to_json(&ToolKind::Team), "team");
+    assert_eq!(ToolKind::from_name("team"), ToolKind::Team);
+}
+
+#[test]
+fn a_team_card_keeps_its_input_whole_json() {
+    let card = |arguments: &serde_json::Value| {
+        let mut cutter = Cutter::new();
+        let (_, input) = team_card("ask_user", arguments, &mut cutter).unwrap();
+        assert!(cutter.truncated());
+        assert!(input.len() <= MAX_INPUT_BYTES, "{}", input.len());
+        let read: serde_json::Value = serde_json::from_str(&input).unwrap();
+        (read, input.len())
+    };
+    // Texts that take one, two, three and six bytes of JSON for each character or more.
+    for piece in ["a", "\"\n\\", "測", "\u{1}", "a\"測\u{1}"] {
+        let note = piece.repeat(60 * 1024 / piece.len());
+        let (read, len) = card(&json!({"worker": "01MB", "request": "g1-q1", "note": note}));
+        assert_eq!(read["worker"], "01MB");
+        assert_eq!(read["request"], "g1-q1");
+        let kept = read["note"].as_str().unwrap();
+        assert!(note.starts_with(kept));
+        // No more than the character that did not fit is lost.
+        assert!(len > MAX_INPUT_BYTES - 6, "{len}");
+    }
+    // Two long ones, one of them deeper.
+    let long = "b".repeat(20 * 1024);
+    let (read, _) = card(&json!({"worker": "01MB", "more": [{"note": long}], "note": long}));
+    assert_eq!(read["worker"], "01MB");
+    // Nothing to cut.
+    let (read, _) = card(&json!({"numbers": vec![1; 5000]}));
+    assert_eq!(read, json!({}));
+
+    // As long as it may be: nothing is cut.
+    let mut cutter = Cutter::new();
+    let empty = input_json(&json!({"note": ""})).unwrap().len();
+    let fits = json!({"note": "a".repeat(MAX_INPUT_BYTES - empty)});
+    let (_, input) = team_card("ask_user", &fits, &mut cutter).unwrap();
+    assert_eq!(input.len(), MAX_INPUT_BYTES);
+    assert!(!cutter.truncated());
+}

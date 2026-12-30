@@ -1,8 +1,8 @@
-//! The MCP server the Hub gives the agents it starts, and its picture tool (ADR-24-7): the
-//! server's name, the tool's name, and the sentence the tool answers with when it showed a
-//! picture.
+//! The MCP server the Hub gives the agents it starts, with its picture tool (ADR-24-7) and the tools
+//! of a team: the server's name, the names of the tools, and the sentence the picture tool answers
+//! with when it showed a picture.
 //!
-//! This is the only place outside `adapters/` where the two names appear; the core, the agent
+//! This is the only place outside `adapters/` where these names appear; the core, the agent
 //! setup and the adapters all take them from here. The sentence is a contract (ADR-24-3): the
 //! adapters find the picture of a tool card by reading it back from the agent's own record, so
 //! changing it would leave the cards of older conversations without their pictures.
@@ -17,6 +17,22 @@ pub const SERVER_NAME: &str = "alweice-hub";
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The name of the tool that shows an HTML file as a picture in the conversation.
 pub const RENDER_HTML: &str = "render_html";
+
+pub const LIST_AGENTS: &str = "list_agents";
+pub const CREATE_WORKER: &str = "create_worker";
+pub const STOP_WORKER: &str = "stop_worker";
+pub const END_WORKER: &str = "end_worker";
+pub const ANSWER_WORKER: &str = "answer_worker";
+pub const ASK_USER: &str = "ask_user";
+/// The tools a session leads its team with; their cards are of a kind of their own.
+pub const TEAM_TOOLS: [&str; 6] = [
+    LIST_AGENTS,
+    CREATE_WORKER,
+    STOP_WORKER,
+    END_WORKER,
+    ANSWER_WORKER,
+    ASK_USER,
+];
 
 const SHOWN_PREFIX: &str = "Shown in the conversation as picture ";
 const SHOWN_SUFFIX: &str = ".";

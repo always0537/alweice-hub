@@ -9,7 +9,7 @@ use hub_agent_base::adapters::relative::relative_to;
 use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME};
 use hub_agent_base::session::{
     Cutter, PictureCall, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind,
-    ToolTodos, input_json, picture_card, shown_picture, target_text,
+    ToolTodos, input_json, picture_card, shown_picture, target_text, team_card,
 };
 use serde_json::Value;
 
@@ -51,6 +51,8 @@ struct Card {
     input: Option<String>,
     diff: Option<ToolDiff>,
     picture: Option<PictureCall>,
+    /// Whether making the card already cut its input.
+    truncated: bool,
 }
 
 impl Card {
@@ -62,14 +64,30 @@ impl Card {
             input: None,
             diff: None,
             picture: None,
+            truncated: false,
         }
     }
 }
 
-/// Whether the item is a call to the Hub's own picture tool. Codex reports the server and tool
-/// by the names Hub registered them under.
+/// The Hub's own tool the `mcpToolCall` is of. Codex reports the server and tool by the names Hub
+/// registered them under.
+fn hub_tool(item: &Value) -> Option<&str> {
+    str_field(item, "tool").filter(|_| str_field(item, "server") == Some(SERVER_NAME))
+}
+
 fn is_picture_tool(item: &Value) -> bool {
-    str_field(item, "server") == Some(SERVER_NAME) && str_field(item, "tool") == Some(RENDER_HTML)
+    hub_tool(item) == Some(RENDER_HTML)
+}
+
+/// The card of a call to one of the Hub's tools for teams ([`team_card`]).
+fn team_tool_card(item: &Value) -> Option<Card> {
+    let mut cutter = Cutter::new();
+    let arguments = item.get("arguments").unwrap_or(&Value::Null);
+    let (tool, input) = team_card(hub_tool(item)?, arguments, &mut cutter)?;
+    let mut card = Card::new(ToolKind::Team, tool.clone(), Some(tool));
+    card.input = Some(input);
+    card.truncated = cutter.truncated();
+    Some(card)
 }
 
 /// The command a `commandExecution` ran as the model wrote it: `command` is the whole line
@@ -234,6 +252,9 @@ fn card_of(item: &Value, item_type: &str, cwd: &str) -> Card {
             card
         }
         "mcpToolCall" => {
+            if let Some(card) = team_tool_card(item) {
+                return card;
+            }
             let server = str_field(item, "server").unwrap_or_default();
             let tool = str_field(item, "tool").unwrap_or_default();
             let mut card = Card::new(
@@ -276,7 +297,7 @@ pub(super) fn tool_call(item: &Value, cwd: &Path) -> Option<SessionEvent> {
         diff: cutter.diff(card.diff),
         todos: None,
         picture: card.picture.map(Box::new),
-        truncated: cutter.truncated(),
+        truncated: card.truncated || cutter.truncated(),
     })
 }
 

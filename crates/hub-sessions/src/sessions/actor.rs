@@ -49,7 +49,7 @@ pub(super) enum Command {
     Prompt {
         text: String,
         pictures: Vec<String>,
-        mail: Option<Mail>,
+        mail: Option<Box<Mail>>,
         prompt: Prompt,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
@@ -821,7 +821,10 @@ impl Actor {
                 prompt,
                 reply,
             } => {
-                let _ = reply.send(self.prompt(text, pictures, mail, prompt).await);
+                let _ = reply.send(
+                    self.prompt(text, pictures, mail.map(|mail| *mail), prompt)
+                        .await,
+                );
             }
             Command::Run { cmd, reply } => {
                 let _ = reply.send(self.run_command(cmd).await);

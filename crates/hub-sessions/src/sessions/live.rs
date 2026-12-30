@@ -711,7 +711,7 @@ impl Sessions {
             text: mail.text.clone(),
             pictures: Vec::new(),
             prompt: Prompt::from(mail.to_prompt().as_str()),
-            mail: Some(mail),
+            mail: Some(Box::new(mail)),
             reply,
         })
         .await

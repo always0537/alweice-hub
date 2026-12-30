@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::project_files::Edited;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, read_mid_turn,
-    team_prompts, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, NOT_TEAM_CALLS, assert_team_card, mail_prompt,
+    picture_id, picture_line, read_mid_turn, team_calls, team_prompts, user_items,
 };
 use hub_agent_base::plugins::ProjectProblem;
 use hub_agent_base::session::{
@@ -3049,4 +3049,96 @@ fn history_shows_what_a_team_sends_as_live() {
             assert_eq!(transcript_items(&row(blocks, 1)), want);
         }
     }
+}
+
+#[test]
+fn team_cards() {
+    // The recorded turn with the Hub's picture tool, for other tools.
+    let recorded = fixture("picture.jsonl");
+    let shown = format!("Shown in the conversation as picture {PICTURE_ID}.");
+    let tool_items = |server: &str, tool: &str, arguments: &serde_json::Value| {
+        let name = format!("mcp__{server}__{tool}");
+        let lines: Vec<String> = recorded
+            .lines()
+            .map(|line| {
+                let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+                let blocks = row["message"]["content"].as_array_mut();
+                for block in blocks.into_iter().flatten() {
+                    if block["name"] == PICTURE_TOOL {
+                        block["name"] = json!(name);
+                        block["input"] = arguments.clone();
+                    }
+                }
+                row.to_string()
+            })
+            .collect();
+        transcript_items(&lines.join("\n"))
+            .into_iter()
+            .filter(
+                |item| matches!(item, Item::Tool { output, .. } if output.as_ref() == Some(&shown)),
+            )
+            .collect::<Vec<_>>()
+    };
+    let block = json!({"type": "tool_result", "tool_use_id": "toolu_01", "content": "ok"});
+    for (tool, arguments) in team_calls() {
+        let name = format!("mcp__alweice-hub__{tool}");
+        let events = [
+            tool_call_event("toolu_01", &name, &arguments),
+            tool_result_event(&block, Some(&name), None).unwrap(),
+        ];
+        assert_team_card(&events, tool, &arguments);
+
+        let items = tool_items("alweice-hub", tool, &arguments);
+        let [
+            Item::Tool {
+                title,
+                kind,
+                target,
+                input,
+                picture,
+                ..
+            },
+        ] = &items[..]
+        else {
+            panic!("{items:?}");
+        };
+        assert_eq!((title.as_str(), target.as_deref()), (tool, Some(tool)));
+        assert_eq!((*kind, picture), (Some(ToolKind::Team), &None));
+        assert_eq!(*input, input_json(&arguments));
+    }
+    let arguments = json!({"worker": "01MB"});
+    for (server, tool) in NOT_TEAM_CALLS {
+        let name = format!("mcp__{server}__{tool}");
+        assert_eq!(
+            picture_call_of(&name, arguments.clone()),
+            (
+                format!("{name} 01MB"),
+                Some(ToolKind::Other),
+                Some("01MB".into()),
+                None,
+                None,
+                None
+            )
+        );
+        let result = tool_result_event(&block, Some(&name), None);
+        assert!(matches!(
+            result,
+            Some(SessionEvent::ToolResult { kind: None, .. })
+        ));
+    }
+}
+
+#[test]
+fn a_long_team_input_is_cut_as_json() {
+    let input = json!({"worker": "01MB", "note": "a".repeat(60 * 1024)});
+    let SessionEvent::ToolCall {
+        input: Some(input),
+        truncated: true,
+        ..
+    } = tool_call_event("toolu_01", "mcp__alweice-hub__ask_user", &input)
+    else {
+        panic!("not cut");
+    };
+    let input: serde_json::Value = serde_json::from_str(&input).unwrap();
+    assert_eq!(input["worker"], "01MB");
 }

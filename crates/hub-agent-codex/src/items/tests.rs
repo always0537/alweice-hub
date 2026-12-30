@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use hub_agent_base::adapters::testing::{NOT_TEAM_CALLS, assert_team_card, team_calls};
 use hub_agent_base::session::{
     MAX_OUTPUT_BYTES, PictureCall, PictureShown, SessionEvent, TodoEntry, TodoOp, TodoStatus,
     ToolDiff, ToolKind, ToolTodos, input_json,
@@ -468,4 +469,62 @@ fn todos_map_statuses() {
             ],
         }
     );
+}
+
+#[test]
+fn team_cards() {
+    // The recorded call of the Hub's picture tool, for other tools.
+    let of = |name: &str, server: &str, tool: &str, arguments: &Value| {
+        let mut item = fixture(name);
+        item["server"] = json!(server);
+        item["tool"] = json!(tool);
+        item["arguments"] = arguments.clone();
+        item
+    };
+    for (tool, arguments) in team_calls() {
+        let started = of("render_html_started.json", "alweice-hub", tool, &arguments);
+        let completed = of(
+            "render_html_completed.json",
+            "alweice-hub",
+            tool,
+            &arguments,
+        );
+        let events = [
+            tool_call(&started, cwd()).unwrap(),
+            tool_result(&completed, cwd()).unwrap(),
+        ];
+        assert_team_card(&events, tool, &arguments);
+    }
+    let arguments = json!({"worker": "01MB"});
+    for (server, tool) in NOT_TEAM_CALLS {
+        let started = of("render_html_started.json", server, tool, &arguments);
+        assert_eq!(
+            call(&started),
+            (
+                Some(ToolKind::Other),
+                format!("{server}: {tool}"),
+                s(tool),
+                input_json(&arguments),
+                None,
+                None
+            )
+        );
+    }
+}
+
+#[test]
+fn a_long_team_input_is_cut_as_json() {
+    let mut item = fixture("render_html_started.json");
+    item["tool"] = json!("ask_user");
+    item["arguments"] = json!({"worker": "01MB", "note": "a".repeat(60 * 1024)});
+    let Some(SessionEvent::ToolCall {
+        input: Some(input),
+        truncated: true,
+        ..
+    }) = tool_call(&item, cwd())
+    else {
+        panic!("not cut");
+    };
+    let input: Value = serde_json::from_str(&input).unwrap();
+    assert_eq!(input["worker"], "01MB");
 }
