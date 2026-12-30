@@ -247,7 +247,7 @@ impl Sessions {
             .collect()
     }
 
-    pub(super) async fn read_while_stopping(&self, id: &str, queue_id: &str) {
+    pub(super) async fn leave_out_of_the_list(&self, id: &str, queue_id: &str) {
         {
             let mut live = self.live();
             if !live.shutting_down {

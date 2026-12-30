@@ -297,6 +297,7 @@ pub(super) struct Actor {
     held: Option<Queued>,
     queue: VecDeque<Queued>,
     to_give: VecDeque<Queued>,
+    handing: Option<Queued>,
     turn_running: bool,
     compacting: bool,
     sending: Option<Sending>,
@@ -369,6 +370,7 @@ impl Actor {
             held: None,
             queue: VecDeque::new(),
             to_give: VecDeque::new(),
+            handing: None,
             turn_running: false,
             compacting: false,
             sending: None,
@@ -584,16 +586,33 @@ impl Actor {
             self.show_messages(&mut live);
         }
         self.publish_as_it_is().await;
-        while let Some(queued) = self.to_give.pop_front() {
+        while !self.is_stopping()
+            && let Some(queued) = self.to_give.pop_front()
+        {
+            let was_told = queued.is_from_hub();
             self.give_back(queued).await;
             self.show_work();
+            if was_told {
+                self.nothing_left_to_tell();
+            }
+        }
+        if self.is_stopping() {
+            return;
         }
         self.send_next().await;
         self.show_work();
+        self.nothing_left_to_tell();
+        self.sessions.forget_return(&self.id).await;
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.sessions.live().shutting_down
+    }
+
+    fn nothing_left_to_tell(&self) {
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.not_told_yet = None;
         }
-        self.sessions.forget_return(&self.id).await;
     }
 
     fn may_be_told(&self) -> bool {
@@ -743,6 +762,7 @@ impl Actor {
             .iter()
             .chain(&self.queue)
             .chain(&self.to_give)
+            .chain(&self.handing)
             .filter(|queued| !queued.is_from_hub() && queued.of_team.is_none())
             .collect();
         unread.sort_by_key(|queued| number_of(&queued.queue_id));
@@ -759,7 +779,8 @@ impl Actor {
             handle.has_unread = !self.unread.is_empty()
                 || self.held.is_some()
                 || !self.queue.is_empty()
-                || !self.to_give.is_empty();
+                || !self.to_give.is_empty()
+                || self.handing.is_some();
         }
         self.stopped_at = if live.waited_for_without_work(&self.id) {
             self.stopped_at
@@ -963,7 +984,10 @@ impl Actor {
                 self.release_held().await;
             }
         } else if let Some(prompt) = take(&mut self.unread, prompt_id) {
-            self.sessions.read_while_stopping(&self.id, prompt_id).await;
+            self.show_work();
+            self.sessions
+                .leave_out_of_the_list(&self.id, prompt_id)
+                .await;
             self.release_held().await;
             self.show_sent(&prompt, mid_turn).await;
             self.no_longer_unread(prompt_id);
@@ -995,7 +1019,10 @@ impl Actor {
         let Some(mut prompt) = take(&mut self.unread, prompt_id) else {
             return;
         };
-        self.sessions.read_while_stopping(&self.id, prompt_id).await;
+        self.show_work();
+        self.sessions
+            .leave_out_of_the_list(&self.id, prompt_id)
+            .await;
         prompt.deferred = true;
         let mail = Carried::by(&prompt);
         self.deferred.push(prompt);
@@ -1735,6 +1762,9 @@ impl Actor {
     }
 
     async fn hand_over(&mut self, message: Message) -> Result<String, SessionError> {
+        if self.is_stopping() {
+            return Err(SessionError::ShuttingDown);
+        }
         let kept = if message.is_command_of_user() || message.is_hub_news() {
             Vec::new()
         } else {
@@ -1789,13 +1819,19 @@ impl Actor {
     }
 
     async fn deliver(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
+        self.start_handing(&queued);
         if gives_title(&queued) {
             self.title_if_untitled(&queued.text).await;
+        }
+        if let Some(over) = self.stopped_first(&queued) {
+            return over;
         }
         if !self.turn_running && self.unread.is_empty() {
             return self.send(queued, prompt).await;
         }
-        match self.live.add_prompt(&queued.queue_id, prompt).await {
+        let added = self.live.add_prompt(&queued.queue_id, prompt).await;
+        self.handing = None;
+        match added {
             Ok(()) => {
                 self.mail_waits(&queued);
                 self.unread.push(queued);
@@ -1806,13 +1842,46 @@ impl Actor {
                 Ok(())
             }
             Err(e) => {
-                self.drop_queued(queued, None);
+                self.refused(queued).await;
                 Err(self.command_error(e))
             }
         }
     }
 
+    fn start_handing(&mut self, queued: &Queued) {
+        self.handing = Some(queued.clone());
+        self.show_work();
+    }
+
+    fn stopped_first(&mut self, queued: &Queued) -> Option<Result<(), SessionError>> {
+        if !self.is_stopping() {
+            return None;
+        }
+        self.handing = None;
+        if !self.comes_back(queued) {
+            self.drop_queued(queued.clone(), None);
+            return Some(Err(SessionError::ShuttingDown));
+        }
+        if queued.command.is_some() {
+            self.queue.push_front(queued.clone());
+        } else {
+            self.unread.push(queued.clone());
+        }
+        Some(Ok(()))
+    }
+
+    async fn refused(&mut self, queued: Queued) {
+        self.show_work();
+        self.sessions
+            .leave_out_of_the_list(&self.id, &queued.queue_id)
+            .await;
+        self.drop_queued(queued, None);
+    }
+
     async fn run_command(&mut self, cmd: HubCommand) -> Result<String, SessionError> {
+        if self.is_stopping() {
+            return Err(SessionError::ShuttingDown);
+        }
         let spec = spec_of(&cmd);
         if spec.exclusive {
             let queued = self.queue.iter().any(|queued| {
@@ -1886,7 +1955,7 @@ impl Actor {
     }
 
     async fn send_next(&mut self) {
-        if self.sessions.live().shutting_down {
+        if self.is_stopping() {
             return;
         }
         while !self.turn_running && self.unread.is_empty() && !self.ending {
@@ -1900,12 +1969,25 @@ impl Actor {
     }
 
     async fn send(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
+        self.start_handing(&queued);
+        if let Some(over) = self.stopped_first(&queued) {
+            return over;
+        }
         let sent = match &queued.command {
             Some(cmd) => self.live.run_command(cmd).await,
             None => self.live.prompt(prompt).await,
         };
+        self.handing = None;
         match sent {
             Ok(()) => {
+                if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id)
+                {
+                    handle.turn_running = true;
+                }
+                self.show_work();
+                self.sessions
+                    .leave_out_of_the_list(&self.id, &queued.queue_id)
+                    .await;
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
                     self.mail_waits(&queued);
@@ -1931,7 +2013,7 @@ impl Actor {
                 Ok(())
             }
             Err(e) => {
-                self.drop_queued(queued, None);
+                self.refused(queued).await;
                 Err(self.command_error(e))
             }
         }
@@ -2043,6 +2125,7 @@ impl Actor {
         self.mail_turn_over(MailEnd::Failed);
         let mut left = std::mem::take(&mut self.unread);
         left.extend(std::mem::take(&mut self.queue));
+        left.extend(std::mem::take(&mut self.to_give));
         left.sort_by_key(|queued| number_of(&queued.queue_id));
         let why = self.sessions.why_ended(&self.agent_id);
         for queued in left {

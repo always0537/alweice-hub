@@ -1090,3 +1090,82 @@ fn one_read_while_stopping_is_not_given_again() {
     let go_on = news("not_updated", json!({}));
     assert_eq!(told(&c, &id), ["never read".to_string(), go_on]);
 }
+
+fn stop_while_the_database_waits(c: &TestCore, locked: &rusqlite::Connection) {
+    let all = sessions(c);
+    let mut stopping = all.stopping();
+    let stopped = c.rt.spawn(async move { all.shutdown(UPDATE).await });
+    c.rt.block_on(stopping.wait_for(|stopping| *stopping))
+        .unwrap();
+    locked.execute_batch("COMMIT").unwrap();
+    c.rt.block_on(stopped).unwrap();
+}
+
+fn lock(c: &TestCore) -> rusqlite::Connection {
+    let conn = c.db();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    conn
+}
+
+#[test]
+fn one_read_right_before_the_stop_is_not_given_again() {
+    let mut work = different_work();
+    work["prompts"] = json!([{"steps": [delay(700), delay(1_000_000)]}]);
+    work["addPrompts"] = json!([{}]);
+    let (c, agent) = core_running(work);
+    let id = own(&c, &agent, "work");
+    say(&c, &id, "commit it");
+    let mut socket = connect(&c);
+    let locked = lock(&c);
+    until(&mut socket, |event| {
+        event["type"] == "session.user_message" && event["data"]["text"] == "commit it"
+    });
+    stop_while_the_database_waits(&c, &locked);
+    assert_eq!(rows(&c), [row(&id, json!({"goOn": 1}))]);
+}
+
+#[test]
+fn one_on_its_way_to_the_agent_comes_after_the_restart() {
+    let (c, agent) = core_running(different_work());
+    let id = own(&c, &agent, "hi");
+    wait_idle(&c, &id);
+    let mut socket = connect(&c);
+    let locked = lock(&c);
+    let (all, to) = (sessions(&c), id.clone());
+    let said =
+        c.rt.spawn(async move { all.prompt(&to, "do it", &[]).await });
+    until(&mut socket, |event| {
+        event["type"] == "session.prompt_queued" && event["data"]["text"] == "do it"
+    });
+    stop_while_the_database_waits(&c, &locked);
+    c.rt.block_on(said).unwrap().unwrap();
+    let unread = json!([{"text": "do it"}]);
+    assert_eq!(rows(&c), [row(&id, json!({"goOn": 1, "unread": unread}))]);
+    assert!(calls(&c).iter().all(|call| call["text"] != "do it"));
+}
+
+#[test]
+fn stopped_again_while_they_are_given_back() {
+    let (mut c, agent) = core_running(different_work());
+    let id = own(&c, &agent, "#question");
+    wait_asking(&c, &id);
+    say(&c, &id, "first");
+    say(&c, &id, "second");
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+    let mut socket = connect(&c);
+    let locked = lock(&c);
+    let_them_come(&c);
+    until(&mut socket, |event| {
+        event["type"] == "session.updated" && event["data"]["returning"] == false
+    });
+    stop_while_the_database_waits(&c, &locked);
+    assert_eq!(told(&c, &id), Vec::<String>::new());
+    let kept = &rows(&c)[0];
+    assert_eq!(
+        kept["unread"],
+        json!([{"text": "first"}, {"text": "second"}])
+    );
+    assert_eq!(kept["goOn"], 1);
+    assert_eq!(kept["unanswered"], 1);
+}
