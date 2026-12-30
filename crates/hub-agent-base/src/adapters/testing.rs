@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::session::{
-    Folder, Item, Mail, MailFrom, MailKind, Picture, PluginSwitches, Prompt, Report, ReportState,
-    SessionEvent, ToolKind, with_notes, with_pictures,
+    Folder, HubEvent, HubNews, Item, Mail, MailFrom, MailKind, Picture, PluginSwitches, Prompt,
+    Report, ReportState, SessionEvent, ToolKind, with_notes, with_pictures,
 };
 
 pub async fn assert_gone(pids: &[u32]) {
@@ -193,6 +193,35 @@ pub fn team_prompts() -> Vec<(String, Item)> {
     prompts.push(shown("look\n\n[File: /w/a.log]", None, notes.clone()));
     prompts.push(shown(text, Some(&plain), notes));
     prompts
+}
+
+pub fn hub_stops() -> Item {
+    hub_item(HubEvent::Stop, false)
+}
+
+pub fn hub_updated() -> Item {
+    let version = "0.22.0".to_string();
+    hub_item(HubEvent::Updated { version }, true)
+}
+
+fn hub_item(event: HubEvent, ends_what_was_open: bool) -> Item {
+    let news = HubNews {
+        event,
+        schedules: ends_what_was_open,
+        unanswered: ends_what_was_open,
+        idle: false,
+    };
+    let mail = Some(Mail::from_hub("", news));
+    let mut folder = Folder::new();
+    folder.push_prompt("", Vec::new(), mail, Vec::new(), true, false);
+    folder.items().remove(0)
+}
+
+pub fn only_users(items: Vec<Item>) -> Vec<Item> {
+    items
+        .into_iter()
+        .filter(|item| matches!(item, Item::User { .. }))
+        .collect()
 }
 
 pub fn read_mid_turn(mut item: Item) -> Item {

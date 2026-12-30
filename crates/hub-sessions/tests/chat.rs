@@ -406,12 +406,6 @@ fn items_tell_about_send_now() {
     assert_eq!(told(&id), (json!(false), json!(false)));
 }
 
-/// A piece of background work with every field, as a script step writes it.
-fn background_item(id: &str, kind: &str, stoppable: bool) -> Value {
-    json!({"id": id, "kind": kind, "description": format!("Run {id}"), "startedAt": 1,
-           "stoppable": stoppable})
-}
-
 /// The task ids of the stops the script driver logged for the agent's session `agent_session`.
 fn stopped(c: &TestCore, agent_session: &Value) -> Vec<String> {
     calls(c)

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use hub_agent_base::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use hub_agent_base::adapters::rfc3339;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, mail_prompt, picture_id, picture_line, team_prompts,
-    user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, hub_stops, hub_updated, mail_prompt, only_users,
+    picture_id, picture_line, team_prompts, user_items,
 };
 use hub_agent_base::session::{
     AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
@@ -1618,6 +1618,36 @@ async fn history_shows_mail() {
     }
 }
 
+#[tokio::test]
+async fn history_shows_what_the_hub_says() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/hub_mail_replay.jsonl");
+    let replay: Vec<String> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let entry = s1_entry(&work);
+    history_agy(&fake, json!([entry]), &replay, &reply(LOAD_RESULT));
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    let after = user("Fix the login too.");
+    assert_eq!(
+        only_users(transcript.items),
+        [
+            hub_stops(),
+            user(AFTER_BUSY_MAIL),
+            hub_stops(),
+            after.clone(),
+            after,
+            hub_updated(),
+        ]
+    );
+}
+
 #[test]
 fn agy_does_not_wait_for_the_user() {
     assert_eq!(Agy.tool_wait(), Some(Duration::from_secs(170)));
@@ -1644,10 +1674,5 @@ async fn history_shows_what_a_team_sends_as_live() {
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
 
     assert_eq!(transcript.title.as_deref(), Some("How is\nit going?"));
-    let users: Vec<Item> = transcript
-        .items
-        .into_iter()
-        .filter(|item| matches!(item, Item::User { .. }))
-        .collect();
-    assert_eq!(users, want);
+    assert_eq!(only_users(transcript.items), want);
 }

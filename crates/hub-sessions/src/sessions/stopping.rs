@@ -1,0 +1,248 @@
+use std::time::Duration;
+
+use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews, Item, Mail, Prompt};
+use hub_base::still_working::StillWorking;
+use tokio::sync::{oneshot, watch};
+
+use super::actor::Command;
+use super::live::{Entry, Handle, Live};
+use super::{SessionState, Sessions, db};
+
+pub(crate) const STOPPED_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Clone)]
+pub(super) struct Names {
+    pub title: String,
+    pub agent: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Stopping {
+    asked: bool,
+    by_user: bool,
+    waited_for: Option<Work>,
+}
+
+#[derive(Clone)]
+pub(super) struct Work {
+    needs_you: bool,
+    turn: bool,
+    background: usize,
+}
+
+impl Work {
+    fn of_session(&self, id: &str, names: &Names) -> StillWorking {
+        StillWorking {
+            id: id.to_string(),
+            title: names.title.clone(),
+            agent: names.agent.clone(),
+            needs_you: self.needs_you,
+            turn: self.turn,
+            background: self.background,
+        }
+    }
+}
+
+impl Handle {
+    pub(super) fn work(&self) -> Option<Work> {
+        let work = Work {
+            needs_you: self.state == SessionState::Waiting,
+            turn: self.turn_running || self.compacting || self.has_unread,
+            background: self
+                .background
+                .iter()
+                .filter(|item| item.kind != BackgroundKind::Scheduled)
+                .count(),
+        };
+        (work.needs_you || work.turn || work.background > 0).then_some(work)
+    }
+
+    pub(super) fn begin_to_end(&mut self) {
+        self.ending = true;
+        self.stopping.waited_for = None;
+    }
+}
+
+impl Live {
+    fn running(&mut self, id: &str) -> Option<&mut Handle> {
+        match self.entries.get_mut(id) {
+            Some(Entry::Running(handle)) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub(super) fn publish_waiting(&self) {
+        let mut waiting: Vec<StillWorking> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| match entry {
+                Entry::Running(handle) => {
+                    let work = handle.stopping.waited_for.as_ref()?;
+                    Some(work.of_session(id, &handle.names))
+                }
+                Entry::Starting { .. } => None,
+            })
+            .collect();
+        waiting.sort_by(|a, b| a.id.cmp(&b.id));
+        self.waiting.send_if_modified(|last| {
+            let changed = *last != waiting;
+            *last = waiting;
+            changed
+        });
+    }
+
+    pub(super) fn waited_for_without_work(&mut self, id: &str) -> bool {
+        let Some(handle) = self.running(id) else {
+            return false;
+        };
+        if handle.stopping.waited_for.is_none() {
+            return false;
+        }
+        let Some(work) = handle.work() else {
+            return true;
+        };
+        handle.stopping.waited_for = Some(work);
+        self.publish_waiting();
+        false
+    }
+
+    pub(super) fn wait_no_longer_for(&mut self, id: &str) {
+        if let Some(handle) = self.running(id) {
+            handle.stopping.waited_for = None;
+        }
+        self.publish_waiting();
+    }
+
+    pub(super) fn user_stopped(&mut self, id: &str) {
+        if let Some(handle) = self.running(id) {
+            handle.stopping.by_user = handle.stopping.asked;
+        }
+        self.wait_no_longer_for(id);
+    }
+
+    pub(super) fn user_or_session_wrote(&mut self, id: &str) {
+        if let Some(handle) = self.running(id) {
+            handle.stopping.by_user = false;
+        }
+    }
+}
+
+impl Sessions {
+    pub async fn ask_to_stop(&self) {
+        self.read_names().await;
+        let mut live = self.live();
+        if live.asked_to_stop {
+            return;
+        }
+        live.asked_to_stop = true;
+        for (id, entry) in &mut live.entries {
+            if let Entry::Running(handle) = entry
+                && !handle.ending
+                && let Some(work) = handle.work()
+            {
+                handle.stopping = Stopping {
+                    asked: true,
+                    by_user: false,
+                    waited_for: Some(work),
+                };
+                self.tell(id, handle, HubEvent::Stop);
+            }
+        }
+        live.publish_waiting();
+    }
+
+    pub fn waiting(&self) -> watch::Receiver<Vec<StillWorking>> {
+        self.live().waiting.subscribe()
+    }
+
+    pub async fn go_on(&self) {
+        let mut live = self.live();
+        live.asked_to_stop = false;
+        for (id, entry) in &mut live.entries {
+            if let Entry::Running(handle) = entry {
+                let stopping = std::mem::take(&mut handle.stopping);
+                if stopping.asked && !stopping.by_user && !handle.ending {
+                    self.tell(id, handle, HubEvent::NotUpdated);
+                }
+            }
+        }
+        live.publish_waiting();
+    }
+
+    fn tell(&self, id: &str, handle: &Handle, event: HubEvent) {
+        if let Err(e) = self.refuse_paused(&handle.agent_id) {
+            self.log
+                .info(&format!("Session {id} was not told {event:?}: {e}"));
+            return;
+        }
+        let failed = format!("Session {id} was not told {event:?}");
+        let news = HubNews {
+            event,
+            schedules: false,
+            unanswered: false,
+            idle: false,
+        };
+        let mail = Mail::from_hub(self.computer_name.as_str(), news);
+        let (reply, answer) = oneshot::channel();
+        let _ = handle.commands.send(Command::Prompt {
+            text: String::new(),
+            pictures: Vec::new(),
+            prompt: Prompt::from(mail.to_prompt().as_str()),
+            mail: Some(Box::new(mail)),
+            reply,
+        });
+        let log = self.log.clone();
+        tokio::spawn(async move {
+            if let Ok(Err(e)) = answer.await {
+                log.error(&format!("{failed}: {e}"));
+            }
+        });
+    }
+
+    pub(super) async fn result_to_see(&self, id: &str) {
+        if !self.is_waited_for(id) {
+            self.attention_done(id).await;
+        }
+    }
+
+    fn is_waited_for(&self, id: &str) -> bool {
+        self.live()
+            .running(id)
+            .is_some_and(|handle| handle.stopping.waited_for.is_some())
+    }
+
+    pub(super) fn name_this_machine(&self, items: &mut [Item]) {
+        for item in items {
+            if let Item::User {
+                mail: Some(mail), ..
+            } = item
+                && mail.hub.is_some()
+            {
+                mail.from.machine.clone_from(&self.computer_name);
+            }
+        }
+    }
+
+    async fn read_names(&self) {
+        let rows = match self.with_db(|conn| db::list(conn)).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.log
+                    .error(&format!("Couldn't read the names of the sessions: {e}"));
+                return;
+            }
+        };
+        let mut live = self.live();
+        for row in rows {
+            if let Some(Entry::Running(handle)) = live.entries.get_mut(&row.id) {
+                handle.names = Names {
+                    title: row.title,
+                    agent: row.agent_name,
+                };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

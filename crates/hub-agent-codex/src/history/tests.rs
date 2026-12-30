@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, picture_line, read_mid_turn, team_prompts, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, hub_stops, hub_updated, only_users, picture_line,
+    read_mid_turn, team_prompts, user_items,
 };
-use hub_agent_base::session::{AgentCtx, DriverError, Item, ToolDiff, ToolKind};
+use hub_agent_base::session::{AgentCtx, DriverError, Folder, Item, ToolDiff, ToolKind};
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
@@ -564,6 +565,27 @@ fn history_shows_mail() {
         [
             (BUSY_MAIL.1, true, Some(BUSY_MAIL.0)),
             (AFTER_BUSY_MAIL, true, None)
+        ]
+    );
+}
+
+#[test]
+fn history_shows_what_the_hub_says() {
+    let typed = |text: &str| {
+        let mut folder = Folder::new();
+        folder.push_user(text, true);
+        folder.items().remove(0)
+    };
+    let after = typed("Fix the login too.");
+    assert_eq!(
+        only_users(content_of(fixture("hub_mail.json"))),
+        [
+            hub_stops(),
+            typed(AFTER_BUSY_MAIL),
+            read_mid_turn(hub_stops()),
+            read_mid_turn(after.clone()),
+            after,
+            read_mid_turn(hub_updated()),
         ]
     );
 }

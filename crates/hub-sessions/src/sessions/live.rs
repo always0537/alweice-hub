@@ -16,12 +16,14 @@ use hub_agent_base::session::{
     picture_media_type, title_without_attachments, with_pictures,
 };
 use hub_base::caller::{Owner, new_owner};
+use hub_base::still_working::StillWorking;
 use hub_base::tool::Asker;
 use hub_folders::Follower;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
+use super::stopping::{Names, Stopping};
 use super::teams::TeamMember;
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
@@ -61,6 +63,8 @@ pub(super) struct Live {
     pub deleting: HashMap<String, usize>,
     /// The core is stopping: nothing starts any more.
     pub shutting_down: bool,
+    pub asked_to_stop: bool,
+    pub waiting: watch::Sender<Vec<StillWorking>>,
 }
 
 /// A session that starts or runs.
@@ -88,6 +92,10 @@ pub(super) struct Handle {
     pub turn_running: bool,
     /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
+    pub compacting: bool,
+    pub has_unread: bool,
+    pub names: Names,
+    pub stopping: Stopping,
     /// Asked to end: set by `begin_end` (End, delete, removing its agent, shutdown), and by the
     /// actor when it ends an empty session (`EndIfEmpty`).
     pub ending: bool,
@@ -253,23 +261,25 @@ impl Sessions {
     /// turns when it is done. Idle sessions stay.
     pub(crate) fn stop_work(&self, agent_id: &str, reason: &'static str) -> usize {
         let mut stopped = 0;
-        for entry in self.live().entries.values_mut() {
+        let mut live = self.live();
+        for entry in live.entries.values_mut() {
             if let Entry::Running(handle) = entry
                 && handle.agent_id == agent_id
                 && !handle.ending
                 && handle.works()
             {
-                handle.ending = true;
+                handle.begin_to_end();
                 let grace = SHUTDOWN_GRACE;
                 let _ = handle.commands.send(Command::Stop { reason, grace });
                 stopped += 1;
             }
         }
+        live.publish_waiting();
         stopped
     }
 
     /// An error while the agent's work is held back (PRD-58).
-    fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
+    pub(super) fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
         match self.quotas.paused(agent_id) {
             Some(_) => Err(SessionError::QuotaPaused),
             None => Ok(()),
@@ -443,6 +453,13 @@ impl Sessions {
                     state: SessionState::Running,
                     turn_running: false,
                     background: Vec::new(),
+                    compacting: false,
+                    has_unread: false,
+                    names: Names {
+                        title: view.title.clone(),
+                        agent: view.agent_name.clone(),
+                    },
+                    stopping: Stopping::default(),
                     ending: false,
                     switches: started.switches,
                     ended: ended_rx,
@@ -689,11 +706,16 @@ impl Sessions {
     /// owner is read again under the lock the event goes out under, so no event with the one
     /// before follows the take-over's.
     pub(super) fn publish_updated(&self, view: &mut SessionView) {
-        let live = self.live();
+        let mut live = self.live();
         if view.state != SessionState::Ended
-            && let Some(Entry::Running(handle)) = live.entries.get(&view.id)
+            && let Some(Entry::Running(handle)) = live.entries.get_mut(&view.id)
         {
             view.owner = Some(handle.owner.label());
+            handle.names = Names {
+                title: view.title.clone(),
+                agent: view.agent_name.clone(),
+            };
+            live.publish_waiting();
         }
         let data = serde_json::to_value(&*view).unwrap_or_default();
         self.publish("session.updated", Some(&view.id), data);
@@ -895,9 +917,11 @@ impl Sessions {
         let Some(Entry::Running(handle)) = live.entries.get_mut(id) else {
             return None;
         };
-        handle.ending = true;
+        handle.begin_to_end();
         let _ = handle.commands.send(Command::End { grace });
-        Some(handle.clone())
+        let handle = handle.clone();
+        live.publish_waiting();
+        Some(handle)
     }
 
     /// Ends the session when it runs (once its start is over) and waits until it has ended.

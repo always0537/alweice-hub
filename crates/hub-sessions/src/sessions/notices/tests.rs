@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::sessions::live::tests::{
-    delay, ev, exited, live, on_prompt, request, subscribe, turn_done, until, until_ended,
-    until_kind,
+    background, bg_item, delay, ev, exited, live, on_prompt, request, subscribe, turn_done, until,
+    until_ended, until_kind,
 };
 use crate::sessions::tests::{Fixture, S1, START};
 use crate::sessions::{Attention, Notice, NoticeKind, Sessions, Subscription};
@@ -329,4 +329,96 @@ async fn the_title_and_the_stop_for_the_notifier() {
     assert!(!*stopping.borrow());
     sessions.shutdown().await;
     assert!(*stopping.borrow());
+}
+
+async fn ask_a_new_one_to_stop(fx: &Fixture, sessions: &Sessions, text: &str) -> String {
+    let mut sub = subscribe(sessions).await;
+    let id = fx.create(sessions, text).await;
+    until(&mut sub, "session.turn_started", |e| {
+        e["session"] == id.as_str()
+    })
+    .await;
+    sessions.ask_to_stop().await;
+    assert_eq!(sessions.waiting().borrow().len(), 1);
+    id
+}
+
+async fn until_none_is_waited_for(sessions: &Sessions) {
+    let mut waiting = sessions.waiting();
+    let none = waiting.wait_for(Vec::is_empty);
+    tokio::time::timeout(WAIT, none).await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_is_no_result() {
+    let fx = Fixture::new();
+    let rules = json!({"prompts": [
+        {"match": "one turn", "steps": [delay(1_000), turn_done()]},
+        {"match": "more", "steps": [
+            background(json!([bg_item("b0", 1)])),
+            delay(1_000),
+            turn_done(),
+            delay(60_000),
+            background(json!([])),
+            delay(3_000),
+            ev("turn_started", json!({})),
+            turn_done(),
+            delay(3_000),
+            ev("reply_arrived", json!({})),
+            delay(3_000),
+            ev("turn_started", json!({})),
+            turn_done(),
+        ]},
+        {"steps": [turn_done()]},
+    ]});
+    fx.write_script(script(rules));
+    let (sessions, mut rx) = open(&fx);
+    for text in ["one turn", "more"] {
+        let id = ask_a_new_one_to_stop(&fx, &sessions, text).await;
+        until_none_is_waited_for(&sessions).await;
+        assert_eq!(attention_of(&sessions, &id).await, None, "{text}");
+        separator(&fx, &sessions, &mut rx).await;
+        sessions.end(&id).await.unwrap();
+        sessions.go_on().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn other_notices_stay() {
+    let fx = Fixture::new();
+    let rules = json!({
+        "prompts": [
+            {"match": "fails", "steps": [delay(1_000), error_end()]},
+            {"match": "asks", "steps": [delay(1_000), request("q1")]},
+            {"match": "long", "steps": [delay(60_000), turn_done()]},
+            {"steps": [delay(1_000), turn_done()]},
+        ],
+        "answers": [{"steps": [turn_done()]}],
+    });
+    fx.write_script(script(rules));
+    let (sessions, mut rx) = open(&fx);
+
+    let fails = ask_a_new_one_to_stop(&fx, &sessions, "fails").await;
+    assert_eq!(next(&mut rx).await, notice(&fails, NoticeKind::Failed));
+    until_none_is_waited_for(&sessions).await;
+    sessions.go_on().await;
+    sessions.end(&fails).await.unwrap();
+
+    let asks = ask_a_new_one_to_stop(&fx, &sessions, "asks").await;
+    assert_eq!(next(&mut rx).await, notice(&asks, NoticeKind::NeedsYou));
+    let allow = Answer::Option {
+        option_id: "allow".to_string(),
+    };
+    sessions.answer(&asks, "g1-q1", allow).await.unwrap();
+    until_none_is_waited_for(&sessions).await;
+    sessions.prompt(&asks, "again", &[]).await.unwrap();
+    assert_eq!(next(&mut rx).await, notice(&asks, NoticeKind::Done));
+    sessions.mark_seen(&asks).await.unwrap();
+    sessions.go_on().await;
+    assert_eq!(next(&mut rx).await, notice(&asks, NoticeKind::Done));
+    sessions.end(&asks).await.unwrap();
+
+    let long = ask_a_new_one_to_stop(&fx, &sessions, "long").await;
+    sessions.go_on().await;
+    assert_eq!(next(&mut rx).await, notice(&long, NoticeKind::Done));
 }

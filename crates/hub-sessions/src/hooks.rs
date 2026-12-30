@@ -9,6 +9,7 @@ use hub_agent_base::session::script::ScriptDriver;
 use crate::quotas::{IDLE_EVERY, ReadOverride};
 #[cfg(feature = "test-hooks")]
 use crate::quotas::{ReadStarts, script::script_reader};
+use crate::sessions::STOPPED_AFTER;
 use crate::sign_ins::{KEEP, LIMIT};
 use crate::variables::EVERY;
 
@@ -51,6 +52,8 @@ pub struct Hooks {
     /// `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
+    #[cfg(feature = "test-hooks")]
+    pub stopped_after: Option<Duration>,
 }
 
 impl Hooks {
@@ -141,5 +144,13 @@ impl Hooks {
         return self.picture_save_fail;
         #[cfg(not(feature = "test-hooks"))]
         false
+    }
+
+    pub fn stopped_after(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(after) = self.stopped_after {
+            return after;
+        }
+        STOPPED_AFTER
     }
 }
