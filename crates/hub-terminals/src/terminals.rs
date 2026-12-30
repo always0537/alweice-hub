@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use hub_base::bus::Bus;
@@ -102,6 +102,7 @@ struct Terminal {
     shell: String,
     cwd: PathBuf,
     turn: Mutex<()>,
+    exit_watch: Mutex<Option<JoinHandle<()>>>,
     state: Mutex<State>,
 }
 
@@ -112,6 +113,7 @@ impl Terminal {
             shell: record.shell.clone(),
             cwd: PathBuf::from(&record.cwd),
             turn: Mutex::default(),
+            exit_watch: Mutex::default(),
             state: Mutex::new(State {
                 record,
                 run: None,
@@ -431,7 +433,8 @@ impl Terminals {
             });
         };
         let waiting = thread::Builder::new().name("terminal exit".to_string());
-        waiting.spawn(wait).map(|_| ())
+        *lock(&terminal.exit_watch) = Some(waiting.spawn(wait)?);
+        Ok(())
     }
 
     fn finish(&self, terminal: &Terminal, pty: &Arc<dyn Pty>, sign: Sign) {
@@ -623,6 +626,7 @@ impl Terminals {
         // Dropping a Tokio runtime waits for its blocking tasks, however long they take.
         thread::spawn(move || {
             terminals.stop();
+            drop(terminals);
             let _ = done.send(());
         });
         if tokio::time::timeout(STOP_LIMIT, all_ended).await.is_err() {
@@ -638,15 +642,28 @@ impl Terminals {
         let terminals = self.all();
         thread::scope(|ends| {
             for terminal in &terminals {
-                let ptys = terminal.state().ptys();
-                for pty in ptys {
-                    ends.spawn(move || self.end(terminal, &*pty));
-                }
+                ends.spawn(|| self.end_for_stop(terminal));
             }
             if let Err(e) = self.db.call_blocking(|conn| db::end_all_running(conn)) {
                 self.log
                     .error(&format!("Couldn't keep the end of the terminals: {e}"));
             }
         });
+    }
+
+    fn end_for_stop(&self, terminal: &Terminal) {
+        let ptys = terminal.state().ptys();
+        let is_all_ended = thread::scope(|scope| {
+            let end = |pty: &Arc<dyn Pty>| {
+                let pty = pty.clone();
+                scope.spawn(move || self.end(terminal, &*pty))
+            };
+            let ends: Vec<_> = ptys.iter().map(end).collect();
+            ends.into_iter().all(|end| end.join().unwrap_or(false))
+        });
+        let exit_watch = lock(&terminal.exit_watch).take();
+        if let Some(exit_watch) = exit_watch.filter(|_| is_all_ended) {
+            let _ = exit_watch.join();
+        }
     }
 }

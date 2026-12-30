@@ -123,3 +123,26 @@ fn stopping_ends_every_terminal() {
     assert_error(&r, 422, "TERMINAL_START_FAILED", message);
     assert_eq!(c.pty.opened().len(), 3);
 }
+
+#[test]
+fn nothing_holds_the_database_once_the_terminals_have_stopped() {
+    let pty = FakePtyHost::default();
+    let hooks = Hooks {
+        busy_every: Some(Duration::from_secs(60 * 60)),
+    };
+    let c = start_with(pty.clone(), Arc::new(pty), hooks);
+    let terminals = c.terminals();
+    let without_requests = Arc::strong_count(&terminals);
+    let work = c.work("work");
+    for _ in 0..5 {
+        c.create(&work);
+    }
+    wait_until("the requests to be over", || {
+        Arc::strong_count(&terminals) <= without_requests
+    });
+    for _ in 0..200 {
+        c.rt.block_on(terminals.shutdown());
+        assert!(Arc::strong_count(&terminals) <= without_requests);
+    }
+    assert!(c.list().iter().all(|t| t["endReason"] == "hub-stopped"));
+}
