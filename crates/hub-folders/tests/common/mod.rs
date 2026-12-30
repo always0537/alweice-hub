@@ -147,7 +147,7 @@ pub fn run(repo: &Path, args: &[&str]) -> String {
 pub fn set_up(repo: &Path) {
     let settings = "[user]\n name = test\n email = me@example.com\n\
                     [commit]\n gpgSign = false\n\
-                    [core]\n autocrlf = false\n hooksPath = no-hooks\n";
+                    [core]\n autocrlf = false\n fileMode = false\n hooksPath = no-hooks\n";
     let config = run(
         repo,
         &[
