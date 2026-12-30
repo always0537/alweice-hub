@@ -1100,10 +1100,14 @@ impl Actor {
         };
         self.is_worker = row.lead.is_some();
         let lead_of = |row: &db::Row| row.lead.as_ref().map(|lead| lead.session.clone());
-        if !self.is_worker {
-            self.left();
-        } else if lead_of(&before) != lead_of(&row) {
-            self.joined();
+        if lead_of(&before) != lead_of(&row) {
+            self.stop_is_leads = false;
+            self.end_is_leads = false;
+            if self.is_worker {
+                self.joined();
+            } else {
+                self.left();
+            }
         }
         self.sessions.view(row).await
     }
@@ -1683,7 +1687,7 @@ impl Actor {
 
     async fn give(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         self.publish("session.prompt_queued", shown(&queued));
-        if queued.mail.as_ref().is_none_or(|mail| mail.hub.is_none()) {
+        if gives_title(&queued) {
             self.title_if_untitled(&queued.text).await;
         }
         if !self.turn_running && self.unread.is_empty() {
@@ -2080,6 +2084,12 @@ fn shown(queued: &Queued) -> Value {
         data["notes"] = json!(queued.notes);
     }
     data
+}
+
+fn gives_title(queued: &Queued) -> bool {
+    let is_hub_news = queued.mail.as_ref().is_some_and(|mail| mail.hub.is_some());
+    let is_empty = queued.text.trim().is_empty() && queued.pictures.is_empty();
+    !is_hub_news && !is_empty
 }
 
 /// The prompt `queue_id`, taken out of `prompts`.

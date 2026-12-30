@@ -564,3 +564,24 @@ fn only_with_the_token() {
     assert_eq!(listed(c, &id)["state"], "running");
     assert_eq!(stored_mail(c, &id), Vec::<String>::new());
 }
+
+#[test]
+fn a_stop_of_the_lead_before_is_not_the_new_ones() {
+    let rig = Rig::new();
+    let c = &rig.c;
+    let mut rules = prompt_rules(&[("long", json!([]))]);
+    rules["interrupt"] = json!({"endTurn": false});
+    write_script(c, new_script(rules));
+    let id = rig.worker();
+    tell(c, &id, "long");
+    wait_busy(c, &id);
+    assert_eq!(post(c, &id, "team/stop", &json!({})).status, 202);
+    rig.place(&id, &member("01LEADB", "Ship v2"));
+    write_script(c, new_script(json!({})));
+    rig.stop(&id);
+    let report = wait_report(c, &id, 2);
+    assert_eq!(
+        (&report["state"], &report["read"]),
+        (&json!("stopped"), &json!(1))
+    );
+}

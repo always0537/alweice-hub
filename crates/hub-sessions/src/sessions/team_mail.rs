@@ -140,6 +140,15 @@ fn delete(conn: &Connection, ids: &[String]) -> Result<(), SessionError> {
     Ok(())
 }
 
+fn delete_requests(conn: &Connection) -> Result<(), SessionError> {
+    conn.execute(
+        "DELETE FROM team_mail WHERE json_extract(mail, '$.report.state') IN ('asks', 'reminder')",
+        [],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
 fn agent_of(conn: &Connection, session: &str) -> Result<String, SessionError> {
     conn.query_row(
         "SELECT agent_id FROM sessions WHERE id = ?1",
@@ -154,6 +163,14 @@ fn agent_of(conn: &Connection, session: &str) -> Result<String, SessionError> {
 pub(super) type Unread = BTreeMap<String, i64>;
 
 impl Sessions {
+    pub(crate) async fn forget_requests_cut_off(&self) {
+        if let Err(e) = self.with_db(|conn| delete_requests(conn)).await {
+            self.log.error(&format!(
+                "Couldn't take the requests out of the mail of the teams: {e}"
+            ));
+        }
+    }
+
     pub async fn team_mail(&self, session: &str, sent: TeamMail, caller: Caller) -> TeamDelivered {
         let (this, session) = (self.clone(), session.to_string());
         let task = tokio::spawn(async move {

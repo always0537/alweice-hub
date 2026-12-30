@@ -500,3 +500,38 @@ fn a_dropped_message_leaves_what_it_carried() {
     assert_eq!(given(&c, "Do not lose me"), 3);
     assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
 }
+
+#[test]
+fn a_request_cut_off_by_a_restart_is_gone() {
+    let (mut c, agent) = team_core();
+    let never = json!({"addPrompts": [{"read": "never"}]});
+    write_script(&c, asking_script(json!([]), never));
+    let id = waiting_for_an_answer(&c, &agent);
+    for (mail_id, mail) in [
+        ("asks", asks("asks")),
+        ("letter", plain_mail("01W1", "A question")),
+        ("reminder", asks("reminder")),
+    ] {
+        assert_eq!(
+            send_mail(&c, &id, mail_id, &mail),
+            status(mail_id, "waiting")
+        );
+    }
+    assert_eq!(stored_mail(&c, &id), ["asks", "letter", "reminder"]);
+    c.restart();
+    assert_eq!(stored_mail(&c, &id), ["letter"]);
+}
+
+#[test]
+fn a_report_without_text_gives_no_title() {
+    let (c, agent) = team_core();
+    let id = quiet(&c, &agent);
+    let mut socket = connect(&c);
+    send_mail(&c, &id, "m1", &asks("asks"));
+    told_until(&mut socket, &over("m1", "done"));
+    assert_eq!(listed(&c, &id)["title"], "");
+    tell(&c, &id, "Ship version two");
+    wait_until("the title", || {
+        listed(&c, &id)["title"] == "Ship version two"
+    });
+}

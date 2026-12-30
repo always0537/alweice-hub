@@ -168,6 +168,7 @@ pub async fn assemble(
         read_starts: hooks.quota_starts.clone(),
     });
     sessions.count_cut_off_workers().await;
+    sessions.forget_requests_cut_off().await;
     // Before any request: the first list already holds each session's last known folder.
     sessions
         .start_folders(hooks.folders_poll())
