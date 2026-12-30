@@ -84,3 +84,9 @@ fn askpass_by_hand_takes_the_words_after_it() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout), "by hand\n");
 }
+
+#[test]
+fn apart_is_hidden() {
+    let help = exe().arg("--help").output().unwrap();
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("apart"));
+}

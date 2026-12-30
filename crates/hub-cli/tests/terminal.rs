@@ -1,0 +1,239 @@
+#![cfg(feature = "test-hooks")]
+
+mod common;
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use common::install_env::run_timed;
+use common::{DataDir, free_port, hub, read_core_json, text};
+
+const TERMINAL_OF: &str = "ALWEICE_HUB_TERMINAL";
+const RESTARTING: &str = "Restarting. This terminal ends now.";
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}: not within 90 s");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn end_after_its_first_line(mut cmd: Command) -> String {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    line.trim_end().to_string()
+}
+
+fn shown(out: &Output) -> String {
+    format!(
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    )
+}
+
+struct Hub {
+    d: DataDir,
+    port: u16,
+    pid: u32,
+}
+
+impl Hub {
+    fn start() -> Hub {
+        Hub::start_with(|_, _| {})
+    }
+
+    fn start_with(more: impl FnOnce(&Path, &mut Command)) -> Hub {
+        let d = DataDir::new();
+        let port = free_port();
+        set_port(&d, port);
+        fs::create_dir_all(d.dir.path().join("temp")).unwrap();
+        let mut cmd = hub(&d.path(), &["start"]);
+        more(d.dir.path(), &mut cmd);
+        let out = run_timed(cmd);
+        assert!(out.status.success(), "{}", shown(&out));
+        let pid = pid_of(&d).unwrap();
+        Hub { d, port, pid }
+    }
+
+    fn temp(&self) -> PathBuf {
+        self.d.dir.path().join("temp")
+    }
+
+    fn command_in_terminal_of(&self, folder: &Path, args: &[&str]) -> Command {
+        let mut cmd = hub(&self.d.path(), args);
+        cmd.env(TERMINAL_OF, folder);
+        for name in ["TEMP", "TMP", "TMPDIR"] {
+            cmd.env(name, self.temp());
+        }
+        cmd
+    }
+
+    fn command_in_terminal(&self, args: &[&str]) -> Command {
+        self.command_in_terminal_of(&self.d.path(), args)
+    }
+
+    fn in_terminal(&self, args: &[&str]) -> Output {
+        run_timed(self.command_in_terminal(args))
+    }
+
+    fn answers(&self) -> bool {
+        common::try_http(self.port, "GET", "/api/auth/state", &[], None)
+            .is_ok_and(|r| r.status == 200)
+    }
+
+    fn left_in_temp(&self) -> Vec<PathBuf> {
+        common::files_under(&self.temp())
+    }
+}
+
+fn set_port(d: &DataDir, port: u16) {
+    let out = d.run(&["config", "set", "port", &port.to_string()]);
+    assert!(out.status.success(), "{}", shown(&out));
+}
+
+fn pid_of(d: &DataDir) -> Option<u32> {
+    read_core_json(&d.path())?["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
+fn restarted_output(port: u16) -> String {
+    format!("Stopped.\nAlweice Hub is running at http://127.0.0.1:{port}/.\n")
+}
+
+#[test]
+fn a_restart_from_the_terminal_comes_back() {
+    let h = Hub::start();
+    let out = h.in_terminal(&["restart"]);
+    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
+    assert_eq!(
+        text(&out.stdout),
+        format!("{RESTARTING}\n{}", restarted_output(h.port))
+    );
+    assert_ne!(pid_of(&h.d), Some(h.pid));
+    assert!(h.answers());
+    assert_eq!(h.left_in_temp(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_restart_goes_on_without_its_terminal() {
+    let h = Hub::start();
+    let line = end_after_its_first_line(h.command_in_terminal(&["restart"]));
+    assert_eq!(line, RESTARTING);
+    wait_until("the restart", || {
+        pid_of(&h.d).is_some_and(|pid| pid != h.pid) && h.answers()
+    });
+}
+
+#[test]
+fn a_restart_that_fails_says_why_in_the_log() {
+    let h = Hub::start();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    set_port(&h.d, port);
+    let out = h.in_terminal(&["restart"]);
+    let why =
+        format!("Port {port} is in use. Use alweice-hub config set port <port> to pick another.");
+    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
+    assert_eq!(
+        text(&out.stdout).lines().collect::<Vec<_>>(),
+        [RESTARTING, "Stopped.", &why]
+    );
+    let log = fs::read_to_string(h.d.path().join("logs").join("core.log")).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(
+        last.ends_with(&format!(" ERROR Restart failed: {why}")),
+        "{log}"
+    );
+}
+
+#[test]
+fn another_hubs_terminal_changes_nothing() {
+    let h = Hub::start();
+    let other = h.d.dir.path().join("other");
+    let out = run_timed(h.command_in_terminal_of(&other, &["restart"]));
+    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
+    assert_eq!(text(&out.stdout), restarted_output(h.port));
+}
+
+fn write_cli_that_shows_its_environment(dir: &Path, shown: &Path) {
+    let version = "2.1.337 (Claude Code)";
+    if cfg!(windows) {
+        let script = format!(
+            "@echo off\r\nset > \"{}\"\r\necho {version}\r\n",
+            shown.display()
+        );
+        fs::write(dir.join("claude.cmd"), script).unwrap();
+        return;
+    }
+    let file = dir.join("claude");
+    let script = format!("#!/bin/sh\nenv > '{}'\necho '{version}'\n", shown.display());
+    fs::write(&file, script).unwrap();
+    hub_platform::make_executable(&file).unwrap();
+}
+
+#[test]
+fn the_new_hub_is_not_in_a_terminal() {
+    let with_cli = |root: &Path, cmd: &mut Command| {
+        cmd.env("HUB_TEST_HOME", root.join("home"))
+            .env("HUB_TEST_PATH", root.join("cli"));
+    };
+    let h = Hub::start_with(with_cli);
+    let root = h.d.dir.path();
+    let environment = root.join("environment.txt");
+    for dir in ["home/.claude", "cli"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    write_cli_that_shows_its_environment(&root.join("cli"), &environment);
+
+    let mut restart = h.command_in_terminal(&["restart"]);
+    with_cli(root, &mut restart);
+    let out = run_timed(restart);
+    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
+
+    let out = h.d.run(&["agent", "scan"]);
+    assert!(out.status.success(), "{}", shown(&out));
+    let seen = fs::read_to_string(&environment).unwrap_or_else(|e| panic!("{e}: {}", shown(&out)));
+    assert!(seen.contains("HUB_DATA_DIR="), "{seen}");
+    assert!(!seen.contains(TERMINAL_OF), "{seen}");
+}
+
+#[test]
+fn a_stop_from_the_terminal_is_as_before() {
+    let h = Hub::start();
+    let out = h.in_terminal(&["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
+    assert_eq!(text(&out.stdout), "Stopped.\n");
+    assert!(read_core_json(&h.d.path()).is_none());
+}
+
+#[test]
+fn what_ends_without_a_word_is_said() {
+    let h = Hub::start();
+    let mut restart = h.command_in_terminal(&["restart"]);
+    restart.env("HUB_TEST_APART_ENDS", "1");
+    let out = run_timed(restart);
+    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
+    let log = h.d.path().join("logs").join("core.log");
+    assert_eq!(
+        text(&out.stderr).trim_end(),
+        format!("This did not finish. Log: {}", log.display())
+    );
+    assert_eq!(h.left_in_temp(), Vec::<PathBuf>::new());
+}

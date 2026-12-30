@@ -7,6 +7,7 @@ mod manage;
 mod password;
 mod paths;
 mod serve;
+mod terminal;
 mod uninstall;
 mod update;
 mod update_check;
@@ -14,6 +15,7 @@ mod update_result;
 mod version;
 mod web;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -129,6 +131,17 @@ enum Command {
         wait: u32,
         path: PathBuf,
     },
+    /// Run a command of this executable with its output in a file (run by commands that stop the
+    /// Hub in a terminal of that Hub)
+    #[command(hide = true)]
+    Apart {
+        /// Where the output goes; the exit code goes to <OUTPUT>.code
+        #[arg(long)]
+        output: PathBuf,
+        /// The command and its options
+        #[arg(last = true, required = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -166,7 +179,9 @@ fn main() -> ExitCode {
         } => serve::run(port, web_dir, data_dir),
         Command::Start => with_ctx(manage::start),
         Command::Stop => with_ctx(manage::stop),
-        Command::Restart => with_ctx(manage::restart),
+        Command::Restart => {
+            with_ctx(|ctx| terminal::outside(ctx, terminal::RESTARTING, manage::restart))
+        }
         Command::Status { json } => with_ctx(|ctx| manage::status(ctx, json)),
         Command::Config { command } => with_ctx(|ctx| config::run(ctx, command)),
         Command::Password {
@@ -197,5 +212,6 @@ fn main() -> ExitCode {
         } => with_ctx(|ctx| install::run(ctx, port, with_web, update, web_archive, result_file)),
         Command::Askpass { prompt } => askpass::run(&prompt.join(" ")),
         Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),
+        Command::Apart { output, args } => with_ctx(|ctx| terminal::apart(ctx, &output, &args)),
     }
 }

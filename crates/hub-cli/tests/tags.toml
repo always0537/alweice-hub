@@ -48,6 +48,10 @@ runs_the_executable = "runs the built alweice-hub"
 uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
+[terminal]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+runs_the_executable = "runs the built alweice-hub"
+
 [update]
 uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"

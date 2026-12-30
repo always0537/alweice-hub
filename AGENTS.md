@@ -139,10 +139,12 @@ the ones that part may use, goes in that part instead.
    `crates/hub-agent/src/adapters/` and `crates/hub-agent-base/src/adapters/`, and in tests.** No other code branches on the kind of an agent. `cargo xtask check-kinds` (part of
    `cargo xtask ci`) fails on a string literal equal to a kind name elsewhere; Rust unit tests go in
    separate `tests.rs` files, which it skips.
-9. **The CLI talks to the core only through its API (`hub-client`), with three exceptions**, all
+9. **The CLI talks to the core only through its API (`hub-client`), with four exceptions**, all
    for things that must work while the core is not running: `alweice-hub password set` opens the
    database (`password.rs`); `alweice-hub config` reads and writes `config.json` (`config.rs`,
    with `hub_core::config` only); `install` and `uninstall` change the data folder themselves
-   (`install.rs`, `uninstall.rs`, with `hub_core::config` only). `serve.rs` is the core itself.
+   (`install.rs`, `uninstall.rs`, with `hub_core::config` only); `alweice-hub apart` writes why a
+   restart failed to `logs/core.log` (`terminal.rs`, with `hub_base::log` only). `serve.rs` is the
+   core itself.
    `cargo xtask check-cli-core` checks, file by file, that nothing else in `crates/hub-cli/src`
    uses `hub_core`.
