@@ -34,7 +34,7 @@ use tokio::sync::watch;
 use agent_mcp::AgentMcp;
 use pictures::RenderHtml;
 use quotas::QuotaSettings;
-use sessions::{Notice, Sessions};
+use sessions::{Installing, Notice, Sessions};
 use sign_ins::SignIns;
 use variables::Syncing;
 
@@ -97,6 +97,7 @@ pub struct Deps {
     pub tools: Vec<Arc<dyn AgentTool>>,
     pub browsers: watch::Receiver<usize>,
     pub notices: Option<UnboundedSender<Notice>>,
+    pub installing: Installing,
 }
 
 pub async fn assemble(
@@ -143,6 +144,7 @@ pub async fn assemble(
     .with_tool_wait(hooks.tool_wait())
     .with_computer_name(env.config.computer_name.clone())
     .with_version(env.hooks.version().to_string())
+    .with_installing(deps.installing)
     .with_stopped_after(hooks.stopped_after());
     if let Some(notices) = deps.notices {
         sessions = sessions.with_notices(notices);
@@ -163,6 +165,7 @@ pub async fn assemble(
         .start_folders(hooks.folders_poll())
         .await
         .map_err(|e| e.to_string())?;
+    sessions.expect_returns(data_dir).await;
     let sign_ins = {
         let weak = Arc::downgrade(&sessions);
         SignIns::new(

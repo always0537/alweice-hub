@@ -1,11 +1,14 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
-use hub_agent_base::session::Mail;
+use hub_agent_base::session::command::{self, Runs};
+use hub_agent_base::session::{HubCommand, Mail};
 use hub_base::stop::StopReason;
 use hub_base::store::BUSY_TIMEOUT;
+use hub_live::caller::{Launch, Owner};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use super::{Returning, Settings, Unfinished};
 use crate::sessions::Queued;
@@ -15,6 +18,14 @@ pub(super) enum WriteState {
     Open,
     Committed,
     GivenUp,
+}
+
+const RETURN_WITHIN_SECS: i64 = 10 * 60;
+
+pub(super) struct Taken {
+    pub id: String,
+    pub agent_id: String,
+    pub returning: Returning,
 }
 
 pub(super) struct Row {
@@ -60,17 +71,41 @@ impl From<&Queued> for Unread {
     }
 }
 
+impl Unread {
+    fn into_queued(self, number: usize) -> Option<Queued> {
+        let command = match self.command {
+            Some(command) => Some(command.build()?),
+            None => None,
+        };
+        Some(Queued {
+            queue_id: format!("p{number}"),
+            text: self.text,
+            pictures: self.pictures,
+            mail: self.mail,
+            command,
+            deferred: false,
+            notes: Vec::new(),
+            note_ids: Vec::new(),
+            of_team: None,
+        })
+    }
+}
+
+impl UnreadCommand {
+    fn build(self) -> Option<HubCommand> {
+        match command::find(&self.name)?.runs {
+            Runs::Agent(build) => Some(build(self.args)),
+            Runs::Web => None,
+        }
+    }
+}
+
 impl Row {
-    pub(super) fn new(
-        session_id: String,
-        event: StopReason,
-        written_at: i64,
-        returning: &Returning,
-    ) -> Row {
+    pub(super) fn new(session_id: &str, written_at: i64, returning: &Returning) -> Row {
         let unread: Vec<Unread> = returning.queue.iter().map(Unread::from).collect();
         Row {
-            session_id,
-            event,
+            session_id: session_id.to_string(),
+            event: returning.event,
             from_version: returning.from_version.clone(),
             written_at,
             unfinished: returning.unfinished,
@@ -133,4 +168,77 @@ fn write_unless_given_up(
         *state = WriteState::Committed;
     }
     Ok(())
+}
+
+pub(super) fn take(conn: &mut Connection, now: i64, wanted: bool) -> rusqlite::Result<Vec<Taken>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if wanted {
+        tx.execute(
+            "DELETE FROM session_returns WHERE taken = 1 OR stage <> 'return' OR written_at < ?1",
+            [now - RETURN_WITHIN_SECS],
+        )?;
+    } else {
+        tx.execute("DELETE FROM session_returns", [])?;
+    }
+    tx.execute("UPDATE session_returns SET taken = 1", [])?;
+    let taken = {
+        let mut stmt = tx.prepare(
+            "SELECT r.session_id, s.agent_id, r.event, r.from_version, r.go_on, r.schedules,
+                    r.unanswered, r.unread, r.mode, r.model, r.effort, r.launch, r.tools
+             FROM session_returns r JOIN sessions s ON s.id = r.session_id
+             ORDER BY s.updated_at DESC, s.id DESC",
+        )?;
+        let rows = stmt.query_map([], taken_of)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.commit()?;
+    Ok(taken.into_iter().flatten().collect())
+}
+
+fn taken_of(r: &rusqlite::Row) -> rusqlite::Result<Option<Taken>> {
+    let (event, unread): (String, String) = (r.get(2)?, r.get(7)?);
+    let (Some(event), Ok(unread)) = (
+        StopReason::from_word(&event),
+        serde_json::from_str::<Vec<Unread>>(&unread),
+    ) else {
+        return Ok(None);
+    };
+    let owner = match r.get::<_, Option<String>>(11)? {
+        Some(launch) => Owner::Elsewhere {
+            launch: Launch::from_header(&launch),
+            tools: r.get(12)?,
+        },
+        None => Owner::Here,
+    };
+    let numbered = (1..).zip(unread);
+    Ok(Some(Taken {
+        id: r.get(0)?,
+        agent_id: r.get(1)?,
+        returning: Returning {
+            owner,
+            event,
+            from_version: r.get(3)?,
+            unfinished: Unfinished {
+                go_on: r.get(4)?,
+                schedules: r.get(5)?,
+                unanswered: r.get(6)?,
+            },
+            settings: Settings {
+                mode: r.get(8)?,
+                model: r.get(9)?,
+                effort: r.get(10)?,
+            },
+            queue: numbered
+                .filter_map(|(number, unread)| unread.into_queued(number))
+                .collect(),
+            over: watch::Sender::default(),
+        },
+    }))
+}
+
+pub(super) fn forget(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM session_returns WHERE session_id = ?1 AND taken = 1",
+        [id],
+    )
 }

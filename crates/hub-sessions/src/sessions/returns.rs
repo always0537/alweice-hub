@@ -1,20 +1,29 @@
-use std::collections::HashMap;
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hub_agent_base::session::BackgroundKind;
 use hub_base::stop::StopReason;
 use hub_live::caller::Owner;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::live::{Entry, Handle, Live};
-use super::{Queued, SessionState, Sessions};
+use super::live::{EndedBy, EndedInfo, Entry, Handle, Live, StartGuard, StartedAgain};
+use super::{Queued, SessionError, SessionState, Sessions, db};
 
 mod table;
 
-use table::{Row, WriteState};
+use table::{Row, Taken, WriteState};
+
+pub const NO_RETURN_FILE: &str = "no-return";
 
 const WRITE_LIMIT: Duration = Duration::from_secs(1);
+const AT_ONCE: usize = 4;
+const LOOK_AT_THE_INSTALL_EVERY: Duration = Duration::from_millis(200);
+
+pub type Installing = Arc<dyn Fn() -> bool + Send + Sync>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Settings {
@@ -30,13 +39,19 @@ pub(super) struct Unfinished {
     pub unanswered: bool,
 }
 
-#[derive(Debug, Clone)]
 pub(super) struct Returning {
     pub owner: Owner,
+    pub event: StopReason,
     pub from_version: String,
     pub unfinished: Unfinished,
     pub settings: Settings,
     pub queue: Vec<Queued>,
+    pub over: watch::Sender<()>,
+}
+
+pub(super) struct Parked {
+    pub id: String,
+    pub done: watch::Sender<()>,
 }
 
 impl Handle {
@@ -53,13 +68,15 @@ impl Handle {
 }
 
 impl Entry {
-    fn to_return(&self, from_version: &str) -> Option<Returning> {
+    fn to_return(&self, event: StopReason, from_version: &str) -> Option<Returning> {
         let nothing_done_yet = |owner: &Owner| Returning {
             owner: owner.clone(),
+            event,
             from_version: from_version.to_string(),
             unfinished: Unfinished::default(),
             settings: Settings::default(),
             queue: Vec::new(),
+            over: watch::Sender::default(),
         };
         match self {
             Entry::Running(handle) if !handle.ending => Some(Returning {
@@ -79,14 +96,28 @@ impl Entry {
 }
 
 impl Live {
-    fn keep_the_open_ones(&mut self, version: &str) {
+    fn keep_the_open_ones(&mut self, event: StopReason, version: &str) {
+        self.drop_the_parked();
+        for returning in self.returning.values_mut() {
+            returning.event = event;
+        }
         for (id, entry) in &self.entries {
             if !self.returning.contains_key(id)
-                && let Some(returning) = entry.to_return(version)
+                && let Some(returning) = entry.to_return(event, version)
             {
                 self.returning.insert(id.clone(), returning);
             }
         }
+    }
+
+    fn drop_the_parked(&mut self) {
+        for parked in std::mem::take(&mut self.parked) {
+            self.entries.remove(&parked.id);
+        }
+    }
+
+    pub(super) fn is_returning(&self, id: &str) -> bool {
+        self.returning.contains_key(id)
     }
 
     pub(super) fn kept_messages(&self, id: &str) -> Option<Vec<String>> {
@@ -101,14 +132,23 @@ impl Sessions {
         let mut live = self.live();
         live.shutting_down = true;
         match reason {
-            Some(_) => live.keep_the_open_ones(&self.version),
-            None => live.returning.clear(),
+            Some(reason) => live.keep_the_open_ones(reason, &self.version),
+            None => {
+                live.drop_the_parked();
+                live.returning.clear();
+            }
         }
     }
 
-    pub(super) async fn write_returns(&self, reason: StopReason) {
-        let returning = self.live().returning.clone();
-        if let Err(e) = self.write_in_time(reason, returning).await {
+    pub(super) async fn write_returns(&self) {
+        let written_at = self.clock.now();
+        let rows = self
+            .live()
+            .returning
+            .iter()
+            .map(|(id, returning)| Row::new(id, written_at, returning))
+            .collect();
+        if let Err(e) = self.write_in_time(rows).await {
             self.live().returning.clear();
             self.log.error(&format!(
                 "The open sessions will not come back after this stop: {e}"
@@ -116,17 +156,8 @@ impl Sessions {
         }
     }
 
-    async fn write_in_time(
-        &self,
-        reason: StopReason,
-        returning: HashMap<String, Returning>,
-    ) -> Result<(), String> {
+    async fn write_in_time(&self, rows: Vec<Row>) -> Result<(), String> {
         let deadline = Instant::now() + WRITE_LIMIT;
-        let written_at = self.clock.now();
-        let rows: Vec<Row> = returning
-            .into_iter()
-            .map(|(id, returning)| Row::new(id, reason, written_at, &returning))
-            .collect();
         let state = Arc::new(Mutex::new(WriteState::Open));
         let of_the_write = state.clone();
         let write = self
@@ -144,4 +175,158 @@ impl Sessions {
             }
         }
     }
+
+    pub(crate) async fn expect_returns(&self, data_dir: &Path) {
+        let no_return = data_dir.join(NO_RETURN_FILE);
+        let wanted = !no_return.exists();
+        let now = self.clock.now();
+        let taken = self
+            .db
+            .call(move |conn| table::take(conn, now, wanted))
+            .await;
+        match taken {
+            Ok(taken) => taken.into_iter().for_each(|taken| self.expect(taken)),
+            Err(e) => {
+                self.log
+                    .error(&format!("Couldn't read which sessions to bring back: {e}"));
+                return;
+            }
+        }
+        if let Err(e) = std::fs::remove_file(&no_return)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            self.log
+                .error(&format!("Couldn't remove {}: {e}", no_return.display()));
+        }
+    }
+
+    fn expect(&self, taken: Taken) {
+        let Taken {
+            id,
+            agent_id,
+            returning,
+        } = taken;
+        let owner = returning.owner.clone();
+        self.live().returning.insert(id.clone(), returning);
+        let gone = SessionError::SessionNotFound;
+        if let Ok(Some(guard)) = self.register_start(&id, &agent_id, owner, true, gone) {
+            guard.park();
+        }
+    }
+
+    pub fn bring_back(&self) {
+        let (ids, after_update) = {
+            let live = self.live();
+            let ids: Vec<String> = live.parked.iter().map(|parked| parked.id.clone()).collect();
+            let mut returning = live.returning.values();
+            (ids, returning.any(|one| one.event == StopReason::Update))
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut stopping = this.stopping();
+            tokio::select! {
+                () = this.bring_all_back(ids, after_update) => {}
+                _ = stopping.wait_for(|stopping| *stopping) => {}
+            }
+        });
+    }
+
+    async fn bring_all_back(&self, ids: Vec<String>, after_update: bool) {
+        while after_update && self.is_installing().await {
+            tokio::time::sleep(LOOK_AT_THE_INSTALL_EVERY).await;
+        }
+        let places = Arc::new(Semaphore::new(AT_ONCE));
+        let mut returns = JoinSet::new();
+        for id in ids {
+            let place = places.clone().acquire_owned().await;
+            let this = self.clone();
+            returns.spawn(async move {
+                this.bring_one_back(&id).await;
+                drop(place);
+            });
+        }
+        while returns.join_next().await.is_some() {}
+    }
+
+    async fn is_installing(&self) -> bool {
+        let installing = self.installing.clone();
+        super::off_db(move || installing()).await.unwrap_or(false)
+    }
+
+    async fn bring_one_back(&self, id: &str) {
+        let Some(guard) = self.unpark(id) else {
+            return;
+        };
+        let over = self
+            .live()
+            .returning
+            .get(id)
+            .map(|one| one.over.subscribe());
+        match self.start_return(id, &guard).await {
+            Ok(again) => {
+                self.run_again(guard, again);
+                if let Some(mut over) = over {
+                    let _ = over.changed().await;
+                }
+            }
+            Err(e) => self.did_not_return(id, guard, e).await,
+        }
+    }
+
+    async fn start_return(
+        &self,
+        id: &str,
+        guard: &StartGuard<'_>,
+    ) -> Result<StartedAgain, SessionError> {
+        let key = id.to_string();
+        let row = self
+            .with_db(move |conn| db::find(conn, &key))
+            .await?
+            .ok_or(SessionError::SessionNotFound)?;
+        let facts = self.facts_to_start(&row).await?;
+        self.start_again(guard, row, facts).await
+    }
+
+    async fn did_not_return(&self, id: &str, guard: StartGuard<'_>, error: SessionError) {
+        let exit_reason = Some(error.to_string());
+        let view = self.ended_view(id, exit_reason.clone()).await;
+        {
+            let mut live = self.live();
+            if live.shutting_down {
+                drop(live);
+                return;
+            }
+            guard.give_up(&mut live);
+            live.returning.remove(id);
+            live.ended.insert(
+                id.to_string(),
+                EndedInfo {
+                    by: EndedBy::Agent,
+                    exit_reason,
+                },
+            );
+            if let Some(view) = view {
+                let data = serde_json::to_value(view).unwrap_or_default();
+                self.publish("session.updated", Some(id), data);
+            }
+        }
+        self.log
+            .error(&format!("Session {id} did not come back: {error}"));
+        self.forget_return(id).await;
+    }
+
+    pub(super) async fn forget_return(&self, id: &str) {
+        let key = id.to_string();
+        let forgotten = self.db.call(move |conn| table::forget(conn, &key)).await;
+        if let Err(e) = forgotten {
+            self.log
+                .error(&format!("Couldn't forget the return of session {id}: {e}"));
+        }
+    }
 }
+
+#[cfg(test)]
+mod tests;

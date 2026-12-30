@@ -416,6 +416,9 @@ impl Actor {
                 Some(event) => self.on_event(event).await,
             }
         }
+        if self.sessions.live().is_returning(&self.id) {
+            self.come_back().await;
+        }
         loop {
             self.show_work();
             let send_now_due = self.send_now_due();
@@ -447,6 +450,24 @@ impl Actor {
                 }
             }
         }
+    }
+
+    async fn come_back(&mut self) {
+        {
+            let mut live = self.sessions.live();
+            if live.shutting_down || live.returning.remove(&self.id).is_none() {
+                return;
+            }
+        }
+        self.publish_as_it_is().await;
+        self.sessions.forget_return(&self.id).await;
+    }
+
+    async fn publish_as_it_is(&mut self) {
+        let id = self.id.clone();
+        let row = self.sessions.with_db(move |conn| db::find(conn, &id)).await;
+        let row = row.and_then(|row| row.ok_or(SessionError::SessionNotFound));
+        self.publish_updated(row).await;
     }
 
     fn publish(&self, kind: &str, data: Value) {
@@ -1803,7 +1824,8 @@ impl Actor {
             EndedBy::Agent => self.stopped_for_quota.map(str::to_string).or(reason),
             EndedBy::User => None,
         };
-        if self.ready && kept.is_none() && self.ended_by == EndedBy::Agent && exit_reason.is_some()
+        let was_returning = self.sessions.live().is_returning(&self.id);
+        if self.ready && !was_returning && self.ended_by == EndedBy::Agent && exit_reason.is_some()
         {
             self.sessions.attention_failed(&self.id).await;
         }
@@ -1814,31 +1836,16 @@ impl Actor {
             live.publish_waiting();
             return;
         }
-        let key = self.id.clone();
-        let row = self
+        if was_returning {
+            self.sessions.forget_return(&self.id).await;
+        }
+        let view = self
             .sessions
-            .with_db(move |conn| db::find(conn, &key))
+            .ended_view(&self.id, exit_reason.clone())
             .await;
-        let view = match row {
-            Ok(Some(row)) => match self.sessions.facts_of(&row).await {
-                Ok(facts) => Some(row.view(super::view::Now::ended(exit_reason.clone()), &facts)),
-                Err(e) => {
-                    self.sessions
-                        .log
-                        .error(&format!("Couldn't describe ended session {}: {e}", self.id));
-                    None
-                }
-            },
-            Ok(None) => None,
-            Err(e) => {
-                self.sessions
-                    .log
-                    .error(&format!("Couldn't read ended session {}: {e}", self.id));
-                None
-            }
-        };
         let mut live = self.sessions.live();
         live.entries.remove(&self.id);
+        live.returning.remove(&self.id);
         live.publish_waiting();
         live.ended.insert(
             self.id.clone(),

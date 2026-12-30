@@ -21,11 +21,11 @@ use tokio::time::Instant;
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot};
-use super::returns::{Returning, Settings};
+use super::returns::{Parked, Returning, Settings};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
-use super::view::Now;
+use super::view::{Facts, Now};
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, Queued, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
@@ -52,6 +52,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_millis(3900);
 pub(super) struct Live {
     pub entries: HashMap<String, Entry>,
     pub returning: HashMap<String, Returning>,
+    pub parked: Vec<Parked>,
     pub ended: HashMap<String, EndedInfo>,
     pub counters: HashMap<String, Counters>,
     pub mails: HashMap<String, HashMap<String, Followed>>,
@@ -69,7 +70,7 @@ pub(super) enum Entry {
         in_list: bool,
         done: watch::Receiver<()>,
     },
-    Running(Handle),
+    Running(Box<Handle>),
 }
 
 #[derive(Clone)]
@@ -144,7 +145,29 @@ pub(super) struct StartGuard<'a> {
     id: String,
     owner: Owner,
     armed: bool,
-    _done: watch::Sender<()>,
+    done: watch::Sender<()>,
+}
+
+pub(super) struct StartedAgain {
+    row: db::Row,
+    facts: Facts,
+    started: Started,
+    launch: Option<LaunchTicket>,
+}
+
+impl StartGuard<'_> {
+    pub(super) fn park(mut self) {
+        self.armed = false;
+        self.sessions.live().parked.push(Parked {
+            id: self.id.clone(),
+            done: self.done.clone(),
+        });
+    }
+
+    pub(super) fn give_up(mut self, live: &mut Live) {
+        self.armed = false;
+        live.entries.remove(&self.id);
+    }
 }
 
 impl Drop for StartGuard<'_> {
@@ -153,6 +176,9 @@ impl Drop for StartGuard<'_> {
             let mut live = self.sessions.live();
             if let Some(Entry::Starting { .. }) = live.entries.get(&self.id) {
                 live.entries.remove(&self.id);
+            }
+            if !live.shutting_down {
+                live.returning.remove(&self.id);
             }
         }
     }
@@ -174,7 +200,10 @@ impl Sessions {
     pub(super) fn state_of(&self, id: &str) -> Now {
         let live = self.live();
         if let Some(returning) = live.returning.get(id) {
-            return Now::started_by(&returning.owner);
+            return Now {
+                returning: true,
+                ..Now::started_by(&returning.owner)
+            };
         }
         match live.entries.get(id) {
             Some(Entry::Running(handle)) => Now {
@@ -251,7 +280,7 @@ impl Sessions {
         loop {
             let mut done = match self.live().entries.get(id) {
                 None => return None,
-                Some(Entry::Running(handle)) => return Some(handle.clone()),
+                Some(Entry::Running(handle)) => return Some((**handle).clone()),
                 Some(Entry::Starting { done, .. }) => done.clone(),
             };
             let _ = done.changed().await;
@@ -295,8 +324,24 @@ impl Sessions {
             id: id.to_string(),
             owner,
             armed: true,
-            _done: sender,
+            done: sender,
         }))
+    }
+
+    pub(super) fn unpark(&self, id: &str) -> Option<StartGuard<'_>> {
+        let mut live = self.live();
+        let at = live.parked.iter().position(|parked| parked.id == id)?;
+        let parked = live.parked.remove(at);
+        let Some(Entry::Starting { owner, .. }) = live.entries.get(id) else {
+            return None;
+        };
+        Some(StartGuard {
+            sessions: self,
+            id: parked.id,
+            owner: owner.clone(),
+            armed: true,
+            done: parked.done,
+        })
     }
 
     pub(super) async fn start_live(
@@ -383,7 +428,7 @@ impl Sessions {
             let mut state = self.live();
             state.entries.insert(
                 id.clone(),
-                Entry::Running(Handle {
+                Entry::Running(Box::new(Handle {
                     agent_id: agent_id.to_string(),
                     owner: guard.owner.clone(),
                     commands: commands.clone(),
@@ -403,7 +448,7 @@ impl Sessions {
                     ending: false,
                     switches: started.switches,
                     ended: ended_rx,
-                }),
+                })),
             );
             state.ended.remove(&id);
             let counters = state.counters.get(&id).copied().unwrap_or_default();
@@ -618,6 +663,7 @@ impl Sessions {
 
     pub(super) fn publish_updated(&self, view: &mut SessionView) {
         let mut live = self.live();
+        view.returning = live.is_returning(&view.id);
         if view.state != SessionState::Ended
             && let Some(Entry::Running(handle)) = live.entries.get_mut(&view.id)
         {
@@ -867,7 +913,7 @@ impl Sessions {
         };
         handle.begin_to_end();
         let _ = handle.commands.send(Command::End { by_lead, grace });
-        let handle = handle.clone();
+        let handle = (**handle).clone();
         live.publish_waiting();
         Some(handle)
     }
@@ -1054,16 +1100,7 @@ impl Sessions {
             if while_paused == WhilePaused::Refuse {
                 self.refuse_paused(&row.agent_id)?;
             }
-            let env = self.env()?;
-            let facts = self.facts_of(&row).await?;
-            if facts.status != hub_agent_base::Status::Ok {
-                return Err(SessionError::AgentUnavailable(
-                    facts.hint.clone().unwrap_or_default(),
-                ));
-            }
-            if !facts.cwd_ok {
-                return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
-            }
+            let facts = self.facts_to_start(&row).await?;
             let owner = new_owner(caller);
             let new_launch = owner.launch();
             let Some(guard) = self.register_start(
@@ -1084,37 +1121,76 @@ impl Sessions {
             {
                 return Err(SessionError::SessionNotFound);
             }
-            let cwd = PathBuf::from(&row.cwd);
-            let launch = self
-                .prepare_launch(&guard, &row.agent_id, &row.kind, &cwd)
-                .await;
-            let spec = StartSpec {
-                cwd,
-                resume: Some(row.agent_session_id.clone()),
-                agent_mcp: agent_mcp_spec(launch.as_ref()),
-                plugins: None,
-                variables: Variables::default(),
-            };
-            let mut started = self
-                .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)
-                .await?;
-            if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
-                started.live.kill();
-                return Err(e);
-            }
-            let follower = Follower::Session(row.id.clone());
-            self.folders.track(&follower, Path::new(&row.cwd));
-            let view = row.view(Now::started_by(&guard.owner), &facts);
-            self.run_actor(
-                guard,
-                &row.agent_id,
-                started,
-                launch,
-                "session.updated",
-                &view,
-            );
-            return Ok((view, new_launch));
+            let again = self.start_again(&guard, row, facts).await?;
+            return Ok((self.run_again(guard, again), new_launch));
         }
+    }
+
+    pub(super) async fn facts_to_start(&self, row: &db::Row) -> Result<Facts, SessionError> {
+        let facts = self.facts_of(row).await?;
+        if facts.status != hub_agent_base::Status::Ok {
+            return Err(SessionError::AgentUnavailable(
+                facts.hint.clone().unwrap_or_default(),
+            ));
+        }
+        if !facts.cwd_ok {
+            return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
+        }
+        Ok(facts)
+    }
+
+    pub(super) async fn start_again(
+        &self,
+        guard: &StartGuard<'_>,
+        row: db::Row,
+        facts: Facts,
+    ) -> Result<StartedAgain, SessionError> {
+        let env = self.env()?;
+        let cwd = PathBuf::from(&row.cwd);
+        let launch = self
+            .prepare_launch(guard, &row.agent_id, &row.kind, &cwd)
+            .await;
+        let spec = StartSpec {
+            cwd,
+            resume: Some(row.agent_session_id.clone()),
+            agent_mcp: agent_mcp_spec(launch.as_ref()),
+            plugins: None,
+            variables: Variables::default(),
+        };
+        let mut started = self
+            .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)
+            .await?;
+        if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
+            started.live.kill();
+            return Err(e);
+        }
+        Ok(StartedAgain {
+            row,
+            facts,
+            started,
+            launch,
+        })
+    }
+
+    pub(super) fn run_again(&self, guard: StartGuard<'_>, again: StartedAgain) -> SessionView {
+        let StartedAgain {
+            row,
+            facts,
+            started,
+            launch,
+        } = again;
+        let follower = Follower::Session(row.id.clone());
+        self.folders.track(&follower, Path::new(&row.cwd));
+        let view = row.view(self.state_of(&row.id), &facts);
+        self.run_actor(
+            guard,
+            &row.agent_id,
+            started,
+            launch,
+            "session.updated",
+            &view,
+        );
+        view
     }
 
     async fn prepare_launch(
@@ -1153,8 +1229,8 @@ impl Sessions {
         self.quotas.shutdown();
         self.begin_shutdown(reason);
         self.stopping.send_replace(true);
-        if let Some(reason) = reason {
-            self.write_returns(reason).await;
+        if reason.is_some() {
+            self.write_returns().await;
         }
         let left = limit.saturating_duration_since(Instant::now());
         let grace = SHUTDOWN_GRACE.min(left.saturating_sub(KILL_BEFORE_LIMIT));

@@ -8,7 +8,7 @@ use hub_live::caller::Owner;
 
 use hub_folders::{FolderView, Folders};
 
-use super::db::Row;
+use super::db::{self, Row};
 use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
 
 pub(super) struct Now {
@@ -17,6 +17,7 @@ pub(super) struct Now {
     pub background: Vec<BackgroundItem>,
     pub exit_reason: Option<String>,
     pub owner: Option<String>,
+    pub returning: bool,
 }
 
 impl Now {
@@ -27,6 +28,7 @@ impl Now {
             background: Vec::new(),
             exit_reason: None,
             owner: Some(owner.label()),
+            returning: false,
         }
     }
 
@@ -37,6 +39,7 @@ impl Now {
             background: Vec::new(),
             exit_reason,
             owner: None,
+            returning: false,
         }
     }
 }
@@ -145,6 +148,30 @@ impl Sessions {
         Ok(facts.remove(0))
     }
 
+    pub(super) async fn ended_view(
+        &self,
+        id: &str,
+        exit_reason: Option<String>,
+    ) -> Option<SessionView> {
+        let key = id.to_string();
+        let row = match self.with_db(move |conn| db::find(conn, &key)).await {
+            Ok(row) => row?,
+            Err(e) => {
+                self.log
+                    .error(&format!("Couldn't read ended session {id}: {e}"));
+                return None;
+            }
+        };
+        match self.facts_of(&row).await {
+            Ok(facts) => Some(row.view(Now::ended(exit_reason), &facts)),
+            Err(e) => {
+                self.log
+                    .error(&format!("Couldn't describe ended session {id}: {e}"));
+                None
+            }
+        }
+    }
+
     pub(super) async fn view(&self, row: Row) -> Result<SessionView, SessionError> {
         let mut views = self.views(vec![row]).await?;
         Ok(views.remove(0))
@@ -173,6 +200,7 @@ impl Row {
             pinned_at: self.pinned_at,
             last_sent_at: self.last_sent_at,
             owner: now.owner,
+            returning: now.returning,
             folder: facts.folder.clone(),
             lead: self.lead.clone(),
             team: self.team.clone(),

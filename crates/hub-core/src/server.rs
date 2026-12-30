@@ -452,6 +452,7 @@ pub async fn serve(
             ],
             browsers,
             notices: Some(notices_tx),
+            installing: Arc::new(|| false),
         },
         config.hooks.sessions.clone(),
     )
@@ -582,6 +583,7 @@ pub async fn serve(
     state.machines_part.connect();
     state.transfers.start_up().await;
     state.machines_part.follow();
+    sessions.bring_back();
     Ok(RunningServer {
         addr,
         web_found,

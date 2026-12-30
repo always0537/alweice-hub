@@ -51,6 +51,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
+pub use returns::{Installing, NO_RETURN_FILE};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -92,6 +93,7 @@ pub struct SessionView {
     pub last_sent_at: Option<i64>,
     /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
+    pub returning: bool,
     pub folder: FolderView,
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
@@ -452,6 +454,7 @@ pub struct Sessions {
     write_backs: Arc<Mutex<rename::WriteBacks>>,
     computer_name: String,
     version: String,
+    installing: Installing,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
 }
@@ -509,6 +512,7 @@ impl Sessions {
             write_backs: Arc::default(),
             computer_name: String::new(),
             version: String::new(),
+            installing: Arc::new(|| false),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
         }
@@ -521,6 +525,11 @@ impl Sessions {
 
     pub(crate) fn with_version(mut self, version: String) -> Sessions {
         self.version = version;
+        self
+    }
+
+    pub(crate) fn with_installing(mut self, installing: Installing) -> Sessions {
+        self.installing = installing;
         self
     }
 

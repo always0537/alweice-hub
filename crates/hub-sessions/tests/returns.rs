@@ -2,17 +2,21 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::live::*;
-use common::{TestCore, connect, until};
+use common::{INSTALLING, JSON, Resp, TestCore, connect, until};
 use hub_agent_base::session::Answer;
 use hub_base::stop::StopReason;
 use hub_base::testing::START;
-use hub_sessions::sessions::Sessions;
+use hub_sessions::sessions::{NO_RETURN_FILE, Sessions};
 use serde_json::{Value, json};
 
+const LAUNCH: &str = "x-alweice-launch";
 const UPDATE: Option<StopReason> = Some(StopReason::Update);
 const STOP_LIMIT: Duration = Duration::from_secs(4);
 
@@ -75,6 +79,76 @@ fn wait_idle(c: &TestCore, id: &str) {
 
 fn wait_asking(c: &TestCore, id: &str) {
     wait_until("its question", || view(c, id)["state"] == "waiting");
+}
+
+fn remember(c: &TestCore, mut script: Value, special: &[(&str, Value)]) {
+    let conn = c.db();
+    let mut stmt = conn
+        .prepare("SELECT id, agent_session_id FROM sessions")
+        .unwrap();
+    let ids = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let mut history = BTreeMap::new();
+    for (id, session) in ids.map(Result::<(String, String), _>::unwrap) {
+        let special = special.iter().find(|(of, _)| *of == id);
+        let said = json!({"items": [{"type": "user", "text": "earlier", "sent": true}]});
+        history.insert(session, special.map_or(said, |(_, entry)| entry.clone()));
+    }
+    script["history"] = json!(history);
+    write_script(c, script);
+}
+
+fn restart_for(c: &mut TestCore, reason: StopReason, special: &[(&str, Value)]) {
+    shut_down(c, Some(reason));
+    remember(c, each_with_its_own_id(different_work()), special);
+    c.restart();
+}
+
+fn install_file(c: &TestCore) -> PathBuf {
+    c.data_dir().join(INSTALLING)
+}
+
+fn wait_back(c: &TestCore, id: &str) {
+    wait_until("its return", || view(c, id)["returning"] == false);
+    assert_eq!(view(c, id)["state"], "running");
+}
+
+fn resumed(c: &TestCore) -> Vec<String> {
+    let calls = calls(c).into_iter().filter(|call| call["call"] == "start");
+    calls
+        .filter_map(|call| call["resume"].as_str().map(str::to_string))
+        .collect()
+}
+
+struct OfAnotherHub {
+    id: String,
+    launch: String,
+    owner: Value,
+}
+
+impl OfAnotherHub {
+    fn start(c: &TestCore, agent: &str, text: &str) -> OfAnotherHub {
+        let body = create_body(agent, &work_text(c), text);
+        let r = send(c, "POST", "/api/sessions", Some(&body));
+        assert_eq!(r.status, 201, "{}", r.body);
+        let (id, launch) = r.header(LAUNCH).unwrap().split_once(':').unwrap();
+        OfAnotherHub {
+            id: id.to_string(),
+            launch: launch.to_string(),
+            owner: r.json()["owner"].clone(),
+        }
+    }
+
+    fn say(&self, c: &TestCore, text: &str) -> Resp {
+        let bearer = c.bearer();
+        let headers = [("Authorization", &*bearer), (LAUNCH, &self.launch), JSON];
+        let path = format!("/api/sessions/{}/prompts", self.id);
+        c.req(
+            "POST",
+            &path,
+            &headers,
+            Some(&json!({"text": text}).to_string()),
+        )
+    }
 }
 
 fn rows(c: &TestCore) -> Vec<Value> {
@@ -263,4 +337,198 @@ fn a_list_that_cannot_be_written() {
     assert_eq!(rows(&c), Vec::<Value>::new());
     c.restart();
     assert_eq!(view(&c, &id)["state"], "ended");
+}
+
+#[test]
+fn the_first_list_has_them_with_their_owner() {
+    let (mut c, agent) = core_running(different_work());
+    let mine = own(&c, &agent, "hi");
+    let elsewhere = OfAnotherHub::start(&c, &agent, "hi");
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+
+    let first = list(&c);
+    assert_eq!(first.len(), 2);
+    for (id, owner) in [(&mine, json!("self")), (&elsewhere.id, elsewhere.owner)] {
+        let session = first.iter().find(|session| session["id"] == id.as_str());
+        let session = session.unwrap();
+        assert_eq!(session["returning"], true);
+        assert_eq!(session["state"], "running");
+        assert_eq!(session["owner"], owner);
+    }
+}
+
+#[test]
+fn they_come_back() {
+    let (mut c, agent) = core_running(different_work());
+    let mine = own(&c, &agent, "hi");
+    let elsewhere = OfAnotherHub::start(&c, &agent, "hi");
+    wait_idle(&c, &elsewhere.id);
+    restart_for(&mut c, StopReason::Update, &[]);
+
+    for id in [&mine, &elsewhere.id] {
+        wait_back(&c, id);
+        let session = view(&c, id)["agentSessionId"].clone();
+        assert!(resumed(&c).iter().any(|resume| session == resume.as_str()));
+    }
+    wait_until("the rows to go", || rows(&c).is_empty());
+    let r = elsewhere.say(&c, "still here?");
+    assert_eq!(r.status, 202, "{}", r.body);
+}
+
+#[test]
+fn which_ones_come_back() {
+    let (mut c, agent) = core_running(different_work());
+    let [good, taken, held] = ["1", "2", "3"].map(|text| own(&c, &agent, text));
+    shut_down(&c, UPDATE);
+    remember(&c, each_with_its_own_id(different_work()), &[]);
+    c.stop();
+    let conn = c.db();
+    conn.execute(
+        "UPDATE session_returns SET taken = 1 WHERE session_id = ?1",
+        [&taken],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE session_returns SET stage = 'held' WHERE session_id = ?1",
+        [&held],
+    )
+    .unwrap();
+    drop(conn);
+    c.clock.advance(600);
+    c.restart();
+    assert_eq!(view(&c, &taken)["state"], "ended");
+    assert_eq!(view(&c, &held)["state"], "ended");
+    wait_back(&c, &good);
+    wait_until("the rows to go", || rows(&c).is_empty());
+
+    shut_down(&c, UPDATE);
+    assert_eq!(rows(&c).len(), 1);
+    c.clock.advance(601);
+    c.restart();
+    assert_eq!(view(&c, &good)["state"], "ended");
+    assert_eq!(rows(&c), Vec::<Value>::new());
+
+    c.rt.block_on(sessions(&c).resume(&good, None)).unwrap();
+    shut_down(&c, UPDATE);
+    let no_return = c.data_dir().join(NO_RETURN_FILE);
+    fs::write(&no_return, "").unwrap();
+    c.restart();
+    assert_eq!(view(&c, &good)["state"], "ended");
+    assert_eq!(rows(&c), Vec::<Value>::new());
+    assert!(!no_return.exists());
+}
+
+#[test]
+fn it_waits_for_the_install() {
+    let (mut c, agent) = core_running(different_work());
+    let id = own(&c, &agent, "hi");
+    wait_idle(&c, &id);
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+    wait_until("it to look at the install twice", || {
+        fs::metadata(install_file(&c)).unwrap().len() >= 2
+    });
+    assert_eq!(resumed(&c), Vec::<String>::new());
+    assert_eq!(view(&c, &id)["returning"], true);
+    fs::remove_file(install_file(&c)).unwrap();
+    wait_back(&c, &id);
+
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Restart, &[]);
+    wait_back(&c, &id);
+    assert_eq!(fs::metadata(install_file(&c)).unwrap().len(), 0);
+}
+
+fn six(c: &TestCore, agent: &str) -> Vec<String> {
+    let ids: Vec<String> = (0..6).map(|n| own(c, agent, &format!("{n}"))).collect();
+    ids.iter().for_each(|id| wait_idle(c, id));
+    ids.into_iter().rev().collect()
+}
+
+#[test]
+fn four_at_a_time() {
+    let hang = || json!({"hang": true});
+    let (mut c, agent) = core_running(different_work());
+    let ids = six(&c, &agent);
+    let hanging: Vec<_> = ids.iter().map(|id| (id.as_str(), hang())).collect();
+    restart_for(&mut c, StopReason::Update, &hanging);
+    wait_until("four starts", || resumed(&c).len() >= 4);
+    own(&c, &agent, "a new one");
+    assert_eq!(resumed(&c).len(), 4);
+    drop(c);
+
+    let (mut c, agent) = core_running(different_work());
+    let ids = six(&c, &agent);
+    let (slow, quick) = ids.split_at(3);
+    let hanging: Vec<_> = slow.iter().map(|id| (id.as_str(), hang())).collect();
+    restart_for(&mut c, StopReason::Update, &hanging);
+    quick.iter().for_each(|id| wait_back(&c, id));
+    for id in slow {
+        assert_eq!(view(&c, id)["returning"], true);
+    }
+}
+
+#[test]
+fn one_that_fails_holds_up_no_other() {
+    let (mut c, agent) = core_running(different_work());
+    let signed_out = c.home().join(".claude-two");
+    fs::create_dir(&signed_out).unwrap();
+    fs::write(signed_out.join(".credentials.json"), "").unwrap();
+    let other_agent = add_agent(&c, Some(&signed_out.display().to_string()), "Two");
+    let gone = c.dir.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+
+    let broken = own(&c, &agent, "hi");
+    let unusable = own(&c, &other_agent, "hi");
+    let homeless =
+        c.rt.block_on(sessions(&c).create(&agent, &gone.display().to_string(), "hi"))
+            .unwrap()
+            .id;
+    let fine = own(&c, &agent, "hi");
+    for id in [&broken, &unusable, &homeless, &fine] {
+        wait_idle(&c, id);
+        c.rt.block_on(sessions(&c).mark_seen(id)).unwrap();
+    }
+    let error = json!({"error": {"kind": "spawn", "message": "boom"}});
+    shut_down(&c, UPDATE);
+    remember(
+        &c,
+        each_with_its_own_id(different_work()),
+        &[(&broken, error)],
+    );
+    c.stop();
+    fs::remove_file(signed_out.join(".credentials.json")).unwrap();
+    fs::remove_dir(&gone).unwrap();
+    c.restart();
+
+    wait_back(&c, &fine);
+    for (id, reason) in [
+        (&broken, "Couldn't start the CLI: boom".to_string()),
+        (&unusable, String::new()),
+        (
+            &homeless,
+            format!("{} doesn't exist or isn't a folder.", gone.display()),
+        ),
+    ] {
+        wait_until("it to be given up", || view(&c, id)["state"] == "ended");
+        let session = view(&c, id);
+        assert_eq!(session["returning"], false);
+        assert_eq!(session["attention"], Value::Null);
+        let told = session["exitReason"].as_str().unwrap();
+        if id == &unusable {
+            assert_eq!(session["agentHint"], told);
+        } else {
+            assert_eq!(told, reason);
+        }
+    }
+    wait_until("the rows to go", || rows(&c).is_empty());
+    remember(&c, each_with_its_own_id(different_work()), &[]);
+    let r = send(
+        &c,
+        "POST",
+        &format!("/api/sessions/{broken}/resume"),
+        Some("{}"),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
 }
