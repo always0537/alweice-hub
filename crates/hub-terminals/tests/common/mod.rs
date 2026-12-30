@@ -1,7 +1,10 @@
 #![allow(dead_code, unused_imports)]
 
+mod viewer;
+
 pub use hub_base::testing::*;
 pub use hub_platform::pty::{FakePty, FakePtyHost, Program, ShellInfo};
+pub use viewer::{Got, Page, Viewer};
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -118,6 +121,16 @@ impl TestCore {
         wait_until("the folder", || {
             self.find(id)["folder"]["kind"] != "unknown"
         });
+    }
+
+    pub fn watch(&self, terminal: &Value) -> Viewer {
+        Viewer::open(self, terminal, &[("Cookie", &self.cookie)])
+    }
+
+    pub fn shown(&self, terminal: &Value) -> String {
+        let mut viewer = self.watch(terminal);
+        viewer.size(80, 24);
+        String::from_utf8(viewer.page().drawing).unwrap()
     }
 
     pub fn shell(&self, n: usize) -> FakePty {

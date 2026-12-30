@@ -1456,6 +1456,7 @@ version = "0.21.0"
 dependencies = [
  "alacritty_terminal",
  "axum",
+ "futures-util",
  "hub-base",
  "hub-folders",
  "hub-live",
@@ -1465,6 +1466,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "ulid",
  "workspace-hack",
 ]

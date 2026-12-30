@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::TerminalsState;
 use crate::errors::TerminalError;
+use crate::socket;
 use crate::terminals::{TerminalView, Terminals};
 
 pub(crate) const TERMINALS_PATH: &str = "/api/terminals";
@@ -23,6 +24,7 @@ const OPTIONS_PATH: &str = "/api/terminals/options";
 const TERMINAL_PATH: &str = "/api/terminals/{id}";
 const START_PATH: &str = "/api/terminals/{id}/start";
 const TAKE_OVER_PATH: &str = "/api/terminals/{id}/take-over";
+const SOCKET_PATH: &str = "/api/terminals/{id}/socket";
 
 const NAME_CHARS: usize = 200;
 
@@ -33,6 +35,7 @@ pub(crate) fn routes() -> Router<TerminalsState> {
         .route(TERMINAL_PATH, patch(change).delete(remove))
         .route(START_PATH, post(start))
         .route(TAKE_OVER_PATH, post(take_over))
+        .route(SOCKET_PATH, get(socket::open))
         .route_layer(from_fn(only_browsers))
 }
 

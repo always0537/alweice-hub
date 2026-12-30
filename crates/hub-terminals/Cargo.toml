@@ -12,7 +12,8 @@ testing = ["test-hooks", "hub-base/testing", "hub-folders/testing", "hub-platfor
 [dependencies]
 # Exactly this version: `screen` depends on details of it that its API does not promise.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "ws"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 hub-base.workspace = true
 hub-folders.workspace = true
 hub-live.workspace = true
@@ -29,6 +30,7 @@ hub-base = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.
 [lints.cargo]

@@ -1,14 +1,18 @@
 mod api;
 mod busy;
 mod db;
+mod display;
 mod errors;
 mod hooks;
+mod input;
 mod output;
 mod rules;
 pub mod screen;
+mod socket;
 mod terminals;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod viewer;
 
 use std::sync::Arc;
 
@@ -19,7 +23,7 @@ use hub_platform::pty::PtyHost;
 
 pub use hooks::Hooks;
 pub use rules::rules;
-pub use terminals::{SharedScreen, Terminals};
+pub use terminals::Terminals;
 
 pub const MIGRATIONS: &[Migration] = &[Migration {
     number: 36,
@@ -34,6 +38,7 @@ pub struct Deps {
 #[derive(Clone)]
 pub struct TerminalsState {
     pub terminals: Arc<Terminals>,
+    pub(crate) hooks: Hooks,
 }
 
 pub async fn assemble(
@@ -43,7 +48,7 @@ pub async fn assemble(
 ) -> Result<Part<TerminalsState>, String> {
     let terminals = Terminals::load(env, deps).await?;
     let looking = busy::follow(&terminals, hooks.busy_every(), env.closing.clone());
-    let state = TerminalsState { terminals };
+    let state = TerminalsState { terminals, hooks };
     Ok(Part {
         router: api::routes().with_state(state.clone()),
         state,

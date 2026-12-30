@@ -56,6 +56,7 @@ fn start_finding(found: &'static str) -> (TestCore, Arc<AtomicUsize>) {
     });
     let hooks = Hooks {
         busy_every: Some(Duration::from_millis(20)),
+        ..Hooks::default()
     };
     (start_with(pty, Arc::new(host), hooks), looks)
 }

@@ -130,8 +130,7 @@ fn an_ended_terminal_starts_again() {
     assert_eq!(reason_kept(&c, id(&terminal)), None);
     let folders = c.read("/api/terminals/options")["folders"].take();
     assert_eq!(folders[0]["path"], json!(work));
-    let screen = c.terminals().screen(id(&terminal)).unwrap();
-    let shown = String::from_utf8(screen.lock().unwrap().snapshot()).unwrap();
+    let shown = c.shown(&terminal);
     assert!(!shown.contains("before"), "{shown:?}");
 
     let r = c.ask("POST", "/api/terminals/nope/start", json!({}));
