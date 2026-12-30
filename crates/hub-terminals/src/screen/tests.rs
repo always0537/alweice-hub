@@ -22,6 +22,13 @@ fn text(screen: &Screen, line: i32) -> String {
     text.trim_end().to_owned()
 }
 
+fn all_text(screen: &Screen) -> String {
+    let grid = screen.term.grid();
+    let rows = grid.topmost_line().0..=grid.bottommost_line().0;
+    let text: String = rows.map(|row| text(screen, row)).collect();
+    text.replace(' ', "")
+}
+
 fn assert_same(got: &Screen, want: &Screen, when: &str) {
     let (got_grid, want_grid) = (got.term.grid(), want.term.grid());
     let size = |screen: &Screen| {
@@ -608,6 +615,42 @@ fn a_long_prompt_survives_narrowing() {
             }
         }
     }
+}
+
+#[test]
+fn a_cursor_moved_back_into_a_long_line_survives_narrowing() {
+    let command = "$ cargo test --workspace --all-features -- --nocapture some_name";
+    let progress = format!("{}100%", "#".repeat(90));
+    let wide = "\u{4e2d}\u{6587}".repeat(20);
+    for line in [command, &progress, &wide] {
+        for before in ["", "\x1b[H\x1b[2J", "one\r\n"] {
+            for history in [0, 5, 60] {
+                for moved in ["\r", "\r\x1b[2C", "\x1b[30D", "\r\nbelow\x1b[A\r\x1b[4C"] {
+                    let output = "line\r\n".repeat(history) + before + line + moved;
+                    let mut resized = screen(100, 24, &output);
+                    let mut untouched = screen(100, 24, &output);
+                    for _ in 0..2 {
+                        resized.resize(45, 24);
+                        assert_eq!(all_text(&resized), all_text(&untouched), "{output:?}");
+                        resized.resize(100, 24);
+                    }
+                    assert_eq!(all_text(&resized), all_text(&untouched), "{output:?}");
+                    for screen in [&mut resized, &mut untouched] {
+                        screen.feed(b"TYPED");
+                    }
+                    assert_eq!(all_text(&resized), all_text(&untouched), "{output:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_longer_than_the_screen_keeps_its_text() {
+    let line: String = ('a'..='z').cycle().take(400).collect();
+    let mut screen = screen(100, 8, &(line.clone() + "\r"));
+    screen.resize(20, 8);
+    assert_eq!(all_text(&screen), line);
 }
 
 #[test]
