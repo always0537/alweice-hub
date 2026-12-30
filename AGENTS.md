@@ -14,7 +14,8 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-agents` | The agent routes (`/api/agents`, `/api/agent-kinds`): adding, renaming, removing agents, the default agent, the account e-mail; what removing or adding an agent means to the other parts, the core hands in (`AgentChanges`) |
 | `crates/hub-plugins` | The plugins: marketplaces, installing, switching, moving into the Hub, the plugins of projects, packing plugins into the store; what it asks of the sessions, the core hands in (`SessionPlaces`) |
 | `crates/hub-sessions` | The sessions and what goes with them: the session list and its agents' CLIs, quotas, the agents' MCP endpoint (`/mcp`), attachments, pictures, prompts, variables, sign-ins to the agents' accounts; which project plugins a launch gets, the core hands in (`LaunchPlugins`) |
-| `crates/hub-services` | The outside services whose tools the Hub gives its agents (`/api/services`): signing in and out, keeping and renewing the sign-ins, the MCP client that reads the tools and calls them, the user's setting for each tool, the agents and projects a service is off for, and what becomes of each call; its `testing` feature has `FakeService`, a service to test with |
+| `crates/hub-services` | The outside services whose tools the Hub gives its agents (`/api/services`): signing in and out, keeping and renewing the sign-ins, the MCP client that reads the tools and calls them, the user's setting for each tool, the agents and projects a service is off for, and what becomes of each call; asking a service's own API with the sign-in (`Services::send`); its `testing` feature has `FakeService`, a service to test with |
+| `crates/hub-pulls` | The pull requests on the git hosts that have to do with the user (`/api/pulls`): the list, kept in memory, and when it is read again; each host is a `GitHost` in `src/hosts/`; what it asks them with the user's sign-in, the core hands in (`ServiceCalls`); its `testing` feature has `FakeCalls` |
 | `crates/hub-machines` | The other machines and what talks to them: adding and connecting machines over SSH, forwarding requests, the event sockets and relays, launches, the messages between Hubs and their mail endpoint, the services' tools for sessions on other machines, Web Push, updates of this Hub and the others, the device list; its `testing` feature has the sshd rig |
 | `crates/hub-transfers` | The file transfers between machines (`/api/transfers`): the queue, the engine, both ends, their pushes |
 | `crates/hub-teams` | The teams of sessions, a lead and the workers it opened: how each session is doing now, acting on a session of this machine or another alike, what a team still needs, and which sessions each one sees; the sessions of this machine, the core hands in (`TeamSessions`) |
@@ -136,7 +137,7 @@ the ones that part may use, goes in that part instead.
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-live`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-machines`, `hub-transfers`, `hub-teams`, `hub-terminals`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-live`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-pulls`, `hub-machines`, `hub-transfers`, `hub-teams`, `hub-terminals`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the
@@ -162,7 +163,9 @@ the ones that part may use, goes in that part instead.
    (`crates/hub-agent-claude/`, `crates/hub-agent-codex/`, `crates/hub-agent-agy/`), in
    `crates/hub-agent/src/adapters/` and `crates/hub-agent-base/src/adapters/`, and in tests.** No other code branches on the kind of an agent. `cargo xtask check-kinds` (part of
    `cargo xtask ci`) fails on a string literal equal to a kind name elsewhere; Rust unit tests go in
-   separate `tests.rs` files, which it skips.
+   separate `tests.rs` files, which it skips. In the same way the ids of the git hosts (for example
+   `bitbucket`) appear only in `crates/hub-pulls/src/hosts/`, in
+   `crates/hub-services/src/service.rs` and in tests: what differs between hosts is data in `Pull`.
 9. **The CLI talks to the core only through its API (`hub-client`), with four exceptions**, all
    for things that must work while the core is not running: `alweice-hub password set` opens the
    database (`password.rs`); `alweice-hub config` reads and writes `config.json` (`config.rs`,

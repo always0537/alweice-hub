@@ -49,7 +49,8 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   tests/tags.toml which crates it uses
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
-  check-kinds     Check that only the agent adapters name an agent kind
+  check-kinds     Check that only the agent adapters name an agent kind, and only the git
+                  hosts themselves a git host
   check-cli-core  Check that the CLI uses hub-core only in serve.rs and password.rs, and
                   hub_core::config in config.rs, install.rs and uninstall.rs
   check-versions  Check that the Cargo workspace and web/package.json have the same version

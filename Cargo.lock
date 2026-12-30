@@ -1210,6 +1210,7 @@ dependencies = [
  "hub-machines",
  "hub-platform",
  "hub-plugins",
+ "hub-pulls",
  "hub-services",
  "hub-sessions",
  "hub-teams",
@@ -1368,6 +1369,19 @@ dependencies = [
  "time",
  "tokio",
  "ulid",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-pulls"
+version = "0.21.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "hub-base",
+ "serde",
+ "serde_json",
+ "tokio",
  "workspace-hack",
 ]
 
@@ -3434,6 +3448,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "hub-client",
+ "hub-pulls",
  "roxmltree",
  "serde_json",
  "sha2",

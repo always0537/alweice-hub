@@ -16,6 +16,7 @@ uses = [
     "hub-folders",
     "hub-machines",
     "hub-plugins",
+    "hub-pulls",
     "hub-services",
     "hub-sessions",
     "hub-teams",

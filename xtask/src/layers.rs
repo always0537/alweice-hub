@@ -78,6 +78,7 @@ const TABLE: &[Row] = &[
         &["hub-agents", "hub-agent"],
     ),
     row("hub-services", &["hub-base", "hub-live"], &[]),
+    row("hub-pulls", &["hub-base"], &[]),
     row("hub-machines", &["hub-base", "hub-live"], &[]),
     row(
         "hub-terminals",
