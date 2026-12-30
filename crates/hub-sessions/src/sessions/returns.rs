@@ -1,11 +1,12 @@
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews};
 use hub_base::stop::StopReason;
 use hub_live::caller::Owner;
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Semaphore, watch};
@@ -196,9 +197,10 @@ impl Live {
 }
 
 impl Sessions {
-    pub(super) fn begin_shutdown(&self, reason: Option<StopReason>) {
+    pub(super) fn begin_shutdown(&self, reason: Option<StopReason>, limit: Instant) {
         let mut live = self.live();
         live.shutting_down = true;
+        live.stopped_by = Some(limit);
         match reason {
             Some(reason) => live.keep_the_open_ones(reason, &self.version),
             None => {
@@ -247,7 +249,7 @@ impl Sessions {
             .collect()
     }
 
-    pub(super) async fn leave_out_of_the_list(&self, id: &str, queue_id: &str) {
+    pub(super) fn leave_out_of_the_list(&self, id: &str, queue_id: &str) {
         {
             let mut live = self.live();
             if !live.shutting_down {
@@ -260,18 +262,48 @@ impl Sessions {
             returning.unread.retain(others);
             returning.sent_since.retain(others);
         }
-        let (this, key) = (self.clone(), id.to_string());
-        let rewritten = self.db.call(move |conn| {
-            let live = this.live();
-            match live.returning.get(&key) {
-                Some(returning) => table::rewrite_unread(conn, &key, returning),
-                None => Ok(0),
+        let (this, id) = (self.clone(), id.to_string());
+        let update = async move {
+            if let Err(e) = this.update_the_list(&id).await {
+                this.log.error(&format!(
+                    "Session {id} may get a message again that it has read: {e}"
+                ));
             }
-        });
-        if let Err(e) = rewritten.await {
-            self.log.error(&format!(
-                "Session {id} may get a message again that it has read: {e}"
-            ));
+        };
+        self.list_updates().spawn(update);
+    }
+
+    async fn update_the_list(&self, id: &str) -> Result<(), String> {
+        let (this, id) = (self.clone(), id.to_string());
+        let update = move |conn: &mut Connection| {
+            let newest = {
+                let live = this.live();
+                let returning = live.returning.get(&id);
+                returning.map(table::unread_of).zip(live.stopped_by)
+            };
+            match newest {
+                Some((unread, limit)) => {
+                    table::rewrite_unread(conn, &id, &unread, limit.into_std())
+                }
+                None => Ok(()),
+            }
+        };
+        self.db.call(update).await
+    }
+
+    fn list_updates(&self) -> MutexGuard<'_, JoinSet<()>> {
+        self.list_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) async fn list_is_up_to_date(&self) {
+        loop {
+            let mut updates = std::mem::take(&mut *self.list_updates());
+            if updates.is_empty() {
+                return;
+            }
+            while updates.join_next().await.is_some() {}
         }
     }
 

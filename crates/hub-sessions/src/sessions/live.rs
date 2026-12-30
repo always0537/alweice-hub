@@ -59,6 +59,7 @@ pub(super) struct Live {
     pub removing: HashMap<String, usize>,
     pub deleting: HashMap<String, usize>,
     pub shutting_down: bool,
+    pub stopped_by: Option<Instant>,
     pub asked_to_stop: bool,
     pub waiting: watch::Sender<Vec<StillWorking>>,
 }
@@ -1246,7 +1247,7 @@ impl Sessions {
     pub async fn shutdown(&self, reason: Option<StopReason>) {
         let limit = Instant::now() + SHUTDOWN_LIMIT;
         self.quotas.shutdown();
-        self.begin_shutdown(reason);
+        self.begin_shutdown(reason, limit);
         self.stopping.send_replace(true);
         if reason.is_some() {
             self.write_returns().await;
@@ -1272,6 +1273,7 @@ impl Sessions {
             }
         };
         let _ = tokio::time::timeout_at(limit, all_ended).await;
+        let _ = tokio::time::timeout_at(limit, self.list_is_up_to_date()).await;
     }
 }
 

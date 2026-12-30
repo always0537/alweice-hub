@@ -1060,17 +1060,14 @@ fn what_happened_is_told() {
 #[test]
 fn one_read_while_stopping_is_not_given_again() {
     let mut work = different_work();
-    work["prompts"] = json!([
-        {"match": "#slow", "steps": [delay(1500), turn_done()]},
-        {"steps": [turn_done()]},
-    ]);
+    work["prompts"] = json!([{"steps": []}]);
     work["addPrompts"] = json!([
         {"match": "commit it", "read": "turn", "steps": [turn_done()]},
         {"read": "never"},
     ]);
-    work["close"] = json!({"exit": false});
+    work["close"] = json!({"exit": false, "steps": [turn_done()]});
     let (mut c, agent) = core_running(work);
-    let id = own(&c, &agent, "#slow");
+    let id = own(&c, &agent, "work");
     wait_until("its turn", || view(&c, &id)["turnRunning"] == true);
     say(&c, &id, "commit it");
     say(&c, &id, "never read");
@@ -1092,11 +1089,16 @@ fn one_read_while_stopping_is_not_given_again() {
 }
 
 fn stop_while_the_database_waits(c: &TestCore, locked: &rusqlite::Connection) {
+    stop_and_meanwhile(c, locked, || {});
+}
+
+fn stop_and_meanwhile(c: &TestCore, locked: &rusqlite::Connection, meanwhile: impl FnOnce()) {
     let all = sessions(c);
     let mut stopping = all.stopping();
     let stopped = c.rt.spawn(async move { all.shutdown(UPDATE).await });
     c.rt.block_on(stopping.wait_for(|stopping| *stopping))
         .unwrap();
+    meanwhile();
     locked.execute_batch("COMMIT").unwrap();
     c.rt.block_on(stopped).unwrap();
 }
@@ -1110,13 +1112,19 @@ fn lock(c: &TestCore) -> rusqlite::Connection {
 #[test]
 fn one_read_right_before_the_stop_is_not_given_again() {
     let mut work = different_work();
-    work["prompts"] = json!([{"steps": [delay(700), delay(1_000_000)]}]);
+    work["answers"] = json!([]);
     work["addPrompts"] = json!([{}]);
     let (c, agent) = core_running(work);
-    let id = own(&c, &agent, "work");
+    let id = own(&c, &agent, "#question");
+    wait_asking(&c, &id);
     say(&c, &id, "commit it");
+    let request = items(&c, &id)["pending"][0]["requestId"].clone();
     let mut socket = connect(&c);
     let locked = lock(&c);
+    let option_id = "allow".to_string();
+    let allow = Answer::Option { option_id };
+    c.rt.block_on(sessions(&c).answer(&id, request.as_str().unwrap(), allow))
+        .unwrap();
     until(&mut socket, |event| {
         event["type"] == "session.user_message" && event["data"]["text"] == "commit it"
     });
@@ -1168,4 +1176,21 @@ fn stopped_again_while_they_are_given_back() {
     );
     assert_eq!(kept["goOn"], 1);
     assert_eq!(kept["unanswered"], 1);
+}
+
+#[test]
+fn a_command_cancelled_while_stopping_does_not_run_later() {
+    let (c, agent) = core_running(different_work());
+    let id = own(&c, &agent, "#question");
+    wait_asking(&c, &id);
+    let compact = HubCommand::Compact { instruction: None };
+    let all = sessions(&c);
+    let queue_id = c.rt.block_on(all.command(&id, compact)).unwrap();
+    let locked = lock(&c);
+    stop_and_meanwhile(&c, &locked, || {
+        c.rt.block_on(all.cancel_queued(&id, &queue_id)).unwrap();
+    });
+    let kept = &rows(&c)[0];
+    assert_eq!(kept["id"], id);
+    assert_eq!(kept["unread"], json!([]));
 }

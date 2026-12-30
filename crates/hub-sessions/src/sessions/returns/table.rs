@@ -119,7 +119,7 @@ impl Row {
     }
 }
 
-fn unread_of(returning: &Returning) -> String {
+pub(super) fn unread_of(returning: &Returning) -> String {
     let unread: Vec<Unread> = returning.messages().map(Unread::from).collect();
     serde_json::to_string(&unread).unwrap_or_default()
 }
@@ -127,12 +127,16 @@ fn unread_of(returning: &Returning) -> String {
 pub(super) fn rewrite_unread(
     conn: &Connection,
     id: &str,
-    returning: &Returning,
-) -> rusqlite::Result<usize> {
-    conn.execute(
+    unread: &str,
+    deadline: Instant,
+) -> rusqlite::Result<()> {
+    conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
+    let written = conn.execute(
         "UPDATE session_returns SET unread = ?2 WHERE session_id = ?1 AND taken = 0",
-        params![id, unread_of(returning)],
-    )
+        params![id, unread],
+    );
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    written.map(|_| ())
 }
 
 pub(super) fn write(

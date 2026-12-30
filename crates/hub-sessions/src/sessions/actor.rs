@@ -985,9 +985,7 @@ impl Actor {
             }
         } else if let Some(prompt) = take(&mut self.unread, prompt_id) {
             self.show_work();
-            self.sessions
-                .leave_out_of_the_list(&self.id, prompt_id)
-                .await;
+            self.sessions.leave_out_of_the_list(&self.id, prompt_id);
             self.release_held().await;
             self.show_sent(&prompt, mid_turn).await;
             self.no_longer_unread(prompt_id);
@@ -1020,9 +1018,7 @@ impl Actor {
             return;
         };
         self.show_work();
-        self.sessions
-            .leave_out_of_the_list(&self.id, prompt_id)
-            .await;
+        self.sessions.leave_out_of_the_list(&self.id, prompt_id);
         prompt.deferred = true;
         let mail = Carried::by(&prompt);
         self.deferred.push(prompt);
@@ -1461,6 +1457,8 @@ impl Actor {
         }
         let sent = self.live.interrupt().await;
         while let Some(queued) = self.queue.pop_front() {
+            self.sessions
+                .leave_out_of_the_list(&self.id, &queued.queue_id);
             self.drop_queued(queued, None);
         }
         match sent {
@@ -1842,7 +1840,7 @@ impl Actor {
                 Ok(())
             }
             Err(e) => {
-                self.refused(queued).await;
+                self.refused(queued);
                 Err(self.command_error(e))
             }
         }
@@ -1870,11 +1868,10 @@ impl Actor {
         Some(Ok(()))
     }
 
-    async fn refused(&mut self, queued: Queued) {
+    fn refused(&mut self, queued: Queued) {
         self.show_work();
         self.sessions
-            .leave_out_of_the_list(&self.id, &queued.queue_id)
-            .await;
+            .leave_out_of_the_list(&self.id, &queued.queue_id);
         self.drop_queued(queued, None);
     }
 
@@ -1945,6 +1942,8 @@ impl Actor {
             return Err(SessionError::NotCancellable);
         }
         self.queue.remove(index);
+        self.show_work();
+        self.sessions.leave_out_of_the_list(&self.id, queue_id);
         self.publish("session.prompt_dropped", json!({"queueId": queue_id}));
         Ok(())
     }
@@ -1986,8 +1985,7 @@ impl Actor {
                 }
                 self.show_work();
                 self.sessions
-                    .leave_out_of_the_list(&self.id, &queued.queue_id)
-                    .await;
+                    .leave_out_of_the_list(&self.id, &queued.queue_id);
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
                     self.mail_waits(&queued);
@@ -2013,7 +2011,7 @@ impl Actor {
                 Ok(())
             }
             Err(e) => {
-                self.refused(queued).await;
+                self.refused(queued);
                 Err(self.command_error(e))
             }
         }

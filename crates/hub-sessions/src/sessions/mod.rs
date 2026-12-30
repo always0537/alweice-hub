@@ -14,6 +14,7 @@ use hub_agent_base::session::{
 use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
+use tokio::task::JoinSet;
 
 use crate::LaunchPlugins;
 use crate::agent_mcp::AgentMcp;
@@ -456,6 +457,7 @@ pub struct Sessions {
     computer_name: String,
     version: String,
     installing: Installing,
+    list_updates: Arc<Mutex<JoinSet<()>>>,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
 }
@@ -514,6 +516,7 @@ impl Sessions {
             computer_name: String::new(),
             version: String::new(),
             installing: Arc::new(|| false),
+            list_updates: Arc::default(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
         }
