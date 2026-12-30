@@ -480,13 +480,25 @@ export function buildMachines(
   })
 }
 
+export interface Place {
+  machine: MachineId
+  groups: string[]
+  team: string | null
+}
+
 export function placeOf(
   machines: readonly MachineTree[],
   at: { machine: MachineId; id: string },
-): { machine: MachineId; keys: string[] } | null {
+): Place | null {
   for (const { machine, tree } of machines) {
     const keys = tree.keysOf[keyIn(machine, at.machine, at.id)]
-    if (keys) return { machine, keys }
+    if (!keys) continue
+    const isTeam = (key: string) => key.startsWith(teamKey(keyPrefix(machine), ''))
+    return {
+      machine,
+      groups: keys.filter((k) => !isTeam(k)),
+      team: keys.find(isTeam) ?? null,
+    }
   }
   return null
 }

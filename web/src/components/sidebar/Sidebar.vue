@@ -16,7 +16,7 @@ import Icon from '../ui/Icon.vue'
 import DeleteConversation from './DeleteConversation.vue'
 import { useMachinePrefs } from './machinePrefs'
 import MachineSection from './MachineSection.vue'
-import { buildMachines, keysStillThere, placeOf } from './model'
+import { buildMachines, keysStillThere, placeOf, type Place } from './model'
 import { usePrefs } from './prefs'
 import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
@@ -95,12 +95,27 @@ watch(
 const selectedPlace = computed(() =>
   selected.value === null ? null : placeOf(machines.value, selected.value),
 )
+function openGroups({ machine, groups }: Place) {
+  expand(groups)
+  machinePrefs.expand(machine)
+}
 watch(
-  () => JSON.stringify([selected.value, selectedPlace.value]),
   () => {
-    if (selectedPlace.value === null) return
-    expand(selectedPlace.value.keys)
-    machinePrefs.expand(selectedPlace.value.machine)
+    const place = selectedPlace.value
+    return JSON.stringify([selected.value, place?.machine, place?.groups])
+  },
+  () => {
+    if (selectedPlace.value !== null) openGroups(selectedPlace.value)
+  },
+  { immediate: true },
+)
+watch(
+  () => JSON.stringify([selected.value, selectedPlace.value?.team]),
+  () => {
+    const place = selectedPlace.value
+    if (place === null || place.team === null) return
+    openGroups(place)
+    expand([place.team])
   },
   { immediate: true },
 )

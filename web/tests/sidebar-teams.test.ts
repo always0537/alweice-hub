@@ -588,4 +588,38 @@ describe('teams in the sidebar', () => {
     await patch('W1', { turnRunning: true })
     expect(saved()).toEqual(['tm:L1'])
   })
+
+  it('a folded team with the selected session stays folded in another group (V14)', async () => {
+    localStorage.setItem('alweice-hub-sidebar-view', JSON.stringify({ ...S, collapsed: ['st:idle'] }))
+    await show(
+      { local: [inFolder('L1', '/app'), inFolder('W1', '/app', { ...under('L1'), turnRunning: true })] },
+      { path: '/sessions/W1' },
+    )
+    await toggleOf('L1').trigger('click')
+    expect(saved()).toEqual(['st:idle', 'tm:L1'])
+
+    await patch('W1', { turnRunning: false })
+    expect(w.get('[data-test=status-group]').attributes('data-status')).toBe('idle')
+    expect(hrefs('aside')).toEqual(['/sessions/L1'])
+    expect(saved()).toEqual(['tm:L1'])
+  })
+
+  it('moved under a lead of the same folded project, the selected session is in sight (V14)', async () => {
+    await show(
+      {
+        local: [
+          inFolder('L1', '/app'),
+          inFolder('W1', '/app', under('L1')),
+          inFolder('N1', '/app'),
+        ],
+      },
+      { path: '/sessions/N1' },
+    )
+    await toggleOf('L1').trigger('click')
+    await w.get('[data-test=project-toggle]').trigger('click')
+    expect(saved()).toEqual(['tm:L1', 'pj:/app'])
+    await patch('N1', under('L1'))
+    expect(saved()).toEqual([])
+    expect(selectedHrefs()).toEqual(['/sessions/N1'])
+  })
 })
