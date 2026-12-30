@@ -1414,6 +1414,11 @@ name = "hub-terminals"
 version = "0.21.0"
 dependencies = [
  "alacritty_terminal",
+ "hub-base",
+ "hub-folders",
+ "hub-platform",
+ "rusqlite",
+ "tempfile",
  "workspace-hack",
 ]
 

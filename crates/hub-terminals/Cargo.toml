@@ -5,10 +5,24 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The fields of Hooks; hub-core's test-hooks turns this on, release builds never do.
+test-hooks = ["hub-base/test-hooks", "hub-folders/test-hooks"]
+# Deps::for_test and the migrations: for tests only, so no normal dependency may turn it on.
+testing = ["test-hooks", "hub-base/testing", "hub-folders/testing", "hub-platform/fake"]
+
 [dependencies]
 # Exactly this version: `screen` depends on details of it that its API does not promise.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
+hub-base.workspace = true
+hub-folders.workspace = true
+hub-platform.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 workspace-hack.workspace = true
+
+[dev-dependencies]
+hub-base = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.
 [lints.cargo]
