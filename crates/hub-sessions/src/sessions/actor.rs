@@ -554,8 +554,9 @@ impl Actor {
     }
 
     async fn go_on_from_there(&mut self, notes: Vec<ReturnNote>) {
+        let sessions = self.sessions.clone();
         {
-            let mut live = self.sessions.live();
+            let mut live = sessions.live();
             if live.shutting_down {
                 return;
             }
@@ -565,9 +566,20 @@ impl Actor {
             if let Some(counters) = live.counters.get(&self.id) {
                 self.prompts = counters.prompts;
             }
+            let has_its_mode = notes.iter().all(|note| note.kind != ReturnNoteKind::Mode);
+            let news = returning.news(&self.sessions.version);
+            let news = news.filter(|_| has_its_mode && self.may_be_told());
+            self.to_give.extend(returning.unread);
+            if let Some(news) = news {
+                let mail = Mail::from_hub(self.sessions.computer_name.as_str(), news);
+                let queued = self.numbered(String::new(), Vec::new(), Some(mail));
+                self.publish("session.prompt_queued", shown(&queued));
+                self.to_give.push_back(queued);
+            }
             self.to_give.extend(returning.sent_since);
             if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
                 handle.return_notes = notes;
+                handle.not_told_yet = Some(returning.unfinished);
             }
             self.show_messages(&mut live);
         }
@@ -576,10 +588,29 @@ impl Actor {
             self.give_back(queued).await;
             self.show_work();
         }
+        self.send_next().await;
+        self.show_work();
+        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+            handle.not_told_yet = None;
+        }
         self.sessions.forget_return(&self.id).await;
     }
 
+    fn may_be_told(&self) -> bool {
+        let refused = self.sessions.refuse_paused(&self.agent_id);
+        if let Err(e) = &refused {
+            let id = &self.id;
+            let told = format!("Session {id} was not told that it can go on: {e}");
+            self.sessions.log.info(&told);
+        }
+        refused.is_ok()
+    }
+
     async fn give_back(&mut self, mut queued: Queued) {
+        if queued.command.is_some() {
+            self.queue.push_back(queued);
+            return;
+        }
         let id = queued.queue_id.clone();
         let prompt = match &queued.mail {
             Some(mail) => Ok(Prompt::from(mail.to_prompt().as_str())),
@@ -1719,24 +1750,33 @@ impl Actor {
         };
         prompt.text = with_notes(&notes, &prompt.text);
         let taken = note_ids.clone();
-        self.prompts += 1;
-        let queue_id = format!("p{}", self.prompts);
         let queued = Queued {
-            queue_id: queue_id.clone(),
-            text,
-            pictures,
-            mail,
-            command: None,
-            deferred: false,
             notes,
             note_ids,
             of_team,
+            ..self.numbered(text, pictures, mail)
         };
+        let queue_id = queued.queue_id.clone();
         let given = self.give(queued, &prompt).await;
         if given.is_err() {
             self.keep_notes(&taken, KeptWhy::Later, false);
         }
         given.map(|()| queue_id)
+    }
+
+    fn numbered(&mut self, text: String, pictures: Vec<String>, mail: Option<Mail>) -> Queued {
+        self.prompts += 1;
+        Queued {
+            queue_id: format!("p{}", self.prompts),
+            text,
+            pictures,
+            mail,
+            command: None,
+            deferred: false,
+            notes: Vec::new(),
+            note_ids: Vec::new(),
+            of_team: None,
+        }
     }
 
     async fn give(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {

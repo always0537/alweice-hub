@@ -1,0 +1,146 @@
+{
+ "data": [
+  {
+   "turnId": "01a2c8a6-abb3-7800-96e8-a8a44da6155b",
+   "item": {
+    "type": "userMessage",
+    "id": "01a2c8a6-b59d-7863-b445-64cd972c891d",
+    "clientId": null,
+    "content": [
+     {
+      "type": "text",
+      "text": "Run exactly this command once, asking me for approval to run it outside the sandbox (escalated permissions): echo hello",
+      "text_elements": []
+     }
+    ],
+    "startedAtMs": 1798662698403,
+    "completedAtMs": 1798662698403
+   },
+   "startedAtMs": 1798662698403,
+   "completedAtMs": 1798662698403
+  },
+  {
+   "turnId": "01a2c8a6-abb3-7800-96e8-a8a44da6155b",
+   "item": {
+    "type": "agentMessage",
+    "moderation": null,
+    "id": "msg_08cb62e24cd92235016b356a2e725087d08ae21b8ebf496c2f",
+    "text": "I’ll request approval to run `echo hello` once outside the sandbox.",
+    "phase": "commentary",
+    "memoryCitation": null,
+    "delivery": null,
+    "questions": null,
+    "fileEnvironment": null,
+    "startedAtMs": 1798662702248,
+    "completedAtMs": 1798662702882
+   },
+   "startedAtMs": 1798662702248,
+   "completedAtMs": 1798662702882
+  },
+  {
+   "turnId": "01a2c8a6-abb3-7800-96e8-a8a44da6155b",
+   "item": {
+    "type": "commandExecution",
+    "id": "exec-efae1149-5446-4419-bca3-5f971c6834cf",
+    "pluginId": null,
+    "scriptPath": null,
+    "command": "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'echo hello'",
+    "cwd": "C:\\work\\proj",
+    "processId": null,
+    "source": "agent",
+    "status": "declined",
+    "commandActions": [
+     {
+      "type": "unknown",
+      "command": "echo hello"
+     }
+    ],
+    "aggregatedOutput": null,
+    "exitCode": null,
+    "durationMs": null,
+    "startedAtMs": 1798662704038,
+    "completedAtMs": 1798662706047
+   },
+   "startedAtMs": 1798662704038,
+   "completedAtMs": 1798662706047
+  },
+  {
+   "turnId": "01a2c8a6-d4b1-71d0-b8ba-c65be2da36f9",
+   "item": {
+    "type": "userMessage",
+    "id": "01a2c8a6-dd2a-7ed0-b262-38ccf4382e31",
+    "clientId": null,
+    "content": [
+     {
+      "type": "text",
+      "text": "[Alweice Hub] This message is from the Hub this session runs in.\nEvent: {\"event\":\"restarted\",\"schedules\":false,\"unanswered\":true}\nThe Hub has restarted. The restart is complete: do not run it again.\nGo on from where you stopped. If there is nothing left to do, you do not need to do anything.\nThe question you asked the user got no answer because of the restart. That is neither a yes nor a no. If you still need the answer, ask again.\nEnd of the Hub's message.",
+      "text_elements": []
+     }
+    ],
+    "startedAtMs": 1798662708528,
+    "completedAtMs": 1798662708528
+   },
+   "startedAtMs": 1798662708528,
+   "completedAtMs": 1798662708528
+  },
+  {
+   "turnId": "01a2c8a6-d4b1-71d0-b8ba-c65be2da36f9",
+   "item": {
+    "type": "reasoning",
+    "id": "rs_08cb62e24cd92235016b356a387d6887d096aa7c192e7e03e0",
+    "summary": [],
+    "content": [],
+    "startedAtMs": 1798662712288,
+    "completedAtMs": 1798662712869
+   },
+   "startedAtMs": 1798662712288,
+   "completedAtMs": 1798662712869
+  },
+  {
+   "turnId": "01a2c8a6-d4b1-71d0-b8ba-c65be2da36f9",
+   "item": {
+    "type": "agentMessage",
+    "moderation": null,
+    "id": "msg_08cb62e24cd92235016b356a39121087d081796c07c1577b2f",
+    "text": "The approval request was interrupted, so I’ll ask again. The command still needs your approval to run.",
+    "phase": "commentary",
+    "memoryCitation": null,
+    "delivery": null,
+    "questions": null,
+    "fileEnvironment": null,
+    "startedAtMs": 1798662712897,
+    "completedAtMs": 1798662713569
+   },
+   "startedAtMs": 1798662712897,
+   "completedAtMs": 1798662713569
+  },
+  {
+   "turnId": "01a2c8a6-d4b1-71d0-b8ba-c65be2da36f9",
+   "item": {
+    "type": "commandExecution",
+    "id": "exec-296ce5c1-a2f8-460b-8d7e-1efa6d68df82",
+    "pluginId": null,
+    "scriptPath": null,
+    "command": "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'echo hello'",
+    "cwd": "C:\\work\\proj",
+    "processId": null,
+    "source": "agent",
+    "status": "declined",
+    "commandActions": [
+     {
+      "type": "unknown",
+      "command": "echo hello"
+     }
+    ],
+    "aggregatedOutput": null,
+    "exitCode": null,
+    "durationMs": null,
+    "startedAtMs": 1798662714923,
+    "completedAtMs": 1798662715924
+   },
+   "startedAtMs": 1798662714923,
+   "completedAtMs": 1798662715924
+  }
+ ],
+ "nextCursor": null
+}

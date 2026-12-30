@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
-use super::returns::{Parked, ReturnNote, Returning, Settings};
+use super::returns::{Parked, ReturnNote, Returning, Settings, Unfinished};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
@@ -87,6 +87,7 @@ pub(super) struct Handle {
     pub unread: Vec<Queued>,
     pub settings: Settings,
     pub return_notes: Vec<ReturnNote>,
+    pub not_told_yet: Option<Unfinished>,
     pub names: Names,
     pub stopping: Stopping,
     pub ending: bool,
@@ -444,6 +445,7 @@ impl Sessions {
                     unread: Vec::new(),
                     settings: Settings::default(),
                     return_notes: Vec::new(),
+                    not_told_yet: None,
                     names: Names {
                         title: view.title.clone(),
                         agent: view.agent_name.clone(),

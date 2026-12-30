@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::live::*;
 use common::{INSTALLING, JSON, Resp, TestCore, connect, until};
-use hub_agent_base::session::Answer;
+use hub_agent_base::session::{Answer, HubCommand, Mail, MailFrom, split_mail};
 use hub_base::stop::StopReason;
 use hub_base::testing::START;
 use hub_sessions::sessions::{NO_RETURN_FILE, Sessions};
@@ -797,6 +797,8 @@ fn without_its_mode_it_is_not_told_to_go_on() {
         wait_back(&c, &id);
         let notes = json!([{"kind": "mode", "name": name, "why": why}]);
         assert_eq!(view(&c, &id)["returnNotes"], notes);
+        wait_until("the row to go", || rows(&c).is_empty());
+        assert_eq!(told(&c, &id), ["read this"]);
     }
 }
 
@@ -816,6 +818,10 @@ fn without_its_model_it_goes_on() {
         {"kind": "effort", "name": "High", "why": "not now"},
     ]);
     assert_eq!(view(&c, &id)["returnNotes"], notes);
+    wait_until("the row to go", || rows(&c).is_empty());
+    let go_on = news("not_updated", json!({"unanswered": true}));
+    assert_eq!(told(&c, &id), ["read this".to_string(), go_on]);
+    assert_eq!(view(&c, &id)["returnNotes"], notes);
 
     let mut socket = connect(&c);
     say(&c, &id, "go on then");
@@ -832,4 +838,221 @@ fn without_its_model_it_goes_on() {
     c.rt.block_on(sessions(&c).end(&id)).unwrap();
     wait_until("its end", || view(&c, &id)["state"] == "ended");
     assert_eq!(view(&c, &id)["returnNotes"], json!([]));
+}
+
+fn news(event: &str, changes: Value) -> String {
+    let mut news = json!({"event": event, "schedules": false, "unanswered": false});
+    for (key, value) in changes.as_object().unwrap() {
+        news[key] = value.clone();
+    }
+    news.to_string()
+}
+
+fn said_in(call: &Value) -> Option<String> {
+    let text = match call["call"].as_str()? {
+        "prompt" | "add_prompt" => call["text"].as_str()?,
+        "command" => return Some(format!("/{}", call["name"].as_str()?)),
+        _ => return None,
+    };
+    Some(match split_mail(text) {
+        Some(Mail {
+            hub: Some(news), ..
+        }) => json!(news).to_string(),
+        Some(mail) => format!("mail: {}", mail.text),
+        None => text.to_string(),
+    })
+}
+
+fn told(c: &TestCore, id: &str) -> Vec<String> {
+    let session = view(c, id)["agentSessionId"].clone();
+    let calls = calls(c);
+    let start = calls.iter().rposition(|call| call["resume"] == session);
+    let after = calls[start.unwrap()..].iter();
+    after
+        .filter(|call| call["agentSessionId"] == session)
+        .filter_map(said_in)
+        .collect()
+}
+
+fn keep_picture(c: &TestCore, digit: &str) -> String {
+    let dir = c.data_dir().join("attachments");
+    fs::create_dir_all(&dir).unwrap();
+    let id = format!("{}.png", digit.repeat(64));
+    fs::write(dir.join(&id), "a picture").unwrap();
+    id
+}
+
+#[test]
+fn unread_ones_come_after_a_restart() {
+    let (mut c, agent) = core_running(different_work());
+    let [kept, gone] = ["a", "b"].map(|digit| keep_picture(&c, digit));
+    let id = own(&c, &agent, "#question");
+    wait_asking(&c, &id);
+    let all = sessions(&c);
+    let from = MailFrom {
+        session: "01MB".to_string(),
+        title: "Release".to_string(),
+        agent: "Codex".to_string(),
+        machine: "OFFICE-PC".to_string(),
+    };
+    c.rt.block_on(async {
+        all.prompt(&id, "look", std::slice::from_ref(&kept))
+            .await
+            .unwrap();
+        let compact = HubCommand::Compact {
+            instruction: Some("keep it short".to_string()),
+        };
+        all.command(&id, compact).await.unwrap();
+        all.deliver(&id, Mail::new(from, "a mail")).await.unwrap();
+        all.prompt(&id, "and this", std::slice::from_ref(&gone))
+            .await
+            .unwrap();
+        all.ask_to_stop().await;
+    });
+    wait_until("the stop", || {
+        items(&c, &id)["queued"].as_array().unwrap().len() == 5
+    });
+    fs::write(install_file(&c), "").unwrap();
+    restart_for(&mut c, StopReason::Update, &[]);
+    let waiting = items(&c, &id)["queued"].clone();
+    let texts_of = |queued: &Value| -> Vec<String> {
+        let queued = queued.as_array().unwrap().iter();
+        queued
+            .map(|one| one["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let unread = ["look", "/compact keep it short", "a mail", "and this"];
+    assert_eq!(texts_of(&waiting), unread);
+    say(&c, &id, "sent on the way");
+    fs::remove_file(c.data_dir().join("attachments").join(&gone)).unwrap();
+
+    let mut socket = connect(&c);
+    let_them_come(&c);
+    let seen = until(&mut socket, |event| {
+        event["type"] == "session.user_message" && event["data"]["text"] == "/compact keep it short"
+    });
+    let told = told(&c, &id);
+    assert!(told[0].starts_with("look"), "{told:?}");
+    let go_on = news("not_updated", json!({"unanswered": true}));
+    assert_eq!(
+        told[1..],
+        ["mail: a mail", &*go_on, "sent on the way", "/compact"]
+    );
+    let first = calls_after_the_return(&c)
+        .into_iter()
+        .find(|call| call["call"] == "prompt");
+    assert_eq!(first.unwrap()["pictures"][0]["mediaType"], "image/png");
+    let dropped = seen
+        .iter()
+        .find(|event| event["type"] == "session.prompt_dropped");
+    let dropped = &dropped.unwrap()["data"];
+    assert_eq!(dropped["queueId"], waiting[3]["queueId"]);
+    assert_eq!(
+        dropped["reason"],
+        "A picture is no longer there. Add it again."
+    );
+    let shown = user_texts(&items(&c, &id));
+    assert!(
+        shown.contains(&("and this".to_string(), false)),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn who_is_told_to_go_on() {
+    let mut work = different_work();
+    let prompts = work["prompts"].as_array_mut().unwrap();
+    let schedule = json!([background("scheduled"), delay(1_000_000)]);
+    prompts.insert(0, json!({"match": "#both", "steps": schedule}));
+    let (mut c, agent) = core_running(work);
+    let [asked, stopped_by_user, written_to] =
+        ["#question 1", "#question 2", "#question 3"].map(|text| own(&c, &agent, text));
+    for id in [&asked, &stopped_by_user, &written_to] {
+        wait_asking(&c, id);
+    }
+    let all = sessions(&c);
+    c.rt.block_on(all.ask_to_stop());
+    for id in [&asked, &stopped_by_user, &written_to] {
+        c.rt.block_on(async {
+            if id == &asked {
+                let request = all.items(id).await.unwrap().pending[0].request_id.clone();
+                let option_id = "allow".to_string();
+                let allow = Answer::Option { option_id };
+                all.answer(id, &request, allow).await.unwrap();
+            } else {
+                all.interrupt(id).await.unwrap();
+            }
+        });
+        wait_until("it to stop", || {
+            let view = items(&c, id);
+            view["queued"] == json!([]) && view["turnRunning"] == false
+        });
+    }
+    say(&c, &written_to, "one more thing");
+    wait_idle(&c, &written_to);
+
+    let idle = own(&c, &agent, "hi");
+    let turn = own(&c, &agent, "#turn");
+    let schedule = own(&c, &agent, "#schedule");
+    let both = own(&c, &agent, "#both");
+    wait_idle(&c, &idle);
+    wait_idle(&c, &schedule);
+    wait_until("its turn", || view(&c, &turn)["turnRunning"] == true);
+    wait_until("its schedule", || {
+        view(&c, &both)["background"][0]["kind"] == "scheduled"
+    });
+
+    restart_for(&mut c, StopReason::Restart, &[]);
+    wait_until("the rows to go", || rows(&c).is_empty());
+    let go_on = news("restarted", json!({}));
+    let schedules = news("restarted", json!({"schedules": true, "idle": true}));
+    let go_on_with_schedules = news("restarted", json!({"schedules": true}));
+    for (id, want) in [
+        (&asked, vec![go_on.clone()]),
+        (&stopped_by_user, vec![]),
+        (&written_to, vec![go_on.clone()]),
+        (&idle, vec![]),
+        (&turn, vec![go_on]),
+        (&schedule, vec![schedules]),
+        (&both, vec![go_on_with_schedules]),
+    ] {
+        assert_eq!(told(&c, id), want, "{}", view(&c, id)["title"]);
+    }
+}
+
+#[test]
+fn what_happened_is_told() {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    for (reason, new_version, event, changes) in [
+        (StopReason::Restart, "9.9.9", "restarted", json!({})),
+        (
+            StopReason::Update,
+            "9.9.9",
+            "updated",
+            json!({"version": "9.9.9"}),
+        ),
+        (StopReason::Update, &version, "not_updated", json!({})),
+    ] {
+        let (mut c, agent) = core_running(different_work());
+        let id = own(&c, &agent, "#question");
+        wait_asking(&c, &id);
+        let mut socket = connect(&c);
+        shut_down(&c, Some(reason));
+        sessions(&c).publish("test.over", None, json!({}));
+        let seen = until(&mut socket, |event| event["type"] == "test.over");
+        let mut closed = seen
+            .iter()
+            .filter(|event| event["type"] == "session.request_closed");
+        assert_eq!(closed.next().unwrap()["data"]["outcome"], "cancelled");
+
+        remember(&c, each_with_its_own_id(different_work()), &[]);
+        c.base_hooks_mut().version = Some(new_version.to_string());
+        c.restart();
+        wait_until("the row to go", || rows(&c).is_empty());
+        let mut want = json!({"unanswered": true});
+        for (key, value) in changes.as_object().unwrap() {
+            want[key] = value.clone();
+        }
+        assert_eq!(told(&c, &id), [news(event, want)]);
+    }
 }

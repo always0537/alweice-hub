@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use hub_agent_base::session::BackgroundKind;
+use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews};
 use hub_base::stop::StopReason;
 use hub_live::caller::Owner;
 use serde::Serialize;
@@ -85,6 +85,30 @@ pub(super) struct Parked {
 }
 
 impl Returning {
+    pub(super) fn news(&self, version: &str) -> Option<HubNews> {
+        let Unfinished {
+            go_on,
+            schedules,
+            unanswered,
+        } = self.unfinished;
+        if !go_on && !schedules {
+            return None;
+        }
+        let event = match self.event {
+            StopReason::Restart => HubEvent::Restarted,
+            StopReason::Update if self.from_version == version => HubEvent::NotUpdated,
+            StopReason::Update => HubEvent::Updated {
+                version: version.to_string(),
+            },
+        };
+        Some(HubNews {
+            event,
+            schedules,
+            unanswered: go_on && unanswered,
+            idle: !go_on,
+        })
+    }
+
     pub(super) fn messages(&self) -> impl Iterator<Item = &Queued> {
         self.unread.iter().chain(&self.sent_since)
     }
@@ -92,6 +116,9 @@ impl Returning {
 
 impl Handle {
     fn unfinished(&self) -> Unfinished {
+        if let Some(not_told_yet) = self.not_told_yet {
+            return not_told_yet;
+        }
         Unfinished {
             go_on: self.has_to_go_on(),
             schedules: self
