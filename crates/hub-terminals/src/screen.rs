@@ -14,6 +14,7 @@ use alacritty_terminal::vte::ansi::{
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
 mod draw;
+mod resize;
 #[cfg(test)]
 mod tests;
 
@@ -111,16 +112,22 @@ impl Screen {
             return;
         }
         self.watch.seen.resize(size.rows);
+        // `Term` gives access only to the screen in use, and `swap_alt` empties the second one.
+        let second = self.term.mode().contains(TermMode::ALT_SCREEN).then(|| {
+            let second = self.term.grid().clone();
+            self.term.swap_alt();
+            second
+        });
+        let placeholder = Grid::new(self.term.screen_lines(), self.term.columns(), 0);
+        let mut first = std::mem::replace(self.term.grid_mut(), placeholder);
+        resize::first_screen(&mut first, size.rows, size.cols);
         self.term.resize(size);
-
-        // `Term` leaves a saved cursor, or one on the second screen, waiting to wrap inside a wider row.
-        let last_column = self.term.last_column();
-        let grid = self.term.grid_mut();
-        for cursor in [&mut grid.cursor, &mut grid.saved_cursor] {
-            if cursor.input_needs_wrap && cursor.point.column < last_column {
-                cursor.input_needs_wrap = false;
-                cursor.point.column += 1;
-            }
+        *self.term.grid_mut() = first;
+        if let Some(mut second) = second {
+            let first = self.term.grid();
+            resize::second_screen(&mut second, first.screen_lines(), first.columns());
+            self.term.swap_alt();
+            *self.term.grid_mut() = second;
         }
     }
 

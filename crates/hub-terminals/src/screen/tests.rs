@@ -558,3 +558,63 @@ fn links_go_along() {
     let link = copy.term.grid()[Line(0)][Column(0)].hyperlink().unwrap();
     assert_eq!(link.uri(), "https://example.com");
 }
+
+#[test]
+fn a_long_prompt_survives_narrowing() {
+    let wide = "\u{4e2d}\u{6587}".repeat(15);
+    let prompts = [
+        format!("{}$ ", "p".repeat(58)),
+        "p".repeat(45),
+        format!("{}$ ", "p".repeat(43)),
+        format!("{}$ ", "p".repeat(44)),
+        "p".repeat(90),
+        format!("{wide}$ "),
+        format!("a{wide}$ "),
+    ];
+    let befores = [
+        String::new(),
+        "one\r\ntwo\r\n".into(),
+        "line\r\n".repeat(23),
+        "line\r\n".repeat(60),
+        "line\r\n".repeat(60) + "\x1b[H\x1b[2J",
+        format!("{}\r\n", "long ".repeat(30)).repeat(20),
+        format!("{}\r\n", "long ".repeat(30)).repeat(20) + "\x1b[H\x1b[2J",
+    ];
+    for prompt in &prompts {
+        for before in &befores {
+            for second_screen in [false, true] {
+                for narrow in [(45, 24), (30, 24), (45, 40), (45, 12)] {
+                    let when = format!("{prompt:?} after {before:?} at {narrow:?}");
+                    let mut resized = screen(100, 24, &(before.clone() + prompt));
+                    let mut untouched = screen(100, 24, &(before.clone() + prompt));
+                    if second_screen {
+                        resized.feed(b"\x1b[?1049h\x1b[5;5Heditor");
+                    }
+                    for _ in 0..2 {
+                        resized.resize(narrow.0, narrow.1);
+                        resized.resize(100, 24);
+                    }
+                    if second_screen {
+                        assert_eq!(text(&resized, 4), "    editor");
+                        resized.feed(b"\x1b[?1049l");
+                        untouched.feed(b"\x1b[?1049h\x1b[?1049l");
+                    }
+                    assert_same(&resized, &untouched, &when);
+                    for screen in [&mut resized, &mut untouched] {
+                        screen.feed(b"typed");
+                    }
+                    assert_same(&resized, &untouched, &when);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_prompt_stays_on_the_screen_when_there_is_room() {
+    let mut screen = screen(100, 24, &"p".repeat(60));
+    screen.resize(45, 24);
+    assert_eq!(screen.term.history_size(), 0);
+    assert_eq!(text(&screen, 1), "p".repeat(15));
+    assert_eq!(answers(&mut screen, "\x1b[6n"), "\x1b[2;16R");
+}
