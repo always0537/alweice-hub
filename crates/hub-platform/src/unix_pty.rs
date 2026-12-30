@@ -1,6 +1,3 @@
-//! Linux: the user's login shell in a pseudoterminal and a session of its own. Everything it
-//! starts is in that session, unless it leaves with `setsid`.
-
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -21,14 +18,10 @@ use crate::unix_manage::{cloexec_from_3, login_shell, stat};
 
 const ID: &str = "shell";
 
-/// How long the programs get to end by themselves after the hangup.
 const GRACE: Duration = Duration::from_millis(500);
-/// How long [`Pty::end`] waits in all.
 const END_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
-/// How much unread output is kept when the terminal closes: more than the kernel holds, but not
-/// without end, as a program that could not be ended may still be printing.
-const KEEP: usize = 1024 * 1024;
+const MAX_KEPT_OUTPUT: usize = 1024 * 1024;
 
 fn shell() -> PathBuf {
     login_shell()
@@ -57,7 +50,7 @@ pub(crate) fn open(o: &Open) -> io::Result<Opened> {
     set_size(master.as_raw_fd(), o.cols, o.rows)?;
     let master = Arc::new(Master::new(master)?);
 
-    // A name that starts with `-` is what makes it a login shell.
+    // A name that starts with `-` makes it a login shell.
     let mut login = OsString::from("-");
     login.push(name_of(&shell));
     let mut cmd = Command::new(&shell);
@@ -74,8 +67,7 @@ pub(crate) fn open(o: &Open) -> io::Result<Opened> {
     let child = cmd
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", shell.display())))?;
-    // It holds this process's copies of the slave, without which the reader would never see
-    // that the shell and its programs are gone.
+    // The reader sees no end while `cmd` holds copies of the slave.
     drop(cmd);
 
     let pty = UnixPty {
@@ -90,11 +82,8 @@ pub(crate) fn open(o: &Open) -> io::Result<Opened> {
     })
 }
 
-/// Runs in the new process before the shell: makes the terminal on stdin the one of a new
-/// session.
 fn enter_terminal() -> io::Result<()> {
-    // A program started with these ignored (`nohup`, a script's `&`) hands that on, and then
-    // Ctrl+C or closing the terminal would do nothing.
+    // `nohup` and a `&` in a script start programs with some of these ignored, which is inherited.
     for signal in [
         libc::SIGHUP,
         libc::SIGINT,
@@ -118,8 +107,6 @@ fn enter_terminal() -> io::Result<()> {
     Ok(())
 }
 
-/// A new pseudoterminal, `(master, slave)`, both close-on-exec from the start; reading and
-/// writing the master never blocks.
 fn open_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK;
     // SAFETY: plain posix_openpt(3) call.
@@ -165,19 +152,14 @@ fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     }
 }
 
-/// The master end. There is only this one fd of it: the terminal is closed, and the kernel hangs
-/// up what is left in it, only when the last one closes, which must not depend on the caller
-/// dropping its reader or writer.
+/// The kernel hangs up the terminal only when the last fd of its master closes.
 struct Master {
     open: Mutex<OpenMaster>,
-    /// Readable from the moment the terminal is closed; wakes a waiting reader and writer.
     closing: OwnedFd,
 }
 
 struct OpenMaster {
-    /// `None` once closed.
     fd: Option<File>,
-    /// What was printed and not read when it closed.
     rest: VecDeque<u8>,
 }
 
@@ -200,27 +182,24 @@ impl Master {
             return;
         };
         let mut buf = [0; 4096];
-        while open.rest.len() < KEEP {
+        while open.rest.len() < MAX_KEPT_OUTPUT {
             match fd.read(&mut buf) {
                 Ok(n) if n > 0 => open.rest.extend(&buf[..n]),
                 _ => break,
             }
         }
-        // Before the lock is released, so whoever waits next sees it.
         let one = 1u64.to_ne_bytes();
         // SAFETY: an eventfd takes 8 bytes; it is open as long as `self`.
         unsafe { libc::write(self.closing.as_raw_fd(), one.as_ptr().cast(), one.len()) };
     }
 
-    /// Waits until the terminal may be ready for `events`, or is closed.
     fn wait_for(&self, fd: RawFd, events: libc::c_short) -> io::Result<()> {
         let waiting = |fd, events| libc::pollfd {
             fd,
             events,
             revents: 0,
         };
-        // `fd` may be closed by now, and even be another file: then `closing` is readable, this
-        // returns at once and the caller looks again.
+        // `fd` may be another file by now; then `closing` is readable already.
         let mut fds = [
             waiting(fd, events),
             waiting(self.closing.as_raw_fd(), libc::POLLIN),
@@ -244,7 +223,7 @@ impl Read for Reader {
                     return open.rest.read(buf);
                 };
                 match fd.read(buf) {
-                    // The shell and all its programs have closed the terminal.
+                    // What Linux answers once the shell and all its programs have closed the terminal.
                     Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => fd.as_raw_fd(),
                     done => return done,
@@ -277,8 +256,7 @@ impl Write for Writer {
     }
 }
 
-/// The shell's process. After it exited it is kept as a zombie until [`Shell::release`]: so long
-/// its id, which is also its session's, cannot go to another process.
+/// Once it is reaped, the kernel can give its id, which is also its session's, to another process.
 struct Shell {
     pid: u32,
     life: Mutex<Life>,
@@ -292,7 +270,6 @@ struct Life {
 }
 
 impl Shell {
-    /// Starts the thread that waits for the shell; ends the shell when it cannot.
     fn watch(child: Child) -> io::Result<Arc<Shell>> {
         let shell = Arc::new(Shell {
             pid: child.id(),
@@ -328,7 +305,6 @@ impl Shell {
         self.changed.wait_while(life, |life| !ready(life)).unwrap()
     }
 
-    /// Nothing uses its id any more; it is reaped as soon as it has exited.
     fn release(&self) {
         self.change(|life| life.released = true);
     }
@@ -359,18 +335,15 @@ fn wait_without_reaping(pid: u32) {
 struct UnixPty {
     shell: Arc<Shell>,
     master: Arc<Master>,
-    /// Held during [`Pty::end`], so that no signal is sent after another call released the shell.
     ending: Mutex<()>,
 }
 
-/// A process of the session.
 struct Member {
     program: Program,
     group: libc::pid_t,
 }
 
 impl UnixPty {
-    /// The running processes of the session, with the shell.
     fn members(&self) -> io::Result<Vec<Member>> {
         let mut members = Vec::new();
         for entry in fs::read_dir("/proc")? {
@@ -378,11 +351,10 @@ impl UnixPty {
             let Some(pid) = name.to_str().and_then(|name| name.parse().ok()) else {
                 continue;
             };
-            // One that is gone by now is none.
             let Some((name, fields)) = stat(pid) else {
                 continue;
             };
-            // Fields 3, 5 and 6: state, process group, session.
+            // Fields 3 to 6 of `/proc/<pid>/stat`.
             let [state, _, group, session, ..] = &fields[..] else {
                 continue;
             };
@@ -400,11 +372,9 @@ impl UnixPty {
     }
 }
 
-/// Sends `signals` to every process group of `members`. What it may not signal (a program of
-/// another user) is left to the kernel, which hangs it up when the shell exits.
 fn signal(members: &[Member], signals: &[libc::c_int]) {
     let groups: BTreeSet<libc::pid_t> = members.iter().map(|m| m.group).collect();
-    // kill(-1) would be every process of the user.
+    // kill(-1) goes to every process of the user.
     for group in groups.into_iter().filter(|&group| group > 1) {
         for &signal in signals {
             // SAFETY: plain kill(2) on a process group.
@@ -441,7 +411,7 @@ impl Pty for UnixPty {
             return Ok(());
         }
         let start = Instant::now();
-        // A stopped program sees the hangup only once it goes on.
+        // A stopped program gets the hangup only once it goes on.
         signal(&self.members()?, &[libc::SIGHUP, libc::SIGCONT]);
         loop {
             let left = self.members()?;

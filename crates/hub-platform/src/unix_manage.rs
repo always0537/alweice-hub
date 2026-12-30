@@ -24,9 +24,8 @@ fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "not available on Linux")
 }
 
-/// The command name in `/proc/<pid>/stat` and the fields after it: index 0 is field 3 (state),
-/// so field `n` is at `n - 3`. The name may hold spaces and parentheses, and end in the middle of
-/// a character, as the kernel cuts it at 15 bytes.
+/// The command name in `/proc/<pid>/stat`, which may hold spaces and parentheses and which the
+/// kernel cuts at 15 bytes, also inside a character; then the fields from field 3 (state) on.
 pub(crate) fn stat(pid: u32) -> Option<(String, Vec<String>)> {
     let bytes = fs::read(format!("/proc/{pid}/stat")).ok()?;
     let text = String::from_utf8_lossy(&bytes);
@@ -176,7 +175,6 @@ pub(crate) fn spawn_outside_service(
     )
 }
 
-/// A new session is out of the terminal of the caller already.
 pub(crate) fn spawn_beside(
     _beside: u32,
     exe: &Path,
@@ -353,7 +351,6 @@ pub(crate) fn enable_linger_no_ask(user: &str) -> io::Result<()> {
     }
 }
 
-/// What `f` takes from the effective user's entry in the password database.
 fn password_entry<T>(f: impl FnOnce(&libc::passwd) -> Option<T>) -> io::Result<T> {
     // SAFETY: getpwuid_r writes into `pwd` and `buf`, whose sizes are passed; `result` points
     // at `pwd` on success, whose strings are in `buf`.
@@ -382,7 +379,6 @@ pub(crate) fn current_user_name() -> io::Result<String> {
     })
 }
 
-/// The login shell of the effective user, from the password database (not `$SHELL`).
 pub(crate) fn login_shell() -> io::Result<PathBuf> {
     password_entry(|pwd| {
         // SAFETY: as in `current_user_name`.
@@ -532,7 +528,7 @@ mod tests {
     #[test]
     fn a_process_is_read_whatever_its_name() {
         let dir = tempfile::tempdir().unwrap();
-        // 16 bytes: the kernel keeps 15, which cuts the last character.
+        // The kernel keeps 15 bytes of the name, which cuts the last character.
         let program = dir.path().join("a) (終端機x");
         std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
         let mut child = Command::new(&program).arg("30").spawn().unwrap();

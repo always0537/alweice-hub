@@ -522,14 +522,8 @@ pub trait Platform: Send + Sync {
         under_service: bool,
     ) -> io::Result<u32>;
 
-    /// `spawn_detached` for a caller in a terminal of the Hub ([`pty`]): the program does not
-    /// belong to that terminal, so it stays when the terminal ends. `beside` is the Hub's
-    /// process id.
-    ///
-    /// - Windows: a terminal's job lets nothing leave, so the program is started as a child of
-    ///   `beside` and is in the jobs of that one instead. It has no stdin, stdout and stderr.
-    ///   Fails when `beside` has exited or may not be used.
-    /// - Linux: `spawn_detached` as it is; a new session is out of the terminal.
+    /// Windows: a program in a terminal of the Hub cannot start one outside that terminal's job,
+    /// except as a child of a process that is outside, `beside`.
     fn spawn_beside(
         &self,
         beside: u32,

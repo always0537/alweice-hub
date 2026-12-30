@@ -25,13 +25,11 @@ fn a_bash_that_waits_for_a_windows_program_is_only_ended() {
         ..running(pid, parent, Some(u64::from(pid)), false)
     };
     let all = vec![
-        // One the user works in, which started a console and a window program.
         bash(10, 1),
         bash(11, 10),
         running(12, 11, Some(12), false),
         bash(13, 10),
         running(14, 13, Some(14), true),
-        // One at its prompt.
         bash(20, 1),
     ];
     assert_eq!(listed(all.clone()), [10, 12, 20]);
@@ -67,7 +65,6 @@ fn programs_that_cannot_be_opened_are_listed_unless_a_window_program_started_the
         running(10, 1, Some(5), true),
         running(11, 10, None, false),
         running(20, 1, None, false),
-        // Each the parent of the other: both ids were used again.
         running(30, 31, None, false),
         running(31, 30, None, false),
     ];

@@ -1,5 +1,3 @@
-//! Windows: shells in pseudoconsoles (ConPTY), each in a Job object that tells what it started.
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -42,13 +40,11 @@ use crate::win_manage::{
 #[cfg(test)]
 mod tests;
 
-/// How long the programs get to end by themselves after their terminal closed.
 const GRACE: Duration = Duration::from_millis(500);
-/// How long [`Pty::end`] waits in all.
 const END_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
+const LONGEST_PATH: usize = 32_768;
 
-/// A shell of this machine and how to start it.
 struct Shell {
     id: &'static str,
     name: &'static str,
@@ -84,7 +80,7 @@ fn installed() -> Vec<Shell> {
     if let Some(exe) = on_path("git.exe", &path).find_map(|git| bash_of_git(&git)) {
         shells.push(Shell {
             args: &["--login", "-i"],
-            // CHERE_INVOKING keeps the login scripts from changing to the home folder.
+            // Without CHERE_INVOKING the login scripts change to the home folder.
             env: &[("MSYSTEM", "MINGW64"), ("CHERE_INVOKING", "1")],
             ..plain("git-bash", "Git Bash", exe)
         });
@@ -92,7 +88,6 @@ fn installed() -> Vec<Shell> {
     shells
 }
 
-/// Every `file` in the folders of `path`; relative folders are skipped.
 fn on_path(file: &str, path: &OsStr) -> impl Iterator<Item = PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
@@ -100,10 +95,8 @@ fn on_path(file: &str, path: &OsStr) -> impl Iterator<Item = PathBuf> {
         .filter(|p| p.is_file())
 }
 
-/// Git for Windows has its `git.exe` in `cmd`, `bin` or `mingw64\bin`, one or two folders below
-/// the one that holds `usr\bin\bash.exe`. Not looked for in the root of a drive, where any user
-/// may make a `usr` folder.
 fn bash_of_git(git: &Path) -> Option<PathBuf> {
+    // Any user may make a `usr` folder in the root of a drive.
     git.ancestors()
         .skip(2)
         .take(2)
@@ -130,8 +123,7 @@ pub(crate) fn open(o: &Open) -> io::Result<Opened> {
     let size = coord(o.cols, o.rows)?;
     let env = environment(&shell, o.env)?;
 
-    // A Hub in the background was started in a process group of its own, which makes it ignore
-    // Ctrl+C, and a shell inherits that.
+    // A process started in a new process group ignores Ctrl+C, and so does what it starts.
     // SAFETY: no handler function; this only sets that flag of this process.
     unsafe { SetConsoleCtrlHandler(None, false) }?;
 
@@ -147,7 +139,7 @@ pub(crate) fn open(o: &Open) -> io::Result<Opened> {
             0,
         )?)
     };
-    // Only the pseudoconsole may hold these ends, or the reader never sees the end.
+    // The reader sees no end while another handle to its pipe is open.
     drop((input_end, output_end));
 
     let (process, pid, job) = start(&shell, o.cwd, &env, *console)?;
@@ -171,8 +163,6 @@ pub(crate) fn open(o: &Open) -> io::Result<Opened> {
     })
 }
 
-/// Starts the shell in the pseudoconsole and in a new Job object: its process, process id and
-/// job. It starts suspended, so it is in the job before it can start anything.
 fn start(
     shell: &Shell,
     cwd: &Path,
@@ -191,8 +181,7 @@ fn start(
     }?;
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    // With the three handles left empty: without the flag the shell would get the standard
-    // output of this process instead of the pseudoconsole.
+    // Without this flag the shell gets the standard output of this process.
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.lpAttributeList = attributes.list();
 
@@ -244,16 +233,13 @@ fn start(
     Ok((process, pi.dwProcessId, job))
 }
 
-/// A Job object without limits: closing it ends nothing (window programs stay), and nothing can
-/// leave it. Were programs allowed to, Git Bash would start every Windows program outside it.
+/// If a job lets programs leave, Git Bash starts every Windows program outside it.
 fn new_job() -> io::Result<OwnedHandle> {
     // SAFETY: no attributes, no name; the handle is new and owned by nothing else.
     Ok(unsafe { OwnedHandle::from_raw_handle(CreateJobObjectW(None, PCWSTR::null())?.0) })
 }
 
-/// The shell's environment block; `extra` wins over what the shell needs.
 fn environment(shell: &Shell, extra: &[(&str, &OsStr)]) -> io::Result<Vec<u16>> {
-    // Either would end the variable early and make what follows another one.
     let broken = |name: &str, value: &OsStr| {
         name.is_empty() || name.contains(['=', '\0']) || value.as_encoded_bytes().contains(&0)
     };
@@ -279,7 +265,6 @@ fn coord(cols: u16, rows: u16) -> io::Result<COORD> {
     })
 }
 
-/// A new pipe, `(read, write)`, whose ends no child inherits.
 fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
     // SAFETY: both are out values.
@@ -305,10 +290,9 @@ fn file_name(path: &Path) -> String {
 }
 
 struct ConPty {
-    /// `None` once closed.
     console: Mutex<Option<Owned<HPCON>>>,
     closed: Arc<AtomicBool>,
-    /// Kept open, so the shell's process id is not given to another process.
+    /// While it is open, Windows gives the shell's id to no other process.
     process: OwnedHandle,
     shell: Program,
     job: OwnedHandle,
@@ -325,14 +309,12 @@ impl ConPty {
         unsafe { WaitForSingleObject(raw(&self.process), 0) != WAIT_OBJECT_0 }
     }
 
-    /// The processes of the job without the shell, the window programs and what those started.
     fn running(&self) -> io::Result<Vec<Running>> {
         let mut pids = job_pids(&self.job)?;
         pids.retain(|&pid| pid != self.shell.pid);
         if pids.is_empty() {
             return Ok(Vec::new());
         }
-        // Taken after the list: one that is not in it has exited since.
         let all = all_processes()?;
         let running = pids
             .into_iter()
@@ -352,7 +334,6 @@ impl ConPty {
         Ok(sort_out(running))
     }
 
-    /// Ends `program` if it is still in the job: its id may have gone to another process.
     fn terminate(&self, program: &Program) {
         let rights = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
         let Some(process) = open_running(program.pid, rights) else {
@@ -425,7 +406,7 @@ struct Writer {
 
 impl Write for Writer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // The pseudoconsole takes a moment to go, and until then would still take the bytes.
+        // The pseudoconsole still takes input for a moment after it was closed.
         if self.closed.load(Ordering::SeqCst) {
             return Err(closed());
         }
@@ -437,7 +418,6 @@ impl Write for Writer {
     }
 }
 
-/// The ids of the processes in the job.
 fn job_pids(job: &OwnedHandle) -> io::Result<Vec<u32>> {
     let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
     let mut room = 64;
@@ -472,8 +452,6 @@ fn job_pids(job: &OwnedHandle) -> io::Result<Vec<u32>> {
     }
 }
 
-/// Every process of the machine: its parent's id and the name of its executable, which are also
-/// there for processes this one may not open.
 fn all_processes() -> io::Result<HashMap<u32, (u32, String)>> {
     // SAFETY: a snapshot of all processes; the handle is new and owned by nothing else.
     let snapshot =
@@ -497,11 +475,9 @@ fn all_processes() -> io::Result<HashMap<u32, (u32, String)>> {
     Ok(all)
 }
 
-/// `None` for a process this one may not open.
 fn image_path(pid: u32) -> Option<PathBuf> {
     let process = open_running(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-    // The longest path Windows has.
-    let mut buf = vec![0u16; 32_768];
+    let mut buf = vec![0u16; LONGEST_PATH];
     let mut len = buf.len() as u32;
     // SAFETY: the handle is open with the right this needs; `len` is the length of `buf`.
     unsafe {
@@ -518,7 +494,6 @@ fn image_path(pid: u32) -> Option<PathBuf> {
     )))
 }
 
-/// Whether the header of this executable says it is a window program (`/SUBSYSTEM:WINDOWS`).
 fn is_window_program(exe: &Path) -> bool {
     const PE_OFFSET_AT: u64 = 0x3C;
     const SUBSYSTEM_AT: u64 = 0x5C;
@@ -538,22 +513,18 @@ fn is_window_program(exe: &Path) -> bool {
     subsystem().is_ok_and(|s| s == WINDOW)
 }
 
-/// A process of the job.
 #[derive(Debug, Clone)]
 struct Running {
     pid: u32,
     parent: u32,
     name: String,
-    /// `None` for a process this one may not open.
     started: Option<u64>,
     window: bool,
-    /// Whether it only waits for a Windows program Git Bash started; see [`sort_out`].
     waits: bool,
 }
 
 impl Running {
-    /// Whether this one started `child`: the id of a parent that has exited may have gone to a
-    /// process started after the child.
+    /// Windows gives the id of a process that has exited to a new one.
     fn started(&self, child: &Running) -> bool {
         self.pid == child.parent
             && self
@@ -567,16 +538,14 @@ impl Running {
     }
 }
 
-/// Leaves out the window programs and everything they started, and marks the processes that
-/// only wait: for each Windows program Git Bash starts, a `bash.exe` waits as its parent. A bash
-/// the user works in starts its programs through such a one, so it has a `bash.exe` as a child.
 fn sort_out(running: Vec<Running>) -> Vec<Running> {
     let of_a_window = |r: &Running| {
         std::iter::successors(Some(r), |r| running.iter().find(|p| p.started(r)))
-            // Ids used again could make a circle.
+            // Ids used again can make a circle.
             .take(running.len())
             .any(|r| r.window)
     };
+    // For each Windows program it starts, Git Bash leaves a `bash.exe` waiting as the parent.
     let waits = |r: &Running| {
         let mut children = running.iter().filter(|c| r.started(c)).peekable();
         r.is_bash() && children.peek().is_some() && children.all(|c| !c.is_bash())

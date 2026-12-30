@@ -1,14 +1,3 @@
-//! Real shells in terminals of their own (`hub_platform::pty::Os`).
-//!
-//! Some tests need another process: a Hub in the background, a Hub that is killed, a window
-//! program, a program run in the terminal. The test executable is that process: run again with
-//! `HUB_TEST_HELPER` set and the name of a `helper_...` test as the filter, it does its part and
-//! puts what it found in the file `HUB_TEST_OUT` names. Without the variable the helpers return
-//! at once.
-//!
-//! What a test looks for never stands in the line it types, as the terminal shows that line too.
-//! Every program started here ends by itself after two minutes at most.
-
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,14 +9,11 @@ use hub_platform::pty::{Open, Os, Program, Pty, PtyHost};
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 const OUT_ENV: &str = "HUB_TEST_OUT";
-/// The process id of the "Hub", for the helper that runs in the terminal.
 const HUB_ENV: &str = "HUB_TEST_HUB";
 
-/// How long something that happens soon may take on a busy machine.
 const SOON: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 
-/// What differs per OS in the tests both have.
 #[cfg(windows)]
 mod os {
     use super::*;
@@ -37,16 +23,12 @@ mod os {
         TH32CS_SNAPPROCESS,
     };
 
-    /// The shell of the tests that need only one: it has no settings of the user.
     pub const SHELL: &str = "cmd";
     pub const PROGRAM: &str = "PING.EXE";
-    /// What the programs of [`foreground`] and [`BACKGROUND_THAT_PRINTS`] print, in every language of Windows.
     pub const PRINTS: &str = "TTL=";
 
-    /// For [`SHELL`]; what it prints goes to the terminal.
     pub const BACKGROUND_THAT_PRINTS: &str = "start /b ping -n 119 127.0.0.1";
 
-    /// A program that runs for two minutes.
     pub fn foreground(_shell: &str) -> String {
         "ping -n 120 127.0.0.1".to_string()
     }
@@ -63,8 +45,8 @@ mod os {
         .to_string()
     }
 
-    /// Prints `text` (letters only).
     pub fn print(shell: &str, text: &str) -> String {
+        // The terminal shows the typed line too, so the text must not be in it.
         let (a, b) = text.split_at(1);
         match shell {
             "cmd" => format!("echo {a}^{b}"),
@@ -73,7 +55,6 @@ mod os {
         }
     }
 
-    /// Prints the current folder and `$HUB_PTY_VALUE`, each in brackets.
     pub fn print_place(shell: &str) -> &'static str {
         match shell {
             "cmd" => "echo [%CD%][%HUB_PTY_VALUE%]",
@@ -82,7 +63,6 @@ mod os {
         }
     }
 
-    /// Prints the size of the terminal as [`size`] writes it, and the shell that can.
     pub const SIZE_SHELL: &str = "powershell";
     pub const PRINT_SIZE: &str =
         "\"[$($Host.UI.RawUI.WindowSize.Width)x$($Host.UI.RawUI.WindowSize.Height)]\"";
@@ -91,7 +71,6 @@ mod os {
         format!("[{cols}x{rows}]")
     }
 
-    /// The line that runs `exe`.
     pub fn run(shell: &str, exe: &Path, args: &[&str]) -> String {
         let (exe, args) = (exe.display(), args.join(" "));
         match shell {
@@ -101,10 +80,8 @@ mod os {
         }
     }
 
-    /// The shells `alweice-hub` may be run in with a difference.
     pub const SHELLS_TO_UPDATE_IN: &[&str] = &["powershell", "git-bash"];
 
-    /// A program that runs for two minutes, for `spawn_beside`.
     pub fn sleeper() -> (PathBuf, Vec<OsString>) {
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         let args = ["-n", "118", "127.0.0.1"].map(OsString::from);
@@ -139,10 +116,8 @@ mod os {
 
     pub const SHELL: &str = "shell";
     pub const PROGRAM: &str = "sleep";
-    /// What [`foreground`] and [`BACKGROUND_THAT_PRINTS`] print.
     pub const PRINTS: &str = "running";
 
-    /// A program that runs for two minutes.
     pub fn foreground(_shell: &str) -> String {
         "echo run''ning; sleep 120".to_string()
     }
@@ -153,18 +128,15 @@ mod os {
 
     pub const BACKGROUND_THAT_PRINTS: &str = "(echo run''ning; exec sleep 119) &";
 
-    /// Prints `text` (letters only).
     pub fn print(_shell: &str, text: &str) -> String {
         let (a, b) = text.split_at(1);
         format!("echo {a}''{b}")
     }
 
-    /// Prints the current folder and `$HUB_PTY_VALUE`, each in brackets.
     pub fn print_place(_shell: &str) -> &'static str {
         "echo \"[$PWD][$HUB_PTY_VALUE]\""
     }
 
-    /// Prints the size of the terminal as [`size`] writes it, and the shell that can.
     pub const SIZE_SHELL: &str = SHELL;
     pub const PRINT_SIZE: &str = "echo \"[$(stty size)]\"";
 
@@ -172,14 +144,12 @@ mod os {
         format!("[{rows} {cols}]")
     }
 
-    /// The line that runs `exe`.
     pub fn run(_shell: &str, exe: &Path, args: &[&str]) -> String {
         format!("'{}' {}", exe.display(), args.join(" "))
     }
 
     pub const SHELLS_TO_UPDATE_IN: &[&str] = &[SHELL];
 
-    /// A program that runs for two minutes, for `spawn_beside`.
     pub fn sleeper() -> (PathBuf, Vec<OsString>) {
         (PathBuf::from("sleep"), vec![OsString::from("118")])
     }
@@ -199,7 +169,6 @@ mod os {
     }
 }
 
-/// A folder of the test, as shells print it: no `\\?\`, no short names, no links.
 struct Folder {
     _dir: tempfile::TempDir,
     path: PathBuf,
@@ -219,7 +188,6 @@ fn is_alive(pid: u32) -> bool {
     hub_platform::native().is_alive(pid)
 }
 
-/// Asks until `f` has an answer.
 fn until<T>(what: &str, within: Duration, mut f: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + within;
     loop {
@@ -237,14 +205,12 @@ fn wait_gone(pids: &[u32], within: Duration) {
     });
 }
 
-/// What the terminal printed so far, and whether the reader came to its end.
 #[derive(Default)]
 struct Printed {
     state: Mutex<(Vec<u8>, bool)>,
     changed: Condvar,
 }
 
-/// An open shell, ended when dropped, also when the test fails.
 struct Term {
     shell: String,
     pty: Arc<dyn Pty>,
@@ -259,7 +225,6 @@ impl Drop for Term {
 }
 
 impl Term {
-    /// Wide enough that no line the tests look for is broken.
     fn open(shell: &str, cwd: &Path, env: &[(&str, &OsStr)]) -> Term {
         Term::open_sized(shell, cwd, env, (400, 40))
     }
@@ -324,8 +289,7 @@ impl Term {
         !waited.timed_out()
     }
 
-    /// Enters `line` until the terminal shows `text`: again when it does not, as a shell that
-    /// is just starting may throw away what was typed, or answer before a change got to it.
+    /// A shell that is just starting may throw away what was typed.
     fn enter_until(&self, line: &str, text: &str) {
         for _ in 0..6 {
             self.enter(line);
@@ -340,7 +304,6 @@ impl Term {
         );
     }
 
-    /// Waits until the shell takes commands; `mark` must be new for this terminal.
     fn takes_commands(&self, mark: &str) {
         self.enter_until(&os::print(&self.shell, mark), mark);
     }
@@ -358,7 +321,6 @@ impl Term {
         }
     }
 
-    /// Waits until `n` programs are open, all [`os::PROGRAM`]; their process ids.
     fn pids_when(&self, n: usize) -> Vec<u32> {
         let open = |p: &[Program]| {
             p.len() == n && p.iter().all(|p| p.name.eq_ignore_ascii_case(os::PROGRAM))
@@ -385,7 +347,6 @@ fn count(bytes: &[u8], part: &[u8]) -> usize {
     bytes.windows(part.len()).filter(|w| *w == part).count()
 }
 
-/// The text of terminal output, without its control sequences.
 fn plain(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut chars = text.chars().peekable();
@@ -410,7 +371,6 @@ fn is_helper() -> bool {
     std::env::var_os(HELPER_ENV).is_some()
 }
 
-/// The command that runs the helper test `name`, which writes to `out`.
 fn helper(name: &str, out: &Path) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(helper_args(name))
@@ -425,7 +385,6 @@ fn helper_args(name: &str) -> [&str; 3] {
     [name, "--exact", "--test-threads=1"]
 }
 
-/// Writes the file `HUB_TEST_OUT` names, all of it at once.
 fn report(text: &str) {
     let out = PathBuf::from(std::env::var_os(OUT_ENV).unwrap());
     let part = out.with_extension("part");
@@ -496,7 +455,6 @@ fn a_shell_that_cannot_open_is_an_error() {
     assert_eq!(reported(&out), "no process left");
 }
 
-/// In a process of its own, so that every child it has is one of these shells.
 #[test]
 fn helper_cannot_open() {
     if !is_helper() {
@@ -549,7 +507,6 @@ fn ctrl_c_stops_the_program_of_a_background_hub() {
     assert_eq!(reported(&out), "stopped in every shell");
 }
 
-/// Starts `helper_background_hub` as the Hub starts in the background.
 #[test]
 fn helper_start_background_hub() {
     if !is_helper() {
@@ -574,7 +531,7 @@ fn helper_background_hub() {
             term.takes_commands("before");
             term.enter(&os::foreground(shell.id));
             let pids = term.pids_when(1);
-            // Not before the program runs: until then the shell takes the key.
+            // Until the program runs, the shell takes the key.
             assert!(term.shows(os::PRINTS, SOON), "{}", shell.id);
             term.send(b"\x03");
             until(
@@ -585,7 +542,6 @@ fn helper_background_hub() {
             term.takes_commands("after");
         }
     };
-    // Nobody sees this process fail, so what went wrong is in the report.
     match std::panic::catch_unwind(stop_one_in_each) {
         Ok(()) => report("stopped in every shell"),
         Err(e) => report(e.downcast_ref::<String>().map_or("failed", |text| text)),
@@ -609,7 +565,6 @@ fn programs_are_what_the_shell_started() {
     }
 }
 
-/// This executable with the subsystem of a window program, which makes it one.
 #[cfg(windows)]
 fn window_exe(dir: &Path) -> PathBuf {
     let exe = dir.join("window.exe");
@@ -649,11 +604,10 @@ fn window_programs_and_theirs_are_left_alone() {
     ended.unwrap();
     assert_eq!(left, [true, true], "the window program and its child");
     assert!(!is_alive(background[0]));
-    // Its executable cannot be deleted before that.
+    // Windows does not delete the executable of a running program.
     wait_gone(&window, SOON);
 }
 
-/// Starts a console program without a window, reports both process ids and stays.
 #[cfg(windows)]
 #[test]
 fn helper_window_program() {
@@ -738,7 +692,7 @@ fn helper_hub_to_kill() {
     let term = Term::open(os::SHELL, &dir, &[]);
     term.takes_commands("ready");
     term.enter(os::BACKGROUND_THAT_PRINTS);
-    // One that is only just starting may not be attached to the terminal yet, and stay.
+    // Windows leaves a program running that was not attached to the terminal yet.
     assert!(term.shows(os::PRINTS, SOON));
     report(&term.pids_when(1)[0].to_string());
     std::thread::sleep(SOON * 2);
@@ -796,7 +750,6 @@ fn nothing_starts_beside_a_process_that_is_gone() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    // `child` keeps its handle, so the id is not given to another process.
     child.wait().unwrap();
     let (exe, args) = os::sleeper();
     let before = os::children_of(child.id());
@@ -806,7 +759,6 @@ fn nothing_starts_beside_a_process_that_is_gone() {
     assert_eq!(os::children_of(child.id()), before);
 }
 
-/// Opens the window program of this file from `term`, a bash; its process id and its child's.
 #[cfg(windows)]
 fn open_window_program(term: &Term, dir: &Path, out: &Path) -> Vec<u32> {
     let run = os::run(
@@ -915,8 +867,10 @@ fn a_program_of_another_user_ends_with_the_terminal() {
         .stderr(Stdio::null())
         .status();
     if !may.as_ref().is_ok_and(|status| status.success()) {
-        // Where it must run, so that a pass there means it did.
-        assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "{may:?}");
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "must not be skipped on CI: {may:?}"
+        );
         println!("skipped: no sudo without a password here ({may:?})");
         return;
     }
@@ -952,7 +906,6 @@ fn a_program_that_left_the_session_stays() {
     let left = pids(&reported(&dir.path.join("pid")))[0];
     term.pids_when(0);
     let ended = term.pty.end();
-    // Also while that program still holds its end of the terminal.
     let reader_ended = term.has_ended();
     let stayed = is_alive(left);
     hub_platform::native().terminate(left).unwrap();

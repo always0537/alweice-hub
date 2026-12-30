@@ -171,9 +171,8 @@ pub(crate) fn command_line(exe: &Path, args: &[OsString]) -> Vec<u16> {
     out
 }
 
-/// This process's environment without the `remove` names and with `set` added, a later one
-/// replacing an earlier one of that name (names are compared ignoring case, as Windows does), as
-/// a Unicode environment block: `NAME=value\0...\0\0`, sorted by name.
+/// This process's environment without the `remove` names (compared ignoring case, as Windows
+/// does) and with `set`, as a Unicode environment block: `NAME=value\0...\0\0`, sorted by name.
 pub(crate) fn environment_block(remove: &[&str], set: &[(&str, &OsStr)]) -> Vec<u16> {
     let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
@@ -224,7 +223,6 @@ fn open_nul(access: u32) -> io::Result<OwnedHandle> {
     Ok(OwnedHandle(handle))
 }
 
-/// A process-thread attribute list with one attribute.
 pub(crate) struct AttributeList(Vec<usize>);
 
 impl AttributeList {
@@ -244,7 +242,6 @@ impl AttributeList {
         // SAFETY: `buf` has at least `bytes` bytes and is aligned for the list.
         unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut bytes) }
             .map_err(|e| io::Error::other(format!("cannot create the attribute list: {e}")))?;
-        // Owned from here on, so it is deleted when the attribute cannot be set.
         let mut this = AttributeList(buf);
         // SAFETY: the list is initialised with room for one attribute; the caller vouches for
         // the value.
@@ -326,7 +323,6 @@ pub(crate) fn spawn_detached(
     .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))
 }
 
-/// See `crate::Platform::spawn_beside`.
 pub(crate) fn spawn_beside(
     beside: u32,
     exe: &Path,
@@ -350,16 +346,13 @@ pub(crate) fn spawn_beside(
     }?;
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    // The three handles stay empty: handles would be inherited from `beside`, where the ones of
-    // this process mean nothing.
+    // Handles would be inherited from `beside`, where the ones of this process mean nothing.
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.lpAttributeList = attributes.list();
     create_background(exe, args, cwd, env_remove, &si, false, Default::default())
         .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))
 }
 
-/// Starts `exe` with no console, in a new process group and with this process's environment
-/// minus `env_remove`; its process id. The attribute list in `si` must be live.
 fn create_background(
     exe: &Path,
     args: &[OsString],

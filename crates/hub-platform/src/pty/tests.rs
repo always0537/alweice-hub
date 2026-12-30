@@ -1,5 +1,3 @@
-//! The fake shells.
-
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,8 +6,7 @@ use std::time::Duration;
 
 use super::*;
 
-/// Long enough to see that something is still waiting.
-const STILL: Duration = Duration::from_millis(100);
+const STILL_WAITING: Duration = Duration::from_millis(100);
 const SOON: Duration = Duration::from_secs(10);
 
 fn open(host: &FakePtyHost) -> (Opened, FakePty) {
@@ -25,7 +22,6 @@ fn open(host: &FakePtyHost) -> (Opened, FakePty) {
     (opened, host.opened().pop().unwrap())
 }
 
-/// Runs `f` on a thread of its own; what it returned arrives on the channel.
 fn apart<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || tx.send(f()));
@@ -113,7 +109,10 @@ fn the_reader_waits_for_output_and_ends_with_the_shell() {
             let n = reader.read(&mut buf).unwrap();
             (buf[..n].to_vec(), reader)
         });
-        assert!(first.recv_timeout(STILL).is_err(), "nothing was printed");
+        assert!(
+            first.recv_timeout(STILL_WAITING).is_err(),
+            "nothing was printed"
+        );
         pty.print(b"one");
         let (bytes, mut reader) = first.recv_timeout(SOON).unwrap();
         assert_eq!(bytes, b"one");
@@ -124,7 +123,10 @@ fn the_reader_waits_for_output_and_ends_with_the_shell() {
             rest
         });
         pty.print(b"two");
-        assert!(rest.recv_timeout(STILL).is_err(), "the shell still runs");
+        assert!(
+            rest.recv_timeout(STILL_WAITING).is_err(),
+            "the shell still runs"
+        );
         if end {
             opened.pty.end().unwrap();
         } else {
@@ -145,7 +147,7 @@ fn held_writes_wait() {
         writer.write_all(b"b").unwrap();
         writer
     });
-    assert!(held.recv_timeout(STILL).is_err());
+    assert!(held.recv_timeout(STILL_WAITING).is_err());
     assert_eq!(pty.written(), b"a");
     pty.hold_writes(false);
     let mut writer = held.recv_timeout(SOON).unwrap();
@@ -170,7 +172,7 @@ fn ending_the_fake_clears_its_programs_unless_it_refuses() {
     assert_eq!(opened.pty.programs().unwrap(), programs);
     let shell = opened.pty.clone();
     let waiting = apart(move || shell.wait().unwrap());
-    assert!(waiting.recv_timeout(STILL).is_err());
+    assert!(waiting.recv_timeout(STILL_WAITING).is_err());
 
     pty.refuse_to_end(false);
     opened.pty.end().unwrap();

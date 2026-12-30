@@ -1,5 +1,3 @@
-//! Shells that only exist in memory, for tests.
-
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -8,7 +6,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use super::{Open, Opened, Program, Pty, PtyHost, ShellInfo, closed, no_such_shell, still_running};
 
-/// A [`PtyHost`] whose shells are [`FakePty`]s. Clones share everything.
 #[derive(Debug, Clone, Default)]
 pub struct FakePtyHost(Arc<Mutex<HostState>>);
 
@@ -42,18 +39,15 @@ impl FakePtyHost {
         self.state().shells = shells;
     }
 
-    /// Every later `open` fails with this reason; `None` lets them succeed again.
     pub fn fail_open(&self, reason: Option<String>) {
         self.state().fail_open = reason;
     }
 
-    /// Every shell opened so far, the oldest first.
     pub fn opened(&self) -> Vec<FakePty> {
         self.state().opened.clone()
     }
 }
 
-/// Unlike the real one, it does not look at `cwd`: a test may name any folder.
 impl PtyHost for FakePtyHost {
     fn shells(&self) -> Vec<ShellInfo> {
         self.state().shells.clone()
@@ -90,7 +84,6 @@ impl PtyHost for FakePtyHost {
     }
 }
 
-/// The test's side of a shell [`FakePtyHost`] opened. Clones share everything.
 #[derive(Debug, Clone)]
 pub struct FakePty(Arc<Shared>);
 
@@ -100,14 +93,12 @@ struct Shared {
     cwd: PathBuf,
     env: Vec<(String, OsString)>,
     state: Mutex<PtyState>,
-    /// Notified on every change of `state` something may wait for.
     changed: Condvar,
 }
 
 #[derive(Debug, Default)]
 struct PtyState {
     sizes: Vec<(u16, u16)>,
-    /// Printed and not read yet.
     output: VecDeque<u8>,
     written: Vec<u8>,
     hold_writes: bool,
@@ -128,7 +119,6 @@ impl FakePty {
         self.0.changed.notify_all();
     }
 
-    /// Waits until `ready`.
     fn wait_for(&self, ready: impl Fn(&PtyState) -> bool) -> MutexGuard<'_, PtyState> {
         self.0
             .changed
@@ -148,22 +138,18 @@ impl FakePty {
         self.0.env.clone()
     }
 
-    /// `(cols, rows)`: the size it was opened with, then one for every `resize`.
     pub fn sizes(&self) -> Vec<(u16, u16)> {
         self.state().sizes.clone()
     }
 
-    /// Prints `bytes` from the shell.
     pub fn print(&self, bytes: &[u8]) {
         self.change(|s| s.output.extend(bytes));
     }
 
-    /// Everything typed so far.
     pub fn written(&self) -> Vec<u8> {
         self.state().written.clone()
     }
 
-    /// While on, a write blocks, as when the program does not read what is typed.
     pub fn hold_writes(&self, on: bool) {
         self.change(|s| s.hold_writes = on);
     }
@@ -172,24 +158,19 @@ impl FakePty {
         self.change(|s| s.programs = programs);
     }
 
-    /// While on, `end` fails and changes nothing.
     pub fn refuse_to_end(&self, on: bool) {
         self.change(|s| s.refuse_to_end = on);
     }
 
-    /// The shell exits by itself; its programs stay.
     pub fn exit(&self) {
         self.change(|s| s.exited = true);
     }
 
-    /// How often `end` was called, also when it failed.
     pub fn ends(&self) -> usize {
         self.state().ends
     }
 }
 
-/// The [`Pty`] of a [`FakePty`]; apart from it because dropping this one closes the terminal,
-/// while the host and the test keep the [`FakePty`].
 struct Handle(FakePty);
 
 impl Drop for Handle {
