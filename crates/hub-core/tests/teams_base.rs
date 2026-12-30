@@ -5,9 +5,9 @@ mod common;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use common::live::{delay, ev, list, turn_done, wait_until, work_text};
-use common::machines::{connect_hub, connect_route, route_to, test_row, with_token};
-use common::messages::{Hub, hub, id};
+use common::live::{create_body, delay, ev, list, turn_done, wait_until, work_text};
+use common::machines::{connect_hub, connect_route, hub_id, route_to, test_row, with_token};
+use common::messages::{Hub, hub, hub_with, id};
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
 use hub_agent::session::{Mail, MailFrom};
 use hub_core::machines::Route;
@@ -524,4 +524,174 @@ fn a_mail_handed_in_twice_is_given_once() {
     let given = b.given(&list(&b.c)[0]);
     let times = given.iter().filter(|(_, text)| text.ends_with("once"));
     assert_eq!(times.count(), 1, "{given:?}");
+}
+
+fn start_on(hub: &Hub, m: &str, there: &Hub, text: &str) -> Value {
+    let body = create_body(&there.agent, &work_text(&there.c), text);
+    let r = hub.page("POST", &format!("/api/machines/{m}/api/sessions"), &body);
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()
+}
+
+fn listed_by(hub: &Hub, by: &Value) -> Vec<(String, String)> {
+    let text = hub.tool(by, "list_sessions", json!({})).unwrap();
+    let list: Value = serde_json::from_str(&text).unwrap();
+    let text = |s: &Value, key: &str| s[key].as_str().unwrap().to_string();
+    let sessions = list["sessions"].as_array().unwrap().iter();
+    let mut seen: Vec<_> = sessions
+        .map(|s| (text(s, "title"), text(s, "state")))
+        .collect();
+    seen.sort();
+    seen
+}
+
+fn titles_by(hub: &Hub, by: &Value) -> Vec<String> {
+    let listed = listed_by(hub, by).into_iter();
+    listed.map(|(title, _)| title).collect()
+}
+
+fn as_member(hub: &Hub, session: &Value) -> Member {
+    Member {
+        session: id(session).to_string(),
+        hub: hub_id(&hub.c),
+        title: session["title"].as_str().unwrap().to_string(),
+        machine: "TEST-PC".to_string(),
+    }
+}
+
+fn worker_of(hub: &Hub, lead: &Value, machine: &str, there: &Hub, title: &str) -> Value {
+    let mut worker = new_worker(there, "work");
+    worker.title = Some(title.to_string());
+    worker.lead.member = as_member(hub, lead);
+    let started = act(hub, async |acting| acting.create(machine, worker).await).unwrap();
+    there.listed(&json!({ "id": started.id }))
+}
+
+fn run_team(hub: &Hub, lead: &Value) {
+    let team = Team {
+        hub: hub_id(&hub.c),
+        held: false,
+        elsewhere: Vec::new(),
+    };
+    let at = Place::new("local", id(lead));
+    act(hub, async |acting| {
+        acting.set_team(&at, Some(team), None).await
+    })
+    .unwrap();
+}
+
+fn names_of(hub: &Hub, lead: &Value) -> Vec<Value> {
+    let team = hub.listed(lead)["team"].take();
+    let named = team["elsewhere"].as_array().cloned().unwrap_or_default();
+    named
+        .into_iter()
+        .map(|mut worker| worker["session"].take())
+        .collect()
+}
+
+#[test]
+fn each_session_lists_only_who_it_can_see() {
+    let (a, b) = (hub(), hub());
+    connect_hub(&a.c, "b", &b.c);
+    let (ming, other) = (a.start("ming"), a.start("other"));
+    let x = start_on(&a, "b", &b, "x");
+    let near = worker_of(&a, &ming, "local", &a, "near");
+    let far = worker_of(&a, &ming, "b", &b, "far");
+    let others = worker_of(&a, &other, "local", &a, "of other");
+    run_team(&a, &ming);
+    wait_until("the name of the far worker", || {
+        names_of(&a, &ming) == [far["id"].clone()]
+    });
+
+    let leads = ["ming", "other", "x"];
+    let with = |more: &[&'static str]| -> Vec<&'static str> {
+        let mut titles = [&leads[..], more].concat();
+        titles.sort_unstable();
+        titles
+    };
+    wait_until("x", || titles_by(&a, &ming) == with(&["far", "near"]));
+    assert_eq!(titles_by(&a, &other), with(&["of other"]));
+    assert_eq!(titles_by(&b, &x), with(&[]));
+    let team = ["far", "ming", "near"];
+    assert_eq!(titles_by(&a, &near), team);
+    assert_eq!(titles_by(&b, &far), team);
+    assert_eq!(titles_by(&a, &others), ["of other", "other"]);
+
+    let no_such = "Not delivered: no such session in list_sessions.";
+    let given = |hub: &Hub, to: &Value| hub.given(to).len();
+    for (hub, from, there, to) in [
+        (&a, &ming, &a, &others),
+        (&a, &near, &a, &other),
+        (&b, &far, &b, &x),
+    ] {
+        let before = given(there, to);
+        assert_eq!(hub.send(from, to, "hi").unwrap_err(), no_such);
+        assert_eq!(given(there, to), before);
+    }
+    let delivered = "Delivered to the session.";
+    assert_eq!(a.send(&near, &far, "hi").unwrap(), delivered);
+    assert_eq!(b.send(&far, &ming, "hi").unwrap(), delivered);
+}
+
+#[test]
+fn a_renamed_agent_is_listed_by_its_new_name() {
+    let a = hub();
+    let ming = a.start("ming");
+    let agent = || {
+        let text = a.tool(&ming, "list_sessions", json!({})).unwrap();
+        let mut list: Value = serde_json::from_str(&text).unwrap();
+        list["sessions"][0]["agent"].take()
+    };
+    assert_eq!(agent(), "Work");
+    let path = format!("/api/agents/{}", a.agent);
+    let r = a.page("PATCH", &path, r#"{"name":"Office"}"#);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(agent(), "Office");
+}
+
+fn kept_list(hub: &Hub) -> String {
+    let db = hub.c.db();
+    let read = |r: &rusqlite::Row| r.get::<_, Option<String>>(0);
+    let list = db.query_row("SELECT sessions_cache FROM machines", [], read);
+    list.unwrap().unwrap_or_default()
+}
+
+#[test]
+fn a_machine_away_at_the_start() {
+    let no_ssh = || ("no-ssh".into(), "no-ssh-keygen".into());
+    let (mut a, b) = (hub_with(|c| c.ssh_programs = Some(no_ssh())), hub());
+    connect_hub(&a.c, "b", &b.c);
+    let ming = a.start("ming");
+    let x = start_on(&a, "b", &b, "x");
+    let far = worker_of(&a, &ming, "b", &b, "far");
+    run_team(&a, &ming);
+    wait_until("the name of the far worker", || {
+        names_of(&a, &ming) == [far["id"].clone()]
+    });
+    wait_until("the kept list", || {
+        let list = kept_list(&a);
+        list.contains(id(&x)) && list.contains(id(&far))
+    });
+
+    a.c.restart();
+    a.cookie = common::sign_in(&a.c);
+    let again = a.start("again");
+    let state = |state: &str| {
+        [("again", "running"), ("ming", "ended"), ("x", state)]
+            .map(|(title, state)| (title.to_string(), state.to_string()))
+    };
+    assert_eq!(listed_by(&a, &again), state("offline"));
+    let offline = "Not delivered: the session's machine is offline.";
+    assert_eq!(a.send(&again, &x, "hi").unwrap_err(), offline);
+    assert_eq!(names_of(&a, &ming), [far["id"].clone()]);
+    let teams = a.c.teams();
+    let kept = teams.live().get(&Place::new("b", id(&far))).unwrap();
+    assert!(!kept.is_online);
+    assert_eq!(kept.session.lead.unwrap().session, id(&ming));
+
+    b.end(&x);
+    connect_hub(&a.c, "b", &b.c);
+    wait_until("the list of now", || {
+        listed_by(&a, &again) == state("ended")
+    });
 }

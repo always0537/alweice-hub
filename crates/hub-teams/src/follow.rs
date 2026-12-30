@@ -21,6 +21,7 @@ const CATCH_UP_WITHIN: Duration = Duration::from_secs(5);
 
 enum Told {
     Read(String),
+    ReadAnew(String),
     Finished {
         machine: String,
         begun: u64,
@@ -40,6 +41,10 @@ impl Follower {
 
     pub(crate) fn read_again(&self, machine: &str) {
         let _ = self.0.send(Told::Read(machine.to_string()));
+    }
+
+    pub(crate) fn read_anew(&self, machine: &str) {
+        let _ = self.0.send(Told::ReadAnew(machine.to_string()));
     }
 
     pub(crate) async fn caught_up(&self) {
@@ -231,6 +236,10 @@ impl Task {
         match told {
             Told::Read(machine) => {
                 self.read(&machine);
+                false
+            }
+            Told::ReadAnew(machine) => {
+                self.read_anew(&machine);
                 false
             }
             Told::Finished {

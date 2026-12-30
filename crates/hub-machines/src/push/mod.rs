@@ -20,7 +20,7 @@ use hub_http::ureq::http::Uri;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::devices::UNKNOWN_DEVICE;
-pub use notices::{Notice, NoticeKind, SessionNotes};
+pub use notices::{Notice, NoticeGate, NoticeKind, SessionNotes, SessionNotice};
 use vapid::Vapid;
 
 #[cfg(test)]

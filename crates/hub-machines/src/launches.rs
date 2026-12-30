@@ -164,6 +164,13 @@ impl Launches {
             .unwrap_or_default()
     }
 
+    pub(crate) async fn labels_of(&self, machine: &MachineId) -> HashMap<String, String> {
+        let launches = self.of_machine(machine).await.into_iter();
+        launches
+            .map(|(session, launch)| (session, sha256_hex(&launch)))
+            .collect()
+    }
+
     pub(crate) async fn settle(
         &self,
         machine: &MachineId,

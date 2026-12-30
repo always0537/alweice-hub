@@ -69,7 +69,7 @@ fn only_list_changes_read_the_list_again() {
         "session.updated",
         "session.state",
     ] {
-        assert!(changes_the_list(kind), "{kind}");
+        assert!(changes_the_list(kind, &Value::Null), "{kind}");
     }
     for kind in [
         "session.text",
@@ -79,7 +79,25 @@ fn only_list_changes_read_the_list_again() {
         "hello",
         "resync",
     ] {
-        assert!(!changes_the_list(kind), "{kind}");
+        assert!(!changes_the_list(kind, &Value::Null), "{kind}");
+    }
+}
+
+#[test]
+fn a_patch_that_moves_a_session_in_or_out_of_a_team_reads_the_list_again() {
+    let reads = |data: Value| changes_the_list("session.patch", &data);
+    assert!(reads(
+        json!({"lead": null, "report": null, "pinnedAt": null})
+    ));
+    assert!(reads(json!({"lead": {"session": "01MA"}})));
+    assert!(reads(json!({"team": null})));
+    for data in [
+        json!({"attention": "done"}),
+        json!({"report": {"no": 1, "read": 0}}),
+        json!({"unread": {}}),
+        json!({"asks": []}),
+    ] {
+        assert!(!reads(data.clone()), "{data}");
     }
 }
 

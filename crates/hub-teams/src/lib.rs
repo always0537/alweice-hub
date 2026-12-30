@@ -9,6 +9,7 @@ mod hubs;
 pub mod live;
 mod remote;
 pub mod session;
+mod sight;
 mod state;
 mod turns;
 
@@ -16,12 +17,13 @@ use std::sync::Arc;
 
 use axum::Router;
 use hub_base::paths::PathRule;
-use hub_base::store::{Migration, hub_id};
+use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
 
 use check::{Hub, NoDuties};
 use hubs::OtherHubs;
+use sight::OpenGate;
 
 pub use hooks::Hooks;
 pub use state::TeamsState;
@@ -39,9 +41,8 @@ pub struct Deps {
 }
 
 pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<TeamsState>, String> {
-    let own_id = env.db.call(|conn| hub_id(conn)).await?;
     let own = Hub {
-        id: own_id.ok_or("This Hub has no id.")?,
+        id: deps.machines.hub_id.clone(),
         machine: env.config.computer_name.clone(),
     };
     let hubs = OtherHubs {
@@ -49,9 +50,12 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
         machines: (*deps.machines.machines).clone(),
         relay: deps.machines.relay(),
     };
+    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), Arc::new(NoDuties));
+    deps.machines.set_sight(state.sight());
+    deps.machines.set_notice_gate(Arc::new(OpenGate));
     Ok(Part {
         router: Router::new(),
-        state: TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), Arc::new(NoDuties)),
+        state,
         stop: Box::new(|| Box::pin(async {})),
     })
 }

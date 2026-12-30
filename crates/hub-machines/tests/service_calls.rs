@@ -13,6 +13,7 @@ use common::machines::{connect_route, route_to};
 use common::{JSON, TestCore, wait_until};
 use hub_base::auth::sha256_hex;
 use hub_base::tool::{Approved, Called, Decision, GivenService, Place, ToolOutcome};
+use hub_machines::messages::{InSight, InboxError, Reach, Sight};
 use hub_machines::service_tools::ServiceCalls;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -93,9 +94,13 @@ struct Remote {
 
 impl Remote {
     fn ask(&self, session: &str, args: Value) -> String {
+        self.ask_for("call_service", session, args)
+    }
+
+    fn ask_for(&self, tool: &str, session: &str, args: Value) -> String {
         let mut requests = self.requests.lock().unwrap();
         let id = format!("01JF9QZZZZZZZZZZZZZZZZZZ{:02}", requests.len());
-        let request = json!({"session": session, "tool": "call_service", "args": args});
+        let request = json!({"session": session, "tool": tool, "args": args});
         requests.push((id.clone(), request));
         let data = json!({"id": id, "owner": sha256_hex(LAUNCH)});
         self.said
@@ -111,7 +116,11 @@ impl Remote {
     }
 
     fn answered(&self, args: Value) -> Value {
-        let id = self.ask("S1", args);
+        self.answered_for("call_service", args)
+    }
+
+    fn answered_for(&self, tool: &str, args: Value) -> Value {
+        let id = self.ask_for(tool, "S1", args);
         wait_until("the answer", || self.answer_to(&id).is_some());
         self.answer_to(&id).unwrap()
     }
@@ -242,4 +251,47 @@ fn a_call_that_must_not_be_done() {
     }
     assert_eq!(remote.answer_to(&of_another), None);
     assert!(calls.made().is_empty());
+}
+
+struct FakeSight;
+
+#[async_trait::async_trait]
+impl Sight for FakeSight {
+    async fn seen_by(&self, session: &str) -> Result<Vec<InSight>, InboxError> {
+        Ok(vec![InSight {
+            id: session.to_string(),
+            title: "Fix".to_string(),
+            agent_name: "Work".to_string(),
+            cwd: "/w".to_string(),
+            updated_at: 1,
+            reach: Reach::Running,
+            on: Some("m1".to_string()),
+            machine_name: "box-m1".to_string(),
+        }])
+    }
+
+    async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {
+        (tool == "start_worker").then(|| ToolOutcome::Ok(format!("{session} {args}")))
+    }
+}
+
+#[test]
+fn a_tool_that_is_not_known_here_is_offered_to_who_knows_the_sessions() {
+    let calls = Arc::new(FakeCalls::default());
+    let (a, remote) = with_remote(calls.clone());
+    a.state().set_sight(Arc::new(FakeSight));
+    let done = remote.answered_for("start_worker", json!({"a": 1}));
+    assert_eq!(done, json!({"ok": true, "text": "S1 {\"a\":1}"}));
+    let unknown = remote.answered_for("fly", json!({}));
+    assert_eq!(unknown, json!({"ok": false, "text": "Unknown tool: fly"}));
+
+    let listed = remote.answered_for("list_sessions", json!({}));
+    let listed: Value = serde_json::from_str(listed["text"].as_str().unwrap()).unwrap();
+    let entry = json!({"id": "S1", "title": "Fix", "agent": "Work", "machine": "box-m1",
+        "folder": "/w", "state": "running", "you": true});
+    assert_eq!(listed, json!({"sessions": [entry]}));
+    let from = json!({"agent": "x", "kind": "k", "project": null});
+    let decided = remote.answered(json!({"tool": "go", "decide": true, "from": from}));
+    assert_eq!(decided, json!({"ok": true, "text": "", "go": true}));
+    assert_eq!(calls.made().len(), 1);
 }

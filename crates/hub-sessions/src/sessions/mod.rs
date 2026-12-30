@@ -44,7 +44,7 @@ pub use actor::lead_answers::LeadAnswer;
 pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
-pub use mail::{Delivered, Reachable};
+pub use mail::Delivered;
 pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;

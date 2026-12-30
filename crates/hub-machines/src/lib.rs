@@ -23,7 +23,7 @@ use std::time::Duration;
 use axum::Router;
 use hub_base::bus;
 use hub_base::paths::PathRules;
-use hub_base::store::Migration;
+use hub_base::store::{Migration, hub_id};
 use hub_base::{Part, PartEnv};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
@@ -76,10 +76,10 @@ pub async fn assemble(
     hooks: Hooks,
 ) -> Result<Part<MachinesState>, String> {
     let config = &env.config;
+    let hub_id = env.db.call(|conn| hub_id(conn)).await?;
     let relays = Relays::new(deps.browsers.clone(), hooks.relay_grace());
     let services = Arc::new(ServiceTools::new(env.log.clone()));
     let messages = Arc::new(Messages::new(
-        config.computer_name.clone(),
         env.log.clone(),
         relays.clone(),
         services.clone(),
@@ -131,6 +131,7 @@ pub async fn assemble(
     let plan = update_api::read_plan(&config.data_dir, &env.log);
     let datalinks = DataLinks::new((*machines).clone(), env.hooks.version().to_string());
     let state = MachinesState {
+        hub_id: hub_id.ok_or("This Hub has no id.")?,
         config: env.config.clone(),
         db: env.db.clone(),
         log: env.log.clone(),
@@ -150,6 +151,8 @@ pub async fn assemble(
         relays,
         push,
         remote_notices: Arc::new(Mutex::new(Some(remote_notices))),
+        on_behalf: Arc::default(),
+        notice_gate: Arc::default(),
         machines,
         datalinks,
         relay,

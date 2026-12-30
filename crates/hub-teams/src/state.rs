@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use hub_base::PartEnv;
 use hub_base::bus::Bus;
 use hub_base::log::Log;
+use hub_machines::machines::datalink::LOCAL;
+use hub_machines::messages::Sight;
 use tokio::sync::watch;
 
 use crate::act::TeamSessions;
@@ -11,15 +13,16 @@ use crate::check::{Check, Duties, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
+use crate::sight::TeamSight;
 use crate::turns::Turns;
 
-struct Inner {
+pub(crate) struct Inner {
     is_on: bool,
-    own: Hub,
+    pub own: Hub,
     acting: Arc<Acting>,
-    hubs: Arc<dyn Hubs>,
-    live: Arc<LiveSessions>,
-    follower: Follower,
+    pub hubs: Arc<dyn Hubs>,
+    pub live: Arc<LiveSessions>,
+    pub follower: Follower,
     inbox: Mutex<Option<FollowerInbox>>,
     turns: Arc<Turns>,
     duties: Arc<dyn Duties>,
@@ -68,6 +71,14 @@ impl TeamsState {
 
     pub fn live(&self) -> &LiveSessions {
         &self.0.live
+    }
+
+    pub(crate) fn sight(&self) -> Arc<dyn Sight> {
+        Arc::new(TeamSight(Arc::downgrade(&self.0)))
+    }
+
+    pub fn read_here_anew(&self) {
+        self.0.follower.read_anew(LOCAL);
     }
 
     pub async fn caught_up(&self) {

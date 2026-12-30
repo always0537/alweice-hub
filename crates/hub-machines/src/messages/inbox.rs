@@ -23,16 +23,6 @@ pub struct Mail {
     pub text: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct Reachable {
-    pub id: String,
-    pub title: String,
-    pub agent_name: String,
-    pub cwd: String,
-    pub updated_at: i64,
-    pub running: bool,
-}
-
 pub type Delivered = (Result<(), InboxError>, Option<Launch>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +85,6 @@ impl fmt::Display for InboxError {
 #[async_trait]
 pub trait SessionInbox: Send + Sync {
     async fn owner_elsewhere(&self, id: &str) -> Option<String>;
-
-    async fn reachable(&self) -> Result<Vec<Reachable>, InboxError>;
 
     async fn deliver(&self, id: &str, mail: Mail) -> Result<(), InboxError>;
 

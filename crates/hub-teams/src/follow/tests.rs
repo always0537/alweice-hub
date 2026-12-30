@@ -205,3 +205,27 @@ async fn a_stop_counts_from_when_it_is_asked_for() {
     assert_eq!(world.here.calls(), ["stop H", "end H"]);
     assert!(world.live.get(&place).unwrap().is_working);
 }
+
+#[tokio::test(start_paused = true)]
+async fn waiting_to_catch_up_ends_though_the_list_cannot_be_read() {
+    let world = World::with(|here, _, _| {
+        here.fail(|call| (call == "list").then_some(ActError::Unknown));
+    });
+    let caught_up = timeout(WITHIN, world.follower.caught_up()).await;
+    assert!(caught_up.is_ok());
+    assert!(!world.live.is_whole(HERE));
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_that_was_said_before_is_known_once_caught_up() {
+    let world = connected().await;
+    world.change_here("H", json!({"title": "here"}));
+    world.change_there("T", json!({"title": "there"}));
+    world.follower.caught_up().await;
+    let title = |machine, id| {
+        let seen = world.live.get(&Place::new(machine, id)).unwrap();
+        seen.session.title
+    };
+    assert_eq!(title(HERE, "H"), "here");
+    assert_eq!(title(THERE, "T"), "there");
+}

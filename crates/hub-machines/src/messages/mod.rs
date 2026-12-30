@@ -3,9 +3,9 @@ pub(crate) mod mail;
 mod remote;
 pub(crate) mod requests;
 mod services;
+mod sight;
 mod tool;
 
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -14,18 +14,17 @@ use serde::Serialize;
 use serde_json::Value;
 use ulid::Ulid;
 
-use hub_base::auth::sha256_hex;
 use hub_base::error::ApiError;
 use hub_base::log::Log;
 use hub_base::once::Once;
 use hub_base::paths::MAX_TEXT;
-pub use inbox::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
+pub use inbox::{Delivered, InboxError, Mail, MailFrom, SessionInbox};
 pub use remote::{Asker, Asking, Unasked};
 use requests::{Answer, Requests, Unanswered};
+pub use sight::{InSight, Reach, Sight};
 pub use tool::{ListSessions, SendMessage};
 
-use crate::machines::cache::KnownSession;
-use crate::machines::{MachineId, MachineView, Machines, Route};
+use crate::machines::{MachineId, Machines};
 use crate::relays::Relays;
 use crate::service_tools::ServiceTools;
 
@@ -45,7 +44,6 @@ const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
 pub struct Messages {
-    machine: String,
     log: Log,
     mail_wait: Duration,
     requests: Requests,
@@ -53,6 +51,7 @@ pub struct Messages {
     services: Arc<ServiceTools>,
     inbox: OnceLock<Arc<dyn SessionInbox>>,
     machines: OnceLock<Machines>,
+    sight: OnceLock<Arc<dyn Sight>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,39 +82,8 @@ fn not_delivered(why: &str) -> ToolOutcome {
     ToolOutcome::Err(format!("Not delivered: {why}"))
 }
 
-async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec<Listed> {
-    let launches = machines.launches().of_machine(&machine.id).await;
-    let own: HashMap<String, String> = launches
-        .into_iter()
-        .map(|(session, launch)| (session, sha256_hex(&launch)))
-        .collect();
-    let up = matches!(machines.route(&machine.id), Route::Up { .. });
-    let listed = |s: KnownSession| {
-        let state = match &s.owner {
-            Some(owner) if own.get(&s.id) != Some(owner) => return None,
-            _ if !up => OFFLINE,
-            Some(_) => RUNNING,
-            None => ENDED,
-        };
-        Some(Listed {
-            you: s.id == by,
-            id: s.id,
-            title: s.title,
-            agent: s.agent_name,
-            machine: machine.name.clone(),
-            folder: s.cwd,
-            state,
-            updated_at: s.updated_at,
-            on: Some(machine.id.clone()),
-        })
-    };
-    let known = machines.known_sessions(&machine.id).await;
-    known.into_iter().filter_map(listed).collect()
-}
-
 impl Messages {
     pub(crate) fn new(
-        machine: String,
         log: Log,
         relays: Relays,
         services: Arc<ServiceTools>,
@@ -123,7 +91,6 @@ impl Messages {
         request_wait: Duration,
     ) -> Messages {
         Messages {
-            machine,
             log,
             mail_wait,
             requests: Requests::new(relays, request_wait),
@@ -131,6 +98,7 @@ impl Messages {
             services,
             inbox: OnceLock::new(),
             machines: OnceLock::new(),
+            sight: OnceLock::new(),
         }
     }
 
@@ -140,6 +108,14 @@ impl Messages {
 
     pub(crate) fn set_machines(&self, machines: Machines) {
         let _ = self.machines.set(machines);
+    }
+
+    pub(crate) fn set_sight(&self, sight: Arc<dyn Sight>) {
+        let _ = self.sight.set(sight);
+    }
+
+    fn sight(&self) -> Result<&Arc<dyn Sight>, InboxError> {
+        self.sight.get().ok_or(InboxError::ShuttingDown)
     }
 
     fn inbox(&self) -> Result<&Arc<dyn SessionInbox>, InboxError> {
@@ -182,7 +158,13 @@ impl Messages {
         match tool {
             LIST_SESSIONS => self.list(by).await,
             SEND_MESSAGE => self.send(by, args).await,
-            _ => ToolOutcome::Err(format!("Unknown tool: {tool}")),
+            _ => {
+                let done = match self.sight() {
+                    Ok(sight) => sight.call(by, tool, args).await,
+                    Err(_) => None,
+                };
+                done.unwrap_or_else(|| ToolOutcome::Err(format!("Unknown tool: {tool}")))
+            }
         }
     }
 
@@ -197,24 +179,24 @@ impl Messages {
     }
 
     async fn listed(&self, by: &str) -> Result<Vec<Listed>, InboxError> {
-        let listed = |s: Reachable| Listed {
-            you: s.id == by,
-            id: s.id,
-            title: s.title,
-            agent: s.agent_name,
-            machine: self.machine.clone(),
-            folder: s.cwd,
-            state: if s.running { RUNNING } else { ENDED },
-            updated_at: s.updated_at,
-            on: None,
-        };
-        let sessions = self.inbox()?.reachable().await?;
-        let mut all: Vec<Listed> = sessions.into_iter().map(listed).collect();
-        if let Some(machines) = self.machines.get() {
-            for machine in machines.list() {
-                all.extend(on_machine(machines, &machine, by).await);
-            }
-        }
+        let seen = self.sight()?.seen_by(by).await?.into_iter();
+        let mut all: Vec<Listed> = seen
+            .map(|s| Listed {
+                you: s.id == by,
+                id: s.id,
+                title: s.title,
+                agent: s.agent_name,
+                machine: s.machine_name,
+                folder: s.cwd,
+                state: match s.reach {
+                    Reach::Running => RUNNING,
+                    Reach::Ended => ENDED,
+                    Reach::Offline => OFFLINE,
+                },
+                updated_at: s.updated_at,
+                on: s.on,
+            })
+            .collect();
         all.sort_by(|a, b| (b.updated_at, &b.id).cmp(&(a.updated_at, &a.id)));
         Ok(all)
     }

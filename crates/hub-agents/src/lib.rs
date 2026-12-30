@@ -336,6 +336,7 @@ async fn rename(
             let record = state
                 .with_db("rename agent", move |c| registry::rename(c, &id, &name))
                 .await?;
+            state.changes.renamed();
             let agent = state.show_one(env, record).await?;
             Ok(Json(agent).into_response())
         }

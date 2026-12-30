@@ -53,6 +53,7 @@ async fn info(State(state): State<MachinesState>) -> Json<serde_json::Value> {
         "pid": std::process::id(),
         "os": os,
         "features": FEATURES,
+        "hubId": state.hub_id,
     }))
 }
 

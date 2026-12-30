@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
@@ -7,7 +7,7 @@ use hub_base::log::Log;
 use hub_base::paths::PathRules;
 use hub_base::{AuthState, BaseHooks, CoreConfig, Db};
 use serde_json::Value;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use crate::Hooks;
@@ -16,9 +16,9 @@ use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
-use crate::messages::{Asker, Messages, Received, SessionInbox};
+use crate::messages::{Asker, Messages, Received, SessionInbox, Sight};
 use crate::push::notifier::{self, FromRemote};
-use crate::push::{Notice, Push, SessionNotes};
+use crate::push::{Notice, NoticeGate, Push, SessionNotes, SessionNotice};
 use crate::relays::Relays;
 use crate::self_update::SelfUpdate;
 use crate::service_tools::{ServiceCalls, ServiceTools};
@@ -26,6 +26,7 @@ use crate::update_api::{self, Plan, Updates};
 
 #[derive(Clone)]
 pub struct MachinesState {
+    pub hub_id: String,
     pub(crate) config: CoreConfig,
     pub(crate) db: Db,
     pub(crate) log: Log,
@@ -47,6 +48,8 @@ pub struct MachinesState {
     pub(crate) relays: Relays,
     pub push: Arc<Push>,
     pub(crate) remote_notices: Arc<Mutex<Option<UnboundedReceiver<FromRemote>>>>,
+    pub(crate) on_behalf: Arc<OnceLock<UnboundedSender<SessionNotice>>>,
+    pub(crate) notice_gate: Arc<OnceLock<Arc<dyn NoticeGate>>>,
     pub machines: Arc<Machines>,
     pub datalinks: DataLinks,
     pub(crate) relay: Relay,
@@ -67,6 +70,10 @@ impl MachinesState {
         self.messages.set_inbox(inbox);
     }
 
+    pub fn set_sight(&self, sight: Arc<dyn Sight>) {
+        self.messages.set_sight(sight);
+    }
+
     pub fn asker(&self) -> Asker {
         Asker::new((*self.machines).clone(), self.services.clone())
     }
@@ -76,6 +83,16 @@ impl MachinesState {
         let changed = calls.changed();
         services.set_calls(calls);
         tokio::spawn(services.tell_changes(machines, changed, self.closing.clone()));
+    }
+
+    pub fn set_notice_gate(&self, gate: Arc<dyn NoticeGate>) {
+        let _ = self.notice_gate.set(gate);
+    }
+
+    pub fn notify_on_behalf(&self, notice: SessionNotice) {
+        if let Some(sender) = self.on_behalf.get() {
+            let _ = sender.send(notice);
+        }
     }
 
     pub fn set_notes(
@@ -91,9 +108,13 @@ impl MachinesState {
         let Some(remote) = remote.take() else {
             return;
         };
+        let (sender, on_behalf) = unbounded_channel();
+        let _ = self.on_behalf.set(sender);
         let inputs = notifier::Inputs {
             remote,
             plugins,
+            on_behalf,
+            gate: self.notice_gate.get().cloned(),
             machines: (*self.machines).clone(),
             bus: Arc::downgrade(&self.bus),
         };

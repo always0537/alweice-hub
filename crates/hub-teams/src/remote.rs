@@ -92,6 +92,13 @@ impl RemoteSessions {
         }
     }
 
+    async fn read_from(&self, path: &str) -> Result<Value, ActError> {
+        self.in_reach()?;
+        let text = self.machines.read_from(&self.id, path).await;
+        let text = text.ok_or(ActError::Unknown)?;
+        serde_json::from_str(&text).map_err(|_| ActError::Unknown)
+    }
+
     async fn ask(&self, asking: Asking, wait: Duration) -> Result<Value, ActError> {
         self.in_reach()?;
         match self.asker.ask(&self.id, asking, wait).await {
@@ -121,16 +128,12 @@ impl RemoteSessions {
 #[async_trait]
 impl TeamSessions for RemoteSessions {
     async fn list(&self) -> Result<Listing, ActError> {
-        self.in_reach()?;
-        let list = self.machines.session_list(&self.id).await;
-        let list = list.and_then(|list| serde_json::from_str(&list).ok());
-        list.and_then(|list| Listing::read(&list))
-            .ok_or(ActError::Unknown)
+        let list = self.read_from("/api/sessions").await?;
+        Listing::read(&list).ok_or(ActError::Unknown)
     }
 
     async fn quotas(&self) -> Result<Quotas, ActError> {
-        let asking = asking(Method::GET, "/api/quotas".to_string(), None);
-        let list = self.ask(asking, WAIT).await?;
+        let list = self.read_from("/api/quotas").await?;
         Quotas::read(&list).ok_or(ActError::Unknown)
     }
 

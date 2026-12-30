@@ -22,7 +22,7 @@ use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
-use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, Reachable, SessionInbox};
+use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, SessionInbox};
 use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
 use crate::push::{self, SessionNotes};
@@ -103,6 +103,12 @@ impl AgentChanges for AgentParts {
         if let Some(state) = self.state() {
             state.plugins.plugins.fill();
             state.plugins.plugins.sync_projects();
+        }
+    }
+
+    fn renamed(&self) {
+        if let Some(state) = self.state() {
+            state.teams.read_here_anew();
         }
     }
 }
@@ -389,21 +395,6 @@ impl SessionMails {
 impl SessionInbox for SessionMails {
     async fn owner_elsewhere(&self, id: &str) -> Option<String> {
         self.sessions().ok()?.owner_elsewhere(id).await
-    }
-
-    async fn reachable(&self) -> Result<Vec<Reachable>, InboxError> {
-        let sessions = self.sessions()?.reachable().await.map_err(inbox_error)?;
-        Ok(sessions
-            .into_iter()
-            .map(|s| Reachable {
-                id: s.id,
-                title: s.title,
-                agent_name: s.agent_name,
-                cwd: s.cwd,
-                updated_at: s.updated_at,
-                running: s.running,
-            })
-            .collect())
     }
 
     async fn deliver(&self, id: &str, mail: Mail) -> Result<(), InboxError> {

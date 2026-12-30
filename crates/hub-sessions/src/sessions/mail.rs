@@ -1,43 +1,11 @@
 use hub_agent_base::session::Mail;
-use hub_base::caller::OWN;
 
 use super::live::WhilePaused;
 use super::{Caller, Launch, SessionError, Sessions, db};
 
 pub type Delivered = (Result<(), SessionError>, Option<Launch>);
 
-#[derive(Debug, Clone)]
-pub struct Reachable {
-    pub id: String,
-    pub title: String,
-    pub agent_name: String,
-    pub cwd: String,
-    pub updated_at: i64,
-    pub running: bool,
-}
-
 impl Sessions {
-    pub async fn reachable(&self) -> Result<Vec<Reachable>, SessionError> {
-        let rows = self.with_db(|conn| db::list(conn)).await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let owner = self.owner_label(&row.id);
-                if owner.as_deref().is_some_and(|owner| owner != OWN) {
-                    return None;
-                }
-                Some(Reachable {
-                    running: owner.is_some(),
-                    id: row.id,
-                    title: row.title,
-                    agent_name: row.agent_name,
-                    cwd: row.cwd,
-                    updated_at: row.updated_at,
-                })
-            })
-            .collect())
-    }
-
     pub async fn deliver(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
         self.deliver_as(id, mail, Caller::Here).await.0
     }

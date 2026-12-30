@@ -6,7 +6,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
 use super::plugins::PluginNotice;
-use super::{Notice, NoticeKind, Push, SessionNotes, payload};
+use super::{Notice, NoticeGate, Push, SessionNotes, SessionNotice, payload};
 use crate::machines::{MachineId, MachineView, Machines};
 
 #[cfg(test)]
@@ -16,31 +16,46 @@ pub(crate) const PLUGINS_NOTICE: &str = "plugins.notice";
 
 #[derive(Debug)]
 pub(crate) enum FromRemote {
-    Session(RemoteNotice),
+    Session(SessionNotice),
     Plugins { machine: MachineId, data: Value },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RemoteNotice {
-    pub machine: MachineId,
-    pub session: String,
-    pub kind: NoticeKind,
-    pub title: String,
-}
-
-pub(crate) fn remote_push(
-    notice: &RemoteNotice,
+pub(crate) fn session_push(
+    notice: &SessionNotice,
     machines: &[MachineView],
 ) -> Option<(Vec<u8>, String)> {
-    let machine = machines.iter().find(|m| m.id == notice.machine)?;
-    let body = payload::remote_notice(
-        notice.kind,
-        &notice.session,
-        &notice.title,
-        &machine.id,
-        &machine.name,
-    );
-    Some((body, payload::remote_topic(&machine.id, &notice.session)))
+    let SessionNotice {
+        machine,
+        session,
+        title,
+        kind,
+    } = notice;
+    let Some(machine) = machine else {
+        let body = payload::notice(*kind, session, title);
+        return Some((body, payload::topic(session)));
+    };
+    let machine = machines.iter().find(|m| m.id == *machine)?;
+    let body = payload::remote_notice(*kind, session, title, &machine.id, &machine.name);
+    Some((body, payload::remote_topic(&machine.id, session)))
+}
+
+struct OwnNotices {
+    push: Arc<Push>,
+    machines: Machines,
+    gate: Option<Arc<dyn NoticeGate>>,
+}
+
+impl OwnNotices {
+    async fn send(&self, notice: SessionNotice) {
+        if let Some(gate) = &self.gate
+            && !gate.lets_through(&notice).await
+        {
+            return;
+        }
+        if let Some((body, topic)) = session_push(&notice, &self.machines.list()) {
+            send(&self.push, body, topic).await;
+        }
+    }
 }
 
 /// The error is for the log, without what was said: that is the remote's text.
@@ -64,6 +79,8 @@ pub(crate) fn remote_plugins_push(
 pub(crate) struct Inputs {
     pub remote: UnboundedReceiver<FromRemote>,
     pub plugins: UnboundedReceiver<Value>,
+    pub on_behalf: UnboundedReceiver<SessionNotice>,
+    pub gate: Option<Arc<dyn NoticeGate>>,
     pub machines: Machines,
     pub bus: Weak<Bus>,
 }
@@ -82,6 +99,7 @@ enum Next {
     Notice(Notice),
     Remote(FromRemote),
     Plugins(Value),
+    OnBehalf(SessionNotice),
 }
 
 async fn run(
@@ -94,9 +112,16 @@ async fn run(
     let Inputs {
         mut remote,
         mut plugins,
+        mut on_behalf,
+        gate,
         machines,
         bus,
     } = inputs;
+    let own = OwnNotices {
+        push: push.clone(),
+        machines: machines.clone(),
+        gate,
+    };
     loop {
         let next = tokio::select! {
             notice = notices.recv() => match notice {
@@ -105,19 +130,17 @@ async fn run(
             },
             Some(notice) = remote.recv() => Next::Remote(notice),
             Some(notice) = plugins.recv() => Next::Plugins(notice),
+            Some(notice) = on_behalf.recv() => Next::OnBehalf(notice),
             _ = stopping.wait_for(|stopping| *stopping) => return,
         };
         let notice = match next {
             Next::Notice(notice) => notice,
-            Next::Remote(notice) => {
-                let list = machines.list();
-                let pushed = match &notice {
-                    FromRemote::Session(notice) => Ok(remote_push(notice, &list)),
-                    FromRemote::Plugins { machine, data } => {
-                        remote_plugins_push(data, machine, &list)
-                    }
-                };
-                match pushed {
+            Next::OnBehalf(notice) | Next::Remote(FromRemote::Session(notice)) => {
+                own.send(notice).await;
+                continue;
+            }
+            Next::Remote(FromRemote::Plugins { machine, data }) => {
+                match remote_plugins_push(&data, &machine, &machines.list()) {
                     Ok(Some((body, topic))) => send(&push, body, topic).await,
                     Ok(None) => {}
                     Err(e) => push.log.error(&e),
@@ -160,8 +183,13 @@ async fn run(
         bus.publish("session.notice", Some(&notice.session), data);
         drop((notes, bus));
         if notice.own {
-            let body = payload::notice(notice.kind, &notice.session, &title);
-            send(&push, body, payload::topic(&notice.session)).await;
+            let notice = SessionNotice {
+                machine: None,
+                session: notice.session,
+                title,
+                kind: notice.kind,
+            };
+            own.send(notice).await;
         }
     }
 }

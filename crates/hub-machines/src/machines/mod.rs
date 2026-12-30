@@ -41,7 +41,7 @@ pub(crate) use update::update_data;
 use crate::self_update::{Release, UpdateResult, Updater};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const START_WAIT: Duration = Duration::from_secs(30);
 const POLL_EVERY: Duration = Duration::from_millis(500);
@@ -563,6 +563,10 @@ impl Machines {
 
     pub(crate) fn launches(&self) -> &Launches {
         &self.inner.launches
+    }
+
+    pub async fn own_sessions(&self, id: &MachineId) -> HashMap<String, String> {
+        self.launches().labels_of(id).await
     }
 
     pub fn list(&self) -> Vec<MachineView> {

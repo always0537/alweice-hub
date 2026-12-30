@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -39,6 +40,8 @@ pub(crate) trait Hubs: Send + Sync {
     fn run_of(&self, machine: &str) -> Option<String>;
 
     async fn last_list(&self, machine: &str) -> Option<String>;
+
+    async fn owners_on(&self, machine: &str) -> HashMap<String, String>;
 }
 
 pub(crate) struct OtherHubs {
@@ -79,5 +82,9 @@ impl Hubs for OtherHubs {
 
     async fn last_list(&self, machine: &str) -> Option<String> {
         self.machines.session_cache(&machine.to_string()).await
+    }
+
+    async fn owners_on(&self, machine: &str) -> HashMap<String, String> {
+        self.machines.own_sessions(&machine.to_string()).await
     }
 }

@@ -270,6 +270,10 @@ impl Hubs for FakeHubs {
     async fn last_list(&self, machine: &str) -> Option<String> {
         self.last_lists.lock().unwrap().get(machine).cloned()
     }
+
+    async fn owners_on(&self, _machine: &str) -> HashMap<String, String> {
+        HashMap::new()
+    }
 }
 
 pub(crate) const CAPACITY: usize = 4;

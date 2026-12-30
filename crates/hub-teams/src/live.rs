@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
@@ -138,6 +138,15 @@ struct Side {
 }
 
 impl Side {
+    fn show(&self, machine: &str, kept: &Kept) -> Seen {
+        Seen {
+            place: Place::new(machine, &kept.session.id),
+            session: kept.session.clone(),
+            is_online: self.is_online,
+            is_working: kept.is_working(),
+        }
+    }
+
     fn apply(&mut self, event: &Event) -> Change {
         if event.kind == QUOTA {
             return self.apply_quota(event);
@@ -222,7 +231,7 @@ impl Live {
     fn note_names(&mut self) {
         let sides = self.machines.values();
         let leads = sides.flat_map(|side| side.sessions.values());
-        let names: Vec<(String, String)> = leads
+        let names: HashSet<(String, String)> = leads
             .flat_map(|kept| {
                 let team = kept.session.team.iter();
                 let named = team.flat_map(|team| &team.elsewhere);
@@ -293,18 +302,17 @@ impl LiveSessions {
         let sides = live.machines.iter();
         sides
             .flat_map(|(machine, side)| {
-                side.sessions.values().map(move |kept| Seen {
-                    place: Place::new(machine, &kept.session.id),
-                    session: kept.session.clone(),
-                    is_online: side.is_online,
-                    is_working: kept.is_working(),
-                })
+                let kept = side.sessions.values();
+                kept.map(move |kept| side.show(machine, kept))
             })
             .collect()
     }
 
     pub fn get(&self, place: &Place) -> Option<Seen> {
-        self.all().into_iter().find(|seen| seen.place == *place)
+        let live = self.lock();
+        let side = live.machines.get(&place.machine)?;
+        let kept = side.sessions.get(&place.session)?;
+        Some(side.show(&place.machine, kept))
     }
 
     pub(crate) fn machines(&self) -> Vec<String> {

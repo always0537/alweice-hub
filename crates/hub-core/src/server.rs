@@ -135,6 +135,7 @@ pub struct AppState {
     pub(crate) transfers: TransfersState,
     pub(crate) sign_ins: SignIns,
     pub(crate) plugins: PluginsState,
+    pub(crate) teams: TeamsState,
 }
 
 impl AppState {
@@ -552,6 +553,7 @@ pub async fn serve(
         transfers: transfers_part.state,
         sign_ins: sessions_part.state.sign_ins.clone(),
         plugins: plugins.state,
+        teams: teams.state.clone(),
     });
     agent_parts.connect(&state);
     sessions.folders().forget_unused().await;
