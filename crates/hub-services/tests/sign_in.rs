@@ -310,6 +310,80 @@ fn a_forgotten_client_registers_again() {
     assert!(fake.seen(Step::Register).is_empty());
 }
 
+/// Who the Hub is at the service in the sign-in page at `url`.
+fn client_of(url: &str) -> String {
+    query(url, "client_id").unwrap().to_string()
+}
+
+#[test]
+fn an_attempt_nobody_came_back_from() {
+    let (core, cookie, fake) = start_with_jira();
+    let first = client_of(&page(&core, &cookie));
+    let url = page(&core, &cookie);
+    let second = client_of(&url);
+    assert_ne!(second, first);
+    assert_eq!(fake.seen(Step::Register).len(), 2);
+    assert_eq!(count(&core, "service_clients"), 1);
+    assert_eq!(come_back(&core, &cookie, &fake, &url).status, 200);
+
+    // The press that finds out may itself fail.
+    let last = client_of(&page(&core, &cookie));
+    assert_eq!(last, second);
+    fake.answer_next(Step::Probe, Reply::Status(500));
+    assert_eq!(connect(&core, &cookie).status, 424);
+    let url = page(&core, &cookie);
+    assert_ne!(client_of(&url), last);
+    assert_eq!(fake.seen(Step::Register).len(), 3);
+    assert_eq!(come_back(&core, &cookie, &fake, &url).status, 200);
+
+    // Nor did the browser come back when it took too long.
+    let old = client_of(&page(&core, &cookie));
+    core.clock.advance(15 * 60);
+    unlock(&core, &cookie);
+    assert_ne!(client_of(&page(&core, &cookie)), old);
+}
+
+#[test]
+fn a_client_that_works_is_kept() {
+    let (core, cookie, fake) = start_with_jira();
+    let url = page(&core, &cookie);
+    let client = client_of(&url);
+    assert_eq!(come_back(&core, &cookie, &fake, &url).status, 200);
+    for (error, status) in [("access_denied", 409), ("invalid_scope", 424)] {
+        let url = page(&core, &cookie);
+        assert_eq!(client_of(&url), client, "before {error}");
+        let r = finish(&core, &cookie, &url, json!({ "error": error }));
+        assert_eq!(r.status, status, "{}", r.body);
+    }
+    assert_eq!(client_of(&page(&core, &cookie)), client);
+    assert_eq!(fake.seen(Step::Register).len(), 1);
+
+    // Nobody came back from that one, but it was for another address.
+    let press_at = |host: &str| {
+        let origin = format!("http://{host}:{}", core.port);
+        let headers = [("Cookie", &*cookie), ("Origin", &*origin), JSON];
+        let r = core.req("POST", "/api/services/jira/connect", &headers, Some("{}"));
+        assert_eq!(r.status, 200, "{}", r.body);
+        client_of(r.json()["url"].as_str().unwrap())
+    };
+    let other = press_at("localhost");
+    assert_ne!(other, client);
+    assert_eq!(press_at("127.0.0.1"), client);
+    assert_eq!(press_at("localhost"), other);
+    assert_eq!(fake.seen(Step::Register).len(), 2);
+
+    let fake = FakeService::start();
+    let service = Service {
+        client_id: Some("hub-7".to_string()),
+        ..fake.service()
+    };
+    let (core, cookie) = start(with(&[service]));
+    for _ in 0..2 {
+        assert_eq!(client_of(&page(&core, &cookie)), "hub-7");
+    }
+    assert!(fake.seen(Step::Register).is_empty());
+}
+
 #[test]
 fn leaving_does_not_lose_a_sign_in() {
     let (core, cookie, fake) = start_with_jira();
