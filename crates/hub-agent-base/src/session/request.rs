@@ -40,6 +40,14 @@ pub enum RequestOutcome {
     Cancelled,
 }
 
+/// Who answered a request. JSON: `"user"`, `"lead"` (of the team the session is in).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnsweredBy {
+    User,
+    Lead,
+}
+
 /// Why a turn ended. JSON: `{"reason":"done"}`, `{"reason":"error","message":"..."}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]

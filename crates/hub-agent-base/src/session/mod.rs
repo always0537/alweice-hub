@@ -24,7 +24,10 @@ mod tool;
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables};
-pub use mail::{Mail, MailFrom, may_hold_mail, split_mail, title_as_written};
+pub use mail::{
+    LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply, may_hold_mail,
+    split_mail, title_as_written,
+};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{
     MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, ends_with_file, may_hold_file,
@@ -32,7 +35,7 @@ pub use prompt::{
     title_without_attachments, with_pictures,
 };
 pub use request::{
-    Answer, BadAnswer, Choice, Question, REPLIED, Request, RequestKind, RequestOption,
+    Answer, AnsweredBy, BadAnswer, Choice, Question, REPLIED, Request, RequestKind, RequestOption,
     RequestOutcome, TurnEnd,
 };
 pub use tool::{

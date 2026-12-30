@@ -156,6 +156,5 @@ pub fn mail_prompt(text: &str) -> String {
         agent: "Codex".to_string(),
         machine: "OFFICE-PC".to_string(),
     };
-    let text = text.to_string();
-    Mail { from, text }.to_prompt()
+    Mail::new(from, text).to_prompt()
 }
