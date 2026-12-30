@@ -84,6 +84,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 37,
         sql: include_str!("../migrations/0037_last_report_no.sql"),
     },
+    Migration {
+        number: 38,
+        sql: include_str!("../migrations/0038_session_returns.sql"),
+    },
 ];
 
 pub struct Deps {
@@ -138,6 +142,7 @@ pub async fn assemble(
     .with_agent_mcp(agent_mcp.clone())
     .with_tool_wait(hooks.tool_wait())
     .with_computer_name(env.config.computer_name.clone())
+    .with_version(env.hooks.version().to_string())
     .with_stopped_after(hooks.stopped_after());
     if let Some(notices) = deps.notices {
         sessions = sessions.with_notices(notices);

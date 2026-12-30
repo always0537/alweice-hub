@@ -4,11 +4,42 @@ use std::path::Path;
 use hub_agent_base::registry::{self, Record};
 use hub_agent_base::session::BackgroundItem;
 use hub_agent_base::{AgentEnv, Kinds, Status};
+use hub_live::caller::Owner;
 
 use hub_folders::{FolderView, Folders};
 
 use super::db::Row;
 use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
+
+pub(super) struct Now {
+    pub state: SessionState,
+    pub turn_running: bool,
+    pub background: Vec<BackgroundItem>,
+    pub exit_reason: Option<String>,
+    pub owner: Option<String>,
+}
+
+impl Now {
+    pub fn started_by(owner: &Owner) -> Now {
+        Now {
+            state: SessionState::Running,
+            turn_running: false,
+            background: Vec::new(),
+            exit_reason: None,
+            owner: Some(owner.label()),
+        }
+    }
+
+    pub fn ended(exit_reason: Option<String>) -> Now {
+        Now {
+            state: SessionState::Ended,
+            turn_running: false,
+            background: Vec::new(),
+            exit_reason,
+            owner: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Facts {
@@ -99,12 +130,9 @@ impl Sessions {
         Ok(rows
             .iter()
             .zip(&facts)
-            .map(|(row, facts)| {
-                let (state, turn_running, background, exit_reason, owner) = self.state_of(&row.id);
-                SessionView {
-                    asks: self.asks_of(&row.id),
-                    ..row.view(state, turn_running, background, exit_reason, owner, facts)
-                }
+            .map(|(row, facts)| SessionView {
+                asks: self.asks_of(&row.id),
+                ..row.view(self.state_of(&row.id), facts)
             })
             .collect())
     }
@@ -124,15 +152,7 @@ impl Sessions {
 }
 
 impl Row {
-    pub fn view(
-        &self,
-        state: SessionState,
-        turn_running: bool,
-        background: Vec<BackgroundItem>,
-        exit_reason: Option<String>,
-        owner: Option<String>,
-        facts: &Facts,
-    ) -> SessionView {
+    pub fn view(&self, now: Now, facts: &Facts) -> SessionView {
         SessionView {
             id: self.id.clone(),
             agent_id: self.agent_id.clone(),
@@ -142,17 +162,17 @@ impl Row {
             cwd: self.cwd.clone(),
             title: self.title.clone(),
             updated_at: self.updated_at,
-            state,
-            turn_running,
-            background,
-            exit_reason,
+            state: now.state,
+            turn_running: now.turn_running,
+            background: now.background,
+            exit_reason: now.exit_reason,
             resumable: facts.resumable(&self.cwd),
             agent_status: facts.status,
             agent_hint: facts.hint.clone(),
             attention: self.attention.as_deref().and_then(Attention::from_db),
             pinned_at: self.pinned_at,
             last_sent_at: self.last_sent_at,
-            owner,
+            owner: now.owner,
             folder: facts.folder.clone(),
             lead: self.lead.clone(),
             team: self.team.clone(),

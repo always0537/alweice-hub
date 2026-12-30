@@ -17,6 +17,7 @@ use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
 use super::reports::{FOR_QUOTA, StoppedAs, count_of};
+use super::returns::Settings;
 use super::team_mail::{KeptWhy, MailEnd};
 use super::teams::{Now, TeamMember};
 use super::{
@@ -505,12 +506,28 @@ impl Actor {
         self.publish_state();
     }
 
+    fn settings(&self) -> Settings {
+        Settings {
+            mode: self.mode.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        }
+    }
+
     fn show_work(&mut self) {
+        let settings = self.settings();
+        let mut unread: Vec<&Queued> = self.unread.iter().chain(&self.queue).collect();
+        unread.retain(|queued| !queued.is_from_hub() && queued.of_team.is_none());
+        unread.sort_by_key(|queued| number_of(&queued.queue_id));
         let mut live = self.sessions.live();
         if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
             handle.compacting = self.compacting;
             handle.has_unread =
                 !self.unread.is_empty() || self.held.is_some() || !self.queue.is_empty();
+            handle.settings = settings;
+            if !unread.iter().copied().eq(&handle.unread) {
+                handle.unread = unread.into_iter().cloned().collect();
+            }
         }
         self.stopped_at = if live.waited_for_without_work(&self.id) {
             self.stopped_at
@@ -1765,9 +1782,13 @@ impl Actor {
         left.extend(std::mem::take(&mut self.queue));
         left.sort_by_key(|queued| number_of(&queued.queue_id));
         let why = self.sessions.why_ended(&self.agent_id);
+        let kept = self.sessions.live().kept_messages(&self.id);
         for queued in left {
             let mail = Carried::by(&queued);
-            self.drop_queued(queued, None);
+            let comes_back = |ids: &Vec<String>| ids.contains(&queued.queue_id);
+            if !kept.as_ref().is_some_and(comes_back) {
+                self.drop_queued(queued, None);
+            }
             self.keep_carried(mail, why).await;
         }
         self.keep_all_to_give_again(why).await;
@@ -1782,10 +1803,17 @@ impl Actor {
             EndedBy::Agent => self.stopped_for_quota.map(str::to_string).or(reason),
             EndedBy::User => None,
         };
-        if self.ready && self.ended_by == EndedBy::Agent && exit_reason.is_some() {
+        if self.ready && kept.is_none() && self.ended_by == EndedBy::Agent && exit_reason.is_some()
+        {
             self.sessions.attention_failed(&self.id).await;
         }
         self.count_end(exit_reason.as_deref()).await;
+        if kept.is_some() {
+            let mut live = self.sessions.live();
+            live.entries.remove(&self.id);
+            live.publish_waiting();
+            return;
+        }
         let key = self.id.clone();
         let row = self
             .sessions
@@ -1793,14 +1821,7 @@ impl Actor {
             .await;
         let view = match row {
             Ok(Some(row)) => match self.sessions.facts_of(&row).await {
-                Ok(facts) => Some(row.view(
-                    SessionState::Ended,
-                    false,
-                    Vec::new(),
-                    exit_reason.clone(),
-                    None,
-                    &facts,
-                )),
+                Ok(facts) => Some(row.view(super::view::Now::ended(exit_reason.clone()), &facts)),
                 Err(e) => {
                     self.sessions
                         .log

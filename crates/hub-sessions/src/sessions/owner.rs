@@ -1,16 +1,25 @@
 use hub_live::caller::Owner;
 
-use super::live::Entry;
+use super::live::{Entry, Live};
 use super::{SessionError, Sessions};
 
 pub use hub_live::caller::{Caller, LAUNCH_HEADER, Launch};
 
+impl Live {
+    fn owner(&self, id: &str) -> Option<&Owner> {
+        if let Some(returning) = self.returning.get(id) {
+            return Some(&returning.owner);
+        }
+        Some(match self.entries.get(id)? {
+            Entry::Running(handle) => &handle.owner,
+            Entry::Starting { owner, .. } => owner,
+        })
+    }
+}
+
 impl Sessions {
     pub(super) fn owner_label(&self, id: &str) -> Option<String> {
-        match self.live().entries.get(id)? {
-            Entry::Running(handle) => Some(handle.owner.label()),
-            Entry::Starting { owner, .. } => Some(owner.label()),
-        }
+        self.live().owner(id).map(Owner::label)
     }
 
     pub async fn owner_elsewhere(&self, id: &str) -> Option<String> {
@@ -21,11 +30,7 @@ impl Sessions {
     }
 
     pub fn is_owner(&self, id: &str, caller: &Caller) -> bool {
-        match self.live().entries.get(id) {
-            Some(Entry::Running(handle)) => handle.owner.is(caller),
-            Some(Entry::Starting { owner, .. }) => owner.is(caller),
-            None => false,
-        }
+        self.live().owner(id).is_some_and(|owner| owner.is(caller))
     }
 
     pub async fn may_talk(&self, id: &str, caller: &Caller) -> Result<(), SessionError> {

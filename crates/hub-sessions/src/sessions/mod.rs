@@ -34,6 +34,7 @@ mod owner;
 mod recent;
 mod rename;
 mod reports;
+mod returns;
 mod stopping;
 mod team_mail;
 mod teams;
@@ -154,6 +155,11 @@ pub struct Queued {
     pub of_team: Option<actor::team_mail::OfTeam>,
 }
 
+impl Queued {
+    fn is_from_hub(&self) -> bool {
+        self.mail.as_ref().is_some_and(|mail| mail.hub.is_some())
+    }
+}
 fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Named {
@@ -445,6 +451,7 @@ pub struct Sessions {
     tool_wait: Option<Duration>,
     write_backs: Arc<Mutex<rename::WriteBacks>>,
     computer_name: String,
+    version: String,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
 }
@@ -501,6 +508,7 @@ impl Sessions {
             tool_wait: None,
             write_backs: Arc::default(),
             computer_name: String::new(),
+            version: String::new(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
         }
@@ -508,6 +516,11 @@ impl Sessions {
 
     pub(crate) fn with_computer_name(mut self, computer_name: String) -> Sessions {
         self.computer_name = computer_name;
+        self
+    }
+
+    pub(crate) fn with_version(mut self, version: String) -> Sessions {
+        self.version = version;
         self
     }
 

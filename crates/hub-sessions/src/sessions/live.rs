@@ -21,11 +21,13 @@ use tokio::time::Instant;
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot};
+use super::returns::{Returning, Settings};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
+use super::view::Now;
 use super::{
-    Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
+    Caller, DRIVER_TIMEOUT, Launch, Queued, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
 };
 use crate::agent_mcp::LaunchTicket;
@@ -41,12 +43,15 @@ pub(super) const END_GRACE: Duration = Duration::from_secs(10);
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
+const KILL_BEFORE_LIMIT: Duration = Duration::from_millis(500);
+
 /// Below the 5 seconds systemd gives the service to stop (`TimeoutStopSec`).
-const SHUTDOWN_LIMIT: Duration = Duration::from_secs(4);
+const SHUTDOWN_LIMIT: Duration = Duration::from_millis(3900);
 
 #[derive(Default)]
 pub(super) struct Live {
     pub entries: HashMap<String, Entry>,
+    pub returning: HashMap<String, Returning>,
     pub ended: HashMap<String, EndedInfo>,
     pub counters: HashMap<String, Counters>,
     pub mails: HashMap<String, HashMap<String, Followed>>,
@@ -61,6 +66,7 @@ pub(super) enum Entry {
     Starting {
         agent_id: String,
         owner: Owner,
+        in_list: bool,
         done: watch::Receiver<()>,
     },
     Running(Handle),
@@ -77,6 +83,8 @@ pub(super) struct Handle {
     pub asks: Vec<Ask>,
     pub compacting: bool,
     pub has_unread: bool,
+    pub unread: Vec<Queued>,
+    pub settings: Settings,
     pub names: Names,
     pub stopping: Stopping,
     pub ending: bool,
@@ -163,41 +171,24 @@ impl Sessions {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(super) fn state_of(
-        &self,
-        id: &str,
-    ) -> (
-        SessionState,
-        bool,
-        Vec<BackgroundItem>,
-        Option<String>,
-        Option<String>,
-    ) {
+    pub(super) fn state_of(&self, id: &str) -> Now {
         let live = self.live();
+        if let Some(returning) = live.returning.get(id) {
+            return Now::started_by(&returning.owner);
+        }
         match live.entries.get(id) {
-            Some(Entry::Running(handle)) => (
-                handle.state,
-                handle.turn_running,
-                handle.background.clone(),
-                None,
-                Some(handle.owner.label()),
-            ),
-            Some(Entry::Starting { owner, .. }) => (
-                SessionState::Running,
-                false,
-                Vec::new(),
-                None,
-                Some(owner.label()),
-            ),
-            None => (
-                SessionState::Ended,
-                false,
-                Vec::new(),
+            Some(Entry::Running(handle)) => Now {
+                state: handle.state,
+                turn_running: handle.turn_running,
+                background: handle.background.clone(),
+                ..Now::started_by(&handle.owner)
+            },
+            Some(Entry::Starting { owner, .. }) => Now::started_by(owner),
+            None => Now::ended(
                 live.ended
                     .get(id)
                     .filter(|e| e.by == EndedBy::Agent)
                     .and_then(|e| e.exit_reason.clone()),
-                None,
             ),
         }
     }
@@ -272,6 +263,7 @@ impl Sessions {
         id: &str,
         agent_id: &str,
         owner: Owner,
+        in_list: bool,
         removing: SessionError,
     ) -> Result<Option<StartGuard<'_>>, SessionError> {
         let (sender, receiver) = watch::channel(());
@@ -293,6 +285,7 @@ impl Sessions {
             Entry::Starting {
                 agent_id: agent_id.to_string(),
                 owner: owner.clone(),
+                in_list,
                 done: receiver,
             },
         );
@@ -400,6 +393,8 @@ impl Sessions {
                     asks: Vec::new(),
                     compacting: false,
                     has_unread: false,
+                    unread: Vec::new(),
+                    settings: Settings::default(),
                     names: Names {
                         title: view.title.clone(),
                         agent: view.agent_name.clone(),
@@ -479,7 +474,7 @@ impl Sessions {
         let folder: PathBuf = self.working_folder(env, opening.cwd).await?;
         let id = opening.id;
         let guard = self
-            .register_start(&id, &agent.id, owner, SessionError::AgentNotFound)?
+            .register_start(&id, &agent.id, owner, false, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         let launch = self
             .prepare_launch(&guard, &agent.id, &agent.kind, &folder)
@@ -521,15 +516,7 @@ impl Sessions {
         };
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
-        let owner = Some(guard.owner.label());
-        let view = row.view(
-            SessionState::Running,
-            false,
-            Vec::new(),
-            None,
-            owner,
-            &facts,
-        );
+        let view = row.view(Now::started_by(&guard.owner), &facts);
         let commands = self.run_actor(guard, &agent.id, started, launch, "session.added", &view);
         let follower = Follower::Session(view.id.clone());
         self.folders.track(&follower, &folder);
@@ -1079,8 +1066,13 @@ impl Sessions {
             }
             let owner = new_owner(caller);
             let new_launch = owner.launch();
-            let Some(guard) =
-                self.register_start(id, &row.agent_id, owner, SessionError::SessionNotFound)?
+            let Some(guard) = self.register_start(
+                id,
+                &row.agent_id,
+                owner,
+                true,
+                SessionError::SessionNotFound,
+            )?
             else {
                 continue;
             };
@@ -1112,14 +1104,7 @@ impl Sessions {
             }
             let follower = Follower::Session(row.id.clone());
             self.folders.track(&follower, Path::new(&row.cwd));
-            let view = row.view(
-                SessionState::Running,
-                false,
-                Vec::new(),
-                None,
-                Some(guard.owner.label()),
-                &facts,
-            );
+            let view = row.view(Now::started_by(&guard.owner), &facts);
             self.run_actor(
                 guard,
                 &row.agent_id,
@@ -1163,10 +1148,16 @@ impl Sessions {
         }
     }
 
-    pub async fn shutdown(&self, _reason: Option<StopReason>) {
+    pub async fn shutdown(&self, reason: Option<StopReason>) {
+        let limit = Instant::now() + SHUTDOWN_LIMIT;
         self.quotas.shutdown();
-        self.live().shutting_down = true;
+        self.begin_shutdown(reason);
         self.stopping.send_replace(true);
+        if let Some(reason) = reason {
+            self.write_returns(reason).await;
+        }
+        let left = limit.saturating_duration_since(Instant::now());
+        let grace = SHUTDOWN_GRACE.min(left.saturating_sub(KILL_BEFORE_LIMIT));
         let all_ended = async {
             loop {
                 let ids: Vec<String> = self.live().entries.keys().cloned().collect();
@@ -1175,7 +1166,7 @@ impl Sessions {
                 }
                 let ending: Vec<Handle> = ids
                     .iter()
-                    .filter_map(|id| self.begin_end(id, SHUTDOWN_GRACE))
+                    .filter_map(|id| self.begin_end(id, grace))
                     .collect();
                 for handle in ending {
                     wait_ended(handle).await;
@@ -1185,7 +1176,7 @@ impl Sessions {
                 }
             }
         };
-        let _ = tokio::time::timeout(SHUTDOWN_LIMIT, all_ended).await;
+        let _ = tokio::time::timeout_at(limit, all_ended).await;
     }
 }
 

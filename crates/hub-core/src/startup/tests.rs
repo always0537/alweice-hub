@@ -468,18 +468,42 @@ fn watch_events(
 }
 
 #[cfg(feature = "test-hooks")]
-#[tokio::test(flavor = "multi_thread")]
-async fn stop_ends_live_sessions_within_four_seconds() {
+struct ScriptedCore {
+    running: Running,
+    platform: FakePlatform,
+    agent: String,
+    data: PathBuf,
+    work: PathBuf,
+    log: PathBuf,
+}
+
+#[cfg(feature = "test-hooks")]
+impl ScriptedCore {
+    async fn create(&self, text: &str) -> hub_sessions::sessions::SessionView {
+        let sessions = self.running.server.sessions();
+        let work = self.work.to_string_lossy();
+        sessions.create(&self.agent, &work, text).await.unwrap()
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+fn calls_in(log: &Path) -> Vec<serde_json::Value> {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    let calls = text.lines().map(|l| serde_json::from_str(l).unwrap());
+    calls.collect()
+}
+
+#[cfg(feature = "test-hooks")]
+async fn start_with_stubborn_agents(dir: &Path) -> ScriptedCore {
     use hub_agent::registry::{self, NewAgent};
     use hub_agent::{AgentEnv, Kinds, adapters};
     use hub_platform::testing::write_fake_cli;
 
-    let dir = tempfile::tempdir().unwrap();
     let (data, home, bin, work) = (
-        dir.path().join("data"),
-        dir.path().join("home"),
-        dir.path().join("bin"),
-        dir.path().join("work"),
+        dir.join("data"),
+        dir.join("home"),
+        dir.join("bin"),
+        dir.join("work"),
     );
     for d in [&data, &home, &bin, &work] {
         fs::create_dir_all(d).unwrap();
@@ -501,28 +525,89 @@ async fn stop_ends_live_sessions_within_four_seconds() {
         let prepared = registry::prepare(&env, new, &Kinds::new(adapters::ALL)).unwrap();
         registry::insert(&mut conn, &prepared).unwrap()
     };
-    let script = dir.path().join("script.json");
-    let log = dir.path().join("script.log");
+    let script = dir.join("script.json");
+    let log = dir.join("script.log");
     fs::write(
         &script,
         serde_json::json!({"live": {"close": {"exit": false}}, "log": log}).to_string(),
     )
     .unwrap();
 
-    let mut options = opts(dir.path());
+    let mut options = opts(dir);
     options.home = Some(home);
     options.search_path = Some(bin.into_os_string());
     options.hooks.sessions.session_script = Some(script);
-    let platform = FakePlatform::new(dir.path());
+    let platform = FakePlatform::new(dir);
     let running = start(options, &platform, Arc::new(SystemClock))
         .await
         .unwrap();
-    let session = running
-        .server
-        .sessions()
-        .create(&agent.id, &work.to_string_lossy(), "hi")
+    ScriptedCore {
+        running,
+        platform,
+        agent: agent.id,
+        data,
+        work,
+        log,
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_with_a_reason_keeps_the_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = start_with_stubborn_agents(dir.path()).await;
+    let session = core.create("hi").await;
+    let kept = |data: &Path| -> Vec<(String, String)> {
+        let conn = store::open(data).unwrap();
+        let sql = "SELECT session_id, event FROM session_returns";
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let asked_to_end = |log: &Path| calls_in(log).iter().any(|c| c["call"] == "close");
+
+    let (data, log, port) = (core.data.clone(), core.log.clone(), core.running.port());
+    let token = fs::read_to_string(data.join(TOKEN_FILE)).unwrap();
+    let locked = store::open(&data).unwrap();
+    locked.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let asking = tokio::task::spawn_blocking(move || {
+        let bearer = format!("Bearer {token}");
+        let headers = [("Authorization", &*bearer), hub_base::testing::JSON];
+        let body = Some(r#"{"reason":"update"}"#);
+        let r = hub_base::testing::req(port, "POST", "/api/hub/stop", &headers, body);
+        assert_eq!(r.status, 202, "{}", r.body);
+        let began = std::time::Instant::now();
+        hub_base::testing::wait_until("the stop to begin", || !data.join(CORE_FILE).exists());
+        assert!(!asked_to_end(&log));
+        locked.execute_batch("COMMIT").unwrap();
+        hub_base::testing::wait_until("the agent to be asked to end", || asked_to_end(&log));
+        (kept(&data), began)
+    });
+    core.running
+        .run_until(std::future::pending())
         .await
         .unwrap();
+    let ended = std::time::Instant::now();
+    let (kept, began) = asking.await.unwrap();
+    assert_eq!(kept, [(session.id, "update".to_string())]);
+    let took = ended - began;
+    assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+    assert!(calls_in(&core.log).iter().any(|c| c["call"] == "kill"));
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_live_sessions_within_four_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = start_with_stubborn_agents(dir.path()).await;
+    let session = core.create("hi").await;
+    let ScriptedCore {
+        running,
+        platform,
+        data,
+        log,
+        ..
+    } = core;
     let token = fs::read_to_string(data.join(TOKEN_FILE)).unwrap();
     let (got_hello, reader) = watch_events(running.port(), token);
     tokio::task::spawn_blocking(move || got_hello.recv().unwrap())
@@ -538,11 +623,7 @@ async fn stop_ends_live_sessions_within_four_seconds() {
     let took = began.elapsed();
     assert!(took < std::time::Duration::from_secs(4), "{took:?}");
 
-    let calls: Vec<serde_json::Value> = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let calls = calls_in(&log);
     for call in ["close", "kill"] {
         assert!(
             calls
