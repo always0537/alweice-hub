@@ -17,7 +17,7 @@ use hub_base::body::{object, string_field};
 use hub_base::caller::Caller;
 use hub_base::error::ApiError;
 use hub_base::tool::ToolOutcome;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use ulid::Ulid;
 
@@ -43,7 +43,60 @@ struct Open {
     args: Value,
     /// The owner fetched it: it may be doing it.
     taken: bool,
-    answer: oneshot::Sender<ToolOutcome>,
+    answer: oneshot::Sender<Answer>,
+}
+
+/// What the owner answers.
+#[derive(Debug, Clone)]
+pub(super) enum Answer {
+    Done(ToolOutcome),
+    /// Nothing was done: the user has to be asked.
+    Ask,
+    /// It would be done; the answer when only that was asked for.
+    Go,
+}
+
+impl Answer {
+    /// The answer in the body of a request, or the 400 to send.
+    fn read(body: &Map<String, Value>) -> Result<Answer, ApiError> {
+        let text = string_field(body, "text")?.to_string();
+        let says = |key: &str| body.get(key).and_then(Value::as_bool);
+        match says("ok") {
+            Some(true) => {}
+            Some(false) => return Ok(Answer::Done(ToolOutcome::Err(text))),
+            None => return Err(ApiError::bad_request("\"ok\" must be true or false.")),
+        }
+        if let Some(mcp) = body.get("mcp").filter(|mcp| !mcp.is_null()) {
+            let read = |mcp: &Value| {
+                Some(ToolOutcome::Mcp {
+                    content: mcp["content"].as_array()?.clone(),
+                    is_error: mcp["isError"].as_bool()?,
+                })
+            };
+            let bad = "\"mcp\" must have the array \"content\", and \"isError\".";
+            let outcome = read(mcp).ok_or_else(|| ApiError::bad_request(bad))?;
+            return Ok(Answer::Done(outcome));
+        }
+        Ok(match (says("ask"), says("go")) {
+            (Some(true), _) => Answer::Ask,
+            (_, Some(true)) => Answer::Go,
+            _ => Answer::Done(ToolOutcome::Ok(text)),
+        })
+    }
+
+    /// As [`Answer::read`] reads it.
+    pub(super) fn into_body(self) -> Value {
+        match self {
+            Answer::Done(ToolOutcome::Ok(text)) => json!({"ok": true, "text": text}),
+            Answer::Done(ToolOutcome::Err(text)) => json!({"ok": false, "text": text}),
+            Answer::Done(ToolOutcome::Mcp { content, is_error }) => {
+                let mcp = json!({"content": content, "isError": is_error});
+                json!({"ok": true, "text": "", "mcp": mcp})
+            }
+            Answer::Ask => json!({"ok": true, "text": "", "ask": true}),
+            Answer::Go => json!({"ok": true, "text": "", "go": true}),
+        }
+    }
 }
 
 /// Why there is no answer.
@@ -93,7 +146,7 @@ impl Requests {
         session: &str,
         tool: &'static str,
         args: Value,
-    ) -> Result<ToolOutcome, Unanswered> {
+    ) -> Result<Answer, Unanswered> {
         let id = Ulid::new();
         let text = told(id, &owner);
         let (sender, mut answer) = oneshot::channel();
@@ -111,8 +164,8 @@ impl Requests {
         if self.relays.say(&text) == 0 {
             return Err(Unanswered::NoRelay);
         }
-        if let Ok(Ok(outcome)) = tokio::time::timeout(self.wait, &mut answer).await {
-            return Ok(outcome);
+        if let Ok(Ok(answer)) = tokio::time::timeout(self.wait, &mut answer).await {
+            return Ok(answer);
         }
         // Off the list in the same step as it is looked at: nobody fetches it after it was said not
         // to be done.
@@ -143,11 +196,11 @@ impl Requests {
     }
 
     /// `false` when nobody waits for it any more.
-    fn answer(&self, id: Ulid, outcome: ToolOutcome) -> bool {
+    fn answer(&self, id: Ulid, answer: Answer) -> bool {
         let mut open = self.lock();
         // Sent while the list is held, as `ask` relies on.
         open.remove(&id)
-            .is_some_and(|one| one.answer.send(outcome).is_ok())
+            .is_some_and(|one| one.answer.send(answer).is_ok())
     }
 }
 
@@ -191,7 +244,9 @@ async fn fetch(
 }
 
 /// `POST /api/hub-requests/{id}` with `{"ok": true, "text": "…"}`: the answer for the agent, an
-/// error to it when `ok` is false. Answered `{}`.
+/// error to it when `ok` is false. Instead of the text, `mcp` (`{"content":[…],"isError":false}`) is
+/// what a service answered, `ask` that the user has to be asked, and `go` that it would be done.
+/// Answered `{}`.
 async fn answer(
     State(state): State<MachinesState>,
     caller: Caller,
@@ -201,25 +256,20 @@ async fn answer(
     if matches!(caller, Caller::Here) {
         return errors::token_required().into_response();
     }
-    let outcome = object(body).and_then(|body| {
-        let text = string_field(&body, "text")?.to_string();
-        match body.get("ok").and_then(Value::as_bool) {
-            Some(true) => Ok(ToolOutcome::Ok(text)),
-            Some(false) => Ok(ToolOutcome::Err(text)),
-            None => Err(ApiError::bad_request("\"ok\" must be true or false.")),
-        }
-    });
-    let outcome = match outcome {
-        Ok(outcome) => outcome,
+    let answer = match object(body).and_then(|body| Answer::read(&body)) {
+        Ok(answer) => answer,
         Err(e) => return e.into_response(),
     };
     let id = match open_for(&state, &id, &caller) {
         Ok(id) => id,
         Err(refused) => return refused,
     };
-    if state.messages.requests().answer(id, outcome) {
+    if state.messages.requests().answer(id, answer) {
         Json(json!({})).into_response()
     } else {
         ApiError::not_found().into_response()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -15,6 +15,7 @@ use common::machines::{browser, connect_route, connect_to, route_to};
 use common::messages::{Hub, code, hub, hub_with, id};
 use common::quota::until;
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
+use common::services::{give, tool_list};
 use common::{JSON, Resp, Socket, TestCore, origin, sha256, try_connect};
 use hub_core::machines::{Reason, Route};
 use serde_json::{Value, json};
@@ -559,14 +560,21 @@ fn a_request_fetched_but_not_answered_may_have_been_done() {
 
 #[test]
 fn a_request_is_only_for_who_shows_the_launch() {
+    for tool in ["list_sessions", "jira_read"] {
+        a_request_for_only_who_shows_the_launch(tool);
+    }
+}
+
+fn a_request_for_only_who_shows_the_launch(tool: &str) {
     let b = hub();
-    let (x, launch) = b.start_launched();
-    let (_, other) = b.start_launched();
+    let list = give(&b, &tool_list());
+    let (x, launch) = b.start_given(Some(&list));
+    let (_, other) = b.start_given(Some(&list));
     let mut relay = relay(&b);
     wait_until("the relay", || b.c.relays() == 1);
     let answer = r#"{"ok":false,"text":"no"}"#;
     std::thread::scope(|scope| {
-        let calling = scope.spawn(|| b.tool(&x, "list_sessions", json!({})));
+        let calling = scope.spawn(|| b.tool(&x, tool, json!({})));
         let id = request(&mut relay)["data"]["id"].clone();
         let id = id.as_str().unwrap();
         let path = format!("/api/hub-requests/{id}");

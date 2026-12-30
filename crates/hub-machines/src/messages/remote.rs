@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use super::requests::{REQUEST_WAIT, REQUESTS_PATH};
+use super::requests::{Answer, REQUEST_WAIT, REQUESTS_PATH};
+use super::services::CALL_SERVICE;
 use super::{DELIVERED, InboxError, MACHINE_OFFLINE, Mail, Messages, UNKNOWN, not_delivered};
 use crate::machines::forward::{NotSent, Outgoing, Target, send_to};
 use crate::machines::{MachineId, Machines, Route};
@@ -147,20 +148,13 @@ impl Messages {
         if request.session != session {
             return;
         }
-        let this = self.clone();
-        let handle = || async move {
-            this.handle(&request.session, &request.tool, &request.args)
-                .await
-        };
+        let (this, on) = (self.clone(), machine.clone());
+        let handle = || async move { this.do_request(&on, request).await };
         let done = self.handled.once((machine.clone(), id), handle).await;
-        let (ok, text) = match done {
-            Some(ToolOutcome::Ok(text)) => (true, text),
-            Some(ToolOutcome::Err(text)) => (false, text),
-            // No tool of the messages answers so.
-            Some(ToolOutcome::Mcp { .. }) => (false, UNKNOWN.to_string()),
-            None => return,
+        let Some(done) = done.flatten() else {
+            return;
         };
-        let body = Some(json!({"ok": ok, "text": text}));
+        let body = Some(done.into_body());
         let answering = ask(machines, &machine, &session, Method::POST, &path, body);
         match within(answering).await {
             // Gone: it was answered already, or nobody waits any more.
@@ -171,5 +165,19 @@ impl Messages {
             // It asks again once its relay is back.
             Ok(Err(_)) | Err(_) => {}
         }
+    }
+
+    /// Does what the agent of a session of this Hub's own on `machine` called a tool for; `None` when
+    /// there is nothing to answer.
+    async fn do_request(&self, machine: &MachineId, request: Request) -> Option<Answer> {
+        let Request {
+            session,
+            tool,
+            args,
+        } = request;
+        if tool == CALL_SERVICE {
+            return self.do_service(machine, &session, args).await;
+        }
+        Some(Answer::Done(self.handle(&session, &tool, &args).await))
     }
 }

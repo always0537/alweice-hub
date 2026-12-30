@@ -8,9 +8,9 @@ use std::time::Duration;
 use hub_services::testing::{FakeService, tool};
 use serde_json::{Value, json};
 
-use super::TestCore;
 use super::live::{items, wait_until};
 use super::messages::{Hub, hub_with, id};
+use super::{JSON, TestCore, sha256};
 
 pub const HUB_TOOLS: [&str; 3] = ["render_html", "list_sessions", "send_message"];
 
@@ -38,6 +38,28 @@ pub fn service_tools(hub: &Hub, session: &Value) -> Vec<String> {
     let others = tools.split_off(HUB_TOOLS.len());
     assert_eq!(tools, HUB_TOOLS);
     others
+}
+
+/// A list with the tools `jira_read` and `jira_write`, which are on everywhere.
+pub fn tool_list() -> String {
+    let tool = |name: &str| {
+        json!({"service": "Jira", "name": name, "title": null, "description": "",
+            "inputSchema": {"type": "object"}, "annotations": null})
+    };
+    let tools = ["jira_read", "jira_write"].map(tool);
+    let switches = json!({"off": [], "projects": {}});
+    json!({"services": [{"tools": tools, "switches": switches}]}).to_string()
+}
+
+/// Gives `hub` the list with its token, as another Hub does; the number of the list.
+pub fn give(hub: &Hub, list: &str) -> String {
+    let number = sha256(list);
+    let bearer = hub.c.bearer();
+    let headers = [("Authorization", bearer.as_str()), JSON];
+    let path = format!("/api/service-tools/{number}");
+    let r = hub.c.req("PUT", &path, &headers, Some(list));
+    assert_eq!(r.status, 204, "{}", r.body);
+    number
 }
 
 /// A call an agent waits for.

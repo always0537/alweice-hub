@@ -21,7 +21,7 @@ use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, Push, SessionNotes};
 use crate::relays::Relays;
 use crate::self_update::SelfUpdate;
-use crate::service_tools::ServiceTools;
+use crate::service_tools::{ServiceCalls, ServiceTools};
 use crate::update_api::{self, Plan, Updates};
 
 /// What the routes of this part work with; its clones share everything.
@@ -90,6 +90,12 @@ impl MachinesState {
     /// agent is told that the core is shutting down.
     pub fn set_inbox(&self, inbox: Arc<dyn SessionInbox>) {
         self.messages.set_inbox(inbox);
+    }
+
+    /// Gives this Hub's sessions on the other machines its services; only the first call counts. For
+    /// before [`MachinesState::connect`].
+    pub fn set_service_calls(&self, calls: Arc<dyn ServiceCalls>) {
+        self.services.set_calls(calls);
     }
 
     /// Starts pushing the `notices` of the sessions `notes` knows, which it holds weakly, those of

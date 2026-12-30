@@ -93,10 +93,12 @@ pub async fn assemble(
 ) -> Result<Part<MachinesState>, String> {
     let config = &env.config;
     let relays = Relays::new(deps.browsers.clone(), hooks.relay_grace());
+    let services = Arc::new(ServiceTools::default());
     let messages = Arc::new(Messages::new(
         config.computer_name.clone(),
         env.log.clone(),
         relays.clone(),
+        services.clone(),
         hooks.mail_wait(),
         hooks.request_wait(),
     ));
@@ -162,7 +164,7 @@ pub async fn assemble(
         base_hooks: env.hooks.clone(),
         received: Arc::default(),
         messages,
-        services: Arc::new(ServiceTools::default()),
+        services,
         sockets: watch::channel(0).0,
         browsers: deps.browsers,
         relays,

@@ -152,8 +152,9 @@ pub struct GivenService {
     pub switches: ServiceSwitches,
 }
 
-/// What the user said when asked about a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the user said when asked about a call. Goes from one Hub to another as JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Approved {
     Once,
     /// This tool, for the rest of the session.
