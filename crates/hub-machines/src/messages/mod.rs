@@ -26,6 +26,7 @@ use ulid::Ulid;
 use hub_base::auth::sha256_hex;
 use hub_base::error::ApiError;
 use hub_base::log::Log;
+use hub_base::paths::MAX_TEXT;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, Reachable, SessionInbox};
 use once::Once;
 use requests::{Answer, Requests, Unanswered};
@@ -38,9 +39,6 @@ use crate::service_tools::ServiceTools;
 
 /// The mails another Hub handed in lately (PRD-57 I5).
 pub(crate) type Received = Once<Ulid, Delivered>;
-
-/// The longest text of a message, in bytes.
-pub(crate) const MAX_TEXT: usize = 64 * 1024;
 
 /// How long the Hub a message is for may take: at worst it waits 10 seconds for the session to end
 /// and 30 for it to start again.

@@ -27,7 +27,6 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::MachinesState;
-use crate::errors;
 use crate::machines::forward::ask_machine;
 use crate::machines::{MachineId, MachineView, Machines, Route};
 
@@ -234,7 +233,7 @@ async fn give(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if matches!(caller, Caller::Here) {
-        return errors::token_required().into_response();
+        return ApiError::token_required().into_response();
     }
     let services = whole(body).and_then(|body| {
         let bad = || ApiError::bad_request("The body must be the list its path names.");
@@ -263,7 +262,7 @@ async fn change(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if matches!(caller, Caller::Here) {
-        return errors::token_required().into_response();
+        return ApiError::token_required().into_response();
     }
     if let Err(e) = object(body) {
         return e.into_response();

@@ -90,7 +90,11 @@ pub fn session_error(log: &Log, context: &str, err: SessionError) -> Response {
 
 /// The refusal to send when the session is not the caller's to talk to. Every route that says
 /// something to the agent asks this first, after its body was read.
-async fn may_talk(state: &SessionsState, id: &str, caller: &Caller) -> Result<(), Response> {
+pub(crate) async fn may_talk(
+    state: &SessionsState,
+    id: &str,
+    caller: &Caller,
+) -> Result<(), Response> {
     state
         .sessions
         .may_talk(id, caller)

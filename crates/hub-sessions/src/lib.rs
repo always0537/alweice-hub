@@ -18,6 +18,7 @@ pub mod sign_ins;
 mod state;
 #[cfg(test)]
 mod store;
+mod teams_api;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod variables;
@@ -213,6 +214,7 @@ fn routes() -> Router<SessionsState> {
     Router::new()
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(sessions_api::routes())
+        .merge(teams_api::routes())
         .merge(quotas::api::routes())
         .merge(pictures::api::routes())
         .merge(attachments::api::routes())

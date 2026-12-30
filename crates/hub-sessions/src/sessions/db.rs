@@ -4,11 +4,13 @@ use std::collections::HashSet;
 
 use hub_agent_base::AgentError;
 use hub_agent_base::registry;
+use rusqlite::types::Type;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::SessionError;
 use super::recent;
 use super::rename::normalize;
+use super::teams::{Reports, Team, TeamMember};
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -27,13 +29,45 @@ pub(super) struct Row {
     pub attention: Option<String>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
+    pub lead: Option<TeamMember>,
+    pub team: Option<Team>,
+    pub report: Option<Reports>,
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,
-        s.title, s.updated_at, s.attention, s.pinned_at, s.last_sent_at
-    FROM sessions s JOIN agents a ON a.id = s.agent_id";
+        s.title, s.updated_at, s.attention, s.pinned_at, s.last_sent_at,
+        w.lead, w.lead_hub, w.lead_title, w.lead_machine, w.no, w.read,
+        t.hub, t.held,
+        (SELECT json_group_array(json_object('session', e.worker, 'hub', e.hub,
+                'title', e.title, 'machine', e.machine) ORDER BY e.rowid)
+            FROM team_elsewhere e WHERE e.lead = t.lead)
+    FROM sessions s JOIN agents a ON a.id = s.agent_id
+    LEFT JOIN workers w ON w.session = s.id
+    LEFT JOIN teams t ON t.lead = s.id";
 
 fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    let (mut lead, mut report, mut team) = (None, None, None);
+    if let Some(session) = r.get(12)? {
+        lead = Some(TeamMember {
+            session,
+            hub: r.get(13)?,
+            title: r.get(14)?,
+            machine: r.get(15)?,
+        });
+        report = Some(Reports {
+            no: r.get(16)?,
+            read: r.get(17)?,
+        });
+    }
+    if let Some(hub) = r.get(18)? {
+        let elsewhere: String = r.get(20)?;
+        team = Some(Team {
+            hub,
+            held: r.get(19)?,
+            elsewhere: serde_json::from_str(&elsewhere)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, e.into()))?,
+        });
+    }
     Ok(Row {
         id: r.get(0)?,
         agent_id: r.get(1)?,
@@ -47,6 +81,9 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         attention: r.get(9)?,
         pinned_at: r.get(10)?,
         last_sent_at: r.get(11)?,
+        lead,
+        team,
+        report,
     })
 }
 

@@ -1,4 +1,4 @@
-use hub_base::paths::PathMatch::{Exact, Segments};
+use hub_base::paths::PathMatch::{Exact, Segments, SegmentsThenAny};
 use hub_base::paths::{Forward, Limit, MESSAGE_BODY_LIMIT, PathRule, Upload};
 
 use crate::agent_mcp::MCP_PATH;
@@ -46,6 +46,16 @@ pub fn rules() -> Vec<PathRule> {
         .map(|path| PathRule {
             forward: Forward::BrowserOnly,
             ..PathRule::new(path)
+        }),
+    );
+    rules.extend(
+        [
+            SegmentsThenAny(&["api", "team-sessions"]),
+            SegmentsThenAny(&["api", "sessions", "*", "team"]),
+        ]
+        .map(|path| PathRule {
+            forward: Forward::Refused,
+            ..limit(path, false)
         }),
     );
     rules

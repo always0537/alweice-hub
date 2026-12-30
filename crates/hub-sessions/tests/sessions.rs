@@ -241,10 +241,13 @@ fn list_sessions() {
                 "id",
                 "kindName",
                 "lastSentAt",
+                "lead",
                 "owner",
                 "pinnedAt",
+                "report",
                 "resumable",
                 "state",
+                "team",
                 "title",
                 "turnRunning",
                 "updatedAt"

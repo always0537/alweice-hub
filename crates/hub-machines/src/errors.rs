@@ -47,15 +47,6 @@ pub(crate) fn push_send_failed() -> ApiError {
     )
 }
 
-/// A route only the CLI's token may use, called with a sign-in cookie.
-pub(crate) fn token_required() -> ApiError {
-    ApiError::new(
-        StatusCode::FORBIDDEN,
-        "TOKEN_REQUIRED",
-        "This action is only available from the command line.",
-    )
-}
-
 /// This machine's update (PRD-35) is already running: `message` is the core's own line, or
 /// the line `update` printed when another install holds the install lock.
 pub(crate) fn update_running(message: impl Into<String>) -> ApiError {
