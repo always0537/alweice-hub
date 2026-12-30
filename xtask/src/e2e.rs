@@ -9,14 +9,17 @@
 //! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
 //! working folder `work/`, and the core reads every agent's sessions from the script file
 //! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`) and their quota from
-//! `quota-script.json`. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
+//! `quota-script.json`. The core offers one service to sign in to, `Fake`, at a port of
+//! `127.0.0.1` where nothing listens (`HUB_TEST_SERVICES`): the test that signs in listens there
+//! itself. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
 //! whose element `i` is for the worker with `parallelIndex` `i`, with the core's `url` and
 //! `password`, and the paths of its `sessionScript` (the tests rewrite it), `quotaScript`,
 //! `workDir` and `home` (a test takes the signed-in account's `.credentials.json` away to see the
-//! agent as not signed in, then puts it back), and its data folder `dataDir` (the remote-machine
-//! test gives the core its own SSH key there).
+//! agent as not signed in, then puts it back), its data folder `dataDir` (the remote-machine
+//! test gives the core its own SSH key there), and `servicesPort`, the port of `Fake`.
 
 use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
@@ -68,6 +71,7 @@ fn hub(data: &Path) -> Command {
         "HUB_TEST_HOME",
         "HUB_TEST_PATH",
         "HUB_TEST_SESSION_SCRIPT",
+        "HUB_TEST_SERVICES",
     ] {
         cmd.env_remove(name);
     }
@@ -107,24 +111,35 @@ struct FakeMachine {
     quota_script: PathBuf,
     /// An empty folder the session tests use as their working folder.
     work: PathBuf,
+    /// The service the core offers (`HUB_TEST_SERVICES`).
+    services: PathBuf,
 }
 
 /// A home folder with an empty `.claude` and a signed-in `.claude-e2e`, a folder holding only
 /// a fake `claude` that prints a version, an empty working folder, an empty session script and
-/// an empty quota script: the core sees these instead of this machine's, so real CLIs, histories
-/// and accounts never show up, and no quota is read over the network.
-fn fake_machine(root: &Path) -> std::io::Result<FakeMachine> {
+/// an empty quota script, and a service at `services_port`: the core sees these instead of this
+/// machine's, so real CLIs, histories and accounts never show up, and no quota or service is read
+/// over the network.
+fn fake_machine(root: &Path, services_port: u16) -> std::io::Result<FakeMachine> {
     let home = root.join("home");
     let bin = root.join("bin");
     let work = root.join("work");
     let script = root.join("session-script.json");
     let quota_script = root.join("quota-script.json");
+    let services = root.join("services.json");
     std::fs::create_dir_all(home.join(".claude"))?;
     std::fs::create_dir_all(home.join(".claude-e2e"))?;
     std::fs::write(home.join(".claude-e2e").join(".credentials.json"), "{}")?;
     std::fs::create_dir_all(&work)?;
     std::fs::write(&script, "{}")?;
     std::fs::write(&quota_script, "{}")?;
+    let fake = serde_json::json!([{
+        "id": "fake",
+        "name": "Fake",
+        "about": "A service of the tests",
+        "url": format!("http://127.0.0.1:{services_port}/mcp"),
+    }]);
+    std::fs::write(&services, fake.to_string())?;
     std::fs::create_dir_all(&bin)?;
     if cfg!(windows) {
         std::fs::write(
@@ -142,6 +157,7 @@ fn fake_machine(root: &Path) -> std::io::Result<FakeMachine> {
         script,
         quota_script,
         work,
+        services,
     })
 }
 
@@ -156,9 +172,9 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts the core on a free port, with the fake machine's home folder, PATH, session script and
-/// quota script, and uploads slowed down (through the test hooks), and returns it with its
-/// address.
+/// Starts the core on a free port, with the fake machine's home folder, PATH, session script,
+/// quota script and service, and uploads slowed down (through the test hooks), and returns it with
+/// its address.
 fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     let web_dir = dist::profile_dir(true).join(WEB_DIR_NAME);
     let mut child = hub(data)
@@ -168,6 +184,7 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
         .env("HUB_TEST_PATH", &machine.bin)
         .env("HUB_TEST_SESSION_SCRIPT", &machine.script)
         .env("HUB_TEST_QUOTA_SCRIPT", &machine.quota_script)
+        .env("HUB_TEST_SERVICES", &machine.services)
         // Uploads and pastes are the only things these two slow, so their progress can be seen
         // moving: uploads to 4 MiB/s, pastes by 40 ms an item.
         .env("HUB_TEST_UPLOAD_THROTTLE", "4194304")
@@ -235,6 +252,7 @@ struct CoreInfo {
     work: PathBuf,
     home: PathBuf,
     data: PathBuf,
+    services_port: u16,
 }
 
 /// `cores.json`: element `i` for the worker with `parallelIndex` `i`.
@@ -251,19 +269,29 @@ fn cores_json(cores: &[CoreInfo]) -> String {
                 "workDir": path(&c.work),
                 "home": path(&c.home),
                 "dataDir": path(&c.data),
+                "servicesPort": c.services_port.to_string(),
             })
         })
         .collect();
     serde_json::to_string_pretty(&array).unwrap_or_default()
 }
 
+/// `n` free ports, taken until the listeners are dropped.
+fn free_ports(n: usize) -> std::io::Result<(Vec<TcpListener>, Vec<u16>)> {
+    let listeners = (0..n).map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)));
+    let listeners = listeners.collect::<Result<Vec<_>, _>>()?;
+    let ports = listeners.iter().map(|l| Ok(l.local_addr()?.port()));
+    let ports = ports.collect::<std::io::Result<_>>()?;
+    Ok((listeners, ports))
+}
+
 /// The data folder of core `i`'s folder `dir` set up with `password`, and its fake machine.
-fn prepare_worker(i: usize, dir: &Path, password: &str) -> Option<FakeMachine> {
+fn prepare_worker(i: usize, dir: &Path, password: &str, port: u16) -> Option<FakeMachine> {
     if !set_password(&dir.join("data"), password) {
         eprintln!("password set failed for w{i}");
         return None;
     }
-    fake_machine(dir)
+    fake_machine(dir, port)
         .map_err(|e| eprintln!("cannot prepare the fake home and PATH of w{i}: {e}"))
         .ok()
 }
@@ -309,10 +337,18 @@ pub fn run(workers: usize, all: bool) -> bool {
         .map(|i| format!("e2e-{stamp:x}-w{i}"))
         .collect();
 
+    // Held until every core has a port of its own, so that none gets one of these.
+    let (held, ports) = match free_ports(workers) {
+        Ok(ports) => ports,
+        Err(e) => {
+            eprintln!("cannot find ports for the services: {e}");
+            return false;
+        }
+    };
     println!("==> password set, fake machines ({workers})");
     let mut machines = Vec::with_capacity(workers);
     for (i, dir) in dirs.iter().enumerate() {
-        let Some(machine) = prepare_worker(i, dir, &passwords[i]) else {
+        let Some(machine) = prepare_worker(i, dir, &passwords[i], ports[i]) else {
             return false;
         };
         machines.push(machine);
@@ -322,12 +358,14 @@ pub fn run(workers: usize, all: bool) -> bool {
     let Ok(cores) = started else {
         return false;
     };
+    drop(held);
     let infos: Vec<CoreInfo> = cores
         .iter()
         .zip(machines)
         .zip(passwords)
         .zip(&dirs)
-        .map(|((((_, url), machine), password), dir)| CoreInfo {
+        .zip(ports)
+        .map(|(((((_, url), machine), password), dir), port)| CoreInfo {
             url: url.clone(),
             password,
             session_script: machine.script,
@@ -335,6 +373,7 @@ pub fn run(workers: usize, all: bool) -> bool {
             work: machine.work,
             home: machine.home,
             data: dir.join("data"),
+            services_port: port,
         })
         .collect();
     let cores_file = temp.0.join("cores.json");
@@ -452,7 +491,7 @@ mod tests {
 
     #[test]
     fn cores_json_has_one_element_per_worker() {
-        let infos: Vec<CoreInfo> = (0..2)
+        let infos: Vec<CoreInfo> = (0..2u16)
             .map(|i| {
                 let dir = PathBuf::from("temp").join(format!("w{i}"));
                 CoreInfo {
@@ -463,6 +502,7 @@ mod tests {
                     work: dir.join("work"),
                     home: dir.join("home"),
                     data: dir.join("data"),
+                    services_port: 6000 + i,
                 }
             })
             .collect();
@@ -480,6 +520,7 @@ mod tests {
                     "home",
                     "password",
                     "quotaScript",
+                    "servicesPort",
                     "sessionScript",
                     "url",
                     "workDir"
@@ -495,6 +536,7 @@ mod tests {
             assert_eq!(field("workDir"), dir.join("work"));
             assert_eq!(field("home"), dir.join("home"));
             assert_eq!(field("dataDir"), dir.join("data"));
+            assert_eq!(object["servicesPort"], (6000 + i).to_string());
         }
         assert_ne!(array[0]["password"], array[1]["password"]);
     }

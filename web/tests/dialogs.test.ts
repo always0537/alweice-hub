@@ -1357,7 +1357,7 @@ describe("another machine's dialogs (PRD-33)", () => {
     await form.trigger('submit')
     await settle()
     expect(asked().length).toBeGreaterThan(0)
-    expect(asked().filter((c) => !c.includes(' /api/machines/a/api/'))).toEqual([])
+    expect(asked().filter((c) => !c.includes(' /api/machines/a/api/'))).toEqual(['GET /api/services'])
     expect(asked()).toContain(`POST ${remote('/agents')}`)
   })
 

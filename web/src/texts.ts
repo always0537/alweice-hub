@@ -74,6 +74,35 @@ export const texts = {
   themeName: { monokai: 'Dark', light: 'Light' },
   notifications: 'Notifications',
   fingerprintUnlock: 'Fingerprint unlock',
+  // The outside services (PRD-72).
+  services: 'Services',
+  servicesWhen:
+    'New tools reach a conversation when you start it, resume it or type /reload in it. Turning a tool off works at once.',
+  servicesScope:
+    'This only covers the tools the Hub gives your agents. Programs on your computer, such as jira-cli, are not affected.',
+  loadingServices: 'Loading services…',
+  couldntLoadServices: (why: string) => `Couldn't load services: ${why}`,
+  hubUnreachable: "Can't reach the Hub. Check that it is running, then try again.",
+  serviceConnected: 'Connected',
+  signedInAs: (account: string) => `Signed in as ${account}`,
+  serviceSites: (sites: string[]) => `Sites: ${sites.join(', ')}`,
+  connectService: 'Connect',
+  disconnectService: 'Disconnect',
+  signInAgain: 'Sign in again',
+  signingInToService: 'Signing in…',
+  serviceAddressRefused: (service: string, origin: string) =>
+    `If ${service} says this address is not allowed, open the Hub with localhost on the computer it runs on and connect there. Or ask your ${service} admin to allow ${origin}.`,
+  toolGroup: { read: 'Read', write: 'Write' },
+  allTools: { read: 'All read tools', write: 'All write tools' },
+  toolSetting: { off: 'Off', ask: 'Ask first', allow: 'Allow' },
+  /** `since`: how long ago the tools shown were read; `null` when there are none. */
+  couldntUpdateTools: (why: string, since: string | null) =>
+    `Couldn't update the tools: ${why}${since === null ? '' : ` These are from ${since}.`}`,
+  toolUnusable: {
+    badName:
+      "Agents can't use this tool: its name is too long or has characters they don't take.",
+    sameName: "Agents can't use this tool: another one has the same name.",
+  },
   // The device list (PRD-27).
   devices: 'Devices',
   thisDevice: 'This device',

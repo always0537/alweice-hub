@@ -10,6 +10,7 @@ import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
 import { API_VERSION, type AuthState, type CommandSpec, type DeviceInfo, type Session } from '../src/api'
 import { resetConversationCache } from '../src/conversations'
+import { resetServices } from '../src/services'
 import { resetSession } from '../src/session'
 import { stopWaiting } from '../src/localUpdate'
 import { resetLock } from '../src/lock'
@@ -311,6 +312,14 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   // The machines dialog has the core look for a new release (PRD-61): done, unless a test says.
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
     reply = { status: 204 }
+  }
+  // Settings reads the services as it opens, and its Services page has the core ask them for their
+  // tools (PRD-72): none, unless a test says.
+  if (reply === undefined && method === 'GET' && path === '/api/services') {
+    reply = { status: 200, body: { services: [] } }
+  }
+  if (reply === undefined && method === 'POST' && path === '/api/services/refresh') {
+    reply = { status: 202, body: {} }
   }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
@@ -717,6 +726,7 @@ export function useFakeCore() {
     resetLock()
     resetNotifications()
     resetSignIns()
+    resetServices()
     // The wait for this computer's Hub and the notice it leaves (PRD-35).
     stopWaiting()
     hideToast()

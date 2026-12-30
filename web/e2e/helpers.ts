@@ -6,8 +6,9 @@
 // a home folder (`home`) with a signed-in `.claude-e2e` next to the default `.claude`, which is
 // not signed in; an empty working folder (`workDir`); and a quota script (`quotaScript`) the core
 // reads instead of the agents' real quota, again on every read: by agent id, a quota or an error
-// (an agent not in it reads as unavailable). The specs of a worker share its core, so each leaves
-// no agent behind and both scripts empty.
+// (an agent not in it reads as unavailable). It offers one service, Fake, on a port of 127.0.0.1
+// (`servicesPort`) where nothing listens unless a spec does. The specs of a worker share its core,
+// so each leaves no agent and no sign-in to the service behind, and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -30,6 +31,8 @@ interface Core {
   home: string
   /** The core's data folder (the remote-machine spec puts the core's SSH key there). */
   dataDir: string
+  /** Where the core looks for the service Fake. */
+  servicesPort: string
 }
 
 /**
@@ -69,6 +72,7 @@ export const work = core.workDir
 export const home = core.home
 export const quotaScriptPath = core.quotaScript
 export const dataDir = core.dataDir
+export const servicesPort = Number(core.servicesPort)
 
 export function writeScript(script: Record<string, unknown>) {
   writeFileSync(scriptPath, JSON.stringify(script))
@@ -138,7 +142,15 @@ export async function endShown(page: Page) {
 
 export async function openSettings(
   page: Page,
-  section: 'thisDevice' | 'agents' | 'systemPrompt' | 'plugins' | 'variables' | 'machines' | 'devices',
+  section:
+    | 'thisDevice'
+    | 'agents'
+    | 'systemPrompt'
+    | 'plugins'
+    | 'services'
+    | 'variables'
+    | 'machines'
+    | 'devices',
 ) {
   await sidebarOf(page).getByTestId('settings').click()
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
