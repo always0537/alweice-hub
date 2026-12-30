@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::asks::{Ask, HandedBy};
+use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
@@ -839,7 +840,16 @@ impl Sessions {
     /// Stops the running turn, with the prompts the agent has not read and the queued commands;
     /// answers once the agent did (decision 17, K128). Nothing to stop is `Ok` at once.
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
-        self.ask(id, |reply| Command::Interrupt { reply }).await
+        self.stop(id, false).await
+    }
+
+    pub async fn stop_for_lead(&self, id: &str) -> Result<(), SessionError> {
+        self.stop(id, true).await
+    }
+
+    async fn stop(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
+        self.ask(id, |reply| Command::Interrupt { by_lead, reply })
+            .await
     }
 
     /// Makes the agent read every unread prompt at once (PRD-49); answers once it has, within 10
@@ -896,6 +906,24 @@ impl Sessions {
         }
     }
 
+    pub async fn answer_for_lead(
+        &self,
+        id: &str,
+        request_id: &str,
+        given: LeadAnswer,
+    ) -> Result<(), SessionError> {
+        if let LeadAnswer::Refuse(Some(_)) = given {
+            self.refuse_paused_session(id)?;
+        }
+        let request_id = request_id.to_string();
+        self.ask(id, |reply| Command::LeadAnswers {
+            request_id,
+            given,
+            reply,
+        })
+        .await
+    }
+
     pub async fn hand_to_user(
         &self,
         id: &str,
@@ -937,7 +965,15 @@ impl Sessions {
     /// [`END_GRACE`]; answers at once, without waiting for that. A session that does not run
     /// is `Ok` too.
     pub async fn end(&self, id: &str) -> Result<(), SessionError> {
-        if self.settle(id).await.is_some() && self.begin_end(id, END_GRACE).is_some() {
+        self.end_as(id, false).await
+    }
+
+    pub async fn end_for_lead(&self, id: &str) -> Result<(), SessionError> {
+        self.end_as(id, true).await
+    }
+
+    async fn end_as(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
+        if self.settle(id).await.is_some() && self.begin_end_as(id, END_GRACE, by_lead).is_some() {
             return Ok(());
         }
         let key = id.to_string();
@@ -950,12 +986,16 @@ impl Sessions {
     /// Marks a running session as ending and asks its actor to end it; `None` when it does not
     /// run (or starts).
     pub(super) fn begin_end(&self, id: &str, grace: Duration) -> Option<Handle> {
+        self.begin_end_as(id, grace, false)
+    }
+
+    fn begin_end_as(&self, id: &str, grace: Duration, by_lead: bool) -> Option<Handle> {
         let mut live = self.live();
         let Some(Entry::Running(handle)) = live.entries.get_mut(id) else {
             return None;
         };
         handle.begin_to_end();
-        let _ = handle.commands.send(Command::End { grace });
+        let _ = handle.commands.send(Command::End { by_lead, grace });
         let handle = handle.clone();
         live.publish_waiting();
         Some(handle)

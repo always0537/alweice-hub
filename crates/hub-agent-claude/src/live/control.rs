@@ -1,4 +1,6 @@
-use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
+use hub_agent_base::session::{
+    Answer, OptionRole, Question, Request, RequestKind, RequestOption, WordsFrom,
+};
 use serde_json::{Value, json};
 
 use crate::tool_title::tool_title;
@@ -120,14 +122,27 @@ pub(super) fn not_answered() -> Value {
 /// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
 /// `PermissionResultDeny` shape; `agent_id` is only there for a subagent); the text is the Hub's
 /// own
-pub(super) fn replied(asked: &Asked, words: &str) -> Value {
-    if !asked.by_subagent {
-        return not_answered();
+pub(super) fn refused(asked: &Asked, words: &str, from: WordsFrom) -> Value {
+    let message = match (from, asked.by_subagent) {
+        (WordsFrom::User, false) => return not_answered(),
+        (WordsFrom::User, true) => format!("The user did not allow this and replied: {words}"),
+        (WordsFrom::Lead, _) if words.is_empty() => denied(asked.kind).to_string(),
+        (WordsFrom::Lead, false) => {
+            "Your lead, which decides for the user, did not allow this and sent you a message."
+                .to_string()
+        }
+        (WordsFrom::Lead, true) => {
+            format!("The lead, which decides for the user, did not allow this and replied: {words}")
+        }
+    };
+    json!({"behavior": "deny", "message": message})
+}
+
+fn denied(kind: RequestKind) -> &'static str {
+    match kind {
+        RequestKind::Plan => KEEP_PLANNING_MESSAGE,
+        RequestKind::Permission | RequestKind::Question => DENY_MESSAGE,
     }
-    json!({
-        "behavior": "deny",
-        "message": format!("The user did not allow this and replied: {words}"),
-    })
 }
 
 #[derive(Debug, Clone)]
@@ -397,11 +412,7 @@ pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, 
             let response = match option_id.as_str() {
                 "allow" => json!({"behavior": "allow", "updatedInput": asked.input}),
                 "deny" => {
-                    let message = match asked.kind {
-                        RequestKind::Plan => KEEP_PLANNING_MESSAGE,
-                        _ => DENY_MESSAGE,
-                    };
-                    json!({"behavior": "deny", "message": message})
+                    json!({"behavior": "deny", "message": denied(asked.kind)})
                 }
                 id => {
                     let suggestion = id

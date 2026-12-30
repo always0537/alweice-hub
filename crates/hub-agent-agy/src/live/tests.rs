@@ -13,7 +13,7 @@ use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
     LiveSession, OptionRole, PictureCall, PictureShown, PluginSwitches, Prompt, Request,
     RequestKind, RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff,
-    ToolKind, Trigger, TurnEnd, Variables,
+    ToolKind, Trigger, TurnEnd, Variables, WordsFrom,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -1050,7 +1050,7 @@ async fn live_refuses_with_the_option_that_rejects() {
             Some(SessionEvent::Request(_))
         ));
 
-        live.refuse("q1", "Why?").await.unwrap();
+        live.refuse("q1", "Why?", WordsFrom::User).await.unwrap();
         let answer = json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": outcome}});
         wait_sent(&cli, |line| *line == answer).await;
         assert_eq!(
@@ -1063,7 +1063,7 @@ async fn live_refuses_with_the_option_that_rejects() {
             })
         );
         assert!(matches!(
-            live.refuse("q1", "Why?").await,
+            live.refuse("q1", "Why?", WordsFrom::User).await,
             Err(DriverError::Protocol(_))
         ));
         let sent = closed(&mut live, &cli).await;

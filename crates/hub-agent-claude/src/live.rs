@@ -12,7 +12,7 @@ use hub_agent_base::agent_mcp::{SERVER_NAME, TOOL_TIMEOUT};
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
     PluginSwitches, Prompt, REPLIED, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess,
-    Trigger, command, valid_session_id,
+    Trigger, WordsFrom, command, valid_session_id,
 };
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -1007,13 +1007,18 @@ impl LiveSession for ClaudeLive {
         Ok(())
     }
 
-    async fn refuse(&mut self, request_id: &str, words: &str) -> Result<(), DriverError> {
+    async fn refuse(
+        &mut self,
+        request_id: &str,
+        words: &str,
+        from: WordsFrom,
+    ) -> Result<(), DriverError> {
         let Some(asked) = self.requests.get(request_id) else {
             return Err(DriverError::Protocol(format!(
                 "no pending request {request_id}"
             )));
         };
-        let line = control::success(&asked.request_id, control::replied(asked, words));
+        let line = control::success(&asked.request_id, control::refused(asked, words, from));
         self.process.send_line(&line).await?;
         self.requests.remove(request_id);
         self.queue.push_back(SessionEvent::RequestClosed {

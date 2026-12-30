@@ -1,10 +1,11 @@
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hub_agent_base::session::Mail;
+use hub_agent_base::session::{Mail, MailFrom, MailKind};
 use hub_base::body::string_field;
 use hub_base::caller::launch_header;
 use hub_base::error::ApiError;
@@ -12,10 +13,13 @@ use serde_json::{Map, Value, json};
 
 use super::{body_of, field, optional_text, with_token};
 use crate::SessionsState;
-use crate::sessions::{Caller, HandedBy, TeamMail};
+use crate::sessions::{Caller, HandedBy, LeadAnswer, TeamMail};
 use crate::sessions_api::may_talk;
 
 const REPORT_PATH: &str = "/api/sessions/{id}/team/report";
+const ANSWER_PATH: &str = "/api/sessions/{id}/team/answer";
+const STOP_PATH: &str = "/api/sessions/{id}/team/stop";
+const END_PATH: &str = "/api/sessions/{id}/team/end";
 const ASK_USER_PATH: &str = "/api/sessions/{id}/team/ask-user";
 const MAIL_PATH: &str = "/api/sessions/{id}/team/mail";
 const READ_PATH: &str = "/api/sessions/{id}/team/read";
@@ -26,6 +30,9 @@ pub(super) fn routes() -> Router<SessionsState> {
         .route(READ_PATH, post(read))
         .route(MAIL_PATH, post(mail))
         .route(ASK_USER_PATH, post(ask_user))
+        .route(ANSWER_PATH, post(answer))
+        .route(STOP_PATH, post(stop))
+        .route(END_PATH, post(end))
 }
 
 async fn report(
@@ -130,5 +137,101 @@ async fn ask_user(
     {
         Ok(()) => Json(json!({})).into_response(),
         Err(e) => state.session_error("hand request to the user", e),
+    }
+}
+
+fn reason(body: &Map<String, Value>) -> Result<Option<Box<Mail>>, ApiError> {
+    let text = string_field(body, "refuse")?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let from: MailFrom = field(
+        body,
+        "from",
+        "\"from\" must have the strings \"session\", \"title\", \"agent\" and \"machine\".",
+    )?;
+    Ok(Some(Box::new(Mail {
+        kind: Some(MailKind::Lead),
+        ..Mail::new(from, text)
+    })))
+}
+
+fn lead_answer(body: &Map<String, Value>) -> Result<LeadAnswer, ApiError> {
+    let kinds = ["allow", "answers", "refuse"].map(|key| body.contains_key(key));
+    match kinds {
+        [true, false, false] if body["allow"] == true => Ok(LeadAnswer::Allow),
+        [false, true, false] => field(
+            body,
+            "answers",
+            "\"answers\" must be an object of string arrays.",
+        )
+        .map(LeadAnswer::Answers),
+        [false, false, true] => reason(body).map(LeadAnswer::Refuse),
+        _ => Err(ApiError::bad_request(
+            "Send one of \"allow\": true, \"answers\" and \"refuse\".",
+        )),
+    }
+}
+
+async fn answer(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let fields = body_of(&caller, body).and_then(|body| {
+        let request_id = string_field(&body, "requestId")?.to_string();
+        Ok((request_id, lead_answer(&body)?))
+    });
+    let (request_id, given) = match fields {
+        Ok(fields) => fields,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    match state
+        .sessions
+        .answer_for_lead(&id, &request_id, given)
+        .await
+    {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(e) => state.session_error("answer for the lead", e),
+    }
+}
+
+async fn stop(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = body_of(&caller, body) {
+        return e.into_response();
+    }
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    match state.sessions.stop_for_lead(&id).await {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => state.session_error("stop for the lead", e),
+    }
+}
+
+async fn end(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = body_of(&caller, body) {
+        return e.into_response();
+    }
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    match state.sessions.end_for_lead(&id).await {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => state.session_error("end for the lead", e),
     }
 }

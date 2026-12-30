@@ -333,6 +333,7 @@ impl Actor {
                 holder: Holder::Call(call, reply),
                 again: Vec::new(),
             }),
+            lead_said: None,
         });
         self.update_state();
     }

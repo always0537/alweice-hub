@@ -23,7 +23,7 @@ use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
     LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request, RequestOutcome,
-    SessionEvent, TurnEnd, with_notes,
+    SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_base::caller::new_owner;
 use serde_json::{Value, json};
@@ -41,10 +41,12 @@ use super::{
 use crate::agent_mcp::LaunchTicket;
 
 pub(super) mod asks;
+pub(super) mod lead_answers;
 pub(super) mod questions;
 pub(super) mod team_mail;
 
 use asks::{Ask, HandedBy};
+use lead_answers::{LeadAnswer, LeadSaid};
 use questions::{Answered, Question, ToolCommand, Unused};
 use team_mail::{Carried, Letter, OfTeam};
 
@@ -67,6 +69,7 @@ pub(super) enum Command {
     },
     /// Stops the turn and drops the queued commands; answers once the agent did (K128).
     Interrupt {
+        by_lead: bool,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// Makes the agent read the unread prompts at once; answers once it has read them.
@@ -112,6 +115,7 @@ pub(super) enum Command {
     },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
     End {
+        by_lead: bool,
         grace: Duration,
     },
     /// Ends the session as [`Command::End`] does, but as something the user should see: it ends
@@ -142,6 +146,11 @@ pub(super) enum Command {
     SetLead {
         lead: Option<TeamMember>,
         reply: oneshot::Sender<Result<SessionView, SessionError>>,
+    },
+    LeadAnswers {
+        request_id: String,
+        given: LeadAnswer,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     HandToUser {
         request_id: String,
@@ -307,6 +316,7 @@ struct Open {
     /// As the agent sent it (its own id).
     request: Request,
     asker: Asker,
+    lead_said: Option<LeadSaid>,
 }
 
 enum Asker {
@@ -379,6 +389,7 @@ pub(super) struct Actor {
     stopped_for_quota: Option<&'static str>,
     is_worker: bool,
     stopping: bool,
+    next_stop_is_read: bool,
     reading: Vec<String>,
     left_with_agent: Vec<String>,
     to_give_again: Vec<Letter>,
@@ -453,6 +464,7 @@ impl Actor {
             stopped_for_quota: None,
             is_worker: false,
             stopping: false,
+            next_stop_is_read: false,
             reading: Vec::new(),
             left_with_agent: Vec::new(),
             to_give_again: Vec::new(),
@@ -638,6 +650,7 @@ impl Actor {
             // Before the notice the end of the turn may add.
             self.release_held().await;
         }
+        let event = self.with_what_the_lead_said(event);
         self.folder.push_event(&event);
         match &event {
             SessionEvent::History { items } => {
@@ -674,6 +687,7 @@ impl Actor {
                 self.open_new(Open {
                     request: request.clone(),
                     asker: Asker::Agent { answered: false },
+                    lead_said: None,
                 });
                 self.update_state();
             }
@@ -924,7 +938,10 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         if self.ending {
             return match command {
-                Command::End { grace } => self.end(grace).await,
+                Command::End { by_lead, grace } => {
+                    self.next_stop_is_read |= by_lead;
+                    self.end(grace).await;
+                }
                 Command::Items { reply } => {
                     let _ = reply.send(self.snapshot());
                 }
@@ -939,7 +956,10 @@ impl Actor {
             };
         }
         match command {
-            Command::End { grace } => self.end(grace).await,
+            Command::End { by_lead, grace } => {
+                self.next_stop_is_read |= by_lead;
+                self.end(grace).await;
+            }
             Command::StopForQuota { reason, grace } => {
                 self.end(grace).await;
                 self.ended_by = EndedBy::Agent;
@@ -979,7 +999,7 @@ impl Actor {
                 self.show_work();
                 let _ = reply.send(cancelled);
             }
-            Command::Interrupt { reply } => self.interrupt(reply).await,
+            Command::Interrupt { by_lead, reply } => self.interrupt(by_lead, reply).await,
             Command::SendNow { reply } => self.send_now(reply).await,
             Command::StopTask { task_id, reply } => self.stop_task(task_id, reply).await,
             Command::Answer {
@@ -1013,6 +1033,15 @@ impl Actor {
             Command::SetLead { lead, reply } => {
                 let _ = reply.send(self.set_lead(lead).await);
             }
+            Command::LeadAnswers {
+                request_id,
+                given,
+                reply,
+            } => {
+                let answered = self.lead_answers(&request_id, given).await;
+                self.show_work();
+                let _ = reply.send(answered);
+            }
             Command::HandToUser {
                 request_id,
                 by,
@@ -1034,7 +1063,10 @@ impl Actor {
                 running: true,
                 background: count_of(&self.background),
             };
-            self.sessions.worker_stopped(&self.id, stopped, now).await;
+            let is_read = std::mem::take(&mut self.next_stop_is_read);
+            self.sessions
+                .worker_stopped(&self.id, stopped, now, is_read)
+                .await;
         }
     }
 
@@ -1048,7 +1080,7 @@ impl Actor {
             (None, None) => StoppedAs::Ended,
         };
         self.sessions
-            .worker_stopped(&self.id, stopped, Now::default())
+            .worker_stopped(&self.id, stopped, Now::default(), self.next_stop_is_read)
             .await;
     }
 
@@ -1268,7 +1300,7 @@ impl Actor {
     /// agent is asked, the queued commands are dropped, and the answer comes once the agent
     /// replied (or did not within [`REPLY_TIMEOUT`]). The unread prompts stay until the adapter
     /// says what became of each. Never kills the CLI.
-    async fn interrupt(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
+    async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
         self.sessions.live().user_stopped(&self.id);
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
@@ -1282,6 +1314,7 @@ impl Actor {
             Ok(answer) => {
                 self.stops += 1;
                 self.stopping = true;
+                self.next_stop_is_read |= by_lead && self.turn_running;
                 self.wait(answer, Then::Interrupt(reply));
             }
             Err(e) => {
@@ -1500,7 +1533,11 @@ impl Actor {
             self.answer_question(index, Answered::Denied, REPLIED);
             return Ok(());
         }
-        match self.live.refuse(&open.request.request_id, &text).await {
+        match self
+            .live
+            .refuse(&open.request.request_id, &text, WordsFrom::User)
+            .await
+        {
             Ok(()) => {
                 open.asker = Asker::Agent { answered: true };
                 Ok(())
@@ -1536,6 +1573,7 @@ impl Actor {
                     Some(Ok(())) => Ok(()),
                     Some(Err(e)) => {
                         self.stopping = false;
+                        self.next_stop_is_read = false;
                         Err(interrupt_error(e))
                     }
                 };

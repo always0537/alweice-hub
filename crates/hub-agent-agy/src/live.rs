@@ -9,7 +9,8 @@ use hub_agent_base::agent_mcp::SERVER_NAME;
 use hub_agent_base::session::{
     AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
     OptionRole, Prompt, REPLIED, Reply, Request, RequestKind, RequestOption, RequestOutcome,
-    SessionEvent, StartSpec, Trigger, TurnEnd, command, title_as_written, valid_session_id,
+    SessionEvent, StartSpec, Trigger, TurnEnd, WordsFrom, command, title_as_written,
+    valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use serde_json::{Value, json};
@@ -1059,7 +1060,12 @@ impl LiveSession for AgyLive {
         self.respond(at, outcome, label).await
     }
 
-    async fn refuse(&mut self, request_id: &str, _words: &str) -> Result<(), DriverError> {
+    async fn refuse(
+        &mut self,
+        request_id: &str,
+        _words: &str,
+        _from: WordsFrom,
+    ) -> Result<(), DriverError> {
         let at = self.asked_at(request_id)?;
         let outcome = match &self.requests[at].reject {
             Some(id) => json!({"outcome": "selected", "optionId": id}),

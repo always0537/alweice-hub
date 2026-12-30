@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::Serialize;
 use tokio::process::Command;
 
 use super::{Answer, DriverError, ExistingSession, HubCommand, Prompt, SessionEvent};
@@ -76,6 +77,13 @@ pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
 pub type ListReply = tokio::sync::oneshot::Receiver<Result<Vec<ExistingSession>, DriverError>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordsFrom {
+    User,
+    Lead,
+}
+
 #[async_trait::async_trait]
 pub trait LiveSession: Send {
     fn agent_session_id(&self) -> &str;
@@ -120,8 +128,13 @@ pub trait LiveSession: Send {
 
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError>;
 
-    async fn refuse(&mut self, request_id: &str, words: &str) -> Result<(), DriverError> {
-        let _ = (request_id, words);
+    async fn refuse(
+        &mut self,
+        request_id: &str,
+        words: &str,
+        from: WordsFrom,
+    ) -> Result<(), DriverError> {
+        let _ = (request_id, words, from);
         Err(DriverError::Rejected(
             "this agent cannot take a reply to a request".into(),
         ))

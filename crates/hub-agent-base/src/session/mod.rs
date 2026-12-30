@@ -17,7 +17,9 @@ mod tool;
 
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
-pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables};
+pub use live::{
+    AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables, WordsFrom,
+};
 pub use mail::{
     HubEvent, HubNews, LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply,
     is_from_hub, may_hold_mail, split_mail, split_notes, title_as_written, with_notes,

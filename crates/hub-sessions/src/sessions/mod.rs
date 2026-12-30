@@ -47,6 +47,7 @@ mod teams;
 mod view;
 
 pub use actor::asks::{Ask, AskOutcome, HandedBy, WaitsFor};
+pub use actor::lead_answers::LeadAnswer;
 pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
@@ -339,6 +340,7 @@ pub enum SessionError {
     TeamTaken,
     NoSuchReport,
     NotAWorker,
+    UserOnly,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -382,6 +384,7 @@ impl SessionError {
             SessionError::BadLead => "BAD_LEAD",
             SessionError::TeamTaken => "TEAM_TAKEN",
             SessionError::NotAWorker => "NOT_A_WORKER",
+            SessionError::UserOnly => "USER_ONLY",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -408,6 +411,7 @@ impl SessionError {
             | SessionError::QuotaPaused
             | SessionError::TeamTaken
             | SessionError::NotAWorker
+            | SessionError::UserOnly
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -494,6 +498,7 @@ impl fmt::Display for SessionError {
             SessionError::TeamTaken => f.write_str("Another Hub runs this team now."),
             SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
             SessionError::NotAWorker => f.write_str("This session is not a worker."),
+            SessionError::UserOnly => f.write_str("Only the user can answer this."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

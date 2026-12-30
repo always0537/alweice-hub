@@ -61,7 +61,13 @@ struct Said {
     text: String,
 }
 
-fn count(conn: &Connection, id: &str, stopped: &StoppedAs, now: Now) -> Result<(), SessionError> {
+fn count(
+    conn: &Connection,
+    id: &str,
+    stopped: &StoppedAs,
+    now: Now,
+    is_read: bool,
+) -> Result<(), SessionError> {
     conn.execute(
         "UPDATE workers SET no = no + 1, state = ?2, reason = ?3, background = ?4, running = ?5
          WHERE session = ?1",
@@ -74,6 +80,9 @@ fn count(conn: &Connection, id: &str, stopped: &StoppedAs, now: Now) -> Result<(
         ],
     )
     .map_err(internal)?;
+    if is_read && let Some(report) = find(conn, id)? {
+        mark_read(conn, id, report.no)?;
+    }
     Ok(())
 }
 
@@ -207,8 +216,14 @@ impl Sessions {
         }) > 0
     }
 
-    pub(super) async fn worker_stopped(&self, id: &str, stopped: StoppedAs, now: Now) {
-        let write = move |conn: &Connection, id: &str| count(conn, id, &stopped, now);
+    pub(super) async fn worker_stopped(
+        &self,
+        id: &str,
+        stopped: StoppedAs,
+        now: Now,
+        is_read: bool,
+    ) {
+        let write = move |conn: &Connection, id: &str| count(conn, id, &stopped, now, is_read);
         if let Err(e) = self.write_report(id, write).await {
             self.log
                 .error(&format!("Couldn't count a stop of worker {id}: {e}"));
