@@ -17,8 +17,7 @@ pub struct Service {
     pub url: String,
     pub tool_prefix: Option<String>,
     pub sign_in_hint: Option<String>,
-    /// What the Hub is called there; without one it registers itself.
-    pub client_id: Option<String>,
+    pub app_hint: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     /// How to read the addresses the sign-in reaches.
@@ -61,7 +60,7 @@ pub(crate) fn jira() -> Service {
         url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
         tool_prefix: None,
         sign_in_hint: None,
-        client_id: None,
+        app_hint: None,
         scopes: [
             "offline_access",
             "read:me",
@@ -102,7 +101,7 @@ pub(crate) fn bitbucket() -> Service {
              Atlassian refuses the sign-in when a Jira site is chosen too."
                 .to_string(),
         ),
-        client_id: None,
+        app_hint: None,
         scopes: [
             "offline_access",
             "read:me",

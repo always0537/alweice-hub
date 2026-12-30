@@ -69,6 +69,23 @@ pub(crate) fn forget_client(
     Ok(())
 }
 
+fn app(c: &Connection, service: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row(
+        "SELECT client_id FROM service_apps WHERE service = ?1",
+        [service],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub(crate) fn save_app(c: &Connection, service: &str, client_id: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO service_apps (service, client_id) VALUES (?1, ?2)",
+        [service, client_id],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn known(c: &Connection, service: &str) -> rusqlite::Result<Known> {
     let mut settings = c.prepare("SELECT tool, setting FROM service_tools WHERE service = ?1")?;
     let settings = settings.query_map([service], |r| {
@@ -90,6 +107,7 @@ pub(crate) fn known(c: &Connection, service: &str) -> rusqlite::Result<Known> {
     })?;
     Ok(Known {
         sign_in: sign_in(c, service)?,
+        app_client_id: app(c, service)?,
         settings: settings.collect::<rusqlite::Result<_>>()?,
         allowed: allowed.collect::<rusqlite::Result<_>>()?,
         switches: switches(c, service)?,

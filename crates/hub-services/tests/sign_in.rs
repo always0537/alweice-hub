@@ -117,12 +117,8 @@ fn each_address_registers_once() {
 
 #[test]
 fn what_a_service_must_have() {
-    let fake = FakeService::start();
-    let service = Service {
-        client_id: Some("hub-7".to_string()),
-        ..fake.service()
-    };
-    let (core, cookie) = start(with(&[service]));
+    let (core, cookie, fake) = start_with_own_app();
+    set_client_id(&core, &cookie, "hub-7");
     let url = page(&core, &cookie);
     assert_eq!(query(&url, "client_id"), Some("hub-7"));
     assert!(fake.seen(Step::Register).is_empty());
@@ -297,16 +293,17 @@ fn a_forgotten_client_registers_again() {
     page(&core, &cookie);
     assert_eq!(fake.seen(Step::Register).len(), 2);
 
-    let fake = FakeService::start();
-    let service = Service {
-        client_id: Some("hub-7".to_string()),
-        ..fake.service()
-    };
-    let (core, cookie) = start(with(&[service]));
+    let (core, cookie, fake) = start_with_own_app();
+    set_client_id(&core, &cookie, "hub-7");
     let url = page(&core, &cookie);
     fake.answer_next(Step::Exchange, reply());
     let r = come_back(&core, &cookie, &fake, &url);
-    assert_error(&r, 409, "SERVICE_UNSUPPORTED", UNSUPPORTED);
+    assert_error(
+        &r,
+        424,
+        "SERVICE_FAILED",
+        "Jira does not know this Client ID.",
+    );
     assert!(fake.seen(Step::Register).is_empty());
 }
 
@@ -372,12 +369,8 @@ fn a_client_that_works_is_kept() {
     assert_eq!(press_at("localhost"), other);
     assert_eq!(fake.seen(Step::Register).len(), 2);
 
-    let fake = FakeService::start();
-    let service = Service {
-        client_id: Some("hub-7".to_string()),
-        ..fake.service()
-    };
-    let (core, cookie) = start(with(&[service]));
+    let (core, cookie, fake) = start_with_own_app();
+    set_client_id(&core, &cookie, "hub-7");
     for _ in 0..2 {
         assert_eq!(client_of(&page(&core, &cookie)), "hub-7");
     }

@@ -20,7 +20,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::ServicesState;
-use crate::errors::{SignInError, over};
+use crate::app::valid_client_id;
+use crate::errors::{SignInError, conflict, over};
 use crate::secret::Secret;
 use crate::services::{Services, Slot};
 use crate::settings::{NotSet, Setting, Switch};
@@ -30,6 +31,7 @@ const SERVICES_PATH: &str = "/api/services";
 const REFRESH_PATH: &str = "/api/services/refresh";
 const TOOLS_PATH: &str = "/api/services/{id}/tools";
 const SWITCHES_PATH: &str = "/api/services/{id}/switches";
+const APP_PATH: &str = "/api/services/{id}/app";
 const CONNECT_PATH: &str = "/api/services/{id}/connect";
 const CALLBACK_PATH: &str = "/api/services/callback";
 const SIGN_IN_PATH: &str = "/api/services/{id}/sign-in";
@@ -43,6 +45,7 @@ pub(crate) fn routes() -> Router<ServicesState> {
         .route(REFRESH_PATH, post(refresh))
         .route(TOOLS_PATH, put(set_tools))
         .route(SWITCHES_PATH, put(set_switch))
+        .route(APP_PATH, put(set_app))
         .route(CONNECT_PATH, post(connect))
         .route(CALLBACK_PATH, post(callback))
         .route(SIGN_IN_PATH, delete(sign_out))
@@ -116,6 +119,7 @@ fn now_set(services: &Services, slot: &Slot, done: Result<(), NotSet>) -> Respon
         Err(NotSet::NoTool(tool)) => {
             ApiError::bad_request(format!("{name} has no tool \"{tool}\"."))
         }
+        Err(NotSet::Connected) => conflict(format!("Disconnect {name} first.")),
         Err(NotSet::Database(e)) => services.internal(e),
     };
     refused.into_response()
@@ -197,6 +201,32 @@ fn id_field(body: &Map<String, Value>, key: &str) -> Result<String, ApiError> {
         return Err(ApiError::bad_request(message));
     }
     Ok(id.to_string())
+}
+
+async fn set_app(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (_, slot) = match asked(&state, auth, &id) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    if !slot.needs_app() {
+        return ApiError::not_found().into_response();
+    }
+    let client_id = match read_client_id(body) {
+        Ok(client_id) => client_id,
+        Err(e) => return e.into_response(),
+    };
+    let done = state.services.set_app(&slot, client_id).await;
+    now_set(&state.services, &slot, done)
+}
+
+fn read_client_id(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
+    let body = object(body)?;
+    valid_client_id(string_field(&body, "clientId")?)
 }
 
 /// `POST /api/services/{id}/connect` with `{}`: `{"url":"…"}`, the service's sign-in page.

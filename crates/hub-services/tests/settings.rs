@@ -534,6 +534,7 @@ fn the_whole_answer() {
         "name": "Jira",
         "about": "Read and change Jira issues",
         "signInHint": null,
+        "app": null,
         "state": "off",
         "problem": null,
         "account": null,
@@ -551,6 +552,7 @@ fn the_whole_answer() {
         "name": "Bitbucket",
         "about": "Read, review and merge pull requests",
         "signInHint": "On the sign-in page, choose only your Bitbucket workspace. Atlassian refuses the sign-in when a Jira site is chosen too.",
+        "app": null,
         "state": "off",
         "problem": null,
         "account": null,
@@ -767,10 +769,12 @@ fn only_a_browser_signed_in_here() {
     let (core, cookie, fake) = with_tools(&[tool("a")]);
     let before = requests(&fake);
     let set = json!({ "set": { "a": "off" } }).to_string();
+    let client_id = r#"{"clientId":"12.34"}"#;
     let requests_of = [
         ("GET", "/api/services", None),
         ("POST", "/api/services/refresh", Some("{}")),
         ("PUT", "/api/services/jira/tools", Some(set.as_str())),
+        ("PUT", "/api/services/jira/app", Some(client_id)),
     ];
     for (method, path, body) in requests_of {
         let r = core.req(method, path, &[("Origin", &origin(&core)), JSON], body);

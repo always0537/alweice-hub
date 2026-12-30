@@ -97,6 +97,10 @@ impl ServiceError {
     }
 }
 
+pub(crate) fn conflict(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "CONFLICT", message)
+}
+
 pub(crate) fn over() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -115,6 +119,8 @@ pub(crate) enum SignInError {
     Refused(String),
     /// The service no longer knows the Hub by the name it registered with.
     Forgotten,
+    NoClientId,
+    UnknownClientId,
     /// The Hub waited long enough; it goes on by itself.
     Slow,
     /// The user said no at the service.
@@ -146,6 +152,8 @@ impl SignInError {
             SignInError::Forgotten => failed(format!(
                 "{name} no longer knows this Hub. Try signing in again."
             )),
+            SignInError::NoClientId => conflict("Enter the Client ID first."),
+            SignInError::UnknownClientId => failed(format!("{name} does not know this Client ID.")),
             SignInError::Slow => failed(format!(
                 "{name} is slow to answer. Wait a minute. If you are still not signed in, try \
                  again."

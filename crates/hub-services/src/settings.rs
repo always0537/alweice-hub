@@ -48,6 +48,7 @@ pub(crate) struct Allowed {
 #[derive(Default)]
 pub(crate) struct Known {
     pub(crate) sign_in: Option<SignIn>,
+    pub(crate) app_client_id: Option<String>,
     /// By the tool's name at the service, also for tools it does not have now; the others are
     /// allowed.
     pub(crate) settings: HashMap<String, Setting>,
@@ -57,6 +58,11 @@ pub(crate) struct Known {
 }
 
 impl Known {
+    pub(crate) fn is_connected(&self) -> bool {
+        let sign_in = self.sign_in.as_ref();
+        sign_in.is_some_and(|sign_in| sign_in.access_token.is_some())
+    }
+
     pub(crate) fn setting(&self, tool: &str) -> Setting {
         self.settings.get(tool).copied().unwrap_or(Setting::Allow)
     }
@@ -115,6 +121,7 @@ impl Switch {
 pub enum NotSet {
     NoService,
     NoTool(String),
+    Connected,
     /// Why the database did not do what it was asked; only for the log.
     Database(String),
 }
