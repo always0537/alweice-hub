@@ -1,6 +1,3 @@
-//! What the plugin tests of the adapters share: an account and a Hub in folders of their own,
-//! and a fake CLI whose plugins change as it is told to.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,8 +19,6 @@ pub const HUB_ID: &str = "01JHUB0000000000000A1B2C3";
 pub const MARKET: &str = "alweice-hub-a1b2c3";
 pub const DEMO: &str = "demo@alweice-hub-a1b2c3";
 
-/// An agent account of `kind` on a temporary disk. `bin` is the whole PATH, so no real CLI is
-/// found.
 pub struct Rig {
     pub kind: &'static dyn AgentKind,
     pub dir: TempDir,
@@ -31,7 +26,6 @@ pub struct Rig {
     pub store: PathBuf,
     pub work: PathBuf,
     env: AgentEnv,
-    /// The account's folder; `None` for the default one.
     pub account: Option<PathBuf>,
 }
 
@@ -59,7 +53,6 @@ impl Rig {
         }
     }
 
-    /// A file that is part of the fake's state.
     pub fn state(&self, name: &str) -> PathBuf {
         self.dir.path().join("state").join(name)
     }
@@ -123,7 +116,6 @@ impl Rig {
         driver.set_on(self.ctx(), self.hub(), "demo", on).await
     }
 
-    /// Removes the `demo` of the marketplace `team`.
     pub async fn remove_own(&self) -> Result<(), PluginError> {
         let driver = self.kind.plugins();
         driver
@@ -131,7 +123,6 @@ impl Rig {
             .await
     }
 
-    /// Where [`Rig::back_up`] puts `demo`.
     pub fn backup(&self) -> PathBuf {
         self.dir.path().join("data/backups/demo")
     }
@@ -148,31 +139,25 @@ impl Rig {
             .await
     }
 
-    /// The Hub's `demo` as it is listed.
     pub async fn found(&self) -> Option<Found> {
         let found = self.list().await.unwrap();
         found.into_iter().find(|p| p.ours && p.name == "demo")
     }
 
-    /// The plugins called `demo` that are not this Hub's.
     pub async fn others(&self) -> Vec<Found> {
         let mut found = self.list().await.unwrap();
         found.retain(|p| !p.ours && p.name == "demo");
         found
     }
 
-    /// The marker of `demo` in the store.
     pub fn store_marker(&self) -> Marker {
         Marker::read(&self.store.join("plugins/demo")).unwrap()
     }
 
-    /// Whether the Hub's `demo` is on; `None` when it is not installed.
     pub async fn demo(&self) -> Option<bool> {
         self.found().await.map(|p| p.enabled)
     }
 
-    /// The arguments of each run since `before` runs, as one text, with `<store>` for the
-    /// store's path.
     pub fn commands(&self, cli: &Path, before: usize) -> Vec<String> {
         let store = self.store.to_str().unwrap();
         runs(cli)[before..]
@@ -186,7 +171,6 @@ pub fn runs(cli: &Path) -> Vec<Recording> {
     read_runs(cli).unwrap()
 }
 
-/// The file `name` of a kind's recorded output; `dir` is the fixtures folder of the adapter's crate.
 pub fn fixture(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name)).unwrap()
 }
@@ -196,8 +180,6 @@ pub fn assert_same_folder(a: &Path, b: &Path) {
     assert_eq!(real(a), real(b));
 }
 
-/// Asserts that `call` is still waiting just before `limit` and gives up at it. The clock must be
-/// paused.
 async fn gives_up_at<T: std::fmt::Debug>(
     limit: Duration,
     call: impl Future<Output = Result<T, PluginError>>,
@@ -214,8 +196,6 @@ async fn gives_up_at<T: std::fmt::Debug>(
     assert_eq!(call.await.unwrap_err(), too_slow(limit));
 }
 
-/// Every call of a kind whose CLI never ends gives up at its limit. `prepare` puts into the
-/// account what the calls need to get as far as the CLI.
 pub async fn check_limits(
     kind: &'static dyn AgentKind,
     lists_with_the_cli: bool,
@@ -244,11 +224,9 @@ pub async fn check_limits(
     }
 }
 
-/// A project, and the account and the Hub of a [`Rig`].
 pub struct ProjectRig {
     pub rig: Rig,
     pub root: PathBuf,
-    /// Where the folders `on/<name>` are.
     pub folders: PathBuf,
     pub tracked: BTreeSet<String>,
 }
@@ -272,7 +250,6 @@ impl ProjectRig {
         std::fs::write(path, text).unwrap();
     }
 
-    /// The file `rel` in the project; `None` when it is not there.
     pub fn text(&self, rel: &str) -> Option<String> {
         std::fs::read_to_string(self.root.join(rel)).ok()
     }
@@ -291,7 +268,6 @@ impl ProjectRig {
         driver.list_project(rig.ctx(), rig.hub(), root).await
     }
 
-    /// Removes the `demo` of the marketplace `team`.
     pub async fn remove_copy(&self) -> Result<(), PluginError> {
         let (rig, root) = (&self.rig, &self.root);
         let driver = rig.kind.plugins();
@@ -332,7 +308,6 @@ impl ProjectRig {
         self.with(|at| driver.write_project(at, &switches, before))
     }
 
-    /// Writes, which works, changes `paths`, and has nothing left to do then.
     pub fn write(&self, switches: &[(&str, bool)], before: &Written, paths: &[&str]) -> Written {
         let plan = self.plan(switches, before).unwrap();
         assert_eq!(plan.problem, None);

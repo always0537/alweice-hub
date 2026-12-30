@@ -1,180 +1,3 @@
-//! A session driver that answers from a script file, for tests. It is in no adapter, so only
-//! a test (or a test build that turns on the `fake` feature) can reach it.
-//!
-//! The script is JSON, read again on every call (and on every command of a live session), so a
-//! test can change the answers by rewriting the file. Reading sessions:
-//!
-//! ```json
-//! {
-//!   "existing": [{"agentSessionId": "8f1c...", "title": "Refactor main", "updatedAt": 1765180800}],
-//!   "listError": null,
-//!   "listHang": false,
-//!   "history": {
-//!     "8f1c...0001": {"items": [{"type": "user", "text": "hi"}], "title": "Refactor main", "titleByUser": true, "updatedAt": 1765181000},
-//!     "8f1c...0002": {"error": {"kind": "history_missing"}},
-//!     "8f1c...0003": {"hang": true}
-//!   },
-//!   "rename": {"result": "done", "error": null, "hang": false}
-//! }
-//! ```
-//!
-//! Missing keys are empty (`[]`, `null`, `false`, `{}`). An error is `{"kind", "message"}`, `kind`
-//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited`, `io`,
-//! `plugins` (the [`DriverError`] of that name; `message` is its text, where it has one). A hang
-//! never answers. A script that cannot be read or is not of this shape is
-//! `DriverError::Protocol("script: <why>")`. `rename` answers [`SessionDriver::rename`]: with
-//! `hang` it never answers, else an `error` is returned, else `result`: `done` or
-//! `not_supported` (also when missing).
-//!
-//! Live sessions (DESIGN-05 K113), under the key `live`:
-//!
-//! ```json
-//! {
-//!   "live": {
-//!     "start": {
-//!       "delayMs": 0, "hang": false, "error": null, "agentSessionId": null,
-//!       "models": [{"id": "default", "name": "Default"}], "model": "default",
-//!       "modes": [{"id": "default", "name": "Ask before edits"}], "mode": "default",
-//!       "efforts": [{"id": "high", "name": "High"}], "effort": "high",
-//!       "canSendNow": false, "events": []
-//!     },
-//!     "prompts": [
-//!       {"match": "tool", "steps": [
-//!         {"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs"}},
-//!         {"delayMs": 200},
-//!         {"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}},
-//!         {"type": "tool_call", "data": {"toolCallId": "t2", "title": "Run ls", "kind": "execute", "target": "ls", "input": "{\n  \"command\": \"ls\"\n}"}},
-//!         {"type": "tool_result", "data": {"toolCallId": "t2", "ok": true, "output": "a.rs"}},
-//!         {"type": "turn_ended", "data": {"reason": "done"}}
-//!       ]},
-//!       {"steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}
-//!     ],
-//!     "answers": [{"match": "allow", "steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}],
-//!     "commands": [
-//!       {"match": "keep", "steps": [
-//!         {"delayMs": 1500},
-//!         {"type": "compact_ended", "data": {"ok": true}},
-//!         {"type": "turn_ended", "data": {"reason": "done"}}
-//!       ]},
-//!       {"match": "refuse", "error": {"kind": "rejected", "message": "no"}},
-//!       {"steps": []}
-//!     ],
-//!     "addPrompts": [{"match": "plan B", "error": null, "read": "step", "turnDelayMs": 0, "steps": []}],
-//!     "sendNow": {"reply": "ok", "message": "", "delayMs": 0, "read": true},
-//!     "forceSendNow": {"reply": "ok", "message": "", "delayMs": 0, "read": true,
-//!       "steps": [{"type": "turn_ended", "data": {"reason": "done"}}]},
-//!     "interrupt": {"reply": "ok", "message": "", "delayMs": 0, "endTurn": true, "unread": "drop", "steps": []},
-//!     "stopTask": [{"match": "b1", "reply": "ok", "message": "", "delayMs": 0, "steps": []}],
-//!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
-//!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
-//!     "setEffort": {"reply": "ok", "message": "", "delayMs": 0},
-//!     "rename": {"reply": "ok", "message": "", "delayMs": 0},
-//!     "listExisting": {"reply": "ok", "message": "", "delayMs": 0, "existing": []},
-//!     "close": {"exit": true}
-//!   }
-//! }
-//! ```
-//!
-//! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
-//! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
-//! that `start` has no models, modes or efforts (`[]`, `null`), `prompts`, `answers`, `commands`,
-//! `addPrompts` and `stopTask` are `[]`, and `rename` and `listExisting` are `{"reply": "not_supported"}`.
-//! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
-//! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
-//! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
-//! A picture card (the Hub's own picture tool) is a `tool_call` of kind `picture` with its
-//! `picture`, and a `tool_result` with the picture it showed:
-//!
-//! ```json
-//! {"type": "tool_call", "data": {"toolCallId": "p1", "title": "Flow", "kind": "picture", "target": "Flow", "picture": {"path": "C:\\d\\flow.html", "title": "Flow"}}},
-//! {"type": "tool_result", "data": {"toolCallId": "p1", "ok": true, "output": "Shown in the conversation as picture 3b9e6c1d2a4f40b8a1c3e5f7091b2d4e.", "picture": {"id": "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e"}}}
-//! ```
-//!
-//! - `start`: an `error` is returned, `hang` never answers, `delayMs` waits first. Resuming
-//!   follows `history` as above and puts a `history` event first; a new session gets
-//!   `agentSessionId`, or a new UUID. Then a `ready` event, then `events`. `canSendNow` is what
-//!   `can_send_now` answers for the whole session.
-//! - A prompt puts `turn_started`, then the steps of the first rule of `prompts` with no
-//!   `match` or whose `match` is in the text (no rule: `turn_ended` done). A rule with an `error`
-//!   returns it and puts nothing.
-//! - An answer to a request handed out and not closed puts `request_closed` (answered, with the
-//!   labels of the options picked), then the steps of the first rule of `answers` with no
-//!   `match` or whose `match` is in the answer's JSON. A `refuse` puts `request_closed`
-//!   (answered, `Replied`) and nothing else.
-//! - A Hub command (`run_command`) takes the first rule of `commands` with no `match` or whose
-//!   `match` is in the command's text (`/compact keep x`). A rule with an `error` returns it
-//!   and puts nothing. Else it puts `turn_started`, then what the command starts with
-//!   (`compact_started` manual for `compact`), then the rule's `steps`; with no rule,
-//!   `compact_ended` ok and `turn_ended` done. An interrupt does not add `compact_ended`: to
-//!   play a CLI reporting the compaction failed, put it in `interrupt.steps`.
-//! - A prompt given with `add_prompt` takes the first rule of `addPrompts` with no `match` or
-//!   whose `match` is in the text (no rule: `read` `step`, no `steps`). A rule with an `error`
-//!   returns it and puts nothing. Else the prompt is unread until its `prompt_taken`, which
-//!   comes as `read` says:
-//!   - `step`: once the `delayMs` being waited for is over (at once when there is none), with
-//!     `midTurn` true, then the rule's `steps`, then the rest of the turn. While a request is
-//!     open or a compaction runs, only after `request_closed` or `compact_ended`;
-//!   - `turn`: the turn goes on to its `turn_ended`; `turnDelayMs` later a new `turn_started`,
-//!     `prompt_taken` with `midTurn` false, and the rule's `steps` (`turn_ended` done when
-//!     empty). The other prompts unread by then, and those added during `turnDelayMs`, are read
-//!     in the same new turn with `midTurn` true; a `turn_ended` in their `steps` is left out,
-//!     as the first prompt's `steps` end the turn;
-//!   - `never`: it stays unread.
-//!
-//!   A `step` prompt still unread at `turn_ended` starts a new turn as `turn` does, with no
-//!   delay. With no turn running, any prompt but a `never` one starts a turn at once. A step
-//!   `{"type":"prompt_dropped","data":{"promptId":"p2","reason":"no"}}` makes that prompt no
-//!   longer unread.
-//! - `send_now` follows `sendNow`, or `forceSendNow` when forced, and returns a
-//!   [`super::Reply`] at once. With nothing unread that is already `Ok`. `reject` and `hang`
-//!   answer as for `interrupt` and change nothing else. An `ok` cancels the open requests (one just answered is closed as answered), waits
-//!   `delayMs`, hands out `prompt_taken` (`midTurn` true) for every unread prompt when `read`
-//!   (also the `turn` and `never` ones; the `steps` of their rules are not played), then answers.
-//!   After that come the steps the turn had left, without the `delayMs` being waited for when
-//!   `read`; a forced one with `read` drops them and puts its own `steps`. With `read` false the
-//!   prompts stay unread, and closing the requests does not make the agent read them. Between
-//!   turns, a `send_now` with `read` starts the new turn at once, its first prompt with
-//!   `midTurn` false.
-//! - `interrupt`, `setModel`, `setMode`, `setEffort` and `rename` return a [`super::Reply`] at once; `reply`
-//!   says what it gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the
-//!   steps before it. An interrupt that is `ok` drops the steps not handed out yet, cancels the
-//!   open requests, hands out `prompt_dropped` (`reason` null) for each unread prompt, puts its
-//!   `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
-//!   running. With `"unread": "defer"` it hands out `prompt_deferred` instead, and the next turn
-//!   that a prompt starts has a `prompt_taken` (`midTurn` false) for each of those after its
-//!   `turn_started`. A prompt added before that `turn_ended` is read in a new turn. A switch that is `ok` hands out `model_changed`/`mode_changed`/`effort_changed`
-//!   (with the efforts last handed out); a `rename` that is
-//!   `ok` hands out nothing. Unlike the others, `rename` defaults to `not_supported`: no
-//!   [`super::Reply`] (`Ok(None)`).
-//! - `listExisting` answers a live session's `list_existing` as `rename` is answered (also
-//!   `not_supported` by default), an `ok` with its own `existing`. That list is apart from the
-//!   top-level one, so a test can tell where a list came from.
-//! - `stop_task` takes the first rule of `stopTask` with no `match` or whose `match` is in the
-//!   task id (no rule: `{"reply": "ok", "steps": []}`), and returns a [`super::Reply`] at once:
-//!   `ok` gets `Ok` (after `delayMs`), then the rule's `steps` follow (for example a
-//!   `background` without that task); `reject` gets `Rejected(message)`; `hang` never answers.
-//!   It drops no step not handed out yet and leaves the turn alone: its answer comes after
-//!   those steps.
-//! - `close` ends the session with `exited` (`reason` null), unless `exit` is `false`; `kill`
-//!   ends it with `exited` (`terminated`).
-//!
-//! A top-level `"log": "<path>"` appends each call, once the script is read, as one line of
-//! JSON to that file: `{"call":"prompt","agentSessionId":"8f1c...","text":"hi"}` (the
-//! [`ScriptCall`], its fields in camelCase). A rename is
-//! `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`, and in a live session
-//! `{"call":"live_rename",…}` with the same fields; a listing asked of a live session is
-//! `{"call":"live_list_existing","agentSessionId":"8f1c..."}`. `add_prompt` is
-//! `{"call":"add_prompt","agentSessionId":"8f1c...","promptId":"p2","text":"hi"}`, `send_now` is
-//! `{"call":"send_now","agentSessionId":"8f1c...","force":false}`. `kill` reads no script: it uses
-//! the path the session read last. It lets a test in another process (the core run by the browser tests)
-//! see which calls were made. A prompt with pictures has `"pictures":[{"mediaType","base64Len"}]` too.
-//! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
-//! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow", "allowAll"}` (no guide text; the key
-//! on purpose, so a test can see the key the core gave); without one the line has no `agentMcp`.
-//! One given a project's plugin switches ([`super::PluginSwitches`]) logs them under `plugins`:
-//! `{"market", "hub", "folders", "switches": {"jira": false}}`; without any the line has no
-//! `plugins`.
-
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -195,8 +18,6 @@ mod tests;
 
 use live::{ScriptLive, Step};
 
-/// A call made to a [`ScriptDriver`] or a live session it started, with what it was given.
-/// JSON (a line of the log): `{"call":"start","cwd":"D:\\w","resume":null,"dir":null}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "call",
@@ -239,7 +60,6 @@ pub enum ScriptCall {
         agent_session_id: String,
         force: bool,
     },
-    /// A Hub command: `{"call":"command","agentSessionId":"8f1c...","name":"compact","args":null}`.
     Command {
         agent_session_id: String,
         name: String,
@@ -248,8 +68,6 @@ pub enum ScriptCall {
     Interrupt {
         agent_session_id: String,
     },
-    /// A stop of one piece of background work:
-    /// `{"call":"stop_task","agentSessionId":"8f1c...","taskId":"b1pk0n6hl"}`.
     StopTask {
         agent_session_id: String,
         task_id: String,
@@ -259,7 +77,6 @@ pub enum ScriptCall {
         request_id: String,
         answer: Answer,
     },
-    /// `{"call":"refuse","agentSessionId":"8f1c...","requestId":"q1","words":"Why?"}`.
     Refuse {
         agent_session_id: String,
         request_id: String,
@@ -277,18 +94,14 @@ pub enum ScriptCall {
         agent_session_id: String,
         effort: String,
     },
-    /// A rename of a session not running:
-    /// `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`.
     Rename {
         agent_session_id: String,
         title: String,
     },
-    /// A rename of a live session: `{"call":"live_rename","agentSessionId":"8f1c...","title":"My name"}`.
     LiveRename {
         agent_session_id: String,
         title: String,
     },
-    /// A listing asked of a live session: `{"call":"live_list_existing","agentSessionId":"8f1c..."}`.
     LiveListExisting {
         agent_session_id: String,
     },
@@ -300,7 +113,6 @@ pub enum ScriptCall {
     },
 }
 
-/// A picture of a prompt, as logged: `{"mediaType":"image/png","base64Len":128}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptPicture {
@@ -321,9 +133,6 @@ impl ScriptPicture {
     }
 }
 
-/// The Hub's MCP endpoint a `start` was given ([`super::AgentMcpSpec`]), as logged: without the
-/// guide text (the guide file holds it). The key is logged on purpose: this driver is for tests
-/// only, and a test needs to see the key the core gave.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptMcp {
@@ -348,7 +157,6 @@ impl From<&AgentMcpSpec> for ScriptMcp {
     }
 }
 
-/// The plugin switches a `start` was given ([`PluginSwitches`]), as logged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptPlugins {
@@ -369,14 +177,12 @@ impl From<&PluginSwitches> for ScriptPlugins {
     }
 }
 
-/// Where calls are recorded; shared by a [`ScriptDriver`] and the live sessions it starts.
 #[derive(Debug, Clone, Default)]
 struct Recorder {
     calls: Arc<Mutex<Vec<ScriptCall>>>,
 }
 
 impl Recorder {
-    /// Records `call` in memory, so it is seen even when the script cannot be read.
     fn record(&self, call: ScriptCall) {
         self.calls
             .lock()
@@ -384,7 +190,6 @@ impl Recorder {
             .push(call);
     }
 
-    /// Records `call`, reads the script at `path`, and appends `call` to the script's log.
     fn read(&self, path: &Path, call: ScriptCall) -> Result<Script, DriverError> {
         self.record(call.clone());
         let script = read_script(path)?;
@@ -400,8 +205,6 @@ impl Recorder {
     }
 }
 
-/// Answers from the script file at its path, and records every call, those of the live
-/// sessions it started included. See the module documentation.
 #[derive(Debug)]
 pub struct ScriptDriver {
     script: PathBuf,
@@ -416,7 +219,6 @@ impl ScriptDriver {
         }
     }
 
-    /// The calls made so far, in order.
     pub fn calls(&self) -> Vec<ScriptCall> {
         self.recorder.calls()
     }
@@ -426,9 +228,6 @@ impl ScriptDriver {
     }
 }
 
-/// Appends `call` as one line of JSON to `log`, when there is one. A write that fails is
-/// skipped on purpose (DESIGN-05 K124): the log only lets tests watch the calls, the calls are
-/// still in memory, and the answer to the call must not change because of it.
 fn append_to_log(log: Option<&Path>, call: &ScriptCall) {
     let Some(log) = log else { return };
     let Ok(mut line) = serde_json::to_string(call) else {
@@ -465,7 +264,6 @@ struct Script {
     log: Option<PathBuf>,
 }
 
-/// The `live` part of a script.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LiveScript {
@@ -503,7 +301,6 @@ struct StartScript {
     events: Vec<ScriptStep>,
 }
 
-/// Steps to put when what was received contains `match` (always, without one).
 #[derive(Debug, Deserialize)]
 struct Rule {
     #[serde(default, rename = "match")]
@@ -518,7 +315,6 @@ impl Rule {
     }
 }
 
-/// The first rule of `rules` that matches `text`.
 fn first_match(rules: Vec<Rule>, text: &str) -> Option<Vec<ScriptStep>> {
     rules
         .into_iter()
@@ -526,8 +322,6 @@ fn first_match(rules: Vec<Rule>, text: &str) -> Option<Vec<ScriptStep>> {
         .map(|rule| rule.steps)
 }
 
-/// What a prompt or a Hub command gets when its text contains `match` (always, without one):
-/// `error` refuses it, else `steps` follow the events it starts with.
 #[derive(Debug, Deserialize)]
 struct RefusingRule {
     #[serde(default, rename = "match")]
@@ -538,27 +332,21 @@ struct RefusingRule {
     error: Option<ScriptError>,
 }
 
-/// The first rule of `rules` that matches `text`.
 fn first_refusing_match(rules: Vec<RefusingRule>, text: &str) -> Option<RefusingRule> {
     rules
         .into_iter()
         .find(|rule| rule.pattern.as_deref().is_none_or(|p| text.contains(p)))
 }
 
-/// When the agent reads a prompt added while a turn runs.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReadAt {
-    /// After the step it is in.
     #[default]
     Step,
-    /// In a new turn after this one.
     Turn,
     Never,
 }
 
-/// What a prompt added while a turn runs gets when its text contains `match` (always, without
-/// one): `error` refuses it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct AddPromptRule {
@@ -570,7 +358,6 @@ struct AddPromptRule {
     steps: Vec<ScriptStep>,
 }
 
-/// The first rule of `rules` that matches `text`; with none, read after the step.
 fn add_prompt_rule(rules: Vec<AddPromptRule>, text: &str) -> AddPromptRule {
     rules
         .into_iter()
@@ -578,7 +365,6 @@ fn add_prompt_rule(rules: Vec<AddPromptRule>, text: &str) -> AddPromptRule {
         .unwrap_or_default()
 }
 
-/// What `send_now` gets. Only a forced one uses `steps`; `None` is a `turn_ended` done.
 #[derive(Debug, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct SendNowScript {
@@ -601,7 +387,6 @@ impl Default for SendNowScript {
     }
 }
 
-/// One step of a script: wait, or hand out an event.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum ScriptStep {
@@ -621,7 +406,6 @@ impl From<ScriptStep> for Step {
     }
 }
 
-/// What a command that returns a [`super::Reply`] gets.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReplyKind {
@@ -639,7 +423,6 @@ struct SwitchScript {
     delay_ms: u64,
 }
 
-/// What [`SessionDriver::rename`] gets: with `hang` no answer, else `error`, else `result`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct RenameScript {
@@ -656,8 +439,6 @@ enum RenameResult {
     NotSupported,
 }
 
-/// What a live session's `rename` gets. Not a [`SwitchScript`]: when missing it is
-/// `not_supported`, not `ok`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LiveRenameScript {
@@ -675,7 +456,6 @@ struct LiveListScript {
     existing: Vec<ExistingSession>,
 }
 
-/// As [`ReplyKind`], for what an agent may have no way to do.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum OptionalReply {
@@ -697,7 +477,6 @@ struct InterruptScript {
     steps: Vec<ScriptStep>,
 }
 
-/// What an interrupt does with the unread prompts.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum OnInterrupt {
@@ -719,8 +498,6 @@ impl Default for InterruptScript {
     }
 }
 
-/// What a stop of one piece of background work gets when its task id contains `match` (always,
-/// without one): `reply` (after `delayMs`), then `steps` when it is `ok`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct StopTaskRule {
@@ -732,7 +509,6 @@ struct StopTaskRule {
     steps: Vec<ScriptStep>,
 }
 
-/// The first rule of `rules` that matches `task_id`; with none, `ok` and no steps.
 fn stop_task_rule(rules: Vec<StopTaskRule>, task_id: &str) -> StopTaskRule {
     rules
         .into_iter()
@@ -752,7 +528,6 @@ impl Default for CloseScript {
     }
 }
 
-/// A new session id: the 128 bits of a ULID, written as a lowercase UUID.
 fn new_session_id() -> String {
     let hex = format!("{:032x}", ulid::Ulid::new().0);
     format!(
@@ -789,7 +564,6 @@ impl ScriptError {
     }
 }
 
-/// One entry of `history`.
 enum HistoryEntry {
     Hang,
     Error(ScriptError),

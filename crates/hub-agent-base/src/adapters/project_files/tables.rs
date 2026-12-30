@@ -1,7 +1,3 @@
-//! Changing a single setting in the text of a TOML file: a plugin in the `[plugins."<id>"]` tables,
-//! or a string in a table of strings. The parser only says where things are: the text is changed in
-//! place, so what belongs to the user, comments and line ends too, stays as it is written.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
 use std::ops::Range;
@@ -28,7 +24,6 @@ fn plugins<'a>(file: &'a Parsed<'_>) -> Option<&'a dyn TableLike> {
     file.get(PLUGINS)?.as_table_like()
 }
 
-/// Leaves, of the plugins whose id ends in `ending`, those in `wanted`, on or off as it says.
 pub fn set_tables(
     text: Option<&str>,
     ending: &str,
@@ -95,7 +90,7 @@ fn add(text: &str, id: &str, on: bool) -> Result<String, ProjectProblem> {
     let file = parse(text)?;
     let key = serde_json::Value::from(id);
     if let Some(all) = file.get(PLUGINS).and_then(Item::as_inline_table) {
-        // Nothing can be added to one of these from outside.
+        // TOML lets nothing be added to one of these from outside.
         let place = all.span().ok_or(ProjectProblem::Unreadable)?;
         let new = format!("{key} = {{ {ENABLED} = {on} }}");
         return Ok(match last_end(all) {
@@ -107,7 +102,6 @@ fn add(text: &str, id: &str, on: bool) -> Result<String, ProjectProblem> {
     Ok(add_table(text, &header, &format!("{ENABLED} = {on}")))
 }
 
-/// Adds the table `header` with one `line` in it at the end of the file.
 fn add_table(text: &str, header: &str, line: &str) -> String {
     let eol = eol_of(text);
     let mut now = text.to_string();
@@ -125,20 +119,18 @@ fn add_table(text: &str, header: &str, line: &str) -> String {
     now
 }
 
-/// Where the last value in the table ends.
 fn last_end(table: &InlineTable) -> Option<usize> {
     table.iter().filter_map(|(_, value)| end_of(value)).max()
 }
 
 fn end_of(value: &Value) -> Option<usize> {
-    // The place of a table made by a dotted key is only the key.
+    // toml_edit gives a table made by a dotted key only the place of the key.
     match value.as_inline_table().filter(|table| table.is_dotted()) {
         Some(table) => last_end(table),
         None => value.span().map(|place| place.end),
     }
 }
 
-/// Takes the plugin out, and what holds it when nothing else is in that.
 fn remove(text: &str, id: &str) -> Result<String, ProjectProblem> {
     let file = parse(text)?;
     if let Some(all) = file.get(PLUGINS).and_then(Item::as_inline_table) {
@@ -165,7 +157,6 @@ fn remove(text: &str, id: &str) -> Result<String, ProjectProblem> {
     Ok(cut_all(text, places))
 }
 
-/// A header, or a key with its value.
 struct Place {
     range: Range<usize>,
     is_header: bool,
@@ -175,7 +166,6 @@ fn has_header(table: &Table) -> bool {
     !table.is_implicit() && !table.is_dotted()
 }
 
-/// Adds where the header of `table` is, and everything in it.
 fn find_table(table: &Table, places: &mut Vec<Place>) -> Result<(), ProjectProblem> {
     if has_header(table) {
         places.push(Place {
@@ -189,7 +179,6 @@ fn find_table(table: &Table, places: &mut Vec<Place>) -> Result<(), ProjectProbl
     Ok(())
 }
 
-/// Adds where everything is that says something about `key` of `table`.
 fn find_values(table: &Table, key: &str, places: &mut Vec<Place>) -> Result<(), ProjectProblem> {
     let (key, item) = table.get_key_value(key).ok_or(ProjectProblem::Unreadable)?;
     match item {
@@ -210,22 +199,18 @@ fn find_values(table: &Table, key: &str, places: &mut Vec<Place>) -> Result<(), 
 fn cut_all(text: &str, mut places: Vec<Place>) -> String {
     places.sort_by_key(|place| place.range.start);
     let mut now = text.to_string();
-    // From the end, so that the places before stay right.
     for Place { range, is_header } in places.into_iter().rev() {
         now = cut_lines(&now, range, is_header);
     }
     now
 }
 
-/// Takes out what is at `range`, which nothing but a comment shares its lines with. The comment
-/// stays, and with a header goes the empty line that [`add`] put before it.
 fn cut_lines(text: &str, range: Range<usize>, is_header: bool) -> String {
     let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
     let end = text[range.end..].find('\n');
     let end = end.map_or(text.len(), |at| range.end + at + 1);
     let comment = text[range.end..end].trim_start();
     if !comment.is_empty() {
-        // The rest of a dotted key is before `range`.
         let line = &text[start..range.start];
         let indent = line.len() - line.trim_start().len();
         return splice(text, start + indent..end - comment.len(), "");
@@ -253,7 +238,6 @@ fn cut_lines(text: &str, range: Range<usize>, is_header: bool) -> String {
     now
 }
 
-/// `text` without the line end it ends with.
 fn without_eol(text: &str) -> &str {
     let text_only = text.strip_suffix('\n');
     text_only.map_or(text, |text| text.strip_suffix('\r').unwrap_or(text))
@@ -271,14 +255,11 @@ fn cut_member(text: &str, all: &InlineTable, id: &str) -> Result<String, Project
     let at = places.iter().position(|(name, _)| *name == id);
     let at = at.ok_or(ProjectProblem::Unreadable)?;
     let place = places[at].1.clone();
-    // Up to the next one, or from the one before. What cannot be cut like that, as with a comment
-    // or a dotted key in between, is found out when the result is read.
     let gone = match (at.checked_sub(1).map(|at| &places[at]), places.get(at + 1)) {
         (_, Some((_, next))) => place.start..next.start,
         (Some((_, before)), None) => before.end..place.end,
         (None, None) => place,
     };
-    // The parts of a dotted key can be on both sides of another one, which leaves no such range.
     let between = text.get(gone.clone());
     if between.is_none_or(|between| between.contains('#')) {
         return Err(ProjectProblem::Unreadable);
@@ -286,9 +267,6 @@ fn cut_member(text: &str, all: &InlineTable, id: &str) -> Result<String, Project
     Ok(splice(text, gone, ""))
 }
 
-/// Sets the strings `set` in the table `path`, the second in the first, and takes `unset` out of
-/// it, however it is written. What goes wrong is said with `file`, the name of the file, and with
-/// nothing that is in it. Never [`Edited::Gone`].
 pub fn set_table_strings(
     text: Option<&str>,
     file: &str,
@@ -324,7 +302,6 @@ pub fn set_table_strings(
         for (key, value) in set.iter().filter(|(key, value)| !is_set(there, key, value)) {
             now = set_string(&now, path, key, value)?;
         }
-        // After that, so that the table does not go only to come back somewhere else.
         for key in unset {
             now = take_string(&now, path, key, false)?;
         }
@@ -382,7 +359,6 @@ fn set_string(
             let place = there.span().ok_or(ProjectProblem::Unreadable)?;
             Ok(splice(text, place, &quoted(value)))
         }
-        // It has lines or keys of its own.
         None => add_string(&take_string(text, path, key, true)?, path, key, value),
     }
 }
@@ -410,7 +386,6 @@ fn add_string(
         let inside = place.start + 1..place.end - 1;
         return Ok(match text[inside.clone()].trim().is_empty() {
             true => splice(text, inside, &format!(" {new} ")),
-            // A comment, which ends with its line.
             false => splice(text, inside.end..inside.end, &format!("{new} ")),
         });
     }
@@ -421,8 +396,6 @@ fn add_string(
     else {
         return Ok(add_table(text, &format!("{outer}.{table}"), &new));
     };
-    // After its last value, with what is before the key there: the indentation, and the rest of a
-    // dotted key.
     let keys = strings
         .iter()
         .filter(|(_, item)| end_of_lines(item).is_some());
@@ -445,7 +418,6 @@ fn add_string(
     })
 }
 
-/// Where the last value ends that is written without a header below that of `table`.
 fn end_of_table(table: &Table) -> Option<usize> {
     table
         .iter()
@@ -461,7 +433,6 @@ fn end_of_lines(item: &Item) -> Option<usize> {
     }
 }
 
-/// Takes the string out, and the table of strings when nothing is left in it, unless it `stays`.
 fn take_string(
     text: &str,
     path: [&str; 2],
@@ -505,8 +476,6 @@ fn take_string(
     Ok(cut_all(text, places))
 }
 
-/// Takes out the table of strings, which is an inline one or in one, and that one too when nothing
-/// else is in it.
 fn take_inline(text: &str, file: &Parsed<'_>, path: [&str; 2]) -> Result<String, ProjectProblem> {
     let all = file.get(path[0]).ok_or(ProjectProblem::Unreadable)?;
     let mut going = Vec::new();
@@ -530,7 +499,6 @@ fn take_inline(text: &str, file: &Parsed<'_>, path: [&str; 2]) -> Result<String,
     Ok(cut_all(text, places))
 }
 
-/// Comments are the user's: a table with one between its members is not taken out as a whole.
 fn check_no_comment(text: &str, tables: &[&InlineTable]) -> Result<(), ProjectProblem> {
     for table in tables.iter().filter(|table| !table.is_dotted()) {
         let place = table.span().ok_or(ProjectProblem::Unreadable)?;
@@ -548,15 +516,12 @@ fn check_no_comment(text: &str, tables: &[&InlineTable]) -> Result<(), ProjectPr
     Ok(())
 }
 
-/// The inline table that the strings are in, or are to be in.
 struct Inline<'a> {
     table: &'a InlineTable,
-    /// The keys that lead to the strings in it: none when all in it are strings.
     lead: &'a [&'a str],
 }
 
 impl<'a> Inline<'a> {
-    /// `None` when the strings have lines of their own, or are to have.
     fn find(file: &'a Parsed<'_>, path: &'a [&'a str; 2]) -> Option<Inline<'a>> {
         let all = file.get(path[0])?;
         let strings = all.as_table_like().and_then(|all| all.get(path[1]));
@@ -571,14 +536,11 @@ impl<'a> Inline<'a> {
     }
 }
 
-/// One `key = value` of an inline table.
 struct InlineMember<'a> {
-    /// The parts of the key.
     path: Vec<&'a str>,
     range: Range<usize>,
 }
 
-/// What is written in the table, in that order. Each value under dotted keys is one of its own.
 fn members<'a>(
     text: &str,
     table: &'a InlineTable,
@@ -589,8 +551,7 @@ fn members<'a>(
     let mut at = table.span().ok_or(ProjectProblem::Unreadable)?.start + 1;
     for (n, member) in all.iter_mut().enumerate() {
         if member.path.len() > 1 {
-            // Its place starts with the last part of the key. The first part comes after a comma,
-            // and after a comment, which can have commas too but ends with its line.
+            // toml_edit's place of a member starts with the last part of its key.
             let mut gap = &text[at..member.range.start];
             if n > 0 {
                 gap = gap.split_once(',').ok_or(ProjectProblem::Unreadable)?.1;
@@ -626,8 +587,6 @@ fn find_members<'a>(
     Ok(())
 }
 
-/// Cuts the members whose keys start with `lead`. A comment beside one is not cut, nor kept where
-/// it no longer says what it is about.
 fn cut_members(
     text: &str,
     members: &[InlineMember<'_>],
@@ -644,7 +603,6 @@ fn cut_members(
             .rposition(|m| !m.path.starts_with(lead));
         let first = stays.map_or(0, |at| at + 1);
         let run = &members[first..=last];
-        // Up to the next one, or from the one before.
         let (from, to) = match (stays, members.get(last + 1)) {
             (_, Some(next)) => (run[0].range.start, next.range.start),
             (Some(before), None) => (members[before].range.end, run[run.len() - 1].range.end),
@@ -672,8 +630,7 @@ fn key_text(key: &str) -> String {
     }
 }
 
-/// `text` as a string on one line. JSON's way to write one leaves U+007F as it is, which TOML does
-/// not take.
+/// JSON's way to write a string leaves U+007F as it is, which TOML does not take.
 fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {

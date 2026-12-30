@@ -1,5 +1,3 @@
-//! Turning session events into the items of a conversation (DESIGN-04 K3, DESIGN-05 K103).
-
 use std::collections::HashMap;
 
 use super::{
@@ -7,38 +5,9 @@ use super::{
     split_notes, split_pictures,
 };
 
-/// The items of a conversation, built one event at a time:
-/// - `text` is added to the last item when that is the assistant's with the same message id,
-///   else starts a new assistant item (so one message split by another item is two items);
-/// - `thinking` is added to the last item when that is a thinking item, with `"\n\n"` between
-///   when its message id differs from the item's current one (the item then takes the new id);
-///   else it starts a new thinking item. Thinking in a row is so always one item, and text and
-///   thinking are never joined to each other;
-/// - `tool_call` adds a tool item with no result yet, with the call's details;
-/// - `tool_result` goes into the latest tool item with its id (none: nothing changes): `ok` and
-///   `output` are written as they are, `diff`, `title`, `kind`, `target` and `todos` replace the
-///   item's when they are not `null` (a to-do change only the result knows, such as an id,
-///   wins over the call's), the item is `truncated` when either was, and a result's `picture`
-///   gives the item's picture its `id` (only when the item has a picture, from its call: a result
-///   never makes one);
-/// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
-///   label (`None` when cancelled) and who gave it. A `request_closed` for a request never seen
-///   adds nothing;
-/// - `compact_started` adds a compaction item with its trigger, `pending`;
-/// - `compact_ended` marks the last `pending` compaction item: succeeded (no state) when `ok`,
-///   else `failed`. With none `pending`, nothing changes;
-/// - `turn_ended` first marks every compaction item still `pending` as `failed` (in case the
-///   adapter missed its `compact_ended`), then adds a notice when the turn was interrupted
-///   (`Interrupted.`) or failed (`This turn failed: <message>`), nothing when it was done;
-/// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
-///   `effort_changed`, `usage`, `quota`, `background`, `reply_arrived`, `title`, `prompt_taken`,
-///   `prompt_dropped`, `prompt_deferred`, `exited`) add nothing;
-/// - [`Folder::push_user`], [`Folder::push_mid_turn_user`] and [`Folder::push_prompt`] add a user
-///   item.
 #[derive(Debug, Clone, Default)]
 pub struct Folder {
     items: Vec<Item>,
-    /// The kind and title of each request not closed yet, by request id.
     open_requests: HashMap<String, (RequestKind, String)>,
 }
 
@@ -235,16 +204,10 @@ impl Folder {
         }
     }
 
-    /// Adds one user item for each call, never joined to the one before: joining the pieces of
-    /// one message is the caller's job. `text` is as the agent got it: the lines of its pictures
-    /// become the item's `pictures` ([`split_pictures`]), a mail ([`split_mail`]) its `mail`, and
-    /// the mails before it ([`split_notes`]) its `notes`; a mail has no pictures, whatever its last
-    /// lines look like. `sent` is `false` for a prompt that never reached the agent.
     pub fn push_user(&mut self, text: &str, sent: bool) {
         self.push_text(text, sent, false);
     }
 
-    /// As [`push_user`](Self::push_user), for a prompt the agent read while a turn ran.
     pub fn push_mid_turn_user(&mut self, text: &str) {
         self.push_text(text, true, true);
     }
@@ -260,8 +223,6 @@ impl Folder {
         }
     }
 
-    /// As [`push_user`](Self::push_user), for a prompt whose text as `typed` and pictures (their
-    /// ids), or the mail it is, and the mails before it are known.
     pub fn push_prompt(
         &mut self,
         typed: &str,
@@ -286,7 +247,6 @@ impl Folder {
     }
 }
 
-/// `events` folded at once: the same as pushing them one by one into a new [`Folder`].
 pub fn fold(events: &[SessionEvent]) -> Vec<Item> {
     let mut folder = Folder::new();
     for event in events {

@@ -1,6 +1,3 @@
-//! Changing a single setting in the text of a JSON file. Everything else stays as it is written:
-//! parsing the file and writing it again would sort its keys and lay it out anew.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -9,7 +6,6 @@ use serde_json::Value;
 use super::{Edited, changed_unsafely, eol_of, splice};
 use crate::plugins::ProjectProblem;
 
-/// Where a value is in the text.
 struct Node {
     range: Range<usize>,
     items: Items,
@@ -28,7 +24,6 @@ struct Member {
 }
 
 impl Node {
-    /// Where each member or element is.
     fn ranges(&self) -> Vec<Range<usize>> {
         match &self.items {
             Items::Object(members) => {
@@ -52,7 +47,6 @@ impl Node {
     }
 }
 
-/// Finds the places in a text that is known to be JSON. `None` when a key is there twice.
 struct Scanner<'a> {
     text: &'a str,
     at: usize,
@@ -65,7 +59,6 @@ impl Scanner<'_> {
         self.text.as_bytes().get(self.at).copied()
     }
 
-    /// Moves past `byte` when it is next.
     fn eat(&mut self, byte: u8) -> bool {
         let is_next = self.peek() == Some(byte);
         self.at += usize::from(is_next);
@@ -142,13 +135,11 @@ impl Scanner<'_> {
     }
 }
 
-/// Why a text cannot be changed.
 enum Unfit {
     NotAnObject,
     SameKeyTwice,
 }
 
-/// The value and the places of what `text` holds, which has to be an object.
 fn read(text: &str) -> Result<(Value, Node), Unfit> {
     let value: Value = serde_json::from_str(text).map_err(|_| Unfit::NotAnObject)?;
     if !value.is_object() {
@@ -158,13 +149,10 @@ fn read(text: &str) -> Result<(Value, Node), Unfit> {
     Ok((value, node.ok_or(Unfit::SameKeyTwice)?))
 }
 
-/// [`read`] for what does not say why.
 fn parse(text: &str) -> Result<(Value, Node), ProjectProblem> {
     read(text).map_err(|_| ProjectProblem::Unreadable)
 }
 
-/// Leaves in the object `field` of the file's object, of the members whose key ends in `ending`,
-/// those in `wanted`.
 pub fn set_members(
     text: Option<&str>,
     field: &str,
@@ -206,9 +194,6 @@ pub fn set_members(
     finish(text, now, field, has_removed, without)
 }
 
-/// Sets the strings `set` in the object `field` of the file's object, and takes the members `unset`
-/// out of it. What goes wrong is said with `file`, the name of the file, and with nothing that is
-/// in it. Never [`Edited::Gone`].
 pub fn set_strings(
     text: Option<&str>,
     file: &str,
@@ -245,11 +230,9 @@ pub fn set_strings(
     };
     let edit = || {
         let mut now = text.to_string();
-        // The text of one that is right already may still differ: it can be escaped otherwise.
         for (key, value) in set.iter().filter(|(key, value)| !is_set(there, key, value)) {
             now = set_member(&now, field, key, &Value::from(value.as_str()).to_string())?;
         }
-        // After that, so that the object does not go only to come back somewhere else.
         for key in unset {
             now = remove_member(&now, field, key)?;
         }
@@ -282,8 +265,6 @@ pub fn set_strings(
     Ok(Edited::To(now))
 }
 
-/// Adds the strings `add` to the array `field` of the file's object, and takes each of `take` out
-/// of it once.
 pub fn change_names(
     text: Option<&str>,
     field: &str,
@@ -323,7 +304,6 @@ pub fn change_names(
     finish(text, now, field, !take.is_empty(), without)
 }
 
-/// The strings in the array `field` of the file's object; none when it is not there.
 pub fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, ProjectProblem> {
     let Some(text) = text else {
         return Ok(Vec::new());
@@ -337,8 +317,6 @@ pub fn names(text: Option<&str>, field: &str) -> Result<Vec<String>, ProjectProb
     }
 }
 
-/// What the member `key` of the object `field` of the file's object says; `None` when that is not
-/// there, or is neither true nor false.
 pub fn member_flag(text: &str, field: &str, key: &str) -> Result<Option<bool>, ProjectProblem> {
     let (file, _) = parse(text)?;
     let member = file.get(field).and_then(|field| field.get(key));
@@ -352,7 +330,6 @@ fn new_file(field: &str, value: Value, is_empty: bool) -> Edited {
     }
 }
 
-/// What came of changing `before` into `now`. `without` takes out of a file what may differ.
 fn finish(
     before: &str,
     now: String,
@@ -363,7 +340,6 @@ fn finish(
     if now == before {
         return Ok(Edited::Same);
     }
-    // One that is empty goes, or comes with its first setting.
     let rest = |text: &str| {
         let (file, _) = parse(text)?;
         let mut file = without(file);
@@ -398,13 +374,11 @@ fn set_member(text: &str, field: &str, key: &str, value: &str) -> Result<String,
     add_item(text, field, &item)
 }
 
-/// Adds `item` at the end of the object or array `field`, which is made when it is not there.
 fn add_item(text: &str, field: &str, item: &str) -> Result<String, ProjectProblem> {
     let (_, file) = parse(text)?;
     if let Some(field) = file.member(field) {
         return Ok(add_to(text, &file, &field.value, |_| item.to_string()));
     }
-    // A member has a key and a colon, an element is a string alone.
     let (open, close) = match serde_json::from_str::<String>(item) {
         Ok(_) => ('[', ']'),
         Err(_) => ('{', '}'),
@@ -419,8 +393,6 @@ fn add_item(text: &str, field: &str, item: &str) -> Result<String, ProjectProble
     }))
 }
 
-/// Adds an item at the end of `to`, laid out as the others there. `item` is told the line end and
-/// the indentation it gets; `None` when it is on a line with something else.
 fn add_to(
     text: &str,
     file: &Node,
@@ -430,7 +402,6 @@ fn add_to(
     let ranges = to.ranges();
     let eol = eol_of(text);
     if let Some(last) = ranges.last() {
-        // What is between the last one and the comma or bracket before it.
         let before = &text[to.range.start..last.start];
         let gap = &before[before.trim_end().len()..];
         let indent = gap.rsplit_once('\n').map(|(_, indent)| (eol, indent));
@@ -455,7 +426,6 @@ fn add_to(
     splice(text, inside, &format!("{eol}{indent}{new}{eol}{base}"))
 }
 
-/// What one level of the file is indented by.
 fn unit_of<'a>(text: &'a str, file: &Node) -> &'a str {
     let first = file.ranges().first().map(|first| first.start);
     let gap = first.map(|start| &text[file.range.start + 1..start]);
@@ -463,8 +433,6 @@ fn unit_of<'a>(text: &'a str, file: &Node) -> &'a str {
     indent.map_or("  ", |(_, indent)| indent)
 }
 
-/// Takes out the item of `field` that `find` tells the place of, and `field` too when nothing is
-/// left in it.
 fn remove(
     text: &str,
     field: &str,
@@ -485,7 +453,6 @@ fn remove(
     })
 }
 
-/// [`remove`] for the member `key` of the object `field`.
 fn remove_member(text: &str, field: &str, key: &str) -> Result<String, ProjectProblem> {
     remove(text, field, |node| {
         let mut members = node.members().iter();
@@ -493,7 +460,6 @@ fn remove_member(text: &str, field: &str, key: &str) -> Result<String, ProjectPr
     })
 }
 
-/// Takes the item `at` out of `node`, with the comma that is too many then.
 fn cut(text: &str, node: &Node, at: usize) -> String {
     let ranges = node.ranges();
     let (open, close) = (node.range.start, node.range.end - 1);
@@ -504,7 +470,6 @@ fn cut(text: &str, node: &Node, at: usize) -> String {
     let is_last = at + 1 == ranges.len();
     let gone = match at {
         0 if is_last => open + 1..close,
-        // The gap before the next one is that one's.
         0 => open + 1..comma_after(0) + 1,
         _ if is_last => comma_after(at - 1)..ranges[at].end,
         _ => comma_after(at - 1) + 1..comma_after(at) + 1,

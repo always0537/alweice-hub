@@ -1,6 +1,3 @@
-//! The live session a [`super::ScriptDriver`] starts: it hands out the steps the script gives
-//! each command, in order. See the module documentation of `script`.
-
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,13 +19,10 @@ use crate::session::{
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
 type ListSender = oneshot::Sender<Result<Vec<ExistingSession>, DriverError>>;
 
-/// One thing waiting to be handed out by [`ScriptLive::next_event`].
 pub(super) enum Step {
     Event(SessionEvent),
-    /// The next step comes this long after this one is reached; once reached it is an `Until`.
     Delay(Duration),
     Until(Instant),
-    /// Sends `result` to a [`Reply`], then hands out `event` when there is one.
     Reply {
         sender: ReplySender,
         result: Result<(), DriverError>,
@@ -38,19 +32,12 @@ pub(super) enum Step {
         sender: ListSender,
         result: Result<Vec<ExistingSession>, DriverError>,
     },
-    /// Hands out `prompt_taken` for the oldest unread `ReadAt::Step` prompt, whichever that is by
-    /// then, so prompts are read in the order they were added wherever these stand.
     Take,
-    /// Hands out `prompt_taken` for every unread prompt in turn. With `now` (`send_now`) also the
-    /// `ReadAt::Never` ones, and without the steps of their rules. With `opens` the first one
-    /// started the turn.
     ReadAll {
         now: bool,
         opens: bool,
     },
-    /// Hands out `prompt_taken` for every deferred prompt.
     ReadDeferred,
-    /// Closes a request for `send_now`, if it is still open.
     CloseRequest {
         request_id: String,
         outcome: RequestOutcome,
@@ -67,8 +54,6 @@ impl Step {
         matches!(self, Step::Event(SessionEvent::TurnStarted {}))
     }
 
-    /// Comes right after the `turn_started` of a turn the Hub started, before anything the agent
-    /// does: the deferred prompts, or the start of a Hub command's compaction.
     fn follows_turn_start(&self) -> bool {
         matches!(
             self,
@@ -79,57 +64,37 @@ impl Step {
         )
     }
 
-    /// Kept when the steps not handed out yet are dropped, so the command it answers still gets
-    /// its answer (now without its delay).
     fn is_answer(&self) -> bool {
         matches!(self, Step::Reply { .. } | Step::List { .. })
     }
 }
 
-/// A prompt given with `add_prompt` that was not read yet.
 struct Unread {
     prompt_id: String,
     read: ReadAt,
     turn_delay: Duration,
     steps: Vec<Step>,
-    /// It was due in a turn another prompt started, whose steps end that turn: a `turn_ended`
-    /// in its own is left out.
     joined: bool,
-    /// An interrupt took it back; the event that says so is among the steps.
     leaving: bool,
 }
 
-/// A live session played from a script. Everything `next_event` works on is in its fields, so
-/// a `next_event` cancelled part way loses nothing (K44).
 pub(super) struct ScriptLive {
     script: PathBuf,
     recorder: Recorder,
-    /// The `log` of the script as last read, for `kill`, which reads no script.
     log: Option<PathBuf>,
     agent_session_id: String,
     can_send_now: bool,
-    /// The efforts last handed out.
     efforts: Vec<Choice>,
     steps: VecDeque<Step>,
-    /// The prompts not read yet, oldest first.
     unread: Vec<Unread>,
-    /// The ids of the prompts an interrupt deferred, for the next turn a prompt starts.
     deferred: Vec<String>,
-    /// The requests handed out and not closed yet, oldest first.
     open_requests: Vec<Request>,
-    /// The ids of the open requests whose `request_closed` an answer or an interrupt has put
-    /// among the steps.
     closing: Vec<String>,
-    /// Between a `turn_started` handed out and its `turn_ended`.
     turn_running: bool,
-    /// Between a `compact_started` handed out and its `compact_ended`.
     compacting: bool,
-    /// An interrupt put a `turn_ended` that is not handed out yet: this turn reads nothing more.
     stopping: bool,
-    /// The senders of replies the script never gives (`hang`); dropped when the session ends.
     hung: Vec<ReplySender>,
     hung_lists: Vec<ListSender>,
-    /// `exited` was handed out.
     ended: bool,
 }
 
@@ -163,7 +128,6 @@ impl ScriptLive {
         }
     }
 
-    /// Records `call`, reads the script again, and appends `call` to its log.
     fn command(&mut self, call: ScriptCall) -> Result<LiveScript, DriverError> {
         let script = self.recorder.read(&self.script, call)?;
         self.log = script.log;
@@ -178,7 +142,6 @@ impl ScriptLive {
         self.steps.extend(steps.into_iter().map(Step::from));
     }
 
-    /// `close` or `kill` was called: nothing comes any more but `exited`.
     fn ending(&self) -> bool {
         matches!(
             self.steps.front(),
@@ -186,14 +149,10 @@ impl ScriptLive {
         )
     }
 
-    /// Whether the agent cannot read a prompt now, though a turn runs.
     fn blocked(&self) -> bool {
         !self.open_requests.is_empty() || self.compacting
     }
 
-    /// Where the `turn_started` of the next turn the Hub started is, by a prompt or a command.
-    /// One that is a step of the script is a turn the agent starts by itself: until it starts
-    /// there is no turn.
     fn turn_due(&self) -> Option<usize> {
         (0..self.steps.len()).find(|&at| {
             self.steps[at].is_turn_start()
@@ -201,13 +160,10 @@ impl ScriptLive {
         })
     }
 
-    /// Whether a turn runs, or is due to start.
     fn turn_ahead(&self) -> bool {
         self.turn_running || self.turn_due().is_some()
     }
 
-    /// Puts a new turn that reads the unread prompts: at once, so before anything waited for
-    /// and before a turn the agent starts by itself.
     fn put_turn_for_unread(&mut self) {
         let turn = self.turn_for_unread(Duration::ZERO);
         let at = self
@@ -226,9 +182,6 @@ impl ScriptLive {
             .any(|step| matches!(step, Step::ReadAll { .. }))
     }
 
-    /// Where in `steps` the turn that runs, or is due to start, can first read a prompt: after
-    /// its `turn_started`, the deferred prompts, and the start of a Hub command's compaction
-    /// (which must directly follow `turn_started`).
     fn read_index(&self) -> usize {
         let start = if self.turn_running {
             0
@@ -258,8 +211,6 @@ impl ScriptLive {
             .count()
     }
 
-    /// Puts a `Take` for each unread `ReadAt::Step` prompt that has none, unless the agent
-    /// cannot read now. `after_wait`: not before the wait running now is over.
     fn place_takes(&mut self, after_wait: bool) {
         if self.stopping || self.has_read_all() {
             return;
@@ -283,7 +234,6 @@ impl ScriptLive {
         }
     }
 
-    /// The prompt is no longer unread, nor deferred.
     fn forget(&mut self, prompt_id: &str) {
         self.unread.retain(|unread| unread.prompt_id != prompt_id);
         self.deferred.retain(|deferred| deferred != prompt_id);
@@ -298,8 +248,6 @@ impl ScriptLive {
         }
     }
 
-    /// The steps of a new turn that reads the unread prompts, after `delay`. The rule of the
-    /// first one plays the turn.
     fn turn_for_unread(&mut self, delay: Duration) -> Vec<Step> {
         let mut steps = Vec::new();
         if !delay.is_zero() {
@@ -323,8 +271,6 @@ impl ScriptLive {
         steps
     }
 
-    /// The steps that close every open request for `send_now`: cancelled, or as the answer or
-    /// interrupt that is closing it already does, whose own `request_closed` they replace.
     fn close_requests(&mut self) -> Vec<Step> {
         let mut closed = Vec::new();
         for request in &self.open_requests {
@@ -355,7 +301,6 @@ impl ScriptLive {
         closed
     }
 
-    /// The open request `request_id`, unless a `send_now` is closing it already.
     fn waiting_request(&self, request_id: &str) -> Result<&Request, DriverError> {
         let closing = self.steps.iter().any(
             |step| matches!(step, Step::CloseRequest { request_id: id, .. } if id == request_id),
@@ -383,8 +328,6 @@ impl ScriptLive {
         }
     }
 
-    /// Hands out what a `Take` at the front stands for; `None` when there is nothing to read
-    /// now (`place_takes` puts it again when there is).
     fn take_one(&mut self) -> Option<SessionEvent> {
         if self.blocked() || !self.turn_running {
             return None;
@@ -406,11 +349,8 @@ impl ScriptLive {
         })
     }
 
-    /// Hands out the next `prompt_taken` of a `ReadAll`, which goes back to the front for the
-    /// one after it; `None` when it is done.
     fn read_next(&mut self, now: bool, opens: bool) -> Option<SessionEvent> {
         if !now && !opens && self.blocked() {
-            // A step of the prompt before asks something: the rest are read once it is closed.
             for unread in &mut self.unread {
                 if unread.read != ReadAt::Never {
                     unread.read = ReadAt::Step;
@@ -434,7 +374,6 @@ impl ScriptLive {
         })
     }
 
-    /// Ends the session at once with `exited`, dropping every reply still due.
     fn end_with(&mut self, reason: Option<String>) {
         self.steps.clear();
         self.hung.clear();
@@ -443,8 +382,6 @@ impl ScriptLive {
             .push_back(Step::Event(SessionEvent::Exited { reason }));
     }
 
-    /// A reply as the script says: a step that sends it (after `delay_ms`), or a sender kept and
-    /// never used.
     fn queue_reply(
         &mut self,
         reply: ReplyKind,
@@ -494,7 +431,6 @@ impl ScriptLive {
         Ok(receiver)
     }
 
-    /// Notes what handing out `event` changes, and returns it.
     fn hand_out(&mut self, event: SessionEvent) -> SessionEvent {
         match &event {
             SessionEvent::Ready { efforts, .. } | SessionEvent::EffortChanged { efforts, .. } => {
@@ -567,10 +503,6 @@ fn without_turn_end(mut steps: Vec<Step>) -> Vec<Step> {
     steps
 }
 
-/// The label of an answer: the option's label; for questions, the labels picked for each
-/// question (in the request's order), then the person's own words, joined with `", "`, the
-/// questions joined with `"; "`.
-/// An id the request does not offer stands for itself (answers are not checked here, K21).
 fn answer_label(request: &Request, answer: &Answer) -> String {
     let label_of = |options: &[crate::session::RequestOption], id: &str| {
         options
@@ -610,7 +542,6 @@ impl LiveSession for ScriptLive {
                 return None;
             }
             match self.steps.front() {
-                // New steps only come with a command, never while this runs.
                 None => std::future::pending::<()>().await,
                 Some(Step::Delay(delay)) => {
                     let until = Instant::now() + *delay;
@@ -627,7 +558,6 @@ impl LiveSession for ScriptLive {
                         result,
                         event,
                     }) => {
-                        // The receiver may be gone; nobody waits then.
                         let _ = sender.send(result);
                         if let Some(event) = event {
                             return Some(self.hand_out(event));
@@ -661,8 +591,6 @@ impl LiveSession for ScriptLive {
                         outcome,
                         label,
                     }) => {
-                        // Not through `hand_out`: whether the unread prompts are read now is up
-                        // to `send_now`, not to the request being closed.
                         let open = self
                             .open_requests
                             .iter()
@@ -764,7 +692,6 @@ impl LiveSession for ScriptLive {
             return Ok(receiver);
         }
         if self.ending() {
-            // Dropped with the session.
             self.hung.push(sender);
             return Ok(receiver);
         }
@@ -789,7 +716,6 @@ impl LiveSession for ScriptLive {
 
         self.steps.retain(|step| !matches!(step, Step::Take));
         if !self.turn_ahead() {
-            // Only prompts the script never has read are left after the turn.
             self.put_turn_for_unread();
         } else if self.steps.front().is_some_and(Step::is_wait) {
             self.steps.pop_front();
@@ -809,7 +735,6 @@ impl LiveSession for ScriptLive {
                 _ => false,
             };
             rest.retain(|step| step.is_answer() || leaving(step));
-            // The replies still due come at once, before the delay of this one.
             for step in std::mem::take(&mut rest).into_iter().rev() {
                 front.insert(0, step);
             }
@@ -877,7 +802,6 @@ impl LiveSession for ScriptLive {
             .interrupt;
         let (sender, receiver) = oneshot::channel();
         if script.reply == ReplyKind::Ok {
-            // An `exited` that `close` or `kill` put stays too, so the session still ends.
             self.steps.retain(|step| {
                 step.is_answer() || matches!(step, Step::Event(SessionEvent::Exited { .. }))
             });
@@ -926,8 +850,6 @@ impl LiveSession for ScriptLive {
         })?;
         let rule = stop_task_rule(script.stop_task, task_id);
         let (sender, receiver) = oneshot::channel();
-        // Unlike an interrupt, the steps not handed out yet stay, and the reply comes after
-        // them; the turn is left alone.
         self.queue_reply(rule.reply, &rule.message, rule.delay_ms, sender, None);
         if rule.reply == ReplyKind::Ok {
             self.push_steps(rule.steps);
@@ -1018,7 +940,6 @@ impl LiveSession for ScriptLive {
             OptionalReply::Hang => ReplyKind::Hang,
         };
         let (sender, receiver) = oneshot::channel();
-        // As with the agents, a rename that is `ok` hands out no event.
         self.queue_reply(reply, &script.message, script.delay_ms, sender, None);
         Ok(Some(receiver))
     }
@@ -1051,7 +972,6 @@ impl LiveSession for ScriptLive {
     }
 
     async fn close(&mut self) {
-        // A script that cannot be read ends the session, as by default.
         let exit = self
             .command(ScriptCall::Close {
                 agent_session_id: self.id(),

@@ -1,68 +1,47 @@
-//! A small JSON-RPC client for agent CLIs that speak it one message per line over a
-//! [`StdioProcess`]: requests, notifications and responses both ways.
-//!
-//! A line is told apart by its keys: `method` and `id` is a request from the agent, `method`
-//! without `id` a notification, no `method` with an integer `id` and a `result` or an `error` a
-//! response to one of ours. A line of any other shape is skipped.
-//!
-//! What is sent always carries `"jsonrpc":"2.0"`. What is read depends on the [`Header`]:
-//! agy (ACP) puts `"jsonrpc":"2.0"` on every line and is read with [`Header::Required`], which
-//! skips a line without it; `codex app-server` leaves the field out of what it sends (it
-//! accepts it on what it reads) and is read with [`Header::Optional`].
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::session::{DriverError, ExitInfo, LineOrExit, StdioProcess};
 
-/// The error code for a request the client does not know.
 pub const METHOD_NOT_FOUND: i64 = -32601;
 
-/// Whether a line read must carry `"jsonrpc":"2.0"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Header {
-    /// A line without it is skipped.
     Required,
-    /// Taken by its shape alone, whatever `jsonrpc` holds or whether it is there.
+    /// `codex app-server` leaves `jsonrpc` out of what it sends.
     Optional,
 }
 
-/// A JSON-RPC client on a running agent CLI.
 pub struct RpcClient {
     process: StdioProcess,
     header: Header,
-    /// The id of the next request; the first is 1.
     next_id: u64,
 }
 
-/// One message from the agent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RpcMessage {
-    /// The response to a request we sent.
     Response {
         id: u64,
         result: Result<Value, RpcError>,
     },
-    /// A request from the agent, which must be answered.
     Request {
         id: Value,
         method: String,
         params: Value,
     },
-    /// A notification from the agent.
-    Notification { method: String, params: Value },
+    Notification {
+        method: String,
+        params: Value,
+    },
 }
 
-/// What [`RpcClient::next_message_or_exit`] got.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageOrExit {
     Message(RpcMessage),
-    /// The process has exited, and every message it printed was handed out before.
     Exited(ExitInfo),
 }
 
-/// The `error` of a JSON-RPC response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcError {
     pub code: i64,
@@ -78,14 +57,10 @@ impl RpcClient {
         }
     }
 
-    /// The id the next [`request`](Self::request) takes, so a caller can note what it waits
-    /// for before the write, which a cancelled caller may not see the end of.
     pub fn next_id(&self) -> u64 {
         self.next_id
     }
 
-    /// Sends a request and returns its id (1, then 2, ...). Does not wait for the response.
-    /// `Err(DriverError::Exited)` when it cannot be sent.
     pub async fn request(&mut self, method: &str, params: Value) -> Result<u64, DriverError> {
         let id = self.next_id;
         self.next_id += 1;
@@ -122,8 +97,6 @@ impl RpcClient {
             .await
     }
 
-    /// The next message; `None` at the end of stdout. Cancel-safe: it reads only through
-    /// [`StdioProcess::next_line`] and keeps nothing between awaits.
     pub async fn next_message(&mut self) -> Option<RpcMessage> {
         loop {
             let line = self.process.next_line().await?;
@@ -133,9 +106,6 @@ impl RpcClient {
         }
     }
 
-    /// The next message, or how the process ended once it has exited (K111): read through
-    /// [`StdioProcess::next_line_or_exit`], so the exit is seen also while something the agent
-    /// started still holds stdout. A live session reads only this way. Cancel-safe, as that is.
     pub async fn next_message_or_exit(&mut self) -> MessageOrExit {
         loop {
             match self.process.next_line_or_exit().await {
@@ -149,11 +119,6 @@ impl RpcClient {
         }
     }
 
-    /// For short-lived processes: sends a request and waits for its response. Meanwhile
-    /// requests from the agent are refused with `-32601` at once, and notifications are handed
-    /// to `on_notification`. The process ending first is `Err(Spawn(<why>))`.
-    ///
-    /// Reads with [`Self::next_message`], so it sees the end only once stdout closes.
     pub async fn call(
         &mut self,
         method: &str,
@@ -169,7 +134,6 @@ impl RpcClient {
                 Some(RpcMessage::Response { id: got, result }) if got == id => return Ok(result),
                 Some(RpcMessage::Response { .. }) => {}
                 Some(RpcMessage::Request { id, .. }) => {
-                    // Failing to send means the process is ending: its stdout says so next.
                     let _ = self
                         .respond_error(&id, METHOD_NOT_FOUND, "Method not found")
                         .await;
@@ -181,13 +145,11 @@ impl RpcClient {
         }
     }
 
-    /// Why the process ended before it answered.
     async fn ended(&mut self) -> DriverError {
         let exit = self.process.wait_exit().await;
         DriverError::Spawn(exit.reason().unwrap_or_else(|| "exit code 0".to_string()))
     }
 
-    /// Closes stdin, gives the process `wait` to end, then kills it and everything it started.
     pub async fn end(mut self, wait: Duration) {
         self.process.close_stdin();
         if tokio::time::timeout(wait, self.process.wait_exit())
@@ -198,7 +160,6 @@ impl RpcClient {
         }
     }
 
-    /// Kills the process and everything it started.
     pub fn kill(&mut self) {
         self.process.kill();
     }
@@ -208,7 +169,6 @@ impl RpcClient {
     }
 }
 
-/// The message a line holds; `None` when it is not one (see the module documentation).
 fn parse(line: Value, header: Header) -> Option<RpcMessage> {
     let Value::Object(mut obj) = line else {
         return None;
@@ -233,7 +193,6 @@ fn parse(line: Value, header: Header) -> Option<RpcMessage> {
     }
 }
 
-/// A response's `error`: an object with an integer `code`; a missing `message` is empty.
 fn rpc_error(error: &Value) -> Option<RpcError> {
     Some(RpcError {
         code: error.get("code")?.as_i64()?,

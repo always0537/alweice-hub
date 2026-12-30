@@ -1,9 +1,4 @@
-//! What the plugin drivers of the adapters share: the order in which an agent is asked and
-//! changed, and running its CLI. An adapter says how its CLI does each step ([`PluginCli`]);
-//! [`Driver`] makes that a [`PluginDriver`].
-//!
-//! Whether a change worked is seen by listing the plugins again, never from what the CLI says
-//! or its exit code: "already so" is a failure to some of them.
+//! Whether a change worked is seen only by listing again: "already so" is a failure to some CLIs.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -28,26 +23,19 @@ pub mod testing;
 mod tests;
 
 const LIST_LIMIT: Duration = Duration::from_secs(20);
-/// For everything a change does, the listing before and after it included.
 const CHANGE_LIMIT: Duration = Duration::from_secs(60);
 
-/// Bytes kept of what a CLI prints to stdout and to stderr each. A list cut short cannot be
-/// read, so this is far more than one is long.
 const KEEP_BYTES: usize = 4 * 1024 * 1024;
 
-/// The agent account and the Hub a call is about.
 #[derive(Clone, Copy)]
 pub struct At<'a> {
     pub ctx: AgentCtx<'a>,
     pub hub: Hub<'a>,
 }
 
-/// How a step that changes something went.
 pub struct Ran {
-    /// The command, for a message.
     pub command: String,
     pub ok: bool,
-    /// What the CLI said, masked.
     pub message: Option<String>,
 }
 
@@ -60,7 +48,6 @@ impl Ran {
         }
     }
 
-    /// Why the agent is not as it should be after this step.
     pub fn error(self) -> PluginError {
         let command = self.command;
         match self.message {
@@ -73,41 +60,28 @@ impl Ran {
     }
 }
 
-/// How one kind's CLI does each step. A step that ran is `Ok`, whatever came of it.
 #[async_trait::async_trait]
 pub trait PluginCli: Send + Sync {
     fn kind(&self) -> &'static dyn AgentKind;
-    /// See [`PluginDriver::keeps_copy`].
     fn keeps_copy(&self) -> bool {
         true
     }
-    /// Whether the agent goes by name alone, so that installing replaces someone else's plugin
-    /// of the same name. Installing over a plugin that is off leaves it off in such an agent,
-    /// and turning one off uninstalls it.
+    /// Installing over a plugin that is off leaves it off in such an agent; turning off uninstalls.
     fn one_per_name(&self) -> bool {
         false
     }
-    /// Sets what the CLI must find in its environment for the account in `dir`.
     fn set_env(&self, cmd: &mut Command, dir: Option<&Path>);
-    /// See [`PluginDriver::usable`].
     fn usable(&self, mcp: &BTreeMap<String, Value>) -> bool;
     async fn list(&self, at: At<'_>) -> Result<Vec<Found>, PluginError>;
-    /// See [`PluginDriver::stamp`].
     fn stamp(&self, ctx: AgentCtx<'_>) -> Option<Stamp> {
         let _ = ctx;
         None
     }
-    /// Makes the agent know the Hub's store, where it is now.
     async fn add_store(&self, at: At<'_>) -> Result<(), PluginError>;
-    /// Installs the plugin, or installs it again.
     async fn install(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
-    /// Also asked for a plugin that may not be installed, which must not be listed after it;
-    /// so is [`PluginCli::disable`].
     async fn enable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn disable(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
     async fn uninstall(&self, at: At<'_>, name: &str) -> Result<Ran, PluginError>;
-    /// Uninstalls the user's own plugin `name` from `marketplace`, keeping the data it saved.
-    /// Never asked of an agent with [`PluginCli::one_per_name`].
     async fn uninstall_own(
         &self,
         at: At<'_>,
@@ -117,14 +91,10 @@ pub trait PluginCli: Send + Sync {
         let _ = (at, name, marketplace);
         Err(unsupported())
     }
-    /// See [`PluginDriver::list_project`].
     async fn list_project(&self, at: At<'_>, root: &Path) -> Result<Vec<ProjectCopy>, PluginError> {
         let _ = (at, root);
         Ok(Vec::new())
     }
-    /// Uninstalls `copy`, which is from `marketplace`, from the project at `root` in every way it
-    /// is installed there, keeping the data it saved. Never asked of an agent with
-    /// [`PluginCli::one_per_name`].
     async fn uninstall_from_project(
         &self,
         at: At<'_>,
@@ -135,36 +105,29 @@ pub trait PluginCli: Send + Sync {
         let _ = (at, root, copy, marketplace);
         Err(unsupported())
     }
-    /// See [`PluginDriver::has_saved_data`].
     fn has_saved_data(&self, ctx: AgentCtx<'_>, name: &str, marketplace: &str) -> bool {
         let _ = (ctx, name, marketplace);
         false
     }
-    /// See [`PluginDriver::back_up`].
     async fn back_up(&self, ctx: AgentCtx<'_>, name: &str, to: &Path) -> Result<(), PluginError> {
         let _ = (ctx, name, to);
         Err(unsupported())
     }
-    /// See [`PluginDriver::version_in`].
     fn version_in(&self, folder: &Path) -> Option<String> {
         let _ = folder;
         None
     }
-    /// See [`PluginDriver::put_back`].
     async fn put_back(&self, at: At<'_>, name: &str, from: &Path) -> Result<(), PluginError> {
         let _ = (at, name, from);
         Err(unsupported())
     }
-    /// See [`PluginDriver::uses_folders`].
     fn uses_folders(&self) -> bool {
         false
     }
-    /// See [`PluginDriver::convert`].
     fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
         let _ = (dir, final_dir);
         Ok(())
     }
-    /// See [`PluginDriver::plan_project`].
     fn plan_project(
         &self,
         at: ProjectAt<'_>,
@@ -174,7 +137,6 @@ pub trait PluginCli: Send + Sync {
         let _ = (at, switches, before);
         Ok(Plan::default())
     }
-    /// See [`PluginDriver::write_project`].
     fn write_project(
         &self,
         at: ProjectAt<'_>,
@@ -184,20 +146,16 @@ pub trait PluginCli: Send + Sync {
         let _ = (at, switches, before);
         Ok(Written::default())
     }
-    /// See [`PluginDriver::is_untrusted`].
     fn is_untrusted(&self, ctx: AgentCtx<'_>, root: &Path) -> bool {
         let _ = (ctx, root);
         false
     }
-    /// See [`PluginDriver::excluded`].
     fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
         let _ = (cwd, top);
         Vec::new()
     }
 }
 
-/// Runs `<cli> <verb> <rest>` in the folder `dir` and returns the command (without `rest`) and how
-/// it ended. `dir` is the Hub's work folder, but for a change of one project.
 pub async fn run_cli(
     cli: &dyn PluginCli,
     at: At<'_>,
@@ -216,7 +174,6 @@ pub async fn run_cli(
     let mut cmd = Command::new(exe);
     cmd.args(verb).args(rest).current_dir(dir);
     cli.set_env(&mut cmd, at.ctx.dir);
-    // The time limit of the whole call is up first.
     let run = hub_platform::run_once(cmd, CHANGE_LIMIT, KEEP_BYTES)
         .await
         .map_err(|e| PluginError::new(&format!("couldn't run {command}: {e}")))?;
@@ -231,7 +188,6 @@ pub fn make_work_folder(hub: Hub<'_>) -> Result<(), PluginError> {
         .map_err(|e| PluginError::new(&format!("couldn't make {}: {e}", hub.work.display())))
 }
 
-/// The JSON a listing command printed: all of stdout is one value, over many lines.
 pub fn listed<T: serde::de::DeserializeOwned>(
     command: &str,
     run: &Finished,
@@ -252,7 +208,6 @@ pub fn listed<T: serde::de::DeserializeOwned>(
     })
 }
 
-/// `<name>@<marketplace>` in two; the name may hold an `@` itself.
 pub fn split_id(id: &str) -> (String, Option<String>) {
     match id.rsplit_once('@') {
         Some((name, marketplace)) => (name.to_string(), Some(marketplace.to_string())),
@@ -260,7 +215,6 @@ pub fn split_id(id: &str) -> (String, Option<String>) {
     }
 }
 
-/// Runs `work`, which reads or copies files, off the async threads.
 pub async fn reading<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
 ) -> Result<T, PluginError> {
@@ -269,27 +223,19 @@ pub async fn reading<T: Send + 'static>(
         .unwrap_or_else(|e| Err(PluginError::new(&e.to_string())))
 }
 
-/// What the marketplace of every Hub is called, before the part that tells Hubs apart.
 const HUB_MARKET: &str = "alweice-hub-";
 
-/// Whether `marketplace` is that of a Hub other than the one whose is `market`.
 pub fn is_other_hubs(marketplace: Option<&str>, market: &str) -> bool {
     marketplace.is_some_and(|m| m != market && m.starts_with(HUB_MARKET))
 }
 
-/// The id the Hub's plugin `name` has in an agent that tells plugins apart by marketplace.
 pub fn plugin_id(at: At<'_>, name: &str) -> String {
     format!("{name}@{}", at.hub.market)
 }
 
-/// Commands that fetch and start a server by themselves.
 const RUNNERS: [&str; 4] = ["npx", "uvx", "bunx", "docker"];
 
-/// Whether an agent other than Claude Code is known to load the MCP server with these settings:
-/// one at an `http` address (also when no type is given) without headers or a command that makes
-/// them, or one of [`RUNNERS`]. Neither may hold a `${`, which only Claude Code fills in, apart
-/// from `filled_in`, which the agent does too. What has not been seen to work counts as not
-/// working.
+/// Only Claude Code fills in a `${`, apart from `filled_in`.
 pub fn known_to_load(server: &Value, filled_in: Option<&str>) -> bool {
     let has = |key: &str| server.get(key).is_some();
     let kind = match server.get("type") {
@@ -312,7 +258,6 @@ pub fn known_to_load(server: &Value, filled_in: Option<&str>) -> bool {
     shape && !any_string(server, &left)
 }
 
-/// Whether `test` holds for any string in `value`, however deep.
 fn any_string(value: &Value, test: &dyn Fn(&str) -> bool) -> bool {
     match value {
         Value::String(text) => test(text),
@@ -330,14 +275,12 @@ fn is_on(found: &[Found], name: &str) -> bool {
     ours(found, name).is_some_and(|p| p.enabled)
 }
 
-/// Refuses when someone else's plugin called `name` is installed.
 fn refuse_other(found: &[Found], name: &str) -> Result<(), PluginError> {
     let other = found.iter().find(|p| !p.ours && p.name == name);
     other.map_or(Ok(()), |other| Err(from_another_source(other)))
 }
 
-/// Refuses when someone else's plugin called `name` is installed and the Hub's is not. The case
-/// of the names does not count: an agent can keep both in the same folder.
+/// The case of the names does not count: an agent can keep both in the same folder.
 fn refuse_lone_other(found: &[Found], name: &str) -> Result<(), PluginError> {
     if ours(found, name).is_some() {
         return Ok(());
@@ -367,7 +310,6 @@ async fn turn_on(
     if reinstall || cli.one_per_name() {
         return install_and_turn_on(cli, at, name, reinstall).await;
     }
-    // Each step can take seconds, and nearly always this one is enough.
     cli.enable(at, name).await?;
     let found = cli.list(at).await?;
     let own = ours(&found, name);
@@ -566,7 +508,6 @@ fn too_slow(limit: Duration) -> PluginError {
     ))
 }
 
-/// `work`, or an error once `limit` has passed; the CLI it was running is ended then.
 async fn within<T>(
     limit: Duration,
     work: impl Future<Output = Result<T, PluginError>>,
@@ -576,7 +517,6 @@ async fn within<T>(
         .unwrap_or_else(|_| Err(too_slow(limit)))
 }
 
-/// The [`PluginDriver`] of a kind whose CLI is `C`.
 pub struct Driver<C>(pub C);
 
 impl<C: PluginCli> PluginDriver for Driver<C> {

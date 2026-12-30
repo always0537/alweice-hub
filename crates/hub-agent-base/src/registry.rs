@@ -1,13 +1,3 @@
-//! The registered agents, in the `agents` table (made by hub-core's `0002_agents.sql`). A row
-//! keeps the kind, the folder (`NULL` = the kind's default folder) and the name, plus the keys
-//! the unique indexes use to refuse duplicates. Status is never stored: it is checked each time
-//! an agent is shown.
-//!
-//! Database work and file-system work are separate steps, so the caller can keep the (single)
-//! database connection free while folders and PATH are looked at: [`prepare`] checks a new
-//! agent without the database, [`insert`] / [`rename`] / [`records`] only use the database, and
-//! [`show`] checks statuses without it.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +11,6 @@ use crate::{
     dir_path, name_key, resolve_dir, status_but_sign_in, status_with_cli,
 };
 
-/// An agent as the API shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
@@ -30,18 +19,15 @@ pub struct Agent {
     pub kind: String,
     pub kind_name: String,
     pub is_default_dir: bool,
-    /// The folder in use; the kind's default folder when `is_default_dir`.
     pub dir_path: String,
     pub status: Status,
     pub hint: Option<String>,
 }
 
-/// A stored agent, without its status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub id: String,
     pub kind: String,
-    /// `None`: the kind's default folder.
     pub dir: Option<String>,
     pub name: String,
 }
@@ -61,17 +47,14 @@ fn db(e: rusqlite::Error) -> AgentError {
     AgentError::Db(e.to_string())
 }
 
-/// The agents with their statuses checked now. Each kind's CLI is looked for on PATH once.
 pub fn show(records: Vec<Record>, env: &AgentEnv, kinds: &Kinds) -> Vec<Agent> {
     show_with(records, env, status_with_cli, kinds)
 }
 
-/// [`show`] for one agent. Blocks like it.
 pub fn show_one(record: Record, env: &AgentEnv, kinds: &Kinds) -> Agent {
     show(vec![record], env, kinds).remove(0)
 }
 
-/// [`show`], with [`Status::Ok`] also for an agent that is not signed in. Runs no CLI.
 pub fn show_but_sign_in(records: Vec<Record>, env: &AgentEnv, kinds: &Kinds) -> Vec<Agent> {
     show_with(records, env, status_but_sign_in, kinds)
 }
@@ -87,7 +70,6 @@ fn show_with(
         .into_iter()
         .map(|record| {
             let Some(kind) = kinds.find(&record.kind) else {
-                // A kind this version does not have: shown, never dropped.
                 return Agent {
                     hint: Some(cli_not_found_hint(&record.kind)),
                     kind_name: record.kind.clone(),
@@ -119,7 +101,6 @@ fn show_with(
         .collect()
 }
 
-/// Every agent, by name (case-folded).
 pub fn records(conn: &Connection) -> Result<Vec<Record>, AgentError> {
     let mut stmt = conn
         .prepare(&format!(
@@ -166,16 +147,12 @@ fn dir_owner(conn: &Connection, kind: &str, key: &str) -> Result<Option<String>,
     .map_err(db)
 }
 
-/// What a request to add an agent asked for.
 pub struct NewAgent<'a> {
     pub kind: &'a str,
-    /// `None`: the kind's default folder.
     pub dir: Option<&'a str>,
     pub name: &'a str,
 }
 
-/// A new agent that passed the checks that need no database. Its fields are public only for the
-/// tests, which are in `hub-agent`: they need the real kinds.
 #[derive(Debug, Clone)]
 pub struct Prepared {
     #[doc(hidden)]
@@ -186,7 +163,6 @@ pub struct Prepared {
     pub dir: Option<PathBuf>,
     #[doc(hidden)]
     pub dir_key: String,
-    /// The folder as shown in messages.
     #[doc(hidden)]
     pub dir_path: PathBuf,
     #[doc(hidden)]
@@ -195,9 +171,6 @@ pub struct Prepared {
     pub name_key: String,
 }
 
-/// Checks, in this order: kind, name, folder (absolute, allowed for the kind, exists). The
-/// default folder need not exist: the CLI makes it when it first runs. Looks at the file system,
-/// not the database.
 pub fn prepare(env: &AgentEnv, new: NewAgent, kinds: &Kinds) -> Result<Prepared, AgentError> {
     let kind = kinds
         .find(new.kind)
@@ -219,11 +192,6 @@ pub fn prepare(env: &AgentEnv, new: NewAgent, kinds: &Kinds) -> Result<Prepared,
     })
 }
 
-/// Writes the row, turning a unique index refusing it into the error it stands for (two
-/// requests adding the same folder or name at once both pass the checks; the index stops the
-/// second).
-///
-/// Public only for the tests, as the fields of [`Prepared`] are.
 #[doc(hidden)]
 pub fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
     let result = tx.execute(
@@ -258,8 +226,6 @@ pub fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
     }
 }
 
-/// Checks, in this order, folder already registered and name already used, then stores the
-/// agent.
 pub fn insert(conn: &mut Connection, new: &Prepared) -> Result<Record, AgentError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -278,7 +244,6 @@ pub fn insert(conn: &mut Connection, new: &Prepared) -> Result<Record, AgentErro
     record(conn, &new.id)
 }
 
-/// Gives an agent a new name; it may differ from its current name only in case.
 pub fn rename(conn: &mut Connection, id: &str, name: &str) -> Result<Record, AgentError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -306,7 +271,6 @@ pub fn rename(conn: &mut Connection, id: &str, name: &str) -> Result<Record, Age
     record(conn, id)
 }
 
-/// Removes the agent's row; nothing in its folder is touched.
 pub fn remove(conn: &Connection, id: &str) -> Result<(), AgentError> {
     match conn
         .execute("DELETE FROM agents WHERE id = ?1", [id])

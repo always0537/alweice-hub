@@ -1,5 +1,3 @@
-//! The runner: finding the link, and how a sign-in ends, against fake CLIs.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +12,7 @@ use crate::sign_in::{SignInError, SignInStep};
 const CLAUDE_URL: &str = "https://claude.ai/oauth/authorize?code=true&client_id=x&state=y";
 const AGY_URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=x&state=y";
 
-/// What `claude auth login` 2.1.356 prints to stdout.
+/// As `claude auth login` 2.1.356 prints it.
 fn claude_output() -> String {
     format!(
         "Opening browser to sign in…\nIf the browser didn't open, visit:\n{CLAUDE_URL}\n\
@@ -22,7 +20,7 @@ fn claude_output() -> String {
     )
 }
 
-/// The same in an environment that supports links in the terminal (OSC 8).
+/// As it prints it where the terminal supports links (OSC 8).
 fn claude_output_linked() -> String {
     format!(
         "Opening browser to sign in…\nIf the browser didn't open, visit:\n\
@@ -30,7 +28,7 @@ fn claude_output_linked() -> String {
     )
 }
 
-/// What `agy login --no-browser` 1.6.3 prints.
+/// As `agy login --no-browser` 1.6.3 prints it.
 fn agy_output() -> String {
     format!(
         "Open this URL in a browser to sign in with Google:\n\n  {AGY_URL}\n\n\
@@ -49,7 +47,6 @@ fn the_link_is_found() {
     ] {
         let bytes = output.as_bytes();
         assert_eq!(find_link(bytes).as_deref(), Some(url), "{output:?}");
-        // However it is cut, a prefix gives the whole link or none, and once there it stays.
         let mut found = false;
         for end in 0..=bytes.len() {
             match find_link(&bytes[..end]) {
@@ -115,7 +112,6 @@ async fn no_link_in_time() {
         ..CliScript::default()
     };
     let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
-    // Long enough for the fake to have started, so there is a process to see ended.
     let (result, steps) = start(&cli, Duration::from_secs(10)).end().await;
     assert_eq!(result, Err(SignInError::NoLink));
     assert_eq!(steps, []);
@@ -135,8 +131,7 @@ async fn a_link_on_stderr_and_nobody_sending_codes() {
     assert_eq!(running.step().await, SignInStep::PasteCode { url });
 
     running.codes = tokio::sync::mpsc::unbounded_channel().0;
-    // Nothing marks that the runner saw the sender go and went on, so it gets a moment in which
-    // it could wrongly end the CLI.
+    // Nothing marks that the runner saw the sender go, so it gets a moment to wrongly end the CLI.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let pid = read_recording(&cli).unwrap().pid;
     assert!(super::testing::is_alive(pid));
@@ -144,7 +139,6 @@ async fn a_link_on_stderr_and_nobody_sending_codes() {
     assert_gone(&[pid]).await;
 }
 
-/// Prints a line and then the link to stderr, so that the link's step says both were read.
 fn talks_on_stderr() -> CliScript {
     CliScript {
         stderr: vec!["A warning.".into(), format!("Visit {CLAUDE_URL}")],
@@ -165,7 +159,7 @@ async fn a_line_before_the_code_is_not_reported() {
     assert_eq!(running.step().await, SignInStep::PasteCode { url });
 
     running.send("unanswered");
-    // Only time can show that no report comes: well past the limit after which one would.
+    // Only time can show that no report comes.
     tokio::time::sleep(limit * 10).await;
     running.send("good");
     assert_eq!(running.end().await, (Ok(()), vec![]));
@@ -178,7 +172,6 @@ async fn ending_right_after_the_line_is_a_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let cli = write_recording_cli(dir.path(), "agent", &talks_on_stderr()).unwrap();
     let cmd = Command::new(&cli);
-    // A long limit, so that a fake slow to end on a busy machine still ends within it.
     let mut running = Running::start(move |io| run(cmd, Some(WAIT), io, WAIT));
     running.step().await;
     running.send("bad");
@@ -188,8 +181,6 @@ async fn ending_right_after_the_line_is_a_refusal() {
     );
 }
 
-/// A process that starts a child sleeping 60 seconds on the same stdout, writes that child's
-/// pid to `pid_file` and exits with 0.
 #[cfg(windows)]
 fn leaves_a_child(pid_file: &Path) -> Command {
     let script = format!(
@@ -215,7 +206,6 @@ async fn a_child_left_behind_does_not_hold_the_result() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("child.pid");
     let cmd = leaves_a_child(&pid_file);
-    // `end` waits half as long as the child sleeps.
     let (result, _) = Running::start(move |io| run(cmd, None, io, WAIT))
         .end()
         .await;

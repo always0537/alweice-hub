@@ -1,5 +1,3 @@
-//! The shared JSON-RPC client, against fake agent CLIs.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,14 +13,12 @@ fn lines(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-/// A client on a fake CLI called `fake-rpc` in `dir`.
 fn rpc_client(dir: &Path, script: &CliScript, header: Header) -> (RpcClient, PathBuf) {
     let cli = write_recording_cli(dir, "fake-rpc", script).unwrap();
     let process = StdioProcess::spawn(Command::new(&cli)).unwrap();
     (RpcClient::new(process, header), cli)
 }
 
-/// Ends the fake CLI (stdin closed, it exits) and returns the lines it read, parsed.
 async fn sent_lines(mut client: RpcClient, cli: &Path) -> Vec<Value> {
     client.process().close_stdin();
     client.process().wait_exit().await;
@@ -34,7 +30,6 @@ async fn sent_lines(mut client: RpcClient, cli: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// A rule that answers a request whose line contains `"<method>"` with an empty result.
 fn empty_result_for(method: &str) -> (String, Vec<String>) {
     (
         format!("\"{method}\""),
@@ -42,7 +37,6 @@ fn empty_result_for(method: &str) -> (String, Vec<String>) {
     )
 }
 
-/// The recording once the fake CLI has started its grandchild.
 async fn recording_with_grandchild(cli: &Path) -> Recording {
     let started = Instant::now();
     loop {
@@ -241,7 +235,6 @@ async fn message_then_exit() {
         ..CliScript::default()
     };
     let (mut client, _cli) = rpc_client(dir.path(), &script, Header::Required);
-    // At the end of stdin it exits with 2.
     client.process().close_stdin();
 
     assert_eq!(
@@ -269,7 +262,6 @@ async fn end_returns_once_the_process_exits() {
         ..CliScript::default()
     };
     let (mut client, cli) = rpc_client(dir.path(), &script, Header::Required);
-    // One round trip first: the process is running and has recorded its pid.
     assert_eq!(
         client.call("ping", json!({}), |_, _| {}).await,
         Ok(Ok(json!({})))
@@ -292,7 +284,6 @@ async fn end_kills_a_process_that_stays() {
         ..CliScript::default()
     };
     let (mut client, cli) = rpc_client(dir.path(), &script, Header::Required);
-    // One round trip first: the process is running and has recorded its pid.
     assert_eq!(
         client.call("ping", json!({}), |_, _| {}).await,
         Ok(Ok(json!({})))
@@ -324,6 +315,5 @@ async fn kill_ends_the_whole_group() {
         recording.grandchild_pid.expect("a grandchild"),
     ];
     assert_gone(&pids).await;
-    // Still held, so it is `kill` and not the drop that ended them.
     drop(client);
 }

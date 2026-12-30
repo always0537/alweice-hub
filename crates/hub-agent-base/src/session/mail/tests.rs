@@ -219,7 +219,6 @@ fn states() -> Vec<ReportState> {
     ]
 }
 
-/// One of every kind inside a team, a report of every state.
 fn team_mails(title: &str, text: &str) -> Vec<Mail> {
     let mut mails = vec![lead(title, text), task(title, text)];
     mails.extend(states().into_iter().map(|state| report(state, title, text)));
@@ -478,7 +477,6 @@ fn user_items(text: &str) -> Vec<Item> {
     folder.items()
 }
 
-/// Three kinds, with texts that look like what comes after them.
 fn notes() -> Vec<Mail> {
     vec![
         report(ReportState::Done, "修登入", "完成了\n"),
@@ -570,7 +568,6 @@ fn notes_that_do_not_fit_their_lengths_are_plain_text() {
         json!([a, b, c, 0]),
         json!([a, b, c, c]),
         json!([a - 1, b + 1, c]),
-        // In the middle of a character.
         json!([a - 2, b, c]),
         json!([a, b, c + 1]),
         json!([a, b, usize::MAX]),
