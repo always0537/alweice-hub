@@ -447,15 +447,15 @@ describe('signing in from Agent settings', () => {
     })
     const go = () => steps().find('button[type=submit]')
     expect(go().attributes('disabled')).toBeDefined()
-    await field().setValue('abc')
+    await field().setValue('xyz')
     expect(go().attributes('disabled')).toBeUndefined()
 
     const slow = later()
     answer(CODE, { status: 204 })
     answer(LIST, slow.reply, kept(signIn({ state: 'succeeded' })))
     calls.length = 0
-    await send('abc#def')
-    expect(JSON.parse(asked(CODE)[0]!.body!)).toEqual({ attempt: 'T1', code: 'abc#def' })
+    await send('xyz#uvw')
+    expect(JSON.parse(asked(CODE)[0]!.body!)).toEqual({ attempt: 'T1', code: 'xyz#uvw' })
     expect(text()).toBe('Checking the code…')
     expect(stepButtons()).toEqual(['Cancel'])
     expect(asked(LIST)).toHaveLength(1)
@@ -469,7 +469,7 @@ describe('signing in from Agent settings', () => {
     expect(buttons()).toContain('Sign in')
     expect(asked(AGENTS)).toHaveLength(read + 1)
     expect(row().find('[data-test=status]').text()).toBe('Ready')
-    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toMatch(/abc|example\.com/)
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toMatch(/xyz|uvw|example/)
   })
 
   it('a code is entered on the page', async () => {
