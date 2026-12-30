@@ -562,7 +562,25 @@ fn the_whole_answer() {
         "tools": [],
         "switches": {},
     });
-    let offered = json!({ "services": [&expected, bitbucket] });
+    let slack = json!({
+        "id": "slack",
+        "name": "Slack",
+        "about": "Search, read and send messages",
+        "signInHint": null,
+        "app": {
+            "hint": "In your Slack app's settings: Basic Information, App Credentials. The app needs PKCE and MCP turned on.",
+            "clientId": null,
+        },
+        "state": "off",
+        "problem": null,
+        "account": null,
+        "sites": [],
+        "listedAt": null,
+        "listProblem": null,
+        "tools": [],
+        "switches": {},
+    });
+    let offered = json!({ "services": [&expected, bitbucket, slack] });
     assert_eq!(services(&core, &cookie), offered);
 
     let (core, cookie, fake) = start_with_jira();

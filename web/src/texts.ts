@@ -100,6 +100,7 @@ export const texts = {
   signedInAs: (account: string) => `Signed in as ${account}`,
   serviceSites: (sites: string[]) => `Access to ${sites.join(', ')}`,
   connectService: 'Connect',
+  clientId: 'Client ID',
   disconnectService: 'Disconnect',
   signInAgain: 'Sign in again',
   signingInToService: 'Signing in…',

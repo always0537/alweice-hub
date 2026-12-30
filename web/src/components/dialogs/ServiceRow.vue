@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One service of Services (PRD-72): whether it is connected and as whom, a switch for each agent of the
 // machine the page is about, signing in and out, and its tools, which show when asked for.
-import { computed, useId, useTemplateRef } from 'vue'
+import { computed, ref, useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
 import { useNow } from '../../now'
@@ -51,9 +51,19 @@ const switches = computed(() =>
 const origin = browser.origin()
 const isLocal = ['localhost', '127.0.0.1'].includes(new URL(origin).hostname)
 
+const app = computed(() => (isConnected.value ? null : service.app))
+const typedClientId = ref<string | null>(null)
+const clientId = computed({
+  get: () => typedClientId.value ?? app.value?.clientId ?? '',
+  set: (typed) => (typedClientId.value = typed),
+})
+const lacksClientId = computed(() => app.value !== null && clientId.value.trim() === '')
+const clientIdInput = useId()
+const clientIdHint = useId()
+
 function press() {
   if (isConnected.value) void disconnectService(service.id)
-  else void connectService(service.id)
+  else void connectService(service.id, app.value ? clientId.value.trim() : undefined)
 }
 
 const turn = (agent: string, on: boolean) =>
@@ -96,13 +106,35 @@ const groups = computed(() => [
       <div class="col-start-2 row-start-1 flex justify-end @min-[640px]:-col-end-1 @min-[640px]:col-start-auto">
         <Btn
           size="sm"
-          :disabled="isSigningIn || servicesState.busy.has(service.id)"
+          :disabled="isSigningIn || lacksClientId || servicesState.busy.has(service.id)"
           data-test="service-button"
           @click="press"
         >
           {{ button }}
         </Btn>
       </div>
+    </div>
+    <div v-if="app !== null" class="flex flex-col gap-1" data-test="service-app">
+      <label :for="clientIdInput" class="text-[13px] font-medium text-fg-2">
+        {{ texts.clientId }}
+      </label>
+      <input
+        :id="clientIdInput"
+        v-model="clientId"
+        class="h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none"
+        :aria-describedby="clientIdHint"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        data-test="service-client-id"
+      />
+      <p
+        :id="clientIdHint"
+        class="text-xs break-words text-muted"
+        data-test="service-app-hint"
+      >
+        {{ app.hint }}
+      </p>
     </div>
     <p
       v-if="!isConnected && service.signInHint !== null"

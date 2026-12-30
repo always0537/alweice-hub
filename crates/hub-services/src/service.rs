@@ -49,7 +49,7 @@ pub struct Lookup {
 }
 
 pub(crate) fn offered() -> Vec<Service> {
-    vec![jira(), bitbucket()]
+    vec![jira(), bitbucket(), slack()]
 }
 
 /// The scopes for deleting and administering are left out: companies have those tools off.
@@ -121,6 +121,64 @@ pub(crate) fn bitbucket() -> Service {
             keep: BTreeMap::new(),
         }),
         account: None,
+    }
+}
+
+pub(crate) fn slack() -> Service {
+    Service {
+        id: "slack".to_string(),
+        name: "Slack".to_string(),
+        about: "Search, read and send messages".to_string(),
+        url: "https://mcp.slack.com/mcp".to_string(),
+        tool_prefix: None,
+        sign_in_hint: None,
+        app_hint: Some(
+            "In your Slack app's settings: Basic Information, App Credentials. \
+             The app needs PKCE and MCP turned on."
+                .to_string(),
+        ),
+        revoke_url: Some("https://slack.com/api/auth.revoke".to_string()),
+        scopes: [
+            "search:read.public",
+            "search:read.private",
+            "search:read.mpim",
+            "search:read.im",
+            "search:read.users",
+            "channels:read",
+            "groups:read",
+            "mpim:read",
+            "im:read",
+            "channels:history",
+            "groups:history",
+            "mpim:history",
+            "im:history",
+            "users:read",
+            "users:read.email",
+            "chat:write",
+            "search:read.files",
+            "files:read",
+            "files:write",
+            "emoji:read",
+            "reactions:read",
+            "reactions:write",
+            "channels:write",
+            "groups:write",
+            "im:write",
+            "mpim:write",
+            "canvases:read",
+            "canvases:write",
+            "lists:read",
+            "lists:write",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        sites: None,
+        account: Some(Lookup {
+            tool: "slack_read_user_profile".to_string(),
+            args: Map::from_iter([("response_format".to_string(), Value::from("concise"))]),
+            show: "/result".to_string(),
+            keep: BTreeMap::new(),
+        }),
     }
 }
 

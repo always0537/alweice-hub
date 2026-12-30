@@ -48,6 +48,7 @@ const OFF: Service = {
   name: 'Jira',
   about: 'Read and change Jira issues',
   signInHint: null,
+  app: null,
   state: 'off',
   problem: null,
   account: null,
@@ -121,6 +122,15 @@ const reads = () => sent('GET', '/api/services').length
 const refreshes = () => sent('POST', '/api/services/refresh').length
 const card = () => wrapper.get('[data-test=service-jira]')
 const cardButton = () => card().get('[data-test=service-button]')
+async function pick(picker: string, name: string) {
+  await byTest(picker).get('button').trigger('click')
+  await settle()
+  const option = byTest(picker)
+    .findAll('[role=option]')
+    .find((one) => one.text().startsWith(name))
+  await option!.trigger('mousedown')
+  await settle()
+}
 const toolNames = (group: string) =>
   card()
     .findAll(`[data-test=service-tools-${group}] [data-test=tool-name]`)
@@ -579,15 +589,6 @@ describe('for which agents a service is on', () => {
     byTest(picker)
       .findAll('[role=option]')
       .map((one) => one.text())
-  async function pick(picker: string, name: string) {
-    await byTest(picker).get('button').trigger('click')
-    await settle()
-    const option = byTest(picker)
-      .findAll('[role=option]')
-      .find((one) => one.text().startsWith(name))
-    await option!.trigger('mousedown')
-    await settle()
-  }
   const chips = () => card().findAll('[role=switch], [data-test=service-kind] button')
   const chip = (name: string) => chips().find((one) => one.text() === name)!
   const isOn = (name: string) => {
@@ -1165,5 +1166,109 @@ describe('signing in', () => {
     connecting.give(ok({ url: PAGE }))
     await settle()
     expect(opened).not.toHaveBeenCalled()
+  })
+})
+
+describe("a service with an app of the user's own", () => {
+  const APP = '/api/services/jira/app'
+  const HINT = 'In the <b>settings</b> of your app.'
+  const needsApp = (clientId: string | null, over: Partial<Service> = {}): Service => ({
+    ...OFF,
+    app: { hint: HINT, clientId },
+    ...over,
+  })
+  const input = () => card().get<HTMLInputElement>('[data-test=service-client-id]')
+  const type = async (text: string) => {
+    await input().setValue(text)
+    await settle()
+  }
+  const requests = () =>
+    calls
+      .filter((c) => [APP, CONNECT].includes(c.path))
+      .map((c) => [c.method, c.path, JSON.parse(c.body!)])
+
+  it('cannot be connected without a Client ID', async () => {
+    await show(list(needsApp(null)))
+    const label = card().get(`label[for="${input().element.id}"]`)
+    expect(label.text()).toBe('Client ID')
+    const hint = card().get(`[id="${input().attributes('aria-describedby')}"]`)
+    expect(hint.text()).toBe(HINT)
+    expect(hint.element.children).toHaveLength(0)
+    expect(input().element.value).toBe('')
+    expect(isDisabled()).toBe(true)
+    await type('  ')
+    expect(isDisabled()).toBe(true)
+    await type('12.34')
+    expect(isDisabled()).toBe(false)
+    expect(requests()).toEqual([])
+  })
+
+  it('saves a new one before it connects, and an old one not again', async () => {
+    const opened = vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(needsApp(null)))
+    const saving = later()
+    answer(`PUT ${APP}`, saving.reply)
+    answer(`POST ${CONNECT}`, error(424, 'SERVICE_FAILED', 'Jira did not answer.'), ok({ url: PAGE }))
+    await type(' 12.34 ')
+    await press('service-button')
+    expect(isDisabled()).toBe(true)
+    const put = ['PUT', APP, { clientId: '12.34' }]
+    expect(requests()).toEqual([put])
+    saving.give(ok(needsApp('12.34')))
+    await settle()
+    const connect = ['POST', CONNECT, {}]
+    expect(requests()).toEqual([put, connect])
+    expect(byTest('service-error').text()).toBe('Jira did not answer.')
+
+    await press('service-button')
+    expect(requests()).toEqual([put, connect, connect])
+    expect(opened.mock.calls).toEqual([[PAGE]])
+  })
+
+  it('shows the one it has, which is not saved again', async () => {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(needsApp('12.34')))
+    expect(input().element.value).toBe('12.34')
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await press('service-button')
+    expect(requests()).toEqual([['POST', CONNECT, {}]])
+  })
+
+  it('does not connect when it could not be saved', async () => {
+    await show(list(needsApp('12.34')))
+    answer(`PUT ${APP}`, error(400, 'BAD_REQUEST', 'No spaces.'))
+    await type('5 6')
+    await press('service-button')
+    expect(byTest('service-error').text()).toBe('No spaces.')
+    expect(requests()).toEqual([['PUT', APP, { clientId: '5 6' }]])
+    expect(input().element.value).toBe('5 6')
+    expect(isDisabled()).toBe(false)
+  })
+
+  it('has the input only while it is not connected', async () => {
+    const { tools } = connected()
+    await show(list(needsApp('12.34', { ...connected(), app: { hint: HINT, clientId: '12.34' } })))
+    expect(has('service-app')).toBe(false)
+    expect(isDisabled()).toBe(false)
+
+    answer('GET /api/services', list(needsApp('12.34', { state: 'signInAgain', tools })))
+    await send('services.changed')
+    expect(input().element.value).toBe('12.34')
+    expect(cardButton().text()).toBe('Sign in again')
+
+    answer('GET /api/services', list(OFF))
+    await send('services.changed')
+    expect(has('service-app')).toBe(false)
+    expect(isDisabled()).toBe(false)
+  })
+
+  it('has no input in a project', async () => {
+    const projects = [{ key: 'web', name: 'web', root: 'web', set: {}, problems: {} }]
+    const hub = { git: true, agents: [agent('A1')], marketplaces: [], plugins: [], projects, jobs: [] }
+    answer('GET /api/plugins/hub', ok(hub))
+    await show(list(needsApp(null)))
+    expect(has('service-app')).toBe(true)
+    await pick('services-project', 'web')
+    expect(has('service-app')).toBe(false)
   })
 })

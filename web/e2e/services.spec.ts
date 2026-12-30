@@ -143,9 +143,12 @@ async function expectToFit(page: Page) {
     const [all, shown] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth])
     expect(all).toBeLessThanOrEqual(shown!)
   }
-  const buttons = content.getByRole('button').or(content.getByRole('switch'))
-  for (const button of await buttons.all()) {
-    const { x, width } = (await button.boundingBox())!
+  const controls = content
+    .getByRole('button')
+    .or(content.getByRole('switch'))
+    .or(content.getByRole('textbox'))
+  for (const control of await controls.all()) {
+    const { x, width } = (await control.boundingBox())!
     expect(x).toBeGreaterThanOrEqual(0)
     expect(x + width).toBeLessThanOrEqual(320)
   }
@@ -227,6 +230,9 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await card.getByRole('button', { name: 'Disconnect' }).click()
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible()
     await expect(card.getByTestId('service-sign-in-hint')).toBeVisible()
+    const ownApp = page.getByTestId('service-own-app')
+    await expect(ownApp.getByRole('textbox', { name: 'Client ID' })).toBeVisible()
+    await expect(ownApp.getByTestId('service-app-hint')).toBeVisible()
     await expectToFit(page)
 
     await page.setViewportSize(size)
