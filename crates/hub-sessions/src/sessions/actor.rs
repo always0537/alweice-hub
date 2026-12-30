@@ -25,12 +25,12 @@ use hub_agent_base::session::{
     LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request, RequestOutcome,
     SessionEvent, TurnEnd,
 };
+use hub_base::caller::new_owner;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
-use super::owner::new_owner;
 use super::{
     Caller, Launch, NoticeKind, Queued, SessionError, SessionState, SessionView, Sessions, Usage,
     db,

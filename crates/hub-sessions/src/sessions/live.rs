@@ -15,12 +15,12 @@ use hub_agent_base::session::{
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, title_without_attachments, with_pictures,
 };
+use hub_base::caller::{Owner, new_owner};
 use hub_base::tool::Asker;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, Command, Snapshot};
-use super::owner::{Owner, new_owner};
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
