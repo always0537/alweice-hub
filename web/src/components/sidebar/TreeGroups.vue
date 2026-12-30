@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { MachineId, Session } from '../../api'
+import type { MachineId } from '../../api'
+import { machineUnusable } from '../../machines'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import GroupRow from './GroupRow.vue'
-import type { GroupBy, Project, StatusGroup, Tree } from './model'
-import SessionCard from './SessionCard.vue'
+import type { Card, GroupBy, Project, StatusGroup, Tree } from './model'
+import TeamCards from './TeamCards.vue'
 
-const { tree, groupBy } = defineProps<{
+const { tree, groupBy, machine } = defineProps<{
   tree: Tree
   groupBy: GroupBy
   machine: MachineId
-  selectedId: string
+  selected: { machine: MachineId; id: string } | null
   now: number
-  dimmed: boolean
 }>()
-const emit = defineEmits<{ toggle: [key: string]; delete: [session: Session] }>()
+const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
 
+const unusable = computed(() => machineUnusable(machine))
 const projects = computed(() => (groupBy === 'project' ? (tree.groups as Project[]) : []))
 const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as StatusGroup[]) : []))
 
@@ -46,18 +47,14 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
       </template>
     </GroupRow>
     <ul v-if="!tree.pinned.collapsed" :class="list" data-test="card-list">
-      <SessionCard
+      <TeamCards
         v-for="c in tree.pinned.cards"
         :key="c.session.id"
-        :session="c.session"
-        :machine="machine"
-        :status="c.status"
-        :show-where="c.showWhere"
-        :where="c.where"
-        :selected="c.session.id === selectedId"
+        :card="c"
+        :listed-on="machine"
+        :selected="selected"
         :now="now"
-        :dimmed="dimmed"
-        @delete="emit('delete', c.session)"
+        @delete="(card) => emit('delete', card)"
       />
     </ul>
   </section>
@@ -73,23 +70,19 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
       :count="p.count"
       :worst="p.worst"
       :machine="machine"
-      :unusable="dimmed"
+      :unusable="unusable"
       @toggle="emit('toggle', p.key)"
     />
     <template v-if="!p.collapsed">
       <ul v-if="p.single" :class="list" data-test="card-list">
-        <SessionCard
+        <TeamCards
           v-for="c in p.single.cards"
           :key="c.session.id"
-          :session="c.session"
-          :machine="machine"
-          :status="c.status"
-          :show-where="c.showWhere"
-          :where="c.where"
-          :selected="c.session.id === selectedId"
+          :card="c"
+          :listed-on="machine"
+          :selected="selected"
           :now="now"
-          :dimmed="dimmed"
-          @delete="emit('delete', c.session)"
+          @delete="(card) => emit('delete', card)"
         />
       </ul>
       <div
@@ -107,22 +100,18 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
           :count="ws.count"
           :worst="ws.worst"
           :machine="machine"
-          :unusable="dimmed"
+          :unusable="unusable"
           @toggle="emit('toggle', ws.key)"
         />
         <ul v-if="!ws.collapsed" :class="list" data-test="card-list">
-          <SessionCard
+          <TeamCards
             v-for="c in ws.cards"
             :key="c.session.id"
-            :session="c.session"
-            :machine="machine"
-            :status="c.status"
-            :show-where="c.showWhere"
-            :where="c.where"
-            :selected="c.session.id === selectedId"
+            :card="c"
+            :listed-on="machine"
+            :selected="selected"
             :now="now"
-            :dimmed="dimmed"
-            @delete="emit('delete', c.session)"
+            @delete="(card) => emit('delete', card)"
           />
         </ul>
       </div>
@@ -148,18 +137,14 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
       <template #icon><StatusMark :status="g.status" aria-hidden="true" /></template>
     </GroupRow>
     <ul v-if="!g.collapsed" :class="list" data-test="card-list">
-      <SessionCard
+      <TeamCards
         v-for="c in g.cards"
         :key="c.session.id"
-        :session="c.session"
-        :machine="machine"
-        :status="c.status"
-        :show-where="c.showWhere"
-        :where="c.where"
-        :selected="c.session.id === selectedId"
+        :card="c"
+        :listed-on="machine"
+        :selected="selected"
         :now="now"
-        :dimmed="dimmed"
-        @delete="emit('delete', c.session)"
+        @delete="(card) => emit('delete', card)"
       />
     </ul>
   </section>

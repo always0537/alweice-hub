@@ -1001,6 +1001,8 @@ export const texts = {
   sortBy: 'Sort by',
   sortByName: { added: 'Added', lastSent: 'Last sent' },
   viewOptions: 'View options',
+  teamSummary: (count: number, working: number) =>
+    working > 0 ? `${count} sessions · ${working} working` : `${count} sessions`,
   usagePanel: 'Usage',
   usageCurrent: 'Current',
   extraUsagePaused: (time: string) =>

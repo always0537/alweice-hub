@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import type { MachineId, Session } from '../../api'
 import { lockNow } from '../../lock'
 import { useNow } from '../../now'
-import { machineOf, machinesState } from '../../machines'
+import { machineOf, machinesState, machineUnusable } from '../../machines'
 import { sessionsOf, sessionsState, shownSessions } from '../../sessions'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -57,11 +57,6 @@ const shownMachines = computed(() =>
   machines.value.filter((x) => !filtering.value || x.count > 0),
 )
 
-function unusable(m: MachineId): boolean {
-  const view = machineOf(m)
-  return view !== null && (view.state === 'offline' || !view.compatible)
-}
-
 type Empty = 'noAgents' | 'loading' | 'none'
 const EMPTY: Record<Empty, { test: string; text: string }> = {
   noAgents: { test: 'sidebar-no-agents', text: texts.sidebarNoAgents },
@@ -76,7 +71,7 @@ function emptyOf(m: MachineId): Empty | null {
     if (st.hasAgents === false) return 'noAgents'
     return st.sessions === null || st.hasAgents === null ? 'loading' : 'none'
   }
-  if (st.sessions === null) return unusable(m) ? null : 'loading'
+  if (st.sessions === null) return machineUnusable(m) ? null : 'loading'
   return 'none'
 }
 
@@ -247,11 +242,10 @@ const footBtn =
           :tree="tree"
           :group-by="prefs.groupBy"
           machine="local"
-          :selected-id="selectedOn === 'local' ? selectedId : ''"
+          :selected="selected"
           :now="now"
-          :dimmed="false"
           @toggle="toggle"
-          @delete="(session) => (deleting = { session, machine: 'local' })"
+          @delete="(card) => (deleting = card)"
         />
       </template>
       <template v-else>
@@ -283,11 +277,10 @@ const footBtn =
             :tree="x.tree"
             :group-by="prefs.groupBy"
             :machine="x.machine"
-            :selected-id="selectedOn === x.machine ? selectedId : ''"
+            :selected="selected"
             :now="now"
-            :dimmed="unusable(x.machine)"
             @toggle="toggle"
-            @delete="(session) => (deleting = { session, machine: x.machine })"
+            @delete="(card) => (deleting = card)"
           />
         </MachineSection>
       </template>
