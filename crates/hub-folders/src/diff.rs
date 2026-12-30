@@ -22,7 +22,6 @@ pub(crate) enum GroupName {
 pub(crate) struct Asked {
     pub(crate) group: GroupName,
     pub(crate) path: String,
-    pub(crate) from: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,17 +80,11 @@ pub(crate) fn is_inside(path: &str) -> bool {
 }
 
 pub(crate) async fn read(git: &Reader, asked: &Asked) -> Result<Diff, Unreadable> {
-    let names = [Some(&asked.path), asked.from.as_ref()];
-    let only: Vec<String> = names
-        .into_iter()
-        .flatten()
-        .map(|name| format!(":(literal){name}"))
-        .collect();
-    let status = status::read(git, &only).await?;
+    let status = status::read(git).await?;
     let (between, group) = match asked.group {
         GroupName::Uncommitted => {
             let base = base_of_uncommitted(git, &status).await?;
-            let group = uncommitted(git, &status, &base, &only).await?;
+            let group = uncommitted(git, &status, &base).await?;
             (vec![base], group)
         }
         GroupName::Committed => {
@@ -102,7 +95,7 @@ pub(crate) async fn read(git: &Reader, asked: &Asked) -> Result<Diff, Unreadable
             let Some(base) = compared.base_of(git, &head).await? else {
                 return Ok(Diff::none());
             };
-            let group = committed_since(git, &base, &head, &only).await?;
+            let group = committed_since(git, &base, &head).await?;
             (vec![base, head], group)
         }
     };
@@ -113,9 +106,11 @@ pub(crate) async fn read(git: &Reader, asked: &Asked) -> Result<Diff, Unreadable
     match file.kind {
         Kind::OtherRepo => Ok(Diff::without_rows(Shown::Binary, file.status)),
         Kind::Untracked => read_untracked(git, file).await,
-        Kind::Tracked if file.added.is_none() => Ok(Diff::without_rows(Shown::Binary, file.status)),
+        Kind::Tracked if file.added.is_none() && !group.is_cut => {
+            Ok(Diff::without_rows(Shown::Binary, file.status))
+        }
         Kind::Tracked => {
-            let patch = read_patch(git, &between, &only).await?;
+            let patch = read_patch(git, &between, &file).await?;
             Ok(match patch {
                 Some(patch) => {
                     let rows = patch::rows_of(&patch, &file.path, file.from.as_deref());
@@ -130,8 +125,10 @@ pub(crate) async fn read(git: &Reader, asked: &Asked) -> Result<Diff, Unreadable
 async fn read_patch(
     git: &Reader,
     between: &[String],
-    only: &[String],
+    file: &ChangedFile,
 ) -> Result<Option<Vec<u8>>, Unreadable> {
+    let names = [Some(&file.path), file.from.as_ref()].into_iter().flatten();
+    let only: Vec<String> = names.map(|name| format!(":(literal){name}")).collect();
     let mut args = vec!["-c", "core.quotePath=false"];
     args.extend(DIFF);
     args.extend([

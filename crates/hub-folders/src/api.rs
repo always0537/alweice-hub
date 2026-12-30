@@ -84,7 +84,6 @@ fn read_asked(query: DiffQuery) -> Result<(String, Asked), ApiError> {
     let asked = Asked {
         group: query.group,
         path: query.path,
-        from,
     };
     Ok((query.root, asked))
 }

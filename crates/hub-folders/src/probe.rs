@@ -1,6 +1,3 @@
-//! Asking git about one folder (DESIGN-10 I4). The folder goes in through `-C` only. Each run is in
-//! a process group of its own and is killed, with everything it started, after [`GIT_TIMEOUT`].
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

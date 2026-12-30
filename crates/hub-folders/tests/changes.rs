@@ -5,6 +5,7 @@ mod common;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Barrier;
 use std::time::Duration;
 
 use common::*;
@@ -528,11 +529,16 @@ fn one_at_a_time_for_a_folder() {
 
     let ask_all = |folders: &[&PathBuf], busy: usize| -> Vec<String> {
         watched.close();
+        let all_there = Barrier::new(folders.len() + 1);
         std::thread::scope(|scope| {
-            let asked = folders
-                .iter()
-                .map(|folder| scope.spawn(|| w.get(&changes_path(folder)).body));
+            let asked = folders.iter().map(|folder| {
+                scope.spawn(|| {
+                    all_there.wait();
+                    w.get(&changes_path(folder)).body
+                })
+            });
             let asked: Vec<_> = asked.collect();
+            all_there.wait();
             wait_until("git to start", || watched.started().len() == busy);
             assert_eq!(w.get("/api/git/changes").status, 400);
             fs::write(&watched.gate, "").unwrap();

@@ -232,3 +232,18 @@ fn the_status_is_that_of_changes() {
     assert_eq!(shown(&same), ("none", None));
     assert_eq!(changed_rows(&same), NONE);
 }
+
+#[test]
+fn a_new_file_in_the_place_of_a_moved_one() {
+    let w = world();
+    let repo = w.repo("r");
+    commit_file(&repo, "a.txt", "1\n2\n3\n");
+    run(&repo, &["mv", "a.txt", "b.txt"]);
+    write(&repo, "a.txt", "moved to b.txt\n");
+    let listed = files(&w.changes(&repo)["uncommitted"]);
+    let expected = ["added a.txt +1 -0", "renamed b.txt +0 -0 from a.txt"];
+    assert_eq!(listed, expected);
+    let new = w.diff(&repo, "uncommitted", "a.txt", None);
+    assert_eq!(shown(&new), ("text", Some("added")));
+    assert_eq!(changed_rows(&new), ["add moved to b.txt"]);
+}

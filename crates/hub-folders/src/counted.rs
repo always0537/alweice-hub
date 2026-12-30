@@ -35,16 +35,11 @@ pub(crate) struct AllCounted {
     pub(crate) is_cut: bool,
 }
 
-pub(crate) async fn read(
-    git: &Reader,
-    between: &[&str],
-    only: &[String],
-) -> Result<AllCounted, Unreadable> {
+pub(crate) async fn read(git: &Reader, between: &[&str]) -> Result<AllCounted, Unreadable> {
     let mut args = DIFF.to_vec();
     args.extend(["--raw", "--numstat", "-z"]);
     args.extend(between);
     args.push("--");
-    args.extend(only.iter().map(String::as_str));
     let output = git.read(&args).await?;
     parse(&output).ok_or_else(|| Unreadable("Unexpected output from git diff".to_string()))
 }

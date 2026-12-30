@@ -97,6 +97,7 @@ fn command(git: &Path, root: &Path, remote: &str, ssh_is_set: bool) -> Command {
     let branches = format!("+refs/heads/*:refs/remotes/{remote}/*");
     let args = [
         "fetch",
+        "--quiet",
         "--no-tags",
         "--no-prune",
         "--no-recurse-submodules",

@@ -26,8 +26,8 @@ pub(crate) struct Status {
     pub(crate) is_cut: bool,
 }
 
-pub(crate) async fn read(git: &Reader, only: &[String]) -> Result<Status, Unreadable> {
-    let mut args = vec![
+pub(crate) async fn read(git: &Reader) -> Result<Status, Unreadable> {
+    let args = [
         "status",
         "--porcelain=v2",
         "--branch",
@@ -35,9 +35,7 @@ pub(crate) async fn read(git: &Reader, only: &[String]) -> Result<Status, Unread
         "-z",
         "--untracked-files=all",
         "--find-renames",
-        "--",
     ];
-    args.extend(only.iter().map(String::as_str));
     parse(&git.read(&args).await?)
         .ok_or_else(|| Unreadable("Unexpected output from git status".to_string()))
 }

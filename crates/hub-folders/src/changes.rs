@@ -53,25 +53,25 @@ pub(crate) enum Kind {
 
 pub(crate) struct Group {
     pub(crate) files: Vec<ChangedFile>,
-    is_cut: bool,
+    pub(crate) is_cut: bool,
 }
 
 pub(crate) async fn read(
     git: &Reader,
     fetch_problem_of: impl Fn(&str) -> Option<String>,
 ) -> Result<Changes, Unreadable> {
-    let status = status::read(git, &[]).await?;
+    let status = status::read(git).await?;
     let compared = compared::read(git, status.branch.as_deref()).await?;
     let Unpushed { ahead, behind } = compared.unpushed(git, &status).await?;
     let mut committed = None;
     if let Some(head) = &status.head
         && let Some(base) = compared.base_of(git, head).await?
     {
-        let group = committed_since(git, &base, head, &[]).await?;
+        let group = committed_since(git, &base, head).await?;
         committed = Some(listed(git, group).await?);
     }
     let base = base_of_uncommitted(git, &status).await?;
-    let uncommitted = uncommitted(git, &status, &base, &[]).await?;
+    let uncommitted = uncommitted(git, &status, &base).await?;
     Ok(Changes {
         root: git.root.to_string_lossy().into_owned(),
         head: status.head.map(|head| head[..SHORT_COMMIT].to_string()),
@@ -102,9 +102,8 @@ pub(crate) async fn uncommitted(
     git: &Reader,
     status: &Status,
     base: &str,
-    only: &[String],
 ) -> Result<Group, Unreadable> {
-    let counted = counted::read(git, &[base], only).await?;
+    let counted = counted::read(git, &[base]).await?;
     Ok(Group {
         is_cut: status.is_cut || counted.is_cut,
         files: joined(status, &counted),
@@ -115,9 +114,8 @@ pub(crate) async fn committed_since(
     git: &Reader,
     base: &str,
     head: &str,
-    only: &[String],
 ) -> Result<Group, Unreadable> {
-    let counted = counted::read(git, &[base, head], only).await?;
+    let counted = counted::read(git, &[base, head]).await?;
     let files = counted.files.into_iter().map(|file| ChangedFile {
         path: file.path,
         from: file.from,
