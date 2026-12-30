@@ -49,7 +49,7 @@ pub(super) enum Command {
     Prompt {
         text: String,
         pictures: Vec<String>,
-        mail: Option<Mail>,
+        mail: Option<Box<Mail>>,
         prompt: Prompt,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
@@ -821,7 +821,10 @@ impl Actor {
                 prompt,
                 reply,
             } => {
-                let _ = reply.send(self.prompt(text, pictures, mail, prompt).await);
+                let _ = reply.send(
+                    self.prompt(text, pictures, mail.map(|mail| *mail), prompt)
+                        .await,
+                );
             }
             Command::Run { cmd, reply } => {
                 let _ = reply.send(self.run_command(cmd).await);
@@ -1337,6 +1340,7 @@ impl Actor {
             request_id: request_id.to_string(),
             outcome,
             label,
+            by: None,
         };
         self.closed.insert(request_id.to_string());
         self.folder.push_event(&event);
@@ -1523,6 +1527,7 @@ impl Actor {
             &queued.text,
             queued.pictures.clone(),
             queued.mail.clone(),
+            Vec::new(),
             true,
             mid_turn,
         );
@@ -1537,8 +1542,14 @@ impl Actor {
         }
         self.publish("session.prompt_dropped", data);
         if queued.command.is_none() {
-            self.folder
-                .push_prompt(&queued.text, queued.pictures, queued.mail, false, false);
+            self.folder.push_prompt(
+                &queued.text,
+                queued.pictures,
+                queued.mail,
+                Vec::new(),
+                false,
+                false,
+            );
         }
     }
 

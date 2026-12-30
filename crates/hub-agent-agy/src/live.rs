@@ -14,8 +14,8 @@ use hub_agent_base::adapters::jsonrpc::{
 use hub_agent_base::agent_mcp::SERVER_NAME;
 use hub_agent_base::session::{
     AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession,
-    Prompt, REPLIED, Reply, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent,
-    StartSpec, Trigger, TurnEnd, command, title_as_written, valid_session_id,
+    OptionRole, Prompt, REPLIED, Reply, Request, RequestKind, RequestOption, RequestOutcome,
+    SessionEvent, StartSpec, Trigger, TurnEnd, command, title_as_written, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use serde_json::{Value, json};
@@ -657,6 +657,7 @@ impl AgyLive {
             request_id: asked.request_id,
             outcome: RequestOutcome::Answered,
             label: Some(label),
+            by: None,
         });
         Ok(())
     }
@@ -678,9 +679,15 @@ impl AgyLive {
                     .filter_map(|option| {
                         let id = option.get("optionId")?.as_str()?;
                         let label = option.get("name").and_then(Value::as_str).unwrap_or(id);
+                        let role = match option.get("kind").and_then(Value::as_str) {
+                            Some("allow_once") => Some(OptionRole::Once),
+                            Some("allow_always") => Some(OptionRole::Always),
+                            _ => None,
+                        };
                         Some(RequestOption {
                             id: id.to_string(),
                             label: label.to_string(),
+                            role,
                         })
                     })
                     .collect()
@@ -1190,6 +1197,7 @@ impl LiveSession for AgyLive {
                 request_id: asked.request_id,
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             });
         }
         let params = json!({"sessionId": self.session_id});

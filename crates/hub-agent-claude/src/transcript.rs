@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_agent_base::session::{
-    Folder, Item, SessionEvent, Trigger, ends_with_file, may_hold_file, may_hold_mail, split_mail,
+    Folder, Item, SessionEvent, Trigger, ends_with_file, is_from_hub, may_hold_file, may_hold_mail,
     split_pictures,
 };
 use serde_json::Value;
@@ -761,10 +761,10 @@ fn push_user_texts(folder: &mut Folder, texts: &[&str]) {
     }
 }
 
-/// Whether a message has files or pictures or is a mail. They are only known by where it ends or
-/// starts, so it is not joined with another.
+/// Whether a message has files or pictures, is a mail or has notes before it. They are only known
+/// by where it ends or starts, so it is not joined with another.
 fn stands_alone(text: &str) -> bool {
-    ends_with_file(text) || !split_pictures(text).1.is_empty() || split_mail(text).is_some()
+    ends_with_file(text) || !split_pictures(text).1.is_empty() || is_from_hub(text)
 }
 
 /// Whether a message that [`stands_alone`] may be in a `text` of several: a cheap look before a

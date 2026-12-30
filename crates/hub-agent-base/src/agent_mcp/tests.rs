@@ -7,6 +7,17 @@ fn picture_shown_round_trips() {
     assert_eq!(SERVER_NAME, "alweice-hub");
     assert_eq!(RENDER_HTML, "render_html");
     assert_eq!(
+        TEAM_TOOLS,
+        [
+            "list_agents",
+            "create_worker",
+            "stop_worker",
+            "end_worker",
+            "answer_worker",
+            "ask_user"
+        ]
+    );
+    assert_eq!(
         picture_shown(ID),
         "Shown in the conversation as picture 3b9e6c1d2a4f40b8a1c3e5f7091b2d4e."
     );

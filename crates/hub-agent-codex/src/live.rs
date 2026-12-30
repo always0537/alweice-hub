@@ -456,6 +456,7 @@ impl CodexLive {
             request_id: asked.request.request_id,
             outcome: RequestOutcome::Answered,
             label: Some(label),
+            by: None,
         });
         Ok(())
     }
@@ -807,6 +808,7 @@ impl CodexLive {
                 request_id: request_id.to_string(),
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             });
         }
     }
@@ -1195,6 +1197,7 @@ impl CodexLive {
                 request_id: asked.request.request_id,
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             });
         }
         self.queue.push_back(SessionEvent::TurnEnded(end));
@@ -1240,6 +1243,7 @@ impl CodexLive {
                 request_id: asked.request.request_id,
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             });
         }
         let turn = self.turn.clone().unwrap_or_default();

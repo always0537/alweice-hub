@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hub_agent_base::adapters::testing::{
-    assert_gone, picture_line, plugin_switches, tree, with_two_pictures, write_project_settings,
+    NOT_TEAM_CALLS, assert_gone, assert_team_card, picture_line, plugin_switches, team_calls, tree,
+    with_two_pictures, write_project_settings,
 };
 use hub_agent_base::plugins::{MARKER_FILE, Marker};
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, HubCommand, Item,
-    LiveSession, PictureCall, PictureShown, PluginSwitches, Prompt, Request, RequestKind,
-    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
-    Trigger, TurnEnd, Variables,
+    LiveSession, OptionRole, PictureCall, PictureShown, PluginSwitches, Prompt, Request,
+    RequestKind, RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff,
+    ToolKind, Trigger, TurnEnd, Variables,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -407,6 +408,7 @@ async fn live_resume_replays_history_first() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             Item::plain_tool(
                 "Get-ChildItem -Force | Select-Object Name, Mode, Length",
@@ -808,6 +810,7 @@ async fn live_resume_goes_on_counting() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             Item::Assistant {
                 text: "one".to_string(),
@@ -943,10 +946,11 @@ fn permission_request(fake: &Fake, id: Value) -> String {
     request.to_string()
 }
 
-fn option(id: &str, label: &str) -> RequestOption {
+fn option(id: &str, label: &str, role: Option<OptionRole>) -> RequestOption {
     RequestOption {
         id: id.to_string(),
         label: label.to_string(),
+        role,
     }
 }
 
@@ -958,9 +962,9 @@ fn fixture_request(request_id: &str) -> SessionEvent {
         title: "echo hi".to_string(),
         body: None,
         options: vec![
-            option("allow-once", "Allow"),
-            option("allow-always", "Always allow"),
-            option("reject-once", "Reject"),
+            option("allow-once", "Allow", Some(OptionRole::Once)),
+            option("allow-always", "Always allow", Some(OptionRole::Always)),
+            option("reject-once", "Reject", None),
         ],
         questions: vec![],
     })
@@ -980,7 +984,11 @@ async fn live_permission_requests() {
         "jsonrpc": "2.0",
         "id": 9,
         "method": "session/request_permission",
-        "params": {"sessionId": ID, "toolCall": {"toolCallId": "c"}, "options": [{"optionId": "ok"}]},
+        "params": {"sessionId": ID, "toolCall": {"toolCallId": "c"}, "options": [
+            {"optionId": "ok"},
+            {"optionId": "no", "kind": "reject_always"},
+            {"optionId": "new", "kind": "allow_forever"},
+        ]},
     })
     .to_string();
     let asks = vec![
@@ -1002,7 +1010,11 @@ async fn live_permission_requests() {
             kind: RequestKind::Permission,
             title: String::new(),
             body: None,
-            options: vec![option("ok", "ok")],
+            options: vec![
+                option("ok", "ok", None),
+                option("no", "no", None),
+                option("new", "new", None)
+            ],
             questions: vec![],
         }))
     );
@@ -1032,6 +1044,7 @@ async fn live_answers_permission_requests() {
             request_id: "q1".to_string(),
             outcome: RequestOutcome::Answered,
             label: Some("Allow".to_string()),
+            by: None,
         })
     );
 
@@ -1093,6 +1106,7 @@ async fn live_refuses_with_the_option_that_rejects() {
                 request_id: "q1".to_string(),
                 outcome: RequestOutcome::Answered,
                 label: Some("Replied".to_string()),
+                by: None,
             })
         );
         assert!(matches!(
@@ -1162,6 +1176,7 @@ async fn live_interrupt_cancels_requests() {
                 request_id: "q1".to_string(),
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             },
             text("m1", "1\n2"),
             usage(15631, 1048576),
@@ -4544,4 +4559,84 @@ async fn live_start_with_variables() {
         // Others can read a command line.
         assert!(!recording.args.concat().contains("fake"));
     }
+}
+
+#[tokio::test]
+async fn live_team_calls() {
+    // The second picture call of `turn_picture.jsonl` and its end, for other tools.
+    let lines = Fake::new().jsonl("turn_picture.jsonl");
+    let id = "call_16205888105525964463";
+    let recorded: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &Value| line["params"]["update"]["toolCallId"] == id)
+        .collect();
+    assert_eq!(recorded.len(), 2);
+    let of = |id: &str, server: &str, tool: &str, arguments: &Value| -> Vec<String> {
+        let input = json!({"Arguments": arguments, "ServerName": server, "ToolName": tool});
+        let mut lines = recorded.clone();
+        for line in &mut lines {
+            let update = &mut line["params"]["update"];
+            assert_eq!(update["kind"], "execute");
+            update["toolCallId"] = json!(id);
+            update["title"] = json!(format!("MCP Tool {tool}"));
+            update["rawInput"] = input.clone();
+            update["args"] = input.clone();
+        }
+        lines.iter().map(Value::to_string).collect()
+    };
+    let other = json!({"worker": "01MB"});
+    let long = json!({"worker": "01MB", "note": "a".repeat(60 * 1024)});
+    let mut sent = Vec::new();
+    for (tool, arguments) in team_calls() {
+        sent.extend(of(tool, "alweice-hub", tool, &arguments));
+    }
+    for (server, tool) in NOT_TEAM_CALLS {
+        sent.extend(of(&format!("{server} {tool}"), server, tool, &other));
+    }
+    sent.extend(of("long", "alweice-hub", "ask_user", &long));
+    sent.push(lines.last().unwrap().clone());
+    let fake = Fake::new();
+    fake.agy(vec![on("session/prompt", sent)]);
+    let mut live = started(&fake).await;
+    live.prompt(&Prompt::from("hi")).await.unwrap();
+    let events = turn(&mut live).await;
+
+    for (tool, arguments) in team_calls() {
+        assert_team_card(&picture_card_events(&events, tool), tool, &arguments);
+    }
+    for (server, tool) in NOT_TEAM_CALLS {
+        let title = format!("MCP Tool {tool}");
+        let card = picture_card_events(&events, &format!("{server} {tool}"));
+        let [
+            SessionEvent::ToolCall {
+                title: called,
+                kind: Some(ToolKind::Execute),
+                target,
+                input,
+                ..
+            },
+            SessionEvent::ToolResult {
+                kind: Some(ToolKind::Execute),
+                ..
+            },
+        ] = &card[..]
+        else {
+            panic!("{card:?}");
+        };
+        assert_eq!((called, target.as_ref()), (&title, Some(&title)));
+        let raw = json!({"Arguments": other, "ServerName": server, "ToolName": tool});
+        assert_eq!(*input, hub_agent_base::session::input_json(&raw));
+    }
+    let cut = picture_card_events(&events, "long");
+    let SessionEvent::ToolCall {
+        input: Some(input),
+        truncated: true,
+        ..
+    } = &cut[0]
+    else {
+        panic!("{cut:?}");
+    };
+    let input: Value = serde_json::from_str(input).unwrap();
+    assert_eq!(input["worker"], "01MB");
 }

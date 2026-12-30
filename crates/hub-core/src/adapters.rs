@@ -464,15 +464,13 @@ fn session_mail(mail: Mail) -> session::Mail {
         agent,
         machine,
     } = mail.from;
-    session::Mail {
-        from: session::MailFrom {
-            session,
-            title,
-            agent,
-            machine,
-        },
-        text: mail.text,
-    }
+    let from = session::MailFrom {
+        session,
+        title,
+        agent,
+        machine,
+    };
+    session::Mail::new(from, mail.text)
 }
 
 fn inbox_error(err: SessionError) -> InboxError {

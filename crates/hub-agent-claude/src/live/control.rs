@@ -4,7 +4,7 @@
 //! hook ([`STOP_HOOK`]), answered with `{}`; any other callback id gets what the SDK answers
 //! when it has none.
 
-use hub_agent_base::session::{Answer, Question, Request, RequestKind, RequestOption};
+use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
 use crate::tool_title::tool_title;
@@ -293,10 +293,11 @@ fn suggestion_text(suggestion: &Value) -> String {
     }
 }
 
-fn option(id: &str, label: &str) -> RequestOption {
+fn option(id: &str, label: &str, role: Option<OptionRole>) -> RequestOption {
     RequestOption {
         id: id.to_string(),
         label: label.to_string(),
+        role,
     }
 }
 
@@ -344,6 +345,7 @@ fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> 
                         .map(|(j, o)| RequestOption {
                             id: j.to_string(),
                             label: o.get("label").map(shown).unwrap_or_default(),
+                            role: None,
                         })
                         .collect(),
                     multi: q
@@ -361,18 +363,22 @@ fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> 
                 .get("plan")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            vec![option("allow", "Approve"), option("deny", "Keep planning")],
+            vec![
+                option("allow", "Approve", Some(OptionRole::Once)),
+                option("deny", "Keep planning", None),
+            ],
             Vec::new(),
         ),
         _ => {
-            let mut options = vec![option("allow", "Allow once")];
+            let mut options = vec![option("allow", "Allow once", Some(OptionRole::Once))];
             for (i, suggestion) in suggestions.iter().enumerate() {
                 options.push(option(
                     &format!("s{i}"),
                     &format!("Always allow {}", suggestion_text(suggestion)),
+                    Some(OptionRole::Always),
                 ));
             }
-            options.push(option("deny", "Deny"));
+            options.push(option("deny", "Deny", None));
             (RequestKind::Permission, None, options, Vec::new())
         }
     };

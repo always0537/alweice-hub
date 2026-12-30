@@ -26,6 +26,8 @@ pub enum ToolKind {
     Todos,
     /// The Hub's own picture tool (`agent_mcp::RENDER_HTML`): the card shows the picture.
     Picture,
+    /// One of the Hub's tools for teams (`agent_mcp::TEAM_TOOLS`): the target is its name.
+    Team,
     Other,
 }
 
@@ -121,6 +123,31 @@ impl Cutter {
         input.map(|text| self.cut(&text, MAX_INPUT_BYTES))
     }
 
+    /// `input` as JSON ([`input_json`]; `{}` when there is none) of at most [`MAX_INPUT_BYTES`],
+    /// with its longest texts cut when it is longer.
+    fn whole_json(&mut self, input: &Value) -> String {
+        const NOTHING: &str = "{}";
+        let json = input_json(input).unwrap_or_else(|| NOTHING.to_string());
+        let mut over = json.len().saturating_sub(MAX_INPUT_BYTES);
+        if over == 0 {
+            return json;
+        }
+        self.truncated = true;
+        let mut input = input.clone();
+        let mut texts = Vec::new();
+        collect_texts(&mut input, &mut texts);
+        texts.sort_by_key(|text| std::cmp::Reverse(json_len(text)));
+        for text in texts {
+            let whole = json_len(text);
+            cut_to_json_len(text, whole.saturating_sub(over));
+            over = over.saturating_sub(whole - json_len(text));
+            if over == 0 {
+                return input_json(&input).unwrap_or_default();
+            }
+        }
+        NOTHING.to_string()
+    }
+
     /// A tool's output, cut to [`MAX_OUTPUT_BYTES`].
     pub fn output(&mut self, output: Option<String>) -> Option<String> {
         output.map(|text| self.cut(&text, MAX_OUTPUT_BYTES))
@@ -140,6 +167,38 @@ impl Cutter {
     /// Whether anything was cut.
     pub fn truncated(&self) -> bool {
         self.truncated
+    }
+}
+
+fn collect_texts<'a>(value: &'a mut Value, texts: &mut Vec<&'a mut String>) {
+    match value {
+        Value::String(text) => texts.push(text),
+        Value::Array(values) => values.iter_mut().for_each(|v| collect_texts(v, texts)),
+        Value::Object(fields) => fields.values_mut().for_each(|v| collect_texts(v, texts)),
+        _ => {}
+    }
+}
+
+fn json_char_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
+}
+
+fn json_len(text: &str) -> usize {
+    text.chars().map(json_char_len).sum()
+}
+
+fn cut_to_json_len(text: &mut String, max: usize) {
+    let mut len = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        len += json_char_len(*c);
+        len > max
+    });
+    if let Some((end, _)) = end {
+        text.truncate(end);
     }
 }
 
@@ -178,6 +237,16 @@ pub fn picture_card(arguments: &Value) -> (String, PictureCall) {
         title: title.map(str::to_string),
     };
     (card_title, picture)
+}
+
+/// The target, which is the title too, and the input of the card of a call to the Hub's `tool` with
+/// `arguments`, the same for every adapter; `None` when it is not a tool for teams
+/// (`agent_mcp::TEAM_TOOLS`). The web app reads the input, so it is always whole JSON: too long, the
+/// longest texts in it are cut, not the JSON.
+pub fn team_card(tool: &str, arguments: &Value, cutter: &mut Cutter) -> Option<(String, String)> {
+    crate::agent_mcp::TEAM_TOOLS
+        .contains(&tool)
+        .then(|| (tool.to_string(), cutter.whole_json(arguments)))
 }
 
 /// The picture a picture tool's result showed: its id when the call succeeded and `output`

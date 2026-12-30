@@ -77,6 +77,7 @@ async fn script_answers_listing_and_history() {
                     mid_turn: false,
                     pictures: Vec::new(),
                     mail: None,
+                    notes: Vec::new(),
                 },
                 Item::plain_tool("Read a.rs", Some(true), None),
             ],
@@ -417,6 +418,7 @@ fn option(id: &str, label: &str) -> RequestOption {
     RequestOption {
         id: id.into(),
         label: label.into(),
+        role: None,
     }
 }
 
@@ -447,6 +449,7 @@ fn cancelled(id: &str) -> SessionEvent {
         request_id: id.into(),
         outcome: RequestOutcome::Cancelled,
         label: None,
+        by: None,
     }
 }
 
@@ -538,6 +541,7 @@ async fn script_resumes_with_history_first() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             }],
         }
     );
@@ -758,6 +762,7 @@ async fn script_answer_closes_the_request_with_its_label() {
             request_id: "q1".into(),
             outcome: RequestOutcome::Answered,
             label: Some("Allow once".into()),
+            by: None,
         }
     );
     assert_eq!(next(&mut live).await, done());
@@ -781,6 +786,7 @@ async fn script_answer_closes_the_request_with_its_label() {
             request_id: "q2".into(),
             outcome: RequestOutcome::Answered,
             label: Some("b.rs; c.rs".into()),
+            by: None,
         }
     );
     // No answer rule matches: nothing else.
@@ -798,6 +804,7 @@ async fn script_answer_closes_the_request_with_its_label() {
             request_id: "q3".into(),
             outcome: RequestOutcome::Answered,
             label: Some("a.rs, c.rs".into()),
+            by: None,
         }
     );
 
@@ -2822,6 +2829,7 @@ async fn script_send_now_closes_a_request_once() {
         request_id: "q1".into(),
         outcome: RequestOutcome::Answered,
         label: Some("Allow once".into()),
+        by: None,
     };
     async fn asked() -> Played {
         let mut p = Played::new(json!({

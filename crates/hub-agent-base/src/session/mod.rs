@@ -24,7 +24,10 @@ mod tool;
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables};
-pub use mail::{Mail, MailFrom, may_hold_mail, split_mail, title_as_written};
+pub use mail::{
+    LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply, is_from_hub,
+    may_hold_mail, split_mail, split_notes, title_as_written, with_notes,
+};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use prompt::{
     MAX_PICTURES, PICTURE_TITLE, Picture, Prompt, ends_with_file, may_hold_file,
@@ -32,13 +35,13 @@ pub use prompt::{
     title_without_attachments, with_pictures,
 };
 pub use request::{
-    Answer, BadAnswer, Choice, Question, REPLIED, Request, RequestKind, RequestOption,
-    RequestOutcome, TurnEnd,
+    Answer, AnsweredBy, BadAnswer, Choice, OptionRole, Question, REPLIED, Request, RequestKind,
+    RequestOption, RequestOutcome, TurnEnd,
 };
 pub use tool::{
     Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, PictureCall,
     PictureShown, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos,
-    input_json, picture_card, shown_picture, target_text, truncate,
+    input_json, picture_card, shown_picture, target_text, team_card, truncate,
 };
 
 #[cfg(any(test, feature = "fake"))]
@@ -151,11 +154,14 @@ pub enum SessionEvent {
     /// The agent waits for an answer.
     Request(Request),
     /// A request ended: answered (with the label of the answer), or cancelled (`label` is
-    /// `null`).
+    /// `null`). `by` is `"lead"` when the lead of the session's team answered; left out of the JSON
+    /// when it was the user or is not known.
     RequestClosed {
         request_id: String,
         outcome: RequestOutcome,
         label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<AnsweredBy>,
     },
     /// The agent finished with a prompt.
     TurnEnded(TurnEnd),
@@ -391,6 +397,11 @@ pub enum Item {
         /// JSON when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mail: Option<Mail>,
+        /// The mails kept for it, which the agent got before it (`with_notes`), in order:
+        /// `{"type":"user","text":"How is it going?","notes":[{"kind":"report",…}]}`. Left out of
+        /// the JSON when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<Mail>,
     },
     Assistant {
         text: String,
@@ -437,11 +448,13 @@ pub enum Item {
         truncated: bool,
     },
     /// A request that ended. `label` is the answer's label; `null` (written, not left out) when
-    /// it was cancelled.
+    /// it was cancelled. `by` as in [`SessionEvent::RequestClosed`].
     Request {
         kind: RequestKind,
         title: String,
         label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<AnsweredBy>,
     },
     /// Something that happened to the conversation, such as `Interrupted.`:
     /// `{"type":"notice","text":"Interrupted."}`.

@@ -32,6 +32,7 @@ fn items_serialize_as_designed() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             json!({"type": "user", "text": "hi"}),
         ),
@@ -173,6 +174,7 @@ fn user(text: &str) -> Item {
         mid_turn: false,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     }
 }
 
@@ -330,6 +332,7 @@ fn option(id: &str, label: &str) -> RequestOption {
     RequestOption {
         id: id.into(),
         label: label.into(),
+        role: None,
     }
 }
 
@@ -429,6 +432,7 @@ fn live_events_serialize_as_designed() {
                 request_id: "q1".into(),
                 outcome: RequestOutcome::Answered,
                 label: Some("Allow once".into()),
+                by: None,
             },
             json!({"type": "request_closed", "data": {
                 "requestId": "q1", "outcome": "answered", "label": "Allow once"
@@ -439,6 +443,7 @@ fn live_events_serialize_as_designed() {
                 request_id: "q1".into(),
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             },
             json!({"type": "request_closed", "data": {
                 "requestId": "q1", "outcome": "cancelled", "label": null
@@ -586,6 +591,7 @@ fn live_items_serialize_as_designed() {
                 kind: RequestKind::Permission,
                 title: "Run cargo test".into(),
                 label: None,
+                by: None,
             },
             json!({"type": "request", "kind": "permission", "title": "Run cargo test", "label": null}),
         ),
@@ -594,6 +600,7 @@ fn live_items_serialize_as_designed() {
                 kind: RequestKind::Question,
                 title: "Pick".into(),
                 label: Some("a.rs".into()),
+                by: None,
             },
             json!({"type": "request", "kind": "question", "title": "Pick", "label": "a.rs"}),
         ),
@@ -611,6 +618,7 @@ fn live_items_serialize_as_designed() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             json!({"type": "user", "text": "hi", "sent": false}),
         ),
@@ -624,6 +632,7 @@ fn live_items_serialize_as_designed() {
         kind: RequestKind::Plan,
         title: "t".into(),
         label: None,
+        by: None,
     });
     assert!(cancelled.as_object().unwrap().contains_key("label"));
     assert!(
@@ -640,6 +649,7 @@ fn live_items_serialize_as_designed() {
             mid_turn: false,
             pictures: Vec::new(),
             mail: None,
+            notes: Vec::new(),
         }
     );
 }
@@ -881,6 +891,7 @@ fn closed(id: &str, outcome: RequestOutcome, label: Option<&str>) -> SessionEven
         request_id: id.into(),
         outcome,
         label: label.map(str::to_string),
+        by: None,
     }
 }
 
@@ -894,6 +905,7 @@ fn folder_turns_closed_requests_into_items() {
         kind: RequestKind::Permission,
         title: "Run x".into(),
         label: Some("Allow once".into()),
+        by: None,
     };
     assert_eq!(folder.items(), std::slice::from_ref(&answered));
 
@@ -903,6 +915,7 @@ fn folder_turns_closed_requests_into_items() {
         kind: RequestKind::Question,
         title: "Pick".into(),
         label: None,
+        by: None,
     };
     assert_eq!(folder.items(), [answered.clone(), cancelled.clone()]);
 
@@ -978,6 +991,7 @@ fn folder_push_user_keeps_sent() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
             Item::User {
                 text: "b".into(),
@@ -985,6 +999,7 @@ fn folder_push_user_keeps_sent() {
                 mid_turn: false,
                 pictures: Vec::new(),
                 mail: None,
+                notes: Vec::new(),
             },
         ]
     );
@@ -2355,6 +2370,7 @@ fn user_item_mid_turn_json() {
         mid_turn,
         pictures: Vec::new(),
         mail: None,
+        notes: Vec::new(),
     };
     let cases = [
         (
@@ -2397,6 +2413,7 @@ fn folder_mid_turn_user() {
             mid_turn: true,
             pictures: Vec::new(),
             mail: None,
+            notes: Vec::new(),
         }]
     );
 }
@@ -2448,4 +2465,117 @@ fn variables_win_over_inherited_ones() {
     variables.give_to(&mut cmd);
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
     assert_eq!(envs, [("PATH".as_ref(), Some("fake".as_ref()))]);
+}
+
+#[test]
+fn an_option_has_a_role_only_when_it_is_known() {
+    for (role, want) in [
+        (
+            Some(OptionRole::Once),
+            json!({"id": "a", "label": "A", "role": "once"}),
+        ),
+        (
+            Some(OptionRole::Always),
+            json!({"id": "a", "label": "A", "role": "always"}),
+        ),
+        (None, json!({"id": "a", "label": "A"})),
+    ] {
+        let option = RequestOption {
+            role,
+            ..option("a", "A")
+        };
+        assert_eq!(to_json(&option), want);
+        assert_eq!(
+            serde_json::from_value::<RequestOption>(want).unwrap(),
+            option
+        );
+    }
+}
+
+#[test]
+fn a_closed_request_says_when_the_lead_answered() {
+    for by in [Some(AnsweredBy::Lead), None] {
+        let event = SessionEvent::RequestClosed {
+            request_id: "q1".into(),
+            outcome: RequestOutcome::Answered,
+            label: Some("Allow once".into()),
+            by,
+        };
+        let mut data = json!({"requestId": "q1", "outcome": "answered", "label": "Allow once"});
+        let mut item = json!({"type": "request", "kind": "permission", "title": "Run x",
+            "label": "Allow once"});
+        if by.is_some() {
+            data["by"] = json!("lead");
+            item["by"] = json!("lead");
+        }
+        let want = json!({"type": "request_closed", "data": data});
+        assert_eq!(to_json(&event), want);
+        assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
+
+        let items = fold(&[request_event("q1", RequestKind::Permission, "Run x"), event]);
+        assert_eq!(serde_json::to_value(&items).unwrap(), json!([item]));
+        let read: Vec<Item> = serde_json::from_value(json!([item])).unwrap();
+        assert_eq!(read, items);
+    }
+}
+
+#[test]
+fn a_team_card_is_only_for_the_tools_of_a_team() {
+    let mut cutter = Cutter::new();
+    for tool in crate::agent_mcp::TEAM_TOOLS {
+        let input = json!({"worker": "01MB"});
+        assert_eq!(
+            team_card(tool, &input, &mut cutter),
+            Some((tool.to_string(), input_json(&input).unwrap()))
+        );
+        // Codex may give no arguments.
+        assert_eq!(
+            team_card(tool, &serde_json::Value::Null, &mut cutter),
+            Some((tool.to_string(), "{}".to_string()))
+        );
+    }
+    for tool in ["render_html", "list_sessions", "send_message", ""] {
+        assert_eq!(team_card(tool, &json!({}), &mut cutter), None, "{tool}");
+    }
+    assert!(!cutter.truncated());
+    assert_eq!(to_json(&ToolKind::Team), "team");
+    assert_eq!(ToolKind::from_name("team"), ToolKind::Team);
+}
+
+#[test]
+fn a_team_card_keeps_its_input_whole_json() {
+    let card = |arguments: &serde_json::Value| {
+        let mut cutter = Cutter::new();
+        let (_, input) = team_card("ask_user", arguments, &mut cutter).unwrap();
+        assert!(cutter.truncated());
+        assert!(input.len() <= MAX_INPUT_BYTES, "{}", input.len());
+        let read: serde_json::Value = serde_json::from_str(&input).unwrap();
+        (read, input.len())
+    };
+    // Texts that take one, two, three and six bytes of JSON for each character or more.
+    for piece in ["a", "\"\n\\", "測", "\u{1}", "a\"測\u{1}"] {
+        let note = piece.repeat(60 * 1024 / piece.len());
+        let (read, len) = card(&json!({"worker": "01MB", "request": "g1-q1", "note": note}));
+        assert_eq!(read["worker"], "01MB");
+        assert_eq!(read["request"], "g1-q1");
+        let kept = read["note"].as_str().unwrap();
+        assert!(note.starts_with(kept));
+        // No more than the character that did not fit is lost.
+        assert!(len > MAX_INPUT_BYTES - 6, "{len}");
+    }
+    // Two long ones, one of them deeper.
+    let long = "b".repeat(20 * 1024);
+    let (read, _) = card(&json!({"worker": "01MB", "more": [{"note": long}], "note": long}));
+    assert_eq!(read["worker"], "01MB");
+    // Nothing to cut.
+    let (read, _) = card(&json!({"numbers": vec![1; 5000]}));
+    assert_eq!(read, json!({}));
+
+    // As long as it may be: nothing is cut.
+    let mut cutter = Cutter::new();
+    let empty = input_json(&json!({"note": ""})).unwrap().len();
+    let fits = json!({"note": "a".repeat(MAX_INPUT_BYTES - empty)});
+    let (_, input) = team_card("ask_user", &fits, &mut cutter).unwrap();
+    assert_eq!(input.len(), MAX_INPUT_BYTES);
+    assert!(!cutter.truncated());
 }

@@ -1,7 +1,7 @@
 //! Codex's requests to the person (approvals, questions, MCP forms) as Hub requests, the Hub's
 //! answers as the results Codex waits for, and what to send back when the turn is stopped.
 
-use hub_agent_base::session::{Answer, Question, Request, RequestKind, RequestOption};
+use hub_agent_base::session::{Answer, OptionRole, Question, Request, RequestKind, RequestOption};
 use serde_json::{Value, json};
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -62,10 +62,22 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// A decision this does not know has none: a lead may pick what is [`OptionRole::Once`].
+fn role_of(id: &str) -> Option<OptionRole> {
+    match id {
+        "accept" | "approved" | GRANT => Some(OptionRole::Once),
+        "acceptForSession" | "acceptWithExecpolicyAmendment" | "approved_for_session" => {
+            Some(OptionRole::Always)
+        }
+        _ => None,
+    }
+}
+
 fn option(id: &str, label: impl Into<String>) -> RequestOption {
     RequestOption {
         id: id.to_string(),
         label: label.into(),
+        role: role_of(id),
     }
 }
 
@@ -195,7 +207,11 @@ fn questions(params: &Value) -> Vec<Question> {
                     options
                         .iter()
                         .filter_map(|o| str_field(o, "label"))
-                        .map(|label| option(label, label))
+                        .map(|label| RequestOption {
+                            id: label.to_string(),
+                            label: label.to_string(),
+                            role: None,
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),

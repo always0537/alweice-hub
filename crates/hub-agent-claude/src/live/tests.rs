@@ -11,7 +11,7 @@ use hub_agent_base::adapters::testing::{
 };
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
+    LiveSession, OptionRole, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
     StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, Variables,
     fold, valid_session_id,
 };
@@ -1316,10 +1316,11 @@ async fn responses_after_close(live: &mut Box<dyn LiveSession>, cli: &Path) -> V
         .collect()
 }
 
-fn opt(id: &str, label: &str) -> hub_agent_base::session::RequestOption {
+fn opt(id: &str, label: &str, role: Option<OptionRole>) -> hub_agent_base::session::RequestOption {
     hub_agent_base::session::RequestOption {
         id: id.to_string(),
         label: label.to_string(),
+        role,
     }
 }
 
@@ -1329,7 +1330,8 @@ const OTHER_DIR: &str = "/srv/other";
 async fn live_permission_request_options() {
     let fake = Fake::new();
     let extra = json!({"type": "addDirectories", "directories": [OTHER_DIR]});
-    let line = bash_request("p1", &[extra]);
+    let mode = json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"});
+    let line = bash_request("p1", &[extra, mode]);
     claude_on(&fake, vec![("go.".to_string(), vec![line.to_string()])]);
     let mut live = started(&fake).await;
 
@@ -1342,10 +1344,23 @@ async fn live_permission_request_options() {
             title: "Run git init hub-fixture-repo".to_string(),
             body: None,
             options: vec![
-                opt("allow", "Allow once"),
-                opt("s0", "Always allow Bash(git init *)"),
-                opt("s1", &format!("Always allow {OTHER_DIR}")),
-                opt("deny", "Deny"),
+                opt("allow", "Allow once", Some(OptionRole::Once)),
+                opt(
+                    "s0",
+                    "Always allow Bash(git init *)",
+                    Some(OptionRole::Always)
+                ),
+                opt(
+                    "s1",
+                    &format!("Always allow {OTHER_DIR}"),
+                    Some(OptionRole::Always)
+                ),
+                opt(
+                    "s2",
+                    "Always allow mode acceptEdits",
+                    Some(OptionRole::Always)
+                ),
+                opt("deny", "Deny", None),
             ],
             questions: vec![],
         }
@@ -1420,6 +1435,7 @@ async fn live_answers_permission_requests() {
                 request_id: id.clone(),
                 outcome: hub_agent_base::session::RequestOutcome::Answered,
                 label: Some(label.to_string()),
+                by: None,
             })
         );
         assert_eq!(response_to(&cli, &id).await["response"], response, "{case}");
@@ -1503,7 +1519,7 @@ async fn live_answers_questions() {
                 options: labels
                     .iter()
                     .enumerate()
-                    .map(|(j, l)| opt(&j.to_string(), l))
+                    .map(|(j, l)| opt(&j.to_string(), l, None))
                     .collect(),
                 multi: false,
                 own: true,
@@ -1517,6 +1533,7 @@ async fn live_answers_questions() {
             request_id: "q1".to_string(),
             outcome: hub_agent_base::session::RequestOutcome::Answered,
             label: Some(labels[1].to_string()),
+            by: None,
         })
     );
     assert_eq!(
@@ -1537,6 +1554,7 @@ async fn live_answers_questions() {
             request_id: "q2".to_string(),
             outcome: hub_agent_base::session::RequestOutcome::Answered,
             label: Some("A, B; L".to_string()),
+            by: None,
         })
     );
     assert_eq!(
@@ -1555,6 +1573,7 @@ async fn live_answers_questions() {
             request_id: "q2".to_string(),
             outcome: hub_agent_base::session::RequestOutcome::Answered,
             label: Some("B,  C, D ; M".to_string()),
+            by: None,
         })
     );
     let sent = responses_after_close(&mut live, &cli).await;
@@ -1606,6 +1625,7 @@ async fn live_refuses_requests() {
                 request_id: id.clone(),
                 outcome: hub_agent_base::session::RequestOutcome::Answered,
                 label: Some("Replied".to_string()),
+                by: None,
             })
         );
         assert_eq!(
@@ -1659,7 +1679,10 @@ async fn live_plan_requests() {
                 kind: hub_agent_base::session::RequestKind::Plan,
                 title: super::super::tool_title::tool_title("ExitPlanMode", &input),
                 body: Some(input["plan"].as_str().unwrap().to_string()),
-                options: vec![opt("allow", "Approve"), opt("deny", "Keep planning")],
+                options: vec![
+                    opt("allow", "Approve", Some(OptionRole::Once)),
+                    opt("deny", "Keep planning", None)
+                ],
                 questions: vec![],
             }
         );
@@ -1677,6 +1700,7 @@ async fn live_plan_requests() {
                 request_id: id.clone(),
                 outcome: hub_agent_base::session::RequestOutcome::Answered,
                 label: Some(label.to_string()),
+                by: None,
             })
         );
         assert_eq!(response_to(&cli, &id).await["response"], response, "{case}");
@@ -1705,6 +1729,7 @@ async fn live_cancelled_requests() {
             request_id: "c1".to_string(),
             outcome: hub_agent_base::session::RequestOutcome::Cancelled,
             label: None,
+            by: None,
         })
     );
     assert!(matches!(
@@ -1773,6 +1798,7 @@ async fn live_interrupt_replies_like_the_sdk() {
             request_id: waiting_id.clone(),
             outcome: hub_agent_base::session::RequestOutcome::Cancelled,
             label: None,
+            by: None,
         })
     );
     assert!(reply.try_recv().is_err(), "answered before it was read");

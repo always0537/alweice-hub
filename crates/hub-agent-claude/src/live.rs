@@ -479,6 +479,7 @@ impl ClaudeLive {
                 request_id: id,
                 outcome: RequestOutcome::Cancelled,
                 label: None,
+                by: None,
             });
         }
         Ok(())
@@ -610,6 +611,7 @@ impl ClaudeLive {
                         request_id: id,
                         outcome: RequestOutcome::Cancelled,
                         label: None,
+                        by: None,
                     });
                 }
             }
@@ -1216,6 +1218,7 @@ impl LiveSession for ClaudeLive {
             request_id: request_id.to_string(),
             outcome: RequestOutcome::Answered,
             label: Some(label),
+            by: None,
         });
         Ok(())
     }
@@ -1233,6 +1236,7 @@ impl LiveSession for ClaudeLive {
             request_id: request_id.to_string(),
             outcome: RequestOutcome::Answered,
             label: Some(REPLIED.to_string()),
+            by: None,
         });
         Ok(())
     }

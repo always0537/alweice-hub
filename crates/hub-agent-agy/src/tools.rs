@@ -4,6 +4,7 @@
 //! `todos`, the whole list), as Claude's `TodoWrite` does (ADR-12-4).
 //! A call to the Hub's own picture tool ([`picture_arguments`]) becomes a picture card (kind
 //! `picture`, ADR-24-3): its title is the picture's, and its result carries the picture it showed.
+//! One to a tool for teams becomes a card of kind `team` ([`team_card`]).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,10 +12,10 @@ use std::path::Path;
 use serde_json::Value;
 
 pub(super) use hub_agent_base::adapters::relative::relative_to;
-use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME};
+use hub_agent_base::agent_mcp::{RENDER_HTML, SERVER_NAME, TEAM_TOOLS};
 use hub_agent_base::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
-    picture_card, shown_picture, target_text,
+    picture_card, shown_picture, target_text, team_card,
 };
 
 /// What is known of a tool call that has not ended, from its `tool_call` and the
@@ -82,7 +83,7 @@ impl Tools {
     /// list ([`todos_of_steps`]). A call to the picture tool ([`picture_arguments`]) is a
     /// picture card instead: kind `picture`, its title and target the picture's
     /// ([`picture_card`], not agy's `MCP Tool render_html`), and the picture's `path` and
-    /// `title`.
+    /// `title`. One to a tool for teams has the title, target and input of [`team_card`].
     pub(super) fn call(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let todos = todos_of_steps(update);
         let kind = match todos {
@@ -100,25 +101,27 @@ impl Tools {
             Some(_) => None,
             None => call.raw_input.as_ref().and_then(input_json),
         };
-        let (title, target, picture) = match picture_arguments(&call) {
-            Some(arguments) => {
-                let (title, picture) = picture_card(arguments);
-                call.kind = Some(ToolKind::Picture);
-                (title.clone(), Some(title), Some(Box::new(picture)))
-            }
-            None => (
-                call.title.clone().unwrap_or_default(),
-                target_of(&call, &self.cwd),
-                None,
-            ),
-        };
         let mut cutter = Cutter::new();
+        let team = hub_call(&call).and_then(|(tool, args)| team_card(tool, args, &mut cutter));
+        let (title, target, input, picture) = if let Some((tool, input)) = team {
+            call.kind = Some(ToolKind::Team);
+            (tool.clone(), Some(tool), Some(input), None)
+        } else if let Some(arguments) = picture_arguments(&call) {
+            let (title, picture) = picture_card(arguments);
+            call.kind = Some(ToolKind::Picture);
+            let input = cutter.input(input);
+            (title.clone(), Some(title), input, Some(Box::new(picture)))
+        } else {
+            let title = call.title.clone().unwrap_or_default();
+            let input = cutter.input(input);
+            (title, target_of(&call, &self.cwd), input, None)
+        };
         let event = SessionEvent::ToolCall {
             tool_call_id: id.to_string(),
             title,
             kind: call.kind,
             target,
-            input: cutter.input(input),
+            input,
             diff: cutter.diff(call.diff.clone()),
             todos,
             picture,
@@ -133,7 +136,7 @@ impl Tools {
 
     /// A `tool_call_update`: what it carries replaces what is known of the call, except the
     /// kind of a to-do update (agy's updates of `update_steps` say `other`) and of a picture
-    /// card (they say `execute`); no event until it carries a final `status`, then the
+    /// or team card (they say `execute`); no event until it carries a final `status`, then the
     /// `tool_result`.
     pub(super) fn update(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let call = self.calls.entry(id.to_string()).or_default();
@@ -146,6 +149,8 @@ impl Tools {
         call.take(update);
         if picture_arguments(call).is_some() {
             call.kind = Some(ToolKind::Picture);
+        } else if team_tool(call).is_some() {
+            call.kind = Some(ToolKind::Team);
         }
         self.end(id, update).into_iter().collect()
     }
@@ -156,7 +161,8 @@ impl Tools {
     /// update's result keeps the kind `todos` and carries no list: the call's list stays. A
     /// picture card's result has the kind `picture` and the same title and target as its call
     /// (from the latest `rawInput`, not agy's title), and the picture it showed when it
-    /// succeeded with the tool's sentence ([`shown_picture`], read before the output is cut).
+    /// succeeded with the tool's sentence ([`shown_picture`], read before the output is cut). A
+    /// team card's result has the title, kind and target of its call.
     fn end(&mut self, id: &str, update: &Value) -> Option<SessionEvent> {
         let ok = match str_field(update, "status") {
             Some("completed") => true,
@@ -169,23 +175,25 @@ impl Tools {
         } else {
             call.diff.clone()
         };
-        let (title, kind, target, picture) = match picture_arguments(&call) {
-            Some(arguments) => {
-                let (title, _) = picture_card(arguments);
-                let shown = shown_picture(ok, call.output.as_deref());
-                (
-                    Some(title.clone()),
-                    Some(ToolKind::Picture),
-                    Some(title),
-                    shown.map(Box::new),
-                )
-            }
-            None => (
+        let (title, kind, target, picture) = if let Some(arguments) = picture_arguments(&call) {
+            let (title, _) = picture_card(arguments);
+            let shown = shown_picture(ok, call.output.as_deref());
+            (
+                Some(title.clone()),
+                Some(ToolKind::Picture),
+                Some(title),
+                shown.map(Box::new),
+            )
+        } else if let Some(tool) = team_tool(&call) {
+            let tool = Some(tool.to_string());
+            (tool.clone(), Some(ToolKind::Team), tool, None)
+        } else {
+            (
                 call.title.clone(),
                 call.kind,
                 target_of(&call, &self.cwd),
                 None,
-            ),
+            )
         };
         let mut cutter = Cutter::new();
         Some(SessionEvent::ToolResult {
@@ -203,17 +211,29 @@ impl Tools {
     }
 }
 
-/// The arguments of a call to the Hub's own picture tool: agy's `call_mcp_tool` whose
-/// `rawInput` names the Hub's server ([`SERVER_NAME`]) and the picture tool ([`RENDER_HTML`]);
-/// its arguments are `rawInput.Arguments` (`null` when missing). `None` for any other call.
+/// The Hub's own tool a call is of, and its arguments: agy's `call_mcp_tool` whose `rawInput` names
+/// the Hub's server ([`SERVER_NAME`]) and the tool; the arguments are `rawInput.Arguments` (`null`
+/// when missing). `None` for any other call.
 ///
 /// The Hub's own rule (ADR-24-3): agy 1.5.27 reports every MCP tool as `call_mcp_tool`.
-fn picture_arguments(call: &Call) -> Option<&Value> {
+fn hub_call(call: &Call) -> Option<(&str, &Value)> {
     let raw_input = call.raw_input.as_ref()?;
-    let is_picture = call.name.as_deref() == Some("call_mcp_tool")
-        && str_field(raw_input, "ServerName") == Some(SERVER_NAME)
-        && str_field(raw_input, "ToolName") == Some(RENDER_HTML);
-    is_picture.then(|| raw_input.get("Arguments").unwrap_or(&Value::Null))
+    let is_hub = call.name.as_deref() == Some("call_mcp_tool")
+        && str_field(raw_input, "ServerName") == Some(SERVER_NAME);
+    let tool = str_field(raw_input, "ToolName").filter(|_| is_hub)?;
+    Some((tool, raw_input.get("Arguments").unwrap_or(&Value::Null)))
+}
+
+fn picture_arguments(call: &Call) -> Option<&Value> {
+    hub_call(call)
+        .filter(|(tool, _)| *tool == RENDER_HTML)
+        .map(|(_, arguments)| arguments)
+}
+
+fn team_tool(call: &Call) -> Option<&str> {
+    hub_call(call)
+        .map(|(tool, _)| tool)
+        .filter(|tool| TEAM_TOOLS.contains(tool))
 }
 
 /// The to-do list an `update_steps` call carries, as the whole list (`replace`): each of

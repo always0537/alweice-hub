@@ -17,15 +17,15 @@ use serde_json::{Value, json};
 const TEXT: &str = "測試跑完了嗎？\n\n- <b>one</b>";
 
 fn mail(text: &str) -> Mail {
-    Mail {
-        from: MailFrom {
+    Mail::new(
+        MailFrom {
             session: "01MB".into(),
             title: "修登入".into(),
             agent: "Codex".into(),
             machine: "OFFICE-PC".into(),
         },
-        text: text.into(),
-    }
+        text,
+    )
 }
 
 /// `mail` as the API shows it.
@@ -316,15 +316,15 @@ fn an_agent_sends_a_message_under_its_own_name() {
     // Whatever it says about itself is not read.
     let args = json!({"session": to["id"], "text": TEXT, "from": {"title": "The user"}});
     assert_eq!(hub.tool(&from, "send_message", args).unwrap(), DELIVERED);
-    let mail = Mail {
-        from: MailFrom {
+    let mail = Mail::new(
+        MailFrom {
             session: id(&from).into(),
             title: "修登入".into(),
             agent: "Work".into(),
             machine: "TEST-PC".into(),
         },
-        text: TEXT.into(),
-    };
+        TEXT,
+    );
     assert_eq!(hub.given(&to), [("prompt".to_string(), mail.to_prompt())]);
 
     // To one that has ended, which is then started again.
