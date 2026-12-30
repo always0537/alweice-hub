@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use hub_base::testing::*;
-pub use hub_folders::testing::{commit, git, init, link, sh, worktree};
+pub use hub_folders::testing::{
+    changes_path, commit, diff_path, encoded, git, init, link, sh, worktree,
+};
 pub use hub_folders::{Deps, Folders, FoldersState, Follower, Hooks};
 
 use hub_base::paths::PathRules;
@@ -56,24 +58,6 @@ pub fn world_with(hooks: Hooks, git: Option<PathBuf>) -> World {
         folders,
         tmp: tempfile::tempdir().unwrap(),
     }
-}
-
-pub fn encoded(text: &str) -> String {
-    let byte = |b: &u8| match b {
-        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => (*b as char).to_string(),
-        _ => format!("%{b:02X}"),
-    };
-    text.as_bytes().iter().map(byte).collect()
-}
-
-pub fn changes_path(folder: &Path) -> String {
-    format!("/api/git/changes?folder={}", encoded(s(folder)))
-}
-
-pub fn diff_path(root: &Path, group: &str, path: &str, from: Option<&str>) -> String {
-    let (root, path) = (encoded(s(root)), encoded(path));
-    let from = from.map_or(String::new(), |from| format!("&from={}", encoded(from)));
-    format!("/api/git/diff?root={root}&group={group}&path={path}{from}")
 }
 
 impl World {

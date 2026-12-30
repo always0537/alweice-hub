@@ -852,7 +852,8 @@ fn a_connected_machine_lists_the_features_of_its_core() {
             "plugin-settings",
             "plugin-auto-update",
             "request-replies",
-            "service-tools"
+            "service-tools",
+            "git-changes"
         ])
     );
 }
