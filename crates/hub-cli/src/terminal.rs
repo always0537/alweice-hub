@@ -24,6 +24,8 @@ const LEFT_BEHIND: Duration = Duration::from_hours(24);
 
 const RESTART: &str = "restart";
 pub const RESTARTING: &str = "Restarting. This terminal ends now.";
+pub const INSTALLING: &str = "Installing. This terminal ends when Alweice Hub restarts.";
+pub const UNINSTALLING: &str = "This page closes when Alweice Hub is removed.";
 
 fn is_terminal_of(folder: Option<&OsStr>, data_dir: &Path) -> bool {
     folder.map(Path::new).is_some_and(|folder| {

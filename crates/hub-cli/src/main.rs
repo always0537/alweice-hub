@@ -202,14 +202,27 @@ fn main() -> ExitCode {
                 with_ctx(|ctx| update::run(ctx, result_file.as_deref()))
             }
         }
-        Command::Uninstall { purge } => with_ctx(|ctx| uninstall::run(ctx, purge)),
+        Command::Uninstall { purge } => with_ctx(|ctx| {
+            terminal::outside(ctx, terminal::UNINSTALLING, |ctx| {
+                uninstall::run(ctx, purge)
+            })
+        }),
         Command::Install {
             port,
             with_web,
             update,
             web_archive,
             result_file,
-        } => with_ctx(|ctx| install::run(ctx, port, with_web, update, web_archive, result_file)),
+        } => with_ctx(|ctx| {
+            let install = |ctx: &autostart::Ctx| {
+                install::run(ctx, port, with_web, update, web_archive, result_file)
+            };
+            if update {
+                install(ctx)
+            } else {
+                terminal::outside(ctx, terminal::INSTALLING, install)
+            }
+        }),
         Command::Askpass { prompt } => askpass::run(&prompt.join(" ")),
         Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),
         Command::Apart { output, args } => with_ctx(|ctx| terminal::apart(ctx, &output, &args)),
