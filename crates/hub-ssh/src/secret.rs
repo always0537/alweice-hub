@@ -3,8 +3,7 @@ use std::fmt;
 #[cfg(test)]
 mod tests;
 
-/// A password. It cannot be printed (`Debug` shows `Secret(***)`, there is no `Display`) or
-/// cloned; only the child process that logs in with it sees it, through its environment.
+/// Never printed: only the child process that logs in sees it, through its environment.
 pub struct Secret(String);
 
 impl Secret {

@@ -1,5 +1,3 @@
-//! Registry operations on an in-memory database with hub-base's `agents` table.
-
 use std::fs;
 
 use hub_platform::testing::write_fake_cli;
@@ -121,7 +119,6 @@ fn add_shows_the_agent() {
 #[test]
 fn checks_come_in_order() {
     let mut s = Setup::new();
-    // Every field wrong: the kind is reported.
     assert_eq!(
         s.add("grok", Some("rel"), ""),
         Err(AgentError::UnknownKind("grok".into()))
@@ -144,7 +141,6 @@ fn checks_come_in_order() {
         s.add("claude", Some(&file.display().to_string()), "x"),
         Err(AgentError::DirNotFound(file.display().to_string()))
     );
-    // A default folder (~/.gemini here) need not exist, and is not made.
     let gemini = s.home.path().join(".gemini");
     assert!(
         prepare(
@@ -160,7 +156,6 @@ fn checks_come_in_order() {
     );
     assert!(!gemini.exists());
     s.add("claude", None, "work").unwrap();
-    // Same folder and same name: the folder is reported.
     let default = s.home.path().join(".claude").display().to_string();
     assert_eq!(
         s.add("claude", Some("~/.claude"), "WORK"),
@@ -245,7 +240,6 @@ fn status_is_checked_each_time() {
         get(&s.conn, &no_cli, &a.id).unwrap().status,
         Status::CliNotFound
     );
-    // Nothing was removed on the way.
     assert_eq!(list(&s.conn, &s.env()).unwrap().len(), 1);
 }
 
@@ -277,7 +271,6 @@ fn rename_rules() {
             .name,
         "job"
     );
-    // The old name is free again.
     fs::create_dir(s.home.path().join(".claude-other")).unwrap();
     assert_eq!(
         s.add("claude", Some("~/.claude-other"), "work")

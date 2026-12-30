@@ -1,7 +1,3 @@
-//! `/api/files/*` routes that change files (PRD-38) over real HTTP, against a temporary home
-//! folder: what Hub keeps from being changed, creating folders, renaming, and downloading
-//! several items as one zip.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -12,7 +8,6 @@ use std::path::Path;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -26,7 +21,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -61,7 +55,6 @@ fn rename(c: &TestCore, cookie: &str, path: &Path, name: &str) -> Resp {
     )
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -150,7 +143,6 @@ fn mkdir_makes_a_folder() {
         json!({"path": normalized(&c, &proj.join("notes"))})
     );
     assert!(proj.join("notes").is_dir());
-    // The home folder and a folder above the data folder take new folders.
     assert_eq!(mkdir(&c, &cookie, &c.home(), "top").status, 200);
     assert_eq!(mkdir(&c, &cookie, c.dir.path(), "beside").status, 200);
 }
@@ -279,7 +271,6 @@ fn rename_renames_files_and_folders() {
     assert_eq!(fs::read(proj.join("new/in.txt")).unwrap(), b"in");
     assert!(!proj.join("old").exists());
 
-    // The same name again changes nothing.
     let r = rename(&c, &cookie, &proj.join("new"), "new");
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json(), json!({"path": normalized(&c, &proj.join("new"))}));
@@ -369,7 +360,6 @@ fn rename_changes_only_the_case() {
     assert_eq!(fs::read(proj.join("README.md")).unwrap(), b"text");
 }
 
-/// The routes that change files, each with a body that would work.
 fn changes(c: &TestCore) -> [(&'static str, Value); 2] {
     let home = c.home();
     [
@@ -475,7 +465,6 @@ fn zipped(r: &Resp, name: &str) -> Option<Vec<u8>> {
         .and_then(|(_, b)| b)
 }
 
-/// `<home>/shots` with `a.png` and the folder `b` (`b/c.txt`, `b/d/e.txt`).
 fn shots(c: &TestCore) -> std::path::PathBuf {
     let shots = c.home().join("shots");
     fs::create_dir_all(shots.join("b/d")).unwrap();

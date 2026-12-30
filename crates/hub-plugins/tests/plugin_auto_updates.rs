@@ -1,7 +1,3 @@
-//! Plugins that are updated without being asked (PRD-67). Marketplaces are Git repositories on this
-//! machine and the agents' plugins are in memory (`common::plugins`); no real CLI and no real
-//! account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -41,7 +37,6 @@ fn a_newer_one_is_taken_by_itself() {
     };
     is_new(&hub, "2");
 
-    // The check of every hour.
     hub.commit("3", &[]);
     hub.later(HOUR);
     is_new(&hub, "3");
@@ -73,7 +68,6 @@ fn turning_it_on_updates_at_once() {
     hub.refresh();
     hub.has("wiki", "2");
     assert_eq!(hub.in_store("jira"), "1");
-    // No time goes by, and nothing else is looked at.
     hub.set_plugin("jira", true);
     hub.has("jira", "2");
 }
@@ -157,12 +151,10 @@ fn nothing_goes_on_by_itself_when_off() {
         assert_eq!(hub.in_store(name), "1");
         assert_eq!(hub.row(name)["update"]["version"], "2.0.0");
     }
-    // A job that was asked for before would be done by now.
     assert_eq!(hub.update("wiki"), None);
     assert_eq!([hub.in_store("jira"), hub.in_store("wiki")], ["1", "2"]);
 }
 
-/// In an hour and not before, the Hub does what is left in Codex, where `method` fails until then.
 fn is_tried_in_an_hour(hub: &mut Hub, method: &str) {
     let calls = |hub: &Hub| {
         let start = format!("codex {method} ");
@@ -197,8 +189,6 @@ fn an_agent_that_failed_is_tried_again() {
         assert_eq!(hub.row(name)["agents"][1]["pending"], Value::Null);
     }
 
-    // Nothing newer: what could not be put back, and then not be turned off either. The plugin
-    // that does not update itself waits for its user.
     hub.set_plugin("wiki", false);
     hub.fake.fail("codex", "install_copy", "no");
     for name in ["jira", "wiki"] {
@@ -227,7 +217,6 @@ fn a_move_waits_for_its_user() {
         hub.fake.put("codex", own(name, Some("qa"), "0.5.0", true));
         hub.c.db().execute(row, [&hub.ids[1], name]).unwrap();
     }
-    // Of `wiki` there is no newer one that is taken.
     hub.commit("2", &[("wiki/hooks/hooks.json", "{}")]);
     hub.refresh();
     hub.has("jira", "2");
@@ -235,7 +224,6 @@ fn a_move_waits_for_its_user() {
     hub.has_left(&moves);
     assert_eq!(hub.copy("agy", "jira"), Some((true, true)));
     assert_eq!(hub.copy("codex", "jira"), Some((false, true)));
-    // What this look has for `wiki` comes after the update.
     hub.commit("3", &[]);
     hub.later(HOUR);
     hub.has("jira", "3");
@@ -263,7 +251,6 @@ fn an_agent_that_cannot_be_read_is_tried_again() {
     hub.commit("2", &[]);
     hub.refresh();
     hub.has("wiki", "2");
-    // The one that keeps no copy has the new one all the same.
     hub.has_left(&["1 jira 1 - no"]);
     assert_eq!(hub.in_store("jira"), "2");
     assert_eq!(hub.copy("codex", "jira"), Some((false, true)));
@@ -322,7 +309,6 @@ fn says_why_it_was_not_replaced() {
     let away = far.dir.with_extension("away");
     let error = |hub: &Hub| hub.row("far")["autoError"].clone();
 
-    // Turned on when a newer one is known and cannot be downloaded any more.
     let fail = |hub: &Hub, version: &str| {
         hub.set_plugin("far", false);
         assert_eq!(error(hub), Value::Null);
@@ -365,7 +351,6 @@ fn an_agent_is_tried_again_while_the_newer_one_fails() {
     let commit = |version: &str| {
         far.commit(&[("skills/a/SKILL.md", &format!("{SKILL}{version}"))]);
     };
-    // Those of filling and of going on are called the same.
     let settled = |hub: &Hub| {
         let log = fs::read_to_string(hub.c.data_dir().join("logs/core.log")).unwrap();
         log.matches(" settle done").count()
@@ -376,7 +361,6 @@ fn an_agent_is_tried_again_while_the_newer_one_fails() {
     hub.has("far", "2");
     hub.has_left(&["1 far 1 - no"]);
 
-    // The newer one gets there, and to the agent with it.
     hub.fake.mend("codex", "install_copy");
     let before = settled(&hub);
     commit("3");
@@ -386,7 +370,6 @@ fn an_agent_is_tried_again_while_the_newer_one_fails() {
     assert_eq!(hub.copy("codex", "far"), Some((true, true)));
     assert_eq!(settled(&hub), before);
 
-    // It does not: the agent gets what the store has.
     hub.fake.fail("codex", "install_copy", "no");
     commit("4");
     hub.refresh();

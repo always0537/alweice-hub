@@ -1,6 +1,3 @@
-//! `POST /api/files/stat`: whether each of many paths is a file, a folder or nothing, in one
-//! request.
-
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -21,9 +18,7 @@ use crate::FilesState;
 
 pub(crate) const STAT_PATH: &str = "/api/files/stat";
 
-/// The most paths one request may hold; the web app sends more in several.
 const MAX_PATHS: usize = 200;
-/// The largest body taken, below the 64 KiB a forwarding hub reads whole.
 const MAX_BODY: usize = 48 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,17 +42,14 @@ impl StatItem {
     }
 }
 
-/// A Windows network path (`\\server\share\…`, or `//server/…` before it is normalized).
 fn is_unc(raw: &str, normalized: Option<&Path>) -> bool {
     raw.starts_with("\\\\")
         || raw.starts_with("//")
         || normalized.is_some_and(|p| p.to_string_lossy().starts_with("\\\\"))
 }
 
-/// What each of `paths` is, in their order, read with `metadata` (which follows links). A path
-/// that is relative, or that cannot be read, is `missing` without failing the others. With
-/// `probe`, a network path is `missing` without being read: a guess at a path found in text
-/// must not make Windows connect to that server and hand it the user's NTLM hash.
+/// With `probe`, a network path is not read: a guess at a path found in text must not make
+/// Windows connect to that server and hand it the user's NTLM hash.
 pub(crate) fn stat_paths(
     paths: &[String],
     probe: bool,
@@ -95,7 +87,6 @@ pub(crate) fn stat_paths(
         .collect()
 }
 
-/// The paths and `probe` of a request body, or the 400 to send.
 fn read_body(body: Result<Bytes, BytesRejection>) -> Result<(Vec<String>, bool), ApiError> {
     if body.as_ref().is_ok_and(|b| b.len() > MAX_BODY) {
         return Err(ApiError::bad_request(
@@ -125,7 +116,6 @@ fn read_body(body: Result<Bytes, BytesRejection>) -> Result<(Vec<String>, bool),
     Ok((paths, probe))
 }
 
-/// `POST /api/files/stat` with `{"paths": [...], "probe": false}`.
 pub(crate) async fn stat(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,

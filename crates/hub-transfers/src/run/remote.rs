@@ -1,6 +1,3 @@
-//! Another machine as one end of a transfer: its `/api/files/transfer/*` routes over its data
-//! link (I9). Every answer is read into the same [`SideError`] the local side gives.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -31,9 +28,7 @@ use super::side::{
     ByteStream, OFFSET_MISMATCH, PlanStream, ReadStream, Side, SideError, Watched, written,
 };
 
-/// The most a JSON answer may be; a check of thousands of items stays well under it.
 const JSON_LIMIT: usize = 16 * 1024 * 1024;
-/// The most parts one discard may name, and the most bytes its body may have (I7).
 const DISCARD_PARTS: usize = 1000;
 const DISCARD_BYTES: usize = 48 * 1024;
 
@@ -61,8 +56,6 @@ fn path_param(path: &Path) -> String {
     encode_name(&path.to_string_lossy())
 }
 
-/// What a non-2xx answer means: its `{"error": {"code", "message"}}`, with the part's `length`
-/// beside an `OFFSET_MISMATCH`; anything else is `FAILED` with the status.
 pub(crate) fn answer_error(status: u16, body: &[u8]) -> SideError {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let error = parsed.as_ref().and_then(|v| v.get("error"));
@@ -82,7 +75,6 @@ pub(crate) fn answer_error(status: u16, body: &[u8]) -> SideError {
     }
 }
 
-/// A non-2xx answer's error; a body that breaks off while it is read broke off.
 async fn error_of(resp: Response) -> SideError {
     let status = resp.status().as_u16();
     match axum::body::to_bytes(resp.into_body(), JSON_LIMIT).await {
@@ -109,8 +101,6 @@ fn header_number<T: std::str::FromStr>(headers: &HeaderMap, name: &str) -> Optio
     headers.get(name)?.to_str().ok()?.parse().ok()
 }
 
-/// A body that must be `expected` bytes long: it ends in an error when it stops short, or when
-/// reading it fails.
 pub(crate) struct Counted<S> {
     inner: S,
     expected: u64,
@@ -196,7 +186,6 @@ fn string_of(v: &Value, key: &str) -> Option<String> {
     v.get(key)?.as_str().map(str::to_string)
 }
 
-/// One line of I1 as the source sends it.
 pub(crate) fn plan_line(v: &Value) -> Option<PlanLine> {
     if let Some(tops) = v.get("top").and_then(Value::as_array) {
         let tops = tops
@@ -236,7 +225,6 @@ pub(crate) fn plan_line(v: &Value) -> Option<PlanLine> {
     }))
 }
 
-/// The lines of an NDJSON body, each read into a [`PlanLine`].
 fn plan_lines(body: Body) -> PlanStream {
     struct Lines {
         body: axum::body::BodyDataStream,
@@ -340,8 +328,6 @@ fn path_of(v: &Value) -> Result<PathBuf, SideError> {
         .ok_or_else(bad_answer)
 }
 
-/// The parts in batches a discard takes: at most [`DISCARD_PARTS`] each, and a body of at most
-/// [`DISCARD_BYTES`].
 pub(super) fn discard_batches(parts: &[Part]) -> Vec<Value> {
     let mut batches = Vec::new();
     let mut batch: Vec<Value> = Vec::new();
@@ -465,7 +451,6 @@ impl Side for RemoteSide {
             .client
             .send_stream(Method::PUT, &query, len, Body::from_stream(body))
             .await;
-        // The request fails as if the machine were gone when it was the body that stopped.
         let source_broke = broke.load(Ordering::SeqCst);
         let resp = match sent {
             Err(_) if source_broke => return written(true, offset, len, 0),

@@ -1,11 +1,4 @@
-//! `/api/files/*` (PRD-37, PRD-38): reading and changing this machine's files for the web app's
-//! file panel; and `/api/dirs` ([`dirs`]). [`assemble`] makes the part.
-//!
-//! The routes are for a browser only ([`hub_base::auth::allow_browser`]): a sign-in cookie, or the
-//! token together with the marker another hub adds when it forwards a browser's request
-//! (ADR-37-3). The file links and html preview tokens take this core's sign-in cookie alone; an
-//! html preview (`/files-view/…`) is read with its token instead ([`view`]). Answers, errors
-//! included, are never cached: what is in a file stays out of the browser's HTTP cache.
+//! Answers are never cached: what is in a file stays out of the browser's HTTP cache.
 
 pub(crate) mod content;
 pub mod dirs;
@@ -50,7 +43,6 @@ pub use remote::RemoteFiles;
 pub use rules::rules;
 pub use state::FilesState;
 
-/// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 16,
@@ -70,14 +62,11 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// What this part needs of others.
 pub struct Deps {
     pub remote: Arc<dyn RemoteFiles>,
 }
 
-/// Makes the part and starts its background work, which ends with the server.
 pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<FilesState>, String> {
-    // Weak: the bus must not outlive the server for this.
     let bus = Arc::downgrade(&env.bus);
     let files = Files::new(
         env.log.clone(),
@@ -96,7 +85,6 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Fi
     );
     #[cfg(feature = "test-hooks")]
     files.jobs.with_item_delay(hooks.job_item_delay());
-    // Done before serving, so it never races the first requests.
     trash::cleanup::at_start(&files.trash).await;
     trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
     transfer::target::start_cleanup(env.db.clone(), env.clock.clone(), env.log.clone()).await;
@@ -115,23 +103,17 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Fi
     })
 }
 
-/// What the routes keep between requests.
 pub struct Files {
     link_key: link::LinkKey,
     view_tokens: view::ViewTokens,
     pub(crate) watch: Arc<watch::FileWatch>,
     batches: download::batch::Batches,
-    /// What is deleted or replaced goes here (PRD-38).
     pub(crate) trash: Arc<trash::Trash>,
-    /// Copies and moves running in the background (PRD-38).
     pub(crate) jobs: Arc<jobs::Jobs>,
-    /// The parts of files coming from another machine, one writer each (PRD-39).
     pub(crate) transfer_parts: Arc<transfer::target::Parts>,
-    /// The files being written from the web app (PRD-40, PRD-65).
     pub edits: Arc<write::Turns>,
 }
 
-/// What the trash and the jobs need to be made.
 pub(crate) struct TrashSetup {
     pub db: hub_base::Db,
     pub clock: Arc<dyn hub_base::clock::Clock>,
@@ -142,7 +124,6 @@ pub(crate) struct TrashSetup {
 }
 
 impl Files {
-    /// Starts the trash's event task: call it in a Tokio runtime.
     pub(crate) fn new(log: hub_base::log::Log, setup: TrashSetup) -> Files {
         let trash = trash::Trash::new(
             setup.db.clone(),
@@ -304,11 +285,9 @@ fn routes() -> Router<FilesState> {
         ))
 }
 
-/// Why a file cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileError {
     NotFound,
-    /// A folder, or something that is not a regular file (a FIFO, a socket, a device).
     NotAFile,
     Unreadable,
 }
@@ -333,8 +312,7 @@ impl FileError {
     }
 }
 
-/// Opens the regular file at `path` (following links). What it is is read first: opening a
-/// FIFO waits for a writer, and a device such as `/dev/zero` never ends.
+/// Opening a FIFO waits for a writer, and a device such as `/dev/zero` never ends.
 pub(crate) async fn open_regular(
     path: &Path,
 ) -> Result<(tokio::fs::File, std::fs::Metadata), FileError> {
@@ -353,20 +331,16 @@ pub(crate) async fn open_regular(
     Ok((file, meta))
 }
 
-/// The `Content-Type` of a file, by its extension; `application/octet-stream` when unknown.
 pub(crate) fn content_type_for(path: &Path) -> HeaderValue {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     HeaderValue::from_str(mime.essence_str())
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
 }
 
-/// `raw` as the one spelling of an absolute path (`~` is `home`); an empty or relative one is
-/// `400 DIR_NOT_ABSOLUTE`.
 pub fn normalize_path(raw: &str, home: &Path) -> Result<PathBuf, ApiError> {
     hub_platform::normalize_dir(raw, home).map_err(|_| ListError::NotAbsolute.into_api())
 }
 
-/// `time` as milliseconds since 1970; 0 when it is unknown or earlier.
 pub fn millis(time: std::io::Result<SystemTime>) -> i64 {
     time.ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -374,7 +348,6 @@ pub fn millis(time: std::io::Result<SystemTime>) -> i64 {
         .unwrap_or(0)
 }
 
-/// A query parameter that must be a whole number of at least 0, `default` when left out.
 pub(crate) fn count_param(raw: Option<&str>, default: u64) -> Result<u64, ApiError> {
     match raw {
         None => Ok(default),

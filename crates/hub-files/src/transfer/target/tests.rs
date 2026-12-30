@@ -141,7 +141,6 @@ fn sha_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A body whose chunks come from the test.
 fn fed() -> (
     tokio::sync::mpsc::UnboundedSender<io::Result<Bytes>>,
     impl Stream<Item = io::Result<Bytes>> + Send + Unpin,
@@ -187,8 +186,6 @@ async fn a_later_writer_stops_the_one_before_and_writes_on_after_it() {
         let (parts, part) = (parts.clone(), part.clone());
         tokio::spawn(async move { parts.write(&id(), &part, 3, second_body).await })
     };
-    // The first writer is stopped before the second writes anything, and what it still sends
-    // goes nowhere.
     assert_eq!(first.await.unwrap().unwrap(), 3);
     let _ = first_tx.send(Ok(Bytes::from_static(b"ccc")));
     second_tx.send(Ok(Bytes::from_static(b"bbb"))).unwrap();
@@ -226,7 +223,6 @@ async fn a_writer_at_the_wrong_offset_writes_nothing() {
 async fn a_writer_without_the_hash_reads_the_part_again() {
     let t = tempfile::tempdir().unwrap();
     let part = part_path(&id(), &t.path().join("f.bin")).unwrap();
-    // As after a restart: the part is there, the hash of it is not.
     fs::write(&part, b"hello ").unwrap();
     let parts = Parts::default();
     let body = futures_util::stream::iter([Ok(Bytes::from_static(b"world"))]);

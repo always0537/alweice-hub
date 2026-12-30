@@ -3,7 +3,6 @@ use super::*;
 const UTF16LE: &str = "utf-16le";
 const UTF16BE: &str = "utf-16be";
 
-/// `text` in `encoding`, without a byte order mark and with its line ends as they are.
 fn bytes_in(encoding: &str, text: &str) -> Vec<u8> {
     match encoding {
         UTF16LE => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
@@ -91,7 +90,6 @@ fn guesses_as_the_viewer_does() {
     let chinese = "今天天氣很好，我們一起去公園散步。".repeat(10);
     let big5 = bytes_in("big5", &chinese);
     let late = joined(&[&vec![b'a'; ENCODING_SAMPLE], &big5]);
-    // The sample ends inside a character: not an error while the file goes on.
     let cut = joined(&[&vec![b'a'; ENCODING_SAMPLE - 1], chinese.as_bytes()]);
     for bytes in [
         &b""[..],
@@ -142,7 +140,6 @@ fn unencodable(ch: char, at: usize) -> Result<Vec<u8>, ApplyError> {
     Err(ApplyError::Unencodable { ch, at })
 }
 
-/// The position of `needle` in the text of `bytes`.
 fn position(bytes: &[u8], encoding: &str, needle: &str) -> usize {
     let text = decode(bytes, Some(encoding)).text;
     utf16_length(&text[..text.find(needle).unwrap()])
@@ -217,10 +214,8 @@ fn a_seam_never_joins_two_line_ends() {
         ("a\rXb", Eol::Lf, change(2, 3, "\n"), "a\n\nb"),
         ("a\rX\nb", Eol::Lf, change(2, 3, ""), "a\n\nb"),
         ("a\rX\nb", Eol::Crlf, change(2, 3, ""), "a\r\n\nb"),
-        // These do not join, so the `\r` stays.
         ("a\rXb", Eol::Crlf, change(2, 3, "\n"), "a\r\r\nb"),
         ("a\rX\rb", Eol::Lf, change(2, 3, ""), "a\r\rb"),
-        // A `\r` that becomes `\n` must not join the one before it.
         ("a\r\rX\nb", Eol::Lf, change(3, 4, ""), "a\n\n\nb"),
         ("a\r\rX\nb", Eol::Crlf, change(3, 4, ""), "a\r\r\n\nb"),
     ] {
@@ -235,7 +230,6 @@ fn a_seam_never_joins_two_line_ends() {
             assert_eq!(new_bytes, bytes_in(encoding, new), "{old:?} in {encoding}");
         }
     }
-    // The run of `\r` is put together by an earlier change.
     assert_eq!(
         apply(
             b"a\rX\rY\nb",
@@ -282,7 +276,6 @@ fn a_pair_in_one_sequence() {
         edit(&[change(0, 0, "a"), change(2, 2, "b")]).unwrap(),
         b"a\x88\x62b"
     );
-    // Both changes leave the character between them.
     assert_eq!(
         edit(&[change(0, 1, "a"), change(1, 1, "b"), change(2, 2, "c")]),
         unencodable('\u{304}', 2)
@@ -296,7 +289,6 @@ fn what_does_not_come_back_is_refused() {
         apply(&old, "big5", Eol::Lf, &[change(5, 5, "ab😀")]),
         unencodable('😀', 7)
     );
-    // The position is in the changed text.
     assert_eq!(
         apply(
             &old,
@@ -403,7 +395,6 @@ fn a_mark_typed_at_the_start() {
             apply(&old, encoding, Eol::Lf, &[change(0, 1, "")]),
             unencodable('\u{feff}', 0)
         );
-        // After a real mark it is a character like any other.
         let mark = bytes_in(encoding, "\u{feff}");
         assert_eq!(
             apply(&mark, encoding, Eol::Lf, &typed).unwrap(),
@@ -412,7 +403,6 @@ fn a_mark_typed_at_the_start() {
     }
 }
 
-/// SplitMix64: the same numbers for a seed on every machine and version.
 struct Random(u64);
 
 impl Random {
@@ -428,7 +418,6 @@ impl Random {
         &from[self.below(from.len())]
     }
 
-    /// Up to three changes to a text of `units`, none inside a surrogate pair.
     fn changes(&mut self, units: &[u16], alphabet: &[&str]) -> Vec<Change> {
         let count = 1 + self.below(3);
         let mut ends: Vec<usize> = (0..count * 2)
@@ -458,7 +447,6 @@ fn spliced(units: &[u16], changes: &[Change]) -> String {
     String::from_utf16(&units).unwrap()
 }
 
-/// `bytes` without its line ends: a seam may rewrite those.
 fn without_line_ends(bytes: &[u8], encoding: &str) -> Vec<u8> {
     let width = if encoding.starts_with("utf-16") { 2 } else { 1 };
     let ends = [bytes_in(encoding, "\r"), bytes_in(encoding, "\n")];
@@ -491,7 +479,6 @@ fn random_edits_read_back() {
         let (encoding, alphabet) = *random.pick(&ALPHABETS);
         let eol = *random.pick(&[Eol::Lf, Eol::Crlf]);
 
-        // Each sequence of the file: its bytes, and where its text starts and ends.
         let mut file = Vec::new();
         if encoding.starts_with("utf") && random.below(2) == 0 {
             file.extend(bytes_in(encoding, "\u{feff}"));
@@ -539,7 +526,6 @@ fn random_edits_read_back() {
         let case = format!("seed {seed}: {encoding} {eol:?} {file:02X?} {changes:?}");
 
         let result = apply(&file, encoding, eol, &changes);
-        // Half of a pair cannot be written, unless the other half is replaced too.
         let half_left = pairs.iter().any(|&middle| {
             let gone = |at: usize| changes.iter().any(|c| c.from <= at && at < c.to);
             let split = changes.iter().any(|c| c.from == middle || c.to == middle);
@@ -590,7 +576,6 @@ fn random_edits_read_back() {
     assert!(done >= 2000, "only {done} edits were made");
 }
 
-/// Bytes that cannot be read: an error, or what reads back as it should; never a panic.
 #[test]
 fn random_bytes_never_read_back_wrong() {
     const BYTES: &[u8] = b"a0\r\n\x81\x88\x62\x8F\xA1\xA4\xD8\xDC\xE4\xEF\xBB\xBF\xFE\xFF\0";
@@ -624,14 +609,12 @@ fn a_big_file() {
         new.extend(bytes_in(encoding, "文"));
         let end = utf16_length(&decode(&old, Some(encoding)).text);
         let result = apply(&old, encoding, Eol::Crlf, &[change(end - 1, end, "文")]);
-        // Not `assert_eq!`, which would print the files.
         assert!(result.unwrap() == new, "{encoding}");
     }
 }
 
 #[test]
 fn edits_far_into_a_file() {
-    // Three bytes a line, so some `\r\n` lies across every power of two.
     let lines = b"a\r\n".repeat(100_000);
     let changes = [
         change(0, 1, "x"),
@@ -666,7 +649,6 @@ fn the_whole_file_in_utf8() {
         convert_to_utf8(&old, "big5", Eol::Crlf, &[]).unwrap(),
         "今天\r\n天氣\n很\r好\r\n".as_bytes()
     );
-    // A pair whose half Big5 cannot write.
     assert_eq!(
         convert_to_utf8(b"\x88\x62", "big5", Eol::Lf, &[change(1, 1, "¥")]).unwrap(),
         "Ê¥\u{304}".as_bytes()
@@ -737,7 +719,6 @@ fn a_new_file_from_text() {
     );
 }
 
-/// A byte that cannot be read, around where one block ends and the next starts.
 #[test]
 fn unreadable_bytes_across_a_block() {
     for before in BLOCK - 4..=BLOCK {

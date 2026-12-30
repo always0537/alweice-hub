@@ -1,26 +1,17 @@
-//! The addresses marketplaces and plugins are downloaded from: which ones are taken, and which
-//! spellings are the same repository.
-
-/// Where a repository is downloaded from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Address {
     /// What git is given. It never holds a password, nor the user name of an `https` address,
     /// where people put tokens.
     pub url: String,
-    /// The same for every spelling of one repository: `github.com/owner/repo`.
     pub key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressError {
-    /// Not an address the Hub downloads from.
     Bad,
-    /// There is a password in it.
     HasSecret,
 }
 
-/// `raw` as an address: `owner/repo` (on GitHub), `https://…`, `ssh://…` or `user@host:path`.
-/// Builds with `test-hooks` also take `file://…`.
 pub fn parse(raw: &str) -> Result<Address, AddressError> {
     parse_with(raw, cfg!(feature = "test-hooks"))
 }
@@ -54,7 +45,6 @@ fn parse_with(raw: &str, allow_file: bool) -> Result<Address, AddressError> {
     }
 }
 
-/// `owner/repo`, a repository on GitHub.
 pub(super) fn on_github(raw: &str) -> Result<Address, AddressError> {
     let path = repo_path(raw)?;
     let (owner, repo) = path.key.split_once('/').ok_or(AddressError::Bad)?;
@@ -70,7 +60,6 @@ pub(super) fn on_github(raw: &str) -> Result<Address, AddressError> {
     })
 }
 
-/// `rest` is what comes after `<scheme>://`.
 fn with_scheme(scheme: &str, default_port: &str, rest: &str) -> Result<Address, AddressError> {
     let (authority, path) = rest.split_once('/').ok_or(AddressError::Bad)?;
     let (user, host_port) = match authority.rsplit_once('@') {
@@ -111,7 +100,6 @@ fn with_scheme(scheme: &str, default_port: &str, rest: &str) -> Result<Address, 
     })
 }
 
-/// `user@host:path`, the way ssh is written without a scheme.
 fn with_user(user: &str, rest: &str) -> Result<Address, AddressError> {
     if user.contains(':') && !user.contains('/') {
         return Err(AddressError::HasSecret);
@@ -146,9 +134,7 @@ fn host_name(host: &str) -> Result<String, AddressError> {
 }
 
 struct RepoPath<'a> {
-    /// As it was written, without slashes at the end.
     url: &'a str,
-    /// Without `.git` too.
     key: &'a str,
 }
 

@@ -1,6 +1,3 @@
-//! The folders made the root of the file panel (PRD-43), the 10 most recent of this machine, so
-//! every browser gets the same list.
-
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -23,11 +20,8 @@ use crate::FilesState;
 
 pub(crate) const ROOTS_PATH: &str = "/api/files/roots";
 
-/// How many folders are kept.
 const KEPT: i64 = 10;
 
-/// `GET /api/files/roots`: `{"folders": [{"path"}]}`, the most recent first. Whether they still
-/// exist is deliberately not checked.
 pub(crate) async fn list(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -45,9 +39,6 @@ pub(crate) async fn list(
     }
 }
 
-/// `POST /api/files/roots` with `{"path": <folder>}`: `204` once it is first in the list. The
-/// home folder is `204` too and not kept: the web app always shows it. One that cannot be opened
-/// answers as `GET /api/files/list` does.
 pub(crate) async fn add(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -88,8 +79,6 @@ async fn run(
         .map_err(|e| state.internal(DOING, e))
 }
 
-/// Puts `path`, already normalized, first in the list and drops whatever falls past the last
-/// kept place.
 fn record(conn: &mut Connection, path: &Path) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     tx.execute(
@@ -107,14 +96,12 @@ fn record(conn: &mut Connection, path: &Path) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// The folders' paths, the most recent first.
 fn entries(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT path FROM file_roots ORDER BY used DESC")?
         .query_map([], |r| r.get(0))?
         .collect()
 }
 
-/// What [`moved`] needs; the jobs have no [`FilesState`] to take it from.
 #[derive(Clone)]
 pub(crate) struct Deps {
     pub db: Db,
@@ -122,9 +109,6 @@ pub(crate) struct Deps {
     pub log: Log,
 }
 
-/// Gives the listed folders at or under a `from` of `moves` (pairs of `from` and `to`) their new
-/// path, in the place they have. Each is looked at by itself, as a move may have left some
-/// behind. A list that cannot be updated is only logged: the rename or move itself was done.
 pub(crate) async fn moved(deps: &Deps, moves: Vec<(PathBuf, PathBuf)>) {
     if let Err(e) = follow(deps, moves).await {
         deps.log
@@ -154,9 +138,7 @@ async fn follow(deps: &Deps, moves: Vec<(PathBuf, PathBuf)>) -> Result<(), Strin
         .await
 }
 
-/// Where the listed folder `path` is now, or `None` when it keeps its path.
 fn new_path(path: &Path, moves: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
-    // From `path` up, so the longest `from` is the one found.
     let (above, from, to) = path.ancestors().find_map(|above| {
         let key = hub_platform::dir_key(above);
         let (from, to) = moves
@@ -177,7 +159,6 @@ fn new_path(path: &Path, moves: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
     (is_gone(path) && fs::metadata(&new).is_ok_and(|m| m.is_dir())).then_some(new)
 }
 
-/// Whether nothing is at `path`; one that cannot be looked at may still be there.
 fn is_gone(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
@@ -201,15 +182,12 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
         .collect()
 }
 
-/// Gives each row its new path, unless the row changed since it was read. Of two that become one
-/// folder the more recent stays, and the home folder (`home` is its key) is not kept.
 fn replace(
     conn: &mut Connection,
     changes: &[(Row, PathBuf)],
     home: Option<&str>,
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    // All out before any goes in: a new path may be the old one of another row.
     let mut taken = Vec::new();
     for (row, to) in changes {
         let n = tx.execute(

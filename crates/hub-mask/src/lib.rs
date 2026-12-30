@@ -1,17 +1,9 @@
-//! Text safe to show and log ([`mask`]), and the checks it is made of that others share.
-
 #[cfg(test)]
 mod tests;
 
-/// The most characters an error message has ([`mask`] cuts longer ones).
 pub const MESSAGE_CHARS: usize = 160;
 
-/// `text` made safe and short enough to show and log: terminal control sequences and control
-/// characters removed, whitespace runs made one space, the user part of a URL and e-mail
-/// addresses and long token-like strings replaced, cut to [`MESSAGE_CHARS`] characters with
-/// `…`. Empty when nothing is left.
-///
-/// Written by hand without a regex crate: one function is not worth a crate.
+/// Keeps secrets and terminal control sequences out of what is shown and logged.
 pub fn mask(text: &str) -> String {
     let plain = strip_controls(text);
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -28,8 +20,6 @@ pub fn mask(text: &str) -> String {
 const ESC: char = '\u{1b}';
 const BEL: char = '\u{7}';
 
-/// Step 1 of [`mask`]: ANSI escape sequences (CSI, OSC, DCS/SOS/PM/APC, two-character ones,
-/// and an unfinished one at the end) and then control characters other than `\t`, `\n`, `\r`.
 pub fn strip_controls(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -60,7 +50,6 @@ pub fn strip_controls(text: &str) -> String {
                 } else if j >= chars.len() {
                     chars.len()
                 } else {
-                    // Not a CSI after all: only the escape goes, the rest stays.
                     i + 1
                 }
             }
@@ -83,7 +72,6 @@ pub fn strip_controls(text: &str) -> String {
                 j
             }
             '\u{40}'..='\u{5a}' | '\\' => i + 2,
-            // Any other escape: the escape character goes, what follows stays.
             _ => i + 1,
         };
     }
@@ -98,7 +86,6 @@ fn is_scheme_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')
 }
 
-/// Step 3 of [`mask`]: `<scheme>://<userinfo>@` becomes `<scheme>://[redacted]@`.
 fn redact_userinfo(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
@@ -129,8 +116,6 @@ fn redact_userinfo(line: &str) -> String {
     out
 }
 
-/// Step 4 of [`mask`]: one `@` with something on both sides, and a `.` inside the part after
-/// it (not its first or last character).
 pub fn is_email(word: &str) -> bool {
     let mut parts = word.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -144,7 +129,6 @@ fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-/// Step 5 of [`mask`]: 32 or more `[A-Za-z0-9_-]` in a row become `[redacted]`.
 fn redact_tokens(line: &str) -> String {
     const LONG: usize = 32;
     let mut out = String::with_capacity(line.len());
@@ -166,8 +150,6 @@ fn redact_tokens(line: &str) -> String {
     out
 }
 
-/// Step 6 of [`mask`]: longer than [`MESSAGE_CHARS`] characters becomes the first ones, without
-/// trailing whitespace, and `…`.
 fn truncate(line: &str) -> String {
     if line.chars().count() <= MESSAGE_CHARS {
         return line.to_string();

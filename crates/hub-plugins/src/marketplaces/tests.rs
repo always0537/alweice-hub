@@ -8,7 +8,6 @@ fn a_swap_that_fails_changes_nothing() {
     let text = |name: &str| fs::read_to_string(at(name).join("x")).ok();
     write(&at("current"), "x", "old");
 
-    // There is nothing new to put there.
     let done = swap(&at("new"), &at("current"), &at("old"), || Ok(()));
     assert!(
         done.unwrap_err()

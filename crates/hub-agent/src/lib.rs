@@ -1,6 +1,3 @@
-//! Agents: the kinds Alweice Hub knows (one adapter each, in [`adapters`]), with everything of
-//! [`hub_agent_base`] that other crates use.
-
 pub mod adapters;
 
 pub use hub_agent_base::{

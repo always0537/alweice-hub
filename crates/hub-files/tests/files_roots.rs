@@ -1,6 +1,3 @@
-//! `/api/files/roots` (PRD-43) over real HTTP, against a temporary home folder: the folders made
-//! the file panel's root, and how the list follows a folder renamed in Hub.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -13,7 +10,6 @@ use serde_json::json;
 
 const ROOTS: &str = "/api/files/roots";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -21,14 +17,12 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// Makes the folder `rel` in the home folder.
 fn folder(c: &TestCore, rel: &str) -> PathBuf {
     let path = rel.split('/').fold(c.home(), |p, part| p.join(part));
     fs::create_dir_all(&path).unwrap();
     path
 }
 
-/// `path` as the core spells it.
 fn text(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -63,7 +57,6 @@ fn roots(c: &TestCore, cookie: &str) -> Vec<String> {
     paths_in(&c.req("GET", ROOTS, &[("Cookie", cookie)], None))
 }
 
-/// What the core keeps, for one no browser can ask.
 fn kept(c: &TestCore) -> i64 {
     c.db()
         .query_row("SELECT COUNT(*) FROM file_roots", [], |r| r.get(0))
@@ -218,7 +211,6 @@ fn rename(c: &TestCore, cookie: &str, path: &Path, name: &str) {
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
-/// The folders of `rels` in the home folder, as the core spells them.
 fn texts(c: &TestCore, rels: &[&str]) -> Vec<String> {
     rels.iter()
         .map(|rel| {
@@ -228,7 +220,6 @@ fn texts(c: &TestCore, rels: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Makes the folders `rels` and puts them in the list, the first one the most recent.
 fn listed(c: &TestCore, cookie: &str, rels: &[&str]) {
     for rel in rels.iter().rev() {
         add(c, cookie, &folder(c, rel));

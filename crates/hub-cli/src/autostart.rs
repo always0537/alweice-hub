@@ -1,20 +1,13 @@
-//! Login start: registering, removing and reading the item that starts the core when the user
-//! logs in (a Run value on Windows, a systemd user service on Linux, nothing where there is
-//! neither). Which one exists is the platform's answer; this file only decides what to write.
-
 use std::path::{Path, PathBuf};
 
 use hub_platform::{OsNames, Platform, systemd_quote_exec};
 
 use crate::paths;
 
-/// The names of the login start item. Test builds never carry the product's names (`HUB_TEST_*`
-/// can only pick another test name), so a test cannot touch the real ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Names {
     pub run_value: String,
     pub service: String,
-    /// Windows: the value under `HKCUnvironment` that holds the user's PATH.
     pub path_value: String,
 }
 
@@ -34,8 +27,6 @@ pub const TEST_SERVICE: &str = "alweice-hub-test";
 #[cfg(feature = "test-hooks")]
 pub const TEST_PATH_VALUE: &str = "AlweiceHubTestPath";
 
-/// `HUB_TEST_RUN_VALUE`, `HUB_TEST_SERVICE_NAME` and `HUB_TEST_PATH_VALUE` when they start with the test names,
-/// otherwise the test names themselves.
 #[cfg(feature = "test-hooks")]
 pub fn names() -> Names {
     let pick = |var: &str, default: &str| {
@@ -51,12 +42,10 @@ pub fn names() -> Names {
     }
 }
 
-/// What the commands need to know about where they run.
 pub struct Ctx<'a> {
     pub platform: &'a dyn Platform,
     pub data_dir: PathBuf,
     pub names: Names,
-    /// `HUB_TEST_NO_SYSTEMD`: act as if there were no systemd user manager.
     pub no_systemd: bool,
 }
 
@@ -70,8 +59,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Where the user's PATH lives: the PATH value name and the home folder (`HUB_TEST_HOME` in
-    /// test builds).
     pub fn os_names(&self) -> std::io::Result<OsNames> {
         Ok(OsNames {
             path_value: self.names.path_value.clone(),
@@ -79,7 +66,6 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Whether a systemd user manager is there to use.
     pub fn user_services(&self) -> bool {
         !self.no_systemd && self.platform.user_services_available()
     }
@@ -94,7 +80,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// The core is run by the user service: its unit file exists and systemd is there.
     pub fn service_managed(&self) -> bool {
         self.mechanism() == Mechanism::UserService
             && self.platform.user_unit_exists(&self.names.service)
@@ -118,12 +103,10 @@ pub enum Mechanism {
     None,
 }
 
-/// Whether the system starts the core at login, as the system itself has it registered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginState {
     On,
     Off,
-    /// The Run value is there but the user turned it off in Task Manager.
     DisabledInTaskManager,
     NotAvailable,
 }
@@ -143,9 +126,7 @@ impl LoginState {
     }
 }
 
-/// `"<folder>\bin\alweice-hub.exe" serve --data-dir "<folder>"`: the folder is written out
-/// because nothing at login has the shell's `HUB_DATA_DIR`; the port is not, so the core takes
-/// it from `config.json`.
+/// Nothing at login has the shell's `HUB_DATA_DIR`.
 pub fn run_value_command(data_dir: &Path) -> String {
     format!(
         "{} serve --data-dir {}",
@@ -154,15 +135,12 @@ pub fn run_value_command(data_dir: &Path) -> String {
     )
 }
 
-/// `arg` in double quotes as Windows splits a command line: backslashes right before the
-/// closing quote are doubled, or `"E:\"` would end in a literal quote. (Paths there cannot
-/// contain `"`.)
+/// Windows reads `\"` as a literal quote: backslashes before the closing quote are doubled.
 fn quoted(arg: &str) -> String {
     let trailing = arg.len() - arg.trim_end_matches('\\').len();
     format!("\"{arg}{}\"", "\\".repeat(trailing))
 }
 
-/// The user unit. Exit code 3 means "starting again would fail the same way".
 pub fn unit_contents(data_dir: &Path) -> String {
     let exe = systemd_quote_exec(&paths::installed_exe(data_dir).to_string_lossy());
     let dir = systemd_quote_exec(&data_dir.to_string_lossy());
@@ -212,8 +190,6 @@ pub fn state(ctx: &Ctx) -> LoginState {
     }
 }
 
-/// Registers login start. `Ok` carries a note to print after the success line (linger could
-/// not be turned on); `Err` is the message to print, with nothing changed.
 pub fn register(ctx: &Ctx) -> Result<Option<String>, String> {
     let p = ctx.platform;
     let exe = paths::installed_exe(&ctx.data_dir);
@@ -224,8 +200,7 @@ pub fn register(ctx: &Ctx) -> Result<Option<String>, String> {
         ));
     }
     match ctx.mechanism() {
-        // The user asked for it: also undo "disabled" in Task Manager's Startup tab, or the
-        // Run value would be there and still not run.
+        // Windows does not run a Run value that is disabled in Task Manager's Startup tab.
         Mechanism::RunValue => p
             .run_value_set(&ctx.names.run_value, &run_value_command(&ctx.data_dir))
             .and_then(|()| p.run_value_enable_in_task_manager(&ctx.names.run_value))
@@ -248,7 +223,6 @@ pub fn register(ctx: &Ctx) -> Result<Option<String>, String> {
     }
 }
 
-/// Tries to turn linger on; the note to print when that did not work.
 pub fn linger_note(p: &dyn Platform) -> Option<String> {
     let user = p.current_user_name().ok()?;
     if p.linger_enabled(&user) || p.enable_linger_no_ask(&user).is_ok() {
@@ -257,7 +231,6 @@ pub fn linger_note(p: &dyn Platform) -> Option<String> {
     Some(p.linger_failed_message(&user))
 }
 
-/// Removes login start; an item that is not there counts as removed. Never touches linger.
 pub fn unregister(ctx: &Ctx) -> Result<(), String> {
     let p = ctx.platform;
     match ctx.mechanism() {
@@ -272,8 +245,7 @@ pub fn unregister(ctx: &Ctx) -> Result<(), String> {
             p.disable_user_unit(service)
                 .map_err(|e| format!("Could not disable the user service: {e}"))
         }
-        // A unit file is only written where systemd was there: it is, but this session cannot
-        // reach it (no user bus over this SSH or sudo), so nothing could be turned off.
+        // systemd is there, but this session (over SSH or sudo) has no user bus to reach it.
         Mechanism::None if p.user_unit_exists(&ctx.names.service) => {
             Err(p.user_services_unreachable_message().to_string())
         }
@@ -281,8 +253,7 @@ pub fn unregister(ctx: &Ctx) -> Result<(), String> {
     }
 }
 
-/// Linux: whether linger is on for this user; `None` on Windows and without systemd. Without a
-/// user manager to reach (a session without one, as over SSH), `loginctl` is asked instead.
+/// A session over SSH may have no user manager to reach; `loginctl` answers there.
 pub fn linger(ctx: &Ctx) -> Option<bool> {
     let p = ctx.platform;
     match ctx.mechanism() {
@@ -298,7 +269,6 @@ pub fn linger(ctx: &Ctx) -> Option<bool> {
     }
 }
 
-/// The `status` line for login start on and linger off.
 pub fn linger_off_line(ctx: &Ctx) -> Option<String> {
     let user = ctx.platform.current_user_name().ok()?;
     Some(ctx.platform.linger_off_message(&user))

@@ -1,7 +1,3 @@
-//! For the tests of the plugins (PRD-53): the helpers of `hub_plugins::testing`, marketplaces as
-//! Git repositories on this machine, a git that waits, and cores whose agents have their plugins
-//! in memory only.
-
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -19,13 +15,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::live::PASSWORD;
 use super::{Socket, TestCore, next, sign_in};
 
-/// A repository that can be downloaded.
 pub struct Repo {
     pub dir: PathBuf,
 }
 
 impl Repo {
-    /// A new one called `name` beside the core's folders, with `files` in its only commit.
     pub fn new(c: &TestCore, name: &str, files: &[(&str, &str)]) -> Repo {
         let dir = c.dir.path().join("repos").join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -35,19 +29,16 @@ impl Repo {
         repo
     }
 
-    /// One with this `marketplace.json`, and `files`.
     pub fn market(c: &TestCore, name: &str, json: &Value, files: &[(&str, &str)]) -> Repo {
         let repo = Repo::new(c, name, files);
         repo.offer(json);
         repo
     }
 
-    /// Commits another `marketplace.json`; the commit's id.
     pub fn offer(&self, json: &Value) -> String {
         self.commit(&[(".claude-plugin/marketplace.json", &json.to_string())])
     }
 
-    /// Writes `files` and commits all there is; the commit's id.
     pub fn commit(&self, files: &[(&str, &str)]) -> String {
         for (rel, text) in files {
             write(&self.dir, rel, text);
@@ -63,7 +54,6 @@ impl Repo {
     }
 }
 
-/// A git that waits for the file `gate`, and then is the machine's.
 pub fn waiting_git(c: &TestCore, gate: &Path) -> PathBuf {
     let dir = c.dir.path().join("waiting-git");
     fs::create_dir_all(&dir).unwrap();
@@ -89,7 +79,6 @@ pub fn waiting_git(c: &TestCore, gate: &Path) -> PathBuf {
     path
 }
 
-/// The machine's git, but it notes every run first, and can be made to wait.
 pub struct NotedGit {
     dir: PathBuf,
     pub path: PathBuf,
@@ -102,8 +91,6 @@ impl NotedGit {
         let at = |name: &str| dir.join(name).display().to_string();
         let (runs, hold, go, git) = (at("runs"), at("hold"), at("go"), git());
         let git = git.display();
-        // Whether a run waits is settled before it is in `runs`: a test that sees it there may
-        // take `hold` away at once.
         #[cfg(windows)]
         let (name, script) = (
             "git.cmd",
@@ -136,23 +123,19 @@ impl NotedGit {
         NotedGit { dir, path }
     }
 
-    /// Every run so far, one line each.
     pub fn runs(&self) -> Vec<String> {
         let text = fs::read_to_string(self.dir.join("runs")).unwrap_or_default();
         text.lines().map(str::to_string).collect()
     }
 
-    /// How many downloads of the repository `name` have started.
     pub fn downloads(&self, name: &str) -> usize {
         self.count(&[" clone ", " fetch "], name)
     }
 
-    /// How often the repository `name` was asked for its newest commit.
     pub fn asks(&self, name: &str) -> usize {
         self.count(&[" ls-remote "], name)
     }
 
-    /// The runs of one of `commands` for the repository `name`.
     fn count(&self, commands: &[&str], name: &str) -> usize {
         let is_one = |run: &&String| {
             commands.iter().any(|command| run.contains(command))
@@ -161,19 +144,15 @@ impl NotedGit {
         self.runs().iter().filter(is_one).count()
     }
 
-    /// Runs that start from now on wait for [`NotedGit::go`].
     pub fn hold(&self) {
-        // In the arguments of every run.
         self.hold_only("-");
     }
 
-    /// As [`NotedGit::hold`], for the runs with `text` in their arguments.
     pub fn hold_only(&self, text: &str) {
         let _ = fs::remove_file(self.dir.join("go"));
         fs::write(self.dir.join("hold"), format!("{text}\n")).unwrap();
     }
 
-    /// Runs that start from now on do not wait; those that wait still do.
     pub fn let_new_ones_run(&self) {
         fs::remove_file(self.dir.join("hold")).unwrap();
     }
@@ -187,8 +166,6 @@ pub fn store(c: &TestCore) -> PathBuf {
     c.data_dir().join("plugins").join("store")
 }
 
-/// Puts the plugin `name` of the marketplace with the id `marketplace` in the core's store, as
-/// installing it does, with `files`.
 pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str)]) {
     let dir = c.dir.path().join("packed").join(name);
     for (rel, text) in files {
@@ -214,7 +191,6 @@ pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str
     package::package(&dir, &entry, &found, &store(c), "alweice-hub-test", &marker).unwrap();
 }
 
-/// `hub_plugins::testing::FakePlugins`, which falls back on the drivers of the real kinds.
 #[derive(Clone, Default)]
 pub struct FakePlugins(hub_plugins::testing::FakePlugins);
 
@@ -233,7 +209,6 @@ impl Deref for FakePlugins {
     }
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 pub fn core() -> (TestCore, String) {
     core_with(|_| {})
 }
@@ -250,7 +225,6 @@ fn signed_in(mut c: TestCore, configure: impl FnOnce(&mut TestCore)) -> (TestCor
     (c, cookie)
 }
 
-/// A core whose git waits until [`open`] is called.
 pub fn core_with_waiting_git(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
     core_with(|c| {
         c.hooks_mut().git = Some(waiting_git(c, &gate(c)));
@@ -266,7 +240,6 @@ pub fn open(c: &TestCore) {
     fs::write(gate(c), "").unwrap();
 }
 
-/// Adds the marketplace at `url`; its id.
 pub fn add(c: &TestCore, cookie: &str, url: &str) -> String {
     let id = started(&post_marketplace(c, cookie, url));
     assert_eq!(ended(c, cookie, &id), None);
@@ -274,7 +247,6 @@ pub fn add(c: &TestCore, cookie: &str, url: &str) -> String {
     marketplaces.last().unwrap()["id"].as_str().unwrap().into()
 }
 
-/// The rows of the marketplaces, in the order they were added.
 pub fn marketplaces(c: &TestCore) -> Vec<Value> {
     let db = c.db();
     let mut rows = db
@@ -301,7 +273,6 @@ pub fn plugins_dir(c: &TestCore, name: &str) -> PathBuf {
     c.data_dir().join("plugins").join(name)
 }
 
-/// Every event sent so far and not read yet.
 pub fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
     c.state().publish("test.marker", json!({}));
     let mut events = Vec::new();
@@ -314,19 +285,15 @@ pub fn sent(c: &TestCore, socket: &mut Socket) -> Vec<Value> {
     }
 }
 
-/// The folder an agent of `kind` uses when none was chosen.
 pub fn default_dir(c: &TestCore, kind: &str) -> PathBuf {
     let kind = hub_agent::adapters::find(kind).unwrap();
     kind.default_dir(&c.home())
 }
 
-/// A core whose agents have their plugins in memory, with a CLI for each of `kinds` and an agent
-/// of each in its default folder, called `A`, `B`, …; their ids.
 pub fn core_with_agents(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<String>) {
     core_with_agents_and(kinds, |_| {})
 }
 
-/// [`core_with_agents`], changed by `configure` before it is served.
 pub fn core_with_agents_and(
     kinds: &[&str],
     configure: impl FnOnce(&mut TestCore),
@@ -334,7 +301,6 @@ pub fn core_with_agents_and(
     with_agents(super::start(), kinds, configure)
 }
 
-/// [`core_with_agents_and`], and what the core has to tell of the plugins.
 pub fn core_with_agents_and_notices(
     kinds: &[&str],
     configure: impl FnOnce(&mut TestCore),
@@ -366,7 +332,6 @@ fn with_agents(
     (c, cookie, fake, ids)
 }
 
-/// Adds the marketplace `more`, which offers everything in [`CANNOT`].
 pub fn offer_what_cannot(c: &TestCore, cookie: &str) {
     let plugins = CANNOT.map(|(name, ..)| match name {
         "needs-settings" => json!({ "name": name, "source": format!("./{name}"),

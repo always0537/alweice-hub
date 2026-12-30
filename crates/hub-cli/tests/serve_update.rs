@@ -1,6 +1,3 @@
-//! `POST /api/hub/update` on a real core: the core runs its installed executable's
-//! `update --background` on its own data folder, and reports how it ended.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -14,7 +11,6 @@ use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::signer::TestSigner;
 use serde_json::{Value, json};
 
-/// Asks `GET /api/hub/update` until it says something other than `running`, for up to `limit`.
 fn ended(port: u16, bearer: &str, limit: Duration) -> Value {
     let deadline = Instant::now() + limit;
     loop {
@@ -46,8 +42,6 @@ fn wait_gone(path: &Path, limit: Duration) -> bool {
     true
 }
 
-/// Started as a service would start it: `serve --data-dir`, no `HUB_DATA_DIR`. The home folder
-/// is a temporary one, so an update that went to the default data folder would land there.
 #[test]
 fn the_core_updates_its_own_data_folder() {
     let data = DataDir::new();
@@ -85,7 +79,6 @@ fn the_core_updates_its_own_data_folder() {
         ended(core.port, &bearer, Duration::from_secs(30)),
         json!({"status":"up_to_date","version":"0.0.1"})
     );
-    // Deleted after the result is kept, so maybe a moment after the answer above.
     assert!(wait_gone(
         &d.join("update-result.json"),
         Duration::from_secs(5)

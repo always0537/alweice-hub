@@ -1,7 +1,3 @@
-//! Marketplaces and plugins that update themselves (PRD-67): their switches, and the checks every
-//! hour. Marketplaces are Git repositories on this machine and the agents' plugins are in memory
-//! (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -22,18 +18,15 @@ use serde_json::{Value, json};
 
 const HOUR: i64 = 60 * 60;
 
-/// A core with one agent and a [`NotedGit`].
 struct Hub {
     c: TestCore,
     cookie: String,
     git: NotedGit,
     fake: FakePlugins,
-    /// The agent's id.
     agent: String,
 }
 
 impl Hub {
-    /// One that looks for what is due several times a second.
     fn new() -> Hub {
         Hub::with(|hooks| hooks.auto_updates = Some(true))
     }
@@ -57,7 +50,6 @@ impl Hub {
         }
     }
 
-    /// The marketplace `name` with these plugins, each with one skill.
     fn market(&self, name: &str, plugins: &[&str]) -> Repo {
         let path = |plugin: &&str| format!("{plugin}/skills/a/SKILL.md");
         let files: Vec<String> = plugins.iter().map(path).collect();
@@ -76,7 +68,6 @@ impl Hub {
         browser(&self.c, &self.cookie, method, path, body)
     }
 
-    /// How the job failed that this request starts, or `None` when it worked.
     fn run(&self, method: &str, path: &str, body: Option<Value>) -> Option<Value> {
         let body = body.map(|body| body.to_string());
         let job = started(&self.send(method, path, body.as_deref()));
@@ -88,7 +79,6 @@ impl Hub {
         assert_eq!(self.run("POST", INSTALLED, Some(body)), None, "{plugin}");
     }
 
-    /// Installs the plugin and has it not update itself: what is found for it stays to be seen.
     fn install_only(&self, marketplace: &str, plugin: &str) {
         self.install(marketplace, plugin);
         self.switch(&of_plugin(plugin), false);
@@ -107,14 +97,12 @@ impl Hub {
         list(&self.c, &self.cookie)
     }
 
-    /// Whether each marketplace updates itself.
     fn marketplaces(&self) -> Vec<Value> {
         let listed = self.list();
         let rows = listed["marketplaces"].as_array().unwrap().iter();
         rows.map(|row| row["autoUpdate"].clone()).collect()
     }
 
-    /// Whether the plugin updates itself.
     fn plugin(&self, name: &str) -> Value {
         row(&self.list(), name)["autoUpdate"].clone()
     }
@@ -123,14 +111,11 @@ impl Hub {
         self.c.db().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// Moves the clock, and signs in again, as the browser is locked then.
     fn later(&mut self, secs: i64) {
         self.c.clock.advance(secs);
         self.cookie = sign_in(&self.c);
     }
 
-    /// When each marketplace was last downloaded or found to be the newest, in seconds from the
-    /// start.
     fn refreshed(&self) -> Vec<i64> {
         let rows = marketplaces(&self.c).into_iter();
         rows.map(|row| row["refreshed"].as_i64().unwrap() - START)
@@ -143,7 +128,6 @@ impl Hub {
         r.json()["checks"].clone()
     }
 
-    /// Waits until nothing is checked any more; what could not be.
     fn when_checked(&self) -> Value {
         let mut now = Value::Null;
         eventually(Duration::from_secs(30), "the checks to end", || {
@@ -154,21 +138,17 @@ impl Hub {
         now
     }
 
-    /// Waits for the check that has to come by itself now and noted `refreshed`, and for its end;
-    /// what could not be checked.
     fn checked_at(&self, refreshed: &[i64]) -> Value {
         wait_until("the check", || self.refreshed() == refreshed);
         self.when_checked()
     }
 
-    /// Asks for a check as opening the page does, and waits for it.
     fn open_page(&self) -> Value {
         let r = self.send("POST", CHECK, Some("{}"));
         assert_eq!(r.status, 202, "{}", r.body);
         self.when_checked()
     }
 
-    /// Has the core look for what is due at least twice more.
     fn let_it_look(&self) {
         let looks = || {
             let calls = self.fake.calls();
@@ -188,8 +168,6 @@ impl Hub {
         row(&self.list(), name)["update"].clone()
     }
 
-    /// The marketplace `qa` with each of these plugins in a repository of its own, named after it;
-    /// `more` is what is in its `source` besides the address.
     fn far_market(&self, plugins: &[(&str, &Repo, Value)]) -> Repo {
         let entry = |(name, repo, more): &(&str, &Repo, Value)| {
             let mut source = json!({ "source": "url", "url": repo.url() });
@@ -206,7 +184,6 @@ impl Hub {
         Repo::new(&self.c, name, &[("skills/a/SKILL.md", SKILL)])
     }
 
-    /// Every row of what was found in plugins kept elsewhere.
     fn found(&self) -> Vec<String> {
         let db = self.c.db();
         let sql = "SELECT marketplace_id || plugin || commit_id || result FROM plugin_checks
@@ -319,7 +296,6 @@ fn switches_that_are_refused() {
     assert_eq!(hub.plugin("jira"), true);
     assert_eq!(hub.count(ROWS), 0);
 
-    // From a browser at another machine.
     for path in &paths {
         let r = hub.c.req("PUT", path, &[token, VIA, JSON], Some(off));
         assert_eq!(r.status, 204, "{}", r.body);
@@ -490,7 +466,6 @@ fn a_check_that_fails_is_tried_again_in_an_hour() {
     assert_eq!(row(&hub.list(), "jira")["install"], "yes");
     assert_eq!((hub.git.asks("qa"), hub.git.downloads("qa")), (1, 1));
 
-    // The time it worked at tells that it was not tried before.
     fs::rename(&away, &repo.dir).unwrap();
     hub.later(HOUR - 1);
     assert_eq!(hub.checks(), failed);
@@ -515,13 +490,11 @@ fn plugins_kept_elsewhere_are_looked_at_every_time() {
     hub.install_only(&id, "fixed");
     let of = |hub: &Hub, name: &str| (hub.git.asks(name), hub.git.downloads(name));
 
-    // Nothing new.
     hub.later(HOUR);
     assert_eq!(hub.checked_at(&[HOUR]), json!([]));
     assert_eq!(of(&hub, "near"), (1, 1));
     assert_eq!(hub.update("near"), Value::Null);
 
-    // Only the plugin has something new, and then nothing.
     near.commit(&[VERSION_2]);
     for hour in [2, 3] {
         hub.later(HOUR);
@@ -531,7 +504,6 @@ fn plugins_kept_elsewhere_are_looked_at_every_time() {
         assert_eq!(hub.update("near")["version"], "2.0.0");
     }
 
-    // Only the marketplace has.
     repo.commit(&[("README.md", "x")]);
     hub.later(HOUR);
     assert_eq!(hub.checked_at(&[4 * HOUR]), json!([]));
@@ -555,7 +527,6 @@ fn a_plugin_elsewhere_that_failed_is_tried_every_time() {
     let gone = far.dir.with_extension("away");
     fs::rename(&far.dir, &gone).unwrap();
     hub.later(HOUR);
-    // The marketplace itself is fine.
     assert_eq!(hub.checked_at(&[HOUR]), json!([]));
     assert!(error(&hub).is_string());
 
@@ -599,7 +570,6 @@ fn a_refresh_while_it_is_asked_counts() {
 
 #[test]
 fn turning_one_on_checks_what_is_due() {
-    // Nothing but the switch starts a check.
     let mut hub = Hub::with(|hooks| {
         hooks.auto_updates = Some(true);
         hooks.sync = Some(Duration::from_secs(60 * 60));
@@ -609,7 +579,6 @@ fn turning_one_on_checks_what_is_due() {
     hub.switch(&path, false);
     hub.later(HOUR - 1);
     hub.switch(&path, true);
-    // It is in the list before the request is answered.
     assert_eq!(hub.checks(), json!([]));
     hub.switch(&path, false);
     hub.later(1);

@@ -1,12 +1,8 @@
-//! Reading what `RemoteCmd::detect()` and the follow-up question print. The samples in the unit
-//! tests are recorded output (`tests/fixtures/detect/`).
-
 use crate::{RemoteCmd, RemoteOs};
 
 #[cfg(test)]
 mod tests;
 
-/// The remote login shell, as the detect line showed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemoteShell {
     /// A POSIX-style shell (sh, bash, dash, zsh, fish): `%OS%` stays, `$PSHOME` is empty.
@@ -34,7 +30,6 @@ pub(crate) fn shell(stdout: &str) -> Option<RemoteShell> {
     }
 }
 
-/// The question to ask once the shell is known.
 pub(crate) fn question(shell: RemoteShell) -> RemoteCmd {
     match shell {
         RemoteShell::Sh => RemoteCmd::sh("uname -sm"),
@@ -44,8 +39,6 @@ pub(crate) fn question(shell: RemoteShell) -> RemoteCmd {
     }
 }
 
-/// The system from the answer to [`question`]; `None` when it is not Linux or Windows (macOS
-/// answers `Darwin arm64`) or cannot be read.
 pub(crate) fn os(shell: RemoteShell, stdout: &str) -> Option<RemoteOs> {
     match (shell, lines(stdout).as_slice()) {
         (RemoteShell::Sh, [line]) => {

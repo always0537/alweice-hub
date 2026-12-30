@@ -1,21 +1,3 @@
-//! A fake GitHub Release server for tests: a small HTTP/1.1 server on `127.0.0.1:0` serving
-//! `/v<version>/<name>` from memory, like `<base>/v<version>/<name>` on GitHub, and
-//! `/latest.json`, like the one on GitHub Pages.
-//!
-//! ```text
-//! let server = FakeRelease::start();
-//! server.put("0.3.0", "SHA256SUMS", b"...");
-//! server.not_found("0.3.0", "alweice-web.tar.gz");
-//! server.put_latest("0.3.0");
-//! download_from(&server.base(), "0.3.0", "SHA256SUMS", &to)?;
-//! latest_version_from(&server.latest_url(), LATEST_TIMEOUTS)?;
-//! assert_eq!(server.requests(), ["/v0.3.0/SHA256SUMS", "/latest.json"]);
-//! ```
-//!
-//! [`FakeRelease::start_on`] `0.0.0.0` serves containers too, and `put_file` serves any path.
-//! Paths nothing was `put` for answer 404 too, and `hang` makes one never answer. Each connection
-//! serves one request and closes once the client has closed its side.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -29,7 +11,6 @@ enum Answer {
     Bytes(Vec<u8>),
     NotFound,
     Redirect(String),
-    /// Keeps the connection open and never answers.
     Hang,
 }
 
@@ -37,7 +18,6 @@ enum Answer {
 struct State {
     answers: HashMap<String, Answer>,
     requests: Vec<String>,
-    /// The connections of `Hang` answers, held open until the server is dropped.
     held: Vec<TcpStream>,
 }
 
@@ -51,7 +31,6 @@ pub struct FakeRelease {
 
 const LATEST_PATH: &str = "/latest.json";
 
-/// How long a connection waits for the client to close after the answer is sent.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 fn path_of(version: &str, name: &str) -> String {
@@ -67,7 +46,6 @@ fn respond(mut stream: TcpStream, state: &Mutex<State>) {
     if reader.read_line(&mut request_line).is_err() {
         return;
     }
-    // Skip the headers.
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -120,10 +98,8 @@ fn respond(mut stream: TcpStream, state: &Mutex<State>) {
     close_gracefully(&stream, &mut reader);
 }
 
-/// Ends the connection only after the client has read the answer: sends FIN, then reads until
-/// the client closes (at most `CLOSE_WAIT`). Dropping the socket right after the last write
-/// made about one download in ten on Windows CI end with "Peer disconnected" before the body
-/// was complete.
+/// Dropping the socket right after the last write made about one download in ten on Windows CI
+/// end with "Peer disconnected".
 fn close_gracefully(stream: &TcpStream, reader: &mut impl Read) {
     let _ = stream.shutdown(Shutdown::Write);
     let _ = stream.set_read_timeout(Some(CLOSE_WAIT));
@@ -136,13 +112,10 @@ fn close_gracefully(stream: &TcpStream, reader: &mut impl Read) {
 }
 
 impl FakeRelease {
-    /// Starts the server on `127.0.0.1` and a free port. It stops when dropped.
     pub fn start() -> FakeRelease {
         FakeRelease::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST))
     }
 
-    /// Starts the server on `ip` and a free port; on `0.0.0.0` a container reaches it too (see
-    /// [`FakeRelease::base_for`]). It stops when dropped.
     pub fn start_on(ip: IpAddr) -> FakeRelease {
         let listener =
             TcpListener::bind(SocketAddr::new(ip, 0)).expect("bind the fake release server");
@@ -172,49 +145,39 @@ impl FakeRelease {
         }
     }
 
-    /// `http://127.0.0.1:<port>`, without a trailing `/`.
     pub fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// `http://<host>:<port>`, without a trailing `/`: the address from where `host` names this
-    /// machine (for example `host.docker.internal` in a container).
     pub fn base_for(&self, host: &str) -> String {
         format!("http://{host}:{}", self.port)
     }
 
-    /// Serves `bytes` at `path`, which starts with `/` (for example `/install.sh`).
     pub fn put_file(&self, path: &str, bytes: &[u8]) {
         self.set_path(path, Answer::Bytes(bytes.to_vec()));
     }
 
-    /// Serves `bytes` at `/v<version>/<name>`; `version` has no `v`.
     pub fn put(&self, version: &str, name: &str, bytes: &[u8]) {
         self.set(version, name, Answer::Bytes(bytes.to_vec()));
     }
 
-    /// Answers 404 at `/v<version>/<name>`.
     pub fn not_found(&self, version: &str, name: &str) {
         self.set(version, name, Answer::NotFound);
     }
 
-    /// Accepts requests for `/v<version>/<name>` and never answers them: a download that hangs.
     pub fn hang(&self, version: &str, name: &str) {
         self.set(version, name, Answer::Hang);
     }
 
-    /// Answers `302 Found` to `location` at `/v<version>/<name>`.
     pub fn redirect(&self, version: &str, name: &str, location: &str) {
         self.set(version, name, Answer::Redirect(location.to_string()));
     }
 
-    /// Serves `{"version":"<version>"}` at `/latest.json`.
     pub fn put_latest(&self, version: &str) {
         let body = format!("{{\"version\":\"{version}\"}}");
         self.set_path(LATEST_PATH, Answer::Bytes(body.into_bytes()));
     }
 
-    /// `<base>/latest.json`: the address `put_latest` serves.
     pub fn latest_url(&self) -> String {
         format!("{}{LATEST_PATH}", self.base())
     }
@@ -231,7 +194,6 @@ impl FakeRelease {
             .insert(path.to_string(), answer);
     }
 
-    /// The path of every request so far, in order.
     pub fn requests(&self) -> Vec<String> {
         self.state
             .lock()
@@ -244,7 +206,6 @@ impl FakeRelease {
 impl Drop for FakeRelease {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wakes the accept loop so it sees the flag.
         let ip = match self.ip {
             IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),

@@ -1,28 +1,18 @@
 use std::fmt;
 
-/// Why an SSH call failed. `Display` is an English line for the log; it never holds a password.
+/// Its text goes to the log and must never hold a password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SshError {
-    /// The target is not `host`, `user@host`, `user@host:port` or `user@[v6]:port`.
     InvalidTarget,
-    /// The host name does not resolve, or nothing answers on the port.
     Unreachable,
-    /// Connecting, the remote command, or the keepalive took too long.
     Timeout,
-    /// The host refused every key (and the password, when one was given).
     AuthFailed,
-    /// The host's key is not the one the hub pinned.
     HostKeyChanged,
-    /// The hub has no key pinned for the host, or a jump host's key is not in the user's own
-    /// `known_hosts`.
+    /// Also when a jump host's key is not in the user's own `known_hosts`.
     HostKeyUnknown,
-    /// The local end of a port forward could not be opened.
     ForwardFailed,
-    /// There is no `ssh` (or `ssh-keygen`), or it is too old for what was asked.
     SshMissing,
-    /// Reading or writing the hub's own files (`known_hosts`, its key) failed.
     Io(String),
-    /// The remote command ran and exited with `code`; the tails are the last 2 KB of its output.
     Remote {
         code: i32,
         stdout_tail: String,

@@ -1,7 +1,3 @@
-//! `/api/transfers` (PRD-39 I11): who may use it, and the plans it refuses before it asks a machine
-//! anything. A is this machine, signed in with a cookie; B is another core in this process, A's
-//! machine `m1`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -20,14 +16,12 @@ fn s(p: &Path) -> String {
 
 const ID: &str = "01JF0000000000000000000000";
 
-/// A core with the password set, so a browser can sign in.
 fn core() -> TestCore {
     let c = common::start();
     c.set_password(PASSWORD);
     c
 }
 
-/// Every route, with a body a browser could send.
 fn routes(plan: &Value) -> Vec<(&'static str, String, Option<String>)> {
     vec![
         ("GET", "/api/transfers".into(), None),
@@ -61,8 +55,6 @@ fn with(
     c.req(method, path, &all, body)
 }
 
-// ---- V15 ----
-
 #[test]
 fn only_a_signed_in_browser_may_use_the_transfers() {
     let a = core();
@@ -84,7 +76,6 @@ fn only_a_signed_in_browser_may_use_the_transfers() {
             (403, "BROWSER_ONLY"),
             "{path}"
         );
-        // What another hub's forwarding adds for a browser is taken from a token's holder too.
         let forwarded = [
             ("Authorization", bearer.as_str()),
             ("x-alweice-via", "browser"),
@@ -120,7 +111,6 @@ fn a_locked_browser_gets_423() {
     }
 }
 
-/// A signed in, B its machine `m1`.
 struct Two {
     a: TestCore,
     b: TestCore,
@@ -140,7 +130,6 @@ impl Two {
         browser(&self.a, &self.cookie, "POST", path, Some(&body.to_string()))
     }
 
-    /// `<A home>/data` with `a.txt` and `sub/b.bin`; `<B home>/in`, empty.
     fn data(&self) -> (String, String) {
         let src = self.a.home().join("data");
         fs::create_dir_all(src.join("sub")).unwrap();
@@ -155,8 +144,6 @@ impl Two {
 fn assert_code(r: &Resp, status: u16, code: &str) {
     assert_eq!((r.status, r.code().as_str()), (status, code), "{}", r.body);
 }
-
-// ---- V6 ----
 
 #[test]
 fn a_machine_that_cannot_be_used_is_refused() {

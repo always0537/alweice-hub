@@ -1,6 +1,3 @@
-//! Uploading files (PRD-38) over real HTTP, through the whole router: the check before an
-//! upload (`/api/files/upload/plan`) and the streamed upload of one file (`/api/files/upload`).
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -15,7 +12,6 @@ use common::machines::eventually;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -28,7 +24,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -42,7 +37,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// `/api/files/upload?path=<path>&<query>`.
 fn upload_url(path: &Path, query: &str) -> String {
     format!(
         "/api/files/upload?path={}&{query}",
@@ -50,8 +44,6 @@ fn upload_url(path: &Path, query: &str) -> String {
     )
 }
 
-/// A streamed upload's request: its `Host`, `Origin`, `X-Alweice-Upload: 1` and
-/// `Connection: close`, then `headers` (whole lines), then `body`.
 fn upload_request(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     let mut head = format!(
         "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
@@ -70,18 +62,15 @@ fn upload_request(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Vec
 
 const OCTETS: &str = "Content-Type: application/octet-stream";
 
-/// Uploads `body` whole, signed in with the `auth` header line.
 fn put_as(c: &TestCore, auth: &str, url: &str, body: &[u8]) -> Resp {
     let len = format!("Content-Length: {}", body.len());
     common::raw(c.port, &upload_request(c, url, &[auth, OCTETS, &len], body))
 }
 
-/// Uploads `body` whole as the web app does.
 fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
     put_as(c, &format!("Cookie: {cookie}"), url, body)
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -89,7 +78,6 @@ fn normalized(c: &TestCore, path: &Path) -> String {
         .into_owned()
 }
 
-/// The part files in `dir`.
 fn part_files(dir: &Path) -> Vec<String> {
     fs::read_dir(dir)
         .map(|entries| {
@@ -101,7 +89,6 @@ fn part_files(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 1 MiB and one byte, with NULs and bytes that are not UTF-8.
 fn binary() -> Vec<u8> {
     (0..(1 << 20) + 1).map(|i| (i % 256) as u8).collect()
 }
@@ -267,7 +254,6 @@ fn an_empty_folder_meeting_a_file() {
     assert!(home.join("e").is_dir());
 }
 
-/// Sends the head of an upload of `len` bytes and only `sent` of them; the connection stays open.
 fn partial(c: &TestCore, cookie: &str, url: &str, len: usize, sent: &[u8]) -> TcpStream {
     let cookie = format!("Cookie: {cookie}");
     let len = format!("Content-Length: {len}");

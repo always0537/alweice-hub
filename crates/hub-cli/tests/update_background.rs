@@ -1,8 +1,3 @@
-//! What the update the web app starts relies on, as processes: `install --update` recording a
-//! refusal in the result file, `update --background` (who may run it, the lock, the result file
-//! it waits for), and `update --recover` (an update that was cut off, before or during the swap,
-//! or that finished without cleaning up).
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -21,13 +16,11 @@ use serde_json::{Value, json};
 
 const OLD_RESULT: &str = r#"{"status":"done","from":"0.0.0","to":"0.0.1"}"#;
 
-/// The result file, as JSON.
 fn result(file: &Path) -> Value {
     let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
 
-/// Every file under `bin/` with its bytes.
 fn bin_snapshot(e: &Env) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<_> = files_under(&e.bin())
         .into_iter()
@@ -40,14 +33,11 @@ fn bin_snapshot(e: &Env) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-/// `0.0.1` installed (`bin/VERSION` too), nothing running.
 fn installed_0_0_1(e: &Env) {
     put_installed(&e.data(), Some("0.0.1"));
     fs::write(e.bin().join("VERSION"), "0.0.1\n").unwrap();
 }
 
-/// An older version's `install --update` refuses before it changes anything, and says why in the
-/// result file.
 #[test]
 fn an_install_that_refuses_records_why() {
     let e = Env::new();
@@ -84,8 +74,6 @@ fn an_install_that_refuses_records_why() {
     assert_eq!(bin_snapshot(&e), before);
 }
 
-/// `0.0.1` installed in a plain data folder, pointed at a fake Release that publishes `0.0.1`,
-/// with an old result file.
 struct Setup {
     data: DataDir,
     installed: PathBuf,
@@ -118,7 +106,6 @@ impl Setup {
         self.d().join("update-result.json")
     }
 
-    /// `update --background` run as `exe`, without systemd.
     fn background_as(&self, exe: &Path) -> Output {
         hub_at(exe, &self.d(), &["update", "--background"])
             .env("HUB_TEST_RELEASE_BASE", self.server.base())
@@ -127,7 +114,6 @@ impl Setup {
             .unwrap()
     }
 
-    /// Waits up to 30 s for the result file to say `up_to_date`; what it says last.
     fn wait_up_to_date(&self) -> Value {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -142,8 +128,6 @@ impl Setup {
         }
     }
 
-    /// Waits until the update that ran in the background has let go of the lock (it does when
-    /// it ends), so the data folder can be removed.
     fn wait_update_ended(&self) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -158,8 +142,6 @@ impl Setup {
     }
 }
 
-/// The update starts apart, writes `running` and then its result; the parent prints the first
-/// thing it found, never the old result.
 #[test]
 fn background_starts_the_update_and_prints_its_first_result() {
     let s = Setup::new();
@@ -224,8 +206,6 @@ fn background_runs_only_from_the_installed_executable() {
     assert!(!d.path().exists());
 }
 
-/// `update --recover` by the installed executable of `data`, with the temporary folder (where
-/// Windows' copy goes) inside the test folder.
 fn recover(data: &Path) -> Output {
     let temp = data.with_file_name("temp");
     fs::create_dir_all(&temp).unwrap();
@@ -238,7 +218,6 @@ fn recover(data: &Path) -> Output {
         .unwrap()
 }
 
-/// A pid that is not running any more.
 fn gone_pid() -> u32 {
     let mut child = common::exe()
         .arg("--version")
@@ -250,7 +229,6 @@ fn gone_pid() -> u32 {
     pid
 }
 
-/// `0.0.1` installed in a plain data folder.
 fn installed(data: &DataDir) -> PathBuf {
     let d = data.path();
     put_installed(&d, Some("0.0.1"));
@@ -273,8 +251,6 @@ fn interrupted_result() -> Value {
     })
 }
 
-/// Every file under `bin/`, by name, with its bytes; one deleted while they are read (the moved
-/// aside executable, by its cleanup) is left out.
 fn bin_files(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<_> = files_under(&d.join("bin"))
         .into_iter()
@@ -287,7 +263,6 @@ fn bin_files(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-/// The `*.old` entries in `bin/`.
 fn olds(d: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(d.join("bin"))
         .unwrap()
@@ -338,7 +313,6 @@ fn recover_with_nothing_to_do_writes_nothing() {
 #[test]
 fn recover_after_an_update_that_died_before_the_swap() {
     for running in [running_of(gone_pid(), 1), {
-        // A live process, but not the one that wrote the file (another creation time).
         running_of(std::process::id(), 1)
     }] {
         let data = DataDir::new();
@@ -353,9 +327,6 @@ fn recover_after_an_update_that_died_before_the_swap() {
     }
 }
 
-/// Halfway through a swap, as `install` does it: `VERSION`, the sidecars and the executable
-/// renamed to `*.old` in that order, the new executable and its `.test-version` put in, the new
-/// `VERSION` not written yet.
 fn interrupt_a_swap(d: &Path) {
     let exe = installed_exe(d);
     let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
@@ -390,8 +361,6 @@ fn recover_puts_back_a_swap_that_was_cut_off() {
         "0.0.1"
     );
     assert_eq!(result(&file), interrupted_result());
-    // Where the running executable could not be deleted it was moved aside; that file is
-    // deleted once the process has exited.
     let deadline = Instant::now() + Duration::from_secs(30);
     while bin_files(&d) != before {
         assert!(
@@ -404,8 +373,6 @@ fn recover_puts_back_a_swap_that_was_cut_off() {
     assert_eq!(olds(&d), Vec::<String>::new());
 }
 
-/// A swap cut off before it renamed the executable: only `VERSION` and the sidecar have a `.old`,
-/// and the executable in `bin/` (the one running) stays.
 #[test]
 fn recover_puts_back_a_swap_cut_off_before_the_executable() {
     let data = DataDir::new();
@@ -441,7 +408,6 @@ fn recover_leaves_a_live_update_alone() {
     assert_eq!(fs::read_to_string(&file).unwrap(), running);
 }
 
-/// `0.0.2` installed and running its own `VERSION`, with the old set's `*.old` left over.
 fn finished_with_leftovers(d: &Path) {
     let exe = installed_exe(d);
     common::set_test_version(&exe, Some("0.0.2"));

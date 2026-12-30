@@ -1,8 +1,3 @@
-//! Sending files. A small one (ADR-39-5) is read whole, hashed on the way, and sent in one
-//! request (I6b), up to four at a time; their results are written in the plan's order. A large
-//! one goes alone, in parts written on from where Y's part ends (I5), and is put at its name
-//! once its hash is right (I6).
-
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -27,7 +22,6 @@ use super::{BREAKS, Ctx, Memo, Run, SMALL_AT_ONCE, SMALL_MAX, Shared, Stop, Why}
 const HASH_MISMATCH: &str = "HASH_MISMATCH";
 const PART_MISMATCH: &str = "PART_MISMATCH";
 const CHANGED: &str = "CHANGED";
-/// I2's answer to an offset past the end: the file got shorter.
 const RANGE_NOT_SATISFIABLE: &str = "RANGE_NOT_SATISFIABLE";
 
 fn changed_error() -> SideError {
@@ -35,17 +29,14 @@ fn changed_error() -> SideError {
     SideError::item(CHANGED, e.message)
 }
 
-/// The small files under way, by item index, in the order they were started.
 #[derive(Default)]
 pub(super) struct Pool {
     running: JoinSet<(usize, Small)>,
     order: VecDeque<usize>,
     done: HashMap<usize, Small>,
-    /// Small files that turned large when they changed, to send once no small one is under way.
     grew: Vec<usize>,
 }
 
-/// How a small file ended.
 enum Small {
     Placed {
         path: PathBuf,
@@ -53,9 +44,7 @@ enum Small {
         mtime: i64,
     },
     Failed(SideError),
-    /// It goes back to waiting its turn once machine `m` can be used.
     Wait(MachineId, Why),
-    /// It changed into a large file: its new size and time.
     Grew {
         size: u64,
         mtime: i64,
@@ -72,7 +61,6 @@ struct SmallJob {
     conflict: OnConflict,
 }
 
-/// Why one try at a small file did not put it at Y.
 enum Try {
     Changed { size: u64, mtime: i64 },
     Fault(MachineId, SideError),
@@ -162,8 +150,6 @@ async fn small_once(ctx: &Ctx, job: &SmallJob) -> Result<PathBuf, Try> {
     y.put_small(&f, Bytes::from(data)).await.map_err(at_y)
 }
 
-/// A file's bytes on their way to Y: hashed when asked, counted as done, and noted when they
-/// stop short.
 struct Tap {
     inner: ByteStream,
     sha: Option<Arc<Mutex<Sha256>>>,
@@ -192,31 +178,23 @@ impl Stream for Tap {
     }
 }
 
-/// Where a large file is.
 struct Large {
     seq: u64,
     part: Part,
     size: u64,
     mtime: Option<i64>,
-    /// Y's part is this long.
     k: u64,
-    /// Y's part's length must be asked for first.
     need_len: bool,
-    /// Written whole: only its check and placing are left.
     finishing: bool,
     sha: Option<String>,
-    /// The next read from 0 gives the file's new size and time.
     adopt: bool,
     memo: Memo,
     breaks: u32,
-    /// The machine of the request that broke off last.
     broke_on: Option<MachineId>,
-    /// Y's part's length when the last round started.
     last_len: Option<u64>,
 }
 
 impl Large {
-    /// From the start again, as nothing of it was written.
     fn restart(&mut self) {
         self.k = 0;
         self.need_len = false;
@@ -227,7 +205,6 @@ impl Large {
     }
 }
 
-/// What a round of a large file came to.
 enum Step {
     Again,
     Placed(PathBuf),
@@ -258,7 +235,6 @@ impl Run {
             .spawn(async move { (i, small(ctx, job).await) });
     }
 
-    /// Starts small file `i` once fewer than four are under way.
     pub(super) async fn add_small(&mut self, pool: &mut Pool, i: usize) -> Result<(), Stop> {
         if !pool.grew.is_empty() {
             self.drain(pool).await?;
@@ -266,14 +242,12 @@ impl Run {
         while pool.order.len() >= SMALL_AT_ONCE {
             self.pump(pool).await?;
         }
-        // Here, not in the file's task: one file after another waits, as a large one does.
         self.ctx.delay().await;
         pool.order.push_back(i);
         self.launch(pool, i);
         Ok(())
     }
 
-    /// Waits until no small file is under way.
     pub(super) async fn drain(&mut self, pool: &mut Pool) -> Result<(), Stop> {
         loop {
             while !pool.order.is_empty() {
@@ -288,17 +262,13 @@ impl Run {
         }
     }
 
-    /// Takes the next small file to end, and writes the results that are next in order.
     async fn pump(&mut self, pool: &mut Pool) -> Result<(), Stop> {
         if pool.running.is_empty() {
-            // Every task ended without a result (it panicked): those files are tried again.
             self.relaunch(pool);
         }
         if let Some(joined) = pool.running.join_next().await {
             match joined {
                 Ok((_, Small::Wait(m, why))) => {
-                    // The others are dropped too and go back to waiting their turn: what they
-                    // started Y drops itself.
                     pool.running.shutdown().await;
                     self.wait(&m, why).await?;
                     self.relaunch(pool);
@@ -319,7 +289,6 @@ impl Run {
         Ok(())
     }
 
-    /// Starts again every small file in the pool that has no result and is not under way.
     fn relaunch(&self, pool: &mut Pool) {
         if !pool.running.is_empty() {
             return;
@@ -343,7 +312,6 @@ impl Run {
                 self.placed(i, &path).await?;
             }
             Small::Failed(e) => {
-                // Counted at the size it had last, as the transfer's bytes are.
                 if let Some((size, mtime)) = self.ctx.memo(self.items[i].seq).replanned {
                     self.items[i].size = size;
                     self.items[i].mtime = Some(mtime);
@@ -361,7 +329,6 @@ impl Run {
         Ok(())
     }
 
-    /// `f` on machine `m`'s side as it is now.
     async fn on<T, F, Fut>(&self, m: &MachineId, f: F) -> Result<T, SideError>
     where
         F: FnOnce(Arc<dyn Side>) -> Fut,
@@ -371,7 +338,6 @@ impl Run {
         f(side).await
     }
 
-    /// Drops the part of a file that failed, or notes it to be dropped once Y can be reached.
     async fn drop_part(&self, part: &Part) {
         let to = self.ctx.to.clone();
         let dropped = self
@@ -390,7 +356,6 @@ impl Run {
         }
     }
 
-    /// Large file `i`: written on from where Y's part ends, checked, and put at its name.
     pub(super) async fn large(&mut self, i: usize) -> Result<(), Stop> {
         self.ctx.delay().await;
         let it = &self.items[i];
@@ -408,7 +373,6 @@ impl Run {
             finishing: it.state == ItemState::Finishing,
             sha: None,
             adopt: false,
-            // A small file that grew went through a change already.
             memo: self.ctx.memo(it.seq),
             breaks: 0,
             broke_on: None,
@@ -433,8 +397,6 @@ impl Run {
                 self.placed(i, &path).await
             }
             Err(e) => {
-                // Still the part under way until it is dropped or noted: a cancel meanwhile
-                // drops the request, and `cancelled` takes it over.
                 self.drop_part(&part).await;
                 self.large = None;
                 self.set_item(i, ItemState::Failed, Some(&e), None, false)
@@ -495,7 +457,6 @@ impl Run {
             }
             let fresh = l.k == 0;
             let sha = Arc::new(Mutex::new(Sha256::new()));
-            // An empty file is written too: Y puts only a part it has.
             if l.k < l.size || l.size == 0 {
                 let broke = Arc::new(AtomicBool::new(false));
                 let body = Tap {
@@ -512,7 +473,6 @@ impl Run {
                     .await;
                 if let Err(e) = wrote {
                     if broke.load(Ordering::SeqCst) {
-                        // Y stopped because the file did: it broke off at X.
                         return self
                             .fault(&from, SideError::Interrupted(String::new()), l)
                             .await;
@@ -577,7 +537,6 @@ impl Run {
         }
     }
 
-    /// A request about a large file failed with `e` on machine `m`.
     async fn fault(&mut self, m: &MachineId, e: SideError, l: &mut Large) -> Result<Step, Stop> {
         match e {
             SideError::Item { .. } => Ok(Step::Failed(e)),
@@ -587,7 +546,6 @@ impl Run {
                 Ok(Step::Again)
             }
             SideError::Interrupted(_) if l.finishing => {
-                // Y's part is whole already: only the breaks count.
                 l.breaks += 1;
                 if l.breaks >= BREAKS {
                     l.breaks = 0;
@@ -604,15 +562,12 @@ impl Run {
         }
     }
 
-    /// The file's plan is `size` and `mtime` now.
     async fn replanned(&mut self, l: &mut Large, size: u64, mtime: i64) {
         l.size = size;
         l.mtime = Some(mtime);
         let _ = db::set_planned(&self.ctx.db, &self.ctx.t, l.seq, size, mtime).await;
     }
 
-    /// The original changed (decision 13): sent again from 0 once, with its new size and time
-    /// (`None`: read from it then); a second time it fails.
     async fn changed(
         &mut self,
         i: usize,
@@ -631,13 +586,10 @@ impl Run {
         Ok(Step::Again)
     }
 
-    /// Drops Y's part and starts the file over.
     async fn again_from_0(&mut self, i: usize, l: &mut Large) -> Result<(), Stop> {
         let to = self.ctx.to.clone();
         let part = l.part.clone();
         let part = &part;
-        // The part must be gone before it is written from 0 again; an error of the item is
-        // left to the writes after.
         let _ = self
             .must(&to, |y| async move {
                 y.discard(std::slice::from_ref(part)).await

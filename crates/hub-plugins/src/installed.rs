@@ -1,10 +1,3 @@
-//! Installing a marketplace's plugin, switching it in one agent and removing it again: whether a
-//! request is taken, and the job that does it.
-//!
-//! A plugin is installed once it is in the store ([`package`]); an agent that then fails is a
-//! switch that is off, and does not undo it. Nothing here writes an agent's files: that is for
-//! the drivers ([`super::agents`]).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,15 +28,11 @@ use super::settings;
 use super::settle::{OTHER_HUB, Since, ask_one, delete_backup, has_backup, since_backup};
 
 impl Plugins {
-    /// Starts installing `plugin` of the marketplace with the id `marketplace`; the id of the
-    /// job. One that is being removed is kept instead. Poll this on a Tokio worker: it runs the
-    /// agents' CLIs.
     pub(crate) async fn install(
         &self,
         marketplace: String,
         plugin: String,
     ) -> Result<String, Refused> {
-        // First: its marketplace may not offer it any more.
         if let Some(job) = self.keep(&marketplace, &plugin).await? {
             return Ok(job);
         }
@@ -78,7 +67,6 @@ impl Plugins {
             return Err(Refused::AlreadyInstalled);
         }
         match installable(&content, holder.is_some()) {
-            // What cannot be known before it is downloaded is for the job to say.
             Install::Yes | Install::Unchecked => {}
             Install::SameName => return Err(Refused::SameName),
             _ => return Err(Refused::CantInstall),
@@ -92,16 +80,12 @@ impl Plugins {
         self.enqueue(task)
     }
 
-    /// Starts turning the installed plugin `name` on or off in the agent with the id `agent`;
-    /// the id of the job. Asks no agent.
     pub(crate) async fn switch(
         &self,
         name: String,
         agent: String,
         on: bool,
     ) -> Result<String, Refused> {
-        // Before anything else is waited for: of presses close together the last one has to be
-        // the last job.
         let _turn = self.0.turn_of(&agent).lock_owned().await;
         let Marker {
             plugin: name,
@@ -123,11 +107,7 @@ impl Plugins {
         })
     }
 
-    /// Marks the installed plugin `name` as one to be removed, and starts removing it from every
-    /// agent and the store; the id of the job.
     pub(crate) async fn uninstall(&self, name: String) -> Result<String, Refused> {
-        // Held until it is marked: a job before this one can take the plugin out of the store, and
-        // the mark would be left without one.
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();
         let marked = tokio::task::spawn_blocking(move || {
@@ -153,7 +133,6 @@ impl Plugins {
         })
     }
 
-    /// The plugin `name` as the store has it.
     pub(super) async fn installed_plugin(&self, name: String) -> Result<Installed, Refused> {
         let shelf = self.0.read_shelf().await;
         let store = self.0.store();
@@ -166,8 +145,6 @@ impl Plugins {
     }
 }
 
-/// The marketplace with the id `marketplace` and its plugin called `plugin`; `None` when either
-/// is not there. Blocks.
 pub(super) fn find_entry(
     inner: &Inner,
     marketplace: &str,
@@ -177,7 +154,6 @@ pub(super) fn find_entry(
     let Some(row) = rows.into_iter().find(|row| row.id == marketplace) else {
         return Ok(None);
     };
-    // One that cannot be read offers nothing; the list says why.
     let offered = read_marketplace(&inner.marketplaces().join(&row.id));
     let entry = offered.ok().and_then(|offered| {
         let mut plugins = offered.plugins.into_iter();
@@ -186,8 +162,6 @@ pub(super) fn find_entry(
     Ok(entry.map(|entry| (row, entry)))
 }
 
-/// What was found in the plugin `entry` of the marketplace `row` the last time it was downloaded,
-/// when it is kept elsewhere. Blocks.
 pub(super) fn check_of(inner: &Inner, row: &Row, entry: &Entry) -> Result<Option<Checked>, String> {
     let mut checks = inner
         .settings
@@ -197,18 +171,14 @@ pub(super) fn check_of(inner: &Inner, row: &Row, entry: &Entry) -> Result<Option
     Ok(of_row.and_then(|mut checks| checks.remove(&entry.name)))
 }
 
-/// A plugin a job is about to pack, with its files on this machine.
 pub(super) struct Ready {
-    /// As they were when it was looked into.
     pub row: Row,
     pub entry: Entry,
     pub dir: PathBuf,
     pub found: Arc<Found>,
-    /// Of the repository the files are in.
     pub commit: String,
 }
 
-/// The job that installs `plugin` of the marketplace with the id `marketplace`.
 pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
     let inner = &run.inner;
     let (name, takers) = loop {
@@ -229,7 +199,6 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
         }
     };
 
-    // Packing has just written the store's index, which the agents read.
     let mut failures = Vec::new();
     for agent in &takers {
         match change(inner, agent, &name, Change::Install).await {
@@ -240,9 +209,6 @@ pub(super) async fn install(run: &Run, marketplace: &str, plugin: &str) -> Resul
     Failure::in_agents(failures)
 }
 
-/// Packs the plugin; its name, and which of the agents `asked` are to have it. `None` when it has
-/// to be prepared again. Nothing has changed after an error. Blocks, with the shelf held for
-/// writing.
 fn install_in_store(
     inner: &Inner,
     ready: Ready,
@@ -256,7 +222,6 @@ fn install_in_store(
     if asked.is_empty() {
         return Err(errors::no_agents_for_plugin().into());
     }
-    // What an earlier plugin of this name left: every project starts with the default.
     let db = &inner.settings.db;
     db.call_blocking(|c| forget(c, &name))
         .map_err(|e| inner.internal(e))?;
@@ -264,12 +229,9 @@ fn install_in_store(
     Ok(Some((name, asked)))
 }
 
-/// Packs the plugin, and makes its folders for the projects. Blocks, with the shelf held for
-/// writing.
 pub(super) fn pack_with_folders(inner: &Inner, ready: Ready) -> Result<(), String> {
     let name = ready.entry.name.clone();
     pack(inner, ready)?;
-    // The plugin is installed all the same: they are made again when they are needed.
     let made = inner.folder_driver().and_then(|driver| match driver {
         Some(driver) => inner.switch_folders().make(&name, driver.get()),
         None => Ok(()),
@@ -281,10 +243,6 @@ pub(super) fn pack_with_folders(inner: &Inner, ready: Ready) -> Result<(), Strin
     Ok(())
 }
 
-/// `ready`, or what the marketplace has in its place when it was downloaded again since; `None`
-/// when that has to be downloaded first. An error says why it cannot be packed any more. Call it
-/// right before packing, with the shelf held for writing the whole time: a check can put another
-/// commit there at any moment. Blocks.
 pub(super) fn as_it_is_now(inner: &Inner, ready: Ready) -> Result<Option<Ready>, Failure> {
     let name = &ready.entry.name;
     let found = find_entry(inner, &ready.row.id, name).map_err(|e| inner.internal(e))?;
@@ -303,7 +261,6 @@ pub(super) fn as_it_is_now(inner: &Inner, ready: Ready) -> Result<Option<Ready>,
     }
 }
 
-/// The plugin `entry` in `dir`, a folder of the marketplace `row` itself. Blocks.
 fn in_marketplace(inner: &Inner, row: Row, entry: Entry, dir: PathBuf) -> Result<Ready, Failure> {
     let found = look(inner, &row, &dir, &entry).map_err(|why| because(&why))?;
     if !found.can_install() {
@@ -323,7 +280,6 @@ pub(super) fn not_offered(plugin: &str) -> Failure {
     because(&format!("{plugin} is not in its marketplace."))
 }
 
-/// The job that turns the installed plugin `plugin` on or off in the agent with the id `agent`.
 pub(super) async fn switch(
     run: &Run,
     marketplace: &str,
@@ -332,7 +288,6 @@ pub(super) async fn switch(
     on: bool,
 ) -> Result<(), Failure> {
     let inner = &run.inner;
-    // What is gone since the job was asked for is as good as off.
     let gone = |what: &str| match on {
         true => Err(because(what)),
         false => Ok(()),
@@ -345,7 +300,6 @@ pub(super) async fn switch(
         return gone("This agent is not in the Hub any more.");
     };
     if on {
-        // An update since the job was asked for can have brought another server.
         let mut driver = agent.driver.iter();
         if driver.any(|driver| !driver.get().usable(&there.mcp)) {
             let why = errors::agent_cant_use_plugin().message;
@@ -364,8 +318,6 @@ pub(super) async fn switch(
     Failure::in_agents(vec![failure(&agent, why)])
 }
 
-/// After the agent with the id `agent` was changed to it, and never before: a job that fails leaves
-/// what was set.
 async fn keep_setting(inner: &Inner, agent: &str, plugin: &str, on: bool) -> Result<(), Failure> {
     let (agent, plugin) = (agent.to_string(), plugin.to_string());
     let db = &inner.settings.db;
@@ -375,14 +327,12 @@ async fn keep_setting(inner: &Inner, agent: &str, plugin: &str, on: bool) -> Res
     kept.map_err(|e| inner.internal(e))
 }
 
-/// Whether the agent with the id `agent` has someone else's plugin in the place of `there`.
 async fn is_outside(inner: &Arc<Inner>, agent: &str, there: &Installed) -> bool {
     let asked = ask_agents(inner, Some(agent)).await;
     let asked = asked.ok().and_then(|mut asked| asked.pop());
     asked.is_some_and(|asked| state(&asked, &there.marker.plugin, &there.mcp) == State::Outside)
 }
 
-/// Before an agent reads the store.
 pub(super) async fn rebuild_index(inner: &Inner) -> Result<(), Failure> {
     let shelf = inner.write_shelf().await;
     let (store, market) = (inner.store(), inner.market.clone());
@@ -393,9 +343,7 @@ pub(super) async fn rebuild_index(inner: &Inner) -> Result<(), Failure> {
     rebuilt.await?.map_err(|why| because(&why))
 }
 
-/// The job that removes the installed plugin `plugin`. It leaves the store last, once no agent
-/// has it: some read it there. After a failure the user can try again; until then its mark keeps
-/// it from being put back. Does nothing without the mark.
+/// It leaves the store last, once no agent has it: some read it there.
 pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result<(), Failure> {
     let inner = &run.inner;
     if installed_from(inner, marketplace, plugin).await?.is_none() {
@@ -408,7 +356,6 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
     let read = inner.settings.db.call(move |c| {
         let is_marked = removals::is_marked(c, &name)?;
         if is_marked {
-            // A job that ran when it was marked can have written more.
             pending::forget_but_moves(c, &name)?;
         }
         Ok((is_marked, pending::of_plugin(c, &name)?))
@@ -427,7 +374,6 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
             failures.push(failure(&agent, message));
         }
     }
-    // Those whose folder is gone: a backup can be the only copy there is.
     for row in left {
         let is_backed_up = has_backup(inner, &inner.backups().of(&row.agent, plugin)).await;
         if is_backed_up.unwrap_or(true) {
@@ -453,8 +399,6 @@ pub(super) async fn remove(run: &Run, marketplace: &str, plugin: &str) -> Result
     unpacked.await?.map_err(|why| because(&why))
 }
 
-/// Leaves `plugin` not installed in `agent`. `is_moving`: the Hub's was to take the place of the
-/// user's own there, which comes back first when it is backed up.
 async fn remove_from(
     inner: &Arc<Inner>,
     agent: &Asked,
@@ -464,7 +408,6 @@ async fn remove_from(
     let id = &agent.view.id;
     let backup = inner.backups().of(id, plugin);
     let is_backed_up = is_moving && has_backup(inner, &backup).await?;
-    // Before anything can fail: the next start would move it after all, and remove the user's own.
     if is_moving && !is_backed_up {
         call_off(inner, id, plugin).await?;
     }
@@ -475,30 +418,25 @@ async fn remove_from(
     if is_backed_up {
         let since = match leaving(agent, plugin, "") {
             Some(own) => since_backup(inner, agent, own, &backup).await,
-            // The backup would go over it.
             None if agent.plugin(plugin, false).is_some() => return Err(OTHER_HUB.to_string()),
             None => Since::Broken,
         };
         if since == Since::Broken {
             change(inner, agent, plugin, Change::PutBack(&backup)).await?;
         }
-        // Before the backup goes, for the same reason.
         call_off(inner, id, plugin).await?;
-        // One the user has another version of is theirs to keep: nobody is there to be asked.
         if since != Since::Replaced {
             delete_backup(inner, &backup).await;
         }
         now = Some(ask_one(inner, id).await?);
     }
     let agent = now.as_ref().unwrap_or(agent);
-    // Nobody can ask one of a kind this version does not have.
     if agent.driver.is_some() && agent.plugin(plugin, true).is_none() {
         return Ok(());
     }
     change(inner, agent, plugin, Change::Remove).await
 }
 
-/// Forgets that `plugin` is to be moved in the agent with the id `agent`.
 async fn call_off(inner: &Inner, agent: &str, plugin: &str) -> Result<(), String> {
     let (agent, plugin) = (agent.to_string(), plugin.to_string());
     let db = &inner.settings.db;
@@ -506,11 +444,8 @@ async fn call_off(inner: &Inner, agent: &str, plugin: &str) -> Result<(), String
     done.map_err(|e| inner.internal(e).message)
 }
 
-/// Takes `plugin` out of the store, with all that is set for it. Blocks, with the shelf held for
-/// writing.
 pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
     package::unpackage(&inner.store(), &inner.market, plugin)?;
-    // The plugin is gone all the same; installing one of this name forgets them again.
     let db = &inner.settings.db;
     if let Err(e) = db.call_blocking(|c| forget(c, plugin)) {
         let line = format!("Couldn't forget what was set for {plugin}: {e}");
@@ -520,8 +455,6 @@ pub(super) fn take_out(inner: &Inner, plugin: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Forgets what is set for the agents and the projects, whether it updates itself, what the agents
-/// were still to become, and that it was to be removed.
 fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     projects::forget(&tx, plugin)?;
@@ -532,7 +465,6 @@ fn forget(c: &mut Connection, plugin: &str) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// The installed `plugin` of the marketplace with the id `marketplace`. Blocks.
 pub(super) fn installed_here(
     inner: &Inner,
     marketplace: &str,
@@ -544,7 +476,6 @@ pub(super) fn installed_here(
         .ok_or_else(|| because(&format!("{plugin} is not installed any more.")))
 }
 
-/// `plugin` as the store has it, when that is from the marketplace with the id `marketplace`.
 pub(super) async fn installed_from(
     inner: &Inner,
     marketplace: &str,
@@ -571,20 +502,15 @@ pub(super) fn failure(agent: &Asked, message: String) -> AgentFailure {
     }
 }
 
-/// `INTERNAL` with a reason the user can do something about.
 pub(super) fn because(why: &str) -> Failure {
     Failure::new("INTERNAL", why)
 }
 
-/// What a job is to pack.
 pub(super) enum Wanted {
     Here(Ready),
-    /// It has to be downloaded first.
     Far(Row, Entry),
 }
 
-/// `plugin` of the marketplace with the id `marketplace`, ready to be packed; `None` when it has
-/// been installed since the job was asked for.
 pub(super) async fn prepare(
     run: &Run,
     marketplace: &str,
@@ -608,9 +534,7 @@ pub(super) async fn prepare(
     })
 }
 
-/// Blocks.
 fn look_up(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Wanted>, Failure> {
-    // First: its marketplace may not offer an installed one any more.
     let installed = package::installed(&inner.store());
     if in_store(&installed, plugin).is_some_and(|there| there.marker.marketplace == marketplace) {
         return Ok(None);
@@ -623,7 +547,6 @@ fn look_up(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Want
     }
 }
 
-/// The plugin `entry` of the marketplace `row`, looked into when it is there. Blocks.
 pub(super) fn wanted(inner: &Inner, row: Row, entry: Entry) -> Result<Wanted, Failure> {
     match &entry.source {
         Source::Unsupported => Err(errors::cant_install_plugin().into()),
@@ -635,7 +558,6 @@ pub(super) fn wanted(inner: &Inner, row: Row, entry: Entry) -> Result<Wanted, Fa
     }
 }
 
-/// Downloads the plugin `entry`, which is installed as `name` or will be.
 pub(super) async fn download(
     run: &Run,
     row: Row,
@@ -658,17 +580,12 @@ pub(super) async fn download(
     })
 }
 
-/// A plugin that is kept outside its marketplace.
 pub(super) struct Downloaded {
     dir: PathBuf,
     found: Found,
-    /// Of its own repository.
     commit: String,
 }
 
-/// Downloads the plugin `entry` of the marketplace `row` from the repository it is in to a new
-/// folder in `work`, and keeps what was found in it for the list, also when it cannot be
-/// installed; `kept` is set then. `name` is the one it is installed under, or will be.
 pub(super) async fn look_elsewhere(
     inner: &Arc<Inner>,
     row: &Row,
@@ -680,7 +597,6 @@ pub(super) async fn look_elsewhere(
     let Source::Git { url, path, rev } = &entry.source else {
         return Err(errors::cant_install_plugin().into());
     };
-    // A job can come here twice.
     let repo = work.join(new_hex_id());
     let commit = marketplaces::download(inner, url, rev.as_ref(), &repo, work).await?;
     let dir = folder_of(&repo, path.as_deref().unwrap_or_default());
@@ -688,7 +604,6 @@ pub(super) async fn look_elsewhere(
     let (id, at, name) = (row.id.clone(), row.commit.clone(), name.to_string());
     let (looker, entry, kept) = (inner.clone(), entry.clone(), kept.clone());
     let looked = inner.blocking(move || {
-        // It could be downloaded, whatever is in it.
         looker.lock().checks.forget_errors(&id, Some(&name));
         let found = match inspect(&dir, &entry) {
             Ok(found) => found,
@@ -704,7 +619,6 @@ pub(super) async fn look_elsewhere(
     looked.map_err(|why| because(&why))
 }
 
-/// The marker of `ready`, installed as `name`, but for the id of its content.
 pub(super) fn origin(inner: &Inner, ready: &Ready, name: &str) -> Marker {
     Marker {
         plugin: name.to_string(),
@@ -717,7 +631,6 @@ pub(super) fn origin(inner: &Inner, ready: &Ready, name: &str) -> Marker {
     }
 }
 
-/// Blocks.
 fn pack(inner: &Inner, ready: Ready) -> Result<(), String> {
     let origin = origin(inner, &ready, &ready.entry.name);
     package::package(

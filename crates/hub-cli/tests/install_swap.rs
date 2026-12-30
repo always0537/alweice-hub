@@ -1,17 +1,3 @@
-//! `install` over an install, as processes, in the environment of `tests/install.rs`
-//! (`common::install_env`): what moves with the executable, refusing an older version, and
-//! `hub.db` backed up before a swap and put back when the swap fails or was interrupted, a
-//! rollback that cannot put the old version back, and the `--update` mode `alweice-hub update`
-//! runs.
-//!
-//! Every test here that installs registers login start and changes PATH (Windows registry,
-//! Linux systemd), so those are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1` (the two
-//! `--update` tests that stop before installing anything run always):
-//!
-//! ```text
-//! HUB_TEST_REAL_OS=1 cargo nextest run -p hub-cli --features test-hooks --test install_swap --run-ignored only
-//! ```
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -22,19 +8,16 @@ use std::path::{Path, PathBuf};
 use common::install_env::{Env, db_backups, real_os};
 use common::{free_port, sidecar, text};
 
-/// The bytes of `path`; `None` when it is missing.
 fn bytes(path: &Path) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
-/// Installs 0.0.1 on a free port; the core runs.
 fn installed_0_0_1(e: &Env) -> PathBuf {
     let first = e.downloaded("0.0.1", false);
     e.install(&first, &["--port", &free_port().to_string()]);
     first
 }
 
-/// `stop` with the installed executable: the database files stay still from here on.
 fn stop(e: &Env) {
     let out = e.run(&e.exe(), &["stop"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -48,13 +31,10 @@ fn wal(e: &Env) -> PathBuf {
     e.data().join("hub.db-wal")
 }
 
-/// `hub.db`, `hub.db-wal` and `hub.db-shm`.
 fn db_files(e: &Env) -> [PathBuf; 3] {
     [db(e), wal(e), e.data().join("hub.db-shm")]
 }
 
-/// As if the run that installed 0.0.2 died after copying the executable: the old set is
-/// `*.old`, the new executable is in place, `VERSION` still says 0.0.1.
 fn interrupt_a_swap(e: &Env) {
     let exe = e.exe();
     let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
@@ -65,8 +45,6 @@ fn interrupt_a_swap(e: &Env) {
     fs::write(&version_file, "0.0.2").unwrap();
 }
 
-/// Every test sidecar of the installed executable moves with it: a swap to a version without
-/// one leaves neither the file nor its `*.old`.
 #[test]
 #[ignore]
 fn every_test_sidecar_moves_with_the_executable() {
@@ -88,7 +66,6 @@ fn every_test_sidecar_moves_with_the_executable() {
     assert!(e.olds().is_empty(), "{:?}", e.olds());
 }
 
-/// An older version over a newer one, while it runs: refused, nothing changed.
 #[test]
 #[ignore]
 fn an_older_version_is_refused() {
@@ -116,8 +93,6 @@ fn an_older_version_is_refused() {
     assert!(db_backups(&e.data()).is_empty());
 }
 
-/// A new version that upgrades the database and then fails: the database is put back byte for
-/// byte, with the old set.
 #[test]
 #[ignore]
 fn a_database_the_new_version_upgraded_is_put_back() {
@@ -147,8 +122,6 @@ fn a_database_the_new_version_upgraded_is_put_back() {
     assert!(e.olds().is_empty(), "{:?}", e.olds());
 }
 
-/// The same while the old core runs: it runs again, on its own database (it could not open the
-/// upgraded one).
 #[test]
 #[ignore]
 fn the_old_core_runs_again_on_its_own_database() {
@@ -170,9 +143,6 @@ fn the_old_core_runs_again_on_its_own_database() {
     );
 }
 
-/// The old core that is started again after a failed swap does not start either (it has a
-/// `.test-fail-serve` of its own, which the running core never read): no `Kept`, and a second
-/// line that asks for the install command to be run again.
 #[test]
 #[ignore]
 fn a_rollback_that_cannot_start_the_old_core_says_so() {
@@ -204,8 +174,6 @@ fn a_rollback_that_cannot_start_the_old_core_says_so() {
     );
 }
 
-/// A backup that fails halfway (`hub.db-wal` is a folder, so it cannot be copied): no backup
-/// is left, nothing was swapped, the database is as it was.
 #[test]
 #[ignore]
 fn a_backup_that_fails_changes_nothing() {
@@ -242,7 +210,6 @@ fn a_backup_that_fails_changes_nothing() {
     fs::remove_dir(wal(&e)).unwrap();
 }
 
-/// No database before the swap: the one the failing new version made is deleted.
 #[test]
 #[ignore]
 fn a_database_the_new_version_made_is_removed() {
@@ -268,7 +235,6 @@ fn a_database_the_new_version_made_is_removed() {
     );
 }
 
-/// A swap without a database before it succeeds: the marker goes too.
 #[test]
 #[ignore]
 fn a_swap_without_a_database_leaves_no_marker() {
@@ -291,7 +257,6 @@ fn a_swap_without_a_database_leaves_no_marker() {
     );
 }
 
-/// An interrupted swap with a backup: the database comes back from it with the old set.
 #[test]
 #[ignore]
 fn an_unfinished_swap_puts_the_database_back() {
@@ -317,8 +282,6 @@ fn an_unfinished_swap_puts_the_database_back() {
     );
 }
 
-/// An interrupted swap with the "no database" marker: the database the new version made goes
-/// (the old core could not open it), and the old core makes a new one.
 #[test]
 #[ignore]
 fn an_unfinished_swap_with_the_none_marker_drops_the_database() {
@@ -341,8 +304,6 @@ fn an_unfinished_swap_with_the_none_marker_drops_the_database() {
     );
 }
 
-/// An interrupted swap without a backup or the marker (an install from before backups): the
-/// database is the user's and stays as it is.
 #[test]
 #[ignore]
 fn an_unfinished_swap_without_a_backup_keeps_the_database() {
@@ -361,7 +322,6 @@ fn an_unfinished_swap_without_a_backup_keeps_the_database() {
     assert_eq!(bytes(&db(&e)), Some(db_before));
 }
 
-/// Backups left behind without a swap to put back are deleted; the database is untouched.
 #[test]
 #[ignore]
 fn left_over_backups_are_deleted() {
@@ -393,8 +353,6 @@ fn left_over_backups_are_deleted() {
     assert_eq!(bytes(&db(&e)), Some(db_before));
 }
 
-/// A fresh install over a data folder that kept its `hub.db` (`uninstall` without `--purge`),
-/// whose new version upgrades the database and fails: the kept database is put back.
 #[test]
 #[ignore]
 fn a_failed_fresh_install_puts_the_kept_database_back() {
@@ -422,8 +380,6 @@ fn a_failed_fresh_install_puts_the_kept_database_back() {
     );
 }
 
-/// A fresh install into a folder without a database, whose new version makes one and fails:
-/// that database goes with the rest.
 #[test]
 #[ignore]
 fn a_failed_fresh_install_removes_the_database_it_made() {
@@ -447,9 +403,6 @@ fn a_failed_fresh_install_removes_the_database_it_made() {
     );
 }
 
-/// `install --update` (run by `alweice-hub update`) needs an install to update: in a fresh data
-/// folder it says so and makes nothing. Nothing is registered, so it runs without
-/// `HUB_TEST_REAL_OS`.
 #[test]
 fn update_mode_needs_an_install() {
     let e = Env::new();
@@ -463,7 +416,6 @@ fn update_mode_needs_an_install() {
     assert!(!e.data().join("config.json").exists());
 }
 
-/// `--web-archive` without `--update` is a usage error, before anything is done.
 #[test]
 fn web_archive_needs_update_mode() {
     let e = Env::new();
@@ -477,8 +429,6 @@ fn web_archive_needs_update_mode() {
     assert!(!e.bin().exists());
 }
 
-/// With the core running, while the caller holds the install lock (as `update` does): the
-/// update goes through, the new core runs, and only the update's lines are printed.
 #[test]
 #[ignore]
 fn update_mode_with_the_core_running() {
@@ -521,8 +471,6 @@ fn update_mode_with_the_core_running() {
     assert!(e.olds().is_empty(), "{:?}", e.olds());
 }
 
-/// With the core stopped, the update does not start it: the new executable's `--version` is
-/// the check, and the database is not touched.
 #[test]
 #[ignore]
 fn update_mode_does_not_start_a_stopped_core() {
@@ -552,7 +500,6 @@ fn update_mode_does_not_start_a_stopped_core() {
     );
 }
 
-/// Installs 0.0.1 with the web app (from the fake Release) on a free port; the core runs.
 fn installed_0_0_1_with_web(e: &Env) {
     e.publish_web("0.0.1");
     e.install(
@@ -568,8 +515,6 @@ fn web_version(e: &Env) -> String {
         .to_string()
 }
 
-/// The web app comes from `--web-archive`; nothing is downloaded (the Release does not even
-/// have it).
 #[test]
 #[ignore]
 fn update_mode_unpacks_the_given_web_archive() {
@@ -593,7 +538,6 @@ fn update_mode_unpacks_the_given_web_archive() {
     );
 }
 
-/// With the web app installed, `--update` without `--web-archive` fails and puts 0.0.1 back.
 #[test]
 #[ignore]
 fn update_mode_without_the_web_archive_is_rolled_back() {
@@ -617,7 +561,6 @@ fn update_mode_without_the_web_archive_is_rolled_back() {
     assert_eq!(web_version(&e), "0.0.1");
 }
 
-/// A failure in `--update` mode says `Update failed`, and the old core runs again.
 #[test]
 #[ignore]
 fn update_mode_failures_say_update_failed() {

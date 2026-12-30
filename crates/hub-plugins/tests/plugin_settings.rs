@@ -1,7 +1,3 @@
-//! Which plugins are on is kept in the Hub, and the agents are brought back to it (PRD-64).
-//! Marketplaces are Git repositories on this machine and the agents' plugins are in memory
-//! (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -19,14 +15,11 @@ use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::{Found, Marker, Stamp};
 use serde_json::{Value, json};
 
-/// Keeps no copy; keeps one, which is on once it is installed; goes by name alone, without off.
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 const CLAUDE: usize = 0;
 const CODEX: usize = 1;
 const AGY: usize = 2;
 
-/// An agent of each of [`KINDS`], `A` to `C`, and the marketplace `qa`, which offers `jira` and
-/// `wiki`. Nothing is installed.
 struct Hub {
     c: TestCore,
     cookie: String,
@@ -60,20 +53,17 @@ impl Hub {
         }
     }
 
-    /// The store has the plugin, and nobody told an agent.
     fn put_in_store(&self, plugin: &str) {
         let files = [("skills/a/SKILL.md", SKILL)];
         put_in_store(&self.c, &self.market, plugin, &files);
     }
 
-    /// The Hub's `plugin` as the store holds it is in the agent.
     fn put(&self, agent: usize, plugin: &str, on: bool) {
         let packed = Marker::read(&store(&self.c).join("plugins").join(plugin));
         let there = found(plugin, true, on);
         self.fake.put(KINDS[agent], Found { packed, ..there });
     }
 
-    /// The agent's user turns the Hub's plugin on or off there, or removes it.
     fn change_in_agent(&self, agent: usize, plugin: &str, to: Option<bool>) {
         let kind = KINDS[agent];
         let there = self.fake.plugins(kind).into_iter();
@@ -90,7 +80,6 @@ impl Hub {
         browser(&self.c, &self.cookie, "POST", path, Some(&body.to_string()))
     }
 
-    /// How the job a request started failed.
     fn ended(&self, r: &Resp) -> Option<Value> {
         ended(&self.c, &self.cookie, &started(r))
     }
@@ -126,7 +115,6 @@ impl Hub {
         self.ended(&self.post("/api/plugins/move", body))
     }
 
-    /// The marketplace has another `jira`.
     fn offer_newer(&self, text: &str) {
         let skill = format!("{SKILL}{text}");
         self.repo.commit(&[("jira/skills/a/SKILL.md", &skill)]);
@@ -134,8 +122,6 @@ impl Hub {
         assert_eq!(self.ended(&downloaded), None);
     }
 
-    /// Waits until no agent is asked any more, and no job runs. Between a look and its job there
-    /// is nothing to see, so it has to be quiet for a while.
     fn settled(&self) {
         let mut last = usize::MAX;
         wait_until("the agents to be left alone", || {
@@ -147,7 +133,6 @@ impl Hub {
         });
     }
 
-    /// Starts the core again, and waits until it is done with the agents.
     fn restart(&mut self) {
         let calls = self.fake.calls().len();
         self.c.restart();
@@ -156,7 +141,6 @@ impl Hub {
         self.settled();
     }
 
-    /// `A jira on` for everything that is set.
     fn set(&self) -> Vec<String> {
         let db = self.c.db();
         let sql = "SELECT agents.name || ' ' || plugin || iif(is_on, ' on', ' off')
@@ -166,7 +150,6 @@ impl Hub {
         rows.map(Result::unwrap).collect()
     }
 
-    /// Sets it behind the core's back.
     fn put_setting(&self, agent: usize, plugin: &str, on: bool) {
         let sql = "INSERT OR REPLACE INTO plugin_settings (agent_id, plugin, is_on)
                    VALUES (?1, ?2, ?3)";
@@ -174,7 +157,6 @@ impl Hub {
         self.c.db().execute(sql, row).unwrap();
     }
 
-    /// `jira on` for each of the Hub's plugins in the agent.
     fn has(&self, agent: usize) -> Vec<String> {
         let mut plugins = self.fake.plugins(KINDS[agent]);
         plugins.retain(|p| p.ours);
@@ -183,14 +165,12 @@ impl Hub {
         plugins.into_iter().map(text).collect()
     }
 
-    /// Every call that changed an agent.
     fn changes(&self) -> Vec<String> {
         let mut calls = self.fake.calls();
         calls.retain(|call| !call.ends_with(" list") && !call.contains(" convert "));
         calls
     }
 
-    /// Asks for a check, and waits until it is done with the agents.
     fn check(&self) {
         let calls = self.fake.calls().len();
         let r = self.post(CHECK, json!({}));
@@ -199,7 +179,6 @@ impl Hub {
         self.settled();
     }
 
-    /// The reason kept for the plugin in the agent; `None` when nothing is left to do.
     fn why(&self, agent: usize, plugin: &str) -> Option<String> {
         let sql =
             "SELECT ifnull(error, '') FROM plugin_pending WHERE agent_id = ?1 AND plugin = ?2";
@@ -208,7 +187,6 @@ impl Hub {
             .ok()
     }
 
-    /// How often the agent was asked for its plugins.
     fn asked(&self, agent: usize) -> usize {
         let list = format!("{} list", KINDS[agent]);
         self.fake
@@ -218,7 +196,6 @@ impl Hub {
             .count()
     }
 
-    /// What a failed job leaves, which nobody tries again unasked.
     fn put_failed(&self, agent: usize, plugin: &str, on: bool) {
         let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
                    VALUES (?1, ?2, ?3, NULL, 1, 'no')";
@@ -248,14 +225,11 @@ fn what_is_not_written_down() {
     let hub = Hub::new();
     hub.put_in_store("jira");
     hub.put_in_store("wiki");
-    // Not there; still to be changed.
     let held = hub.fake.hold("claude", "install_copy");
     hub.put(CLAUDE, "wiki", true);
     hub.put_failed(CLAUDE, "wiki", false);
-    // Nobody can tell.
     hub.fake.fail("codex", "list", "codex cannot be read");
     hub.put(CODEX, "jira", true);
-    // Someone else's.
     hub.fake.put("agy", own("Jira", None, "1.0.0", true));
     let r = hub.post(CHECK, json!({}));
     assert_eq!(r.status, 202, "{}", r.body);
@@ -282,7 +256,6 @@ fn a_change_that_worked_is_kept() {
     assert_eq!(hub.switch(AGY, "jira", false), None);
     assert_eq!(hub.set(), ["A jira off", "C jira off"]);
 
-    // What is tried again.
     hub.put_failed(CLAUDE, "jira", true);
     hub.fake.fail("claude", "set_on", "claude said no");
     assert!(hub.try_again(CLAUDE, "jira").is_some());
@@ -291,7 +264,6 @@ fn a_change_that_worked_is_kept() {
     assert_eq!(hub.try_again(CLAUDE, "jira"), None);
     assert_eq!(hub.set(), ["A jira on", "C jira off"]);
 
-    // What is moved, and goes to the others.
     hub.fake
         .put("claude", own("wiki", Some("qa"), "1.0.0", false));
     hub.fake
@@ -301,7 +273,6 @@ fn a_change_that_worked_is_kept() {
     let set = ["A jira on", "A wiki off", "C jira off", "C wiki on"];
     assert_eq!(hub.set(), set);
 
-    // One that takes too long.
     hub.c.hooks_mut().job_limit = Some(Duration::from_secs(1));
     hub.fake.mend("claude", "turn_on");
     hub.restart();
@@ -353,10 +324,8 @@ fn an_update_goes_by_the_setting() {
     }
 }
 
-/// How often a test's core looks at the agents, when that is what the test is about.
 const SOON: Duration = Duration::from_millis(200);
 
-/// Lets the core look at the agents `times` times more, by what `agy` is asked.
 fn wait_for_looks(hub: &Hub, times: usize) {
     let looks = hub.asked(AGY);
     wait_until("some looks", || hub.asked(AGY) >= looks + times);
@@ -393,7 +362,6 @@ fn it_is_put_back_while_the_hub_runs() {
     let set = hub.set();
     hub.change_in_agent(CLAUDE, "jira", Some(false));
     hub.change_in_agent(CODEX, "jira", Some(true));
-    // No request is made meanwhile.
     wait_until("both", || {
         hub.has(CLAUDE) == ["jira on"] && hub.has(CODEX) == ["jira off"]
     });
@@ -425,13 +393,11 @@ fn an_old_copy_is_replaced() {
     let hub = Hub::new();
     hub.put_in_store("jira");
     hub.put_in_store("wiki");
-    // Nobody knows how the first is to be; the other is not as it is set, too.
     let old = |plugin: &str, on: bool| found(plugin, true, on);
     hub.fake.put("codex", old("jira", false));
     hub.fake.put("codex", old("wiki", false));
     hub.fake.put("agy", old("jira", true));
     hub.put_setting(CODEX, "wiki", true);
-    // It has none of its own.
     hub.fake.put("claude", old("jira", true));
     hub.put_setting(CLAUDE, "wiki", false);
     hub.put(CLAUDE, "wiki", false);
@@ -471,11 +437,9 @@ fn others_are_left_alone() {
     hub.put(CLAUDE, "both", false);
     hub.fake.fail("codex", "list", "codex cannot be read");
     hub.put(CODEX, "jira", false);
-    // Its CLI is gone.
     hub.remove_cli("agy");
     let before = KINDS.map(|kind| hub.fake.plugins(kind));
     hub.restart();
-    // The Hub's own goes by what is set, whatever is beside it.
     assert_eq!(hub.changes(), ["claude set_on both true"]);
     let [mut claude, codex, agy] = before;
     claude.last_mut().unwrap().enabled = true;
@@ -524,7 +488,6 @@ fn asks_only_when_something_changed() {
     hub.fake.set_stamp("claude", stamp("1"));
     hub.fake.set_stamp("codex", stamp("1"));
     assert_eq!(hub.install("jira"), None);
-    // One look may have begun before the job had ended.
     wait_for_looks(&hub, 3);
     let asked = [hub.asked(CLAUDE), hub.asked(CODEX)];
     wait_for_looks(&hub, 4);
@@ -533,7 +496,6 @@ fn asks_only_when_something_changed() {
     hub.change_in_agent(CLAUDE, "jira", Some(false));
     hub.fake.set_stamp("claude", stamp("22"));
     wait_until("claude", || hub.has(CLAUDE) == ["jira on"]);
-    // One that cannot be read is asked again and again.
     hub.fake.fail("codex", "list", "codex cannot be read");
     hub.fake.set_stamp("codex", stamp("333"));
     let asked = hub.asked(CODEX);
@@ -554,7 +516,6 @@ fn a_press_is_not_undone() {
     assert_eq!(hub.has(CLAUDE), ["jira off"]);
     assert!(hub.set().contains(&"A jira off".to_string()));
 
-    // Pressed while it is being put back.
     let held = hub.fake.hold("claude", "set_on");
     hub.change_in_agent(CLAUDE, "jira", Some(true));
     wait_until("the job", || hub.fake.has_waited("claude", "set_on"));
@@ -575,8 +536,6 @@ impl Hub {
         r.json()
     }
 
-    /// `on` for each agent, as the Hub's list has the plugin; `on: why` when it is still to be
-    /// done.
     fn states(&self, plugin: &str) -> Vec<String> {
         let row = row(&self.get(HUB), plugin);
         let agents = row["agents"].as_array().unwrap().iter().zip(&self.ids);
@@ -628,10 +587,8 @@ fn the_state_by_the_setting() {
     assert_eq!(hub.install("jira"), None);
     hub.put_setting(AGY, "JIRA", false);
     assert_eq!(hub.states("jira"), ["on", "on", "off"]);
-    // Not installed.
     assert_eq!(hub.states("wiki"), ["unknown"; 3]);
 
-    // What is still to be done goes before what is set.
     hub.put_failed(CODEX, "jira", false);
     assert_eq!(hub.states("jira"), ["on", "off: \"no\"", "off"]);
     let untried = "UPDATE plugin_pending SET error = NULL";
@@ -646,7 +603,6 @@ fn the_state_by_the_setting() {
     assert_eq!(hub.ended(&job), None);
     assert_eq!(hub.states("jira"), ["on", "off", "off"]);
 
-    // One the agent cannot use, installed or not.
     let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
     let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", mcp)];
     put_in_store(&hub.c, &hub.market, "odd", &files);
@@ -724,7 +680,6 @@ impl Hub {
         format!("/api/plugins/outside/{}", self.ids[agent])
     }
 
-    /// The agent's own plugins, each with either `move` or `blocked`.
     fn outside(&self, agent: usize) -> Vec<Value> {
         let listed = self.get(&self.outside_path(agent));
         assert_eq!(listed["error"], Value::Null);
@@ -738,7 +693,6 @@ impl Hub {
         rows
     }
 
-    /// `name: blocked` of each of the agent's own plugins, or `name: move`.
     fn blocked(&self, agent: usize) -> Vec<String> {
         let rows = self.outside(agent).into_iter();
         let text = |row: Value| {
@@ -748,14 +702,12 @@ impl Hub {
         rows.map(text).collect()
     }
 
-    /// Adds the marketplace `name`, which offers these plugins; its id.
     fn add_market(&self, name: &str, plugins: Value, files: &[(&str, &str)]) -> String {
         let offered = json!({ "name": name, "plugins": plugins });
         let repo = Repo::market(&self.c, name, &offered, files);
         add(&self.c, &self.cookie, &repo.url())
     }
 
-    /// See [`offer_what_cannot`].
     fn add_what_cannot(&self) {
         offer_what_cannot(&self.c, &self.cookie);
     }
@@ -765,7 +717,6 @@ impl Hub {
 fn why_a_copy_cannot_be_moved() {
     let hub = Hub::new();
     hub.add_what_cannot();
-    // One that says where its plugins are from, and one that does not.
     for (name, ..) in CANNOT {
         hub.fake
             .put("claude", own(name, Some("more"), "1.0.0", true));
@@ -824,7 +775,6 @@ fn why_a_copy_cannot_be_moved() {
         ["jira: other_hub", "Wiki: unknown_source"]
     );
 
-    // Nothing but the agent stands in the way.
     let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
     hub.repo.commit(&[("wiki/.mcp.json", mcp)]);
     let downloaded = refresh(&hub.c, &hub.cookie, &hub.market);
@@ -854,7 +804,6 @@ fn a_copy_that_can_be_moved() {
     hub.fake
         .put("claude", own("far", Some("far"), "1.0.0", true));
     hub.fake.save_data("claude", "jira", "qa");
-    // Nobody asks it, so nobody knows that it has one.
     hub.fake
         .put("codex", own("jira", Some("qa"), "1.0.0", true));
     let rows = hub.outside(CLAUDE);
@@ -874,7 +823,6 @@ fn a_copy_that_can_be_moved() {
     );
     assert_eq!(rows[1]["blocked"], "no_marketplace");
 
-    // As it is sent.
     let post = |to_move: &Value, agent: usize| {
         let body = json!({ "marketplace": to_move["marketplace"], "plugin": to_move["plugin"],
                            "agents": [hub.ids[agent]] });
@@ -882,10 +830,8 @@ fn a_copy_that_can_be_moved() {
     };
     assert_eq!(post(to_move[2], CLAUDE), None);
     assert_eq!(hub.has(CLAUDE), ["jira off"]);
-    // The job found it.
     assert!(hub.has(CODEX).is_empty());
 
-    // In the store already.
     let rows = hub.outside(CODEX);
     let there = &rows[0]["move"];
     assert_eq!(there["others"], json!([]));
@@ -896,7 +842,6 @@ fn a_copy_that_can_be_moved() {
     assert_eq!(post(&rows[0]["move"], CODEX), None);
     assert!(hub.outside(CODEX).is_empty());
 
-    // One that does not say where it is from: the first that can be had, or what the store has.
     hub.add_what_cannot();
     let plugin = |name: &str| json!({ "name": name, "source": format!("./{name}") });
     let files = ["with-agents/skills/a/SKILL.md", "jira/skills/a/SKILL.md"];
@@ -982,7 +927,6 @@ fn reading_an_agent_keeps_and_puts_back() {
     };
     let told: Vec<Value> = changed(sent(&hub.c, &mut socket));
     assert_eq!(told, [json!({ "done": true })]);
-    // It is known now.
     hub.outside(CLAUDE);
     let told: Vec<Value> = changed(sent(&hub.c, &mut socket));
     assert!(told.is_empty(), "{told:?}");
@@ -996,7 +940,6 @@ fn reading_an_agent_keeps_and_puts_back() {
 }
 
 impl Hub {
-    /// `jira: why` for each plugin that is marked as one to be removed.
     fn marked(&self) -> Vec<String> {
         let db = self.c.db();
         let sql = "SELECT plugin || ifnull(': ' || error, '') FROM plugin_removals ORDER BY 1";
@@ -1039,7 +982,6 @@ fn a_removal_that_failed_in_one_agent() {
     wait_for_looks(&hub, 4);
     assert_left_alone();
 
-    // Whatever else has the agents looked at.
     assert_eq!(hub.post(CHECK, json!({})).status, 202);
     wait_for_looks(&hub, 3);
     assert_left_alone();
@@ -1054,7 +996,6 @@ fn a_removal_that_failed_in_one_agent() {
     hub.get(&format!("/api/plugins/outside/{new}"));
     wait_for_looks(&hub, 3);
     assert_left_alone();
-    // Nor is one that is not as it is set put back.
     hub.change_in_agent(CODEX, "jira", Some(false));
     wait_for_looks(&hub, 3);
     assert_eq!(hub.has(CODEX), ["jira off"]);
@@ -1078,7 +1019,6 @@ fn a_removal_that_failed_in_one_agent() {
 
 #[test]
 fn what_was_seen_before_it_was_removed() {
-    // The job has begun, and is about to put it in one agent as the other's turn comes.
     let hub = Hub::new();
     assert_eq!(hub.install("jira"), None);
     for agent in [CLAUDE, CODEX] {
@@ -1107,13 +1047,11 @@ fn what_was_seen_before_it_was_removed() {
 fn what_was_left_when_it_is_removed() {
     let mut hub = Hub::new();
     assert_eq!(hub.install("jira"), None);
-    // An update that was not finished, and one still to be installed.
     hub.put_failed(CLAUDE, "jira", true);
     hub.change_in_agent(AGY, "jira", None);
     hub.put_failed(AGY, "jira", true);
     let new = "UPDATE plugin_pending SET had_ours = 0, error = NULL WHERE agent_id = ?1";
     hub.c.db().execute(new, [&hub.ids[AGY]]).unwrap();
-    // They are gone before the job has changed anything.
     let held = hub.fake.hold("claude", "remove");
     hub.fake.fail("codex", "remove", "codex said no");
     let path = format!("{INSTALLED}/jira");
@@ -1126,7 +1064,6 @@ fn what_was_left_when_it_is_removed() {
     assert!(hub.has(CLAUDE).is_empty());
     assert!(hub.has(AGY).is_empty());
 
-    // A move that took the user's own away stays until that is back.
     let hub = Hub::new();
     hub.fake.put("agy", own("wiki", None, "1.0.0", true));
     let files = hub.fake.files("agy", "wiki");
@@ -1155,7 +1092,6 @@ impl Hub {
         browser(&self.c, &self.cookie, "DELETE", &path, None)
     }
 
-    /// `jira` was installed everywhere, and is still in Codex after its user removed it.
     fn with_one_left(configure: impl FnOnce(&mut TestCore)) -> Hub {
         let hub = Hub::with(configure);
         assert_eq!(hub.install("jira"), None);
@@ -1164,7 +1100,6 @@ impl Hub {
         hub
     }
 
-    /// How often it was tried to remove `jira` from the agent.
     fn removals(&self, agent: usize) -> usize {
         let call = format!("{} remove jira", KINDS[agent]);
         self.changes()
@@ -1196,7 +1131,6 @@ fn a_start_goes_on_removing() {
     assert!(hub.marked().is_empty());
     assert!(hub.set().is_empty());
 
-    // It had left the store when the core stopped.
     let sql = "INSERT INTO plugin_removals (plugin, error) VALUES ('Jira', 'no'), ('other', NULL)";
     hub.c.db().execute(sql, []).unwrap();
     let before = hub.fake.calls();
@@ -1207,8 +1141,6 @@ fn a_start_goes_on_removing() {
     assert!(jobs(&hub.c, &hub.cookie).is_empty());
 }
 
-/// The users' own are halfway to the Hub, beside it or with a backup, when the core stops before the
-/// removal has come to them.
 #[test]
 fn a_start_goes_on_removing_but_not_the_own_copies() {
     let mut hub = Hub::new();
@@ -1295,7 +1227,6 @@ fn nothing_else_changes_one_that_is_going() {
         ]
     };
 
-    // They wait for another job, and the plugin is removed meanwhile.
     let held = hub.fake.hold("claude", "turn_on");
     let body = json!({ "marketplace": hub.market, "plugin": "wiki" });
     let other = hub.post(INSTALLED, body);
@@ -1345,7 +1276,6 @@ fn installing_it_again_keeps_it() {
     assert_error(&press(&other), 409, "SAME_NAME");
     assert_eq!(hub.marked(), ["jira: B: codex said no"]);
 
-    // A job is about to remove it, or waits to.
     let held = hub.fake.hold("codex", "remove");
     let again = hub.remove("jira");
     wait_until("codex", || hub.fake.has_waited("codex", "remove"));
@@ -1365,12 +1295,10 @@ fn installing_it_again_keeps_it() {
     assert_eq!(hub.ended(&before_it), None);
     assert!(hub.ended(&waiting).is_some());
 
-    // One is set to be off, one has no setting, and one will say no.
     hub.fake.fail("agy", "install_copy", "agy said no");
     hub.put_setting(CODEX, "jira", false);
     let sql = "DELETE FROM plugin_settings WHERE agent_id = ?1";
     hub.c.db().execute(sql, [&hub.ids[CLAUDE]]).unwrap();
-    // The marketplace does not offer it any more, and cannot be downloaded.
     let left = json!({ "name": "qa", "plugins": [plugin("wiki")] });
     hub.repo.offer(&left);
     assert_eq!(hub.ended(&refresh(&hub.c, &hub.cookie, &hub.market)), None);
@@ -1382,7 +1310,6 @@ fn installing_it_again_keeps_it() {
     let failed = hub.ended(&job).unwrap();
     assert_eq!(failed["kind"], "settle");
     assert_eq!(failed["failures"][0]["message"], "agy said no");
-    // Why it could not be removed is old.
     let left = jobs(&hub.c, &hub.cookie);
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0]["id"], id.as_str());
@@ -1428,7 +1355,6 @@ fn the_list_says_what_is_being_removed() {
     assert_eq!(hub.removing("wiki"), Value::Null);
     assert_eq!(states, ["on"; 3]);
 
-    // One that is being tried again has no reason yet, whatever is written.
     hub.fake.fail("agy", "remove", "nor me@example.com");
     let held = hub.fake.hold("codex", "remove");
     let again = hub.remove("jira");
@@ -1440,7 +1366,6 @@ fn the_list_says_what_is_being_removed() {
     held.add_permits(9);
     assert!(hub.ended(&again).is_some());
     assert_eq!(hub.removing("jira"), json!({ "error": "B: codex said no" }));
-    // Marked, and no job yet.
     let untried = "UPDATE plugin_removals SET error = NULL";
     hub.c.db().execute(untried, []).unwrap();
     assert_eq!(hub.removing("jira"), json!({ "error": null }));
@@ -1467,7 +1392,6 @@ fn a_copy_of_one_that_is_not_offered_any_more() {
         lose(&hub);
         for (agent, from) in [(CLAUDE, Some("qa")), (AGY, None)] {
             let kind = KINDS[agent];
-            // Another name to the store.
             hub.fake.put(kind, own("Jira", from, "1.0.0", true));
             let why = if agent == AGY {
                 "unknown_source"

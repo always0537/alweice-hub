@@ -11,7 +11,6 @@ fn read(json: &Value) -> Result<Marketplace, MarketError> {
     read_marketplace(dir.path())
 }
 
-/// The source of the only entry of a marketplace.
 fn source_of(source: Value) -> Source {
     let json = json!({"name": "qa", "plugins": [{"name": "x", "source": source}]});
     read(&json).unwrap().plugins.remove(0).source

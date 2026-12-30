@@ -1,6 +1,3 @@
-//! The target side of a transfer (PRD-39 I4, I5) over real HTTP, through the whole router,
-//! against a temporary home folder.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -20,7 +17,6 @@ const PART: &str = "/api/files/transfer/part";
 const ID: &str = "01JF0000000000000000000000-17";
 const OCTETS: &str = "Content-Type: application/octet-stream";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -33,7 +29,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -60,7 +55,6 @@ fn check(c: &TestCore, cookie: &str, dest: &Path, items: Value) -> Resp {
     )
 }
 
-/// `/api/files/transfer/part?id=<id>&dest=<dest>`, and `&<more>` when given.
 fn part_url(id: &str, dest: &Path, more: &str) -> String {
     let mut url = format!(
         "{PART}?id={}&dest={}",
@@ -78,8 +72,6 @@ fn get_part(c: &TestCore, cookie: &str, id: &str, dest: &Path) -> Resp {
     browser(c, cookie, "GET", &part_url(id, dest, ""), None)
 }
 
-/// A `PUT` of file data: its `Host`, `Origin`, `X-Alweice-Upload: 1` and `Connection: close`,
-/// then `headers` (whole lines), then `body`.
 fn put_request(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     let mut head = format!(
         "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
@@ -114,7 +106,6 @@ fn put_part(c: &TestCore, cookie: &str, dest: &Path, offset: u64, body: &[u8]) -
     )
 }
 
-/// The part file of `id` for `dest`.
 fn part_of(id: &str, dest: &Path) -> PathBuf {
     let name = dest.file_name().unwrap().to_string_lossy();
     dest.parent()
@@ -122,7 +113,6 @@ fn part_of(id: &str, dest: &Path) -> PathBuf {
         .join(format!(".{name}.alweice-part-{id}"))
 }
 
-/// Sends the head of a `PUT` of `len` bytes and only `sent` of them; the connection stays open.
 fn partial(c: &TestCore, cookie: &str, url: &str, len: usize, sent: &[u8]) -> TcpStream {
     let cookie = format!("Cookie: {cookie}");
     let len = format!("Content-Length: {len}");
@@ -139,7 +129,6 @@ fn read_all(s: &mut TcpStream) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// `len` bytes with NULs and bytes that are not UTF-8, starting at `from`.
 fn bytes(from: usize, len: usize) -> Vec<u8> {
     (from..from + len).map(|i| (i % 251) as u8).collect()
 }
@@ -315,7 +304,6 @@ fn a_cut_connection_keeps_what_was_written() {
         1000,
         &[7u8; 10],
     );
-    // Only the quiet time is timed: a disk that stalls can hold up opening the part for seconds.
     eventually(
         Duration::from_secs(10),
         "the part has the bytes sent",
@@ -354,7 +342,6 @@ fn a_new_request_stops_the_writer_before() {
         start.elapsed()
     );
     assert_eq!(r.json(), json!({"length": 5000}));
-    // The core closed the stuck request's connection: reading it ends.
     stuck
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -454,8 +441,6 @@ fn a_part_for_a_reserved_name_is_refused() {
     assert!(!dest.parent().unwrap().exists());
 }
 
-/// The kinds of signing in every new route is tried with: the CLI's token without and with the
-/// forwarding marker, nothing, and a locked browser.
 fn assert_browser_only(c: &TestCore, cookie: &str, method: &str, path: &str, body: &[u8]) {
     let bearer = c.bearer();
     let origin = common::origin(c);
@@ -506,7 +491,6 @@ fn checks_and_parts_take_a_signed_in_browser() {
     assert_browser_only(&c, &cookie, "GET", &part_url(ID, &file, ""), b"");
     let part = part_of(ID, &file);
     let cookie = sign_in(&c);
-    // The token without the marker writes nothing; with it, the bytes are written.
     assert_browser_only(&c, &cookie, "PUT", &part_url(ID, &file, "offset=0"), b"abc");
     assert_eq!(fs::read(&part).unwrap(), b"abc");
 }
@@ -514,7 +498,6 @@ fn checks_and_parts_take_a_signed_in_browser() {
 const FINISH: &str = "/api/files/transfer/finish";
 const MTIME: i64 = 1_766_205_600_000;
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -540,7 +523,6 @@ fn mtime_secs(path: &Path) -> u64 {
         .as_secs()
 }
 
-/// A file's I6 body for `data` put at `dest`.
 fn file_finish(id: &str, dest: &Path, data: &[u8], conflict: &str) -> Value {
     json!({
         "id": id, "dest": dest.to_string_lossy(), "kind": "file", "size": data.len(),
@@ -552,13 +534,11 @@ fn finish(c: &TestCore, cookie: &str, body: &Value) -> Resp {
     post(c, cookie, FINISH, body)
 }
 
-/// Writes `data` as the part of `id` for `dest`.
 fn write_part(c: &TestCore, cookie: &str, id: &str, dest: &Path, data: &[u8]) {
     let r = put(c, cookie, &part_url(id, dest, "offset=0"), data);
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
-/// The `transfer_placed` row of `id`: its path and hash.
 fn placed_row(c: &TestCore, id: &str) -> Option<(String, String)> {
     c.db()
         .query_row(
@@ -634,7 +614,6 @@ fn a_file_written_across_a_restart_is_hashed_whole() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(fs::read(&dest).unwrap() == data);
 
-    // Not one writer's hash at all: the part is read whole.
     let other = c.home().join("in").join("g.bin");
     let id = "01JF0000000000000000000000-18";
     c.restart();
@@ -716,7 +695,6 @@ fn a_finish_sent_again_answers_the_same() {
     assert_eq!(again.json(), first.json());
     assert_eq!(names_in(&dir), vec!["x (1).txt", "x.txt"]);
 
-    // Whatever is there now is not looked at.
     fs::write(dir.join("x (1).txt"), b"changed").unwrap();
     let again = finish(&c, &cookie, &body);
     assert_eq!(again.json(), first.json());
@@ -727,7 +705,6 @@ fn a_finish_sent_again_answers_the_same() {
 #[test]
 fn home_and_the_folders_above_hubs_are_merged_into() {
     let (c, cookie) = core();
-    // The home folder, and the temporary folder that holds the data folder.
     for (n, dest) in [c.home(), c.dir.path().to_path_buf()]
         .into_iter()
         .enumerate()
@@ -738,7 +715,6 @@ fn home_and_the_folders_above_hubs_are_merged_into() {
         assert_eq!(r.json(), json!({"path": normalized(&c, &dest)}));
         assert_eq!(mtime_secs(&dest), (MTIME / 1000) as u64);
         assert_mode(&dest, 0o700);
-        // Restored so the next part of the test, and the folder's removal, can go on.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -756,7 +732,6 @@ fn a_folder_hub_keeps_is_not_merged_into() {
     assert_error(&r, 403, "PATH_LOCKED");
     assert_ne!(mtime_secs(&dest), (MTIME / 1000) as u64);
 
-    // Nor through a link to it.
     let dir = c.home().join("proj");
     fs::create_dir_all(&dir).unwrap();
     if !can_make_links(&dir) {
@@ -803,7 +778,6 @@ fn a_folder_is_made_or_merged_with_its_time() {
     assert!(empty.is_dir());
     assert_eq!(mtime_secs(&empty), (MTIME / 1000) as u64);
     assert_mode(&empty, 0o700);
-    // Nothing to send again a plain folder for: it is not noted.
     assert_eq!(placed_row(&c, ID), None);
 
     let full = dir.join("full");
@@ -841,7 +815,6 @@ fn a_folder_meeting_a_file_goes_as_asked() {
     assert_eq!(again.json(), r.json());
     assert_eq!(names_in(&dir), vec!["d", "d (1)"]);
 
-    // Sent again once the folder's contents are done: the time and mode are set on it.
     let mut after = dir_finish(ID, &dest, "keep");
     after["mtime"] = json!(MTIME + 3_600_000);
     after["mode"] = json!(0o750);
@@ -852,7 +825,6 @@ fn a_folder_meeting_a_file_goes_as_asked() {
     assert_mode(&kept, 0o750);
     assert_eq!(names_in(&dir), vec!["d", "d (1)"]);
 
-    // The folder put there is no longer a folder: only its path is answered.
     fs::remove_dir(&kept).unwrap();
     fs::write(&kept, b"now a file").unwrap();
     let r3 = finish(&c, &cookie, &after);
@@ -872,7 +844,7 @@ fn a_folder_meeting_a_file_goes_as_asked() {
     assert_eq!(items[0]["reason"], "replaced");
 }
 
-/// Whether this machine lets links be made (Windows: Developer Mode or an administrator).
+/// Windows: only with Developer Mode or as an administrator.
 fn can_make_links(dir: &Path) -> bool {
     let probe = dir.join(".probe-link");
     let made = hub_platform::make_link("x", &probe).is_ok();
@@ -969,7 +941,6 @@ fn finishing_takes_a_signed_in_browser() {
 const FILE: &str = "/api/files/transfer/file";
 const DISCARD: &str = "/api/files/transfer/discard";
 
-/// `/api/files/transfer/file?…` for `data`, put at `dest`.
 fn file_url(id: &str, dest: &Path, data: &[u8], conflict: &str) -> String {
     format!(
         "{FILE}?id={}&dest={}&size={}&sha256={}&mtime={MTIME}&mode=420&conflict={conflict}",
@@ -980,7 +951,6 @@ fn file_url(id: &str, dest: &Path, data: &[u8], conflict: &str) -> String {
     )
 }
 
-/// The part files in `dir`, a transfer's and an upload's alike.
 fn part_files(dir: &Path) -> Vec<String> {
     names_in(dir)
         .into_iter()
@@ -1009,7 +979,6 @@ fn a_small_file_is_put_at_its_name_in_one_request() {
         Some((normalized(&c, &dest), sha256(b"hello world")))
     );
 
-    // Sent again, the body is not read and nothing changes.
     let r = put(
         &c,
         &cookie,
@@ -1020,7 +989,6 @@ fn a_small_file_is_put_at_its_name_in_one_request() {
     assert_eq!(r.json(), json!({"path": normalized(&c, &dest)}));
     assert_eq!(fs::read(&dest).unwrap(), b"hello world");
     assert_eq!(part_files(&dir), Vec::<String>::new());
-    // Nothing is kept in memory for a file once it is placed.
     assert_eq!(c.state().transfer_parts_kept(), 0);
 }
 
@@ -1179,7 +1147,6 @@ fn discarding_stops_a_writer() {
 fn a_discard_of_too_many_or_bad_parts_is_refused() {
     let (c, cookie) = core();
     let dest = c.home().join("f.bin");
-    // The count is looked at first, so a short "dest" keeps the body under the body limit.
     let parts: Vec<Value> = (0..1001)
         .map(|i| json!({"id": format!("01JF0000000000000000000000-{i}"), "dest": "x"}))
         .collect();

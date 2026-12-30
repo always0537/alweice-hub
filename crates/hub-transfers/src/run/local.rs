@@ -1,6 +1,3 @@
-//! This machine as one end of a transfer: the source and target functions called directly
-//! (ADR-39-2).
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -16,7 +13,6 @@ use super::side::{
 use crate::state::TransfersInner;
 
 pub(crate) struct LocalSide {
-    /// Weak: the engine lives in the state; once it cannot be had the core is stopping.
     state: Weak<TransfersInner>,
 }
 
@@ -30,7 +26,6 @@ impl LocalSide {
     }
 }
 
-/// A source or target function's error as the remote side would see it.
 pub(crate) fn api_error(e: &ApiError) -> SideError {
     SideError::from(e)
 }
@@ -107,8 +102,6 @@ impl Side for LocalSide {
                 len,
                 after,
             ),
-            // The function says the length only in its message; the route answers it beside
-            // the error, so it is asked here to answer the same.
             Err(e) if e.code == OFFSET_MISMATCH => {
                 let length = target::part_length(&state.files, id, dest)
                     .await

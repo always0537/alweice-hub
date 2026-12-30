@@ -1,8 +1,3 @@
-//! Copying and moving items on this machine in the background (PRD-38 C3, I12). A paste runs
-//! as a job of the core, not of the request that started it: it goes on when the web app is
-//! closed, and any signed-in browser sees it in the list. Jobs are kept in memory only; a core
-//! that restarts forgets them (a file being written then leaves only its hidden part file).
-
 pub(crate) mod api;
 mod run;
 
@@ -29,10 +24,8 @@ pub(crate) use run::{FileOpener, Opener};
 
 pub(crate) const JOB_EVENT: &str = "files.job";
 
-/// How many finished jobs the list keeps; the oldest finished go first.
 pub(crate) const KEEP_FINISHED: usize = 50;
 
-/// What gives the protected paths as they are when a job checks its sources.
 pub(crate) type MakeProtected =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Protected, String>> + Send>> + Send + Sync>;
 
@@ -76,7 +69,6 @@ impl JobState {
     }
 }
 
-/// One job as the web app sees it.
 #[derive(Debug, Clone)]
 pub(crate) struct Job {
     pub id: String,
@@ -84,17 +76,13 @@ pub(crate) struct Job {
     pub dest: PathBuf,
     pub state: JobState,
     pub conflicts: Vec<Conflict>,
-    /// Progress: what was dealt with, skipped and failed included.
     pub done: u64,
-    /// What was put at the destination (detail 39); a move's item counts once its source is gone.
     pub ok: u64,
     pub total: u64,
     pub bytes: u64,
     pub total_bytes: u64,
     pub current: Option<String>,
-    /// What went wrong, item by item, by the path under `dest`.
     pub results: Vec<(String, ItemError)>,
-    /// When it started, in unix milliseconds.
     pub at: i64,
 }
 
@@ -122,8 +110,6 @@ impl Job {
         })
     }
 
-    /// Adds what went wrong with `rel`, once: a folder that cannot be read is met both when
-    /// the sources are counted and when they are copied.
     fn add_result(&mut self, rel: String, e: ItemError) {
         if !self.results.iter().any(|(r, _)| *r == rel) {
             self.results.push((rel, e));
@@ -131,15 +117,11 @@ impl Job {
     }
 }
 
-/// A job and what its task and the routes share.
 pub(crate) struct Cell {
     job: Mutex<Job>,
     cancel: CancellationToken,
-    /// Where the answers go while the job is asking.
     answers: Mutex<Option<oneshot::Sender<HashMap<String, Answer>>>>,
-    /// Progress was made since the last event.
     dirty: AtomicBool,
-    /// When it finished, as a count of jobs finished before it plus one; 0 while it runs.
     ended: AtomicU64,
 }
 
@@ -153,29 +135,24 @@ impl Cell {
     }
 }
 
-/// Why an answer, a cancel or a dismiss was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JobError {
     NotFound,
     NotAsking,
 }
 
-/// The jobs of this core, running and finished.
 pub(crate) struct Jobs {
     trash: Arc<Trash>,
     protected: MakeProtected,
     volumes: Arc<dyn Volumes>,
     publish: Publish,
     clock: Arc<dyn Clock>,
-    /// For the list of folders made root, which follows a move.
     roots: roots::Deps,
     opener: Arc<dyn Opener>,
     list: Mutex<Vec<Arc<Cell>>>,
     finished: AtomicU64,
-    /// How long to wait before each item that is not a folder, so tests can watch a job run.
     #[cfg(feature = "test-hooks")]
     item_delay: std::sync::OnceLock<std::time::Duration>,
-    /// Runs once the sources are checked, before anything is put at the destination.
     #[cfg(test)]
     after_checking: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -226,7 +203,6 @@ impl Jobs {
         }
     }
 
-    /// Waits `delay` before each item that is not a folder (`Hooks::job_item_delay`).
     #[cfg(feature = "test-hooks")]
     pub(crate) fn with_item_delay(&self, delay: Option<std::time::Duration>) {
         if let Some(delay) = delay {
@@ -245,8 +221,6 @@ impl Jobs {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Starts a job. `sources` and `dest` are normalized and checked by the caller. With
-    /// `nothing_to_do` the job is done from the start (every source of a move is in `dest`).
     pub(crate) fn start(
         self: &Arc<Self>,
         op: Op,
@@ -295,7 +269,6 @@ impl Jobs {
         self.cells().iter().find(|c| c.lock().id == id).cloned()
     }
 
-    /// Every job, in the order they started.
     pub(crate) fn list(&self) -> Vec<Job> {
         let cells: Vec<Arc<Cell>> = self.cells().clone();
         cells.iter().map(|c| c.snapshot()).collect()
@@ -306,7 +279,6 @@ impl Jobs {
         self.find(id).map(|c| c.snapshot())
     }
 
-    /// Gives the answers to a job that is asking; it runs next.
     pub(crate) fn answer(
         &self,
         id: &str,
@@ -333,8 +305,6 @@ impl Jobs {
         Ok(job.clone())
     }
 
-    /// Stops a job: one that is asking at once, one that is running once the item it is on is
-    /// dealt with. A finished job stays as it is.
     pub(crate) fn cancel(&self, id: &str) -> Result<Job, JobError> {
         let cell = self.find(id).ok_or(JobError::NotFound)?;
         let snapshot = {
@@ -355,7 +325,6 @@ impl Jobs {
         Ok(snapshot)
     }
 
-    /// Takes a finished job off the list; one still going stays.
     pub(crate) fn dismiss(&self, id: &str) -> Result<(), JobError> {
         let mut cells = self.cells();
         let at = cells
@@ -372,7 +341,6 @@ impl Jobs {
         (self.publish)(JOB_EVENT, json!({ "job": job.to_json() }));
     }
 
-    /// Ends the job with `state` and tells the web apps, unless it ended already.
     fn finish(&self, cell: &Cell, state: JobState) {
         {
             let mut job = cell.lock();
@@ -386,7 +354,6 @@ impl Jobs {
         self.ended(cell);
     }
 
-    /// Notes that `cell` finished and drops the oldest finished jobs beyond [`KEEP_FINISHED`].
     fn ended(&self, cell: &Cell) {
         let order = self.finished.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = cell

@@ -1,9 +1,3 @@
-//! The environment of the tests that run `install` as a process: a data folder, a fake home,
-//! test names for login start and PATH (`AlweiceHubTest-<n>`, `alweice-hub-test-<n>`,
-//! `AlweiceHubTestPath-<n>`), a fake Release server, and a cleanup that removes what they
-//! registered, also when a test fails. Shared by every test file that installs; everything is
-//! `pub` so the next one uses it as it is.
-
 #![allow(dead_code)]
 
 use std::fs;
@@ -18,13 +12,11 @@ use super::{DataDir, VERSION, exe_at, sidecar, text};
 
 pub const ARCHIVE: &str = "alweice-web.tar.gz";
 
-/// Whether the tests that touch the real OS (login start, PATH) run: `HUB_TEST_REAL_OS=1`.
 pub fn real_os() -> bool {
     std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
 }
 
-/// Unique per test: tests in one process start within the same clock tick (100 ns on Windows),
-/// so a counter tells them apart.
+/// The clock ticks every 100 ns on Windows: two tests can read the same time.
 pub fn suffix() -> String {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
@@ -35,9 +27,6 @@ pub fn suffix() -> String {
     format!("{}-{nanos}-{n}", std::process::id())
 }
 
-/// Runs `cmd` with piped output and fails the test when it has not ended, and closed its
-/// stdout and stderr, within 120 s: a background core that kept the caller's pipe would hold it
-/// open.
 pub fn run_timed(mut cmd: Command) -> Output {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -52,8 +41,6 @@ pub fn run_timed(mut cmd: Command) -> Output {
         .unwrap()
 }
 
-/// The `hub.db` backups (`hub.db.bak`, `hub.db-wal.bak`, `hub.db.bak-none`, and each with
-/// `.part`) in `data`, sorted.
 pub fn db_backups(data: &Path) -> Vec<String> {
     const NAMES: [&str; 6] = [
         "hub.db.bak",
@@ -75,8 +62,6 @@ pub fn db_backups(data: &Path) -> Vec<String> {
     found
 }
 
-/// One install: a data folder, a fake home, test names, a fake Release server, and a cleanup
-/// that stops the core and removes login start and the PATH value.
 pub struct Env {
     pub names: Names,
     pub tmp: PathBuf,
@@ -125,7 +110,6 @@ impl Env {
         super::installed_exe(&self.data())
     }
 
-    /// Serves the web app archive of `version`.
     pub fn publish_web(&self, version: &str) {
         let tarball = super::web_tarball(version);
         self.server.put(version, ARCHIVE, &tarball);
@@ -136,8 +120,6 @@ impl Env {
         );
     }
 
-    /// A downloaded executable, as the script leaves it in its temporary folder: this build,
-    /// with `version` in `.test-version` and, when `fail_serve`, a `.test-fail-serve`.
     pub fn downloaded(&self, version: &str, fail_serve: bool) -> PathBuf {
         if fail_serve {
             self.downloaded_with(version, &["test-fail-serve"])
@@ -146,9 +128,6 @@ impl Env {
         }
     }
 
-    /// Like `downloaded`, with an empty sidecar file for each ending in `sidecars` (without the
-    /// leading dot, as `common::sidecar` takes it: `&["test-bump-db"]`). Each combination gets
-    /// its own folder.
     pub fn downloaded_with(&self, version: &str, sidecars: &[&str]) -> PathBuf {
         let mut name = format!("download-{version}");
         for s in sidecars {
@@ -168,7 +147,6 @@ impl Env {
         exe
     }
 
-    /// `<exe> <args>` with this install's folder, home, names and Release server.
     pub fn cmd(&self, exe: &Path, args: &[&str]) -> Command {
         let mut cmd = exe_at(exe);
         cmd.args(args)
@@ -185,7 +163,6 @@ impl Env {
         run_timed(self.cmd(exe, args))
     }
 
-    /// `install <args>` run as `exe`, expected to succeed.
     pub fn install(&self, exe: &Path, args: &[&str]) -> Output {
         let mut all = vec!["install"];
         all.extend_from_slice(args);
@@ -199,7 +176,6 @@ impl Env {
         out
     }
 
-    /// `status --json` from the installed executable.
     pub fn status(&self) -> serde_json::Value {
         let out = self.run(&self.exe(), &["status", "--json"]);
         assert!(out.status.success(), "{}", text(&out.stderr));
@@ -217,7 +193,6 @@ impl Env {
             .to_string()
     }
 
-    /// The `*.old` entries left in `bin/`.
     pub fn olds(&self) -> Vec<String> {
         fs::read_dir(self.bin())
             .map(|entries| {
@@ -229,8 +204,6 @@ impl Env {
             .unwrap_or_default()
     }
 
-    /// Whether `bin` is on this install's PATH value (Windows) or in the fake home's
-    /// `.profile` (Linux).
     pub fn on_path(&self) -> bool {
         if cfg!(windows) {
             hub_platform::testing::env_value(&self.names.path_value)
@@ -243,7 +216,6 @@ impl Env {
         }
     }
 
-    /// Whether login start is registered (the Run value, or the service enabled).
     pub fn login_start(&self) -> bool {
         if cfg!(windows) {
             hub_platform::native()
@@ -259,7 +231,6 @@ impl Env {
         }
     }
 
-    /// Waits up to 10 s (Windows' cleanup process) for `path` to be gone.
     pub fn wait_gone(&self, path: &Path) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         while path.exists() {
@@ -292,17 +263,11 @@ impl Drop for Env {
             }
             let _ = hub_platform::testing::remove_user_unit(&self.names.service);
         }
-        // DataDir's own drop stops anything left with the plain executable.
     }
 }
 
-/// Waits up to 10 s for the lock this process held on `lock_file` to be gone once dropped.
-///
-/// On Linux the lock (`flock`) belongs to the open file, not to the process, and every child
-/// that another test's thread starts while the file is open gets a copy of it until it runs its
-/// program (the copy is close-on-exec). Under load that moment can outlast the drop, so the lock
-/// is still held when the next command asks for it. `/proc/locks` lists the lock (device and
-/// inode of the file) as long as any copy holds it. Elsewhere dropping lets go at once.
+/// On Linux a child that another thread starts holds a copy of the lock until it runs its
+/// program. `/proc/locks` lists the lock as long as any copy holds it.
 pub fn wait_lock_let_go(lock_file: &Path) {
     #[cfg(target_os = "linux")]
     {

@@ -1,10 +1,3 @@
-//! `/api/agent-kinds` and `/api/agents*`: thin HTTP wrappers around `hub_agent_base`. Every route
-//! sits behind the sign-in gate. Statuses are checked on each request and never logged.
-//! [`assemble`] makes the part.
-//!
-//! The database connection is shared by every request (sign-in checks included), so it is only
-//! held for database work; looking at folders, PATH and CLIs happens on other blocking threads.
-
 mod changes;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -43,28 +36,23 @@ pub const ACCOUNT_PATH: &str = "/api/agents/{id}/account";
 /// A stuck read (a hung network drive, say) must not keep the usage panel waiting.
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[Migration {
     number: 5,
     sql: include_str!("../migrations/0005_default_agent.sql"),
 }];
 
-/// The rules of this part's paths: none differs from the default.
 pub fn rules() -> Vec<PathRule> {
     Vec::new()
 }
 
 pub type Hooks = ();
 
-/// What this part needs of others.
 pub struct Deps {
     pub kinds: Kinds,
-    /// Where agents are looked at; `None` when the home folder is unknown.
     pub agent_env: Option<AgentEnv>,
     pub changes: Arc<dyn AgentChanges>,
 }
 
-/// Makes the part; it has no background work.
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
@@ -104,13 +92,11 @@ pub struct AgentsState {
 }
 
 impl AgentsState {
-    /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
-    /// secrets.
+    /// `context` and `err` are logged: they must not hold secrets.
     fn internal(&self, context: &str, err: impl std::fmt::Display) -> Response {
         internal(&self.log, context, err).into_response()
     }
 
-    /// Where agents are looked at; a 500 when the home folder is unknown.
     pub fn agent_env(&self) -> Result<AgentEnv, Response> {
         self.agent_env
             .clone()
@@ -138,7 +124,6 @@ impl AgentsState {
         }
     }
 
-    /// Runs `f` on the database.
     pub async fn with_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
     where
         T: Send + 'static,
@@ -151,7 +136,6 @@ impl AgentsState {
         }
     }
 
-    /// Runs `f` on a blocking thread, away from the database.
     async fn off_db<T, F>(&self, context: &str, f: F) -> Result<T, Response>
     where
         T: Send + 'static,
@@ -162,7 +146,6 @@ impl AgentsState {
             .map_err(|e| self.internal(context, e))
     }
 
-    /// The records with their statuses checked now.
     async fn show(&self, env: AgentEnv, records: Vec<Record>) -> Result<Vec<Agent>, Response> {
         let kinds = self.kinds.clone();
         self.off_db("check agents", move || {
@@ -171,7 +154,6 @@ impl AgentsState {
         .await
     }
 
-    /// The record with its status checked now.
     pub async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
         let kinds = self.kinds.clone();
         self.off_db("check agents", move || {
@@ -188,7 +170,6 @@ fn either(result: Result<Response, Response>) -> Response {
     result.unwrap_or_else(|resp| resp)
 }
 
-/// `GET /api/agent-kinds`.
 async fn kinds(State(state): State<AgentsState>) -> Response {
     let kinds: Vec<Value> = state
         .kinds
@@ -204,7 +185,6 @@ async fn kinds(State(state): State<AgentsState>) -> Response {
     Json(json!({ "kinds": kinds })).into_response()
 }
 
-/// The agent New conversation picks first, if it is still registered.
 fn default_agent(
     c: &rusqlite::Connection,
     records: &[Record],
@@ -222,7 +202,6 @@ fn default_agent(
     Ok(id.filter(|id| records.iter().any(|r| &r.id == id)))
 }
 
-/// `GET /api/agents`: `{"agents": [...], "defaultAgentId": "..." | null}`.
 async fn list(State(state): State<AgentsState>) -> Response {
     either(
         async {
@@ -241,8 +220,6 @@ async fn list(State(state): State<AgentsState>) -> Response {
     )
 }
 
-/// `PUT /api/agents/default` with `{"id": "..."}` (that agent becomes the default) or
-/// `{"id": null}` (no default). An unknown id is a 404 like the other agent routes.
 async fn set_default(
     State(state): State<AgentsState>,
     body: Result<Bytes, BytesRejection>,
@@ -284,7 +261,6 @@ async fn set_default(
     )
 }
 
-/// `GET /api/agents/scan`: runs each CLI's `--version` (in parallel, 5 s each at most).
 async fn scan(State(state): State<AgentsState>) -> Response {
     either(
         async {
@@ -301,7 +277,6 @@ async fn scan(State(state): State<AgentsState>) -> Response {
     )
 }
 
-/// `POST /api/agents` with `{"kind": "...", "dir": null | "...", "name": "..."}`.
 async fn add(State(state): State<AgentsState>, body: Result<Bytes, BytesRejection>) -> Response {
     let fields = object(body).and_then(|body| {
         let kind = string_field(&body, "kind")?.to_string();
@@ -346,7 +321,6 @@ async fn add(State(state): State<AgentsState>, body: Result<Bytes, BytesRejectio
     )
 }
 
-/// `PATCH /api/agents/{id}` with `{"name": "..."}`.
 async fn rename(
     State(state): State<AgentsState>,
     Path(id): Path<String>,
@@ -369,8 +343,6 @@ async fn rename(
     )
 }
 
-/// `DELETE /api/agents/{id}`: the agent and its sessions in the list; the agent's folder and
-/// history are not touched. A sign-in of it that goes on ends.
 async fn remove(State(state): State<AgentsState>, Path(id): Path<String>) -> Response {
     match state.changes.removing(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -378,8 +350,7 @@ async fn remove(State(state): State<AgentsState>, Path(id): Path<String>) -> Res
     }
 }
 
-/// `GET /api/agents/{id}/account`: the e-mail of the account the agent is signed in with, read
-/// on each request (never cached or logged); `null` when there is none or it cannot be read.
+/// The e-mail is never logged.
 async fn account(State(state): State<AgentsState>, Path(id): Path<String>) -> Response {
     either(
         async {
@@ -403,8 +374,6 @@ async fn account(State(state): State<AgentsState>, Path(id): Path<String>) -> Re
     )
 }
 
-/// The kind's e-mail, or `None` once `limit` has passed. A read already on a blocking thread
-/// finishes on its own; only its answer is no longer waited for.
 async fn email_within(kind: &dyn AgentKind, ctx: AgentCtx<'_>, limit: Duration) -> Option<String> {
     tokio::time::timeout(limit, kind.account_email(ctx))
         .await

@@ -1,14 +1,3 @@
-//! The real install scripts, run to the end: `cargo xtask render-scripts` fills them with this
-//! version and a fake Release server's `http://127.0.0.1:<port>` as `@BASE@`; the server hands
-//! out this test build's executable under the release asset's name, with a `SHA256SUMS` for it
-//! (and the web app archive). The script downloads, checks and runs `install` as it would from
-//! GitHub.
-//!
-//! PowerShell runs on Windows, POSIX sh on Linux. Every run passes a free port above 7800, a data
-//! folder, a fake home and test names; the ones that register login start or change the PATH
-//! value are `#[ignore]` and need `HUB_TEST_REAL_OS=1`. On Linux the others run without systemd
-//! (`HUB_TEST_NO_SYSTEMD`), so they touch nothing real.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -29,8 +18,7 @@ fn real_os() -> bool {
     std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
 }
 
-/// Unique per test: tests in one process start within the same clock tick (100 ns on Windows),
-/// so a counter tells them apart.
+/// The clock ticks every 100 ns on Windows: two tests can read the same time.
 fn suffix() -> String {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
@@ -41,8 +29,6 @@ fn suffix() -> String {
     format!("{}-{nanos}-{n}", std::process::id())
 }
 
-/// Runs `cmd`; the test fails when it, or something it started, keeps stdout or stderr open
-/// longer than 120 s.
 fn run_timed(mut cmd: Command) -> Output {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -63,8 +49,6 @@ struct Names {
     path_value: String,
 }
 
-/// A data folder, a fake home, a temporary folder for the script, test names, a fake Release
-/// server serving this build, and the rendered scripts.
 struct Setup {
     d: DataDir,
     names: Names,
@@ -121,7 +105,6 @@ impl Setup {
         self.root().join("home")
     }
 
-    /// The script's temporary folder (`TEMP`, `TMPDIR`).
     fn tmp(&self) -> PathBuf {
         self.root().join("tmp")
     }
@@ -134,7 +117,6 @@ impl Setup {
         common::installed_exe(&self.d.path())
     }
 
-    /// Makes every download of `name` fail its checksum.
     fn break_checksum(&self, name: &str) {
         self.server.put(
             VERSION,
@@ -143,7 +125,6 @@ impl Setup {
         );
     }
 
-    /// What the script's process gets on top of the test's environment.
     fn envs(&self, cmd: &mut Command) {
         for name in [
             "HUB_PORT",
@@ -164,7 +145,6 @@ impl Setup {
             .env("TMPDIR", self.tmp());
     }
 
-    /// `<installed exe> <args>` with this setup's names.
     fn installed(&self, args: &[&str]) -> Output {
         let mut cmd = exe_at(&self.exe());
         cmd.args(args);
@@ -181,14 +161,10 @@ impl Setup {
         serde_json::from_str(text(&out.stdout).trim()).unwrap()
     }
 
-    /// After a successful script: installed, on PATH, running this version, temporary folder
-    /// gone.
     fn check_installed(&self, out: &Output) {
         self.check_installed_on(out, self.port..=self.port);
     }
 
-    /// `check_installed` for a script that let `install` pick the port: on one in `ports`. The
-    /// port it runs on.
     fn check_installed_on(&self, out: &Output, ports: std::ops::RangeInclusive<u16>) -> u16 {
         assert!(
             out.status.success(),
@@ -222,7 +198,6 @@ impl Setup {
         port
     }
 
-    /// After a failed script: non-zero, nothing installed, temporary folder gone.
     fn check_failed(&self, out: &Output, message: &str) {
         assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
         let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
@@ -243,8 +218,6 @@ impl Setup {
     }
 }
 
-/// What a newer install leaves in the data folder: this build in `bin/` as 99.0.0 and a
-/// `hub.db`. Every file under `bin/` and `hub.db` with their bytes, to compare after.
 fn put_a_newer_install(s: &Setup) -> Vec<(PathBuf, Vec<u8>)> {
     let data = s.d.path();
     common::put_installed(&data, Some("99.0.0"));
@@ -266,8 +239,6 @@ fn files_and_bytes(s: &Setup) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
-/// After a script that met a newer install: non-zero, the refusal, nothing changed, no
-/// `*.old`, no `config.json`, temporary folder gone.
 fn check_older_refused(s: &Setup, out: &Output, before: &[(PathBuf, Vec<u8>)]) {
     assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
     let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
@@ -310,13 +281,10 @@ impl Drop for Setup {
 mod powershell {
     use super::*;
 
-    /// `powershell -Command "& { <settings>; iex (Get-Content <install.ps1> -Raw) }"`, as
-    /// `irm ... | iex` runs it.
     fn script(s: &Setup, settings: &str) -> Output {
         run_timed(script_cmd(s, &s.port.to_string(), settings))
     }
 
-    /// The command `script` runs, with `port` in `ALWEICE_HUB_PORT`.
     fn script_cmd(s: &Setup, port: &str, settings: &str) -> Command {
         let ps1 = s.scripts.join("install.ps1");
         let body = format!(
@@ -403,8 +371,6 @@ mod powershell {
         );
     }
 
-    /// `install` fails (here at its first step that reads anything, an invalid config.json):
-    /// the script throws, so `powershell -Command` exits non-zero.
     #[test]
     fn a_failed_install_fails_the_script() {
         let s = Setup::new();
@@ -415,7 +381,6 @@ mod powershell {
         assert!(text(&out.stderr).contains("alweice-hub install failed (code 1)."));
     }
 
-    /// A newer version is installed: `install` refuses before it changes anything.
     #[test]
     fn an_older_script_changes_nothing() {
         let s = Setup::new();
@@ -430,12 +395,10 @@ mod sh {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    /// `sh install.sh --port <p> <args>`; `path` replaces PATH when given.
     fn script(s: &Setup, args: &[&str], path: Option<&Path>) -> Output {
         run_timed(script_cmd(s, &s.port.to_string(), args, path))
     }
 
-    /// The command `script` runs, with `port` after `--port`.
     fn script_cmd(s: &Setup, port: &str, args: &[&str], path: Option<&Path>) -> Command {
         let mut cmd = Command::new("sh");
         cmd.arg(s.scripts.join("install.sh"))
@@ -462,8 +425,6 @@ mod sh {
         s.check_installed_on(&out, first..=first + 99);
     }
 
-    /// A folder with links to the tools the script and `install` use, without curl: a machine
-    /// with only wget.
     fn wget_only(s: &Setup) -> PathBuf {
         let dir = s.root().join("wget-only");
         fs::create_dir_all(&dir).unwrap();
@@ -492,7 +453,6 @@ mod sh {
         dir
     }
 
-    /// A new login shell with only the fake home finds the command.
     fn check_login_shell(s: &Setup) {
         let out = Command::new("env")
             .arg("-i")
@@ -549,7 +509,6 @@ mod sh {
         s.check_failed(&out, "Download failed: SHA256SUMS");
     }
 
-    /// A newer version is installed: `install` refuses before it changes anything.
     #[test]
     fn an_older_script_changes_nothing() {
         let s = Setup::new();
@@ -558,7 +517,6 @@ mod sh {
         check_older_refused(&s, &out, &before);
     }
 
-    /// With the runner's systemd: login start is the test service, enabled.
     #[test]
     #[ignore]
     fn the_script_registers_the_user_service() {

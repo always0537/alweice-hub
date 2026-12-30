@@ -1,5 +1,4 @@
-//! The fixtures are the stderr of real runs, recorded byte for byte (see
-//! `tests/fixtures/stderr/README.md`); the file name ends in the exit code.
+//! The fixtures are the stderr of real runs, recorded byte for byte.
 
 use super::*;
 
@@ -74,7 +73,6 @@ fn another_exit_code_is_the_remote_commands() {
             "{name}"
         );
     }
-    // A remote command may exit 255 itself; without ssh's words it stays the remote's.
     assert_eq!(
         classify(Some(255), "out".into(), "my own error\n".into()),
         Err(SshError::Remote {
@@ -107,14 +105,12 @@ fn exit_zero_is_the_output() {
 
 #[test]
 fn a_busy_local_port_is_seen_in_the_forward_warning() {
-    // The ports the recordings used.
     for ((name, stderr), port) in [
         (fixture!("linux", "forward_busy.0.txt"), 5000),
         (fixture!("win32", "forward_busy.0.txt"), 59200),
     ] {
         let stderr = String::from_utf8_lossy(stderr);
         assert!(forward_failed(&stderr, port), "{name}");
-        // Another forward of the same run (a LocalForward of the user's config) is not ours.
         assert!(!forward_failed(&stderr, port + 1), "{name}");
     }
     assert!(!forward_failed(
@@ -137,7 +133,6 @@ fn the_tails_keep_the_last_2_kb() {
     assert_eq!(stdout_tail.len(), TAIL);
     assert!(stdout_tail.ends_with("xend"));
     assert_eq!(stderr_tail, stdout_tail);
-    // Never in the middle of a character.
     let wide = "é".repeat(2000);
     let cut = tail(&wide, 2047);
     assert_eq!(cut.len(), 2046);

@@ -1,6 +1,3 @@
-//! `/api/files/jobs` (I12): starting a copy or move, answering its conflicts, cancelling it,
-//! and the list of jobs.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,7 +53,6 @@ impl JobError {
     }
 }
 
-/// `GET /api/files/jobs`: `{"jobs": [...]}`, running and finished, in the order they started.
 pub(crate) async fn list(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -70,8 +66,6 @@ pub(crate) async fn list(
     )
 }
 
-/// `POST /api/files/jobs` with `{"op": "copy" | "move", "sources": [...], "dest": <folder>}`:
-/// `200 {"job"}` at once; the job goes on in the background.
 pub(crate) async fn start(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -122,7 +116,6 @@ async fn start_job(
     Ok(job_body(&job))
 }
 
-/// `body["sources"]`: 1 to [`MAX_ITEMS`] strings.
 fn sources(body: &serde_json::Map<String, Value>) -> Result<Vec<&str>, ApiError> {
     let list: Option<Vec<&str>> = body
         .get("sources")
@@ -145,8 +138,6 @@ fn check_dest(dest: &Path) -> Result<(), ApiError> {
     }
 }
 
-/// Refuses a source that `dest` is or is under; says whether every source of a move is in
-/// `dest` already, which leaves nothing to do.
 fn check_sources(op: Op, sources: &[PathBuf], dest: &Path) -> Result<bool, ApiError> {
     let dest_real = fs::canonicalize(dest).map_err(|_| ListError::NotFound.into_api())?;
     let mut all_here = true;
@@ -173,8 +164,6 @@ fn check_sources(op: Op, sources: &[PathBuf], dest: &Path) -> Result<bool, ApiEr
     Ok(op == Op::Move && all_here)
 }
 
-/// `POST /api/files/jobs/{id}/answer` with `{"answers": {"<rel>": "replace" | "keep" |
-/// "skip"}}`: `200 {"job"}`, which then runs.
 pub(crate) async fn answer(
     State(state): State<FilesState>,
     UrlPath(id): UrlPath<String>,
@@ -203,7 +192,6 @@ fn give_answers(
         .map_err(JobError::into_api)
 }
 
-/// `POST /api/files/jobs/{id}/cancel`: `200 {"job"}`. A finished job stays as it is.
 pub(crate) async fn cancel(
     State(state): State<FilesState>,
     UrlPath(id): UrlPath<String>,
@@ -222,7 +210,6 @@ pub(crate) async fn cancel(
     )
 }
 
-/// `POST /api/files/jobs/{id}/dismiss`: `200 {}`; a job still going stays on the list.
 pub(crate) async fn dismiss(
     State(state): State<FilesState>,
     UrlPath(id): UrlPath<String>,

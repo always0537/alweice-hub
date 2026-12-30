@@ -1,4 +1,4 @@
-//! Paths and files that come from a repository someone else wrote.
+//! Untrusted: these paths and files come from a repository someone else wrote.
 
 use std::fs;
 use std::io::{self, ErrorKind, Read};
@@ -6,10 +6,8 @@ use std::path::{Path, PathBuf};
 
 use hub_files::manage::{Os, names};
 
-/// The longest file read whole. The real ones are far below it.
 const MAX_TEXT: u64 = 10 * 1024 * 1024;
 
-/// Whether `name` can name a marketplace or a plugin: it becomes a folder's name on every OS.
 pub(super) fn is_name(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -19,8 +17,7 @@ pub(super) fn is_name(name: &str) -> bool {
         && names::check(Os::Windows, name).is_ok()
 }
 
-/// `raw`, a path under some folder, without `.` and `..`; empty for the folder itself. `None`
-/// when it leads out of the folder or could mean another place on some OS (`C:x`, `a\..\..`).
+/// `None` when it leads out of the folder or could on some OS (`C:x`, `a\..\..`).
 pub(super) fn relative(raw: &str) -> Option<String> {
     if raw.is_empty() || raw.starts_with('/') {
         return None;
@@ -39,11 +36,9 @@ pub(super) fn relative(raw: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// A folder whose files may be read, as long as no link leads out of it.
 #[derive(Debug)]
 pub(super) struct Folder {
     path: PathBuf,
-    /// `path` with every link resolved.
     real: PathBuf,
 }
 
@@ -59,8 +54,6 @@ impl Folder {
         })
     }
 
-    /// The place of `rel` with every link resolved; `None` when nothing is there. An error says
-    /// what is wrong with it: a link that leads out of the folder, or nowhere.
     pub(super) fn find(&self, rel: &str) -> Result<Option<PathBuf>, String> {
         let path = self.path.join(rel);
         match fs::canonicalize(&path) {
@@ -74,8 +67,6 @@ impl Folder {
         }
     }
 
-    /// The text of the file `rel`; `None` when there is no such file. What is not UTF-8 is
-    /// replaced.
     pub(super) fn text(&self, rel: &str) -> Result<Option<String>, String> {
         let Some(real) = self.find(rel)? else {
             return Ok(None);
@@ -94,7 +85,6 @@ impl Folder {
         Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
-    /// The folders in `rel`, links to folders too, in name order; none when `rel` is no folder.
     pub(super) fn folders_in(&self, rel: &str) -> Result<Vec<String>, String> {
         let Some(real) = self.find(rel)? else {
             return Ok(Vec::new());
@@ -116,7 +106,7 @@ impl Folder {
         Ok(found)
     }
 
-    /// `rel`, which is there, spelled as it is on the disk: Windows finds it in any case.
+    /// Windows finds `rel` in any case.
     pub(super) fn on_disk(&self, rel: &str) -> Result<String, String> {
         let mut found: Vec<String> = Vec::new();
         for part in rel.split('/').filter(|part| !part.is_empty()) {
@@ -136,7 +126,6 @@ impl Folder {
     }
 }
 
-/// Whether two names are one on a file system that ignores case.
 pub(super) fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }

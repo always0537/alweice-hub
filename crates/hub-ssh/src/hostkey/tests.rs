@@ -26,7 +26,6 @@ async fn add_replaces_the_aliases_line_and_keeps_the_others() {
 async fn remove_takes_out_only_that_alias() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("known_hosts");
-    // No file: nothing to do.
     remove(&file, A).await.unwrap();
     assert!(!file.exists());
     std::fs::write(
@@ -34,7 +33,6 @@ async fn remove_takes_out_only_that_alias() {
         format!("# mine\n{}\n{}\n", line(A, "K1"), line(B, "K2")),
     )
     .unwrap();
-    // Not there: the file is left as it is.
     remove(&file, "alweice-other").await.unwrap();
     remove(&file, A).await.unwrap();
     assert_eq!(

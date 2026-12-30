@@ -1,25 +1,18 @@
-//! How fast a running transfer goes: bytes a second over the last 10 seconds.
-
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-/// How far back the speed looks.
 const WINDOW: Duration = Duration::from_secs(10);
-/// How long a transfer runs before it has a speed.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// The bytes done at moments while running.
 #[derive(Debug, Default)]
 pub(crate) struct Speed {
-    /// Since when it runs; `None` while it does not.
     running: Option<Instant>,
     samples: VecDeque<(Instant, u64)>,
 }
 
 impl Speed {
-    /// It runs from `at` on, with `bytes` done; what was seen before no longer counts.
     pub(crate) fn start(&mut self, at: Instant, bytes: u64) {
         self.running = Some(at);
         self.samples.clear();
@@ -49,8 +42,6 @@ impl Speed {
         }
     }
 
-    /// Bytes a second at `now` with `bytes` done; `None` while it does not run, before it ran
-    /// [`SETTLE`], or when nothing can be told.
     pub(crate) fn rate(&self, now: Instant, bytes: u64) -> Option<u64> {
         let since = self.running?;
         if now.duration_since(since) < SETTLE {
@@ -68,7 +59,6 @@ impl Speed {
     }
 }
 
-/// Seconds left for `bytes - done` at `speed`, rounded up; `None` without a speed.
 pub(crate) fn eta(bytes: u64, done: u64, speed: Option<u64>) -> Option<u64> {
     let speed = speed.filter(|s| *s > 0)?;
     Some(bytes.saturating_sub(done).div_ceil(speed))

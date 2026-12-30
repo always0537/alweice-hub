@@ -1,5 +1,3 @@
-//! `alweice-hub password set`, and signing in with what it set, as processes.
-
 mod common;
 
 use std::fs;
@@ -158,7 +156,6 @@ fn the_token_of_an_earlier_run_is_refused() {
     };
     assert_eq!(call(&new), 404);
     assert_eq!(call(&old), 401);
-    // Setting the password does not change the token.
     assert!(
         password_set(&data, "another pw\nanother pw\n")
             .status

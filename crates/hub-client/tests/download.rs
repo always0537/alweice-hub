@@ -1,6 +1,3 @@
-//! `download_verified`: `SHA256SUMS` and its signature first, then every file checked against
-//! `SHA256SUMS`; no other file is downloaded when the signature does not verify.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,7 +35,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `SHA256SUMS` for `files`: `<hex>  <name>\n` lines, sorted by name.
 fn sums_for(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut sorted = files.to_vec();
     sorted.sort_by_key(|(name, _)| *name);
@@ -49,7 +45,6 @@ fn sums_for(files: &[(&str, &[u8])]) -> Vec<u8> {
         .into_bytes()
 }
 
-/// A Release of `VERSION` with `files`, all listed in `SHA256SUMS`, signed by `signer`.
 fn release(signer: &TestSigner, files: &[(&str, &[u8])]) -> FakeRelease {
     let server = FakeRelease::start();
     let sums = sums_for(files);
@@ -65,7 +60,6 @@ fn release(signer: &TestSigner, files: &[(&str, &[u8])]) -> FakeRelease {
     server
 }
 
-/// The usual call: `a.bin` and `b.bin` required, `c.bin` optional.
 fn run(server: &FakeRelease, key: Option<[u8; 32]>, dir: &Path) -> Result<(), ReleaseError> {
     download_verified_from(
         &server.base(),
@@ -258,7 +252,6 @@ fn signature_error_message_is_the_inner_one() {
     }
 }
 
-/// `<this test executable>.test-update-key`, removed when dropped (also on a panic).
 struct SidecarGuard(PathBuf);
 
 impl SidecarGuard {
@@ -277,8 +270,6 @@ impl Drop for SidecarGuard {
     }
 }
 
-/// Run by `download_verified_uses_the_build_switches` in a child process: `download_verified`
-/// with the base and key of this test build. Does nothing in a normal test run.
 #[test]
 fn helper_download_verified() {
     let Ok(dir) = std::env::var(HELPER_ENV) else {
@@ -288,8 +279,6 @@ fn helper_download_verified() {
     println!("verified");
 }
 
-/// The only test here that writes a sidecar, and the only one using `download_verified` (in a
-/// child process, which has `HUB_TEST_RELEASE_BASE` set).
 #[test]
 fn download_verified_uses_the_build_switches() {
     let signer = TestSigner::from_seed([1; 32]);
@@ -331,7 +320,6 @@ fn a_releases_sums_are_downloaded_once_and_their_signature_checked_every_time() 
     let once = paths(&[SUMS_FILE, SIG_FILE]);
     assert_eq!(server.requests(), once);
 
-    // A copy that was changed is not believed.
     let copy = cache.path().join(VERSION).join(SUMS_FILE);
     fs::write(&copy, sums_for(&[("alweice-hub-x", b"evil")])).unwrap();
     assert_eq!(ask(key(1)).unwrap(), sums);

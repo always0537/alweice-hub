@@ -1,6 +1,3 @@
-//! What the container tests share: a container, a hub data folder of the test's own and an
-//! `Ssh` that reads an empty ssh config instead of the user's.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -18,16 +15,12 @@ pub struct Env {
 }
 
 impl Env {
-    /// `None` (the test returns) without `HUB_TEST_SSHD_IMAGE`. The hub's key is the
-    /// container's client key; `askpass` is the `alweice-hub` ssh runs for a password.
     pub fn start(askpass: PathBuf) -> Option<Env> {
         let env = Env::start_without_key(|| askpass)?;
         env.sshd.put_hub_key(env.data.path());
         Some(env)
     }
 
-    /// [`Env::start`] with no key of the hub's yet. `askpass` is called only when the container
-    /// runs (`hub_ssh::testing::hub_exe` panics when the executable was not built).
     pub fn start_without_key(askpass: impl FnOnce() -> PathBuf) -> Option<Env> {
         let sshd = Sshd::start()?;
         let data = tempfile::tempdir().unwrap();
@@ -48,7 +41,6 @@ impl Env {
         self.data.path()
     }
 
-    /// Probes and pins account `a`.
     pub async fn pinned(&self, a: Account) -> Pinned {
         let target = parse_target(&self.sshd.target(a)).unwrap();
         let probe = self.ssh.probe(&target).await.unwrap();
@@ -56,12 +48,10 @@ impl Env {
     }
 }
 
-/// An `alweice-hub` path for tests that never log in with a password.
 pub fn no_askpass() -> PathBuf {
     PathBuf::from("alweice-hub-not-used")
 }
 
-/// Polls `check` every 200 ms for up to `within`.
 pub fn eventually(within: Duration, mut check: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + within;
     loop {

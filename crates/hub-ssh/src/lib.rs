@@ -1,9 +1,3 @@
-//! SSH to other machines through the system OpenSSH client (`ssh`, `ssh-keygen`), run as child
-//! processes, so the user's own `~/.ssh/config`, jump hosts and ssh-agent apply. Host keys and the
-//! hub's own key live in `<data folder>/ssh/`; nothing under `~/.ssh` is written.
-//!
-//! Remote commands are fixed templates ([`RemoteCmd`]) with checked parameters, never free text.
-
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -37,29 +31,20 @@ pub use target::{Target, parse_target};
 #[cfg(test)]
 mod tests;
 
-/// The environment variable that carries the password from the hub to `alweice-hub` run as
-/// ssh's askpass program; `alweice-hub` looks for it before reading arguments and prints it
-/// when [`askpass_reply`] allows.
 pub const ASKPASS_ENV: &str = "ALWEICE_HUB_ASKPASS_PASSWORD";
 
-/// The alias of the machine the password is for, next to [`ASKPASS_ENV`]: see [`askpass_reply`].
 pub const ASKPASS_HOST_ENV: &str = "ALWEICE_HUB_ASKPASS_HOST";
 
-/// Whether `alweice-hub`, run by ssh as its askpass program with `prompt`, may answer with the
-/// password meant for the machine `alias`. ssh names the host in its password prompts by its
-/// `HostKeyAlias` (`user@alias's password: `, `(user@alias) Password: `); a jump host's ssh
-/// (`ProxyJump`), which inherits the environment but not the alias, asks with another name and
-/// must never get the target's password.
+/// ssh names the host in its prompts by `HostKeyAlias`. A jump host's ssh inherits the
+/// environment but not the alias, and must never get the target's password.
 pub fn askpass_reply(prompt: &str, alias: &str) -> bool {
     !alias.is_empty()
         && (prompt.contains(&format!("@{alias}'s password"))
             || prompt.contains(&format!("@{alias}) ")))
 }
 
-/// How long a probe or a remote command may take unless the caller says otherwise.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// What a remote command printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     pub code: i32,
@@ -67,7 +52,6 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Where `ssh -G` says a target goes, after the user's config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub host: String,
@@ -75,17 +59,12 @@ pub struct Resolved {
     pub user: String,
 }
 
-/// A machine whose host key the hub has pinned: every run to it checks the key in the hub's
-/// `known_hosts` under `alias`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pinned {
     pub target: Target,
     pub alias: String,
 }
 
-/// What [`Ssh::probe`] found: the host key the machine showed (`host_key_line` is its
-/// `known_hosts` line under `alias`, `fingerprint` the `SHA256:` one to show the user), and
-/// whether the keys logged in. `target` is what was probed, for [`Ssh::pin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
     pub target: Target,
@@ -96,13 +75,9 @@ pub struct Probe {
     pub key_works: bool,
 }
 
-/// The SSH calls, for one hub data folder. Cheap to clone (it is a few paths).
 #[derive(Debug, Clone)]
 pub struct Ssh {
     data_dir: PathBuf,
-    /// Held while the hub's own files in `<data folder>/ssh` are read and rewritten (`known_hosts`,
-    /// making the key), so machines added or connected at the same time do not undo each other.
-    /// Shared by the clones; never held while ssh talks to a machine.
     files: Arc<tokio::sync::Mutex<()>>,
     askpass_exe: PathBuf,
     config_file: Option<PathBuf>,
@@ -111,8 +86,6 @@ pub struct Ssh {
 }
 
 impl Ssh {
-    /// `data_dir` is the hub's data folder (its `ssh/` holds `known_hosts` and the hub's key);
-    /// `askpass_exe` is the `alweice-hub` executable, which ssh runs to read a password.
     pub fn new(data_dir: PathBuf, askpass_exe: PathBuf) -> Ssh {
         Ssh {
             data_dir,
@@ -124,22 +97,18 @@ impl Ssh {
         }
     }
 
-    /// Every ssh run gets `-F <path>` instead of the user's config, and [`Ssh::config_hosts`]
-    /// reads it.
     #[cfg(feature = "test-hooks")]
     pub fn with_config_file(mut self, path: PathBuf) -> Ssh {
         self.config_file = Some(path);
         self
     }
 
-    /// Runs these instead of the `ssh` and `ssh-keygen` found on this machine.
     #[cfg(feature = "test-hooks")]
     pub fn with_ssh_program(mut self, ssh: PathBuf, ssh_keygen: PathBuf) -> Ssh {
         self.programs = Some((ssh, ssh_keygen));
         self
     }
 
-    /// The next forwards try these local ports first, one each (to make a port busy on purpose).
     #[cfg(feature = "test-hooks")]
     pub fn with_forward_ports(mut self, ports: Vec<u16>) -> Ssh {
         self.forward_ports = Some(Arc::new(Mutex::new(ports.into())));
@@ -162,8 +131,6 @@ impl Ssh {
         self.program("ssh")
     }
 
-    /// The `Host` names of the user's ssh config (`~/.ssh/config`), without patterns, in order;
-    /// `Include`d files are not read. Nothing when there is no config.
     pub fn config_hosts(&self) -> Vec<String> {
         let path = match &self.config_file {
             Some(path) => path.clone(),
@@ -182,7 +149,6 @@ impl Ssh {
         }
     }
 
-    /// Where `ssh -G` says the target goes (it reads the config but does not connect).
     pub async fn resolve(&self, t: &Target) -> Result<Resolved, SshError> {
         let mut args = self.config_args();
         args.push("-G".into());
@@ -206,7 +172,6 @@ impl Ssh {
         self.ssh_dir().join("id_ed25519")
     }
 
-    /// `<data folder>/ssh`, made when missing (only this user may read it).
     async fn make_ssh_dir(&self) -> Result<PathBuf, SshError> {
         let dir = self.ssh_dir();
         let make = dir.clone();
@@ -217,7 +182,6 @@ impl Ssh {
         Ok(dir)
     }
 
-    /// The whole `ssh` argument list for a run against `alias`.
     fn args(
         &self,
         known_hosts: &Path,
@@ -236,7 +200,6 @@ impl Ssh {
         args::command(&fixed, purpose, destination, remote)
     }
 
-    /// Runs `cmd` on the pinned machine; its output when it exits 0.
     async fn remote(
         &self,
         p: &Pinned,
@@ -256,10 +219,6 @@ impl Ssh {
         classify::classify(done.code, done.stdout, done.stderr)
     }
 
-    /// Connects once, taking whatever host key the machine shows (into a temporary file, never
-    /// the hub's `known_hosts`), and tries the keys. The caller shows the fingerprint and
-    /// [`Ssh::pin`]s it when the user accepts it. A machine that refuses the keys is still a
-    /// probe, with `key_works == false`.
     pub async fn probe(&self, t: &Target) -> Result<Probe, SshError> {
         let dir = self.make_ssh_dir().await?;
         // Lower case: ssh writes the alias into known_hosts lower-cased.
@@ -309,8 +268,6 @@ impl Ssh {
         })
     }
 
-    /// Puts the probed host key in the hub's `known_hosts` (replacing an earlier one for the
-    /// alias); from then on every run to the machine checks it.
     pub async fn pin(&self, p: &Probe) -> Result<Pinned, SshError> {
         let _files = self.files.lock().await;
         self.make_ssh_dir().await?;
@@ -321,15 +278,11 @@ impl Ssh {
         })
     }
 
-    /// Takes the alias's line out of the hub's `known_hosts`; none there is not an error.
     pub async fn forget_host_key(&self, alias: &str) -> Result<(), SshError> {
         let _files = self.files.lock().await;
         hostkey::remove(&self.known_hosts(), alias).await
     }
 
-    /// Runs `cmd` on the pinned machine, logging in with keys. `Ok` only when it exits 0;
-    /// another exit is [`SshError::Remote`]. At most `timeout` ([`DEFAULT_TIMEOUT`] unless the
-    /// caller knows better); then ssh and everything it started are ended.
     pub async fn exec(
         &self,
         p: &Pinned,
@@ -339,15 +292,10 @@ impl Ssh {
         self.remote(p, Purpose::Exec, cmd, &[], timeout).await
     }
 
-    /// The remote system: first the remote login shell (sh, cmd or PowerShell) from
-    /// [`RemoteCmd::detect`], then `uname -sm` or the Windows build and architecture. Another
-    /// system (macOS) or shell is [`SshError::Remote`] holding what the remote printed.
     pub async fn detect_os(&self, p: &Pinned) -> Result<RemoteOs, SshError> {
         self.detect(p, Purpose::Exec, &[]).await
     }
 
-    /// [`Ssh::detect_os`] for an account that only takes a password, before the hub's key is on
-    /// it: the same two questions, each logging in with `password` (see [`Ssh::install_key`]).
     pub async fn detect_os_with_password(
         &self,
         p: &Pinned,
@@ -359,11 +307,7 @@ impl Ssh {
             .await
     }
 
-    /// Puts the hub's public key on the machine for the login account, logging in once with
-    /// `password`. The key (`<data folder>/ssh/id_ed25519`) is made first when missing. The
-    /// password goes only to the ssh child, through its environment, for `alweice-hub` to hand
-    /// to ssh as its askpass program; it is never on a command line or in a file. Existing
-    /// keys on the machine are kept; the hub's is added once.
+    /// `password` goes only into the ssh child's environment, never on a command line or in a file.
     pub async fn install_key(
         &self,
         p: &Pinned,
@@ -385,7 +329,6 @@ impl Ssh {
         .map(|_| ())
     }
 
-    /// `SshMissing` unless this ssh is OpenSSH 8.4 or later (`SSH_ASKPASS_REQUIRE`).
     async fn check_askpass_support(&self) -> Result<(), SshError> {
         let done = run::run(
             &self.ssh_program()?,
@@ -411,7 +354,6 @@ impl Ssh {
         ])
     }
 
-    /// The hub's public key line, after making the key pair when there is none.
     async fn ensure_key(&self) -> Result<String, SshError> {
         let _files = self.files.lock().await;
         self.make_ssh_dir().await?;
@@ -433,8 +375,7 @@ impl Ssh {
                     done.stderr.trim()
                 )));
             }
-            // ssh refuses a private key others can read; write it again with the permissions
-            // the hub gives its own private files, whatever ssh-keygen left.
+            // ssh refuses a private key others can read.
             let bytes = tokio::fs::read(&key)
                 .await
                 .map_err(|e| hostkey::io_error("cannot read", &key, e))?;
@@ -452,14 +393,8 @@ impl Ssh {
         Ok(line.trim().to_string())
     }
 
-    /// Opens `127.0.0.1:<local port>` here to `127.0.0.1:<remote_port>` on the machine, with
-    /// `remote` running there for as long as the forward is open. `remote` must run until its
-    /// stdin closes (the tunnel holds that stdin and closes it when it ends; with no terminal
-    /// that is how the remote learns the client is gone). Returns once the local port answers
-    /// (at most 15 seconds); a local port that cannot be used is replaced by another, three
-    /// times at most, then [`SshError::ForwardFailed`]. Any other failure (keys, host key,
-    /// network; a login not done in those 15 seconds is [`SshError::Timeout`]) is returned as
-    /// it is.
+    /// `remote` must run until its stdin closes: with no terminal only that tells it that the
+    /// client is gone.
     pub async fn forward(
         &self,
         p: &Pinned,
@@ -481,7 +416,6 @@ impl Ssh {
                 &p.target.destination(),
                 &remote.to_ssh_arg(),
             ));
-            // Started here, on the async worker thread: see `spawn_grouped_tied`.
             match forward::Started::spawn(cmd)?.wait_open(local_port).await {
                 forward::Setup::Open(tunnel) => return Ok(*tunnel),
                 forward::Setup::PortProblem => continue,
@@ -491,7 +425,6 @@ impl Ssh {
         Err(SshError::ForwardFailed)
     }
 
-    /// The local port for the next forward: the test's ports first, then a free one.
     fn pick_port(&self) -> Result<u16, SshError> {
         if let Some(ports) = &self.forward_ports
             && let Some(port) = ports.lock().expect("forward ports").pop_front()
@@ -530,7 +463,6 @@ impl Ssh {
     }
 }
 
-/// The variables of a password login, for [`run::run`].
 struct AskpassEnv(Vec<(&'static str, OsString)>);
 
 impl AskpassEnv {
@@ -542,7 +474,6 @@ impl AskpassEnv {
     }
 }
 
-/// The `hostname`, `port` and `user` lines of `ssh -G`.
 fn parse_resolved(text: &str) -> Option<Resolved> {
     let mut host = None;
     let mut port = None;

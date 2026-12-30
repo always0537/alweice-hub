@@ -1,6 +1,3 @@
-//! Editing a text file (PRD-40) over real HTTP: reading one to edit and saving it (`GET` and `PUT
-//! /api/files/edit`).
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -14,7 +11,6 @@ use sha2::{Digest, Sha256};
 
 const MIB: u64 = 1024 * 1024;
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -27,7 +23,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -58,7 +53,6 @@ fn read_ok(c: &TestCore, cookie: &str, path: &Path, more: &str) -> Value {
     r.json()
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -79,7 +73,6 @@ fn mtime_of(path: &Path) -> i64 {
     i64::try_from(since.as_millis()).unwrap()
 }
 
-/// `home/work/<name>` with `bytes`, in a folder of its own.
 fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     let dir = c.home().join("work");
     fs::create_dir_all(&dir).unwrap();
@@ -88,7 +81,7 @@ fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// A line in Big5 with CRLF, twice: enough of it that the encoding is guessed right.
+/// Twice: enough of it that the encoding is guessed right.
 const BIG5_TEXT: &str = "這是一個測試檔案，內容是中文。\n這是一個測試檔案，內容是中文。\n";
 
 fn big5() -> Vec<u8> {
@@ -98,7 +91,7 @@ fn big5() -> Vec<u8> {
     bytes.into_owned()
 }
 
-/// A link at `at` to `target`; `false` where Windows does not let this user make one.
+/// `false` where Windows does not let this user make one.
 fn link(target: &Path, at: &Path) -> bool {
     match hub_platform::make_link(&target.to_string_lossy(), at) {
         Ok(()) => true,
@@ -157,7 +150,6 @@ fn a_file_is_read_to_edit() {
     ];
     for (name, bytes, mut want) in cases {
         let path = file(&c, name, bytes);
-        // Another spelling of the path: the answer has the core's own.
         let asked = c.home().join("work").join("..").join("work").join(name);
         let r = read(&c, &cookie, &asked, "");
         assert_eq!(r.status, 200, "{name}: {}", r.body);
@@ -242,7 +234,6 @@ fn what_cannot_be_read_to_edit() {
     assert_error(&read(&c, &cookie, relative, ""), 400, "DIR_NOT_ABSOLUTE");
     let binary = file(&c, "a.bin", b"a\0b");
     assert_error(&read(&c, &cookie, &binary, ""), 400, "NOT_TEXT");
-    // The NULs of UTF-16 with its mark are text.
     let utf16 = file(&c, "a.txt", b"\xff\xfea\0b\0");
     assert_eq!(read_ok(&c, &cookie, &utf16, "")["text"], "ab");
 
@@ -295,7 +286,6 @@ fn whether_it_can_be_written() {
     assert_eq!(body["writable"], false);
 }
 
-/// A trash folder of this core's (as one on another drive is) with a file in it; the file.
 fn trashed_file(c: &TestCore) -> PathBuf {
     let root = c.home().join(".alweice-trash-x");
     fs::create_dir(&root).unwrap();
@@ -324,7 +314,6 @@ fn what_hub_keeps_is_said_so() {
     if link(&kept, &to_kept) {
         let body = read_ok(&c, &cookie, &to_kept, "");
         assert_eq!(body["lock"], "hub");
-        // The path is the one that was opened.
         assert_eq!(body["path"], json!(normalized(&c, &to_kept)));
     }
 }
@@ -350,7 +339,6 @@ fn editing_takes_a_signed_in_browser() {
     assert_eq!(fs::read(&path).unwrap(), b"text");
 }
 
-/// Sends `body` to `url` as the web app does, with the header line `auth`.
 fn put_at(port: u16, auth: &str, url: &str, body: &[u8]) -> Resp {
     let head = format!(
         "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
@@ -371,7 +359,6 @@ fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
 
 const EDIT: &str = "/api/files/edit";
 
-/// Length and 32-bit FNV-1a of `text` in UTF-16 units, as the web app counts them.
 fn check(text: &str) -> Value {
     let sum = text.encode_utf16().fold(2_166_136_261u32, |h, unit| {
         (h ^ u32::from(unit)).wrapping_mul(16_777_619)
@@ -379,7 +366,6 @@ fn check(text: &str) -> Value {
     json!({"length": text.encode_utf16().count(), "sum": sum})
 }
 
-/// `text` with `changes`, all of them ASCII positions in order.
 fn with_changes(text: &str, changes: &[(usize, usize, &str)]) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut out = Vec::new();
@@ -393,8 +379,6 @@ fn with_changes(text: &str, changes: &[(usize, usize, &str)]) -> String {
     String::from_utf16(&out).unwrap()
 }
 
-/// The save the web app sends for `changes` to a UTF-8 file with LF that holds `bytes`, which
-/// read as `text`.
 fn edits(path: &Path, bytes: &[u8], text: &str, changes: &[(usize, usize, &str)]) -> Value {
     let listed: Vec<Value> = changes
         .iter()
@@ -410,7 +394,6 @@ fn edits(path: &Path, bytes: &[u8], text: &str, changes: &[(usize, usize, &str)]
     })
 }
 
-/// The save that makes a file that is gone again, with `text`.
 fn new_file(path: &Path, text: &str) -> Value {
     json!({
         "path": path.to_string_lossy(),
@@ -423,7 +406,6 @@ fn new_file(path: &Path, text: &str) -> Value {
     })
 }
 
-/// `body` with the keys of `more` set.
 fn with(mut body: Value, more: Value) -> Value {
     for (key, value) in more.as_object().unwrap() {
         body[key] = value.clone();
@@ -435,7 +417,6 @@ fn save(c: &TestCore, cookie: &str, body: &Value) -> Resp {
     put(c, cookie, EDIT, body.to_string().as_bytes())
 }
 
-/// The answer is `200` with what is on the disk at `path`, which is `want`.
 fn assert_saved(r: &Resp, path: &Path, want: &[u8]) {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(fs::read(path).unwrap(), want);
@@ -454,7 +435,6 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Nothing else was left in the folder of `path`.
 fn assert_alone(path: &Path) {
     let name = path.file_name().unwrap().to_str().unwrap();
     assert_eq!(names_in(path.parent().unwrap()), [name]);
@@ -564,7 +544,6 @@ fn a_file_becomes_utf8() {
     assert_eq!(fs::read(&path).unwrap(), old);
     assert_saved(&save(&c, &cookie, &body), &path, in_utf8.as_bytes());
 
-    // The whole text, sent after a check that failed, is converted too.
     fs::write(&path, &old).unwrap();
     let whole = json!({"full": true, "changes": [{"from": 0, "to": 0, "insert": text}]});
     let r = save(&c, &cookie, &with(body, whole));
@@ -696,7 +675,6 @@ fn what_hub_keeps_is_never_written() {
     if link(&new, &at) {
         assert_error(&save(&c, &cookie, &new_file(&at, "x")), 403, "PATH_LOCKED");
     }
-    // Through a folder that is not there: nothing may be made on the way either.
     let at = c.home().join("roundabout");
     let data = c.data_dir();
     let back = Path::new("missing/..").join(data.file_name().unwrap());
@@ -793,19 +771,13 @@ fn a_bad_save() {
             "{body}"
         );
     }
-    for body in [
-        &b"not json"[..],
-        b"\xff",
-        // Half a surrogate pair.
-        br#"{"path":"\ud83d"}"#,
-    ] {
+    for body in [&b"not json"[..], b"\xff", br#"{"path":"\ud83d"}"#] {
         assert_error(&put(&c, &cookie, EDIT, body), 400, "BAD_REQUEST");
     }
     assert_eq!(fs::read(&path).unwrap(), b"text");
     let relative = with(good, json!({"path": "work/a.txt"}));
     assert_error(&save(&c, &cookie, &relative), 400, "DIR_NOT_ABSOLUTE");
 
-    // Big5 taken as UTF-8: saving would lose what cannot be read.
     let old = big5();
     fs::write(&path, &old).unwrap();
     let shown = String::from_utf8_lossy(&old).replace("\r\n", "\n");
@@ -859,7 +831,6 @@ fn the_size_of_a_save() {
 #[test]
 fn two_saves_at_once_take_turns() {
     let (c, cookie) = core();
-    // Big enough that the two overlap.
     let text = "line\n".repeat(400_000);
     let path = file(&c, "a.txt", text.as_bytes());
     let at = c.home().join("link.txt");
@@ -927,7 +898,6 @@ fn a_file_with_the_longest_name_is_saved() {
         let path = file(&c, &name, b"text");
         let body = edits(&path, b"text", "text", &[(0, 0, "x")]);
         assert_saved(&save(&c, &cookie, &body), &path, b"xtext");
-        // Written to in place, the file has its copy beside it for a while.
         let other = c.home().join("other");
         fs::hard_link(&path, &other).unwrap();
         let body = edits(&path, b"xtext", "xtext", &[(0, 1, "")]);

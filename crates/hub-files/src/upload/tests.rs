@@ -98,7 +98,6 @@ fn every_part_of_a_target_is_made_usable() {
     assert_eq!(target(Os::Linux, "CON/x."), "CON/x.");
 }
 
-/// A stream fed by `feed`, which gets the sending end.
 fn fed<F, Fut>(feed: F) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static
 where
     F: FnOnce(tokio::sync::mpsc::Sender<io::Result<Bytes>>) -> Fut,

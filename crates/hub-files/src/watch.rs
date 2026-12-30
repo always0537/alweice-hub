@@ -1,15 +1,7 @@
-//! Watching the paths the web app shows (PRD-37 I16, ADR-37-1, ADR-37-6): which folder the
-//! system watches for each path, the leases that ask for them, which watched paths an event is
-//! about, and the debounce before `files.changed` goes out.
+//! On Windows a folder watched with `ReadDirectoryChangesW` cannot have any of its parents
+//! renamed, so the first folder below the drive root is watched: its only parent is the root.
 //!
-//! What the system watches (a "unit") differs by platform. Linux: the folder itself, or the
-//! parent folder of a file or a missing path, never recursive. Windows: the first folder below
-//! the drive root, recursive (or the root alone, not recursive), because a folder watched with
-//! `ReadDirectoryChangesW` cannot have any of its parents renamed; the root is the only parent
-//! of a first-level folder.
-//!
-//! `notify` hands its events over on a thread of its own; they reach the async task here
-//! through a channel, never by locking the watches from that thread.
+//! `notify` calls back on a thread of its own: never lock the watches from there.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -42,20 +34,13 @@ use crate::FilesState;
 
 pub(crate) const WATCH_PATH: &str = "/api/files/watch";
 
-/// The most paths one lease may ask for.
 const MAX_PATHS: usize = 500;
-/// How often leases not renewed in time are looked for.
 pub(crate) const WATCH_SWEEP_EVERY: Duration = Duration::from_secs(5);
 
-/// How long a lease lives without being renewed.
 pub(crate) const LEASE_SECS: i64 = 60;
-/// How long the changes must stay quiet before `files.changed` goes out.
 pub(crate) const QUIET: Duration = Duration::from_millis(200);
-/// The longest a change waits from the first one in its batch, so a file written without pause
-/// still gets its event.
 pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
-/// Which rule picks the unit of a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rule {
     Linux,
@@ -71,30 +56,23 @@ impl Rule {
     }
 }
 
-/// A folder the system watches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unit {
     pub path: PathBuf,
     pub recursive: bool,
 }
 
-/// One asked-for path and what the file system said about it when it was looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// The normalized path: what `watching`, `fallback` and `files.changed` say.
     pub shown: String,
-    /// What event paths are compared with: `shown` on Linux; on Windows with links resolved.
     pub matched: PathBuf,
     pub is_dir: bool,
-    /// `None` when nothing can be watched for it (it goes to `fallback`).
     pub unit: Option<Unit>,
-    /// When the unit's folder was created, if the file system says. A watched folder renamed
-    /// away sends no event on Windows (nor on Linux when a parent of it is renamed): the watch
-    /// follows it. A new folder at the same path is told apart by this.
+    /// A watched folder renamed away sends no event on Windows (nor on Linux when a parent of it is
+    /// renamed): the watch follows it. A new folder at the same path is told apart by this.
     pub unit_born: Option<SystemTime>,
 }
 
-/// The unit that covers `matched`. `dir_exists` is asked about the folders it may pick.
 pub(crate) fn unit_for(
     rule: Rule,
     matched: &Path,
@@ -145,8 +123,7 @@ pub(crate) fn unit_for(
     }
 }
 
-/// `normalized` with junctions and links resolved: its deepest part that exists, canonicalized
-/// and normalized again (`\\?\C:\…` back to `C:\…`), with the missing rest put back.
+/// `canonicalize` gives `\\?\C:\…` on Windows, so the path is normalized again.
 pub(crate) fn resolved(
     normalized: &Path,
     canonicalize: impl Fn(&Path) -> io::Result<PathBuf>,
@@ -172,7 +149,6 @@ pub(crate) fn resolved(
     }
 }
 
-/// Looks `normalized` up on disk and plans its watch. Blocking: run it off the async threads.
 pub(crate) fn plan(rule: Rule, normalized: &Path) -> Plan {
     let is_dir = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_dir());
     let matched = match rule {
@@ -193,7 +169,6 @@ pub(crate) fn plan(rule: Rule, normalized: &Path) -> Plan {
     }
 }
 
-/// Adding and removing the system's watches: `notify`'s watcher, or a fake in the tests.
 pub(crate) trait Backend: Send {
     fn watch(&mut self, unit: &Unit) -> notify::Result<()>;
     fn unwatch(&mut self, path: &Path) -> notify::Result<()>;
@@ -214,7 +189,6 @@ impl<W: notify::Watcher + Send> Backend for W {
     }
 }
 
-/// The backend when the system's watcher could not be made: every path goes to `fallback`.
 pub(crate) struct Unavailable;
 
 impl Backend for Unavailable {
@@ -232,13 +206,11 @@ struct Lease {
     expires: i64,
 }
 
-/// A watched path an event path may be about.
 struct Hit {
     shown: String,
     is_dir: bool,
 }
 
-/// What a subscription answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Subscribed {
     pub lease: String,
@@ -246,28 +218,20 @@ pub(crate) struct Subscribed {
     pub fallback: Vec<String>,
 }
 
-/// What one event from the watcher means.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Seen {
-    /// The watched paths it changed, in `watching`'s spelling.
     pub changed: Vec<String>,
-    /// A unit itself moved: every path must be planned again (see [`Watches::replan`]).
     pub replan: bool,
 }
 
-/// The leases and the units they keep watched.
 pub(crate) struct Watches {
     rule: Rule,
     backend: Box<dyn Backend>,
     log: Option<Log>,
     leases: HashMap<String, Lease>,
-    /// Every watched unit by the `dir_key` of its path, with how many plans use it and when its
-    /// folder was created.
     units: HashMap<String, (Unit, usize, Option<SystemTime>)>,
-    /// Units whose folder was renamed or removed: the system no longer watches them, so they
-    /// are watched again when still wanted.
+    /// The system stops watching a folder that was renamed or removed.
     dead: HashSet<String>,
-    /// The watched plans by the `dir_key` of their `matched` path.
     index: HashMap<String, Vec<Hit>>,
 }
 
@@ -275,7 +239,6 @@ fn key(path: &Path) -> String {
     dir_key(path)
 }
 
-/// The key of a path an event names, spelled as the plans are.
 fn event_key(path: &Path) -> String {
     match hub_platform::normalize_dir(&path.to_string_lossy(), Path::new("")) {
         Ok(normalized) => key(&normalized),
@@ -300,13 +263,10 @@ impl Watches {
         self.rule
     }
 
-    /// How many units the system watches now.
     pub(crate) fn watched_dirs(&self) -> usize {
         self.units.len()
     }
 
-    /// Replaces the plans of `lease` (a new one when it is unknown or has expired), renewing it
-    /// until `now` + [`LEASE_SECS`].
     pub(crate) fn subscribe(
         &mut self,
         lease: Option<&str>,
@@ -345,7 +305,6 @@ impl Watches {
         }
     }
 
-    /// Drops the leases not renewed in time, and the units only they used.
     pub(crate) fn expire(&mut self, now: i64) {
         let before = self.leases.len();
         self.leases.retain(|_, l| l.expires > now);
@@ -354,7 +313,6 @@ impl Watches {
         }
     }
 
-    /// Every path that is planned now, once each, to be planned again.
     pub(crate) fn planned_paths(&self) -> Vec<PathBuf> {
         let mut seen = HashSet::new();
         self.leases
@@ -365,7 +323,6 @@ impl Watches {
             .collect()
     }
 
-    /// Takes new plans for the paths they are about, in every lease.
     pub(crate) fn replan(&mut self, plans: Vec<Plan>) {
         let by_path: HashMap<String, Plan> = plans
             .into_iter()
@@ -384,8 +341,7 @@ impl Watches {
         self.sync();
     }
 
-    /// What an event from the watcher changed. An error or a lost batch of events (`notify`'s
-    /// rescan flag) changes every watched path, as anything may have happened.
+    /// After an error or `notify`'s rescan flag (lost events) anything may have changed.
     pub(crate) fn on_event(&mut self, event: notify::Result<Event>) -> Seen {
         let event = match event {
             Ok(event) if !event.need_rescan() => event,
@@ -416,8 +372,6 @@ impl Watches {
         Seen { changed, replan }
     }
 
-    /// Whether `event` renames or removes a watched folder itself, or (Windows) brings a new
-    /// name into a drive root watched alone, which may be a first-level folder a plan needs.
     fn unit_moved(&mut self, event: &Event) -> bool {
         let renamed = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
         let removed = renamed || matches!(event.kind, EventKind::Remove(_));
@@ -443,7 +397,6 @@ impl Watches {
         moved
     }
 
-    /// Every watched path, once each.
     fn watched_paths(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         self.index
@@ -454,9 +407,6 @@ impl Watches {
             .collect()
     }
 
-    /// Makes the system's watches match the plans: a unit no plan uses any more is unwatched, a
-    /// new one watched. A plan whose unit cannot be watched loses it (it goes to `fallback`
-    /// until its lease plans it again).
     fn sync(&mut self) {
         let mut want: HashMap<String, (Unit, usize, Option<SystemTime>)> = HashMap::new();
         for plan in self.leases.values().flat_map(|l| &l.plans) {
@@ -481,8 +431,6 @@ impl Watches {
         }
         let mut failed = HashSet::new();
         for (k, (unit, count, born)) in want {
-            // A folder created after the watched one stands at its path now: watch it anew. A
-            // plan made before the last watch may still carry an older time; that is no reason.
             let had = self
                 .units
                 .get(&k)
@@ -516,8 +464,7 @@ impl Watches {
         }
     }
 
-    /// A folder already gone was unwatched by the system: `notify` says `WatchNotFound`, which
-    /// is not worth a word.
+    /// The system unwatches a folder that is gone: `notify` then says `WatchNotFound`.
     fn unwatch(&mut self, path: &Path) {
         match self.backend.unwatch(path) {
             Ok(()) => {}
@@ -531,8 +478,6 @@ impl Watches {
     }
 }
 
-/// The changed paths gathered until they go out: [`QUIET`] after the last change, or
-/// [`LONGEST_WAIT`] after the first.
 #[derive(Default)]
 pub(crate) struct Debounce {
     paths: Vec<String>,
@@ -555,12 +500,10 @@ impl Debounce {
         self.last = Some(now);
     }
 
-    /// When the gathered paths go out; `None` while there are none.
     pub(crate) fn due(&self) -> Option<Instant> {
         Some((self.last? + QUIET).min(self.first? + LONGEST_WAIT))
     }
 
-    /// The gathered paths, when they are due at `now`.
     pub(crate) fn take(&mut self, now: Instant) -> Option<Vec<String>> {
         if self.due()? > now {
             return None;
@@ -572,9 +515,8 @@ impl Debounce {
 
 type Events = UnboundedReceiver<notify::Result<Event>>;
 
-/// Windows names a file changed through a short 8.3 path (`C:\Users\RUNNER~1\…`) by that
-/// short name, while plans hold long ones. Generated short names always hold a `~`: only those
-/// paths are looked up. Runs on `notify`'s thread, which may block.
+/// Windows names a file changed through a short 8.3 path (`C:\Users\RUNNER~1\…`) by that short
+/// name. Generated short names always hold a `~`. Runs on `notify`'s thread, which may block.
 fn long_names(rule: Rule, mut event: Event) -> Event {
     if rule == Rule::Windows {
         for path in &mut event.paths {
@@ -586,7 +528,6 @@ fn long_names(rule: Rule, mut event: Event) -> Event {
     event
 }
 
-/// This core's watches, with the events of its one watcher until [`start`] takes them.
 pub(crate) struct FileWatch {
     rule: Rule,
     watches: Arc<Mutex<Watches>>,
@@ -618,15 +559,12 @@ impl FileWatch {
         }
     }
 
-    /// How many units the system watches now.
     #[cfg(feature = "test-hooks")]
     pub(crate) fn watched_dirs(&self) -> usize {
         lock(&self.watches).watched_dirs()
     }
 }
 
-/// Starts the task that turns the watcher's events into `files.changed` on `bus` and lets
-/// leases expire, every `sweep`, by `clock`. It ends when `closing` turns true.
 pub(crate) fn start(
     watch: &FileWatch,
     bus: Weak<Bus>,
@@ -665,8 +603,6 @@ async fn run(
     sweeper.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let due = debounce.due();
-        // Only picks what happened: the work is done after, so no branch's future (the closing
-        // one borrows a value that is not Send) is held across an await.
         let step = tokio::select! {
             _ = closing.wait_for(|closing| *closing) => Step::Stop,
             event = events.recv() => event.map_or(Step::Stop, Step::Event),
@@ -707,7 +643,6 @@ enum Step {
     Sweep,
 }
 
-/// Plans every path again, off the async threads (it reads the disk).
 async fn replan_all(watches: &Arc<Mutex<Watches>>) {
     let watches = watches.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -721,7 +656,6 @@ async fn replan_all(watches: &Arc<Mutex<Watches>>) {
     .await;
 }
 
-/// The paths and the lease of a request body, or the 400 to send.
 fn read_body(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(Vec<String>, Option<String>), ApiError> {
@@ -748,8 +682,6 @@ fn read_body(
     Ok((paths, lease))
 }
 
-/// `POST /api/files/watch` with `{"paths": [...], "lease": "<id>"}`: watches these paths for
-/// this lease (instead of what it asked for before) and renews it.
 pub(crate) async fn watch(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -772,7 +704,6 @@ pub(crate) async fn watch(
     let watches = state.files.watch.watches.clone();
     let now = state.config.clock.now();
     let answer = tokio::task::spawn_blocking(move || {
-        // The web app sends absolute paths only: a relative one is left out, not refused.
         let plans: Vec<Plan> = paths
             .iter()
             .filter_map(|raw| super::normalize_path(raw, &home).ok())

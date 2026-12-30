@@ -1,6 +1,3 @@
-//! Which incoming items clash with what is already at the destination (I5). A folder meeting a
-//! folder merges; every other meeting is one conflict, and nothing under it is compared.
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +7,6 @@ use serde::Serialize;
 
 use crate::list::Kind;
 
-/// One item to be put at the destination, by its path under it (`/` between parts).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Incoming {
     pub rel: String,
@@ -24,9 +20,6 @@ pub struct Conflict {
     pub incoming: Kind,
 }
 
-/// What is at `path`: `None` when nothing is, or it cannot be read (the work on it fails later,
-/// item by item). A link to a folder is a folder, as the file panel shows it; anything else
-/// (a broken link, a FIFO) is a file.
 pub(crate) fn existing_kind(path: &Path) -> Option<Kind> {
     fs::symlink_metadata(path).ok()?;
     if fs::metadata(path).is_ok_and(|m| m.is_dir()) {
@@ -41,9 +34,6 @@ fn under(dest: &Path, rel: &str) -> PathBuf {
         .fold(dest.to_path_buf(), |p, part| p.join(part))
 }
 
-/// The conflicts between `items` and what is in `dest`, each `rel` once, in the order first
-/// met. Every folder above an item counts as an incoming folder even when `items` leaves it
-/// out: an upload lists only files and empty folders, and its folder can still meet a file.
 pub(crate) fn find(dest: &Path, items: &[Incoming]) -> Vec<Conflict> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut ordered: Vec<(&str, Kind)> = Vec::new();
@@ -59,7 +49,6 @@ pub(crate) fn find(dest: &Path, items: &[Incoming]) -> Vec<Conflict> {
             }
         }
     }
-    // Paths not compared further: nothing there, or a conflict that takes all under it along.
     let mut stopped: HashSet<&str> = HashSet::new();
     let mut found = Vec::new();
     for (rel, incoming) in ordered {
@@ -87,7 +76,6 @@ pub(crate) fn find(dest: &Path, items: &[Incoming]) -> Vec<Conflict> {
     found
 }
 
-/// What the user chose for one conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Replace,
@@ -95,7 +83,6 @@ pub enum Answer {
     Skip,
 }
 
-/// `{"<rel>": "replace" | "keep" | "skip"}`. A conflict left out is the caller's to skip.
 pub fn parse_answers(v: &serde_json::Value) -> Result<HashMap<String, Answer>, ApiError> {
     let bad = || ApiError::bad_request("Answers must map each path to replace, keep or skip.");
     let map = v.as_object().ok_or_else(bad)?;

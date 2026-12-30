@@ -39,7 +39,6 @@ fn a_powershell_template_is_sent_as_utf16le_base64() {
     );
     let plain = RemoteCmd::powershell("Get-Date");
     assert_eq!(decode_powershell(&plain.to_ssh_arg()), "Get-Date");
-    // Standard alphabet with padding: "Get-Date" is 16 bytes of UTF-16LE.
     assert!(plain.to_ssh_arg().ends_with("=="));
 }
 

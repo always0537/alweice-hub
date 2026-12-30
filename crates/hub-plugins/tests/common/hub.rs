@@ -1,5 +1,3 @@
-//! A core whose plugins update themselves (PRD-67), with a marketplace and three agents.
-
 use std::fs;
 use std::time::Duration;
 
@@ -20,8 +18,6 @@ pub const HOUR: i64 = 60 * 60;
 pub const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 pub const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
-/// Three agents, `A` to `C`: one that keeps no copy, one where a copy that is installed is on,
-/// and one with folders and without off. `jira` 1 and `wiki` 1 are installed in all of them.
 pub struct Hub {
     pub c: TestCore,
     pub cookie: String,
@@ -29,17 +25,14 @@ pub struct Hub {
     pub ids: Vec<String>,
     pub repo: Repo,
     pub market: String,
-    /// What the core has to tell of the plugins.
     notices: UnboundedReceiver<Value>,
 }
 
 impl Hub {
-    /// One that looks for what is due only when it is asked to.
     pub fn new() -> Hub {
         Hub::with(|hooks| hooks.auto_updates = Some(true))
     }
 
-    /// One that looks for what is due several times a second.
     pub fn looking() -> Hub {
         Hub::with(|hooks| {
             hooks.auto_updates = Some(true);
@@ -73,7 +66,6 @@ impl Hub {
         hub
     }
 
-    /// Both plugins are of this version in the marketplace's repository, which has these files too.
     pub fn commit(&self, version: &str, more: &[(&str, &str)]) {
         let manifest = json!({ "version": format!("{version}.0.0") }).to_string();
         let skill = format!("{SKILL}{version}");
@@ -92,19 +84,16 @@ impl Hub {
         browser(&self.c, &self.cookie, method, path, body.as_deref())
     }
 
-    /// How the job failed that this request starts, or `None` when it worked.
     pub fn run(&self, method: &str, path: &str, body: Option<Value>) -> Option<Value> {
         let job = started(&self.send(method, path, body));
         ended(&self.c, &self.cookie, &job)
     }
 
-    /// Downloads the marketplace again.
     pub fn refresh(&self) {
         let job = started(&refresh(&self.c, &self.cookie, &self.market));
         assert_eq!(ended(&self.c, &self.cookie, &job), None);
     }
 
-    /// Presses `Update`; how that failed.
     pub fn update(&self, name: &str) -> Option<Value> {
         self.run(
             "POST",
@@ -132,13 +121,11 @@ impl Hub {
         self.run("PUT", &path, Some(json!({ "on": on })))
     }
 
-    /// Presses `Try again`; how that failed.
     pub fn settle(&self, name: &str, agent: usize) -> Option<Value> {
         let path = format!("{INSTALLED}/{name}/agents/{}/settle", self.ids[agent]);
         self.run("POST", &path, Some(json!({})))
     }
 
-    /// Moves the clock, and signs in again, as the browser is locked then.
     pub fn later(&mut self, secs: i64) {
         self.c.clock.advance(secs);
         self.cookie = sign_in(&self.c);
@@ -156,16 +143,12 @@ impl Hub {
         states(&self.list(), name)
     }
 
-    /// The version of the skill in the store.
     pub fn in_store(&self, name: &str) -> String {
         let skill = store(&self.c).join(format!("plugins/{name}/skills/a/SKILL.md"));
-        // Not there while it is replaced.
         let text = fs::read_to_string(skill).unwrap_or_default();
         text.strip_prefix(SKILL).unwrap_or_default().to_string()
     }
 
-    /// Whether the copy of `kind` is what the store holds, and whether it is on; `None` without
-    /// one.
     pub fn copy(&self, kind: &str, name: &str) -> Option<(bool, bool)> {
         let packed = Marker::read(&store(&self.c).join("plugins").join(name));
         let plugins = self.fake.plugins(kind);
@@ -173,14 +156,12 @@ impl Hub {
         Some((own.packed == packed, own.enabled))
     }
 
-    /// Waits until the store has this version of the plugin, and no job and no check goes on.
     pub fn has(&self, name: &str, version: &str) {
         eventually(Duration::from_secs(30), "the update", || {
             self.in_store(name) == version && self.is_quiet()
         });
     }
 
-    /// The next notice, but for its id.
     pub fn told(&mut self) -> Value {
         let mut told = None;
         eventually(Duration::from_secs(30), "a notice", || {
@@ -193,13 +174,11 @@ impl Hub {
         told
     }
 
-    /// The id of the content the store has.
     pub fn content(&self, name: &str) -> String {
         let marker = Marker::read(&store(&self.c).join("plugins").join(name));
         marker.unwrap().content.unwrap()
     }
 
-    /// The update that is still to be told.
     pub fn owed(&self, name: &str) -> Option<String> {
         let sql = "SELECT max(owed) FROM plugin_auto WHERE plugin = ?1";
         self.c.db().query_row(sql, [name], |r| r.get(0)).unwrap()
@@ -217,15 +196,12 @@ impl Hub {
         self.c.db().query_row(sql, [name], |r| r.get(0)).unwrap()
     }
 
-    /// Since when the marketplace [`Hub::market`] fails.
     pub fn marketplace_fails(&self) -> Option<i64> {
         let sql = "SELECT failing_since FROM plugin_marketplaces WHERE id = ?1";
         let row = |r: &rusqlite::Row| r.get(0);
         self.c.db().query_row(sql, [&self.market], row).unwrap()
     }
 
-    /// Adds a marketplace called `more` in the place of [`Hub::market`], and installs the plugin
-    /// `far` of it, which is in the repository that is returned.
     pub fn add_far(&mut self) -> (Repo, Repo) {
         let skill = format!("{SKILL}1");
         let far = Repo::new(&self.c, "far", &[("skills/a/SKILL.md", &skill)]);
@@ -238,7 +214,6 @@ impl Hub {
         (more, far)
     }
 
-    /// Nothing was told that no test has read.
     pub fn has_told_all(&mut self) {
         assert_eq!(self.notices.try_recv().ok(), None);
     }
@@ -252,7 +227,6 @@ impl Hub {
         jobs.all(|job| job["state"] == "failed") && checks.all(|check| check["checking"] == false)
     }
 
-    /// Has the core look at the agents, and for what is due, at least twice more.
     pub fn let_it_look(&self) {
         let looks = || {
             let calls = self.fake.calls();
@@ -262,14 +236,11 @@ impl Hub {
         wait_until("some looks", || looks() >= before + 3);
     }
 
-    /// How often `call` was made.
     pub fn count(&self, call: &str) -> usize {
         let calls = self.fake.calls();
         calls.iter().filter(|there| *there == call).count()
     }
 
-    /// What is still to be done: the agent's number, the plugin, whether it is to be on, the
-    /// marketplace of the user's own copy that is to go, and why it failed.
     pub fn left(&self) -> Vec<String> {
         let db = self.c.db();
         let sql = "SELECT agent_id, plugin || ' ' || is_on || ' ' || ifnull(own, '-') || ' ' ||
@@ -283,14 +254,12 @@ impl Hub {
             .collect()
     }
 
-    /// Waits until this is all that is left to do, and no job goes on.
     pub fn has_left(&self, expected: &[&str]) {
         eventually(Duration::from_secs(30), "the agents", || {
             self.left() == expected && self.is_quiet()
         });
     }
 
-    /// Every job that is there by kind and plugin.
     pub fn jobs(&self) -> Vec<String> {
         let jobs = jobs(&self.c, &self.cookie).into_iter();
         let text = |job: Value| format!("{} {}", job["kind"], job["plugin"]).replace('"', "");

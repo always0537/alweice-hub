@@ -1,41 +1,27 @@
-//! The arguments of every `ssh` the hub runs. Whatever the user's ssh config says, these hold:
-//! the hub's own `known_hosts` with strict checking, no prompts (except the one password login),
-//! no connection sharing, no agent or X11 forwarding, no command or TTY from the config.
-
 use std::ffi::OsString;
 use std::path::Path;
 
 #[cfg(test)]
 mod tests;
 
-/// What the run is for; each adds its own options to the fixed ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
-    /// A command, logging in with keys.
     Exec,
-    /// The first connection: the host key is taken into a temporary file (`accept-new`).
     Probe,
-    /// A command, logging in with a password through askpass.
     Password,
-    /// A long-running command with `-L 127.0.0.1:<local>:127.0.0.1:<remote>`.
     Forward { local_port: u16, remote_port: u16 },
 }
 
-/// The files and names that go into the fixed options.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fixed<'a> {
-    /// `-F`: replaces the user's config (tests only).
     pub config_file: Option<&'a Path>,
     pub known_hosts: &'a Path,
     pub alias: &'a str,
-    /// The hub's own key, when the file exists. Keys from the user's config are tried too.
     pub identity: Option<&'a Path>,
 }
 
-/// A file path as one `-o` value: in double quotes (data folders may hold spaces, which would
-/// split a `UserKnownHostsFile` into several files), with `\` and `"` escaped as ssh's config
-/// reader wants, and `%` doubled so ssh does not expand it as a token. Older ssh versions keep
-/// the doubled `\`, which Windows reads as one separator.
+/// Without quotes a space splits a `UserKnownHostsFile` into several files, and ssh expands a
+/// single `%`. Older ssh versions keep the doubled `\`, which Windows reads as one separator.
 pub(crate) fn path_value(path: &Path) -> String {
     let text = path.to_string_lossy();
     let escaped = text
@@ -50,7 +36,6 @@ fn option(out: &mut Vec<OsString>, value: impl Into<String>) {
     out.push(value.into().into());
 }
 
-/// The fixed options for `purpose`, without the destination.
 pub(crate) fn options(fixed: &Fixed, purpose: Purpose) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
     if let Some(config) = fixed.config_file {
@@ -64,7 +49,6 @@ pub(crate) fn options(fixed: &Fixed, purpose: Purpose) -> Vec<OsString> {
                 &mut out,
                 "PreferredAuthentications=password,keyboard-interactive",
             );
-            // askpass answers every prompt with the same password; one wrong try is enough.
             option(&mut out, "NumberOfPasswordPrompts=1");
         }
         _ => option(&mut out, "BatchMode=yes"),
@@ -103,7 +87,7 @@ pub(crate) fn options(fixed: &Fixed, purpose: Purpose) -> Vec<OsString> {
             remote_port,
         } => {
             // ClearAllForwardings would drop this -L too, so a LocalForward of the user's config
-            // is set up as well (and may fail); the caller checks its own port instead.
+            // is set up as well and may fail.
             option(&mut out, "ExitOnForwardFailure=no");
             // Its debug lines tell when the -L is set up (see `forward`).
             option(&mut out, "LogLevel=DEBUG1");
@@ -118,8 +102,6 @@ pub(crate) fn options(fixed: &Fixed, purpose: Purpose) -> Vec<OsString> {
     out
 }
 
-/// The whole argument list: options, `--`, the destination, then the remote command as one
-/// argument.
 pub(crate) fn command(
     fixed: &Fixed,
     purpose: Purpose,

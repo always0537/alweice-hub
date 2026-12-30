@@ -1,5 +1,3 @@
-//! Git repositories on this machine, and what the tests ask a core.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,13 +6,11 @@ use std::time::Duration;
 use hub_base::testing::{Client, Resp, Socket, browser, eventually, next, try_connect, with_token};
 use serde_json::{Value, json};
 
-/// The machine's git (CI has one).
 pub fn git() -> PathBuf {
     hub_platform::find_executable("git", std::env::var_os("PATH").as_deref())
         .unwrap_or_else(|| panic!("git is not on PATH"))
 }
 
-/// Runs git in `dir`; its first line of output. Fails the test when git fails.
 pub fn sh(dir: &Path, args: &[&str]) -> String {
     let mut cmd = Command::new(git());
     cmd.arg("-C").arg(dir);
@@ -54,7 +50,6 @@ pub fn file_url(path: &Path) -> String {
     format!("file:///{}", path.trim_start_matches('/'))
 }
 
-/// What the Hub knows of its plugins, without asking an agent.
 pub const LIST: &str = "/api/plugins/hub";
 pub const JOBS: &str = "/api/plugins/jobs";
 pub const CHECK: &str = "/api/plugins/check";
@@ -78,7 +73,6 @@ pub fn post_marketplace(c: &Client, cookie: &str, url: &str) -> Resp {
     browser(c, cookie, "POST", MARKETPLACES, Some(&body))
 }
 
-/// The id of the job a request started.
 pub fn started(r: &Resp) -> String {
     assert_eq!(r.status, 202, "{}", r.body);
     let body = r.json();
@@ -87,7 +81,6 @@ pub fn started(r: &Resp) -> String {
     id.to_string()
 }
 
-/// Waits until the job ended; how it failed, or `None` when it worked.
 pub fn ended(c: &Client, cookie: &str, id: &str) -> Option<Value> {
     let mut found = None;
     // Not `wait_until`: every look is a connection, and Windows runs out of them.
@@ -108,7 +101,6 @@ pub fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The core's events from the start of its run; the `hello` read.
 pub fn events(c: &Client) -> Socket {
     let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
@@ -131,7 +123,6 @@ pub fn list(c: &Client, cookie: &str) -> Value {
     r.json()
 }
 
-/// What the agent with the id `agent`, which is asked, has beside the Hub's plugins.
 pub fn outside(c: &Client, cookie: &str, agent: &str) -> Value {
     let path = format!("/api/plugins/outside/{agent}");
     let r = browser(c, cookie, "GET", &path, None);
@@ -139,7 +130,6 @@ pub fn outside(c: &Client, cookie: &str, agent: &str) -> Value {
     r.json()
 }
 
-/// The row of the plugin `name`.
 pub fn row(list: &Value, name: &str) -> Value {
     let rows = list["plugins"].as_array().unwrap();
     let mut rows = rows.iter().filter(|row| row["name"] == name);
@@ -148,7 +138,6 @@ pub fn row(list: &Value, name: &str) -> Value {
     row.clone()
 }
 
-/// How the plugin `name` is set in each agent, in the order of the agents.
 pub fn states(list: &Value, name: &str) -> Vec<String> {
     let row = row(list, name);
     let agents = row["agents"].as_array().unwrap();
@@ -161,7 +150,6 @@ pub fn states(list: &Value, name: &str) -> Vec<String> {
     agents.iter().map(text).collect()
 }
 
-/// Registers the agent `name` of `kind`; its id.
 pub fn agent(c: &Client, kind: &str, name: &str, dir: Option<&Path>) -> String {
     let body = json!({ "kind": kind, "dir": dir, "name": name }).to_string();
     let r = with_token(c, "POST", "/api/agents", Some(&body));
@@ -169,10 +157,8 @@ pub fn agent(c: &Client, kind: &str, name: &str, dir: Option<&Path>) -> String {
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-/// A plugin's files, but for its skill.
 pub type More = &'static [(&'static str, &'static str)];
 
-/// Its extras, or whatever else stops each from being installed.
 pub const CANNOT: [(&str, More, &str); 7] = [
     (
         "with-agents",
@@ -195,8 +181,7 @@ pub const CANNOT: [(&str, More, &str); 7] = [
     ("taken", &[("skills/a/SKILL.md", SKILL)], "same_name"),
 ];
 
-/// A folder of the repository at `dir` as git spells it, which the core goes by: the temporary
-/// folder can have a short name on Windows.
+/// Not as given: the temporary folder can have a short name on Windows.
 pub fn as_git_says(dir: &Path, which: &str) -> PathBuf {
     let said = sh(dir, &["rev-parse", "--path-format=absolute", which]);
     hub_platform::normalize_dir(&said, Path::new("/")).unwrap()

@@ -1,5 +1,3 @@
-//! `GET /api/dirs` over real HTTP, against a temporary home folder.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -11,7 +9,6 @@ use serde_json::json;
 
 const PASSWORD: &str = "pw-Kq7!zR2w";
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()

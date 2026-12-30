@@ -1,6 +1,3 @@
-//! `alweice-hub agent ...`: everything goes through the core's API (`hub_client`); this file
-//! never opens the database. Errors go to stderr, with a non-zero exit code.
-
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -47,7 +44,6 @@ pub enum AgentCommand {
     },
 }
 
-/// What the web app shows for each status, too.
 fn status_label(status: &str) -> &str {
     match status {
         "ok" => "Ready",
@@ -66,8 +62,6 @@ fn folder_text(agent: &Agent) -> String {
     }
 }
 
-/// Rows padded into columns separated by two spaces; the last column is not padded. Widths are
-/// what the text takes on a terminal (a CJK character takes two columns).
 fn table(rows: &[Vec<String>]) -> Vec<String> {
     let width = |s: &str| UnicodeWidthStr::width(s);
     let columns = rows.first().map_or(0, Vec::len);
@@ -149,8 +143,6 @@ pub fn scan_text(scan: &ScanResult) -> String {
     out
 }
 
-/// What `--dir` sends: nothing for `""`, `~...` as typed (the core expands it; PowerShell and
-/// cmd do not), absolute paths as typed, other paths joined to this command's working folder.
 pub fn dir_argument(dir: Option<&str>, cwd: &Path) -> Option<String> {
     let dir = dir.filter(|d| !d.is_empty())?;
     if dir.starts_with('~') || Path::new(dir).is_absolute() {
@@ -174,7 +166,6 @@ fn find(client: &Client, name: &str) -> Result<Agent, String> {
         .ok_or_else(|| format!("No agent named \"{name}\"."))
 }
 
-/// Asks on the terminal; only `y` and `yes` (any case) mean yes.
 fn confirm(question: &str) -> bool {
     eprint!("{question} [y/N] ");
     let _ = io::stderr().flush();
@@ -185,8 +176,6 @@ fn confirm(question: &str) -> bool {
     matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
-/// How many of `sessions` belong to `agent_id`, and how many of those are running (not
-/// `ended`); None when they could not be listed.
 fn session_count(
     sessions: Result<Vec<Session>, ClientError>,
     agent_id: &str,
@@ -198,7 +187,6 @@ fn session_count(
     })
 }
 
-/// The question `agent remove` asks; `sessions` is what [`session_count`] found.
 fn remove_question(name: &str, sessions: Option<(usize, usize)>) -> String {
     let mut question = format!("Remove \"{name}\"? This only removes it from Alweice Hub.");
     if let Some((n, running)) = sessions.filter(|(n, _)| *n > 0) {
@@ -250,7 +238,6 @@ fn run_command(command: AgentCommand) -> Result<(), String> {
         }
         AgentCommand::Remove { name, yes } => {
             let agent = find(&client, &name)?;
-            // Counting the sessions only matters when there is a question to ask.
             if !yes && io::stdin().is_terminal() {
                 let sessions = session_count(client.list_sessions(), &agent.id);
                 if !confirm(&remove_question(&agent.name, sessions)) {

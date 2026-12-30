@@ -16,7 +16,6 @@ fn url_of(repo: &Path) -> String {
     format!("file:///{}", path.trim_start_matches('/'))
 }
 
-/// Commits all there is in `repo`; the commit's id.
 fn commit_all(repo: &Path, message: &str) -> String {
     sh(&["-C", s(repo), "add", "--all"]);
     sh(&[
@@ -42,7 +41,6 @@ fn args(cmd: &Command) -> Vec<String> {
     cmd.as_std().get_args().map(text).collect()
 }
 
-/// A variable the command sets, `None` when it removes it; panics when it leaves it alone.
 fn env(cmd: &Command, name: &str) -> Option<String> {
     cmd.as_std()
         .get_envs()
@@ -80,7 +78,6 @@ async fn the_download_command_is_fixed() {
         "protocol.https.allow=always",
         "-c",
         "protocol.ssh.allow=always",
-        // Only in tests.
         "-c",
         "protocol.file.allow=always",
     ];
@@ -219,8 +216,7 @@ async fn downloads_a_repo() {
         assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
     }
 
-    // Downloaded files are never hooks; a template of the user's can put some there. Without the
-    // setting the same command does run this one.
+    // Downloaded files are never hooks, but a git template of the user's can put some there.
     let dir = at("to-0");
     fs::create_dir_all(dir.join(".git").join("hooks")).unwrap();
     fs::copy(&hook, dir.join(".git").join("hooks").join("post-checkout")).unwrap();
@@ -269,7 +265,7 @@ async fn the_newest_commit_is_what_a_download_gets() {
     let second = make("two");
     sh(&["-C", s(&repo), "branch", "both"]);
     let third = make("three");
-    // Listed too when git is asked for HEAD.
+    // git lists this one too when asked for HEAD.
     let other = "refs/remotes/origin/HEAD";
     sh(&["-C", s(&repo), "update-ref", other, &first]);
 
@@ -416,7 +412,7 @@ async fn a_repo_with_a_name_that_cannot_be_written() {
     let file = tmp.path().join("x");
     fs::write(&file, "x").unwrap();
     let blob = sh(&["-C", s(&repo), "hash-object", "-w", s(&file)]);
-    // Refused on every OS, as `a:b.txt` is on Windows.
+    // Git refuses it on every OS, as it does `a:b.txt` on Windows.
     let list = tmp.path().join("list");
     fs::write(&list, format!("100644 blob {blob}\t.git\n")).unwrap();
     let made = std::process::Command::new(git())
@@ -492,7 +488,6 @@ fn the_line_that_says_why() {
     }
 }
 
-/// A git that never ends, and starts another process.
 fn stuck_git(dir: &Path) -> PathBuf {
     let script = CliScript {
         grandchild: true,
@@ -502,7 +497,6 @@ fn stuck_git(dir: &Path) -> PathBuf {
     write_recording_cli(dir, "git", &script).unwrap()
 }
 
-/// What the fake git at `git` was run with, once its other process runs too.
 async fn started(git: &Path) -> Recording {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -543,7 +537,6 @@ async fn dropping_a_download_ends_git() {
     assert_gone(&run_of_it).await;
     assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
 
-    // Its own limit.
     fs::remove_file(format!("{}.rec", git.display())).unwrap();
     let cmd = plain(&git, tmp.path());
     let (run_of_it, done) = tokio::join!(started(&git), run(cmd, Duration::from_secs(10)));

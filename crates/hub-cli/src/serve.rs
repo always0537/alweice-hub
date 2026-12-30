@@ -1,6 +1,3 @@
-//! `alweice-hub serve`: the core in the foreground. `start` and login start run it too, in the
-//! background, with `--data-dir`.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
@@ -17,24 +14,18 @@ use crate::autostart::Ctx;
 use crate::update_result::{self, NotStarted};
 use crate::{manage, paths, update_check};
 
-/// The core's own update, through the installed executable's `update --background` and the
-/// result file it leaves. All the deciding is in `update_check` and `update_result`; this only
-/// turns their answers into the core's types.
 struct InstalledUpdater {
     platform: Arc<dyn Platform>,
     data_dir: PathBuf,
-    /// Held while checksums are downloaded: machines of one version ask for the same files.
     asking: Mutex<()>,
 }
 
 impl InstalledUpdater {
-    /// A config.json that cannot be read counts as the check being off.
     fn check_is_on(&self) -> bool {
         hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check)
     }
 }
 
-/// The signed checksums of the releases remote machines run (PRD-59), a folder per version.
 const RELEASE_SUMS_DIR: &str = "release-sums";
 
 impl Updater for InstalledUpdater {
@@ -43,7 +34,6 @@ impl Updater for InstalledUpdater {
     }
 
     fn check(&self) {
-        // A test build without `.test-latest-url` has nowhere to ask, as in `run`.
         if self.check_is_on() && hub_client::release::latest_url().is_some() {
             update_check::check(&self.data_dir, |msg| {
                 hub_core::log::Log::new(&self.data_dir).error(msg)
@@ -56,9 +46,7 @@ impl Updater for InstalledUpdater {
     }
 
     fn start(&self) -> Result<(), StartFailure> {
-        // Always the installed one with fixed arguments. HUB_DATA_DIR is set because a core
-        // started by systemd only has `--data-dir`, and `update` would otherwise update the
-        // default data folder.
+        // A core started by systemd only has `--data-dir`; `update` would take the default folder.
         let output = Command::new(paths::installed_exe(&self.data_dir))
             .arg("update")
             .arg("--background")
@@ -116,8 +104,6 @@ impl Updater for InstalledUpdater {
     }
 }
 
-/// What asking for a release's signed checksums tells: a release that is not there or not signed
-/// by us holds a machine back, one that could not be asked only warns.
 fn release_of(sums: Result<Sha256Sums, ReleaseError>) -> Release {
     match sums {
         Ok(sums) => Release::Hashes(release::executable_hashes(&sums)),
@@ -130,7 +116,6 @@ fn release_of(sums: Result<Sha256Sums, ReleaseError>) -> Release {
     }
 }
 
-/// The `HUB_TEST_*` switches the core reads (test builds only).
 #[cfg(feature = "test-hooks")]
 fn hooks() -> TestHooks {
     let mut hooks = TestHooks::default();
@@ -187,8 +172,6 @@ fn hooks() -> TestHooks {
     TestHooks::default()
 }
 
-/// `HUB_TEST_REPORT_CONSOLE=<file>`: writes `console=<true|false>` there, so a test can see
-/// whether Windows gave the core a console window.
 #[cfg(feature = "test-hooks")]
 fn report_console() {
     if let Some(file) = std::env::var_os("HUB_TEST_REPORT_CONSOLE").filter(|v| !v.is_empty()) {
@@ -202,18 +185,12 @@ fn report_console() {
 #[cfg(not(feature = "test-hooks"))]
 fn report_console() {}
 
-/// Says why the start failed, on stderr and in `logs/core.log`, and picks the exit code (3:
-/// starting again would fail the same way).
 fn start_failed(data_dir: &Path, err: &StartError) -> ExitCode {
     eprintln!("{err}");
     startup::log_start_failure(data_dir, err);
     ExitCode::from(err.exit_code())
 }
 
-/// `<exe>.test-bump-db` (test builds): upgrades `hub.db` as a new version would, records one
-/// version more and fails with 1, so the version before it cannot open the database any more.
-/// A database that is already newer (systemd starting it again) ends with 3, which systemd does
-/// not restart.
 #[cfg(feature = "test-hooks")]
 fn bump_db(platform: &dyn hub_platform::Platform, data_dir: &Path) -> ExitCode {
     use hub_core::store::{self, StoreError};
@@ -255,7 +232,6 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
     if crate::version::bump_db() {
         return bump_db(&*platform, &data_dir);
     }
-    // Only the agent routes need it; with HUB_DATA_DIR set the core runs without one.
     let home = paths::home_dir(&*platform).ok();
     let web_dir = web_dir.unwrap_or_else(paths::default_web_dir);
     let runtime = match tokio::runtime::Runtime::new() {
@@ -280,7 +256,6 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
                 asking: Mutex::default(),
             }),
         };
-        // Listen for Ctrl+C before core.json exists and the address is printed.
         let shutdown = platform.wait_for_shutdown();
         let running = match startup::start(opts, &*platform, Arc::new(SystemClock)).await {
             Ok(r) => r,
@@ -293,7 +268,6 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
                 running.web_dir().display()
             );
         }
-        // A test build without `.test-latest-url` has nowhere to ask, so it does not check.
         if running.update_check() && hub_client::release::latest_url().is_some() {
             let log_dir = data_dir.clone();
             update_check::spawn(

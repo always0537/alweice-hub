@@ -1,14 +1,12 @@
 use super::*;
 use crate::store;
 
-/// An agent called as its kind.
 fn agent(conn: &Connection, kind: &str) {
     let sql = "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
                VALUES (?1, ?1, ?1, ?1, ?1, ?1)";
     conn.execute(sql, [kind]).unwrap();
 }
 
-/// Everything set, as `kind project plugin on`.
 fn all(conn: &Connection) -> Vec<String> {
     let mut rows = conn
         .prepare(
@@ -48,7 +46,6 @@ fn rows() {
         ])
     );
 
-    // The same plugin in another case.
     set(&conn, "a", "p", "Jira", Some(false)).unwrap();
     assert_eq!(
         all(&conn),
@@ -57,7 +54,6 @@ fn rows() {
     set(&conn, "a", "p", "JENKINS", None).unwrap();
     set(&conn, "a", "p", "none", None).unwrap();
     assert_eq!(all(&conn), ["a p Jira 0", "a q jira 0", "b p jira 0"]);
-    // No agent of that kind.
     set(&conn, "none", "p", "jira", Some(true)).unwrap();
     assert_eq!(all(&conn).len(), 3);
 

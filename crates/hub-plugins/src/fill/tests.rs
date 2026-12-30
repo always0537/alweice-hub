@@ -25,7 +25,6 @@ fn put_in_store(inner: &Inner, plugin: &str) {
     std::fs::write(dir.join(MARKER_FILE), marker.to_string()).unwrap();
 }
 
-/// `asked` counts how often a driver was needed, which is to ask an agent.
 async fn start(dir: &Path, asked: &Arc<AtomicUsize>) -> Plugins {
     let (home, bin) = (dir.join("home"), dir.join("bin"));
     std::fs::create_dir_all(home.join(".claude")).unwrap();
@@ -77,7 +76,6 @@ async fn nobody_is_asked_without_a_plugin_or_an_agent() {
     assert!(unlike(inner, Look::All).await.unwrap().is_empty());
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 
-    // With both it is.
     run(add).await.unwrap();
     assert!(unlike(inner, Look::All).await.unwrap().is_empty());
     assert!(asked.load(Ordering::SeqCst) > 0);

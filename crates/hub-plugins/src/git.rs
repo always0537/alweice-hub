@@ -1,7 +1,5 @@
-//! Downloading a repository someone else wrote, or asking it for its newest commit, with the user's
-//! own git: over https or ssh only, without running a hook, without asking for a password and
-//! without its submodules. Nothing here logs: the caller must not either, as a message can hold the
-//! address.
+//! The repository is someone else's: git must run nothing of it. Nothing here logs, and the
+//! caller must not either: a message can hold the address.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,14 +13,10 @@ use tokio::process::Command;
 
 use super::market::Rev;
 
-/// How long one run of git may take. Only for a caller without a limit of its own: a job ends
-/// before this.
 const LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// Bytes kept of what one run of git prints to stdout and to stderr each.
 const KEEP: usize = 64 * 1024;
 
-/// Tests download from repositories on this machine.
 const ALLOW_FILE: bool = cfg!(any(test, feature = "test-hooks"));
 
 /// What git says after the reason when ssh could not read a repository.
@@ -32,12 +26,6 @@ const NOT_READ: &str = "fatal: Could not read from remote repository.";
 /// What git says of `HEAD` in a repository without commits, which it does download.
 const NO_HEAD: &str = "ambiguous argument 'HEAD'";
 
-/// Downloads the repository at `url`, an [`super::address::Address::url`], into the new folder
-/// `dir`: one commit, `rev` or the newest of the default branch. Returns the commit's id, or why
-/// it failed, masked; `dir` can then be there half done.
-///
-/// `work` is a folder that is there; git runs in it, and an empty folder for its hooks is made
-/// in it and removed again. Poll this on a Tokio worker (see [`run_once`]); dropping it ends git.
 pub async fn download(
     git: &Path,
     url: &str,
@@ -68,9 +56,6 @@ pub async fn download(
     Ok(String::from_utf8_lossy(&head.stdout).trim().to_string())
 }
 
-/// The commit [`download`] would get now from the repository at `url`, without downloading it;
-/// `None` when the repository has nothing by the name `rev`, or no commits, or says something that
-/// makes no sense. A commit id is its own answer. The rest is as for [`download`].
 pub async fn newest(
     git: &Path,
     url: &str,
@@ -108,8 +93,7 @@ fn question(
     limited(git, hooks, ssh_is_set, work, &args)
 }
 
-/// The commit of the first of `names` that `ls-remote` listed. By the whole name: git also lists
-/// what only ends in one of them.
+/// By the whole name: git also lists what only ends in one of them.
 fn commit_of(listed: &str, names: &[String]) -> Option<String> {
     let lines = listed.lines().filter_map(|line| line.split_once('\t'));
     let lines: Vec<(&str, &str)> = lines.collect();
@@ -120,28 +104,24 @@ fn commit_of(listed: &str, names: &[String]) -> Option<String> {
     is_id.then(|| commit.to_string())
 }
 
-/// Whether the user has set how git runs ssh.
 async fn ssh_is_set(git: &Path, work: &Path) -> Result<bool, String> {
     Ok(has_ssh_variable(|name| std::env::var_os(name).is_some())
         || has_ssh_command(git, work).await?)
 }
 
-/// Whether a variable of the user's says how git runs ssh. `GIT_SSH` too: git would take the
-/// Hub's `GIT_SSH_COMMAND` over it.
+/// With `GIT_SSH` set too: git would take the Hub's `GIT_SSH_COMMAND` over it.
 fn has_ssh_variable(is_set: impl Fn(&str) -> bool) -> bool {
     ["GIT_SSH_COMMAND", "GIT_SSH"].into_iter().any(is_set)
 }
 
-/// Whether the user's git settings say how ssh is run.
 async fn has_ssh_command(git: &Path, cwd: &Path) -> Result<bool, String> {
     let mut cmd = plain(git, cwd);
     cmd.args(["config", "--get", "core.sshCommand"]);
     let found = run_once(cmd, LIMIT, KEEP).await.map_err(not_started)?;
-    // 1 when there is none.
+    // git exits with 1 when there is none.
     Ok(found.code == Some(0))
 }
 
-/// An empty folder for `core.hooksPath`, deleted when dropped.
 struct NoHooks(PathBuf);
 
 impl NoHooks {
@@ -165,12 +145,10 @@ struct Download<'a> {
     dir: &'a Path,
     work: &'a Path,
     hooks: &'a Path,
-    /// The user has set how git runs ssh, which is then left alone.
     ssh_is_set: bool,
 }
 
 impl Download<'_> {
-    /// What downloads the commit, in order.
     fn commands(&self) -> Vec<Command> {
         let into = |mut cmd: Command| {
             cmd.arg(self.dir);
@@ -199,8 +177,6 @@ impl Download<'_> {
     }
 }
 
-/// `git` with `args` in `cwd`, kept from everything that someone else's repository must not get it
-/// to do. `hooks` is an empty folder; with `ssh_is_set` how git runs ssh is left alone.
 fn limited(git: &Path, hooks: &Path, ssh_is_set: bool, cwd: &Path, args: &[&str]) -> Command {
     let mut cmd = plain(git, cwd);
     let mut hooks_path = std::ffi::OsString::from("core.hooksPath=");
@@ -232,7 +208,6 @@ fn limited(git: &Path, hooks: &Path, ssh_is_set: bool, cwd: &Path, args: &[&str]
     cmd
 }
 
-/// `git` in `cwd`, in a [`plain_env`].
 fn plain(git: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(git);
     cmd.current_dir(cwd);
@@ -240,7 +215,6 @@ fn plain(git: &Path, cwd: &Path) -> Command {
     cmd
 }
 
-/// Runs git to its end; an exit code other than 0 is an error too.
 async fn run(cmd: Command, limit: Duration) -> Result<Finished, String> {
     let done = run_once(cmd, limit, KEEP).await.map_err(not_started)?;
     if done.timed_out {
@@ -262,9 +236,8 @@ fn not_started(e: std::io::Error) -> String {
     mask(&format!("Couldn't run git: {e}"))
 }
 
-/// The line of git's errors that says what went wrong. When ssh could not read the repository
-/// that is the last one before the advice, which is the same for every reason; otherwise the
-/// first that git calls an error, as advice can follow it, or else the last one.
+/// After an ssh error git ends with advice that is the same for every reason; advice can follow
+/// its other errors too.
 fn why(stderr: &str) -> Option<&str> {
     let lines: Vec<&str> = stderr
         .lines()

@@ -1,7 +1,6 @@
 use super::*;
 pub(crate) use hub_folders::testing::link;
 
-/// Writes `text` at `rel` under `root`, making the folders above it.
 pub(crate) fn write(root: &Path, rel: &str, text: impl AsRef<[u8]>) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

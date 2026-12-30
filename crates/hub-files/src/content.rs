@@ -1,6 +1,3 @@
-//! A file's bytes: `GET /api/files/content` in pieces for the text view, with what kind of file
-//! it is and its encoding; `GET /api/files/raw` whole, for images and the like.
-
 use std::io::SeekFrom;
 use std::path::PathBuf;
 
@@ -22,11 +19,8 @@ use crate::FilesState;
 pub(crate) const CONTENT_PATH: &str = "/api/files/content";
 pub(crate) const RAW_PATH: &str = "/api/files/raw";
 
-/// The most one piece holds, and how much a request that does not say gets.
 const MAX_LENGTH: u64 = 1024 * 1024;
-/// How much of the start is looked at for a NUL byte, which makes the file binary.
 const BINARY_SAMPLE: usize = 8 * 1024;
-/// How much of the start the encoding is guessed from.
 pub(crate) const ENCODING_SAMPLE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +29,7 @@ pub(crate) enum Kind {
     Binary,
 }
 
-/// What the start of a file says about it: binary, or text and its encoding (a WHATWG name in
-/// lower case, as `TextDecoder` takes it). `whole`: `sample` is the whole file, so a character
-/// cut off at its end is an error rather than the sample's edge.
+/// The encoding is a WHATWG name in lower case, as `TextDecoder` takes it.
 pub(crate) fn sniff(sample: &[u8], whole: bool) -> (Kind, Option<String>) {
     let bom = Encoding::for_bom(sample).map(|(encoding, _)| encoding);
     let utf16 = bom.is_some_and(|e| e == UTF_16LE || e == UTF_16BE);
@@ -55,7 +47,6 @@ pub(crate) fn sniff(sample: &[u8], whole: bool) -> (Kind, Option<String>) {
 fn guess_encoding(sample: &[u8], whole: bool) -> String {
     let utf8 = match std::str::from_utf8(sample) {
         Ok(_) => true,
-        // `None`: the sample ends inside a character, which the rest of the file may finish.
         Err(e) => e.error_len().is_none() && !whole,
     };
     if utf8 {
@@ -81,8 +72,6 @@ pub(crate) struct RawQuery {
     path: Option<String>,
 }
 
-/// The file `raw` names, opened, with its metadata and normalized path; or the response to
-/// send instead.
 async fn open(
     state: &FilesState,
     raw: Option<&str>,
@@ -100,7 +89,6 @@ async fn open(
     Ok((file, meta, path))
 }
 
-/// Reads from `file` until `buf` is full or the file ends; how much was read.
 async fn read_up_to(file: &mut tokio::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -116,9 +104,6 @@ fn header_value(value: impl ToString) -> HeaderValue {
     HeaderValue::from_str(&value.to_string()).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
-/// `GET /api/files/content?path=<abs>&offset=<bytes>&length=<bytes>`: up to `length` bytes
-/// (at most 1 MiB) from `offset`, as they are on disk; the file's size and mtime in
-/// `X-File-Size` and `X-File-Mtime`, and from offset 0 its kind and encoding.
 pub(crate) async fn content(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -181,9 +166,7 @@ pub(crate) async fn content(
     }
 }
 
-/// `GET /api/files/raw?path=<abs>`: the whole file, streamed, typed by its extension. Opened
-/// straight from its address, a page or an svg must not run as the Hub's own: the policy makes
-/// it a sandbox with an origin of its own, and lets it show only images from this host.
+/// Opened straight from its address, a page or an svg must not run as the Hub's own.
 pub(crate) async fn raw(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -216,9 +199,8 @@ pub(crate) async fn raw(
     resp
 }
 
-/// The policy of a raw file served under `host` (the request's `Host`, which the guard already
-/// checked). A sandboxed page has an opaque origin, so the image sources name both schemes
-/// instead of relying on `'self'`. `machines::forward` puts it on a remote machine's file too.
+/// A sandboxed page has an opaque origin: `'self'` does not match this host, so the image
+/// sources name both schemes.
 pub(crate) fn policy(host: &str) -> HeaderValue {
     HeaderValue::from_str(&csp(host))
         .unwrap_or_else(|_| HeaderValue::from_static("sandbox; default-src 'none'"))

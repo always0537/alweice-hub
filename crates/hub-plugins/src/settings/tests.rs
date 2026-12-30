@@ -34,9 +34,7 @@ fn what_is_set() {
     set(&conn, "a", "jira", true).unwrap();
     set(&conn, "b", "jira", false).unwrap();
     set(&conn, "b", "wiki", true).unwrap();
-    // The same plugin in another case.
     set(&conn, "a", "JIRA", false).unwrap();
-    // An agent that is gone.
     set(&conn, "none", "jira", true).unwrap();
     assert_eq!(rows(&conn), ["a jira false", "b jira false", "b wiki true"]);
     assert_eq!(find(&conn, "a", "Jira").unwrap(), Some(false));
@@ -44,7 +42,6 @@ fn what_is_set() {
     assert_eq!(is_on(&known, "b", "WIKI"), Some(true));
     assert_eq!(is_on(&known, "a", "wiki"), None);
 
-    // What is set stays, and so does what is still to be done.
     assert!(!add(&conn, &setting("a", "Jira", true)).unwrap());
     let left = Pending {
         agent: "a".into(),

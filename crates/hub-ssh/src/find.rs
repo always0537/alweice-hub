@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 mod tests;
 
-/// `name` (`ssh`, `ssh-keygen`) in `openssh_dir` when it is there, otherwise on `path_env`.
-/// Windows passes its system OpenSSH folder: a Git Bash PATH puts Git's own MSYS ssh first,
-/// whose messages and behavior differ from the one the core sees when started from Explorer.
+/// A Git Bash PATH puts Git's own MSYS ssh first, whose messages and behavior differ from the
+/// system's.
 pub(crate) fn find_program(
     name: &str,
     openssh_dir: Option<&Path>,

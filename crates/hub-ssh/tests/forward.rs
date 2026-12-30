@@ -1,7 +1,3 @@
-//! `forward` and `Tunnel` against the sshd container: the local port reaches the container's
-//! sshd (port 22), with `cat >/dev/null` as the remote command that waits for its stdin. Needs
-//! `HUB_TEST_SSHD_IMAGE`.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -18,7 +14,6 @@ fn waiting_cat() -> RemoteCmd {
     RemoteCmd::sh("cat >/dev/null")
 }
 
-/// Whether the forwarded port answers with sshd's banner.
 fn banner(port: u16) -> bool {
     let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
         return false;
@@ -34,8 +29,6 @@ fn listens(port: u16) -> bool {
     TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).is_ok()
 }
 
-/// Whether keyuser's `cat` runs in the container (looked for with `docker exec`, not over the
-/// network).
 fn remote_cat(env: &Env) -> bool {
     env.sshd
         .exec(Account::Key, "pgrep -u keyuser -x cat")
@@ -55,7 +48,6 @@ async fn the_local_port_reaches_the_remote_port_and_stays_open() {
     let pinned = env.pinned(Account::Key).await;
     let tunnel = env.ssh.forward(&pinned, 22, &waiting_cat()).await.unwrap();
     assert!(banner(tunnel.local_port));
-    // Idle for a while: nothing (a thread that started ssh going away, keepalives) ends it.
     tokio::time::sleep(Duration::from_secs(25)).await;
     assert!(banner(tunnel.local_port));
     tunnel.close().await;
@@ -146,7 +138,6 @@ async fn a_lost_network_ends_the_remote_command_too() {
     let mut tunnel = env.ssh.forward(&pinned, 22, &waiting_cat()).await.unwrap();
     assert!(eventually(Duration::from_secs(10), || remote_cat(&env)));
     env.sshd.disconnect_network();
-    // The container's sshd drops the client after its own keepalives (4 s, twice).
     assert!(eventually(Duration::from_secs(20), || !remote_cat(&env)));
     let _ = tokio::time::timeout(Duration::from_secs(20), tunnel.closed()).await;
     env.sshd.reconnect_network();
@@ -185,8 +176,6 @@ async fn an_unknown_host_key_is_not_retried() {
     );
 }
 
-/// A `LocalForward` of the user's config for the host whose port is taken (for example by the
-/// user's own ssh session to it) makes ssh warn about that port; the hub's own port works.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_local_forward_of_the_config_is_not_ours() {
     let Some(env) = Env::start(no_askpass()) else {

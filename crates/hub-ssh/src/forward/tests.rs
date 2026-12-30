@@ -33,14 +33,12 @@ fn the_forward_warning_is_kept() {
 
 #[test]
 fn a_free_port_is_free() {
-    // Alone: no other test of this binary starts a process meanwhile (see `CHILDREN`).
     let _alone = crate::tests::CHILDREN.blocking_write();
     let port = free_port().unwrap();
     assert_ne!(port, 0);
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
 }
 
-/// A program that reads its stdin to the end, then exits.
 fn reads_stdin() -> tokio::process::Command {
     if cfg!(windows) {
         let mut cmd = tokio::process::Command::new("powershell");
@@ -58,15 +56,11 @@ fn reads_stdin() -> tokio::process::Command {
     }
 }
 
-/// The forward's stdin is a pipe held open (with the null device, the remote command would
-/// end at once), and closing it lets the command end.
 #[tokio::test]
 async fn the_command_waits_for_its_stdin_to_close() {
     let _children = crate::tests::CHILDREN.read().await;
     let mut started = Started::spawn(reads_stdin()).unwrap();
     assert!(started.stdin.is_some());
-    // Checks that something does not happen: no event says "still waiting", so a while of
-    // real time it is (a child process does not follow a paused Tokio clock).
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         started.child.try_wait().unwrap().is_none(),
@@ -80,8 +74,6 @@ async fn the_command_waits_for_its_stdin_to_close() {
     assert!(status.success());
 }
 
-/// A `LocalForward` of the user's config that Windows refused, then a lost connection: the
-/// tunnel's error is the lost connection, not a refused login.
 #[test]
 fn a_refused_config_forward_does_not_read_as_a_refused_login() {
     let stderr = Stderr::default();

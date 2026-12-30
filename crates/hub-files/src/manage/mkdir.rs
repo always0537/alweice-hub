@@ -1,5 +1,3 @@
-//! `POST /api/files/mkdir` (I2): a new, empty folder.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,8 +20,6 @@ use crate::list::ListError;
 
 pub(crate) const MKDIR_PATH: &str = "/api/files/mkdir";
 
-/// `POST /api/files/mkdir` with `{"path": <folder>, "name": <new folder's name>}`: `200
-/// {"path"}`. Sent twice, the second is `409 NAME_TAKEN`.
 pub(crate) async fn mkdir(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -61,8 +57,7 @@ fn create(protected: &Protected, dir: &Path, name: &str) -> Result<PathBuf, ApiE
     if let Some(lock) = protected.inside_lock_kind(dir) {
         return Err(path_locked(lock));
     }
-    // Asked first on every system: what `create_dir` says of a missing or non-folder parent
-    // differs between them.
+    // What `create_dir` says of a missing or non-folder parent differs between systems.
     match fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(ListError::NotADir.into_api()),
@@ -73,7 +68,6 @@ fn create(protected: &Protected, dir: &Path, name: &str) -> Result<PathBuf, ApiE
     match fs::create_dir(&made) {
         Ok(()) => Ok(made),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(names::name_taken(name)),
-        // The folder went away after it was looked at.
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(ListError::NotFound.into_api()),
         Err(e) => Err(ItemError::from_io(&e).into_api()),
     }

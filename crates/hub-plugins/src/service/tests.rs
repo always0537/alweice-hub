@@ -40,7 +40,6 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
     assert!(plugins.progress().jobs.is_empty());
     drop(removing);
     assert!(plugins.enqueue(update()).is_ok());
-    // Another agent is another job.
     let first = plugins.enqueue(to_move(&["a"])).unwrap();
     assert_ne!(plugins.enqueue(to_move(&["a", "b"])).unwrap(), first);
     assert_eq!(plugins.enqueue(to_move(&["a"])).unwrap(), first);
@@ -53,7 +52,6 @@ async fn no_update_or_move_while_its_marketplace_is_removed() {
         error: error.map(str::to_string),
     };
     assert!(to_move(&["a"]).settles(&row(Some("no"))));
-    // Filling leaves what failed for its user to try again.
     assert!(Task::Fill(Vec::new()).settles(&row(None)));
     assert!(!Task::Fill(Vec::new()).settles(&row(Some("no"))));
     plugins.shutdown().await;
@@ -78,7 +76,6 @@ async fn turned_off_while_it_waits() {
     assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
     assert!(alone.plugins.progress().jobs.is_empty());
 
-    // The user's own is done all the same.
     alone.plugins.enqueue(update("jira", false)).unwrap();
     alone.settled().await;
     assert_eq!(alone.in_store("jira"), "2");
@@ -136,7 +133,6 @@ async fn the_hubs_own_job_keeps_why_a_move_failed() {
         assert!(failed().is_empty());
     }
 
-    // What else failed goes.
     fail_to_move().await;
     let off = Task::Switch {
         marketplace: MARKET.into(),
@@ -150,7 +146,6 @@ async fn the_hubs_own_job_keeps_why_a_move_failed() {
     run(update("jira", true)).await;
     assert_eq!(failed(), ["move"]);
 
-    // One of the Hub's own that waits is the user's from when they ask for the same.
     let busy = alone.busy("jira").await;
     let id = plugins.enqueue(update("jira", true)).unwrap();
     assert_eq!(failed(), ["move"]);

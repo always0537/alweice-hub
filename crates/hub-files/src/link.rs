@@ -1,7 +1,5 @@
-//! `POST /api/files/link` and `POST /api/files/link/resolve` (PRD-37 I12): a file tab's address
-//! holds its machine and path encrypted, so the path does not show in the address bar, the
-//! browser's history or a link that is passed on. Only this core reads them: the key is in its
-//! data folder, and the routes are never forwarded.
+//! The path is encrypted so it does not show in the address bar, the browser's history or a
+//! link that is passed on.
 
 use std::path::Path;
 
@@ -25,12 +23,9 @@ use crate::FilesState;
 pub(crate) const LINK_PATH: &str = "/api/files/link";
 pub(crate) const RESOLVE_PATH: &str = "/api/files/link/resolve";
 
-/// In the data folder. Removing it makes every link made before it gone.
 const KEY_FILE: &str = "url-key";
 const KEY_LEN: usize = 32;
 
-/// The key, read or made the first time a link is made or read; the lock keeps two first
-/// requests at once from making two.
 #[derive(Default)]
 pub(crate) struct LinkKey(tokio::sync::Mutex<Option<[u8; KEY_LEN]>>);
 
@@ -66,8 +61,6 @@ fn sealing_key(key: &[u8; KEY_LEN]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("a 32-byte key"))
 }
 
-/// `base64url(nonce ‖ ciphertext ‖ tag)` of `{"m": machine, "p": path}`, with a new random
-/// nonce each time.
 pub(crate) fn seal(key: &[u8; KEY_LEN], machine: &str, path: &str) -> String {
     let nonce = rand::random::<[u8; NONCE_LEN]>();
     let mut sealed = json!({ "m": machine, "p": path }).to_string().into_bytes();
@@ -83,8 +76,6 @@ pub(crate) fn seal(key: &[u8; KEY_LEN], machine: &str, path: &str) -> String {
     URL_SAFE_NO_PAD.encode(code)
 }
 
-/// The machine and path `code` holds; `None` when it is not one of this key's codes (another
-/// key's, changed, cut short, or not base64url).
 pub(crate) fn open(key: &[u8; KEY_LEN], code: &str) -> Option<(String, String)> {
     let bytes = URL_SAFE_NO_PAD.decode(code).ok()?;
     if bytes.len() < NONCE_LEN {
@@ -120,8 +111,6 @@ async fn key_of(state: &FilesState) -> Result<[u8; KEY_LEN], ApiError> {
         .map_err(|e| state.internal("read the file link key", e))
 }
 
-/// `POST /api/files/link` with `{"machine", "path"}`: `{"code"}`. Neither is checked: a link
-/// may name a machine or file that is gone by the time it is opened.
 pub(crate) async fn create(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -145,7 +134,6 @@ pub(crate) async fn create(
     }
 }
 
-/// `POST /api/files/link/resolve` with `{"code"}`: `{"machine", "path"}`, or 404 `LINK_GONE`.
 pub(crate) async fn resolve(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,

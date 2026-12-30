@@ -1,15 +1,3 @@
-//! Looking for newer versions in the background. No agent is asked, and no plugin changes.
-//!
-//! - When a page asks for it (PRD-55), every marketplace nobody has downloaded for a day is
-//!   downloaded again, and then the installed plugins of it that are kept in other repositories.
-//! - Every hour (PRD-67), whether or not a page is open, those that are set to update themselves are
-//!   checked. Their repositories are asked for the newest commit first, and only what has another
-//!   one is downloaded.
-//!
-//! The checks are no jobs ([`super::service`]): one that hangs must not keep an install waiting.
-//! They run one at a time, in rounds, and hold the shelf only while a folder is replaced. What
-//! went wrong is in memory only.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,50 +13,31 @@ use super::marketplaces::{self, Row};
 use super::package::{self, Installed};
 use super::service::{Failure, Held, Inner, Plugins, Refused, in_time};
 
-/// Seconds a download of a marketplace is new enough for.
 const FRESH: i64 = 24 * 60 * 60;
 
-/// Seconds before something that failed is tried again.
 const AGAIN: i64 = 60 * 60;
 
-/// Seconds between two checks of a marketplace that updates itself.
 const EVERY: i64 = 60 * 60;
 
 #[derive(Default)]
 pub(super) struct State {
-    /// What is checked now, and then what waits for it.
     round: Vec<Item>,
-    /// Whether a task works on the round.
     running: bool,
-    /// By the id of the marketplace.
     failed: BTreeMap<String, Failed>,
-    /// By the id of the marketplace and the plugin's name in lower case: the plugins kept
-    /// elsewhere that could not be checked.
     failed_plugins: HashMap<(String, String), Failed>,
-    /// The marketplaces a refresh has downloaded that have such plugins to check once its job
-    /// has ended.
     refreshed: HashSet<String>,
-    /// By the id of the marketplace and the plugin's name: what was found in plugins kept
-    /// elsewhere before the marketplace was downloaded again.
     before: HashMap<String, HashMap<String, Checked>>,
-    /// What the round found so far, for [`auto::look`].
     found: Found,
 }
 
 #[derive(Clone)]
 struct Item {
     id: String,
-    /// Its id.
     marketplace: String,
-    /// Whether it is downloaded itself, and not only its plugins kept elsewhere.
     whole: bool,
-    /// Whether the plugins that failed not long ago are tried too.
     all: bool,
-    /// Whether it is the check of every hour: what is known already is not downloaded again, and
-    /// every plugin kept elsewhere is looked at.
     is_hourly: bool,
     is_started: bool,
-    /// A refresh has downloaded the marketplace since this was started, and goes on from there.
     is_late: bool,
 }
 
@@ -94,9 +63,7 @@ impl Item {
 }
 
 struct Failed {
-    /// Masked.
     message: String,
-    /// Unix seconds.
     at: i64,
 }
 
@@ -107,7 +74,6 @@ impl Failed {
 }
 
 impl State {
-    /// Each marketplace that is being checked or could not be.
     pub fn view(&self) -> Vec<Value> {
         let mut ids: Vec<&String> = Vec::new();
         let checking = self.round.iter().map(|item| &item.marketplace);
@@ -135,14 +101,11 @@ impl State {
         items.any(|item| item.marketplace == marketplace)
     }
 
-    /// Why the plugin, which is kept elsewhere, could not be checked.
     pub fn error_of(&self, marketplace: &str, plugin: &str) -> Option<String> {
         let failed = self.failed_plugins.get(&key(marketplace, plugin));
         failed.map(|failed| failed.message.clone())
     }
 
-    /// Forgets that `plugin` could not be checked, and when that was; with `None` the marketplace
-    /// and every plugin of it.
     pub fn forget_errors(&mut self, marketplace: &str, plugin: Option<&str>) {
         match plugin {
             Some(plugin) => {
@@ -155,7 +118,6 @@ impl State {
         }
     }
 
-    /// The marketplace was removed.
     pub fn removed(&mut self, marketplace: &str) {
         self.forget_errors(marketplace, None);
         self.round.retain(|item| item.marketplace != marketplace);
@@ -163,8 +125,6 @@ impl State {
         self.found.forget(marketplace);
     }
 
-    /// Whether what `item` finds still counts: not when its marketplace was removed, or
-    /// refreshed.
     fn is_wanted(&self, item: &Item) -> bool {
         let mut items = self.round.iter();
         items.any(|there| there.id == item.id && !there.is_late)
@@ -175,8 +135,6 @@ fn key(marketplace: &str, plugin: &str) -> (String, String) {
     (marketplace.to_string(), plugin.to_lowercase())
 }
 
-/// The marketplace was downloaded again, by a refresh or a check; `before` is what was known of
-/// its plugins until then. Blocks, with the shelf held.
 pub(super) fn downloaded(
     inner: &Inner,
     marketplace: &str,
@@ -198,7 +156,6 @@ pub(super) fn downloaded(
     let known = state.before.entry(marketplace.to_string()).or_default();
     known.extend(before);
     if by_refresh {
-        // Now, and not once the job has ended: the round can have come to its plugins by then.
         state.found.forget_failures(marketplace);
         let items = state.round.iter_mut();
         for item in items.filter(|item| item.marketplace == marketplace) {
@@ -215,12 +172,9 @@ pub(super) fn downloaded(
     Ok(())
 }
 
-/// After a refresh that worked: has the plugins kept elsewhere checked, if there are any. Whether a
-/// round started.
 pub(super) fn start_rest(inner: &Arc<Inner>, held: &mut Held, marketplace: &str) -> bool {
     held.checks.found.succeeded.insert(marketplace.to_string());
     if !held.checks.refreshed.remove(marketplace) {
-        // The end of a round that runs tells it too.
         if !held.checks.running {
             tell(inner, held);
         }
@@ -235,13 +189,10 @@ pub(super) fn start_rest(inner: &Arc<Inner>, held: &mut Held, marketplace: &str)
 }
 
 impl Plugins {
-    /// Starts to check what nobody has checked for a while, unless that goes on already, and to
-    /// look for agents that lack a plugin ([`super::fill`]). Does not wait for either.
     pub(crate) async fn check(&self) -> Result<(), Refused> {
         let shelf = self.0.read_shelf().await;
         let inner = self.0.clone();
         let started = tokio::task::spawn_blocking(move || {
-            // Until they are in the round: one removed before that would stay there.
             let _shelf = shelf;
             let due = due(&inner).map_err(Refused::Internal)?;
             start(&inner, due)
@@ -254,7 +205,6 @@ impl Plugins {
     }
 }
 
-/// Starts to check the marketplaces that update themselves, when it is time.
 pub(super) async fn look_for_due(inner: &Arc<Inner>) {
     if !inner.settings.auto {
         return;
@@ -270,10 +220,6 @@ pub(super) async fn look_for_due(inner: &Arc<Inner>) {
     }
 }
 
-/// Puts every marketplace that updates itself in a round once one of them [`is_due`]: checked
-/// together, they stay together, and what they bring can be told at once. Not while a round runs:
-/// one that was checked early in a long one would be checked again before it ends. Blocks, with the
-/// shelf held.
 pub(super) fn start_due(inner: &Arc<Inner>) -> Result<(), String> {
     if !inner.settings.auto || inner.lock().checks.running {
         return Ok(());
@@ -283,7 +229,6 @@ pub(super) fn start_due(inner: &Arc<Inner>) -> Result<(), String> {
     let now = inner.settings.clock.now();
     let starts = {
         let mut held = inner.lock();
-        // Nobody would end the round.
         if held.stopping {
             return Ok(());
         }
@@ -305,8 +250,7 @@ pub(super) fn start_due(inner: &Arc<Inner>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the hour since the last check is over; `failed_at` is set when that failed. Also when it
-/// was in the future: the clock was changed.
+/// The last time can be in the future: the clock was changed.
 pub(super) fn is_due(refreshed_at: i64, failed_at: Option<i64>, now: i64) -> bool {
     let last = failed_at.unwrap_or(refreshed_at);
     last > now || now - last >= EVERY
@@ -314,13 +258,11 @@ pub(super) fn is_due(refreshed_at: i64, failed_at: Option<i64>, now: i64) -> boo
 
 type Checks = HashMap<String, HashMap<String, Checked>>;
 
-/// Blocks.
 fn rows_and_checks(inner: &Inner) -> Result<(Vec<Row>, Checks), String> {
     let db = &inner.settings.db;
     db.call_blocking(|c| Ok((marketplaces::rows(c)?, marketplaces::checks(c)?)))
 }
 
-/// What to check now. Blocks, with the shelf held.
 fn due(inner: &Inner) -> Result<Vec<Item>, String> {
     let (rows, mut checks) = rows_and_checks(inner)?;
     let installed = package::installed(&inner.store());
@@ -344,13 +286,10 @@ fn due(inner: &Inner) -> Result<Vec<Item>, String> {
     Ok(due)
 }
 
-/// An installed plugin that is kept outside its marketplace.
 #[derive(Clone)]
 struct Far {
     entry: Entry,
-    /// The name it is installed under.
     name: String,
-    /// The commit it was packed from.
     commit: String,
 }
 
@@ -360,13 +299,10 @@ impl Far {
         failed.is_some_and(|failed| failed.is_recent(now))
     }
 
-    /// Whether it is at the commit its entry asks for, so that there is nothing new to download
-    /// when `before` was found by the same entry.
     fn is_same_as(&self, before: &Checked) -> bool {
         self.sha() == Some(&self.commit) && self.is_known_by(before)
     }
 
-    /// The commit its entry asks for, if it names one.
     fn sha(&self) -> Option<&String> {
         match &self.entry.source {
             Source::Git {
@@ -377,20 +313,16 @@ impl Far {
         }
     }
 
-    /// Whether `found` says all there is to know, and was found by the same entry.
     fn is_known_by(&self, found: &Checked) -> bool {
         found.is_whole() && found.is_of(&self.entry)
     }
 }
 
-/// A plugin to look at, with what is known of it when that may still be so.
 struct ToCheck {
     far: Far,
     known: Option<Checked>,
 }
 
-/// The installed plugins of the marketplace `row` that are kept elsewhere and that nobody has
-/// looked into since it was downloaded; `checks` is what is known. Blocks, with the shelf held.
 fn unchecked(
     inner: &Inner,
     row: &Row,
@@ -402,14 +334,11 @@ fn unchecked(
     far
 }
 
-/// The installed plugins of the marketplace `row` that are kept elsewhere. Blocks, with the shelf
-/// held.
 fn kept_elsewhere(inner: &Inner, row: &Row, installed: &[Installed]) -> Vec<Far> {
     let is_own = |plugin: &&Installed| plugin.marker.marketplace == row.id;
     if !installed.iter().any(|plugin| is_own(&plugin)) {
         return Vec::new();
     }
-    // One that cannot be read offers nothing; the list says why.
     let offered = read_marketplace(&inner.marketplaces().join(&row.id));
     let entries = offered.map(|offered| offered.plugins).unwrap_or_default();
     let is_far = |entry: &Entry| matches!(entry.source, Source::Git { .. });
@@ -427,7 +356,6 @@ fn kept_elsewhere(inner: &Inner, row: &Row, installed: &[Installed]) -> Vec<Far>
         .collect()
 }
 
-/// Puts these in the round, but for the marketplaces that are in it, and has it run.
 fn start(inner: &Arc<Inner>, due: Vec<Item>) -> Result<(), Refused> {
     let starts = {
         let mut held = inner.lock();
@@ -447,7 +375,6 @@ fn start(inner: &Arc<Inner>, due: Vec<Item>) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Whether a round started: not when there is nothing in it, or it runs already.
 fn run(inner: &Arc<Inner>, held: &mut Held) -> bool {
     if held.checks.running || held.checks.round.is_empty() {
         return false;
@@ -458,7 +385,6 @@ fn run(inner: &Arc<Inner>, held: &mut Held) -> bool {
     true
 }
 
-/// Hands on what was found.
 fn tell(inner: &Arc<Inner>, held: &mut Held) {
     let found = std::mem::take(&mut held.checks.found);
     if inner.settings.auto && !held.stopping {
@@ -466,14 +392,12 @@ fn tell(inner: &Arc<Inner>, held: &mut Held) {
     }
 }
 
-/// The round that runs. Dropping it ends the round, also after a panic.
 struct Round {
     inner: Arc<Inner>,
     is_over: bool,
 }
 
 impl Round {
-    /// What to check next; `None` ends the round.
     fn next(&mut self) -> Option<Item> {
         let mut held = self.inner.lock();
         let next = held.checks.round.first_mut().map(|item| {
@@ -527,7 +451,6 @@ async fn check(inner: &Arc<Inner>, item: &Item) {
         let is_done = Arc::default();
         let newest = get_newest(inner, item, work.clone(), &is_done);
         match in_time(inner, &work, &is_done, newest).await {
-            // A refresh was faster, or it was removed.
             Ok(()) if !is_done.load(Ordering::SeqCst) => return,
             Ok(()) => {
                 all = true;
@@ -568,8 +491,6 @@ async fn check(inner: &Arc<Inner>, item: &Item) {
     }
 }
 
-/// Notes why the marketplace, or the `plugin` of it that is kept elsewhere, could not be checked,
-/// unless that does not count any more.
 async fn failed(inner: &Inner, item: &Item, plugin: Option<String>, why: Failure) {
     let id = item.marketplace.clone();
     let what = match &plugin {
@@ -614,9 +535,6 @@ async fn failed(inner: &Inner, item: &Item, plugin: Option<String>, why: Failure
     }
 }
 
-/// The plugins of the marketplace that have to be looked at. What is known of one that is at a
-/// fixed commit is kept for the marketplace's new commit instead. `None` when the marketplace is
-/// gone.
 async fn rest(
     inner: &Arc<Inner>,
     item: &Item,
@@ -668,12 +586,10 @@ async fn rest(
     read.await.map_err(|why| why.message)?
 }
 
-/// Keeps what is `known` of the plugin for the commit the marketplace `row` is at. Blocks.
 fn keep_known(inner: &Inner, row: &Row, far: &Far, known: &Checked) -> Result<(), String> {
     let (id, name) = (&row.id, &far.entry.name);
     inner.settings.db.call_blocking(|c| {
         let tx = c.transaction()?;
-        // A job that has downloaded the plugin meanwhile knows better.
         let there = marketplaces::checks(&tx)?;
         let there = there.get(id).and_then(|checks| checks.get(name));
         if !there.is_some_and(Checked::is_whole) {
@@ -686,7 +602,6 @@ fn keep_known(inner: &Inner, row: &Row, far: &Far, known: &Checked) -> Result<()
     Ok(())
 }
 
-/// [`keep_known`]; sets `kept` then.
 async fn keep(
     inner: &Arc<Inner>,
     row: &Row,
@@ -703,7 +618,6 @@ async fn keep(
     done.await?.map_err(|e: String| inner.internal(e))
 }
 
-/// Whether the plugin's repository still has nothing newer than what is `known`.
 async fn is_newest(
     inner: &Inner,
     far: &Far,
@@ -717,9 +631,6 @@ async fn is_newest(
     Ok(newest.is_some_and(|newest| known.is_at(&newest)))
 }
 
-/// Downloads the marketplace, and puts it in place. The check of every hour asks first, and
-/// downloads nothing when there is nothing newer. Sets `is_done`, unless a refresh was faster or it
-/// was removed.
 async fn get_newest(
     inner: &Arc<Inner>,
     item: &Item,
@@ -744,9 +655,6 @@ async fn get_newest(
     marketplaces::replace(inner, &item.marketplace, new, Some(at), is_done).await
 }
 
-/// Notes that the marketplace, which was at the commit `at`, is as new as can be, and sets
-/// `is_done`, unless it is not at that any more. `false` when its folder cannot be read, and has to
-/// be downloaded again all the same.
 async fn is_as_it_was(
     inner: &Arc<Inner>,
     item: &Item,

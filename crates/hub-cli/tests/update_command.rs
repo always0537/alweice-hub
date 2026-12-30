@@ -1,7 +1,3 @@
-//! `alweice-hub update` against a fake, signed Release: who may run it, the lock, the latest
-//! version, the version check, download and verification failures, and (Linux) the hand-off to
-//! the new version's `install --update`; with `--result-file`, what it writes there.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -22,8 +18,6 @@ use hub_client::testing::signer::TestSigner;
 const NEW: &str = "0.0.2";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
 
-/// An install of `0.0.1` (`bin/VERSION`, a fake `hub.db`) pointed at a fake Release and the
-/// key of `TestSigner::from_seed([1; 32])`.
 struct Setup {
     data: DataDir,
     installed: PathBuf,
@@ -49,7 +43,6 @@ impl Setup {
         }
     }
 
-    /// `0.0.1` installed and `0.0.2` published (without the web app).
     fn published() -> Setup {
         let s = Setup::new();
         update_env::publish(&s.server, &s.signer, NEW, false, &[]);
@@ -68,7 +61,6 @@ impl Setup {
         self.d().join("logs").join("core.log")
     }
 
-    /// `update` run as `exe`, with the fake Release as the download base.
     fn update_as(&self, exe: &Path, args: &[&str]) -> Output {
         hub_at(exe, &self.d(), args)
             .env("HUB_TEST_RELEASE_BASE", self.server.base())
@@ -76,7 +68,6 @@ impl Setup {
             .unwrap()
     }
 
-    /// `update` run by the installed executable.
     fn update(&self) -> Output {
         self.update_as(&self.installed, &["update"])
     }
@@ -85,8 +76,6 @@ impl Setup {
         self.d().join("update-result.json")
     }
 
-    /// `update --result-file <data folder>/update-result.json` run by the installed executable,
-    /// and what it left in the file.
     fn update_recorded(&self) -> (Output, Value) {
         let file = self.result_file();
         let out = self.update_as(
@@ -96,13 +85,11 @@ impl Setup {
         (out, result(&file))
     }
 
-    /// Every file under `bin/` with its bytes, and `hub.db`'s bytes.
     fn snapshot(&self) -> Snapshot {
         snapshot(&self.d())
     }
 }
 
-/// Changes a fresh `Setup` before `update` runs.
 type Prepare<'a> = &'a dyn Fn(&Setup);
 
 type Snapshot = (Vec<(PathBuf, Vec<u8>)>, Vec<u8>);
@@ -119,7 +106,6 @@ fn snapshot(data: &Path) -> Snapshot {
     (files, fs::read(data.join("hub.db")).unwrap())
 }
 
-/// The result file, as JSON.
 fn result(file: &Path) -> Value {
     let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -129,14 +115,12 @@ fn stderr_line(out: &Output) -> String {
     text(&out.stderr).trim_end_matches(['\r', '\n']).to_string()
 }
 
-/// Exit code 1, `update/` gone, `bin/` and `hub.db` as `before`.
 fn assert_failed_untouched(s: &Setup, out: &Output, before: &Snapshot) {
     assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
     assert!(!s.update_dir().exists());
     assert_eq!(&s.snapshot(), before);
 }
 
-/// The stderr of a failed step 5: `Update failed at <step>: … . Log: <log>`, one line.
 fn assert_step_failure(s: &Setup, out: &Output, step: &str) {
     let err = stderr_line(out);
     assert_eq!(err.lines().count(), 1, "{err}");
@@ -230,7 +214,6 @@ fn update_is_refused_while_the_lock_is_held() {
 
 #[test]
 fn update_without_a_latest_version_fails() {
-    // No latest.json on the server.
     let s = Setup::new();
     let before = s.snapshot();
     let out = s.update();
@@ -241,7 +224,6 @@ fn update_without_a_latest_version_fails() {
     );
     assert_failed_untouched(&s, &out, &before);
 
-    // No .test-latest-url next to the installed executable.
     let s = Setup::published();
     fs::remove_file(sidecar(&s.installed, "test-latest-url")).unwrap();
     let before = s.snapshot();
@@ -383,8 +365,6 @@ fn update_removes_a_leftover_update_folder() {
     assert_failed_untouched(&s, &out, &before);
 }
 
-/// The whole hand-off on Linux: the new `install --update` swaps itself and the web app in. Both
-/// platforms, a running core and a failing new version are PRD03-S9's tests.
 #[cfg(unix)]
 #[test]
 fn update_hands_off_to_the_new_install() {
@@ -435,9 +415,6 @@ fn update_hands_off_to_the_new_install() {
     assert_eq!(e.olds(), Vec::<String>::new());
 }
 
-/// `cleanup --wait <pid> <bin/<file>>`, as `update` starts it on Windows: deleted under the data
-/// folder's `install.lock`, never one made in `bin/`; refused while an install holds the lock;
-/// done when the file is already gone.
 #[test]
 fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
     use std::process::Stdio;
@@ -464,13 +441,11 @@ fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
             .unwrap()
     };
 
-    // Held by an install: left alone.
     let out = cleanup();
     assert!(!out.status.success());
     assert!(old.exists());
     assert!(!bin.join("install.lock").exists());
 
-    // Let go: deleted, and only the file.
     drop(held);
     wait_lock_let_go(&data.join("install.lock"));
     let out = cleanup();
@@ -479,14 +454,11 @@ fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
     assert!(bin.is_dir());
     assert!(!bin.join("install.lock").exists());
 
-    // Already gone: nothing to do.
     let out = cleanup();
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!bin.join("install.lock").exists());
 }
 
-/// Starts `update --result-file` and reads the file while the update waits for `latest.json`
-/// from a server that never answers: `running`, with this very process's pid and creation time.
 #[test]
 fn update_records_running_first() {
     let s = Setup::published();
@@ -579,7 +551,6 @@ fn update_records_that_it_could_not_check() {
     assert_eq!(found["rollbackFailed"], false, "{found}");
 }
 
-/// A step that failed in `update` itself: its step, every line it printed, the log, nothing kept.
 fn assert_step_recorded(s: &Setup, out: &Output, found: &Value, step: &str) {
     assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
     assert_eq!(
@@ -641,8 +612,6 @@ fn update_records_that_the_lock_is_held() {
     );
 }
 
-/// A result file that cannot be written: said once on stderr, and the update goes on as without
-/// one.
 #[test]
 fn update_goes_on_when_the_result_file_cannot_be_written() {
     let s = Setup::new();
@@ -666,7 +635,6 @@ fn update_goes_on_when_the_result_file_cannot_be_written() {
     assert!(!file.exists());
 }
 
-/// The hand-off with `--result-file`: `done`, from the version before to the new one.
 #[cfg(unix)]
 #[test]
 fn update_records_a_finished_hand_off() {

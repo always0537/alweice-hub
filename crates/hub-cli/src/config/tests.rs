@@ -141,7 +141,6 @@ fn autostart_on_registers_first_and_saves_after() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());
     let c = ctx(&p, dir.path());
-    // Not installed: refused, nothing saved.
     assert!(
         set(&c, "autostart", "on")
             .unwrap_err()
@@ -208,7 +207,6 @@ fn login_start_is_put_back_when_the_setting_cannot_be_saved() {
     let exe = crate::paths::installed_exe(dir.path());
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, b"").unwrap();
-    // A folder where config.json's temporary file goes: the write fails.
     let blocker = dir
         .path()
         .join(format!("config.json.{}.tmp", std::process::id()));
@@ -217,7 +215,6 @@ fn login_start_is_put_back_when_the_setting_cannot_be_saved() {
     assert!(err.starts_with("Cannot write "), "{err}");
     assert!(!p.user_unit_enabled(&c.names.service), "left on");
 
-    // And the other way round.
     fs::remove_dir(&blocker).unwrap();
     set(&c, "autostart", "on").unwrap();
     fs::create_dir(&blocker).unwrap();
@@ -228,7 +225,6 @@ fn login_start_is_put_back_when_the_setting_cannot_be_saved() {
 #[test]
 fn add_and_remove_proxy_origins() {
     let dir = tempfile::tempdir().unwrap();
-    // The data folder does not exist yet: `add` makes it.
     let data = dir.path().join("data");
     let p = FakePlatform::new(dir.path());
     let c = ctx(&p, &data);
@@ -238,7 +234,6 @@ fn add_and_remove_proxy_origins() {
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap()
     };
 
-    // Names first: nothing is made or read.
     for (name, message) in [
         (
             "autostart",
@@ -275,7 +270,6 @@ fn add_and_remove_proxy_origins() {
         on_file(),
         serde_json::json!({"proxyOrigins": ["https://mypc.example.ts.net"]})
     );
-    // Other keys stay.
     set(&c, "port", "7811").unwrap();
     assert_eq!(
         change_list(&c, "proxy-origins", "http://b.lan:8080", true).unwrap(),
@@ -289,7 +283,6 @@ fn add_and_remove_proxy_origins() {
         })
     );
 
-    // Failures change nothing.
     let before = fs::read(&file).unwrap();
     for (raw, add, message) in [
         (
@@ -355,7 +348,6 @@ fn add_and_remove_proxy_origins() {
         serde_json::json!(["http://b.lan:8080"])
     );
 
-    // The same address twice (edited by hand): one remove takes both.
     fs::write(
         &file,
         r#"{"proxyOrigins": ["https://a.lan", "http://b.lan:8080", "https://A.lan:443"]}"#,
@@ -371,7 +363,6 @@ fn add_and_remove_proxy_origins() {
         serde_json::json!(["http://b.lan:8080"])
     );
 
-    // A broken file is reported and kept.
     fs::write(&file, r#"{"port": 0}"#).unwrap();
     for add in [true, false] {
         assert_eq!(

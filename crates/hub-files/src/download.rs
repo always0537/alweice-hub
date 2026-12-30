@@ -1,7 +1,3 @@
-//! `GET /api/files/download`: a file as it is on disk, under its own name; a folder, or several
-//! items handed over first ([`batch`]), as a zip written while it is read, so the download
-//! starts at once.
-
 pub(crate) mod batch;
 
 use std::cell::Cell;
@@ -32,11 +28,8 @@ use crate::FilesState;
 
 pub(crate) const DOWNLOAD_PATH: &str = "/api/files/download";
 
-/// The name of the list of what a zip left out, at its top.
 pub(crate) const SKIPPED_NAME: &str = "_skipped.txt";
-/// The most one piece of a zip on its way to the browser holds.
 const CHUNK: usize = 64 * 1024;
-/// How many pieces wait for the browser before reading the folder pauses.
 const QUEUE: usize = 8;
 /// From this size on an entry needs ZIP64; a stream cannot go back and switch it on later.
 const ZIP64_FROM: u64 = 4 * 1024 * 1024 * 1024;
@@ -47,8 +40,6 @@ pub(crate) struct DownloadQuery {
     batch: Option<String>,
 }
 
-/// `GET /api/files/download?path=<abs>`: the file's bytes, or the folder as a zip, as an
-/// attachment. `?batch=<code>` instead: the items handed over for the code, as one zip.
 pub(crate) async fn download(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -117,8 +108,6 @@ async fn file(path: &Path) -> Response {
 }
 
 async fn folder(path: PathBuf) -> Response {
-    // Once the zip has started, an error can only cut it off; a folder that cannot be listed at
-    // all is said before.
     if tokio::fs::read_dir(&path).await.is_err() {
         return FileError::Unreadable.into_api().into_response();
     }
@@ -126,8 +115,6 @@ async fn folder(path: PathBuf) -> Response {
     zip_response(zip_stream(RealDisk, path), &name)
 }
 
-/// Several items as one zip, each at its top under its own name, named after the folder they
-/// share (`files.zip` when they are in different ones).
 fn items(paths: Vec<PathBuf>) -> Response {
     let mut parents = paths.iter().map(|p| p.parent());
     let first = parents.next().flatten();
@@ -152,8 +139,6 @@ fn zip_response(
     resp
 }
 
-/// The name a download of `path` is saved under, without `.zip`: its last part, or for a root,
-/// what [`root_name`] makes of it.
 fn name_of(path: &Path) -> String {
     match path.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
@@ -161,8 +146,6 @@ fn name_of(path: &Path) -> String {
     }
 }
 
-/// The name of a root, which has no last part: `/` is `root`, `C:\` is `C`, and `\\nas\docs\`
-/// is `docs`.
 pub(crate) fn root_name(path: &str) -> String {
     let last = path
         .split(['/', '\\'])
@@ -176,7 +159,7 @@ pub(crate) fn root_name(path: &str) -> String {
     }
 }
 
-/// `attachment; filename*=UTF-8''<name>`: RFC 5987, so any name survives whatever the browser.
+/// RFC 5987, so any name survives whatever the browser.
 fn disposition(name: &str) -> HeaderValue {
     HeaderValue::from_str(&format!(
         "attachment; filename*=UTF-8''{}",
@@ -185,7 +168,6 @@ fn disposition(name: &str) -> HeaderValue {
     .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
-/// Every UTF-8 byte of `name` but `A-Z a-z 0-9 - . _ ~` as `%XX`.
 pub fn encode_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for b in name.bytes() {
@@ -198,9 +180,6 @@ pub fn encode_name(name: &str) -> String {
     out
 }
 
-// ---- the zip ----
-
-/// What a path is, links followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Dir,
@@ -211,7 +190,6 @@ pub(crate) enum Kind {
     Other,
 }
 
-/// How a folder is read while it is zipped; the tests put failures in.
 pub(crate) trait Disk {
     fn kind(&self, path: &Path) -> io::Result<Kind>;
     fn names(&self, dir: &Path) -> io::Result<Vec<OsString>>;
@@ -248,22 +226,17 @@ impl Disk for RealDisk {
     }
 }
 
-/// One piece of the zip on its way to the response.
 enum Piece {
     Data(Bytes),
     Failed(io::Error),
     Done,
 }
 
-/// What a zip holds at its top.
 pub(crate) enum Tops {
-    /// What is in this folder, by the paths under it.
     Folder(PathBuf),
-    /// These items, each under its own name, in this order.
     Items(Vec<PathBuf>),
 }
 
-/// The zip of the folder `root`; see [`zip_stream_of`].
 pub(crate) fn zip_stream<D: Disk + Send + 'static>(
     disk: D,
     root: PathBuf,
@@ -271,9 +244,8 @@ pub(crate) fn zip_stream<D: Disk + Send + 'static>(
     zip_stream_of(disk, Tops::Folder(root))
 }
 
-/// The zip of `tops`, written on a blocking thread while the response reads it. The stream ends
-/// cleanly only once the zip is whole; any failure, a panic included, ends it with an error, so
-/// the response is cut off without the chunked ending and the browser marks the download failed.
+/// A failure must end the stream with an error: without the chunked ending the browser marks
+/// the download failed.
 pub(crate) fn zip_stream_of<D: Disk + Send + 'static>(
     disk: D,
     tops: Tops,
@@ -288,7 +260,6 @@ pub(crate) fn zip_stream_of<D: Disk + Send + 'static>(
             Ok(()) => Piece::Done,
             Err(e) => Piece::Failed(e),
         };
-        // Nobody to tell when the browser went away.
         let _ = out.tx.blocking_send(piece);
     });
     futures_util::stream::unfold(Some(rx), |rx| async move {
@@ -302,8 +273,6 @@ pub(crate) fn zip_stream_of<D: Disk + Send + 'static>(
     })
 }
 
-/// Hands what the zip writes to the response in pieces of up to [`CHUNK`] bytes, waiting while
-/// the browser is behind.
 struct ChannelWriter {
     tx: mpsc::Sender<Piece>,
     buf: Vec<u8>,
@@ -337,8 +306,8 @@ impl Write for ChannelWriter {
     }
 }
 
-/// Passes writes through until one fails or the zip is given up, then swallows them: a dropped
-/// `ZipWriter` finishes the archive, and a cut-off zip must not end with a central directory.
+/// A dropped `ZipWriter` finishes the archive, and a cut-off zip must not end with a central
+/// directory: once shut, writes are swallowed.
 struct Gate<W> {
     inner: W,
     shut: Rc<Cell<bool>>,
@@ -362,15 +331,11 @@ impl<W: Write> Write for Gate<W> {
 
 type Zip<W> = ZipWriter<StreamWriter<Gate<W>>>;
 
-/// Writes the zip of the folder `root` to `out`: its files and folders by their path under
-/// `root`, then [`SKIPPED_NAME`] listing what was left out. An error means the zip is cut off
-/// where it stands.
 #[cfg(test)]
 pub(crate) fn write_zip<W: Write>(disk: &impl Disk, root: &Path, out: W) -> io::Result<()> {
     write_zip_of(disk, &Tops::Folder(root.to_path_buf()), out)
 }
 
-/// [`write_zip`] of any [`Tops`].
 pub(crate) fn write_zip_of<W: Write>(disk: &impl Disk, tops: &Tops, out: W) -> io::Result<()> {
     let shut = Rc::new(Cell::new(false));
     let mut zip = ZipWriter::new_stream(Gate {
@@ -392,16 +357,12 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
     }
 }
 
-/// A folder being walked: its path in the zip (ending in `/`, empty for the top), what it really
-/// is (`None` for the top of a [`Tops::Items`] zip, which is no folder), and the items still to
-/// go with their names.
 struct Level {
     prefix: String,
     canonical: Option<PathBuf>,
     items: std::vec::IntoIter<(PathBuf, String)>,
 }
 
-/// Why something was left out, as `_skipped.txt` says it.
 fn reason(e: &io::Error) -> &'static str {
     match e.kind() {
         io::ErrorKind::NotFound => "missing",
@@ -409,13 +370,10 @@ fn reason(e: &io::Error) -> &'static str {
     }
 }
 
-/// Whether a folder whose real path is `canonical` is one of the folders it is in, or above
-/// them: following it would never end.
 pub(crate) fn is_loop<'a>(ancestors: impl IntoIterator<Item = &'a Path>, canonical: &Path) -> bool {
     ancestors.into_iter().any(|a| a.starts_with(canonical))
 }
 
-/// What is in `dir`, in name order.
 fn sorted_items(disk: &impl Disk, dir: &Path) -> io::Result<std::vec::IntoIter<(PathBuf, String)>> {
     let mut names = disk.names(dir)?;
     names.sort();
@@ -509,9 +467,8 @@ fn pack<W: Write>(disk: &impl Disk, tops: &Tops, zip: &mut Zip<W>) -> io::Result
     Ok(())
 }
 
-/// `name`, or when the zip already has it, `name (2)`, `name (3)`… before its extension. A zip
-/// cannot hold one name twice, and two names can become one: names that are not UTF-8 are
-/// written lossily, and the folder may hold a `_skipped.txt` of its own.
+/// A zip cannot hold one name twice, and names that are not UTF-8 are written lossily, so two
+/// can become one.
 fn unique(taken: &mut HashSet<String>, name: String) -> String {
     if taken.insert(name.clone()) {
         return name;

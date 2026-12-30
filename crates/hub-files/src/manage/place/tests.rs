@@ -78,8 +78,6 @@ async fn a_body_of_the_wrong_size_leaves_nothing() {
     }
 }
 
-/// Gives `head`, then either an error or nothing ever again; `parked` hears when it starts
-/// giving nothing.
 struct Body {
     head: Option<Vec<u8>>,
     then_fail: bool,
@@ -135,7 +133,6 @@ async fn a_dropped_write_leaves_nothing() {
         parked: Some(parked.clone()),
     };
     let mut write = Box::pin(write_part_then_place(&dest, body, None, OnExists::Fail));
-    // Driven until the body has nothing more to give: the part file is written by then.
     tokio::select! {
         done = &mut write => panic!("the write ended: {done:?}"),
         () = parked.notified() => {}
@@ -171,7 +168,6 @@ async fn a_taken_name_fails_or_keeps_both() {
     assert_eq!(fs::read(&second).unwrap(), b"two");
 }
 
-/// Moves what it replaces into `aside`, or fails when `fail` is set.
 struct Aside {
     aside: PathBuf,
     fail: bool,
@@ -229,7 +225,6 @@ async fn a_failed_replace_leaves_the_old_one() {
     assert!(part_files(t.path()).is_empty());
 }
 
-/// Finds the old one already gone: something else took it away first.
 struct AlreadyGone;
 
 #[async_trait::async_trait]
@@ -347,7 +342,6 @@ fn errors_come_with_the_path_they_are_about() {
     assert_eq!(path, &root.join("closed"));
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
 
-    // An item that cannot be read itself: its folder can be listed but not searched.
     fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o444)).unwrap();
     let got: Vec<_> = walk_no_follow_with_paths(&root.join("closed")).collect();
     fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -370,7 +364,6 @@ fn a_missing_root_is_an_error_with_its_path() {
     assert!(message.contains(&gone.display().to_string()), "{message}");
 }
 
-/// A part file named as a transfer names its own, holding `body`.
 fn part_with(dir: &Path, body: &[u8]) -> PathBuf {
     let part = dir.join(".x.txt.alweice-part-01JF0000000000000000000000-1");
     fs::write(&part, body).unwrap();

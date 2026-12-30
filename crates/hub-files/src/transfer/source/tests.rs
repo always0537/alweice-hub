@@ -123,8 +123,6 @@ async fn a_read_ends_in_an_error_when_the_file_changed() {
     assert!(rest[..rest.len() - 1].iter().all(Result::is_ok));
 }
 
-/// Written in place after it was opened, its length the same: the body stops short of it, as one
-/// that is whole would be taken for the file.
 #[tokio::test]
 async fn a_changed_file_never_gives_all_its_bytes() {
     use futures_util::StreamExt;

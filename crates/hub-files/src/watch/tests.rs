@@ -21,7 +21,6 @@ fn s(rel: &str) -> String {
     p(rel).to_string_lossy().into_owned()
 }
 
-/// A backend that notes every call, and fails to watch the paths in `fail`.
 #[derive(Clone, Default)]
 struct Fake {
     calls: Arc<Mutex<Vec<String>>>,
@@ -65,7 +64,6 @@ fn watches(rule: Rule) -> (Watches, Fake) {
     (Watches::new(rule, Box::new(fake.clone()), None), fake)
 }
 
-/// A folder planned on Linux: watched itself.
 fn dir(rel: &str) -> Plan {
     Plan {
         shown: s(rel),
@@ -79,7 +77,6 @@ fn dir(rel: &str) -> Plan {
     }
 }
 
-/// A file or a missing path planned on Linux: its parent is watched.
 fn file(rel: &str) -> Plan {
     let path = p(rel);
     Plan {
@@ -289,7 +286,6 @@ fn a_new_folder_where_the_watched_one_was_renamed_away_is_watched_on_renewal() {
     assert!(fake.calls().is_empty());
     w.subscribe(Some(&a), vec![born(2)], NOW + 30);
     assert_eq!(fake.calls(), [format!("watch {}", s("d"))]);
-    // `b` was planned before the new folder came: it is no reason to watch again.
     w.subscribe(Some(&b), vec![born(1)], NOW + 30);
     w.subscribe(Some(&a), vec![born(2)], NOW + 30);
     assert!(fake.calls().is_empty());
@@ -440,7 +436,6 @@ mod windows {
         );
     }
 
-    /// A folder planned on Windows: its first-level folder is watched, recursively.
     fn win_dir(shown: &str, matched: &str, top: &str) -> Plan {
         Plan {
             shown: shown.into(),

@@ -1,7 +1,3 @@
-//! Whether an installed plugin has a newer version, and looking for one (PRD-55). Marketplaces
-//! are Git repositories on this machine and the agents' plugins are in memory
-//! (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -22,7 +18,6 @@ use serde_json::{Value, json};
 
 const MCP: &str = r#"{"mcpServers":{"one":{"command":"x"}}}"#;
 
-/// A marketplace called `qa` offering each of `plugins` from the folder of its name.
 fn offering(plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
@@ -33,14 +28,12 @@ fn manifest(version: &str) -> String {
     json!({ "version": version }).to_string()
 }
 
-/// `rel` in the plugin `name`, as [`offering`] has it.
 fn at(name: &str, rel: &str) -> String {
     format!("{name}/{rel}")
 }
 
 const MANIFEST: &str = ".claude-plugin/plugin.json";
 
-/// The marketplace `qa` with these plugins, each with one skill.
 fn market(c: &TestCore, plugins: &[&str]) -> Repo {
     let files: Vec<String> = plugins
         .iter()
@@ -50,14 +43,12 @@ fn market(c: &TestCore, plugins: &[&str]) -> Repo {
     Repo::market(c, "qa", &offering(plugins), &files)
 }
 
-/// Installs the plugin, which works.
 fn install(c: &TestCore, cookie: &str, marketplace: &str, plugin: &str) {
     let body = json!({ "marketplace": marketplace, "plugin": plugin }).to_string();
     let id = started(&browser(c, cookie, "POST", INSTALLED, Some(&body)));
     assert_eq!(ended(c, cookie, &id), None, "{plugin}");
 }
 
-/// Downloads the marketplace again, which works.
 fn refreshed(c: &TestCore, cookie: &str, id: &str) {
     let job = started(&refresh(c, cookie, id));
     assert_eq!(ended(c, cookie, &job), None);
@@ -101,7 +92,6 @@ fn says_there_is_a_newer_one() {
         assert_eq!(row["update"], newer(version), "{name}");
         assert_eq!(row["updateError"], Value::Null);
     }
-    // What is shown is still the installed one.
     assert_eq!(row(&listed, "raised")["version"], "1.12.1");
 }
 
@@ -212,7 +202,6 @@ fn counts_new_mcp_servers() {
 #[test]
 fn the_name_in_another_case() {
     let (c, cookie, _, _) = core_with_agents(&["claude"]);
-    // The plugin is one skill: its name is in the paths too.
     let repo = Repo::market(&c, "qa", &offering(&["jira"]), &[("jira/SKILL.md", SKILL)]);
     let id = add(&c, &cookie, &repo.url());
     install(&c, &cookie, &id, "jira");
@@ -300,7 +289,6 @@ fn a_plugin_packed_before_there_were_ids() {
 
 const DAY: i64 = 24 * 60 * 60;
 
-/// Moves the clock; the cookie of a browser signed in then, as the one before is locked.
 fn later(c: &TestCore, secs: i64) -> String {
     c.clock.advance(secs);
     sign_in(c)
@@ -310,7 +298,6 @@ fn post_check(c: &TestCore, cookie: &str) -> Resp {
     browser(c, cookie, "POST", CHECK, Some("{}"))
 }
 
-/// Asks for a check, as opening the window does.
 fn check(c: &TestCore, cookie: &str) {
     let r = post_check(c, cookie);
     assert_eq!((r.status, r.body.as_str()), (202, ""));
@@ -322,7 +309,6 @@ fn checks(c: &TestCore, cookie: &str) -> Value {
     r.json()["checks"].clone()
 }
 
-/// Waits until nothing is checked any more; what could not be.
 fn when_checked(c: &TestCore, cookie: &str) -> Value {
     let mut now = Value::Null;
     eventually(Duration::from_secs(30), "the checks to end", || {
@@ -338,7 +324,6 @@ fn check_all(c: &TestCore, cookie: &str) -> Value {
     when_checked(c, cookie)
 }
 
-/// A core with one agent and a [`NotedGit`].
 fn noted() -> (TestCore, String, NotedGit) {
     let mut git = None;
     let (c, cookie, _, _) = core_with_agents_and(&["claude"], |c| {
@@ -405,7 +390,6 @@ fn does_not_hold_up_the_jobs() {
     assert_eq!(ended(&c, &cookie, &started(&r)), None);
     assert_eq!(states(&list(&c, &cookie), "jira"), ["off"]);
 
-    // Asked for again, it is still the same check.
     wait_until("git to run", || git.runs().len() > 3);
     let runs = git.runs();
     check(&c, &cookie);
@@ -453,7 +437,6 @@ fn a_check_that_fails() {
     assert_eq!(check_all(&c, &cookie), json!([]));
     assert_eq!(downloads(), 4);
 
-    // A refresh by hand does not wait for the hour to pass.
     fs::rename(&repo.dir, &away).unwrap();
     let cookie = later(&c, DAY + 1);
     assert_eq!(check_all(&c, &cookie).as_array().unwrap().len(), 1);
@@ -482,7 +465,6 @@ fn a_check_that_comes_too_late() {
     refreshed(&c, &cookie, &id);
     let now = marketplaces(&c);
     assert_eq!(now[0]["commit"], commit);
-    // What the check gets is newer still; it does not matter which is.
     repo.commit(&[("README.md", "checked")]);
     git.go();
     assert_eq!(when_checked(&c, &cookie), json!([]));
@@ -494,7 +476,6 @@ fn a_check_that_comes_too_late() {
         "refreshed"
     );
 
-    // Removed.
     let cookie = later(&c, DAY + 1);
     git.hold();
     let runs = git.runs().len();
@@ -529,7 +510,6 @@ fn a_check_that_is_cut_short() {
     );
     assert!(names_in(&plugins_dir(&c, "work")).is_empty());
 
-    // The core stops while git runs.
     let script = CliScript {
         grandchild: true,
         stay_after_eof: true,
@@ -556,7 +536,6 @@ fn a_check_that_is_cut_short() {
     wait_until("git to end", || {
         pids.iter().flatten().all(|pid| !platform.is_alive(*pid))
     });
-    // Nobody has opened the window since.
     let cookie = sign_in(&c);
     list(&c, &cookie);
     assert_eq!(checks(&c, &cookie), json!([]));
@@ -576,7 +555,6 @@ fn tells_when_a_round_starts_and_ends() {
     for repo in &repos {
         add(&c, &cookie, &repo.url());
     }
-    // The events start anew.
     c.restart();
     let cookie = later(&c, DAY + 1);
     let mut socket = events(&c);
@@ -630,8 +608,6 @@ fn refused_checks_start_nothing() {
     assert_eq!(git.downloads("qa"), 2);
 }
 
-/// The marketplace `qa` with each of these plugins in a repository of its own, named after it,
-/// and what is in each `source` besides the address.
 fn far_market(c: &TestCore, plugins: &[(&str, Value)]) -> (Repo, Vec<Repo>) {
     let repos: Vec<Repo> = plugins
         .iter()
@@ -659,7 +635,6 @@ fn checks_a_plugin_kept_elsewhere() {
     install(&c, &cookie, &id, "near");
     assert_eq!(update(&c, &cookie, "near"), Value::Null);
 
-    // Nothing new.
     let cookie = later(&c, DAY + 1);
     assert_eq!(check_all(&c, &cookie), json!([]));
     assert_eq!(git.downloads("near"), 2);
@@ -679,7 +654,6 @@ fn checks_a_plugin_kept_elsewhere() {
     assert_eq!((git.downloads("near"), git.downloads("away")), (3, 0));
     assert!(names_in(&plugins_dir(&c, "work")).is_empty());
 
-    // One that cannot be installed, for a reason that is not packed.
     far[0].commit(&[("hooks/hooks.json", "{}")]);
     let cookie = later(&c, DAY + 1);
     assert_eq!(check_all(&c, &cookie), json!([]));
@@ -687,7 +661,6 @@ fn checks_a_plugin_kept_elsewhere() {
     assert_eq!(blocked["blocked"], "extras");
     assert_eq!(blocked["extras"], json!(["hooks"]));
 
-    // One that cannot be packed.
     fs::remove_dir_all(far[0].dir.join("hooks")).unwrap();
     far[0].commit(&[
         (MANIFEST, r#"{"skills":"./more"}"#),
@@ -712,13 +685,11 @@ fn a_refresh_during_a_check_goes_on_from_there() {
     git.let_new_ones_run();
     refreshed(&c, &cookie, &id);
     let now = marketplaces(&c);
-    // The check still waits, and what the refresh left to do waits for it.
     let checking = json!([{ "marketplace": id, "checking": true, "error": null }]);
     assert_eq!(checks(&c, &cookie), checking);
     assert_eq!(git.downloads("far"), 1);
     fs::rename(&repo.dir, repo.dir.with_extension("away")).unwrap();
     git.go();
-    // That it failed does not matter any more.
     assert_eq!(when_checked(&c, &cookie), json!([]));
     assert_eq!(marketplaces(&c), now);
     assert_eq!(git.downloads("far"), 2);
@@ -741,7 +712,6 @@ fn a_pinned_plugin() {
     install(&c, &cookie, &id, "far");
     assert_eq!(git.downloads("far"), 1);
 
-    // The same commit of the marketplace, another one, and by hand.
     for by_hand in [false, false, true] {
         let cookie = later(&c, DAY + 1);
         if by_hand {
@@ -761,7 +731,6 @@ fn a_pinned_plugin() {
     let cookie = later(&c, DAY + 1);
     assert_eq!(check_all(&c, &cookie), json!([]));
     assert_eq!(git.downloads("far"), 2);
-    // The description is packed too.
     assert_eq!(update(&c, &cookie, "far"), newer(Value::Null));
 
     market.offer(&offer(&second, "Two"));
@@ -778,7 +747,6 @@ fn checks_what_was_never_checked() {
     let id = add(&c, &cookie, &repo.url());
     install(&c, &cookie, &id, "far");
     far[0].commit(&[("x.md", "x")]);
-    // Known already.
     assert_eq!(check_all(&c, &cookie), json!([]));
     assert_eq!((git.downloads("qa"), git.downloads("far")), (1, 1));
 
@@ -813,7 +781,6 @@ fn a_plugin_elsewhere_that_cannot_be_checked() {
     let away = far[0].dir.with_extension("away");
     fs::rename(&far[0].dir, &away).unwrap();
     let error = |cookie: &str| {
-        // The marketplace itself is fine.
         assert_eq!(check_all(&c, cookie), json!([]));
         let now = row(&list(&c, cookie), "far");
         for field in ["installed", "version", "skills", "mcpServers", "agents"] {
@@ -869,7 +836,6 @@ fn a_refresh_checks_the_rest() {
     assert_eq!(when_checked(&c, &cookie), json!([]));
     assert_eq!(update(&c, &cookie, "far"), newer(json!("2.0.0")));
 
-    // The job does not wait for it.
     far[0].commit(&[(MANIFEST, &manifest("3.0.0"))]);
     git.hold_only("/repos/far");
     refreshed(&c, &cookie, &id);

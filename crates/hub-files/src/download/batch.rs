@@ -1,7 +1,3 @@
-//! Several items downloaded as one zip (I18). The paths are handed over first, in one or more
-//! `POST`s, for a code; the browser then downloads with only the code in the address, so the
-//! paths stay out of its history and no list is too long for an address.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -20,13 +16,9 @@ use crate::FilesState;
 
 pub(crate) const BATCH_PATH: &str = "/api/files/download/batch";
 
-/// The most paths one code holds.
 const MAX_PATHS: usize = 1000;
-/// How long a code lives after the last paths were added to it, in seconds.
 const LIFETIME: i64 = 60;
 
-/// Who may use a code: the sign-in that asked for it, or, for a request another hub forwarded,
-/// any forwarded request (the code only means something on this machine).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Owner {
     Cookie(String),
@@ -34,7 +26,6 @@ enum Owner {
 }
 
 impl Owner {
-    /// Of a request [`hub_base::auth::allow_browser`] let through.
     fn of(auth: Option<&Auth>) -> Owner {
         match auth {
             Some(Auth::Cookie { id_hash }) => Owner::Cookie(id_hash.clone()),
@@ -46,7 +37,6 @@ impl Owner {
 struct Batch {
     owner: Owner,
     paths: Vec<PathBuf>,
-    /// When paths were last added, in clock seconds.
     touched: i64,
 }
 
@@ -56,11 +46,9 @@ impl Batch {
     }
 }
 
-/// The codes handed out and not used yet. Kept in memory only: a restart forgets them.
 #[derive(Default)]
 pub(crate) struct Batches(Mutex<HashMap<String, Batch>>);
 
-/// `404 BATCH_GONE`: the web app asks for a new code and tries once more.
 fn gone() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
@@ -76,7 +64,6 @@ fn too_many() -> ApiError {
 }
 
 impl Batches {
-    /// A new code holding `paths`, or `paths` added to `code`.
     fn add(
         &self,
         code: Option<&str>,
@@ -111,8 +98,6 @@ impl Batches {
         Ok(code.to_string())
     }
 
-    /// The paths of `code`, which is used up by its owner. Another sign-in trying it leaves it
-    /// as it is, so it cannot spoil the owner's download.
     fn take(&self, code: &str, owner: &Owner, now: i64) -> Result<Vec<PathBuf>, ApiError> {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         match map.get(code) {
@@ -128,7 +113,6 @@ impl Batches {
     }
 }
 
-/// The paths for `code`, for `GET /api/files/download?batch=<code>`.
 pub(crate) fn take(
     state: &FilesState,
     auth: Option<&Auth>,
@@ -140,8 +124,6 @@ pub(crate) fn take(
         .take(code, &Owner::of(auth), state.config.clock.now())
 }
 
-/// `POST /api/files/download/batch` with `{"code"?: <code>, "paths": [<abs>, ...]}`: `200
-/// {"code"}`. Whether the paths exist is found out when the zip is made.
 pub(crate) async fn issue(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,

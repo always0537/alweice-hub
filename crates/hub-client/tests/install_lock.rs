@@ -1,8 +1,5 @@
-//! `install_lock`: one holder per folder; free again when the holder drops it or is killed.
-//!
-//! The tests run one at a time: on Linux a process spawned by one test holds copies of every open
-//! file until it starts its program, and a copy of another test's lock file keeps that lock
-//! taken for that moment.
+//! One test at a time: on Linux a process that another test starts holds a copy of the lock
+//! file until it runs its program.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -52,8 +49,6 @@ fn other_folders_do_not_share_the_lock() {
     let _b = install_lock::acquire(b.path()).unwrap();
 }
 
-/// Run by `lock_is_free_after_the_holder_is_killed` in a child process: takes the lock, says so,
-/// and holds it. Does nothing in a normal test run.
 #[test]
 fn helper_hold_lock() {
     let Ok(value) = std::env::var(HELPER_ENV) else {

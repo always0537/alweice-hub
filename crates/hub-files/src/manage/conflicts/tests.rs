@@ -26,7 +26,6 @@ fn conflict(rel: &str, existing: Kind, incoming: Kind) -> Conflict {
     }
 }
 
-/// A destination holding `a.txt`, `b.txt` (files), `c`, `d` (folders) and `d/sub/x.txt`.
 fn dest() -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     fs::write(t.path().join("a.txt"), b"a").unwrap();
@@ -78,7 +77,6 @@ fn folders_merge_and_compare_below() {
 #[test]
 fn nothing_under_a_conflict_is_listed() {
     let t = dest();
-    // `c` is a folder there and a file here; `a.txt` is a file there and a folder here.
     let found = find(t.path(), &[dir("a.txt"), file("a.txt/inner"), file("c")]);
     assert_eq!(
         found,

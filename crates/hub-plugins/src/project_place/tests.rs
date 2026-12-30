@@ -24,7 +24,6 @@ fn finds_only_listed_projects() {
         listed("p", &plain, false),
         listed("g", &gone, false),
     ];
-    // A path is no key, nor is a part of one.
     for key in ["", "x", "R", "r/", "..", repo.to_str().unwrap()] {
         assert_eq!(Place::listed(&projects, key), None, "{key}");
     }
@@ -67,18 +66,14 @@ fn an_accounts_own_folder_is_no_project() {
     };
     let (claude, codex) = (".claude/settings.local.json", ".codex/config.toml");
     let refused = Err(ProjectProblem::AccountFolder);
-    // Also the one of an agent that is not registered, or not even there.
     assert_eq!(check(&home, claude), refused);
     assert_eq!(check(&home, codex), refused);
     assert_eq!(check(&home, ".agents/plugins.json"), Ok(()));
-    // In one, or it is one.
     for root in [&other, &other.join("deep"), &home.join(".claude/deep")] {
         assert_eq!(check(root, claude), refused, "{}", root.display());
     }
-    // Called alike.
     assert_eq!(check(&work, claude), Ok(()));
     assert_eq!(check(&dir.path().join("accounts"), claude), Ok(()));
-    // By another way.
     let way = dir.path().join("way");
     assert!(link(&home, &way));
     assert_eq!(check(&way, claude), refused);
@@ -87,7 +82,6 @@ fn an_accounts_own_folder_is_no_project() {
         let upper = PathBuf::from(home.to_str().unwrap().to_uppercase());
         assert_eq!(check(&upper, claude), refused);
     }
-    // Nothing is to be written.
     let place = Place::written("x", &home);
     assert_eq!(place.check_paths(&BTreeSet::new(), &accounts), Ok(()));
 }

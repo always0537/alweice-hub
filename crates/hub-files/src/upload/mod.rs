@@ -1,7 +1,3 @@
-//! Uploading files (PRD-38): `POST /api/files/upload/plan` (I14) checks the names and conflicts
-//! of an upload before anything is sent; `PUT /api/files/upload` (I15) streams one file into a
-//! part file and puts it at its name only once it is whole (ADR-38-3).
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,10 +35,8 @@ pub use hub_base::body::idle_limited;
 pub(crate) const PLAN_PATH: &str = "/api/files/upload/plan";
 pub(crate) const UPLOAD_PATH: &str = "/api/files/upload";
 
-/// The most items one plan may hold; the web app sends more in several plans.
 pub(crate) const MAX_PLAN_ITEMS: usize = 5000;
 
-/// One item of a plan, by its path under the destination (`/` between parts).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlanItem {
     pub rel: String,
@@ -55,14 +49,12 @@ pub(crate) struct Plan {
     pub items: Vec<PlanItem>,
 }
 
-/// Whether `rel` is a path under the destination: no empty part, `.` or `..`, which could lead
-/// out of it.
+/// Untrusted: an empty part, `.` or `..` could lead out of the destination.
 pub(crate) fn rel_ok(rel: &str) -> bool {
     rel.split('/')
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-/// `rel` with each part made usable on `os` (decision 25).
 pub(crate) fn target(os: Os, rel: &str) -> String {
     rel.split('/')
         .map(|part| names::sanitize(os, part))
@@ -70,7 +62,6 @@ pub(crate) fn target(os: Os, rel: &str) -> String {
         .join("/")
 }
 
-/// `{"dest", "items": [{"rel", "kind", "size"}]}`, at most [`MAX_PLAN_ITEMS`] items.
 pub(crate) fn parse_plan(body: &Map<String, Value>) -> Result<Plan, ApiError> {
     let dest = hub_base::body::string_field(body, "dest")?.to_string();
     let items = body
@@ -102,7 +93,6 @@ fn parse_item(v: &Value) -> Result<PlanItem, ApiError> {
         Some("dir") => true,
         _ => return Err(bad()),
     };
-    // Not used: only checked, so a client's mistake shows up here.
     v.get("size").and_then(Value::as_u64).ok_or_else(bad)?;
     Ok(PlanItem {
         rel: rel.to_string(),
@@ -110,8 +100,6 @@ fn parse_item(v: &Value) -> Result<PlanItem, ApiError> {
     })
 }
 
-/// `POST /api/files/upload/plan`: `200 {"items": [{"rel", "target", "renamed"}], "conflicts":
-/// [{"rel", "existing", "incoming"}]}`. Creates nothing.
 pub(crate) async fn plan(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -175,11 +163,8 @@ fn check_plan(protected: &Protected, dest: &Path, items: &[PlanItem]) -> Result<
 pub use hub_base::hooks::UPLOAD_IDLE as IDLE;
 
 pub(crate) const STOPPED: &str = "The upload stopped.";
-/// How many `name (n)` are tried for a folder kept beside a file before giving up.
 const KEEP_BOTH_TRIES: usize = 10_000;
 
-/// What to do when the name is taken (decision 16; `keep` names it in [`write_part_then_place`],
-/// D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Conflict {
     Replace,
@@ -194,7 +179,6 @@ pub(crate) struct UploadQuery {
     dir: Option<String>,
 }
 
-/// One upload's request, checked.
 struct Asked {
     path: String,
     conflict: Conflict,
@@ -202,7 +186,6 @@ struct Asked {
     len: u64,
 }
 
-/// Exactly one `X-Alweice-Upload: 1`, or `400 BAD_REQUEST`.
 pub fn check_upload_mark(headers: &HeaderMap) -> Result<(), ApiError> {
     let mut marks = headers.get_all(UPLOAD_HEADER).iter();
     if !matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1") {
@@ -213,7 +196,6 @@ pub fn check_upload_mark(headers: &HeaderMap) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// [`check_upload_mark`] and `Content-Type: application/octet-stream`, or `400 BAD_REQUEST`.
 pub(crate) fn check_upload_headers(headers: &HeaderMap) -> Result<(), ApiError> {
     check_upload_mark(headers)?;
     let octets = headers
@@ -233,8 +215,6 @@ pub(crate) fn check_upload_headers(headers: &HeaderMap) -> Result<(), ApiError> 
     Ok(())
 }
 
-/// The upload headers ([`check_upload_headers`] and a `Content-Length`) and the query, or
-/// `400 BAD_REQUEST`.
 fn read_request(
     headers: &HeaderMap,
     query: Result<Query<UploadQuery>, QueryRejection>,
@@ -278,9 +258,6 @@ fn read_request(
     })
 }
 
-/// `PUT /api/files/upload?path=…&conflict=replace|keep|fail[&dir=1]`, the file's bytes as the
-/// body: `200 {"path"}`, with `dirRenamed: {"from", "to"}` when a folder of the path was kept
-/// beside a file of its name.
 pub(crate) async fn upload(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -315,7 +292,6 @@ async fn run_upload(
     names::check(hub_platform::host_os(), &name).map_err(|e| e.into_api(&name))?;
     let protected = protected(state).await?;
 
-    // The folders the item goes in, and for a folder the item itself.
     let folder = if asked.is_dir {
         path.clone()
     } else {
@@ -334,7 +310,6 @@ async fn run_upload(
         match asked.conflict {
             Conflict::Fail => return Err(ItemError::skipped_new_conflict().into_api()),
             Conflict::Replace => match state.files.trash.put(&file, Reason::Replaced).await {
-                // Gone already: its name is free, as if it had been moved away (DESIGN 32).
                 Ok(_)
                 | Err(ItemError {
                     code: ItemCode::ItemGone,
@@ -345,7 +320,7 @@ async fn run_upload(
             Conflict::Keep => {
                 let from = file.clone();
                 let to = blocking(state, move || keep_folder_beside(&from)).await?;
-                // Not `join` when nothing is under it: joining "" adds a separator.
+                // Joining "" adds a separator.
                 path = match path.strip_prefix(&file) {
                     Ok(under) if !under.as_os_str().is_empty() => to.join(under),
                     _ => to.clone(),
@@ -377,7 +352,6 @@ async fn run_upload(
     Ok(answer)
 }
 
-/// The body written to a part file beside `path`, then put there as `conflict` says.
 async fn write_file(
     state: &FilesState,
     path: &Path,
@@ -416,8 +390,6 @@ async fn write_file(
         })
 }
 
-/// The first of `dir` and the folders above it, from the top down, that is a file; `None` when
-/// none is, or the first one missing comes before any file.
 fn first_file(dir: &Path) -> Option<PathBuf> {
     let mut chain: Vec<&Path> = dir.ancestors().collect();
     chain.reverse();
@@ -431,13 +403,11 @@ fn first_file(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// A new, empty folder beside `file`, named as "keep both" names a folder (`shots (1)`).
 pub(crate) fn keep_folder_beside(file: &Path) -> Result<PathBuf, ApiError> {
     let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
         return Err(cannot_make_folder());
     };
     let name = name.to_string_lossy().into_owned();
-    // Names found taken while making it, as `place::place_keeping_both` keeps them.
     let mut collided: Vec<String> = Vec::new();
     for _ in 0..KEEP_BOTH_TRIES {
         let taken = |c: &str| {
@@ -454,7 +424,6 @@ pub(crate) fn keep_folder_beside(file: &Path) -> Result<PathBuf, ApiError> {
     Err(cannot_make_folder())
 }
 
-/// `400 PERMISSION_DENIED`: a folder the upload goes in cannot be made.
 fn cannot_make_folder() -> ApiError {
     ItemError::new(ItemCode::PermissionDenied, "permission denied").into_api()
 }

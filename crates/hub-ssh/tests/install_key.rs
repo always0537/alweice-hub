@@ -1,7 +1,3 @@
-//! `install_key` and `detect_os_with_password` against the sshd container's password account,
-//! with this build's `alweice-hub` as ssh's askpass program. Needs `HUB_TEST_SSHD_IMAGE` and
-//! `cargo build -p hub-cli --features test-hooks` first.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -35,7 +31,6 @@ async fn a_password_puts_the_hubs_key_on_the_host_once() {
     let Some(env) = Env::start_without_key(hub_exe) else {
         return;
     };
-    // Someone else's key is there already, its line not ended.
     let setup = env.sshd.exec(
         Account::Password,
         &format!("mkdir -p ~/.ssh && printf '%s' '{OTHER_KEY}' > ~/.ssh/authorized_keys"),
@@ -64,7 +59,6 @@ async fn a_password_puts_the_hubs_key_on_the_host_once() {
         .unwrap();
     assert_eq!(out.stdout, "pwuser\n");
 
-    // Again: nothing changes.
     env.ssh
         .install_key(&pinned, Secret::new(PASSWORD.to_string()), &os)
         .await
@@ -81,7 +75,6 @@ async fn a_password_puts_the_hubs_key_on_the_host_once() {
     let lines: Vec<&str> = keys.lines().collect();
     assert_eq!(lines, [OTHER_KEY, hub_key.as_str()], "{keys}");
 
-    // A wrong password: refused, and nobody logged in.
     let before = env.sshd.sshd_log();
     assert_eq!(
         env.ssh
@@ -94,7 +87,6 @@ async fn a_password_puts_the_hubs_key_on_the_host_once() {
     assert_eq!(successful_logins(after), 0, "{after}");
     assert!(after.contains("Failed "), "{after}");
 
-    // The password is in no file of the hub's, and the hub's private key is private.
     let mut files = Vec::new();
     files_under(env.data_dir(), &mut files);
     for file in &files {

@@ -1,6 +1,3 @@
-//! `/api/files/*` (PRD-37) over real HTTP, against a temporary home folder: who may read, and
-//! what each route answers.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -13,7 +10,6 @@ use serde_json::{Value, json};
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -27,7 +23,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -50,7 +45,6 @@ fn list(c: &TestCore, cookie: &str, path: &Path, more: &str) -> Resp {
     get(c, cookie, &list_url(path, more))
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -86,7 +80,6 @@ fn assert_no_store(r: &Resp, what: &str) {
     assert_eq!(r.all("cache-control"), ["no-store"], "{what}");
 }
 
-/// `home/<name>`, made with these files and folders in it.
 fn folder(c: &TestCore, name: &str, files: &[&str], dirs: &[&str]) -> PathBuf {
     let dir = c.home().join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -99,7 +92,6 @@ fn folder(c: &TestCore, name: &str, files: &[&str], dirs: &[&str]) -> PathBuf {
     dir
 }
 
-/// One request to each route that reads files, as `(what, method, path, body)`.
 fn read_routes(c: &TestCore) -> Vec<(&'static str, &'static str, String, Option<String>)> {
     let dir = folder(c, "routes", &["a.txt"], &[]);
     let file = dir.join("a.txt").to_string_lossy().into_owned();
@@ -121,7 +113,6 @@ fn read_routes(c: &TestCore) -> Vec<(&'static str, &'static str, String, Option<
     ]
 }
 
-/// `/api/files/<route>?path=<path><more>`.
 fn file_url(route: &str, path: &Path, more: &str) -> String {
     format!(
         "/api/files/{route}?path={}{more}",
@@ -129,7 +120,6 @@ fn file_url(route: &str, path: &Path, more: &str) -> String {
     )
 }
 
-/// `home/<name>` holding `bytes`.
 fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     let path = c.home().join(name);
     fs::write(&path, bytes).unwrap();
@@ -148,8 +138,6 @@ fn stat(c: &TestCore, cookie: &str, body: &str) -> Resp {
         Some(body),
     )
 }
-
-// ---- GET /api/files/list ----
 
 #[test]
 fn a_folder_lists_folders_first_in_natural_order() {
@@ -320,13 +308,10 @@ fn a_folder_nobody_may_open_is_unreadable() {
     let dir = folder(&c, "closed", &["a"], &[]);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
     let r = list(&c, &cookie, &dir, "");
-    // Put back first, or the temporary folder cannot be removed.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(r.status, 400, "{}", r.body);
     assert_eq!(r.code(), "DIR_UNREADABLE");
 }
-
-// ---- who may read ----
 
 #[test]
 fn only_a_browser_or_a_hub_forwarding_one_may_list() {
@@ -412,8 +397,6 @@ fn no_answer_is_kept_in_a_cache() {
     }
 }
 
-// ---- POST /api/files/stat ----
-
 #[test]
 fn stat_says_what_each_path_is_in_order() {
     let (c, cookie) = core();
@@ -488,8 +471,6 @@ fn a_probe_leaves_network_paths_alone() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["items"][0]["kind"], "missing");
 }
-
-// ---- GET /api/files/content ----
 
 #[test]
 fn the_first_piece_says_the_size_kind_and_encoding() {
@@ -584,7 +565,6 @@ fn a_big_file_comes_in_pieces_of_1_mib() {
     }
 }
 
-/// The errors `content` and `raw` both answer.
 fn reading_errors(route: &str) {
     let (c, cookie) = core();
     let dir = folder(&c, "e", &[], &["sub"]);
@@ -627,7 +607,6 @@ fn raw_errors() {
     reading_errors("raw");
 }
 
-/// FIFOs, `/dev/null` and a file nobody may read, for `content` and `raw`.
 #[cfg(unix)]
 fn special_files(route: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -665,8 +644,6 @@ fn content_refuses_what_is_not_a_regular_file() {
 fn raw_refuses_what_is_not_a_regular_file() {
     special_files("raw");
 }
-
-// ---- GET /api/files/raw ----
 
 #[test]
 fn raw_sends_the_bytes_as_they_are() {
@@ -711,8 +688,6 @@ fn raw_is_typed_by_its_extension() {
 
 #[test]
 fn raw_ignores_query_parameters_it_does_not_know() {
-    // The web app gives a picture a new address each time its file changes (`&v=`), and each
-    // time it tries again (`&r=`), so that the browser loads it again.
     let (c, cookie) = core();
     let bytes = b"\x89PNG not really".to_vec();
     let path = file(&c, "a.png", &bytes);
@@ -720,8 +695,6 @@ fn raw_ignores_query_parameters_it_does_not_know() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.bytes, bytes);
 }
-
-// ---- POST /api/files/link, /api/files/link/resolve ----
 
 fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {
     c.req(

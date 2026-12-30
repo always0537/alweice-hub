@@ -1,10 +1,3 @@
-//! Running one transfer (C3a, I17): every item of its plan, as `transfer_items` holds it, from
-//! machine X to machine Y, each end a [`side::Side`] — this machine's ([`local`]) or another's
-//! ([`remote`]). Folders are finished once what is in them is done; small files go up to four at
-//! a time in one request each, large ones one at a time in parts that a broken connection goes
-//! on with; every file is checked by its SHA-256 at Y. The state and numbers of the transfer
-//! and of each item are written as it goes, so a transfer can go on from them.
-
 pub(crate) mod db;
 mod file;
 pub(crate) mod local;
@@ -38,24 +31,16 @@ use self::speed::Speed;
 use super::TransferId;
 use super::wait;
 
-/// The largest file sent in one request (ADR-39-5).
 const SMALL_MAX: u64 = 8 * 1024 * 1024;
-/// How many small files are under way at once (ADR-39-5).
 const SMALL_AT_ONCE: usize = 4;
-/// How many breaks in a row, without the part growing, send a file to wait (detail 6).
 const BREAKS: u32 = 3;
-/// How often the progress is written and told.
 const TICK: Duration = Duration::from_secs(1);
 
-/// What a running transfer tells its caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunEvent {
     Progress,
-    /// It waits for a machine (I16): the caller may start the next.
     Waiting,
-    /// The machine came back: it goes on once [`RunHandle::resume`] is called.
     Resumed,
-    /// It is written running: it started, or its turn came again after a wait.
     Running,
     Ended(EndState),
 }
@@ -84,8 +69,6 @@ pub(crate) struct Runner {
     sides: Arc<dyn Sides>,
     clock: Arc<dyn Clock>,
     item_delay: Option<Duration>,
-    /// Fired when the core stops: every run stops where it is and writes nothing more, so the
-    /// next start of the core goes on from what is written.
     gone: CancellationToken,
 }
 
@@ -100,24 +83,19 @@ impl Runner {
         }
     }
 
-    /// Stops every run, now and to come, without writing anything (the core is stopping).
     pub(crate) fn stop_all(&self) {
         self.gone.cancel();
     }
 
-    /// Fired once [`Runner::stop_all`] was called.
     pub(crate) fn gone(&self) -> &CancellationToken {
         &self.gone
     }
 
-    /// Waits this long before each file or link ([`crate::Hooks::transfer_item_delay`]).
     pub(crate) fn with_item_delay(mut self, delay: Option<Duration>) -> Runner {
         self.item_delay = delay;
         self
     }
 
-    /// Runs transfer `t` in the background until it ends or `cancel` fires. While a machine
-    /// cannot be used it waits for it itself, saying so with [`RunEvent::Waiting`].
     pub(crate) fn start(&self, t: TransferId, cancel: CancellationToken) -> RunHandle {
         let (events, rx) = unbounded_channel();
         let shared = Arc::new(Shared::default());
@@ -147,16 +125,12 @@ impl Runner {
     }
 }
 
-/// What the caller and the run share.
 #[derive(Default)]
 struct Shared {
     resume: Notify,
     speed: Mutex<Speed>,
-    /// Files and links done with.
     files: AtomicU64,
-    /// Bytes of the files done with.
     bytes: AtomicU64,
-    /// Bytes of the large file under way that are at Y.
     inflight: AtomicU64,
 }
 
@@ -174,32 +148,25 @@ impl Shared {
 }
 
 pub(crate) struct RunHandle {
-    /// Running (once it starts, and each time its turn comes back), Progress (at most once a
-    /// second while running), Waiting, Resumed, then Ended once.
     pub events: UnboundedReceiver<RunEvent>,
     shared: Arc<Shared>,
 }
 
 impl RunHandle {
-    /// The events, for a caller that reads them apart from the handle; the handle keeps none.
     pub(crate) fn take_events(&mut self) -> UnboundedReceiver<RunEvent> {
         std::mem::replace(&mut self.events, unbounded_channel().1)
     }
 
-    /// After `Resumed`: its turn has come; it goes on running.
     pub(crate) fn resume(&self) {
         self.shared.resume.notify_one();
     }
 
-    /// Bytes a second over the last 10 seconds while running; `None` otherwise or before 2
-    /// seconds of it.
     pub(crate) fn speed(&self) -> Option<u64> {
         let (_, bytes) = self.shared.progress();
         self.shared.speed().rate(Instant::now(), bytes)
     }
 }
 
-/// What the run and its small files share.
 struct Ctx {
     t: TransferId,
     db: Db,
@@ -207,20 +174,14 @@ struct Ctx {
     from: MachineId,
     to: MachineId,
     delay: Option<Duration>,
-    /// What each file went through already, by its `seq` (in memory: a restart may try once
-    /// more).
     memo: Mutex<HashMap<u64, Memo>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Memo {
-    /// The original changed once and was sent again.
     changed: bool,
-    /// It was sent again once after Y found it wrong.
     resent: bool,
-    /// When it first went waiting for breaking off.
     since: Option<Instant>,
-    /// Its size and time since it changed, for a try started again after a wait.
     replanned: Option<(u64, i64)>,
 }
 
@@ -251,15 +212,12 @@ impl Ctx {
     }
 }
 
-/// Why the run stops before its end.
 #[derive(Debug)]
 enum Stop {
     Cancelled,
-    /// This core is stopping.
     Gone,
 }
 
-/// Why a file waits for a machine.
 #[derive(Debug, Clone)]
 enum Why {
     Machine(LinkError),
@@ -275,16 +233,12 @@ struct Run {
     shared: Arc<Shared>,
     transfer: Option<TransferRow>,
     items: Vec<ItemRow>,
-    /// Item states not written yet: many small files' are written together.
     pending: Arc<Mutex<Vec<ItemUpdate>>>,
-    /// Held while pending states are written, so two writes of one item keep their order.
     flushing: Arc<tokio::sync::Mutex<()>>,
-    /// The part of the large file under way.
     large: Option<hub_files::transfer::target::Part>,
 }
 
-/// `rel` (parts between `/`) under `base`, on a machine whose paths may not be this one's: `/`
-/// goes between them, which both Windows and Linux take.
+/// The machine's paths may not be this one's: both Windows and Linux take `/`.
 fn under(base: &str, rel: &str, local: bool) -> PathBuf {
     if rel.is_empty() {
         return PathBuf::from(base);
@@ -302,12 +256,10 @@ fn under(base: &str, rel: &str, local: bool) -> PathBuf {
     PathBuf::from(format!("{base}{sep}{rel}"))
 }
 
-/// The last part of a path from either OS.
 fn last_part(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// `rel` with its last part `name`.
 fn with_last(rel: &str, name: &str) -> String {
     match rel.rsplit_once('/') {
         Some((parent, _)) => format!("{parent}/{name}"),
@@ -351,7 +303,6 @@ impl Run {
         if self.gone.is_cancelled() {
             return;
         }
-        // Its files' ids are made from it: anything but a ULID gives none.
         if FileId::parse(&format!("{}-0", self.ctx.t)).is_none() {
             return;
         }
@@ -367,8 +318,6 @@ impl Run {
         self.transfer = Some(transfer);
         self.items = items;
         self.count_done_before();
-        // Still queued meanwhile, and still its turn: just after the core started, a machine
-        // being connected is not one that cannot be used, for which the next would run.
         tokio::select! {
             _ = self.gone.cancelled() => return,
             _ = self.cancel.cancelled() => {}
@@ -400,7 +349,6 @@ impl Run {
         let cancelled = match outcome {
             Ok(()) => false,
             Err(Stop::Cancelled) => true,
-            // Nothing more is written, not even the progress once more.
             Err(Stop::Gone) => {
                 ticker.abort();
                 return;
@@ -417,7 +365,6 @@ impl Run {
         };
         self.flush().await;
         let ended = self.clock.now().saturating_mul(1000);
-        // Told even when it could not be written: the caller must not wait for it forever.
         let _ = db::end(
             &self.ctx.db,
             &self.ctx.t,
@@ -436,8 +383,6 @@ impl Run {
         }
     }
 
-    /// What ends cancelled: the part of the large file under way is dropped (small ones Y drops
-    /// itself once their request stops), or noted to be dropped once Y can be reached.
     async fn cancelled(&mut self) {
         let Some(part) = self.large.take() else {
             return;
@@ -458,7 +403,6 @@ impl Run {
         }
     }
 
-    /// The files, links and bytes done with before this run.
     fn count_done_before(&self) {
         let (mut files, mut bytes) = (0, 0);
         for it in &self.items {
@@ -482,8 +426,6 @@ impl Run {
             .count() as u64
     }
 
-    /// Done when nothing failed; failed when nothing made it; partial otherwise. Folders count
-    /// as files and links do.
     fn end_state(&self) -> EndState {
         let any_done = self.items.iter().any(|it| it.state == ItemState::Done);
         match (any_done, self.failed()) {
@@ -531,8 +473,6 @@ impl Run {
         .await;
     }
 
-    /// Item `i` is in `state` now (`error` when it failed), written at once with `now`, or with
-    /// the next batch.
     async fn set_item(
         &mut self,
         i: usize,
@@ -548,8 +488,6 @@ impl Run {
             self.shared.files.fetch_add(1, Ordering::SeqCst);
             if it.kind == Some(TransferKind::File) {
                 self.shared.bytes.fetch_add(it.size, Ordering::SeqCst);
-                // Only the large file under way has bytes in flight, and only one is: once it
-                // counts whole they would count twice.
                 self.shared.inflight.store(0, Ordering::SeqCst);
             }
         }
@@ -568,17 +506,13 @@ impl Run {
         }
     }
 
-    /// The transfer's state, after the item states before it.
     async fn set_state(&self, state: &str, wait: Option<&Value>) {
         self.flush().await;
         let _ = db::set_state(&self.ctx.db, &self.ctx.t, state, wait).await;
     }
 
-    /// Waits until machine `m` can be used, saying so; then until it is this transfer's turn
-    /// again.
     async fn wait(&mut self, m: &MachineId, why: Why) -> Result<(), Stop> {
         if m == LOCAL && matches!(why, Why::Machine(_)) {
-            // This machine itself is never waited for: it fails only while the core stops.
             return Err(Stop::Gone);
         }
         let (reason, broke) = match &why {
@@ -611,8 +545,6 @@ impl Run {
         Ok(())
     }
 
-    /// `f` on machine `m`'s side until it gives an answer for the item: waits while `m` cannot
-    /// be used or the request keeps breaking off. `Err` inside is the item's own error.
     async fn must<T, F, Fut>(
         &mut self,
         m: &MachineId,
@@ -656,7 +588,6 @@ impl Run {
                     .is_some_and(|rest| rest.starts_with('/')))
     }
 
-    /// Every item in the plan's order; each folder finished once what is in it is done.
     async fn work(&mut self) -> Result<(), Stop> {
         let mut pool = file::Pool::default();
         let mut open: Vec<usize> = Vec::new();
@@ -738,7 +669,6 @@ impl Run {
         }
     }
 
-    /// Where item `i` went, under `dest`, when it is not its `dest_rel`.
     fn saved_as(&self, i: usize, path: &Path) -> Option<String> {
         let path = path.to_string_lossy();
         let it = &self.items[i];
@@ -746,8 +676,6 @@ impl Run {
         (name != last_part(&it.dest_rel)).then(|| with_last(&it.dest_rel, name))
     }
 
-    /// A folder about to get what is in it. One whose name is a file's at Y (`replace` or
-    /// `keep`) is made first, and what goes in it follows its new name. Whether it was.
     async fn open_dir(&mut self, i: usize) -> Result<bool, Stop> {
         let answer = self.items[i].answer;
         if answer == OnConflict::Fail {
@@ -774,8 +702,6 @@ impl Run {
         }
     }
 
-    /// Folder `d` was kept under the name `new` (detail 4): what is under it goes there,
-    /// written before any of it is sent, as the same file id must keep its destination.
     async fn rename_under(&mut self, d: usize, new: String) {
         let old = self.items[d].dest_rel.clone();
         let prefix = format!("{old}/");
@@ -802,10 +728,8 @@ impl Run {
         }
     }
 
-    /// The folder `d` once all in it is done: made or merged, its time and mode set.
     async fn finish_dir(&mut self, d: usize) -> Result<(), Stop> {
         let answer = self.items[d].answer;
-        // A folder made first is one by now: this sets its time and mode.
         let conflict = if answer == OnConflict::Fail {
             answer
         } else {
@@ -851,20 +775,17 @@ impl Run {
         }
     }
 
-    /// File or link `i` is at Y, at `path`.
     async fn placed(&mut self, i: usize, path: &Path) -> Result<(), Stop> {
         let saved = self.saved_as(i, path);
         if !self.transfer().is_move {
             self.set_item(i, ItemState::Done, None, saved, false).await;
             return Ok(());
         }
-        // Written before the original goes: a restart then moves it, and does not send it again.
         self.set_item(i, ItemState::Placed, None, saved, true).await;
         self.trash_original(i, false).await
     }
 }
 
-/// Writes the pending item states and `progress` in one transaction.
 async fn flush(
     db: &Db,
     t: &str,

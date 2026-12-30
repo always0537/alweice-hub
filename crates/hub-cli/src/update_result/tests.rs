@@ -200,7 +200,6 @@ fn reads_back_what_it_writes() {
     }
 }
 
-/// `judge` over the given reads, in order, with `same_process` always answering `alive`.
 fn judged(reads: Vec<Found>, alive: bool) -> (Option<UpdateResult>, usize) {
     let mut reads = reads.into_iter();
     let mut count = 0;

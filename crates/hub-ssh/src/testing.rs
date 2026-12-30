@@ -1,20 +1,3 @@
-//! The sshd container the SSH tests connect to (`tests/sshd/Dockerfile`), and the tools that
-//! drive it through `docker`. Each test starts its own container; it is removed when the
-//! [`Sshd`] is dropped, also when the test panics.
-//!
-//! ```text
-//! docker build -t alweice-hub-sshd crates/hub-ssh/tests/sshd
-//! HUB_TEST_SSHD_IMAGE=alweice-hub-sshd cargo test -p hub-ssh --features test-hooks --tests
-//! ```
-//!
-//! Without `HUB_TEST_SSHD_IMAGE` [`Sshd::start`] says so and returns `None`, and the test
-//! returns. With it, every docker failure panics: a test never passes without having run.
-//!
-//! The remote hub a test installs in the container ([`Sshd::install_hub`]) uses the container
-//! account's default data folder and port on purpose: the remote steps read
-//! `$HOME/.alweice-hub` there, and the container's network and files are apart from this
-//! machine's.
-
 use std::io::Read;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -22,21 +5,14 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// The image to start; unset or empty skips the container tests.
 pub const IMAGE_ENV: &str = "HUB_TEST_SSHD_IMAGE";
-/// The Linux `alweice-hub` to put in the container; unset, Linux uses [`hub_exe`].
 pub const EXE_ENV: &str = "HUB_TEST_SSHD_EXE";
-/// `pwuser`'s password (set in the Dockerfile).
 pub const PASSWORD: &str = "alweice-test-Pw1";
 
-/// The container's accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Account {
-    /// `keyuser`: no password (locked); logs in with [`Sshd::client_key`].
     Key,
-    /// `pwuser`: [`PASSWORD`]; public key login is on, but it starts with no `authorized_keys`.
     Password,
-    /// `root`: keys only ([`Sshd::client_key`]).
     Root,
 }
 
@@ -58,12 +34,9 @@ impl Account {
     }
 }
 
-/// The `alweice-hub` this build made (`target/<profile>/alweice-hub[.exe]`), next to the test
-/// executable's folder. Panics when it is not there.
 pub fn hub_exe() -> PathBuf {
     let test_exe = std::env::current_exe().expect("the test executable");
-    // Test executables sit in `<profile>/deps/`, or, with Cargo's newer build folder layout, in
-    // `<profile>/build/<package>/<hash>/out/`; the executables in `<profile>/` itself.
+    // Cargo's newer build folder layout puts tests in `<profile>/build/<package>/<hash>/out/`.
     let profile = test_exe
         .ancestors()
         .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))
@@ -86,7 +59,6 @@ fn docker(args: &[&str]) -> Output {
         .unwrap_or_else(|e| panic!("cannot run docker {args:?}: {e}"))
 }
 
-/// `docker <args>`, which must succeed; its stdout.
 fn docker_ok(args: &[&str]) -> String {
     let out = docker(args);
     assert!(
@@ -99,8 +71,7 @@ fn docker_ok(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Whether an SSH server answers with its banner on `127.0.0.1:port`. Docker's port proxy
-/// accepts connections before sshd runs, so the banner is what counts.
+/// Docker's port proxy accepts connections before sshd runs, so the banner is what counts.
 fn banner_on(port: u16) -> bool {
     let Ok(mut stream) =
         TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2))
@@ -130,7 +101,6 @@ fn wait_for_banner(port: u16, within: Duration) {
     }
 }
 
-/// A running sshd container.
 pub struct Sshd {
     id: String,
     port: u16,
@@ -141,8 +111,6 @@ pub struct Sshd {
 static INSTALLS: AtomicUsize = AtomicUsize::new(0);
 
 impl Sshd {
-    /// Starts a container of the `HUB_TEST_SSHD_IMAGE` image; `None` (after saying so) when the
-    /// variable is unset or empty.
     pub fn start() -> Option<Sshd> {
         let image = std::env::var(IMAGE_ENV).unwrap_or_default();
         if image.is_empty() {
@@ -183,7 +151,6 @@ impl Sshd {
         ])
         .trim()
         .to_string();
-        // From here on, Drop removes the container if anything below panics.
         let mut sshd = Sshd {
             id,
             port: 0,
@@ -209,14 +176,12 @@ impl Sshd {
         Some(sshd)
     }
 
-    /// `sh -c <script> sh <args...>` as root in the container, which must succeed.
     fn root_sh(&self, script: &str, args: &[&str]) -> String {
         let mut all = vec!["exec", &self.id, "sh", "-c", script, "sh"];
         all.extend_from_slice(args);
         docker_ok(&all)
     }
 
-    /// The port on `127.0.0.1` of this machine that goes to the container's 22.
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -225,18 +190,15 @@ impl Sshd {
         a.name()
     }
 
-    /// `<user>@127.0.0.1:<port>`.
     pub fn target(&self, a: Account) -> String {
         format!("{}@127.0.0.1:{}", a.name(), self.port)
     }
 
-    /// The private key `keyuser` and `root` accept; made when the container started.
     pub fn client_key(&self) -> &Path {
         &self.client_key
     }
 
-    /// Makes [`Sshd::client_key`] the hub's own key of `data_dir`: `<data_dir>/ssh/id_ed25519`
-    /// and `.pub`, written as private files (ssh refuses a key others can read).
+    /// Written as private files: ssh refuses a key others can read.
     pub fn put_hub_key(&self, data_dir: &Path) {
         let platform = hub_platform::native();
         let dir = data_dir.join("ssh");
@@ -249,7 +211,6 @@ impl Sshd {
         std::fs::write(dir.join("id_ed25519.pub"), public).expect("write id_ed25519.pub");
     }
 
-    /// The SHA256 fingerprint of the container's ed25519 host key (`SHA256:...`).
     pub fn host_fingerprint(&self) -> String {
         let line = self.root_sh("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", &[]);
         line.split_whitespace()
@@ -258,8 +219,6 @@ impl Sshd {
             .to_string()
     }
 
-    /// `docker exec -u <user> <container> sh -c <sh>`: runs in the container without the
-    /// network.
     pub fn exec(&self, a: Account, sh: &str) -> Output {
         let home = format!("HOME={}", a.home());
         docker(&[
@@ -275,7 +234,6 @@ impl Sshd {
         ])
     }
 
-    /// sshd's log so far (`sshd -D -e` writes it to stderr).
     pub fn sshd_log(&self) -> String {
         let out = docker(&["logs", &self.id]);
         format!(
@@ -285,7 +243,6 @@ impl Sshd {
         )
     }
 
-    /// New host keys; sshd is restarted (`SIGHUP`) and answers again before this returns.
     pub fn replace_host_key(&self) {
         let restarts = |log: &str| log.matches("Received SIGHUP").count();
         let before = restarts(&self.sshd_log());
@@ -299,7 +256,6 @@ impl Sshd {
             assert!(Instant::now() < deadline, "sshd did not restart");
             std::thread::sleep(Duration::from_millis(100));
         }
-        // Then it re-executes itself and opens its port again.
         let deadline = Instant::now() + Duration::from_secs(30);
         while !listening_last(&self.sshd_log()) {
             assert!(Instant::now() < deadline, "sshd did not listen again");
@@ -320,8 +276,6 @@ impl Sshd {
         );
     }
 
-    /// Adds `NAME="value"` lines to the container's `/etc/environment`, which the ssh sessions
-    /// from then on get (through PAM). Values must not hold `"`.
     pub fn set_session_env(&self, vars: &[(&str, &str)]) {
         for (name, value) in vars {
             assert!(!value.contains('"'), "{name}: no \" in values");
@@ -330,13 +284,8 @@ impl Sshd {
         }
     }
 
-    /// Takes the container off the network: packets to it are dropped, so connections hang
-    /// (nothing answers, nothing refuses), as when a remote machine drops off the network.
-    ///
-    /// Done inside the container (its interface goes down), not with `docker network
-    /// disconnect`: on Docker Desktop, with other containers starting and stopping at the same
-    /// time, the port on this machine sometimes did not come back after `docker network
-    /// connect`.
+    /// Not `docker network disconnect`: on Docker Desktop the port on this machine sometimes did
+    /// not come back.
     pub fn disconnect_network(&self) {
         self.root_sh(
             "set -e; ip route show default > /run/hub-test-route; \
@@ -346,8 +295,6 @@ impl Sshd {
         );
     }
 
-    /// Undoes [`Sshd::disconnect_network`] (the interface and the default route); the port on
-    /// this machine answers again before this returns.
     pub fn reconnect_network(&self) {
         self.root_sh(
             "set -e; dev=$(sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' /run/hub-test-route); \
@@ -357,8 +304,6 @@ impl Sshd {
         wait_for_banner(self.port, Duration::from_secs(30));
     }
 
-    /// The Linux `alweice-hub` for the container: `HUB_TEST_SSHD_EXE`, or on a Linux machine
-    /// [`hub_exe`]; `None` on Windows without the variable.
     pub fn linux_exe() -> Option<PathBuf> {
         match std::env::var_os(EXE_ENV).filter(|v| !v.is_empty()) {
             Some(path) => Some(PathBuf::from(path)),
@@ -367,9 +312,6 @@ impl Sshd {
         }
     }
 
-    /// Copies [`Sshd::linux_exe`] into the container and runs its `install` as account `a`
-    /// (the container has no systemd: the hub does not start at login there, and says so);
-    /// returns [`Sshd::hub_status`]. Panics without a Linux executable.
     pub fn install_hub(&self, a: Account) -> serde_json::Value {
         let exe = Sshd::linux_exe().expect("no Linux alweice-hub (HUB_TEST_SSHD_EXE)");
         let n = INSTALLS.fetch_add(1, Ordering::SeqCst);
@@ -390,7 +332,6 @@ impl Sshd {
         self.hub_status(a)
     }
 
-    /// `~/.alweice-hub/bin/alweice-hub status --json` of account `a`, as JSON.
     pub fn hub_status(&self, a: Account) -> serde_json::Value {
         let out = self.exec(a, "~/.alweice-hub/bin/alweice-hub status --json");
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -402,18 +343,15 @@ impl Sshd {
         })
     }
 
-    /// The name the container reaches this machine by.
     pub fn host_gateway() -> &'static str {
         "host.docker.internal"
     }
 
-    /// The container's id, for `docker ps` checks.
     pub fn id(&self) -> &str {
         &self.id
     }
 }
 
-/// Whether the last line sshd wrote says it is listening.
 fn listening_last(log: &str) -> bool {
     log.trim_end()
         .lines()

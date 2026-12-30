@@ -1,12 +1,3 @@
-//! `alweice-hub web install` and `web uninstall`: the web app in `<data folder>/bin/alweice-web/`,
-//! next to the installed executable, where the core looks for it on every request. Neither
-//! restarts the core.
-//!
-//! The archive and `SHA256SUMS` come from this executable's own version's Release
-//! (`hub_client::release`), so the web app is always the CLI's version; the CLI refuses when the
-//! running core is another version. The new files are unpacked into `alweice-web.new/` and only
-//! then swapped in by renaming, so the core never serves half a web app.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +11,6 @@ use hub_client::release;
 use crate::autostart::Ctx;
 use crate::{config, manage, paths, version};
 
-/// The web app archive on every Release.
 pub const ARCHIVE: &str = "alweice-web.tar.gz";
 
 pub const PASSWORD_HINT: &str = "Set a web sign-in password with: alweice-hub password set";
@@ -40,7 +30,6 @@ pub fn run(ctx: &Ctx, command: WebCommand) -> ExitCode {
     }
 }
 
-/// The lock, or the message to print.
 pub fn lock(ctx: &Ctx) -> Result<install_lock::Guard, String> {
     install_lock::acquire(&ctx.data_dir).map_err(|e| match e {
         LockError::Busy => install_lock::BUSY.to_string(),
@@ -54,7 +43,6 @@ fn sibling(dir: &Path, ending: &str) -> PathBuf {
     dir.with_file_name(name)
 }
 
-/// Removes a file or a folder; one that is not there is fine.
 pub fn remove_any(path: &Path) -> io::Result<()> {
     let result = match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
@@ -67,11 +55,8 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `fs::rename`, tried again for up to 5 s while it is refused: on Windows a folder cannot be
-/// renamed while the core has one of its files open, which lasts as long as one request
-/// (`PermissionDenied`), and a file cannot be renamed while another process holds it open
-/// without sharing it (a sharing violation, `hub_platform::is_file_in_use`), which an update
-/// that renames the installed executable must outwait.
+/// Windows refuses to rename a folder while a file in it is open, and a file that another
+/// process holds open without sharing it.
 pub fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -89,8 +74,6 @@ pub fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Downloads `alweice-web.tar.gz` and `SHA256SUMS` of `version` into `work` (made anew, removed
-/// afterwards), checks the archive and unpacks it into `to`, which must be missing or empty.
 pub fn fetch(version: &str, work: &Path, to: &Path) -> Result<(), String> {
     remove_any(work).map_err(|e| format!("{}: {e}", work.display()))?;
     fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -109,14 +92,12 @@ pub fn fetch(version: &str, work: &Path, to: &Path) -> Result<(), String> {
     result
 }
 
-/// What `web install` did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Installed {
     Now,
     Already,
 }
 
-/// `web install` after the lock is taken (also `install --with-web`, which holds it already).
 pub fn install_locked(ctx: &Ctx) -> Result<Installed, String> {
     let version = version::current();
     if let Some((_, info)) = manage::running_core(ctx)
@@ -127,7 +108,6 @@ pub fn install_locked(ctx: &Ctx) -> Result<Installed, String> {
                 .to_string(),
         );
     }
-    // A stopped core of another version would serve this web app at its next start.
     if let Some(installed) = crate::install::installed_version(&ctx.data_dir)
         && installed != version
     {
@@ -161,7 +141,6 @@ pub fn install_locked(ctx: &Ctx) -> Result<Installed, String> {
     Ok(Installed::Now)
 }
 
-/// `http://127.0.0.1:<port>/`: the running core's port, otherwise the setting.
 pub fn url(ctx: &Ctx) -> String {
     let port = match manage::running_core(ctx) {
         Some((core, _)) => core.port,
@@ -204,7 +183,6 @@ fn install(ctx: &Ctx) -> ExitCode {
 }
 
 fn uninstall(ctx: &Ctx) -> ExitCode {
-    // Nothing installed: do not make the data folder just to take the lock.
     if !ctx.data_dir.exists() {
         println!("Web app is not installed.");
         return ExitCode::SUCCESS;
@@ -227,7 +205,6 @@ fn uninstall(ctx: &Ctx) -> ExitCode {
         eprintln!("Could not remove the web app: {}: {e}", web.display());
         return ExitCode::FAILURE;
     }
-    // Out of the core's way already; a file the core still has open goes with the next try.
     let _ = remove_any(&old);
     println!("Web app removed.");
     ExitCode::SUCCESS

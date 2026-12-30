@@ -1,6 +1,3 @@
-//! A local port forwarded to a port on the remote machine: one long-running `ssh -L` whose remote
-//! command waits for its stdin to close.
-
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,20 +15,15 @@ use crate::{SshError, classify};
 #[cfg(test)]
 mod tests;
 
-/// How long one try may take until the local port answers; a login not done by then is
-/// [`SshError::Timeout`].
 pub(crate) const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
-/// How many local ports are tried.
 pub(crate) const TRIES: usize = 3;
 const POLL: Duration = Duration::from_millis(200);
-/// How long `close` lets ssh end by itself once its stdin is closed.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
-/// The debug line ssh prints once it has set up its `-L` (or said why it could not): the bind
-/// result comes before it, so the port check can tell ssh's listener from another program's.
+/// ssh prints the bind result of its `-L` before this line, so its listener can be told from
+/// another program's.
 const SESSION_STARTED: &str = "Entering interactive session";
 
-/// A free port on `127.0.0.1` right now (it is let go at once; ssh binds it next).
 pub(crate) fn free_port() -> Result<u16, SshError> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|e| SshError::Io(format!("cannot find a free local port: {e}")))?;
@@ -41,11 +33,8 @@ pub(crate) fn free_port() -> Result<u16, SshError> {
         .map_err(|e| SshError::Io(format!("cannot find a free local port: {e}")))
 }
 
-/// What ssh wrote to stderr, without its debug lines and without the per-connection `channel N:`
-/// notes (a connection the remote refused while its hub was starting is not the tunnel's
-/// error); the `-L` warnings apart (a `LocalForward` of the user's config that could not be
-/// opened says `Permission denied` on Windows, which must not read as a refused login); and
-/// whether the session has started.
+/// ssh on Windows says `Permission denied` for a `LocalForward` of the user's config that it
+/// could not open: not a refused login. `channel N:` is about one connection, not the tunnel.
 #[derive(Default)]
 pub(crate) struct Stderr {
     pub text: Mutex<String>,
@@ -100,24 +89,19 @@ async fn read_stderr<R: AsyncRead + Unpin>(reader: R, into: Arc<Stderr>) {
     }
 }
 
-/// An open forward: `127.0.0.1:<local_port>` here goes to the remote port. It stays open until
-/// [`Tunnel::close`], until it is dropped, or until the connection or the remote command ends
-/// ([`Tunnel::closed`]); each of these also closes the remote command's stdin, so the remote
-/// waits no longer.
 pub struct Tunnel {
     pub local_port: u16,
     child: Child,
     group: ProcessGroup,
-    /// Never written; closing it ends the remote command (it reads to the end of its stdin).
+    /// Never written: the remote command ends when this closes.
     stdin: Option<ChildStdin>,
     stdout: Option<JoinHandle<Vec<u8>>>,
     stderr: Arc<Stderr>,
     stderr_task: Option<JoinHandle<()>>,
-    /// The child was waited for: its process group may belong to someone else by now.
+    /// Waited for: its process group may belong to someone else by now.
     ended: bool,
 }
 
-/// One try: ssh started with its pipes read.
 pub(crate) struct Started {
     child: Child,
     group: ProcessGroup,
@@ -127,16 +111,13 @@ pub(crate) struct Started {
     stderr_task: Option<JoinHandle<()>>,
 }
 
-/// How a try ended.
 pub(crate) enum Setup {
     Open(Box<Tunnel>),
-    /// The local port could not be used; try another.
     PortProblem,
     Failed(SshError),
 }
 
 impl Started {
-    /// Starts `cmd` (stdin, stdout and stderr piped) in a process group tied to this process.
     /// Must run on a thread that lives as long as the tunnel (see `spawn_grouped_tied`).
     pub(crate) fn spawn(mut cmd: tokio::process::Command) -> Result<Started, SshError> {
         cmd.stdin(Stdio::piped())
@@ -157,7 +138,6 @@ impl Started {
         })
     }
 
-    /// Waits until ssh listens on `local_port` (at most [`SETUP_TIMEOUT`]).
     pub(crate) async fn wait_open(mut self, local_port: u16) -> Setup {
         let deadline = Instant::now() + SETUP_TIMEOUT;
         loop {
@@ -193,7 +173,6 @@ impl Started {
                 }));
             }
             if Instant::now() >= deadline {
-                // Still logging in (a slow jump host, agent or PAM): another port would not help.
                 let logged_in = self.stderr.started.load(Ordering::SeqCst);
                 self.stop().await;
                 return if logged_in {
@@ -216,8 +195,7 @@ impl Started {
     }
 }
 
-/// What ssh printed, once its pipes are closed (at most a few seconds: something it started may
-/// still hold them).
+/// Something ssh started may still hold its pipes.
 async fn outputs(
     stdout: &mut Option<JoinHandle<Vec<u8>>>,
     stderr_task: &mut Option<JoinHandle<()>>,
@@ -237,7 +215,6 @@ async fn outputs(
     (out, stderr.snapshot())
 }
 
-/// Whether something accepts connections on `127.0.0.1:port`.
 async fn answers(port: u16) -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     tokio::task::spawn_blocking(move || {
@@ -247,8 +224,6 @@ async fn answers(port: u16) -> bool {
     .unwrap_or(false)
 }
 
-/// The error for an ssh that ended: ssh's own (255) by its stderr, otherwise the remote
-/// command's exit, 0 included (it was meant to run until its stdin closed).
 fn ended(status: Option<ExitStatus>, stdout: &str, stderr: &str) -> SshError {
     let code = status.and_then(|s| s.code());
     match classify::classify(code, stdout.to_string(), stderr.to_string()) {
@@ -258,15 +233,11 @@ fn ended(status: Option<ExitStatus>, stdout: &str, stderr: &str) -> SshError {
 }
 
 impl Tunnel {
-    /// The ssh process's id while it runs, for tests that check it is gone.
     #[cfg(feature = "test-hooks")]
     pub fn ssh_pid(&self) -> Option<u32> {
         self.child.id()
     }
 
-    /// Waits until the forward ends by itself and says why: the connection was lost
-    /// ([`SshError::Timeout`] once the keepalives went unanswered, about 12 seconds), or the
-    /// remote command exited ([`SshError::Remote`], for example 127 when it was not found).
     pub async fn closed(&mut self) -> SshError {
         let status = self.child.wait().await;
         self.ended = true;
@@ -277,8 +248,6 @@ impl Tunnel {
         }
     }
 
-    /// Ends the forward: the remote command's stdin is closed first, then ssh and everything it
-    /// started are ended, and waited for.
     pub async fn close(mut self) {
         if self.ended {
             return;

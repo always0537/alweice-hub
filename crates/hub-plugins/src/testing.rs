@@ -1,5 +1,3 @@
-//! What the tests of this crate and of those that use it share.
-
 mod fake_plugins;
 mod helpers;
 
@@ -19,7 +17,6 @@ use crate::{Deps, Hooks, PlaceError, PluginsState, SessionPlaces};
 pub use fake_plugins::{FakePlugins, Files, found, own, read_files, some_files};
 pub use helpers::*;
 
-/// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
     [
         hub_base::store::MIGRATIONS,
@@ -31,8 +28,6 @@ pub fn migrations() -> Vec<Migration> {
 }
 
 impl Deps {
-    /// With no kind of agent (the crates of the adapters are not this one's to use) and no
-    /// session: the folders follow none. Nobody listens to the notices.
     pub fn for_test(env: &PartEnv) -> Deps {
         let config = &env.config;
         let bus = env.bus.clone();
@@ -62,7 +57,6 @@ impl Deps {
 }
 
 impl PluginsState {
-    /// Sends an event of `kind` as the plugins send theirs.
     pub fn publish(&self, kind: &str, data: serde_json::Value) {
         (self.plugins.0.settings.publish)(kind, data);
     }

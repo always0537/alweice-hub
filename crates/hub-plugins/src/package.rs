@@ -1,10 +1,3 @@
-//! The store: the Hub's own marketplace, which every agent installs from (ADR-53-1). A plugin is
-//! packed again for it, so that every agent gets the same content and none of them reads a
-//! manifest made for that agent alone.
-//!
-//! What is installed is what has a marker file in the store; the index the agents read follows
-//! from that.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
@@ -26,11 +19,8 @@ use super::service::{NotSwapped, move_folder, swap};
 const PLUGINS: &str = "plugins";
 const INDEX: &str = ".claude-plugin/marketplace.json";
 pub(super) const TMP: &str = ".tmp-";
-/// Before the plugin's name: the folder of the one that is being replaced.
 const OLD: &str = ".old-";
 
-/// What is left out of the plugin's own folder: git's files, and what tells an agent how to load
-/// the plugin, which is written again.
 const LEFT_OUT: [&str; 11] = [
     ".git",
     ".claude-plugin",
@@ -46,7 +36,7 @@ const LEFT_OUT: [&str; 11] = [
 ];
 
 struct Limits {
-    /// Files, and links followed: a link to a folder above it never ends otherwise.
+    /// Links followed count too: a link to a folder above it never ends otherwise.
     files: usize,
     bytes: u64,
 }
@@ -56,23 +46,16 @@ const LIMITS: Limits = Limits {
     bytes: 200 * 1024 * 1024,
 };
 
-/// A plugin in the store.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
     pub marker: Marker,
-    /// `None` when the plugin has none of its own.
     pub version: Option<String>,
     pub description: Option<String>,
     pub skills: usize,
-    /// Each MCP server's settings by its name.
     pub mcp: BTreeMap<String, Value>,
     pub claude_only_text: bool,
 }
 
-/// Packs the plugin `entry` in `dir`, where [`inspect::inspect`] found `found`, into
-/// `store/plugins/<name>`, with `origin` as its marker but for the [`content_id`], which is added
-/// here, and puts it in the index. An error says why it was not; nothing of the plugin is in the
-/// store then.
 pub fn package(
     dir: &Path,
     entry: &Entry,
@@ -116,10 +99,8 @@ fn package_within(
     })
 }
 
-/// Why [`replace`] changed nothing.
 #[derive(Debug, PartialEq)]
 pub enum NotReplaced {
-    /// A program has files of the installed one open.
     InUse,
     Failed(String),
 }
@@ -130,9 +111,6 @@ impl From<String> for NotReplaced {
     }
 }
 
-/// [`package`] for a plugin that is installed: puts what is in `dir` in its place. `origin` has
-/// the name it is installed under, which `entry` may have in another case. After an error the
-/// installed one is whole.
 pub fn replace(
     dir: &Path,
     entry: &Entry,
@@ -159,7 +137,6 @@ fn replace_with(
     if Marker::read(&current).is_none() {
         return Err(format!("{name} is not installed").into());
     }
-    // An earlier one that could not be deleted.
     remove_old(store, name, move_to)?;
     let tmp = ready.write(store, name, origin)?;
     let old = store.join(format!("{OLD}{name}"));
@@ -170,21 +147,17 @@ fn replace_with(
         NotSwapped::New(e) => format!("cannot put {name} in the store: {e}").into(),
         NotSwapped::Keep(why) => why.into(),
     })?;
-    // Left for later when it cannot be.
     let _ = remove_old(store, name, move_to);
     Ok(())
 }
 
-/// Whether a folder could not be moved because a program has a file in it open. Windows says
-/// that no access is allowed then.
+/// Windows says that no access is allowed when a program has a file in the folder open.
 fn is_in_use(e: &io::Error) -> bool {
     hub_platform::is_file_in_use(e)
         || (e.kind() == ErrorKind::PermissionDenied
             && hub_platform::host_os() == hub_platform::HostOs::Windows)
 }
 
-/// Deletes what [`replace`] left of the plugin `name`. It gets another name first, under which
-/// [`put_right`] does not put it back; an error says that it could not.
 fn remove_old(
     store: &Path,
     name: &str,
@@ -199,7 +172,6 @@ fn remove_old(
     Ok(())
 }
 
-/// The folders [`replace`] left in the store, each with the plugin's name.
 fn old_ones(store: &Path) -> Vec<(PathBuf, String)> {
     let names = children(store).unwrap_or_default().into_iter();
     let old = names.filter_map(|name| {
@@ -209,8 +181,6 @@ fn old_ones(store: &Path) -> Vec<(PathBuf, String)> {
     old.collect()
 }
 
-/// Ends what a Hub that stopped while it replaced a plugin left: the old one is put back when
-/// there is no new one, and deleted when there is. Call it before [`sweep`].
 pub fn put_right(store: &Path) {
     for (old, name) in old_ones(store) {
         match folders_named(store, &name) {
@@ -225,15 +195,12 @@ pub fn put_right(store: &Path) {
     }
 }
 
-/// A plugin that can be packed.
 struct Ready {
     contents: Contents,
-    /// Their [`content_id`].
     id: String,
 }
 
 impl Ready {
-    /// The plugin `entry` in `dir`, to be packed as `name`.
     fn new(
         dir: &Path,
         entry: &Entry,
@@ -252,7 +219,6 @@ impl Ready {
         Ok(Ready { contents, id })
     }
 
-    /// Writes it to a new folder in the store, with its marker.
     fn write(self, store: &Path, name: &str, origin: &Marker) -> Result<Tmp, String> {
         let tmp = Tmp::new(store);
         let failed = |rel: &str, e: io::Error| format!("cannot write {rel}: {e}");
@@ -277,13 +243,9 @@ impl Ready {
     }
 }
 
-/// What a plugin is packed as, but for its marker file.
 struct Contents {
-    /// Each file's place in the packed plugin, and where it is now.
     files: BTreeMap<String, PathBuf>,
-    /// The new `plugin.json`, without a version when the plugin has none.
     manifest: Value,
-    /// The new `.mcp.json`; `None` without MCP servers.
     mcp: Option<Value>,
 }
 
@@ -324,8 +286,6 @@ impl Contents {
     }
 }
 
-/// The id of what [`package`] would pack as the plugin `name`: the same for the same content,
-/// whatever commit it is at. An error says why it cannot be packed.
 pub(super) fn content_id(
     dir: &Path,
     entry: &Entry,
@@ -335,14 +295,12 @@ pub(super) fn content_id(
     Contents::of(dir, entry, name, found, &LIMITS)?.id()
 }
 
-/// The [`content_id`] of a plugin in the store, from its files as they are now. Only for one
-/// whose marker has none: agents run plugins where they are, and a script can leave files there.
+/// Agents run plugins where they are, and a script can leave files there.
 pub(super) fn packed_id(store: &Path, marker: &Marker) -> Result<String, String> {
     let dir = folder(store, &marker.plugin);
     let mut files = BTreeMap::new();
     for item in walk_no_follow(&dir) {
         let item = item.map_err(|e| format!("cannot read the plugin's files: {e}"))?;
-        // Packing makes no links.
         if item.kind == EntryKind::File && item.rel != MARKER_FILE {
             files.insert(item.rel, item.path);
         }
@@ -353,7 +311,6 @@ pub(super) fn packed_id(store: &Path, marker: &Marker) -> Result<String, String>
         .collect();
     if let Some(path) = files.get(MANIFEST) {
         let manifest = fs::read(path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
-        // One that is damaged counts as it is.
         if let Ok(Value::Object(mut manifest)) = serde_json::from_slice(&manifest) {
             if manifest.get("version") == Some(&json!(no_version(&marker.commit))) {
                 manifest.remove("version");
@@ -365,14 +322,11 @@ pub(super) fn packed_id(store: &Path, marker: &Marker) -> Result<String, String>
     id_of(&parts)
 }
 
-/// The content of a packed file.
 enum Part<'a> {
     File(&'a Path),
     Made(String),
 }
 
-/// The SHA-256 over each file's place, whether it can be run, and its content, by place. The
-/// length goes before each, so that no two ways to cut the same bytes give one id.
 fn id_of(parts: &BTreeMap<&str, Part>) -> Result<String, String> {
     fn add(hash: &mut Sha256, bytes: &[u8]) {
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -422,14 +376,12 @@ fn add_file(hash: &mut Sha256, path: &Path) -> io::Result<()> {
     }
 }
 
-/// The version a plugin without one is packed with: agents want one, and a new commit has to
-/// look like a new version. The `g` is for a commit like `0123456`: a number that starts with 0 is
-/// not allowed there.
+/// Agents want a version. The `g` is for a commit like `0123456`: a number that starts with 0
+/// is not allowed there.
 fn no_version(commit: &str) -> String {
     format!("0.0.0-g{}", commit.chars().take(7).collect::<String>())
 }
 
-/// The files to pack: each one's place in the packed plugin and where it is now.
 fn plan(
     folder: &Folder,
     found: &Found,
@@ -505,20 +457,18 @@ fn plan(
     Ok(files)
 }
 
-/// Where each file of a plugin goes. Agents look for skills one level under `skills/` only.
+/// Agents look for skills one level under `skills/` only.
 struct Layout<'a> {
     skills: &'a [SkillDir],
     plugin: &'a str,
 }
 
 impl Layout<'_> {
-    /// Whether the file `rel` is packed or, for a link, something in it could be.
     fn wants(&self, rel: &str) -> bool {
         self.place(rel).is_some()
             || (!in_git(rel) && self.skills.iter().any(|skill| is_under(&skill.path, rel)))
     }
 
-    /// The place of the file `rel` in the packed plugin; `None` when it is left out.
     fn place(&self, rel: &str) -> Option<String> {
         if in_git(rel) {
             return None;
@@ -535,8 +485,7 @@ impl Layout<'_> {
         if LEFT_OUT.iter().any(|name| same_name(name, top)) {
             return None;
         }
-        // A skill the plugin does not list: without this file no agent loads it, and the listed
-        // ones still find its other files.
+        // Without this file no agent loads the skill; the listed ones still find its other files.
         let file = rel.rsplit('/').next().unwrap_or(rel);
         if same_name(top, "skills") && same_name(file, SKILL_FILE) {
             return None;
@@ -548,7 +497,6 @@ impl Layout<'_> {
     }
 }
 
-/// Whether `rel` is `folder` or in it.
 fn is_under(rel: &str, folder: &str) -> bool {
     rel.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -559,8 +507,8 @@ fn in_git(rel: &str) -> bool {
     rel.split('/').any(|part| same_name(part, ".git"))
 }
 
-/// Copies the content of a file and, on Linux, whether it can be run. Not `fs::copy`: it keeps
-/// the read-only attribute git gives files on Windows, and those cannot be deleted.
+/// Not `fs::copy`: it keeps the read-only attribute git gives files on Windows, and those
+/// cannot be deleted.
 pub(super) fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
@@ -584,8 +532,6 @@ fn json_text(json: &Value) -> String {
     format!("{json:#}\n")
 }
 
-/// A new name in a folder (the store) for something not finished; deleted when dropped, if it is
-/// still there. [`sweep`] deletes what a stopped Hub leaves.
 pub(super) struct Tmp(pub PathBuf);
 
 impl Tmp {
@@ -604,7 +550,6 @@ pub(super) fn folder(store: &Path, name: &str) -> PathBuf {
     store.join(PLUGINS).join(name)
 }
 
-/// The folders of the store's plugins; none when there is no store yet.
 fn plugin_folders(store: &Path) -> io::Result<Vec<PathBuf>> {
     let plugins = store.join(PLUGINS);
     let mut names = match children(&plugins) {
@@ -615,7 +560,7 @@ fn plugin_folders(store: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(names.into_iter().map(|name| plugins.join(name)).collect())
 }
 
-/// Those that are the plugin `name`'s; on Linux there can be several, in different cases.
+/// On Linux there can be several, in different cases.
 fn folders_named(store: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     let is_named = |path: &PathBuf| {
         path.file_name()
@@ -626,7 +571,6 @@ fn folders_named(store: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     Ok(folders.into_iter().filter(is_named).collect())
 }
 
-/// The plugins in the store, by name. This, not the database, says what is installed.
 pub fn installed(store: &Path) -> Vec<Installed> {
     scan(store).unwrap_or_default()
 }
@@ -670,8 +614,6 @@ fn read_installed(dir: &Path) -> Option<Installed> {
     })
 }
 
-/// Writes the store's `marketplace.json` again from [`installed`]. Call it before an agent reads
-/// the store: whatever stopped half way, the index is right again.
 pub fn rebuild_index(store: &Path, market_name: &str) -> Result<(), String> {
     let failed = |e: io::Error| format!("cannot write the store's index: {e}");
     let plugins: Vec<Value> = scan(store)
@@ -706,8 +648,6 @@ pub fn rebuild_index(store: &Path, market_name: &str) -> Result<(), String> {
     fs::rename(&tmp.0, &to).map_err(failed)
 }
 
-/// Takes the plugin `name` out of the store. Without its marker file it is gone; files still in
-/// use are left for [`sweep`].
 pub fn unpackage(store: &Path, market_name: &str, name: &str) -> Result<(), String> {
     unpackage_with(store, market_name, name, &remove_item)
 }
@@ -718,7 +658,6 @@ fn unpackage_with(
     name: &str,
     remove: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<(), String> {
-    // First: with it, the plugin would be back after the next start.
     remove_old(store, name, &move_folder)?;
     let folders = folders_named(store, name)?;
     for dir in &folders {
@@ -736,8 +675,6 @@ fn unpackage_with(
     Ok(())
 }
 
-/// Whether nothing is left that makes `name` an installed plugin, now or once [`put_right`] has
-/// worked. An error, and one that is there but cannot be read, is not a no.
 pub fn is_gone(store: &Path, name: &str) -> Result<bool, String> {
     let is_missing = |dir: &PathBuf| {
         fs::symlink_metadata(dir.join(MARKER_FILE)).is_err_and(|e| e.kind() == ErrorKind::NotFound)
@@ -746,9 +683,6 @@ pub fn is_gone(store: &Path, name: &str) -> Result<bool, String> {
     Ok(!is_old && folders_named(store, name)?.iter().all(is_missing))
 }
 
-/// Deletes what a Hub that stopped half way left in the store: unfinished files, and plugins
-/// without a marker file. What cannot be deleted stays. Call it before anything else uses the
-/// store.
 pub fn sweep(store: &Path) {
     let unfinished = children(store)
         .unwrap_or_default()

@@ -1,21 +1,12 @@
-//! A signed release as the release workflow publishes it, on a [`FakeRelease`]: an executable
-//! under its Release name, its sidecars, the web app archive, `SHA256SUMS`, `SHA256SUMS.sig`
-//! and `latest.json`. For the tests that run `update`, here (`hub-cli`) or on a remote machine
-//! (`hub-core`'s container tests). To break one file, `server.put` or `server.not_found` it
-//! after [`publish`] (later answers replace earlier ones).
-
 use crate::testing::fake_release::FakeRelease;
 use crate::testing::scripts::sha256sums;
 use crate::testing::signer::TestSigner;
 use crate::version::Version;
 
-/// The web app archive on every Release.
 pub const ARCHIVE: &str = "alweice-web.tar.gz";
 
-/// The body of the fake web app's `index.html` ([`web_tarball`]).
 pub const APP_DIV: &str = r#"<div id="app"></div>"#;
 
-/// A fake `alweice-web.tar.gz`: `index.html`, `assets/x.js` and `version.txt`.
 pub fn web_tarball(version: &str) -> Vec<u8> {
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
@@ -41,10 +32,6 @@ pub fn web_tarball(version: &str) -> Vec<u8> {
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-/// Publishes `version` on `server`, signed by `signer`, and makes it the latest: `asset` (the
-/// executable's Release name) with the bytes `exe`, `<asset>.test-version` (= `version`),
-/// `alweice-web.tar.gz` when `web` ([`web_tarball`]), every `(name, bytes)` in `extra`;
-/// `SHA256SUMS` over all of them; `SHA256SUMS.sig` by `signer`; then `latest.json`.
 pub fn publish(
     server: &FakeRelease,
     signer: &TestSigner,

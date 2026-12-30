@@ -1,7 +1,3 @@
-//! `start`, `stop`, `restart`, `status` and `config` as processes, on temporary data folders and
-//! ports the OS hands out (never 7800). Nothing here registers login start: the tests that do
-//! are in `real_os.rs`, behind `HUB_TEST_REAL_OS=1`.
-
 mod common;
 
 use std::fs;
@@ -13,8 +9,6 @@ use common::{DataDir, free_port, hub, read_core_json, text};
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
-/// With `HUB_TEST_HELPER=sleep` this test executable, run with this test's name, sleeps: an
-/// unrelated live process for `stop` to leave alone.
 #[test]
 fn helper_sleep() {
     if std::env::var(HELPER_ENV).as_deref() != Ok("sleep") {
@@ -23,13 +17,8 @@ fn helper_sleep() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-/// Runs `test` of this file again in a process outside the job object cargo-nextest puts each test
-/// in, and returns true; false when the caller is that process, or is in a job it cannot leave
-/// (under `cargo test`), and is to do the testing itself.
-///
-/// Cargo is in a job that ends its processes and lets none leave; nextest's, inside it, lets them
-/// leave. In nextest's, a test sees only that inner job, while a core it starts leaves it and
-/// is held by cargo's. Outside it, the test and the core are in the same one.
+/// Cargo is in a job object that lets no process leave; nextest's, inside it, lets them leave.
+/// In nextest's, a test sees only that inner job, while a core it starts is held by cargo's.
 #[cfg(windows)]
 fn ran_outside_nextest_job(test: &str) -> bool {
     use std::os::windows::process::CommandExt;
@@ -170,12 +159,10 @@ fn config_proxy_origins_add_remove_list_get() {
         "Only proxy-origins has a list of values; use alweice-hub config set <name> <value>.";
     let unknown = "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.";
 
-    // Empty: `get` prints nothing at all.
     let out = d.run(&["config", "get", "proxy-origins"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");
 
-    // Refusals before anything exists leave nothing behind.
     for (args, message) in [
         (
             vec!["config", "set", "proxy-origins", "https://a.lan"],
@@ -362,7 +349,6 @@ fn start_status_and_stop() {
     assert_eq!(s["pid"], serde_json::Value::Null);
     assert_eq!(s["port"], port);
 
-    // HUB_PORT in start's environment changes nothing: the core uses the setting.
     let started = Instant::now();
     let out = hub(&d.path(), &["start"])
         .env("HUB_PORT", other.to_string())
@@ -397,7 +383,6 @@ fn start_status_and_stop() {
         text(&out.stdout)
     );
 
-    // Again: nothing new.
     let out = start(&d);
     assert!(out.status.success());
     assert_eq!(
@@ -406,7 +391,6 @@ fn start_status_and_stop() {
     );
     assert_eq!(read_core_json(&d.path()).unwrap()["pid"], pid);
 
-    // A new port is saved but the running core keeps its own.
     set_port(&d, other);
     assert_eq!(read_core_json(&d.path()).unwrap()["port"], port);
     assert_eq!(
@@ -436,7 +420,6 @@ fn hub_id(d: &DataDir) -> serde_json::Value {
 fn status_reports_the_hub_id_of_a_running_core() {
     let d = DataDir::new();
     set_port(&d, free_port());
-    // A new folder: no core has run yet.
     assert_eq!(hub_id(&d), serde_json::Value::Null);
 
     assert!(start(&d).status.success());
@@ -452,8 +435,7 @@ fn status_reports_the_hub_id_of_a_running_core() {
     assert!(d.run(&["stop"]).status.success());
 }
 
-/// `start` run inside a job that ends its processes when closed and lets none leave, as an SSH
-/// session's is: the core cannot break away, so it reports being bound.
+/// An SSH session's job ends its processes when closed and lets none leave.
 #[cfg(windows)]
 #[test]
 fn status_reports_a_core_bound_to_its_session() {
@@ -473,14 +455,11 @@ fn status_reports_a_core_bound_to_its_session() {
         .unwrap();
     let out = rt.block_on(child.wait_with_output()).unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // The job is still open (`group`), so the core in it still runs.
     assert_eq!(status_json(&d)["boundToSession"], true);
     assert!(d.run(&["stop"]).status.success());
     group.kill();
 
-    // Started from this process, the core is bound only when this process is: a test run from
-    // inside such a job (some terminals, agent tools, CI runners) has one the core cannot leave
-    // either.
+    // Some terminals, agent tools and CI runners have a job the core cannot leave.
     let here = hub_platform::native().bound_to_session();
     assert!(start(&d).status.success());
     assert_eq!(status_json(&d)["boundToSession"], here);
@@ -522,8 +501,6 @@ fn restart_gives_a_new_process_on_the_set_port() {
     assert_eq!(core["port"], new_port);
 }
 
-/// The error code of a sign-in through `host` (`None`: the core's own) from `origin`. No
-/// password is set, so `NO_PASSWORD` means both the Host and the Origin check passed.
 fn login_code(port: u16, host: Option<&str>, origin: &str) -> (u16, String) {
     let mut headers = vec![("Content-Type", "application/json"), ("Origin", origin)];
     if let Some(h) = host {
@@ -581,7 +558,6 @@ fn stop_when_nothing_runs() {
     let out = d.run(&["stop"]);
     assert!(out.status.success());
     assert_eq!(text(&out.stdout), "Alweice Hub is not running.\n");
-    // A core.json whose process is gone.
     fs::create_dir_all(d.path()).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_alweice-hub"))
         .arg("--version")
@@ -604,7 +580,6 @@ fn stop_when_nothing_runs() {
 fn stop_refuses_a_core_started_before_core_json_had_a_start_time() {
     let d = DataDir::new();
     fs::create_dir_all(d.path()).unwrap();
-    // A live process (this test) under an old-format core.json.
     fs::write(
         d.path().join("core.json"),
         format!(r#"{{"pid":{},"port":1}}"#, std::process::id()),
@@ -618,7 +593,6 @@ fn stop_refuses_a_core_started_before_core_json_had_a_start_time() {
     );
 }
 
-/// An unrelated live process for `core.json` to name; ended when dropped.
 struct Sleeper(std::process::Child);
 
 impl Sleeper {
@@ -645,9 +619,6 @@ impl Drop for Sleeper {
     }
 }
 
-/// PRD-02 decision 26: `core.json` names a live process with another creation time, and nothing
-/// listens on its port (the pid was reused after the core died). Not running: the file goes,
-/// the process stays, and `restart` starts a core.
 #[test]
 fn a_stale_core_json_is_removed_and_its_process_left_alone() {
     let d = DataDir::new();
@@ -672,7 +643,6 @@ fn a_stale_core_json_is_removed_and_its_process_left_alone() {
     assert!(read_core_json(&d.path()).is_none());
     assert!(sleeper.alive(), "stop killed an unrelated process");
 
-    // status and start see no core; restart starts one.
     write_stale();
     assert_eq!(status_json(&d)["running"], false);
     let port = free_port();
@@ -690,8 +660,6 @@ fn a_stale_core_json_is_removed_and_its_process_left_alone() {
     assert!(sleeper.alive());
 }
 
-/// The same, but something answers on the recorded port: it may be a core that cannot be
-/// identified, so nothing is decided and nothing is ended.
 #[test]
 fn stop_never_kills_a_process_that_only_has_the_recorded_pid() {
     let d = DataDir::new();
@@ -728,7 +696,6 @@ fn a_stuck_core_is_stopped_within_21_seconds() {
     let mut cmd = hub(&d.path(), &["serve", "--port", "0", "--web-dir"]);
     cmd.arg(&web).env("HUB_TEST_HANG", "1");
     let mut core = common::Core::start(cmd);
-    // It accepts the connection and never answers.
     let started = Instant::now();
     let out = d.run(&["stop"]);
     let took = started.elapsed();
@@ -783,7 +750,6 @@ fn status_says_when_a_new_version_is_out() {
     let lines: Vec<&str> = with.lines().collect();
     assert_eq!(lines.last(), Some(&LINE), "{with}");
     assert!(lines[lines.len() - 2].starts_with("Web app: "), "{with}");
-    // Without the reminder, the rest stays the same.
     let without = with.replace(&format!("{LINE}\n"), "");
 
     fs::write(&update, r#"{"latest":"0.3.0"}"#).unwrap();

@@ -1,5 +1,3 @@
-//! `POST /api/files/rename` (I3): a new name for one item, in the same folder.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,9 +21,6 @@ use crate::roots;
 
 pub(crate) const RENAME_PATH: &str = "/api/files/rename";
 
-/// `POST /api/files/rename` with `{"path": <item>, "name": <new name>}`: `200 {"path"}`. A link
-/// is renamed itself (decision 26); a name already taken is `409 NAME_TAKEN` and nothing is
-/// replaced.
 pub(crate) async fn rename(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -60,8 +55,6 @@ async fn run(
         home: Some(home),
         log: state.log.clone(),
     };
-    // A task of its own: when the browser goes away this handler is dropped, while the rename
-    // goes on, and the list of roots must still follow it.
     tokio::spawn(async move {
         let from = path.clone();
         let renamed =
@@ -88,7 +81,6 @@ fn rename_item(
     if let Err(e) = fs::symlink_metadata(path) {
         return Err(ItemError::from_io(&e).into_api());
     }
-    // An item with a folder above it: one without is a drive root, which `item_lock` refused.
     let (Some(parent), Some(old)) = (path.parent(), path.file_name()) else {
         return Err(ItemError::gone().into_api());
     };
@@ -113,8 +105,6 @@ fn place(from: &Path, to: &Path, name: &str) -> Result<PathBuf, ApiError> {
     }
 }
 
-/// `readme.md` → `README.md` where case does not tell names apart: the new name is the old
-/// item, so it goes by a name of its own first. When the second step fails it goes back.
 fn rename_case(path: &Path, parent: &Path, to: &Path, name: &str) -> Result<PathBuf, ApiError> {
     let mut aside = std::ffi::OsString::from(".");
     aside.push(path.file_name().unwrap_or_default());

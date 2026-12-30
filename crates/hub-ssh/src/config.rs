@@ -3,9 +3,6 @@ use std::path::Path;
 #[cfg(test)]
 mod tests;
 
-/// The `Host` names of an ssh config, in order, each once. A `Host` line with a pattern (`*`,
-/// `?`, `!`) anywhere is skipped as a whole: it does not name one machine. `Include`d files are
-/// not read, and `Match` blocks are ignored.
 pub(crate) fn parse_hosts(text: &str) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -39,7 +36,6 @@ pub(crate) fn parse_hosts(text: &str) -> Vec<String> {
     hosts
 }
 
-/// [`parse_hosts`] of the file; nothing when it cannot be read.
 pub(crate) fn read_hosts(path: &Path) -> Vec<String> {
     match std::fs::read(path) {
         Ok(bytes) => parse_hosts(&String::from_utf8_lossy(&bytes)),

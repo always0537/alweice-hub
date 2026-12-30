@@ -1,7 +1,3 @@
-//! `/api/plugins*` (PRD-53): thin HTTP wrappers around [`super::service::Plugins`], for a
-//! browser only ([`allow_browser`]). What is installed runs in the user's agents, so this Hub's
-//! token alone neither changes nor reads it.
-
 use std::collections::BTreeMap;
 
 use axum::body::Bytes;
@@ -68,14 +64,12 @@ pub(crate) fn routes() -> Router<PluginsState> {
 }
 
 impl PluginsState {
-    /// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold
-    /// secrets.
+    /// `context` and `err` must not hold secrets.
     fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
         internal(&self.log, context, err)
     }
 }
 
-/// `202 {"job":"…"}`, or why there is none.
 fn started(state: &PluginsState, job: Result<String, Refused>) -> Response {
     match job {
         Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "job": id }))).into_response(),
@@ -83,7 +77,6 @@ fn started(state: &PluginsState, job: Result<String, Refused>) -> Response {
     }
 }
 
-/// `204`, or why nothing was done.
 fn done(state: &PluginsState, done: Result<(), Refused>) -> Response {
     match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -119,8 +112,6 @@ struct HubBody {
     projects: Vec<ProjectView>,
 }
 
-/// `GET /api/plugins/hub`: see [`super::hub_list`] and [`super::project_sync`]. Asks no agent and
-/// runs no git.
 async fn hub_list(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -141,8 +132,6 @@ struct OutsideQuery {
     project: Option<String>,
 }
 
-/// `GET /api/plugins/outside/{agent}`, or with `?project=<key>` for a project in
-/// `GET /api/plugins/hub`: see [`super::outside`]. Runs the CLI of that agent.
 async fn outside(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -165,8 +154,6 @@ async fn outside(
     }
 }
 
-/// `GET /api/plugins/jobs`: `{"jobs":[…],"checks":[…]}`. Asks no agent and reads no marketplace, so the web
-/// app can call it as often as it hears of a change.
 async fn jobs(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -178,8 +165,6 @@ async fn jobs(
     Json(state.plugins.progress()).into_response()
 }
 
-/// `POST /api/plugins/check` with `{}`: see [`super::checks`] and [`super::fill`]. `202` without a body, also when
-/// there is nothing to check.
 async fn check(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -195,7 +180,6 @@ async fn check(
     }
 }
 
-/// `POST /api/plugins/marketplaces` with `{"url":"owner/repo"}`.
 async fn add_marketplace(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -217,7 +201,6 @@ fn read_address(body: Result<Bytes, BytesRejection>) -> Result<Address, ApiError
     })
 }
 
-/// `POST /api/plugins/marketplaces/{id}/refresh` with `{}`.
 async fn refresh_marketplace(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -231,8 +214,6 @@ async fn refresh_marketplace(
     }
 }
 
-/// `DELETE /api/plugins/marketplaces/{id}`: not a job, as nothing is downloaded and no agent
-/// asked.
 async fn remove_marketplace(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -245,8 +226,6 @@ async fn remove_marketplace(
     done(&state, state.plugins.remove(id).await)
 }
 
-/// `PUT /api/plugins/marketplaces/{id}/auto-update` with `{"on":false}`: whether it is checked every
-/// hour. Not a job; waits for no check.
 async fn set_marketplace_auto(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -260,8 +239,6 @@ async fn set_marketplace_auto(
     }
 }
 
-/// `PUT /api/plugins/installed/{name}/auto-update` with `{"on":false}`: whether the plugin updates
-/// itself. Not a job; waits for no update.
 async fn set_plugin_auto(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -275,8 +252,6 @@ async fn set_plugin_auto(
     }
 }
 
-/// `POST /api/plugins/installed` with `{"marketplace":"…","plugin":"jira"}`. Asks every agent
-/// first, which runs their CLIs.
 async fn install(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -297,7 +272,6 @@ async fn install(
     }
 }
 
-/// `POST /api/plugins/installed/{name}/update` with `{}`: a job, for every agent. Asks no agent.
 async fn update(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -311,8 +285,6 @@ async fn update(
     }
 }
 
-/// `PUT /api/plugins/installed/{name}/agents/{agent}` with `{"on":false}`: a job. Asks no agent:
-/// what stops the switch is for the job to say.
 async fn switch(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -331,8 +303,6 @@ fn read_on(body: Result<Bytes, BytesRejection>) -> Result<bool, ApiError> {
     on.ok_or_else(|| ApiError::bad_request("\"on\" must be true or false."))
 }
 
-/// `POST /api/plugins/installed/{name}/agents/{agent}/settle` with `{}`: a job that brings that
-/// agent to what the store has. Asks the agent first, which runs its CLI.
 async fn settle(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -346,11 +316,6 @@ async fn settle(
     }
 }
 
-/// `POST /api/plugins/move` with `{"marketplace":"…","plugin":"jira","agents":["01H…"]}`: a job
-/// that puts the Hub's plugin in the place of the user's own in those agents, and installs one
-/// that is new in the Hub in the others too. Asks every agent first, which runs their CLIs. With
-/// `"project":"<key>"` and exactly one agent, it is about what that agent has for this one project
-/// only; no other agent is asked then.
 async fn move_to_hub(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -388,7 +353,6 @@ async fn move_to_hub(
     }
 }
 
-/// `DELETE /api/plugins/installed/{name}`: a job, as every agent is asked and changed.
 async fn uninstall(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -401,8 +365,6 @@ async fn uninstall(
     }
 }
 
-/// `GET /api/plugins/sessions/{id}`: see [`super::project_view`]. Runs the CLI of the session's
-/// agent.
 async fn in_session(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -426,7 +388,6 @@ async fn in_session(
             }
             Json(view).into_response()
         }
-        // The agent was removed meanwhile, and its sessions with it.
         Ok(None) => errors::session_not_found().into_response(),
         Err(e) => state
             .internal("list a session's plugins", e)
@@ -434,8 +395,6 @@ async fn in_session(
     }
 }
 
-/// `PUT /api/plugins/sessions/{id}/{name}` with `{"on":true}`, or `null` to follow the default:
-/// for the session's project, in its agent. Asks no agent, and is no job.
 async fn set_in_project(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -464,9 +423,6 @@ async fn set_in_project(
     }
 }
 
-/// `PUT /api/plugins/project` with `{"project":"…","kind":"…","plugin":"jira","on":true}`, or
-/// `null` to follow what is set everywhere: for a project in `GET /api/plugins/hub`, by its key, in
-/// every agent of the kind. `{"set":true,"problems":[…]}`: what keeps its files from saying so.
 async fn set_in_listed(
     State(state): State<PluginsState>,
     auth: Option<Extension<Auth>>,
@@ -491,7 +447,6 @@ async fn set_in_listed(
     }
 }
 
-/// What a project's plugin is to be; `None` when nothing is to be set.
 fn on_field(body: &Map<String, Value>) -> Result<Option<bool>, ApiError> {
     match body.get("on") {
         Some(Value::Bool(on)) => Ok(Some(*on)),
@@ -521,8 +476,6 @@ fn not_set(state: &PluginsState, why: NotSet) -> Response {
     .into_response()
 }
 
-/// Whether the session `id` would be given other switches if it started now. `set` is what is set
-/// for its project.
 async fn needs_restart(
     state: &PluginsState,
     id: &str,

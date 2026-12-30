@@ -1,6 +1,3 @@
-//! The Windows executable carries the manifest that keeps a background core without a console
-//! window (`build.rs`). There is no `mt.exe` to read it back, so the bytes are searched.
-
 #[cfg(windows)]
 #[test]
 fn the_executable_embeds_console_allocation_policy_detached() {

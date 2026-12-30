@@ -1,7 +1,3 @@
-//! A moved folder's originals into one trash item, file by file (PRD-39 ADR-39-4): the first
-//! file makes the item, named and placed as the whole folder, and each one after goes into it
-//! at its own place under the folder.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +8,6 @@ use crate::manage::errors::{ItemCode, ItemError};
 use crate::manage::place::{PlaceError, place_no_replace};
 
 impl Trash {
-    /// Where the item `id` is in its trash folder, when it is in the index and its folder is
-    /// there.
     pub(crate) async fn entry_folder(&self, id: &str) -> Option<PathBuf> {
         let row = id.to_string();
         let root: String = self
@@ -37,10 +31,6 @@ impl Trash {
         is_dir.then_some(folder)
     }
 
-    /// Moves the file at `rel` under the folder `top` into the trash item `entry`, at `rel`
-    /// under it. Without `entry`, or when it is no longer in the trash, a new item for `top` is
-    /// made first: written to the index before its folder is made, like [`Trash::put`]. `rel`
-    /// must be checked already (not empty, no `.` or `..` parts).
     pub(crate) async fn put_part(
         &self,
         top: &Path,
@@ -79,7 +69,6 @@ impl Trash {
         .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()))
         .and_then(|r| r);
         if let Err(e) = moved {
-            // An item made for this file alone would stay in the trash empty.
             if made {
                 let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(new_folder)).await;
                 self.take_back(&id).await;
@@ -90,7 +79,6 @@ impl Trash {
         Ok(id)
     }
 
-    /// A new, empty trash item for the folder `top`: its id and its folder.
     async fn new_entry(&self, top: &Path) -> Result<(TrashId, PathBuf), ItemError> {
         let roots = self.roots().await?;
         let root = {

@@ -1,5 +1,3 @@
-//! Recently deleted: the list (I8), putting items back (I9), and deleting them for good (I10).
-
 use std::collections::HashMap;
 use std::fs;
 use std::ops::ControlFlow;
@@ -34,7 +32,6 @@ fn answer<T: serde::Serialize>(result: Result<T, ApiError>) -> Response {
     }
 }
 
-/// `GET /api/files/trash`: `{"items": [...]}`, newest first, only what is under 30 days old.
 pub(crate) async fn list(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -77,17 +74,14 @@ async fn list_items(
     Ok(json!({ "items": items }))
 }
 
-/// One item of the trash as the index has it.
 #[derive(Debug, Clone)]
 struct Item {
     id: String,
-    /// Where it is now: `<root>/files/<id>`.
     at: PathBuf,
     original: PathBuf,
     name: String,
 }
 
-/// The items not yet 30 days old among `ids`, by id.
 async fn load(trash: &Trash, ids: Vec<String>) -> Result<HashMap<String, Item>, String> {
     let oldest = oldest_kept(trash.clock.now());
     trash
@@ -127,7 +121,6 @@ async fn load(trash: &Trash, ids: Vec<String>) -> Result<HashMap<String, Item>, 
         .await
 }
 
-/// What clashes with `item` where it goes back, each `rel` under the item (`""` for itself).
 fn conflicts_of(item: &Item) -> Vec<Conflict> {
     let Some(parent) = item.original.parent() else {
         return Vec::new();
@@ -158,10 +151,6 @@ fn conflicts_of(item: &Item) -> Vec<Conflict> {
         .collect()
 }
 
-/// `POST /api/files/trash/restore` with `{"ids": [...], "answers": {...}}`. Without `answers`,
-/// any conflict answers `{"conflicts": [...]}` and nothing is restored; otherwise
-/// `{"items": [...]}`, one per id restored in whole or in part or failed (an id whose top item
-/// was skipped is left out).
 pub(crate) async fn restore(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -232,7 +221,6 @@ async fn restore_all(
             results.push(json!({"id": id, "error": ItemError::gone().to_json()}));
             continue;
         };
-        // Each conflict found now, by its path under the item; one not answered is skipped.
         let mine: HashMap<String, Answer> = conflicts
             .get(id)
             .into_iter()
@@ -268,7 +256,6 @@ async fn restore_all(
 
 enum Restored {
     Whole(PathBuf),
-    /// Some of it is back, the rest stays in the trash.
     Part(PathBuf),
     Skipped,
     Failed(ItemError),
@@ -321,8 +308,6 @@ async fn restore_one(trash: &Trash, item: &Item, answers: &HashMap<String, Answe
     }
 }
 
-/// `POST /api/files/trash/delete` with `{"ids": [...]}`: `200 {}`. The rows go at once, the
-/// items in the background; an id not in the trash is not an error.
 pub(crate) async fn delete_forever(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -332,7 +317,6 @@ pub(crate) async fn delete_forever(
     answer(forever(&state, auth.as_deref(), &headers, body, false).await)
 }
 
-/// `POST /api/files/trash/empty`: `200 {}`. Everything in the index goes, expired or not.
 pub(crate) async fn empty(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -374,7 +358,6 @@ async fn forever(
     Ok(json!({}))
 }
 
-/// Deletes the rows of `ids` (all rows when `None`) and returns where their items are.
 fn take_rows(
     c: &mut rusqlite::Connection,
     ids: Option<&[String]>,
@@ -411,8 +394,6 @@ fn take_rows(
         .collect())
 }
 
-/// Deletes the items at `paths` off the request; what cannot be deleted is left to the orphan
-/// cleanup.
 pub(crate) fn remove_in_background(trash: &Trash, paths: Vec<PathBuf>) {
     let log = trash.log.clone();
     tokio::task::spawn_blocking(move || {

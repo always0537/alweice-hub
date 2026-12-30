@@ -1,6 +1,3 @@
-//! The marketplaces the user added: their rows in `plugin_marketplaces`, and the jobs that
-//! change them (see [`super::service`]).
-
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -26,13 +23,10 @@ pub(super) struct Row {
     pub name: String,
     pub url: String,
     pub commit: String,
-    /// Unix seconds of the last download or check that worked.
     pub refreshed_at: i64,
-    /// Whether it is checked, and its plugins updated, without being asked.
     pub auto_update: bool,
 }
 
-/// Every marketplace, in the order they were added.
 pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
     c.prepare(
         "SELECT id, name, url, commit_id, refreshed_at, auto_update FROM plugin_marketplaces
@@ -51,14 +45,11 @@ pub(super) fn rows(c: &Connection) -> rusqlite::Result<Vec<Row>> {
     .collect()
 }
 
-/// Whether the marketplace `id` updates itself; not when it is gone.
 pub(super) fn is_auto_update(c: &Connection, id: &str) -> rusqlite::Result<bool> {
     let sql = "SELECT EXISTS (SELECT 1 FROM plugin_marketplaces WHERE id = ?1 AND auto_update = 1)";
     c.query_row(sql, [id], |r| r.get(0))
 }
 
-/// Sets whether the marketplace `id` updates itself; whether that changed anything. Turned off, what
-/// [`super::notices`] keeps of its failures is forgotten.
 pub(super) fn set_auto_update(c: &Connection, id: &str, on: bool) -> rusqlite::Result<bool> {
     let changed = c.execute(
         "UPDATE plugin_marketplaces
@@ -71,8 +62,6 @@ pub(super) fn set_auto_update(c: &Connection, id: &str, on: bool) -> rusqlite::R
     Ok(changed > 0)
 }
 
-/// What was found in the plugins kept outside their marketplace's repository, by the id of the
-/// marketplace and the plugin's name; only where the marketplace is still at the same commit.
 pub(super) fn checks(
     c: &Connection,
 ) -> rusqlite::Result<HashMap<String, HashMap<String, Checked>>> {
@@ -84,7 +73,6 @@ pub(super) fn checks(
     let mut rows = rows.query([])?;
     let mut found: HashMap<_, HashMap<_, _>> = HashMap::new();
     while let Some(row) = rows.next()? {
-        // One that makes no sense is as good as none: installing looks again.
         if let Ok(checked) = serde_json::from_str(&row.get::<_, String>(2)?) {
             found
                 .entry(row.get(0)?)
@@ -95,7 +83,6 @@ pub(super) fn checks(
     Ok(found)
 }
 
-/// What was found in the plugins of the marketplace `id`, at whatever commit that was.
 fn all_checks(c: &Connection, id: &str) -> rusqlite::Result<HashMap<String, Checked>> {
     let mut rows =
         c.prepare("SELECT plugin, result FROM plugin_checks WHERE marketplace_id = ?1")?;
@@ -110,7 +97,6 @@ fn all_checks(c: &Connection, id: &str) -> rusqlite::Result<HashMap<String, Chec
     Ok(found)
 }
 
-/// Keeps what was found in `plugin`, downloaded for the marketplace `id` at its commit `commit`.
 pub(super) fn keep_check(
     c: &Connection,
     id: &str,
@@ -128,7 +114,6 @@ pub(super) fn keep_check(
     Ok(())
 }
 
-/// Whether the marketplace is there, by the `key` of its address.
 pub(super) fn has_key(c: &Connection, key: &str) -> rusqlite::Result<bool> {
     c.query_row(
         "SELECT EXISTS (SELECT 1 FROM plugin_marketplaces WHERE url_key = ?1)",
@@ -137,7 +122,6 @@ pub(super) fn has_key(c: &Connection, key: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// What git downloads the marketplace `id` from; `None` when it is not there.
 pub(super) fn url(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
     c.query_row(
         "SELECT url FROM plugin_marketplaces WHERE id = ?1",
@@ -147,7 +131,6 @@ pub(super) fn url(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> 
     .optional()
 }
 
-/// What git downloads the marketplace `id` from, and the commit it is at.
 pub(super) fn address_and_commit(
     c: &Connection,
     id: &str,
@@ -168,7 +151,6 @@ fn has_name(c: &Connection, name: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// `false` when its name or address is taken.
 fn insert(
     c: &Connection,
     id: &str,
@@ -196,8 +178,6 @@ fn already_added(name: &str) -> Failure {
     Failure::new("ALREADY_ADDED", &message)
 }
 
-/// Notes that the marketplace `id` was checked and is as new as can be at `commit`; `false` when it
-/// is not at that any more, or is gone.
 pub(super) fn note_checked(
     c: &Connection,
     id: &str,
@@ -220,7 +200,6 @@ fn git_of(inner: &Inner) -> Result<&Path, Failure> {
     git.ok_or_else(|| download_failed(GIT_NOT_FOUND.to_string()))
 }
 
-/// See [`git::newest`].
 pub(super) async fn newest(
     inner: &Inner,
     url: &str,
@@ -231,7 +210,6 @@ pub(super) async fn newest(
     asked.map_err(download_failed)
 }
 
-/// Downloads the repository at `url` to `dir`, a new folder in `work`; the commit.
 pub(super) async fn download(
     inner: &Inner,
     url: &str,
@@ -243,16 +221,13 @@ pub(super) async fn download(
     done.map_err(download_failed)
 }
 
-/// A marketplace that was downloaded and is not in its place yet.
 pub(super) struct Fetched {
     dir: PathBuf,
-    /// A free name beside it.
     old: PathBuf,
     commit: String,
     marketplace: Marketplace,
 }
 
-/// Downloads the marketplace at `url` to a new folder in `work`.
 pub(super) async fn fetch(inner: &Inner, url: &str, work: &Path) -> Result<Fetched, Failure> {
     let dir = work.join("new");
     let commit = download(inner, url, None, &dir, work).await?;
@@ -280,7 +255,6 @@ pub(super) fn why_not_read(e: MarketError) -> String {
     }
 }
 
-/// The job that adds the marketplace at `address`.
 pub(super) async fn add(run: &Run, address: &Address) -> Result<(), Failure> {
     let inner = &run.inner;
     let Fetched {
@@ -314,7 +288,6 @@ pub(super) async fn add(run: &Run, address: &Address) -> Result<(), Failure> {
                 Ok(Ok(()))
             }
             not_added => {
-                // Left for the next start when it cannot be deleted.
                 let _ = remove_folder(&to);
                 not_added.map(|_| Err(already_added(&name)))
             }
@@ -323,23 +296,17 @@ pub(super) async fn add(run: &Run, address: &Address) -> Result<(), Failure> {
     added.await?.map_err(|e: String| inner.internal(e))?
 }
 
-/// The job that downloads the marketplace `id` again. It keeps its name, also when the
-/// repository has another one now.
 pub(super) async fn refresh(run: &Run, id: &str) -> Result<(), Failure> {
     let inner = &run.inner;
     let row = id.to_string();
     let url = inner.settings.db.call(move |c| url(c, &row)).await;
     let Some(url) = url.map_err(|e| inner.internal(e))? else {
-        // Removed just before the job was made.
         return Ok(());
     };
     let new = fetch(inner, &url, &run.work).await?;
     replace(inner, id, new, None, &run.changed).await
 }
 
-/// Puts `new` in the place of the marketplace `id`, and sets `changed`. A check says which commit
-/// it was `at` when it started to download, and changes nothing when that is not so any more, or
-/// the marketplace is gone; a refresh has `None`.
 pub(super) async fn replace(
     inner: &Arc<Inner>,
     id: &str,
@@ -370,8 +337,6 @@ pub(super) async fn replace(
                      WHERE id = ?1",
                     params![id, new.commit, now],
                 )?;
-                // Also at the same commit: the repositories its plugins are kept in can have
-                // changed.
                 tx.execute("DELETE FROM plugin_checks WHERE marketplace_id = ?1", [&id])?;
                 tx.commit()
             })
@@ -382,7 +347,6 @@ pub(super) async fn replace(
     swapped.await?.map_err(|e: String| inner.internal(e))
 }
 
-/// [`service::swap`] for a marketplace's folder. Blocks.
 fn swap(
     new: &Path,
     current: &Path,
@@ -395,7 +359,6 @@ fn swap(
     })
 }
 
-/// Removes the marketplace `id`, unless a plugin of it is installed. Blocks.
 pub(super) fn remove(inner: &Inner, id: &str) -> Result<(), Refused> {
     let db = &inner.settings.db;
     if db
@@ -430,7 +393,6 @@ pub(super) fn remove(inner: &Inner, id: &str) -> Result<(), Refused> {
             }
             Refused::Internal(e)
         })?;
-    // Left for the next start when it cannot be deleted.
     let _ = remove_folder(&gone);
     Ok(())
 }

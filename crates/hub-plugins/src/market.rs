@@ -1,5 +1,3 @@
-//! What a marketplace offers: `.claude-plugin/marketplace.json` in the root of its repository.
-
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -14,8 +12,7 @@ use super::folder::{Folder, is_name, relative};
 
 const FILE: &str = ".claude-plugin/marketplace.json";
 
-/// The fields that say what a plugin holds. They count in a marketplace entry as they do in the
-/// plugin's own `plugin.json`.
+/// They count in a marketplace entry as they do in the plugin's own `plugin.json`.
 const COMPONENTS: [&str; 14] = [
     "skills",
     "mcpServers",
@@ -36,62 +33,47 @@ const COMPONENTS: [&str; 14] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct Marketplace {
     pub name: String,
-    /// In the order they are written.
     pub plugins: Vec<Entry>,
 }
 
-/// One plugin a marketplace offers.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Entry {
-    /// Safe as a folder's name, unless `source` is [`Source::Unsupported`].
     pub name: String,
     pub description: Option<String>,
     pub version: Option<String>,
     pub source: Source,
-    /// The entry's own `skills`, `mcpServers`, `hooks` and so on, as they are written.
     pub overrides: Map<String, Value>,
 }
 
 impl Entry {
-    /// Another one whenever anything in the entry is.
     pub(super) fn id(&self) -> String {
         sha256_hex(&json!(self).to_string())
     }
 }
 
-/// Where a plugin's files are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Source {
-    /// In the marketplace's repository: `/` between parts, empty for its root. It may not exist.
     Path(String),
     Git {
         url: String,
-        /// The plugin's folder in that repository; `None` for its root.
         path: Option<String>,
         rev: Option<Rev>,
     },
-    /// Nothing the Hub can or may download.
     Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Rev {
-    /// A branch or a tag.
     Ref(String),
-    /// A whole commit id, in lower case.
     Sha(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarketError {
-    /// The repository has no `marketplace.json`.
     Missing,
-    /// It has one that cannot be read, and why.
     Invalid(String),
 }
 
-/// Reads the marketplace whose repository is at `root`. An entry that makes no sense does not
-/// stop the others: it is [`Source::Unsupported`], or left out when it has no name.
 pub fn read_marketplace(root: &Path) -> Result<Marketplace, MarketError> {
     let invalid = |why: &str| MarketError::Invalid(why.to_string());
     let folder = Folder::open(root).map_err(|e| match e.kind() {
@@ -147,13 +129,11 @@ fn read_entry(json: &Value, plugin_root: Option<&str>) -> Option<Entry> {
     })
 }
 
-/// The text at `key`; `None` when it is blank or no text.
 pub(super) fn text_field(json: &Value, key: &str) -> Option<String> {
     let text = json[key].as_str()?.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// `None` for a source that is not supported.
 fn read_source(source: &Value, plugin_root: Option<&str>) -> Option<Source> {
     if let Some(raw) = source.as_str() {
         return read_path(raw, plugin_root).map(Source::Path);
@@ -176,13 +156,11 @@ fn read_path(raw: &str, plugin_root: Option<&str>) -> Option<String> {
     if raw == "." || raw.starts_with("./") {
         return relative(raw);
     }
-    // One name alone; `check` refuses a `/`.
     names::check(Os::Windows, raw).ok()?;
     let root = relative(plugin_root?)?;
     relative(&format!("./{root}/{raw}"))
 }
 
-/// The outer `None` is a revision git must not be given.
 fn read_rev(name: &Value, sha: &Value) -> Option<Option<Rev>> {
     let name = match name {
         Value::Null => None,
