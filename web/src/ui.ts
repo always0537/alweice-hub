@@ -40,8 +40,8 @@ export const ui = reactive({
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
   /**
-   * The machine Agents, System prompt, Plugins and Variables of Settings, New conversation (PRD-33)
-   * and Project plugins are about.
+   * The machine Agents, System prompt, Plugins, Services and Variables of Settings, New conversation
+   * (PRD-33) and Project plugins are about.
    */
   machine: 'local' as MachineId,
   /** The conversation whose project's plugins are shown (PRD-54). */

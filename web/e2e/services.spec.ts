@@ -4,7 +4,19 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { expect, type Page } from '@playwright/test'
-import { closeSettings, coreUrl, openSettings, servicesPort, signIn, signOut, test } from './helpers'
+import {
+  addAgent,
+  addExisting,
+  closeSettings,
+  coreUrl,
+  openSettings,
+  removeAgents,
+  servicesPort,
+  signIn,
+  signOut,
+  test,
+  writeScript,
+} from './helpers'
 
 const url = coreUrl.replace('127.0.0.1', 'localhost')
 test.use({ baseURL: url })
@@ -109,6 +121,15 @@ function fakeService() {
   }
 }
 
+const AGENT = 'e2e services'
+const ID = '00000072-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const TITLE = 'Services talk'
+
+test.afterEach(async () => {
+  writeScript({})
+  await removeAgents((name) => name === AGENT)
+})
+
 /** Services, open on a screen 320 px wide, has every button on it and nothing to scroll sideways. */
 async function expectToFit(page: Page) {
   const content = page.getByTestId('settings-content')
@@ -116,7 +137,8 @@ async function expectToFit(page: Page) {
     const [all, shown] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth])
     expect(all).toBeLessThanOrEqual(shown!)
   }
-  for (const button of await content.getByRole('button').all()) {
+  const buttons = content.getByRole('button').or(content.getByRole('switch'))
+  for (const button of await buttons.all()) {
     const { x, width } = (await button.boundingBox())!
     expect(x).toBeGreaterThanOrEqual(0)
     expect(x + width).toBeLessThanOrEqual(320)
@@ -130,6 +152,15 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await signIn(page)
     // Asked once after signing in at an address where passkeys work.
     await page.getByRole('dialog').getByRole('button', { name: 'Not now' }).click()
+    // For a switch, and for a project to choose.
+    await addAgent(page, '~/.claude-e2e', AGENT)
+    writeScript({
+      existing: [{ agentSessionId: ID, title: TITLE, updatedAt: 1765000000 }],
+      history: {
+        [ID]: { items: [{ type: 'user', text: 'Hi' }], title: TITLE, updatedAt: 1765000000 },
+      },
+    })
+    await addExisting(page, TITLE)
     await openSettings(page, 'services')
     const card = page.getByTestId('service-fake')
     await card.getByRole('button', { name: 'Connect', exact: true }).click()
@@ -138,22 +169,40 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await page.getByRole('link', { name: 'Allow' }).click()
     await expect(card.getByTestId('service-state')).toHaveText('Connected')
     await expect(page).toHaveURL(`${url}/`)
+    const tools = card.getByRole('button', { name: 'Tools (2)' })
+    await tools.click()
     await expect(card.getByTestId('service-tools-read').getByTestId('tool-name')).toHaveText([
       'Get a thing',
     ])
     await expect(card.getByTestId('service-tools-write').getByTestId('tool-name')).toHaveText([
       'changeThing',
     ])
+    const agent = card.getByRole('switch', { name: AGENT })
+    await expect(agent).toBeChecked()
+    await agent.click()
+    await expect(agent).not.toBeChecked()
+    await expect(agent).not.toHaveAttribute('aria-busy')
 
     await page.reload()
     await openSettings(page, 'services')
     await expect(card.getByTestId('service-state')).toHaveText('Connected')
+    await expect(agent).not.toBeChecked()
+    await tools.click()
     await expect(card.getByTestId('service-tool')).toHaveCount(2)
     expect(fake.seen.exchanges).toBe(1)
 
     const size = page.viewportSize()!
     await page.setViewportSize({ width: 320, height: 640 })
     await expectToFit(page)
+    const project = page.getByTestId('services-project')
+    await project.getByRole('button').click()
+    await project.getByRole('option').nth(1).click()
+    await card.getByRole('switch', { name: 'Claude Code' }).click()
+    await expect(card.getByTestId('service-set')).toBeVisible()
+    await expectToFit(page)
+    await card.getByRole('button', { name: 'Use default' }).click()
+    await project.getByRole('button').click()
+    await project.getByRole('option', { name: 'All projects' }).click()
     await card.getByRole('button', { name: 'Disconnect' }).click()
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible()
     await expectToFit(page)

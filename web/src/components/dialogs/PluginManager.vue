@@ -29,6 +29,7 @@ import { usePluginTurns } from '../../pluginTurns'
 import { checkPlugins, followPlugins, type Plugin } from '../../plugins'
 import { projectPluginsSupport } from '../../projectPlugins'
 import { useProjectSwitches } from '../../projectSwitches'
+import { useSlow } from '../../slow'
 import { tabAfter } from '../../tabKeys'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
@@ -75,20 +76,7 @@ const context = computed<PluginsContext>(() => ({
 void checkPlugins(machine).catch(() => {})
 
 const isLoading = computed(() => state.list === null && state.error === null)
-/** Not said at once: it is there before it could be read. */
-const isSlow = ref(false)
-const SLOW_MS = 300
-let slow: ReturnType<typeof setTimeout> | undefined
-watch(
-  isLoading,
-  (is) => {
-    clearTimeout(slow)
-    isSlow.value = false
-    if (is) slow = setTimeout(() => (isSlow.value = true), SLOW_MS)
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => clearTimeout(slow))
+const isSlow = useSlow(() => isLoading.value)
 
 const areMarketsOpen = ref(false)
 // Without one there is nothing else to do here.

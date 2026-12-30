@@ -2,9 +2,9 @@
 // Settings (PRD-62): one dialog with its parts listed on the left, or above them on a narrow screen.
 // The part shown is `ui.section`. The others are unmounted, and read again when shown, but for
 // Machines: once shown it stays, only hidden, until the dialog is closed, as unmounting it cancels
-// a machine being added. Plugins draws its own heading, with a button beside it. So does System prompt,
-// which has the whole pane to itself: only its text scrolls. Enlarged, it is the only thing in the dialog; above a phone's keyboard the list of
-// parts makes room for it. Services is only listed when there are some, so they are read whichever
+// a machine being added. Plugins and Services draw their own heading, with more beside it. So does
+// System prompt, which has the whole pane to itself: only its text scrolls. Enlarged, it is the only
+// thing in the dialog; above a phone's keyboard the list of parts makes room for it. Services is only listed when there are some, so they are read whichever
 // part is shown.
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
@@ -78,8 +78,8 @@ watch(
   { flush: 'post' },
 )
 
-// The machine picked in Agents, System prompt, Plugins or Variables was removed. Here, as it can be
-// while Machines is shown.
+// The machine picked in Agents, System prompt, Plugins, Services or Variables was removed. Here, as it
+// can be while Machines is shown.
 watch(
   () => machinesState.loaded && ui.machine !== 'local' && machineOf(ui.machine) === null,
   (isGone) => {
@@ -132,7 +132,7 @@ watch(
     >
       <SystemPrompt v-if="ui.section === 'systemPrompt'" ref="prompt" v-model:big="isBig" />
       <h3
-        v-else-if="ui.section !== 'plugins'"
+        v-else-if="ui.section !== 'plugins' && ui.section !== 'services'"
         class="mb-3 text-[15px] font-semibold"
         data-test="settings-heading"
       >

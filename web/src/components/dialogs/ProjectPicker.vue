@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Which project the plugins page is about: all of them, or one that has conversations.
+// Which project Plugins or Services is about: all of them, or one that has conversations.
 import { computed } from 'vue'
 import type { PluginProject } from '../../plugins'
 import { texts } from '../../texts'
