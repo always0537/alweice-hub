@@ -6,7 +6,7 @@
 //! Everything that happens to sessions goes out as numbered messages on the bus (`bus.rs`).
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,10 +40,14 @@ mod notices;
 mod owner;
 mod recent;
 mod rename;
+mod reports;
 mod stopping;
+mod team_mail;
 mod teams;
 mod view;
 
+pub use actor::asks::{Ask, AskOutcome, HandedBy, WaitsFor};
+pub use actor::lead_answers::LeadAnswer;
 pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
@@ -52,6 +56,8 @@ pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
+pub use reports::ReportView;
+pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
 pub(crate) use stopping::STOPPED_AFTER;
@@ -119,6 +125,8 @@ pub struct SessionView {
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
     pub report: Option<Reports>,
+    pub unread: BTreeMap<String, i64>,
+    pub asks: Vec<Ask>,
 }
 
 /// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
@@ -189,6 +197,12 @@ pub struct Queued {
     /// key when `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Mail>,
+    #[serde(skip)]
+    pub note_ids: Vec<String>,
+    #[serde(skip)]
+    pub of_team: Option<actor::team_mail::OfTeam>,
 }
 
 /// A queued command as the API shows it: its name only, `{"name":"compact"}`.
@@ -324,6 +338,9 @@ pub enum SessionError {
     QuotaPaused,
     BadLead,
     TeamTaken,
+    NoSuchReport,
+    NotAWorker,
+    UserOnly,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -350,7 +367,7 @@ impl SessionError {
             SessionError::UnknownEffort => "UNKNOWN_EFFORT",
             SessionError::ShuttingDown => "SHUTTING_DOWN",
             SessionError::EmptyPrompt => "EMPTY_PROMPT",
-            SessionError::BadPictures => "BAD_REQUEST",
+            SessionError::BadPictures | SessionError::NoSuchReport => "BAD_REQUEST",
             SessionError::PictureGone => "PICTURE_GONE",
             SessionError::AgentStartFailed(_) => "AGENT_START_FAILED",
             SessionError::AgentRejected(_) => "AGENT_REJECTED",
@@ -366,6 +383,8 @@ impl SessionError {
             SessionError::QuotaPaused => "QUOTA_PAUSED",
             SessionError::BadLead => "BAD_LEAD",
             SessionError::TeamTaken => "TEAM_TAKEN",
+            SessionError::NotAWorker => "NOT_A_WORKER",
+            SessionError::UserOnly => "USER_ONLY",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -391,6 +410,8 @@ impl SessionError {
             | SessionError::Compacting
             | SessionError::QuotaPaused
             | SessionError::TeamTaken
+            | SessionError::NotAWorker
+            | SessionError::UserOnly
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -403,6 +424,7 @@ impl SessionError {
             | SessionError::EmptyPrompt
             | SessionError::BadPictures
             | SessionError::BadLead
+            | SessionError::NoSuchReport
             | SessionError::UnknownCommand => StatusCode::BAD_REQUEST,
             SessionError::ListFailed(_)
             | SessionError::AgentStartFailed(_)
@@ -474,6 +496,9 @@ impl fmt::Display for SessionError {
             ),
             SessionError::BadLead => f.write_str("This session can't be the lead."),
             SessionError::TeamTaken => f.write_str("Another Hub runs this team now."),
+            SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
+            SessionError::NotAWorker => f.write_str("This session is not a worker."),
+            SessionError::UserOnly => f.write_str("Only the user can answer this."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

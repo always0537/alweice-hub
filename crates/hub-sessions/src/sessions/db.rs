@@ -10,7 +10,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, pa
 use super::SessionError;
 use super::recent;
 use super::rename::normalize;
-use super::teams::{self, Reports, Team, TeamMember};
+use super::team_mail::Unread;
+use super::teams::{self, Now, Reports, Team, TeamMember};
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -32,6 +33,7 @@ pub(super) struct Row {
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
     pub report: Option<Reports>,
+    pub unread: Unread,
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,
@@ -40,7 +42,11 @@ const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_se
         t.hub, t.held,
         (SELECT json_group_array(json_object('session', e.worker, 'hub', e.hub,
                 'title', e.title, 'machine', e.machine) ORDER BY e.rowid)
-            FROM team_elsewhere e WHERE e.lead = t.lead)
+            FROM team_elsewhere e WHERE e.lead = t.lead),
+        (SELECT json_group_object(m.sender, m.unread) FROM (
+            SELECT sender, count(*) AS unread FROM team_mail
+            WHERE session = s.id AND json_extract(mail, '$.kind') IS NOT 'report'
+            GROUP BY sender) m)
     FROM sessions s JOIN agents a ON a.id = s.agent_id
     LEFT JOIN workers w ON w.session = s.id
     LEFT JOIN teams t ON t.lead = s.id";
@@ -68,6 +74,7 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
                 .map_err(|e| rusqlite::Error::FromSqlConversionFailure(20, Type::Text, e.into()))?,
         });
     }
+    let unread: String = r.get(21)?;
     Ok(Row {
         id: r.get(0)?,
         agent_id: r.get(1)?,
@@ -84,6 +91,8 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         lead,
         team,
         report,
+        unread: serde_json::from_str(&unread)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(21, Type::Text, e.into()))?,
     })
 }
 
@@ -261,7 +270,7 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
         Err(e) => return Err(internal(e)),
     }
     if let Some(lead) = &new.lead {
-        teams::set_lead(&tx, &new.id, Some(lead))?;
+        teams::set_lead(&tx, &new.id, Some(lead), Now::default())?;
     }
     recent::record(&tx, &new.agent_id, &new.cwd)?;
     let row = find(&tx, &new.id)?.ok_or_else(|| internal("the new session was not stored"))?;

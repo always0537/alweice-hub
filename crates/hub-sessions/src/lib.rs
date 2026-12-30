@@ -86,6 +86,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 34,
         sql: include_str!("../migrations/0034_teams.sql"),
     },
+    Migration {
+        number: 37,
+        sql: include_str!("../migrations/0037_last_report_no.sql"),
+    },
 ];
 
 /// What this part needs of others.
@@ -163,6 +167,8 @@ pub async fn assemble(
         #[cfg(feature = "test-hooks")]
         read_starts: hooks.quota_starts.clone(),
     });
+    sessions.count_cut_off_workers().await;
+    sessions.forget_requests_cut_off().await;
     // Before any request: the first list already holds each session's last known folder.
     sessions
         .start_folders(hooks.folders_poll())

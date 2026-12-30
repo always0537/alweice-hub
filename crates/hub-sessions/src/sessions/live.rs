@@ -22,8 +22,11 @@ use hub_folders::Follower;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::actor::{self, Command, Snapshot};
+use super::actor::asks::{Ask, HandedBy};
+use super::actor::lead_answers::LeadAnswer;
+use super::actor::{self, Command, Message, Sender, Snapshot};
 use super::stopping::{Names, Stopping};
+use super::team_mail::Followed;
 use super::teams::TeamMember;
 use super::{
     Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
@@ -57,6 +60,7 @@ pub(super) struct Live {
     pub ended: HashMap<String, EndedInfo>,
     /// The numbers each session keeps across its starts in this run.
     pub counters: HashMap<String, Counters>,
+    pub mails: HashMap<String, HashMap<String, Followed>>,
     /// The agents being removed: their sessions are ended and no new one starts (K36).
     pub removing: HashMap<String, usize>,
     /// The sessions being deleted or replaced: they are not resumed (K36).
@@ -92,6 +96,7 @@ pub(super) struct Handle {
     pub turn_running: bool,
     /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
+    pub asks: Vec<Ask>,
     pub compacting: bool,
     pub has_unread: bool,
     pub names: Names,
@@ -270,7 +275,9 @@ impl Sessions {
             {
                 handle.begin_to_end();
                 let grace = SHUTDOWN_GRACE;
-                let _ = handle.commands.send(Command::Stop { reason, grace });
+                let _ = handle
+                    .commands
+                    .send(Command::StopForQuota { reason, grace });
                 stopped += 1;
             }
         }
@@ -453,6 +460,7 @@ impl Sessions {
                     state: SessionState::Running,
                     turn_running: false,
                     background: Vec::new(),
+                    asks: Vec::new(),
                     compacting: false,
                     has_unread: false,
                     names: Names {
@@ -626,13 +634,14 @@ impl Sessions {
         }
         // The first prompt goes through the actor as any other; its result is the actor's.
         let (reply, answer) = oneshot::channel();
-        let prompt = Command::Prompt {
+        let message = Message {
             text: text.to_string(),
             pictures: Vec::new(),
-            mail: None,
-            prompt: Prompt::from(text),
-            reply,
+            sender: Sender::User,
+            given: Prompt::from(text),
+            of_team: None,
         };
+        let prompt = Command::Prompt { message, reply };
         // A refused prompt is dropped by the actor (`session.prompt_dropped`); the session itself
         // was created all the same.
         if commands.send(prompt).is_ok()
@@ -711,6 +720,7 @@ impl Sessions {
             && let Some(Entry::Running(handle)) = live.entries.get_mut(&view.id)
         {
             view.owner = Some(handle.owner.label());
+            view.asks.clone_from(&handle.asks);
             handle.names = Names {
                 title: view.title.clone(),
                 agent: view.agent_name.clone(),
@@ -740,6 +750,16 @@ impl Sessions {
         text: &str,
         pictures: &[String],
     ) -> Result<String, SessionError> {
+        self.prompt_from(Sender::User, id, text, pictures).await
+    }
+
+    pub(super) async fn prompt_from(
+        &self,
+        sender: Sender,
+        id: &str,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<String, SessionError> {
         let is_blank = text.trim().is_empty();
         if is_blank && pictures.is_empty() {
             return Err(SessionError::EmptyPrompt);
@@ -747,30 +767,24 @@ impl Sessions {
         self.refuse_paused_session(id)?;
         // Blank text beside pictures would show as an empty message.
         let text = if is_blank { "" } else { text }.to_string();
-        let prompt = self.with_attachments(&text, pictures).await?;
-        let pictures = pictures.to_vec();
-        self.ask(id, |reply| Command::Prompt {
+        let message = Message {
+            given: self.with_attachments(&text, pictures).await?,
             text,
-            pictures,
-            mail: None,
-            prompt,
-            reply,
-        })
-        .await
+            pictures: pictures.to_vec(),
+            sender,
+            of_team: None,
+        };
+        self.ask(id, |reply| Command::Prompt { message, reply })
+            .await
     }
 
     /// Hands a mail to a running session's agent.
     pub(super) async fn prompt_mail(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
         self.refuse_paused_session(id)?;
-        self.ask(id, |reply| Command::Prompt {
-            text: mail.text.clone(),
-            pictures: Vec::new(),
-            prompt: Prompt::from(mail.to_prompt().as_str()),
-            mail: Some(Box::new(mail)),
-            reply,
-        })
-        .await
-        .map(|_| ())
+        let message = Message::mail(mail);
+        self.ask(id, |reply| Command::Prompt { message, reply })
+            .await
+            .map(|_| ())
     }
 
     /// `text` as the agent gets it, with the `pictures` of these ids.
@@ -826,7 +840,16 @@ impl Sessions {
     /// Stops the running turn, with the prompts the agent has not read and the queued commands;
     /// answers once the agent did (decision 17, K128). Nothing to stop is `Ok` at once.
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
-        self.ask(id, |reply| Command::Interrupt { reply }).await
+        self.stop(id, false).await
+    }
+
+    pub async fn stop_for_lead(&self, id: &str) -> Result<(), SessionError> {
+        self.stop(id, true).await
+    }
+
+    async fn stop(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
+        self.ask(id, |reply| Command::Interrupt { by_lead, reply })
+            .await
     }
 
     /// Makes the agent read every unread prompt at once (PRD-49); answers once it has, within 10
@@ -876,6 +899,48 @@ impl Sessions {
         .await
     }
 
+    pub(super) fn asks_of(&self, id: &str) -> Vec<Ask> {
+        match self.live().entries.get(id) {
+            Some(Entry::Running(handle)) => handle.asks.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub async fn answer_for_lead(
+        &self,
+        id: &str,
+        request_id: &str,
+        given: LeadAnswer,
+    ) -> Result<(), SessionError> {
+        if let LeadAnswer::Refuse(Some(_)) = given {
+            self.refuse_paused_session(id)?;
+        }
+        let request_id = request_id.to_string();
+        self.ask(id, |reply| Command::LeadAnswers {
+            request_id,
+            given,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn hand_to_user(
+        &self,
+        id: &str,
+        request_id: &str,
+        by: HandedBy,
+        note: Option<String>,
+    ) -> Result<(), SessionError> {
+        let request_id = request_id.to_string();
+        self.ask(id, |reply| Command::HandToUser {
+            request_id,
+            by,
+            note,
+            reply,
+        })
+        .await
+    }
+
     /// Switches the model; answers it once the agent did, within 8 seconds (K104).
     pub async fn set_model(&self, id: &str, model: &str) -> Result<String, SessionError> {
         let model = model.to_string();
@@ -900,7 +965,15 @@ impl Sessions {
     /// [`END_GRACE`]; answers at once, without waiting for that. A session that does not run
     /// is `Ok` too.
     pub async fn end(&self, id: &str) -> Result<(), SessionError> {
-        if self.settle(id).await.is_some() && self.begin_end(id, END_GRACE).is_some() {
+        self.end_as(id, false).await
+    }
+
+    pub async fn end_for_lead(&self, id: &str) -> Result<(), SessionError> {
+        self.end_as(id, true).await
+    }
+
+    async fn end_as(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
+        if self.settle(id).await.is_some() && self.begin_end_as(id, END_GRACE, by_lead).is_some() {
             return Ok(());
         }
         let key = id.to_string();
@@ -913,12 +986,16 @@ impl Sessions {
     /// Marks a running session as ending and asks its actor to end it; `None` when it does not
     /// run (or starts).
     pub(super) fn begin_end(&self, id: &str, grace: Duration) -> Option<Handle> {
+        self.begin_end_as(id, grace, false)
+    }
+
+    fn begin_end_as(&self, id: &str, grace: Duration, by_lead: bool) -> Option<Handle> {
         let mut live = self.live();
         let Some(Entry::Running(handle)) = live.entries.get_mut(id) else {
             return None;
         };
         handle.begin_to_end();
-        let _ = handle.commands.send(Command::End { grace });
+        let _ = handle.commands.send(Command::End { by_lead, grace });
         let handle = handle.clone();
         live.publish_waiting();
         Some(handle)
@@ -996,6 +1073,7 @@ impl Sessions {
         let mut live = self.live();
         live.ended.remove(id);
         live.counters.remove(id);
+        live.mails.remove(id);
         self.publish("session.removed", Some(id), serde_json::json!({}));
         self.quotas.sessions_changed();
     }
@@ -1264,7 +1342,7 @@ impl Sessions {
 }
 
 /// Waits until the actor behind `handle` is done.
-async fn wait_ended(handle: Handle) {
+pub(super) async fn wait_ended(handle: Handle) {
     let mut ended = handle.ended;
     // Only ever ends by the sender being dropped.
     let _ = ended.changed().await;

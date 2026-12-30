@@ -12,7 +12,7 @@ use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
     LiveSession, OptionRole, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
     StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, Variables,
-    fold, valid_session_id,
+    WordsFrom, fold, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -1556,7 +1556,9 @@ async fn live_refuses_requests() {
 
     for (id, _, message) in &asks {
         prompt_until_request(&mut live, &format!("<{id}>")).await;
-        live.refuse(id, "Why \"this\"?").await.unwrap();
+        live.refuse(id, "Why \"this\"?", WordsFrom::User)
+            .await
+            .unwrap();
         assert_eq!(
             live.next_event().await,
             Some(SessionEvent::RequestClosed {
@@ -1572,7 +1574,7 @@ async fn live_refuses_requests() {
             "{id}"
         );
         assert!(matches!(
-            live.refuse(id, "again").await,
+            live.refuse(id, "again", WordsFrom::User).await,
             Err(DriverError::Protocol(_))
         ));
     }
@@ -1580,6 +1582,64 @@ async fn live_refuses_requests() {
         responses_after_close(&mut live, &cli).await.len(),
         asks.len()
     );
+}
+
+#[tokio::test]
+async fn live_refuses_requests_for_the_lead() {
+    let fake = Fake::new();
+    let to_agent =
+        "Your lead, which decides for the user, did not allow this and sent you a message.";
+    let to_subagent =
+        "The lead, which decides for the user, did not allow this and replied: Use a copy";
+    let mut asks = Vec::new();
+    for (name, fixture, denied) in [
+        ("bash", "can_use_tool_bash.json", "The user denied this."),
+        (
+            "question",
+            "ask_user_question.json",
+            "The user denied this.",
+        ),
+        (
+            "plan",
+            "exit_plan_mode.json",
+            "The user wants to keep planning.",
+        ),
+    ] {
+        for (by_subagent, words, message) in [
+            (false, "Use a copy", to_agent),
+            (true, "Use a copy", to_subagent),
+            (false, "", denied),
+            (true, "", denied),
+        ] {
+            let id = format!("{name}-{by_subagent}-{}", words.len());
+            let mut line = can_use_tool(fixture, &id);
+            let request = line["request"].as_object_mut().unwrap();
+            request.remove("agent_id");
+            if by_subagent {
+                request.insert("agent_id".to_string(), json!("a1b2c3"));
+            }
+            asks.push((id, line, words, message));
+        }
+    }
+    let rules = asks
+        .iter()
+        .map(|(id, line, ..)| (format!("<{id}>"), vec![line.to_string()]))
+        .collect();
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    for (id, _, words, message) in &asks {
+        prompt_until_request(&mut live, &format!("<{id}>")).await;
+        live.refuse(id, words, WordsFrom::Lead).await.unwrap();
+        assert!(matches!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed { .. })
+        ));
+        assert_eq!(
+            response_to(&cli, id).await["response"],
+            json!({"behavior": "deny", "message": message}),
+            "{id}"
+        );
+    }
 }
 
 #[tokio::test]

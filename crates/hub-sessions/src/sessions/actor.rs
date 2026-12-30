@@ -23,7 +23,7 @@ use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
     LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request, RequestOutcome,
-    SessionEvent, TurnEnd,
+    SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_base::caller::new_owner;
 use serde_json::{Value, json};
@@ -31,26 +31,29 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry};
+use super::reports::{FOR_QUOTA, StoppedAs, count_of};
+use super::team_mail::{KeptWhy, MailEnd};
+use super::teams::{Now, TeamMember};
 use super::{
     Caller, Launch, NoticeKind, Queued, SessionError, SessionState, SessionView, Sessions, Usage,
     db,
 };
 use crate::agent_mcp::LaunchTicket;
 
+pub(super) mod asks;
+pub(super) mod lead_answers;
 pub(super) mod questions;
+pub(super) mod team_mail;
 
+use asks::{Ask, HandedBy};
+use lead_answers::{LeadAnswer, LeadSaid};
 use questions::{Answered, Question, ToolCommand, Unused};
+use team_mail::{Carried, Letter, OfTeam};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
-    /// Hands a prompt to the agent; answers its queue id. `text` as typed and the ids of its
-    /// `pictures` (or the `mail` it is, whose text `text` is too) are what the user sees,
-    /// `prompt` is what the agent gets.
     Prompt {
-        text: String,
-        pictures: Vec<String>,
-        mail: Option<Box<Mail>>,
-        prompt: Prompt,
+        message: Message,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
     /// Queues a Hub command (PRD-21); answers its queue id.
@@ -65,6 +68,7 @@ pub(super) enum Command {
     },
     /// Stops the turn and drops the queued commands; answers once the agent did (K128).
     Interrupt {
+        by_lead: bool,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// Makes the agent read the unread prompts at once; answers once it has read them.
@@ -110,11 +114,12 @@ pub(super) enum Command {
     },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
     End {
+        by_lead: bool,
         grace: Duration,
     },
     /// Ends the session as [`Command::End`] does, but as something the user should see: it ends
     /// with `reason` (PRD-58).
-    Stop {
+    StopForQuota {
         reason: &'static str,
         grace: Duration,
     },
@@ -137,12 +142,76 @@ pub(super) enum Command {
         caller: Caller,
         reply: oneshot::Sender<Result<(SessionView, Option<Launch>), SessionError>>,
     },
+    SetLead {
+        lead: Option<TeamMember>,
+        reply: oneshot::Sender<Result<SessionView, SessionError>>,
+    },
+    LeadAnswers {
+        request_id: String,
+        given: LeadAnswer,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    HandToUser {
+        request_id: String,
+        by: HandedBy,
+        note: Option<String>,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     /// About a question of the Hub's own.
     Tool(ToolCommand),
     /// The content as it is now.
     Items {
         reply: oneshot::Sender<Snapshot>,
     },
+}
+
+pub(super) struct Message {
+    pub text: String,
+    pub pictures: Vec<String>,
+    pub sender: Sender,
+    pub given: Prompt,
+    pub of_team: Option<OfTeam>,
+}
+
+pub(super) enum Sender {
+    User,
+    Hub,
+    Session(Box<Mail>),
+}
+
+impl Message {
+    pub fn mail(mail: Mail) -> Message {
+        Message {
+            text: mail.text.clone(),
+            pictures: Vec::new(),
+            given: Prompt::from(mail.to_prompt().as_str()),
+            sender: Sender::Session(Box::new(mail)),
+            of_team: None,
+        }
+    }
+
+    pub fn of_team(id: String, mail: Mail) -> Message {
+        Message {
+            of_team: Some(OfTeam { id, again: false }),
+            ..Message::mail(mail)
+        }
+    }
+
+    fn is_hub_news(&self) -> bool {
+        matches!(&self.sender, Sender::Session(mail) if mail.hub.is_some())
+    }
+
+    fn is_command_of_user(&self) -> bool {
+        matches!(self.sender, Sender::User) && self.given.text.starts_with('/')
+    }
+
+    fn said_by_user(&self) -> Option<String> {
+        match self.sender {
+            Sender::User if self.text.is_empty() => Some(PICTURE_TITLE.to_string()),
+            Sender::User => Some(self.text.clone()),
+            Sender::Hub | Sender::Session(_) => None,
+        }
+    }
 }
 
 /// What a listing asked of the agent is answered through: `None` when the agent gave no list,
@@ -250,6 +319,7 @@ struct Open {
     /// As the agent sent it (its own id).
     request: Request,
     asker: Asker,
+    lead_said: Option<LeadSaid>,
 }
 
 enum Asker {
@@ -279,6 +349,7 @@ pub(super) struct Actor {
     folder: Folder,
     /// The requests not closed yet, oldest first.
     open: Vec<Open>,
+    asks: Vec<Ask>,
     /// The number of the Hub's last question.
     questions: u64,
     /// The answers to its questions that no call has used yet.
@@ -318,8 +389,14 @@ pub(super) struct Actor {
     usage: Option<Usage>,
     state: SessionState,
     ended_by: EndedBy,
-    /// Why the Hub ended it ([`Command::Stop`]).
-    stopped: Option<&'static str>,
+    stopped_for_quota: Option<&'static str>,
+    is_worker: bool,
+    stopping: bool,
+    stop_is_leads: bool,
+    end_is_leads: bool,
+    reading: Vec<String>,
+    left_with_agent: Vec<String>,
+    to_give_again: Vec<Letter>,
     /// Commands waiting for the agent's answer.
     waits: Vec<Wait>,
     /// Asked to end: commands other than `Items` are refused.
@@ -364,6 +441,7 @@ impl Actor {
             history: None,
             folder: Folder::new(),
             open: Vec::new(),
+            asks: Vec::new(),
             questions: 0,
             unused: Vec::new(),
             closed: HashSet::new(),
@@ -387,7 +465,14 @@ impl Actor {
             usage: None,
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
-            stopped: None,
+            stopped_for_quota: None,
+            is_worker: false,
+            stopping: false,
+            stop_is_leads: false,
+            end_is_leads: false,
+            reading: Vec::new(),
+            left_with_agent: Vec::new(),
+            to_give_again: Vec::new(),
             waits: Vec::new(),
             ending: false,
             kill_at: None,
@@ -398,14 +483,22 @@ impl Actor {
     }
 
     pub(super) async fn run(mut self) {
+        self.left_with_agent = self.sessions.mail_with_agent(&self.id);
         // The start's events come first (`history` when resumed, then `ready`), so
         // `session.state` goes out before any command is taken.
         loop {
             match self.live.next_event().await {
-                None => return self.finish(None).await,
-                Some(SessionEvent::Exited { reason }) => return self.finish(reason).await,
+                None => {
+                    self.is_worker = self.sessions.worker_runs(&self.id).await;
+                    return self.finish(None).await;
+                }
+                Some(SessionEvent::Exited { reason }) => {
+                    self.is_worker = self.sessions.worker_runs(&self.id).await;
+                    return self.finish(reason).await;
+                }
                 Some(event @ SessionEvent::Ready { .. }) => {
                     self.on_event(event).await;
+                    self.is_worker = self.sessions.worker_runs(&self.id).await;
                     self.ready = true;
                     break;
                 }
@@ -455,6 +548,13 @@ impl Actor {
         format!("g{}-{request_id}", self.generation)
     }
 
+    fn shown(&self, request: &Request) -> Request {
+        Request {
+            request_id: self.shown_id(&request.request_id),
+            ..request.clone()
+        }
+    }
+
     fn publish_state(&self) {
         self.publish(
             "session.state",
@@ -479,6 +579,9 @@ impl Actor {
             return;
         }
         self.turn_running = running;
+        if running {
+            self.stopping = false;
+        }
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.turn_running = running;
         }
@@ -529,7 +632,7 @@ impl Actor {
         }
         self.publish_state();
         // Entering waiting: the first request open (PRD-25 decision 19).
-        if state == SessionState::Waiting {
+        if state == SessionState::Waiting && !self.is_worker {
             self.sessions.notify(&self.id, NoticeKind::NeedsYou);
         }
     }
@@ -552,6 +655,7 @@ impl Actor {
             // Before the notice the end of the turn may add.
             self.release_held().await;
         }
+        let event = self.with_what_the_lead_said(event);
         self.folder.push_event(&event);
         match &event {
             SessionEvent::History { items } => {
@@ -584,18 +688,25 @@ impl Actor {
             SessionEvent::Request(request) => {
                 self.open
                     .retain(|open| open.request.request_id != request.request_id);
-                self.open.push(Open {
+                self.forward(&event);
+                self.open_new(Open {
                     request: request.clone(),
                     asker: Asker::Agent { answered: false },
+                    lead_said: None,
                 });
-                self.forward(&event);
                 self.update_state();
             }
-            SessionEvent::RequestClosed { request_id, .. } => {
+            SessionEvent::RequestClosed {
+                request_id,
+                outcome,
+                label,
+                by,
+            } => {
                 self.open
                     .retain(|open| open.request.request_id != *request_id);
                 self.closed.insert(request_id.clone());
                 self.forward(&event);
+                self.ask_closed(request_id, *outcome, label.as_deref(), *by);
                 self.update_state();
             }
             SessionEvent::TurnStarted {} => {
@@ -614,18 +725,30 @@ impl Actor {
                 }
                 // `session.turn_ended` goes out before the `session.state` that says no turn runs.
                 self.forward(&event);
+                self.mail_turn_over(match end {
+                    TurnEnd::Done => MailEnd::Done,
+                    TurnEnd::Error { .. } => MailEnd::Failed,
+                    TurnEnd::Interrupted => MailEnd::Stopped,
+                });
                 // A result to see; an interrupted turn is none (the user stopped it).
                 match end {
                     TurnEnd::Done => self.sessions.result_to_see(&self.id).await,
                     TurnEnd::Error { .. } => self.sessions.attention_failed(&self.id).await,
                     TurnEnd::Interrupted => {}
                 }
+                self.count_stop(match end {
+                    TurnEnd::Done => StoppedAs::Done,
+                    TurnEnd::Error { message } => StoppedAs::Failed(message.clone()),
+                    TurnEnd::Interrupted => StoppedAs::Interrupted,
+                })
+                .await;
                 self.set_turn_running(false);
                 self.compacting = false;
                 self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch().await;
+                self.give_again_after(end).await;
                 self.send_next().await;
             }
             SessionEvent::CompactStarted { .. } => {
@@ -674,6 +797,7 @@ impl Actor {
             SessionEvent::ReplyArrived {} => {
                 self.stopped_at = None;
                 self.sessions.result_to_see(&self.id).await;
+                self.count_stop(StoppedAs::Done).await;
                 self.touch().await;
             }
             SessionEvent::Title { title, by_user } => {
@@ -709,12 +833,17 @@ impl Actor {
 
     /// The agent will never read a prompt. May come after the end of the turn it was given in.
     async fn on_dropped(&mut self, prompt_id: &str, reason: Option<&str>) {
+        let by_agent = reason.is_some() || !self.stopping;
         if let Some(prompt) = take(&mut self.unread, prompt_id) {
+            let mail = Carried::by(&prompt);
             self.drop_queued(prompt, reason);
             self.no_longer_unread(prompt_id);
+            self.mail_dropped(mail, by_agent).await;
             self.send_next().await;
         } else if let Some(prompt) = take(&mut self.deferred, prompt_id) {
+            let mail = Carried::by(&prompt);
             self.drop_queued(prompt, reason);
+            self.mail_dropped(mail, by_agent).await;
             if self.deferred.is_empty() {
                 self.release_held().await;
             }
@@ -727,9 +856,11 @@ impl Actor {
             return;
         };
         prompt.deferred = true;
+        let mail = Carried::by(&prompt);
         self.deferred.push(prompt);
         self.publish("session.prompt_deferred", json!({"queueId": prompt_id}));
         self.no_longer_unread(prompt_id);
+        self.mail_deferred(mail).await;
         self.send_next().await;
     }
 
@@ -812,23 +943,29 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         if self.ending {
             return match command {
-                Command::End { grace } => self.end(grace).await,
+                Command::End { grace, .. } => self.end(grace).await,
                 Command::Items { reply } => {
                     let _ = reply.send(self.snapshot());
                 }
                 Command::EndIfEmpty { reply } => {
                     let _ = reply.send(false);
                 }
+                Command::SetLead { lead, reply } => {
+                    let _ = reply.send(self.set_lead(lead).await);
+                }
                 // Dropping the reply answers `SessionEnded` (a listing: its driver is asked instead).
                 _ => {}
             };
         }
         match command {
-            Command::End { grace } => self.end(grace).await,
-            Command::Stop { reason, grace } => {
+            Command::End { by_lead, grace } => {
+                self.end_is_leads = by_lead;
+                self.end(grace).await;
+            }
+            Command::StopForQuota { reason, grace } => {
                 self.end(grace).await;
                 self.ended_by = EndedBy::Agent;
-                self.stopped = Some(reason);
+                self.stopped_for_quota = Some(reason);
             }
             Command::EndIfEmpty { reply } => {
                 let empty = self.is_empty();
@@ -842,18 +979,10 @@ impl Actor {
                 }
                 let _ = reply.send(empty);
             }
-            Command::Prompt {
-                text,
-                pictures,
-                mail,
-                prompt,
-                reply,
-            } => {
-                let from_hub = mail.as_ref().is_some_and(|mail| mail.hub.is_some());
-                let sent = self
-                    .prompt(text, pictures, mail.map(|mail| *mail), prompt)
-                    .await;
-                if sent.is_ok() && !from_hub {
+            Command::Prompt { message, reply } => {
+                let is_hub_news = message.is_hub_news();
+                let sent = self.prompt(message).await;
+                if sent.is_ok() && !is_hub_news {
                     self.sessions.live().user_or_session_wrote(&self.id);
                 }
                 self.show_work();
@@ -872,7 +1001,7 @@ impl Actor {
                 self.show_work();
                 let _ = reply.send(cancelled);
             }
-            Command::Interrupt { reply } => self.interrupt(reply).await,
+            Command::Interrupt { by_lead, reply } => self.interrupt(by_lead, reply).await,
             Command::SendNow { reply } => self.send_now(reply).await,
             Command::StopTask { task_id, reply } => self.stop_task(task_id, reply).await,
             Command::Answer {
@@ -903,11 +1032,83 @@ impl Actor {
             Command::TakeOver { caller, reply } => {
                 let _ = reply.send(self.take_over(&caller).await);
             }
+            Command::SetLead { lead, reply } => {
+                let _ = reply.send(self.set_lead(lead).await);
+            }
+            Command::LeadAnswers {
+                request_id,
+                given,
+                reply,
+            } => {
+                let answered = self.lead_answers(&request_id, given).await;
+                self.show_work();
+                let _ = reply.send(answered);
+            }
+            Command::HandToUser {
+                request_id,
+                by,
+                note,
+                reply,
+            } => {
+                let _ = reply.send(self.hand_to_user(&request_id, by, note));
+            }
             Command::Tool(command) => self.on_tool(command),
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
         }
+    }
+
+    async fn count_stop(&mut self, stopped: StoppedAs) {
+        if self.is_worker && !self.ending {
+            let now = Now {
+                running: true,
+                background: count_of(&self.background),
+            };
+            let is_read =
+                std::mem::take(&mut self.stop_is_leads) && stopped == StoppedAs::Interrupted;
+            self.sessions
+                .worker_stopped(&self.id, stopped, now, is_read)
+                .await;
+        }
+    }
+
+    async fn count_end(&mut self, exit_reason: Option<&str>) {
+        if !self.is_worker {
+            return;
+        }
+        let stopped = match (self.stopped_for_quota, exit_reason) {
+            (Some(_), _) => StoppedAs::Failed(FOR_QUOTA.to_string()),
+            (None, Some(reason)) => StoppedAs::Failed(reason.to_string()),
+            (None, None) => StoppedAs::Ended,
+        };
+        self.sessions
+            .worker_stopped(&self.id, stopped, Now::default(), self.end_is_leads)
+            .await;
+    }
+
+    async fn set_lead(&mut self, lead: Option<TeamMember>) -> Result<SessionView, SessionError> {
+        let now = Now {
+            running: true,
+            background: count_of(&self.background),
+        };
+        let sessions = self.sessions.clone();
+        let (before, row, ()) = {
+            let held = sessions.marks.lock().await;
+            sessions.write_lead(&held, &self.id, lead, now).await?
+        };
+        self.is_worker = row.lead.is_some();
+        let lead_of = |row: &db::Row| row.lead.as_ref().map(|lead| lead.session.clone());
+        if lead_of(&before) != lead_of(&row) {
+            self.stop_is_leads = false;
+            self.end_is_leads = false;
+            if self.is_worker {
+                self.joined();
+            } else {
+                self.left();
+            }
+        }
+        self.sessions.view(row).await
     }
 
     async fn take_over(
@@ -1106,7 +1307,7 @@ impl Actor {
     /// agent is asked, the queued commands are dropped, and the answer comes once the agent
     /// replied (or did not within [`REPLY_TIMEOUT`]). The unread prompts stay until the adapter
     /// says what became of each. Never kills the CLI.
-    async fn interrupt(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
+    async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
         self.sessions.live().user_stopped(&self.id);
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
@@ -1119,6 +1320,8 @@ impl Actor {
         match sent {
             Ok(answer) => {
                 self.stops += 1;
+                self.stopping = true;
+                self.stop_is_leads |= by_lead && self.turn_running;
                 self.wait(answer, Then::Interrupt(reply));
             }
             Err(e) => {
@@ -1323,15 +1526,25 @@ impl Actor {
     /// the message goes on without reading it.
     async fn reply(&mut self, request_id: &str, text: String) -> Result<(), SessionError> {
         let index = self.open_request(request_id)?;
-        let prompt = Prompt::from(text.as_str());
-        self.prompt(text.clone(), Vec::new(), None, prompt).await?;
+        let message = Message {
+            text: text.clone(),
+            pictures: Vec::new(),
+            sender: Sender::User,
+            given: Prompt::from(text.as_str()),
+            of_team: None,
+        };
+        self.prompt(message).await?;
         // No event is taken in between, so the request is still at `index`.
         let open = &mut self.open[index];
         if let Asker::Hub(_) = open.asker {
             self.answer_question(index, Answered::Denied, REPLIED);
             return Ok(());
         }
-        match self.live.refuse(&open.request.request_id, &text).await {
+        match self
+            .live
+            .refuse(&open.request.request_id, &text, WordsFrom::User)
+            .await
+        {
             Ok(()) => {
                 open.asker = Asker::Agent { answered: true };
                 Ok(())
@@ -1365,7 +1578,11 @@ impl Actor {
                         "no reply to interrupt within 8s".to_string(),
                     )),
                     Some(Ok(())) => Ok(()),
-                    Some(Err(e)) => Err(interrupt_error(e)),
+                    Some(Err(e)) => {
+                        self.stopping = false;
+                        self.stop_is_leads = false;
+                        Err(interrupt_error(e))
+                    }
                 };
                 let _ = reply.send(result);
             }
@@ -1411,17 +1628,42 @@ impl Actor {
         self.closed.insert(request_id.to_string());
         self.folder.push_event(&event);
         self.forward(&event);
+        if let SessionEvent::RequestClosed { label, .. } = &event {
+            self.ask_closed(request_id, outcome, label.as_deref(), None);
+        }
     }
 
     /// Hands a prompt to the agent: as a new turn, or while a turn runs or another prompt is
     /// unread, with `add_prompt`, so the agent reads them in the order they were sent.
-    async fn prompt(
-        &mut self,
-        text: String,
-        pictures: Vec<String>,
-        mail: Option<Mail>,
-        prompt: Prompt,
-    ) -> Result<String, SessionError> {
+    async fn prompt(&mut self, message: Message) -> Result<String, SessionError> {
+        let said = message.said_by_user().filter(|_| self.is_worker);
+        let queue_id = self.hand_over(message).await?;
+        if let Some(said) = said {
+            self.sessions.user_said(&self.id, said).await;
+        }
+        Ok(queue_id)
+    }
+
+    async fn hand_over(&mut self, message: Message) -> Result<String, SessionError> {
+        let kept = if message.is_command_of_user() || message.is_hub_news() {
+            Vec::new()
+        } else {
+            self.sessions.take_kept_mail(&self.id).await
+        };
+        let (note_ids, notes): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+        let Message {
+            text,
+            pictures,
+            sender,
+            given: mut prompt,
+            of_team,
+        } = message;
+        let mail = match sender {
+            Sender::User | Sender::Hub => None,
+            Sender::Session(mail) => Some(*mail),
+        };
+        prompt.text = with_notes(&notes, &prompt.text);
+        let taken = note_ids.clone();
         self.prompts += 1;
         let queue_id = format!("p{}", self.prompts);
         let queued = Queued {
@@ -1431,23 +1673,35 @@ impl Actor {
             mail,
             command: None,
             deferred: false,
+            notes,
+            note_ids,
+            of_team,
         };
+        let given = self.give(queued, &prompt).await;
+        if given.is_err() {
+            self.keep_notes(&taken, KeptWhy::Later, false);
+        }
+        given.map(|()| queue_id)
+    }
+
+    async fn give(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         self.publish("session.prompt_queued", shown(&queued));
-        if queued.mail.as_ref().is_none_or(|mail| mail.hub.is_none()) {
+        if gives_title(&queued) {
             self.title_if_untitled(&queued.text).await;
         }
         if !self.turn_running && self.unread.is_empty() {
-            return self.send(queued, &prompt).await.map(|()| queue_id);
+            return self.send(queued, prompt).await;
         }
-        match self.live.add_prompt(&queue_id, &prompt).await {
+        match self.live.add_prompt(&queued.queue_id, prompt).await {
             Ok(()) => {
+                self.mail_waits(&queued);
                 self.unread.push(queued);
-                Ok(queue_id)
+                Ok(())
             }
             // The end of the CLI drops it.
             Err(DriverError::Exited) if queued.mail.is_none() => {
                 self.unread.push(queued);
-                Ok(queue_id)
+                Ok(())
             }
             Err(e) => {
                 self.drop_queued(queued, None);
@@ -1486,6 +1740,9 @@ impl Actor {
             mail: None,
             command: Some(cmd),
             deferred: false,
+            notes: Vec::new(),
+            note_ids: Vec::new(),
+            of_team: None,
         };
         if self.turn_running || !self.unread.is_empty() || !self.queue.is_empty() {
             self.queue.push_back(queued);
@@ -1552,6 +1809,7 @@ impl Actor {
             Ok(()) => {
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
+                    self.mail_waits(&queued);
                     self.held = Some(queued);
                     self.set_turn_running(true);
                     return Ok(());
@@ -1591,11 +1849,12 @@ impl Actor {
         if queued.mail.is_none() {
             self.sessions.sent(&self.id).await;
         }
+        self.mail_read(queued).await;
         self.folder.push_prompt(
             &queued.text,
             queued.pictures.clone(),
             queued.mail.clone(),
-            Vec::new(),
+            queued.notes.clone(),
             true,
             mid_turn,
         );
@@ -1614,7 +1873,7 @@ impl Actor {
                 &queued.text,
                 queued.pictures,
                 queued.mail,
-                Vec::new(),
+                queued.notes,
                 false,
                 false,
             );
@@ -1658,10 +1917,7 @@ impl Actor {
         let pending = self
             .open
             .iter()
-            .map(|open| Request {
-                request_id: self.shown_id(&open.request.request_id),
-                ..open.request.clone()
-            })
+            .map(|open| self.shown(&open.request))
             .collect();
         Snapshot {
             items,
@@ -1699,27 +1955,35 @@ impl Actor {
             self.publish("session.send_now", json!({"sending": false}));
         }
         self.release_held().await;
+        self.mail_turn_over(MailEnd::Failed);
         let mut left = std::mem::take(&mut self.unread);
         left.extend(std::mem::take(&mut self.queue));
         left.sort_by_key(|queued| number_of(&queued.queue_id));
+        let why = self.sessions.why_ended(&self.agent_id);
         for queued in left {
+            let mail = Carried::by(&queued);
             self.drop_queued(queued, None);
+            self.keep_carried(mail, why).await;
         }
+        self.keep_all_to_give_again(why).await;
+        self.sessions.close_mail_left_with_agent(&self.id, why);
         for open in std::mem::take(&mut self.open) {
             self.cancel(&open.request.request_id);
         }
+        self.set_asks(Vec::new());
         // Whatever still waits gets `SessionEnded` (a listing: its driver is asked instead): these
         // by their dropped senders, the commands not taken yet with the receiver.
         self.waits.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
-            EndedBy::Agent => self.stopped.map(str::to_string).or(reason),
+            EndedBy::Agent => self.stopped_for_quota.map(str::to_string).or(reason),
             EndedBy::User => None,
         };
         // The CLI ended by itself with a reason after it had started: a failure to see.
         if self.ready && self.ended_by == EndedBy::Agent && exit_reason.is_some() {
             self.sessions.attention_failed(&self.id).await;
         }
+        self.count_end(exit_reason.as_deref()).await;
         let key = self.id.clone();
         let row = self
             .sessions
@@ -1816,7 +2080,16 @@ fn shown(queued: &Queued) -> Value {
     if let Some(mail) = &queued.mail {
         data["mail"] = json!(mail);
     }
+    if !queued.notes.is_empty() {
+        data["notes"] = json!(queued.notes);
+    }
     data
+}
+
+fn gives_title(queued: &Queued) -> bool {
+    let is_hub_news = queued.mail.as_ref().is_some_and(|mail| mail.hub.is_some());
+    let is_empty = queued.text.trim().is_empty() && queued.pictures.is_empty();
+    !is_hub_news && !is_empty
 }
 
 /// The prompt `queue_id`, taken out of `prompts`.

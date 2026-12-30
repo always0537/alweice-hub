@@ -7,7 +7,7 @@ use hub_base::tool::Approved;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{Actor, Asker, Command, Open};
+use super::{Actor, Asker, Command, Open, Sender};
 use crate::sessions::Sessions;
 use crate::sessions::live::Entry;
 
@@ -324,7 +324,8 @@ impl Actor {
         };
         let event = SessionEvent::Request(request.clone());
         self.folder.push_event(&event);
-        self.open.push(Open {
+        self.forward(&event);
+        self.open_new(Open {
             request,
             asker: Asker::Hub(Question {
                 tool,
@@ -332,8 +333,8 @@ impl Actor {
                 holder: Holder::Call(call, reply),
                 again: Vec::new(),
             }),
+            lead_said: None,
         });
-        self.forward(&event);
         self.update_state();
     }
 
@@ -379,7 +380,7 @@ impl Actor {
         let (sessions, id) = (self.sessions.clone(), self.id.clone());
         tokio::spawn(async move {
             let text = format!("[Alweice Hub] {text}");
-            if let Err(e) = sessions.prompt(&id, &text, &[]).await {
+            if let Err(e) = sessions.prompt_from(Sender::Hub, &id, &text, &[]).await {
                 let what = "the answer to a question about a tool was not given to the agent";
                 sessions.log.error(&format!("Session {id}: {what}: {e}"));
             }

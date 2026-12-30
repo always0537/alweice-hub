@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, Item, LiveSession,
-    PluginSwitches, Prompt, Renamed, SessionDriver, SessionEvent, StartSpec, Transcript,
+    PluginSwitches, Prompt, Renamed, SessionDriver, SessionEvent, StartSpec, Transcript, WordsFrom,
 };
 
 mod live;
@@ -81,6 +81,7 @@ pub enum ScriptCall {
         agent_session_id: String,
         request_id: String,
         words: String,
+        from: WordsFrom,
     },
     SetModel {
         agent_session_id: String,

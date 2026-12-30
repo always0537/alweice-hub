@@ -4,11 +4,12 @@ use hub_base::once::Once;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::{MutexGuard, oneshot};
 use ulid::Ulid;
 
 use super::actor::Command;
 use super::db::{self, Row, internal};
-use super::live::{Opening, title_of};
+use super::live::{Entry, Opening, title_of, wait_ended};
 use super::{Caller, Launch, SessionError, SessionView, Sessions};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,12 @@ pub struct Reports {
     pub read: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Now {
+    pub running: bool,
+    pub background: u32,
+}
+
 pub struct NewWorker {
     pub agent_id: String,
     pub cwd: String,
@@ -43,6 +50,8 @@ pub struct NewWorker {
     pub model: Option<String>,
 }
 
+pub(super) type MarksHeld<'a> = MutexGuard<'a, ()>;
+
 type StartedWorker = Result<(SessionView, Option<Launch>), SessionError>;
 pub(super) type WorkersStarted = Once<Ulid, StartedWorker>;
 
@@ -50,8 +59,15 @@ pub(super) fn set_lead(
     conn: &Connection,
     id: &str,
     lead: Option<&TeamMember>,
+    now: Now,
 ) -> Result<(), SessionError> {
     let Some(lead) = lead else {
+        conn.execute(
+            "UPDATE sessions SET last_report_no = w.no + 1
+             FROM workers w WHERE w.session = sessions.id AND sessions.id = ?1",
+            [id],
+        )
+        .map_err(internal)?;
         conn.execute("DELETE FROM workers WHERE session = ?1", [id])
             .map_err(internal)?;
         return Ok(());
@@ -67,11 +83,28 @@ pub(super) fn set_lead(
         return Err(SessionError::BadLead);
     }
     conn.execute(
-        "INSERT INTO workers (session, lead, lead_hub, lead_title, lead_machine)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "UPDATE workers SET no = no + 1, read = no + 1, state = NULL, reason = NULL,
+             user_said = '[]', background = ?3
+         WHERE session = ?1 AND lead <> ?2",
+        params![id, lead.session, now.background],
+    )
+    .map_err(internal)?;
+    conn.execute(
+        "INSERT INTO workers (session, lead, lead_hub, lead_title, lead_machine, no, read,
+             background, running)
+         SELECT id, ?2, ?3, ?4, ?5, last_report_no, last_report_no, ?6, ?7
+         FROM sessions WHERE id = ?1
          ON CONFLICT (session) DO UPDATE SET lead = excluded.lead, lead_hub = excluded.lead_hub,
              lead_title = excluded.lead_title, lead_machine = excluded.lead_machine",
-        params![id, lead.session, lead.hub, lead.title, lead.machine],
+        params![
+            id,
+            lead.session,
+            lead.hub,
+            lead.title,
+            lead.machine,
+            now.background,
+            now.running
+        ],
     )
     .map_err(internal)?;
     conn.execute("UPDATE sessions SET pinned_at = NULL WHERE id = ?1", [id])
@@ -203,6 +236,38 @@ impl Sessions {
         id: &str,
         lead: Option<TeamMember>,
     ) -> Result<SessionView, SessionError> {
+        loop {
+            if let Some(handle) = self.settle(id).await {
+                let (reply, answer) = oneshot::channel();
+                let command = Command::SetLead {
+                    lead: lead.clone(),
+                    reply,
+                };
+                if handle.commands.send(command).is_ok()
+                    && let Ok(answer) = answer.await
+                {
+                    return answer;
+                }
+                wait_ended(handle).await;
+                continue;
+            }
+            let held = self.marks.lock().await;
+            if let Some(Entry::Running(_)) = self.live().entries.get(id) {
+                continue;
+            }
+            let (_, row, ()) = self.write_lead(&held, id, lead, Now::default()).await?;
+            drop(held);
+            return self.view(row).await;
+        }
+    }
+
+    pub(super) async fn write_lead(
+        &self,
+        held: &MarksHeld<'_>,
+        id: &str,
+        lead: Option<TeamMember>,
+        now: Now,
+    ) -> Result<(Row, Row, ()), SessionError> {
         let patch = |row: &Row| {
             json!({
                 "lead": row.lead,
@@ -210,8 +275,10 @@ impl Sessions {
                 "pinnedAt": row.pinned_at,
             })
         };
-        self.write_team(id, patch, move |conn, id| set_lead(conn, id, lead.as_ref()))
-            .await
+        self.write_row(held, id, patch, move |conn, id| {
+            set_lead(conn, id, lead.as_ref(), now)
+        })
+        .await
     }
 
     pub async fn set_team(
@@ -221,42 +288,44 @@ impl Sessions {
         was: Option<String>,
     ) -> Result<SessionView, SessionError> {
         let patch = |row: &Row| json!({ "team": row.team });
-        self.write_team(id, patch, move |conn, id| {
-            set_team(conn, id, team.as_ref(), was.as_deref())
-        })
-        .await
+        let held = self.marks.lock().await;
+        let (_, row, ()) = self
+            .write_row(&held, id, patch, move |conn, id| {
+                set_team(conn, id, team.as_ref(), was.as_deref())
+            })
+            .await?;
+        drop(held);
+        self.view(row).await
     }
 
-    async fn write_team<F>(
+    pub(super) async fn write_row<T, F>(
         &self,
+        _held: &MarksHeld<'_>,
         id: &str,
         patch: fn(&Row) -> Value,
         write: F,
-    ) -> Result<SessionView, SessionError>
+    ) -> Result<(Row, Row, T), SessionError>
     where
-        F: FnOnce(&Connection, &str) -> Result<(), SessionError> + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&Connection, &str) -> Result<T, SessionError> + Send + 'static,
     {
         let key = id.to_string();
-        let row = {
-            let _held = self.marks.lock().await;
-            let (before, row) = self
-                .with_db(move |conn| {
-                    let tx = conn
-                        .transaction_with_behavior(TransactionBehavior::Immediate)
-                        .map_err(internal)?;
-                    let before = db::find(&tx, &key)?.ok_or(SessionError::SessionNotFound)?;
-                    write(&tx, &key)?;
-                    let row = db::find(&tx, &key)?.ok_or(SessionError::SessionNotFound)?;
-                    tx.commit().map_err(internal)?;
-                    Ok((before, row))
-                })
-                .await?;
-            let now = patch(&row);
-            if now != patch(&before) {
-                self.publish("session.patch", Some(id), now);
-            }
-            row
-        };
-        self.view(row).await
+        let (before, row, written) = self
+            .with_db(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(internal)?;
+                let before = db::find(&tx, &key)?.ok_or(SessionError::SessionNotFound)?;
+                let written = write(&tx, &key)?;
+                let row = db::find(&tx, &key)?.ok_or(SessionError::SessionNotFound)?;
+                tx.commit().map_err(internal)?;
+                Ok((before, row, written))
+            })
+            .await?;
+        let now = patch(&row);
+        if now != patch(&before) {
+            self.publish("session.patch", Some(id), now);
+        }
+        Ok((before, row, written))
     }
 }

@@ -233,6 +233,7 @@ fn list_sessions() {
                 "agentName",
                 "agentSessionId",
                 "agentStatus",
+                "asks",
                 "attention",
                 "background",
                 "cwd",
@@ -250,6 +251,7 @@ fn list_sessions() {
                 "team",
                 "title",
                 "turnRunning",
+                "unread",
                 "updatedAt"
             ]
         );

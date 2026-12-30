@@ -10,7 +10,7 @@ use hub_agent_base::agent_mcp::{SERVER_NAME, TOOL_TIMEOUT};
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
     HubCommand, LiveSession, PluginSwitches, Prompt, REPLIED, Reply, Request, RequestOutcome,
-    SessionEvent, StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
+    SessionEvent, StartSpec, ToolKind, Trigger, TurnEnd, WordsFrom, valid_session_id,
 };
 use serde_json::{Value, json};
 
@@ -1560,7 +1560,12 @@ impl LiveSession for CodexLive {
         self.respond(at, result, label).await
     }
 
-    async fn refuse(&mut self, request_id: &str, _words: &str) -> Result<(), DriverError> {
+    async fn refuse(
+        &mut self,
+        request_id: &str,
+        _words: &str,
+        _from: WordsFrom,
+    ) -> Result<(), DriverError> {
         let at = self.asked_at(request_id)?;
         let asked = &self.requests[at];
         let result = refusal(&asked.method, &asked.params)

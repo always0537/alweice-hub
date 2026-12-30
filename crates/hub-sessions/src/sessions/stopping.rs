@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews, Item, Mail, Prompt};
+use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews, Item, Mail};
 use hub_base::still_working::StillWorking;
 use tokio::sync::{oneshot, watch};
 
-use super::actor::Command;
+use super::actor::{Command, Message};
 use super::live::{Entry, Handle, Live};
 use super::{SessionState, Sessions, db};
 
@@ -184,13 +184,8 @@ impl Sessions {
         };
         let mail = Mail::from_hub(self.computer_name.as_str(), news);
         let (reply, answer) = oneshot::channel();
-        let _ = handle.commands.send(Command::Prompt {
-            text: String::new(),
-            pictures: Vec::new(),
-            prompt: Prompt::from(mail.to_prompt().as_str()),
-            mail: Some(Box::new(mail)),
-            reply,
-        });
+        let message = Message::mail(mail);
+        let _ = handle.commands.send(Command::Prompt { message, reply });
         let log = self.log.clone();
         tokio::spawn(async move {
             if let Ok(Err(e)) = answer.await {

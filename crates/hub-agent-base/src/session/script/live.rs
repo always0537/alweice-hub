@@ -13,7 +13,7 @@ use super::{
 use crate::session::command::text_of;
 use crate::session::{
     Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt,
-    REPLIED, Reply, Request, RequestOutcome, SessionEvent, Trigger, TurnEnd,
+    REPLIED, Reply, Request, RequestOutcome, SessionEvent, Trigger, TurnEnd, WordsFrom,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
@@ -875,7 +875,12 @@ impl LiveSession for ScriptLive {
         Ok(())
     }
 
-    async fn refuse(&mut self, request_id: &str, words: &str) -> Result<(), DriverError> {
+    async fn refuse(
+        &mut self,
+        request_id: &str,
+        words: &str,
+        from: WordsFrom,
+    ) -> Result<(), DriverError> {
         if self.ended {
             return Err(DriverError::Exited);
         }
@@ -883,6 +888,7 @@ impl LiveSession for ScriptLive {
             agent_session_id: self.id(),
             request_id: request_id.to_string(),
             words: words.to_string(),
+            from,
         })?;
         self.waiting_request(request_id)?;
         self.close_answered(request_id, REPLIED.to_string());

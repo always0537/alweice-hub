@@ -112,7 +112,10 @@ impl Sessions {
             .zip(&facts)
             .map(|(row, facts)| {
                 let (state, turn_running, background, exit_reason, owner) = self.state_of(&row.id);
-                row.view(state, turn_running, background, exit_reason, owner, facts)
+                SessionView {
+                    asks: self.asks_of(&row.id),
+                    ..row.view(state, turn_running, background, exit_reason, owner, facts)
+                }
             })
             .collect())
     }
@@ -166,6 +169,8 @@ impl Row {
             lead: self.lead.clone(),
             team: self.team.clone(),
             report: self.report,
+            unread: self.unread.clone(),
+            asks: Vec::new(),
         }
     }
 }

@@ -8,7 +8,7 @@ use hub_agent_base::adapters::testing::{
 use hub_agent_base::session::{
     AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
     HubCommand, Item, LiveSession, PluginSwitches, Prompt, Reply, Request, RequestOutcome,
-    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd, Variables, fold,
+    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd, Variables, WordsFrom, fold,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_recording_cli};
@@ -1788,7 +1788,9 @@ async fn live_refuses_requests() {
     }
     for (id, (method, _, result)) in (0i64..).zip(&kinds) {
         let request_id = format!("c{id}");
-        live.refuse(&request_id, "Why?").await.unwrap();
+        live.refuse(&request_id, "Why?", WordsFrom::User)
+            .await
+            .unwrap();
         assert_eq!(answer_to(&cli, id).await["result"], *result, "{method}");
         assert_eq!(
             live.next_event().await,
@@ -1800,7 +1802,7 @@ async fn live_refuses_requests() {
             "{method}"
         );
         assert!(matches!(
-            live.refuse(&request_id, "Why?").await,
+            live.refuse(&request_id, "Why?", WordsFrom::User).await,
             Err(DriverError::Protocol(_))
         ));
     }
