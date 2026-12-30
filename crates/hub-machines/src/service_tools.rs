@@ -1,10 +1,3 @@
-//! The tools of the outside services (PRD-72) for a session that runs on one machine and is another
-//! Hub's. The Hub that owns the session is signed in and decides about each call; the machine the
-//! agent runs on only gets the list of tools ([`ServiceTools::send`], [`give`]), before the session
-//! starts, and passes the calls on (`messages::services`). When something changes at the owner, it
-//! says so to the machines with sessions of its own ([`ServiceTools::tell_changes`]), and no more
-//! than that: they ask again what became of their open questions.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -33,13 +26,10 @@ use crate::machines::{MachineId, MachineView, Machines, Route};
 pub(crate) const LISTS_PATH: &str = "/api/service-tools";
 pub(crate) const CHANGES_PATH: &str = "/api/service-changes";
 
-/// How many lists are kept: a Hub sends its list again before each start.
 const KEPT: usize = 32;
 
-/// How long a machine may take to take a list or a change; a session then starts without the list.
 const SEND_WAIT: Duration = Duration::from_secs(15);
 
-/// What a Hub's `features` have when it takes the lists.
 pub(crate) const FEATURE: &str = "service-tools";
 
 pub(crate) fn routes() -> Router<MachinesState> {
@@ -48,19 +38,14 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .route(CHANGES_PATH, post(change))
 }
 
-/// The body of `PUT /api/service-tools/{sha256}`.
 #[derive(Serialize, Deserialize)]
 struct List {
     services: Vec<GivenService>,
 }
 
-/// The services this Hub is signed in to, for its own sessions on the other machines. `machine` is
-/// the id of the one a session runs on.
 #[async_trait::async_trait]
 pub trait ServiceCalls: Send + Sync {
-    /// The tools of each service, with the switches of `machine`.
     fn tools(&self, machine: &str) -> Vec<GivenService>;
-    /// As [`ToolSource::call`](hub_base::tool::ToolSource::call), for an agent at `from`.
     async fn call(
         &self,
         machine: &str,
@@ -70,20 +55,14 @@ pub trait ServiceCalls: Send + Sync {
         args: Value,
         approved: Option<Approved>,
     ) -> Called;
-    /// As [`ToolSource::decide`](hub_base::tool::ToolSource::decide).
     async fn decide(&self, machine: &str, session: &str, from: &Place, tool: &str) -> Decision;
-    /// As [`ToolSource::changed`](hub_base::tool::ToolSource::changed).
     fn changed(&self) -> watch::Receiver<u64>;
 }
 
-/// What this Hub and the others give each other's sessions of the services.
 pub struct ServiceTools {
     log: Log,
-    /// Set once, before any machine connects: the services are made after the machines.
     calls: OnceLock<Arc<dyn ServiceCalls>>,
-    /// The lists other Hubs gave, by their SHA-256; the one used last comes last.
     lists: Mutex<VecDeque<(String, Arc<Vec<GivenService>>)>>,
-    /// See [`ServiceTools::changed`].
     changes: watch::Sender<u64>,
 }
 
@@ -109,9 +88,6 @@ impl ServiceTools {
         self.calls.get()
     }
 
-    /// Sends `machine` the tools for a session this Hub starts there next, each time: the machine may
-    /// have forgotten them. The value of the header that then names them; `None` when the session
-    /// starts without.
     pub(crate) async fn send(
         &self,
         machines: &Machines,
@@ -122,7 +98,6 @@ impl ServiceTools {
         if services.is_empty() {
             return None;
         }
-        // Texts, booleans and JSON always serialize.
         let list = serde_json::to_string(&List { services }).ok()?;
         let number = sha256_hex(&list);
         let path = format!("{LISTS_PATH}/{number}");
@@ -139,9 +114,6 @@ impl ServiceTools {
         }
     }
 
-    /// Tells the machines with sessions of this Hub's own of each change of `changed`, until the
-    /// core stops (`closing`). Neither waited for nor said again: a machine out of reach looks
-    /// again by itself once this Hub's relay is back.
     pub(crate) async fn tell_changes(
         self: Arc<Self>,
         machines: Machines,
@@ -176,7 +148,6 @@ impl ServiceTools {
         }
     }
 
-    /// Goes up by one when something may have changed at a Hub that owns a session here.
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -194,7 +165,6 @@ impl ServiceTools {
         lists.push_back((number, Arc::new(services)));
     }
 
-    /// The list a Hub gave with this number, unless too many others came since.
     pub fn list(&self, number: &str) -> Option<Arc<Vec<GivenService>>> {
         let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         let at = lists.iter().position(|(known, _)| known == number)?;
@@ -205,7 +175,6 @@ impl ServiceTools {
     }
 }
 
-/// Sends `body` to `machine`; why it did not take it.
 async fn sent(
     machines: &Machines,
     machine: &MachineId,
@@ -223,9 +192,6 @@ async fn sent(
     }
 }
 
-/// `PUT /api/service-tools/{sha256}` with `{"services":[{"tools":[…],"switches":{…}}]}`: the tools
-/// another Hub gives the session it starts next, which names them by the SHA-256 of this body
-/// (`X-Alweice-Services`). Only with the token.
 async fn give(
     State(state): State<MachinesState>,
     caller: Caller,
@@ -253,9 +219,6 @@ async fn give(
     }
 }
 
-/// `POST /api/service-changes` with `{}`: something changed at another Hub that owns sessions here.
-/// Only with the token; no launch is asked for, as all that comes of it is that the owners of the
-/// open questions are asked again.
 async fn change(
     State(state): State<MachinesState>,
     caller: Caller,

@@ -115,8 +115,7 @@ fn rename_no_replace_with(
     if fs::symlink_metadata(from)?.is_dir() {
         return check_then_rename(from, to);
     }
-    // A hard link fails when `to` exists, so the file never replaces anything; it only works
-    // within one file system, like the rename it stands in for.
+    // A hard link fails when `to` exists, so the file never replaces anything.
     match fs::hard_link(from, to) {
         Ok(()) => fs::remove_file(from),
         Err(e) if e.raw_os_error() == Some(libc::EPERM) || is_unsupported(&e) => {
@@ -133,8 +132,8 @@ fn is_unsupported(e: &io::Error) -> bool {
     )
 }
 
-/// The last way left: something created at `to` between the check and the rename is replaced.
-/// Only file systems that support neither `RENAME_NOREPLACE` nor hard links get here.
+/// For file systems with neither `RENAME_NOREPLACE` nor hard links: something created at `to`
+/// between the check and the rename is replaced.
 fn check_then_rename(from: &Path, to: &Path) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
@@ -216,9 +215,8 @@ impl ProcessGroup {
     }
 }
 
-/// Whether the child has exited, without reaping it: while it is a zombie its pid (which is also
-/// its group's id) cannot be given to another process, so killing the group afterwards cannot
-/// hit someone else.
+/// Does not reap the child: a zombie's pid (also its group's id) is not given to another
+/// process, so killing the group afterwards cannot hit someone else.
 pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
     let pid = libc::id_t::from(child.id());
     // SAFETY: a zeroed siginfo_t is valid; waitid fills it in, or leaves si_pid 0 with WNOHANG

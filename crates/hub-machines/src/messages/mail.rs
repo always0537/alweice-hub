@@ -1,5 +1,3 @@
-//! `POST /api/sessions/{id}/mail`: another Hub hands in a mail for a session of this one (PRD-57).
-
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
@@ -22,7 +20,6 @@ pub(crate) fn routes() -> Router<MachinesState> {
     Router::new().route(MAIL_PATH, post(mail))
 }
 
-/// The mail in a body, with its id.
 fn mail_of(body: &Map<String, Value>) -> Result<(Ulid, Mail), ApiError> {
     let id = Ulid::from_string(string_field(body, "id")?)
         .map_err(|_| ApiError::bad_request("\"id\" must be a ULID."))?;
@@ -42,12 +39,6 @@ fn mail_of(body: &Map<String, Value>) -> Result<(Ulid, Mail), ApiError> {
     Ok((id, Mail { from, text }))
 }
 
-/// `POST /api/sessions/{id}/mail` with `{"id":"<ULID>","from":{"session","title","agent",
-/// "machine"},"text":"…"}`: another Hub hands in a mail of a session of its own (PRD-57 I5).
-/// Answered `{}` once the agent was given it. An ended session is started first and is the
-/// caller's then: the launch is in the answer, also when the agent did not get the mail after
-/// all. Only with the token: a page must not make up who sent something. The same `id` again
-/// within ten minutes gets the first answer.
 async fn mail(
     State(state): State<MachinesState>,
     caller: Caller,

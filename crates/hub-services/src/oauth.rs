@@ -1,6 +1,3 @@
-//! The sign-in server of a service: finding it as MCP's authorization says, registering the Hub
-//! there, and the address of its sign-in page.
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hub_base::log::Log;
@@ -18,13 +15,10 @@ use crate::store::SignIn;
 const JSON: &str = "application/json";
 const FORM: &str = "application/x-www-form-urlencoded";
 
-/// The step that asks the service without a sign-in.
 const FIRST: &str = "first request";
 
-/// What a service and its sign-in server say of signing in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Metadata {
-    /// What the tokens are for.
     pub(crate) resource: String,
     pub(crate) authorization_endpoint: String,
     pub(crate) token_endpoint: String,
@@ -32,7 +26,6 @@ pub(crate) struct Metadata {
     revocation_endpoint: Option<String>,
 }
 
-/// What the service gives for a code or a refresh token.
 #[derive(Debug)]
 pub(crate) struct Tokens {
     pub(crate) access: Secret,
@@ -41,24 +34,19 @@ pub(crate) struct Tokens {
     pub(crate) lasts: Option<i64>,
 }
 
-/// Why it gives none.
 #[derive(Debug)]
 pub(crate) enum NoTokens {
-    /// The code or the refresh token no longer counts; what the service says.
     Grant(String),
-    /// The service does not know the Hub by this name.
     Client,
     Other(SignInError),
 }
 
-/// The sign-in server of one service, and where to note what fails.
 pub(crate) struct OAuth<'a> {
     pub(crate) service: &'a Service,
     pub(crate) log: &'a Log,
 }
 
 impl OAuth<'_> {
-    /// Asks the service without a sign-in, then reads what its refusal points at.
     pub(crate) async fn find(&self, deadline: Instant) -> Result<Metadata, SignInError> {
         let first = Request::post(&self.service.url, JSON, crate::mcp::initialize(0));
         let refusal = self.ask(FIRST, first, deadline).await?;
@@ -83,7 +71,6 @@ impl OAuth<'_> {
         metadata(&resource, &parsed(&server)?)
     }
 
-    /// Registers the Hub for `redirect_uri`; the name it gets there.
     pub(crate) async fn register(
         &self,
         metadata: &Metadata,
@@ -120,7 +107,6 @@ impl OAuth<'_> {
     pub(crate) async fn revoke(&self, metadata: &Metadata, old: &SignIn, deadline: Instant) {
         if let Some((url, fields)) = self.revocation(metadata, old) {
             let request = Request::post(url, FORM, fields.into_bytes());
-            // What fails is in the log.
             let _ = self.ask("revoke", request, deadline).await;
         }
     }
@@ -140,7 +126,6 @@ impl OAuth<'_> {
         self.ask(step, Request::get(url), by).await
     }
 
-    /// Any answer but a redirect or a `5xx`.
     async fn ask(
         &self,
         step: &str,
@@ -149,7 +134,6 @@ impl OAuth<'_> {
     ) -> Result<Answer, SignInError> {
         let reason = match request.send(deadline).await {
             Ok(answer) => {
-                // A refusal without a sign-in is how the first request is to end.
                 if answer.status >= 400 && !(step == FIRST && answer.status == 401) {
                     self.note(step, &format!("status {}", answer.status));
                 }
@@ -173,7 +157,6 @@ impl OAuth<'_> {
 
 const GARBLED: SignInError = SignInError::Unreachable(Reason::Garbled);
 
-/// The body of an answer that is no error.
 fn parsed(answer: &Answer) -> Result<Value, SignInError> {
     if answer.status >= 400 {
         return Err(refused(answer));
@@ -221,7 +204,6 @@ pub(crate) fn explanation(answer: &Answer) -> String {
     .unwrap_or_else(|| format!("error {}", answer.status))
 }
 
-/// The `resource_metadata` of a `WWW-Authenticate`.
 fn pointer(challenge: &str) -> Option<String> {
     const NAME: &str = "resource_metadata";
     let lower = challenge.to_ascii_lowercase();
@@ -238,13 +220,11 @@ fn pointer(challenge: &str) -> Option<String> {
     Some(value[..end].to_string())
 }
 
-/// The address, when there is one the Hub may use.
 fn usable(url: Option<&str>) -> Result<&str, SignInError> {
     url.filter(|url| allowed(url, cfg!(feature = "test-hooks")))
         .ok_or(SignInError::Unsupported)
 }
 
-/// Whether the Hub takes `url` from a service: https with a host, or http too with `plain`.
 fn allowed(url: &str, plain: bool) -> bool {
     url.parse::<Uri>().is_ok_and(|uri| {
         let scheme = uri.scheme_str();
@@ -253,7 +233,7 @@ fn allowed(url: &str, plain: bool) -> bool {
     })
 }
 
-/// Where a sign-in server keeps its metadata (RFC 8414), and where an OpenID one does.
+/// The first is RFC 8414's, the second OpenID's.
 fn well_known(issuer: &str) -> Option<(String, String)> {
     let uri: Uri = issuer.parse().ok()?;
     let (scheme, authority) = (uri.scheme_str()?, uri.authority()?);
@@ -274,12 +254,10 @@ fn metadata(resource: &Value, server: &Value) -> Result<Metadata, SignInError> {
         authorization_endpoint: endpoint("authorization_endpoint")?,
         token_endpoint: endpoint("token_endpoint")?,
         registration_endpoint: text(&server["registration_endpoint"]),
-        // Signing out works without one.
         revocation_endpoint: endpoint("revocation_endpoint").ok(),
     })
 }
 
-/// The address of the sign-in page. `verifier` is the secret the code is exchanged with later.
 pub(crate) fn sign_in_page(
     metadata: &Metadata,
     scopes: &[String],
@@ -307,7 +285,6 @@ pub(crate) fn sign_in_page(
     format!("{endpoint}{join}{}", form(&query))
 }
 
-/// `fields` as `application/x-www-form-urlencoded`, which a query takes too.
 pub(crate) fn form(fields: &[(&str, &str)]) -> String {
     let pairs = fields
         .iter()

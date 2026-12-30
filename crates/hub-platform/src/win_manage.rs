@@ -1,6 +1,3 @@
-//! Windows: processes (creation time, alive, terminate, detached start), the Run value that
-//! starts a program at login, and the console window. systemd and linger do not exist here.
-
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -67,8 +64,6 @@ pub(crate) fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// A handle to a running process with the given rights; `None` when there is no such process
-/// (or it has exited and only its handle lingers).
 pub(crate) fn open_running(
     pid: u32,
     rights: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
@@ -101,9 +96,8 @@ pub(crate) fn process_started_at(pid: u32) -> Option<u64> {
     filetime_to_unix_ms(created)
 }
 
-/// A process this one may not open (one started as administrator, seen from a terminal that is
-/// not) counts as alive: OpenProcess says access denied only for a pid that exists, and
-/// "invalid parameter" for one that does not.
+/// OpenProcess says access denied only for a pid that exists (one started as administrator),
+/// and "invalid parameter" for one that does not.
 pub(crate) fn is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -123,7 +117,6 @@ pub(crate) fn is_alive(pid: u32) -> bool {
 
 pub(crate) fn terminate(pid: u32) -> io::Result<()> {
     let Some(handle) = open_running(pid, PROCESS_TERMINATE) else {
-        // Gone already (or never there): nothing to end.
         return Ok(());
     };
     // SAFETY: the handle is open with PROCESS_TERMINATE.
@@ -159,7 +152,6 @@ fn push_quoted(out: &mut Vec<u16>, arg: &OsStr) {
     out.push(QUOTE);
 }
 
-/// The NUL-terminated command line for `CreateProcessW`.
 pub(crate) fn command_line(exe: &Path, args: &[OsString]) -> Vec<u16> {
     let mut out = Vec::new();
     push_quoted(&mut out, exe.as_os_str());
@@ -200,7 +192,6 @@ pub(crate) fn environment_block(remove: &[&str], set: &[(&str, &OsStr)]) -> Vec<
     block
 }
 
-/// NUL, opened as an inheritable handle (only handles in the list below are inherited).
 fn open_nul(access: u32) -> io::Result<OwnedHandle> {
     let sa = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -272,7 +263,6 @@ impl Drop for AttributeList {
     }
 }
 
-/// No systemd here: `spawn_detached`.
 pub(crate) fn spawn_outside_service(
     exe: &Path,
     args: &[OsString],
@@ -283,10 +273,8 @@ pub(crate) fn spawn_outside_service(
     spawn_detached(exe, args, cwd, env_remove)
 }
 
-/// Starts `exe` with no console, in a new process group, out of this process's job when the job
-/// allows it, with NUL as stdin, stdout and stderr and no other inherited handle. std's
-/// `Command` would let the child inherit every inheritable handle, so a caller whose stdout is
-/// a pipe would not see the pipe close until the child exits.
+/// std's `Command` would let the child inherit every inheritable handle, so a caller whose
+/// stdout is a pipe would not see it close until the child exits.
 pub(crate) fn spawn_detached(
     exe: &Path,
     args: &[OsString],
@@ -393,7 +381,6 @@ fn create_background(
     Ok(pi.dwProcessId)
 }
 
-/// A REG_SZ or REG_BINARY value under HKCU\`key`; `None` when the key or value is missing.
 fn get_value(key: &str, name: &str, binary: bool) -> io::Result<Option<Vec<u8>>> {
     let key = HSTRING::from(key);
     let name = HSTRING::from(name);
@@ -497,8 +484,8 @@ pub(crate) fn run_value_enable_in_task_manager(name: &str) -> io::Result<()> {
     remove_value(STARTUP_APPROVED_KEY, name)
 }
 
-/// Whether a job with these limits ends its processes when its last handle closes and lets none
-/// of them leave.
+/// Being in a job alone says nothing: Explorer, the Task Scheduler and some terminals put
+/// programs in jobs that let them go.
 fn job_binds(flags: JOB_OBJECT_LIMIT) -> bool {
     let has = |f: JOB_OBJECT_LIMIT| flags.0 & f.0 != 0;
     has(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
@@ -534,7 +521,6 @@ pub(crate) fn has_console_window() -> bool {
     !unsafe { GetConsoleWindow() }.is_invalid()
 }
 
-/// UTF-16LE registry bytes up to the first NUL.
 fn utf16_text(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .as_chunks::<2>()
@@ -546,7 +532,6 @@ fn utf16_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// `text` as NUL-terminated UTF-16LE registry bytes.
 fn utf16_bytes(text: &str) -> Vec<u8> {
     text.encode_utf16()
         .chain(std::iter::once(0))
@@ -554,8 +539,6 @@ fn utf16_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A `REG_SZ` or `REG_EXPAND_SZ` value as stored (`%...%` not expanded), and whether it is
-/// `REG_EXPAND_SZ`; `None` when the key or value is missing.
 fn get_string_raw(root: HKEY, key: &str, name: &str) -> io::Result<Option<(String, bool)>> {
     let key = HSTRING::from(key);
     let name = HSTRING::from(name);
@@ -603,7 +586,6 @@ pub(crate) fn windows_build() -> Option<u32> {
     text.trim().parse().ok()
 }
 
-/// Where the user's environment variables live, under HKCU.
 const ENV_KEY: &str = "Environment";
 
 pub(crate) fn env_value(name: &str) -> io::Result<Option<(String, bool)>> {
@@ -619,8 +601,7 @@ pub(crate) fn remove_env_value(name: &str) -> io::Result<()> {
     remove_value(ENV_KEY, name)
 }
 
-/// Tells running programs (Explorer, and through it new terminals) that the user's environment
-/// changed; one that does not answer within 5 s is skipped.
+/// Explorer, and through it new terminals, reads the changed environment only when told.
 fn broadcast_environment_change() {
     let what = wide(OsStr::new(ENV_KEY));
     // SAFETY: `what` is a NUL-terminated string that outlives the call; the result is not
@@ -638,7 +619,6 @@ fn broadcast_environment_change() {
     };
 }
 
-/// A PATH entry naming `bin`: same text ignoring case, surrounding spaces and a trailing `\`.
 fn same_entry(entry: &str, bin: &str) -> bool {
     let norm = |s: &str| s.trim().trim_end_matches('\\').to_lowercase();
     !entry.trim().is_empty() && norm(entry) == norm(bin)
@@ -703,10 +683,8 @@ pub(crate) fn user_path_contains(bin: &Path, _data_dir: &Path, names: &crate::Os
 /// Windows keeps a running executable's file open; it cannot be deleted until the process ends.
 pub(crate) const CAN_DELETE_RUNNING_EXE: bool = false;
 
-/// What a cleanup copy's name starts with; `<prefix><pid>.exe`.
 const CLEANUP_COPY_PREFIX: &str = "alweice-hub-cleanup-";
 
-/// The name of process `pid`'s cleanup copy.
 fn cleanup_copy_name(pid: u32) -> String {
     format!("{CLEANUP_COPY_PREFIX}{pid}.exe")
 }
@@ -726,10 +704,6 @@ pub(crate) fn remove_old_cleanup_copies() {
     );
 }
 
-/// Deletes every file in `dir` named `alweice-hub-cleanup-<pid>.exe` except `keep` and those
-/// whose `<pid>` (the process that made the copy) is `alive`: a copy is made just before it is
-/// started, so another data folder's `update` or `uninstall` may be between the two. One that
-/// cannot be deleted (its cleanup is still running) is left for a later run.
 fn remove_cleanup_copies_in(dir: &Path, keep: &str, alive: impl Fn(u32) -> bool) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -823,7 +797,6 @@ pub(crate) fn computer_name() -> io::Result<String> {
     Ok(String::from_utf16_lossy(&name[..len as usize]))
 }
 
-/// For tests: what Task Manager writes when the user disables (or enables) the startup item.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) fn set_startup_approved(name: &str, disabled: bool) -> io::Result<()> {
     let mut data = [0u8; 12];
@@ -859,7 +832,6 @@ mod tests {
         put("alweice-hub-cleanup-111.exe");
         put("alweice-hub-cleanup-222.exe");
         put("alweice-hub-cleanup-333.exe");
-        // Made by a process that is still running, maybe not started yet: left.
         put("alweice-hub-cleanup-888.exe");
         let untouched = [
             "alweice-hub-cleanup-.exe",
@@ -873,7 +845,6 @@ mod tests {
             put(name);
         }
         std::fs::create_dir(d.join("alweice-hub-cleanup-777.exe")).unwrap();
-        // Held without delete sharing, like a running copy: left, no error.
         let _held = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)

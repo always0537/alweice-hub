@@ -223,7 +223,7 @@ impl Read for Reader {
                     return open.rest.read(buf);
                 };
                 match fd.read(buf) {
-                    // What Linux answers once the shell and all its programs have closed the terminal.
+                    // What Linux answers once every program has closed the terminal.
                     Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => fd.as_raw_fd(),
                     done => return done,

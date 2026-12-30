@@ -1,8 +1,3 @@
-//! Asking the Hub that owns a session of this machine to do what its agent called a tool for
-//! (PRD-57 I6). This Hub cannot reach the other one, so it says on every relay that there is a
-//! request, with only its id and whose it is (`hub.request`); the owner fetches it, does it, and
-//! hands the answer in. Kept in memory only.
-
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -25,38 +20,30 @@ use super::InboxError;
 use crate::MachinesState;
 use crate::relays::Relays;
 
-/// How long an agent waits for the owner's answer: longer than the owner waits for the Hub a
-/// message is for ([`super::MAIL_WAIT`]). Every agent's own limit for a tool must be longer still.
+/// Every agent's own limit for a tool must be longer than this.
 pub(crate) const REQUEST_WAIT: Duration = Duration::from_secs(75);
 
 pub(crate) const REQUESTS_PATH: &str = "/api/hub-requests";
 
-/// The `type` of what a relay is told.
 pub(crate) const REQUEST: &str = "hub.request";
 
 struct Open {
-    /// `owner` in the session's view when it was asked.
     owner: String,
     session: String,
     tool: &'static str,
     args: Value,
-    /// The owner fetched it: it may be doing it.
     taken: bool,
     answer: oneshot::Sender<Answer>,
 }
 
-/// What the owner answers.
 #[derive(Debug, Clone)]
 pub(super) enum Answer {
     Done(ToolOutcome),
-    /// Nothing was done: the user has to be asked.
     Ask,
-    /// It would be done; the answer when only that was asked for.
     Go,
 }
 
 impl Answer {
-    /// The answer in the body of a request, or the 400 to send.
     fn read(body: &Map<String, Value>) -> Result<Answer, ApiError> {
         let text = string_field(body, "text")?.to_string();
         let says = |key: &str| body.get(key).and_then(Value::as_bool);
@@ -83,7 +70,6 @@ impl Answer {
         })
     }
 
-    /// As [`Answer::read`] reads it.
     pub(super) fn into_body(self) -> Value {
         match self {
             Answer::Done(ToolOutcome::Ok(text)) => json!({"ok": true, "text": text}),
@@ -98,11 +84,9 @@ impl Answer {
     }
 }
 
-/// Why there is no answer.
 pub(super) enum Unanswered {
     NoRelay,
     NotTaken,
-    /// The owner fetched the request, so it may have been done.
     Taken,
 }
 
@@ -116,7 +100,6 @@ fn told(id: Ulid, owner: &str) -> String {
     json!({"type": REQUEST, "data": {"id": id.to_string(), "owner": owner}}).to_string()
 }
 
-/// Takes the request off when the agent stops waiting for it.
 struct Waiting<'a>(&'a Requests, Ulid);
 
 impl Drop for Waiting<'_> {
@@ -138,7 +121,6 @@ impl Requests {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Has `owner` do what the agent of `session` called `tool` for.
     pub(super) async fn ask(
         &self,
         owner: String,
@@ -157,7 +139,6 @@ impl Requests {
             taken: false,
             answer: sender,
         };
-        // Before it is said: a relay that connects right then finds it here.
         self.lock().insert(id, open);
         let _waiting = Waiting(self, id);
         if self.relays.say(&text) == 0 {
@@ -166,18 +147,14 @@ impl Requests {
         if let Ok(Ok(answer)) = tokio::time::timeout(self.wait, &mut answer).await {
             return Ok(answer);
         }
-        // Off the list in the same step as it is looked at: nobody fetches it after it was said not
-        // to be done.
         let left = self.lock().remove(&id);
         match left {
             Some(open) if open.taken => Err(Unanswered::Taken),
             Some(_) => Err(Unanswered::NotTaken),
-            // Answered at the last moment.
             None => answer.try_recv().map_err(|_| Unanswered::Taken),
         }
     }
 
-    /// What a relay that just connected is told: every request without an answer.
     pub(crate) fn open(&self) -> Vec<String> {
         let open = self.lock();
         open.iter().map(|(id, one)| told(*id, &one.owner)).collect()
@@ -194,10 +171,8 @@ impl Requests {
         Some(json!({"session": one.session, "tool": one.tool, "args": one.args}))
     }
 
-    /// `false` when nobody waits for it any more.
     fn answer(&self, id: Ulid, answer: Answer) -> bool {
         let mut open = self.lock();
-        // Sent while the list is held, as `ask` relies on.
         open.remove(&id)
             .is_some_and(|one| one.answer.send(answer).is_ok())
     }
@@ -207,7 +182,6 @@ pub(crate) fn routes() -> Router<MachinesState> {
     Router::new().route(&format!("{REQUESTS_PATH}/{{id}}"), get(fetch).post(answer))
 }
 
-/// The request `id` when it is still open and `caller` shows the launch its session has now.
 fn open_for(state: &MachinesState, id: &str, caller: &Caller) -> Result<Ulid, Response> {
     let requests = state.messages.requests();
     let found = Ulid::from_string(id).ok();
@@ -222,8 +196,6 @@ fn open_for(state: &MachinesState, id: &str, caller: &Caller) -> Result<Ulid, Re
     Ok(id)
 }
 
-/// `GET /api/hub-requests/{id}`: `{"session","tool","args"}`, for the Hub that owns the session.
-/// Only with the token, as every route that says something for a session of another Hub.
 async fn fetch(
     State(state): State<MachinesState>,
     caller: Caller,
@@ -242,10 +214,6 @@ async fn fetch(
     }
 }
 
-/// `POST /api/hub-requests/{id}` with `{"ok": true, "text": "…"}`: the answer for the agent, an
-/// error to it when `ok` is false. Instead of the text, `mcp` (`{"content":[…],"isError":false}`) is
-/// what a service answered, `ask` that the user has to be asked, and `go` that it would be done.
-/// Answered `{}`.
 async fn answer(
     State(state): State<MachinesState>,
     caller: Caller,

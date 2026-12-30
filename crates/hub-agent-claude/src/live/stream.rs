@@ -200,7 +200,7 @@ impl ClaudeLive {
                 {
                     manual.synthetic = Some(text);
                 }
-                // Its text was handed out piece by piece from the `stream_event`s.
+                // The CLI already sent its text piece by piece as `stream_event`s.
                 for block in blocks(message) {
                     if block.get("type").and_then(Value::as_str) != Some("tool_use") {
                         continue;
@@ -242,7 +242,6 @@ impl ClaudeLive {
                         .and_then(|id| self.tool_calls.get(id))
                         .map(String::as_str);
                     if let Some(mut result) = tool_result_event(block, name, structured) {
-                        // Not in `MayStop`: a tool that fails there may have failed by itself.
                         if matches!(self.step_stop, StepStop::Asked | StepStop::Stopped) {
                             say_why_stopped(&mut result);
                         }

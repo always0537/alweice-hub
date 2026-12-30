@@ -147,7 +147,6 @@ async fn views_of_ended_sessions() {
     assert_eq!(off["agentHint"], json!(hint));
     assert_eq!(off["resumable"], json!({"ok": false, "reason": hint}));
 
-    // The working folder is gone: named as stored.
     let gone = fx.work.join("gone");
     std::fs::create_dir_all(&gone).unwrap();
     let gone_str = gone.to_string_lossy().into_owned();
@@ -168,7 +167,6 @@ async fn views_of_ended_sessions() {
     );
     assert_eq!(c.agent_status, hub_agent_base::Status::Ok);
 
-    // Without a home: the list still works.
     let no_home = fx.open_with(None, fx.driver.clone());
     let (views, _) = no_home.list().await.unwrap();
     assert_eq!(views.len(), 3);
@@ -192,14 +190,12 @@ async fn view_has_turn_running() {
     fx.add_row("01A", &fx.ok, S1, "ended", START);
     fx.add_row("01B", &fx.ok, S2, "starting", START);
     let sessions = fx.open();
-    // Ended: false.
     let (views, _) = sessions.list().await.unwrap();
     for view in &views {
         let v = serde_json::to_value(view).unwrap();
         assert_eq!(v["turnRunning"], false, "{v}");
     }
 
-    // Still starting: running, and no turn yet.
     let mut script = live(
         json!({"agentSessionId": null, "delayMs": 100_000_000}),
         on_prompt(json!([])),
@@ -225,7 +221,6 @@ async fn view_has_turn_running() {
     let ended = serde_json::to_value(find(&views, "01A")).unwrap();
     assert_eq!(ended["turnRunning"], false);
 
-    // A turn runs: true.
     fx.write_script(live(json!({}), on_prompt(json!([delay(100_000_000)]))));
     let mut sub = crate::sessions::live::tests::subscribe(&sessions).await;
     let id = sessions
@@ -254,14 +249,12 @@ async fn view_has_background() {
     fx.add_row("01A", &fx.ok, S1, "ended", START);
     fx.add_row("01B", &fx.ok, S2, "starting", START);
     let sessions = fx.open();
-    // Ended: none.
     let (views, _) = sessions.list().await.unwrap();
     for view in &views {
         let v = serde_json::to_value(view).unwrap();
         assert_eq!(v["background"], json!([]), "{v}");
     }
 
-    // Still starting: none.
     let mut script = live(
         json!({"agentSessionId": null, "delayMs": 100_000_000}),
         on_prompt(json!([])),
@@ -287,7 +280,6 @@ async fn view_has_background() {
     let ended = serde_json::to_value(find(&views, "01A")).unwrap();
     assert_eq!(ended["background"], json!([]));
 
-    // Background work reported: in the list, and in `session.updated` (the turn's end).
     fx.write_script(live(
         json!({"agentSessionId": S3}),
         on_prompt(json!([background(json!([a])), turn_done()])),
