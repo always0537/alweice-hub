@@ -99,6 +99,11 @@ async function show(...answers: Parameters<typeof answer>[1][]) {
   await press('settings')
   await press('settings-nav-services')
 }
+/** As `show`, with the tools shown. */
+async function showTools(...answers: Parameters<typeof answer>[1][]) {
+  await show(...answers)
+  await press('service-tools-button')
+}
 const sent = (method: string, path: string) =>
   calls.filter((c) => c.method === method && c.path === path)
 const reads = () => sent('GET', '/api/services').length
@@ -195,7 +200,7 @@ describe('the page', () => {
     const html = '<b>bold</b> **not markdown**'
     const tools = connected().tools
     tools[0]!.description = html
-    await show(list(connected({ tools })))
+    await showTools(list(connected({ tools })))
     expect(card().text()).toContain('Connected')
     expect(byTest('service-account').text()).toBe('Signed in as me@example.com')
     expect(byTest('service-sites').text()).toBe('Sites: example.atlassian.net, other.atlassian.net')
@@ -210,7 +215,7 @@ describe('the page', () => {
 
   it('a sign-in that no longer works', async () => {
     const problem = 'Jira says this sign-in is no longer valid.'
-    await show(list(connected({ state: 'signInAgain', problem })))
+    await showTools(list(connected({ state: 'signInAgain', problem })))
     expect(byTest('service-problem').text()).toBe(problem)
     expect(has('service-state')).toBe(false)
     expect(cardButton().text()).toBe('Sign in again')
@@ -219,7 +224,7 @@ describe('the page', () => {
 
   it('a list that could not be updated', async () => {
     const listProblem = 'Jira did not answer.'
-    await show(list(connected({ listProblem })))
+    await showTools(list(connected({ listProblem })))
     expect(byTest('service-list-problem').text()).toBe(
       "Couldn't update the tools: Jira did not answer. These are from 5m ago.",
     )
@@ -238,7 +243,7 @@ describe('the page', () => {
       tool('same', { unusable: 'sameName' }),
       tool('fine'),
     ]
-    await show(list(connected({ tools })))
+    await showTools(list(connected({ tools })))
     const rows = card().findAll('[data-test=service-tool]')
     expect(rows[0]!.get('[data-test=tool-unusable]').text()).toBe(
       "Agents can't use this tool: its name is too long or has characters they don't take.",
@@ -286,6 +291,67 @@ describe('the page', () => {
       'New tools reach a conversation when you start it, resume it or type /reload in it. Turning a tool off works at once.',
       'This only covers the tools the Hub gives your agents. Programs on your computer, such as jira-cli, are not affected.',
     ])
+    const tips = byTest('services').findAll('[data-test=info-tip]')
+    expect(tips.map((tip) => tip.attributes('aria-label'))).toEqual(['About services', 'About Jira'])
+    const panel = card().get('[data-test=info-panel]')
+    expect(panel.text()).toBe('Read and change Jira issues')
+  })
+})
+
+describe('the list of the tools', () => {
+  const toolsButton = () => card().get<HTMLElement>('[data-test=service-tools-button]')
+  const isOpen = () => toolsButton().attributes('aria-expanded')
+  const groups = () => card().findAll('h5').map((h) => h.text())
+
+  it('the tools show when asked for', async () => {
+    await show(list(connected()))
+    expect(toolsButton().text()).toBe('Tools (4)')
+    expect(isOpen()).toBe('false')
+    expect(has('service-tool')).toBe(false)
+    await press('service-tools-button')
+    expect(isOpen()).toBe('true')
+    expect(groups()).toEqual(['Read', 'Write'])
+    await press('service-tools-button')
+    expect(isOpen()).toBe('false')
+    expect(groups()).toEqual([])
+  })
+
+  it('an update does not open or close the tools', async () => {
+    const withMore = (n: number) => {
+      const service = connected()
+      for (let i = 0; i < n; i++) service.tools.push(tool(`more${i}`))
+      return list(service)
+    }
+    await show(list(connected()))
+    answer('GET /api/services', withMore(1))
+    await send('services.changed')
+    expect([toolsButton().text(), isOpen()]).toEqual(['Tools (5)', 'false'])
+
+    await press('service-tools-button')
+    toolsButton().element.focus()
+    const focused = document.activeElement
+    answer('GET /api/services', withMore(2))
+    await send('services.changed')
+    expect([toolsButton().text(), isOpen()]).toEqual(['Tools (6)', 'true'])
+    expect(toolNames('write')).toContain('more1')
+    expect(document.activeElement).toBe(focused)
+    expect(focused).toBe(toolsButton().element)
+  })
+
+  it('without tools there is no button', async () => {
+    await show(list(OFF))
+    expect(has('service-tools-button')).toBe(false)
+    const listProblem = 'Jira did not answer.'
+    answer('GET /api/services', list(connected({ tools: [], listedAt: null, listProblem })))
+    await send('services.changed')
+    expect(has('service-tools-button')).toBe(false)
+    expect(byTest('service-list-problem').text()).toBe(
+      "Couldn't update the tools: Jira did not answer.",
+    )
+    answer('GET /api/services', list(connected({ listProblem })))
+    await send('services.changed')
+    expect(isOpen()).toBe('false')
+    expect(has('service-list-problem')).toBe(true)
   })
 })
 
@@ -314,7 +380,7 @@ describe('what agents may do with a tool', () => {
   }
 
   it('changing one tool', async () => {
-    await show(list(connected()))
+    await showTools(list(connected()))
     expect(group('search').findAll('button').map((b) => b.text())).toEqual([
       'Off',
       'Ask first',
@@ -337,7 +403,7 @@ describe('what agents may do with a tool', () => {
   })
 
   it('changing a whole group', async () => {
-    await show(list(withSettings({ search: 'off' })))
+    await showTools(list(withSettings({ search: 'off' })))
     expect(pressed('All read tools')).toEqual([])
     expect(pressed('All write tools')).toEqual(['Allow'])
     answer(PUT, ok(withSettings({ search: 'ask', getIssue: 'ask' })))
@@ -349,7 +415,7 @@ describe('what agents may do with a tool', () => {
   })
 
   it('a change that fails', async () => {
-    await show(list(connected()))
+    await showTools(list(connected()))
     answer(PUT, error(400, 'BAD_REQUEST', 'Jira has no tool "search".'))
     await choose('search', 'Off')
     expect(pressed('search')).toEqual(['Allow'])
@@ -377,7 +443,7 @@ describe('what agents may do with a tool', () => {
   })
 
   it('a change under way is not undone', async () => {
-    await show(list(connected()))
+    await showTools(list(connected()))
     const [first, second] = [later(), later()]
     answer(PUT, first.reply, second.reply)
     await choose('search', 'Off')
@@ -398,7 +464,7 @@ describe('what agents may do with a tool', () => {
   })
 
   it('a failure of a choice made again since is not told', async () => {
-    await show(list(connected()))
+    await showTools(list(connected()))
     const first = later()
     answer(PUT, first.reply, ok(withSettings({ search: 'ask' })))
     await choose('search', 'Off')
@@ -410,7 +476,7 @@ describe('what agents may do with a tool', () => {
   })
 
   it('an old reading does not undo a change, nor its answer a newer reading', async () => {
-    await show(list(connected()))
+    await showTools(list(connected()))
     const [reading, saving] = [later(), later()]
     answer('GET /api/services', reading.reply)
     await send('services.changed')
@@ -436,7 +502,7 @@ describe('what agents may do with a tool', () => {
   })
 
   it('an update leaves the rows alone', async () => {
-    await show(list(connected()))
+    await showTools(list(connected()))
     const rows = () => card().findAll('[data-test=service-tool]').map((r) => r.element)
     const before = rows()
     const button = group('search').get('[data-test=tool-ask]').element as HTMLElement

@@ -76,6 +76,7 @@ export const texts = {
   fingerprintUnlock: 'Fingerprint unlock',
   // The outside services (PRD-72).
   services: 'Services',
+  aboutServices: 'About services',
   servicesWhen:
     'New tools reach a conversation when you start it, resume it or type /reload in it. Turning a tool off works at once.',
   servicesScope:
@@ -92,6 +93,7 @@ export const texts = {
   signingInToService: 'Signing in…',
   serviceAddressRefused: (service: string, origin: string) =>
     `If ${service} says this address is not allowed, open the Hub with localhost on the computer it runs on and connect there. Or ask your ${service} admin to allow ${origin}.`,
+  serviceTools: (n: number) => withCount('Tools', n),
   toolGroup: { read: 'Read', write: 'Write' },
   allTools: { read: 'All read tools', write: 'All write tools' },
   toolSetting: { off: 'Off', ask: 'Ask first', allow: 'Allow' },

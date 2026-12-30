@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One service of Services (PRD-72): whether it is connected and as whom, signing in and out, and its
-// tools. What the service wrote is shown as text only.
-import { computed } from 'vue'
+// tools, which show when asked for.
+import { computed, useId } from 'vue'
 import { useNow } from '../../now'
 import {
   browser,
@@ -13,9 +13,15 @@ import {
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
+import ServiceName from './ServiceName.vue'
 import ServiceTools from './ServiceTools.vue'
 
-const { service } = defineProps<{ service: Service }>()
+const { service, open } = defineProps<{
+  service: Service
+  /** Its tools are shown. */
+  open: boolean
+}>()
+const emit = defineEmits<{ toggle: [] }>()
 
 const now = useNow(30_000)
 const isConnected = computed(() => service.state === 'connected')
@@ -39,6 +45,7 @@ const listProblem = computed(() => {
   if (why === null) return null
   return texts.couldntUpdateTools(why, listedAt === null ? null : ago(listedAt, now.value))
 })
+const toolsId = useId()
 const groups = computed(() => [
   { id: 'read' as const, tools: service.tools.filter((t) => t.readOnly) },
   { id: 'write' as const, tools: service.tools.filter((t) => !t.readOnly) },
@@ -46,54 +53,44 @@ const groups = computed(() => [
 </script>
 
 <template>
-  <section
-    class="flex flex-col gap-3 rounded-lg border border-line px-3.5 py-3"
+  <li
+    class="flex flex-col gap-2 py-2.5"
     :aria-label="service.name"
     :data-test="`service-${service.id}`"
   >
-    <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-      <div class="min-w-0">
-        <h4 class="text-[14px] font-medium wrap-anywhere">{{ service.name }}</h4>
-        <p class="text-xs wrap-anywhere text-muted">{{ service.about }}</p>
+    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2">
+      <ServiceName class="col-start-1 row-start-1" :service="service" />
+      <div class="col-start-2 row-start-1 flex justify-end">
+        <Btn
+          size="sm"
+          :disabled="isSigningIn || servicesState.busy.has(service.id)"
+          data-test="service-button"
+          @click="press"
+        >
+          {{ button }}
+        </Btn>
       </div>
-      <Btn
-        size="sm"
-        :disabled="isSigningIn || servicesState.busy.has(service.id)"
-        data-test="service-button"
-        @click="press"
-      >
-        {{ button }}
-      </Btn>
     </div>
     <p
       v-if="!isConnected && !isLocal"
-      class="text-xs wrap-anywhere text-muted"
+      class="text-xs break-words text-muted"
       data-test="service-address"
     >
       {{ texts.serviceAddressRefused(service.name, origin) }}
     </p>
-    <p v-if="isSigningIn" class="text-[13px]" role="status" data-test="service-signing-in">
+    <p v-if="isSigningIn" class="text-xs" role="status" data-test="service-signing-in">
       {{ texts.signingInToService }}
     </p>
-    <div v-if="service.state !== 'off'" class="flex flex-col gap-0.5 text-[13px] wrap-anywhere">
-      <p v-if="isConnected && !isSigningIn" data-test="service-state">{{ texts.serviceConnected }}</p>
-      <p v-if="service.account !== null" class="text-muted" data-test="service-account">
-        {{ texts.signedInAs(service.account) }}
-      </p>
-      <p v-if="service.sites.length > 0" class="text-muted" data-test="service-sites">
-        {{ texts.serviceSites(service.sites) }}
-      </p>
-    </div>
     <p
       v-if="service.problem !== null"
-      class="text-[13px] wrap-anywhere text-error"
+      class="text-xs break-words text-error"
       data-test="service-problem"
     >
       {{ service.problem }}
     </p>
     <p
       v-if="error !== null"
-      class="text-[13px] wrap-anywhere text-error"
+      class="text-xs break-words text-error"
       role="alert"
       data-test="service-error"
     >
@@ -101,13 +98,27 @@ const groups = computed(() => [
     </p>
     <p
       v-if="listProblem !== null"
-      class="text-[13px] wrap-anywhere text-error"
+      class="text-xs break-words text-error"
       data-test="service-list-problem"
     >
       {{ listProblem }}
     </p>
-    <template v-for="{ id, tools } in groups" :key="id">
-      <ServiceTools v-if="tools.length > 0" :service="service.id" :group="id" :tools="tools" />
+    <template v-if="service.tools.length > 0">
+      <Btn
+        class="self-start"
+        size="sm"
+        :aria-expanded="open"
+        :aria-controls="open ? toolsId : undefined"
+        data-test="service-tools-button"
+        @click="emit('toggle')"
+      >
+        {{ texts.serviceTools(service.tools.length) }}
+      </Btn>
+      <div v-if="open" :id="toolsId" class="flex flex-col gap-3">
+        <template v-for="{ id, tools } in groups" :key="id">
+          <ServiceTools v-if="tools.length > 0" :service="service.id" :group="id" :tools="tools" />
+        </template>
+      </div>
     </template>
-  </section>
+  </li>
 </template>
