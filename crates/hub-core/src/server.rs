@@ -23,6 +23,7 @@ use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
 use hub_machines::MachinesState;
 use hub_platform::pty::PtyHost;
+use hub_teams::TeamsState;
 use hub_terminals::Terminals;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
@@ -113,6 +114,7 @@ pub struct TestHooks {
     pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
     pub machines: hub_machines::Hooks,
+    pub teams: hub_teams::Hooks,
     pub terminals: hub_terminals::Hooks,
     pub transfers: hub_transfers::Hooks,
 }
@@ -177,6 +179,7 @@ pub struct RunningServer {
     #[cfg(feature = "test-hooks")]
     files: FilesState,
     sessions: Arc<Sessions>,
+    teams: TeamsState,
     terminals: Arc<Terminals>,
     agent_mcp: Arc<AgentMcp>,
     machines: MachinesState,
@@ -188,6 +191,7 @@ pub struct RunningServer {
     stop_folders: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_teams: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_terminals: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -210,6 +214,10 @@ impl RunningServer {
 
     pub fn sessions(&self) -> Arc<Sessions> {
         self.sessions.clone()
+    }
+
+    pub fn teams(&self) -> TeamsState {
+        self.teams.clone()
     }
 
     pub fn terminals(&self) -> Arc<Terminals> {
@@ -320,9 +328,11 @@ impl RunningServer {
         let stop_plugins = stop_plugins.unwrap_or_else(|p| p.into_inner());
         let stop_services = self.stop_services.into_inner();
         let stop_services = stop_services.unwrap_or_else(|p| p.into_inner());
+        let stop_teams = self.stop_teams.into_inner();
+        let stop_teams = stop_teams.unwrap_or_else(|p| p.into_inner());
         let stop_terminals = self.stop_terminals.into_inner();
         let stop_terminals = stop_terminals.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), (), (), (), ()) = tokio::join!(
+        let (served, (), (), (), (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             stop_machines(),
             stop_sessions(),
@@ -330,6 +340,7 @@ impl RunningServer {
             stop_plugins(),
             // A sign-in cut off while it is renewed would be lost.
             stop_services(),
+            stop_teams(),
             stop_terminals()
         );
         match served {
@@ -417,6 +428,15 @@ pub async fn serve(
     let machines = machines_part.state.machines.clone();
     let messages = machines_part.state.messages.clone();
     remote.connect(machines.clone());
+    let teams = hub_teams::assemble(
+        &env,
+        hub_teams::Deps {
+            machines: machines_part.state.clone(),
+        },
+        config.hooks.teams.clone(),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let sessions_part = hub_sessions::assemble(
         &env,
         hub_sessions::Deps {
@@ -539,6 +559,7 @@ pub async fn serve(
         .merge(folders.router)
         .merge(plugins.router)
         .merge(services.router)
+        .merge(teams.router)
         .merge(terminals.router)
         .merge(transfers_part.router);
     let app = router(state.clone(), parts);
@@ -562,6 +583,7 @@ pub async fn serve(
         #[cfg(feature = "test-hooks")]
         files: files.state,
         sessions,
+        teams: teams.state,
         terminals: terminals.state.terminals,
         agent_mcp: sessions_part.state.agent_mcp,
         machines: machines_part.state,
@@ -573,6 +595,7 @@ pub async fn serve(
         stop_folders: Mutex::new(folders.stop),
         stop_plugins: Mutex::new(plugins.stop),
         stop_services: Mutex::new(services.stop),
+        stop_teams: Mutex::new(teams.stop),
         stop_terminals: Mutex::new(terminals.stop),
         task,
     })

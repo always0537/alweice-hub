@@ -15,7 +15,7 @@ publish = false
 # (a browser's push keys that decrypt what the core sends) (hub-cli's test-hooks turns this on), and
 # hub_machines::Hooks::ssh_config (every ssh run reads that config file instead of the user's);
 # never enabled in release builds.
-test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-folders/test-hooks", "hub-machines/test-hooks", "hub-plugins/test-hooks", "hub-services/test-hooks", "hub-sessions/test-hooks", "hub-terminals/test-hooks", "hub-transfers/test-hooks"]
+test-hooks = ["hub-agent/fake", "hub-base/test-hooks", "hub-files/test-hooks", "hub-folders/test-hooks", "hub-machines/test-hooks", "hub-plugins/test-hooks", "hub-services/test-hooks", "hub-sessions/test-hooks", "hub-teams/test-hooks", "hub-terminals/test-hooks", "hub-transfers/test-hooks"]
 
 [dependencies]
 async-trait = "0.1.92"
@@ -33,6 +33,7 @@ hub-platform = { workspace = true, features = ["process"] }
 hub-plugins.workspace = true
 hub-services.workspace = true
 hub-sessions.workspace = true
+hub-teams.workspace = true
 hub-terminals.workspace = true
 hub-transfers.workspace = true
 rand = "0.10.4"
@@ -57,6 +58,7 @@ hub-platform = { workspace = true, features = ["fake"] }
 hub-plugins = { workspace = true, features = ["testing"] }
 hub-services = { workspace = true, features = ["testing"] }
 hub-sessions = { workspace = true, features = ["testing"] }
+hub-teams = { workspace = true, features = ["testing"] }
 hub-terminals = { workspace = true, features = ["testing"] }
 hub-transfers = { workspace = true, features = ["testing"] }
 sha2 = "0.11.3"

@@ -7,12 +7,13 @@ use crate::store;
 
 type Stop = Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>;
 
-const PARTS: [&str; 7] = [
+const PARTS: [&str; 8] = [
     "folders",
     "machines",
     "plugins",
     "services",
     "sessions",
+    "teams",
     "terminals",
     "transfers",
 ];
@@ -57,6 +58,7 @@ async fn a_stop_ends_the_transfers_first_and_waits_for_every_part() {
     server.stop_plugins = slow_stop("plugins");
     server.stop_services = slow_stop("services");
     server.stop_sessions = slow_stop("sessions");
+    server.stop_teams = slow_stop("teams");
     server.stop_terminals = slow_stop("terminals");
     server.stop_transfers = slow_stop("transfers");
     let mut closing = server.closing.subscribe();

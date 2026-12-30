@@ -78,6 +78,11 @@ const TABLE: &[Row] = &[
         &["hub-base", "hub-machines", "hub-files"],
         &[],
     ),
+    row(
+        "hub-teams",
+        &["hub-base", "hub-machines", "hub-agent-base"],
+        &[],
+    ),
     Row {
         name: "hub-core",
         normal: Edges::All,

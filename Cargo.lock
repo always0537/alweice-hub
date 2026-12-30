@@ -1212,6 +1212,7 @@ dependencies = [
  "hub-plugins",
  "hub-services",
  "hub-sessions",
+ "hub-teams",
  "hub-terminals",
  "hub-transfers",
  "rand 0.10.4",
@@ -1411,6 +1412,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "ulid",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-teams"
+version = "0.21.0"
+dependencies = [
+ "axum",
+ "hub-base",
+ "hub-machines",
  "workspace-hack",
 ]
 

@@ -1,0 +1,22 @@
+[package]
+name = "hub-teams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The fields of Hooks; hub-core's test-hooks turns this on, release builds never do.
+test-hooks = ["hub-base/test-hooks", "hub-machines/test-hooks"]
+# For tests only, so no normal dependency may turn it on.
+testing = ["test-hooks", "hub-base/testing", "hub-machines/testing"]
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+hub-base.workspace = true
+hub-machines.workspace = true
+workspace-hack.workspace = true
+
+# No code uses workspace-hack, and the lint cannot leave out one dependency.
+[lints.cargo]
+unused_dependencies = "allow"

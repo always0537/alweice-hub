@@ -16,6 +16,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-services` | The outside services whose tools the Hub gives its agents (`/api/services`): signing in and out, keeping and renewing the sign-ins, the MCP client that reads the tools and calls them, the user's setting for each tool, the agents and projects a service is off for, and what becomes of each call; its `testing` feature has `FakeService`, a service to test with |
 | `crates/hub-machines` | The other machines and what talks to them: adding and connecting machines over SSH, forwarding requests, the event sockets and relays, launches, the messages between Hubs and their mail endpoint, the services' tools for sessions on other machines, Web Push, updates of this Hub and the others, the device list; its `testing` feature has the sshd rig |
 | `crates/hub-transfers` | The file transfers between machines (`/api/transfers`): the queue, the engine, both ends, their pushes |
+| `crates/hub-teams` | The teams of sessions, a lead and the workers it opened: how each session is doing now, acting on a session of this machine or another alike, what a team still needs, and which sessions each one sees; the sessions of this machine, the core hands in (`TeamSessions`) |
 | `crates/hub-terminals` | The terminals (`/api/terminals`): starting shells, the list, what runs in them, ending them; following what each one shows (`screen`) |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | The front of the agent crates: the list of agent kinds (`src/adapters/mod.rs`); exports what other crates use of `hub-agent-base` |
@@ -112,7 +113,7 @@ the ones that part may use, goes in that part instead.
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-machines`, `hub-transfers`, `hub-terminals`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-machines`, `hub-transfers`, `hub-teams`, `hub-terminals`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the

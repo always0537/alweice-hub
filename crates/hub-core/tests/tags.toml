@@ -21,6 +21,7 @@ uses = [
     "hub-plugins",
     "hub-services",
     "hub-sessions",
+    "hub-teams",
     "hub-terminals",
     "hub-transfers",
 ]
@@ -87,7 +88,7 @@ uses = ["hub-cli", "hub-files", "hub-machines"]
 runs_the_executable = "the container runs the built alweice-hub"
 
 [mcp_cross]
-uses = ["hub-machines", "hub-sessions"]
+uses = ["hub-machines", "hub-sessions", "hub-teams"]
 
 [passkey]
 uses = ["hub-base", "hub-sessions"]
@@ -102,7 +103,7 @@ uses = ["hub-agents", "hub-machines", "hub-plugins"]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
 
 [plugin_notices_cross]
-uses = ["hub-agents", "hub-machines", "hub-plugins"]
+uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-teams"]
 
 [plugin_settings_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
@@ -129,7 +130,7 @@ uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
 uses = ["hub-agents", "hub-files", "hub-machines", "hub-sessions"]
 
 [push_cross]
-uses = ["hub-agents", "hub-machines", "hub-sessions"]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
 [push_testing]
 uses = ["hub-machines"]
@@ -144,32 +145,32 @@ uses = ["hub-agents", "hub-machines", "hub-sessions"]
 uses = ["hub-machines", "hub-sessions"]
 
 [relay_side_cross]
-uses = ["hub-agents", "hub-machines", "hub-sessions"]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
 [remote_notices]
-uses = ["hub-cli", "hub-machines", "hub-sessions"]
+uses = ["hub-cli", "hub-machines", "hub-sessions", "hub-teams"]
 runs_the_executable = "the container runs the built alweice-hub"
 
 [services_ask_cross]
-uses = ["hub-machines", "hub-services", "hub-sessions"]
+uses = ["hub-machines", "hub-services", "hub-sessions", "hub-teams"]
 
 [services_cross]
-uses = ["hub-machines", "hub-services", "hub-sessions"]
+uses = ["hub-machines", "hub-services", "hub-sessions", "hub-teams"]
 
 [services_remote]
-uses = ["hub-agents", "hub-machines", "hub-services", "hub-sessions"]
+uses = ["hub-agents", "hub-machines", "hub-services", "hub-sessions", "hub-teams"]
 
 [services_switches_cross]
-uses = ["hub-agents", "hub-folders", "hub-services", "hub-sessions"]
+uses = ["hub-agents", "hub-folders", "hub-services", "hub-sessions", "hub-teams"]
 
 [session_messages]
-uses = ["hub-agents", "hub-machines", "hub-sessions"]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
 [session_messages_remote]
-uses = ["hub-agents", "hub-machines", "hub-sessions"]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
 [session_owner]
-uses = ["hub-agents", "hub-machines", "hub-sessions"]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
 [sign_in]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
