@@ -4,6 +4,7 @@
 // buttons are drawn from what is registered, so a part adds its items without changing them.
 import { computed, reactive, ref, shallowReactive, watch, type Ref } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
+import type { IconName } from '../components/ui/icons'
 import { filesManage } from './manage'
 import { onPaneLeft, type PaneId } from './panes'
 import { baseName, movedPath, pathKey } from './path'
@@ -19,7 +20,7 @@ export interface RowContext {
   canPutInto(folder: EntryRow | { path: string; root: true }): boolean
 }
 
-export interface RowAction {
+interface AnyRowAction {
   id: string
   /** Given the rows it is for when shown for some (a folder's Download says "as zip"). */
   label: (rows?: EntryRow[]) => string
@@ -28,8 +29,8 @@ export interface RowAction {
    * Delete permanently 65, Upload here 70, New folder here 80, Set as root 90, Select 100.
    */
   order: number
-  /** Also on the selection bar (several items selected). */
-  bar?: boolean
+  /** Deletes what it is for: on the bar, set apart from the others; for good, in the error colour. */
+  deletes?: 'to-trash' | 'for-good'
   /** Changes files: not offered on a protected item, by an older remote Hub, or offline. */
   mutates: boolean
   when(row: EntryRow, ctx: RowContext): boolean
@@ -37,6 +38,11 @@ export interface RowAction {
   /** An address that downloads the rows: the item is then a link and `run` is not called. */
   href?(rows: EntryRow[], ctx: RowContext): string | undefined
 }
+
+/** An action also on the selection bar (several items selected), where only its icon shows. */
+export type BarAction = AnyRowAction & { bar: true; icon: IconName }
+
+export type RowAction = BarAction | (AnyRowAction & { bar?: false; icon?: IconName })
 
 const rowActions = shallowReactive<RowAction[]>([])
 
@@ -78,9 +84,11 @@ export function offered(action: RowAction, row: EntryRow, ctx: RowContext): bool
 }
 
 /** The actions of the selection bar for `rows`: those on it that are offered on every one. */
-export function barActionsFor(rows: EntryRow[], ctx: RowContext): RowAction[] {
+export function barActionsFor(rows: EntryRow[], ctx: RowContext): BarAction[] {
   if (rows.length === 0) return []
-  return rowActions.filter((a) => a.bar === true && rows.every((r) => offered(a, r, ctx)))
+  return rowActions
+    .filter((a) => a.bar === true)
+    .filter((a) => rows.every((r) => offered(a, r, ctx)))
 }
 
 /** The actions of a row's menu for `rows`: one row's own, or for several those of the bar. */

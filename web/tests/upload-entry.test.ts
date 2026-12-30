@@ -100,9 +100,10 @@ describe('the top Upload button (V1)', () => {
     expect(input('upload-folder-input').webkitdirectory).toBe(true)
   })
 
-  it('on touch, there is no arrow', async () => {
+  it('on touch, there is no arrow, and the buttons are larger', async () => {
     setTouchPrimary(true)
     await local()
+    expect(upload().classes()).toContain('size-8')
     expect(topButtons()).toEqual(['Upload', 'New folder'])
     expect(arrow().exists()).toBe(false)
   })

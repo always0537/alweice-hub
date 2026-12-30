@@ -5,10 +5,9 @@
 // buttons open too.
 import { cancelUpload, uploadState } from '../../files/uploads'
 import { texts } from '../../texts'
+import Icon from '../ui/Icon.vue'
+import { iconButton } from './iconButton'
 import UploadInputs from './UploadInputs.vue'
-
-const btn =
-  'h-6 shrink-0 rounded-md border border-line px-2 text-[11.5px] font-medium text-fg hover:bg-sunken'
 </script>
 
 <template>
@@ -27,8 +26,16 @@ const btn =
         texts.fileSize(uploadState.progress.total),
       )
     }}</span>
-    <button type="button" :class="btn" data-test="upload-cancel" @click="cancelUpload">
-      {{ texts.cancel }}
+    <button
+      type="button"
+      class="-my-0.5"
+      :class="iconButton()"
+      :aria-label="texts.cancel"
+      :data-tip="texts.cancel"
+      data-test="upload-cancel"
+      @click="cancelUpload"
+    >
+      <Icon name="close" />
     </button>
   </div>
 </template>

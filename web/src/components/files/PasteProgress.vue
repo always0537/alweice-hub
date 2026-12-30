@@ -12,6 +12,8 @@ import { paneMachines } from '../../files/panes'
 import { baseName } from '../../files/path'
 import { followJobs } from '../../files/pasteResults'
 import { texts } from '../../texts'
+import Icon from '../ui/Icon.vue'
+import { iconButton } from './iconButton'
 
 const machines = computed(() =>
   panelReady() ? paneMachines().filter((m) => filesManage(m) === 'ok') : [],
@@ -61,9 +63,6 @@ async function cancel(m: MachineId, j: Job) {
     })
   }
 }
-
-const btn =
-  'inline-flex h-6 shrink-0 items-center rounded-md border border-line px-2 text-[11.5px] font-medium text-fg hover:bg-sunken'
 </script>
 
 <template>
@@ -79,8 +78,16 @@ const btn =
       data-test="paste-job"
     >
       <span class="min-w-0 flex-1 truncate" data-test="paste-text">{{ textOf(job) }}</span>
-      <button type="button" :class="btn" data-test="paste-cancel" @click="void cancel(machine, job)">
-        {{ texts.cancel }}
+      <button
+        type="button"
+        class="-my-0.5"
+        :class="iconButton()"
+        :aria-label="texts.cancel"
+        :data-tip="texts.cancel"
+        data-test="paste-cancel"
+        @click="void cancel(machine, job)"
+      >
+        <Icon name="close" />
       </button>
     </div>
   </div>

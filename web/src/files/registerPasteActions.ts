@@ -132,6 +132,7 @@ async function paste(m: MachineId, dest: string) {
 registerRowAction({
   id: 'copy',
   label: () => texts.copy,
+  icon: 'copy',
   order: 20,
   bar: true,
   mutates: false,
@@ -142,6 +143,7 @@ registerRowAction({
 registerRowAction({
   id: 'cut',
   label: () => texts.cut,
+  icon: 'cut',
   order: 30,
   bar: true,
   mutates: true,

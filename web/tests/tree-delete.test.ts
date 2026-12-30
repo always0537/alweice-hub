@@ -11,6 +11,7 @@ import {
   byTest,
   dir,
   file,
+  iconName,
   itemOf,
   LIST,
   listed,
@@ -241,7 +242,7 @@ describe('Delete permanently (PRD-47)', () => {
     await openMenu('/w/p/hub')
     expect(menuItems().filter((i) => i.startsWith('Delete'))).toEqual([])
     const bar = () =>
-      wrapper.findAll('[data-test=selection-bar] [data-action]').map((b) => b.text())
+      wrapper.findAll('[data-test=selection-bar] [data-action]').map((b) => iconName(b) ?? '')
     await itemOf('/w/p/a.txt').trigger('click', { ctrlKey: true })
     await settle()
     expect(bar().slice(-2)).toEqual(['Delete', 'Delete permanently'])

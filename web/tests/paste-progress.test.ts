@@ -29,6 +29,7 @@ import {
   dir,
   file,
   hello,
+  iconName,
   itemOf,
   LIST,
   openMenu,
@@ -122,6 +123,8 @@ describe('how far it got (V5)', () => {
     expect(lines()).toEqual(['Copying 10 of 10 · 10 B / 10 B'])
 
     answer('POST /api/files/jobs/J1/cancel', { status: 200, body: { job: job('J1') } })
+    expect(iconName(byTest('paste-cancel'))).toBe('Cancel')
+    expect(byTest('paste-cancel').attributes('data-tip')).toBe('Cancel')
     await byTest('paste-cancel').trigger('click')
     await flushPromises()
     expect(posts()).toContain('/api/files/jobs/J1/cancel')

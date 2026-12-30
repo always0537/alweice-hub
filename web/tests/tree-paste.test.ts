@@ -14,6 +14,7 @@ import {
   dir,
   file,
   hello,
+  iconName,
   itemOf,
   job,
   LIST,
@@ -76,7 +77,7 @@ const click = async (path: string, keys: { ctrlKey?: boolean } = {}) => {
 const barButtons = () =>
   byTest('selection-bar')
     .findAll('[data-action]')
-    .map((b) => b.text())
+    .map(iconName)
 const barAction = (id: string) => wrapper.get(`[data-test=selection-bar] [data-action=${id}]`)
 const faded = () =>
   wrapper.findAll('[data-test=tree-row][data-cut]').map((r) => r.attributes('data-path'))

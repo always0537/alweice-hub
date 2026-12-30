@@ -45,6 +45,7 @@ registerRowAction({
 registerRowAction({
   id: 'copy-path',
   label: () => texts.copyPath,
+  icon: 'path',
   order: 45,
   bar: true,
   mutates: false,
@@ -59,6 +60,7 @@ registerRowAction({
 registerRowAction({
   id: 'download',
   label: (rows) => (rows?.length === 1 && rows[0]!.dir ? texts.downloadZip : texts.download),
+  icon: 'download',
   order: 50,
   bar: true,
   mutates: false,
@@ -78,6 +80,8 @@ registerRowAction({
 registerRowAction({
   id: 'delete',
   label: () => texts.deleteItem,
+  icon: 'trash',
+  deletes: 'to-trash',
   order: 60,
   bar: true,
   mutates: true,
@@ -92,6 +96,8 @@ registerRowAction({
 registerRowAction({
   id: 'delete-permanently',
   label: () => texts.deleteForever,
+  icon: 'trashX',
+  deletes: 'for-good',
   order: 65,
   bar: true,
   mutates: true,

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// The files panel's top (PRD-37 C5), in three rows: which machine; up one level and the root's path
-// to type over; Places and what is done in the root. Below them the drives of a machine with more
-// than one. The main list's also has its pin and, on a wide screen, New panel and the transfers
-// between machines (PaneTabs has those two on a narrow one); one added has its Close. A typed path that is a file opens it and makes its folder
-// the root (decision 33); one that cannot be opened says why (`fail`) and leaves the panel where it
-// was.
+// The files panel's top (PRD-37 C5), in three rows: which machine; up one level and the root's
+// path to type over; Places and what is done in the root. Below them the drives of a machine with
+// more than one. The main list's also has its pin and, on a wide screen, New panel and the
+// transfers between machines (PaneTabs has those two on a narrow one); one added has its Close. A
+// typed path that is a file opens it and makes its folder the root (decision 33); one that cannot
+// be opened says why (`fail`) and leaves the panel where it was.
 import { computed, ref, useId, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'

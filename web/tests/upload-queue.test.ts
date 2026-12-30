@@ -14,6 +14,7 @@ import {
   dir,
   file,
   hello,
+  iconName,
   LIST,
   listed,
   openPanel,
@@ -197,7 +198,10 @@ describe('cancelling (V6)', () => {
     await settle()
     FakeXhr.last().respond(200, { path: '/w/p/a.bin' })
     await settle()
-    await wrapper.get('[data-test=upload-cancel]').trigger('click')
+    const cancel = wrapper.get('[data-test=upload-cancel]')
+    expect(iconName(cancel)).toBe('Cancel')
+    expect(cancel.attributes('data-tip')).toBe('Cancel')
+    await cancel.trigger('click')
     await settle()
     expect(FakeXhr.all[1]!.aborted).toBe(true)
     expect(FakeXhr.all).toHaveLength(2)

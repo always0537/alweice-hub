@@ -38,6 +38,7 @@ import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
+import { iconButton } from './iconButton'
 
 const { machine, shown } = defineProps<{
   machine: MachineId
@@ -262,8 +263,6 @@ async function back() {
   to?.focus()
 }
 
-const iconBtn =
-  'inline-grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg'
 const smallBtn =
   'h-6 shrink-0 rounded-md border border-line px-2 text-[11.5px] font-medium text-fg enabled:hover:bg-sunken disabled:cursor-not-allowed disabled:text-faint'
 </script>
@@ -273,13 +272,13 @@ const smallBtn =
     <div class="flex shrink-0 items-center gap-1.5 border-b border-line px-2 py-1.5">
       <button
         type="button"
-        :class="iconBtn"
+        :class="iconButton()"
         :aria-label="texts.backToFiles"
         :data-tip="texts.backToFiles"
         data-test="trash-back"
         @click="back"
       >
-        <Icon name="chevron" :size="14" class="rotate-180" />
+        <Icon name="chevron" class="rotate-180" />
       </button>
       <h2
         :id="titleId"
@@ -292,12 +291,14 @@ const smallBtn =
       </h2>
       <button
         type="button"
-        :class="smallBtn"
+        :class="iconButton('danger')"
         :disabled="emptyOff"
+        :aria-label="texts.emptyTrash"
+        :data-tip="texts.emptyTrash"
         data-test="trash-empty-all"
         @click="asking = { kind: 'all', n: items.length }"
       >
-        {{ texts.emptyTrash }}
+        <Icon name="trashX" />
       </button>
     </div>
     <p
@@ -389,21 +390,26 @@ const smallBtn =
           </div>
           <button
             type="button"
-            :class="smallBtn"
+            :class="iconButton()"
             :disabled="rowOff(item)"
+            :aria-label="texts.actionOn(texts.restore, item.name)"
+            :data-tip="texts.restore"
             data-test="trash-restore"
             @click="restoreOne(item)"
           >
-            {{ texts.restore }}
+            <Icon name="restore" />
           </button>
           <button
             type="button"
-            :class="smallBtn"
+            class="-ml-1.5"
+            :class="iconButton('danger')"
             :disabled="rowOff(item)"
+            :aria-label="texts.actionOn(texts.deleteForever, item.name)"
+            :data-tip="texts.deleteForever"
             data-test="trash-delete"
             @click="asking = { kind: 'one', item }"
           >
-            {{ texts.deleteForever }}
+            <Icon name="trashX" />
           </button>
         </div>
       </div>

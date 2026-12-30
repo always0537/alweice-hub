@@ -12,6 +12,7 @@ import {
   byTest,
   dir,
   file,
+  iconName,
   itemOf,
   LIST,
   openMenu,
@@ -62,7 +63,12 @@ const bar = () => byTest('selection-bar')
 const barButtons = () =>
   bar()
     .findAll('[data-action]')
-    .map((b) => b.text())
+    .map(iconName)
+/** What is on the bar in order, `|` for a line between groups. */
+const barLine = () =>
+  byTest('selection-actions')
+    .findAll('[data-action], [data-test=selection-line], [data-test=selection-clear]')
+    .map((b) => (b.attributes('data-test') === 'selection-line' ? '|' : iconName(b)))
 
 describe('with a mouse (V5)', () => {
   it('Ctrl and Shift change the selection only; a plain click clears it and opens', async () => {
@@ -104,6 +110,12 @@ describe('with a mouse (V5)', () => {
     await click('/w/p/b', { ctrlKey: true })
     expect(byTest('selection-count').text()).toBe('2 selected')
     expect(barButtons()).toEqual(['Copy', 'Cut', 'Copy path', 'Download', 'Delete', 'Delete permanently'])
+    expect(byTest('selection-number').text()).toBe('2')
+    for (const b of bar().findAll('[data-action]')) {
+      expect(b.attributes('data-tip')).toBe(b.attributes('aria-label'))
+    }
+    const icons = bar().findAll('svg').map((s) => s.element.innerHTML)
+    expect(new Set(icons).size).toBe(7)
     const clear = byTest('selection-clear')
     expect(clear.attributes('aria-label')).toBe('Clear selection')
     // Outside the tree, which only gets shorter.
@@ -167,6 +179,31 @@ describe('on touch (V6)', () => {
   })
 })
 
+describe('the groups on the bar', () => {
+  const all = ['Copy', 'Cut', 'Copy path', 'Download']
+  const deletes = ['|', 'Delete', 'Delete permanently', '|', 'Clear selection']
+
+  it('the two that delete stand between two lines', async () => {
+    await tree()
+    await click('/w/p/a', { ctrlKey: true })
+    expect(barLine()).toEqual([...all, ...deletes])
+    // A folder too: the zip of one folder says so, several items do not.
+    await click('/w/p/docs', { ctrlKey: true })
+    expect(barLine()).toEqual([...all, ...deletes])
+    await click('/w/p/a', { ctrlKey: true })
+    expect(barLine()).toEqual(['Copy', 'Cut', 'Copy path', 'Download as zip', ...deletes])
+  })
+
+  it('no lines without them, a protected item among those selected', async () => {
+    remote()
+    answer(LIST('/w/p'), page('/w/p', [file('a'), file('hub', { lock: 'hub' })], { parent: '/w' }))
+    await openPanel()
+    await click('/w/p/a', { ctrlKey: true })
+    await click('/w/p/hub', { ctrlKey: true })
+    expect(barLine()).toEqual(['Copy', 'Copy path', 'Download', 'Clear selection'])
+  })
+})
+
 describe('downloading the selection (V7)', () => {
   it('several go as one zip by a code; one file from its own address', async () => {
     const clicked: string[] = []
@@ -187,6 +224,7 @@ describe('downloading the selection (V7)', () => {
     await click('/w/p/b', { ctrlKey: true })
     const one = bar().get('[data-action=download]')
     expect(one.element.tagName).toBe('A')
+    expect(iconName(one)).toBe('Download')
     expect(one.attributes('href')).toBe(downloadUrl('local', '/w/p/a'))
     expect(one.attributes()).toHaveProperty('download')
     expect(sent('POST /api/files/download/batch')).toHaveLength(1)

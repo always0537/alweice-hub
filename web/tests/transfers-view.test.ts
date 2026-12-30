@@ -33,7 +33,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
-import { byTest, dir, file, hello, LIST, listOf, openPanel, page, remote, signedIn } from './tree-helpers'
+import { byTest, dir, file, hello, iconName, LIST, listOf, openPanel, page, remote, signedIn } from './tree-helpers'
 
 useFakeCore()
 
@@ -506,18 +506,18 @@ describe('each row (V4)', () => {
       expect(lineOf(id, 'progress')).toBe('1.5 MB / 10.0 MB · 15% · —/s · — left')
     }
     for (const id of ['Q', 'D', 'P', 'F', 'C']) expect(lineOf(id, 'progress')).toBe('')
-    const buttons = (id: string) => rowOf(id).findAll('button').map((b) => b.text())
-    for (const id of ['Q', 'W1']) expect(buttons(id)).toEqual(['Cancel'])
+    const buttons = (id: string) => rowOf(id).findAll('button').map(iconName)
+    for (const id of ['Q', 'W1']) expect(buttons(id)).toEqual(['Cancel: data'])
     expect(buttons('D')).toEqual([])
     expect(buttons('C')).toEqual([])
-    expect(buttons('P')).toEqual(['Details'])
-    expect(buttons('F')).toEqual(['Details'])
+    expect(buttons('P')).toEqual(['Details: data'])
+    expect(buttons('F')).toEqual(['Details: data'])
   })
 
   it('a running row has Cancel', async () => {
     await panelWith(running())
     await openList()
-    expect(rowOf('T1').findAll('button').map((b) => b.text())).toEqual(['Cancel'])
+    expect(rowOf('T1').findAll('button').map(iconName)).toEqual(['Cancel: data'])
   })
 })
 
@@ -531,9 +531,11 @@ describe('cancelling and clearing (V5, V12)', () => {
     answer('POST /api/transfers/clear', { status: 200, body: { cleared: ['T1'] } })
     await openList()
     const clear = () => wrapper.get('[data-test=transfers-clear]')
-    expect(clear().text()).toBe('Clear finished')
+    expect(iconName(clear())).toBe('Clear finished')
+    expect(clear().attributes('data-tip')).toBe('Clear finished')
     expect(clear().attributes()).toHaveProperty('disabled')
 
+    expect(rowOf('T1').get('[data-test=transfer-cancel]').attributes('data-tip')).toBe('Cancel')
     await rowOf('T1').get('[data-test=transfer-cancel]').trigger('click')
     await settle()
     expect(posted('/api/transfers/T1/cancel')).toBe(1)
@@ -624,6 +626,7 @@ describe('Details (V7)', () => {
   const detailsOf = (id: string) => rowOf(id).get('[data-test=transfer-details]')
 
   async function openDetails(id: string) {
+    expect(detailsOf(id).attributes('data-tip')).toBe('Details')
     ;(detailsOf(id).element as HTMLElement).focus()
     await detailsOf(id).trigger('click')
     await settle()

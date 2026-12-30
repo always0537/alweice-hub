@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The files panel's Transfers button (PRD-39 decision 3): there whatever the panel shows, with how
-// many transfers are not over yet on it. Not a top action (`registerTopAction`): those cannot be pressed
-// before the root is read, and this one always can, on a machine offline too.
+// many transfers are not over yet on its icon. Not a top action (`registerTopAction`): those cannot
+// be pressed before the root is read, and this one always can, on a machine offline too.
 import { computed } from 'vue'
 import { unfinishedCount } from '../../files/transfers'
 import { openTransfers, transfersView } from '../../files/transfersView'
@@ -30,7 +30,7 @@ const label = computed(() => texts.transfersButton(count.value))
       aria-hidden="true"
       class="absolute -top-1 -right-1 rounded-full bg-accent px-1 text-[10.5px] leading-[15px] font-semibold text-accent-ink tabular-nums"
       data-test="transfers-count"
-      >{{ count > 99 ? '99+' : count }}</span
+      >{{ texts.transfersBadge(count) }}</span
     >
   </button>
 </template>

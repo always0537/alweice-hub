@@ -94,7 +94,7 @@ async function bottomOf(el: Locator): Promise<number> {
 /** The parts of the selection bar (count, actions, ✕) that are cut off or covered. */
 const barPartsHidden = (page: Page) =>
   barOf(page).evaluate((bar) =>
-    [...bar.querySelectorAll('[data-test=selection-count], [data-action], button')]
+    [...bar.querySelectorAll('[data-test=selection-number], [data-action], button')]
       .filter((el) => {
         const r = el.getBoundingClientRect()
         const at = [r.left + 1, r.right - 1].map((x) =>
@@ -104,6 +104,15 @@ const barPartsHidden = (page: Page) =>
       })
       .map((el) => el.textContent?.trim() || el.getAttribute('aria-label')),
   )
+
+/** How many lines the selection bar's parts take. */
+const barLines = (page: Page) =>
+  barOf(page).evaluate((bar) => {
+    const boxes = [...bar.querySelectorAll('[data-action], button')].map((el) =>
+      el.getBoundingClientRect(),
+    )
+    return new Set(boxes.map((box) => Math.round(box.top))).size
+  })
 
 async function pick(page: Page, name: string, label: string) {
   await itemNamed(page, name).click({ button: 'right' })
@@ -148,6 +157,15 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   await last.getByTestId('tree-item').click({ modifiers: ['Control'] })
   await expect(barOf(page).locator('[data-action=delete-permanently]')).toBeVisible()
   await expect(barOf(page).locator('[data-action=copy-path]')).toBeVisible()
+  expect(await barPartsHidden(page)).toEqual([])
+  // Two selected, all seven icons in one line in the panel as it opens.
+  await rowAt(page, Number(await last.getAttribute('data-index')) - 1)
+    .getByTestId('tree-item')
+    .click({ modifiers: ['Control'] })
+  await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+  await expect(barOf(page).locator('[data-action], button')).toHaveCount(7)
+  expect((await page.getByTestId('right-panel').boundingBox())?.width).toBe(280)
+  expect(await barLines(page)).toBe(1)
   expect(await barPartsHidden(page)).toEqual([])
   await page.setViewportSize({ width: 320, height: 640 })
   await page.getByTestId('narrow-files').click()

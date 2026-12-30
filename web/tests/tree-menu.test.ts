@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { downloadUrl } from '../src/files/api'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
-import { clearSelection, registerRowAction, type RowAction } from '../src/files/treeActions'
+import { clearSelection, registerRowAction, type BarAction } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { answer, lastSocket, setTouchPrimary, settle, useFakeCore, wrapper } from './harness'
 import {
@@ -42,7 +42,7 @@ afterEach(() => {
 })
 
 /** A changing item, as the later parts add: offered as the rules for changing items say. */
-const changing = (label: string, order: number, over: Partial<RowAction> = {}) =>
+const changing = (label: string, order: number, over: Partial<Omit<BarAction, 'bar' | 'icon'>> = {}) =>
   undo.push(
     registerRowAction({
       id: `fake-${label}`,
