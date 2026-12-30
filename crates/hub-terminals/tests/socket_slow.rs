@@ -3,19 +3,19 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use hub_terminals::Hooks;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const KIB: usize = 1024;
 
-fn start_with_quick_beats() -> TestCore {
+fn start_with_quick_beats(hooks: Hooks) -> TestCore {
     let pty = FakePtyHost::default();
     let hooks = Hooks {
         beat_every: Some(Duration::from_millis(200)),
-        ..patient()
+        ..hooks
     };
     start_with(pty.clone(), Arc::new(pty), hooks)
 }
@@ -35,7 +35,7 @@ fn ack_and_wait(c: &TestCore, viewer: &mut Viewer, bytes: usize) {
 }
 
 const PIECE: usize = 32 * KIB;
-const PIECES_WITHOUT_ACK: usize = 15;
+const PIECES_WITHOUT_ACK: usize = 3;
 
 fn print_past_the_limit(c: &TestCore, slow: &mut Viewer, normal: &mut Viewer) {
     for n in 0..80 {
@@ -52,18 +52,18 @@ fn print_past_the_limit(c: &TestCore, slow: &mut Viewer, normal: &mut Viewer) {
 
 #[test]
 fn a_slow_viewer_holds_nobody_up() {
-    let c = start_with_quick_beats();
+    let c = start_with_quick_beats(patient());
     let terminal = c.create(&c.work("work"));
     let (mut slow, first_page) = watch(&c, &terminal);
     let (mut normal, _) = watch(&c, &terminal);
     print_past_the_limit(&c, &mut slow, &mut normal);
     let sent = first_page + PIECES_WITHOUT_ACK * PIECE;
-    assert!((sent..sent + PIECE).contains(&(512 * KIB)), "{sent}");
+    assert!((sent..sent + PIECE).contains(&(128 * KIB)), "{sent}");
 }
 
 #[test]
 fn a_viewer_that_catches_up_gets_a_screen() {
-    let c = start_with_quick_beats();
+    let c = start_with_quick_beats(patient());
     let terminal = c.create(&c.work("work"));
     let (mut slow, first_page) = watch(&c, &terminal);
     let (mut normal, _) = watch(&c, &terminal);
@@ -87,14 +87,40 @@ fn watch_page(c: &TestCore, terminal: &Value) -> Page {
     viewer.page()
 }
 
-#[test]
-fn only_the_newest_screen_is_sent() {
-    let c = start_with_quick_beats();
-    let terminal = c.create(&c.work("work"));
+fn print_a_long_history(c: &TestCore, terminal: &Value) {
     let line = "0123456789".repeat(12);
     let lines: String = (0..5000).map(|n| format!("{n} {line}\r\n")).collect();
     c.shell(0).print(lines.as_bytes());
-    wait_until("the output", || c.shown(&terminal).contains("4999 0123"));
+    wait_until("the output", || c.shown(terminal).contains("4999 0123"));
+}
+
+#[test]
+fn a_big_screen_is_sent_once() {
+    const TIMES: usize = 20;
+    let c = start_with_quick_beats(patient());
+    let terminal = c.create(&c.work("work"));
+    print_a_long_history(&c, &terminal);
+    let (mut viewer, length) = watch(&c, &terminal);
+    assert!(length > 512 * KIB, "{length}");
+    let (mut normal, length_too) = watch(&c, &terminal);
+    normal.ack(length_too);
+    let mut printed = String::new();
+    for n in 0..TIMES {
+        let line = format!("new {n}\r\n");
+        c.shell(0).print(line.as_bytes());
+        assert_eq!(normal.output(line.len()), line.as_bytes());
+        printed.push_str(&line);
+        viewer.ack(length.div_ceil(TIMES));
+    }
+    assert_eq!(viewer.output(printed.len()), printed.as_bytes());
+    assert_eq!(viewer.output_until_quiet(), b"");
+}
+
+#[test]
+fn only_the_newest_screen_is_sent() {
+    let c = start_with_quick_beats(patient());
+    let terminal = c.create(&c.work("work"));
+    print_a_long_history(&c, &terminal);
 
     let mut viewer = c.watch(&terminal);
     viewer.claim(140, 30);
@@ -116,7 +142,7 @@ fn only_the_newest_screen_is_sent() {
 
 #[test]
 fn a_shell_that_takes_nothing_stops_only_the_typist() {
-    let c = start_with_quick_beats();
+    let c = start_with_quick_beats(Hooks::default());
     let terminal = c.create(&c.work("work"));
     let shell = c.shell(0);
     let (mut typist, _) = watch(&c, &terminal);
@@ -139,6 +165,41 @@ fn a_shell_that_takes_nothing_stops_only_the_typist() {
 
     shell.hold_writes(false);
     assert_eq!(other.page().cols, 91);
+    wait_until("the input", || shell.written().len() >= typed.len());
+    assert_eq!(shell.written(), typed.as_bytes());
+}
+
+#[test]
+fn a_long_paste_arrives_whole() {
+    let stale_after = Duration::from_secs(2);
+    let c = start_with_quick_beats(Hooks {
+        stale_after: Some(stale_after),
+        ..Hooks::default()
+    });
+    let terminal = c.create(&c.work("work"));
+    let shell = c.shell(0);
+    let (mut viewer, _) = watch(&c, &terminal);
+    let old = viewer.beat;
+    let pieces: Vec<_> = (0..80).map(|n| format!("{n:<0$}", 16 * KIB)).collect();
+    shell.hold_writes(true);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(stale_after + Duration::from_secs(1));
+            shell.hold_writes(false);
+        });
+        pieces.iter().for_each(|piece| viewer.type_in(piece));
+    });
+    let mut typed = pieces.concat();
+    wait_until("the paste", || shell.written().len() >= typed.len());
+    assert_eq!(shell.written(), typed.as_bytes());
+
+    let until = Instant::now() + stale_after;
+    while Instant::now() < until {
+        viewer.wait_for_beat(viewer.beat + 1);
+    }
+    viewer.say(json!({ "type": "input", "data": "old", "beat": old, "typed": true }));
+    viewer.type_in("new");
+    typed.push_str("new");
     wait_until("the input", || shell.written().len() >= typed.len());
     assert_eq!(shell.written(), typed.as_bytes());
 }

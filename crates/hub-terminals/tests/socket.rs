@@ -152,7 +152,7 @@ fn the_last_screen_stays_after_the_shell_ended() {
     let mut viewer = c.watch(&terminal);
     viewer.size(80, 24);
     viewer.page();
-    let last = "bye ".repeat(50_000);
+    let last = "bye ".repeat(25_000);
     shell.print(last.as_bytes());
     shell.exit();
     assert_eq!(viewer.output(last.len()), last.as_bytes());

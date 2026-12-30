@@ -11,7 +11,13 @@ struct Beat {
 
 pub(crate) struct Beats {
     stale_after: Duration,
-    recent: Mutex<VecDeque<Beat>>,
+    recent: Mutex<Recent>,
+}
+
+#[derive(Default)]
+struct Recent {
+    beats: VecDeque<Beat>,
+    held_since: Option<Instant>,
 }
 
 impl Beats {
@@ -24,11 +30,12 @@ impl Beats {
 
     pub(crate) fn issue(&self) -> u64 {
         let mut recent = lock(&self.recent);
-        let n = recent.back().map_or(1, |last| last.n + 1);
-        while recent.len() > 1 && recent[0].issued.elapsed() >= self.stale_after {
-            recent.pop_front();
+        let n = recent.beats.back().map_or(1, |last| last.n + 1);
+        if recent.held_since.is_none() {
+            let stale_after = self.stale_after;
+            recent.beats.retain(|b| b.issued.elapsed() < stale_after);
         }
-        recent.push_back(Beat {
+        recent.beats.push_back(Beat {
             n,
             issued: Instant::now(),
         });
@@ -37,7 +44,19 @@ impl Beats {
 
     pub(crate) fn is_fresh(&self, n: u64) -> bool {
         let recent = lock(&self.recent);
-        let beat = recent.iter().find(|beat| beat.n == n);
+        let beat = recent.beats.iter().find(|beat| beat.n == n);
         beat.is_some_and(|beat| beat.issued.elapsed() < self.stale_after)
+    }
+
+    pub(crate) async fn without_aging<T>(&self, wait: impl Future<Output = T>) -> T {
+        let held_since = Instant::now();
+        lock(&self.recent).held_since = Some(held_since);
+        let done = wait.await;
+        let mut recent = lock(&self.recent);
+        recent.held_since = None;
+        for beat in &mut recent.beats {
+            beat.issued += beat.issued.max(held_since).elapsed();
+        }
+        done
     }
 }

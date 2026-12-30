@@ -138,7 +138,9 @@ impl TestCore {
     pub fn shown(&self, terminal: &Value) -> String {
         let mut viewer = self.watch(terminal);
         viewer.size(80, 24);
-        String::from_utf8(viewer.page().drawing).unwrap()
+        let shown = viewer.page().text();
+        viewer.leave();
+        shown
     }
 
     pub fn shell(&self, n: usize) -> FakePty {

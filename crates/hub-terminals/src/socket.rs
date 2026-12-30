@@ -299,7 +299,10 @@ async fn hear(said: Said, watching: &Watching, beats: &Beats) {
             if data.len() > MAX_INPUT || !beats.is_fresh(beat) || is_anothers_focus {
                 return;
             }
-            if viewer.write(data).await && typed {
+            let Some(room) = beats.without_aging(viewer.room_for(&data)).await else {
+                return;
+            };
+            if viewer.write(data, room) && typed {
                 let noted = watching.run(|terminals, watched| {
                     terminals.note_typing(&watched.terminal);
                 });

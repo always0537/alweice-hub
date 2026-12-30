@@ -3,14 +3,15 @@ use std::future::pending;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use axum::body::Bytes;
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::db::EndReason;
 use crate::input::Input;
 use crate::screen::Rgb;
 use crate::terminals::lock;
 
-const MAX_UNACKED: usize = 512 * 1024;
+const MAX_UNACKED: usize = 128 * 1024;
+const MAX_HELD: usize = 512 * 1024;
 const CAUGHT_UP_BELOW: usize = 64 * 1024;
 
 const MAX_INPUT_WAITING: usize = 1024 * 1024;
@@ -38,7 +39,7 @@ enum Next {
 struct State {
     next: Next,
     output: VecDeque<Bytes>,
-    unsent: usize,
+    held: usize,
     unacked: usize,
     end: Option<EndReason>,
     is_alone: bool,
@@ -79,7 +80,7 @@ impl Viewer {
             state: Mutex::new(State {
                 next,
                 output: VecDeque::new(),
-                unsent: 0,
+                held: 0,
                 unacked: 0,
                 end: joining.end,
                 is_alone: joining.is_alone,
@@ -99,11 +100,12 @@ impl Viewer {
         self.is_owner
     }
 
-    pub(crate) async fn write(&self, data: String) -> bool {
+    pub(crate) async fn room_for(&self, data: &str) -> Option<OwnedSemaphorePermit> {
         let needed = data.len() as u32;
-        let Ok(room) = self.room.clone().acquire_many_owned(needed).await else {
-            return false;
-        };
+        self.room.clone().acquire_many_owned(needed).await.ok()
+    }
+
+    pub(crate) fn write(&self, data: String, room: OwnedSemaphorePermit) -> bool {
         let input = self.input.upgrade();
         input
             .map(|input| input.write(data.into_bytes(), room))
@@ -146,7 +148,7 @@ impl Viewer {
 
     pub(crate) fn needs_screen(&self) {
         let mut state = self.state();
-        state.drop_unsent();
+        state.drop_held();
         if state.next == Next::Output {
             state.next = if state.unacked > MAX_UNACKED {
                 Next::CatchUp
@@ -162,11 +164,11 @@ impl Viewer {
         if state.next != Next::Output {
             return;
         }
-        if state.unacked + state.unsent + output.len() > MAX_UNACKED {
-            state.drop_unsent();
+        if state.held + output.len() > MAX_HELD {
+            state.drop_held();
             state.next = Next::CatchUp;
         } else {
-            state.unsent += output.len();
+            state.held += output.len();
             state.output.push_back(output);
         }
         self.changed.notify_one();
@@ -217,18 +219,22 @@ impl State {
             Next::CatchUp if self.unacked >= CAUGHT_UP_BELOW => None,
             Next::CatchUp | Next::Screen => Some(ToSend::Screen),
             Next::Output => {
-                let Some(output) = self.output.pop_front() else {
+                let Some(first) = self.output.front() else {
                     return self.end.take().map(ToSend::Ended);
                 };
-                self.unsent -= output.len();
+                if self.unacked + first.len() > MAX_UNACKED {
+                    return None;
+                }
+                let output = self.output.pop_front()?;
+                self.held -= output.len();
                 self.unacked += output.len();
                 Some(ToSend::Output(output))
             }
         }
     }
 
-    fn drop_unsent(&mut self) {
+    fn drop_held(&mut self) {
         self.output.clear();
-        self.unsent = 0;
+        self.held = 0;
     }
 }

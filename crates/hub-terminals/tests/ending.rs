@@ -179,6 +179,7 @@ fn a_terminal_that_cannot_end_stays() {
     let pty = FakePtyHost::default();
     let hooks = Hooks {
         busy_every: Some(Duration::from_secs(60 * 60)),
+        ..Hooks::default()
     };
     let c = start_with(pty.clone(), Arc::new(pty), hooks);
     let terminal = c.create(&c.work("work"));

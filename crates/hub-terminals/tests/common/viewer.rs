@@ -198,6 +198,11 @@ impl Viewer {
         all
     }
 
+    pub fn leave(mut self) {
+        self.socket.close(None).unwrap();
+        while read_message(&mut self.socket).is_ok() {}
+    }
+
     pub fn closed(&mut self) -> (u16, Vec<u8>) {
         let mut before = Vec::new();
         loop {
