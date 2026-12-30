@@ -9,7 +9,7 @@ use std::time::Duration;
 
 pub use hub_base::testing::*;
 pub use hub_folders::testing::{
-    changes_path, commit, diff_path, encoded, git, init, link, sh, worktree,
+    changes_path, commit, diff_path, encoded, git, init, junction, link, sh, worktree,
 };
 pub use hub_folders::{Deps, Folders, FoldersState, Follower, Hooks};
 

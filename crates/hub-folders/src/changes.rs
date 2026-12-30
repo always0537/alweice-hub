@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -104,9 +104,14 @@ pub(crate) async fn uncommitted(
     base: &str,
 ) -> Result<Group, Unreadable> {
     let counted = counted::read(git, &[base]).await?;
+    let (root, paths) = (git.root.clone(), status.untracked.clone());
+    let looking = move || untracked::links_for_what_is_behind_them(&root, &paths);
+    let looked = git.deadline.hold(tokio::task::spawn_blocking(looking));
+    let untracked = looked.await?;
+    let untracked = untracked.map_err(|e| Unreadable(format!("Couldn't look for links: {e}")))?;
     Ok(Group {
         is_cut: status.is_cut || counted.is_cut,
-        files: joined(status, &counted),
+        files: joined(status, &counted, &untracked),
     })
 }
 
@@ -148,7 +153,7 @@ fn not_counted(file: &Tracked, lines: Lines) -> ChangedFile {
     }
 }
 
-fn joined(status: &Status, counted: &AllCounted) -> Vec<ChangedFile> {
+fn joined(status: &Status, counted: &AllCounted, untracked: &BTreeSet<String>) -> Vec<ChangedFile> {
     let no_lines = Lines {
         added: Some(0),
         removed: Some(0),
@@ -166,8 +171,7 @@ fn joined(status: &Status, counted: &AllCounted) -> Vec<ChangedFile> {
         }
     }
     let tracked: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
-    let untracked = status.untracked.iter();
-    let untracked = untracked.filter(|path| !tracked.contains(*path));
+    let untracked = untracked.iter().filter(|path| !tracked.contains(*path));
     files.extend(untracked.map(|path| {
         let other_repo = path.strip_suffix('/');
         ChangedFile {
