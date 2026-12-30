@@ -56,7 +56,10 @@ pub(crate) struct Group {
     is_cut: bool,
 }
 
-pub(crate) async fn read(git: &Reader) -> Result<Changes, Unreadable> {
+pub(crate) async fn read(
+    git: &Reader,
+    fetch_problem: Option<String>,
+) -> Result<Changes, Unreadable> {
     let status = status::read(git, &[]).await?;
     let compared = compared::read(git, status.branch.as_deref()).await?;
     let Unpushed { ahead, behind } = compared.unpushed(git, &status).await?;
@@ -76,7 +79,7 @@ pub(crate) async fn read(git: &Reader) -> Result<Changes, Unreadable> {
         target: compared.target,
         ahead,
         behind,
-        fetch_problem: None,
+        fetch_problem,
         uncommitted: listed(git, uncommitted).await?,
         committed,
     })

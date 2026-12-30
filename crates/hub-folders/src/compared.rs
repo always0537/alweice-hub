@@ -53,12 +53,26 @@ async fn remote_with(
     Ok(remote.map(|remote| remote.to_string()))
 }
 
-pub(crate) async fn read(git: &Reader, branch: Option<&str>) -> Result<Compared, Unreadable> {
+async fn upstream_and_remote(
+    git: &Reader,
+    branch: Option<&str>,
+) -> Result<(Option<Upstream>, Option<String>), Unreadable> {
     let upstream = match branch {
         Some(branch) => upstream_of(git, branch).await?,
         None => None,
     };
     let remote = remote_with(git, upstream.as_ref()).await?;
+    Ok((upstream, remote))
+}
+
+pub(crate) async fn remote(git: &Reader) -> Result<Option<String>, Unreadable> {
+    let branch = git.read_text(&["branch", "--show-current"]).await?;
+    let branch = Some(&*branch).filter(|branch| !branch.is_empty());
+    Ok(upstream_and_remote(git, branch).await?.1)
+}
+
+pub(crate) async fn read(git: &Reader, branch: Option<&str>) -> Result<Compared, Unreadable> {
+    let (upstream, remote) = upstream_and_remote(git, branch).await?;
     let place = match &remote {
         Some(remote) => format!("refs/remotes/{remote}/"),
         None => "refs/heads/".to_string(),

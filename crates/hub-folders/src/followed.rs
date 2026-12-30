@@ -9,12 +9,14 @@ use crate::reader::Unreadable;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Place {
     pub(crate) root: PathBuf,
+    pub(crate) repo: String,
 }
 
 impl Place {
     pub(crate) fn of(probe: &RepoProbe) -> Place {
         Place {
             root: probe.toplevel.clone(),
+            repo: probe.repo.key.clone(),
         }
     }
 }

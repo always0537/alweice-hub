@@ -1,5 +1,6 @@
 #![allow(dead_code, unused_imports)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,9 @@ pub use hub_folders::testing::{commit, git, init, link, sh, worktree};
 pub use hub_folders::{Deps, Folders, FoldersState, Follower, Hooks};
 
 use hub_base::paths::PathRules;
-use serde_json::Value;
+use serde_json::{Value, json};
+
+pub const FETCH: &str = "/api/git/fetch";
 
 pub type TestCore = PartCore<FoldersState, Hooks>;
 
@@ -114,6 +117,17 @@ impl World {
         r.json()
     }
 
+    pub fn post_fetch(&self, folder: &Path) -> Resp {
+        let body = json!({ "folder": folder }).to_string();
+        browser(&self.core, &self.cookie, "POST", FETCH, Some(&body))
+    }
+
+    pub fn fetch(&self, folder: &Path) -> Value {
+        let r = self.post_fetch(folder);
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()
+    }
+
     pub fn diff(&self, root: &Path, group: &str, path: &str, from: Option<&str>) -> Value {
         let r = self.get(&diff_path(root, group, path, from));
         assert_eq!(r.status, 200, "{}", r.body);
@@ -126,6 +140,13 @@ pub fn changed_rows(diff: &Value) -> Vec<String> {
     let rows = rows.map(|row| (row["kind"].as_str().unwrap(), row["text"].as_str().unwrap()));
     rows.filter(|(kind, _)| ["add", "del"].contains(kind))
         .map(|(kind, text)| format!("{kind} {text}"))
+        .collect()
+}
+
+pub fn state_of(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let kept = files_under(repo).into_iter();
+    let kept = kept.filter(|path| !path.starts_with(repo.join(".git/objects")));
+    kept.map(|path| (path.clone(), fs::read(&path).unwrap()))
         .collect()
 }
 

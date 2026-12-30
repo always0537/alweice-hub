@@ -18,6 +18,7 @@ mod compared;
 mod counted;
 mod db;
 mod diff;
+mod fetch;
 mod followed;
 mod hooks;
 mod patch;

@@ -8,7 +8,9 @@ use hub_platform::dir_key;
 use tokio::sync::Semaphore;
 
 use crate::changes::{self, Changes};
+use crate::compared;
 use crate::diff::{self, Asked, Diff};
+use crate::fetch::{self, Fetched, LastFetches};
 use crate::followed::Place;
 use crate::hooks::Limits;
 use crate::probe::GIT_NOT_FOUND;
@@ -25,6 +27,8 @@ pub struct FoldersState {
     log: Log,
     reads: Arc<Semaphore>,
     changes: Arc<Turns<Result<Changes, Unreadable>>>,
+    fetches: Arc<Turns<Result<Fetched, Unreadable>>>,
+    last_fetches: LastFetches,
 }
 
 impl FoldersState {
@@ -35,11 +39,14 @@ impl FoldersState {
             log: env.log.clone(),
             reads: Arc::new(Semaphore::new(READS_AT_ONCE)),
             changes: Turns::new(),
+            fetches: Turns::new(),
+            last_fetches: LastFetches::new(env.clock.clone()),
         }
     }
 
     pub(crate) async fn stop(&self) {
         self.changes.stop().await;
+        self.fetches.stop().await;
     }
 
     pub(crate) async fn changes(&self, cwd: &Path) -> Result<Changes, ApiError> {
@@ -64,8 +71,34 @@ impl FoldersState {
     async fn read_changes(&self, cwd: PathBuf) -> Result<Changes, Unreadable> {
         let _turn = self.reads.acquire().await;
         let deadline = Deadline::after(self.limits.time);
-        let Place { root } = deadline.hold(self.folders.place_of(&cwd)).await??;
-        changes::read(&self.reader(root, deadline)?).await
+        let Place { root, repo } = deadline.hold(self.folders.place_of(&cwd)).await??;
+        let last_fetch = self.last_fetches.of(&repo);
+        let problem = last_fetch.and_then(|fetched| fetched.problem());
+        changes::read(&self.reader(root, deadline)?, problem).await
+    }
+
+    pub(crate) async fn fetch(&self, cwd: &Path) -> Result<Option<String>, ApiError> {
+        let deadline = Deadline::after(self.limits.time);
+        let Place { root, repo } = deadline.hold(self.folders.place_of(cwd)).await??;
+        let (state, of_repo) = (self.clone(), repo.clone());
+        let work = async move { state.fetch_unless_recent(root, &of_repo).await };
+        let fetched = self.fetches.join_or_start(&repo, work).await;
+        let fetched =
+            fetched.ok_or_else(|| internal(&self.log, "fetch from a remote", "it ended early"))?;
+        Ok(fetched?.problem())
+    }
+
+    async fn fetch_unless_recent(&self, root: PathBuf, repo: &str) -> Result<Fetched, Unreadable> {
+        if let Some(fetched) = self.last_fetches.recent(repo) {
+            return Ok(fetched);
+        }
+        let git = self.reader(root, Deadline::after(self.limits.time))?;
+        let Some(remote) = compared::remote(&git).await? else {
+            return Ok(Fetched::Updated);
+        };
+        let fetched = fetch::fetch(&git, &remote, self.limits.fetch).await;
+        self.last_fetches.keep(repo, fetched.clone());
+        Ok(fetched)
     }
 
     fn reader(&self, root: PathBuf, deadline: Deadline) -> Result<Reader, Unreadable> {

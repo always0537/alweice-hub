@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -343,13 +343,6 @@ fn the_settings_of_the_repo_change_nothing() {
     run(&repo, &["diff"]);
     assert!(ran.exists());
 }
-fn state_of(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let kept = files_under(repo).into_iter();
-    let kept = kept.filter(|path| !path.starts_with(repo.join(".git/objects")));
-    kept.map(|path| (path.clone(), fs::read(&path).unwrap()))
-        .collect()
-}
-
 #[test]
 fn reading_changes_nothing() {
     let w = world();

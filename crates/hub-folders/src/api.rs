@@ -1,13 +1,16 @@
 use std::path::Path;
 
-use axum::extract::rejection::QueryRejection;
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hub_base::auth::{Auth, allow_browser};
+use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::FoldersState;
 use crate::changes::Changes;
@@ -17,6 +20,7 @@ pub(crate) fn routes() -> Router<FoldersState> {
     Router::new()
         .route("/api/git/changes", get(changes))
         .route("/api/git/diff", get(diff))
+        .route("/api/git/fetch", post(fetch))
 }
 
 fn bad_query(_: QueryRejection) -> ApiError {
@@ -97,4 +101,18 @@ async fn diff(
     let root = state.followed_root(&root).await?.ok_or_else(not_followed)?;
     must_exist(&root).await?;
     Ok(Json(state.diff(root, &asked).await?))
+}
+
+async fn fetch(
+    State(state): State<FoldersState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, ApiError> {
+    allow_browser(auth.as_deref(), &headers)?;
+    let body = object(body)?;
+    let folder = string_field(&body, "folder")?;
+    let cwd = state.folders.followed(folder).ok_or_else(not_followed)?;
+    must_exist(&cwd).await?;
+    Ok(Json(json!({ "problem": state.fetch(&cwd).await? })))
 }
