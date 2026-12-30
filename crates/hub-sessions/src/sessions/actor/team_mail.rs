@@ -10,25 +10,39 @@ pub struct OfTeam {
     pub(super) again: bool,
 }
 
-pub(super) struct Unread {
+pub(super) struct Letter {
     of_team: OfTeam,
     mail: Mail,
 }
 
-impl Unread {
-    pub(super) fn of(queued: &Queued) -> Option<Unread> {
-        Some(Unread {
-            of_team: queued.of_team.clone()?,
-            mail: queued.mail.clone()?,
-        })
+pub(super) struct Carried {
+    own: Option<Letter>,
+    notes: Vec<String>,
+}
+
+impl Carried {
+    pub(super) fn by(queued: &Queued) -> Carried {
+        let own = queued.of_team.clone().zip(queued.mail.clone());
+        Carried {
+            own: own.map(|(of_team, mail)| Letter { of_team, mail }),
+            notes: queued.note_ids.clone(),
+        }
     }
 }
 
+fn ids_in(queued: &Queued) -> impl Iterator<Item = &String> {
+    let own = queued.of_team.iter().map(|of_team| &of_team.id);
+    queued.note_ids.iter().chain(own)
+}
+
 impl Actor {
+    fn follow(&self, id: &str, state: MailState, with_agent: bool) {
+        self.sessions.follow_mail(&self.id, id, state, with_agent);
+    }
+
     pub(super) fn mail_waits(&self, queued: &Queued) {
-        if let Some(of_team) = &queued.of_team {
-            self.sessions
-                .follow_mail(&self.id, &of_team.id, MailState::Waiting, true);
+        for id in ids_in(queued) {
+            self.follow(id, MailState::Waiting, true);
         }
     }
 
@@ -37,13 +51,12 @@ impl Actor {
             return;
         }
         let mut read = std::mem::take(&mut self.left_with_agent);
-        read.extend(queued.of_team.iter().map(|of_team| of_team.id.clone()));
+        read.extend(ids_in(queued).cloned());
         if read.is_empty() {
             return;
         }
         for id in &read {
-            self.sessions
-                .follow_mail(&self.id, id, MailState::Read, false);
+            self.follow(id, MailState::Read, false);
         }
         self.reading.extend(read.iter().cloned());
         self.sessions.delete_mail(&self.id, read).await;
@@ -51,57 +64,73 @@ impl Actor {
 
     pub(super) fn mail_turn_over(&mut self, end: MailEnd) {
         for id in std::mem::take(&mut self.reading) {
-            self.sessions
-                .follow_mail(&self.id, &id, MailState::Over { end }, false);
+            self.follow(&id, MailState::Over { end }, false);
         }
     }
 
-    pub(super) async fn mail_deferred(&mut self, unread: Option<Unread>) {
-        let Some(Unread { of_team, mail }) = unread else {
-            return;
-        };
+    pub(super) async fn mail_deferred(&mut self, carried: Carried) {
         let why = if self.stopping {
             KeptWhy::Stopped
         } else {
             self.sessions.why_ended(&self.agent_id)
         };
         let state = MailState::Kept { why };
-        self.sessions
-            .follow_mail(&self.id, &of_team.id, state, true);
-        if is_request(&mail) {
-            self.sessions.delete_mail(&self.id, vec![of_team.id]).await;
+        self.keep_notes(&carried.notes, why, true);
+        if let Some(Letter { of_team, mail }) = carried.own {
+            self.follow(&of_team.id, state, true);
+            self.forget_request(&of_team.id, &mail).await;
         }
     }
 
-    pub(super) async fn mail_dropped(&mut self, unread: Option<Unread>, by_agent: bool) {
-        let Some(unread) = unread else {
+    pub(super) async fn mail_dropped(&mut self, carried: Carried, by_agent: bool) {
+        if !by_agent {
+            self.keep_carried(carried, KeptWhy::Stopped).await;
+            return;
+        }
+        self.keep_notes(&carried.notes, KeptWhy::Later, false);
+        let Some(letter) = carried.own else {
             return;
         };
-        if !by_agent {
-            self.keep_unread(unread, KeptWhy::Stopped).await;
-        } else if unread.of_team.again {
-            self.give_up(unread).await;
+        if letter.of_team.again {
+            self.give_up(letter).await;
         } else {
-            self.to_give_again.push(unread);
+            self.to_give_again.push(letter);
             if !self.turn_running {
                 self.give_again().await;
             }
         }
     }
 
-    pub(super) async fn keep_unread(&mut self, unread: Unread, why: KeptWhy) {
-        let Unread { of_team, mail } = unread;
+    pub(super) async fn keep_carried(&mut self, carried: Carried, why: KeptWhy) {
+        self.keep_notes(&carried.notes, why, false);
+        if let Some(letter) = carried.own {
+            self.keep_letter(letter, why).await;
+        }
+    }
+
+    pub(super) fn keep_notes(&self, notes: &[String], why: KeptWhy, with_agent: bool) {
+        for id in notes {
+            self.follow(id, MailState::Kept { why }, with_agent);
+        }
+    }
+
+    async fn keep_letter(&mut self, letter: Letter, why: KeptWhy) {
+        let Letter { of_team, mail } = letter;
         self.sessions
             .keep_mail(&self.id, &of_team.id, is_request(&mail), why)
             .await;
     }
 
-    async fn give_up(&mut self, unread: Unread) {
-        let Unread { of_team, mail } = unread;
-        self.sessions
-            .follow_mail(&self.id, &of_team.id, MailState::Dropped, false);
-        if is_request(&mail) {
-            self.sessions.delete_mail(&self.id, vec![of_team.id]).await;
+    async fn give_up(&mut self, letter: Letter) {
+        let Letter { of_team, mail } = letter;
+        self.follow(&of_team.id, MailState::Dropped, false);
+        self.forget_request(&of_team.id, &mail).await;
+    }
+
+    async fn forget_request(&mut self, id: &str, mail: &Mail) {
+        if is_request(mail) {
+            let ids = vec![id.to_string()];
+            self.sessions.delete_mail(&self.id, ids).await;
         }
     }
 
@@ -114,13 +143,13 @@ impl Actor {
     }
 
     pub(super) async fn keep_all_to_give_again(&mut self, why: KeptWhy) {
-        for unread in std::mem::take(&mut self.to_give_again) {
-            self.keep_unread(unread, why).await;
+        for letter in std::mem::take(&mut self.to_give_again) {
+            self.keep_letter(letter, why).await;
         }
     }
 
     async fn give_again(&mut self) {
-        for Unread { mut of_team, mail } in std::mem::take(&mut self.to_give_again) {
+        for Letter { mut of_team, mail } in std::mem::take(&mut self.to_give_again) {
             of_team.again = true;
             let message = Message {
                 of_team: Some(of_team.clone()),
@@ -130,9 +159,9 @@ impl Actor {
                 Ok(_) => {}
                 Err(SessionError::SessionEnded) => {
                     let why = self.sessions.why_ended(&self.agent_id);
-                    self.keep_unread(Unread { of_team, mail }, why).await;
+                    self.keep_letter(Letter { of_team, mail }, why).await;
                 }
-                Err(_) => self.give_up(Unread { of_team, mail }).await,
+                Err(_) => self.give_up(Letter { of_team, mail }).await,
             }
         }
     }

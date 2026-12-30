@@ -194,6 +194,10 @@ pub struct Queued {
     /// key when `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Mail>,
+    #[serde(skip)]
+    pub note_ids: Vec<String>,
     #[serde(skip)]
     pub of_team: Option<actor::team_mail::OfTeam>,
 }

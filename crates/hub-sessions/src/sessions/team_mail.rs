@@ -54,8 +54,19 @@ pub type TeamDelivered = (Result<MailStatus, SessionError>, Option<Launch>);
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Followed {
-    state: MailState,
+    state: Option<MailState>,
     with_agent: bool,
+}
+
+impl Followed {
+    const HANDED_OVER: Followed = Followed {
+        state: None,
+        with_agent: true,
+    };
+
+    fn state(self) -> MailState {
+        self.state.unwrap_or(MailState::Waiting)
+    }
 }
 
 pub(super) fn is_request(mail: &Mail) -> bool {
@@ -194,12 +205,21 @@ impl Sessions {
         {
             return Ok(status(MailState::Kept { why }));
         }
-        let given_before = self.take_dropped(session, &id);
-        let is_new = self.store_mail(session, &id, &mail).await?;
-        if !is_new && !given_before {
+        let was_dropped = match self.claim_mail(session, &id) {
+            Ok(was_dropped) => was_dropped,
+            Err(state) => return Ok(status(state)),
+        };
+        let is_new = match self.store_mail(session, &id, &mail).await {
+            Ok(is_new) => is_new,
+            Err(e) => {
+                self.unfollow_mail(session, &id);
+                return Err(e);
+            }
+        };
+        if !is_new && !was_dropped {
             let why = kept_for.unwrap_or(KeptWhy::Later);
-            let known = self.mail_state(session, &id);
-            return Ok(status(known.unwrap_or(MailState::Kept { why })));
+            self.keep_mail(session, &id, false, why).await;
+            return Ok(status(MailState::Kept { why }));
         }
         if let Some(why) = kept_for {
             self.keep_mail(session, &id, false, why).await;
@@ -245,8 +265,12 @@ impl Sessions {
     pub(super) fn follow_mail(&self, session: &str, id: &str, state: MailState, with_agent: bool) {
         let mut live = self.live();
         let mails = live.mails.entry(session.to_string()).or_default();
-        let before = mails.insert(id.to_string(), Followed { state, with_agent });
-        if before.is_none_or(|before| before.state != state) {
+        let followed = Followed {
+            state: Some(state),
+            with_agent,
+        };
+        let before = mails.insert(id.to_string(), followed);
+        if before.and_then(|before| before.state) != Some(state) {
             let status = MailStatus {
                 id: id.to_string(),
                 state,
@@ -264,21 +288,47 @@ impl Sessions {
     fn mail_state(&self, session: &str, id: &str) -> Option<MailState> {
         let live = self.live();
         let followed = live.mails.get(session)?.get(id)?;
-        Some(followed.state)
+        Some(followed.state())
     }
 
-    fn take_dropped(&self, session: &str, id: &str) -> bool {
+    fn claim_mail(&self, session: &str, id: &str) -> Result<bool, MailState> {
         let mut live = self.live();
-        let Some(mails) = live.mails.get_mut(session) else {
-            return false;
-        };
-        let is_dropped = mails
-            .get(id)
-            .is_some_and(|followed| followed.state == MailState::Dropped);
-        if is_dropped {
-            mails.remove(id);
+        let mails = live.mails.entry(session.to_string()).or_default();
+        let before = mails.get(id).map(|followed| followed.state());
+        match before {
+            None | Some(MailState::Dropped) => {
+                mails.insert(id.to_string(), Followed::HANDED_OVER);
+                Ok(before.is_some())
+            }
+            Some(state) => Err(state),
         }
-        is_dropped
+    }
+
+    pub(super) async fn take_kept_mail(&self, session: &str) -> Vec<(String, Mail)> {
+        let key = session.to_string();
+        let kept = match self.with_db(move |conn| stored(conn, &key)).await {
+            Ok(stored) => stored,
+            Err(e) => {
+                self.log.error(&format!(
+                    "Couldn't read the mail kept for session {session}: {e}"
+                ));
+                return Vec::new();
+            }
+        };
+        if kept.is_empty() {
+            return kept;
+        }
+        let mut live = self.live();
+        let mails = live.mails.entry(session.to_string()).or_default();
+        let with_agent = |id: &String| mails.get(id).is_some_and(|followed| followed.with_agent);
+        let kept: Vec<_> = kept.into_iter().filter(|(id, _)| !with_agent(id)).collect();
+        for (id, _) in &kept {
+            mails
+                .entry(id.clone())
+                .and_modify(|followed| followed.with_agent = true)
+                .or_insert(Followed::HANDED_OVER);
+        }
+        kept
     }
 
     pub(super) fn mail_with_agent(&self, session: &str) -> Vec<String> {

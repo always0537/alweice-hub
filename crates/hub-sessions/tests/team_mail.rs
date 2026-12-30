@@ -177,6 +177,16 @@ fn a_stop_keeps_it_for_later() {
             last
         );
         assert_eq!(given(&c, "again"), 0);
+
+        let turns = calls_named(&c, "prompt").len();
+        tell(&c, &id, &format!("next after {unread}"));
+        let end = over(unread, "done");
+        let told = told_until(&mut socket, &end);
+        assert_eq!(told, [status(unread, "read"), end]);
+        assert_eq!(calls_named(&c, "prompt").len(), turns + 1);
+        let times = if unread == "drop" { 2 } else { 1 };
+        assert_eq!(given(&c, &format!("to {unread}")), times);
+        assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
     }
 }
 
@@ -310,4 +320,158 @@ fn what_is_unread() {
         e["type"] == "session.patch" && e["data"]["unread"] == json!({})
     });
     assert_eq!(unread(), json!({}));
+}
+
+fn keep(c: &TestCore, to: &str, id: &str, mail: &Value) {
+    let status = ok(&post_mail(c, to, id, mail, false, false));
+    assert_eq!(status["state"], "kept");
+}
+
+fn add_picture(c: &TestCore) -> Value {
+    let bearer = c.bearer();
+    let headers = [
+        ("Authorization", bearer.as_str()),
+        ("X-Alweice-Upload", "1"),
+    ];
+    let r = c.req("PUT", "/api/attachments", &headers, Some("GIF89a"));
+    ok(&r)["id"].clone()
+}
+
+fn users_items(c: &TestCore, id: &str) -> Vec<Value> {
+    let items = items(c, id)["items"].as_array().unwrap().clone();
+    items.into_iter().filter(|i| i["type"] == "user").collect()
+}
+
+#[test]
+fn kept_over_a_restart() {
+    let (mut c, agent) = team_core();
+    let id = quiet(&c, &agent);
+    write_resumable(&c, &id, script());
+    let answered = json!({"state": "answered", "requestId": "g1-q1", "label": "Allow once",
+                          "by": "user"});
+    let left = json!({"state": "left", "how": "moved"});
+    let joined = json!({"state": "joined"});
+    let mails = [
+        ("m1", report_mail("done", "First result")),
+        ("m2", report_mail_from("01WORKER", joined, "")),
+        ("m3", report_mail_from("01WORKER", answered, "")),
+        (
+            "other",
+            report_mail_from("01W2", json!({"state": "done"}), "Of another"),
+        ),
+        ("m4", report_mail("failed", "Second result")),
+        ("m5", plain_mail("01WORKER", "A question")),
+        ("m6", report_mail_from("01WORKER", left, "")),
+    ];
+    for (mail_id, mail) in &mails {
+        keep(&c, &id, mail_id, mail);
+    }
+    let left_over = ["m2", "m3", "other", "m4", "m5", "m6"];
+    assert_eq!(stored_mail(&c, &id), left_over);
+
+    c.restart();
+    assert_eq!(stored_mail(&c, &id), left_over);
+    let again = send_mail(&c, &id, "m5", &mails[5].1);
+    assert_eq!(again, kept("m5", "ended"));
+    resume(&c, &id);
+    tell(&c, &id, "Go on");
+    wait_until("the message", || !users_items(&c, &id).is_empty());
+    let expected: Vec<&Value> = mails[1..].iter().map(|(_, mail)| mail).collect();
+    assert_eq!(json!(users_items(&c, &id)[0]["notes"]), json!(expected));
+    assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
+}
+
+#[test]
+fn kept_ones_go_with_the_next() {
+    let (c, agent) = team_core();
+    let id = quiet(&c, &agent);
+    let mut socket = connect(&c);
+    let (result, letter) = (
+        report_mail("done", "All good"),
+        plain_mail("01W2", "A question"),
+    );
+    let notes = json!([result, letter]);
+    let picture = add_picture(&c);
+    let nexts = [
+        ("prompts", json!({"text": "Just text"}), "Just text"),
+        (
+            "prompts",
+            json!({"text": "With a picture", "pictures": [picture]}),
+            "With a picture",
+        ),
+        (
+            "team/mail",
+            json!({"id": "next", "mail": plain_mail("01W3", "By letter"), "wake": true,
+                   "start": false}),
+            "By letter",
+        ),
+    ];
+    for (n, (path, body, text)) in nexts.iter().enumerate() {
+        keep(&c, &id, &format!("one {n}"), &result);
+        keep(&c, &id, &format!("two {n}"), &letter);
+        let before = calls_named(&c, "prompt").len();
+        let r = post(&c, &id, path, body);
+        assert!(r.status < 300, "{}", r.body);
+        let events = until(&mut socket, |e| e["type"] == "session.user_message");
+        let queued = events.iter().find(|e| e["type"] == "session.prompt_queued");
+        for shown in [&queued.unwrap()["data"], &events.last().unwrap()["data"]] {
+            assert_eq!((&shown["text"], &shown["notes"]), (&json!(text), &notes));
+        }
+        wait_until("the end of the turn", || {
+            listed(&c, &id)["turnRunning"] == false
+        });
+        let item = users_items(&c, &id).pop().unwrap();
+        assert_eq!((&item["text"], &item["notes"]), (&json!(text), &notes));
+        let given = calls_named(&c, "prompt").split_off(before);
+        assert_eq!(given.len(), 1);
+        let given = given[0]["text"].as_str().unwrap();
+        assert!(
+            given.contains("All good") && given.contains("A question"),
+            "{given}"
+        );
+        assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
+    }
+    tell(&c, &id, "Nothing kept");
+    let events = until(&mut socket, |e| e["data"]["text"] == "Nothing kept");
+    assert_eq!(events.last().unwrap()["data"].get("notes"), None);
+}
+
+#[test]
+fn a_dropped_message_leaves_what_it_carried() {
+    let (c, agent) = team_core();
+    let never = json!({"addPrompts": [{"read": "never"}]});
+    write_script(&c, asking_script(json!([]), never));
+    let id = waiting_for_an_answer(&c, &agent);
+    keep(&c, &id, "m1", &plain_mail("01W1", "Do not lose me"));
+    let mut socket = connect(&c);
+    tell(&c, &id, "Dropped by the Stop");
+    stop(&c, &id);
+    let last = kept("m1", "stopped");
+    let told = told_until(&mut socket, &last);
+    assert_eq!(told[told.len() - 2..], [status("m1", "waiting"), last]);
+    assert_eq!(stored_mail(&c, &id), ["m1"]);
+
+    wait_until("the end of the turn", || {
+        listed(&c, &id)["turnRunning"] == false
+    });
+    let compact = json!({"name": "compact"});
+    assert_eq!(post(&c, &id, "commands", &compact).status, 202);
+    until(&mut socket, |e| e["type"] == "session.compact_ended");
+    assert_eq!(stored_mail(&c, &id), ["m1"]);
+    assert_eq!(given(&c, "Do not lose me"), 1);
+
+    wait_until("the end of the command", || {
+        listed(&c, &id)["turnRunning"] == false
+    });
+    let refuses = json!({"prompts": [{"error": {"kind": "rejected", "message": "busy"}}]});
+    write_script(&c, new_script(refuses));
+    let refused = post(&c, &id, "prompts", &json!({"text": "Refused"}));
+    assert_eq!(refused.status, 424, "{}", refused.body);
+    assert_eq!(stored_mail(&c, &id), ["m1"]);
+
+    write_script(&c, script());
+    tell(&c, &id, "At last");
+    told_until(&mut socket, &over("m1", "done"));
+    assert_eq!(given(&c, "Do not lose me"), 3);
+    assert_eq!(stored_mail(&c, &id), Vec::<String>::new());
 }
