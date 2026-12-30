@@ -6,11 +6,30 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-/// One model or mode the agent offers. JSON: `{"id":"default","name":"Default (recommended)"}`.
+/// One model, mode or effort the agent offers. JSON: `{"id":"default","name":"Default (recommended)"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub id: String,
     pub name: String,
+}
+
+impl Choice {
+    /// The effort `id` of an agent that gives efforts no names of their own.
+    pub fn effort(id: &str) -> Choice {
+        let name = match id {
+            "xhigh" => "Extra high".to_string(),
+            _ => {
+                let mut rest = id.chars();
+                rest.next()
+                    .map(|first| first.to_uppercase().chain(rest).collect())
+                    .unwrap_or_default()
+            }
+        };
+        Choice {
+            id: id.to_string(),
+            name,
+        }
+    }
 }
 
 /// How a request ended.

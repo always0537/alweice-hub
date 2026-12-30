@@ -909,7 +909,7 @@ export interface ContextUsage {
 /**
  * An opened session: its conversation (empty and `unavailable` when it cannot be read), and for
  * a live one what waits and what can be switched. `seq` is the last event the view includes.
- * An ended session has no `pending` or `queued`, and `null` models and modes.
+ * An ended session has no `pending` or `queued`, and `null` models, modes and efforts.
  * `canSendNow`: the agent can be made to read the queued prompts at once (PRD-49); `sendingNow`:
  * it is being asked to. Missing is the same as `false`.
  */
@@ -925,6 +925,12 @@ export interface ItemsView {
   mode: string | null
   models: Choice[] | null
   modes: Choice[] | null
+  /**
+   * The efforts of the model in use, and the one it works with; an older core has neither. No
+   * efforts: the model has none. No `effort`: not known.
+   */
+  efforts?: Choice[] | null
+  effort?: string | null
   /**
    * The context usage the agent of a live session reported last; `null` (or missing, from an
    * older core) when it has not reported any yet and for an ended session.
@@ -1201,6 +1207,12 @@ export async function setModel(id: string, model: string, m: MachineId = 'local'
 export async function setMode(id: string, mode: string, m: MachineId = 'local'): Promise<string> {
   const res = await request('PUT', sessionPath(id, 'mode'), { mode }, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { mode: string }).mode
+}
+
+/** Switches the effort; answered with the effort once the agent switched. */
+export async function setEffort(id: string, effort: string, m: MachineId = 'local'): Promise<string> {
+  const res = await request('PUT', sessionPath(id, 'effort'), { effort }, TIMEOUT_MS, { machine: m })
+  return ((await res.json()) as { effort: string }).effort
 }
 
 /** Asks the agent's CLI to end; answered without waiting for it. */

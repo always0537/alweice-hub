@@ -3,8 +3,8 @@
 // (the agents keep no record of it), so a new one of the same agent and folder takes its place, and
 // only then does it go.
 //
-// An agent always starts in its own first mode and model, so those the conversation had are set
-// again after: whoever chose to only plan must not find files changed.
+// An agent always starts in its own first mode, model and effort, so those the conversation had are
+// set again after: whoever chose to only plan must not find files changed.
 //
 // Kept by machine and conversation, not by the dialog it is started from: one closed meanwhile must
 // not leave the conversation ended. In memory only, and forgotten on signing out. Locking does not
@@ -22,6 +22,7 @@ import {
   type ItemsView,
   type MachineId,
   type Session,
+  setEffort,
   setMode,
   setModel,
 } from './api'
@@ -50,10 +51,11 @@ export interface RestartState {
   noteBelow: string
 }
 
-/** The mode and model a conversation had, with the names they were shown by. */
+/** The mode, model and effort a conversation had, with the names they were shown by. */
 interface Settings {
   mode: Choice | null
   model: Choice | null
+  effort: Choice | null
 }
 
 /** Why a conversation cannot be restarted now, the first reason that holds. */
@@ -228,21 +230,32 @@ async function resume(m: MachineId, id: string): Step {
 function settingsOf(view: ItemsView | null): Settings {
   const named = (id: string | null | undefined, list: Choice[] | null | undefined) =>
     id ? (list?.find((c) => c.id === id) ?? { id, name: id }) : null
-  return { mode: named(view?.mode, view?.modes), model: named(view?.model, view?.models) }
+  return {
+    mode: named(view?.mode, view?.modes),
+    model: named(view?.model, view?.models),
+    effort: named(view?.effort, view?.efforts),
+  }
 }
 
 /**
- * Gives conversation `id`, just started, the `settings` it does not have, the mode first. What
- * cannot be set is said, and is no failure of the restart: it runs.
+ * Gives conversation `id`, just started, the `settings` it does not have, the mode first and the
+ * effort, which goes by the model, last. What cannot be set is said, and is no failure of the
+ * restart: it runs.
  */
 async function setAgain(m: MachineId, id: string, settings: Settings | null): Promise<void> {
-  if (!settings?.mode && !settings?.model) return
+  if (!settings?.mode && !settings?.model && !settings?.effort) return
   const mine = generation
   await until(() => isReady(m))
   if (mine !== generation) return
-  // Not the cache's: that may still be from before. Without it both are set, needed or not.
+  // Not the cache's: that may still be from before. Without it the mode and the model are set, needed or not.
   const read = () => getItems(id, { quiet: true }, m)
-  const now = await askUnlocked(m, read).catch(() => null)
+  let unread = ''
+  const readNow = () =>
+    askUnlocked(m, read).catch((e: unknown) => {
+      unread = reasonOf(e)
+      return null
+    })
+  let now = await readNow()
   const notes: string[] = []
   const again = async (
     wanted: Choice | null,
@@ -264,6 +277,17 @@ async function setAgain(m: MachineId, id: string, settings: Settings | null): Pr
   }
   await again(settings.mode, now?.mode, now?.modes, setMode, texts.couldntKeepMode)
   await again(settings.model, now?.model, now?.models, setModel, texts.couldntKeepModel)
+  if (mine !== generation) return
+  // Another model has other efforts, and may have changed the one in use.
+  if (settings.effort && settings.model && settings.model.id !== now?.model) {
+    now = await readNow()
+  }
+  if (now) {
+    await again(settings.effort, now.effort, now.efforts, setEffort, texts.couldntKeepEffort)
+  } else if (settings.effort) {
+    // The user may never have picked it, so it is not sent without knowing that it changed.
+    notes.push(texts.couldntKeepEffort(settings.effort.name, unread))
+  }
   if (mine !== generation) return
   keptOf(m, id).state[isDialogOf(m, id) ? 'note' : 'noteBelow'] = notes.join('\n')
 }

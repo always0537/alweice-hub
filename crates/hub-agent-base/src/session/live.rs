@@ -107,8 +107,8 @@ impl fmt::Debug for AgentMcpSpec {
 }
 
 /// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::send_now`],
-/// [`LiveSession::stop_task`], [`LiveSession::set_model`], [`LiveSession::set_mode`] or
-/// [`LiveSession::rename`]: `Ok(())` once it took effect (for `send_now`, once accepted), `Err(DriverError::Rejected(..))` when the agent refused. The sender is
+/// [`LiveSession::stop_task`], [`LiveSession::set_model`], [`LiveSession::set_mode`],
+/// [`LiveSession::set_effort`] or [`LiveSession::rename`]: `Ok(())` once it took effect (for `send_now`, once accepted), `Err(DriverError::Rejected(..))` when the agent refused. The sender is
 /// dropped when the CLI ends first (the caller takes that as exited).
 pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
@@ -243,6 +243,16 @@ pub trait LiveSession: Send {
 
     /// As [`set_model`](Self::set_model), for the mode; the event is `mode_changed`.
     async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError>;
+
+    /// As [`set_model`](Self::set_model), for the effort of the model in use; the event is
+    /// `effort_changed`. The default:
+    /// `Err(DriverError::Rejected("this agent cannot switch the effort"))`.
+    async fn set_effort(&mut self, effort: &str) -> Result<Reply, DriverError> {
+        let _ = effort;
+        Err(DriverError::Rejected(
+            "this agent cannot switch the effort".into(),
+        ))
+    }
 
     /// Asks the agent to take `title` as the user's own name of the session. Like `set_model`:
     /// only sends and returns a `Reply` at once; the answer comes back through `next_event`.

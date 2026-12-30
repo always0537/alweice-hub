@@ -44,6 +44,12 @@ fn live_errors_have_their_codes_and_messages() {
             "Unknown mode.",
         ),
         (
+            SessionError::UnknownEffort,
+            400,
+            "UNKNOWN_EFFORT",
+            "Unknown effort.",
+        ),
+        (
             SessionError::ShuttingDown,
             503,
             "SHUTTING_DOWN",

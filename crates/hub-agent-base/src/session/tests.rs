@@ -360,6 +360,19 @@ fn permission_json() -> serde_json::Value {
 }
 
 #[test]
+fn efforts_have_names() {
+    let names = ["low", "medium", "high", "xhigh", "max", "ultra", ""].map(|id| {
+        let choice = Choice::effort(id);
+        assert_eq!(choice.id, id);
+        choice.name
+    });
+    assert_eq!(
+        names,
+        ["Low", "Medium", "High", "Extra high", "Max", "Ultra", ""]
+    );
+}
+
+#[test]
 fn live_events_serialize_as_designed() {
     let cases = [
         (
@@ -369,13 +382,17 @@ fn live_events_serialize_as_designed() {
                 model: Some("default".into()),
                 modes: vec![choice("default", "Ask before edits")],
                 mode: Some("default".into()),
+                efforts: vec![choice("high", "High")],
+                effort: Some("high".into()),
             },
             json!({"type": "ready", "data": {
                 "agentSessionId": "8f1c",
                 "models": [{"id": "default", "name": "Default (recommended)"}],
                 "model": "default",
                 "modes": [{"id": "default", "name": "Ask before edits"}],
-                "mode": "default"
+                "mode": "default",
+                "efforts": [{"id": "high", "name": "High"}],
+                "effort": "high"
             }}),
         ),
         (
@@ -385,9 +402,12 @@ fn live_events_serialize_as_designed() {
                 model: None,
                 modes: vec![],
                 mode: None,
+                efforts: vec![],
+                effort: None,
             },
             json!({"type": "ready", "data": {
-                "agentSessionId": "8f1c", "models": [], "model": null, "modes": [], "mode": null
+                "agentSessionId": "8f1c", "models": [], "model": null, "modes": [], "mode": null,
+                "efforts": [], "effort": null
             }}),
         ),
         (
@@ -449,6 +469,15 @@ fn live_events_serialize_as_designed() {
                 mode: "plan".into(),
             },
             json!({"type": "mode_changed", "data": {"mode": "plan"}}),
+        ),
+        (
+            SessionEvent::EffortChanged {
+                efforts: vec![choice("high", "High")],
+                effort: Some("high".into()),
+            },
+            json!({"type": "effort_changed", "data": {
+                "efforts": [{"id": "high", "name": "High"}], "effort": "high"
+            }}),
         ),
         (
             SessionEvent::Title {
@@ -917,6 +946,8 @@ fn folder_push_user_keeps_sent() {
             model: Some("default".into()),
             modes: vec![],
             mode: None,
+            efforts: vec![],
+            effort: None,
         },
         SessionEvent::History {
             items: vec![user("old")],
@@ -925,6 +956,10 @@ fn folder_push_user_keeps_sent() {
         SessionEvent::ModelChanged { model: "m2".into() },
         SessionEvent::ModeChanged {
             mode: "plan".into(),
+        },
+        SessionEvent::EffortChanged {
+            efforts: vec![],
+            effort: None,
         },
         SessionEvent::Title {
             title: "T".into(),

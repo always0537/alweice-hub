@@ -15,8 +15,8 @@ use super::{
 };
 use crate::session::command::text_of;
 use crate::session::{
-    Answer, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt, REPLIED,
-    Reply, Request, RequestOutcome, SessionEvent, Trigger, TurnEnd,
+    Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt,
+    REPLIED, Reply, Request, RequestOutcome, SessionEvent, Trigger, TurnEnd,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
@@ -108,6 +108,8 @@ pub(super) struct ScriptLive {
     log: Option<PathBuf>,
     agent_session_id: String,
     can_send_now: bool,
+    /// The efforts last handed out.
+    efforts: Vec<Choice>,
     steps: VecDeque<Step>,
     /// The prompts not read yet, oldest first.
     unread: Vec<Unread>,
@@ -146,6 +148,7 @@ impl ScriptLive {
             log,
             agent_session_id,
             can_send_now,
+            efforts: Vec::new(),
             steps,
             unread: Vec::new(),
             deferred: Vec::new(),
@@ -493,6 +496,9 @@ impl ScriptLive {
     /// Notes what handing out `event` changes, and returns it.
     fn hand_out(&mut self, event: SessionEvent) -> SessionEvent {
         match &event {
+            SessionEvent::Ready { efforts, .. } | SessionEvent::EffortChanged { efforts, .. } => {
+                self.efforts = efforts.clone();
+            }
             SessionEvent::Request(request) => {
                 self.open_requests
                     .retain(|open| open.request_id != request.request_id);
@@ -978,6 +984,18 @@ impl LiveSession for ScriptLive {
             mode: mode.to_string(),
         };
         self.switch(call, |script| script.set_mode, event).await
+    }
+
+    async fn set_effort(&mut self, effort: &str) -> Result<Reply, DriverError> {
+        let call = ScriptCall::SetEffort {
+            agent_session_id: self.id(),
+            effort: effort.to_string(),
+        };
+        let event = SessionEvent::EffortChanged {
+            efforts: self.efforts.clone(),
+            effort: Some(effort.to_string()),
+        };
+        self.switch(call, |script| script.set_effort, event).await
     }
 
     async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {

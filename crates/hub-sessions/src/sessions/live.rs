@@ -834,6 +834,13 @@ impl Sessions {
         self.ask(id, |reply| Command::SetMode { mode, reply }).await
     }
 
+    /// Switches the effort; answers it once the agent did, within 8 seconds.
+    pub async fn set_effort(&self, id: &str, effort: &str) -> Result<String, SessionError> {
+        let effort = effort.to_string();
+        self.ask(id, |reply| Command::SetEffort { effort, reply })
+            .await
+    }
+
     /// Ends a running session (decision 15): its CLI is asked to end and killed after
     /// [`END_GRACE`]; answers at once, without waiting for that. A session that does not run
     /// is `Ok` too.

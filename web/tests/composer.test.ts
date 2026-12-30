@@ -22,6 +22,11 @@ const MODES = [
   { id: 'plan', name: 'Plan' },
 ]
 
+const EFFORTS = [
+  { id: 'low', name: 'Low' },
+  { id: 'high', name: 'High' },
+]
+
 function mountComposer(over: Record<string, unknown> = {}) {
   composer = mount(Composer, {
     props: {
@@ -46,7 +51,7 @@ function mountComposer(over: Record<string, unknown> = {}) {
   return composer
 }
 
-const shows = (menu: 'model-menu' | 'mode-menu') =>
+const shows = (menu: 'model-menu' | 'effort-menu' | 'mode-menu') =>
   composer!.find(`[data-test=${menu}]`).exists()
 
 /** The option texts of a menu, opened with the keyboard and closed again. */
@@ -98,6 +103,34 @@ describe('composer menus', () => {
     await composer!.setProps({ models: MODELS, modes: MODES })
     expect(shows('model-menu')).toBe(true)
     expect(shows('mode-menu')).toBe(true)
+  })
+
+  it('composer shows the effort between the model and the mode, and passes on a pick', async () => {
+    mountComposer({ efforts: EFFORTS, effort: 'low' })
+    const menus = composer!.findAll('[data-test$=-menu]').map((m) => m.attributes('data-test'))
+    expect(menus).toEqual(['model-menu', 'effort-menu', 'mode-menu'])
+    const menu = composer!.find('[id$=session-effort]')
+    expect(menu.text()).toBe('Low')
+    const label = composer!.find('[id$=session-effort-label]')
+    expect(label.text()).toBe('Effort')
+    expect(menu.attributes('aria-labelledby')).toContain(label.attributes('id'))
+    expect(await optionsOf('session-effort')).toEqual(['Low', 'High'])
+
+    await menu.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    await composer!.findAll('[id$=session-effort-list] [role=option]')[1]!.trigger('mousedown')
+    await flushPromises()
+    expect(composer!.emitted('pickEffort')).toEqual([['high']])
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    ['the model has none', { efforts: [], effort: null }],
+    ['the one in use is not known', { efforts: EFFORTS, effort: null }],
+    ['an older core does not tell', {}],
+  ])('composer has no effort menu when %s', (_, over) => {
+    mountComposer(over)
+    expect(shows('model-menu')).toBe(true)
+    expect(shows('effort-menu')).toBe(false)
   })
 
   it('composer adds a current value the list lacks, by its id', async () => {

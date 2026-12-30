@@ -443,6 +443,73 @@ test('model and mode menus', async ({ page }) => {
   await expect(page.getByTestId('mode-menu')).toHaveCount(0)
 })
 
+test('the effort, next to the model and the mode, at 320 px', async ({ page }) => {
+  const log = freshLog('effort')
+  writeScript({
+    log,
+    live: {
+      start: {
+        models: [
+          { id: 'small', name: 'Small' },
+          { id: 'default', name: 'Default (recommended)' },
+        ],
+        model: 'default',
+        modes: [
+          { id: 'ask', name: 'Ask before edits' },
+          { id: 'plan', name: 'Plan' },
+        ],
+        mode: 'ask',
+        efforts: [
+          { id: 'high', name: 'High' },
+          { id: 'xhigh', name: 'Extra high' },
+        ],
+        effort: 'xhigh',
+        events: [{ type: 'usage', data: { used: 46210, size: 200000 } }],
+      },
+    },
+  })
+  await signedInWithAgent(page)
+  await newSession(page, 'Hi')
+  await expect(page.getByTestId('context-meter')).toBeVisible()
+  const effort = page.locator('[id$=session-effort]')
+  await expect(effort).toHaveAccessibleName(/^Effort/)
+  await expect(effort).toContainText('Extra high')
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  const chat = page.getByTestId('chat')
+  // So that Send can be pressed.
+  await page.getByTestId('chat-input').fill('More')
+  const buttons = await chat.getByRole('button').all()
+  // The three menus, the details, compact and Send.
+  expect(buttons.length).toBeGreaterThanOrEqual(6)
+  for (const button of buttons) {
+    await expect(button).toBeInViewport({ ratio: 1 })
+    // Nothing lies over it.
+    await button.click({ trial: true })
+  }
+  for (const menu of ['model', 'effort', 'mode']) {
+    // Some of its name can be read.
+    const name = chat.locator(`[id$=session-${menu}] .truncate`)
+    expect((await name.boundingBox())!.width, menu).toBeGreaterThan(20)
+  }
+  const slides = await page.evaluate(() => {
+    const box = document.querySelector('[data-test=chat]')!
+    return [document.documentElement, box].some((el) => el.scrollWidth > el.clientWidth)
+  })
+  expect(slides).toBe(false)
+
+  await effort.click()
+  await expect(page.getByRole('option')).toHaveText(['High', 'Extra high'])
+  await page.getByRole('option', { name: 'High', exact: true }).click()
+  await expect(effort).toHaveText('High')
+  expect(callsIn(log).filter((c) => c.call === 'set_effort')).toEqual([
+    expect.objectContaining({ effort: 'high' }),
+  ])
+
+  await page.reload()
+  await expect(effort).toHaveText('High')
+})
+
 test('end and resume', async ({ page, context }) => {
   const log = freshLog('end-resume')
   const later = Math.floor(Date.now() / 1000) + 3600

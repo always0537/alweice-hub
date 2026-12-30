@@ -274,6 +274,89 @@ describe('keeps the mode and the model', () => {
     expect(st()).toEqual({ restarting: false, error: '', note: '', noteBelow: '' })
   })
 
+  describe('and the effort', () => {
+    const EFFORT = 'PUT /api/sessions/S1/effort'
+    const ITEMS = 'GET /api/sessions/S1/items'
+    const low = { id: 'low', name: 'Low' }
+    const high = { id: 'high', name: 'High' }
+    const max = { id: 'max', name: 'Max' }
+    const had = { ...chosen, mode: 'auto', efforts: [low, high], effort: 'high' }
+    /** As it starts: with the first model, and that one's efforts. */
+    const started = { ...fresh, efforts: [low, max], effort: 'max' }
+
+    /** Restarts S1, which had `had`; once the model is set again, it has `then`. */
+    async function restartsTo(then: Partial<ItemsView>) {
+      await shows(S1, had)
+      const set = later()
+      answer(MODEL, set.reply)
+      const done = restarts(started)
+      await settle()
+      expect(puts()).toEqual([{ model: 'm2' }])
+      answer(ITEMS, viewOf(S1, { ...fresh, model: 'm2', ...then }))
+      set.give(ok({ model: 'm2' }))
+      await done
+      await settle()
+    }
+
+    it('after the model, by the efforts of that model', async () => {
+      answer(EFFORT, ok({ effort: 'high' }))
+      // Not known yet which one is in use.
+      await restartsTo({ efforts: [low, high], effort: null })
+      expect(puts()).toEqual([{ model: 'm2' }, { effort: 'high' }])
+      expect(has('send-error')).toBe(false)
+    })
+
+    it('not when the model brought it back', async () => {
+      await restartsTo({ efforts: [low, high], effort: 'high' })
+      expect(puts()).toEqual([{ model: 'm2' }])
+      expect(has('send-error')).toBe(false)
+    })
+
+    it('not one that was only shown: the agent chose it by itself, and does again', async () => {
+      const own = { modes, models, mode: 'auto', model: 'm1', efforts: [low, high], effort: 'low' }
+      await shows(S1, own)
+      await restarts(own)
+      await settle()
+      expect(puts()).toEqual([])
+      expect(has('send-error')).toBe(false)
+    })
+
+    it('says so when what it has now cannot be read, and sends none', async () => {
+      await shows(S1, { ...had, model: null })
+      answer(END, ended)
+      answer(RESUME, ok(S1))
+      answer(LIST, listed())
+      const done = restartSession('local', 'S1')
+      await settle()
+      answer(ITEMS, error(409, 'REJECTED', 'boom'))
+      answer(MODE, ok({ mode: 'auto' }))
+      await now({ state: 'ended' })
+      await done
+      await settle()
+      expect(puts()).toEqual([{ mode: 'auto' }])
+      expect(textOf('send-error')).toBe("Restarted, but couldn't set the effort back to High: boom")
+    })
+
+    it('says so when it is not offered any more', async () => {
+      await restartsTo({ efforts: [low], effort: 'low' })
+      expect(puts()).toEqual([{ model: 'm2' }])
+      expect(textOf('send-error')).toBe(
+        "Restarted, but couldn't set the effort back to High: The agent doesn't offer it any more.",
+      )
+    })
+
+    it('says so when the agent refuses it, with the model unchanged', async () => {
+      await shows(S1, { ...had, model: 'm1' })
+      answer(EFFORT, error(424, 'AGENT_REJECTED', 'no effort'))
+      await restarts({ ...fresh, efforts: [low, high], effort: 'low' })
+      await settle()
+      expect(puts()).toEqual([{ effort: 'high' }])
+      expect(textOf('send-error')).toBe(
+        "Restarted, but couldn't set the effort back to High: no effort",
+      )
+    })
+  })
+
   it.each<[string, Partial<ItemsView>, Partial<ItemsView>]>([
     ['the same ones', chosen, chosen],
     ['ones not known', { ...chosen, mode: null, model: null }, fresh],

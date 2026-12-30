@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::control::py_truthy;
 use super::unread::{STOPPED_TO_READ, StepStop};
-use super::{ClaudeLive, background};
+use super::{Asker, ClaudeLive, background};
 use crate::tool_details::{tool_call_event, tool_result_event};
 use crate::transcript::py_strip;
 
@@ -487,8 +487,7 @@ impl ClaudeLive {
             .map_or(resolved, |m| m.value.as_str())
             .to_string();
         if current != Some(model.as_str()) {
-            self.model = Some(model.clone());
-            self.queue.push_back(SessionEvent::ModelChanged { model });
+            self.model_changed(model, Asker::Nobody);
         }
     }
 

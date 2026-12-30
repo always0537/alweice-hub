@@ -30,8 +30,8 @@ use super::{
 ///   adapter missed its `compact_ended`), then adds a notice when the turn was interrupted
 ///   (`Interrupted.`) or failed (`This turn failed: <message>`), nothing when it was done;
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
-///   `usage`, `quota`, `background`, `reply_arrived`, `title`, `prompt_taken`, `prompt_dropped`,
-///   `prompt_deferred`, `exited`) add nothing;
+///   `effort_changed`, `usage`, `quota`, `background`, `reply_arrived`, `title`, `prompt_taken`,
+///   `prompt_dropped`, `prompt_deferred`, `exited`) add nothing;
 /// - [`Folder::push_user`], [`Folder::push_mid_turn_user`] and [`Folder::push_prompt`] add a user
 ///   item.
 #[derive(Debug, Clone, Default)]
@@ -217,6 +217,7 @@ impl Folder {
             | SessionEvent::TurnStarted {}
             | SessionEvent::ModelChanged { .. }
             | SessionEvent::ModeChanged { .. }
+            | SessionEvent::EffortChanged { .. }
             | SessionEvent::Usage { .. }
             | SessionEvent::Quota { .. }
             | SessionEvent::Background { .. }

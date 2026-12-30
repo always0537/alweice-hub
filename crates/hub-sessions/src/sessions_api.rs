@@ -40,6 +40,7 @@ pub const STOP_TASK_PATH: &str = "/api/sessions/{id}/background/{task_id}/stop";
 pub const REQUEST_PATH: &str = "/api/sessions/{id}/requests/{request_id}";
 pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
 pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
+pub const EFFORT_PATH: &str = "/api/sessions/{id}/effort";
 pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
 pub const TAKE_OVER_PATH: &str = "/api/sessions/{id}/take-over";
@@ -66,6 +67,7 @@ pub(crate) fn routes() -> Router<SessionsState> {
         .route(REQUEST_PATH, post(answer))
         .route(MODEL_PATH, put(set_model))
         .route(MODE_PATH, put(set_mode))
+        .route(EFFORT_PATH, put(set_effort))
         .route(END_PATH, post(end))
         .route(RESUME_PATH, post(resume))
         .route(TAKE_OVER_PATH, post(take_over))
@@ -443,6 +445,26 @@ async fn set_mode(
     match state.sessions.set_mode(&id, &mode).await {
         Ok(mode) => Json(json!({ "mode": mode })).into_response(),
         Err(e) => state.session_error("switch mode", e),
+    }
+}
+
+/// `PUT /api/sessions/{id}/effort` with `{"effort": "..."}`: answered once the agent switched.
+async fn set_effort(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let effort = match string_body(body, "effort") {
+        Ok(effort) => effort,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    match state.sessions.set_effort(&id, &effort).await {
+        Ok(effort) => Json(json!({ "effort": effort })).into_response(),
+        Err(e) => state.session_error("switch effort", e),
     }
 }
 

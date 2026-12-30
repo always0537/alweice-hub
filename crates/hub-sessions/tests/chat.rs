@@ -706,21 +706,35 @@ fn answer_a_question_in_own_words() {
 }
 
 #[test]
-fn switch_model_and_mode() {
+fn switch_model_mode_and_effort() {
     let c = core();
     let agent = add_agent(&c, None, "Work");
     let session = create(&c, &agent, "hi");
     let id = id_of(&session);
-    for (key, route, other, unknown_code, unknown_message) in [
+    for (key, route, [first, other], unknown_code, unknown_message) in [
         (
             "model",
             "setModel",
-            "fast",
+            ["default", "fast"],
             "UNKNOWN_MODEL",
             "Unknown model.",
         ),
-        ("mode", "setMode", "plan", "UNKNOWN_MODE", "Unknown mode."),
+        (
+            "mode",
+            "setMode",
+            ["default", "plan"],
+            "UNKNOWN_MODE",
+            "Unknown mode.",
+        ),
+        (
+            "effort",
+            "setEffort",
+            ["low", "high"],
+            "UNKNOWN_EFFORT",
+            "Unknown effort.",
+        ),
     ] {
+        assert_eq!(items(&c, &id)[key], first);
         let url = path(&id, key);
         let r = send(&c, "PUT", &url, Some(&json!({ key: other }).to_string()));
         assert_eq!(r.status, 200, "{key}: {}", r.body);
@@ -733,12 +747,7 @@ fn switch_model_and_mode() {
         let mut script = live(json!({}), json!({}));
         script["live"][route] = json!({"reply": "reject", "message": "no"});
         write_script(&c, script);
-        let r = send(
-            &c,
-            "PUT",
-            &url,
-            Some(&json!({ key: "default" }).to_string()),
-        );
+        let r = send(&c, "PUT", &url, Some(&json!({ key: first }).to_string()));
         assert_error(&r, 424, "AGENT_REJECTED", "no");
         assert_eq!(items(&c, &id)[key], other);
         write_script(&c, live(json!({}), json!({})));
@@ -762,7 +771,8 @@ fn switch_model_and_mode() {
     let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     wait_ended(&c, &id);
-    for (key, value) in [("model", "fast"), ("mode", "plan")] {
+    assert_eq!(items(&c, &id)["efforts"], Value::Null);
+    for (key, value) in [("model", "fast"), ("mode", "plan"), ("effort", "high")] {
         let r = send(
             &c,
             "PUT",
@@ -771,6 +781,44 @@ fn switch_model_and_mode() {
         );
         assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
     }
+}
+
+#[test]
+fn effort_switched_during_a_turn_reaches_every_window() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    // The turn goes on once the request is answered, after the switch.
+    let mut rest = on_prompt(json!([request("q1")]));
+    rest["answers"] = json!([{"steps": [turn_done()]}]);
+    write_script(&c, live(json!({}), rest));
+    let id = id_of(&create(&c, &agent, "hi"));
+    wait_until("the request", || pending(&c, &id) == ["g1-q1"]);
+    let mut windows = [common::connect(&c), common::connect(&c)];
+
+    let body = json!({"effort": "high"}).to_string();
+    let r = send(&c, "PUT", &path(&id, "effort"), Some(&body));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let view = items(&c, &id);
+    assert_eq!(view["turnRunning"], true);
+    assert_eq!(pending(&c, &id), ["g1-q1"]);
+    let body = json!({"optionId": "allow"}).to_string();
+    let r = send(&c, "POST", &path(&id, "requests/g1-q1"), Some(&body));
+    assert_eq!(r.status, 204, "{}", r.body);
+    for window in &mut windows {
+        let events = common::until(window, |e| e["type"] == "session.turn_ended");
+        // The turn went on to its own end.
+        assert_eq!(events.last().unwrap()["data"], json!({"reason": "done"}));
+        let changed: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "session.effort_changed")
+            .map(|e| &e["data"])
+            .collect();
+        assert_eq!(changed, [&json!({"efforts": efforts(), "effort": "high"})]);
+    }
+    let view = items(&c, &id);
+    assert_eq!(view["effort"], "high");
+    assert_eq!(view["efforts"], efforts());
+    assert!(calls(&c).iter().all(|call| call["call"] != "interrupt"));
 }
 
 /// `live` with a new agent's id for every start, and `history` for the given agents' ids.

@@ -1,6 +1,7 @@
 //! A live agy session: one `agy acp` running in the working folder, talked with over ACP
 //! (ADR-04-2, ADR-04-4). `session/new` or `session/load` starts it; `session/prompt`,
-//! `session/request_permission`, `session/cancel`, `session/set_mode`, `session/set_model`,
+//! `session/request_permission`, `session/cancel`, `session/set_mode`,
+//! `session/set_config_option` (`session/set_model` for an agy without config options),
 //! `session/list` and `session/close` drive it.
 
 use std::collections::{HashMap, VecDeque};
@@ -79,13 +80,19 @@ pub(super) struct AgyLive {
     requests: Vec<Asked>,
     /// How many requests have been handed out (`q1`, `q2`, ...).
     asked: u64,
-    /// The Hub's `session/set_mode` and `session/set_model` waiting for agy's answer, by
-    /// JSON-RPC id.
+    /// The Hub's `session/set_mode`, `session/set_config_option` and `session/set_model` waiting
+    /// for agy's answer, by JSON-RPC id.
     pending: HashMap<u64, (ReplySender, Switch)>,
     /// The Hub's `session/list` waiting for agy's answer, by JSON-RPC id.
     listings: HashMap<u64, ListSender>,
     /// Whether `session/new` or `session/load` listed models to switch to.
     has_models: bool,
+    /// The id of the config option that is the model; `None` for an agy without config options.
+    model_option: Option<String>,
+    /// The model in use, as last known.
+    model: Option<String>,
+    /// The efforts of the model in use.
+    effort: Effort,
     /// The mode in use, as last known.
     mode: Option<String>,
     /// The last title handed out.
@@ -126,7 +133,54 @@ type ListSender = tokio::sync::oneshot::Sender<Result<Vec<ExistingSession>, Driv
 /// A switch the Hub asked for.
 enum Switch {
     Mode(String),
+    /// With `session/set_model`.
     Model(String),
+    /// With `session/set_config_option`, of the option of this category.
+    Option {
+        category: &'static str,
+        value: String,
+    },
+}
+
+/// The categories of the config options that are the model and the effort.
+const MODEL: &str = "model";
+const EFFORT: &str = "thought_level";
+
+/// The effort option of the model in use; empty for a model without one.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Effort {
+    /// Its id.
+    option: Option<String>,
+    choices: Vec<Choice>,
+    current: Option<String>,
+}
+
+impl Effort {
+    /// From a result with `configOptions`.
+    fn of(result: &Value) -> Effort {
+        let Some(option) = config_option(result, EFFORT) else {
+            return Effort::default();
+        };
+        let (choices, current) = choices_of(option, "options", "value", "currentValue");
+        Effort {
+            option: str_of(option, "id"),
+            choices,
+            current,
+        }
+    }
+}
+
+/// The entry of a result's `configOptions` with this `category`.
+fn config_option<'a>(result: &'a Value, category: &str) -> Option<&'a Value> {
+    result
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|option| option["category"] == category)
+}
+
+fn str_of(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 /// A permission request of agy's waiting for an answer.
@@ -192,18 +246,14 @@ struct Lists {
     mode: Option<String>,
 }
 
-/// The models or modes of a result: `result[key][list]`, each entry's `id_key` and `name`
-/// (the id when it has no name), and `result[key][current]`. No such object: none, `None`.
-fn choices(
-    result: &Value,
-    key: &str,
+/// What `object` offers: `object[list]`, each entry's `id_key` and `name` (the id when it has no
+/// name), and `object[current]`.
+fn choices_of(
+    object: &Value,
     list: &str,
     id_key: &str,
     current: &str,
 ) -> (Vec<Choice>, Option<String>) {
-    let Some(object) = result.get(key) else {
-        return (Vec::new(), None);
-    };
     let choices = object
         .get(list)
         .and_then(Value::as_array)
@@ -221,25 +271,25 @@ fn choices(
                 .collect()
         })
         .unwrap_or_default();
-    let current = object
-        .get(current)
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    (choices, current)
+    (choices, str_of(object, current))
 }
 
 impl Lists {
     /// ACP's `modes: {currentModeId, availableModes: [{id, name}]}` and `models:
-    /// {currentModelId, availableModels: [{modelId, name}]}`, as agy 1.5.27 gives them.
+    /// {currentModelId, availableModels: [{modelId, name}]}`, as agy 1.5.27 gives them. The
+    /// models come from the `configOptions` when there: `models` has one entry for each model
+    /// with each effort.
     fn of(result: &Value) -> Lists {
-        let (models, model) = choices(
-            result,
-            "models",
-            "availableModels",
-            "modelId",
-            "currentModelId",
-        );
-        let (modes, mode) = choices(result, "modes", "availableModes", "id", "currentModeId");
+        let (models, model) = match config_option(result, MODEL) {
+            Some(option) => choices_of(option, "options", "value", "currentValue"),
+            None => choices_of(
+                &result["models"],
+                "availableModels",
+                "modelId",
+                "currentModelId",
+            ),
+        };
+        let (modes, mode) = choices_of(&result["modes"], "availableModes", "id", "currentModeId");
         Lists {
             models,
             model,
@@ -274,6 +324,9 @@ impl AgyLive {
             pending: HashMap::new(),
             listings: HashMap::new(),
             has_models: false,
+            model_option: None,
+            model: None,
+            effort: Effort::default(),
             mode: None,
             title: None,
             exited: false,
@@ -689,6 +742,9 @@ impl AgyLive {
                     });
                 }
             }
+            // `config_option_update` is left out on purpose: agy sends it late and out of order
+            // (measured), so an older value would replace the one just picked. The answers to the
+            // Hub's own requests tell what is in use (`take_options`).
             // agy 1.5.27 sends its title in the first turn; only a new, non-empty one is told.
             Some("session_info_update") => {
                 if let Some(title) = field("title").map(title_as_written)
@@ -734,18 +790,73 @@ impl AgyLive {
                 // The caller may have stopped waiting: then nobody reads it.
                 let _ = reply.send(Err(DriverError::Rejected(e.message)));
             }
-            Ok(_) => {
-                let _ = reply.send(Ok(()));
+            Ok(result) => {
                 let event = match switch {
                     Switch::Mode(mode) => {
                         self.mode = Some(mode.clone());
                         SessionEvent::ModeChanged { mode }
                     }
                     Switch::Model(model) => SessionEvent::ModelChanged { model },
+                    Switch::Option { category, value } => {
+                        self.take_options(&result);
+                        let current = config_option(&result, category)
+                            .and_then(|option| str_of(option, "currentValue"));
+                        let taken = if current.as_ref() == Some(&value) {
+                            Ok(())
+                        } else {
+                            Err(DriverError::Rejected(format!(
+                                "{} didn't switch to {value}",
+                                Agy.kind_name()
+                            )))
+                        };
+                        let _ = reply.send(taken);
+                        return;
+                    }
                 };
+                let _ = reply.send(Ok(()));
                 self.queue.push_back(event);
             }
         }
+    }
+
+    /// Takes in the model and the effort of the answer to a `session/set_config_option`, which
+    /// has every option as it is after the switch: agy picks another effort by itself when the
+    /// new model does not have the one in use.
+    fn take_options(&mut self, result: &Value) {
+        let Some(option) = config_option(result, MODEL) else {
+            return;
+        };
+        let model = str_of(option, "currentValue");
+        if model != self.model {
+            self.model = model.clone();
+            if let Some(model) = model {
+                self.queue.push_back(SessionEvent::ModelChanged { model });
+            }
+        }
+        let effort = Effort::of(result);
+        if effort != self.effort {
+            self.effort = effort.clone();
+            self.queue.push_back(SessionEvent::EffortChanged {
+                efforts: effort.choices,
+                effort: effort.current,
+            });
+        }
+    }
+
+    /// Sends `session/set_config_option` for the option `id` of `category`.
+    async fn send_option(
+        &mut self,
+        id: &str,
+        category: &'static str,
+        value: &str,
+    ) -> Result<Reply, DriverError> {
+        let params = json!({"sessionId": self.session_id, "configId": id, "value": value});
+        let switch = Switch::Option {
+            category,
+            value: value.to_string(),
+        };
+        self.send_switch("session/set_config_option", params, switch)
+            .await
     }
 
     /// Sends a `session/set_*` request whose answer comes back through `next_event`; returns
@@ -820,6 +931,9 @@ pub(super) async fn start(
     let mut lists = Lists::of(&result);
     live.session_id = session_id.clone();
     live.has_models = !lists.models.is_empty();
+    live.model_option = config_option(&result, MODEL).and_then(|option| str_of(option, "id"));
+    live.model = lists.model.clone();
+    live.effort = Effort::of(&result);
     // Every session starts in auto mode, whatever agy's own settings say. Switched before
     // `Ready`, so the mode shown is the one in use from the start; agy refusing it (a version
     // without the mode) leaves agy's own.
@@ -836,6 +950,8 @@ pub(super) async fn start(
         model: lists.model,
         modes: lists.modes,
         mode: lists.mode,
+        efforts: live.effort.choices.clone(),
+        effort: live.effort.current.clone(),
     });
     Ok(Box::new(live))
 }
@@ -1115,14 +1231,17 @@ impl LiveSession for AgyLive {
         self.respond(at, outcome, REPLIED.to_string()).await
     }
 
-    /// Sends `session/set_model` (agy 1.5.27 takes it); refused without sending when agy
-    /// listed no models (K33).
+    /// Sends `session/set_config_option`, or `session/set_model` to an agy without config
+    /// options; refused without sending when agy listed no models (K33).
     async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError> {
         if !self.has_models {
             return Err(DriverError::Rejected(format!(
                 "{} doesn't support switching models",
                 Agy.kind_name()
             )));
+        }
+        if let Some(id) = self.model_option.clone() {
+            return self.send_option(&id, MODEL, model).await;
         }
         let params = json!({"sessionId": self.session_id, "modelId": model});
         self.send_switch(
@@ -1138,6 +1257,16 @@ impl LiveSession for AgyLive {
         let params = json!({"sessionId": self.session_id, "modeId": mode});
         self.send_switch("session/set_mode", params, Switch::Mode(mode.to_string()))
             .await
+    }
+
+    /// Sends `session/set_config_option`; refused without sending when the model has no effort.
+    async fn set_effort(&mut self, effort: &str) -> Result<Reply, DriverError> {
+        let Some(id) = self.effort.option.clone() else {
+            return Err(DriverError::Rejected(
+                "this model has no effort to switch".to_string(),
+            ));
+        };
+        self.send_option(&id, EFFORT, effort).await
     }
 
     /// Sends `session/list` for the session's folder; agy answers it during a turn too.

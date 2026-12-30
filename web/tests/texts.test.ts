@@ -145,6 +145,9 @@ describe('texts', () => {
     expect(texts.couldntKeepModel('Opus', 'boom')).toBe(
       "Restarted, but couldn't set the model back to Opus: boom",
     )
+    expect(texts.couldntKeepEffort('High', 'boom')).toBe(
+      "Restarted, but couldn't set the effort back to High: boom",
+    )
     expect(texts.restartBlock).toEqual({
       question: "Answer the agent's question first.",
       working: 'Wait until the agent has finished.',

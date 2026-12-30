@@ -1355,6 +1355,8 @@ pub(crate) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
         mode: None,
         models: None,
         modes: None,
+        efforts: None,
+        effort: None,
         usage: None,
         sending_now: false,
         can_send_now: false,

@@ -464,6 +464,8 @@ export const texts = {
     `Restarted, but couldn't set the mode back to ${mode}: ${why}`,
   couldntKeepModel: (model: string, why: string) =>
     `Restarted, but couldn't set the model back to ${model}: ${why}`,
+  couldntKeepEffort: (effort: string, why: string) =>
+    `Restarted, but couldn't set the effort back to ${effort}: ${why}`,
   /** Why: the agent, started again, does not have it among its choices. */
   notOfferedNow: "The agent doesn't offer it any more.",
   // Why it cannot be restarted now.
@@ -642,6 +644,7 @@ export const texts = {
   notSent: 'Not sent',
   cancelled: 'Cancelled',
   modelLabel: 'Model',
+  effortLabel: 'Effort',
   end: 'End',
   couldntResume: (why: string) => `Couldn't resume: ${why}`,
   exited: (agentName: string, why: string) => `${agentName} exited: ${why}`,

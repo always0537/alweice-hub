@@ -10,8 +10,10 @@ pub mod quota;
 
 pub use hub_base::testing::*;
 
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use hub_agent::{Kinds, adapters};
@@ -21,6 +23,10 @@ use hub_base::paths::PathRules;
 use hub_sessions::agent_mcp::LaunchTicket;
 use hub_sessions::sessions::SessionError;
 use hub_sessions::{Hooks, SessionsState};
+use serde_json::Value;
+use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 /// Named as in `tests/common` of hub-core, so a test moved from there keeps its `use` lines.
 pub mod machines {
@@ -95,4 +101,33 @@ pub fn start() -> TestCore {
             })
         },
     )
+}
+
+/// `/api/events?since=0` with the CLI's token, its `hello` read.
+pub fn connect(c: &TestCore) -> Socket {
+    let url = format!("ws://127.0.0.1:{}/api/events?since=0", c.port);
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("Authorization", HeaderValue::from_str(&c.bearer()).unwrap());
+    let stream = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// The messages up to and including the first for which `pick` holds.
+pub fn until(socket: &mut Socket, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let event = next(socket);
+        let done = pick(&event);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
 }
