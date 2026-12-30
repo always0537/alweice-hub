@@ -60,7 +60,7 @@ pub enum ServiceError {
     NotConnected,
     SignInAgain,
     Unreachable(Reason),
-    Refused(String),
+    Refused { status: Option<u16>, said: String },
     Unknown,
 }
 
@@ -76,7 +76,7 @@ impl ServiceError {
                  Settings, Services."
             ),
             ServiceError::Unreachable(reason) => format!("Could not reach {name}: {reason}"),
-            ServiceError::Refused(why) => format!("{name} refused: {}", sentence(why)),
+            ServiceError::Refused { said, .. } => format!("{name} refused: {}", sentence(said)),
             ServiceError::Unknown => {
                 "It is not known whether this was done. Check before trying again.".to_string()
             }

@@ -31,6 +31,7 @@ pub enum Step {
     List,
     Account,
     Call,
+    Api,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +56,7 @@ pub enum Part {
 
 #[derive(Debug, Clone)]
 pub struct Seen {
+    pub method: String,
     pub path: String,
     headers: Vec<(String, String)>,
     pub body: Value,
@@ -187,6 +189,14 @@ impl FakeService {
         Service {
             url: format!("{}/mcp", self.shared.base),
             ..jira()
+        }
+    }
+
+    pub fn service_with_api(&self, id: &str) -> Service {
+        Service {
+            id: id.to_string(),
+            api: Some(format!("{}/api", self.shared.base)),
+            ..self.service()
         }
     }
 
@@ -375,7 +385,7 @@ fn decoded(text: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-fn read(reader: &mut impl BufRead) -> Option<(String, String, Seen)> {
+fn read(reader: &mut impl BufRead) -> Option<Seen> {
     let mut line = String::new();
     reader.read_line(&mut line).ok().filter(|n| *n > 0)?;
     let mut parts = line.split(' ');
@@ -390,7 +400,8 @@ fn read(reader: &mut impl BufRead) -> Option<(String, String, Seen)> {
         headers.push((name.to_string(), value.trim().to_string()));
     }
     let mut seen = Seen {
-        path: path.clone(),
+        method,
+        path,
         headers,
         body: Value::Null,
     };
@@ -403,16 +414,16 @@ fn read(reader: &mut impl BufRead) -> Option<(String, String, Seen)> {
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
-    Some((method, path, seen))
+    Some(seen)
 }
 
 fn serve(mut stream: TcpStream, shared: &Shared) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let Some((method, path, seen)) = read(&mut reader) else {
+    let Some(seen) = read(&mut reader) else {
         return;
     };
     let sse = lock(&shared.state).mcp.sse;
-    let out = shared.answer(&method, &path, seen);
+    let out = shared.answer(&seen);
     let events = match &out {
         Out::Message(message) if sse => Some((200, Some(message), true)),
         Out::Stream(status, open) => Some((*status, None, *open)),
@@ -482,9 +493,10 @@ impl Shared {
         })
     }
 
-    fn answer(&self, method: &str, path: &str, seen: Seen) -> Out {
-        let step = match (method, path) {
-            ("POST", "/mcp") if token_of(&seen).is_none() => Step::Probe,
+    fn answer(&self, seen: &Seen) -> Out {
+        let step = match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET" | "POST", path) if path.starts_with("/api/") => Step::Api,
+            ("POST", "/mcp") if token_of(seen).is_none() => Step::Probe,
             ("POST", "/mcp") => match step_of(&seen.body) {
                 Some(step) => step,
                 None => return Out::Text(400, ""),
@@ -512,14 +524,14 @@ impl Shared {
             gate.pass();
         }
         match reply {
-            None => self.usual(step, path, &seen),
+            None => self.usual(step, seen),
             Some(Reply::Result(value)) if step.is_mcp() => {
-                Out::Message(message(&seen, "result", value))
+                Out::Message(message(seen, "result", value))
             }
             Some(Reply::Result(value)) => Out::Json(200, value),
             Some(Reply::RpcError(text)) => {
                 let error = json!({ "code": -32000, "message": text });
-                Out::Message(message(&seen, "error", error))
+                Out::Message(message(seen, "error", error))
             }
             Some(Reply::OAuthError(code, description)) => Out::Json(
                 400,
@@ -533,7 +545,7 @@ impl Shared {
         }
     }
 
-    fn usual(&self, step: Step, path: &str, seen: &Seen) -> Out {
+    fn usual(&self, step: Step, seen: &Seen) -> Out {
         let base = &self.base;
         let mut state = lock(&self.state);
         match step {
@@ -541,7 +553,7 @@ impl Shared {
                 let named = !state.without.contains(&Part::ResourceMetadata);
                 Out::Challenge(named.then(|| format!("{base}/.well-known/resource")))
             }
-            Step::Metadata => match path {
+            Step::Metadata => match seen.path.as_str() {
                 "/.well-known/resource" => Out::Json(200, self.resource()),
                 "/.well-known/oauth-authorization-server/tenant"
                 | "/.well-known/openid-configuration/tenant" => {
@@ -568,6 +580,10 @@ impl Shared {
                 state.access.remove(token);
                 Out::Json(200, json!({}))
             }
+            Step::Api if token_of(seen).is_some_and(|token| state.is_valid(token)) => {
+                Out::Json(200, json!({}))
+            }
+            Step::Api => Out::Challenge(None),
             _ => state.mcp_answer(step, seen),
         }
     }
