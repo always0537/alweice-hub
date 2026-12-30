@@ -1505,6 +1505,34 @@ describe('drafts (PRD-37)', () => {
     expect(drafts()['local/S1']).toBe('again')
   })
 
+  it('keeps what is typed while a message is on its way', async () => {
+    const sent = later()
+    answer('POST /api/sessions/S1/prompts', sent.reply)
+    await openS1()
+    await byTest('chat-input').setValue('go')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await byTest('chat-input').setValue('and then this')
+    sent.give({ status: 202, body: { queueId: 'p1' } })
+    await settle()
+    expect(input().value).toBe('and then this')
+    expect(byTest('send').attributes('disabled')).toBeUndefined()
+    expect(drafts()['local/S1']).toBe('and then this')
+  })
+
+  it('keeps it also when another conversation is shown by then', async () => {
+    const sent = later()
+    answer('POST /api/sessions/S1/prompts', sent.reply)
+    await openS1()
+    await byTest('chat-input').setValue('go')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await byTest('chat-input').setValue('go on')
+    await showS2()
+    sent.give({ status: 202, body: { queueId: 'p1' } })
+    await settle()
+    expect(input().value).toBe('')
+    expect(drafts()).toEqual({ 'local/S1': 'on' })
+  })
+
   it('a draft brought back takes the focus on a wide screen', async () => {
     localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
     await openS1()

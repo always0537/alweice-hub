@@ -103,6 +103,10 @@ export function loadDraft(key: string): string | null {
   return readDrafts().get(key) ?? null
 }
 
+export function withoutSent(sent: string, now: string): string {
+  return now.startsWith(sent) ? now.slice(sent.length).trimStart() : now
+}
+
 /** Forgets the draft of `key`. */
 export function clearDraft(key: string): void {
   moveOld()
