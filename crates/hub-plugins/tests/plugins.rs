@@ -1,6 +1,3 @@
-//! `/api/plugins*` (PRD-53). Marketplaces are Git repositories on this machine
-//! (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -22,12 +19,10 @@ use hub_agent::plugins::Found;
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 
-/// A marketplace called `name` that offers nothing.
 fn empty(name: &str) -> Value {
     json!({ "name": name, "plugins": [] })
 }
 
-/// `needle` is in no file under the data folder, nor in `events`.
 fn assert_nowhere(c: &TestCore, events: &[Value], needle: &str) {
     for file in files_under(&c.data_dir()) {
         let bytes = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
@@ -116,7 +111,6 @@ fn addresses_that_are_refused() {
     assert!(jobs(&c, &cookie).is_empty());
 }
 
-/// Adds the marketplace at `url`, which fails and leaves nothing: the failed job.
 fn fails(c: &TestCore, cookie: &str, url: &str, code: &str) -> Value {
     let before = marketplaces(c);
     let id = started(&post_marketplace(c, cookie, url));
@@ -134,7 +128,6 @@ fn fails(c: &TestCore, cookie: &str, url: &str, code: &str) -> Value {
 #[test]
 fn adds_that_fail() {
     let (mut c, cookie) = core();
-    // Nothing listens there.
     let failed = fails(
         &c,
         &cookie,
@@ -188,7 +181,6 @@ fn jobs_run_one_at_a_time() {
     let first = post(&missing);
     assert_eq!(post(&missing), first);
     let second = post(&repo.url());
-    // Another spelling of the same repository.
     assert_eq!(post(&format!("{}/", repo.url())), second);
     assert_ne!(first, second);
     assert_eq!(
@@ -232,7 +224,6 @@ fn events_name_nothing() {
     open(&c);
     assert_eq!(ended(&c, &cookie, &first), None);
     assert!(ended(&c, &cookie, &second).is_some());
-    // The job shows as ended just before the event goes out.
     let mut told = Vec::new();
     while told
         .iter()
@@ -246,7 +237,6 @@ fn events_name_nothing() {
     told.retain(|e| e["type"] == "plugins.changed");
     let done: Vec<&Value> = told.iter().map(|e| &e["data"]).collect();
     let (no, yes) = (json!({ "done": false }), json!({ "done": true }));
-    // Asked for twice; the first ends, the second starts and ends.
     assert_eq!(done, [&no, &no, &yes, &no, &yes]);
     for event in &told {
         assert_eq!(event["session"], Value::Null);
@@ -370,7 +360,6 @@ fn refreshes_a_marketplace() {
     );
     assert_error(&r, 400, "BAD_REQUEST");
 
-    // A new commit, and another name.
     repo.offer(&empty("renamed"));
     let commit = repo.commit(&[("a.txt", "two")]);
     c.clock.advance(60);
@@ -386,7 +375,6 @@ fn refreshes_a_marketplace() {
     let installed = store(&c).join("plugins/jira/skills/a/SKILL.md");
     assert_eq!(fs::read_to_string(&installed).unwrap(), "a");
 
-    // One that fails changes nothing.
     c.clock.advance(60);
     let away = repo.dir.with_extension("away");
     fs::rename(&repo.dir, &away).unwrap();
@@ -425,7 +413,6 @@ fn removing_a_marketplace_is_told() {
     let repo = Repo::market(&c, "repo-Zq81", &empty("market-Jm27"), &[]);
     let id = add(&c, &cookie, &repo.url());
     let mut socket = events(&c);
-    // What adding it sent; the last one may still be on its way.
     while next(&mut socket)["data"]["done"] != true {}
     let mut told = || {
         let mut told = sent(&c, &mut socket);
@@ -441,7 +428,6 @@ fn removing_a_marketplace_is_told() {
 
     fs::remove_file(gate(&c)).unwrap();
     let job = started(&refresh(&c, &cookie, &id));
-    // The refresh's own.
     assert_eq!(told().len(), 1);
     assert_error(&remove(&c, &cookie, &id), 409, "BUSY");
     assert_eq!(told(), [] as [Value; 0]);
@@ -485,7 +471,6 @@ fn removes_a_marketplace() {
 
     fs::remove_file(gate(&c)).unwrap();
     let job = started(&refresh(&c, &cookie, &id));
-    // The same one again, as long as it is not finished.
     assert_eq!(started(&refresh(&c, &cookie, &id)), job);
     let r = remove(&c, &cookie, &id);
     assert_error(&r, 409, "BUSY");
@@ -508,7 +493,6 @@ fn removes_a_marketplace() {
     assert_eq!(left[0]["id"], other.as_str());
     assert_eq!(names_in(&plugins_dir(&c, "marketplaces")), [other]);
     assert!(names_in(&plugins_dir(&c, "work")).is_empty());
-    // Its failed job went with it.
     assert!(jobs(&c, &cookie).is_empty());
     assert_error(&remove(&c, &cookie, &id), 404, "NOT_FOUND");
 }
@@ -571,7 +555,6 @@ fn the_whole_list() {
     );
 }
 
-/// It asked every agent before it answered.
 #[test]
 fn the_old_list_is_gone() {
     let (c, cookie, fake, _) = core_with_agents(&["claude"]);
@@ -757,7 +740,6 @@ fn the_state_in_each_agent() {
     fake.put("claude", found("in-off", true, false));
     fake.put("claude", found("in-mcp-on", true, true));
     fake.put("claude", found("in-mcp-off", true, false));
-    // Its own, next to someone else's.
     fake.put("claude", found("in-both", false, true));
     fake.put("claude", found("in-both", true, false));
     fake.put("claude", found("both", false, false));
@@ -770,7 +752,6 @@ fn the_state_in_each_agent() {
     }
     fake.put("claude", found("left", true, true));
 
-    // What the Hub has set is what the agents had when they were asked, and each gets what it lacks.
     let theirs = |agent: usize| {
         let answer = outside(&c, &cookie, &ids[agent]);
         assert_eq!(answer["error"], Value::Null);
@@ -809,14 +790,12 @@ fn the_state_in_each_agent() {
         ("in-on", "on"),
         ("in-off", "off"),
         ("in-both", "off"),
-        // Only someone else's is there, which is left alone.
         ("in-out-on", "unknown"),
         ("in-out-off", "unknown"),
         ("in-plain", "off"),
         ("in-mcp", "off"),
         ("in-mcp-on", "on"),
         ("in-mcp-off", "off"),
-        // Not installed.
         ("on", "unknown"),
         ("left", "unknown"),
         ("both", "unknown"),
@@ -827,7 +806,6 @@ fn the_state_in_each_agent() {
         ("far", "unknown"),
     ] {
         assert_eq!(first(&listed, name), state, "{name}");
-        // The other agent had none of them.
         assert_eq!(states(&listed, name)[1], other(name), "{name}");
     }
     assert_eq!(theirs(0), own);
@@ -849,12 +827,10 @@ fn the_state_in_each_agent() {
     let listed = list(&c, &cookie);
     for (name, state) in [
         ("in-mcp", "cant_use"),
-        // Also when it is there, on or off.
         ("in-mcp-on", "cant_use"),
         ("in-mcp-off", "cant_use"),
         ("mcp", "cant_use"),
         ("far", "cant_use"),
-        // What the store holds counts, and it has no server there.
         ("in-plain", "off"),
         ("in-on", "on"),
         ("out-on", "cant_use"),
@@ -864,7 +840,6 @@ fn the_state_in_each_agent() {
         assert_eq!(states(&listed, name)[1], other(name), "{name}");
     }
 
-    // What is set does not depend on whether the agent can be read.
     fake.fail("claude", "list", "cannot read it");
     let answer = outside(&c, &cookie, &ids[0]);
     assert_eq!(answer, json!({ "error": "cannot read it", "plugins": [] }));
@@ -893,7 +868,6 @@ fn one_agent_does_not_stop_the_others() {
         fake.put(kind, found("jira", true, true));
     }
 
-    // All three are asked before any of them answers.
     let held: Vec<_> = ["claude", "codex", "agy"]
         .iter()
         .map(|kind| fake.hold(kind, "list"))
@@ -915,7 +889,6 @@ fn one_agent_does_not_stop_the_others() {
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on", "on"]);
     held.iter().for_each(|permits| permits.add_permits(100));
 
-    // Nobody is signed in: that does not matter.
     let agents = with_token(&c, "GET", "/api/agents", None).json();
     assert_eq!(agents["agents"][0]["status"], "not_signed_in");
     fake.fail("codex", "list", "codex said no to me@example.com");
@@ -997,7 +970,6 @@ fn an_installed_plugin_stays_listed() {
     assert_eq!(row(&listed, "jira")["install"], "yes");
     assert_eq!(row(&listed, "other")["installed"], false);
 
-    // A new version has more, also what cannot be installed.
     repo.commit(&[
         ("jira/.claude-plugin/plugin.json", &manifest("2.0.0")),
         ("jira/skills/b/SKILL.md", "Say $ARGUMENTS"),
@@ -1023,7 +995,6 @@ fn an_installed_plugin_stays_listed() {
     assert_eq!(ended(&c, &cookie, &job), None);
     let listed = list(&c, &cookie);
     as_installed(&row(&listed, "jira"));
-    // After those the marketplace offers.
     assert_eq!(listed["plugins"][0]["name"], "other");
     assert_eq!(listed["plugins"][1]["name"], "jira");
 }
@@ -1097,7 +1068,6 @@ fn a_marketplace_that_cannot_be_read() {
     assert_eq!(listed["plugins"].as_array().unwrap().len(), 1);
     assert_eq!(row(&listed, "jenkins")["install"], "yes");
 
-    // Downloading it again puts it back.
     let job = started(&refresh(&c, &cookie, &ids[0]));
     assert_eq!(ended(&c, &cookie, &job), None);
     let listed = list(&c, &cookie);
@@ -1111,7 +1081,6 @@ fn reading_jobs_asks_no_agent() {
     for _ in 0..20 {
         assert!(jobs(&c, &cookie).is_empty());
     }
-    // Nor does the list.
     list(&c, &cookie);
     assert!(fake.calls().is_empty());
 }

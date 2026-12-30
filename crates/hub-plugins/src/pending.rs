@@ -1,20 +1,14 @@
-//! What a plugin is still to become in an agent, in the `plugin_pending` table (ADR-55-4). A row
-//! is written before the agent is changed and deleted once the agent is so.
-
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Pending {
-    /// The agent's id.
     pub agent: String,
     pub plugin: String,
     pub is_on: bool,
     /// The marketplace of the user's own copy that is to go, which is empty for an agent that
     /// goes by name alone; `None` when the Hub's copy is updated or installed.
     pub own: Option<String>,
-    /// Whether the agent had the Hub's copy when this was written.
     pub had_ours: bool,
-    /// Why it failed the last time.
     pub error: Option<String>,
 }
 
@@ -31,7 +25,6 @@ fn read(r: &Row) -> rusqlite::Result<Pending> {
     })
 }
 
-/// Every one, in the order they were written.
 pub(super) fn all(c: &Connection) -> rusqlite::Result<Vec<Pending>> {
     let mut rows = c.prepare(&format!("{SELECT} ORDER BY rowid"))?;
     rows.query_map([], read)?.collect()
@@ -42,14 +35,11 @@ pub(super) fn find(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Resul
     c.query_row(&sql, [agent, plugin], read).optional()
 }
 
-/// Those of `plugin`, in every agent.
 pub(super) fn of_plugin(c: &Connection, plugin: &str) -> rusqlite::Result<Vec<Pending>> {
     let mut rows = c.prepare(&format!("{SELECT} WHERE plugin = ?1 ORDER BY rowid"))?;
     rows.query_map([plugin], read)?.collect()
 }
 
-/// Leaves one that is there for the agent and the plugin as it is, and writes none for an agent
-/// that was removed meanwhile.
 pub(super) fn add(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     c.execute(
         "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
@@ -67,9 +57,6 @@ pub(super) fn add(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// [`add`] for the user's own copy that is to go. An update that was not finished becomes this.
-/// Whether it was to be on is about the Hub's copy, so it only counts while the agent has that.
-/// One that is there for the same move stays as it is.
 pub(super) fn add_move(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     add(c, new)?;
     c.execute(
@@ -81,14 +68,11 @@ pub(super) fn add_move(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// [`add`] for a plugin that is new in the store: what is left there of an earlier one of its name
-/// does not count, but for a move, whose backup can be the only copy the user has.
 pub(super) fn add_new(c: &Connection, new: &Pending) -> rusqlite::Result<()> {
     forget_new(c, &new.agent, &new.plugin)?;
     add(c, new)
 }
 
-/// Takes back [`add_new`].
 pub(super) fn forget_new(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Result<()> {
     c.execute(
         "DELETE FROM plugin_pending WHERE agent_id = ?1 AND plugin = ?2 AND own IS NULL",
@@ -97,7 +81,6 @@ pub(super) fn forget_new(c: &Connection, agent: &str, plugin: &str) -> rusqlite:
     Ok(())
 }
 
-/// Whether there is one.
 pub(super) fn set_on(
     c: &Connection,
     agent: &str,
@@ -124,7 +107,6 @@ pub(super) fn set_error(
     Ok(())
 }
 
-/// The agent is as it was to become.
 pub(super) fn done(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Result<()> {
     c.execute(
         "DELETE FROM plugin_pending WHERE agent_id = ?1 AND plugin = ?2",
@@ -133,13 +115,11 @@ pub(super) fn done(c: &Connection, agent: &str, plugin: &str) -> rusqlite::Resul
     Ok(())
 }
 
-/// In every agent.
 pub(super) fn forget(c: &Connection, plugin: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM plugin_pending WHERE plugin = ?1", [plugin])?;
     Ok(())
 }
 
-/// [`forget`], but for the moves.
 pub(super) fn forget_but_moves(c: &Connection, plugin: &str) -> rusqlite::Result<()> {
     c.execute(
         "DELETE FROM plugin_pending WHERE plugin = ?1 AND own IS NULL",
@@ -148,7 +128,6 @@ pub(super) fn forget_but_moves(c: &Connection, plugin: &str) -> rusqlite::Result
     Ok(())
 }
 
-/// Leaves the rows of `plugin` as they were when `before` was read. Call it in a transaction.
 pub(super) fn restore(c: &Connection, plugin: &str, before: &[Pending]) -> rusqlite::Result<()> {
     forget(c, plugin)?;
     for row in before {

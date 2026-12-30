@@ -1,7 +1,3 @@
-//! The plugins of one project in one agent (PRD-54): forgetting what is set for them, and the
-//! folders some agents are given. The agents' plugins are in memory (`common::plugins`); no real CLI
-//! and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -56,7 +52,6 @@ fn put_row(c: &TestCore, kind: &str, project: &str, plugin: &str, on: bool) {
         .unwrap();
 }
 
-/// Everything set, as `project plugin on`.
 fn rows(c: &TestCore) -> Vec<String> {
     let db = c.db();
     let mut rows = db
@@ -68,7 +63,6 @@ fn rows(c: &TestCore) -> Vec<String> {
     rows.map(Result::unwrap).collect()
 }
 
-/// A core with an agent of each of `kinds`, and `jira` and `jenkins` installed in them.
 fn core_with_plugins(kinds: &[&str]) -> (TestCore, String, FakePlugins, Vec<String>, String) {
     let (c, cookie, fake, ids) = core_with_agents(kinds);
     let market = add_market(&c, &cookie, &["jira", "jenkins"]);
@@ -104,7 +98,6 @@ fn installing_starts_without_settings() {
     install_ok(&c, &cookie, &market, "jira");
     assert_eq!(rows(&c), ["two jenkins 1"]);
 
-    // They cannot be forgotten: nothing is installed.
     c.db()
         .execute("ALTER TABLE project_switches RENAME TO away", [])
         .unwrap();
@@ -158,7 +151,6 @@ fn log(c: &TestCore) -> String {
     fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap()
 }
 
-/// As [`core_with_plugins`], for one agent whose kind is given folders.
 fn core_with_folders() -> (TestCore, String, FakePlugins, String, String) {
     let (c, cookie, fake, ids) = core_with_agents(&["agy"]);
     fake.use_folders("agy");
@@ -180,7 +172,6 @@ fn folders_are_ready_after_an_install() {
     );
     assert_eq!(names_in(&folder(&c, "")), ["off", "on"]);
 
-    // Nobody needs them.
     let (c, cookie, fake, _) = core_with_agents(&["claude"]);
     fake.use_folders("agy");
     let market = add_market(&c, &cookie, &["jira"]);
@@ -206,7 +197,6 @@ fn an_install_outlives_a_failed_conversion() {
 #[test]
 fn a_restart_puts_the_folders_right() {
     let (mut c, _, fake, _, _) = core_with_folders();
-    // Untouched, nothing is made again.
     c.restart();
     assert_eq!(fake.converted().len(), 2);
 

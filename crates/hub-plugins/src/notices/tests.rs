@@ -4,7 +4,6 @@ use crate::auto::Behind;
 use crate::marketplaces::set_auto_update;
 use crate::store;
 
-/// Has the plugins looked at, and waits until everything that comes of it is over.
 async fn look(alone: &Alone) {
     auto::look(alone.inner(), &mut alone.inner().lock(), Found::default());
     let is_idle = || alone.inner().lock().auto.is_idle();
@@ -87,7 +86,6 @@ fn cant_install(blocked: Install, id: &str) -> Looked {
     looked(store, &[])
 }
 
-/// What the checks found: that this marketplace works, and what failed in it.
 fn found(succeeded: bool, failed: &[(Option<&str>, &str)]) -> Found {
     let failed = failed.iter().map(|(plugin, message)| NotChecked {
         marketplace: "01M".into(),
@@ -100,8 +98,6 @@ fn found(succeeded: bool, failed: &[(Option<&str>, &str)]) -> Found {
     }
 }
 
-/// The codes of what is told at `now` of the plugin `jira`, which became `looked`, and of its
-/// marketplace.
 fn tell(
     now: i64,
     found: &Found,
@@ -124,7 +120,6 @@ fn tell(
     told.into_iter().map(|p| code(p).replace('"', "")).collect()
 }
 
-/// The id of the only problem.
 fn id(looked: Looked) -> String {
     let over = Over {
         now: NOW,
@@ -143,7 +138,6 @@ fn the_same_problem() {
     let git = "Failed to connect to a.b port 443 after 21034 ms: no";
     assert_eq!(failed(git), failed(&git.replace("21034", "9")));
     assert_ne!(failed(git), failed(&git.replace("connect", "speak")));
-    // Git has slashes there, and the Hub what the system has.
     let there = failed(&format!("cannot open '{WORK}\\01KA\\new': no"));
     let slashed = WORK.replace('\\', "/");
     assert_eq!(
@@ -159,7 +153,6 @@ fn the_same_problem() {
         "at : no"
     );
 
-    // Git's own words, which are cut at another place for each number of digits.
     let official = "https://github.com/anthropics/claude-plugins-official/";
     let after = |ms: &str| {
         format!(
@@ -190,7 +183,6 @@ fn the_same_problem() {
     assert_ne!(failed(&no_host), failed(&after("7")));
     assert_ne!(in_agent(&no_host), in_agent(&after("7")));
     assert_ne!(in_check(&no_host), in_check(&after("7")));
-    // One that was not cut counts to its end.
     let long = "x".repeat(MESSAGE_CHARS / 8 * 7).replace("xxxx", "xxx ");
     assert_ne!(failed(&format!("{long}a")), failed(&format!("{long}b")));
 
@@ -223,7 +215,6 @@ fn a_day_has_to_pass() {
     assert!(at(NOW + 2 * DAY, failing()).is_empty());
     assert_eq!(jira.kept.failing_since, Some(NOW));
 
-    // The clock was put back.
     jira.kept = Kept::default();
     let mut at = |now, looked| tell(now, &nothing, looked, &mut jira, &mut qa);
     assert!(at(NOW, failing()).is_empty());
@@ -249,13 +240,11 @@ fn one_at_a_time() {
     assert_eq!(at(NOW + DAY, all()), ["check DOWNLOAD_FAILED"]);
     assert!(at(NOW + 9 * DAY, all()).is_empty());
     assert_eq!(jira.kept.told.len(), 3);
-    // Only what cannot be over by itself is left: what comes after it has a day again.
     let nothing = Found::default();
     let only = Some(cant_install(Install::Extras, "x"));
     assert!(tell(NOW + 9 * DAY, &nothing, only, &mut jira, &mut qa).is_empty());
     assert_eq!((jira.kept.failing_since, jira.kept.told.len()), (None, 3));
 
-    // One that is off only goes with its marketplace.
     let mut jira = Plugin {
         is_on: false,
         ..plugin("jira")
@@ -277,7 +266,6 @@ fn what_is_forgotten_when() {
         told: vec!["x".into()],
     };
     let gone = Kept::default;
-    /// What is left of what was kept of the plugin and of its marketplace.
     fn left(
         (is_on, has_marketplace): (bool, bool),
         found: &Found,
@@ -301,17 +289,14 @@ fn what_is_forgotten_when() {
         Found::default(),
     );
 
-    // The marketplace was checked, and the plugin has no problem.
     assert_eq!(left(on, &works, same(), old()), (gone(), gone()));
     assert_eq!(left(on, &fails, same(), old()), (gone(), old()));
-    // Nobody has looked.
     assert_eq!(left(on, &nothing, same(), old()), (old(), old()));
     assert_eq!(left(on, &nothing, None, old()), (old(), old()));
     let other = found(true, &[(Some("wiki"), "x")]);
     assert_eq!(left(on, &other, same(), old()), (gone(), gone()));
     let other = found(false, &[(Some("wiki"), "x")]);
     assert_eq!(left(on, &other, same(), old()), (old(), old()));
-    // Nobody checks it.
     assert_eq!(
         left((false, true), &nothing, same(), old()),
         (gone(), old())
@@ -320,10 +305,8 @@ fn what_is_forgotten_when() {
         left((true, false), &nothing, same(), old()),
         (gone(), old())
     );
-    // A user's job has it.
     assert_eq!(left(on, &works, None, old()), (old(), gone()));
     assert_eq!(left((false, true), &nothing, None, old()), (old(), old()));
-    // One that is off is never in the batch.
     let off = |found: &Found| {
         let mut jira = Plugin {
             is_on: false,
@@ -335,7 +318,6 @@ fn what_is_forgotten_when() {
     };
     assert_eq!([off(&works), off(&fails)], [gone(), gone()]);
     assert_eq!(off(&nothing), old());
-    // Not looked into yet.
     assert_eq!(left(on, &works, unknown(), old()), (old(), gone()));
 
     let since = |failing_since, told: &[&str]| Kept {
@@ -351,7 +333,6 @@ fn what_is_forgotten_when() {
         assert_eq!(left(on, &works, behind(store), old()).0, old());
     }
 
-    // The switches, and removing.
     let dir = tempfile::tempdir().unwrap();
     let c = store::open(dir.path()).unwrap();
     c.execute_batch(
@@ -376,7 +357,6 @@ fn what_is_forgotten_when() {
     assert_eq!(all(), [kept(), kept()]);
     assert_eq!(set(false), [true; 2]);
     assert_eq!(all(), [Some(gone()), Some(gone())]);
-    // A plugin that is off can fail in a check of its marketplace, which goes on.
     c.execute_batch("UPDATE plugin_auto SET failing_since = 7, told = '[\"x\"]'")
         .unwrap();
     assert_eq!(set(true), [true; 2]);

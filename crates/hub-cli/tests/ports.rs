@@ -1,13 +1,9 @@
-//! The ports the other test files use (`common::free_port`, `common::free_ports_in_a_row`) are
-//! kept from every other test process on this machine by a lock file each.
-
 mod common;
 
 use std::fs::{OpenOptions, TryLockError};
 
 use common::{free_port, free_ports_in_a_row, port_lock_path};
 
-/// A handle of its own is refused the lock, as one in another process would be.
 #[track_caller]
 fn assert_locked(port: u16) {
     let path = port_lock_path(port);

@@ -1,7 +1,3 @@
-//! The core's update check: `update.json` and what `status` makes of it. Each test runs its own
-//! copy of the executable (`put_installed`), so its `.test-latest-url` and `.test-check-delay`
-//! never reach another test's core.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,7 +12,6 @@ use hub_client::testing::fake_release::FakeRelease;
 
 const LINE: &str = "New version 0.4.0 is available. Run: alweice-hub update";
 
-/// A core on its own copy of the executable; fields drop in order, the core first.
 struct Setup {
     core: Core,
     exe: PathBuf,
@@ -24,8 +19,6 @@ struct Setup {
 }
 
 impl Setup {
-    /// Installs a copy of the executable with `bin/VERSION` 0.0.1, writes the given sidecars
-    /// next to it, runs `before`, then starts `serve` on it.
     fn start(sidecars: &[(&str, &str)], before: impl FnOnce(&DataDir, &Path)) -> Setup {
         let d = DataDir::new();
         let exe = put_installed(&d.path(), Some("0.0.1"));
@@ -53,7 +46,6 @@ impl Setup {
     }
 }
 
-/// Polls `done` every 100 ms until it holds or `limit` passes.
 fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     loop {
@@ -112,7 +104,6 @@ fn update_check_off_does_not_check() {
             assert!(out.status.success(), "{}", text(&out.stderr));
         },
     );
-    // Checking that nothing happens: a fixed wait.
     std::thread::sleep(Duration::from_secs(4));
     assert!(
         !server.requests().iter().any(|r| r == "/latest.json"),
@@ -124,7 +115,6 @@ fn update_check_off_does_not_check() {
 
 #[test]
 fn a_failed_check_keeps_update_json_and_logs() {
-    // Nothing put at /latest.json: the fake server answers 404.
     let server = FakeRelease::start();
     let before = br#"{"latest":"0.3.5"}"#;
     let s = Setup::start(
@@ -162,7 +152,6 @@ fn a_stuck_check_does_not_block_the_api_or_status() {
         &[("test-latest-url", &url), ("test-check-delay", "0")],
         |_, _| {},
     );
-    // The check has gone out once its connection arrives; it is held, never read or answered.
     let mut held = None;
     assert!(
         wait_for(Duration::from_secs(10), || {
@@ -211,13 +200,11 @@ fn a_stuck_check_does_not_block_the_api_or_status() {
 #[test]
 fn without_a_test_latest_url_nothing_is_checked() {
     let s = Setup::start(&[("test-check-delay", "1")], |_, _| {});
-    // Checking that nothing happens: a fixed wait.
     std::thread::sleep(Duration::from_secs(4));
     assert!(!s.update_file().exists());
     assert!(!s.log().contains("Update check failed"), "{}", s.log());
 }
 
-/// Signs in to the core of `s` and returns the `Cookie` header.
 fn sign_in(s: &Setup) -> String {
     const PASSWORD: &str = "correct horse battery";
     let set = common::password_set(&s.d.path(), &format!("{PASSWORD}\n{PASSWORD}\n"));
@@ -234,7 +221,6 @@ fn sign_in(s: &Setup) -> String {
     set[0].split(';').next().unwrap().to_string()
 }
 
-/// Asks for a check as the browser does; back once it is done.
 fn check_now(s: &Setup, cookie: &str) {
     let headers = [("Content-Type", "application/json"), ("Cookie", cookie)];
     let r = common::http(
@@ -247,7 +233,6 @@ fn check_now(s: &Setup, cookie: &str) {
     assert_eq!(r.status, 204, "{}", r.body);
 }
 
-/// `latest` of `GET /api/machines`.
 fn latest_listed(s: &Setup, cookie: &str) -> serde_json::Value {
     let headers = [("Cookie", cookie)];
     let r = common::http(s.core.port, "GET", "/api/machines", &headers, None);
@@ -282,7 +267,6 @@ fn a_check_asked_for_finds_a_release_made_since_the_last_one() {
 
 #[test]
 fn a_check_asked_for_that_fails_keeps_what_was_found() {
-    // Nothing put at /latest.json: the fake server answers 404.
     let server = FakeRelease::start();
     let s = Setup::start(
         &[

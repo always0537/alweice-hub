@@ -17,8 +17,6 @@ use crate::trash::Volumes;
 
 const START: i64 = 1_800_000_000;
 
-/// Drives by folder: a path is on drive `other` when it is under a folder given to
-/// [`FakeVolumes::other`], and on `main` otherwise.
 struct FakeVolumes {
     main: PathBuf,
     others: Mutex<Vec<PathBuf>>,
@@ -46,13 +44,10 @@ impl Volumes for FakeVolumes {
     }
 }
 
-/// What the test opener does on one open, by its number (from 1).
 #[derive(Clone, Copy)]
 enum Opening {
     Fail(io::ErrorKind),
-    /// Gives the first bytes of the file, then never more.
     Stall,
-    /// Waits this long first.
     Wait(Duration),
 }
 
@@ -60,7 +55,6 @@ enum Opening {
 struct TestOpener {
     opened: Mutex<Vec<PathBuf>>,
     plan: Mutex<HashMap<usize, Opening>>,
-    /// For each open, whether the file opened before it was still there.
     earlier_left: Mutex<Vec<bool>>,
     stalled: AtomicBool,
 }
@@ -71,7 +65,6 @@ impl TestOpener {
     }
 }
 
-/// Gives `data` once, then waits for ever.
 struct Stall {
     data: Option<Vec<u8>>,
     reached: Arc<TestOpener>,
@@ -141,7 +134,6 @@ struct Setup {
     opener: Arc<TestOpener>,
     published: Published,
     jobs: Arc<Jobs>,
-    /// The folders made root, as they were when a job told that it ended.
     roots_at_end: Arc<Mutex<Vec<String>>>,
 }
 
@@ -149,7 +141,6 @@ fn setup() -> Setup {
     setup_with(|_| {})
 }
 
-/// `before` may set the hook that runs after the check.
 fn setup_with(before: impl FnOnce(&mut Jobs)) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let (data, home) = (tmp.path().join("data"), tmp.path().join("home"));
@@ -214,7 +205,6 @@ fn setup_with(before: impl FnOnce(&mut Jobs)) -> Setup {
     }
 }
 
-/// The folders made root in the database of `data`, the most recent first.
 fn roots_in(data: &Path) -> Vec<String> {
     let conn = store::open(data).unwrap();
     let mut stmt = conn
@@ -236,7 +226,6 @@ impl Setup {
         self.path("data")
     }
 
-    /// Writes `text` at `rel`, making the folders above it.
     fn write(&self, rel: &str, text: &[u8]) {
         let p = self.path(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -264,7 +253,6 @@ impl Setup {
         )
     }
 
-    /// The states the job's events went through, each once in a row.
     fn states(&self, id: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for (_, job) in self.published.lock().unwrap().iter() {
@@ -290,7 +278,6 @@ impl Setup {
     }
 }
 
-/// Waits up to ten seconds for the job to be in a state `want` takes.
 async fn wait_for(s: &Setup, id: &str, want: impl Fn(JobState) -> bool) -> Job {
     for _ in 0..1000 {
         let job = s.jobs.get(id).unwrap();
@@ -313,7 +300,6 @@ fn codes(job: &Job) -> Vec<(String, &'static str)> {
         .collect()
 }
 
-/// Every item under `root` by its path under it: a folder's content is `None`.
 fn tree(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     walk_no_follow(root)
         .map(Result::unwrap)
@@ -333,8 +319,6 @@ fn part_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `src/a/` (a folder in a folder, an empty folder, a binary file, a hidden file) and
-/// `src/b.md`; an empty `dest/`.
 fn sample(s: &Setup) -> (u64, u64) {
     let binary: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
     s.write("src/a/sub/deep.txt", b"deep");
@@ -430,8 +414,6 @@ async fn a_full_disk_fails_one_file_and_the_rest_go_on() {
     assert!(!s.exists("src/f3"));
 }
 
-/// `dest/a/` with `x.txt` and `keep.txt`, `dest/b.md`; `src/a/` with `x.txt` and `new.txt`,
-/// `src/b.md`.
 fn clashing(s: &Setup) {
     s.write("dest/a/x.txt", b"old x");
     s.write("dest/a/keep.txt", b"keep");
@@ -490,7 +472,6 @@ async fn a_skip_and_a_missing_answer_leave_both_alone() {
     assert!(!s.exists("dest/b (1).md"));
     assert_eq!(s.read("dest/a/new.txt"), b"new");
     assert_eq!(s.replaced_rows(), 0);
-    // Progress counts the skipped items; `ok` only the one put at the destination.
     assert_eq!((job.done, job.ok), (3, 1));
 }
 
@@ -747,7 +728,6 @@ async fn the_list_keeps_the_last_50_finished() {
     s.write("src/f", b"f");
     let mut ids = Vec::new();
     for _ in 0..52 {
-        // Into its own folder: a new copy each time, no conflict.
         let job = s.start(Op::Copy, &["src/f"], "src");
         assert_eq!(finished(&s, &job.id).await.state, JobState::Done);
         ids.push(job.id);
@@ -792,7 +772,6 @@ async fn progress_goes_out_at_most_once_a_second() {
 async fn nothing_is_merged_into_hubs_own_folder() {
     for op in [Op::Copy, Op::Move] {
         let s = setup();
-        // A folder named like the data folder, pasted into the data folder's parent.
         s.write("old/data/x.txt", b"x");
         let job = s.start(op, &["old/data"], "");
         let job = finished(&s, &job.id).await;
@@ -822,7 +801,6 @@ async fn a_replace_never_trashes_the_folder_a_source_is_in() {
 }
 
 impl Setup {
-    /// Puts `rels` in the list of folders made root, the first one the most recent.
     fn list_roots(&self, rels: &[&str]) {
         let conn = store::open(&self.data()).unwrap();
         for (used, rel) in rels.iter().rev().enumerate() {
@@ -839,7 +817,6 @@ impl Setup {
         }
     }
 
-    /// Runs a job to its end, answering `given` if it asks.
     async fn run(&self, op: Op, sources: &[&str], dest: &str, given: &[(&str, Answer)]) -> Job {
         let job = self.start(op, sources, dest);
         if !given.is_empty() {
@@ -858,7 +835,6 @@ impl Setup {
     }
 }
 
-/// A setup with an empty folder `d`, on a drive of its own or not.
 fn setup_drives(other_drive: bool) -> Setup {
     let s = setup();
     s.mkdir("d");
@@ -1003,7 +979,6 @@ async fn a_link_to_a_folder_renamed_inside_a_merge() {
 async fn a_copy_leaves_the_roots() {
     let s = setup();
     s.write("x/p/sub/f", b"f");
-    // Not on the disk any more, while the destination has one: a move would take it along.
     s.mkdir("d/p/gone");
     s.list_roots(&["x/p/gone", "x/p/sub", "x/p"]);
     s.run(Op::Copy, &["x/p"], "d", &[]).await;

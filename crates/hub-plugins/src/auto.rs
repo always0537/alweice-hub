@@ -1,11 +1,3 @@
-//! Whether each installed plugin updates itself (PRD-67), in the `plugin_auto` table. One without a
-//! row does. For the marketplaces that is in their own rows ([`super::marketplaces`]).
-//!
-//! Those that do are looked at after every round of checks ([`super::checks`]) and refresh, when
-//! one is turned on, and once an hour. What there is to do becomes jobs as a user asks for
-//! ([`super::service`]). The jobs of one look are a batch: the next look comes after the last of
-//! them, with what the checks found meanwhile.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -28,14 +20,11 @@ use super::removals;
 use super::service::{Failure, Held, Inner, Plugins, Refused, Task};
 use super::updates::{Blocked, Newer, is_far, newer};
 
-/// The code of a job that found out late that the newer one cannot be installed.
 const CANT_INSTALL: &str = "CANT_INSTALL";
 
-/// What one round of checks found.
 #[derive(Default, Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Found {
-    /// The ids of the marketplaces that were checked, or refreshed.
     pub succeeded: BTreeSet<String>,
     pub failed: Vec<NotChecked>,
 }
@@ -43,9 +32,7 @@ pub(super) struct Found {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct NotChecked {
-    /// Its id.
     pub marketplace: String,
-    /// The name of one kept elsewhere; `None`: the marketplace itself.
     pub plugin: Option<String>,
     pub why: Failure,
 }
@@ -62,8 +49,6 @@ impl NotChecked {
 }
 
 impl Found {
-    /// The marketplace was checked: what failed in it before is old, its plugins are looked at
-    /// after it.
     pub fn succeed(&mut self, marketplace: &str) {
         self.forget_failures(marketplace);
         self.succeeded.insert(marketplace.to_string());
@@ -86,7 +71,6 @@ impl Found {
         self.succeeded.remove(marketplace);
     }
 
-    /// Adds what was found later, which counts where both say something.
     fn add(&mut self, later: Found) {
         for marketplace in later.succeeded {
             self.succeed(&marketplace);
@@ -99,95 +83,66 @@ impl Found {
 
 #[derive(Default)]
 pub(super) struct State {
-    /// What the checks found since the last look.
     found: Found,
-    /// Whether to look for plugins to update.
     is_asked: bool,
-    /// Unix seconds of the last look; `None` when there was none since the start.
     looked_at: Option<i64>,
     batch: Option<Batch>,
-    /// What the last batch that is over was told from.
     #[cfg(test)]
     pub last: Option<(Found, Vec<Looked>)>,
 }
 
-/// One look, and the jobs that came of it.
 struct Batch {
-    /// What the checks had found before it.
     found: Found,
-    /// Whether a task works on it: it looks, and there are no jobs yet, or they are over, and it sees
-    /// what became of them.
     is_worked_on: bool,
     plugins: Vec<InBatch>,
 }
 
-/// A plugin that was looked at.
 struct InBatch {
-    /// As the store had it then.
     marker: Marker,
     newer: Known,
-    /// The ids of its jobs that are not over.
     jobs: Vec<String>,
-    /// The id of its update, if there is one.
     update: Option<String>,
-    /// How that ended.
     ended: Option<Ended>,
-    /// What tries again what failed in the agents, for when the update does not get as far as them.
     again: Vec<Task>,
 }
 
 struct Ended {
-    /// Whether the store has the new one, whatever happened in the agents.
     has_replaced: bool,
     why: Option<Failure>,
 }
 
-/// What became of a plugin that was looked at.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Looked {
-    /// Its name in the store.
     pub plugin: String,
     pub store: Store,
-    /// The agents that are still to be brought to what the store has, or to what is set, but for the
-    /// moves.
     pub behind: Vec<Behind>,
 }
 
-/// What became of a plugin in the store.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Store {
-    /// There is no newer one.
     Same,
     Replaced,
     NotReplaced {
         why: Failure,
-        /// The id of the newer one's.
         content: Option<String>,
     },
     CantInstall {
         blocked: Install,
         extras: Vec<String>,
-        /// Only to tell whether it is the same one as another time.
         id: String,
     },
-    /// Kept elsewhere, and not looked into yet.
     Unknown,
 }
 
-/// An agent in which a plugin is still to become something.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Behind {
-    /// The agent's id.
     pub agent: String,
     pub name: String,
     pub why: String,
 }
 
-/// What there is to say of a plugin before anything is done.
 enum Known {
-    /// There is one to install, whose content has this id.
     Newer(Option<String>),
-    /// There is nothing to do in the store.
     Settled(Store),
 }
 
@@ -211,34 +166,26 @@ impl From<Newer> for Known {
     }
 }
 
-/// What a look found of a plugin.
 struct Seen {
     marker: Marker,
     newer: Known,
     tasks: Vec<Task>,
-    /// See [`InBatch::again`].
     again: Vec<Task>,
 }
 
 impl State {
-    /// Whether nobody looks, and nothing that came of a look is left to do.
     #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         self.batch.is_none() && !self.is_asked
     }
 }
 
-/// Has the plugins looked at that may be updated now, given what a round of checks `found`; once
-/// the batch that goes on is over, if there is one. Only when [`super::service::Settings::auto`] is
-/// on.
 pub(super) fn look(inner: &Arc<Inner>, held: &mut Held, found: Found) {
     held.auto.found.add(found);
     held.auto.is_asked = true;
     start(inner, held);
 }
 
-/// Looks again when the last time is an hour ago: what failed is tried again then, whether or not a
-/// marketplace is checked. Not while a round runs, whose end has them looked at.
 pub(super) fn look_again(inner: &Arc<Inner>) {
     if !inner.settings.auto {
         return;
@@ -251,7 +198,6 @@ pub(super) fn look_again(inner: &Arc<Inner>) {
     }
 }
 
-/// Starts the look that is asked for, unless a batch goes on.
 fn start(inner: &Arc<Inner>, held: &mut Held) {
     let state = &mut held.auto;
     if held.stopping || !state.is_asked || state.batch.is_some() {
@@ -268,8 +214,6 @@ fn start(inner: &Arc<Inner>, held: &mut Held) {
     held.tasks.spawn(look_now(inner.clone()));
 }
 
-/// Gives the batch up when dropped, unless it is taken care of: after an error or a panic the next
-/// one has what the checks found.
 struct Working {
     inner: Arc<Inner>,
     is_done: bool,
@@ -305,8 +249,6 @@ async fn look_now(inner: Arc<Inner>) {
     }
 }
 
-/// Runs `f`, which reads the store and the marketplaces, on a blocking thread; `None` when it
-/// failed, which is in the log then.
 async fn with_shelf<T: Send + 'static>(
     inner: &Arc<Inner>,
     f: impl FnOnce(&Inner) -> Result<T, String> + Send + 'static,
@@ -324,8 +266,6 @@ async fn with_shelf<T: Send + 'static>(
     .ok()
 }
 
-/// What there is of each of the plugins that update themselves, and what to do. Blocks, with the
-/// shelf held.
 fn see(inner: &Inner) -> Result<Vec<Seen>, String> {
     let db = &inner.settings.db;
     let read = db.call_blocking(|c| Ok((all_off(c)?, removals::all(c)?, pending::all(c)?)));
@@ -349,7 +289,6 @@ fn see(inner: &Inner) -> Result<Vec<Seen>, String> {
         let again: Vec<Task> = again.collect();
         let newer = newer(inner, &own)?;
         let (tasks, again) = match &newer {
-            // This also does what is left to do in the agents, once the store has the new one.
             Newer::There(there) => {
                 let update = Task::Update {
                     marketplace: marketplace.clone(),
@@ -371,13 +310,10 @@ fn see(inner: &Inner) -> Result<Vec<Seen>, String> {
     Ok(all)
 }
 
-/// Whether what `row` says was tried, and is to be tried again unasked: not a move, at whose end the
-/// user's own copy goes.
 fn has_failed(row: &Pending) -> bool {
     row.own.is_none() && row.error.is_some()
 }
 
-/// Makes the jobs of the batch. A plugin a user has asked the same for is theirs, and not in it.
 fn ask_for(inner: &Arc<Inner>, held: &mut Held, seen: Vec<Seen>) {
     let mut plugins = Vec::new();
     for Seen {
@@ -401,7 +337,6 @@ fn ask_for(inner: &Arc<Inner>, held: &mut Held, seen: Vec<Seen>) {
                 }
                 Ok(_) => is_the_users = true,
                 Err(Refused::Stopping) => return,
-                // Its marketplace is being removed, and so nothing of it is installed any more.
                 Err(_) => is_the_users = true,
             }
         }
@@ -423,10 +358,6 @@ fn ask_for(inner: &Arc<Inner>, held: &mut Held, seen: Vec<Seen>) {
     end_batch(inner, held);
 }
 
-/// The job `id` is over, and failed for the reason `why` if there is one. `changed` is
-/// [`super::service::Run::changed`]. After an update that left the store as it was, what failed in the
-/// agents is tried again: they can still get what the store has. Call it while the job still counts
-/// as running: the new ones wait for it.
 pub(super) fn job_ended(
     inner: &Arc<Inner>,
     held: &mut Held,
@@ -434,14 +365,12 @@ pub(super) fn job_ended(
     why: Option<&Failure>,
     changed: bool,
 ) {
-    // Before the job leaves the batch, which would be over without the new ones.
     let is_its = |plugin: &&mut InBatch| plugin.update.as_deref() == Some(id);
     let batch = held.auto.batch.as_mut();
     let of_it = batch.and_then(|batch| batch.plugins.iter_mut().find(is_its));
     let again = of_it.map(|plugin| std::mem::take(&mut plugin.again));
     let mut jobs = Vec::new();
     for task in again.unwrap_or_default().into_iter().filter(|_| !changed) {
-        // Refused only when the core stops. One that a user has asked for is waited for too.
         if let Ok((job, _)) = inner.put_in_line(held, task) {
             jobs.push(job);
         }
@@ -461,9 +390,6 @@ pub(super) fn job_ended(
     end_batch(inner, held);
 }
 
-/// The plugin of the job `id` is not in the batch any more: it is a user's job now, or was not to be
-/// done when its turn came. But for a job that comes after the plugin's update: how that ended is
-/// still to be told, and the job is waited for whoever's it is.
 pub(super) fn leave_out(inner: &Arc<Inner>, held: &mut Held, id: &str) {
     if let Some(batch) = &mut held.auto.batch {
         let has_it =
@@ -473,8 +399,6 @@ pub(super) fn leave_out(inner: &Arc<Inner>, held: &mut Held, id: &str) {
     end_batch(inner, held);
 }
 
-/// Has a task see what became of the batch when all its jobs are over. Not here: a job that ends
-/// calls this with the lock held.
 fn end_batch(inner: &Arc<Inner>, held: &mut Held) {
     let Some(batch) = &mut held.auto.batch else {
         return;
@@ -489,8 +413,6 @@ fn end_batch(inner: &Arc<Inner>, held: &mut Held) {
     held.tasks.spawn(finish(inner.clone(), plugins));
 }
 
-/// Keeps why the plugins of the batch could not be replaced, tells what there is to tell, and ends the
-/// batch; looks again if that was asked for meanwhile.
 async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
     let mut working = Working {
         inner: inner.clone(),
@@ -501,7 +423,6 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
         let batch = held.auto.batch.as_ref();
         batch.map(|batch| batch.found.clone()).unwrap_or_default()
     };
-    // Looks for the agents' CLIs and folders: not with a lock held.
     let usable: Vec<String> = match agents(&inner, None).await {
         Ok(agents) => {
             let usable = agents.into_iter().filter(|agent| agent.view.available);
@@ -537,7 +458,6 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
             tx.commit()?;
             Ok((has_changed, told))
         })?;
-        // After it is written: a core that stops in between tells it once less, and never twice.
         notices::send(inner, told);
         #[cfg(test)]
         {
@@ -548,7 +468,6 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
     let Some(has_changed) = kept.await else {
         return;
     };
-    // The pages were told when the jobs ended, before this was written.
     if has_changed {
         inner.publish(true);
     }
@@ -558,8 +477,6 @@ async fn finish(inner: Arc<Inner>, plugins: Vec<InBatch>) {
     start(&inner, &mut held);
 }
 
-/// What became of each plugin of a batch. Not of one that is not there any more, or is being removed,
-/// nor of one that a user's job has replaced since. Blocks, with the shelf held.
 fn what_became(
     inner: &Inner,
     installed: &[Installed],
@@ -601,13 +518,11 @@ fn what_became(
             Some(Ended { why: Some(why), .. }) if why.code != CANT_INSTALL => {
                 (plugin.newer, Some(why))
             }
-            // It was another one by then than when it was looked at.
             Some(ended) => (newer(inner, own)?.into(), ended.why),
         };
         let store = match (known, why) {
             (Known::Settled(store), _) => store,
             (Known::Newer(content), Some(why)) => Store::NotReplaced { why, content },
-            // Newer than the job: the next look has it.
             (Known::Newer(_), None) => continue,
         };
         became.push(Looked {
@@ -619,8 +534,6 @@ fn what_became(
     Ok(became)
 }
 
-/// Keeps why `plugin` could not be replaced, or forgets why it could not before; whether that
-/// changed anything. Nothing is kept of one that was turned off meanwhile.
 fn keep_error(c: &Connection, plugin: &str, store: &Store) -> rusqlite::Result<bool> {
     let why = match store {
         Store::NotReplaced { why, .. } => why,
@@ -638,14 +551,11 @@ fn keep_error(c: &Connection, plugin: &str, store: &Store) -> rusqlite::Result<b
     Ok(changed > 0)
 }
 
-/// The store has the newer `plugin`, or there is none any more; whether anything was kept.
 pub(super) fn forget_error(c: &Connection, plugin: &str) -> rusqlite::Result<bool> {
     let sql = "UPDATE plugin_auto SET error = NULL WHERE plugin = ?1 AND error IS NOT NULL";
     Ok(c.execute(sql, [plugin])? > 0)
 }
 
-/// Why the last automatic update could not replace a plugin in the store, by its name:
-/// `{"code": …, "message": …}`.
 pub(super) fn errors(c: &Connection) -> rusqlite::Result<Vec<(String, Value)>> {
     let mut rows = c.prepare("SELECT plugin, error FROM plugin_auto WHERE error IS NOT NULL")?;
     let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get::<_, String>(1)?));
@@ -659,8 +569,6 @@ pub(super) fn errors(c: &Connection) -> rusqlite::Result<Vec<(String, Value)>> {
     Ok(errors)
 }
 
-/// Whether `task`, which the Hub asked for itself, is still to be done now that its turn has come:
-/// the plugin can have been turned off since, or its user can have removed it.
 pub(super) async fn is_wanted(inner: &Inner, task: &Task) -> Result<bool, Failure> {
     let (Some(marketplace), Some(plugin)) = (task.marketplace(), task.plugin()) else {
         return Ok(false);
@@ -676,19 +584,15 @@ pub(super) async fn is_wanted(inner: &Inner, task: &Task) -> Result<bool, Failur
     read.await.map_err(|e| inner.internal(e))
 }
 
-/// The names of the plugins that do not update themselves.
 pub(super) fn all_off(c: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut rows = c.prepare("SELECT plugin FROM plugin_auto WHERE is_on = 0")?;
     rows.query_map([], |r| r.get(0))?.collect()
 }
 
-/// `off` is what [`all_off`] returned.
 pub(super) fn is_on(off: &[String], plugin: &str) -> bool {
     !off.iter().any(|name| same_name(name, plugin))
 }
 
-/// Whether that changed anything. Why it could not be updated is forgotten: turned off, that says
-/// nothing any more. So is what [`super::notices`] keeps of its failures when it is turned off.
 pub(super) fn set(c: &Connection, plugin: &str, on: bool) -> rusqlite::Result<bool> {
     let changed = c.execute(
         "INSERT INTO plugin_auto (plugin, is_on)
@@ -704,15 +608,12 @@ pub(super) fn set(c: &Connection, plugin: &str, on: bool) -> rusqlite::Result<bo
     Ok(changed > 0)
 }
 
-/// The plugin left the store, or another one takes its name there.
 pub(super) fn forget(c: &Connection, plugin: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM plugin_auto WHERE plugin = ?1", [plugin])?;
     Ok(())
 }
 
 impl Plugins {
-    /// Sets whether the marketplace `id` updates itself, and starts to check it when it does from
-    /// now on and is due. Goes on to its end when the future is dropped.
     pub(crate) async fn set_marketplace_auto(&self, id: String, on: bool) -> Result<(), Refused> {
         self.set_auto(move |inner| {
             let set = inner.settings.db.call_blocking(|c| {
@@ -725,7 +626,6 @@ impl Plugins {
                 Ok(Some(changed))
             });
             let changed = set.map_err(Refused::Internal)?.ok_or(Refused::NotFound)?;
-            // It is set all the same; the next minute looks again.
             if changed
                 && on
                 && let Err(e) = checks::start_due(inner)
@@ -737,8 +637,6 @@ impl Plugins {
         .await
     }
 
-    /// Sets whether the installed plugin `name` updates itself, and has it looked at when it does
-    /// from now on. Goes on to its end when the future is dropped.
     pub(crate) async fn set_plugin_auto(&self, name: String, on: bool) -> Result<(), Refused> {
         self.set_auto(move |inner| {
             let installed = package::installed(&inner.store());
@@ -762,9 +660,6 @@ impl Plugins {
         .await
     }
 
-    /// Runs `set`, which says whether it changed anything, and tells the pages when it did. The
-    /// shelf is held the whole time: a plugin that has just left the store would get a row that
-    /// nobody deletes, and a marketplace that was removed would stay in the round.
     async fn set_auto(
         &self,
         set: impl FnOnce(&Arc<Inner>) -> Result<bool, Refused> + Send + 'static,

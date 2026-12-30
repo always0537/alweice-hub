@@ -1,7 +1,3 @@
-//! The Release signature: the signed message, the release key, what
-//! `verify_sums_signature_with` accepts and refuses, the test signer, and the key a test build
-//! takes from `<executable>.test-update-key`.
-
 use std::path::PathBuf;
 
 use base64::Engine;
@@ -89,7 +85,6 @@ fn signature_from_another_key_is_a_mismatch() {
     );
 }
 
-/// An older Release's `SHA256SUMS` and signature do not pass for a newer version.
 #[test]
 fn signature_for_another_version_is_a_mismatch() {
     let signer = TestSigner::from_seed([1; 32]);
@@ -176,7 +171,6 @@ fn test_signer_is_deterministic() {
     assert_eq!(BASE64.decode(body).unwrap().len(), 64);
 }
 
-/// `<this test executable>.test-update-key`, removed when dropped (also on a panic).
 struct SidecarGuard(PathBuf);
 
 impl SidecarGuard {
@@ -197,15 +191,12 @@ impl Drop for SidecarGuard {
     }
 }
 
-/// Everything whose result depends on the sidecar file, in one test so that tests running in
-/// parallel never see each other's file.
 #[test]
 fn test_build_key_switch() {
     let signer = TestSigner::from_seed([1; 32]);
     let sig = signer.sig_file(&v("0.4.0"), SUMS);
     let sidecar = SidecarGuard::new();
 
-    // No sidecar: no key, nothing verifies.
     assert!(!sidecar.0.exists(), "{} is left over", sidecar.0.display());
     assert_eq!(update_public_key(), None);
     assert_eq!(
@@ -213,7 +204,6 @@ fn test_build_key_switch() {
         Err(SignatureError::Mismatch)
     );
 
-    // The signer's key, with whitespace around it; then the same in upper case.
     let hex = signer.public_key_hex();
     for text in [format!("  {hex} \n"), format!("{}\n", hex.to_uppercase())] {
         sidecar.write(&text);
@@ -225,7 +215,6 @@ fn test_build_key_switch() {
         );
     }
 
-    // Not a key: 63 hex characters, a non-hex character, only whitespace.
     let mut with_g = hex.clone();
     with_g.replace_range(10..11, "g");
     for text in [hex[..63].to_string(), with_g, " \n\t ".to_string()] {

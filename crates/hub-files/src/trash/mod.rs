@@ -1,12 +1,3 @@
-//! Hub's own trash (PRD-38, C2): what is deleted or replaced from Hub is moved, whole, into a
-//! trash folder on its own drive, so deleting is a rename however big the item is. The index of
-//! what is in the trash is in the database (ADR-38-2).
-//!
-//! Each drive has one trash folder (ADR-38-1), the first that fits: `<data>/trash` on the data
-//! folder's drive, `<home>/.alweice-trash-<tag>` on the home folder's, and
-//! `<drive root>/.alweice-trash-<tag>` on any other. `<tag>` comes from the data folder's path,
-//! so two Hubs never share a trash folder. An item is at `<trash folder>/files/<id>`.
-
 pub(crate) mod api;
 pub(crate) mod cleanup;
 pub(crate) mod delete;
@@ -29,10 +20,8 @@ use super::manage::errors::{ItemCode, ItemError};
 use super::manage::place::{PlaceError, Replacer, place_no_replace, walk_no_follow};
 use super::manage::protect::{Protected, trash_roots};
 
-/// A trash item's id: a ULID whose time is when it was put in the trash.
 pub(crate) type TrashId = String;
 
-/// Why an item is in the trash; the index keeps `deleted` or `replaced`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
     Deleted,
@@ -48,26 +37,19 @@ impl Reason {
     }
 }
 
-/// How long an item stays in the trash: 30 days, in seconds.
 pub(crate) const KEEP_SECS: i64 = 30 * 86_400;
 
-/// The oldest `at` (unix milliseconds) an item may have at `now` (unix seconds) and still be in
-/// the trash: exactly 30 days old is kept.
 pub(crate) fn oldest_kept(now: i64) -> i64 {
     (now - KEEP_SECS) * 1000
 }
 
-/// The trash folder of the data folder's drive, in the data folder.
 const DATA_TRASH: &str = "trash";
-/// Where the items are in a trash folder.
 pub(crate) const FILES_DIR: &str = "files";
 
-/// Which drive a path is on. Tests put "another drive" anywhere they like.
 pub(crate) trait Volumes: Send + Sync {
     fn volume_of(&self, path: &Path) -> io::Result<hub_platform::Volume>;
 }
 
-/// The drives as the OS sees them.
 pub(crate) struct RealVolumes;
 
 impl Volumes for RealVolumes {
@@ -81,21 +63,18 @@ pub(crate) struct Trash {
     clock: Arc<dyn Clock>,
     data_dir: PathBuf,
     home: Option<PathBuf>,
-    /// `<tag>` of the trash folders outside the data folder.
     tag: String,
     volumes: Arc<dyn Volumes>,
     events: TrashEvents,
     log: Log,
 }
 
-/// What `put` learned about the item before moving it.
 struct Found {
     root: PathBuf,
     kind: &'static str,
 }
 
 impl Trash {
-    /// Starts the task that sends `files.trash`: call it in a Tokio runtime.
     pub(crate) fn new(
         db: Db,
         clock: Arc<dyn Clock>,
@@ -118,19 +97,14 @@ impl Trash {
         })
     }
 
-    /// Which drive a path is on, for the moves that must stay on one (PRD38-S3).
     pub(crate) fn volumes(&self) -> &Arc<dyn Volumes> {
         &self.volumes
     }
 
-    /// Tells the web apps the list changed.
     pub(crate) fn changed(&self) {
         self.events.changed();
     }
 
-    /// Moves the item at `path` (a normalized absolute path) into the trash of its drive and
-    /// returns its id. A link is moved itself. The index row is written before the move, so the
-    /// orphan cleanup never takes an item half put in; a failed move takes the row out again.
     pub(crate) async fn put(&self, path: &Path, reason: Reason) -> Result<TrashId, ItemError> {
         let roots = self.roots().await?;
         let found = {
@@ -182,7 +156,6 @@ impl Trash {
         Ok(id)
     }
 
-    /// The trash folders this Hub made.
     async fn roots(&self) -> Result<Vec<PathBuf>, ItemError> {
         self.db
             .call(|c| trash_roots(c))
@@ -190,7 +163,6 @@ impl Trash {
             .map_err(|e| ItemError::new(ItemCode::Failed, e))
     }
 
-    /// Remembers `root` as a trash folder of this Hub's.
     async fn register_root(&self, root: &Path) -> Result<(), ItemError> {
         let root_text = root.to_string_lossy().into_owned();
         self.db
@@ -205,7 +177,6 @@ impl Trash {
             .map_err(|_| ItemError::no_trash())
     }
 
-    /// Writes the index row of a new item for what was at `path`, now; its id.
     async fn insert_row(
         &self,
         path: &Path,
@@ -234,7 +205,6 @@ impl Trash {
         Ok(id)
     }
 
-    /// Takes out the row of an item that never got into the trash.
     async fn take_back(&self, id: &str) {
         let row = id.to_string();
         if let Err(db) = self
@@ -247,10 +217,6 @@ impl Trash {
         }
     }
 
-    /// Whether an item at `path` could go into a trash on its drive (ADR-38-1): its trash
-    /// folder is a folder already, or could be made in a folder that is there. Only looks:
-    /// nothing is made and `trash_roots` is not written. Touches the file system: call it off
-    /// the async threads. A wrong `true` costs nothing lasting; the move itself says `NO_TRASH`.
     pub(crate) fn can_hold(&self, path: &Path) -> bool {
         let Ok(root) = trash_folder(
             &*self.volumes,
@@ -271,7 +237,6 @@ impl Trash {
         }
     }
 
-    /// Counts the bytes of the item at `at` in the background and writes them to its row.
     pub(crate) fn count_size(&self, id: &str, at: PathBuf) {
         let (db, events, log, id) = (
             self.db.clone(),
@@ -313,21 +278,16 @@ impl Replacer for Trash {
     }
 }
 
-/// The first 8 hexadecimal characters of the SHA-256 of the data folder's path.
 fn hub_tag(data_dir: &Path) -> String {
     let digest = Sha256::digest(hub_platform::dir_key(data_dir).as_bytes());
     digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new id at `now` (unix seconds). The time comes from Hub's clock, not the system's: the
-/// orphan cleanup compares it with that clock.
 pub(crate) fn new_id(now: i64) -> TrashId {
     let ms = u64::try_from(now.saturating_mul(1000)).unwrap_or(0);
     ulid::Ulid::from_parts(ms, rand::random::<u128>()).to_string()
 }
 
-/// The trash folder for the item at `path` (ADR-38-1). Its drive is its folder's: a link may
-/// point to another drive, but the link itself is what is moved.
 fn trash_folder(
     volumes: &dyn Volumes,
     data_dir: &Path,
@@ -351,7 +311,6 @@ fn trash_folder(
     Ok(volume.root.join(name))
 }
 
-/// The trash folder for the item at `path`, made ready for it; `NO_TRASH` when it cannot be.
 fn ready_folder(
     volumes: &dyn Volumes,
     data_dir: &Path,
@@ -367,13 +326,9 @@ fn ready_folder(
     Ok(root)
 }
 
-/// Makes the trash folder and its `files` folder. One this Hub made before (`ours`, in
-/// `trash_roots`) is left as it is: setting its ACL again would pass it on, on Windows, to the
-/// items already in it, which keep the ACL of the folder they came from and must take it back
-/// with them when restored. Any other folder at that name is set up: one another user owns is
-/// refused (Linux: they alone may change its mode; Windows: its owner is checked), so is a link.
+/// The ACL of a trash folder this Hub made (`ours`) is not set again: Windows would pass it on
+/// to the items in it, which must keep the ACL they came with for when they are restored.
 fn set_up(root: &Path, ours: bool) -> io::Result<()> {
-    // `is_dir` of the item itself: a link at the name is set up, which refuses it.
     let folder = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir());
     if !(ours && folder) {
         hub_platform::create_trash_dir(root)?;
@@ -381,7 +336,6 @@ fn set_up(root: &Path, ours: bool) -> io::Result<()> {
     fs::create_dir_all(root.join(FILES_DIR))
 }
 
-/// Deletes the item at `path` for good: a link only itself, a folder with all in it.
 pub fn remove_item(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -394,10 +348,8 @@ pub fn remove_item(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The most items one request may name.
 pub(crate) const MAX_ITEMS: usize = 1000;
 
-/// `body[key]` as a list of at most [`MAX_ITEMS`] strings, else `400 BAD_REQUEST`.
 pub fn string_list<'a>(
     body: &'a serde_json::Map<String, serde_json::Value>,
     key: &str,

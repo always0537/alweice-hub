@@ -37,6 +37,13 @@ Run every check with `cargo xtask ci`: fmt and the `check-*` steps run every tim
 only where the changes since the merge-base with `origin/master` (uncommitted ones too) affect them.
 `cargo xtask e2e` runs the browser tests, also only when the changes affect them. `--all` (or
 `HUB_TEST_ALL=1`) runs every test.
+The SSH tests do nothing unless `HUB_TEST_SSHD_IMAGE` names the image of their sshd container:
+
+```
+docker build -t alweice-hub-sshd crates/hub-ssh/tests/sshd
+HUB_TEST_SSHD_IMAGE=alweice-hub-sshd cargo test -p hub-ssh --features test-hooks --tests
+```
+
 `cargo xtask changes` prints what runs and why; a part's change runs that part, the parts that use
 it, the tests of the core tagged with them, its unit tests and `basic`. The tags are in
 `tests/tags.toml` of `hub-core` and `hub-cli`; a change to one of these two crates itself runs all of

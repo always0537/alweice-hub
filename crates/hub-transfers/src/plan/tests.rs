@@ -33,8 +33,6 @@ fn view(id: &str, os: &str) -> MachineView {
     }
 }
 
-/// What X holds: each top path's items under it (`""` for the top itself).
-/// One item under a top: its path under it, kind and size.
 type Entry = (String, TransferKind, u64);
 
 type World = HashMap<String, Vec<Entry>>;
@@ -43,7 +41,6 @@ fn last(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
-/// X's plan of `paths` in `world` as I1 gives it; a path not in it is gone.
 fn plan_lines(world: &World, paths: &[PathBuf], no_trash: &[&str]) -> Vec<PlanLine> {
     let mut tops = Vec::new();
     let mut items = Vec::new();
@@ -95,8 +92,6 @@ fn dir(rel: &str) -> Entry {
     (rel.to_string(), TransferKind::Dir, 0)
 }
 
-/// X's world, a check that keeps every name and finds nothing, and machines m1 and m2 on
-/// Linux.
 fn rig(world: World) -> Rig {
     rig_with(world, &[])
 }
@@ -168,7 +163,6 @@ impl Rig {
     }
 }
 
-/// A plan of `paths` on m2 to `/y/in` on m1.
 fn body(op: &str, paths: &[&str]) -> Value {
     json!({"op": op, "from": "m2", "paths": paths, "to": "m1", "dest": "/y/in"})
 }
@@ -183,8 +177,6 @@ fn world(entries: &[(&str, Vec<Entry>)]) -> World {
         .map(|(p, items)| (p.to_string(), items.clone()))
         .collect()
 }
-
-// ---- V1: the plan's answer ----
 
 #[tokio::test]
 async fn a_plan_counts_the_files_and_bytes() {
@@ -205,8 +197,6 @@ async fn a_plan_counts_the_files_and_bytes() {
     let rels: Vec<&str> = checks[0].1.iter().map(|i| i.rel.as_str()).collect();
     assert_eq!(rels, ["data", "data/a.txt", "data/sub", "data/sub/b.bin"]);
 }
-
-// ---- V2 ----
 
 #[tokio::test]
 async fn a_name_windows_cannot_take_is_renamed() {
@@ -249,9 +239,6 @@ async fn y_s_conflicts_are_answered() {
     );
 }
 
-// ---- V3 ----
-
-/// A transfer in `state` to `to`, putting `items` (`dest_rel`, kind, item state) in `dest`.
 async fn queued(
     db: &Db,
     id: &str,
@@ -409,8 +396,6 @@ async fn on_windows_another_case_is_the_same_path() {
     );
 }
 
-// ---- V4 ----
-
 #[tokio::test]
 async fn a_move_lists_the_tops_without_a_trash() {
     let w = world(&[
@@ -432,8 +417,6 @@ async fn a_move_lists_the_tops_without_a_trash() {
     assert_eq!(got["noTrash"], json!([]));
 }
 
-// ---- V5 ----
-
 #[tokio::test]
 async fn the_paths_come_in_batches() {
     let r = rig(world(&[
@@ -449,7 +432,6 @@ async fn the_paths_come_in_batches() {
         r.fake.plans.lock().unwrap().is_empty(),
         "walked before the last batch"
     );
-    // A later batch is read for its plan, paths and final only.
     let got = r
         .post(json!({"plan": id, "paths": ["/x/b"], "op": "nonsense", "to": "zz"}))
         .await
@@ -457,7 +439,6 @@ async fn the_paths_come_in_batches() {
     assert_eq!(got["files"], 2);
     assert_eq!(got["bytes"], 3);
     assert_eq!(got["plan"], json!(id));
-    // Its paths are gone once it is made.
     let again = r
         .post(json!({"plan": id, "paths": ["/x/b"]}))
         .await
@@ -556,7 +537,6 @@ async fn many_items_are_checked_in_batches_each_once_in_order() {
     r.fake.on_check(move |_, items| {
         calls += 1;
         let mut checked = keep_names(items);
-        // Each check reports the folder above its items again; the second also one under it.
         checked.conflicts.push(Conflict {
             rel: "big".into(),
             existing: Kind::File,
@@ -606,8 +586,6 @@ fn a_conflict_under_one_found_before_is_dropped() {
     let rels: Vec<&str> = all.iter().map(|c| c.rel.as_str()).collect();
     assert_eq!(rels, ["a/b", "a/bc", "a"]);
 }
-
-// ---- V6 ----
 
 #[test]
 fn a_machine_that_cannot_take_a_transfer_is_refused() {
@@ -670,7 +648,6 @@ async fn the_first_batch_is_checked_in_order() {
         let e = r.post(b.clone()).await.unwrap_err();
         assert_eq!(code(&e), want, "{b}");
     }
-    // A machine that cannot be used is found once the plan is made, not before.
     r.views.lock().unwrap().get_mut("m1").unwrap().1 = true;
     let mut first = body("copy", &["/x/a"]);
     first["final"] = json!(false);
@@ -681,8 +658,6 @@ async fn the_first_batch_is_checked_in_order() {
     let e = r.post(json!({"plan": id, "paths": []})).await.unwrap_err();
     assert_eq!(code(&e), (409, "MACHINE_UNAVAILABLE"));
 }
-
-// ---- V20 ----
 
 #[tokio::test]
 async fn a_top_that_cannot_be_read_is_a_failed_item_of_its_own() {
@@ -698,7 +673,6 @@ async fn a_top_that_cannot_be_read_is_a_failed_item_of_its_own() {
     assert_eq!(gone.dest_rel, "gone");
     assert_eq!(gone.error.as_ref().unwrap()["code"], "ITEM_GONE");
     assert_eq!(ready.items[1].dest_rel, "data");
-    // Y is asked about what X could read only.
     let checks = r.fake.checks.lock().unwrap().clone();
     let rels: Vec<&str> = checks[0].1.iter().map(|i| i.rel.as_str()).collect();
     assert_eq!(rels, ["data", "data/a.txt"]);
@@ -766,7 +740,6 @@ async fn x_s_plan_failing_is_answered() {
         assert_eq!(code(&e), (409, "MACHINE_UNAVAILABLE"));
         assert!(e.message.contains("m2"), "{}", e.message);
     }
-    // A plan that stops before its end, or breaks off in the middle.
     r.fake.on_plan(|_| Ok(vec![Ok(PlanLine::Tops(Vec::new()))]));
     let e = r.post(body("copy", &["/x"])).await.unwrap_err();
     assert_eq!(code(&e), (409, "MACHINE_UNAVAILABLE"));
@@ -778,7 +751,6 @@ async fn x_s_plan_failing_is_answered() {
     });
     let e = r.post(body("copy", &["/x"])).await.unwrap_err();
     assert_eq!(code(&e), (409, "MACHINE_UNAVAILABLE"));
-    // Y's side not there.
     let r = rig(world(&[("/x/a", vec![file("", 1)])]));
     r.fake.hook(|call| {
         (call == "side m1").then_some(crate::fake::Act::Fail(SideError::Machine(

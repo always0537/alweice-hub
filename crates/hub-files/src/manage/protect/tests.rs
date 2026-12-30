@@ -8,8 +8,6 @@ const OS: Os = if cfg!(windows) {
     Os::Linux
 };
 
-/// `<t>/home/wc` (home) holding `.alweice-hub` (the data folder, with `hub.db` and `sub`) and
-/// `proj`; `<t>/d/.alweice-trash-x/files/01X` (a trash folder).
 fn layout() -> (tempfile::TempDir, Protected) {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home/wc");

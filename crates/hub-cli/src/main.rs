@@ -1,10 +1,3 @@
-//! The `alweice-hub` executable.
-//!
-//! On Windows it carries a manifest (`build.rs`) that asks for no console when nothing started it
-//! from one, so the core runs in the background without a window. There is deliberately no
-//! second, windowless executable (`alweice-hubw.exe`): ADR-009 chose the manifest. Written here so
-//! that nobody later reads its absence as an oversight.
-
 mod agent;
 mod askpass;
 mod autostart;
@@ -144,7 +137,6 @@ enum PasswordCommand {
     Set,
 }
 
-/// Runs `f` with the data folder (`HUB_DATA_DIR`, otherwise `~/.alweice-hub`).
 fn with_ctx(f: impl FnOnce(&autostart::Ctx) -> ExitCode) -> ExitCode {
     let platform = hub_platform::native();
     match paths::data_dir(&*platform) {
@@ -160,7 +152,6 @@ fn main() -> ExitCode {
     if let Some(code) = askpass::from_env() {
         return code;
     }
-    // The version is not a constant: a test build reads it from a file next to the executable.
     let version: &'static str = Box::leak(version::current().into_boxed_str());
     let matches = Cli::command().version(version).get_matches();
     let cli = match Cli::from_arg_matches(&matches) {

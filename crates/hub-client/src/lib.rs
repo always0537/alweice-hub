@@ -1,10 +1,3 @@
-//! Talking to the running core over its API, for the CLI. Finds the core through `core.json` and
-//! signs requests with the `token` file, both in the data folder and read again for every
-//! client.
-//!
-//! Only connection problems get messages of their own here (not running, not responding,
-//! another version); errors the core answers with are passed on with the core's own `message`.
-
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, TcpStream};
@@ -20,7 +13,6 @@ pub mod release;
 pub mod testing;
 pub mod version;
 
-/// The API version this client speaks; `GET /api/auth/state` must report the same.
 pub const API_VERSION: u32 = 2;
 
 pub const CORE_FILE: &str = "core.json";
@@ -31,17 +23,11 @@ pub const NOT_RESPONDING: &str = "core is not responding";
 pub const VERSION_MISMATCH: &str =
     "This CLI and the running core are different versions; use the same version.";
 
-/// How long to wait. Tests pass shorter ones.
 #[derive(Debug, Clone, Copy)]
 pub struct Timeouts {
-    /// To connect.
     pub connect: Duration,
-    /// For a whole request.
     pub request: Duration,
-    /// For a whole scan, which runs every CLI's `--version`.
     pub scan: Duration,
-    /// For removing an agent: the core ends its running sessions first, which may take a while
-    /// (DESIGN-05 K120).
     pub remove: Duration,
 }
 
@@ -58,20 +44,15 @@ impl Default for Timeouts {
 
 #[derive(Debug)]
 pub enum ClientError {
-    /// No `core.json` or `token`, or nothing listens on the port.
     NotRunning,
-    /// Connected, but no answer in time.
     NotResponding,
     VersionMismatch,
-    /// The token file exists but cannot be read.
     ReadToken(PathBuf, io::Error),
-    /// The core refused the request; `message` is shown as is.
     Api {
         status: u16,
         code: String,
         message: String,
     },
-    /// An answer that is not what the API sends.
     Unexpected(String),
 }
 
@@ -90,32 +71,25 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-/// What `core.json` says about the running core.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CoreFile {
     pub pid: u32,
     pub port: u16,
-    /// The core process's creation time (ms since 1970); `None` in a `core.json` written by a
-    /// core from before it was recorded.
+    /// This and the fields below are missing in a `core.json` from an older core.
     #[serde(rename = "startedAt", default)]
     pub started_at: Option<u64>,
-    /// The id of the Hub install the core runs for; `None` when the core did not record it.
     #[serde(rename = "hubId", default)]
     pub hub_id: Option<String>,
-    /// Whether the core ends when the session that started it ends; false when the core did
-    /// not record it.
     #[serde(rename = "boundToSession", default)]
     pub bound_to_session: bool,
 }
 
-/// `core.json` in `data_dir`; `None` when it is missing or unreadable.
 pub fn read_core_file(data_dir: &Path) -> Option<CoreFile> {
     std::fs::read(data_dir.join(CORE_FILE))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// `GET /api/hub`, which every core version answers the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HubInfo {
     pub api: u32,
@@ -123,14 +97,12 @@ pub struct HubInfo {
     pub pid: u32,
 }
 
-/// An answer: the body exactly as received, and parsed.
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub body: String,
     pub json: Value,
 }
 
-/// An agent as `GET /api/agents` lists it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
@@ -144,7 +116,6 @@ pub struct Agent {
     pub hint: Option<String>,
 }
 
-/// A session as `GET /api/sessions` lists it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -156,7 +127,6 @@ pub struct Session {
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
-    /// `running`, `waiting` or `ended`; empty from a core that does not say.
     #[serde(default)]
     pub state: String,
 }
@@ -183,7 +153,6 @@ pub struct ScanResult {
     pub candidates: Vec<Candidate>,
 }
 
-/// What finds an agent by name: the name trimmed and case-folded, as the core compares names.
 pub fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
@@ -221,8 +190,6 @@ fn classify(err: ureq::Error) -> ClientError {
 }
 
 impl Client {
-    /// Reads `core.json` and `token` from `data_dir` and checks that the core speaks this
-    /// client's API version.
     pub fn connect(data_dir: &Path, timeouts: Timeouts) -> Result<Client, ClientError> {
         let client = Self::connect_any_version(data_dir, timeouts)?;
         let state = client.auth_state()?;
@@ -232,9 +199,7 @@ impl Client {
         Ok(client)
     }
 
-    /// Reads `core.json` and `token` and checks that something listens on the port, without
-    /// asking the core anything: for `GET /api/hub` and `POST /api/hub/stop`, which every core
-    /// version answers, so `start`, `stop` and `status` work with a core of another version.
+    /// Every core version answers `GET /api/hub` and `POST /api/hub/stop`.
     pub fn connect_any_version(data_dir: &Path, timeouts: Timeouts) -> Result<Client, ClientError> {
         let core = read_core_file(data_dir).ok_or(ClientError::NotRunning)?;
         let token_path = data_dir.join(TOKEN_FILE);
@@ -243,9 +208,8 @@ impl Client {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ClientError::NotRunning),
             Err(e) => return Err(ClientError::ReadToken(token_path, e)),
         };
-        // Whether anything listens decides "not running" (Windows retries a refused connection
-        // to a closed port for about two seconds, which an HTTP timeout would report as "not
-        // responding").
+        // Windows retries a refused connection for about two seconds, which an HTTP timeout would
+        // report as "not responding".
         let addr = SocketAddr::from(([127, 0, 0, 1], core.port));
         TcpStream::connect_timeout(&addr, timeouts.connect).map_err(|_| ClientError::NotRunning)?;
         Ok(Client {
@@ -255,19 +219,15 @@ impl Client {
         })
     }
 
-    /// `GET /api/auth/state`, whatever API version it reports.
     pub fn auth_state(&self) -> Result<Answer, ClientError> {
         self.send(Method::Get, "/api/auth/state", None, self.timeouts.request)
     }
 
-    /// `GET /api/hub`.
     pub fn hub(&self) -> Result<HubInfo, ClientError> {
         let answer = self.send(Method::Get, "/api/hub", None, self.timeouts.request)?;
         Self::parse(&answer.json)
     }
 
-    /// `POST /api/hub/stop`: asks the core to stop and returns once it has said yes (202); the
-    /// core then exits on its own.
     pub fn stop(&self) -> Result<(), ClientError> {
         let body = json!({});
         self.send(
@@ -290,8 +250,6 @@ impl Client {
             .into()
     }
 
-    /// One request; non-GET requests carry `Content-Type: application/json` (the core requires
-    /// it, also without a body).
     fn send(
         &self,
         method: Method,
@@ -350,21 +308,18 @@ impl Client {
         serde_json::from_value(value.clone()).map_err(|e| ClientError::Unexpected(e.to_string()))
     }
 
-    /// `GET /api/agents`: the answer as sent, and its agents.
     pub fn list_agents(&self) -> Result<(Answer, Vec<Agent>), ClientError> {
         let answer = self.send(Method::Get, "/api/agents", None, self.timeouts.request)?;
         let agents = Self::parse(&answer.json["agents"])?;
         Ok((answer, agents))
     }
 
-    /// `GET /api/agents/scan`, allowed more time than other requests.
     pub fn scan(&self) -> Result<(Answer, ScanResult), ClientError> {
         let answer = self.send(Method::Get, "/api/agents/scan", None, self.timeouts.scan)?;
         let result = Self::parse(&answer.json)?;
         Ok((answer, result))
     }
 
-    /// `POST /api/agents`; `dir: None` is the kind's default folder.
     pub fn add_agent(
         &self,
         kind: &str,
@@ -388,7 +343,6 @@ impl Client {
         Self::parse(&answer.json)
     }
 
-    /// `GET /api/sessions`.
     pub fn list_sessions(&self) -> Result<Vec<Session>, ClientError> {
         let answer = self.send(Method::Get, "/api/sessions", None, self.timeouts.request)?;
         Self::parse(&answer.json["sessions"])

@@ -1,12 +1,7 @@
-//! What a test serves the install scripts from: a `SHA256SUMS` for the files it puts on a
-//! [`FakeRelease`](super::fake_release::FakeRelease), and the scripts rendered to download from
-//! it (`cargo xtask render-scripts`).
-
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-/// SHA-256 as 64 lowercase hex characters.
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes)
@@ -15,7 +10,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A `SHA256SUMS` for the files.
 pub fn sha256sums(files: &[(&str, &[u8])]) -> String {
     files
         .iter()
@@ -23,14 +17,10 @@ pub fn sha256sums(files: &[(&str, &[u8])]) -> String {
         .collect()
 }
 
-/// One `cargo run -p xtask` at a time.
 static RENDER: Mutex<()> = Mutex::new(());
 
-/// Variables cargo sets for the package under test (`CARGO_PKG_NAME`, `CARGO_MANIFEST_DIR`,
-/// ...), which must not reach a nested cargo: ring, which xtask uses through hub-client, is
-/// fingerprinted with some of them, so cargo would rebuild xtask, and on Windows that fails while
-/// `cargo xtask ci` is running the executable. Same list as `is_package_variable` in
-/// `xtask/src/ci.rs`, which strips them from the cargo commands xtask runs.
+/// ring is fingerprinted with some of these, so a nested cargo would rebuild xtask, which fails
+/// on Windows while `cargo xtask ci` runs its executable.
 fn is_package_variable(name: &str) -> bool {
     const PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"];
     const NAMES: &[&str] = &[
@@ -43,8 +33,6 @@ fn is_package_variable(name: &str) -> bool {
     PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
 }
 
-/// `cargo xtask render-scripts --version <version> --base <base> --out <out>`, without the
-/// package variables of the test (see `is_package_variable`). Panics when it fails.
 pub fn render_scripts(version: &str, base: &str, out: &Path) {
     let _one = RENDER.lock().unwrap_or_else(|p| p.into_inner());
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))

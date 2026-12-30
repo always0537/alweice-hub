@@ -32,7 +32,6 @@ fn a_token_is_32_hex_characters() {
 #[test]
 fn the_first_issued_goes_when_one_more_than_the_most_is_issued() {
     let tokens = ViewTokens::default();
-    // All in the same second: the order they were issued in decides, not the time.
     let issued: Vec<String> = (0..=MAX_TOKENS)
         .map(|_| tokens.issue(grant("d1"), NOW))
         .collect();
@@ -60,7 +59,6 @@ fn the_most_counts_every_device_together() {
 #[test]
 fn expired_tokens_are_cleared_before_the_most_is_counted() {
     let tokens = ViewTokens::default();
-    // Issued first, renewed since: were the expired ones counted, it would be the one to go.
     let kept = tokens.issue(grant("d1"), NOW);
     for _ in 0..MAX_TOKENS - 1 {
         tokens.issue(grant("d1"), NOW);
@@ -189,13 +187,11 @@ fn the_texts_kept_have_a_limit() {
     assert_eq!(text(&b, NOW), None);
     assert_eq!(keep(&b, "bbbb", NOW), Ok(()));
 
-    // Its own old text is not counted, and stays when the new one does not fit.
     assert_eq!(keep(&a, "AAAAAA", NOW), Ok(()));
     assert_eq!(keep(&a, "aaaaaaa", NOW), Err(NotKept::Full));
     assert_eq!(text(&a, NOW).as_deref(), Some(&b"AAAAAA"[..]));
     assert_eq!(text(&b, NOW).as_deref(), Some(&b"bbbb"[..]));
 
-    // `a` expires, `b` was renewed: only `b` still counts.
     assert!(tokens.renew(&b, "d1", NOW + 100));
     let later = NOW + TOKEN_LIFE_SECS;
     assert_eq!(text(&a, later), None);

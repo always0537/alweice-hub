@@ -1,11 +1,3 @@
-//! `alweice-hub password set`.
-//!
-//! A deliberate exception: CLI commands talk to the core only through its API, but this one
-//! opens `hub.db` directly. A password has to be settable while the core is not running (the web
-//! app refuses everything until one exists, and typing in this terminal is what proves you are
-//! the owner). It uses the core's own open-and-upgrade function, `hub_core::store::open`, and
-//! SQLite's WAL mode lets it write while a core is running.
-
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
@@ -14,8 +6,6 @@ use hub_core::store;
 
 use crate::paths;
 
-/// Reads one entry without echoing it: from the terminal when there is one, otherwise one line
-/// of stdin.
 fn read_secret(prompt: &str, stdin: &mut impl BufRead) -> io::Result<String> {
     if io::stdin().is_terminal() {
         return rpassword::prompt_password(prompt);

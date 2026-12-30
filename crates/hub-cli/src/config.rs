@@ -1,11 +1,3 @@
-//! `alweice-hub config list|get|set|add|remove`, and reading the settings for the other commands.
-//!
-//! The second exception to "the CLI only talks to the core through its API" (after
-//! `password set`): settings must be readable and changeable while the core is not running
-//! (the port decides where it starts, autostart whether it starts at all), so this file reads
-//! and writes `config.json` itself, with `hub_core::config`, the same code the core uses, and
-//! with nothing else of the core (`cargo xtask check-cli-core` checks this).
-
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -31,7 +23,6 @@ pub enum ConfigCommand {
 
 const SAVED: &str = "Saved. Run alweice-hub restart to use it.";
 
-/// The settings, or the message to print (`config.json is not valid: ...`).
 pub fn load(data_dir: &Path) -> Result<Config, String> {
     core_config::load(data_dir).map_err(|e| e.to_string())
 }
@@ -63,8 +54,6 @@ fn value_text(config: &Config, key: Key) -> String {
     }
 }
 
-/// What `config get` prints: the value and a line end; for proxy-origins one address per line,
-/// nothing at all when there is none.
 pub fn get_text(config: &Config, key: Key) -> String {
     match key {
         Key::ProxyOrigins => config
@@ -76,7 +65,6 @@ pub fn get_text(config: &Config, key: Key) -> String {
     }
 }
 
-/// `<name>=<value>` lines, sorted by name.
 pub fn list_text(config: &Config) -> String {
     let mut keys = Key::ALL.to_vec();
     keys.sort_by_key(|k| k.name());
@@ -85,7 +73,6 @@ pub fn list_text(config: &Config) -> String {
         .collect()
 }
 
-/// The value `set` would store, or the message to print.
 pub fn parse_value(key: Key, raw: &str) -> Result<Config, String> {
     let mut changed = Config::default();
     match key {
@@ -167,8 +154,6 @@ fn print_lines(result: Result<Vec<String>, String>) -> ExitCode {
     }
 }
 
-/// `config add` (`add`) or `config remove`: the lines to print, or the message for a failure
-/// (nothing changed then). Only proxy-origins is a list.
 pub fn change_list(ctx: &Ctx, name: &str, raw: &str, add: bool) -> Result<Vec<String>, String> {
     if key(name)? != Key::ProxyOrigins {
         return Err(
@@ -197,7 +182,6 @@ pub fn change_list(ctx: &Ctx, name: &str, raw: &str, add: bool) -> Result<Vec<St
         if !listed {
             return Err(format!("{origin} is not in proxy-origins."));
         }
-        // A hand-edited file may list it more than once: all of them go.
         config.proxy_origins.retain(|o| *o != origin);
         format!("Removed {origin}.")
     };
@@ -205,7 +189,6 @@ pub fn change_list(ctx: &Ctx, name: &str, raw: &str, add: bool) -> Result<Vec<St
     Ok(vec![done, SAVED.to_string()])
 }
 
-/// `config set`: the lines to print, or the message for a failure (nothing changed then).
 pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
     let key = key(name)?;
     let wanted = parse_value(key, raw)?;
@@ -221,7 +204,6 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
             config.update_check = wanted.update_check;
             lines.push(SAVED.to_string());
         }
-        // Login start first, the setting only once that worked.
         Key::Autostart if wanted.autostart => {
             let note = autostart::register(ctx)?;
             config.autostart = true;
@@ -233,7 +215,6 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
             config.autostart = false;
             lines.push("Alweice Hub will not start at login.".to_string());
         }
-        // The list changes only through `add` and `remove`.
         Key::ProxyOrigins => unreachable!("parse_value refuses proxy-origins"),
     }
     let saved = ctx
@@ -247,8 +228,6 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
         })
         .and_then(|()| core_config::set(&ctx.data_dir, key, &config).map_err(|e| e.to_string()));
     if let Err(message) = saved {
-        // Put login start back the way it was (best effort), so it does not disagree with the
-        // setting that could not be saved.
         if key == Key::Autostart && config.autostart != login_was_on {
             let _ = if login_was_on {
                 autostart::register(ctx).map(|_| ())

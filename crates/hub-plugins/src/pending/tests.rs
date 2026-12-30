@@ -42,9 +42,7 @@ fn rows() {
     }
     assert_eq!(all(&conn).unwrap(), written);
 
-    // The same plugin in another case: what is there stays.
     add(&conn, &update("b", "JIRA", true)).unwrap();
-    // An agent that is gone.
     add(&conn, &update("none", "jira", true)).unwrap();
     assert_eq!(all(&conn).unwrap(), written);
     assert_eq!(find(&conn, "b", "Jira").unwrap(), Some(first));
@@ -62,7 +60,6 @@ fn rows() {
         [changed, by_name.clone(), moved.clone()]
     );
 
-    // An update that is to become a move, and a move that is one already.
     let to_move = |agent: &str, is_on: bool, had_ours: bool| Pending {
         own: Some(String::new()),
         had_ours,
@@ -70,7 +67,6 @@ fn rows() {
     };
     add_move(&conn, &to_move("a", false, false)).unwrap();
     assert_eq!(all(&conn).unwrap()[1], by_name);
-    // With the Hub's copy there it is as it was to be, without it as the user's own is.
     add_move(&conn, &to_move("b", false, true)).unwrap();
     let kept = to_move("b", true, true);
     assert_eq!(find(&conn, "b", "jira").unwrap(), Some(kept));
@@ -83,7 +79,6 @@ fn rows() {
     let changed = to_move("b", false, false);
     assert_eq!(find(&conn, "b", "jira").unwrap(), Some(changed.clone()));
 
-    // New in the store: only a move stays.
     let new = Pending {
         had_ours: false,
         ..update("a", "wiki", true)
@@ -97,7 +92,6 @@ fn rows() {
     forget_new(&conn, "a", "jira").unwrap();
     assert_eq!(find(&conn, "a", "jira").unwrap(), Some(by_name.clone()));
 
-    // In every agent, but not the moves.
     for agent in ["a", "b"] {
         add(&conn, &update(agent, "wiki", true)).unwrap();
     }

@@ -1,8 +1,5 @@
-//! `/api/transfers` (I11): this machine's queue of transfers, for a signed-in browser only. A
-//! token, even with the forwarding's `x-alweice-via: browser` added, is turned away: this core
-//! does not strip that header from what comes in, so any program holding the token could add it
-//! and start a transfer (PRD-39 acceptance 11). The routes are never forwarded to another
-//! machine either: each machine's queue is its own.
+//! A token is turned away even with `x-alweice-via: browser`: any program holding the token can
+//! add that header.
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -48,8 +45,6 @@ fn answer(result: Result<Value, ApiError>) -> Response {
     }
 }
 
-/// `POST /api/transfers/plan`: one batch of a plan. No time limit: walking many files takes a
-/// while, and the browser waits for it.
 async fn plan(
     State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
@@ -77,7 +72,6 @@ async fn plan(
     answer(plan::post(&env, state.transfers.plans(), &body).await)
 }
 
-/// `POST /api/transfers` with `{"plan", "answers"?, "noTrash"?}`: starts a planned transfer.
 async fn start(
     State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
@@ -103,7 +97,6 @@ async fn start(
     answer(started.await)
 }
 
-/// `GET /api/transfers`: `{"transfers": [...]}`, the newest first.
 async fn list(State(state): State<TransfersState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
@@ -117,7 +110,6 @@ async fn list(State(state): State<TransfersState>, auth: Option<Extension<Auth>>
     )
 }
 
-/// `POST /api/transfers/{id}/cancel`: `{"transfer"}` once it stopped.
 async fn cancel(
     State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,
@@ -129,7 +121,6 @@ async fn cancel(
     answer(state.transfers.cancel(&id).await)
 }
 
-/// `POST /api/transfers/clear`: drops every transfer that ended.
 async fn clear(State(state): State<TransfersState>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
@@ -143,7 +134,6 @@ async fn clear(State(state): State<TransfersState>, auth: Option<Extension<Auth>
     )
 }
 
-/// `GET /api/transfers/{id}/results`: the items that failed or got another name.
 async fn results(
     State(state): State<TransfersState>,
     auth: Option<Extension<Auth>>,

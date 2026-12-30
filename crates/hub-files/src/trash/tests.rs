@@ -9,8 +9,6 @@ use crate::store;
 
 const START: i64 = 1_800_000_000;
 
-/// Drives by folder: a path is on the drive of the longest registered folder it is under, and
-/// on `main` otherwise.
 struct FakeVolumes {
     main: PathBuf,
     others: Mutex<Vec<(PathBuf, String)>>,
@@ -24,7 +22,6 @@ impl FakeVolumes {
         })
     }
 
-    /// `root` and all under it is drive `id`, whose root is `root`.
     fn add(&self, root: &Path, id: &str) {
         self.others
             .lock()
@@ -167,7 +164,6 @@ fn setup_in(tmp: tempfile::TempDir, data: &Path, home: &Path) -> Setup {
     }
 }
 
-/// Waits up to five seconds for `check`.
 async fn eventually(mut check: impl FnMut() -> bool) {
     for _ in 0..500 {
         if check() {
@@ -225,7 +221,6 @@ async fn another_drive_uses_a_folder_at_its_root() {
     assert!(root.join("files").join(&b).is_file());
     assert_eq!(s.roots(), vec![root.to_string_lossy().into_owned()]);
 
-    // A file on the data folder's drive goes to that drive's trash, a second row.
     let home_item = s.home().join("c.txt");
     fs::write(&home_item, b"3").unwrap();
     s.trash.put(&home_item, Reason::Deleted).await.unwrap();
@@ -249,7 +244,6 @@ async fn only_a_trash_folder_this_hub_made_is_left_as_it_is() {
             .unwrap()
             .is_some()
     };
-    // A folder at the name that this Hub did not make is set up as a trash folder.
     fs::create_dir(&root).unwrap();
     assert!(not_private());
     let a = s.home().join("a.txt");
@@ -257,8 +251,7 @@ async fn only_a_trash_folder_this_hub_made_is_left_as_it_is() {
     s.trash.put(&a, Reason::Deleted).await.unwrap();
     assert!(!not_private());
 
-    // Once it is this Hub's, it is not set up again: on Windows that would pass its ACL on to
-    // the items in it. Changed by hand here so a second setup would show.
+    // A second setup would pass its ACL on to the items in it on Windows.
     fs::remove_dir_all(&root).unwrap();
     fs::create_dir(&root).unwrap();
     let b = s.home().join("b.txt");
@@ -288,7 +281,6 @@ async fn a_link_at_the_trash_folders_name_is_no_trash() {
     assert!(a.is_file());
     assert!(s.roots().is_empty());
 
-    // Swapped in after this Hub made the folder: refused all the same.
     fs::remove_file(&root).unwrap();
     s.trash.put(&a, Reason::Deleted).await.unwrap();
     fs::rename(&root, s.tmp.path().join("moved")).unwrap();
@@ -369,7 +361,6 @@ async fn a_link_to_a_folder_is_moved_itself() {
 #[tokio::test]
 async fn no_trash_when_the_folder_cannot_be_made() {
     let s = setup();
-    // `other` is on a drive whose root is a file: nothing can be made under it.
     let other = s.tmp.path().join("other");
     fs::create_dir(&other).unwrap();
     let blocker = s.tmp.path().join("blocker");
@@ -403,7 +394,6 @@ async fn no_trash_when_the_folder_cannot_be_made() {
     assert!(s.roots().is_empty());
 }
 
-/// Every path under `dir`, so a test can see that nothing was made.
 fn tree(dir: &Path) -> Vec<String> {
     walk_no_follow(dir)
         .map(|e| e.unwrap().rel)
@@ -444,7 +434,6 @@ async fn a_drive_root_or_a_missing_drive_cannot_hold() {
     let other = s.tmp.path().join("other");
     s.volumes.add(&other, "other-drive");
     assert!(!s.trash.can_hold(&other.join("a.txt")));
-    // Something that is not a folder at the trash folder's name.
     let blocked = s.tmp.path().join("blocked");
     fs::create_dir(&blocked).unwrap();
     s.volumes.add(&blocked, "blocked-drive");
@@ -458,7 +447,6 @@ async fn a_drive_root_or_a_missing_drive_cannot_hold() {
     assert!(!other.exists());
 }
 
-/// `<home>/data` with `a/x.txt`, `a/y.txt` and `b/z.txt`.
 fn data_tree(s: &Setup) -> PathBuf {
     let top = s.home().join("data");
     fs::create_dir_all(top.join("a")).unwrap();
@@ -640,7 +628,6 @@ async fn protected_items_are_path_locked() {
     let item = s.home().join("a.txt");
     fs::write(&item, b"a").unwrap();
     let id = s.trash.put(&item, Reason::Deleted).await.unwrap();
-    // The data folder's trash is in the data folder; a home drive trash is a trash root.
     s.volumes.add(&s.data(), "data-drive");
     let other = s.home().join("b.txt");
     fs::write(&other, b"b").unwrap();
@@ -691,7 +678,6 @@ async fn the_size_is_counted_in_the_background() {
     fs::write(dir.join("sub").join("c"), vec![0u8; 1500]).unwrap();
     let id = s.trash.put(&dir, Reason::Deleted).await.unwrap();
     eventually(|| s.row(&id).unwrap().size == Some(3000)).await;
-    // One event for the put, and one a second later for the size.
     eventually(|| s.events() >= 2).await;
     let published = s.published.lock().unwrap().clone();
     assert!(
@@ -734,7 +720,6 @@ mod merge_move {
     use crate::manage::conflicts::Answer;
     use crate::trash::merge::{MergeStep, merge_move};
 
-    /// Moves what it replaces to `aside/<n>` and remembers each path.
     struct Aside {
         dir: PathBuf,
         seen: Mutex<Vec<PathBuf>>,
@@ -945,12 +930,10 @@ mod cleanup {
     use super::*;
     use crate::trash::cleanup::{cleanup_once, start_cleanup};
 
-    /// An id at `secs` (unix seconds) of the test clock.
     fn id_at(secs: i64) -> String {
         new_id(secs)
     }
 
-    /// Makes `<data>/trash` a trash folder of this Hub with nothing in its index.
     fn data_trash(s: &Setup) -> PathBuf {
         let files = s.data().join("trash").join("files");
         fs::create_dir_all(&files).unwrap();
@@ -987,7 +970,6 @@ mod cleanup {
         }
         fs::create_dir(files.join("notes.txt")).unwrap();
         fs::write(files.join(".x.alweice-part-1"), b"x").unwrap();
-        // Another Hub's trash folder, not in this Hub's list.
         let theirs = s.home().join(".alweice-trash-00000000").join("files");
         fs::create_dir_all(&theirs).unwrap();
         fs::write(theirs.join(&old_orphan), b"x").unwrap();
@@ -1048,7 +1030,6 @@ mod cleanup {
             .unwrap();
         let id = s.trash.put(&item, Reason::Deleted).await.unwrap();
         let moved = s.data().join("trash").join("files").join(&id);
-        // The row is lost, as when the database is made again.
         s.conn()
             .execute("DELETE FROM trash_items WHERE id = ?1", [&id])
             .unwrap();
@@ -1059,7 +1040,6 @@ mod cleanup {
         assert!(!moved.exists());
     }
 
-    /// Lets the cleanup task run until `check` holds, without moving the paused Tokio clock.
     async fn settle(mut check: impl FnMut() -> bool) -> bool {
         for _ in 0..200 {
             if check() {

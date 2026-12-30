@@ -1,7 +1,5 @@
-//! Keeping what the Hub writes to a project out of Git: a file the team tracks is not touched, and
-//! one the Hub makes is hidden by a line in the repository's own `info/exclude`, which nobody else
-//! gets, never in `.gitignore`. The line is there also when another rule ignores the file: a
-//! `.gitignore` is another one on another branch.
+//! The lines go in `info/exclude` also when another rule ignores the file: a `.gitignore` is
+//! another one on another branch.
 //!
 //! The project is someone else's: no command here runs a program the repository names.
 
@@ -12,13 +10,11 @@ use hub_agent_base::plugins::{ProjectProblem, change_file, read_file};
 use hub_folders::probe::{GIT_TIMED_OUT, GIT_TIMEOUT, git_command};
 use hub_platform::Finished;
 
-/// Bytes kept of what git prints. A list cut short would hide a tracked file.
+/// A list cut short would hide a tracked file.
 const KEEP_BYTES: usize = 4 * 1024 * 1024;
 
 const EXCLUDE: &str = "info/exclude";
 
-/// The main checkout of a repository. Paths are relative to it, with `/`; a folder's ends in one.
-/// Poll what asks git on a Tokio worker.
 #[derive(Clone, Copy)]
 pub(super) struct Repo<'a> {
     pub git: &'a Path,
@@ -37,10 +33,9 @@ impl Repo<'_> {
         }
     }
 
-    /// Those of `paths` that Git tracks, or tracks anything in, or that are in a submodule.
     pub async fn tracked(&self, paths: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
-        // The topmost folders: of a submodule only its own folder is listed, whatever is asked for
-        // in it. In any case of the letters: on Windows that is the same file.
+        // Of a submodule git lists only its own folder, whatever is asked for in it. In any case of
+        // the letters: on Windows that is the same file.
         let tops = paths.iter().filter_map(|path| path.split('/').next());
         let tops: BTreeSet<&str> = tops.collect();
         let specs: Vec<String> = tops.iter().map(|top| format!(":(icase){top}")).collect();
@@ -69,7 +64,7 @@ impl Repo<'_> {
         Ok(paths.iter().filter(is_tracked).cloned().collect())
     }
 
-    /// The file for what only this copy of the repository ignores; its worktrees share it.
+    /// The worktrees of a repository share it.
     pub async fn exclude(&self) -> Result<Exclude, String> {
         let args = ["rev-parse", "--path-format=absolute", "--git-path", EXCLUDE];
         let run = self.run(&args).await?;
@@ -88,25 +83,20 @@ fn said(command: &str, run: &Finished) -> String {
     format!("git {command} failed: {line}")
 }
 
-/// The line that hides `path`.
 pub(super) fn line_of(path: &str) -> String {
     format!("/{path}")
 }
 
-/// `info/exclude` in this Git folder.
 #[derive(Clone)]
 pub(super) struct Exclude(PathBuf);
 
 impl Exclude {
-    /// Those of `lines` that are not there yet. Blocks.
     pub fn missing(&self, lines: BTreeSet<String>) -> Result<BTreeSet<String>, ProjectProblem> {
         let text = read_file(&self.0, EXCLUDE)?;
         let is_missing = |line: &String| !text.lines().any(|there| there == line);
         Ok(lines.into_iter().filter(is_missing).collect())
     }
 
-    /// Adds the lines `add` and takes one of each of `take` out. The others stay as they are.
-    /// `work` is a folder of the Hub's. Blocks.
     pub fn change(
         &self,
         add: &BTreeSet<String>,

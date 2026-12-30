@@ -1,9 +1,3 @@
-//! The target side of a transfer (PRD-39 C1b), on the machine the files arrive at: the check of
-//! names and conflicts (I4), each file's part, written from where it stopped (I5), and putting
-//! a file whose hash is right, a folder or a link at its name (I6), a small file in one request
-//! (I6b), and dropping parts (I7). The routes and the transfer engine on this machine use the
-//! same functions.
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -42,15 +36,10 @@ use crate::manage::protect::{path_locked, protected};
 use crate::trash::{Reason, remove_item};
 use crate::upload::{check_upload_headers, idle_limited, keep_folder_beside, rel_ok, target};
 
-/// The most items one check (I4) may hold; the engine sends more in several.
 const MAX_CHECK_ITEMS: usize = 5000;
-/// The most parts one discard (I7) may name.
 const MAX_DISCARD_PARTS: usize = 1000;
-/// The largest file sent in one request (ADR-39-5).
 const SMALL_MAX: u64 = 8 * 1024 * 1024;
 
-/// A file's id in a transfer: `<transfer ULID>-<file number>`. Its part file is named by it, so
-/// nothing else is taken.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FileId(String);
 
@@ -70,14 +59,12 @@ impl FileId {
     }
 }
 
-/// One item of a check, by its path under the destination (`/` between parts).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Incoming {
     pub rel: String,
     pub kind: TransferKind,
 }
 
-/// What I4 answers: every item, in the order asked, and the conflicts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Checked {
     pub items: Vec<CheckedItem>,
@@ -99,8 +86,6 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()).into_api())?
 }
 
-/// I4: the names `items` get in `dest` (decision 25) and what they meet there (PRD-38 I5). A
-/// link counts as a file. Creates nothing.
 pub async fn check(
     state: &FilesState,
     dest: &Path,
@@ -151,7 +136,6 @@ pub async fn check(
     .await
 }
 
-/// `{"dest", "items": [{"rel", "kind"}]}`, at most [`MAX_CHECK_ITEMS`] items.
 fn parse_check(body: &Map<String, Value>) -> Result<(String, Vec<Incoming>), ApiError> {
     let dest = hub_base::body::string_field(body, "dest")?.to_string();
     let items = body
@@ -190,7 +174,6 @@ fn parse_check(body: &Map<String, Value>) -> Result<(String, Vec<Incoming>), Api
     Ok((dest, items))
 }
 
-/// `raw` normalized; anything but an absolute path is `400 BAD_REQUEST`.
 fn absolute(state: &FilesState, raw: &str) -> Result<PathBuf, ApiError> {
     let Some(home) = state.config.home.as_deref() else {
         return Err(state.internal("take a transfer", hub_platform::NO_HOME_MESSAGE));
@@ -199,7 +182,6 @@ fn absolute(state: &FilesState, raw: &str) -> Result<PathBuf, ApiError> {
         .map_err(|_| ApiError::bad_request(format!("Not an absolute path: {raw}")))
 }
 
-/// `POST /api/files/transfer/check {"dest", "items"}`: `{"items", "conflicts"}`.
 pub(crate) async fn post_check(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -219,8 +201,6 @@ pub(crate) async fn post_check(
     }
 }
 
-/// The part file of `id` for `dest`: `.<name>.alweice-part-<id>` beside it, named the same each
-/// time so a transfer can go on with it.
 fn part_path(id: &FileId, dest: &Path) -> Option<PathBuf> {
     let (parent, name) = (dest.parent()?, dest.file_name()?);
     let mut part = OsString::from(".");
@@ -230,8 +210,6 @@ fn part_path(id: &FileId, dest: &Path) -> Option<PathBuf> {
     Some(parent.join(part))
 }
 
-/// The part file of `id` for `dest`, once `dest` is an absolute path whose name may be used
-/// here and whose folder may take new items.
 async fn checked_part(state: &FilesState, id: &FileId, dest: &Path) -> Result<PathBuf, ApiError> {
     let not_a_name = || ApiError::bad_request("The path must be absolute and end with a name.");
     if !dest.is_absolute() {
@@ -254,45 +232,34 @@ async fn checked_part(state: &FilesState, id: &FileId, dest: &Path) -> Result<Pa
     Ok(part)
 }
 
-/// The SHA-256 of a part's first `len` bytes, as the last writer left it.
 #[derive(Clone)]
 struct Hashed {
     len: u64,
     sha: Sha256,
 }
 
-/// One file id's part: whoever works on it holds `work`; `turn` is the token of the latest to
-/// ask, so the one holding `work` knows to stop.
 struct Slot {
     work: Arc<tokio::sync::Mutex<Option<Hashed>>>,
     turn: Mutex<CancellationToken>,
 }
 
-/// The parts being written, one worker at a time per file id, and the hash each writer left
-/// (ADR-39-3: kept in memory, so a part written on after a restart is read again).
 #[derive(Default)]
 pub(crate) struct Parts {
     by_id: Mutex<HashMap<FileId, Arc<Slot>>>,
 }
 
-/// One request's hold on a file id's part: no one else works on it until this is dropped.
 struct Turn {
     hashed: OwnedMutexGuard<Option<Hashed>>,
-    /// Cancelled once a later request asks for the part.
     cancel: CancellationToken,
 }
 
-/// Why a write stopped before its body ended.
 #[derive(Debug)]
 enum WriteError {
-    /// The offset is not where the part ends; it ends at this length.
     Offset(u64),
     Api(ApiError),
 }
 
 impl Parts {
-    /// Waits for the part of `id`, first telling whoever holds it to stop: a writer whose
-    /// connection was cut would otherwise hold it until its idle limit.
     async fn take(&self, id: &FileId) -> Turn {
         let slot = self
             .by_id
@@ -321,7 +288,6 @@ impl Parts {
         self.by_id.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
-    /// Drops what is kept for `id` once it is placed or discarded, unless someone waits for it.
     fn forget(&self, id: &FileId) {
         let mut by_id = self.by_id.lock().unwrap_or_else(|p| p.into_inner());
         if by_id
@@ -332,7 +298,6 @@ impl Parts {
         }
     }
 
-    /// The length of the part at `part`; 0 when there is none.
     async fn length(&self, id: &FileId, part: &Path) -> Result<u64, ApiError> {
         let _turn = self.take(id).await;
         part_len(part)
@@ -340,9 +305,6 @@ impl Parts {
             .map_err(|e| ItemError::from_io(&e).into_api())
     }
 
-    /// Writes `body` on at the end of the part at `part`, which must be `offset` long, until
-    /// the body ends, fails or a later request takes the part; what was written stays. The
-    /// part's length after.
     async fn write(
         &self,
         id: &FileId,
@@ -373,10 +335,8 @@ impl Parts {
                 _ = turn.cancel.cancelled() => break,
                 chunk = body.next() => chunk,
             };
-            // The body ending early, failing or going quiet all keep what was written.
             let Some(Ok(chunk)) = chunk else { break };
-            // Flushed before it counts: tokio hands the write to another thread, and the length
-            // and hash must only cover what is in the file.
+            // tokio hands the write to another thread: only after a flush is it in the file.
             let written = match file.write_all(&chunk).await {
                 Ok(()) => file.flush().await,
                 Err(e) => Err(e),
@@ -388,7 +348,6 @@ impl Parts {
             hashed.sha.update(&chunk);
             hashed.len += chunk.len() as u64;
         }
-        // Closed before the part is let go, so the next one finds it whole.
         drop(file.into_std().await);
         *turn.hashed = Some(hashed.clone());
         match failed {
@@ -406,8 +365,6 @@ async fn part_len(part: &Path) -> io::Result<u64> {
     }
 }
 
-/// The hash of the first `len` bytes of the file at `path`, read again (a restart lost the
-/// writer's, or it covers another length).
 async fn hash_first(path: &Path, len: u64) -> io::Result<Hashed> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -429,14 +386,11 @@ async fn hash_first(path: &Path, len: u64) -> io::Result<Hashed> {
     .map_err(io::Error::other)?
 }
 
-/// I5: how long the part of `id` for `dest` is (0 when there is none), once no writer holds it.
 pub async fn part_length(state: &FilesState, id: &FileId, dest: &Path) -> Result<u64, ApiError> {
     let part = checked_part(state, id, dest).await?;
     state.files.transfer_parts.length(id, &part).await
 }
 
-/// I5: writes `body` on at `offset` of the part of `id` for `dest`, making the folders above
-/// it. The part's length after; what was written stays when the body stops early.
 pub async fn write_part(
     state: &FilesState,
     id: &FileId,
@@ -478,7 +432,6 @@ async fn write_part_at(
         .await
 }
 
-/// `409 OFFSET_MISMATCH`: the part is `len` long, not as long as the offset said.
 fn offset_mismatch(len: u64) -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -487,7 +440,6 @@ fn offset_mismatch(len: u64) -> ApiError {
     )
 }
 
-/// The id and destination of a part from the query, or `400 BAD_REQUEST`.
 fn id_and_dest(
     state: &FilesState,
     query: &HashMap<String, String>,
@@ -502,7 +454,6 @@ fn id_and_dest(
     Ok((id, absolute(state, dest)?))
 }
 
-/// `GET /api/files/transfer/part?id=…&dest=…`: `{"length"}`.
 pub(crate) async fn get_part(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -523,8 +474,6 @@ pub(crate) async fn get_part(
     }
 }
 
-/// `PUT /api/files/transfer/part?id=…&dest=…&offset=<n>`, the bytes from `offset` as the body:
-/// `{"length"}`; `409 OFFSET_MISMATCH` with the part's `length` beside the error.
 pub(crate) async fn put_part(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -566,7 +515,6 @@ pub(crate) async fn put_part(
     }
 }
 
-/// What to do when the name is taken (decision 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnConflict {
     Replace,
@@ -574,8 +522,6 @@ pub enum OnConflict {
     Fail,
 }
 
-/// I6: what to put at `dest` for the file id `id`. A file needs `size`, `sha256` and `mtime`; a
-/// link needs `target`; `mode` is left out where the source has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finish {
     pub id: FileId,
@@ -589,7 +535,6 @@ pub struct Finish {
     pub conflict: OnConflict,
 }
 
-/// `409 PART_MISMATCH`: the part is not there, or not as long as the file.
 fn part_mismatch() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -598,7 +543,6 @@ fn part_mismatch() -> ApiError {
     )
 }
 
-/// `409 HASH_MISMATCH`: what arrived is not the file that was sent.
 fn hash_mismatch() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -607,7 +551,6 @@ fn hash_mismatch() -> ApiError {
     )
 }
 
-/// Where the file id was put already, if it was.
 async fn placed(state: &FilesState, id: &FileId) -> Result<Option<PathBuf>, ApiError> {
     let id = id.as_str().to_string();
     state
@@ -628,8 +571,6 @@ async fn placed(state: &FilesState, id: &FileId) -> Result<Option<PathBuf>, ApiE
         .map_err(|e| state.internal("read the placed transfer files", e))
 }
 
-/// Notes that the file id is at `path` now, so a finish sent again answers the same. It is
-/// there whether or not this is written: a failure is logged, not answered.
 async fn record_placed(state: &FilesState, id: &FileId, path: &Path, sha256: &str) {
     let (id, path, sha256) = (
         id.as_str().to_string(),
@@ -666,8 +607,6 @@ pub fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// I6: puts the file, folder or link of `f.id` at `f.dest`, or where `f.conflict` says. Where
-/// it went; the same place again, touching nothing, once the id was put somewhere.
 pub async fn finish(state: &FilesState, f: &Finish) -> Result<PathBuf, ApiError> {
     let part = checked_part(state, &f.id, &f.dest).await?;
     let file = match f.kind {
@@ -723,7 +662,6 @@ async fn finish_file(
         return Err(hash_mismatch());
     }
     set_times(part, Some(mtime), f.mode).await?;
-    // A failure leaves the part: the engine discards it (I7) or tries again.
     let path = place_part(part, &f.dest, on_exists(state, f.conflict))
         .await
         .map_err(ItemError::into_api)?;
@@ -731,9 +669,6 @@ async fn finish_file(
     Ok(path)
 }
 
-/// A folder finish for an id already placed: a folder kept beside a file. The engine sends it
-/// again once the folder's contents are done (DESIGN detail 24), so its time and mode are set
-/// on the folder made then; nothing new is made.
 async fn refresh_kept_dir(path: PathBuf, f: &Finish) -> Result<PathBuf, ApiError> {
     let at = path.clone();
     let is_dir = blocking(move || Ok(fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()))).await?;
@@ -743,7 +678,6 @@ async fn refresh_kept_dir(path: PathBuf, f: &Finish) -> Result<PathBuf, ApiError
     Ok(path)
 }
 
-/// Sets the modification time (before a rename, which keeps it) and the Linux mode of `path`.
 async fn set_times(path: &Path, mtime: Option<i64>, mode: Option<u32>) -> Result<(), ApiError> {
     let path = path.to_path_buf();
     blocking(move || {
@@ -761,17 +695,12 @@ async fn set_times(path: &Path, mtime: Option<i64>, mode: Option<u32>) -> Result
     .await
 }
 
-/// A folder: made, or merged with the folder already there; its time and mode set once all in
-/// it is done. A file or link of its name is a conflict.
 async fn finish_dir(state: &FilesState, f: &Finish) -> Result<PathBuf, ApiError> {
     let dest = f.dest.clone();
     let at = dest.clone();
     let protected = protected(state).await?;
     let blocker = blocking(move || {
         if fs::metadata(&at).is_ok_and(|m| m.is_dir()) {
-            // Merged into as it is, home and the folders above Hub's own included; only a
-            // folder Hub keeps to itself (reached through a link too, which the time and mode
-            // would follow) keeps its own.
             if let Some(lock) = protected.inside_lock_kind(&at) {
                 return Err(path_locked(lock));
             }
@@ -790,7 +719,6 @@ async fn finish_dir(state: &FilesState, f: &Finish) -> Result<PathBuf, ApiError>
         match f.conflict {
             OnConflict::Fail => return Err(ItemError::skipped_new_conflict().into_api()),
             OnConflict::Replace => match state.files.trash.put(&dest, Reason::Replaced).await {
-                // Gone already: its name is free, as if it had been moved away.
                 Ok(_)
                 | Err(ItemError {
                     code: ItemCode::ItemGone,
@@ -809,21 +737,16 @@ async fn finish_dir(state: &FilesState, f: &Finish) -> Result<PathBuf, ApiError>
     blocking(move || fs::create_dir_all(&made).map_err(|e| ItemError::from_io(&e).into_api()))
         .await?;
     set_times(&path, f.mtime, f.mode).await?;
-    // Only a folder kept beside a file is noted: sent again, it would make another.
     if kept {
         record_placed(state, &f.id, &path, "").await;
     }
     Ok(path)
 }
 
-/// A link: made at the part's name, then put at its own like a file, so a half-made link never
-/// has the real name.
 async fn finish_link(state: &FilesState, f: &Finish, part: &Path) -> Result<PathBuf, ApiError> {
     let target = f.target.clone().unwrap_or_default();
     let (at, to) = (part.to_path_buf(), target.clone());
     blocking(move || {
-        // What an earlier try left at the part's name; a real folder there is not ours to
-        // delete, and making the link then fails.
         if fs::symlink_metadata(&at).is_ok_and(|m| !m.is_dir()) {
             remove_item(&at).map_err(|e| ItemError::from_io(&e).into_api())?;
         }
@@ -846,7 +769,6 @@ async fn finish_link(state: &FilesState, f: &Finish, part: &Path) -> Result<Path
     }
 }
 
-/// I6's body: `{"id", "dest", "kind", "size", "sha256", "mtime", "mode", "target", "conflict"}`.
 fn parse_finish(state: &FilesState, body: &Map<String, Value>) -> Result<Finish, ApiError> {
     let id = FileId::parse(hub_base::body::string_field(body, "id")?)
         .ok_or_else(|| ApiError::bad_request("\"id\" must be <transfer id>-<number>."))?;
@@ -910,7 +832,6 @@ fn parse_conflict(raw: Option<&str>) -> Result<OnConflict, ApiError> {
     }
 }
 
-/// `POST /api/files/transfer/finish {...}`: `{"path"}`.
 pub(crate) async fn post_finish(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -929,7 +850,6 @@ pub(crate) async fn post_finish(
     }
 }
 
-/// The file parts of I6: its size, hash and modification time, once each is there and right.
 fn file_parts(f: &Finish) -> Result<(u64, String, i64), ApiError> {
     let (Some(size), Some(sha256), Some(mtime)) = (f.size, f.sha256.as_deref(), f.mtime) else {
         return Err(ApiError::bad_request(
@@ -942,9 +862,6 @@ fn file_parts(f: &Finish) -> Result<(u64, String, i64), ApiError> {
     Ok((size, sha256.to_ascii_lowercase(), mtime))
 }
 
-/// I6b: writes `body`, the whole file of `f.id`, beside `f.dest` and puts it there as I6 does
-/// once its size and hash are right. Nothing is left when it is not, or the body stops. Sent
-/// again for an id already put somewhere, answers that place without reading the body.
 pub async fn put_small(
     state: &FilesState,
     f: &Finish,
@@ -1006,8 +923,6 @@ async fn write_small(
     Ok(path)
 }
 
-/// Writes `body` to a new file at `part`, hashing it: its SHA-256 when it is `size` bytes long,
-/// `None` when it is not. A body that stops is `400 FAILED`.
 async fn write_whole(
     part: &Path,
     size: u64,
@@ -1046,8 +961,6 @@ async fn write_whole(
     Ok((len == size).then(|| hex(&sha.finalize())))
 }
 
-/// `PUT /api/files/transfer/file?id=…&dest=…&size=…&sha256=…&mtime=…[&mode=…]&conflict=…`, the
-/// whole file as the body: `{"path"}`.
 pub(crate) async fn put_file(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -1105,15 +1018,12 @@ pub(crate) async fn put_file(
     }
 }
 
-/// One part to drop (I7): the file id and where the file was to go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     pub id: FileId,
     pub dest: PathBuf,
 }
 
-/// I7: stops the writer of each part, deletes the part and forgets where its file was put.
-/// What is not there is skipped, and so is a part in a folder Hub keeps to itself.
 pub async fn discard(state: &FilesState, parts: &[Part]) -> Result<(), ApiError> {
     let mut paths = Vec::with_capacity(parts.len());
     for p in parts {
@@ -1162,7 +1072,6 @@ pub async fn discard(state: &FilesState, parts: &[Part]) -> Result<(), ApiError>
         .map_err(|e| state.internal("forget placed transfer files", e))
 }
 
-/// `{"parts": [{"id", "dest"}]}`, at most [`MAX_DISCARD_PARTS`].
 fn parse_discard(state: &FilesState, body: &Map<String, Value>) -> Result<Vec<Part>, ApiError> {
     let parts = body
         .get("parts")
@@ -1191,7 +1100,6 @@ fn parse_discard(state: &FilesState, body: &Map<String, Value>) -> Result<Vec<Pa
         .collect()
 }
 
-/// `POST /api/files/transfer/discard {"parts"}`: `{}`.
 pub(crate) async fn post_discard(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -1210,14 +1118,10 @@ pub(crate) async fn post_discard(
     }
 }
 
-/// How long a `transfer_placed` row is kept: a transfer is kept at most 7 days (decision 18),
-/// and a day more covers a finish sent again at its very end.
 const PLACED_KEPT_SECS: i64 = 8 * 24 * 3600;
 
-/// How often the cleanup of `transfer_placed` runs after the first time.
 const CLEANUP_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// Deletes the `transfer_placed` rows over 8 days old by `clock`; how many went.
 pub(crate) async fn cleanup_placed(db: &Db, clock: &dyn Clock) -> Result<usize, String> {
     let before = (clock.now() - PLACED_KEPT_SECS).saturating_mul(1000);
     db.call(move |c| c.execute("DELETE FROM transfer_placed WHERE at < ?1", [before]))
@@ -1225,12 +1129,10 @@ pub(crate) async fn cleanup_placed(db: &Db, clock: &dyn Clock) -> Result<usize, 
         .map_err(|e| format!("Could not clear the old placed transfer files: {e}"))
 }
 
-/// Runs [`cleanup_placed`] now, then every 6 hours, the first time 6 hours from now.
 pub(crate) async fn start_cleanup(db: Db, clock: Arc<dyn Clock>, log: Log) {
     if let Err(e) = cleanup_placed(&db, &*clock).await {
         log.error(&e);
     }
-    // Timed from the call, not from when the task first runs.
     let mut every =
         tokio::time::interval_at(tokio::time::Instant::now() + CLEANUP_EVERY, CLEANUP_EVERY);
     tokio::spawn(async move {

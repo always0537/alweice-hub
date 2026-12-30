@@ -1,8 +1,3 @@
-//! `GET /api/plugins/outside/{agent}`: the plugins in one agent that are not the Hub's, and which of
-//! them can be moved to it; with `?project=` also those that agent has for this one project only. Only
-//! this agent is asked. What it says also tells whether the Hub's
-//! are there as they are set, so that is seen to as well ([`super::fill`]).
-
 use std::slice;
 use std::sync::Arc;
 
@@ -24,15 +19,12 @@ use super::project_sync::Tried;
 use super::service::{AgentFailure, Inner, Plugins};
 use super::settle::OTHER_HUB;
 
-/// The body.
 #[derive(Default, Serialize)]
 pub(crate) struct Outside {
-    /// Why the agent's plugins could not be read.
     error: Option<String>,
     plugins: Vec<PluginView>,
 }
 
-/// Either `to_move` or `blocked` is set.
 #[derive(Serialize)]
 struct PluginView {
     name: String,
@@ -40,20 +32,16 @@ struct PluginView {
     version: Option<String>,
     enabled: bool,
     kind: Whose,
-    /// Whether it is there for one project only.
     project: bool,
     #[serde(rename = "move")]
     to_move: Option<ToMove>,
     blocked: Option<Blocked>,
-    /// What it has that the Hub does not install, when that is what stops it.
     extras: Vec<String>,
 }
 
-/// What `POST /api/plugins/move` needs, and what is to be told before.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ToMove {
-    /// The marketplace's id.
     marketplace: String,
     plugin: String,
     version: Option<String>,
@@ -62,36 +50,27 @@ struct ToMove {
     unknown_source: bool,
     also_hub: bool,
     stays: Option<String>,
-    /// The ids of the agents that get it too. They were not asked, so one that has a copy of its
-    /// own is among them; the job leaves that one out.
     others: Vec<String>,
 }
 
-/// Why a plugin cannot be moved, the first reason that holds.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Blocked {
     Leftover,
     OtherHub,
-    /// The agent does not say where it is from, and no marketplace offers one of its name.
     UnknownSource,
     NoMarketplace,
     NotOffered,
-    /// The agent would not load one of its MCP servers. Looked at last.
     CantUse,
-    /// It is a folder in the project, not something that was installed.
     AgentFolder,
-    /// The user's own plugin of the name in the account keeps the Hub's from being installed.
     OwnCopy,
     #[serde(untagged)]
     CantInstall(Install),
-    /// Git tracks a file that says it is there, or the Hub's cannot be turned on in the project.
     #[serde(untagged)]
     InProject(#[serde(serialize_with = "in_project")] ProjectProblem),
 }
 
 impl Blocked {
-    /// For a move that was asked for before this came in its way.
     fn message(&self) -> String {
         match self {
             Blocked::OtherHub => OTHER_HUB.to_string(),
@@ -114,16 +93,13 @@ impl Blocked {
 
 fn in_project<S: Serializer>(problem: &ProjectProblem, to: S) -> Result<S::Ok, S::Error> {
     to.serialize_str(match problem {
-        // The other one is a plugin that cannot be read in its marketplace.
         ProjectProblem::Unreadable => "project_unreadable",
         problem => problem.code(),
     })
 }
 
-/// The plugin of a marketplace that can take the place of the user's own.
 struct Match<'a> {
     offered: &'a Offered,
-    /// What the store has of it.
     own: Option<&'a Installed>,
     install: Install,
 }
@@ -131,7 +107,6 @@ struct Match<'a> {
 impl<'a> Match<'a> {
     fn new(offered: &'a Offered, installed: &'a [Installed]) -> Match<'a> {
         let own = offered.installed(installed);
-        // In another case it is another plugin to the store.
         let own = own.filter(|own| own.marker.plugin == offered.name);
         Match {
             offered,
@@ -145,23 +120,16 @@ impl<'a> Match<'a> {
     }
 }
 
-/// An agent that was asked, with all its rows are made from.
 struct Looked {
     agent: Asked,
-    /// The other agents, which were not asked.
     rest: Vec<Asked>,
     folders: Folders,
     movable: Vec<Offered>,
-    /// What was still to be done before the agent was asked.
     left: Vec<Pending>,
-    /// What it has for the project only, by name.
     copies: Vec<ProjectCopy>,
-    /// What would come of turning those on in the project.
     tried: Tried,
 }
 
-/// Asks the agent with the id `agent` what it has, and what it has for the project in `place` only;
-/// the inner error is why it cannot tell. `None` when there is no such agent.
 async fn look(
     inner: &Arc<Inner>,
     agent: &str,
@@ -176,7 +144,6 @@ async fn look(
         let why = agent.view.reason.clone().unwrap_or_default();
         return Ok(Some(Err(failure(&agent, why))));
     }
-    // Before it is asked, as in every look.
     let left = inner.settings.db.call(|c| pending::all(c)).await?;
     let in_project = place.map(|place| list_project(inner, &agent, place.root()));
     let in_project = async {
@@ -223,7 +190,6 @@ async fn try_on(
     place: &Place,
     copies: &[ProjectCopy],
 ) -> Result<Tried, String> {
-    // A folder of the project is never moved: nothing has to be known of it.
     let installed = copies.iter().filter(|copy| !copy.files.is_empty());
     let plugins = installed.clone().map(|copy| copy.found.name.clone());
     let files = installed.flat_map(|copy| copy.files.iter().cloned());
@@ -237,15 +203,11 @@ async fn try_on(
     }
 }
 
-/// A plugin an agent has for one project only, that can be moved to the Hub.
 pub(super) struct Movable {
     pub agent: Asked,
     pub copy: ProjectCopy,
 }
 
-/// The plugin `plugin` of the marketplace with the id `marketplace` that the agent with the id
-/// `agent` has for the project in `place` only; the inner error is why there is none to move. Changes
-/// nothing.
 pub(super) async fn movable_copy(
     inner: &Arc<Inner>,
     agent: &str,
@@ -344,9 +306,6 @@ impl Looked {
 }
 
 impl Plugins {
-    /// `None` when there is no agent with the id `agent`, or no project with the key `project`.
-    /// Poll this on a Tokio worker: it runs the agent's CLI, which ends when it is dropped, and git
-    /// for a project's plugins.
     pub(crate) async fn outside(
         &self,
         agent: &str,
@@ -387,9 +346,7 @@ impl Plugins {
 struct Row<'a> {
     found: &'a Found,
     whose: Whose,
-    /// Whether it is there for one project only.
     project: bool,
-    /// With the id of the marketplace.
     to_move: Option<(String, MoveView)>,
     blocked: Option<Blocked>,
     extras: Vec<String>,
@@ -461,7 +418,6 @@ fn row<'a>(looked: &Looked, found: &'a Found, whose: Whose) -> Row<'a> {
     row
 }
 
-/// The plugin that `found` in `agent` is a copy of, by names that have to be exactly the same.
 fn find<'a>(
     agent: &Asked,
     found: &Found,

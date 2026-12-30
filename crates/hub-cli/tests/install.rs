@@ -1,25 +1,11 @@
-//! `install`, `uninstall` and `cleanup` as processes, with a fake Release server and test
-//! names only: the Run value `AlweiceHubTest-<n>`, the PATH value `AlweiceHubTestPath-<n>`, the
-//! service `alweice-hub-test-<n>`, a fake home for the shell start files (`HUB_TEST_HOME`), and
-//! a data folder under the system temp folder. Every test removes what it registered, also when
-//! it fails.
-//!
-//! The tests that register login start or change PATH (Windows registry, Linux systemd) are
-//! `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
-//!
-//! ```text
-//! HUB_TEST_REAL_OS=1 cargo xtask real-os
-//! ```
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
-// Only the tests that run on Linux alone use these two.
 #[cfg(unix)]
 use common::install_env::run_timed;
+use std::fs;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
 use std::process::Stdio;
@@ -32,7 +18,6 @@ fn http_root(port: u16) -> common::Resp {
     common::http(port, "GET", "/", &[], None)
 }
 
-/// A fresh install, the same again, and again after the user changed the settings.
 #[test]
 #[ignore]
 fn install_rerun_and_user_settings() {
@@ -67,7 +52,6 @@ fn install_rerun_and_user_settings() {
     assert_eq!(http_root(port).status, 404);
     assert!(e.olds().is_empty());
 
-    // Again: nothing downloaded, the same core, nothing added.
     let out = e.install(&downloaded, &["--port", &port.to_string()]);
     let stdout = text(&out.stdout);
     assert!(!stdout.contains("Open a new terminal"), "{stdout}");
@@ -81,8 +65,6 @@ fn install_rerun_and_user_settings() {
         assert_eq!(value.matches(&*e.bin().display().to_string()).count(), 1);
     }
 
-    // The user turns login start and the update check off, picks another port and adds a proxy
-    // origin; installing again keeps all four.
     let other = free_port();
     let other_text = other.to_string();
     for args in [
@@ -114,7 +96,6 @@ fn install_rerun_and_user_settings() {
     assert_eq!(e.status()["running"], true);
 }
 
-/// 0.0.1 with the web app, then 0.0.2 over it while the core runs: both change.
 #[test]
 #[ignore]
 fn a_newer_version_replaces_the_running_one() {
@@ -158,7 +139,6 @@ fn a_newer_version_replaces_the_running_one() {
     );
 }
 
-/// The new version's core does not start: the old one is back, running.
 #[test]
 #[ignore]
 fn a_new_version_that_does_not_start_is_rolled_back() {
@@ -187,7 +167,6 @@ fn a_new_version_that_does_not_start_is_rolled_back() {
     assert!(e.login_start());
 }
 
-/// A swap an earlier run left half done is put back before installing.
 #[test]
 #[ignore]
 fn an_unfinished_swap_is_put_back_first() {
@@ -200,9 +179,6 @@ fn an_unfinished_swap_is_put_back_first() {
     e.install(&first, &["--port", &port.to_string()]);
     let out = e.run(&e.exe(), &["stop"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // As if the run that installed 0.0.2 died after copying the executable: the old set is
-    // *.old, the new executable (which would not even start) is in place, VERSION still says
-    // 0.0.1.
     let exe = e.exe();
     let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
     fs::rename(&exe, old(&exe)).unwrap();
@@ -220,7 +196,6 @@ fn an_unfinished_swap_is_put_back_first() {
     assert_eq!(e.status()["runningVersion"], "0.0.1");
 }
 
-/// A fresh install on a port in use: the message, and nothing left behind.
 #[test]
 #[ignore]
 fn a_fresh_install_on_a_used_port_leaves_nothing() {
@@ -247,14 +222,9 @@ fn a_fresh_install_on_a_used_port_leaves_nothing() {
     assert!(!e.on_path());
     assert!(!e.login_start());
     assert!(!e.data().join("env").exists());
-    // The settings and the folder stay.
     assert_eq!(e.config()["port"], port);
 }
 
-/// `install --port auto` in a fresh folder, with the ports it tries moved off 7800 to `first`
-/// (and to `count` of them when given). A fresh install registers login start and changes PATH:
-/// on Linux without systemd and in a fake home, so it runs everywhere there; on Windows (the
-/// Run value, PATH) only as a real OS test.
 fn install_auto(e: &Env, first: u16, count: Option<u16>) -> std::process::Output {
     let mut cmd = e.cmd(
         &e.downloaded(VERSION, false),
@@ -294,7 +264,6 @@ fn port_auto_skips_a_port_in_use() {
     }
     let e = Env::new();
     let (first, mut held) = common::free_ports_in_a_row(3);
-    // The first stays taken; the next two are let go.
     held.truncate(1);
     let out = install_auto(&e, first, None);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -337,7 +306,6 @@ fn port_auto_with_every_port_in_use_fails_at_start() {
     assert_eq!(e.config()["port"], last);
 }
 
-/// Over an install, `--port auto` leaves the port setting as it is and says nothing about it.
 #[test]
 #[cfg_attr(windows, ignore)]
 fn port_auto_over_an_install_changes_nothing() {
@@ -364,8 +332,6 @@ fn port_auto_over_an_install_changes_nothing() {
     assert_eq!(e.config()["port"], other);
 }
 
-/// `--port` takes a port from 1 to 65535 or `auto`; anything else stops at the arguments,
-/// before the data folder is looked at.
 #[test]
 fn port_must_be_a_port_or_auto() {
     let d = common::DataDir::new();
@@ -381,7 +347,6 @@ fn port_must_be_a_port_or_auto() {
     assert!(!d.path().exists());
 }
 
-/// `uninstall` keeps the data; `uninstall --purge` removes the folder.
 #[test]
 #[ignore]
 fn uninstall_and_purge() {
@@ -422,7 +387,6 @@ fn uninstall_and_purge() {
         assert!(e.data().join(kept).exists(), "{kept}");
     }
 
-    // Installing again is a fresh install, with the settings kept; then --purge.
     e.install(&downloaded, &["--port", &port.to_string()]);
     assert_eq!(
         e.config()["proxyOrigins"],
@@ -435,7 +399,6 @@ fn uninstall_and_purge() {
     assert!(!e.login_start());
     assert!(!e.on_path());
 
-    // After --purge, an install starts with no proxy origins.
     e.install(&downloaded, &["--port", &port.to_string()]);
     let out = e.run(&e.exe(), &["config", "get", "proxy-origins"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -447,8 +410,6 @@ fn uninstall_and_purge() {
     assert!(!e.on_path());
 }
 
-/// A core that answers nothing and whose start time does not match cannot be stopped:
-/// `uninstall` removes nothing.
 #[test]
 #[ignore]
 fn uninstall_removes_nothing_when_the_core_does_not_stop() {
@@ -489,7 +450,6 @@ fn uninstall_removes_nothing_when_the_core_does_not_stop() {
     let _ = fs::remove_file(&json);
 }
 
-/// Another install or uninstall holds the lock: refused, nothing changed.
 #[test]
 fn only_one_install_or_uninstall_at_a_time() {
     let e = Env::new();
@@ -511,7 +471,6 @@ fn only_one_install_or_uninstall_at_a_time() {
     assert!(!e.data().join("config.json").exists());
 }
 
-/// `install` is not in the help; `uninstall` is.
 #[test]
 fn install_and_cleanup_are_hidden() {
     let out = common::exe().arg("--help").output().unwrap();
@@ -521,14 +480,12 @@ fn install_and_cleanup_are_hidden() {
     assert!(!help.contains("cleanup"), "{help}");
 }
 
-/// `cleanup --wait` deletes the folder once the process it waits for has exited.
 #[test]
 fn cleanup_waits_for_the_process_then_deletes() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("gone");
     fs::create_dir_all(target.join("sub")).unwrap();
     fs::write(target.join("sub").join("f"), "x").unwrap();
-    // This test process is alive: cleanup waits for it, so start one that ends soon.
     let mut sleeper = common::exe()
         .args(["serve", "--port", "0", "--data-dir"])
         .arg(dir.path().join("data"))
@@ -549,8 +506,6 @@ fn cleanup_waits_for_the_process_then_deletes() {
     assert!(!target.exists());
 }
 
-/// Linux without systemd (WSL1, containers): installed and running, never starting by itself.
-/// Nothing real is touched: no systemd, a fake home.
 #[cfg(unix)]
 #[test]
 fn without_systemd_it_installs_and_says_it_will_not_start_by_itself() {
@@ -573,7 +528,6 @@ fn without_systemd_it_installs_and_says_it_will_not_start_by_itself() {
     assert_eq!(s["running"], true);
     assert_eq!(s["runningVersion"], VERSION);
 
-    // A login shell of the fake home finds it.
     let out = Command::new("env")
         .arg("-i")
         .arg(format!("HOME={}", e.home().display()))
@@ -590,7 +544,6 @@ fn without_systemd_it_installs_and_says_it_will_not_start_by_itself() {
     assert!(!e.on_path());
 }
 
-/// `cleanup` leaves the folder alone while an install holds its lock.
 #[test]
 fn cleanup_does_not_delete_under_a_running_install() {
     let dir = tempfile::tempdir().unwrap();
@@ -615,7 +568,6 @@ fn cleanup_does_not_delete_under_a_running_install() {
     assert!(bin.join("new").exists());
     drop(held);
     wait_lock_let_go(&data.join("install.lock"));
-    // Let go: deleted.
     let out = common::exe()
         .args(["cleanup", "--wait", &pid.to_string()])
         .arg(&bin)
@@ -626,7 +578,6 @@ fn cleanup_does_not_delete_under_a_running_install() {
     assert!(data.join("install.lock").exists());
 }
 
-/// Nothing installed, no data folder: `uninstall` says so and does not make the folder.
 #[test]
 #[ignore]
 fn uninstall_without_a_data_folder_makes_none() {
@@ -647,8 +598,6 @@ fn uninstall_without_a_data_folder_makes_none() {
     assert!(!e.data().exists());
 }
 
-/// A swap that stopped before renaming the executable put nothing new in: only what was
-/// renamed comes back, and the web app (never renamed) is kept.
 #[test]
 #[ignore]
 fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
@@ -662,7 +611,6 @@ fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
     e.install(&first, &["--port", &port.to_string(), "--with-web"]);
     let out = e.run(&e.exe(), &["stop"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // Only VERSION was renamed when the run died.
     let version = e.bin().join("VERSION");
     fs::rename(&version, e.bin().join("VERSION.old")).unwrap();
 
@@ -671,7 +619,6 @@ fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
     assert_eq!(e.installed_version(), "0.0.1");
     assert!(e.bin().join("alweice-web").join("index.html").is_file());
     assert_eq!(e.status()["runningVersion"], "0.0.1");
-    // Nothing was downloaded again.
     assert_eq!(
         e.server
             .requests()
@@ -682,8 +629,6 @@ fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
     );
 }
 
-/// A rollback that could not rename the web app back left only `alweice-web.old`: the next
-/// install renames it back instead of deleting the only copy.
 #[test]
 #[ignore]
 fn a_lone_old_web_app_is_put_back() {
@@ -705,8 +650,6 @@ fn a_lone_old_web_app_is_put_back() {
     assert!(web.join("index.html").is_file());
 }
 
-/// Linux: a PATH step that fails halfway (`.bashrc` cannot be written) leaves no PATH line and
-/// no `env` behind. No systemd, a fake home: nothing real is touched.
 #[cfg(unix)]
 #[test]
 fn a_path_step_that_fails_halfway_leaves_no_line() {

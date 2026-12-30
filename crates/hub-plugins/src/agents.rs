@@ -1,6 +1,3 @@
-//! The registered agents: asking each for its plugins, and changing them, through the driver of
-//! its kind.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,22 +18,15 @@ pub(super) struct AgentView {
     pub id: String,
     pub name: String,
     pub available: bool,
-    /// What Agent settings says; `None` when available.
     pub reason: Option<String>,
-    /// Why its plugins could not be read.
     pub error: Option<String>,
 }
 
-/// An agent, and what it said of its plugins.
 pub(super) struct Asked {
     pub view: AgentView,
-    /// `None` when it is not available; from [`ask_to_remove`], when this version does not have
-    /// its kind.
     pub driver: Option<Driver>,
-    /// Empty when it was not asked, and when they could not be read.
     pub plugins: Vec<Found>,
     record: Record,
-    /// What its kind is called.
     pub kind_name: String,
 }
 
@@ -45,14 +35,11 @@ impl Asked {
         &self.record.kind
     }
 
-    /// This Hub's plugin called `name` (`ours`), or someone else's.
     pub fn plugin(&self, name: &str, ours: bool) -> Option<&Found> {
         let mut plugins = self.plugins.iter();
         plugins.find(|plugin| plugin.ours == ours && same_name(&plugin.name, name))
     }
 
-    /// Whether the plugin `name` is to be installed in it. `mcp` is `None` when nobody knows its
-    /// servers yet. An agent whose plugins could not be read counts: trying shows what is wrong.
     pub fn can_take(&self, name: &str, mcp: Option<&BTreeMap<String, Value>>) -> bool {
         let Some(driver) = &self.driver else {
             return false;
@@ -61,9 +48,6 @@ impl Asked {
     }
 }
 
-/// Every agent, by name, or only the one with the id `only`; none when the home folder is
-/// unknown. Nobody is asked for plugins yet, and no CLI runs: one that is not signed in can have
-/// plugins all the same, so that is not looked at.
 pub(super) async fn agents(inner: &Inner, only: Option<&str>) -> Result<Vec<Asked>, String> {
     let Some(env) = inner.settings.agent_env.clone() else {
         return Ok(Vec::new());
@@ -108,8 +92,6 @@ pub(super) async fn has_agents(inner: &Inner) -> Result<bool, String> {
     Ok(!records.map_err(|e| e.to_string())?.is_empty())
 }
 
-/// [`agents`] with their plugins; all are asked at once. Poll this on a Tokio worker:
-/// it runs the agents' CLIs, which end when it is dropped.
 pub(super) async fn ask_agents(
     inner: &Arc<Inner>,
     only: Option<&str>,
@@ -119,8 +101,6 @@ pub(super) async fn ask_agents(
     Ok(agents)
 }
 
-/// Every agent the Hub's plugins could still be in, with its plugins, whether or not its CLI is
-/// there: some can say what they have without it. One whose folder is gone has none.
 pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, String> {
     let mut agents = agents(inner, None).await?;
     let Some(env) = inner.settings.agent_env.clone() else {
@@ -130,7 +110,6 @@ pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, Stri
     let mut agents = tokio::task::spawn_blocking(move || {
         agents.retain(|agent| {
             let dir = agent.record.dir.as_deref().map(Path::new);
-            // Nobody knows the default folder of a kind this version does not have.
             finder
                 .settings
                 .kinds
@@ -149,7 +128,6 @@ pub(super) async fn ask_to_remove(inner: &Arc<Inner>) -> Result<Vec<Asked>, Stri
     Ok(agents)
 }
 
-/// The stamps of `agents` now, by their ids; none for those only asking can tell of.
 pub(super) async fn stamps(
     inner: &Inner,
     agents: &[Asked],
@@ -173,7 +151,6 @@ pub(super) async fn stamps(
     .map_err(|e| e.to_string())
 }
 
-/// Asks each of `agents` that is available for its plugins, all at once. See [`ask_agents`].
 pub(super) async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), String> {
     let mut asking = JoinSet::new();
     for (at, agent) in agents.iter().enumerate() {
@@ -197,8 +174,6 @@ pub(super) async fn ask(inner: &Arc<Inner>, agents: &mut [Asked]) -> Result<(), 
     Ok(())
 }
 
-/// The plugins `agent` has for the project at `root` only, or why nobody can tell. Can wait beside
-/// [`ask`]. Poll this on a Tokio worker, as [`ask_agents`].
 pub(super) fn list_project(
     inner: &Arc<Inner>,
     agent: &Asked,
@@ -217,16 +192,13 @@ pub(super) fn list_project(
     }
 }
 
-/// What the plugin `plugin` from `marketplace` saved in an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct SavedData {
-    /// The agent's id.
     pub agent: String,
     pub plugin: String,
     pub marketplace: String,
 }
 
-/// Which of `asked` the accounts of `agents` have.
 pub(super) async fn saved_data(
     inner: &Inner,
     agents: &[Asked],
@@ -257,34 +229,20 @@ pub(super) async fn saved_data(
     .map_err(|e| e.to_string())
 }
 
-/// What is done with a plugin in an agent.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Change<'a> {
-    /// Installed and on, with what the store holds now.
     Install,
     On,
     Off,
-    /// Installed as the store holds it now, on or off.
     Copy,
-    /// On or off as it is installed now.
     Set(bool),
-    /// Not installed.
     Remove,
-    /// The user's own from this marketplace is not installed.
     RemoveOwn(&'a str),
-    /// The user's own from the marketplace `from` is not installed for the project at `root`.
-    RemoveFromProject {
-        root: &'a Path,
-        from: &'a str,
-    },
-    /// The user's own is copied to this place, where the agent goes by name alone.
+    RemoveFromProject { root: &'a Path, from: &'a str },
     BackUp(&'a Path),
-    /// The user's own is installed again from there.
     PutBack(&'a Path),
 }
 
-/// Changes the plugin `name` in `agent`; why it could not be, masked. Poll this on a
-/// Tokio worker, as [`ask_agents`].
 pub(super) async fn change(
     inner: &Inner,
     agent: &Asked,
@@ -321,7 +279,6 @@ pub(super) fn ctx<'a>(env: &'a AgentEnv, record: &'a Record) -> AgentCtx<'a> {
     }
 }
 
-/// The folders a [`Hub`] borrows.
 pub(super) struct Places {
     store: PathBuf,
     work: PathBuf,

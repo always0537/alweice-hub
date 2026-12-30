@@ -1,5 +1,3 @@
-//! `Version`: what it accepts, how it prints, and how versions compare.
-
 use hub_client::version::Version;
 
 #[test]

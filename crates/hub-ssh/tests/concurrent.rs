@@ -1,6 +1,3 @@
-//! Calls that change the hub's own files in `<data folder>/ssh`, made at the same time from
-//! clones of one `Ssh` (machines added or connected together). No container needed.
-
 #![cfg(feature = "test-hooks")]
 
 use std::path::PathBuf;
@@ -46,7 +43,6 @@ async fn pins_at_the_same_time_keep_every_line() {
             );
         }
     }
-    // Forgetting at the same time takes out exactly those lines.
     let gone: Vec<String> = (0..20).map(|n| probe(n).alias).collect();
     let tasks: Vec<_> = gone
         .iter()
@@ -66,7 +62,6 @@ async fn pins_at_the_same_time_keep_every_line() {
     }
 }
 
-/// The real `ssh-keygen` (Windows: the system OpenSSH one).
 fn keygen() -> PathBuf {
     hub_platform::system_openssh_dir()
         .and_then(|dir| hub_platform::find_executable("ssh-keygen", Some(dir.as_os_str())))
@@ -76,8 +71,6 @@ fn keygen() -> PathBuf {
         .expect("ssh-keygen")
 }
 
-/// An `ssh` that only says it is OpenSSH 9.6 and succeeds, so `install_key` gets as far as making
-/// the key and "running" the remote command; `ssh-keygen` is the real one.
 fn ssh_making_keys(data: &std::path::Path, bin: &std::path::Path) -> Ssh {
     let fake =
         hub_platform::testing::write_failing_cli(bin, "ssh", "OpenSSH_9.6p1 fake", 0).unwrap();
@@ -116,7 +109,6 @@ async fn first_key_installs_at_the_same_time_make_one_key() {
         .collect();
     names.sort();
     assert_eq!(names, ["id_ed25519", "id_ed25519.pub"]);
-    // The private key and the public key are one pair.
     let keygen_out = std::process::Command::new(keygen())
         .arg("-y")
         .arg("-f")

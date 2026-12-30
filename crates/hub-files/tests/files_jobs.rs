@@ -1,6 +1,3 @@
-//! Copying and moving in the background (PRD-38 I12) over real HTTP, against a temporary home
-//! folder.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -14,7 +11,6 @@ use serde_json::{Value, json};
 
 const JOBS: &str = "/api/files/jobs";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -45,7 +41,6 @@ fn start(c: &TestCore, cookie: &str, op: &str, sources: &[&Path], dest: &Path) -
     )
 }
 
-/// Starts a job that must be accepted; its id.
 fn started(c: &TestCore, cookie: &str, op: &str, sources: &[&Path], dest: &Path) -> String {
     let r = start(c, cookie, op, sources, dest);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -62,7 +57,6 @@ fn job(c: &TestCore, cookie: &str, id: &str) -> Option<Value> {
     list(c, cookie).into_iter().find(|j| j["id"] == id)
 }
 
-/// Waits up to 20 seconds for the job to be in `state`.
 fn wait_state(c: &TestCore, cookie: &str, id: &str, state: &str) -> Value {
     let mut last = Value::Null;
     common::machines::eventually(Duration::from_secs(20), state, || {
@@ -77,7 +71,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// `home/src/a.txt` and `home/dest/`.
 fn one_file(c: &TestCore) -> (std::path::PathBuf, std::path::PathBuf) {
     let (src, dest) = (c.home().join("src"), c.home().join("dest"));
     fs::create_dir_all(&src).unwrap();
@@ -86,7 +79,6 @@ fn one_file(c: &TestCore) -> (std::path::PathBuf, std::path::PathBuf) {
     (src.join("a.txt"), dest)
 }
 
-/// `home/src/x.txt` and `home/dest/x.txt`: a copy that asks.
 fn clash(c: &TestCore) -> (std::path::PathBuf, std::path::PathBuf) {
     let (src, dest) = (c.home().join("src"), c.home().join("dest"));
     fs::create_dir_all(&src).unwrap();
@@ -246,7 +238,6 @@ fn cancelling_while_asking_stops_at_once_and_dismiss_waits_for_the_end() {
 fn a_job_goes_on_without_its_connection_and_is_gone_after_a_restart() {
     let (mut c, cookie) = core();
     let (file, dest) = clash(&c);
-    // Every request is a connection of its own, closed once answered.
     let id = started(&c, &cookie, "copy", &[&file], &dest);
     wait_state(&c, &cookie, &id, "asking");
     let other = sign_in(&c);
@@ -334,7 +325,6 @@ fn without_the_item_delay_a_job_does_not_wait() {
     }
 }
 
-/// The event socket, from now on.
 fn events(c: &TestCore) -> Socket {
     let since = c.state().bus.seq();
     try_connect(
@@ -345,7 +335,6 @@ fn events(c: &TestCore) -> Socket {
     .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The `files.job` events of job `id` until it is done, within 20 seconds.
 fn job_events(socket: &mut Socket, id: &str) -> Vec<Value> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut out = Vec::new();
@@ -406,7 +395,6 @@ fn a_job_is_told_on_the_event_socket() {
     }
 }
 
-/// The five routes, by method and path, for job `id`.
 fn routes(id: &str) -> Vec<(&'static str, String, Option<String>)> {
     let body = Some(json!({"answers": {}}).to_string());
     vec![

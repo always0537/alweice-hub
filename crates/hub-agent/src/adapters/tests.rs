@@ -1,5 +1,3 @@
-//! The adapters' own rules, on temporary home folders.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -110,7 +108,6 @@ fn claude_broken_or_odd_state_file_means_not_signed_in() {
             "{content}"
         );
     }
-    // A folder where the file should be.
     let third = home.path().join(".claude-third");
     fs::create_dir_all(third.join(".claude.json")).unwrap();
     assert!(!claude().signed_in(&env_at(home.path()), Some(&third)));
@@ -246,7 +243,6 @@ async fn every_kind_has_a_session_driver() {
         dir: None,
     };
     for kind in ALL {
-        // Each answers (what it answers is the adapter's own business) without panicking.
         let _ = kind.sessions().list_existing(ctx, home.path()).await;
         let _ = kind
             .sessions()
@@ -307,7 +303,6 @@ fn env_at(home: &Path) -> AgentEnv {
     }
 }
 
-/// With only the CLIs in `bin` on PATH.
 fn env_with(home: &Path, bin: &Path) -> AgentEnv {
     AgentEnv {
         home: home.to_path_buf(),
@@ -394,7 +389,6 @@ async fn claude_account_email_ignores_credentials() {
 
 const AGY_TOKEN_FILES: [&str; 2] = ["antigravity-oauth-token", "antigravity-oauth-token-unified"];
 
-/// What `agy login --status` prints when signed in.
 const AGY_SIGNED_IN: &str = "Signed in as user@example.com (Google OAuth).";
 
 fn agy_token_file(home: &Path, name: &str) -> PathBuf {
@@ -405,7 +399,6 @@ fn agy_token_file(home: &Path, name: &str) -> PathBuf {
 async fn agy_account_email_asks_agy() {
     let (home, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (h, b) = (home.path(), bin.path());
-    // The sign-in file's own e-mail is not read.
     write(
         &agy_token_file(h, AGY_TOKEN_FILES[0]),
         r#"{"id_token_email":"file@example.com"}"#,
@@ -456,7 +449,6 @@ fn who_keeps_a_copy() {
         assert_eq!(driver.one_per_name(), one_per_name);
     }
 
-    // Only one kind keeps what a plugin saves where it can be told.
     let home = tempfile::tempdir().unwrap();
     let env = env_at(home.path());
     for driver in [codex().plugins(), agy().plugins(), unsupported] {

@@ -15,7 +15,6 @@ fn keeps_ten_newest_first() {
     recorded(&mut conn, &["/a", "/b", "/a"]);
     assert_eq!(entries(&conn).unwrap(), ["/a", "/b"]);
 
-    // Another spelling with the same key: only the text of the path changes.
     conn.execute("UPDATE file_roots SET path = '/old' WHERE path = '/b'", [])
         .unwrap();
     recorded(&mut conn, &["/b"]);
@@ -35,7 +34,6 @@ struct Setup {
     deps: Deps,
 }
 
-/// A home folder `home` beside the data folder.
 fn setup() -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
@@ -58,7 +56,6 @@ impl Setup {
         fs::create_dir_all(self.path(rel)).unwrap();
     }
 
-    /// Starts the list over with `rels`, the first one the most recent.
     async fn list(&self, rels: &[&str]) {
         let paths: Vec<PathBuf> = rels.iter().rev().map(|r| self.path(r)).collect();
         self.deps

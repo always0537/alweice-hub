@@ -1,6 +1,3 @@
-//! Every agent gets the plugins the Hub has installed, turned off (PRD-63). The agents' plugins
-//! are in memory (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -29,7 +26,6 @@ struct Hub {
 }
 
 impl Hub {
-    /// An agent of each of `kinds`, `A` and on, and nothing in the store.
     fn new(kinds: &[&str]) -> Hub {
         let (c, cookie, fake, ids) = core_with_agents(kinds);
         fake.turn_on_copies("codex");
@@ -47,14 +43,12 @@ impl Hub {
         put_in_store(&self.c, "01GONE", plugin, &files);
     }
 
-    /// The Hub's `plugin` as the store holds it is in `kind`.
     fn put(&self, kind: &str, plugin: &str, on: bool) {
         let packed = Marker::read(&store(&self.c).join("plugins").join(plugin));
         let there = found(plugin, true, on);
         self.fake.put(kind, Found { packed, ..there });
     }
 
-    /// Asks for a check, and waits until it is done with the agents.
     fn check(&self) {
         let calls = self.fake.calls().len();
         self.ask_to_check();
@@ -67,8 +61,6 @@ impl Hub {
         assert_eq!(r.status, 202, "{}", r.body);
     }
 
-    /// Waits until no agent is asked any more, and no job runs. Between a look and its job there
-    /// is nothing to see, so it has to be quiet for a while.
     fn settled(&self) {
         let mut last = usize::MAX;
         wait_until("the agents to be left alone", || {
@@ -91,7 +83,6 @@ impl Hub {
         started(&browser(&self.c, &self.cookie, "PUT", &path, Some(&body)))
     }
 
-    /// `jira true` for each of the Hub's plugins in `kind`, and whether it is on.
     fn has(&self, kind: &str) -> Vec<String> {
         let mut plugins = self.fake.plugins(kind);
         plugins.retain(|p| p.ours);
@@ -100,7 +91,6 @@ impl Hub {
         plugins.into_iter().map(text).collect()
     }
 
-    /// Every call that changed an agent.
     fn changes(&self) -> Vec<String> {
         let mut calls = self.fake.calls();
         calls.retain(|call| !call.ends_with(" list") && !call.contains(" convert "));
@@ -112,7 +102,6 @@ impl Hub {
         self.c.db().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// `pending` of the plugin in the agent, as the list has it.
     fn pending(&self, plugin: &str, agent: usize) -> Value {
         let row = row(&list(&self.c, &self.cookie), plugin);
         row["agents"][agent]["pending"].clone()
@@ -134,7 +123,6 @@ fn a_new_agent_gets_every_plugin() {
     assert_eq!(hub.has("claude"), ["jira true", "wiki true"]);
     assert_eq!(hub.rows(), 0);
     assert!(jobs(&hub.c, &hub.cookie).is_empty());
-    // What a project's page calls not installed.
     let listed = list(&hub.c, &hub.cookie);
     assert_eq!(states(&listed, "jira"), ["on", "off"]);
     assert_eq!(states(&listed, "wiki"), ["on", "off"]);
@@ -176,7 +164,6 @@ fn it_is_a_job_like_that_of_a_start() {
             "error": null, "failures": [],
         })]
     );
-    // It is about to do it.
     assert_eq!(hub.rows(), 1);
     assert_eq!(hub.pending("jira", 0), Value::Null);
     held.add_permits(9);
@@ -190,7 +177,6 @@ fn agents_that_are_left_alone() {
     let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", MCP)];
     put_in_store(&hub.c, "01GONE", "odd", &files);
     hub.put_in_store("jira");
-    // One cannot use it, one has its own, and one has only what is on.
     hub.fake.cannot_use("claude", "odd");
     hub.fake
         .put("claude", own("Jira", Some("qa"), "1.0.0", true));
@@ -199,14 +185,12 @@ fn agents_that_are_left_alone() {
     assert!(hub.changes().is_empty(), "{:?}", hub.changes());
     assert!(jobs(&hub.c, &hub.cookie).is_empty());
 
-    // It can be read now.
     hub.fake.mend("codex", "list");
     hub.check();
     assert_eq!(hub.has("codex"), ["jira false", "odd false"]);
     assert!(hub.has("claude").is_empty());
     assert!(hub.has("agy").is_empty());
 
-    // An agent whose CLI is gone, and is there again.
     hub.fake.reset("codex");
     fs::rename(hub.c.bin(), hub.c.dir.path().join("away")).unwrap();
     fs::create_dir(hub.c.bin()).unwrap();
@@ -296,7 +280,6 @@ fn a_switch_goes_before_the_rest() {
     held.add_permits(9);
     hub.settled();
     assert_eq!(hub.has("claude"), ["b false", "c true"]);
-    // What failed before the switch is still told.
     let shown = jobs(&hub.c, &hub.cookie);
     assert_eq!(shown.len(), 1, "{shown:?}");
     let why = json!([{ "agent": hub.ids[0], "message": "claude said no" }]);
@@ -313,8 +296,6 @@ fn an_agent_added_while_others_are_filled() {
     write_fake_cli(&hub.c.bin(), "codex", "1.0.0").unwrap();
     fs::create_dir_all(default_dir(&hub.c, "codex")).unwrap();
     hub.ids.push(agent(&hub.c, "codex", "B", None));
-    // The job that runs saw what was missing before. One look starts after the other has ended,
-    // so once codex is asked again the first has found that it lacks the plugin.
     let looks = || {
         let calls = hub.fake.calls();
         calls.iter().filter(|call| *call == "codex list").count()

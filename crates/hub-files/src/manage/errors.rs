@@ -1,6 +1,3 @@
-//! What went wrong with one item. A request about many items reports one of these per item; a
-//! request about one item answers with it as its HTTP error.
-
 use std::io;
 
 use axum::http::StatusCode;
@@ -17,9 +14,8 @@ pub enum ItemCode {
     PathLocked,
     NoTrash,
     SkippedNewConflict,
-    /// The item changed while it was being copied (PRD-39 decision 13).
     Changed,
-    /// A link could not be made here (PRD-39 decision 17): Windows without the right to.
+    /// Windows makes no link without the right to.
     LinkUnsupported,
     Failed,
 }
@@ -60,7 +56,6 @@ impl ItemError {
         ItemError::new(ItemCode::ItemGone, "This item is no longer here.")
     }
 
-    /// Something took the name after the work started (decision 16): it is left alone.
     pub fn skipped_new_conflict() -> ItemError {
         ItemError::new(
             ItemCode::SkippedNewConflict,
@@ -79,7 +74,6 @@ impl ItemError {
         ItemError::new(ItemCode::Changed, "changed while copying")
     }
 
-    /// The link pointing to `target` that could not be made (decision 17).
     pub fn link_unsupported(target: &str) -> ItemError {
         ItemError::new(
             ItemCode::LinkUnsupported,

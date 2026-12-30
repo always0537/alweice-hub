@@ -69,7 +69,6 @@ mod background {
 
     const SHORT: Duration = Duration::from_millis(300);
 
-    /// A data folder with an old result file in it, and its `Ctx` on `p`.
     fn ctx(p: &FakePlatform) -> (tempfile::TempDir, Ctx<'_>) {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_path_buf();
@@ -137,7 +136,6 @@ mod background {
         assert!(message.contains("systemd-run"), "{message}");
     }
 
-    /// Writes `text` to the result file once the fake has been asked to start the update.
     fn write_when_started(p: &FakePlatform, file: PathBuf, text: &'static str) {
         let p = p.clone();
         std::thread::spawn(move || {

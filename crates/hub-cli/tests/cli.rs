@@ -26,9 +26,6 @@ fn the_client_speaks_the_core_s_api_version() {
     assert_eq!(hub_client::API_VERSION, hub_core::API_VERSION);
 }
 
-/// What ssh does with `SSH_ASKPASS`: runs the executable with the prompt as its only argument and
-/// reads the password from stdout. Only a prompt for the machine the password is meant for gets
-/// it.
 #[test]
 fn askpass_prints_the_password_from_its_environment() {
     let alias = "alweice-01kfz0abcd";
@@ -48,12 +45,10 @@ fn askpass_prints_the_password_from_its_environment() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout), "s3cret pass\n");
 
-    // A jump host's ssh, which inherits the environment, gets nothing.
     let out = ask("jumper@bastion's password: ");
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
 
-    // Without the machine's alias nothing is answered.
     let out = exe()
         .arg(format!("keyuser@{alias}'s password: "))
         .env(hub_ssh::ASKPASS_ENV, "s3cret pass")

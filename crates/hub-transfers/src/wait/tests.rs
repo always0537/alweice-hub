@@ -7,13 +7,9 @@ use super::*;
 const T: &str = "01JF0000000000000000000000";
 const HOUR: u64 = 3600;
 
-/// A machine whose state the test sets; it notes when it was connected and when its link was
-/// asked for.
 struct FakeProbe {
     why: Mutex<Option<Why>>,
-    /// Whether its data link opens.
     link: AtomicBool,
-    /// Whether a connection hangs until the wait ends.
     hang: AtomicBool,
     connects: Mutex<Vec<Instant>>,
     opens: Mutex<Vec<Instant>>,
@@ -143,7 +139,6 @@ impl Setup {
 
 type Waiting = JoinHandle<Result<TransferClient, Cancelled>>;
 
-/// Waits for m1 in a task of its own; `since` as for a file that keeps breaking off.
 fn wait(waiter: &Arc<Waiter>, cancel: &CancellationToken, since: Option<Instant>) -> Waiting {
     let (waiter, cancel) = (waiter.clone(), cancel.clone());
     tokio::spawn(async move {
@@ -158,7 +153,6 @@ fn wait(waiter: &Arc<Waiter>, cancel: &CancellationToken, since: Option<Instant>
     })
 }
 
-/// The wait ends with a client within `secs` seconds.
 async fn ends_within(w: Waiting, secs: u64) {
     let got = tokio::time::timeout(Duration::from_secs(secs), w)
         .await
@@ -183,12 +177,9 @@ fn link() -> Value {
     json!({"machine": "m1", "why": "link", "need": null})
 }
 
-/// 0, 60, 120, … for `n` minutes, starting at `first`.
 fn each_minute(first: u64, n: u64) -> Vec<u64> {
     (0..n).map(|i| first + i * 60).collect()
 }
-
-// ---- V1, V2 ----
 
 #[tokio::test(start_paused = true)]
 async fn an_offline_machine_is_connected_once_a_minute() {
@@ -219,13 +210,10 @@ async fn after_an_hour_it_tells_once_and_stops_connecting_but_still_waits() {
     sleep(2 * HOUR).await;
     assert_eq!(probe.connects(start).len(), 60);
     assert_eq!(s.stucks(), 1);
-    // Connected by hand.
     probe.set(None, true);
     ends_within(w, 5).await;
     assert_eq!(s.stucks(), 1);
 }
-
-// ---- Two waits for one machine ----
 
 #[tokio::test(start_paused = true)]
 async fn a_machine_two_transfers_wait_for_is_connected_once_a_minute() {
@@ -243,15 +231,12 @@ async fn a_machine_two_transfers_wait_for_is_connected_once_a_minute() {
     assert_eq!(s.stucks(), 1, "the first at its hour");
     sleep(20).await;
     assert_eq!(s.stucks(), 2, "the second at its own");
-    // The second still tries once its first stopped, until its own hour.
     assert_eq!(probe.connects(start), each_minute(0, 61));
     sleep(600).await;
     assert_eq!(probe.connects(start).len(), 61);
     first.abort();
     second.abort();
 }
-
-// ---- Detail 26: sign-in refused, host key changed ----
 
 #[tokio::test(start_paused = true)]
 async fn a_machine_connecting_again_cannot_mend_is_not_connected() {
@@ -264,7 +249,6 @@ async fn a_machine_connecting_again_cannot_mend_is_not_connected() {
     assert!(probe.connects(start).is_empty());
     assert_eq!(s.wait_column().await, Some(offline()));
     assert_eq!(s.stucks(), 1);
-    // Connected by hand.
     probe.set(None, true);
     ends_within(w, 5).await;
     assert!(probe.connects(start).is_empty());
@@ -291,8 +275,6 @@ fn only_a_refused_sign_in_or_a_changed_host_key_is_not_connected_again() {
     }
 }
 
-// ---- V3 ----
-
 #[tokio::test(start_paused = true)]
 async fn a_machine_back_goes_on_at_the_next_look() {
     let s = setup().await;
@@ -305,12 +287,9 @@ async fn a_machine_back_goes_on_at_the_next_look() {
     ends_within(w, 5).await;
     assert_eq!(probe.connects(start), vec![0, 60, 120]);
     assert_eq!(probe.opens(start).len(), 1);
-    // Only the reason; the engine writes the end of the wait.
     assert_eq!(s.changes(), 1);
     assert_eq!(s.wait_column().await, Some(offline()));
 }
-
-// ---- V4 ----
 
 #[tokio::test(start_paused = true)]
 async fn a_machine_that_updates_is_left_alone() {
@@ -332,8 +311,6 @@ async fn a_machine_that_updates_is_left_alone() {
     assert!(probe.connects(start).is_empty());
     assert_eq!(s.stucks(), 1);
 }
-
-// ---- V5 ----
 
 #[tokio::test(start_paused = true)]
 async fn an_incompatible_machine_is_left_alone_until_it_is_compatible() {
@@ -384,8 +361,6 @@ async fn an_older_local_hub_is_named_with_the_version_it_needs() {
     assert_eq!(w.await.unwrap().unwrap_err(), Cancelled);
 }
 
-// ---- V6 ----
-
 #[tokio::test(start_paused = true)]
 async fn a_link_that_will_not_open_is_opened_again_once_a_minute() {
     let s = setup().await;
@@ -400,7 +375,6 @@ async fn a_link_that_will_not_open_is_opened_again_once_a_minute() {
     assert_eq!(s.stucks(), 1);
     sleep(600).await;
     assert_eq!(probe.opens(start).len(), 60);
-    // Offline, then connected by hand.
     probe.set(Some(Why::Offline), false);
     sleep(10).await;
     assert!(probe.connects(start).is_empty());
@@ -409,8 +383,6 @@ async fn a_link_that_will_not_open_is_opened_again_once_a_minute() {
     assert_eq!(probe.opens(start).len(), 61);
     assert_eq!(s.stucks(), 1);
 }
-
-// ---- V7 ----
 
 #[tokio::test(start_paused = true)]
 async fn a_new_reason_is_written_and_the_hour_still_counts_from_the_start() {
@@ -431,11 +403,8 @@ async fn a_new_reason_is_written_and_the_hour_still_counts_from_the_start() {
     assert_eq!(s.stucks(), 1);
     probe.set(None, true);
     ends_within(w, 5).await;
-    // offline, updating: never null.
     assert_eq!(s.changes(), 2);
 }
-
-// ---- V8 ----
 
 #[tokio::test(start_paused = true)]
 async fn each_wait_has_an_hour_of_its_own() {
@@ -454,8 +423,6 @@ async fn each_wait_has_an_hour_of_its_own() {
     assert_eq!(s.stucks(), 1);
     w.abort();
 }
-
-// ---- V9 ----
 
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_wait_ends_at_once_and_connects_no_more() {
@@ -505,8 +472,6 @@ async fn a_cancelled_transfer_stops_waiting() {
     assert_eq!(got.unwrap_err(), Cancelled);
 }
 
-// ---- V10 ----
-
 #[tokio::test(start_paused = true)]
 async fn nothing_is_connected_while_no_transfer_waits() {
     let s = setup().await;
@@ -517,8 +482,6 @@ async fn nothing_is_connected_while_no_transfer_waits() {
     assert!(probe.connects(start).is_empty());
     assert!(probe.opens(start).is_empty());
 }
-
-// ---- V10a ----
 
 #[tokio::test(start_paused = true)]
 async fn a_file_that_keeps_breaking_off_waits_a_minute_and_is_told_stuck_once() {
@@ -532,7 +495,6 @@ async fn a_file_that_keeps_breaking_off_waits_a_minute_and_is_told_stuck_once() 
     ends_within(w, 61).await;
     assert_eq!(probe.opens(since), vec![60]);
 
-    // The same file breaks off again, twice, ten minutes apart.
     for _ in 0..2 {
         sleep(600).await;
         let entered = Instant::now();
@@ -542,7 +504,6 @@ async fn a_file_that_keeps_breaking_off_waits_a_minute_and_is_told_stuck_once() 
     }
     assert_eq!(s.stucks(), 0);
 
-    // Its link stays down until an hour since the first break.
     probe.set(None, false);
     let cancel = CancellationToken::new();
     let w = wait(&waiter, &cancel, Some(since));
@@ -554,7 +515,6 @@ async fn a_file_that_keeps_breaking_off_waits_a_minute_and_is_told_stuck_once() 
     cancel.cancel();
     assert_eq!(w.await.unwrap().unwrap_err(), Cancelled);
 
-    // Back for the same break: not told again, and no more tries.
     let tried = probe.opens.lock().unwrap().len();
     let cancel = CancellationToken::new();
     let w = wait(&waiter, &cancel, Some(since));
@@ -564,7 +524,6 @@ async fn a_file_that_keeps_breaking_off_waits_a_minute_and_is_told_stuck_once() 
     cancel.cancel();
     assert_eq!(w.await.unwrap().unwrap_err(), Cancelled);
 
-    // A new break counts its own hour.
     let since = Instant::now();
     let cancel = CancellationToken::new();
     let w = wait(&waiter, &cancel, Some(since));
@@ -575,8 +534,6 @@ async fn a_file_that_keeps_breaking_off_waits_a_minute_and_is_told_stuck_once() 
     cancel.cancel();
     assert_eq!(w.await.unwrap().unwrap_err(), Cancelled);
 }
-
-// ---- V13 ----
 
 #[tokio::test(start_paused = true)]
 async fn a_link_up_while_requests_fail_is_given_back_after_5_seconds() {

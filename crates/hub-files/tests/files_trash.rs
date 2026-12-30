@@ -1,6 +1,3 @@
-//! The trash routes (PRD-38 I7 to I11) over real HTTP, against a temporary home folder. The home
-//! and data folders are on one drive, so everything deleted goes to `<data>/trash`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -15,7 +12,6 @@ use serde_json::{Value, json};
 
 const DELETE: &str = "/api/files/delete";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -45,7 +41,6 @@ fn delete(c: &TestCore, cookie: &str, paths: &[&Path], forever: bool) -> Resp {
     )
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -72,7 +67,6 @@ fn rows(c: &TestCore) -> i64 {
         .unwrap()
 }
 
-/// The event socket, from now on.
 fn events(c: &TestCore) -> Socket {
     let since = c.state().bus.seq();
     try_connect(
@@ -83,7 +77,6 @@ fn events(c: &TestCore) -> Socket {
     .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The next `files.trash` event, within 20 seconds.
 fn trash_event(socket: &mut Socket) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -95,8 +88,6 @@ fn trash_event(socket: &mut Socket) -> Value {
     }
 }
 
-/// The next event is `{"type":"files.trash","session":null,"data":{}}` (the socket adds where and
-/// when it was sent).
 fn assert_trash_event(socket: &mut Socket) {
     let event = trash_event(socket);
     assert_eq!(event["session"], Value::Null, "{event}");
@@ -242,7 +233,6 @@ fn bad_delete_requests() {
     assert!(c.home().join("a.txt").is_file());
 }
 
-/// Each trash route with a body that would change something; `id` is in the trash.
 fn routes(c: &TestCore, id: &str) -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
@@ -257,7 +247,6 @@ fn routes(c: &TestCore, id: &str) -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// Puts `~/b.txt` in the trash and makes `~/a.txt`; the id in the trash.
 fn seed(c: &TestCore, cookie: &str) -> String {
     fs::write(c.home().join("a.txt"), b"a").unwrap();
     let b = c.home().join("b.txt");
@@ -336,7 +325,6 @@ fn restore(c: &TestCore, cookie: &str, body: &Value) -> Value {
     r.json()
 }
 
-/// Deletes `path` into the trash; its id.
 fn trash(c: &TestCore, cookie: &str, path: &Path) -> String {
     let r = delete(c, cookie, &[path], false);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -381,7 +369,6 @@ fn the_list_is_newest_first() {
             .any(|i| i["id"] == a && i["size"] == 5)
     });
 
-    // A replaced item, as copy, move and upload put one in.
     let id = ulid::Ulid::from_parts((c.clock.now() * 1000 + 1) as u64, 7).to_string();
     let root = c.data_dir().join("trash");
     fs::write(root.join("files").join(&id), b"old").unwrap();
@@ -409,7 +396,6 @@ fn the_list_leaves_out_what_is_30_days_old() {
     fs::write(&file, b"x").unwrap();
     trash(&c, &cookie, &file);
     c.clock.advance(30 * 86_400 + 1);
-    // Past the idle lock: a new sign-in.
     let cookie = sign_in(&c);
     assert!(list(&c, &cookie).is_empty());
     assert_eq!(rows(&c), 1);
@@ -451,7 +437,6 @@ fn restoring_makes_the_folders_again() {
     assert_eq!(fs::read(&file).unwrap(), b"c");
 }
 
-/// `report.md` in the trash, with a new `report.md` where it was; the id.
 fn clash(c: &TestCore, cookie: &str, dir: &str) -> (String, PathBuf) {
     let folder = c.home().join(dir);
     fs::create_dir_all(&folder).unwrap();
@@ -476,12 +461,10 @@ fn a_clash_at_the_top_asks_first() {
             {"id": id, "rel": "", "existing": "file", "incoming": "file"}
         ]})
     );
-    // Nothing moved, not even the item without a clash.
     assert_eq!(fs::read(&report).unwrap(), b"new");
     assert!(!free.exists());
     assert_eq!(rows(&c), 2);
 
-    // Keep both.
     let body = restore(
         &c,
         &cookie,
@@ -531,7 +514,6 @@ fn skipping_at_the_top_leaves_it_in_the_trash() {
     }
 }
 
-/// `proj/` (`a.txt`, `b.txt`, `sub/c.txt`) in the trash, and a new `proj/` with another `a.txt`.
 fn project(c: &TestCore, cookie: &str, dir: &str) -> (String, PathBuf) {
     let proj = c.home().join(dir).join("proj");
     fs::create_dir_all(proj.join("sub")).unwrap();
@@ -705,7 +687,6 @@ fn a_start_clears_what_is_30_days_old() {
     let cookie = sign_in(&c);
     assert_eq!(rows(&c), 0);
     assert!(list(&c, &cookie).is_empty());
-    // The items go in the background, after the core is up.
     eventually("the old item is deleted", || {
         !in_trash(&c, &old_id).exists()
     });

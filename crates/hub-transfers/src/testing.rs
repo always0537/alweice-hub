@@ -1,5 +1,3 @@
-//! What the tests of this crate and of those that use it share.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,7 +10,6 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::queue::TransferNotice;
 use crate::state::TransfersState;
 
-/// The upgrades a database needs for this part and those it is made with.
 #[cfg(any(test, feature = "testing"))]
 pub fn migrations() -> Vec<Migration> {
     [
@@ -26,8 +23,6 @@ pub fn migrations() -> Vec<Migration> {
 
 #[cfg(any(test, feature = "testing"))]
 impl crate::Deps {
-    /// The files and the machines of `env`, made for tests too. Their routes are not served and
-    /// nothing stops them.
     pub async fn for_test(env: &PartEnv) -> crate::Deps {
         let files = hub_files::Deps::for_test(env);
         let files = hub_files::assemble(env, files, Default::default());
@@ -44,8 +39,6 @@ impl crate::Deps {
     }
 }
 
-/// A transfer between two real cores without the routes: plans `paths` on `from` (one batch), writes the transfer to `dest` on `to` with every item
-/// under its own name and the answer `fail`, and queues it: how it ended, or why it did not run.
 pub async fn run(
     state: &TransfersState,
     op: &str,
@@ -177,14 +170,11 @@ pub async fn run(
             }
         }
     };
-    // An engine that stops without an end tells no one: this does not wait for it forever.
     tokio::time::timeout(Duration::from_secs(600), ended)
         .await
         .unwrap_or_else(|_| "the run ended without an end".to_string())
 }
 
-/// One write of a part (I5) on machine `m` through its side: `Ok(())` or the `SideError`, as
-/// their `Debug` text.
 pub async fn write(
     state: &TransfersState,
     m: &str,

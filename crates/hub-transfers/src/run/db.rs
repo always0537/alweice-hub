@@ -1,6 +1,3 @@
-//! The rows of a transfer the engine reads and writes: `transfers`, `transfer_items` and
-//! `transfer_discards` (migration 0019).
-
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
@@ -9,14 +6,12 @@ use hub_files::transfer::TransferKind;
 use hub_files::transfer::target::OnConflict;
 use hub_machines::machines::MachineId;
 
-/// What the engine needs of a `transfers` row.
 #[derive(Debug, Clone)]
 pub(super) struct TransferRow {
     pub is_move: bool,
     pub from: MachineId,
     pub to: MachineId,
     pub dest: String,
-    /// `delete` or `keep`, for a move whose top has no trash.
     pub no_trash: Option<String>,
 }
 
@@ -53,8 +48,6 @@ impl ItemState {
         }
     }
 
-    /// Whether it counts as done with in the progress: at Y (its original may still go), or
-    /// ended.
     pub(super) fn counted(self) -> bool {
         matches!(
             self,
@@ -62,13 +55,11 @@ impl ItemState {
         )
     }
 
-    /// Whether nothing more is done with the item.
     pub(super) fn ended(self) -> bool {
         matches!(self, ItemState::Done | ItemState::Failed)
     }
 }
 
-/// A `transfer_items` row.
 #[derive(Debug, Clone)]
 pub(super) struct ItemRow {
     pub seq: u64,
@@ -94,7 +85,6 @@ fn answer_of(raw: &str) -> OnConflict {
     }
 }
 
-/// The transfer `t` and its items in the plan's order; `None` when there is no such transfer.
 pub(super) async fn load(db: &Db, t: &str) -> Result<Option<(TransferRow, Vec<ItemRow>)>, String> {
     let t = t.to_string();
     db.call(move |c| {
@@ -144,17 +134,14 @@ pub(super) async fn load(db: &Db, t: &str) -> Result<Option<(TransferRow, Vec<It
     .await
 }
 
-/// An item's new state, as one of a batch.
 #[derive(Debug, Clone)]
 pub(super) struct ItemUpdate {
     pub seq: u64,
     pub state: ItemState,
-    /// `{"code", "message"}` when it failed.
     pub error: Option<Value>,
     pub saved_as: Option<String>,
 }
 
-/// Writes `updates` in one transaction, with the transfer's progress.
 pub(super) async fn write(
     db: &Db,
     t: &str,
@@ -191,7 +178,6 @@ pub(super) async fn write(
     .await
 }
 
-/// The transfer's state, and why it waits (`None` clears it).
 pub(super) async fn set_state(
     db: &Db,
     t: &str,
@@ -209,7 +195,6 @@ pub(super) async fn set_state(
     .map(|_| ())
 }
 
-/// The end of the transfer: its last state and numbers, and when.
 pub(super) async fn end(
     db: &Db,
     t: &str,
@@ -238,8 +223,6 @@ pub(super) async fn end(
     .map(|_| ())
 }
 
-/// A file found changed: its new size and time are the plan's now, and the transfer's bytes
-/// follow, so what is done never counts past them.
 pub(super) async fn set_planned(
     db: &Db,
     t: &str,
@@ -250,7 +233,6 @@ pub(super) async fn set_planned(
     let t = t.to_string();
     db.call(move |c| {
         let tx = c.transaction()?;
-        // Before the item: the difference is from the size it had.
         tx.execute(
             "UPDATE transfers
              SET bytes = MAX(0, bytes + ?3 - (SELECT COALESCE(size, 0) FROM transfer_items
@@ -267,7 +249,6 @@ pub(super) async fn set_planned(
     .await
 }
 
-/// New `dest_rel`s, and the `saved_as` of the folder whose name changed.
 pub(super) async fn set_dest_rels(
     db: &Db,
     t: &str,
@@ -294,7 +275,6 @@ pub(super) async fn set_dest_rels(
     .await
 }
 
-/// A part left on `machine` to drop once it can be reached.
 pub(super) async fn add_discard(
     db: &Db,
     machine: &str,
@@ -312,7 +292,6 @@ pub(super) async fn add_discard(
     .map(|_| ())
 }
 
-/// The trash item a top's originals go into.
 pub(super) async fn set_entry(db: &Db, t: &str, seq: u64, entry: &str) -> Result<(), String> {
     let (t, entry) = (t.to_string(), entry.to_string());
     db.call(move |c| {

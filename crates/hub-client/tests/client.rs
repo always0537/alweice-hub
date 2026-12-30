@@ -1,6 +1,3 @@
-//! The client against fake cores: plain TCP servers on free ports that answer what each test
-//! needs (or nothing at all).
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -29,7 +26,6 @@ fn write_core(dir: &Path, port: u16) {
     std::fs::write(dir.join("token"), "tok\n").unwrap();
 }
 
-/// One request as the fake server saw it.
 #[derive(Debug, Clone)]
 struct Seen {
     head: String,
@@ -65,7 +61,6 @@ fn read_request(stream: &mut TcpStream) -> Option<Seen> {
     })
 }
 
-/// Answers each request with `answer(request line)` = (status, body); records what it saw.
 fn fake_core(
     answer: impl Fn(&str) -> (u16, String) + Send + 'static,
 ) -> (u16, Arc<Mutex<Vec<Seen>>>) {
@@ -139,7 +134,6 @@ fn a_missing_token_is_not_running_and_an_unreadable_one_says_so() {
         connect(dir.path()).err().unwrap(),
         ClientError::NotRunning
     ));
-    // A folder where the file should be cannot be read.
     std::fs::create_dir(&token).unwrap();
     let err = connect(dir.path()).err().unwrap();
     assert!(matches!(err, ClientError::ReadToken(..)), "{err:?}");
@@ -272,7 +266,6 @@ fn connect_any_version_reaches_a_core_of_another_api_version() {
         }
     });
     write_core(dir.path(), port);
-    // The checked connection refuses it.
     assert!(matches!(
         connect(dir.path()).err().unwrap(),
         ClientError::VersionMismatch
@@ -280,7 +273,6 @@ fn connect_any_version_reaches_a_core_of_another_api_version() {
     seen.lock().unwrap().clear();
 
     let client = Client::connect_any_version(dir.path(), short()).unwrap();
-    // Connecting asked nothing.
     assert!(seen.lock().unwrap().is_empty());
     let hub = client.hub().unwrap();
     assert_eq!(
@@ -383,7 +375,6 @@ fn core_json_with_and_without_bound_to_session() {
             .unwrap()
             .bound_to_session
     );
-    // A core.json from a core that did not record it.
     std::fs::write(
         dir.path().join("core.json"),
         r#"{"pid":5,"port":7801,"startedAt":1}"#,
@@ -411,7 +402,6 @@ fn core_json_with_and_without_the_hub_id() {
             .as_deref(),
         Some("01JF3Q8V7N2M4K5P6R7S8T9V0W")
     );
-    // A core.json from a core that did not record it.
     std::fs::write(
         dir.path().join("core.json"),
         r#"{"pid":5,"port":7801,"startedAt":1}"#,
@@ -486,7 +476,6 @@ fn list_sessions_errors() {
         "{err:?}"
     );
 
-    // A core that accepts the request and never answers.
     let silent = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -536,7 +525,6 @@ fn remove_agent_has_its_own_timeout() {
     assert_eq!(defaults.remove, Duration::from_secs(60));
     assert_eq!(defaults.request, Duration::from_secs(10));
 
-    // Removing an agent and listing the sessions both take 2 seconds here.
     let dir = tempfile::tempdir().unwrap();
     let (port, _) = fake_core(|line| {
         if line.starts_with("GET /api/auth/state") {

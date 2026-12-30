@@ -1,7 +1,3 @@
-//! `web install` and `web uninstall` against a fake Release server (`HUB_TEST_RELEASE_BASE`),
-//! with this build's executable copied to `<data>/bin/` as an install would, so the core it
-//! starts reads `<data>/bin/alweice-web/`. Nothing here touches the OS's settings.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -16,7 +12,6 @@ use hub_client::testing::fake_release::FakeRelease;
 const ARCHIVE: &str = "alweice-web.tar.gz";
 const NOT_INSTALLED: &str = "Web app is not installed. Run alweice-hub web install.";
 
-/// A fake Release of `version` with a web app archive and a matching `SHA256SUMS`.
 fn release(version: &str) -> FakeRelease {
     let server = FakeRelease::start();
     let tarball = common::web_tarball(version);
@@ -52,7 +47,6 @@ impl Installed {
         self.d.path().join("bin").join("alweice-web")
     }
 
-    /// `config set port`, then `start` from `bin/`; the port.
     fn start(&self, server: &FakeRelease) -> u16 {
         let port = free_port();
         let out = self.run(server, &["config", "set", "port", &port.to_string()]);
@@ -76,8 +70,6 @@ fn version_txt(web: &Path) -> String {
         .to_string()
 }
 
-/// The core started without a web app; `web install` adds it and `web uninstall` takes it away,
-/// both without restarting the core.
 #[test]
 fn install_and_uninstall_while_the_core_runs() {
     let i = Installed::new(None);
@@ -111,7 +103,6 @@ fn install_and_uninstall_while_the_core_runs() {
     left.sort();
     assert_eq!(left, ["alweice-web"]);
 
-    // Again: nothing downloaded.
     let requests = server.requests().len();
     let out = i.run(&server, &["web", "install"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -193,13 +184,11 @@ fn a_download_that_fails_changes_nothing() {
     assert!(!i.web().exists());
 }
 
-/// The CLI is another version than the running core: refused, nothing downloaded.
 #[test]
 fn a_core_of_another_version_is_refused() {
     let i = Installed::new(None);
     let server = release("0.0.9");
     i.start(&server);
-    // The core keeps the version it started with; the CLI now says 0.0.9.
     common::set_test_version(&i.exe, Some("0.0.9"));
     let out = i.run(&server, &["web", "install"]);
     assert_eq!(out.status.code(), Some(1));
@@ -249,7 +238,6 @@ fn web_install_needs_the_installed_executable() {
     assert!(server.requests().is_empty());
 }
 
-/// `--version` and `GET /api/hub` follow `.test-version`.
 #[test]
 fn the_test_version_file_sets_the_version() {
     let i = Installed::new(Some("0.0.7"));
@@ -267,8 +255,6 @@ fn the_test_version_file_sets_the_version() {
     assert_eq!(status["runningVersion"], "0.0.7");
 }
 
-/// The installed version (`bin/VERSION`) is another than this CLI's: refused, nothing
-/// downloaded, also with the core stopped.
 #[test]
 fn an_installed_core_of_another_version_is_refused() {
     let i = Installed::new(None);
@@ -287,7 +273,6 @@ fn an_installed_core_of_another_version_is_refused() {
     assert!(!i.web().exists());
 }
 
-/// Nothing installed at all: `web uninstall` says so and makes no data folder.
 #[test]
 fn web_uninstall_without_a_data_folder_makes_none() {
     let d = DataDir::new();

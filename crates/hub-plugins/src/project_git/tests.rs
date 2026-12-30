@@ -17,7 +17,6 @@ fn set(all: &[&str]) -> BTreeSet<String> {
     all.iter().map(|text| text.to_string()).collect()
 }
 
-/// A repository that goes by no ignore file of this machine's user.
 fn new_repo(root: &Path) {
     repo(root);
     sh(&["-C", s(root), "config", "core.excludesFile", "none"]);
@@ -50,17 +49,14 @@ async fn a_tracked_file_is_left_alone() {
     assert_eq!(repo.tracked(&asked).await, Ok(set(&[])));
     write(&root, FILE, "{}");
     write(&root, ".agents/plugins/jira/a/x y.md", "x");
-    // Neither the same path nor in the folder.
     write(&root, ".agents/plugins/wiki2/x", "x");
     write(&root, "sub/.codex/config.toml", "x");
     assert_eq!(repo.tracked(&asked).await, Ok(set(&[])));
     sh(&["-C", s(&root), "add", "."]);
     assert_eq!(repo.tracked(&asked).await, Ok(set(&[FILE, FOLDER])));
-    // The file is gone, but not for Git.
     fs::remove_file(root.join(FILE)).unwrap();
     assert_eq!(repo.tracked(&asked).await, Ok(set(&[FILE, FOLDER])));
 
-    // Only where that is another file does the case of the letters count.
     let ignores_case = hub_platform::dir_key(Path::new("A")) == "a";
     let upper = set(&[".CLAUDE/settings.local.json"]);
     let expected = if ignores_case {
@@ -90,7 +86,6 @@ async fn git_sees_nothing_new() {
     };
     let status = || sh(&["-C", s(&root), "status", "--porcelain"]);
     let exclude = repo.exclude().await.unwrap();
-    // A last line without an end, and one of the user's that is like the Hub's.
     let own = "# mine\r\n/.claude/settings.local.json.old\n*.log";
     write(&root, ".git/info/exclude", own);
     let lines = set(&[&line_of(FILE), &line_of(FOLDER)]);
@@ -105,11 +100,9 @@ async fn git_sees_nothing_new() {
     exclude.change(&set(&[]), &lines, dir.path()).unwrap();
     assert_eq!(excluded(&root), format!("{own}\n"));
     assert_ne!(status(), "");
-    // What is not there is not taken out.
     exclude.change(&set(&[]), &lines, dir.path()).unwrap();
     assert_eq!(excluded(&root), format!("{own}\n"));
 
-    // Without the file, and from a worktree, whose is the same.
     fs::remove_dir_all(root.join(".git/info")).unwrap();
     let linked = dir.path().join("linked");
     worktree(&root, &linked, "x");

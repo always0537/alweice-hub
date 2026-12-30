@@ -2,7 +2,6 @@ use super::*;
 use hub_platform::FakePlatform;
 
 fn ctx(p: &FakePlatform, dir: &Path) -> Ctx<'static> {
-    // The fake lives as long as the test; leaking it keeps the signatures simple.
     let p: &'static FakePlatform = Box::leak(Box::new(p.clone()));
     Ctx {
         platform: p,
@@ -118,13 +117,11 @@ fn run_value_on_off_and_task_manager() {
         .disabled_in_task_manager
         .insert(c.names.run_value.clone());
     assert_eq!(state(&c), LoginState::DisabledInTaskManager);
-    // Turning it on again also clears "disabled" in Task Manager.
     register(&c).unwrap();
     assert_eq!(state(&c), LoginState::On);
     assert!(p.state().disabled_in_task_manager.is_empty());
     unregister(&c).unwrap();
     assert_eq!(state(&c), LoginState::Off);
-    // Not there any more: still fine.
     unregister(&c).unwrap();
 }
 
@@ -159,7 +156,6 @@ fn user_service_with_linger() {
     assert!(c.service_managed());
     unregister(&c).unwrap();
     assert_eq!(state(&c), LoginState::Off);
-    // Turning it off leaves linger alone, and the unit file stays.
     assert_eq!(linger(&c), Some(true));
     assert!(c.service_managed());
 }
@@ -223,14 +219,12 @@ fn linger_without_a_user_manager_asks_loginctl() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());
     p.state().user_services = false;
-    // The linger file says nothing here: only loginctl is asked.
     p.state().linger.insert("tester".to_string());
     let c = ctx(&p, dir.path());
     for answer in [Some(true), Some(false), None] {
         p.state().linger_without_bus = answer;
         assert_eq!(linger(&c), answer);
     }
-    // With a user manager the linger file decides, whatever loginctl would say.
     p.state().user_services = true;
     p.state().linger_without_bus = Some(false);
     assert_eq!(linger(&c), Some(true));
@@ -286,7 +280,6 @@ fn turning_off_without_reaching_an_existing_unit_fails() {
         .units
         .insert(c.names.service.clone(), "x".to_string());
     p.state().enabled_units.insert(c.names.service.clone());
-    // This session cannot reach the user manager.
     p.state().user_services = false;
     assert_eq!(
         unregister(&c).unwrap_err(),

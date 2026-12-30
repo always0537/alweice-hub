@@ -1,5 +1,3 @@
-//! The text the `agent` commands print, and how `--dir` is sent.
-
 use std::path::Path;
 
 use hub_client::{Candidate, FoundCli};

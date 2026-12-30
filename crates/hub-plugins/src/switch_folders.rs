@@ -1,10 +1,3 @@
-//! The folders an agent that takes no plugin switches is given instead (ADR-54-2): for every
-//! installed plugin, `on/<name>` holds it and `off/<name>` excludes it. They belong to no project
-//! and every session shares them, so nothing is copied when an agent starts.
-//!
-//! Everything here blocks. What changes a folder is called with the shelf written
-//! ([`super::service::Inner::write_shelf`]).
-
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -21,7 +14,7 @@ use super::service::{move_folder, patiently, remove_folder};
 const ON: &str = "on";
 const OFF: &str = "off";
 
-/// What [`PluginDriver::convert`] adds, and without which the agent does not load the plugin.
+/// Without it the agent does not load the plugin.
 const CONVERTED: &str = "plugin.json";
 
 pub(super) struct SwitchFolders {
@@ -43,10 +36,9 @@ impl SwitchFolders {
         plugin_in(&self.on(name), name).join(CONVERTED).is_file()
     }
 
-    /// Whether the folder that turns `name` off does so: an agent can change it.
+    /// An agent can change the folder.
     pub fn has_off(&self, name: &str) -> bool {
         let (file, text) = (self.off_file(name), off_text(name));
-        // Looked at before it is read: it could be anything by now.
         fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == text.len() as u64)
             && fs::read(&file).is_ok_and(|bytes| bytes == text.as_bytes())
     }
@@ -56,8 +48,6 @@ impl SwitchFolders {
         self.make_off(name).and(on)
     }
 
-    /// Makes the folder that turns `name` on from what the store holds now. One that is there is
-    /// replaced, or stays as it is when it cannot be.
     pub fn make_on(&self, name: &str, driver: &dyn PluginDriver) -> Result<(), String> {
         let failed = |e: io::Error| format!("cannot make the folder of {name}: {e}");
         let to = self.on(name);
@@ -98,7 +88,6 @@ impl SwitchFolders {
         make().map_err(|e| format!("cannot write {}: {e}", file.display()))
     }
 
-    /// Removes both folders of `name`. One in use stays whole until the next start.
     pub fn remove(&self, name: &str) {
         for kind in [ON, OFF] {
             let gone = Tmp::new(&self.root);
@@ -108,9 +97,6 @@ impl SwitchFolders {
         }
     }
 
-    /// Leaves the folders of the plugins `installed` and no others, when the core starts. What
-    /// is missing or from an earlier packing is only made with a `driver`, the one the folders
-    /// are for. What could not be made.
     pub fn tidy(&self, installed: &[Installed], driver: Option<&dyn PluginDriver>) -> Vec<String> {
         for left in children(&self.root).unwrap_or_default() {
             if left.to_string_lossy().starts_with(TMP) {
@@ -141,7 +127,6 @@ impl SwitchFolders {
         failed
     }
 
-    /// Whether the folder that turns `name` on is from the packing the store holds now.
     pub fn is_current(&self, name: &str) -> bool {
         let marker = |folder: PathBuf| fs::read(folder.join(MARKER_FILE)).ok();
         let packed = marker(package::folder(&self.store, name));
@@ -167,7 +152,6 @@ fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
         match item.kind {
             EntryKind::Dir => fs::create_dir_all(&to),
             EntryKind::File => package::copy(&item.path, &to),
-            // The store holds none: someone put it there.
             EntryKind::Link | EntryKind::Other => Err(ErrorKind::InvalidInput.into()),
         }
         .map_err(|e| format!("cannot copy {}: {e}", item.path.display()))?;

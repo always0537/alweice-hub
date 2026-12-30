@@ -1,8 +1,4 @@
-//! A text file's bytes as text, and changes to that text put back into the bytes (PRD-40,
-//! ADR-40-3). Pure functions: no disk, no HTTP.
-//!
-//! The text has no byte order mark and every line end (`\r\n`, `\n`, a lone `\r`) is one `\n`.
-//! Positions are UTF-16 code units of that text, as in JavaScript.
+//! Positions are UTF-16 code units, as in JavaScript.
 
 #[cfg(test)]
 mod tests;
@@ -25,17 +21,12 @@ pub(crate) enum Eol {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Decoded {
     pub text: String,
-    /// The WHATWG name in lower case.
     pub encoding: String,
-    /// The file starts with the byte order mark of `encoding`.
     pub bom: bool,
-    /// The more common line end; a lone `\r` counts for neither.
     pub eol: Eol,
-    /// Every byte could be read in `encoding`.
     pub readable: bool,
 }
 
-/// `encoding`: guessed as `GET /api/files/content` does when not given or not known.
 pub(crate) fn decode(bytes: &[u8], encoding: Option<&str>) -> Decoded {
     let encoding = encoding
         .and_then(|name| Encoding::for_label(name.as_bytes()))
@@ -61,7 +52,6 @@ fn guess(bytes: &[u8]) -> &'static Encoding {
         .unwrap_or(UTF_8)
 }
 
-/// The byte order mark a file in `encoding` may start with; empty when it has none.
 fn mark_of(encoding: &'static Encoding) -> &'static [u8] {
     if encoding == UTF_8 {
         b"\xEF\xBB\xBF"
@@ -91,7 +81,6 @@ fn one_line_end(text: &str) -> String {
     }
 }
 
-/// Replaces `from..to` of the text with `insert`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Change {
     pub from: usize,
@@ -101,18 +90,13 @@ pub(crate) struct Change {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApplyError {
-    /// `ch` would not read back as itself; `at` is its position in the changed text.
-    Unencodable {
-        ch: char,
-        at: usize,
-    },
+    Unencodable { ch: char, at: usize },
     BadChanges,
     BadEncoding,
 }
 
-/// `changes`, in order and apart from each other, put into `bytes`. What they do not touch is
-/// copied as it is: encoding it again could change it (Big5 has two spellings of some
-/// characters). Reading the result gives the text with the changes, or this is an error.
+/// Bytes the changes do not touch are copied: encoding them again could change them (Big5 has
+/// two spellings of some characters).
 pub(crate) fn apply(
     bytes: &[u8],
     encoding: &str,
@@ -127,9 +111,6 @@ pub(crate) fn apply(
     edit(bytes, changes, Output::new(encoding, encoding, eol, mark))
 }
 
-/// The whole file in UTF-8 without a byte order mark, with `changes` put in as [`apply`] does. The
-/// line ends it has stay as they are. Bytes that cannot be read become U+FFFD: only for a file
-/// that is [`Decoded::readable`].
 pub(crate) fn convert_to_utf8(
     bytes: &[u8],
     encoding: &str,
@@ -140,7 +121,6 @@ pub(crate) fn convert_to_utf8(
     edit(bytes, changes, Output::new(encoding, UTF_8, eol, b""))
 }
 
-/// A new file with `text`. `bom` counts only for an encoding that has a byte order mark.
 pub(crate) fn create(
     text: &str,
     encoding: &str,
@@ -178,8 +158,6 @@ fn edit(bytes: &[u8], changes: &[Change], mut out: Output) -> Result<Vec<u8>, Ap
     Ok(out)
 }
 
-/// The encoding named `name`, if a character can be put anywhere in a file without looking at
-/// what is before it.
 fn writable(name: &str) -> Result<&'static Encoding, ApplyError> {
     Encoding::for_label(name.as_bytes())
         .filter(|e| ![ISO_2022_JP, REPLACEMENT, X_USER_DEFINED].contains(e))
@@ -190,14 +168,10 @@ fn utf16_length(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// Where a position of the text is in the bytes: between two sequences, or inside one that reads
-/// as more than one character.
 #[derive(Debug, Clone)]
 struct Spot {
-    /// The sequence around the position; empty when it is between two.
     start: usize,
     end: usize,
-    /// What that sequence reads as, before and after the position.
     head: String,
     tail: String,
 }
@@ -213,8 +187,6 @@ impl Spot {
     }
 }
 
-/// The spots of each change's `from` and `to`, in one pass; and whether something up to the last
-/// one could not be read.
 fn locate(
     bytes: &[u8],
     mark: usize,
@@ -268,7 +240,6 @@ fn locate(
     }
 }
 
-/// `None` inside a surrogate pair.
 fn byte_index(text: &str, position: usize) -> Option<usize> {
     let mut at = 0;
     for (index, ch) in text.char_indices() {
@@ -280,7 +251,6 @@ fn byte_index(text: &str, position: usize) -> Option<usize> {
     (at == position).then_some(text.len())
 }
 
-/// Reads bytes one sequence at a time: the fewest bytes that read as something.
 struct Sequences<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -289,13 +259,10 @@ struct Sequences<'a> {
     ended: bool,
     broken: bool,
     lf: &'static [u8],
-    /// No block is looked at before here: the end of the last one, so none is read twice.
     block_end: usize,
 }
 
-/// More than any sequence reads as, so a decoder never stops for lack of room.
 const ROOM: usize = 64;
-/// How much [`Sequences::skip_block`] reads at once.
 const BLOCK: usize = 64 * 1024;
 
 impl<'a> Sequences<'a> {
@@ -312,9 +279,7 @@ impl<'a> Sequences<'a> {
         }
     }
 
-    /// Reads whole lines at once, which is many times faster than one sequence at a time, and
-    /// skips them if `skip` says so of the length of their text. No sequence goes past a `\n`,
-    /// not even one that cannot be read, so what follows can be read on its own.
+    /// No sequence goes past a `\n`, not even one that cannot be read.
     fn skip_block(&mut self, skip: impl FnOnce(usize) -> bool) -> Option<usize> {
         if self.at < self.block_end {
             return None;
@@ -338,10 +303,8 @@ impl<'a> Sequences<'a> {
         Some(length)
     }
 
-    /// Adds what the next sequence reads as to `text`; `false` at the end.
     fn read(&mut self, text: &mut String) -> bool {
         let before = text.len();
-        // Between two sequences an ASCII byte is always itself.
         if let Some(byte) = self.bytes.get(self.at)
             && self.ascii
             && byte.is_ascii()
@@ -368,7 +331,6 @@ impl<'a> Sequences<'a> {
     }
 }
 
-/// `\r` and `\n` in `encoding`.
 fn line_end_bytes(encoding: &'static Encoding) -> (&'static [u8], &'static [u8]) {
     if encoding == UTF_16LE {
         (b"\r\0", b"\n\0")
@@ -379,14 +341,10 @@ fn line_end_bytes(encoding: &'static Encoding) -> (&'static [u8], &'static [u8])
     }
 }
 
-/// The file being written.
 struct Output {
     bytes: Vec<u8>,
-    /// `bytes` started as a byte order mark.
     marked: bool,
-    /// How much text is in `bytes`; [`Output::copy`] leaves it to its caller.
     position: usize,
-    /// What the bytes given to [`Output::copy`] are in.
     source: &'static Encoding,
     encoding: &'static Encoding,
     eol: Eol,
@@ -415,7 +373,6 @@ impl Output {
         }
     }
 
-    /// The part of the old file between two changes, which ends at `position` of the new text.
     fn keep(
         &mut self,
         old: &[u8],
@@ -424,7 +381,6 @@ impl Output {
         position: usize,
     ) -> Result<(), ApplyError> {
         if from.end > to.start {
-            // Both are inside the same sequence.
             return self.write(&from.tail[..from.tail.len() - to.tail.len()]);
         }
         self.write(&from.tail)?;
@@ -433,12 +389,10 @@ impl Output {
         self.write(&to.head)
     }
 
-    /// Part of the old file, its line ends as they are.
     fn copy(&mut self, bytes: &[u8]) {
         if self.source == self.encoding {
             self.append(bytes);
         } else {
-            // The other encoding is only ever UTF-8.
             let (text, _) = self.source.decode_without_bom_handling(bytes);
             self.append(text.as_bytes());
         }
@@ -479,7 +433,7 @@ impl Output {
         Ok(self.bytes)
     }
 
-    /// Call before a `\n`: a lone `\r` at the end would become one line end with it.
+    /// A lone `\r` before a `\n` would become one line end with it.
     fn part_line_ends(&mut self) {
         let (cr, lf) = line_end_bytes(self.encoding);
         if !self.bytes.ends_with(cr) {
@@ -488,7 +442,6 @@ impl Output {
         match self.eol {
             Eol::Crlf => self.bytes.extend_from_slice(lf),
             Eol::Lf => {
-                // Every `\r` of a run: the one before would join the `\n` this one becomes.
                 let mut start = self.bytes.len();
                 while self.bytes[..start].ends_with(cr) {
                     start -= cr.len();
@@ -498,7 +451,6 @@ impl Output {
         }
     }
 
-    /// `false` when `ch` would not read back as itself.
     fn write_char(&mut self, ch: char) -> bool {
         let (cr, lf) = line_end_bytes(self.encoding);
         if ch == '\n' {
@@ -545,7 +497,6 @@ impl Output {
     }
 }
 
-/// The text of `bytes` with `changes`; `None` when they are past its end.
 fn changed(bytes: &[u8], encoding: &'static Encoding, changes: &[Change]) -> Option<String> {
     let old: Vec<u16> = decode(bytes, Some(encoding.name()))
         .text

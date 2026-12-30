@@ -1,12 +1,7 @@
-//! What the plugin routes refuse with, and why jobs fail. The web app has its own words for all
-//! but the messages of a job.
-
 use axum::http::StatusCode;
 use hub_agent_base::quota::mask;
 use hub_base::error::ApiError;
 
-/// Something of the core's own failed, for a `why` the user can do something about; it may
-/// come from outside, and is masked.
 pub(crate) fn internal_because(why: &str) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", mask(why))
 }
@@ -15,7 +10,6 @@ pub(crate) fn no_project(why: &str) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "NO_PROJECT", mask(why))
 }
 
-/// A marketplace's address that is none the Hub downloads from.
 pub(crate) fn bad_url() -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
@@ -40,7 +34,6 @@ pub(crate) fn marketplace_already_added() -> ApiError {
     )
 }
 
-/// A marketplace whose plugins are installed: `names`, as `"jenkins, jira"`.
 pub(crate) fn plugins_installed(names: &str) -> ApiError {
     let message = format!("Remove these plugins first: {names}");
     ApiError::new(StatusCode::CONFLICT, "PLUGINS_INSTALLED", message).with_detail(names)
@@ -62,7 +55,6 @@ pub(crate) fn plugin_already_installed() -> ApiError {
     )
 }
 
-/// The one installed is from another marketplace.
 pub(crate) fn plugin_same_name() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -71,7 +63,6 @@ pub(crate) fn plugin_same_name() -> ApiError {
     )
 }
 
-/// Its user removed it, and it is not gone from every agent yet.
 pub(crate) fn plugin_removing() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -128,7 +119,6 @@ pub(crate) fn plugin_outside() -> ApiError {
     )
 }
 
-/// `hint` is what Agent settings says of it.
 pub(crate) fn agent_unavailable(hint: String) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "UNAVAILABLE", hint)
 }

@@ -1,6 +1,3 @@
-//! `GET /api/plugins/sessions/{id}`: the installed plugins as one session's agent has them, and
-//! what is set for the session's project. One that is being removed is off there.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -19,18 +16,14 @@ use super::projects::{ProjectPlugins, blocking};
 use super::service::{Driver, Inner};
 use super::settings::{self, Setting};
 
-/// The body, but for `set`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct View {
-    /// `None` when nobody can tell which it is.
     project: Option<ProjectView>,
     project_error: Option<String>,
     agent: AgentView,
     plugins: Vec<PluginView>,
-    /// Whether the session runs with other switches than it would start with now; for the caller to fill in.
     pub restart: bool,
-    /// Everything set for the project, as an agent that starts now is given it; `None` without one.
     #[serde(skip)]
     pub set: Option<BTreeMap<String, bool>>,
 }
@@ -50,27 +43,22 @@ struct PluginView {
     skills: usize,
     mcp_servers: usize,
     claude_only_text: bool,
-    /// How the agent has it where nothing is set: `on` or `off`; `None` when nobody knows.
     default: Option<&'static str>,
     set: Option<bool>,
     blocked: Option<Blocked>,
 }
 
-/// Why a switch would change nothing, the first reason that holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Blocked {
     Unavailable,
     Unknown,
-    /// Someone else's plugin of this name.
     Outside,
     CantUse,
     NotInstalled,
     /// Its user turned it off in the agent, which goes before any folder.
     OffInAgent,
-    /// The project's own files turn it off.
     Excluded,
-    /// The agent cannot load it.
     Unreadable,
 }
 
@@ -80,8 +68,6 @@ struct InStore {
 }
 
 impl ProjectPlugins {
-    /// What a session of the agent with the id `agent` in `cwd` shows; `None` when the agent is
-    /// gone. Poll this on a Tokio worker: it runs the agent's CLI, and git.
     pub(crate) async fn view(&self, agent: &str, cwd: &Path) -> Result<Option<View>, String> {
         let (asked, project) = tokio::join!(
             ask_agents(&self.inner, Some(agent)),
@@ -103,15 +89,13 @@ impl ProjectPlugins {
         let mut set = None;
         let mut excluded = Vec::new();
         if let Some(Project { key, top, root, .. }) = &project {
-            // As a session gets it: a switch that says on would do nothing while the plugin is being
-            // removed.
             let is_set = self.set_in(asked.kind(), key).await?;
             set = Some(self.given(is_set).await?);
             if let Some(driver) = driver {
                 let (cwd, top, root) = (cwd.to_path_buf(), top.clone(), root.clone());
                 let read = blocking(move || {
-                    // The Hub's own files are only in the main checkout, which a session can be in
-                    // by another way than git tells: a link, or a short name on Windows.
+                    // A session can be in the main checkout by another way than git
+                    // tells: a link, or a short name on Windows.
                     let real = |path: &Path| fs::canonicalize(path).ok();
                     let is_main = top == root || real(&top).is_some_and(|t| real(&root) == Some(t));
                     (driver.get().excluded(&cwd, &top), is_main)
@@ -144,11 +128,8 @@ impl ProjectPlugins {
         }))
     }
 
-    /// What the Hub's plugins are to be in `agent` wherever a project says nothing, as far as that
-    /// is known: what is still to be done goes before what is set.
     async fn global(&self, agent: &Asked) -> Result<Vec<Setting>, String> {
         let db = &self.inner.settings.db;
-        // Together: a row that goes becomes what is set.
         let read = db.call(|c| {
             let tx = c.transaction()?;
             Ok((pending::all(&tx)?, settings::all(&tx)?))
@@ -163,9 +144,6 @@ impl ProjectPlugins {
         Ok(known.filter(|row| row.agent == agent.view.id).collect())
     }
 
-    /// The installed plugins. With a `driver`, the one the folders are for, a folder that is
-    /// missing or from an earlier packing is made first: the agent may have been registered after
-    /// the plugin was installed, or the folder in use when it was packed again.
     async fn in_store(&self, driver: Option<Driver>) -> Result<Vec<InStore>, String> {
         let shelf = self.inner.read_shelf().await;
         let (inner, is_needed) = (self.inner.clone(), driver.is_some());
@@ -186,7 +164,6 @@ impl ProjectPlugins {
         blocking(move || {
             let _shelf = shelf;
             let folders = inner.switch_folders();
-            // Read again: the shelf was free in between.
             for plugin in package::installed(&inner.store()) {
                 let name = &plugin.marker.plugin;
                 if !folders.is_current(name)
@@ -202,7 +179,6 @@ impl ProjectPlugins {
     }
 }
 
-/// Blocks; called with the shelf held.
 fn in_store(inner: &Inner) -> Vec<InStore> {
     let folders = inner.switch_folders();
     let installed = package::installed(&inner.store()).into_iter();

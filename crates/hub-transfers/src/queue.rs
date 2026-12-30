@@ -1,10 +1,3 @@
-//! The queue of transfers (C3b): a planned transfer written to the database, then run one at a
-//! time in the order they were asked for (decisions 5, 6). While the one running waits for a
-//! machine the next one runs; once that machine is back it goes after the one running now, in
-//! its own place in the order: before the queued ones that never started. Every decision of the queue is taken holding [`Inner::queue`],
-//! so two events never start two transfers. Each change of a transfer is told on this core's
-//! bus (`transfers.changed`, I12), and each end or stuck wait to [`Transfers::notices`].
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,21 +20,14 @@ use super::run::speed::eta;
 use super::run::{EndState, RunEvent, RunHandle, Runner};
 use crate::errors;
 
-/// What a transfer that ended is in.
 const ENDED: &str = "('done', 'partial', 'failed', 'cancelled')";
-/// How many notices a slow receiver may fall behind by before it misses some.
 const NOTICES: usize = 64;
-/// How long a transfer that ended stays listed, in seconds (decision 18).
 const KEEP_ENDED: i64 = 7 * 24 * 3600;
-/// How often the transfers that ended long ago are dropped.
 const CLEANUP_EVERY: Duration = Duration::from_secs(6 * 3600);
-/// What the transfers' events go out as.
 const CHANGED: &str = "transfers.changed";
 
-/// Sends an event on this core's bus: its kind and data.
 pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
-/// An end or a stuck wait, for the pushes (PRD39-S5, S6). `to` is `local` or a machine's id.
 #[derive(Debug, Clone)]
 pub(crate) enum TransferNotice {
     Ended {
@@ -76,12 +62,8 @@ struct Inner {
 
 #[derive(Default)]
 struct Queue {
-    /// The transfers that have an engine now.
     engines: HashMap<TransferId, Engine>,
-    /// Transfers whose engine stopped without an end and left them queued: started again only
-    /// once the core starts again, not at once and again.
     stalled: HashSet<TransferId>,
-    /// Every engine started, in order.
     #[cfg(test)]
     launched: Vec<TransferId>,
 }
@@ -90,7 +72,6 @@ struct Queue {
 enum Phase {
     Running,
     Waiting,
-    /// Back from waiting, until its turn comes.
     Resumed,
 }
 
@@ -98,11 +79,9 @@ struct Engine {
     handle: RunHandle,
     cancel: CancellationToken,
     phase: Phase,
-    /// Fired once the engine is gone, for a cancel waiting for its end.
     gone: CancellationToken,
 }
 
-/// A `transfers` row.
 #[derive(Debug, Clone)]
 struct Row {
     id: String,
@@ -155,7 +134,6 @@ impl Row {
         )
     }
 
-    /// The transfer as the list shows it; `speed` only matters while it runs.
     fn json(&self, speed: Option<u64>) -> Value {
         let speed = speed.filter(|_| self.state == "running");
         let wait: Value = self
@@ -187,7 +165,6 @@ impl Row {
     }
 }
 
-/// The last part of a path from either OS.
 fn last_part(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -195,7 +172,6 @@ fn last_part(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// A `transfer_items` row to write.
 struct NewItem {
     top: String,
     rel: String,
@@ -211,9 +187,6 @@ struct NewItem {
     trash: Option<i64>,
 }
 
-/// The items of `ready` to write once its conflicts are answered, and their rows: one answered
-/// `skip`, or not answered, goes with all under it; one answered `replace` or `keep` carries
-/// that answer.
 fn items_of<'a>(
     ready: &'a Ready,
     answers: &HashMap<String, Answer>,
@@ -267,7 +240,6 @@ fn items_of<'a>(
     (kept, rows)
 }
 
-/// A move whose plan found a top without a trash needs `noTrash`.
 fn check_no_trash(ready: &Ready, no_trash: Option<&str>) -> Result<(), ApiError> {
     if ready.op != Op::Move || ready.no_trash.is_empty() {
         return Ok(());
@@ -308,7 +280,6 @@ impl Transfers {
         &self.0.plans
     }
 
-    /// The waits from now on go through `waiter` (a test's, with fake machines).
     #[cfg(feature = "test-hooks")]
     pub(crate) fn replace_waiter_for_test(&self, waiter: super::wait::Waiter) {
         self.0.sides.replace_waiter_for_test(waiter);
@@ -319,13 +290,10 @@ impl Transfers {
         ApiError::internal()
     }
 
-    /// Every end and every stuck wait from now on (a slow receiver may miss some).
     pub(crate) fn notices(&self) -> broadcast::Receiver<TransferNotice> {
         self.0.notices.subscribe()
     }
 
-    /// Starts the planned transfer `plan` (its id stays): written with the answers to its
-    /// conflicts, then queued.
     pub(crate) async fn start(
         &self,
         plan: &str,
@@ -422,13 +390,11 @@ impl Transfers {
         Ok(json!({ "transfer": transfer }))
     }
 
-    /// Transfer `t`, written as queued, takes its turn.
     pub(crate) async fn enqueue(&self, t: &TransferId) {
         self.publish(t).await;
         self.next().await;
     }
 
-    /// Tells the browsers what transfer `t` is now.
     async fn publish(&self, t: &str) {
         match self.view(t).await {
             Ok(Value::Null) => {}
@@ -437,13 +403,11 @@ impl Transfers {
         }
     }
 
-    /// For a wait's `on_change`, which must not wait: tells what transfer `t` is now, soon.
     pub(crate) fn changed(&self, t: &TransferId) {
         let (me, t) = (self.clone(), t.clone());
         tokio::spawn(async move { me.publish(&t).await });
     }
 
-    /// For a wait's `on_stuck`, which must not wait: tells that transfer `t` is stuck, soon.
     pub(crate) fn stuck(&self, t: &TransferId) {
         let (me, t) = (self.clone(), t.clone());
         tokio::spawn(async move { me.notify_stuck(&t).await });
@@ -465,7 +429,6 @@ impl Transfers {
             .await
     }
 
-    /// The speed of each transfer that runs.
     async fn speeds(&self) -> HashMap<TransferId, u64> {
         let queue = self.0.queue.lock().await;
         queue
@@ -476,7 +439,6 @@ impl Transfers {
             .collect()
     }
 
-    /// Transfer `t` as the list shows it (`null` once it is not listed).
     async fn view(&self, t: &str) -> Result<Value, String> {
         let speed = self.speeds().await.get(t).copied();
         Ok(self
@@ -485,7 +447,6 @@ impl Transfers {
             .map_or(Value::Null, |row| row.json(speed)))
     }
 
-    /// Every transfer, the newest first.
     pub(crate) async fn list(&self) -> Result<Vec<Value>, ApiError> {
         let speeds = self.speeds().await;
         let rows: Vec<Row> = self
@@ -505,13 +466,10 @@ impl Transfers {
             .collect())
     }
 
-    /// When nothing runs: the first queued transfer runs, resumed when it came back from a
-    /// wait, started otherwise.
     async fn next(&self) {
         if self.0.runner.gone().is_cancelled() {
             return;
         }
-        // What a cancel left on a machine goes before anything starts or goes on.
         self.resend_discards().await;
         let mut queue = self.0.queue.lock().await;
         if self.0.runner.gone().is_cancelled()
@@ -545,7 +503,6 @@ impl Transfers {
                     e.handle.resume();
                     return;
                 }
-                // Its engine wrote it queued and has not said so yet: it is not started twice.
                 Some(_) => {}
                 None => {
                     #[cfg(test)]
@@ -557,7 +514,6 @@ impl Transfers {
         }
     }
 
-    /// Starts an engine for transfer `t`, its events read in the background.
     fn launch(&self, engines: &mut HashMap<TransferId, Engine>, t: TransferId) {
         let cancel = CancellationToken::new();
         let mut handle = self.0.runner.start(t.clone(), cancel.clone());
@@ -580,10 +536,6 @@ impl Transfers {
                     return;
                 }
             }
-            // It stopped without an end (its row could not be read or written, or the core is
-            // stopping): its row stays as it is, for the next start of the core.
-            // Set aside under the same lock it is dropped with: a `next` between the two would
-            // start it again while this engine may still be writing it.
             {
                 let mut queue = me.0.queue.lock().await;
                 if let Some(e) = queue.engines.remove(&t) {
@@ -612,8 +564,6 @@ impl Transfers {
                 self.next().await;
             }
             RunEvent::Resumed => {
-                // Its `seq` stays: of several back from a wait, the first asked for goes first,
-                // not the last whose machine came back.
                 if let Some(e) = self.0.queue.lock().await.engines.get_mut(t) {
                     e.phase = Phase::Resumed;
                 }
@@ -629,7 +579,6 @@ impl Transfers {
         }
     }
 
-    /// Tells whoever listens that transfer `t` ended in `state`.
     async fn ended(&self, t: &TransferId, state: EndState) {
         match self.row(t).await {
             Ok(Some(row)) => {
@@ -646,9 +595,6 @@ impl Transfers {
         }
     }
 
-    /// Cancels transfer `t`: one that runs, waits or came back from a wait stops, and this
-    /// answers once it did; a queued one that never started is cancelled at once. One that
-    /// ended stays as it is.
     pub(crate) async fn cancel(&self, t: &str) -> Result<Value, ApiError> {
         let queue = self.0.queue.lock().await;
         let row = self
@@ -691,10 +637,6 @@ impl Transfers {
         Ok(json!({ "transfer": transfer }))
     }
 
-    /// Once the core has started (decision 10): the transfers that ran or waited are queued
-    /// again, before those that were queued, each in the order they had, and the queue goes on.
-    /// The engine gives a machine being connected time for that; one that cannot be connected
-    /// it waits for, and the next transfer runs meanwhile.
     pub(crate) async fn start_up(&self) {
         let requeued = self
             .0
@@ -716,14 +658,10 @@ impl Transfers {
         self.next().await;
     }
 
-    /// The core stops: every engine stops where it is, writing nothing, and none starts again.
     pub(crate) fn stop_all(&self) {
         self.0.runner.stop_all();
     }
 
-    /// Drops the transfers that ended (all of them, or those that ended before `before`) with
-    /// their items, and tells the browsers. One whose engine is still here is not: its end is
-    /// written before its `Ended` is handled, which reads the row to tell the end once.
     async fn drop_ended(&self, before: Option<i64>) -> Result<Vec<String>, String> {
         let queue = self.0.queue.lock().await;
         let engines: Vec<&TransferId> = queue.engines.keys().collect();
@@ -764,15 +702,12 @@ impl Transfers {
         Ok(cleared)
     }
 
-    /// `Clear finished`: drops every transfer that ended (decision 18).
     pub(crate) async fn clear(&self) -> Result<Vec<String>, ApiError> {
         self.drop_ended(None)
             .await
             .map_err(|e| self.internal("clear the transfers", e))
     }
 
-    /// Drops what ended more than 7 days ago, and sends again what is left to drop on the
-    /// machines.
     pub(crate) async fn cleanup(&self) {
         let before = (self.0.clock.now() - KEEP_ENDED).saturating_mul(1000);
         if let Err(e) = self.drop_ended(Some(before)).await {
@@ -781,12 +716,10 @@ impl Transfers {
         self.resend_discards().await;
     }
 
-    /// [`Transfers::cleanup`] now and every 6 hours, until the core stops.
     pub(crate) fn start_cleanup(&self) {
         let me = self.clone();
         tokio::spawn(async move {
             me.cleanup().await;
-            // Timed from now, not from when the first cleanup ends.
             let first = tokio::time::Instant::now() + CLEANUP_EVERY;
             let mut every = tokio::time::interval_at(first, CLEANUP_EVERY);
             loop {
@@ -798,9 +731,6 @@ impl Transfers {
         });
     }
 
-    /// The parts a cancel left on a machine that could not be reached then (I7): each machine
-    /// that can be used now gets all of its own in one call, which batches them itself; those
-    /// it took are forgotten.
     async fn resend_discards(&self) {
         let rows: Result<Vec<(String, String, String)>, String> = self
             .0
@@ -826,7 +756,6 @@ impl Transfers {
             let Ok(side) = self.0.sides.side(&m).await else {
                 continue;
             };
-            // One that is no file's id can never be dropped: it is forgotten with the rest.
             let parts: Vec<Part> = rows
                 .iter()
                 .filter_map(|(id, dest)| {
@@ -860,7 +789,6 @@ impl Transfers {
         }
     }
 
-    /// Transfer `t` has waited an hour; tells why it waits.
     pub(crate) async fn notify_stuck(&self, t: &TransferId) {
         match self.row(t).await {
             Ok(Some(row)) => {
@@ -881,8 +809,6 @@ impl Transfers {
         }
     }
 
-    /// The items of transfer `t` that failed or were put under another name, in the plan's
-    /// order: `rel` as X has it, under the top's name.
     pub(crate) async fn results(&self, t: &str) -> Result<Value, ApiError> {
         let id = t.to_string();
         let found = self

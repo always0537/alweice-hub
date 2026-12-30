@@ -3,7 +3,6 @@ use serde_json::json;
 use super::super::folder::tests::{link, write};
 use super::*;
 
-/// The entry of a plugin called `demo` in a folder of its own.
 fn entry(overrides: Value) -> Entry {
     let Value::Object(overrides) = overrides else {
         panic!("{overrides}");
@@ -17,7 +16,6 @@ fn entry(overrides: Value) -> Entry {
     }
 }
 
-/// A plugin folder with these files.
 fn plugin(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for (rel, text) in files {
@@ -226,7 +224,6 @@ fn every_extra_is_found() {
 
 const IN_PLUGIN: &str = r#"{"s":{"command":"uv","args":["${CLAUDE_PLUGIN_ROOT}/more/b/s.py"]}}"#;
 
-/// What is said of a plugin with these files that lists `more/b` as a skill too, if it is there.
 fn extras_of(files: &[(&str, &str)]) -> Vec<Extra> {
     look(files, json!({"skills": "./more/b"})).unwrap().extras
 }
@@ -410,7 +407,6 @@ fn a_plugin_that_cannot_be_read() {
     }
 }
 
-/// The file outside is not JSON: an error about its content would mean it was read.
 #[test]
 fn a_link_that_leads_out_is_not_read() {
     let dir = tempfile::tempdir().unwrap();

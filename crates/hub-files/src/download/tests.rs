@@ -21,8 +21,6 @@ fn a_root_is_named_after_its_drive_or_share() {
     assert_eq!(root_name("\\\\nas\\docs\\"), "docs");
 }
 
-// ---- the zip ----
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, Cursor, Read, Write};
@@ -37,15 +35,11 @@ use super::{
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
-/// The real disk, except what `faults` names (by file name) fails or lies.
 #[derive(Default, Clone)]
 struct FakeDisk {
     gone: Vec<&'static str>,
-    /// Reading the file of that name fails after this many bytes.
     breaks_at: HashMap<&'static str, usize>,
-    /// The folder of that name really is the path given.
     same_as: HashMap<&'static str, PathBuf>,
-    /// Opening the file of that name first calls this.
     on_open: Option<(&'static str, Hook)>,
 }
 
@@ -91,7 +85,6 @@ impl Disk for FakeDisk {
     }
 }
 
-/// Reads `left` bytes, then fails.
 struct Breaks {
     inner: Box<dyn Read>,
     left: usize,
@@ -109,7 +102,6 @@ impl Read for Breaks {
     }
 }
 
-/// Bytes that do not shrink much when deflated.
 fn noise(len: usize, seed: u32) -> Vec<u8> {
     let mut x = seed.wrapping_mul(2_654_435_761).max(1);
     (0..len)
@@ -122,7 +114,6 @@ fn noise(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// A folder with these files (paths with `/`) and empty folders (ending in `/`).
 fn tree(items: &[(&str, &[u8])]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for (path, bytes) in items {
@@ -143,7 +134,6 @@ fn zip_of(disk: &impl Disk, root: &Path) -> Vec<u8> {
     out
 }
 
-/// Every entry of `zip`: its name and, for a file, its bytes.
 fn entries(zip: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
     (0..archive.len())
@@ -222,7 +212,6 @@ fn a_file_leaves_before_the_next_ones_are_read() {
     }
     write_zip(&disk, dir.path(), Shared(out.clone(), writes.clone())).unwrap();
     let before = seen_before_c.lock().unwrap();
-    // Deflated noise stays about as long as it was: a.bin's data is out, not just its header.
     assert!(before.len() > 19_000, "{} bytes out", before.len());
     assert!(before.starts_with(b"PK\x03\x04"));
     assert!(*writes.lock().unwrap() > 1);
@@ -267,7 +256,6 @@ fn a_folder_that_leads_back_up_is_a_loop() {
     };
     let zip = zip_of(&disk, &root);
     assert_eq!(skipped(&zip), "sub/up \u{2014} link loop\n");
-    // The same folder reached a second way without a loop is zipped again.
     assert_eq!(file_in(&zip, "other/o.txt"), Some(b"o".to_vec()));
     assert_eq!(file_in(&zip, "sub/twin/t.txt"), Some(b"t".to_vec()));
     assert_eq!(file_in(&zip, "sub/a.txt"), Some(b"a".to_vec()));
@@ -313,7 +301,6 @@ fn a_read_error_cuts_the_zip_off_without_its_directory() {
     );
 }
 
-/// The stream's pieces, and whether it ended with an error.
 async fn drain(disk: FakeDisk, root: PathBuf) -> (Vec<u8>, bool) {
     let mut stream = std::pin::pin!(zip_stream(disk, root));
     let mut bytes = Vec::new();

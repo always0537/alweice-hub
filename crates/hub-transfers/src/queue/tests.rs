@@ -17,7 +17,6 @@ use crate::run::side::SideError;
 const NOW: i64 = 1_800_000_000;
 const MTIME: i64 = 1000;
 
-/// Transfer ids, in the order they are queued.
 const A: &str = "01JF000000000000000000000A";
 const B: &str = "01JF000000000000000000000B";
 const C: &str = "01JF000000000000000000000C";
@@ -28,7 +27,6 @@ struct Rig {
     fake: Arc<Fake>,
     transfers: Transfers,
     clock: Arc<ManualClock>,
-    /// What went out on the bus: each event's kind and data.
     published: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
 }
 
@@ -36,7 +34,6 @@ fn rig() -> Rig {
     rig_with(|_, fake| Arc::new(FakeSides(fake)))
 }
 
-/// A rig whose sides `sides` makes, from its database and fake machines.
 fn rig_with(sides: impl FnOnce(Db, Arc<Fake>) -> Arc<dyn Sides>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::new(crate::store::open(dir.path()).unwrap());
@@ -67,14 +64,11 @@ fn rig_with(sides: impl FnOnce(Db, Arc<Fake>) -> Arc<dyn Sides>) -> Rig {
     }
 }
 
-/// The file of transfer `t` at X.
 fn src(t: &str) -> String {
     format!("/x/{t}/f")
 }
 
 impl Rig {
-    /// Transfer `t` of one folder holding one small file, from this machine to `to`, written
-    /// `queued` at `seq`.
     async fn add(&self, t: &str, seq: i64, to: &str) {
         self.fake.add_x(&src(t), b"hello".to_vec(), MTIME);
         let (id, to) = (t.to_string(), to.to_string());
@@ -140,7 +134,6 @@ impl Rig {
             .map(|e| e.phase)
     }
 
-    /// Waits (in the paused time) until transfer `t` is in `state`.
     async fn until(&self, t: &str, state: &str) {
         for _ in 0..600 {
             if self.state(t).await == state {
@@ -151,19 +144,16 @@ impl Rig {
         panic!("{t} never got {state}: it is {}", self.state(t).await);
     }
 
-    /// Lets every task run for `secs` of the paused time.
     async fn idle(&self, secs: u64) {
         tokio::time::sleep(Duration::from_secs(secs)).await;
     }
 
-    /// The reads of transfer `t`'s file so far.
     fn reads(&self, t: &str) -> usize {
         let read = format!("read {}@0", src(t));
         self.fake.calls().iter().filter(|c| **c == read).count()
     }
 }
 
-/// Reads of `t`'s file wait for a permit of the semaphore answered.
 fn hold_reads(fake: &Fake, t: &str) -> Arc<Semaphore> {
     let sem = Arc::new(Semaphore::new(0));
     let (read, held) = (format!("read {}@0", src(t)), sem.clone());
@@ -171,7 +161,6 @@ fn hold_reads(fake: &Fake, t: &str) -> Arc<Semaphore> {
     sem
 }
 
-/// Machine `m` cannot be used while `down` holds; reads of `t`'s file wait for the permit.
 fn down_and_held(fake: &Fake, m: &str, down: Arc<AtomicBool>, t: &str) -> Arc<Semaphore> {
     let sem = Arc::new(Semaphore::new(0));
     let (side, read, held) = (
@@ -204,8 +193,6 @@ fn ends(rx: &mut broadcast::Receiver<TransferNotice>) -> Vec<(String, EndState)>
     seen
 }
 
-// ---- V9 ----
-
 #[tokio::test(start_paused = true)]
 async fn one_runs_at_a_time_and_a_waiting_one_lets_the_next_run() {
     let r = rig();
@@ -222,7 +209,6 @@ async fn one_runs_at_a_time_and_a_waiting_one_lets_the_next_run() {
     assert_eq!(r.state(C).await, "queued");
     assert_eq!(r.phase(A).await, Some(Phase::Waiting));
 
-    // A's machine is back while B runs: A waits for its turn before C.
     down.store(false, Ordering::SeqCst);
     gate.notify_one();
     r.until(A, "queued").await;
@@ -259,8 +245,6 @@ async fn one_back_from_waiting_with_nothing_running_goes_on_at_once() {
     assert_eq!(r.seq(A).await, 0);
 }
 
-// ---- V18 ----
-
 #[tokio::test(start_paused = true)]
 async fn a_queued_transfer_with_an_engine_is_not_started_again() {
     let r = rig();
@@ -270,7 +254,6 @@ async fn a_queued_transfer_with_an_engine_is_not_started_again() {
     r.add(A, 0, "m2").await;
     r.transfers.enqueue(&A.to_string()).await;
     r.until(A, "waiting").await;
-    // As the engine writes it once its machine is back, before it says so.
     let id = A.to_string();
     r.db.call(move |c| c.execute("UPDATE transfers SET state = 'queued' WHERE id = ?1", [id]))
         .await
@@ -286,7 +269,6 @@ async fn a_queued_transfer_with_an_engine_is_not_started_again() {
 #[tokio::test(start_paused = true)]
 async fn an_engine_that_stops_without_an_end_leaves_its_row_and_the_next_runs() {
     let r = rig();
-    // Not a ULID: its engine stops before it starts.
     r.add("bad", 0, "m1").await;
     r.add(B, 1, "m1").await;
     let mut notices = r.transfers.notices();
@@ -322,8 +304,6 @@ async fn cancelling_one_back_from_waiting_waits_for_its_end() {
     r.until(B, "done").await;
 }
 
-// ---- V10 ----
-
 #[tokio::test(start_paused = true)]
 async fn a_queued_transfer_is_cancelled_at_once_and_never_starts() {
     let r = rig();
@@ -355,7 +335,6 @@ async fn a_running_transfer_answers_once_it_stopped() {
     let got = r.transfers.cancel(A).await.unwrap();
     assert_eq!(got["transfer"]["state"], "cancelled");
     assert!(got["transfer"]["ended"].is_i64());
-    // One that ended stays as it is.
     let again = r.transfers.cancel(A).await.unwrap();
     assert_eq!(again, got);
 }
@@ -384,8 +363,6 @@ async fn an_unknown_transfer_is_not_found() {
     assert_eq!(e.code, "TRANSFER_NOT_FOUND");
 }
 
-// ---- V8 ----
-
 fn planned(top: usize, rel: &str, kind: TransferKind, dest_rel: &str) -> Planned {
     Planned {
         top,
@@ -400,8 +377,6 @@ fn planned(top: usize, rel: &str, kind: TransferKind, dest_rel: &str) -> Planned
     }
 }
 
-/// A plan from this machine to m1 of `/x/data` (a.txt, sub/, sub/b, c) and `/x/gone`, which
-/// could not be read; `data/a.txt` and `data/sub` are taken at Y.
 fn ready(op: Op, no_trash: &[&str]) -> Ready {
     let top = |path: &str, trash| Top {
         path: path.to_string(),
@@ -444,7 +419,6 @@ fn ready(op: Op, no_trash: &[&str]) -> Ready {
     }
 }
 
-/// Each item's `dest_rel`, answer, state and whether it has an error, in order.
 async fn written(db: &Db, t: &str) -> Vec<(String, String, String, bool)> {
     let t = t.to_string();
     db.call(move |c| {
@@ -473,7 +447,6 @@ fn answers(pairs: &[(&str, Answer)]) -> HashMap<String, Answer> {
 #[tokio::test(start_paused = true)]
 async fn the_answers_decide_what_is_written() {
     let r = rig();
-    // Nothing runs while this looks at what was written.
     r.add("01JF0000000000000000000000", -1, "m1").await;
     let _held = hold_reads(&r.fake, "01JF0000000000000000000000");
     r.transfers.enqueue(&"x".to_string()).await;
@@ -494,7 +467,6 @@ async fn the_answers_decide_what_is_written() {
         (t["name"].as_str(), t["count"].as_i64()),
         (Some("data"), Some(2))
     );
-    // a.txt and the link, not what was under the folder skipped.
     assert_eq!(
         (t["files"].as_i64(), t["bytes"].as_i64()),
         (Some(2), Some(3))
@@ -509,7 +481,6 @@ async fn the_answers_decide_what_is_written() {
             (s("gone"), s("fail"), s("failed"), true),
         ]
     );
-    // Without answers each conflict is skipped; `replace` is written as it is.
     r.transfers.plans().put_ready(B, ready(Op::Copy, &[]), NOW);
     r.transfers.start(B, &HashMap::new(), None).await.unwrap();
     let rels: Vec<String> = written(&r.db, B).await.into_iter().map(|w| w.0).collect();
@@ -528,7 +499,6 @@ async fn the_answers_decide_what_is_written() {
     assert_eq!(got[1], (s("data/a.txt"), s("replace")));
     assert_eq!(got[2], (s("data/sub"), s("replace")));
     assert_eq!(got[3], (s("data/sub/b"), s("fail")));
-    // A plan is started once.
     let again = r.transfers.start(C, &all, None).await.unwrap_err();
     assert_eq!(again.code, "PLAN_GONE");
 }
@@ -551,7 +521,6 @@ async fn a_move_without_a_trash_needs_the_answer() {
         .await
         .unwrap_err();
     assert_eq!(e.code, "BAD_REQUEST");
-    // Still kept after a wrong answer.
     r.transfers
         .start(A, &HashMap::new(), Some("keep"))
         .await
@@ -581,7 +550,6 @@ async fn a_move_without_a_trash_needs_the_answer() {
         .await
         .unwrap();
     assert_eq!(trash, Some(0));
-    // A copy, or a move whose tops all have a trash, takes none.
     r.transfers.plans().put_ready(B, ready(Op::Copy, &[]), NOW);
     r.transfers
         .start(B, &HashMap::new(), Some("delete"))
@@ -589,8 +557,6 @@ async fn a_move_without_a_trash_needs_the_answer() {
         .unwrap();
     assert_eq!(no_trash(B).await, None);
 }
-
-// ---- V11: Details ----
 
 #[tokio::test]
 async fn the_results_list_what_failed_or_got_another_name() {
@@ -691,7 +657,6 @@ impl Rig {
             .unwrap();
     }
 
-    /// Every row of both tables, as text.
     async fn snapshot(&self) -> String {
         self.db
             .call(|c| {
@@ -747,8 +712,6 @@ impl Rig {
     }
 }
 
-// ---- V12: what goes out on the bus ----
-
 #[tokio::test(start_paused = true)]
 async fn each_change_of_a_transfer_goes_out() {
     let r = rig();
@@ -765,8 +728,6 @@ async fn each_change_of_a_transfer_goes_out() {
     assert_eq!(states.last(), Some(&"done"));
     assert!(events.iter().all(|e| e["transfer"]["id"] == A));
 }
-
-// ---- V13 ----
 
 #[tokio::test(start_paused = true)]
 async fn after_a_restart_what_ran_or_waited_is_queued_first_and_goes_on() {
@@ -806,7 +767,6 @@ async fn after_a_restart_what_ran_or_waited_is_queued_first_and_goes_on() {
     assert_eq!(order, [A, B, C]);
 }
 
-/// Machine `m` is being connected as the core starts, until the token fires.
 fn connecting(fake: &Fake, m: &str) -> CancellationToken {
     let over = CancellationToken::new();
     let mut tries = fake.first_tries.lock().unwrap();
@@ -834,7 +794,6 @@ async fn after_a_restart_a_machine_connected_sooner_does_not_change_the_order() 
     r.idle(1).await;
     let order: Vec<String> = ends(&mut notices).into_iter().map(|e| e.0).collect();
     assert_eq!(order, [A, B, C]);
-    // None of them waited: each had its machine when its turn came.
     assert!(r.fake.waits.lock().unwrap().is_empty());
 }
 
@@ -857,7 +816,6 @@ async fn after_a_restart_a_machine_that_cannot_be_connected_lets_the_next_run() 
     r.until(C, "running").await;
     r.until(B, "waiting").await;
     assert_eq!(r.state(A).await, "waiting");
-    // Both are back while C runs: they go on in the order they had.
     r.idle(2).await;
     down.store(false, Ordering::SeqCst);
     gate.notify_waiters();
@@ -873,7 +831,6 @@ async fn after_a_restart_a_machine_that_cannot_be_connected_lets_the_next_run() 
 #[tokio::test(start_paused = true)]
 async fn after_a_restart_what_ran_goes_before_what_was_queued_again() {
     let r = rig();
-    // A came back from a wait and waited for its turn while B ran.
     r.add(A, 0, "m1").await;
     r.add(B, 1, "m1").await;
     r.add(C, 2, "m1").await;
@@ -898,8 +855,6 @@ async fn one_whose_machine_is_still_being_connected_is_cancelled() {
     assert_eq!(got["transfer"]["state"], "cancelled");
     r.until(B, "done").await;
 }
-
-// ---- V19 ----
 
 #[tokio::test(start_paused = true)]
 async fn when_the_core_stops_every_engine_stops_writing_nothing() {
@@ -926,8 +881,6 @@ async fn when_the_core_stops_every_engine_stops_writing_nothing() {
     assert_eq!(r.reads(C), 0);
 }
 
-// ---- V14 ----
-
 const DAY: i64 = 24 * 3600;
 
 #[tokio::test(start_paused = true)]
@@ -940,7 +893,6 @@ async fn what_ended_7_days_ago_is_dropped() {
     r.set(A, "done", None, Some(now - (7 * DAY + 1) * 1000))
         .await;
     r.set(B, "failed", None, Some(now - 7 * DAY * 1000)).await;
-    // Still queued: never dropped, however old.
     r.db.call(|c| c.execute("UPDATE transfers SET at = 0 WHERE id = ?1", [C]))
         .await
         .unwrap();
@@ -1028,8 +980,6 @@ async fn the_parts_left_to_drop_go_before_a_transfer_starts() {
     assert!(dropped < read, "{calls:?}");
 }
 
-// ---- V11: clearing ----
-
 #[tokio::test(start_paused = true)]
 async fn clearing_drops_only_what_ended() {
     let r = rig();
@@ -1071,13 +1021,10 @@ async fn a_write_elsewhere_is_waited_for() {
     assert_eq!(started.unwrap()["transfer"]["id"], B);
 }
 
-// ---- V16 ----
-
 #[tokio::test(start_paused = true)]
 async fn an_end_and_a_stuck_wait_are_noticed() {
     let r = rig();
     r.add(A, 0, "m1").await;
-    // One item failed already: the transfer ends partial.
     r.db.call(|c| {
         c.execute(
             "INSERT INTO transfer_items (transfer, seq, top, rel, kind, size, dest_rel, answer,
@@ -1128,9 +1075,6 @@ async fn an_end_and_a_stuck_wait_are_noticed() {
     }
 }
 
-// ---- PRD39-S5 V11: a wait of an hour reaches the notices ----
-
-/// A machine that stays offline.
 struct Offline;
 
 #[async_trait::async_trait]
@@ -1152,7 +1096,6 @@ impl crate::wait::Probe for Offline {
     async fn connect(&self, _m: &hub_machines::machines::MachineId) {}
 }
 
-/// The fake machines, waited for by a real waiter.
 struct WaiterSides {
     fake: Arc<Fake>,
     waiter: crate::wait::Waiter,
@@ -1219,22 +1162,14 @@ async fn a_transfer_that_waits_an_hour_is_noticed_stuck() {
     assert!(notices.try_recv().is_err(), "told once");
 }
 
-// ---- A stalled engine is set aside under one lock (review of 5dbca9f) ----
-
-/// Real time: the race is between tasks waiting for the queue's lock, which is fair.
 #[tokio::test]
 async fn an_engine_that_stops_without_an_end_is_not_started_again_meanwhile() {
     let r = rig();
-    // Not a ULID: its engine stops at once, without an end.
     r.add("bad", 0, "m1").await;
     {
         let mut queue = r.transfers.0.queue.lock().await;
         queue.launched.push("bad".to_string());
         r.transfers.launch(&mut queue.engines, "bad".to_string());
-        // A task waiting for a lock cannot be seen, so these two waits only put them in line:
-        // the reader, which saw the events end, then another event's `next`. Were a wait too
-        // short the race would not be met and the test would pass without proving anything; it
-        // cannot fail for it.
         tokio::time::sleep(Duration::from_millis(200)).await;
         let other = r.transfers.clone();
         let next = tokio::spawn(async move { other.next().await });
@@ -1254,9 +1189,6 @@ async fn an_engine_that_stops_without_an_end_is_not_started_again_meanwhile() {
     assert!(queue.engines.is_empty());
 }
 
-// ---- Running is told at once (review of 5dbca9f) ----
-
-/// The states of transfer `t`'s events, in order.
 fn states_of(r: &Rig, t: &str) -> Vec<String> {
     r.events()
         .iter()
@@ -1276,7 +1208,6 @@ async fn running_is_told_when_a_transfer_starts_and_when_its_turn_comes_back() {
     r.transfers.enqueue(&A.to_string()).await;
     r.until(B, "running").await;
     r.idle(1).await;
-    // B holds on its read: no progress tells it runs.
     assert_eq!(states_of(&r, B), ["running"]);
     assert_eq!(&states_of(&r, A)[..2], ["queued", "running"]);
     down.store(false, Ordering::SeqCst);
@@ -1292,8 +1223,6 @@ async fn running_is_told_when_a_transfer_starts_and_when_its_turn_comes_back() {
     assert_eq!(after[before], "running", "{after:?}");
 }
 
-// ---- Clearing leaves a transfer whose end is not told yet (review of 5dbca9f) ----
-
 #[tokio::test(start_paused = true)]
 async fn clearing_leaves_a_transfer_whose_engine_is_still_here() {
     let r = rig();
@@ -1302,7 +1231,6 @@ async fn clearing_leaves_a_transfer_whose_engine_is_still_here() {
     let mut notices = r.transfers.notices();
     r.transfers.enqueue(&A.to_string()).await;
     r.until(A, "running").await;
-    // As its engine writes its end before the queue handles its `Ended`.
     r.set(A, "done", None, Some(1)).await;
     assert!(r.transfers.clear().await.unwrap().is_empty());
     r.transfers.cleanup().await;

@@ -8,7 +8,6 @@ fn a_round_forgets_only_what_it_knew() {
     syncing.keep("both", "a", &codes("busy"));
     syncing.keep("both", "b", &codes("link"));
     let known = syncing.problems().clone();
-    // A request meanwhile, in a project that is newer than the round.
     syncing.keep("new", "a", &codes("failed"));
     syncing.forget(&known, |project, kind| (project, kind) == ("both", "a"));
     let left: Problems = [

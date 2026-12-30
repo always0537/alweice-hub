@@ -1,8 +1,4 @@
 #![cfg(not(feature = "test-hooks"))]
-//! A release build (no `test-hooks`) ignores every test switch: with the sidecar files next to
-//! the executable and `HUB_TEST_RELEASE_BASE` set, the latest-version address, the update key
-//! and the download base are still the built-in ones. `cargo xtask ci` runs this file in its
-//! `rust tests (release build)` step; with `test-hooks` it has no tests.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,12 +8,9 @@ use hub_client::release::{
     update_public_key,
 };
 
-/// Written literally: a release build has no constants for the test switches.
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 const RELEASE_BASE_ENV: &str = "HUB_TEST_RELEASE_BASE";
 
-/// The test switches a test build would read, as `<this test executable>.<ending>` files;
-/// removed when dropped (also on a panic).
 struct Sidecars(Vec<PathBuf>);
 
 impl Sidecars {
@@ -43,8 +36,6 @@ impl Drop for Sidecars {
     }
 }
 
-/// Run by `release_build_ignores_test_switches` in a child process, with the switches set.
-/// Does nothing in a normal test run. Sends no request.
 #[test]
 fn helper_production_values() {
     if std::env::var_os(HELPER_ENV).is_none() {

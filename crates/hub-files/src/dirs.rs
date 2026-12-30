@@ -1,12 +1,3 @@
-//! `GET /api/dirs?path=<folder>`: the subfolders of a folder, so the web app can let you pick a
-//! folder (a browser cannot read local paths). Only folder names are listed, never files or
-//! what is in them. Behind the sign-in gate like every other route.
-//!
-//! Answer: `{"path": "C:\\Users\\you", "parent": "C:\\Users", "dirs": ["projects", …],
-//! "roots": ["C:\\", "D:\\"]}`. No `path` (or an empty one) lists the home folder; `~` works.
-//! `parent` is `null` at a root. Errors: 400 `DIR_NOT_ABSOLUTE`, 404 `DIR_NOT_FOUND`,
-//! 400 `NOT_A_DIR`, 400 `DIR_UNREADABLE`.
-
 use std::path::{Path, PathBuf};
 
 use axum::Json;
@@ -23,7 +14,6 @@ use crate::list::{Kind, ListError, list_entries};
 
 pub const DIRS_PATH: &str = "/api/dirs";
 
-/// The most names one answer lists; a bigger folder is cut off (sorted, so the first ones).
 const MAX_DIRS: usize = 2000;
 
 pub(crate) fn routes() -> Router<FilesState> {
@@ -42,7 +32,6 @@ struct Listing {
     dirs: Vec<String>,
 }
 
-/// Lists the subfolders of `raw` (normalized like every folder a user types; empty = `home`).
 fn list_dir(raw: &str, home: &Path) -> Result<Listing, ListError> {
     let raw = if raw.trim().is_empty() {
         "~"
@@ -75,7 +64,7 @@ async fn list(
             .internal("list folders", hub_platform::NO_HOME_MESSAGE)
             .into_response();
     };
-    // Both touch the disk; checking the drive letter of a lost network share can take seconds.
+    // Checking the drive letter of a lost network share can take seconds.
     let answer = tokio::task::spawn_blocking(move || {
         list_dir(&raw, &home).map(|l| (l, hub_platform::fs_roots()))
     })

@@ -1,6 +1,3 @@
-//! Folder and name rules, status order, candidates and scanning, on temporary home folders and a
-//! PATH made of temporary folders.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -59,7 +56,6 @@ fn relative_folders_are_refused() {
             Err(AgentError::DirNotAbsolute),
             "{raw}"
         );
-        // Checked before whether the kind takes a folder at all.
         assert_eq!(
             resolve(agy(), home.path(), raw),
             Err(AgentError::DirNotAbsolute),
@@ -148,7 +144,6 @@ fn names() {
     );
 }
 
-/// A home folder and a PATH folder that starts empty.
 struct Machine {
     home: tempfile::TempDir,
     bin: tempfile::TempDir,
@@ -179,11 +174,9 @@ fn status_order() {
     let m = Machine::new();
     let env = m.env();
     let other = m.home.path().join(".claude-person");
-    // Neither the CLI nor the folder: the CLI comes first.
     assert_eq!(status(claude(), &env, None), Status::CliNotFound);
     assert_eq!(status(claude(), &env, Some(&other)), Status::CliNotFound);
     m.install("claude", "1.0.0");
-    // Only a folder someone chose can be missing.
     assert_eq!(status(claude(), &env, None), Status::NotSignedIn);
     assert_eq!(status(claude(), &env, Some(&other)), Status::DirMissing);
     fs::create_dir(&other).unwrap();
@@ -298,7 +291,6 @@ fn scan_lists_known_clis_only_with_versions() {
         "{}",
         cli.path
     );
-    // No CLI, no folders: still a valid answer.
     assert!(result.candidates.is_empty());
 }
 
@@ -352,7 +344,6 @@ fn error_texts() {
     }
 }
 
-/// A kind that only implements what it must, to see the trait's defaults.
 struct Plain;
 
 impl AgentKind for Plain {

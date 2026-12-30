@@ -1,7 +1,3 @@
-//! Moving plugins users installed in their agents themselves to the Hub (PRD-55). Marketplaces
-//! are Git repositories on this machine and the agents' plugins are in memory
-//! (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -23,21 +19,18 @@ use serde_json::{Value, json};
 
 const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
-/// A marketplace called `name` offering each of `plugins` from the folder of its name.
 fn offering(name: &str, plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "name": name, "plugins": plugins })
 }
 
-/// The plugins the agent has that are not the Hub's.
 fn theirs(c: &TestCore, cookie: &str, agent: &str) -> Vec<Value> {
     let answer = outside(c, cookie, agent);
     assert_eq!(answer["error"], Value::Null);
     answer["plugins"].as_array().unwrap().clone()
 }
 
-/// `move` of each of [`theirs`], or why it cannot be moved.
 fn moves(c: &TestCore, cookie: &str, agent: &str) -> Vec<Value> {
     let rows = theirs(c, cookie, agent).into_iter();
     let what = |row: Value| match &row["move"] {
@@ -47,14 +40,12 @@ fn moves(c: &TestCore, cookie: &str, agent: &str) -> Vec<Value> {
     rows.map(what).collect()
 }
 
-/// A `move` of which there is nothing more to say.
 fn movable(market: &str, plugin: &str, version: Value, others: &[&String]) -> Value {
     json!({ "marketplace": market, "plugin": plugin, "version": version, "unchecked": false,
             "savedData": false, "unknownSource": false, "alsoHub": false, "stays": null,
             "others": others })
 }
 
-/// `row` with other values in `fields`.
 fn with(mut row: Value, fields: Value) -> Value {
     for (key, value) in fields.as_object().unwrap() {
         assert!(row.get(key).is_some(), "{key}");
@@ -94,7 +85,6 @@ fn says_what_can_be_moved() {
     let far = with(far, json!({ "unchecked": true }));
     assert_eq!(moves(&c, &cookie, &ids[2]), [far]);
 
-    // Installed: what the store has counts, not what the marketplace has now.
     let files = [
         ("skills/a/SKILL.md", SKILL),
         (".claude-plugin/plugin.json", &*versioned("1.13.0")),
@@ -124,7 +114,6 @@ fn says_why_nothing_can_be_moved() {
         &cookie,
         &Repo::market(&c, "qa", &offering("qa", &names), &files).url(),
     );
-    // Its marketplace is not there any more, either.
     put_in_store(&c, "01ANOTHER", "taken", &[("skills/a/SKILL.md", SKILL)]);
     for name in ["extra", "taken"] {
         fake.put("claude", own(name, Some("qa"), "1.0.0", true));
@@ -153,13 +142,11 @@ fn an_agent_that_does_not_say_where_it_came_from() {
     let there = with(there, json!({ "unknownSource": true }));
     assert_eq!(moves(&c, &cookie, &ids[0]), [there]);
 
-    // Another name to the store, and the same one to some file systems.
     fake.take("agy", "jira");
     fake.put("agy", own("Jira", None, "1.0.0", true));
     assert_eq!(moves(&c, &cookie, &ids[0]), ["unknown_source"]);
 }
 
-/// The only row of the marketplace with the id `market`.
 fn row_of(list: &Value, market: &str) -> Value {
     let rows = list["plugins"].as_array().unwrap().iter();
     let rows: Vec<&Value> = rows.filter(|row| row["marketplace"] == market).collect();
@@ -167,7 +154,6 @@ fn row_of(list: &Value, market: &str) -> Value {
     rows[0].clone()
 }
 
-/// A core with one agent, whose marketplace `qa` offers `jira` with an MCP server.
 fn one_agent() -> (TestCore, String, FakePlugins, String) {
     let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
     let files = [("jira/skills/a/SKILL.md", SKILL), ("jira/.mcp.json", MCP)];
@@ -223,12 +209,9 @@ fn several_copies_in_one_agent() {
     assert_eq!(shown[2], there);
 }
 
-/// Goes on `BESIDE` the user's own.
 const BESIDE: &str = "codex";
-/// Goes by name alone.
 const ONLY: &str = "agy";
 
-/// One agent of a kind, with `jira` 1 of the user's own, which the store has as version 2.
 struct Hub {
     c: TestCore,
     cookie: String,
@@ -271,7 +254,6 @@ impl Hub {
         }
     }
 
-    /// Writes down that the user's own is to be moved.
     fn put_row(&self, on: bool, had_ours: bool) {
         let from = if self.kind == ONLY { "" } else { "qa" };
         let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
@@ -280,7 +262,6 @@ impl Hub {
         db.execute(sql, (&self.id, on, from, had_ours)).unwrap();
     }
 
-    /// `is_on own had_ours` of what is left to do.
     fn row(&self) -> Option<String> {
         let sql = "SELECT group_concat(is_on || ' ' || own || ' ' || had_ours) FROM plugin_pending";
         self.c.db().query_row(sql, [], |r| r.get(0)).unwrap()
@@ -291,7 +272,6 @@ impl Hub {
         self.cookie = sign_in(&self.c);
     }
 
-    /// Starts the core again and waits for what it goes on with, which it tries once.
     fn go_on(&mut self) {
         self.restart();
         wait_until("the start to go on", || {
@@ -300,14 +280,12 @@ impl Hub {
         });
     }
 
-    /// Asks for another try; the job.
     fn try_again(&self) -> String {
         let path = format!("{INSTALLED}/jira/agents/{}/settle", self.id);
         let r = browser(&self.c, &self.cookie, "POST", &path, Some("{}"));
         started(&r)
     }
 
-    /// Tries again; why it failed.
     fn settle(&self) -> Option<String> {
         let failed = ended(&self.c, &self.cookie, &self.try_again())?;
         assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
@@ -317,7 +295,6 @@ impl Hub {
         Some(failures[0]["message"].as_str().unwrap().to_string())
     }
 
-    /// The versions in the agent, each with whether it is on, the user's own first.
     fn has(&self) -> Vec<(bool, String, bool)> {
         let mut plugins = self.fake.plugins(self.kind);
         plugins.retain(|p| p.name == "jira");
@@ -331,7 +308,6 @@ impl Hub {
             .collect()
     }
 
-    /// What was asked of the agent since the first `before` calls, but for listing.
     fn changes(&self, before: usize) -> Vec<String> {
         let calls = self.fake.calls().split_off(before);
         let calls = calls.iter().filter_map(|call| {
@@ -345,7 +321,6 @@ impl Hub {
         plugins_dir(&self.c, "backup").join(&self.id).join("jira")
     }
 
-    /// `backed_up` files are in the backup, and nothing unfinished is beside it.
     fn assert_backup(&self, backed_up: Option<&Files>) {
         let names = names_in(self.backup().parent().unwrap());
         match backed_up {
@@ -395,7 +370,6 @@ fn settles_a_move_side_by_side() {
 
 #[test]
 fn a_move_that_fails_side_by_side() {
-    // Taken back, whichever step fails.
     let mut hub = Hub::new(BESIDE, false);
     for step in ["install_copy", "install_copy done", "set_on"] {
         hub.put_row(false, false);
@@ -406,7 +380,6 @@ fn a_move_that_fails_side_by_side() {
         hub.fake.mend(BESIDE, step);
     }
 
-    // It cannot be.
     hub.put_row(false, false);
     hub.fake.fail(BESIDE, "set_on", "codex said no");
     hub.fake.fail(BESIDE, "remove", "nor this");
@@ -421,7 +394,6 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(hub.has(), [ours(false)]);
     assert_eq!(hub.row(), None);
 
-    // Nobody can tell whether it is gone.
     hub.fake
         .put(BESIDE, own("jira", Some("qa"), "1.0.0", false));
     hub.fake.with_only_own(BESIDE, "jira");
@@ -436,7 +408,6 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(hub.has(), [users(false)]);
     assert_eq!(hub.row().as_deref(), Some("0 qa 0"));
 
-    // The Hub's was there before.
     let hub_with_both = Hub::new(BESIDE, true);
     hub_with_both.put_row(true, true);
     let both = &hub_with_both;
@@ -452,7 +423,6 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(both.has(), [users(true), ours(true)]);
     assert_eq!(both.row().as_deref(), Some("1 qa 1"));
 
-    // It was installed before a stop: the row says that it was not there when the move began.
     hub = Hub::new(BESIDE, true);
     hub.put_row(true, false);
     let held = hub.fake.hold(BESIDE, "install_copy done");
@@ -468,7 +438,6 @@ fn a_move_that_fails_side_by_side() {
     assert_eq!(hub.has(), [users(true)]);
     assert_eq!(hub.row(), None);
 
-    // Only the user's own is left to remove.
     let hub = Hub::new(BESIDE, true);
     hub.put_row(true, false);
     hub.fake.fail(BESIDE, "remove_own", "it is in use");
@@ -485,7 +454,6 @@ fn a_move_that_fails_side_by_side() {
 
 #[test]
 fn the_only_copy_left_is_not_removed() {
-    // The user removed their own while the Hub's was installed.
     let hub = Hub::new(BESIDE, true);
     hub.put_row(true, false);
     let held = hub.fake.hold(BESIDE, "set_on");
@@ -498,7 +466,6 @@ fn the_only_copy_left_is_not_removed() {
     assert_eq!(hub.has(), [ours(true)]);
     assert_eq!(hub.row().as_deref(), Some("1 qa 0"));
 
-    // The store lost the plugin.
     for kind in [BESIDE, ONLY] {
         let mut hub = Hub::new(kind, true);
         hub.put_row(true, false);
@@ -561,7 +528,6 @@ fn settles_a_move_of_the_only_copy() {
     }
 }
 
-/// [`some_files`] without one of them, and with another one longer.
 fn broken_files() -> [Files; 2] {
     let (mut fewer, mut longer) = (some_files(), some_files());
     fewer.remove("skills/a/SKILL.md").unwrap();
@@ -582,7 +548,6 @@ fn a_move_of_the_only_copy_that_fails() {
     hub.fake.fail(ONLY, "back_up", "there is a link in it");
     let before = hub.fake.calls().len();
     assert_eq!(hub.settle().as_deref(), Some("there is a link in it"));
-    // Each of them twice, as a job tries again.
     assert_eq!(hub.changes(before), ["back_up jira"; 2]);
     has_own("no backup");
     hub.fake.mend(ONLY, "back_up");
@@ -595,7 +560,6 @@ fn a_move_of_the_only_copy_that_fails() {
     assert_eq!(hub.changes(before), [once, once].concat());
     has_own("nothing broken");
 
-    // What is there cannot be looked at, or is broken.
     let [fewer, longer] = broken_files();
     hub.fake.fail(ONLY, "compare", "it cannot be read");
     for (what, left) in [
@@ -615,7 +579,6 @@ fn a_move_of_the_only_copy_that_fails() {
         hub.fake.mend(ONLY, "compare");
     }
 
-    // Nor can it be put back.
     for (what, left) in [("a file less", Some(fewer)), ("gone", None)] {
         hub.fake.break_own(ONLY, left);
         hub.fake.fail(ONLY, "install_copy", "agy said no");
@@ -624,7 +587,6 @@ fn a_move_of_the_only_copy_that_fails() {
         hub.settle().unwrap();
         assert_eq!(hub.row().as_deref(), Some("1  0"), "{what}");
         hub.assert_backup(Some(&some_files()));
-        // That first, and nothing else.
         hub.fake.mend(ONLY, "install_copy");
         hub.fake.fail(ONLY, "put_back", "nor this");
         let why = "Your own copy couldn't be put back: nor this";
@@ -653,13 +615,11 @@ fn a_list_that_cannot_be_read_after_a_failure() {
     hub.fake.fail_times(ONLY, "list", "it cannot be read", 1);
     let before = hub.fake.calls().len();
     held.add_permits(9);
-    // The second try moves it.
     assert_eq!(ended(&hub.c, &hub.cookie, &job), None);
     assert_eq!(hub.changes(before)[0], "put_back jira");
     assert_eq!(hub.has(), [ours(true)]);
     hub.assert_backup(None);
 
-    // Before anything is done there is only the reason to keep.
     let hub = Hub::new(ONLY, true);
     hub.put_row(true, false);
     hub.put_backup(&some_files());
@@ -671,8 +631,6 @@ fn a_list_that_cannot_be_read_after_a_failure() {
     hub.assert_backup(Some(&some_files()));
 }
 
-/// Stops the core when it comes to `cut`, and starts it again. `fails`: the Hub's copy cannot be
-/// installed at first, and what is left of the user's own is broken.
 fn stop_at(kind: &'static str, on: bool, cut: &str, fails: bool) {
     let what = format!("{kind} {on} {cut}");
     let mut hub = Hub::new(kind, on);
@@ -686,7 +644,6 @@ fn stop_at(kind: &'static str, on: bool, cut: &str, fails: bool) {
     wait_until(&what, || hub.fake.has_waited(kind, cut));
     hub.c.stop();
     let is_backed_up = names_in(&hub.backup()) == ["plugin.json", "skills"];
-    // Off is not installed there: then it is done.
     let is_done = kind == ONLY && !on && cut == "set_on done";
     assert!(!hub.has().is_empty() || is_backed_up || is_done, "{what}");
     held.add_permits(99);
@@ -697,9 +654,7 @@ fn stop_at(kind: &'static str, on: bool, cut: &str, fails: bool) {
         vec![ours(false)]
     };
     let moved = if on { vec![ours(true)] } else { off };
-    // The user's own is back: whether it is moved then is all the same.
     let has = hub.has();
-    // It is on then, too, and is moved so.
     let is_back = fails && has == [users(true)] && hub.fake.files(kind, "jira") == some_files();
     let is_moved = has == moved || (fails && has == [ours(true)]);
     assert!(is_moved || is_back, "{what}: {has:?}");
@@ -752,7 +707,6 @@ fn a_move_left_over_takes_the_new_content() {
 
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
-/// Agents `A` to `C`, of [`KINDS`], and a marketplace `qa` that offers `jira` 3.
 struct Three {
     c: TestCore,
     cookie: String,
@@ -763,7 +717,6 @@ struct Three {
 }
 
 impl Three {
-    /// Each kind of `with_own` has `jira` 1 of the user's own, and whether that is on.
     fn new(with_own: &[(&str, bool)]) -> Three {
         Three::with(with_own, &[], |_| {})
     }
@@ -797,7 +750,6 @@ impl Three {
         }
     }
 
-    /// Puts version 2 in the store, as if it had been installed.
     fn install(&self) {
         let files = [
             ("skills/a/SKILL.md", SKILL),
@@ -811,12 +763,10 @@ impl Three {
         post_move(&self.c, &self.cookie, &self.market, "jira", json!(ids))
     }
 
-    /// Moves it in the agents; how that failed.
     fn move_in(&self, agents: &[usize]) -> Option<Value> {
         ended(&self.c, &self.cookie, &started(&self.post(agents)))
     }
 
-    /// `ours 3.0.0 true` for each copy of `jira` in `kind`.
     fn has(&self, kind: &str) -> Vec<String> {
         let mut plugins = self.fake.plugins(kind);
         plugins.retain(|p| p.name == "jira");
@@ -831,14 +781,12 @@ impl Three {
         row(&list(&self.c, &self.cookie), "jira")
     }
 
-    /// `move` of the only plugin of the user's own in the agent.
     fn to_move(&self, agent: usize) -> Value {
         let mut moves = moves(&self.c, &self.cookie, &self.ids[agent]);
         assert_eq!(moves.len(), 1, "{moves:?}");
         moves.remove(0)
     }
 
-    /// Writes down that the user's own is to be moved in the agent, which did not have the Hub's.
     fn put_row(&self, at: usize, on: bool) {
         let from = if at == 2 { "" } else { "qa" };
         let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
@@ -847,14 +795,11 @@ impl Three {
         db.execute(sql, (&self.ids[at], on, from)).unwrap();
     }
 
-    /// Leaves what a move leaves that could not read the agent's list: a row that says `on`, and
-    /// the plugin in the store.
     fn fake_failed_list(&self, at: usize, on: bool) {
         self.install();
         self.put_row(at, on);
     }
 
-    /// Starts the core again and waits for what it goes on with, which it tries once.
     fn go_on(&mut self) {
         self.c.restart();
         self.cookie = sign_in(&self.c);
@@ -881,7 +826,6 @@ impl Three {
             .join("jira")
     }
 
-    /// Whether the folder that turns it on for a project is there.
     fn has_folder(&self) -> bool {
         plugins_dir(&self.c, "projects/on/jira").exists()
     }
@@ -892,7 +836,6 @@ impl Three {
         calls
     }
 
-    /// Neither the store nor an agent has the Hub's, and nothing is left to do.
     fn assert_untouched(&self) {
         assert_eq!(names_in(&store(&self.c).join("plugins")), [""; 0]);
         for kind in KINDS {
@@ -911,7 +854,6 @@ fn post_move(c: &TestCore, cookie: &str, market: &str, plugin: &str, agents: Val
 
 const MOVE: &str = "/api/plugins/move";
 
-/// `[[id, message], …]` of a job that failed in agents.
 fn failures(failed: Option<Value>) -> Value {
     let failed = failed.unwrap();
     assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
@@ -924,7 +866,6 @@ fn failures(failed: Option<Value>) -> Value {
 #[test]
 fn moves_to_the_hub() {
     let mut own = vec![("claude", true), ("agy", true)];
-    // Codex has its own, which nobody asked to move, or gets the Hub's too.
     for has_own in [true, false] {
         if has_own {
             own.push(("codex", true));
@@ -932,9 +873,7 @@ fn moves_to_the_hub() {
         let hub = Three::new(&own);
         own.pop_if(|(kind, _)| *kind == "codex");
         hub.set_in_project();
-        // Nobody asked them: the job finds out which has one.
         assert_eq!(hub.to_move(0)["others"], json!([hub.ids[1], hub.ids[2]]));
-        // The same agent twice is once.
         assert_eq!(hub.move_in(&[2, 0, 2]), None);
         assert_eq!(hub.has("claude"), ["ours 3.0.0 true"]);
         assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
@@ -960,7 +899,6 @@ fn moves_to_the_hub() {
         assert!(!hub.backup().exists());
     }
 
-    // What is off stays off, and an agent that has the Hub's too goes by that.
     let hub = Three::new(&[("claude", true), ("codex", false)]);
     let ours = Found {
         version: Some("3.0.0".into()),
@@ -988,7 +926,6 @@ fn moves_to_the_installed_one() {
     assert_eq!(packed(), before);
     assert_eq!(hub.count("project_switches"), 1);
 
-    // Its marketplace does not offer it any more.
     hub.repo.offer(&offering("qa", &[]));
     let job = started(&refresh(&hub.c, &hub.cookie, &hub.market));
     assert_eq!(ended(&hub.c, &hub.cookie, &job), None);
@@ -996,7 +933,6 @@ fn moves_to_the_installed_one() {
     assert_eq!(hub.has("codex"), ["ours 2.0.0 false"]);
 }
 
-/// `is_on own had_ours error` of what is left for the agent.
 fn left_for(hub: &Three, at: usize) -> Option<String> {
     let sql = "SELECT group_concat(is_on || ' ' || coalesce(own, '-') || ' ' || had_ours || ' '
                    || coalesce(error, '-'))
@@ -1007,11 +943,9 @@ fn left_for(hub: &Three, at: usize) -> Option<String> {
 
 #[test]
 fn the_others_get_it_once_it_is_moved() {
-    // Off where it was off, and on in the others.
     let hub = Three::new(&[("claude", false)]);
     let others = json!([hub.ids[1], hub.ids[2]]);
     assert_eq!(hub.to_move(0)["others"], others);
-    // What is left of an earlier plugin of this name does not count.
     let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
                VALUES (?1, 'jira', 0, NULL, 1, 'old')";
     hub.c.db().execute(sql, [&hub.ids[1]]).unwrap();
@@ -1027,7 +961,6 @@ fn the_others_get_it_once_it_is_moved() {
     assert_eq!(hub.has("agy"), ["ours 3.0.0 true"]);
     assert_eq!(hub.count("plugin_pending"), 0);
 
-    // It was in the store before: only what was asked for.
     let hub = Three::new(&[("claude", true)]);
     hub.install();
     assert_eq!(hub.to_move(0)["others"], json!([]));
@@ -1071,7 +1004,6 @@ fn another_one_that_fails_can_be_tried_again() {
 
 #[test]
 fn a_stop_does_not_keep_it_from_the_others() {
-    // Before the first is moved, and before the next one has it.
     for cut in ["claude", "codex"] {
         let mut hub = Three::new(&[("claude", false)]);
         let held = hub.fake.hold(cut, "install_copy");
@@ -1160,11 +1092,8 @@ fn a_move_is_a_job() {
         })]
     );
     assert_eq!(started(&hub.post(&[0])), id);
-    // It is not left undone while the job is about to do it.
     assert_eq!(hub.row()["agents"][0]["pending"], Value::Null);
-    // Agy gets it too.
     assert_eq!(hub.count("plugin_pending"), 2);
-    // Another agent is another job.
     let other = started(&hub.post(&[1]));
     assert_ne!(other, id);
     held.add_permits(9);
@@ -1187,8 +1116,6 @@ fn a_move_is_a_job() {
     assert!(hub.has("claude")[0].starts_with("ours "));
 }
 
-/// [`Three`] with the user's own in `claude`, and `jira` in a repository of its own with these
-/// files too.
 fn far(more: &[(&str, &str)]) -> (Three, Repo, NotedGit) {
     let mut git = None;
     let hub = Three::with(&[("claude", true)], &[], |c| {
@@ -1247,7 +1174,6 @@ fn looks_again_before_moving() {
     assert_eq!(hub.has("codex"), ["ours 3.0.0 true"]);
     assert_eq!(hub.fake.plugins("agy"), [other_hub]);
 
-    // An agent listed though it could not be moved, and one that cannot be read.
     let hub = Three::new(&[("codex", true)]);
     hub.fake
         .put("claude", own("jira", Some("elsewhere"), "1.0.0", true));
@@ -1304,7 +1230,6 @@ fn nothing_moved_leaves_nothing() {
     assert!(!hub.backup().exists());
     hub.assert_untouched();
 
-    // It was installed before.
     hub.install();
     hub.set_in_project();
     failures(hub.move_in(&[1, 2]));
@@ -1313,7 +1238,6 @@ fn nothing_moved_leaves_nothing() {
     assert_eq!(hub.count("project_switches"), 1);
     assert_eq!(hub.has("codex"), ["own 1.0.0 true"]);
 
-    // Something is still to be done: it can only be tried again while it is installed.
     let hub = Three::new(&[("agy", true)]);
     hub.fake.break_own("agy", None);
     hub.fake.fail("agy", "install_copy", "it said no");
@@ -1381,7 +1305,6 @@ fn an_update_left_undone_becomes_a_move() {
     let hub = Three::new(&[("codex", true)]);
     hub.install();
     hub.fake.put("codex", found("jira", true, true));
-    // It was to be off, which the agent does not show yet.
     let sql = "INSERT INTO plugin_pending (agent_id, plugin, is_on, own, had_ours, error)
                VALUES (?1, 'jira', 0, NULL, 1, 'codex said no')";
     hub.c.db().execute(sql, [&hub.ids[1]]).unwrap();
@@ -1400,7 +1323,6 @@ fn an_update_left_undone_becomes_a_move() {
 
 #[test]
 fn an_update_left_undone_without_the_hubs_copy() {
-    // Off says nothing of the user's own: the Hub's was not there, or it went since.
     for had_ours in [false, true] {
         for (kind, at) in [("agy", 2), ("codex", 1)] {
             let hub = Three::new(&[(kind, true)]);
@@ -1471,7 +1393,6 @@ fn removing_gives_the_own_copy_back() {
     assert_eq!(read_files(&hub.backup()), some_files());
     assert_eq!(hub.row()["installed"], true);
 
-    // The agent's folder is gone: there is nowhere to put it.
     let folder = default_dir(&hub.c, "agy");
     fs::remove_dir_all(&folder).unwrap();
     let why = json!([[hub.ids[2], "Your own copy can't be put back."]]);
@@ -1493,7 +1414,6 @@ fn removing_gives_the_own_copy_back() {
     hub.assert_untouched();
 }
 
-/// [`some_files`] of this version, and with this skill.
 fn files_of(version: &str, skill: &str) -> Files {
     let mut files = some_files();
     files.insert("plugin.json".into(), versioned(version));
@@ -1501,8 +1421,6 @@ fn files_of(version: &str, skill: &str) -> Files {
     files
 }
 
-/// Nothing is left to do in agy but what a failed move of `jira` 1.0.0 backed up, and the user
-/// has installed `version` of their own there since, with these files.
 fn installed_since(version: &str, files: &Files) -> Three {
     let hub = Three::new(&[("agy", true)]);
     hub.fake
@@ -1519,7 +1437,6 @@ fn installed_since(version: &str, files: &Files) -> Three {
     hub
 }
 
-/// The calls that changed agy since the first `before`.
 fn of_agy(hub: &Three, before: usize) -> Vec<String> {
     let mut calls = hub.changes().split_off(before);
     calls.retain(|call| call.starts_with("agy ") && !call.contains("convert"));
@@ -1563,7 +1480,6 @@ fn a_newer_own_copy_is_moved_not_put_back() {
         assert!(!hub.backup().exists());
     }
 
-    // The Hub's cannot be installed: what comes back is the newer one.
     let hub = installed_since("5.0.0", &newer);
     hub.fake.fail("agy", "install_copy", "agy said no");
     let r = browser(&hub.c, &hub.cookie, "POST", &settle_path(&hub), Some("{}"));
@@ -1571,11 +1487,9 @@ fn a_newer_own_copy_is_moved_not_put_back() {
     assert_eq!(hub.has("agy"), ["own 5.0.0 true"]);
     assert_eq!(hub.fake.files("agy", "jira"), newer);
 
-    // One of the same version is taken for a broken one.
     let hub = installed_since("1.0.0", &files_of("1.0.0", "broken"));
     let before = hub.changes().len();
     let r = browser(&hub.c, &hub.cookie, "POST", &settle_path(&hub), Some("{}"));
-    // The second try of the job moves it, once it is back.
     assert_eq!(ended(&hub.c, &hub.cookie, &started(&r)), None);
     assert_eq!(
         of_agy(&hub, before)[..2],
@@ -1609,7 +1523,6 @@ fn removing_leaves_a_newer_own_copy() {
         assert_eq!(hub.has("agy"), [format!("own {version} true")]);
         assert_eq!(&hub.fake.files("agy", "jira"), left);
         hub.assert_untouched();
-        // Both versions are the user's to keep, and nothing puts the old one back.
         assert_eq!(hub.backup().exists(), version == "5.0.0");
         hub.c.restart();
         if version == "5.0.0" {
@@ -1621,7 +1534,6 @@ fn removing_leaves_a_newer_own_copy() {
 
 #[test]
 fn a_move_goes_by_what_the_user_has_now() {
-    // Turned on, or replaced by a newer one that is, since the move failed.
     for has_backup in [true, false] {
         let mut hub = Three::new(&[("agy", false)]);
         hub.fake
@@ -1643,18 +1555,15 @@ fn a_move_goes_by_what_the_user_has_now() {
         } else {
             assert_eq!(hub.move_in(&[2]), None);
         }
-        // Without a backup the store had it already.
         let version = if has_backup { "3.0.0" } else { "2.0.0" };
         assert_eq!(hub.has("agy"), [format!("ours {version} true")]);
         assert_eq!(hub.count("plugin_pending"), 0);
     }
 
-    // Turned off since.
     for kind in ["claude", "codex"] {
         let at = KINDS.iter().position(|k| *k == kind).unwrap();
         let hub = Three::new(&[(kind, false)]);
         hub.fake_failed_list(at, true);
-        // Neither the request nor the first try of the job can see that.
         hub.fake.fail_times(kind, "list", "it cannot be read", 2);
         let path = format!("{INSTALLED}/jira/agents/{}/settle", hub.ids[at]);
         let r = browser(&hub.c, &hub.cookie, "POST", &path, Some("{}"));
@@ -1666,7 +1575,6 @@ fn a_move_goes_by_what_the_user_has_now() {
 
 #[test]
 fn a_second_try_goes_by_the_first() {
-    // The user's own was off, and is on once it was put back.
     let hub = Three::new(&[("agy", false)]);
     hub.fake.break_own("agy", None);
     hub.fake.fail_times("agy", "install_copy", "agy said no", 1);
@@ -1685,7 +1593,6 @@ fn a_second_try_goes_by_the_first() {
     );
     assert_eq!(hub.has("agy"), [""; 0]);
 
-    // The first try finds a row that says otherwise.
     let hub = Three::new(&[("agy", false)]);
     hub.install();
     hub.put_row(2, true);
@@ -1699,7 +1606,6 @@ fn a_second_try_goes_by_the_first() {
 #[test]
 fn a_switch_during_a_move_has_the_last_word() {
     for on in [true, false] {
-        // Beside the user's own, and with that only in the backup.
         let hub = Three::new(&[("codex", !on)]);
         hub.install();
         let ours = Found {
@@ -1726,14 +1632,11 @@ fn a_switch_during_a_move_has_the_last_word() {
     }
 }
 
-/// How the backup in agy is next to the user's own there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Backup {
     None,
     Same,
-    /// Of another version.
     Older,
-    /// Of the same version, with other content.
     Whole,
 }
 
@@ -1745,7 +1648,6 @@ enum Action {
     Remove,
 }
 
-/// Where a move that is not finished can be. `own` and `ours` are whether that copy is on.
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     at: usize,
@@ -1799,19 +1701,14 @@ impl Cell {
 
     fn can_be(&self) -> bool {
         let is_by_name = self.is_by_name();
-        // It has one plugin of a name.
         let has_both = is_by_name && self.own.is_some() && self.ours.is_some();
-        // Only such an agent has backups.
         let has_none_to_have = !is_by_name && self.backup != Backup::None;
-        // Without the user's own there is nothing the backup could differ from.
         let differs_from_nothing =
             self.own.is_none() && [Backup::Older, Backup::Whole].contains(&self.backup);
-        // Such a request is refused, as there is nothing to move.
         let is_refused = self.action == Action::MoveAgain && self.own.is_none();
         !(has_both || has_none_to_have || differs_from_nothing || is_refused)
     }
 
-    /// The files of the user's own, wherever they are whole.
     fn own_files(&self) -> Files {
         match self.backup {
             Backup::Older => files_of("5.0.0", "another one, which is newer"),
@@ -1854,7 +1751,6 @@ impl Cell {
                 },
             );
         }
-        // The others lack nothing and have no old copy, or a start would go on to install it there.
         for other in ["claude", "codex"]
             .into_iter()
             .filter(|other| *other != kind)
@@ -1877,7 +1773,6 @@ impl Cell {
         }
     }
 
-    /// Whether it worked.
     fn act(&self, hub: &mut Three) -> bool {
         let id = &hub.ids[self.at];
         let r = match self.action {
@@ -1908,8 +1803,6 @@ impl Cell {
         let is_backed_up = hub.backup().exists();
         let what = format!("{self:?}: worked {worked}, {has:?}, backed up {is_backed_up}");
 
-        // The user's own is the backup when what is in the agent is not whole, and as the row
-        // says then; the Hub's goes by the row too.
         let is_in_agent = self.own.is_some() && self.backup != Backup::Whole;
         let is_to_be_on = match self.own {
             Some(on) if is_in_agent && self.ours.is_none() => on,
@@ -1920,7 +1813,6 @@ impl Cell {
         }
         if !is_to_be_on {
             assert!(ours.is_none_or(|p| !p.enabled), "turned on: {what}");
-            // Put back from the backup, it cannot be turned off again.
             let was_off = is_in_agent && self.own == Some(false);
             assert!(
                 !was_off || own.is_none_or(|p| !p.enabled),
@@ -1931,7 +1823,6 @@ impl Cell {
         if !worked && had_own {
             assert!(own.is_some() || is_backed_up, "lost: {what}");
         }
-        // Whatever is in the agent is whole.
         if own.is_some() && self.is_by_name() {
             assert_eq!(hub.fake.files(kind, "jira"), self.own_files(), "{what}");
         }
@@ -1940,7 +1831,6 @@ impl Cell {
         if self.action == Action::Remove {
             assert!(worked && ours.is_none() && !is_left, "{what}");
             assert_eq!(own.is_some(), had_own, "{what}");
-            // Two versions of the user's own: both are kept.
             assert_eq!(is_backed_up, self.backup == Backup::Older, "{what}");
         } else if worked {
             let is_not_installed = self.is_by_name() && !is_to_be_on;
@@ -1948,14 +1838,12 @@ impl Cell {
             assert_eq!(ours.is_none(), is_not_installed, "{what}");
             assert!(ours.is_none_or(|p| p.enabled == is_to_be_on), "{what}");
         } else {
-            // A start tries once, and puts back what is not whole.
             let puts_back = self.action == Action::Restart && self.is_by_name();
             assert!(!self.installs || puts_back, "{what}");
         }
     }
 }
 
-/// Every place a move that is not finished can be at, and everything that can happen then.
 #[test]
 fn every_way_a_move_goes_on() {
     let cells = Cell::all();
@@ -1996,8 +1884,6 @@ fn removing_leaves_another_hubs_copy() {
 
 #[test]
 fn removing_calls_a_move_off() {
-    // The user's own is still beside the Hub's in one agent, and another one fails to remove it,
-    // or that one does itself.
     for failing in ["claude", "codex"] {
         let mut hub = Three::new(&[("claude", true), ("codex", true)]);
         hub.fake.fail("claude", "remove_own", "it is in use");
@@ -2015,7 +1901,6 @@ fn removing_calls_a_move_off() {
 
         hub.c.restart();
         hub.cookie = sign_in(&hub.c);
-        // It goes on removing, which fails again.
         wait_until("the start to go on", || {
             let jobs = jobs(&hub.c, &hub.cookie);
             jobs.iter().all(|job| job["state"] == "failed")

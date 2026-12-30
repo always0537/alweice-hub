@@ -1,20 +1,14 @@
-//! A core with the agents part only, served in-process on a free port, and the helpers of
-//! `hub_base::testing`. Every kind of agent is there; the other parts are not, so adding an agent
-//! fills in no plugin and removing one leaves it in the list.
-
 pub use hub_base::testing::*;
 
 use hub_agents::{AgentsState, Deps, Hooks};
 use hub_base::paths::PathRules;
 
-/// Named as in `tests/common` of hub-core, so a test moved from there keeps its `use` lines.
 pub mod quota {
     use std::fs;
     use std::path::Path;
 
     use serde_json::json;
 
-    /// Writes a Claude Code state file (`.claude.json`) signed in as `email`.
     pub fn write_email(file: &Path, email: &str) {
         fs::write(
             file,
@@ -26,7 +20,6 @@ pub mod quota {
 
 pub type TestCore = PartCore<AgentsState, Hooks>;
 
-/// No password is set.
 pub fn start() -> TestCore {
     PartCore::start(
         PathRules::new(hub_agents::rules()),

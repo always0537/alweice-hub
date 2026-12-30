@@ -11,11 +11,8 @@ use crate::SshError;
 #[cfg(test)]
 mod tests;
 
-/// How much of each output stream is kept: the last 64 KB (the end of a long output is where an
-/// error is).
 pub(crate) const OUTPUT_LIMIT: usize = 64 * 1024;
 
-/// A finished run: the exit code (`None` when ended by a signal) and the kept output.
 #[derive(Debug)]
 pub(crate) struct Finished {
     pub code: Option<i32>,
@@ -23,7 +20,6 @@ pub(crate) struct Finished {
     pub stderr: String,
 }
 
-/// The error for a program that could not be started.
 pub(crate) fn spawn_error(e: io::Error) -> SshError {
     if e.kind() == io::ErrorKind::NotFound {
         SshError::SshMissing
@@ -32,7 +28,6 @@ pub(crate) fn spawn_error(e: io::Error) -> SshError {
     }
 }
 
-/// Reads `reader` to its end, keeping the last `limit` bytes.
 pub(crate) async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
     let mut kept: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 8192];
@@ -53,7 +48,6 @@ pub(crate) async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, limit: usize)
     kept
 }
 
-/// Bytes as text; a cut at the front of a UTF-8 character is dropped.
 pub(crate) fn text(mut bytes: &[u8]) -> String {
     while let Some((&first, rest)) = bytes.split_first() {
         if first & 0b1100_0000 != 0b1000_0000 {
@@ -64,8 +58,6 @@ pub(crate) fn text(mut bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Runs `program args` with stdin on the null device, in a process group tied to this process,
-/// and waits at most `timeout`; then the whole group is killed and the result is `Timeout`.
 pub(crate) async fn run(
     program: &Path,
     args: Vec<OsString>,

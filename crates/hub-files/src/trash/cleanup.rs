@@ -1,6 +1,3 @@
-//! Emptying the trash of what is 30 days old, and of orphans (I11): when the core starts and
-//! every 6 hours. While the core is not running nothing is cleared; the next start catches up.
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,23 +7,16 @@ use std::time::Duration;
 use super::{FILES_DIR, Trash, oldest_kept, remove_item};
 use crate::manage::protect::trash_roots;
 
-/// How often the cleanup runs after the first time.
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// How old an item in a trash folder must be, by its id, before it counts as an orphan: younger
-/// ones may be on their way in, their row written but not yet seen.
 const ORPHAN_AFTER_SECS: i64 = 3600;
 
-/// One cleanup at the trash's clock: the rows over 30 days old go with their items, then each
-/// of this Hub's trash folders loses the items with no row whose id is over an hour old.
-/// Names that are not ids are never touched, and neither is a file's modified time looked at:
-/// moving an item into the trash keeps its old one.
+/// A file's modified time says nothing here: moving an item into the trash keeps its old one.
 pub(crate) async fn cleanup_once(trash: &Trash) -> Result<(), String> {
     let sweep = expire(trash).await?;
     sweep.run(trash).await
 }
 
-/// What is left of a cleanup once the rows are gone: deleting the items, which may take long.
 pub(crate) struct Sweep {
     expired: Vec<PathBuf>,
     roots: Vec<PathBuf>,
@@ -34,7 +24,6 @@ pub(crate) struct Sweep {
     orphan_before: i64,
 }
 
-/// The first part of a cleanup: the rows over 30 days old go, and the list no longer has them.
 pub(crate) async fn expire(trash: &Trash) -> Result<Sweep, String> {
     let now = trash.clock.now();
     let oldest = oldest_kept(now);
@@ -83,8 +72,6 @@ pub(crate) async fn expire(trash: &Trash) -> Result<Sweep, String> {
 }
 
 impl Sweep {
-    /// Deletes the expired items, then the orphans. The ids known were read with the rows, so an
-    /// item put in since is young and left alone.
     pub(crate) async fn run(self, trash: &Trash) -> Result<(), String> {
         let Sweep {
             expired,
@@ -113,9 +100,6 @@ impl Sweep {
     }
 }
 
-/// The cleanup when the core starts: the rows go before it serves, so the first list is right;
-/// the items are deleted in the background, as a big folder or a trash folder on a slow drive
-/// must not hold up the start.
 pub(crate) async fn at_start(trash: &Arc<Trash>) {
     match expire(trash).await {
         Ok(sweep) => {
@@ -141,8 +125,6 @@ fn remove_noting(path: &Path, failed: &mut Vec<String>) {
     }
 }
 
-/// The items in `<root>/files` named by an id that is not in `known` and is older than
-/// `before` (unix milliseconds). A trash folder that is not there (a drive taken out) has none.
 fn orphans(root: &Path, known: &HashSet<String>, before: i64) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(root.join(FILES_DIR)) else {
         return Vec::new();
@@ -163,10 +145,7 @@ fn orphans(root: &Path, known: &HashSet<String>, before: i64) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Runs [`cleanup_once`] every 6 hours, the first time 6 hours from now, until the trash is
-/// gone.
 pub(crate) fn start_cleanup(trash: Weak<Trash>) {
-    // Timed from the call, not from when the task first runs.
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + EVERY, EVERY);
     tokio::spawn(async move {
         loop {

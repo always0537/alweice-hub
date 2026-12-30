@@ -1,8 +1,3 @@
-//! A fake pair of machines for the transfers' tests: X ("local") holds files in memory, Y ("m1")
-//! keeps parts and placed files the way the target does. Every call is noted in order, and a
-//! test's hook can answer any of them instead. Any machine id gets the same fake; a hook on
-//! `side <id>` makes one unusable. A plan (I1) and a check (I4) answer what the test scripted.
-
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,32 +21,19 @@ use crate::wait::Cancelled;
 pub(crate) const X: &str = "local";
 pub(crate) const Y: &str = "m1";
 
-/// The bytes and times a file is to have, one after the other.
 pub(crate) type Changes = Arc<Mutex<VecDeque<(Vec<u8>, i64)>>>;
 
-/// What a hook answers a call with instead.
 #[derive(Clone)]
 pub(crate) enum Act {
     Fail(SideError),
-    /// A read whose body stops with an error after this many bytes.
     Short(u64),
-    /// A read whose body waits this long before each MiB.
     Slow(Duration),
-    /// A read that says this size and time.
     Headers(u64, i64),
-    /// The call waits for a permit of this first.
     Hold(Arc<Semaphore>),
-    /// A read of the real file at `path` as the source reads it. Once the first
-    /// piece of it was read, the file is written over with the next of `changes`, if one is left.
-    Real {
-        path: PathBuf,
-        changes: Changes,
-    },
-    /// A finish that answers this path.
+    Real { path: PathBuf, changes: Changes },
     Placed(String),
 }
 
-/// Writes `data` over the file at `path`, last modified at `mtime` (milliseconds).
 pub(crate) fn write_real(path: &Path, data: &[u8], mtime: i64) {
     std::fs::write(path, data).unwrap();
     let at = std::time::UNIX_EPOCH + Duration::from_millis(mtime as u64);
@@ -65,11 +47,9 @@ pub(crate) fn write_real(path: &Path, data: &[u8], mtime: i64) {
 
 type Hook = Box<dyn FnMut(&str) -> Option<Act> + Send>;
 
-/// The lines a plan answers for the paths asked, or its error.
 pub(crate) type PlanFn =
     Box<dyn FnMut(&[PathBuf]) -> Result<Vec<Result<PlanLine, SideError>>, SideError> + Send>;
 
-/// What a check answers for the folder and items asked.
 pub(crate) type CheckFn = Box<dyn FnMut(&Path, &[Incoming]) -> Result<Checked, SideError> + Send>;
 
 pub(crate) fn key(p: &Path) -> String {
@@ -93,34 +73,24 @@ pub(crate) fn sha_hex(data: &[u8]) -> String {
 
 pub(crate) struct Fake {
     log: Mutex<Vec<String>>,
-    /// X's files: path → (bytes, mtime).
     pub x: Mutex<HashMap<String, (Vec<u8>, i64)>>,
-    /// Y's parts by file seq.
     pub parts: Mutex<HashMap<String, Vec<u8>>>,
-    /// Where each file seq was put at Y.
     placed: Mutex<HashMap<String, String>>,
-    /// Y's files: path → bytes.
     pub y: Mutex<HashMap<String, Vec<u8>>>,
     hook: Mutex<Hook>,
     busy: Mutex<HashMap<String, u32>>,
     overlap: AtomicBool,
     small_now: AtomicUsize,
     pub small_max: AtomicUsize,
-    /// What `wait` waits for before it answers; `None`: it answers at once.
     pub wait_gate: Mutex<Option<Arc<Notify>>>,
-    /// The machines being connected as the core starts, each fired once that is over.
     pub first_tries: Mutex<HashMap<String, CancellationToken>>,
-    /// The `broke` of each wait, in order.
     pub waits: Mutex<Vec<(String, Option<BrokeOff>)>>,
     plan_with: Mutex<Option<PlanFn>>,
     check_with: Mutex<Option<CheckFn>>,
-    /// The paths of each plan asked for, in order.
     pub plans: Mutex<Vec<Vec<PathBuf>>>,
-    /// The folder and items of each check asked for, in order.
     pub checks: Mutex<Vec<(PathBuf, Vec<Incoming>)>>,
 }
 
-/// One request about a file id under way.
 struct Busy<'a> {
     fake: &'a Fake,
     id: String,
@@ -166,7 +136,6 @@ impl Fake {
         })
     }
 
-    /// Plans answer with `f` from now on; without it they fail.
     pub(crate) fn on_plan(
         &self,
         f: impl FnMut(&[PathBuf]) -> Result<Vec<Result<PlanLine, SideError>>, SideError>
@@ -176,7 +145,6 @@ impl Fake {
         *self.plan_with.lock().unwrap() = Some(Box::new(f));
     }
 
-    /// Checks answer with `f` from now on; without it they fail.
     pub(crate) fn on_check(
         &self,
         f: impl FnMut(&Path, &[Incoming]) -> Result<Checked, SideError> + Send + 'static,
@@ -195,7 +163,6 @@ impl Fake {
             .insert(path.to_string(), (data, mtime));
     }
 
-    /// Every call but `side`, in order.
     pub(crate) fn calls(&self) -> Vec<String> {
         self.log
             .lock()
@@ -206,12 +173,10 @@ impl Fake {
             .collect()
     }
 
-    /// Every call, `side` too.
     pub(crate) fn all_calls(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
 
-    /// No two requests about one file id were under way at once.
     pub(crate) fn assert_no_overlap(&self) {
         assert!(!self.overlap.load(Ordering::SeqCst), "two requests at once");
     }
@@ -232,7 +197,6 @@ impl Fake {
         Busy { fake: self, id }
     }
 
-    /// Fails or holds the call as `act` says.
     async fn obey(act: &Option<Act>) -> Result<(), SideError> {
         match act {
             Some(Act::Fail(e)) => Err(e.clone()),
@@ -396,7 +360,6 @@ impl Side for Fake {
                 length: Some(have),
             });
         }
-        // Opened as the target opens it, so an empty write leaves an empty part.
         self.parts.lock().unwrap().entry(seq.clone()).or_default();
         let mut got = 0u64;
         // As over HTTP, nothing is asked of the body once `len` bytes came.
@@ -485,7 +448,6 @@ impl Side for Fake {
     }
 }
 
-/// Both machines are the one fake.
 pub(crate) struct FakeSides(pub Arc<Fake>);
 
 #[async_trait]
@@ -512,7 +474,6 @@ impl Sides for FakeSides {
     ) -> Result<Arc<dyn Side>, Cancelled> {
         self.0.note(&format!("wait {m} broke={}", broke.is_some()));
         self.0.waits.lock().unwrap().push((m.clone(), broke));
-        // Time goes on while it waits, so a later wait starts at another moment.
         tokio::time::sleep(Duration::from_secs(1)).await;
         let gate = self.0.wait_gate.lock().unwrap().clone();
         if let Some(gate) = gate {

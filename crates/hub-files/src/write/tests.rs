@@ -18,7 +18,6 @@ async fn a_file_has_one_turn_at_a_time_and_is_forgotten_after() {
         let turns = turns.clone();
         async move { turns.turn("a".to_string()).await }
     });
-    // The paused clock moves on only when nothing is left to run.
     let early = tokio::time::timeout(Duration::from_secs(1), &mut waiting).await;
     assert!(early.is_err());
     drop(first);
@@ -28,7 +27,6 @@ async fn a_file_has_one_turn_at_a_time_and_is_forgotten_after() {
     assert_eq!(turns.kept(), 0);
 }
 
-/// The permission bits of the file at `path` on Linux; 0 on Windows.
 fn mode(path: &Path) -> u32 {
     hub_platform::unix_mode(&fs::metadata(path).unwrap()).unwrap_or(0)
 }

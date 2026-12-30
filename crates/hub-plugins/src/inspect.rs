@@ -1,5 +1,4 @@
-//! What a plugin holds, and whether the Hub can install it: only skills and MCP servers work in
-//! every agent, so a plugin with anything else is shown but not installed.
+//! Only skills and MCP servers work in every agent.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -15,7 +14,6 @@ pub(super) const MANIFEST: &str = ".claude-plugin/plugin.json";
 pub(super) const MCP_FILE: &str = ".mcp.json";
 pub(super) const SKILL_FILE: &str = "SKILL.md";
 
-/// Something the Hub cannot install in every agent, by the name it is shown with.
 pub type Extra = &'static str;
 
 const HOOKS: Extra = "hooks";
@@ -25,8 +23,6 @@ const SHARED: Extra = "shared files";
 pub(super) const SETTINGS: Extra = "settings";
 pub(super) const DEPENDENCIES: Extra = "dependencies";
 
-/// Every extra in the order they are shown, with the folder and the field that mean it. The ones
-/// with neither, and what else means the others, are in [`inspect`].
 const EXTRAS: [(Extra, Option<&str>, Option<&str>); 14] = [
     ("agents", Some("agents"), Some("agents")),
     (HOOKS, Some("hooks"), Some("hooks")),
@@ -49,11 +45,8 @@ pub struct Found {
     pub version: Option<String>,
     pub description: Option<String>,
     pub skills: Vec<SkillDir>,
-    /// Each MCP server's settings by its name.
     pub mcp: BTreeMap<String, Value>,
-    /// What stops the plugin from being installed.
     pub extras: Vec<Extra>,
-    /// Whether a skill has text only Claude Code understands. It can be installed all the same.
     pub claude_only_text: bool,
 }
 
@@ -63,24 +56,18 @@ impl Found {
     }
 }
 
-/// A folder with a `SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillDir {
-    /// The folder's name; the plugin's name when it is the plugin's own folder.
     pub name: String,
-    /// The folder under the plugin's, `/` between parts; empty for the plugin's own.
     pub path: String,
 }
 
 impl SkillDir {
-    /// Whether it is where every agent looks for skills.
     pub(super) fn in_place(&self) -> bool {
         self.path == format!("skills/{}", self.name)
     }
 }
 
-/// Looks at the plugin `entry` in `dir`: the folder its source names, in the repository it is
-/// in. An error says which file cannot be read.
 pub fn inspect(dir: &Path, entry: &Entry) -> Result<Found, String> {
     let folder = open(dir, entry)?;
     let manifest = match folder.text(MANIFEST)? {
@@ -129,9 +116,6 @@ pub fn inspect(dir: &Path, entry: &Entry) -> Result<Found, String> {
     })
 }
 
-/// Whether packing could move files away from where a skill or an MCP server looks for them. A
-/// simple rule on purpose: it also refuses some plugins that would work, reads no paths and
-/// looks at no other files, so that few plugins are installed and then broken.
 fn may_break_when_moved(
     skills: &[SkillDir],
     texts: &[String],
@@ -143,8 +127,6 @@ fn may_break_when_moved(
             || mcp.values().any(|server| looks_up(&server.to_string())))
 }
 
-/// The plugin's folder, once it is sure that no link on the way to it leads out of its
-/// repository.
 pub(super) fn open(dir: &Path, entry: &Entry) -> Result<Folder, String> {
     let failed = |e: std::io::Error| match e.kind() {
         ErrorKind::NotFound | ErrorKind::NotADirectory => {
@@ -171,12 +153,9 @@ pub(super) fn open(dir: &Path, entry: &Entry) -> Result<Folder, String> {
     Ok(folder)
 }
 
-/// The fields of the plugin's own manifest, then those of its marketplace entry, each with the
-/// file it is in.
 struct Fields<'a>([(&'static str, &'a Map<String, Value>); 2]);
 
 impl<'a> Fields<'a> {
-    /// Every value of `key` that is not empty.
     fn get(&self, key: &str) -> impl Iterator<Item = (&'static str, &'a Value)> {
         self.0
             .iter()
@@ -184,7 +163,6 @@ impl<'a> Fields<'a> {
             .filter(|(_, value)| is_set(value))
     }
 
-    /// Whether `key` is there and not empty; themes and monitors can be in `experimental` too.
     fn has(&self, key: &str) -> bool {
         self.get(key).next().is_some()
             || (matches!(key, "themes" | "monitors")
@@ -212,7 +190,6 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-/// Whether `rel` is a folder with a file somewhere in it.
 fn has_file(folder: &Folder, rel: &str) -> Result<bool, String> {
     let Some(real) = folder.find(rel)?.filter(|real| real.is_dir()) else {
         return Ok(false);
@@ -284,8 +261,6 @@ fn path_list(value: &Value) -> Option<Vec<&str>> {
     }
 }
 
-/// The MCP servers, and whether some are given in a way that cannot be packed (a bundle to
-/// download, for one).
 fn find_servers(
     folder: &Folder,
     fields: &Fields,
@@ -316,7 +291,6 @@ fn is_json_path(raw: &str) -> bool {
     raw.to_ascii_lowercase().ends_with(".json") && !raw.contains("://")
 }
 
-/// The servers a file lists, in `mcpServers` or without it.
 fn servers_in(file: &str, text: &str) -> Result<Map<String, Value>, String> {
     let mut json = object(file, text)?;
     match json.remove("mcpServers") {
@@ -348,7 +322,6 @@ fn object(file: &str, text: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// Whether a `SKILL.md` has something only Claude Code fills in or runs.
 pub(super) fn is_claude_only(text: &str) -> bool {
     ["$ARGUMENTS", "${CLAUDE_", "!`"]
         .iter()
@@ -356,8 +329,6 @@ pub(super) fn is_claude_only(text: &str) -> bool {
         || front_matter(text, "context") == Some("fork")
 }
 
-/// The value of the outermost `key` in the YAML at the start of a `SKILL.md`, on the key's own
-/// line; empty when it goes on below.
 fn front_matter<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     if lines.next()?.trim_end() != "---" {

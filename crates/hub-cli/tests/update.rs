@@ -1,21 +1,3 @@
-//! `alweice-hub update` end to end, as processes, in the environment of `tests/install.rs`
-//! (`common::install_env`): this test build with two sets of sidecar files plays the old
-//! version `0.0.1` and the new version `0.0.2`. `install` puts 0.0.1 in place, pointed at a fake
-//! Release server and a test key made when the test runs (`hub_client::testing::signer`); the
-//! server publishes 0.0.2, signed (`common::update_env`); the installed executable runs `update`.
-//! Four cases: success without a running core, success with a running core and the web app, a new
-//! version that upgrades the database and then does not start (rolled back), and a release
-//! signed with another key (refused). With `--result-file`: what a new version that does not
-//! start leaves there, rolled back or not. With `--background`: the update outlives the core it
-//! replaces (on Linux the core runs in its user service) and the new core says how it ended.
-//!
-//! Every test here installs, so registers login start and changes PATH (Windows registry, Linux
-//! systemd) under test names: they are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
-//!
-//! ```text
-//! HUB_TEST_REAL_OS=1 cargo nextest run -p hub-cli --features test-hooks --test update --run-ignored only
-//! ```
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -32,7 +14,6 @@ use common::{free_port, sidecar, text, try_http};
 use hub_client::testing::signer::TestSigner;
 use serde_json::Value;
 
-/// An install environment and the key the installed versions trust.
 struct Release {
     env: Env,
     key: TestSigner,
@@ -46,10 +27,6 @@ impl Release {
         }
     }
 
-    /// Publishes `version` signed by `signer`, with the sidecars a new version carries: the
-    /// fake server's `latest.json`, the trusted key (whichever key signs this time), and an
-    /// empty file for each ending in `extra_sidecars`. All of them are in the signed
-    /// `SHA256SUMS`.
     fn publish_new(&self, version: &str, signer: &TestSigner, extra_sidecars: &[&str]) {
         let latest_url = self.env.server.latest_url();
         let key = self.key.public_key_hex();
@@ -73,8 +50,6 @@ impl Release {
         update_env::publish(&self.env.server, signer, version, true, &extra);
     }
 
-    /// Installs 0.0.1 on a free port, pointed at the fake server and the trusted key; the core
-    /// runs.
     fn install_old(&self, with_web: bool) {
         let e = &self.env;
         e.publish_web("0.0.1");
@@ -91,13 +66,10 @@ impl Release {
         assert!(sidecar(&e.exe(), "test-update-key").is_file());
     }
 
-    /// `update` run as the installed executable. Its temp folder is inside the test folder, so
-    /// the copy Windows' `cleanup --wait` runs from stays there.
     fn update(&self) -> Output {
         self.update_with(&["update"])
     }
 
-    /// `update <args>`, as `update` runs it.
     fn update_with(&self, args: &[&str]) -> Output {
         let temp = self.env.tmp.join("temp");
         fs::create_dir_all(&temp).unwrap();
@@ -108,14 +80,12 @@ impl Release {
         run_timed(cmd)
     }
 
-    /// A command of the installed executable, expected to succeed.
     fn run_ok(&self, args: &[&str]) -> Output {
         let out = self.env.run(&self.env.exe(), args);
         check_ok(&out);
         out
     }
 
-    /// Every file under `bin/`: relative path → bytes.
     fn bin_snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let bin = self.env.bin();
         common::files_under(&bin)
@@ -139,7 +109,6 @@ impl Release {
         self.env.data().join("update-result.json")
     }
 
-    /// `update --result-file <data folder>/update-result.json`, and what it left there.
     fn update_recorded(&self) -> (Output, Value) {
         let file = self.result_file();
         let out = self.update_with(&["update", "--result-file", file.to_str().unwrap()]);
@@ -148,19 +117,15 @@ impl Release {
         (out, found)
     }
 
-    /// `bin/alweice-hub(.exe).old`: on Windows, the `update` that just ran, removed by its
-    /// cleanup process after it ended.
     fn old_exe(&self) -> PathBuf {
         sidecar(&self.env.exe(), "old")
     }
 }
 
-/// stdout and stderr together.
 fn all_output(out: &Output) -> String {
     format!("{}{}", text(&out.stdout), text(&out.stderr))
 }
 
-/// `update`'s output, for the assertion messages.
 fn shown(out: &Output) -> String {
     format!(
         "stdout: {}\nstderr: {}",
@@ -173,8 +138,6 @@ fn check_ok(out: &Output) {
     assert!(out.status.success(), "{}", shown(out));
 }
 
-/// Success while the core is not running: the new version answers `--version` and is not
-/// started; the database and the settings stay as they were.
 #[test]
 #[ignore]
 fn update_without_a_running_core() {
@@ -221,8 +184,6 @@ fn update_without_a_running_core() {
     assert_eq!(e.olds(), Vec::<String>::new(), "{why}");
 }
 
-/// Success while the core runs with the web app: the new version runs in its place, the web app
-/// is the new one, and only one core is left.
 #[test]
 #[ignore]
 fn update_replaces_a_running_core_and_the_web_app() {
@@ -272,8 +233,6 @@ fn update_replaces_a_running_core_and_the_web_app() {
     assert!(e.wait_gone(&r.old_exe()), "{why}");
     assert_eq!(e.olds(), Vec::<String>::new(), "{why}");
 
-    // One core: core.json names a new process, and the old one is gone (a reused pid has
-    // another creation time).
     let new_core = common::read_core_json(&e.data()).expect("core.json");
     assert_ne!(new_core["pid"].as_u64(), Some(old_pid as u64), "{why}");
     let old_alive = hub_platform::native()
@@ -282,8 +241,6 @@ fn update_replaces_a_running_core_and_the_web_app() {
     assert!(!old_alive, "the old core still runs\n{why}");
 }
 
-/// A new version that upgrades the database and then does not start: the old version and its
-/// database are put back, and the old core runs again.
 #[test]
 #[ignore]
 fn a_new_version_that_bumps_the_database_is_rolled_back() {
@@ -295,13 +252,10 @@ fn a_new_version_that_bumps_the_database_is_rolled_back() {
     r.install_old(false);
     r.run_ok(&["stop"]);
     let before = r.db_bytes();
-    // The byte comparison holds only if starting and stopping the same version leaves hub.db
-    // as it was.
     r.run_ok(&["start"]);
     assert_eq!(e.status()["running"], true);
     r.run_ok(&["stop"]);
     assert!(r.db_bytes() == before, "a start and stop changed hub.db");
-    // `.test-bump-db` acts only in a new core that starts, so the old one must run.
     r.run_ok(&["start"]);
     assert_eq!(e.status()["runningVersion"], "0.0.1");
     r.publish_new("0.0.2", &r.key, &["test-bump-db"]);
@@ -313,7 +267,6 @@ fn a_new_version_that_bumps_the_database_is_rolled_back() {
     assert!(all.contains("Update failed at start: "), "{why}");
     assert!(all.contains("Kept 0.0.1."), "{why}");
     assert!(!all.contains("Could not go back"), "{why}");
-    // The old core starts only after hub.db was put back.
     let status = e.status();
     assert_eq!(status["running"], true, "{status}\n{why}");
     assert_eq!(status["runningVersion"], "0.0.1", "{status}\n{why}");
@@ -333,8 +286,6 @@ fn a_new_version_that_bumps_the_database_is_rolled_back() {
     );
 }
 
-/// A release signed with a key the installed version does not trust: refused before anything
-/// changes.
 #[test]
 #[ignore]
 fn a_release_signed_with_another_key_is_refused() {
@@ -347,7 +298,6 @@ fn a_release_signed_with_another_key_is_refused() {
     r.run_ok(&["stop"]);
     let bin = r.bin_snapshot();
     let db = r.db_bytes();
-    // Signed with another key; the new version's `.test-update-key` is still the trusted one.
     let other = TestSigner::from_seed([2; 32]);
     r.publish_new("0.0.2", &other, &[]);
 
@@ -372,8 +322,6 @@ fn a_release_signed_with_another_key_is_refused() {
     assert_eq!(e.installed_version(), "0.0.1", "{why}");
 }
 
-/// A new version that does not start, with `--result-file`: `install --update` records the step,
-/// what it printed with `Kept 0.0.1.`, and the version kept; the old core runs again.
 #[test]
 #[ignore]
 fn a_rolled_back_update_is_recorded() {
@@ -406,8 +354,6 @@ fn a_rolled_back_update_is_recorded() {
     assert_eq!(e.status()["runningVersion"], "0.0.1", "{why}");
 }
 
-/// The same, when the old core cannot start again either: the rollback failed, nothing is
-/// kept, and the message ends with the repair line.
 #[test]
 #[ignore]
 fn a_rollback_that_failed_is_recorded() {
@@ -435,8 +381,6 @@ fn a_rollback_that_failed_is_recorded() {
     assert!(!message.contains("Kept"), "{why}");
 }
 
-/// `update --background` while the core runs: the update it starts stops that core and outlives
-/// it, the new version runs, and the core reports the result as `done`.
 #[test]
 #[ignore]
 fn an_update_in_the_background_replaces_the_running_core() {
@@ -460,12 +404,6 @@ fn an_update_in_the_background_replaces_the_running_core() {
         "{first}\n{why}"
     );
 
-    // Asked of the core, not read from the result file: the new core deletes the file as soon as
-    // it has read the result, which can be before this test looks again. The core keeps the
-    // result. Until then there is the old core (`null`: it did not start this update), no core,
-    // and the new one following the update (`running`).
-    //
-    // Every core makes its own token, and writes it before it listens: read for each request.
     let token = || fs::read_to_string(e.data().join("token")).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(120);
     let found = loop {
@@ -478,14 +416,12 @@ fn an_update_in_the_background_replaces_the_running_core() {
             None,
         );
         let seen = match answer {
-            // The new core started between reading the token and asking.
             Ok(a) if a.status != 200 && token() != used => a.body,
             Ok(a) => {
                 assert_eq!(a.status, 200, "{}\n{why}", a.body);
                 match serde_json::from_str::<Value>(&a.body) {
                     Ok(found) if !found.is_null() && found["status"] != "running" => break found,
                     Ok(found) => found.to_string(),
-                    // A core that stopped while it answered.
                     Err(e) => format!("{e}: {:?}", a.body),
                 }
             }

@@ -1,7 +1,3 @@
-//! `/api/plugins/installed*` (PRD-53): installing, switching and removing plugins. Marketplaces
-//! are Git repositories on this machine and the agents' plugins are in memory
-//! (`common::plugins`); no real CLI and no real account is ever touched.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -24,14 +20,12 @@ use serde_json::{Value, json};
 const JIRA: (&str, &str) = ("jira/skills/a/SKILL.md", SKILL);
 const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
-/// A marketplace called `name` offering each of `plugins` from the folder of its name.
 fn offering(name: &str, plugins: &[&str]) -> Value {
     let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "name": name, "plugins": plugins })
 }
 
-/// Adds a marketplace called `name` that offers `jira`; its id.
 fn add_jira(c: &TestCore, cookie: &str, name: &str) -> String {
     let repo = Repo::market(c, name, &offering(name, &["jira"]), &[JIRA]);
     add(c, cookie, &repo.url())
@@ -57,13 +51,11 @@ fn uninstall(c: &TestCore, cookie: &str, plugin: &str) -> Resp {
     browser(c, cookie, "DELETE", &format!("{INSTALLED}/{plugin}"), None)
 }
 
-/// Installs `jira` of the marketplace, which works.
 fn install_jira(c: &TestCore, cookie: &str, marketplace: &str) {
     let id = started(&install(c, cookie, marketplace, "jira"));
     assert_eq!(ended(c, cookie, &id), None);
 }
 
-/// Every call so far that changes an agent.
 fn changes(fake: &FakePlugins) -> Vec<String> {
     let mut calls = fake.calls();
     calls.retain(|call| !call.ends_with(" list"));
@@ -83,7 +75,6 @@ fn installs_in_every_agent() {
     let market = add_jira(&c, &cookie, "qa");
     let held = fake.hold("codex", "turn_on");
 
-    // The name in another case is the same plugin.
     let id = started(&install(&c, &cookie, &market, "JIRA"));
     wait_until("codex to be asked", || {
         fake.calls()
@@ -101,7 +92,6 @@ fn installs_in_every_agent() {
     held.add_permits(1);
     assert_eq!(ended(&c, &cookie, &id), None);
 
-    // One after another, by name: `A`, `B`, `C`.
     assert_eq!(
         changes(&fake),
         [
@@ -176,7 +166,6 @@ fn installs_that_are_refused() {
         (&id, "empty", 409, "CANT_INSTALL"),
         (&id, "npm", 409, "CANT_INSTALL"),
         (&id, "broken", 409, "CANT_INSTALL"),
-        // Someone else's is there; its server does not load.
         (&id, "good", 409, "NO_AGENTS"),
         (&id, "server", 409, "NO_AGENTS"),
     ] {
@@ -303,7 +292,6 @@ fn the_same_install_twice() {
     let market = add_jira(&c, &cookie, "qa");
     let held = fake.hold("claude", "turn_on");
     let id = started(&install(&c, &cookie, &market, "jira"));
-    // Also once it is in the store.
     wait_until("claude to be asked", || !changes(&fake).is_empty());
     assert_eq!(started(&install(&c, &cookie, &market, "jira")), id);
     assert_eq!(jobs(&c, &cookie).len(), 1);
@@ -321,7 +309,6 @@ fn the_same_name_twice() {
     let repo = Repo::market(&c, "one", &offering("one", &["jira", "other"]), &files);
     let one = add(&c, &cookie, &repo.url());
     let two = add_jira(&c, &cookie, "two");
-    // Keeps the two below waiting.
     let held = fake.hold("claude", "turn_on");
     started(&install(&c, &cookie, &one, "other"));
     let first = started(&install(&c, &cookie, &one, "jira"));
@@ -372,14 +359,12 @@ fn an_install_that_takes_too_long() {
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
 }
 
-/// A marketplace `qa` that offers each of these plugins from the repository its source names.
 fn far(plugins: &[(&str, Value)]) -> Value {
     let plugin = |(name, source): &(&str, Value)| json!({ "name": name, "source": source, "description": "Far" });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
     json!({ "name": "qa", "plugins": plugins })
 }
 
-/// The commit in the marker file of the installed plugin `name`.
 fn commit_of(c: &TestCore, name: &str) -> String {
     let marker = store(c)
         .join("plugins")
@@ -462,8 +447,6 @@ fn installs_from_another_repo() {
     assert!(names_in(&plugins_dir(&c, "work")).is_empty());
 }
 
-/// A core with one agent and the marketplace `qa` with `far`, whose files are `files` in a
-/// repository of its own; the marketplace's id and both repositories.
 fn core_with_far(files: &[(&str, &str)]) -> (TestCore, String, FakePlugins, String, [Repo; 2]) {
     let (c, cookie, fake, _) = core_with_agents(&["claude"]);
     let repo = Repo::new(&c, "far", files);
@@ -496,7 +479,6 @@ fn what_was_found_is_kept() {
     assert_eq!(now["description"], "Far");
     assert_eq!(now["installed"], false);
 
-    // Known now: nothing is downloaded again.
     fs::rename(&repo.dir, repo.dir.with_extension("away")).unwrap();
     assert_error(&install(&c, &cookie, &market, "far"), 409, "CANT_INSTALL");
     assert_eq!(jobs(&c, &cookie), [failed]);
@@ -592,13 +574,11 @@ fn a_refresh_forgets_what_was_found() {
     };
     assert_eq!(install_far().unwrap()["error"]["code"], "CANT_INSTALL");
     assert_eq!(state(), "extras");
-    // A new commit of the marketplace.
     repo.commit(&[("README.md", "x")]);
     assert_eq!(refresh(), None);
     assert_eq!(state(), "unchecked");
     assert_eq!(install_far().unwrap()["error"]["code"], "CANT_INSTALL");
 
-    // The plugin is put right where it is kept; the marketplace has nothing new.
     fs::remove_dir_all(far.dir.join("agents")).unwrap();
     far.commit(&[]);
     let away = repo.dir.with_extension("away");
@@ -617,7 +597,6 @@ fn a_refresh_forgets_what_was_found() {
     assert_eq!(installed["installed"], true);
     assert_eq!(installed["install"], "yes");
 
-    // What is installed stays as it is, and is looked into again.
     assert_eq!(refresh(), None);
     let mut listed = Value::Null;
     eventually(Duration::from_secs(20), "the check to end", || {
@@ -652,7 +631,6 @@ fn no_agent_after_the_download() {
     assert_eq!(row(&listed, "far")["install"], "yes");
     assert_eq!(row(&listed, "far")["mcpServers"], 1);
     assert_eq!(states(&listed, "far"), ["cant_use"]);
-    // Now it is known before.
     assert_error(&install(&c, &cookie, &market, "far"), 409, "NO_AGENTS");
 }
 
@@ -666,7 +644,6 @@ fn a_restart_during_an_install() {
     c.restart();
     let cookie = sign_in(&c);
     held.add_permits(9);
-    // The start may give the others what they lack, which leaves it off.
     wait_until("no job", || jobs(&c, &cookie).is_empty());
     let listed = list(&c, &cookie);
     assert_eq!(row(&listed, "jira")["installed"], true);
@@ -687,7 +664,6 @@ fn switches_one_agent() {
     let repo = Repo::market(&c, "qa", &offering("qa", &["jira"]), &files);
     let market = add(&c, &cookie, &repo.url());
     install_jira(&c, &cookie, &market);
-    // A newer one in the marketplace is not what is turned on.
     repo.commit(&[("jira/.claude-plugin/plugin.json", &manifest("2.0.0"))]);
     let id = started(&refresh(&c, &cookie, &market));
     assert_eq!(ended(&c, &cookie, &id), None);
@@ -710,7 +686,6 @@ fn switches_one_agent() {
     assert_eq!(ended(&c, &cookie, &id), None);
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "off"]);
 
-    // Gone from the agent altogether, and an index that a stopped Hub left behind.
     let id = started(&switch(&c, &cookie, "jira", &ids[1], false));
     held.add_permits(1);
     assert_eq!(ended(&c, &cookie, &id), None);
@@ -764,7 +739,6 @@ fn switches_that_are_refused() {
     }
     assert!(jobs(&c, &cookie).is_empty());
 
-    // The rest is for the job to say.
     let theirs = fake.plugins("codex");
     let cant_use = json!("This agent can't use this plugin's MCP server.");
     let outside = json!("This plugin was installed outside the Hub.");
@@ -787,7 +761,6 @@ fn switches_that_are_refused() {
         ["codex turn_on jira", "codex turn_off jira"]
     );
 
-    // Off is fine where on is not, and so is its own next to someone else's.
     for (plugin, agent) in [("jira", &ids[0]), ("both", &ids[1])] {
         let id = started(&switch(&c, &cookie, plugin, agent, false));
         assert_eq!(ended(&c, &cookie, &id), None);
@@ -796,7 +769,6 @@ fn switches_that_are_refused() {
         changes(&fake)[2..],
         ["claude turn_off jira", "codex turn_off both"]
     );
-    // One that cannot be read is tried.
     fake.fail("agy", "list", "cannot read it");
     let id = started(&switch(&c, &cookie, "jira", &ids[2], true));
     assert_eq!(ended(&c, &cookie, &id), None);
@@ -821,7 +793,6 @@ fn a_switch_that_fails() {
     );
     assert_eq!(failed["agent"], ids[1].as_str());
     assert_eq!(states(&list(&c, &cookie), "jira"), ["on", "on"]);
-    // A switch in another agent leaves it, one in the same agent makes it old.
     let other = started(&switch(&c, &cookie, "jira", &ids[0], false));
     assert_eq!(ended(&c, &cookie, &other), None);
     assert_eq!(jobs(&c, &cookie), [failed]);
@@ -892,14 +863,12 @@ fn the_last_press_wins() {
 fn a_press_asks_no_agent() {
     let (c, cookie, fake, ids) = core_with_agents(&["claude"]);
     put_in_store(&c, "01GONE", "jira", &[("skills/a/SKILL.md", SKILL)]);
-    // A press would hang on the first, and the job hangs on the second.
     fake.hold("claude", "list");
     let held = fake.hold("claude", "turn_on");
     started(&switch(&c, &cookie, "jira", &ids[0], true));
     let last = started(&switch(&c, &cookie, "jira", &ids[0], false));
     held.add_permits(1);
     assert_eq!(ended(&c, &cookie, &last), None);
-    // Nor does the job, when it works.
     assert_eq!(
         fake.calls(),
         ["claude turn_on jira", "claude turn_off jira"]
@@ -928,7 +897,6 @@ fn removes_from_every_agent() {
     let (c, cookie, fake, ids) = core_with_agents(&["claude", "codex", "agy"]);
     let market = add_jira(&c, &cookie, "qa");
     install_jira(&c, &cookie, &market);
-    // Off counts too; one that has none is left alone.
     let id = started(&switch(&c, &cookie, "jira", &ids[1], false));
     assert_eq!(ended(&c, &cookie, &id), None);
     fake.take("agy", "jira");
@@ -949,7 +917,6 @@ fn removes_from_every_agent() {
             "error": null, "failures": [],
         })]
     );
-    // The store is last.
     assert_eq!(in_store(&c), ["jira"]);
     held.add_permits(1);
     assert_eq!(ended(&c, &cookie, &id), None);
@@ -1017,11 +984,9 @@ fn removes_only_what_the_hub_installed() {
     fs::create_dir(&away).unwrap();
     agent(&c, "claude", "D", Some(&away));
     fs::remove_dir(&away).unwrap();
-    // Next to its own; without one of its own; and `D` is of the same kind as `A`.
     fake.put("claude", found("jira", false, true));
     fake.put("claude", found("jira", true, true));
     fake.put("codex", found("jira", false, true));
-    // None of them needs a CLI to say what it has.
     fs::remove_dir_all(c.bin()).unwrap();
     fake.fail("agy", "list", "agy is not there");
 
@@ -1045,7 +1010,6 @@ fn removes_only_what_the_hub_installed() {
     }
 }
 
-/// A newer Hub may have put it there, and this one cannot tell.
 #[test]
 fn a_kind_this_version_does_not_have_stops_a_remove() {
     let (c, cookie, _, _) = core_with_agents(&["claude"]);
@@ -1076,7 +1040,6 @@ fn what_waited_for_a_remove() {
         assert_error(&r, 409, "PLUGIN_REMOVING");
     }
     let again = started(&uninstall(&c, &cookie, "jira"));
-    // The first is still the last remove.
     assert_eq!(jobs(&c, &cookie)[0]["id"], again.as_str());
     held.add_permits(9);
     assert_eq!(ended(&c, &cookie, &again), None);
@@ -1127,7 +1090,6 @@ fn a_marketplace_with_work_stays() {
         held.add_permits(9);
         assert_eq!(ended(&c, &cookie, &id), None, "{method}");
     }
-    // Another marketplace's work does not matter.
     let held = fake.hold("claude", "turn_on");
     let id = started(&install(&c, &cookie, &other, "jira"));
     assert_eq!(remove_market().status, 204);
@@ -1150,7 +1112,6 @@ fn a_failure_outlives_what_waited_for_another_agent() {
     assert_eq!(ended(&c, &cookie, &other), None);
     assert_eq!(jobs(&c, &cookie), [failed]);
 
-    // One that waited for the same agent does make it old.
     press(0, true);
     let off = press(0, false);
     held.add_permits(1);
@@ -1174,8 +1135,6 @@ fn an_agent_whose_default_folder_is_gone_does_not_stop_a_remove() {
     assert!(in_store(&c).is_empty());
 }
 
-/// Installs `jira`, and once the job has looked into it and asks the agent, puts another commit
-/// of the marketplace in place: `files` with this `marketplace.json`. How the job failed.
 fn install_while_replaced(
     c: &TestCore,
     cookie: &str,
@@ -1187,7 +1146,6 @@ fn install_while_replaced(
     let asked = || fake.calls().iter().filter(|c| *c == "claude list").count();
     let before = asked();
     let held = fake.hold("claude", "list");
-    // The request asks too, before there is a job.
     held.add_permits(1);
     let id = started(&install(c, cookie, market, "jira"));
     wait_until("the job to ask the agent", || asked() == before + 2);

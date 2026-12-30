@@ -1,8 +1,3 @@
-//! The source side of a transfer (PRD-39 C1a), on the machine the files leave: the plan of
-//! what to send (I1), a file read from an offset (I2), its hash (I3), and the originals of a
-//! move into the trash once they arrived (I3b). The routes and the transfer engine on this
-//! machine use the same functions.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
@@ -32,15 +27,12 @@ use crate::manage::place::{EntryKind, walk_no_follow, walk_no_follow_with_paths}
 use crate::manage::protect::protected;
 use crate::trash::{Reason, Trash, remove_item};
 
-/// How many plan lines wait for the reader before the walk pauses.
 const PLAN_QUEUE: usize = 256;
-/// The most one read of a file takes at a time.
 const CHUNK: usize = 64 * 1024;
 
 const SIZE_HEADER: HeaderName = HeaderName::from_static("x-alweice-size");
 const MTIME_HEADER: HeaderName = HeaderName::from_static("x-alweice-mtime");
 
-/// One line of I1, as it is sent: `{"top": [...]}`, an item, or `{"end": true, ...}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanLine {
     Tops(Vec<Top>),
@@ -68,8 +60,6 @@ impl Serialize for PlanLine {
     }
 }
 
-/// A path the plan was asked for: what it is and whether its drive has a trash, or why it
-/// cannot be sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Top {
     pub path: String,
@@ -82,7 +72,6 @@ pub struct Top {
     pub error: Option<ItemError>,
 }
 
-/// One item under a top (the top itself at `rel` ""), or why it cannot be sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanItem {
     pub top: usize,
@@ -93,8 +82,7 @@ pub struct PlanItem {
     pub size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mtime: Option<i64>,
-    /// Left out for a link and an error; `Some(None)` (sent as `null`) where the OS has no
-    /// permission bits.
+    /// `Some(None)` where the OS has no permission bits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Option<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,8 +120,6 @@ fn item_error<S: Serializer>(e: &Option<ItemError>, s: S) -> Result<S::Ok, S::Er
     }
 }
 
-/// Every line of I1 for `paths` (already normalized), sent as the walk goes. The walk stops
-/// when the receiver is dropped.
 pub fn plan(state: &FilesState, paths: Vec<PathBuf>) -> mpsc::Receiver<PlanLine> {
     let (tx, rx) = mpsc::channel(PLAN_QUEUE);
     let trash = state.files.trash.clone();
@@ -147,10 +133,8 @@ pub fn plan(state: &FilesState, paths: Vec<PathBuf>) -> mpsc::Receiver<PlanLine>
     rx
 }
 
-/// The reader went away.
 struct Gone;
 
-/// Sends each line of the plan of `paths` to `send`, which says whether to go on.
 fn walk_plan(
     paths: &[PathBuf],
     can_hold: impl Fn(&Path) -> bool,
@@ -246,7 +230,6 @@ fn item_of(top: usize, path: &Path, rel: String, kind: EntryKind, len: u64) -> P
     item
 }
 
-/// `at` under `top`, `/` between its parts; "" for `top` itself.
 fn rel_of(top: &Path, at: &Path) -> String {
     at.strip_prefix(top)
         .map(|rest| {
@@ -258,7 +241,6 @@ fn rel_of(top: &Path, at: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// `POST /api/files/transfer/plan {"paths": [...]}`: the plan as NDJSON, one line each.
 pub(crate) async fn post_plan(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -292,7 +274,6 @@ fn home<'a>(state: &'a FilesState, context: &str) -> Result<&'a Path, ApiError> 
         .ok_or_else(|| state.internal(context, hub_platform::NO_HOME_MESSAGE))
 }
 
-/// `raw` normalized; anything but an absolute path is `400 BAD_REQUEST`.
 fn absolute(raw: &str, home: &Path) -> Result<PathBuf, ApiError> {
     crate::normalize_path(raw, home)
         .map_err(|_| ApiError::bad_request(format!("Not an absolute path: {raw}")))
@@ -315,16 +296,12 @@ fn ndjson(lines: mpsc::Receiver<PlanLine>) -> Response {
     resp
 }
 
-/// A file opened for I2: its size and modification time when it was opened, and its bytes from
-/// the offset on. When the file was not the same at the end, the body ends in an error in place
-/// of its last piece.
 pub struct Reading {
     pub size: u64,
     pub mtime: i64,
     pub body: Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>,
 }
 
-/// The regular file at `path` (never through a link), opened, with its metadata then.
 fn open_file(path: &Path) -> Result<(fs::File, fs::Metadata), ApiError> {
     let meta = fs::symlink_metadata(path).map_err(|e| ItemError::from_io(&e).into_api())?;
     if !meta.file_type().is_file() {
@@ -345,7 +322,6 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()).into_api())?
 }
 
-/// Whether the item at `path` is no longer the file of `size` and `mtime`.
 async fn differs(path: &Path, size: u64, mtime: i64) -> bool {
     match tokio::fs::symlink_metadata(path).await {
         Ok(now) => now.len() != size || crate::millis(now.modified()) != mtime,
@@ -353,7 +329,6 @@ async fn differs(path: &Path, size: u64, mtime: i64) -> bool {
     }
 }
 
-/// The file at `path` from `offset` to its end as it was opened.
 pub async fn open_read(path: &Path, offset: u64) -> Result<Reading, ApiError> {
     let at = path.to_path_buf();
     let (file, meta) = blocking(move || open_file(&at)).await?;
@@ -387,9 +362,8 @@ pub async fn open_read(path: &Path, offset: u64) -> Result<Reading, ApiError> {
             Ok(n) => {
                 buf.truncate(n);
                 st.left -= n as u64;
-                // Before the last piece is given, not after it: hyper, at either end, asks a
-                // body for nothing more once its Content-Length has gone, so an error after
-                // that is never seen.
+                // Before the last piece is given: hyper, at either end, asks a body for nothing
+                // more once its Content-Length has gone, so an error after that is never seen.
                 if st.left == 0 && differs(&st.path, st.size, st.mtime).await {
                     Err(changed_error())
                 } else {
@@ -422,7 +396,6 @@ fn changed_error() -> io::Error {
     io::Error::other(ItemError::changed().message)
 }
 
-/// The SHA-256 of a file, with its size and modification time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hashed {
     pub sha256: String,
@@ -430,13 +403,10 @@ pub struct Hashed {
     pub mtime: i64,
 }
 
-/// The SHA-256 of the file at `path`; `409 CHANGED` when it was not the same at the end.
 pub async fn hash(path: &Path) -> Result<Hashed, ApiError> {
     hash_with(path, || {}).await
 }
 
-/// [`hash`], calling `after_first_chunk` once the first piece was read, so a test can change the
-/// file then.
 async fn hash_with(
     path: &Path,
     after_first_chunk: impl FnOnce() + Send + 'static,
@@ -477,7 +447,6 @@ async fn hash_with(
     })
 }
 
-/// `GET /api/files/transfer/read?path=<abs>&offset=<n>`: the file from `offset` on.
 pub(crate) async fn get_read(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -518,7 +487,6 @@ pub(crate) async fn get_read(
     resp
 }
 
-/// `POST /api/files/transfer/hash {"path"}`: `{"sha256", "size", "mtime"}`.
 pub(crate) async fn post_hash(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -538,9 +506,6 @@ pub(crate) async fn post_hash(
     }
 }
 
-/// I3b: moves the item at `rel` under `top` into the trash item `entry` (a new one without it,
-/// or when it is gone), or with `forever` deletes it. `rel` "" is `top` itself, once only
-/// folders are left in it. The trash item it went into; `None` with `forever`.
 pub async fn trash(
     state: &FilesState,
     top: &Path,
@@ -591,11 +556,8 @@ pub async fn trash(
     close_top(bin, top, entry).await.map(Some)
 }
 
-/// I3b's `rel` "" into the trash: `top` whole as a new item, or, when its files are in the
-/// item `entry` already, the folders left in it.
 async fn close_top(bin: &Trash, top: &Path, entry: Option<&str>) -> Result<String, ApiError> {
     let at = top.to_path_buf();
-    // `None`: `top` is a file or a link, which goes in whole as an item of its own.
     let dirs = blocking(move || {
         if !only_folders(&at) {
             return Err(not_empty());
@@ -625,15 +587,12 @@ async fn close_top(bin: &Trash, top: &Path, entry: Option<&str>) -> Result<Strin
         }
         Err(e) => Err(e),
     };
-    // Counted again whatever happened: the files moved in so far are in it.
     bin.count_size(id, folder);
     done?;
     bin.changed();
     Ok(id.to_string())
 }
 
-/// `rel` as I3b takes it: parts between `/`, none empty, `.` or `..`, and each one plain name
-/// on this OS (no other separator or a drive in it).
 fn rel_ok(rel: &str) -> bool {
     crate::upload::rel_ok(rel)
         && rel.split('/').all(|part| {
@@ -653,8 +612,6 @@ fn not_empty() -> ApiError {
     )
 }
 
-/// Whether nothing but folders is under `top`; a file or link at `top` itself counts as
-/// nothing under it. A part that cannot be read may hold anything, so it does not count.
 fn only_folders(top: &Path) -> bool {
     let mut walk = walk_no_follow(top);
     match walk.next() {
@@ -665,7 +622,6 @@ fn only_folders(top: &Path) -> bool {
     walk.all(|e| e.is_ok_and(|e| e.kind == EntryKind::Dir))
 }
 
-/// The folders under `top` (`top` itself first, as ""), each before what is in it.
 fn folders_under(top: &Path) -> Vec<String> {
     walk_no_follow(top)
         .filter_map(Result::ok)
@@ -674,9 +630,6 @@ fn folders_under(top: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The end of a move into the trash item at `made`: the folders left under `top` (`dirs`, from
-/// [`folders_under`]) are made in it where they are not yet, then taken out of `top`, the
-/// deepest first. Their times in the trash are now's, not the old ones.
 fn close_out(top: &Path, made: &Path, dirs: &[String]) -> Result<(), ApiError> {
     let under = |base: &Path, rel: &str| {
         rel.split('/')
@@ -695,7 +648,6 @@ fn close_out(top: &Path, made: &Path, dirs: &[String]) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `POST /api/files/transfer/trash {"top", "rel", "entry", "forever"}`: `{"entry"}`.
 pub(crate) async fn post_trash(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,

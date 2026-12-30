@@ -1,15 +1,3 @@
-//! Tests that change real OS settings: the Run value and Task Manager's StartupApproved value
-//! (Windows), the systemd user service and linger (Linux), and a core started the way Explorer
-//! starts one (Windows). `#[ignore]`, and they do nothing unless `HUB_TEST_REAL_OS=1`:
-//!
-//! ```text
-//! HUB_TEST_REAL_OS=1 cargo xtask real-os
-//! ```
-//!
-//! They need the `test-hooks` build, whose login start items are called `AlweiceHubTest...` and
-//! `alweice-hub-test...`; every test picks a random name of that kind and removes what it made,
-//! also when it fails. The product's names are never touched.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -24,8 +12,7 @@ fn real_os() -> bool {
     std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
 }
 
-/// Unique per test: tests in one process start within the same clock tick (100 ns on Windows),
-/// so a counter tells them apart.
+/// The clock ticks every 100 ns on Windows: two tests can read the same time.
 fn suffix() -> String {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
@@ -36,7 +23,6 @@ fn suffix() -> String {
     format!("{}-{nanos}-{n}", std::process::id())
 }
 
-/// Puts this build's executable where an install would: `<data>/bin/alweice-hub(.exe)`.
 fn install(data: &Path) -> PathBuf {
     let exe = data
         .join("bin")
@@ -46,7 +32,6 @@ fn install(data: &Path) -> PathBuf {
     exe
 }
 
-/// `alweice-hub <args>` on `d` with a login start item name of this test's own.
 fn run_named(d: &DataDir, names: &(String, String), args: &[&str]) -> Output {
     common::hub(&d.path(), args)
         .env("HUB_TEST_RUN_VALUE", &names.0)
@@ -68,7 +53,6 @@ mod windows {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// Removes the test's Run value and StartupApproved value, whatever happens.
     struct Cleanup(String);
 
     impl Drop for Cleanup {
@@ -112,7 +96,6 @@ mod windows {
         let out = run_named(&d, &names, &["status"]);
         assert_eq!(login_line(&out), "Starts at login: on");
 
-        // Disabled in Task Manager: off, and the setting says otherwise.
         hub_platform::testing::set_startup_approved(&names.0, true).unwrap();
         let out = run_named(&d, &names, &["status"]);
         assert_eq!(
@@ -136,12 +119,10 @@ mod windows {
             login_line(&run_named(&d, &names, &["status"])),
             "Starts at login: off"
         );
-        // Off again, with nothing registered: still fine.
         let out = run_named(&d, &names, &["config", "set", "autostart", "off"]);
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
 
-    /// Whether Task Manager's StartupApproved value for `name` exists.
     fn startup_approved_exists(name: &str) -> bool {
         Command::new("reg")
             .args([
@@ -156,7 +137,6 @@ mod windows {
             .success()
     }
 
-    /// Disabled in Task Manager, then `config set autostart on` as `status` says: on again.
     #[test]
     #[ignore]
     fn autostart_on_undoes_disabled_in_task_manager() {
@@ -191,9 +171,6 @@ mod windows {
         );
     }
 
-    /// Started through ShellExecute (`Start-Process`), as Explorer and the Run value start it,
-    /// the core gets no console window; run from cmd, the same executable writes to the
-    /// terminal as usual.
     #[test]
     #[ignore]
     fn a_core_started_like_explorer_has_no_console_window() {
@@ -224,7 +201,6 @@ mod windows {
             std::thread::sleep(Duration::from_millis(100));
         }
         let reported = std::fs::read_to_string(&report).unwrap();
-        // DataDir's drop stops the core.
         assert_eq!(reported, "console=false");
 
         let out = Command::new("cmd")
@@ -271,7 +247,6 @@ mod linux {
         .to_string()
     }
 
-    /// Disables and deletes the test's unit, whatever happens.
     struct Cleanup(String);
 
     impl Drop for Cleanup {
@@ -283,7 +258,6 @@ mod linux {
         }
     }
 
-    /// The runner's user already has linger; it is left on.
     #[test]
     #[ignore]
     fn autostart_and_start_through_the_user_service() {
@@ -312,7 +286,6 @@ mod linux {
         );
         assert!(!text(&out.stdout).contains("Linger is off"));
 
-        // With the unit there, start goes through systemd.
         let out = run_named(&d, &names, &["start"]);
         assert!(out.status.success(), "{}", text(&out.stderr));
         assert_eq!(

@@ -1,19 +1,12 @@
-//! What a name may be (I4): `check` for names a user types, `sanitize` for names an upload
-//! brings, and `keep_both` for the name an item gets next to one it must not replace.
-
 use axum::http::StatusCode;
 use hub_base::error::ApiError;
 
 use super::Os;
 
-/// Why a name cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameError {
     Empty,
-    /// The characters the name may not hold, in the order they first appear; empty for `.`
-    /// and `..`.
     Invalid(Vec<char>),
-    /// A device name Windows keeps (`CON`, `LPT1`…), with or without an extension.
     Reserved,
     /// A dot or a space at the end, which Windows drops.
     Trailing,
@@ -52,7 +45,6 @@ impl NameError {
     }
 }
 
-/// `409 NAME_TAKEN`: something named `name` is already in the folder.
 pub(crate) fn name_taken(name: &str) -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
@@ -61,7 +53,6 @@ pub(crate) fn name_taken(name: &str) -> ApiError {
     )
 }
 
-/// A control character cannot be shown as itself, so it is written as its code point.
 fn shown_char(c: char) -> String {
     if c.is_control() {
         format!("U+{:04X}", u32::from(c))
@@ -94,7 +85,6 @@ fn ends_badly(os: Os, name: &str) -> bool {
     os == Os::Windows && (name.ends_with('.') || name.ends_with(' '))
 }
 
-/// Whether `name` can be one item's name on `os`.
 pub fn check(os: Os, name: &str) -> Result<(), NameError> {
     if name.is_empty() {
         return Err(NameError::Empty);
@@ -120,9 +110,6 @@ pub fn check(os: Os, name: &str) -> Result<(), NameError> {
     Ok(())
 }
 
-/// `name`, one segment of an uploaded path, made usable on `os`: each character it may not
-/// hold and each dot or space at its end becomes `_`, and a reserved name gets `_` after its
-/// first part (`CON.txt` → `CON_.txt`).
 pub(crate) fn sanitize(os: Os, name: &str) -> String {
     let mut out: Vec<char> = name
         .chars()
@@ -144,10 +131,6 @@ pub(crate) fn sanitize(os: Os, name: &str) -> String {
     out
 }
 
-/// The first of `name (1)`, `name (2)`… that `taken` says is free. The number goes before the
-/// last dot of a file's name (`report (1).md`); a folder, a name without a dot and a name whose
-/// only dot leads it (`.env`) get it at the end. `taken` must ignore case where the file system
-/// does.
 pub(crate) fn keep_both(name: &str, is_dir: bool, taken: &dyn Fn(&str) -> bool) -> String {
     let (stem, ext) = match name.rfind('.') {
         Some(at) if !is_dir && at > 0 => name.split_at(at),

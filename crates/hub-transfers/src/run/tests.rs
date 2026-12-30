@@ -23,7 +23,6 @@ fn file_id() -> FileId {
     FileId::parse(FILE).unwrap()
 }
 
-/// How the remote side reads `e` once a route answered it.
 async fn as_remote(e: &ApiError) -> SideError {
     let resp = e.clone().into_response();
     let status = resp.status().as_u16();
@@ -36,8 +35,6 @@ async fn as_remote(e: &ApiError) -> SideError {
 fn item(code: &str, message: &str) -> SideError {
     SideError::item(code, message)
 }
-
-// ---- V2: the same error from either side ----
 
 #[tokio::test]
 async fn both_sides_read_an_item_error_the_same() {
@@ -82,7 +79,6 @@ async fn an_offset_mismatch_carries_the_part_length() {
             length: Some(5),
         }
     );
-    // Beside any other error a length means nothing.
     let other = serde_json::json!({"error": {"code": "FAILED", "message": "x"}, "length": 5});
     assert_eq!(
         answer_error(500, other.to_string().as_bytes()),
@@ -171,8 +167,6 @@ fn a_write_counts_only_once_the_part_is_as_long_as_sent() {
         Err(SideError::Interrupted(_))
     ));
 }
-
-// ---- I1 and I7 as the remote side sends and reads them ----
 
 #[test]
 fn a_plan_line_reads_back_as_it_was_sent() {
@@ -274,10 +268,6 @@ fn a_discard_goes_in_batches_the_target_takes() {
     assert!(batches.iter().all(|b| b.to_string().len() <= 48 * 1024));
 }
 
-// ---- V21: the remote side's write ----
-
-/// A route for `PUT /api/files/transfer/part` that reads the whole body and answers `answer`
-/// with the bytes it got; the base URL it listens on.
 async fn part_route(
     answer: impl Fn(u64) -> axum::response::Response + Clone + Send + Sync + 'static,
 ) -> String {
@@ -350,7 +340,6 @@ async fn a_remote_write_of_a_file_that_changes_meanwhile_is_interrupted() {
 
 #[tokio::test]
 async fn a_remote_write_that_ends_short_is_interrupted() {
-    // The target answers the length it got, less than was to come.
     let base = part_route(|got| length(got / 2)).await;
     let side = RemoteSide::new(TransferClient::for_test(&base));
     let body = body_of(vec![Ok(Bytes::from(vec![1u8; 1000]))]);
@@ -394,8 +383,6 @@ async fn a_remote_offset_mismatch_answers_the_length() {
     );
 }
 
-// ---- the engine, with a fake pair of machines ----
-
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -413,7 +400,6 @@ const MIB: u64 = 1024 * 1024;
 const MTIME: i64 = 1000;
 const NOW: i64 = 1_800_000_000;
 
-/// One item of a test plan under the top `/x/src`, which goes to `/y/in/src`.
 #[derive(Clone)]
 struct Spec {
     rel: String,
@@ -565,7 +551,6 @@ fn start(s: &Setup) -> RunHandle {
     runner(s).start(T.to_string(), CancellationToken::new())
 }
 
-/// The events until `Ended`, resuming at once after each `Resumed`.
 async fn to_end(mut h: RunHandle) -> (EndState, Vec<RunEvent>) {
     let mut seen = Vec::new();
     while let Some(e) = h.events.recv().await {
@@ -616,7 +601,6 @@ async fn transfer(db: &Db) -> Row {
     .unwrap()
 }
 
-/// Each item's state, and its error's code when it has one.
 async fn items(db: &Db) -> Vec<(String, Option<String>)> {
     db.call(|c| {
         let mut stmt = c.prepare("SELECT state, error FROM transfer_items ORDER BY seq")?;
@@ -651,8 +635,6 @@ fn hold(n: usize, hook_line: &'static str) -> impl FnMut(&str) -> Option<Act> + 
 fn fail_with(code: &'static str) -> Act {
     Act::Fail(SideError::item(code, code.to_lowercase()))
 }
-
-// ---- V3 ----
 
 #[tokio::test(start_paused = true)]
 async fn a_folder_is_copied_file_by_file() {
@@ -709,8 +691,6 @@ async fn a_transfer_of_empty_folders_is_done() {
     );
 }
 
-// ---- V4 ----
-
 #[tokio::test(start_paused = true)]
 async fn small_files_go_four_at_a_time_and_are_written_in_order() {
     let mut plan = vec![dir("")];
@@ -725,7 +705,6 @@ async fn small_files_go_four_at_a_time_and_are_written_in_order() {
         Some(Act::Hold(held[seq].clone()))
     });
     let h = start(&s);
-    // The first four wait; a later one is let go first.
     while s.fake.small_max.load(std::sync::atomic::Ordering::SeqCst) < 4 {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -773,8 +752,6 @@ async fn a_large_file_waits_for_the_small_ones_around_it() {
         );
     }
 }
-
-// ---- V5 ----
 
 #[tokio::test(start_paused = true)]
 async fn a_large_file_whose_hash_is_wrong_is_sent_again_once() {
@@ -843,12 +820,9 @@ async fn a_small_file_whose_hash_is_wrong_is_sent_again_once() {
     assert_eq!(transfer(&s.db).await.failed, 1);
 }
 
-// ---- V6 ----
-
 #[tokio::test(start_paused = true)]
 async fn a_large_file_that_changed_is_sent_again_with_its_new_plan() {
     let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
-    // X's file is newer than the plan.
     s.fake.add_x("/x/src/big", content(1, 9 * MIB), MTIME + 5);
     assert_eq!(run(&s).await, EndState::Done);
     assert_eq!(
@@ -913,8 +887,6 @@ async fn a_file_that_changes_twice_fails_as_changed() {
     assert_eq!(rows[2].0, "done");
 }
 
-/// `rel` is a real file at X, written over while it is read, `changes` times over the reads.
-/// Each change makes it the next version (`content` of the next seq), a millisecond later.
 fn changes_while_read(s: &Setup, seq: usize, rel: &str, size: u64, changes: usize) {
     let path = s._dir.path().join(rel);
     write_real(&path, &content(seq, size), MTIME);
@@ -1027,8 +999,6 @@ async fn a_small_file_that_changed_is_read_again_once() {
     );
 }
 
-// ---- V21: a read past the end means the original got shorter ----
-
 #[tokio::test(start_paused = true)]
 async fn a_read_past_the_end_starts_the_file_over_once() {
     let s = setup(
@@ -1082,8 +1052,6 @@ async fn a_read_past_the_end_starts_the_file_over_once() {
     );
 }
 
-// ---- V7: going on from where Y's part ends ----
-
 #[tokio::test(start_paused = true)]
 async fn a_large_file_that_broke_off_goes_on_from_the_part_length() {
     let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
@@ -1119,7 +1087,6 @@ async fn an_offset_mismatch_goes_on_from_the_length_answered() {
         vec![dir(""), file("big", 9 * MIB).state("started")],
     )
     .await;
-    // The part grew after its length was asked for.
     let data = content(1, 9 * MIB);
     let parts = Arc::new(Mutex::new(Some(data[..2 * MIB as usize].to_vec())));
     let fake = s.fake.clone();
@@ -1151,8 +1118,6 @@ async fn an_offset_mismatch_goes_on_from_the_length_answered() {
     );
     assert_eq!(s.fake.y.lock().unwrap()["/y/in/src/big"], data);
 }
-
-// ---- V8 ----
 
 #[tokio::test(start_paused = true)]
 async fn some_files_failing_is_partial() {
@@ -1219,8 +1184,6 @@ async fn every_item_failing_is_failed() {
     assert_eq!((row.state.as_str(), row.failed), ("failed", 3));
 }
 
-// ---- V13 ----
-
 #[tokio::test(start_paused = true)]
 async fn the_speed_is_the_last_10_seconds() {
     let mut speed = Speed::default();
@@ -1263,7 +1226,6 @@ async fn bytes_that_arrive_are_told_within_2_seconds() {
     const SIZE: u64 = 12 * MIB;
     const LIMIT: Duration = Duration::from_secs(2);
     let s = setup("copy", None, vec![dir(""), file("big", SIZE)]).await;
-    // Held once all bytes are sent, so the last of them must be told before the end tells them.
     let gate = Arc::new(Semaphore::new(0));
     let held = gate.clone();
     s.fake.hook(move |call| match call {
@@ -1273,7 +1235,6 @@ async fn bytes_that_arrive_are_told_within_2_seconds() {
     });
     let mut h = start(&s);
     let mut arrived: Vec<(tokio::time::Instant, u64)> = Vec::new();
-    // What a reader of the transfer sees at each `Progress`.
     let mut told: Vec<(tokio::time::Instant, u64)> = Vec::new();
     loop {
         tokio::select! {
@@ -1313,8 +1274,6 @@ async fn bytes_that_arrive_are_told_within_2_seconds() {
     }
 }
 
-// ---- V7: a file that keeps breaking off waits for its machine ----
-
 fn interrupted() -> Act {
     Act::Fail(SideError::Interrupted("cut".into()))
 }
@@ -1322,7 +1281,6 @@ fn interrupted() -> Act {
 #[tokio::test(start_paused = true)]
 async fn a_file_that_keeps_breaking_off_waits_with_the_same_since() {
     let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
-    // Eight writes break off before writing anything, then they go through.
     let mut left = 8;
     s.fake.hook(move |call| {
         (call == "write 1@0" && left > 0).then(|| {
@@ -1357,9 +1315,7 @@ async fn a_part_that_grows_starts_the_count_and_since_over() {
         }
         writes += 1;
         match writes {
-            // Four breaks with nothing written: a wait.
             1..=4 => Some(interrupted()),
-            // Then a MiB arrives before it breaks again.
             5 => {
                 fake.parts
                     .lock()
@@ -1367,7 +1323,6 @@ async fn a_part_that_grows_starts_the_count_and_since_over() {
                     .insert("1".into(), data[..MIB as usize].to_vec());
                 Some(interrupted())
             }
-            // Three more with nothing written: another wait, from a new moment.
             6..=9 => Some(interrupted()),
             _ => None,
         }
@@ -1381,8 +1336,6 @@ async fn a_part_that_grows_starts_the_count_and_since_over() {
         content(1, 9 * MIB)
     );
 }
-
-// ---- V9: a move ----
 
 fn three_files() -> Vec<Spec> {
     vec![dir(""), file("a", 10), file("b", 10), file("c", 10)]
@@ -1440,7 +1393,6 @@ async fn an_original_in_use_stays_and_its_file_failed() {
         ]
     );
     assert_eq!(transfer(&s.db).await.failed, 1);
-    // Y has every file.
     assert_eq!(s.fake.y.lock().unwrap().len(), 3);
 }
 
@@ -1449,7 +1401,6 @@ async fn an_original_whose_copy_failed_stays() {
     let s = setup("move", None, three_files()).await;
     s.fake.hook(|call| match call {
         "put_small 2" => Some(fail_with("DISK_FULL")),
-        // What X answers while `b` is still in the top.
         c if c.starts_with("trash \"\"") => Some(fail_with("NOT_EMPTY")),
         _ => None,
     });
@@ -1521,8 +1472,6 @@ async fn a_moved_file_at_the_top_goes_whole() {
         ]
     );
 }
-
-// ---- V10: cancelling ----
 
 #[tokio::test(start_paused = true)]
 async fn cancelling_drops_the_large_part_and_keeps_what_is_done() {
@@ -1617,9 +1566,6 @@ async fn cancelling_a_small_file_drops_nothing() {
     assert!(discards(&s.db).await.is_empty());
 }
 
-// ---- V11: a machine that cannot be used ----
-
-/// Machines that are offline until `up` is set.
 struct Links {
     up: std::sync::atomic::AtomicBool,
     asked: Mutex<Vec<tokio::time::Instant>>,
@@ -1665,7 +1611,6 @@ impl crate::wait::Links for Links {
     }
 }
 
-/// The fake machines, with the waits of the default waiter.
 struct WaiterSides {
     fake: Arc<Fake>,
     waiter: crate::wait::Waiter,
@@ -1768,7 +1713,6 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
         links.asked.lock().unwrap().is_empty(),
         "no link while offline"
     );
-    // The reason was written already.
     assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 0);
     links.up.store(true, std::sync::atomic::Ordering::SeqCst);
     loop {
@@ -1820,8 +1764,6 @@ async fn cancelling_while_waiting_ends_cancelled() {
     assert_eq!(transfer(&s.db).await.state, "cancelled");
 }
 
-// ---- V12: going on from the states written ----
-
 #[tokio::test(start_paused = true)]
 async fn a_transfer_goes_on_from_its_item_states() {
     let s = setup(
@@ -1858,7 +1800,6 @@ async fn a_transfer_goes_on_from_its_item_states() {
             format!("write 5@{}", 2 * MIB),
             "hash /x/src/big1".to_string(),
             "finish 5 file".to_string(),
-            // Its hash is not kept: X's is asked for, then it is put in place.
             "hash /x/src/big2".to_string(),
             "finish 6 file".to_string(),
             "finish 0 dir".to_string(),
@@ -1882,8 +1823,6 @@ async fn a_placed_original_of_a_move_goes_to_the_trash() {
     assert_eq!(calls[0], "trash \"a\" entry=None forever=false");
     assert!(!calls.contains(&"read /x/src/a@0".to_string()));
 }
-
-// ---- V22: the rules of the requests ----
 
 #[tokio::test(start_paused = true)]
 async fn every_request_after_an_error_takes_the_side_again() {
@@ -1981,7 +1920,6 @@ async fn what_is_in_a_kept_folder_goes_under_its_new_name() {
             (None, "src/d (2)/big".to_string()),
         ]
     );
-    // The folder was made first, then its time set once what is in it was done.
     let calls = s.fake.calls();
     assert_eq!(calls.iter().filter(|c| *c == "finish 1 dir").count(), 2);
 }
@@ -1989,7 +1927,6 @@ async fn what_is_in_a_kept_folder_goes_under_its_new_name() {
 #[tokio::test(start_paused = true)]
 async fn a_small_file_that_grew_and_changed_again_fails_as_changed() {
     let s = setup("copy", None, vec![dir(""), file("a", 10)]).await;
-    // It is a large file by now, and it changes once more while it is sent.
     s.fake.add_x("/x/src/a", content(1, 9 * MIB), MTIME + 1);
     let mut reads = 0;
     s.fake.hook(move |call| {
@@ -2041,8 +1978,6 @@ async fn a_large_file_at_y_counts_while_its_original_goes() {
 async fn a_changed_small_file_started_again_after_a_wait_keeps_its_new_plan() {
     let s = setup("copy", None, vec![dir(""), file("a", 10), file("b", 10)]).await;
     s.fake.add_x("/x/src/a", content(1, 12), MTIME + 1);
-    // `a`, read again after its change, is under way when `b` finds Y gone: `b` is held
-    // until then, and `a` until it is dropped.
     let (a_gate, b_gate) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
     let (mut a_puts, mut b_reads, mut b_puts) = (0, 0, 0);
     s.fake.hook(move |call| match call {
@@ -2077,7 +2012,6 @@ async fn the_bytes_of_a_transfer_follow_files_that_changed() {
         vec![dir(""), file("a", 10), file("big", 9 * MIB)],
     )
     .await;
-    // The small one got shorter and the large one longer since the plan.
     s.fake.add_x("/x/src/a", content(1, 7), MTIME + 1);
     s.fake
         .add_x("/x/src/big", content(2, 9 * MIB + 100), MTIME + 1);
@@ -2250,7 +2184,6 @@ async fn an_original_already_gone_when_its_trash_is_sent_again_is_done() {
         call.starts_with("trash \"b\"").then(|| {
             tries += 1;
             if tries == 1 {
-                // It went, but the answer was lost.
                 Act::Fail(SideError::Interrupted("cut".into()))
             } else {
                 fail_with("ITEM_GONE")
@@ -2261,7 +2194,6 @@ async fn an_original_already_gone_when_its_trash_is_sent_again_is_done() {
     assert_eq!(states(&items(&s.db).await), vec!["done"; 4]);
     assert!(s.fake.calls().iter().any(|c| c.starts_with("trash \"\"")));
 
-    // Gone at the first send is the item's own error.
     let s = setup("move", None, three_files()).await;
     s.fake.hook(|call| {
         call.starts_with("trash \"b\"")
@@ -2273,7 +2205,6 @@ async fn an_original_already_gone_when_its_trash_is_sent_again_is_done() {
         ("failed".into(), Some("ITEM_GONE".into()))
     );
 
-    // A placed original whose trash was sent before the run stopped.
     let s = setup(
         "move",
         None,

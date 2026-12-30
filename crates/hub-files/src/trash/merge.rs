@@ -1,6 +1,3 @@
-//! Moving an item onto a place on the same drive, merging a folder into a folder (decision 14,
-//! detail 19): restoring from the trash, and moving within one drive (PRD38-S3).
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -16,7 +13,6 @@ use crate::manage::place::{
     EntryKind, PlaceError, Replacer, children, place_keeping_both, place_no_replace, walk_no_follow,
 };
 
-/// One part moved: a whole branch when it is moved at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MergeStep {
     pub rel: String,
@@ -26,24 +22,12 @@ pub(crate) struct MergeStep {
 
 #[derive(Debug, Default)]
 pub(crate) struct MergeSummary {
-    /// Nothing is left at `src`.
     pub moved_all: bool,
-    /// Where the top item went (a `Keep` gives it its new name); `None` when it was skipped or
-    /// failed.
     pub top_dest: Option<PathBuf>,
-    /// The folders under `src` that a `Keep` gave a new name, links to a folder included: where
-    /// each was and where it went.
     pub renamed: Vec<(PathBuf, PathBuf)>,
-    /// What was not moved and why, by the path under `src` (`""` for `src` itself), a name
-    /// taken after the work started included (`SKIPPED_NEW_CONFLICT`).
     pub errors: Vec<(String, ItemError)>,
 }
 
-/// Moves `src` to `dest`. Where something is at `dest`: two folders merge, item by item; any
-/// other meeting goes by `answers` (the conflicts found before the work, by the path under `src`,
-/// `""` for `src` itself), and one not answered was made after the work started and is left
-/// alone. Only renames, so both must be on one drive. `on_item` hears of each part moved and may
-/// stop the work; the part being moved then is finished.
 pub(crate) async fn merge_move(
     src: &Path,
     dest: &Path,
@@ -76,14 +60,8 @@ struct Work<'a> {
     stopped: bool,
 }
 
-/// What became of one try to put an item at its place.
 enum Placed {
-    Moved {
-        at: PathBuf,
-        files: u64,
-        bytes: u64,
-    },
-    /// A folder is there and this is a folder: these are its items, in name order.
+    Moved { at: PathBuf, files: u64, bytes: u64 },
     Merge(Vec<OsString>),
     Failed(ItemError),
 }
@@ -104,7 +82,6 @@ impl Work<'_> {
                 Some(Answer::Skip) => return,
                 Some(Answer::Replace) => match self.replacer.replace_out(&t).await {
                     Ok(()) => {}
-                    // Gone already: the place is free all the same.
                     Err(e) if e.code == ItemCode::ItemGone => {}
                     Err(e) => {
                         self.summary.errors.push((rel, e));
@@ -149,7 +126,6 @@ impl Work<'_> {
                         };
                         self.step(s.join(&name), t.join(&name), child_rel).await;
                     }
-                    // Left behind when something in it stayed: not an error.
                     let _ = blocking(move || fs::remove_dir(&s)).await;
                 }
                 Placed::Failed(e) => self.summary.errors.push((rel, e)),
@@ -158,8 +134,6 @@ impl Work<'_> {
     }
 }
 
-/// Puts `s` at `t`: moved whole when nothing is there; with `keep`, at the next free
-/// `name (n)` beside `t`.
 fn place(s: &Path, t: &Path, keep: bool) -> Placed {
     let s_meta = match fs::symlink_metadata(s) {
         Ok(m) => m,
@@ -198,7 +172,6 @@ fn place(s: &Path, t: &Path, keep: bool) -> Placed {
     }
 }
 
-/// The files (links and other non-folders included) under `s` and their bytes.
 fn count(s: &Path) -> (u64, u64) {
     walk_no_follow(s)
         .filter_map(Result::ok)

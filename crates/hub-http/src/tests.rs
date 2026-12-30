@@ -1,5 +1,3 @@
-//! The proxy rule, with the same cases as `hub-client`'s release tests.
-
 use super::{proxy_for, url_host};
 
 #[test]

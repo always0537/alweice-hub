@@ -1,8 +1,3 @@
-//! Planning a transfer (I11's plan) before it is queued: what machine X has under the paths
-//! (I1), the names they get at machine Y and what they meet there (I4), and what the transfers
-//! ahead in the queue will have put there by then (decision 8). The plan is kept in memory for
-//! [`PLAN_KEPT`] seconds, for the start to write it as it was shown.
-
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -24,19 +19,12 @@ use serde_json::{Map, Value, json};
 use super::run::side::{Side, SideError, Sides};
 use crate::errors;
 
-/// How long a plan is kept for its start, in seconds.
 pub(crate) const PLAN_KEPT: i64 = 600;
-/// The most paths one transfer takes, all batches together (decision 19).
 pub(crate) const MAX_PATHS: usize = 1000;
-/// The most paths in one plan request (I1).
 const PLAN_BATCH: usize = 1000;
-/// The most items in one check request (I4).
 const CHECK_BATCH: usize = 5000;
-/// The largest body of one request to a machine, under the 64 KiB every core takes.
 const BATCH_BYTES: usize = 48 * 1024;
-/// Room in [`BATCH_BYTES`] for what is around the list in a body.
 const ENVELOPE: usize = 64;
-/// What a remote core lists under `features` once it takes transfers.
 const FILES_TRANSFER: &str = "files-transfer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,21 +50,16 @@ impl Op {
     }
 }
 
-/// What planning needs of this core.
 pub(crate) struct Env<'a> {
     pub sides: &'a dyn Sides,
     pub db: &'a Db,
-    /// This machine's home, for its paths that start with `~`.
     pub home: Option<&'a Path>,
-    /// A machine on the list, and whether it is updating now.
     pub machine: &'a (dyn Fn(&MachineId) -> Option<(MachineView, bool)> + Send + Sync),
     pub local_windows: bool,
     pub now: i64,
-    /// The 500 for what went wrong in this core (logged).
     pub internal: &'a (dyn Fn(&str, String) -> ApiError + Send + Sync),
 }
 
-/// A plan whose paths are still coming (`final: false`).
 struct Draft {
     op: Op,
     from: MachineId,
@@ -85,8 +68,6 @@ struct Draft {
     paths: Vec<String>,
 }
 
-/// One item of a plan as it will be written: under top `top`, put at `dest_rel` under the
-/// destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Planned {
     pub top: usize,
@@ -97,35 +78,28 @@ pub(crate) struct Planned {
     pub mode: Option<u32>,
     pub target: Option<String>,
     pub dest_rel: String,
-    /// `{"code", "message"}` when X could not read it: it is written as failed.
     pub error: Option<Value>,
 }
 
 impl Planned {
-    /// Whether Y is asked about it: it was read, and is not a top that could not be.
     fn sent(&self) -> Option<TransferKind> {
         self.kind.filter(|_| self.error.is_none())
     }
 }
 
-/// A plan made in full, waiting for its start.
 #[derive(Debug, Clone)]
 pub(crate) struct Ready {
     pub op: Op,
     pub from: MachineId,
     pub to: MachineId,
-    /// As Y takes it: normalized when Y is this machine.
     pub dest: String,
     pub tops: Vec<Top>,
     pub items: Vec<Planned>,
     pub conflicts: Vec<Conflict>,
-    /// The tops of a move whose drive has no trash.
     pub no_trash: Vec<String>,
-    /// Each item's name under the destination, and the name it gets there instead.
     pub renamed: Vec<(String, String)>,
 }
 
-/// The files and links of `items`, and the bytes of the files.
 pub(crate) fn totals<'a>(items: impl Iterator<Item = &'a Planned>) -> (u64, u64) {
     items.fold((0, 0), |(files, bytes), it| match it.kind {
         Some(TransferKind::File) => (files + 1, bytes + it.size.unwrap_or(0)),
@@ -135,7 +109,6 @@ pub(crate) fn totals<'a>(items: impl Iterator<Item = &'a Planned>) -> (u64, u64)
 }
 
 impl Ready {
-    /// The answer to the last batch of the plan `id`.
     fn answer(&self, id: &str) -> Value {
         let (files, bytes) = totals(self.items.iter());
         let renamed: Vec<Value> = self
@@ -162,7 +135,6 @@ enum Kept {
     Ready(Arc<Ready>),
 }
 
-/// The plans in memory by id, with when each was made.
 #[derive(Default)]
 pub(crate) struct Plans(Mutex<HashMap<String, (Kept, i64)>>);
 
@@ -171,7 +143,6 @@ impl Plans {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Keeps `kept` as `id`, and forgets the plans no longer kept.
     fn put(&self, id: String, kept: Kept, now: i64) {
         let mut table = self.table();
         table.retain(|_, (_, at)| now < *at + PLAN_KEPT);
@@ -190,7 +161,6 @@ impl Plans {
         }
     }
 
-    /// The made plan `id`, taken once `check` passes it; `404 PLAN_GONE` when there is none.
     pub(crate) fn take_ready(
         &self,
         id: &str,
@@ -217,8 +187,6 @@ impl Plans {
     }
 }
 
-/// `POST /api/transfers/plan`'s body, one batch: `{"plan": id}` while paths are still to come,
-/// the whole answer once they all came.
 pub(crate) async fn post(
     env: &Env<'_>,
     plans: &Plans,
@@ -258,7 +226,6 @@ pub(crate) async fn post(
     Ok(answer)
 }
 
-/// The first batch: where from and to, checked in the order the spec gives.
 fn first(env: &Env<'_>, body: &Map<String, Value>) -> Result<Draft, ApiError> {
     let op = hub_base::body::string_field(body, "op")?;
     let from = hub_base::body::string_field(body, "from")?;
@@ -285,8 +252,6 @@ fn first(env: &Env<'_>, body: &Map<String, Value>) -> Result<Draft, ApiError> {
     })
 }
 
-/// What a machine on the list answers a plan with when it cannot be used now: offline or
-/// updating, a version that does not work with this one, or one without transfers.
 pub(crate) fn machine_check(m: &str, view: &MachineView, updating: bool) -> Result<(), ApiError> {
     if updating || view.state != MachineState::Connected {
         return Err(errors::machine_unavailable(m));
@@ -310,8 +275,6 @@ fn usable(env: &Env<'_>, m: &MachineId) -> Result<(), ApiError> {
     }
 }
 
-/// The code of a machine's answer, with the status this core gives it. A code this core does
-/// not know is a failure out there: 424, as the forwarding answers one.
 fn item_error(code: &str, message: String) -> ApiError {
     const CODES: &[(&str, StatusCode)] = &[
         ("BAD_REQUEST", StatusCode::BAD_REQUEST),
@@ -332,7 +295,6 @@ fn item_error(code: &str, message: String) -> ApiError {
     }
 }
 
-/// What machine `m`'s side failing means for the plan.
 fn side_error(m: &str, e: SideError) -> ApiError {
     match e {
         SideError::Item { code, message, .. } => item_error(&code, message),
@@ -344,7 +306,6 @@ async fn side(env: &Env<'_>, m: &MachineId) -> Result<Arc<dyn Side>, ApiError> {
     env.sides.side(m).await.map_err(|e| side_error(m, e))
 }
 
-/// `raw` as this machine's absolute path.
 fn absolute(env: &Env<'_>, raw: &str) -> Result<PathBuf, ApiError> {
     let Some(home) = env.home else {
         return Err((env.internal)(
@@ -356,13 +317,10 @@ fn absolute(env: &Env<'_>, raw: &str) -> Result<PathBuf, ApiError> {
         .map_err(|_| ApiError::bad_request(format!("Not an absolute path: {raw}")))
 }
 
-/// The length of `s` as a JSON string.
 fn json_len(s: &str) -> usize {
     serde_json::to_string(s).map_or(s.len() + 2, |j| j.len())
 }
 
-/// `items` in runs of at most `most` whose sizes (each with its comma) add up to at most
-/// `bytes`; an item larger than that alone is a run of its own.
 fn batches<T>(
     items: &[T],
     most: usize,
@@ -385,8 +343,6 @@ fn batches<T>(
     runs
 }
 
-/// Machine `m`'s plan of `paths` (I1), batch by batch, as one: every top, then every item with
-/// its top's number among all of them.
 async fn walk(
     x: &dyn Side,
     m: &MachineId,
@@ -411,7 +367,6 @@ async fn walk(
                 }
             }
         }
-        // A plan that stops short broke off with the machine.
         if !ended {
             return Err(errors::machine_unavailable(m));
         }
@@ -419,12 +374,9 @@ async fn walk(
     Ok((tops, items))
 }
 
-/// The items to write, top by top in the plan's order, each under its top's name. A top that
-/// could not be read is an item of its own, failed.
 fn build(tops: &[Top], found: Vec<PlanItem>) -> Vec<Planned> {
     let mut by_top: Vec<Vec<PlanItem>> = vec![Vec::new(); tops.len()];
     for item in found {
-        // A top's number past the tops is a broken answer: nothing to put it under.
         if let Some(under) = by_top.get_mut(item.top) {
             under.push(item);
         }
@@ -467,22 +419,17 @@ fn build(tops: &[Top], found: Vec<PlanItem>) -> Vec<Planned> {
     items
 }
 
-/// `rel` is `base` or under it.
 fn under(rel: &str, base: &str) -> bool {
     rel.strip_prefix(base)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// `rel` itself and each folder above it.
 pub(super) fn and_above(rel: &str) -> impl Iterator<Item = &str> {
     rel.match_indices('/')
         .map(|(at, _)| &rel[..at])
         .chain([rel])
 }
 
-/// Adds the conflicts of one check to those of the checks before. Each check counts the
-/// folders above its items as coming too, so a conflict on one of them comes back with every
-/// batch below it: only the first of a path is kept, and none under a path already in conflict.
 fn merge(all: &mut Vec<Conflict>, found: Vec<Conflict>) {
     for c in found {
         if !all.iter().any(|known| under(&c.rel, &known.rel)) {
@@ -498,8 +445,6 @@ fn kind_name(kind: TransferKind) -> String {
         .unwrap_or_default()
 }
 
-/// Asks Y the names the items get in `dest` and what they meet there (I4), batch by batch;
-/// each item's `dest_rel` becomes its name there. The conflicts, and what got another name.
 async fn check(
     y: &dyn Side,
     m: &MachineId,
@@ -546,7 +491,6 @@ async fn check(
     Ok((conflicts, renamed))
 }
 
-/// `rel` under `dest` as paths are compared on Y: without case on Windows.
 fn path_key(dest: &str, rel: &str, windows: bool) -> String {
     let joined = format!("{}/{rel}", dest.trim_end_matches(['/', '\\']));
     if windows {
@@ -556,7 +500,6 @@ fn path_key(dest: &str, rel: &str, windows: bool) -> String {
     }
 }
 
-/// Every path the transfers to `to` not ended yet will have put there, whether it is a folder.
 async fn ahead(
     env: &Env<'_>,
     to: &MachineId,
@@ -588,9 +531,6 @@ async fn ahead(
         .collect())
 }
 
-/// The conflicts with what the transfers ahead will have put in `dest` (decision 8), added to
-/// Y's: a path one of them puts there, unless both are folders, which merge. Nothing under a
-/// path already in conflict is compared.
 fn add_ahead(
     ahead: &HashMap<String, bool>,
     dest: &str,
@@ -626,7 +566,6 @@ fn add_ahead(
     conflicts
 }
 
-/// Whether Y compares paths as Windows does.
 fn windows(env: &Env<'_>, m: &MachineId) -> bool {
     if m == LOCAL {
         return env.local_windows;
@@ -634,7 +573,6 @@ fn windows(env: &Env<'_>, m: &MachineId) -> bool {
     (env.machine)(m).is_some_and(|(view, _)| view.os == "windows")
 }
 
-/// The whole plan once all its paths came.
 async fn make(env: &Env<'_>, d: Draft) -> Result<Ready, ApiError> {
     if d.paths.is_empty() {
         return Err(ApiError::bad_request("There is nothing to transfer."));
@@ -643,8 +581,6 @@ async fn make(env: &Env<'_>, d: Draft) -> Result<Ready, ApiError> {
     usable(env, &d.to)?;
     let x = side(env, &d.from).await?;
     let y = side(env, &d.to).await?;
-    // This machine's own functions take only normalized paths; another machine's routes
-    // normalize what they get themselves.
     let paths: Vec<PathBuf> = if d.from == LOCAL {
         d.paths
             .iter()

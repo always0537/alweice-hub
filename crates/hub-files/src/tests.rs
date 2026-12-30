@@ -123,8 +123,6 @@ fn stat_keeps_the_order_and_marks_what_it_cannot_read() {
     assert_eq!((items[3].size, items[3].mtime), (None, None));
 }
 
-// ---- the kind and encoding of a file ----
-
 const TRADITIONAL: &str = "今天天氣很好，我們一起到公園散步。路上看見許多花開了，\
     孩子們在草地上奔跑，老人坐在樹下聊天。這個城市的春天總是來得特別早，\
     街道兩旁的商店也開始擺出新的貨品。";
@@ -184,7 +182,6 @@ fn utf8_ascii_and_empty_are_utf8() {
     assert_eq!(text_in(b"plain ascii\n").as_deref(), Some("utf-8"));
     assert_eq!(text_in(TRADITIONAL.as_bytes()).as_deref(), Some("utf-8"));
     assert_eq!(text_in(b"").as_deref(), Some("utf-8"));
-    // A sample that stops inside a character, when more of the file follows.
     let cut = &"漢".as_bytes()[..2];
     let mut sample = b"abc".to_vec();
     sample.extend(cut);

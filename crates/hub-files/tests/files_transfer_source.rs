@@ -1,6 +1,3 @@
-//! The source side of a transfer (PRD-39 I1, I2, I3, I3b) over real HTTP, against a temporary
-//! home folder. The home and data folders are on one drive, so the trash is `<data>/trash`.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -19,7 +16,6 @@ const READ: &str = "/api/files/transfer/read";
 const HASH: &str = "/api/files/transfer/hash";
 const TRASH: &str = "/api/files/transfer/trash";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -31,7 +27,6 @@ fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {
     browser(c, cookie, "POST", path, Some(&body.to_string()))
 }
 
-/// `path` as the core spells it.
 fn normalized(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -44,7 +39,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -238,7 +232,6 @@ fn a_plan_of_twelve_thousand_files() {
     );
 }
 
-/// 1 MiB and one byte, with NULs and bytes that are not UTF-8.
 fn big_bytes() -> Vec<u8> {
     (0..1024 * 1024 + 1).map(|i| (i % 256) as u8).collect()
 }
@@ -275,7 +268,6 @@ fn a_file_is_read_from_an_offset() {
 #[test]
 fn a_file_that_changes_while_it_is_read_is_cut_off() {
     use std::io::{Read, Write};
-    // Far more than the sockets hold: the core has not read to the end when it changes.
     const LEN: usize = 64 * 1024 * 1024;
     let (c, cookie) = core();
     let f = c.home().join("big.bin");
@@ -381,8 +373,6 @@ fn a_file_is_hashed() {
     assert_error(&post(&c, &cookie, HASH, &json!({})), 400, "BAD_REQUEST");
 }
 
-/// Each transfer route with a body it would take; `home` holds `keep.txt` and `moved.txt`,
-/// which the trash route takes.
 fn routes(home: &Path) -> Vec<(&'static str, String, Option<String>)> {
     let keep = home.join("keep.txt");
     let keep_text = keep.to_string_lossy().into_owned();
@@ -450,7 +440,6 @@ fn the_transfer_routes_take_a_browser() {
     assert_eq!(rows(&c), 1);
 }
 
-/// `<home>/data` with `a/x.txt`, `a/y.txt`, `b/z.txt` and an empty `c/`.
 fn data_tree(c: &TestCore) -> std::path::PathBuf {
     let top = c.home().join("data");
     for dir in ["a", "b", "c"] {
@@ -480,7 +469,6 @@ fn forever(c: &TestCore, cookie: &str, top: &Path, rel: &str) -> Resp {
     )
 }
 
-/// The trash item the answer names.
 fn entry_of(r: &Resp) -> String {
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()["entry"]
@@ -509,7 +497,6 @@ fn eventually(what: &str, check: impl FnMut() -> bool) {
     common::machines::eventually(Duration::from_secs(10), what, check);
 }
 
-/// The event socket, from now on.
 fn events(c: &TestCore) -> Socket {
     let since = c.state().bus.seq();
     try_connect(
@@ -520,7 +507,6 @@ fn events(c: &TestCore) -> Socket {
     .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// Waits up to 20 seconds for a `files.trash` event.
 fn assert_trash_event(socket: &mut Socket) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -554,7 +540,6 @@ fn originals_go_file_by_file_into_one_trash_item() {
     }
     assert_eq!(listed(&c, &cookie).len(), 1);
 
-    // The top closes the item: the folders left, the empty one too, go in with it.
     assert_eq!(entry_of(&trash(&c, &cookie, &top, "", Some(&id))), id);
     assert_trash_event(&mut socket);
     assert!(!top.exists());

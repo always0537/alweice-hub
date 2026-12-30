@@ -1,5 +1,3 @@
-//! `alweice-hub serve` as a process.
-
 mod common;
 
 use std::fs;
@@ -82,7 +80,6 @@ fn a_second_core_on_the_same_folder_is_refused() {
             first.pid()
         )
     );
-    // The first one still owns core.json.
     assert_eq!(core_json(&data)["pid"], first.pid());
 }
 
@@ -93,7 +90,6 @@ fn a_used_port_is_reported() {
     let port = taken.local_addr().unwrap().port().to_string();
     let data = dir.path().join("data");
     let out = hub(&data, &["serve", "--port", &port]).output().unwrap();
-    // 3: starting again would fail the same way.
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim(),
@@ -113,7 +109,6 @@ fn a_broken_config_json_stops_serve_with_3_and_a_log_line() {
     let data = dir.path().join("data");
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("config.json"), "{not json").unwrap();
-    // Even with a port given.
     let out = hub(&data, &["serve", "--port", "0"]).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -143,7 +138,6 @@ fn serve_takes_the_port_from_config_json() {
     let port = taken.local_addr().unwrap().port();
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("config.json"), format!(r#"{{"port": {port}}}"#)).unwrap();
-    // No --port and no HUB_PORT: the setting's port, which is taken here.
     let out = hub(&data, &["serve"]).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(
@@ -222,7 +216,6 @@ fn hub_test_home_replaces_the_home_folder() {
     fs::create_dir(&os_home).unwrap();
     let mut cmd = common::exe();
     cmd.env("HUB_TEST_HOME", &home)
-        // Even if the hook were missing, nothing lands in the real home folder.
         .env("USERPROFILE", &os_home)
         .env("HOME", &os_home)
         .env("HUB_TEST_PATH", dir.path())
@@ -233,9 +226,6 @@ fn hub_test_home_replaces_the_home_folder() {
     assert!(!os_home.join(".alweice-hub").exists());
 }
 
-/// `.test-bump-db`: the first run upgrades the database and bumps it past this version (1), a
-/// second run finds it newer (3, which systemd does not restart), and so does the build without
-/// the file.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn test_bump_db_upgrades_then_bumps_and_fails() {

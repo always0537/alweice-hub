@@ -22,7 +22,6 @@ fn when_it_is_due() {
     for (refreshed, failed, expected) in [
         (now - hour + 1, None, false),
         (now - hour, None, true),
-        // How long ago it last worked does not matter then.
         (now - 5 * hour, Some(now - hour + 1), false),
         (now - 5 * hour, Some(now - hour), true),
         (now + 1, None, true),
@@ -34,7 +33,6 @@ fn when_it_is_due() {
     }
 }
 
-/// The plugins part alone, without agents, and marketplaces on this machine.
 struct Alone {
     dir: tempfile::TempDir,
     clock: Arc<ManualClock>,
@@ -80,8 +78,6 @@ impl Alone {
         self.dir.path().join("repos").join(name)
     }
 
-    /// Adds the marketplace `name`; its id. With `far` it offers that plugin, which is installed and
-    /// whose repository is not there.
     async fn add(&self, name: &str, far: Option<&str>) -> String {
         let repo = self.repo(name);
         let gone = file_url(&self.repo("gone"));
@@ -121,8 +117,6 @@ impl Alone {
         fs::rename(&repo, repo.with_extension("away")).unwrap();
     }
 
-    /// Waits until no job, no round and no look goes on. Until then nobody is told of a round that
-    /// runs.
     async fn settled(&self) {
         let ended = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
@@ -141,7 +135,6 @@ impl Alone {
         ended.await.expect("it goes on");
     }
 
-    /// What was told since the last time; `None` when nothing was.
     fn told(&self) -> Option<Found> {
         let told = self.inner().lock().auto.last.take();
         told.map(|(found, _)| found)
@@ -153,7 +146,6 @@ impl Alone {
     }
 }
 
-/// The marketplace, the plugin, and the code, of each.
 fn failures(found: &Found) -> Vec<(&str, Option<&str>, &str)> {
     let failed = found.failed.iter();
     failed
@@ -183,7 +175,6 @@ async fn what_a_round_tells() {
     }
     assert_eq!(alone.told(), None);
 
-    // As a page has them checked.
     alone.clock.advance(FRESH + 1);
     alone.plugins.check().await.unwrap();
     alone.settled().await;
@@ -193,7 +184,6 @@ async fn what_a_round_tells() {
     assert_eq!(failures(&told), failed);
     assert_eq!(alone.told(), None);
 
-    // Every hour.
     alone.clock.advance(EVERY);
     look_for_due(alone.inner()).await;
     alone.settled().await;
@@ -201,7 +191,6 @@ async fn what_a_round_tells() {
     assert_eq!(told.succeeded, ids(&[&good, &holder]));
     assert_eq!(failures(&told), failed);
 
-    // One removed meanwhile, and one refreshed.
     alone.clock.advance(EVERY);
     look_for_due(alone.inner()).await;
     {
@@ -230,13 +219,11 @@ async fn what_a_refresh_tells() {
         why: Failure::new(FAILED, "x"),
     };
 
-    // `settled` sees to it that this one is told of only after the round.
     alone.refresh(&holder).await;
     let told = alone.told().unwrap();
     assert_eq!(told.succeeded, ids(&[&holder]));
     assert_eq!(failures(&told), [(&*holder, Some("far"), FAILED)]);
 
-    // While a round runs, which has found something before.
     {
         let mut held = alone.inner().lock();
         held.checks.running = true;
@@ -251,7 +238,6 @@ async fn what_a_refresh_tells() {
     assert_eq!(alone.told(), None);
     alone.inner().lock().checks.running = false;
 
-    // Nothing to check after it: at once, with what is left from before.
     alone.refresh(&near).await;
     let told = alone.told().unwrap();
     assert_eq!(told.succeeded, ids(&[&near]));
@@ -261,7 +247,6 @@ async fn what_a_refresh_tells() {
     alone.refresh(&near).await;
     assert_eq!(alone.told(), None);
 
-    // A plugin that is turned on is no round, but looked at too.
     for on in [false, true] {
         let set = alone.plugins.set_plugin_auto("far".to_string(), on);
         set.await.unwrap();

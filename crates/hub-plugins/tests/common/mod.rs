@@ -1,8 +1,3 @@
-//! A core with the plugins part and the agents part, served in-process on a free port, and the
-//! helpers of `hub_base::testing`. Every kind of agent is there; there are no sessions, so no
-//! project is known and removing an agent leaves it in the list.
-
-// No test file uses all of it.
 #![allow(dead_code, unused_imports)]
 
 pub mod hub;
@@ -22,8 +17,6 @@ use hub_plugins::{Hooks, PluginsState};
 use serde_json::Value;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-/// These two modules have the names they have in `tests/common` of hub-core, so a test moved from
-/// there keeps its `use` lines.
 pub mod live {
     pub use hub_base::testing::{PASSWORD, wait_until};
 }
@@ -34,7 +27,6 @@ pub mod machines {
 
 pub type TestCore = PartCore<PluginsState, Hooks>;
 
-/// What the whole core does for the plugins when an agent is added or removed.
 struct PluginsChanges(PluginsState);
 
 #[async_trait]
@@ -50,12 +42,10 @@ impl AgentChanges for PluginsChanges {
     }
 }
 
-/// No password is set.
 pub fn start() -> TestCore {
     start_telling(mpsc::unbounded_channel().0)
 }
 
-/// [`start`], and what the core has to tell of the plugins: the same end after every restart.
 pub fn start_with_notices() -> (TestCore, UnboundedReceiver<Value>) {
     let (notices, told) = mpsc::unbounded_channel();
     (start_telling(notices), told)
@@ -73,7 +63,6 @@ fn start_telling(notices: UnboundedSender<Value>) -> TestCore {
         move |env, hooks| {
             let (env, notices) = (env.clone(), notices.clone());
             Box::pin(async move {
-                // As in the `TestCore` of hub-core: no test is asked for more than it expects.
                 let hooks = Hooks {
                     sync: hooks.sync.or(Some(Duration::from_secs(60 * 60))),
                     auto_updates: hooks.auto_updates.or(Some(false)),

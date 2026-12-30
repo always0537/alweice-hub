@@ -106,7 +106,6 @@ fn a_setting_that_differs_from_the_system_says_how_to_fix_it() {
         text.contains("Run: alweice-hub config set autostart off\n"),
         "{text}"
     );
-    // Nothing to fix where login start does not exist.
     let text = status_text(&c, &status(LoginState::NotAvailable, true, None));
     assert!(!text.contains("The setting says"), "{text}");
 }
@@ -156,7 +155,6 @@ fn json_fields() {
     assert_eq!(v["runningVersion"], "0.3.0");
     assert_eq!(v["linger"], false);
     assert_eq!(v["autostart"], false);
-    // `update.json` stays out of the JSON (PRD-03 decision 7).
     s.new_version = Some("0.4.0".to_string());
     let mut keys: Vec<String> = status_json(&s)
         .as_object()
@@ -216,8 +214,6 @@ fn a_reused_pid_is_not_ours_and_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());
     let c = ctx(&p, dir.path());
-    // The fake says every pid started at FAKE_STARTED_AT; core.json says 5 s later, and nothing
-    // listens on port 1: a left-over core.json, deleted; the process is not touched.
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT + 5_000));
     assert_eq!(recorded(&c), Recorded::Stale);
     assert_eq!(stop_core(&c), StopResult::Stale);
@@ -239,7 +235,6 @@ fn r2_creation_time_within_a_second() {
         bound_to_session: false,
     };
     let t = hub_platform::FAKE_STARTED_AT;
-    // Nothing answers on port 1, so only the creation time decides.
     assert!(may_terminate(&c, &core(t + 999), t + 999));
     assert!(may_terminate(&c, &core(t - 1000), t - 1000));
     assert!(!may_terminate(&c, &core(t + 1001), t + 1001));
@@ -252,11 +247,9 @@ fn a_stuck_core_is_ended_after_the_checks() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());
     p.state().alive = Some([77].into());
-    // No user service: the forced end, not systemd.
     p.state().user_services = false;
     let c = ctx(&p, dir.path());
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT));
-    // No token file and nothing on port 1: the stop request cannot be sent.
     assert_eq!(stop_core(&c), StopResult::Stopped);
     assert_eq!(p.state().terminated, vec![77]);
 }
@@ -271,7 +264,6 @@ fn a_service_managed_core_is_stopped_through_systemd() {
         .units
         .insert(c.names.service.clone(), "x".to_string());
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT));
-    // The fake's systemd never ends the process: reported as a failure, nothing killed.
     assert_eq!(stop_core(&c), StopResult::Failed(77));
     assert_eq!(p.state().stopped_units, vec![c.names.service.clone()]);
     assert!(p.state().terminated.is_empty());

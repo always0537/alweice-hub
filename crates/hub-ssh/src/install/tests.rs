@@ -32,17 +32,14 @@ fn decoded(cmd: &RemoteCmd) -> String {
 fn windows_adds_the_key_for_the_right_kind_of_account() {
     let script = decoded(&add_key_command(&windows(), KEY).unwrap());
     assert!(script.contains(&format!("$key = '{KEY}'")), "{script}");
-    // Administrators, by SID.
     assert!(script.contains("IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-544')"));
     assert!(script.contains("Join-Path $env:ProgramData 'ssh\\administrators_authorized_keys'"));
     assert!(
         script
             .contains("icacls $file /inheritance:r /grant '*S-1-5-18:F' /grant '*S-1-5-32-544:F'")
     );
-    // Everyone else: their own profile.
     assert!(script.contains("Join-Path $env:USERPROFILE '.ssh'"));
     assert!(script.contains("Join-Path $dir 'authorized_keys'"));
-    // Appended, and only when the line is not there.
     assert!(script.contains("if ($lines -notcontains $key)"));
     assert!(script.contains("[IO.File]::AppendAllText"));
     assert!(!script.contains("WriteAllText"));
@@ -97,8 +94,7 @@ fn the_openssh_version_decides_the_password_login() {
     assert!(!has_askpass_require("Dropbear v2022.83"));
 }
 
-/// The Windows script at least parses as PowerShell; running it here would change this
-/// machine's own authorized keys.
+/// Only parsed: running it would change this machine's own authorized keys.
 #[test]
 fn the_windows_script_is_valid_powershell() {
     if !cfg!(windows) {

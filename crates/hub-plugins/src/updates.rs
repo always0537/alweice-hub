@@ -1,10 +1,3 @@
-//! Updating an installed plugin (PRD-55): the store gets what the marketplace has now, and then
-//! every agent that has the plugin is brought to that, on or off as is set for it. What a project
-//! has set is not touched.
-//!
-//! What each agent is to become is written down before anything changes, and [`super::settle`]
-//! does it: an update that is cut off can be gone on with.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -32,34 +25,27 @@ use super::settle::{self, settle_each};
 const IN_USE: &str =
     "Some of its files are in use. End the conversations that use it, then try again.";
 
-/// What the marketplace has in place of an installed plugin.
 pub(super) enum Newer {
     Nothing,
-    /// It is kept elsewhere, and nobody has looked since the marketplace was downloaded.
     Unchecked(Row, Entry),
     CantInstall(Blocked),
     There(There),
 }
 
-/// One that can be installed.
 pub(super) struct There {
     row: Row,
     pub entry: Entry,
-    /// Its [`package::content_id`].
     pub content: Option<String>,
 }
 
-/// A newer one that cannot be installed.
 pub(super) struct Blocked {
     pub why: Install,
     pub extras: Vec<String>,
     pub version: Option<String>,
-    /// See [`list::blocked_id`].
     pub content: Option<String>,
 }
 
 impl Plugins {
-    /// Starts updating the installed plugin `name` in every agent; the id of the job.
     pub(crate) async fn update(&self, name: String) -> Result<String, Refused> {
         let own = self.installed_plugin(name).await?;
         refuse_marked(&self.0, &own.marker.plugin).await?;
@@ -83,7 +69,6 @@ impl Plugins {
             is_far: matches!(&newer, Newer::There(there) if is_far(&there.entry)),
             is_auto: false,
         };
-        // Once the store has the new one there is no newer one, but the job goes on.
         if let Some(job) = self.unfinished(&task) {
             return Ok(job);
         }
@@ -94,9 +79,6 @@ impl Plugins {
         }
     }
 
-    /// Starts bringing the agent with the id `agent` to what the store has of the installed
-    /// plugin `name`, on or off as is set for it; the id of the job. Poll this on a Tokio worker: it
-    /// runs the agent's CLI.
     pub(crate) async fn settle(&self, name: String, agent: String) -> Result<String, Refused> {
         let _turn = self.0.turn_of(&agent).lock_owned().await;
         let Marker {
@@ -119,7 +101,6 @@ impl Plugins {
                 .settings
                 .db
                 .call(move |c| pending::find(c, &id, &name));
-            // Without it nobody can tell whether the plugin is to be on.
             if row.await.map_err(Refused::Internal)?.is_none() {
                 return Err(Refused::Unavailable(why));
             }
@@ -137,7 +118,6 @@ pub(super) fn is_far(entry: &Entry) -> bool {
     matches!(entry.source, Source::Git { .. })
 }
 
-/// Blocks, with the shelf held.
 pub(super) fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
     let Marker {
         marketplace,
@@ -171,19 +151,12 @@ pub(super) fn newer(inner: &Inner, own: &Installed) -> Result<Newer, String> {
     })
 }
 
-/// What is left to do once the store has the new one.
 #[derive(Default)]
 struct Rest {
-    /// The ids of the agents to settle.
     agents: Vec<String>,
-    /// The agents nobody can tell the state of.
     failures: Vec<AgentFailure>,
 }
 
-/// The job that updates `plugin` of the marketplace with the id `marketplace`. Only getting it
-/// into the store has the time limit of a job: each agent has one of its own. `is_auto`: no user
-/// asked for it. Then a move that was not finished stays as it is, and an agent whose plugins cannot
-/// be read is written down when it is known what is set for it, to be tried again.
 pub(super) async fn update(
     run: &Run,
     marketplace: &str,
@@ -198,14 +171,10 @@ pub(super) async fn update(
         agents,
         mut failures,
     } = std::mem::take(&mut *rest.lock().unwrap_or_else(|p| p.into_inner()));
-    // Packing has just written the store's index, which the agents read.
     failures.extend(settle_each(inner, &agents, plugin).await);
     Failure::in_agents(failures)
 }
 
-/// The job that brings `plugin` in the agent with the id `agent` to what the store has, for what
-/// was left undone, or an agent that could not be used at the time. Only seeing how the agent has
-/// the plugin has the time limit of a job.
 pub(super) async fn settle(
     run: &Run,
     marketplace: &str,
@@ -218,8 +187,6 @@ pub(super) async fn settle(
     settle_one(inner, plugin, agent).await
 }
 
-/// The job that tries again what failed in the agent with the id `agent`, unasked: nothing when
-/// that is done by now, or has become a move.
 pub(super) async fn settle_again(
     inner: &Arc<Inner>,
     plugin: &str,
@@ -234,9 +201,6 @@ pub(super) async fn settle_again(
     }
 }
 
-/// Writes down that the agent is to have `plugin` as is set for it, or as it has it now when nothing
-/// is, unless something is written already: that can be what an update left halfway. Not when the job is asked for:
-/// one before it can still switch the plugin.
 async fn write_down(
     inner: &Arc<Inner>,
     marketplace: &str,
@@ -284,8 +248,6 @@ async fn settle_one(inner: &Arc<Inner>, plugin: &str, agent: &str) -> Result<(),
     Failure::in_agents(settle_each(inner, &[agent.to_string()], plugin).await)
 }
 
-/// Before `plugin` is turned on or off in the agent: does what is still to be done there, with
-/// the plugin ending as its user wants it now.
 pub(super) async fn settle_first(
     inner: &Arc<Inner>,
     plugin: &str,
@@ -301,14 +263,12 @@ pub(super) async fn settle_first(
     }
 }
 
-/// The first job of a core that started: everything that was left undone, once.
 pub(super) async fn go_on(inner: &Arc<Inner>) -> Result<(), Failure> {
     rebuild_index(inner).await?;
     let left = inner.settings.db.call(|c| pending::all(c)).await;
     let mut failures: Vec<AgentFailure> = Vec::new();
     for row in left.map_err(|e| inner.internal(e))? {
         if let Err(failed) = settle::settle(inner, &row.agent, &row.plugin).await
-            // Each row has its own reason.
             && !failures.iter().any(|there| there.agent == failed.agent)
         {
             failures.push(failed);
@@ -317,7 +277,6 @@ pub(super) async fn go_on(inner: &Arc<Inner>) -> Result<(), Failure> {
     Failure::in_agents(failures)
 }
 
-/// Puts what the marketplace has now in the store; nothing when that is there already.
 async fn pack_newer(
     run: &Run,
     marketplace: &str,
@@ -363,9 +322,6 @@ async fn pack_newer(
     }
 }
 
-/// Writes down what each of the agents `asked` is to become, and replaces `plugin` in the store.
-/// `false` when it has to be prepared again. After an error everything is as it was. Blocks, with
-/// the shelf held for writing: all of it is done, or nothing, also when the job is dropped.
 fn replace(
     inner: &Inner,
     plugin: &str,
@@ -386,8 +342,6 @@ fn replace(
         found,
         commit,
     } = &ready;
-    // What was just downloaded, not what the database has: that goes with the marketplace's
-    // commit, which can be another one by now.
     let check = is_far(entry).then(|| Checked::new(dir, entry, plugin, found, commit.clone()));
     let content = Ok(Content::from(&**found));
     let new = match list::update(inner, row, entry, check.as_ref(), &content, &own) {
@@ -425,7 +379,6 @@ fn replace(
             }
         }
         let now = pending::of_plugin(&tx, plugin)?;
-        // A user's own update is not told, nor what was not told before it.
         let owed = new.filter(|_| is_auto).map(|content| {
             let untold = owed_before.clone();
             let untold = untold.filter(|owed| own.marker.content.as_ref() == Some(&owed.content));
@@ -465,14 +418,12 @@ fn replace(
     }
     *rest.lock().unwrap_or_else(|p| p.into_inner()) = left;
     changed.store(true, Ordering::SeqCst);
-    // It is updated all the same.
     if let Err(e) = db.call_blocking(|c| auto::forget_error(c, plugin)) {
         inner.internal(e);
     }
     Ok(true)
 }
 
-/// What each agent is to become, but for those that have the new one as soon as the store does.
 fn to_write(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Vec<Pending> {
     let mut rows = Vec::new();
     for agent in asked {
@@ -486,7 +437,6 @@ fn to_write(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Ve
         let usable = driver.usable(&found.mcp);
         let is_needed = match ours {
             Some(_) => driver.keeps_copy() || is_on != was_on || (is_on && !usable),
-            // A project can have it on all the same.
             None => driver.uses_folders() && agent.plugin(plugin, false).is_none(),
         };
         if is_needed {
@@ -503,9 +453,6 @@ fn to_write(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Ve
     rows
 }
 
-/// What each of the agents whose plugins cannot be read is to become, when that is set and it does not
-/// have the new one as soon as the store does: those [`what_is_left`] says failed, if nothing is
-/// written.
 fn unreadable(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> Vec<Pending> {
     let rows = asked.iter().filter_map(|agent| {
         agent.view.error.as_ref()?;
@@ -527,8 +474,6 @@ fn unreadable(plugin: &str, found: &Found, asked: &[Asked], set: &[Setting]) -> 
     rows.collect()
 }
 
-/// The ids of the agents where the new one turns the plugin off, as they do not load one of its MCP
-/// servers. `before` and `now` are the rows there were, and are.
 fn turned_off(
     plugin: &str,
     found: &Found,
@@ -544,7 +489,6 @@ fn turned_off(
         if !is_changed || driver.is_none_or(|driver| driver.get().usable(&found.mcp)) {
             return false;
         }
-        // What an earlier update was still to do there says more than what is set.
         let left = before.iter().find(|row| row.agent == *id);
         let was_on = left.map(|row| row.is_on);
         was_on
@@ -555,14 +499,11 @@ fn turned_off(
     off.map(|agent| agent.view.id.clone()).collect()
 }
 
-/// Whether the user's own copy is still to go in the agent with the id `agent`.
 fn is_moving(rows: &[Pending], agent: &str) -> bool {
     let mut rows = rows.iter();
     rows.any(|row| row.agent == agent && row.own.is_some())
 }
 
-/// Which of the agents to settle by the rows there are `now`. One that cannot be used is left for
-/// when it can: the list says that it is old then.
 fn what_is_left(found: &Found, asked: &[Asked], now: &[Pending]) -> Rest {
     let mut rest = Rest::default();
     for agent in asked {

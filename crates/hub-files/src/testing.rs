@@ -1,5 +1,3 @@
-//! What the tests of this crate and of those that use it share.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -12,13 +10,11 @@ use hub_base::store::Migration;
 use crate::view::PathStyle;
 use crate::{Deps, RemoteFiles};
 
-/// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
     [hub_base::store::MIGRATIONS, crate::MIGRATIONS].concat()
 }
 
 impl Deps {
-    /// With no other machine.
     pub fn for_test(_env: &PartEnv) -> Deps {
         Deps {
             remote: Arc::new(NoMachines),

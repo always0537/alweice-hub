@@ -1,5 +1,3 @@
-//! Agents whose plugins are in memory only.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,60 +19,38 @@ use super::helpers::write;
 use crate::package;
 use crate::service::PluginDrivers;
 
-/// The plugins of every kind of agent, in memory, in place of the agents' own drivers
-/// (`Hooks::drivers`). Agents of one kind share theirs. Clones are the same one.
 #[derive(Clone, Default)]
 pub struct FakePlugins(Arc<Mutex<Fakes>>);
 
 #[derive(Default)]
 struct Fakes {
-    /// By kind.
     plugins: HashMap<String, Vec<Found>>,
-    /// What only one project has, by kind and the key of the project's folder.
     in_projects: HashMap<(String, String), Vec<ProjectCopy>>,
     calls: Vec<String>,
-    /// By call, as `calls` has it but for the name of a plugin: `claude list`; how often is
-    /// `None` for always.
     failing: HashMap<String, (String, Option<usize>)>,
     held: HashMap<String, Arc<Semaphore>>,
-    /// The calls that waited so far.
     waited: HashSet<String>,
-    /// The kinds that keep a copy of their own.
     keeping: HashSet<String>,
-    /// Those of them where installing a copy turns it on.
     turned_on: HashSet<String>,
-    /// Those that have no plugin that is off.
     without_off: HashSet<String>,
-    /// The kind, and the MCP server it does not load.
     unusable: HashSet<(String, String)>,
     with_folders: HashSet<String>,
-    /// Those that go by the name of a plugin alone.
     by_name: HashSet<String>,
-    /// The files of the plugins that go by name, by kind and plugin; [`some_files`] when there
-    /// are none here.
     files: HashMap<(String, String), Files>,
-    /// By kind: what a failed `install_copy` leaves of the user's own; `None` is nothing.
     broken: HashMap<String, Option<Files>>,
-    /// The kind, the plugin and its marketplace.
     with_data: HashSet<(String, String, String)>,
-    /// The `final_dir` of every `convert`.
     converted: Vec<PathBuf>,
-    /// By kind; those that are not here have none.
     stamps: HashMap<String, Stamp>,
-    /// By kind, what a project's own files turn off.
     excluded: HashMap<String, Vec<String>>,
 }
 
-/// Each file's place in a plugin, and its text.
 pub type Files = BTreeMap<String, String>;
 
-/// The files a plugin has that nobody gave any.
 pub fn some_files() -> Files {
     let files = [("plugin.json", "{}"), ("skills/a/SKILL.md", "own")];
     files.map(|(rel, text)| (rel.into(), text.into())).into()
 }
 
-/// Every file in the folder `root`.
 pub fn read_files(root: &Path) -> Files {
     let files = files_under(root).into_iter().map(|path| {
         let rel = path.strip_prefix(root).unwrap().to_str().unwrap();
@@ -85,7 +61,6 @@ pub fn read_files(root: &Path) -> Files {
 }
 
 impl FakePlugins {
-    /// `kinds` are the real ones: see [`FakeDriver::real`].
     pub fn drivers(&self, kinds: Kinds) -> PluginDrivers {
         let fakes = self.clone();
         PluginDrivers(Arc::new(move |kind: &str| {
@@ -101,7 +76,6 @@ impl FakePlugins {
         f(&mut self.0.lock().unwrap())
     }
 
-    /// `kind` has no plugins, and nothing fails in it or waits.
     pub fn reset(&self, kind: &str) {
         self.with(|f| {
             f.plugins.remove(kind);
@@ -113,17 +87,14 @@ impl FakePlugins {
         });
     }
 
-    /// Installs a plugin in `kind`, as if it had been there before.
     pub fn put(&self, kind: &str, plugin: Found) {
         self.with(|f| f.plugins.entry(kind.into()).or_default().push(plugin));
     }
 
-    /// Removes the plugin `name` from `kind`, as its user can.
     pub fn take(&self, kind: &str, name: &str) {
         self.with(|f| f.plugins.get_mut(kind).unwrap().retain(|p| p.name != name));
     }
 
-    /// Removes every plugin `name` from `kind` but the Hub's.
     pub fn with_only_ours(&self, kind: &str, name: &str) {
         self.with(|f| {
             let plugins = f.plugins.get_mut(kind).unwrap();
@@ -131,7 +102,6 @@ impl FakePlugins {
         });
     }
 
-    /// Removes the Hub's plugin `name` from `kind`.
     pub fn with_only_own(&self, kind: &str, name: &str) {
         self.with(|f| {
             let plugins = f.plugins.get_mut(kind).unwrap();
@@ -139,13 +109,11 @@ impl FakePlugins {
         });
     }
 
-    /// Installs a plugin in `kind` for the project at `root` only.
     pub fn put_in_project(&self, kind: &str, root: &Path, copy: ProjectCopy) {
         let place = (kind.to_string(), dir_key(root));
         self.with(|f| f.in_projects.entry(place).or_default().push(copy));
     }
 
-    /// Removes what [`FakePlugins::put_in_project`] put there.
     pub fn clear_project(&self, kind: &str, root: &Path) {
         let place = (kind.to_string(), dir_key(root));
         self.with(|f| f.in_projects.remove(&place));
@@ -156,7 +124,6 @@ impl FakePlugins {
         self.with(|f| f.in_projects.get(&place).cloned().unwrap_or_default())
     }
 
-    /// Whether the Hub's plugin `name` is on in `kind`; `None` when it is not there.
     pub fn ours(&self, kind: &str, name: &str) -> Option<bool> {
         let plugins = self.plugins(kind);
         let ours = plugins.iter().find(|p| p.name == name && p.ours);
@@ -167,13 +134,10 @@ impl FakePlugins {
         self.with(|f| f.plugins.get(kind).cloned().unwrap_or_default())
     }
 
-    /// Every call so far, in order: `claude list`, `codex turn_on jira`; installing again
-    /// what is there is `codex turn_on jira reinstall`.
     pub fn calls(&self) -> Vec<String> {
         self.with(|f| f.calls.clone())
     }
 
-    /// From now on `method` of `kind` fails with `message`.
     pub fn fail(&self, kind: &str, method: &str, message: &str) {
         self.with(|f| {
             f.failing
@@ -181,7 +145,6 @@ impl FakePlugins {
         });
     }
 
-    /// As [`FakePlugins::fail`], for the next `times` calls.
     pub fn fail_times(&self, kind: &str, method: &str, message: &str, times: usize) {
         self.with(|f| {
             f.failing
@@ -189,8 +152,6 @@ impl FakePlugins {
         });
     }
 
-    /// From now on an `install_copy` of `kind` that fails leaves these files of the user's own
-    /// plugin, or none and no plugin.
     pub fn break_own(&self, kind: &str, files: Option<Files>) {
         self.with(|f| f.broken.insert(kind.into(), files));
     }
@@ -199,50 +160,42 @@ impl FakePlugins {
         self.with(|f| f.files.insert((kind.into(), name.into()), files));
     }
 
-    /// The files of the plugin `name` in `kind`, which goes by name.
     pub fn files(&self, kind: &str, name: &str) -> Files {
         let files = self.with(|f| f.files.get(&(kind.into(), name.into())).cloned());
         files.unwrap_or_else(some_files)
     }
 
-    /// `method` of `kind` works again.
     pub fn mend(&self, kind: &str, method: &str) {
         self.with(|f| f.failing.remove(&format!("{kind} {method}")));
     }
 
-    /// `kind` keeps a copy of its own, which only installing changes.
     pub fn keep_copies(&self, kind: &str) {
         self.with(|f| f.keeping.insert(kind.into()));
     }
 
-    /// [`FakePlugins::keep_copies`], and installing one turns it on, as Codex does.
+    /// Installing a copy turns it on, as Codex does.
     pub fn turn_on_copies(&self, kind: &str) {
         self.keep_copies(kind);
         self.with(|f| f.turned_on.insert(kind.into()));
     }
 
-    /// [`FakePlugins::keep_copies`], with folders, and what is off is not installed, as agy does.
+    /// What is off is not installed, as agy does.
     pub fn have_no_off(&self, kind: &str) {
         self.keep_copies(kind);
         self.use_folders(kind);
         self.with(|f| f.without_off.insert(kind.into()));
     }
 
-    /// [`FakePlugins::have_no_off`], and there is one plugin of a name, as in agy.
     pub fn have_one_per_name(&self, kind: &str) {
         self.have_no_off(kind);
         self.with(|f| f.by_name.insert(kind.into()));
     }
 
-    /// The plugin `name` from `marketplace` has saved data in `kind`.
     pub fn save_data(&self, kind: &str, name: &str, marketplace: &str) {
         let data = (kind.into(), name.into(), marketplace.into());
         self.with(|f| f.with_data.insert(data));
     }
 
-    /// From now on every call of `method` of `kind` waits for a permit of the semaphore.
-    /// Those that bring one agent to something wait and fail once they have worked too, as
-    /// `install_copy done`.
     pub fn hold(&self, kind: &str, method: &str) -> Arc<Semaphore> {
         let permits = Arc::new(Semaphore::new(0));
         let call = format!("{kind} {method}");
@@ -253,12 +206,10 @@ impl FakePlugins {
         permits
     }
 
-    /// Whether a call came since [`FakePlugins::hold`].
     pub fn has_waited(&self, kind: &str, method: &str) -> bool {
         self.with(|f| f.waited.contains(&format!("{kind} {method}")))
     }
 
-    /// `kind` does not load the MCP server `server`.
     pub fn cannot_use(&self, kind: &str, server: &str) {
         self.with(|f| f.unusable.insert((kind.into(), server.into())));
     }
@@ -267,17 +218,14 @@ impl FakePlugins {
         self.with(|f| f.with_folders.insert(kind.into()));
     }
 
-    /// Where each converted plugin was to be, in order.
     pub fn converted(&self) -> Vec<PathBuf> {
         self.with(|f| f.converted.clone())
     }
 
-    /// The stamp of `kind` from now on.
     pub fn set_stamp(&self, kind: &str, stamp: Stamp) {
         self.with(|f| f.stamps.insert(kind.into(), stamp));
     }
 
-    /// Every project's own files turn off `names` in `kind`.
     pub fn exclude(&self, kind: &str, names: &[&str]) {
         let names = names.iter().map(|name| name.to_string()).collect();
         self.with(|f| f.excluded.insert(kind.into(), names));
@@ -291,7 +239,6 @@ struct FakeDriver {
 }
 
 impl FakeDriver {
-    /// Notes the call, waits when it is held, and fails when it is to.
     async fn call(&self, method: &str, name: &str) -> Result<(), PluginError> {
         let call = format!("{} {method} {name}", self.kind);
         self.fakes
@@ -299,7 +246,6 @@ impl FakeDriver {
         self.pass(method).await
     }
 
-    /// Waits when `method` is held, and fails when it is to.
     async fn pass(&self, method: &str) -> Result<(), PluginError> {
         let call = format!("{} {method}", self.kind);
         let held = self.fakes.with(|f| f.held.get(&call).cloned());
@@ -310,7 +256,6 @@ impl FakeDriver {
         self.outcome(&call)
     }
 
-    /// Fails when `call` is to, which counts as one time.
     fn outcome(&self, call: &str) -> Result<(), PluginError> {
         let failing = self.fakes.with(|f| match f.failing.get_mut(call)? {
             (_, Some(0)) => None,
@@ -325,7 +270,6 @@ impl FakeDriver {
         }
     }
 
-    /// The kind's own: only for what works on the files of a project, and runs no CLI.
     fn real(&self) -> &'static dyn PluginDriver {
         self.kinds.find(&self.kind).unwrap().plugins()
     }
@@ -334,7 +278,6 @@ impl FakeDriver {
         self.fakes.with(|f| kinds(f).contains(&self.kind))
     }
 
-    /// Refuses when the only plugin called `name` there can be is someone else's.
     fn refuse_other(&self, name: &str) -> Result<(), PluginError> {
         let is_other = |p: &Found| p.name == name && !p.ours;
         if self.one_per_name() && self.change(|plugins| plugins.iter().any(is_other)) {
@@ -343,7 +286,6 @@ impl FakeDriver {
         Ok(())
     }
 
-    /// Refuses when someone else's plugin called `name` is there and the Hub's is not.
     fn refuse_lone_other(&self, name: &str) -> Result<(), PluginError> {
         let has = |ours: bool| {
             let is_it = |p: &Found| p.name.eq_ignore_ascii_case(name) && p.ours == ours;
@@ -355,7 +297,6 @@ impl FakeDriver {
         }
     }
 
-    /// The marker a copy of what the store holds has.
     fn packed(&self, hub: Hub<'_>, name: &str) -> Option<Marker> {
         let marker = Marker::read(&hub.store.join("plugins").join(name));
         marker.filter(|_| self.keeps_copy())
@@ -365,7 +306,6 @@ impl FakeDriver {
         (self.kind.clone(), name.to_string())
     }
 
-    /// Leaves of the user's own plugin what a failed installation is to leave.
     fn break_own(&self, name: &str) {
         let of = self.of(name);
         let broken = self.fakes.with(|f| f.broken.get(&self.kind).cloned());
@@ -566,7 +506,6 @@ impl PluginDriver for FakeDriver {
         })
     }
 
-    /// `compare` when it is not to be kept.
     fn back_up<'a>(
         &'a self,
         _ctx: AgentCtx<'a>,
@@ -613,7 +552,6 @@ impl PluginDriver for FakeDriver {
             self.fakes.with(|f| f.files.insert(of, files));
             let version = self.version_in(from);
             self.change(|plugins| {
-                // What is there stays off; what is installed anew is on.
                 let was_on = plugins.iter().find(|p| p.name == name);
                 let on = was_on.is_none_or(|p| p.enabled);
                 plugins.retain(|p| p.name != name);
@@ -681,7 +619,6 @@ impl PluginDriver for FakeDriver {
         self.is_in(|f| &f.with_folders)
     }
 
-    /// Notes the call, and writes a `plugin.json` even when it is to fail.
     fn convert(&self, dir: &Path, final_dir: &Path) -> Result<(), PluginError> {
         let name = dir.file_name().unwrap().to_str().unwrap();
         fs::write(dir.join("plugin.json"), "{}").unwrap();
@@ -692,7 +629,6 @@ impl PluginDriver for FakeDriver {
         self.outcome(&format!("{} convert", self.kind))
     }
 
-    /// What the test has set, and else what the project's real files say.
     fn excluded(&self, cwd: &Path, top: &Path) -> Vec<String> {
         let excluded = self.fakes.with(|f| f.excluded.get(&self.kind).cloned());
         excluded.unwrap_or_else(|| self.real().excluded(cwd, top))
@@ -714,8 +650,6 @@ impl PluginDriver for FakeDriver {
         self.real().plan_project(at, switches, before)
     }
 
-    /// One that is to fail ends as a core does that stops right after it; with `busy` to fail,
-    /// somebody else keeps changing the file.
     fn write_project(
         &self,
         at: ProjectAt<'_>,
@@ -740,8 +674,6 @@ impl PluginDriver for FakeDriver {
     }
 }
 
-/// A plugin in an agent, version `1.0.0`; one that is not `ours` is from the marketplace
-/// `elsewhere`.
 pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
     let marketplace = if ours {
         "alweice-hub-test"
@@ -760,8 +692,6 @@ pub fn found(name: &str, ours: bool, enabled: bool) -> Found {
     }
 }
 
-/// A plugin of the user's own from `marketplace`, which an agent that goes by name alone does not
-/// say.
 pub fn own(name: &str, marketplace: Option<&str>, version: &str, enabled: bool) -> Found {
     Found {
         marketplace: marketplace.map(str::to_string),

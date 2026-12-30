@@ -1,8 +1,3 @@
-//! `alweice-hub agent ...` against a real core on a temporary data folder. The core gets a
-//! temporary home folder and a PATH holding only a fake CLI (through `HUB_TEST_HOME` and
-//! `HUB_TEST_PATH`, and through the OS variables too, so nothing real is seen even without the
-//! `test-hooks` feature).
-
 mod common;
 
 use std::fs;
@@ -37,7 +32,6 @@ impl Setup {
         fs::read_to_string(self.data().join("token")).unwrap()
     }
 
-    /// `alweice-hub agent <args>` with stdin not a terminal.
     fn agent(&self, args: &[&str]) -> Output {
         self.agent_in(args, None)
     }
@@ -87,12 +81,10 @@ fn assert_ok(o: &Output) {
     );
 }
 
-/// A core with a password, `~/.claude`, `~/.claude-person` and a fake `claude` on its PATH.
 fn setup() -> Setup {
     setup_with(|_, _| {})
 }
 
-/// [`setup`], with `more` called on the test folder and the core's command before it starts.
 fn setup_with(more: impl FnOnce(&Path, &mut Command)) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -224,7 +216,6 @@ fn cli_and_api_share_one_list() {
     assert_eq!(listed[0]["name"], "Work");
     assert_eq!(listed[0]["isDefaultDir"], true);
 
-    // Renamed over HTTP, seen by the CLI.
     let id = listed[0]["id"].as_str().unwrap().to_string();
     let r = s.api(
         "PATCH",
@@ -244,7 +235,6 @@ fn cli_and_api_share_one_list() {
     assert!(lines[1].contains(" (default)  Not signed in"), "{text}");
     assert_eq!(lines[2], "  → Sign in from Agent settings.");
 
-    // Renamed by the CLI (any case), seen over HTTP.
     let o = s.agent(&["rename", "JOB", "work again"]);
     assert_ok(&o);
     assert_eq!(stdout(&o), "Renamed \"job\" to \"work again\".\n");
@@ -320,7 +310,6 @@ fn remove_without_a_terminal_does_not_ask() {
     assert_eq!(stdout(&o), "Removed \"Work\".\n");
     assert_eq!(stderr(&o), "");
     assert_eq!(stdout(&s.agent(&["list"])), "No agents yet.\n");
-    // The folder is still there.
     assert!(s.home().join(".claude").is_dir());
 }
 
@@ -338,7 +327,6 @@ fn a_relative_dir_is_made_absolute_by_the_cli() {
         Path::new(listed[0]["dirPath"].as_str().unwrap()),
         s.home().join(".claude-person")
     );
-    // An empty --dir means the default folder.
     let o = s.agent(&["add", "claude", "--dir", "", "--name", "d"]);
     assert_ok(&o);
     let r = s.api("GET", "/api/agents", None);
@@ -360,7 +348,6 @@ fn remove_takes_the_agent_s_sessions() {
         cmd.env("HUB_TEST_SESSION_SCRIPT", &script);
     });
     let work = s.dir.path().join("work").display().to_string();
-    // Once with --yes, once without a terminal: neither asks.
     for args in [&["remove", "work", "--yes"][..], &["remove", "work"][..]] {
         assert_ok(&s.agent(&["add", "claude", "--name", "Work"]));
         let id = agents(&s.agent(&["list", "--json"]))[0]["id"]

@@ -1,13 +1,3 @@
-//! Moving a plugin users installed in their agents themselves to the Hub (PRD-55): the store
-//! gets it when it does not have it yet, and then the Hub's copy takes the place of the user's
-//! own in each of the agents asked for, on or off as it was. A plugin that is new in the store is
-//! then installed in the other agents too, turned on (PRD-63).
-//!
-//! As for an update, what each agent is to become is written down before the first one is
-//! changed, and [`super::settle`] does it. When it is moved in none, the others do not get it
-//! either; but a start that goes on after a stop installs it there whatever became of the move:
-//! the user has agreed to that.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,23 +30,15 @@ use super::settle::{OTHER_HUB, settle_each};
 pub(super) const NOT_THERE: &str = "Your own copy is not installed any more.";
 pub(super) const NO_AGENT: &str = "This agent is not in the Hub any more.";
 
-/// The plugin a request is about.
 struct Offer {
     name: String,
-    /// The name of its marketplace.
     from: String,
-    /// `None` when nobody knows its servers yet.
     mcp: Option<BTreeMap<String, Value>>,
     is_far: bool,
-    /// Why the Hub cannot have it.
     refused: Option<Refused>,
 }
 
 impl Plugins {
-    /// Starts moving `plugin` of the marketplace with the id `marketplace` to the Hub in those of
-    /// `agents` (their ids) that have a copy of the user's own; the id of the job. With `project`,
-    /// the key of one, it is the copy the only one of `agents` has for that project alone. Poll this
-    /// on a Tokio worker: it runs the agents' CLIs.
     pub(crate) async fn move_to_hub(
         &self,
         marketplace: String,
@@ -77,7 +59,6 @@ impl Plugins {
         let offer = offer.await.map_err(|e| Refused::Internal(e.to_string()))?;
         let offer = offer.map_err(Refused::Internal)?.ok_or(Refused::NotFound)?;
 
-        // One of another marketplace is not the one that is being removed.
         if offer.refused != Some(Refused::SameName) {
             refuse_marked(&self.0, &offer.name).await?;
         }
@@ -91,12 +72,10 @@ impl Plugins {
             project,
             is_far: offer.is_far,
         };
-        // Once it has begun there is less to move, but the job goes on.
         if let Some(job) = self.unfinished(&task) {
             return Ok(job);
         }
         if let (Some(place), Some(agent)) = (&place, agents.first()) {
-            // Whatever else stands in the way is among the reasons it is listed with.
             let (from, name) = (task.marketplace().unwrap_or_default(), &offer.name);
             let copy = outside::movable_copy(&self.0, agent, place, from, name).await;
             return match copy.map_err(Refused::Internal)? {
@@ -121,8 +100,6 @@ impl Plugins {
     }
 }
 
-/// `None` when there is no such marketplace, or it has no such plugin. Blocks, with the shelf
-/// held.
 fn offer(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Offer>, String> {
     let Some(from) = name_of(inner, marketplace)? else {
         return Ok(None);
@@ -144,7 +121,6 @@ fn offer(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Offer>
     let check = check_of(inner, &row, &entry)?;
     let content = content_of(inner, &row, &entry, check.as_ref());
     let refused = match installable(&content, there.is_some()) {
-        // What cannot be known before it is downloaded is for the job to say.
         Install::Yes | Install::Unchecked => None,
         Install::SameName => Some(Refused::SameName),
         _ => Some(Refused::CantInstall),
@@ -158,15 +134,12 @@ fn offer(inner: &Inner, marketplace: &str, plugin: &str) -> Result<Option<Offer>
     }))
 }
 
-/// The name of the marketplace with the id `id`. Blocks.
 fn name_of(inner: &Inner, id: &str) -> Result<Option<String>, String> {
     let rows = inner.settings.db.call_blocking(|c| marketplaces::rows(c))?;
     let row = rows.into_iter().find(|row| row.id == id);
     Ok(row.map(|row| row.name))
 }
 
-/// The agent with the id `id` among `asked`, with the user's own copy that is to be moved there;
-/// or why there is none.
 fn movable<'a>(
     asked: &'a [Asked],
     id: &str,
@@ -188,7 +161,6 @@ fn movable<'a>(
             Some(Blocked::OtherHub) => OTHER_HUB.to_string(),
             Some(Blocked::OtherSource) => match &own.found.marketplace {
                 Some(from) => mask(&format!("Installed from {from}.")),
-                // By its name alone it is another plugin.
                 None => mask(&format!("Installed as {}.", own.found.name)),
             },
             Some(Blocked::CantUse) => errors::agent_cant_use_plugin().message,
@@ -197,22 +169,14 @@ fn movable<'a>(
     Err(failure(agent, why))
 }
 
-/// What is left to do once everything is written down.
 #[derive(Default)]
 struct Begun {
-    /// The ids of the agents to move it in.
     agents: Vec<String>,
-    /// The ids of those that get it too, once it was moved in one.
     others: Vec<String>,
-    /// The agents that are left out.
     failures: Vec<AgentFailure>,
-    /// Whether this job put the plugin in the store.
     is_new: bool,
 }
 
-/// The job that moves `plugin` of the marketplace with the id `marketplace` in the agents with
-/// the ids `wanted`. Only getting it into the store has the time limit of a job: each agent has
-/// one of its own.
 pub(super) async fn move_to_hub(
     run: &Run,
     marketplace: &str,
@@ -241,7 +205,6 @@ pub(super) async fn move_to_hub(
     Failure::in_agents(failures)
 }
 
-/// Prepares the plugin when the store does not have it, and writes everything down.
 async fn begin(
     run: &Run,
     marketplace: &str,
@@ -263,9 +226,6 @@ async fn begin(
     .await
 }
 
-/// Prepares the plugin when the store does not have it, asks every agent, and calls `write_down`
-/// with that and the shelf held for writing, on a blocking thread; again from the beginning as long
-/// as it says `false`.
 pub(super) async fn put_down<F>(
     run: &Run,
     marketplace: &str,
@@ -300,10 +260,6 @@ struct ToMove<'a> {
     asked: &'a [Asked],
 }
 
-/// Packs the plugin, unless it is installed (`ready` is `None`), and writes down what each agent
-/// is to become. `false` when it has to be prepared again. After an error everything is as it
-/// was. Blocks, with the shelf held for writing: all of it is done, or nothing, also when the
-/// job is dropped.
 fn write_down(
     inner: &Inner,
     to_move: &ToMove,
@@ -344,7 +300,6 @@ fn write_down(
         let row = movable(to_move.asked, id, &target).and_then(|(agent, own)| {
             let row = to_write(agent, &own, &name, &set);
             let is_going_on = |row: &Pending| row.agent == *id && row.own.is_some();
-            // The backup of a move that goes on is still needed.
             if row.own.as_deref() == Some("") && !left.iter().any(is_going_on) {
                 let backup = inner.backups().of(id, &name);
                 backups::forget(&backup).map_err(|why| failure(agent, why))?;
@@ -362,7 +317,6 @@ fn write_down(
 
     let is_new = ready.is_some();
     let others: Vec<Pending> = others(to_move.asked, &target)
-        // One to move it in whose own copy is gone has failed: nobody was told it gets the Hub's.
         .filter(|agent| is_new && !to_move.wanted.contains(&agent.view.id))
         .map(|agent| Pending {
             agent: agent.view.id.clone(),
@@ -388,8 +342,6 @@ fn write_down(
     Ok(true)
 }
 
-/// Packs a plugin the store does not have, and has `write` write down what the agents are to
-/// become. After an error the store does not have it. Blocks, with the shelf held for writing.
 pub(super) fn put_in_store(
     inner: &Inner,
     ready: Ready,
@@ -397,7 +349,6 @@ pub(super) fn put_in_store(
 ) -> Result<(), Failure> {
     let name = ready.entry.name.clone();
     let db = &inner.settings.db;
-    // What an earlier plugin of this name left: every agent and project starts anew.
     let forgotten = db.call_blocking(|c| {
         let tx = c.transaction()?;
         projects::forget(&tx, &name)?;
@@ -426,8 +377,6 @@ fn write_rows(c: &mut Connection, rows: &[Pending], others: &[Pending]) -> rusql
     tx.commit()
 }
 
-/// What `agent` is to become, with the Hub's plugin `name` in the place of `own`. Where the agent
-/// has the Hub's too, that goes by what is set for it.
 fn to_write(agent: &Asked, own: &OwnCopy, name: &str, set: &[Setting]) -> Pending {
     let driver = agent.driver.as_ref();
     let is_by_name = driver.is_some_and(|driver| driver.get().one_per_name());
@@ -446,8 +395,6 @@ fn to_write(agent: &Asked, own: &OwnCopy, name: &str, set: &[Setting]) -> Pendin
     }
 }
 
-/// After no agent took the plugin this job installed: it is not installed again, unless there is
-/// still something to do for it. The `others` do not get it either.
 async fn take_out_again(inner: &Arc<Inner>, plugin: &str, others: Vec<String>) {
     let shelf = inner.write_shelf().await;
     let (remover, name) = (inner.clone(), plugin.to_string());

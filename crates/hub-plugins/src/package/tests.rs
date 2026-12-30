@@ -27,7 +27,6 @@ fn origin(name: &str) -> Marker {
     }
 }
 
-/// A plugin folder and a store, each in its own place.
 struct Fixture {
     plugin: tempfile::TempDir,
     root: tempfile::TempDir,
@@ -64,19 +63,16 @@ impl Fixture {
         self.pack_as(&entry(name), &LIMITS)
     }
 
-    /// The id of what would be packed as `entry`.
     fn id(&self, entry: &Entry) -> Result<String, String> {
         let dir = self.plugin.path();
         let found = inspect::inspect(dir, entry).unwrap();
         content_id(dir, entry, &entry.name, &found)
     }
 
-    /// The marker of a packed plugin.
     fn marker(&self, name: &str) -> Marker {
         Marker::read(&self.store().join(PLUGINS).join(name)).unwrap()
     }
 
-    /// The files of a packed plugin.
     fn packed(&self, name: &str) -> Vec<String> {
         files_in(&self.store().join(PLUGINS).join(name))
     }
@@ -89,7 +85,6 @@ impl Fixture {
         serde_json::from_str(&self.text(rel)).unwrap()
     }
 
-    /// The names in the index.
     fn index(&self) -> Vec<String> {
         let index = self.json(INDEX);
         let plugins = index["plugins"].as_array().unwrap().iter();
@@ -170,7 +165,6 @@ fn packs_a_plugin() {
         fixture.text("plugins/jira/servers/run.py"),
         "servers/run.py"
     );
-    // `None` on Windows.
     let mode = |path: &Path| hub_platform::unix_mode(&fs::metadata(path).unwrap());
     let copied = fixture.store().join("plugins/jira/servers/run.py");
     assert_eq!(mode(&copied), mode(&program));
@@ -407,7 +401,6 @@ fn a_pack_that_fails_leaves_nothing() {
         fails(&circle, &small(50, 1_000_000), "more than 50 files");
     }
 
-    // A folder where the index should be: packing itself works, the last step does not.
     let no_index = Fixture::new(&["skills/a/SKILL.md"]);
     fs::create_dir_all(no_index.store().join(INDEX).join("x")).unwrap();
     let said = no_index.pack("demo").unwrap_err();
@@ -447,13 +440,11 @@ fn lists_what_is_in_the_store() {
     };
     simple.pack("anc").unwrap();
     write(&simple.store(), "plugins/left/skills/a/SKILL.md", "");
-    // A copy of another plugin's marker does not make this folder that plugin.
     let marker = json!(origin("jira")).to_string();
     write(&simple.store(), "plugins/copy/.alweice-hub.json", marker);
 
     let marker = |name: &str| simple.marker(name);
     let (anc, jira) = (marker("anc"), marker("jira"));
-    // Not the plugin's folder as it is now.
     drop(simple.plugin);
     assert_eq!(
         installed(&simple.root.path().join("store")),
@@ -566,7 +557,6 @@ fn leftovers_are_swept() {
     write(&store, ".tmp-1/skills/a/SKILL.md", "");
     write(&store, ".tmp-2", "");
     write(&store, "plugins/anc/old.md", "");
-    // It cannot be read, but it says a plugin was installed: not deleted on its own.
     write(&store, "plugins/odd/.alweice-hub.json", "{");
     sweep(&store);
     let mut left = files_in(&store);
@@ -588,12 +578,10 @@ fn says_when_a_plugin_is_gone() {
     assert_eq!(is_gone(store, "demo"), Ok(true));
     write(store, "plugins/Demo/skills/a/SKILL.md", "left");
     assert_eq!(is_gone(store, "demo"), Ok(true));
-    // It cannot be read, but is there.
     write(store, "plugins/Demo/.alweice-hub.json", "?");
     assert_eq!(is_gone(store, "demo"), Ok(false));
     assert!(installed(store).is_empty());
     assert_eq!(is_gone(store, "other"), Ok(true));
-    // It would be put back.
     write(store, ".old-other/.alweice-hub.json", "?");
     assert_eq!(is_gone(store, "other"), Ok(false));
 
@@ -602,8 +590,6 @@ fn says_when_a_plugin_is_gone() {
     assert!(is_gone(dir.path(), "demo").is_err());
 }
 
-/// Packs `entry`, and says whether its id is the same from the plugin's folder, in the marker,
-/// and from the store without that.
 fn assert_one_id(fixture: &Fixture, entry: &Entry) {
     fixture.pack_as(entry, &LIMITS).unwrap();
     let marker = fixture.marker(&entry.name);
@@ -638,7 +624,6 @@ fn one_id_for_the_same_content() {
 
     let one_skill = Fixture::new(&["SKILL.md", "scripts/x.py"]);
     assert_one_id(&one_skill, &entry("demo"));
-    // It is packed under the name it has, whatever the list calls it now.
     let renamed = entry("DEMO");
     let dir = one_skill.plugin.path();
     let found = inspect::inspect(dir, &renamed).unwrap();
@@ -660,7 +645,6 @@ fn the_id_changes_with_the_content() {
         &|f| f.write("x", "other"),
         &|f| fs::rename(f.plugin.path().join("x"), f.plugin.path().join("w")).unwrap(),
         &|f| f.write("z", ""),
-        // The same bytes, cut in another way.
         &|f| {
             f.write("x", "");
             f.write("y", "xy");
@@ -678,7 +662,6 @@ fn the_id_changes_with_the_content() {
     let program = new();
     let path = program.plugin.path().join("x");
     hub_platform::set_unix_mode(&path, 0o755).unwrap();
-    // `None` on Windows, where nothing says so.
     if hub_platform::unix_mode(&fs::metadata(&path).unwrap()).is_some() {
         ids.push(program.id(&entry("demo")).unwrap());
     }
@@ -742,7 +725,6 @@ fn an_id_that_cannot_be_made() {
     }
 }
 
-/// `jira` is packed, and `new.md` is in the plugin's folder in place of `old.md` since.
 fn with_a_newer_one() -> Fixture {
     let fixture = Fixture::new(&["skills/a/SKILL.md", "old.md"]);
     fixture.pack("jira").unwrap();
@@ -753,7 +735,6 @@ fn with_a_newer_one() -> Fixture {
 
 type Move<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 
-/// Replaces the plugin `name` by what the marketplace calls `entry`.
 fn replace_as(fixture: &Fixture, entry: &Entry, name: &str, move_to: Move) -> Result<(), String> {
     let dir = fixture.plugin.path();
     let found = inspect::inspect(dir, entry).unwrap();
@@ -792,9 +773,7 @@ fn replaces_a_plugin() {
     fixture.pack("anc").unwrap();
     let store = fixture.store();
     fixture.write(MANIFEST, r#"{"version":"2.0.0"}"#);
-    // Left from an earlier time.
     write(&store, ".old-Jira/skills/a/SKILL.md", "");
-    // The list has the name in another case now.
     replace_as(&fixture, &entry("JIRA"), "jira", &move_folder).unwrap();
     assert_eq!(fixture.installed(), ["anc", "jira"]);
     assert_eq!(
@@ -826,7 +805,6 @@ fn a_replace_that_fails_changes_nothing() {
     };
     let jira = entry("jira");
 
-    // A file where a skill's folder is to be.
     let clash = with_a_newer_one();
     clash.write("skills/b", "");
     clash.write("more/b/SKILL.md", "");
@@ -835,7 +813,6 @@ fn a_replace_that_fails_changes_nothing() {
     fails(&clash, &more, &move_folder, "cannot write skills/b");
 
     let fixture = with_a_newer_one();
-    // Fails the move of what `is_it` says, and does the others.
     let but = |is_it: &dyn Fn(&Path, &Path) -> bool, from: &Path, to: &Path| match is_it(from, to) {
         true => Err(io::Error::other("no")),
         false => move_folder(from, to),

@@ -1,6 +1,3 @@
-//! `/api/agent-kinds` and `/api/agents*` over real HTTP, with the CLI's token, a temporary home
-//! folder and a PATH that holds only the fake CLIs a test puts there.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -16,7 +13,6 @@ use serde_json::{Value, json};
 
 const PASSWORD: &str = "pw-Kq7!zR2w";
 
-/// A core with a password, `~/.claude` and `~/.claude-person` folders, and a `claude` CLI.
 fn core() -> TestCore {
     let c = common::start();
     c.set_password(PASSWORD);
@@ -181,7 +177,6 @@ fn add_errors() {
             path_text(&c.home().join(".claude"))
         ),
     );
-    // Picking ~/.claude from the candidates is the same folder.
     assert_eq!(
         add(&c, "claude", Some("~/.claude"), "other").code(),
         "DUPLICATE_DIR"
@@ -310,7 +305,6 @@ fn scan_shows_known_clis_and_candidates_only() {
              "label": "~/.claude-person"},
         ])
     );
-    // Nothing was registered by scanning.
     assert!(names(&c).is_empty());
 }
 
@@ -367,7 +361,6 @@ fn default_agent_is_set_cleared_and_survives_a_restart() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json(), json!({ "defaultAgentId": a["id"] }));
     assert_eq!(default_id(&c), a["id"]);
-    // Another one takes its place.
     assert_eq!(set(&c, &b["id"]).status, 200);
     assert_eq!(default_id(&c), b["id"]);
     c.restart();
@@ -396,8 +389,6 @@ fn account_of(c: &TestCore, agent: &Value) -> Resp {
     )
 }
 
-/// Two Claude agents, the default folder's signed in as `a@example.com` and
-/// `~/.claude-person`'s as `b@example.com`.
 fn two_accounts(c: &TestCore) -> (Value, Value) {
     write_email(&c.home().join(".claude.json"), "a@example.com");
     write_email(

@@ -1,9 +1,4 @@
-//! The plugins the Hub offers its agents (PRD-53): the addresses marketplaces come from, what a
-//! marketplace offers, what a plugin holds, packing one for the Hub's own marketplace, the
-//! store, and the API of it all. [`assemble`] makes the part.
-//!
-//! [`market`], [`inspect`] and [`package`] only touch files and block: call them in
-//! `spawn_blocking`. What comes from a marketplace is not trusted; nothing in it is ever run.
+//! What comes from a marketplace is not trusted; nothing in it is ever run.
 
 pub mod address;
 mod agents;
@@ -66,7 +61,6 @@ use service::{Plugins, Settings};
 pub use hooks::Hooks;
 pub use places::{PlaceError, SessionPlaces};
 
-/// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 21,
@@ -102,7 +96,6 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// The rules of this part's paths.
 pub fn rules() -> Vec<PathRule> {
     [Exact("/api/plugins"), Prefix("/api/plugins/")]
         .map(|path| PathRule {
@@ -112,19 +105,14 @@ pub fn rules() -> Vec<PathRule> {
         .to_vec()
 }
 
-/// What this part needs of others.
 pub struct Deps {
     pub kinds: Kinds,
-    /// Where agents are looked at; `None` when the home folder is unknown.
     pub agent_env: Option<AgentEnv>,
-    /// The working folders of the sessions in the list.
     pub folders: Arc<Folders>,
     pub places: Arc<dyn SessionPlaces>,
-    /// Gets what the user is to be told of the plugins that update themselves; see `notices.rs`.
     pub notices: UnboundedSender<Value>,
 }
 
-/// What the routes keep.
 #[derive(Clone)]
 pub struct PluginsState {
     pub plugins: Plugins,
@@ -133,13 +121,11 @@ pub struct PluginsState {
     log: Log,
 }
 
-/// Makes the part and starts its background work.
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
     hooks: Hooks,
 ) -> Result<Part<PluginsState>, String> {
-    // Weak: the bus must not outlive the server for this.
     let bus = Arc::downgrade(&env.bus);
     let plugins = Plugins::start(Settings {
         data_dir: env.config.data_dir.clone(),

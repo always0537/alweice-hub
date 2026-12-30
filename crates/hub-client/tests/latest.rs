@@ -1,6 +1,3 @@
-//! `latest_version`: reading `latest.json` from the fake Release server, what it refuses, the
-//! timeouts, and the address a test build takes from `<executable>.test-latest-url`.
-
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -11,7 +8,6 @@ use hub_client::release::{
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::version::Version;
 
-/// Short timeouts, so a test that waits for one does not take long.
 const SHORT: LatestTimeouts = LatestTimeouts {
     connect: Duration::from_secs(1),
     total: Duration::from_secs(1),
@@ -101,7 +97,6 @@ fn latest_version_reports_a_server_that_is_gone() {
 
 #[test]
 fn latest_version_gives_up_after_the_total_timeout() {
-    // Accepts connections (the system does, into the backlog) but never answers.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "http://127.0.0.1:{}/latest.json",
@@ -121,7 +116,6 @@ fn latest_timeouts_are_10_and_20_seconds() {
     assert_eq!(LATEST_TIMEOUTS.total, Duration::from_secs(20));
 }
 
-/// `<this test executable>.test-latest-url`, removed when dropped (also on a panic).
 struct SidecarGuard(PathBuf);
 
 impl SidecarGuard {
@@ -142,15 +136,12 @@ impl Drop for SidecarGuard {
     }
 }
 
-/// Everything whose result depends on the sidecar file, in one test so that tests running in
-/// parallel never see each other's file.
 #[test]
 fn test_build_latest_switch() {
     let server = FakeRelease::start();
     server.put_latest("0.4.0");
     let sidecar = SidecarGuard::new();
 
-    // No sidecar: no address, and no request is sent.
     assert!(!sidecar.0.exists(), "{} is left over", sidecar.0.display());
     assert_eq!(latest_url(), None);
     let err = latest_version().unwrap_err();
@@ -161,13 +152,11 @@ fn test_build_latest_switch() {
     );
     assert!(server.requests().is_empty(), "{:?}", server.requests());
 
-    // The fake server's address, with whitespace around it.
     sidecar.write(&format!("  {}\n", server.latest_url()));
     assert_eq!(latest_url(), Some(server.latest_url()));
     assert_eq!(latest_version().unwrap(), v("0.4.0"));
     assert_eq!(server.requests(), ["/latest.json"]);
 
-    // Only whitespace: no address.
     sidecar.write(" \n\t ");
     assert_eq!(latest_url(), None);
 }

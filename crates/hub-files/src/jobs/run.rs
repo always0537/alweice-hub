@@ -1,5 +1,3 @@
-//! What one job does: checking its sources, asking about conflicts, then copying or moving.
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
@@ -26,10 +24,8 @@ use crate::roots;
 use crate::trash::Reason;
 use crate::trash::merge::{MergeStep, merge_move};
 
-/// The shortest time between two progress events of one job.
 const GAP: Duration = Duration::from_secs(1);
 
-/// What opens a source file for reading; tests make it fail or stall.
 #[async_trait::async_trait]
 pub(crate) trait Opener: Send + Sync {
     async fn open(&self, path: &Path) -> io::Result<Box<dyn AsyncRead + Unpin + Send>>;
@@ -44,11 +40,9 @@ impl Opener for FileOpener {
     }
 }
 
-/// One source as the check found it.
 struct Source {
     path: PathBuf,
     name: String,
-    /// A copy into the folder it is in: it gets a `name (n)` of its own (decision 21).
     auto: bool,
     files: u64,
     bytes: u64,
@@ -61,11 +55,7 @@ struct Checked {
     total: u64,
     total_bytes: u64,
     results: Vec<(String, ItemError)>,
-    /// Folders at the destination the paste would merge into that Hub keeps to itself; set
-    /// aside with `PATH_LOCKED`.
     locked: HashSet<String>,
-    /// Conflicts whose item at the destination holds a source: replacing it would put the
-    /// source in the trash.
     holders: HashSet<String>,
 }
 
@@ -172,7 +162,6 @@ pub(super) async fn run(jobs: Arc<Jobs>, cell: Arc<Cell>, sources: Vec<PathBuf>,
     jobs.finish(&cell, state);
 }
 
-/// Sends the job's progress at most once a [`GAP`], and only when there was some.
 async fn tick(jobs: Arc<Jobs>, cell: Arc<Cell>) {
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + GAP, GAP);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -187,7 +176,6 @@ async fn tick(jobs: Arc<Jobs>, cell: Arc<Cell>) {
     }
 }
 
-/// Counts the sources, finds what clashes at `dest`, and sets aside what cannot be done.
 fn check(
     op: Op,
     sources: &[PathBuf],
@@ -288,9 +276,6 @@ fn check(
     out
 }
 
-/// Every folder already at the destination that the paste would merge into and that Hub keeps
-/// to itself. Checking `dest` alone misses one met further down: a folder named like the data
-/// folder pasted into its parent, or a link into a trash folder.
 fn set_aside_locked(out: &mut Checked, protected: &Protected, dest: &Path, incoming: &[Incoming]) {
     for item in incoming.iter().filter(|i| i.is_dir) {
         if out.locked.iter().any(|l| is_under(&item.rel, l)) {
@@ -310,7 +295,6 @@ fn set_aside_locked(out: &mut Checked, protected: &Protected, dest: &Path, incom
     }
 }
 
-/// Whether `rel` is `base` or under it.
 fn is_under(rel: &str, base: &str) -> bool {
     rel == base
         || rel
@@ -323,8 +307,6 @@ fn under(dest: &Path, rel: &str) -> PathBuf {
         .fold(dest.to_path_buf(), |p, part| p.join(part))
 }
 
-/// The item at `path` as one spelling: its folder resolved, the item itself not, so a link is
-/// judged by where it is rather than by what it points to (decision 26).
 pub(super) fn resolved(path: &Path) -> Option<PathBuf> {
     let (parent, name) = (path.parent()?, path.file_name()?);
     fs::symlink_metadata(path).ok()?;
@@ -335,7 +317,6 @@ pub(super) fn resolved(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// What a replace that would take a source with it is recorded as.
 fn holds_a_source() -> ItemError {
     ItemError::new(
         ItemCode::Failed,
@@ -343,8 +324,6 @@ fn holds_a_source() -> ItemError {
     )
 }
 
-/// The files (links and other items that are not folders included) under `path` and the bytes
-/// of its regular files, as the check counts them.
 fn count(path: &Path) -> (u64, u64) {
     walk_no_follow(path)
         .filter_map(Result::ok)
@@ -354,7 +333,6 @@ fn count(path: &Path) -> (u64, u64) {
         })
 }
 
-/// `dest/<a free name (n) for name>`, the name beside `dest`'s items.
 fn keep_both_at(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     let taken = |c: &str| existing_kind(&dir.join(c)).is_some();
     dir.join(keep_both(name, is_dir, &taken))
@@ -366,13 +344,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         .map_err(io::Error::other)
 }
 
-/// Deletes the link at `path` itself. A link to a folder (and a junction) is a folder entry on
-/// Windows, which `remove_file` refuses; `remove_dir_all` is not used, as it could follow it.
 fn remove_link(path: &Path) -> io::Result<()> {
     fs::remove_file(path).or_else(|_| fs::remove_dir(path))
 }
 
-/// A source being read, counted into the job's bytes as it goes.
 struct Counting<'a> {
     inner: Box<dyn AsyncRead + Unpin + Send>,
     cell: &'a Cell,
@@ -409,8 +384,6 @@ struct Work<'a> {
     holders: HashSet<String>,
     answers: HashMap<String, Answer>,
     stopped: bool,
-    /// Of the source being worked on: the folders (links to a folder included) not put at their
-    /// own name under the destination, each with where it went.
     renamed: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -431,8 +404,6 @@ impl Work<'_> {
         self.cell.dirty.store(true, Ordering::SeqCst);
     }
 
-    /// Puts one source at the destination. Gives where its folders went: the source itself and
-    /// those under it that got a new name. One skipped or failed is given too, as if it went.
     async fn source(&mut self, source: &Source) -> Vec<(PathBuf, PathBuf)> {
         self.renamed.clear();
         self.put(source).await;
@@ -474,8 +445,6 @@ impl Work<'_> {
         .await;
     }
 
-    /// Whether `path`'s folder is on `dest`'s drive; when either cannot be told, it is not, and
-    /// the item is copied and then deleted.
     async fn same_volume(&self, path: &Path) -> bool {
         let Some(parent) = path.parent().map(Path::to_path_buf) else {
             return false;
@@ -491,7 +460,6 @@ impl Work<'_> {
         .unwrap_or(false)
     }
 
-    /// A move on one drive: renames, merging into folders already there (detail 19).
     async fn merge(&mut self, source: &Source) {
         let n = source.name.as_str();
         let key = |rel: &str| -> Option<String> {
@@ -511,7 +479,6 @@ impl Work<'_> {
             }
             answers.insert(k, answer);
         }
-        // `merge_move` leaves alone what it is told to skip, a folder to merge into as well.
         for rel in &self.locked {
             if let Some(k) = key(rel) {
                 answers.insert(k, Answer::Skip);
@@ -562,8 +529,6 @@ impl Work<'_> {
             self.fail(rel, e);
         }
         if !self.stop_here() {
-            // What was skipped or failed counts as dealt with; a link's own size, which the
-            // move counts, does not count as bytes.
             self.progress(|job| {
                 job.done = start_done + source.files;
                 job.bytes = start_bytes + source.bytes;
@@ -571,9 +536,6 @@ impl Work<'_> {
         }
     }
 
-    /// Copies (or, for a move to another drive, copies then deletes) the item at `s` to `t`.
-    /// `rel` is its path under the destination as the conflicts name it; `auto` items have a
-    /// new name and no conflicts.
     fn item(
         &mut self,
         s: PathBuf,
@@ -585,7 +547,6 @@ impl Work<'_> {
             if self.stop_here() {
                 return;
             }
-            // Set aside, and told, by the check.
             if !auto && self.locked.contains(&rel) {
                 return;
             }
@@ -599,7 +560,6 @@ impl Work<'_> {
                     Some(Answer::Replace) => {
                         match self.jobs.trash.put(&t, Reason::Replaced).await {
                             Ok(_) => {}
-                            // Gone already: the place is free all the same (detail 32).
                             Err(e) if e.code == ItemCode::ItemGone => {}
                             Err(e) => return self.fail(rel, e),
                         }
@@ -655,13 +615,11 @@ impl Work<'_> {
                 None if ft.is_file() => self.file(s, t, rel, meta.len()).await,
                 None => self.fail(rel, ItemError::new(ItemCode::Failed, "not a regular file")),
                 Some(Kind::Dir) if is_dir => self.children(s, t, rel, auto).await,
-                // Taken after the check: left alone (decision 16).
                 Some(_) => self.fail(rel, ItemError::skipped_new_conflict()),
             }
         })
     }
 
-    /// A branch the user chose to skip counts as dealt with.
     async fn skip(&self, s: &Path) {
         let path = s.to_path_buf();
         let (files, bytes) = blocking(move || count(&path)).await.unwrap_or((0, 0));
@@ -689,13 +647,10 @@ impl Work<'_> {
                 .await;
         }
         if self.op == Op::Move && !self.stop_here() {
-            // Left behind when something in it stayed: not an error.
             let _ = blocking(move || fs::remove_dir(&s)).await;
         }
     }
 
-    /// Waits as the tests ask and shows `rel` as the item being worked on; false when the job
-    /// was cancelled meanwhile.
     async fn before_item(&mut self, rel: &str) -> bool {
         if let Some(delay) = self.jobs.item_delay() {
             tokio::select! {
@@ -748,7 +703,6 @@ impl Work<'_> {
             cell: self.cell,
             read: &read,
         };
-        // A cancel drops the write, and with it the part file: no half copy is left.
         let written = tokio::select! {
             biased;
             written = write_part_then_place(&t, body, Some(len), OnExists::Fail) => Some(written),

@@ -1,6 +1,3 @@
-//! `GET /api/files/download` (PRD-37 I5) over real HTTP: a file as it is on disk, a folder as a
-//! zip, who may download, and what an error before the first byte says.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -12,7 +9,6 @@ use common::{Resp, TestCore, sign_in};
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -26,7 +22,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -49,14 +44,12 @@ fn assert_no_store(r: &Resp, what: &str) {
     assert_eq!(r.all("cache-control"), ["no-store"], "{what}");
 }
 
-/// `home/<name>` holding `bytes`.
 fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
     let path = c.home().join(name);
     fs::write(&path, bytes).unwrap();
     path
 }
 
-/// More than 1 MiB of every byte value, NUL and bytes that are never UTF-8 included.
 fn binary() -> Vec<u8> {
     (0..1024 * 1024 + 4097u32)
         .map(|i| (i.wrapping_mul(31) % 256) as u8)
@@ -197,9 +190,6 @@ fn only_a_browser_downloads() {
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
-// ---- folders ----
-
-/// Every entry of the zip `bytes`: its name and, for a file, its bytes.
 fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     (0..archive.len())
@@ -224,7 +214,6 @@ fn unzipped_file(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
         .and_then(|(_, b)| b)
 }
 
-/// What a folder holds, as the zip of it should: paths under it with `/`, folders ending in `/`.
 fn on_disk(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Option<Vec<u8>>)>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -249,7 +238,6 @@ fn sorted(mut v: Vec<(String, Option<Vec<u8>>)>) -> Vec<(String, Option<Vec<u8>>
     v
 }
 
-/// `home/proj` with a bit of everything a folder holds.
 fn project(c: &TestCore) -> PathBuf {
     let dir = c.home().join("proj");
     fs::create_dir_all(dir.join("src/deep")).unwrap();
@@ -289,7 +277,6 @@ mod unix {
 
     use super::*;
 
-    /// The lines of the zip's `_skipped.txt`, sorted.
     fn skipped(bytes: &[u8]) -> Vec<String> {
         let text = unzipped_file(bytes, "_skipped.txt").unwrap_or_default();
         let mut lines: Vec<String> = String::from_utf8(text)
@@ -313,7 +300,6 @@ mod unix {
         assert!(made.success());
     }
 
-    /// Whether this process ignores file permissions (root does; CI does not run as root).
     fn above_permissions(c: &TestCore) -> bool {
         let probe = c.home().join("probe");
         fs::write(&probe, b"x").unwrap();

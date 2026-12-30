@@ -4,12 +4,8 @@ use tokio::sync::RwLock;
 
 use super::*;
 
-/// Held for reading by every test in this binary that starts a child process, and for writing
-/// by `forward::tests::a_free_port_is_free`, so that test never runs while another one starts
-/// a process. On Linux a child starts as a copy of the test process (a fork) with a copy of
-/// each of its open descriptors, and holds them until it runs its program, which closes
-/// them. A fork while `free_port` has its listener open keeps that port listening in the child
-/// after `free_port` lets it go, and the test's own bind of the port fails with `AddrInUse`.
+/// On Linux a child holds copies of all open descriptors until it runs its program: a port that
+/// `free_port` let go can still be listening there (`AddrInUse`).
 pub(crate) static CHILDREN: RwLock<()> = RwLock::const_new(());
 
 #[test]
@@ -120,7 +116,6 @@ fn the_hubs_key_is_offered_once_it_exists() {
 #[tokio::test]
 async fn pin_and_forget_report_io_errors_of_the_hubs_files() {
     let dir = tempfile::tempdir().unwrap();
-    // A file where `<data>/ssh` should be.
     std::fs::write(dir.path().join("ssh"), "x").unwrap();
     let ssh = Ssh::new(dir.path().to_path_buf(), PathBuf::from("alweice-hub"));
     let probe = Probe {
@@ -142,7 +137,6 @@ async fn pin_and_forget_report_io_errors_of_the_hubs_files() {
     ));
 }
 
-/// An `ssh` that only answers `-V`, as `name`.
 fn fake_ssh(dir: &std::path::Path, version: &str) -> Ssh {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -175,7 +169,6 @@ async fn install_key_reports_io_errors_of_the_hubs_key() {
     let _children = CHILDREN.read().await;
     let dir = tempfile::tempdir().unwrap();
     let ssh = fake_ssh(dir.path(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20");
-    // A file where `<data>/ssh` should be.
     std::fs::write(dir.path().join("ssh"), "x").unwrap();
     let pinned = Pinned {
         target: parse_target("h").unwrap(),
@@ -202,7 +195,6 @@ fn askpass_answers_only_the_prompts_for_the_machine() {
         &format!("(pwuser@{alias}) Password: "),
         alias
     ));
-    // A jump host's ssh asks under its own name.
     assert!(!askpass_reply("jumper@bastion's password: ", alias));
     assert!(!askpass_reply("(jumper@bastion) Password: ", alias));
     assert!(!askpass_reply(

@@ -1,8 +1,5 @@
-//! Embeds `windows/alweice-hub.manifest` in `alweice-hub.exe` when building for Windows. Its
-//! `consoleAllocationPolicy=detached` (Windows 11 24H2 and later) gives the process no console
-//! when it is started from Explorer, a Run value or `Start-Process`, and attaches it to the
-//! console of a terminal that runs it, as usual. The target is read from
-//! `CARGO_CFG_TARGET_OS` (the OS this build script runs on may differ).
+//! `consoleAllocationPolicy=detached` (Windows 11 24H2 and later): no console when started from
+//! Explorer, a Run value or `Start-Process`; from a terminal its console, as usual.
 
 use std::path::PathBuf;
 

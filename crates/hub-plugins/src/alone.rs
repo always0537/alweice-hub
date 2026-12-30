@@ -1,6 +1,3 @@
-//! The plugins part alone, for the unit tests: agents whose plugins are in memory, and one
-//! marketplace that is only a folder and a row.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,21 +17,17 @@ use crate::service::{Inner, KEEP, LIMIT, Plugins, SETTLE_LIMIT, SYNC, Settings, 
 use crate::store;
 use crate::testing::{FakePlugins, SKILL, file_url, write};
 
-/// The id of the marketplace.
 pub const MARKET: &str = "01M";
 
 pub struct Alone {
     dir: tempfile::TempDir,
-    /// The first of its agents.
     first: String,
     pub plugins: Plugins,
     pub fake: FakePlugins,
-    /// The data of every event so far.
     pub events: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Alone {
-    /// With an agent of each of `kinds`, whose id is its kind. All but the first keep copies.
     pub async fn start(kinds: &[&str]) -> Alone {
         let dir = tempfile::tempdir().unwrap();
         let [data, home, bin] = ["data", "home", "bin"].map(|name| dir.path().join(name));
@@ -82,8 +75,6 @@ impl Alone {
         &self.plugins.0
     }
 
-    /// The marketplace is at the commit `commit` now and has these plugins, each with this text
-    /// at the end of its skill. Files that were there stay.
     pub async fn offer(&self, commit: &str, plugins: &[(&str, &str)]) {
         for (name, text) in plugins {
             self.write(
@@ -101,14 +92,10 @@ impl Alone {
         write(&self.inner().marketplaces().join(MARKET), rel, text);
     }
 
-    /// Where the plugin of [`Alone::offer_far`] is downloaded from: a repository only once a test
-    /// makes one there.
     pub fn far(&self) -> PathBuf {
         self.dir.path().join("far")
     }
 
-    /// The marketplace is at the commit `commit` now and has only `plugin`, in the repository
-    /// [`Alone::far`]. `found` is what was found in it, `None` when nobody has looked yet.
     pub async fn offer_far(&self, commit: &str, plugin: &str, found: Option<Value>) {
         let url = file_url(&self.far());
         let source = json!({ "source": "url", "url": url });
@@ -147,7 +134,6 @@ impl Alone {
         self.settled().await;
     }
 
-    /// The text at the end of the plugin's skill in the store; empty while it is replaced.
     pub fn in_store(&self, plugin: &str) -> String {
         let skill = format!("plugins/{plugin}/skills/a/SKILL.md");
         let text = fs::read_to_string(self.inner().store().join(skill)).unwrap_or_default();
@@ -163,14 +149,11 @@ impl Alone {
         assert!(waited.await.is_ok(), "never: {what}");
     }
 
-    /// Waits until no job is left to do.
     pub async fn settled(&self) {
         let is_idle = || self.inner().lock().unfinished_tasks().is_empty();
         self.until("no job", is_idle).await;
     }
 
-    /// Has a job run, on the first agent and the installed `plugin`, until the permits have one;
-    /// those asked for after it wait.
     pub async fn busy(&self, plugin: &str) -> Arc<tokio::sync::Semaphore> {
         let permits = self.fake.hold(&self.first, "turn_off");
         let task = Task::Switch {
@@ -186,7 +169,6 @@ impl Alone {
     }
 }
 
-/// An update of the installed `plugin`.
 pub fn update(plugin: &str, is_auto: bool) -> Task {
     Task::Update {
         marketplace: MARKET.into(),

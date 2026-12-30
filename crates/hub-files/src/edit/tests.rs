@@ -1,6 +1,5 @@
 use super::save::Check;
 
-/// The web app's tests use the same table: both sides must count alike.
 #[test]
 fn the_check_of_a_text() {
     for (text, length, sum) in [

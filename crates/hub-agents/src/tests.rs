@@ -8,7 +8,6 @@ use hub_agent_base::{AgentEnv, AgentKind, Status};
 
 use super::email_within;
 
-/// A kind whose e-mail never comes, or comes at once.
 struct Fake {
     slow: bool,
 }

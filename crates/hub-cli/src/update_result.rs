@@ -1,60 +1,31 @@
-//! `<data folder>/update-result.json`: how the last `update --result-file` (started by
-//! `update --background`) went, for whoever started it to read later, possibly a core that was
-//! not running yet when the update began. One JSON object per file, always replaced whole.
-//!
-//! It does not use the core's crate (AGENTS.md rule 9): the core turns what `read` returns into
-//! its own types.
-
 use std::io;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-/// The file's name in the data folder.
 pub const FILE: &str = "update-result.json";
 
-/// What the core takes a file for that is not one of the shapes `write` writes.
 pub const UNREADABLE: &str = "Unreadable update result.";
-/// What the core takes a `running` file for whose process is gone.
 pub const ENDED_WITHOUT_RESULT: &str = "The update ended without a result.";
 
-/// What one write puts in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateResult {
-    /// The update process is at work: its pid and creation time (milliseconds, as
-    /// `Platform::process_started_at` gives it), to tell whether it still is.
-    Running {
-        pid: u32,
-        started_at: u64,
-    },
-    /// `from` is `None` when the version before is not known (`update --recover` found the swap
-    /// finished).
-    Done {
-        from: Option<String>,
-        to: String,
-    },
-    /// Already the latest release, or newer than it.
-    UpToDate {
-        version: String,
-    },
+    Running { pid: u32, started_at: u64 },
+    Done { from: Option<String>, to: String },
+    UpToDate { version: String },
     Failed(Failed),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
-    /// The step that failed; `None` for a failure before any step, or a refusal.
     pub step: Option<String>,
-    /// The lines printed to stderr, joined with `\n`.
     pub message: String,
     pub log: Option<String>,
-    /// The version installed after a rollback; `None` when nothing was swapped or the rollback
-    /// failed.
     pub kept: Option<String>,
     pub rollback_failed: bool,
 }
 
 impl Failed {
-    /// A failure with no step, no log and nothing swapped.
     pub fn plain(message: impl Into<String>) -> Failed {
         Failed {
             step: None,
@@ -66,23 +37,15 @@ impl Failed {
     }
 }
 
-/// What `read` found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     Missing,
-    /// There, but not one of the shapes `write` writes.
     Unreadable,
-    Running {
-        pid: u32,
-        started_at: u64,
-    },
-    /// `Done`, `UpToDate` or `Failed`; never `Running`.
+    Running { pid: u32, started_at: u64 },
     Ended(UpdateResult),
 }
 
 impl UpdateResult {
-    /// The keys and values, in the order the file has them (`status` first, for whoever reads
-    /// the file by eye).
     fn fields(&self) -> Vec<(&'static str, Value)> {
         let status = |s: &str| ("status", json!(s));
         match self {
@@ -108,7 +71,6 @@ impl UpdateResult {
         }
     }
 
-    /// The JSON object on one line, without a line end.
     pub fn to_line(&self) -> String {
         let fields: Vec<String> = self
             .fields()
@@ -118,11 +80,9 @@ impl UpdateResult {
         format!("{{{}}}", fields.join(","))
     }
 
-    /// One of the shapes `to_line` makes; `None` for anything else.
     pub fn from_json(value: &Value) -> Option<UpdateResult> {
         let o = value.as_object()?;
         let string = |key: &str| o.get(key)?.as_str().map(str::to_string);
-        // A key that must be there, holding a string or null.
         let nullable = |o: &Map<String, Value>, key: &str| match o.get(key)? {
             Value::Null => Some(None),
             Value::String(s) => Some(Some(s.clone())),
@@ -152,8 +112,6 @@ impl UpdateResult {
     }
 }
 
-/// Replaces `path` with `result` through a temporary file next to it and a rename, so a reader
-/// never sees half a file.
 pub fn write(path: &Path, result: &UpdateResult) -> io::Result<()> {
     let bytes = format!("{}\n", result.to_line());
     let mut tmp_name = path
@@ -168,7 +126,6 @@ pub fn write(path: &Path, result: &UpdateResult) -> io::Result<()> {
     })
 }
 
-/// What `path` holds now.
 pub fn read(path: &Path) -> Found {
     let text = match std::fs::read(path) {
         Ok(text) => text,
@@ -185,11 +142,6 @@ pub fn read(path: &Path) -> Found {
     }
 }
 
-/// How the update stands for the core, from `read` (the file read now) and `same_process`
-/// (whether the pid and start time of a `running` file are a live process): `None` when there
-/// is no file, `Running` only while its process runs. A `running` file whose process is gone is
-/// read once more before it counts as ended without a result: the update may have written its
-/// result just after the first read, and then ended.
 pub fn judge(
     mut read: impl FnMut() -> Found,
     same_process: impl Fn(u32, u64) -> bool,
@@ -214,16 +166,12 @@ pub fn judge(
     }
 }
 
-/// Why `update --background` did not start an update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotStarted {
-    /// Another install, uninstall or update holds the install lock: the line it printed.
     Busy(String),
-    /// Anything else: what it printed.
     Other(String),
 }
 
-/// How `update --background` ended, from whether it succeeded and its stderr.
 pub fn background_ended(success: bool, stderr: &str) -> Result<(), NotStarted> {
     if success {
         return Ok(());

@@ -1,7 +1,3 @@
-//! The sshd container and the tools that drive it (`hub_ssh::testing`). Needs
-//! `HUB_TEST_SSHD_IMAGE` (see `testing`); the tests that put a Linux `alweice-hub` in the
-//! container run on Linux, or with `HUB_TEST_SSHD_EXE`.
-
 #![cfg(feature = "test-hooks")]
 
 use std::io::Read;
@@ -18,8 +14,6 @@ fn stdout(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// With `HUB_TEST_HELPER=no-image` this test executable, run with this test's name and without
-/// `HUB_TEST_SSHD_IMAGE`, checks that no container is started.
 #[test]
 fn helper_no_image() {
     if std::env::var(HELPER_ENV).as_deref() != Ok("no-image") {
@@ -49,7 +43,6 @@ fn without_the_image_variable_nothing_starts() {
     }
 }
 
-/// Whether sshd's banner comes on `127.0.0.1:port` within 3 seconds.
 fn banner(port: u16) -> bool {
     let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
         return false;
@@ -112,7 +105,6 @@ fn the_network_can_be_cut_and_restored() {
     assert!(!banner(sshd.port()), "the cut container still answers");
     sshd.reconnect_network();
     assert!(banner(sshd.port()));
-    // reconnect_network waits for the banner on the same port of this machine.
     assert_eq!(stdout(&sshd.exec(Account::Key, "echo back")), "back");
 }
 

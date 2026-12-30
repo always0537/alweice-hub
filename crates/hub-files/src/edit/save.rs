@@ -1,6 +1,3 @@
-//! `PUT /api/files/edit`: edits made in the web app, applied in a way that leaves the rest of the
-//! file alone (ADR-40-2) and written as [`crate::write`] does.
-
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -26,30 +23,24 @@ const UTF_8: &str = "utf-8";
 #[derive(Debug, Deserialize)]
 struct SaveRequest {
     path: String,
-    /// The hash of the content `changes` were made to; `null` when the file should be gone, and
-    /// is made again.
     #[serde(deserialize_with = "present")]
     base: Option<String>,
     encoding: String,
     eol: Eol,
     changes: Vec<Change>,
     check: Check,
-    /// The one change's `insert` is the whole text.
     #[serde(default)]
     full: bool,
-    /// Only `utf-8`: the encoding the file is saved in from now on, without a byte order mark.
     convert: Option<String>,
-    /// For a file that is made again; one that is there keeps its own.
     bom: Option<bool>,
 }
 
-/// `null` is one of the values, so leaving the key out is not the same.
 fn present<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
     Option::deserialize(value)
 }
 
-/// What the text comes to with the changes in it: how many UTF-16 code units, and their 32-bit
-/// FNV-1a, one step for each whole unit. The web app counts the same.
+/// UTF-16 code units and their 32-bit FNV-1a, one step for each whole unit: the web app counts
+/// the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(super) struct Check {
     pub(super) length: usize,
@@ -95,12 +86,9 @@ impl SaveRequest {
         Ok(request)
     }
 
-    /// The bytes of the new content, given the ones the file has now (`None`: a file made again).
-    /// Reading them back must give the text the browser shows.
     fn new_content(&self, old: Option<&[u8]>, log: &Log) -> Result<Vec<u8>, ApiError> {
         let (encoding, eol, changes) = (&self.encoding, self.eol, &self.changes);
         let to = self.convert.as_deref();
-        // With either of these there is one change (`parse`).
         let whole = |bom: bool| {
             let bom = bom && to.is_none();
             create(&changes[0].insert, to.unwrap_or(encoding), bom, eol)
@@ -109,7 +97,6 @@ impl SaveRequest {
             None => whole(self.bom == Some(true)),
             Some(old) => {
                 let now = decode(old, Some(encoding));
-                // Its bytes would be lost, or joined with what is put next to them.
                 if !now.readable {
                     return Err(ApiError::bad_request(
                         "Part of this file cannot be read in this encoding.",
@@ -154,8 +141,6 @@ fn cannot_apply(e: ApplyError) -> ApiError {
     }
 }
 
-/// `PUT /api/files/edit`, sent as an upload is, with the JSON of a [`SaveRequest`]:
-/// `200 {"hash", "size", "mtime"}` of the file as it is now.
 pub(crate) async fn save(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -182,7 +167,7 @@ async fn run(
         None,
     );
     let body = read_text(Box::pin(data), MAX_EDITED as usize).await?;
-    // A task of its own: when the browser goes away this handler is dropped, while the writing
+    // A task of its own: this handler is dropped when the browser goes away, while the writing
     // goes on, and the next save of the file must still wait for it.
     let state_there = state.clone();
     tokio::spawn(async move { save_in_turn(&state_there, body).await })

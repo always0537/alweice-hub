@@ -3,9 +3,6 @@ use crate::SshError;
 #[cfg(test)]
 mod tests;
 
-/// Where to connect, as the user typed it: a `Host` of their ssh config (`dev-box`) or
-/// `[user@]host[:port]`, with an IPv6 address in brackets (`user@[fe80::1]:22`). `host` never
-/// holds the brackets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub host: String,
@@ -14,9 +11,7 @@ pub struct Target {
 }
 
 impl Target {
-    /// The destination argument for `ssh`: the host alone (so a config `Host` applies), or
-    /// `ssh://user@host:port` when there is a user or a port. Every part was checked by
-    /// [`parse_target`], and none can start with `-`, so ssh never reads it as an option.
+    /// No part can start with `-`, which ssh would read as an option.
     pub fn destination(&self) -> String {
         if self.user.is_none() && self.port.is_none() {
             return self.host.clone();
@@ -59,9 +54,6 @@ fn parse_port(raw: &str) -> Result<u16, SshError> {
     }
 }
 
-/// Reads a target the user typed; see [`Target`]. Anything else is
-/// [`SshError::InvalidTarget`]: blanks or control characters anywhere, a leading `-`, an empty
-/// user or host, other characters in them, an unclosed `[`, a port outside 1..=65535.
 pub fn parse_target(raw: &str) -> Result<Target, SshError> {
     let raw = raw.trim();
     if raw.is_empty()

@@ -1,10 +1,5 @@
-//! `POST /api/files/watch` (PRD-37 I16) over real HTTP, with the real file watcher: who may
-//! subscribe, what it answers, the `files.changed` events on the event socket, and how many
-//! folders the system watches (`FilesState::watched_dirs`).
-//!
-//! A change may come as several events (creating and writing a file can fall in two debounce
-//! batches), and on Windows a first-level folder is watched with everything under it: the tests
-//! wait for one event naming the path and never count events.
+//! A change may come as several events, and on Windows a first-level folder is watched with
+//! everything under it: wait for one event naming the path, never count events.
 
 #![cfg(feature = "testing")]
 
@@ -21,7 +16,6 @@ use serde_json::{Value, json};
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const WATCH: &str = "/api/files/watch";
 
-/// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
     let c = common::start();
     c.set_password(common::live::PASSWORD);
@@ -29,14 +23,12 @@ fn core() -> (TestCore, String) {
     (c, cookie)
 }
 
-/// A new folder `name` in the core's home folder.
 fn folder(c: &TestCore, name: &str) -> PathBuf {
     let dir = c.home().join(name);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-/// `path` as the core spells it.
 fn shown(c: &TestCore, path: &Path) -> String {
     hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
         .unwrap()
@@ -50,7 +42,6 @@ fn post(c: &TestCore, headers: &[(&str, &str)], body: &str) -> Resp {
     c.req("POST", WATCH, &headers, Some(body))
 }
 
-/// Subscribes `paths` for `lease`; the answer, which must be a 200.
 fn subscribe(c: &TestCore, cookie: &str, paths: &[&Path], lease: Option<&str>) -> Value {
     let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into()).collect();
     let mut body = json!({ "paths": paths });
@@ -66,7 +57,6 @@ fn lease_of(answer: &Value) -> String {
     answer["lease"].as_str().unwrap().to_string()
 }
 
-/// The event socket, from the messages sent after now.
 fn events(c: &TestCore) -> Socket {
     let since = c.state().bus.seq();
     try_connect(
@@ -77,8 +67,6 @@ fn events(c: &TestCore) -> Socket {
     .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The first `files.changed` whose paths hold `path`, within 20 seconds. The socket's own read
-/// timeout is not enough: pings and other events keep it from running out.
 fn changed(socket: &mut Socket, path: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -248,7 +236,6 @@ fn a_lease_not_renewed_for_a_minute_lets_its_folders_go() {
         c.state().watched_dirs() == 0
     });
 
-    // `e` is never renewed: once it is gone, the sweep has seen the renewed lease too.
     let e = folder(&c, "e");
     let renewed = lease_of(&subscribe(&c, &cookie, &[&d], None));
     subscribe(&c, &cookie, &[&e], None);
@@ -287,7 +274,6 @@ fn a_folder_that_appears_is_watched_itself_after_the_renewal() {
     changed(&mut socket, &shown(&c, &sub));
 }
 
-/// On Windows the first-level folder of such a path exists and is watched (ADR-37-6).
 #[cfg(unix)]
 #[test]
 fn a_path_under_a_missing_folder_falls_back_to_polling() {
@@ -342,8 +328,6 @@ fn a_path_through_a_junction_changes_with_its_target() {
         .output()
         .unwrap();
     if !made.status.success() {
-        // The comparison through the junction is still checked by the unit tests of
-        // `files::watch` (`a_junction_is_compared_by_where_it_leads`).
         eprintln!(
             "skipped: mklink /J failed ({}): {}",
             made.status,
@@ -358,7 +342,7 @@ fn a_path_through_a_junction_changes_with_its_target() {
     changed(&mut socket, &shown(&c, &sub));
 }
 
-/// The 8.3 short spelling of `path`, from cmd; `None` when the volume makes none.
+/// `None` when the volume makes no 8.3 names.
 #[cfg(windows)]
 fn short_path(path: &Path) -> Option<PathBuf> {
     use std::os::windows::process::CommandExt;

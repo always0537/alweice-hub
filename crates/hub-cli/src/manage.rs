@@ -1,11 +1,3 @@
-//! `alweice-hub start`, `stop`, `restart` and `status`: the core in the background.
-//!
-//! They talk to the core only through `GET /api/hub` and `POST /api/hub/stop` (and
-//! `GET /api/auth/state` to see a new core answer), which every core version answers, so they
-//! work across versions. A forced end only hits the process `core.json` names when the OS
-//! reports the same creation time for that pid and, when the core answers, the core reports the
-//! same pid.
-
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -20,22 +12,16 @@ use crate::config::{self, Config};
 use crate::paths;
 use crate::update_check;
 
-/// Connect within 1 s, answer within 3 s.
 pub const TIMEOUTS: Timeouts = Timeouts {
     connect: Duration::from_secs(1),
     request: Duration::from_secs(3),
     scan: Duration::from_secs(3),
     remove: Duration::from_secs(3),
 };
-/// How long `start` waits for the new core to answer.
 const START_WAIT: Duration = Duration::from_secs(30);
-/// How long `stop` waits after asking the core to stop.
 const STOP_WAIT: Duration = Duration::from_secs(10);
-/// How long `stop` waits after `systemctl --user stop` (systemd kills it after 5 s).
 const SERVICE_STOP_WAIT: Duration = Duration::from_secs(6);
-/// How long `stop` waits after ending the process.
 const KILL_WAIT: Duration = Duration::from_secs(3);
-/// Two readings of a process's creation time this close apart are the same process.
 const SAME_START_MS: u64 = 1000;
 const POLL: Duration = Duration::from_millis(100);
 
@@ -43,7 +29,6 @@ pub fn url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/")
 }
 
-/// `GET /api/hub` from the core `core.json` names; `None` when it does not answer in time.
 fn hub_info(ctx: &Ctx) -> Option<HubInfo> {
     Client::connect_any_version(&ctx.data_dir, TIMEOUTS)
         .ok()?
@@ -51,19 +36,14 @@ fn hub_info(ctx: &Ctx) -> Option<HubInfo> {
         .ok()
 }
 
-/// Whether something accepts connections on `127.0.0.1:<port>` within 1 s.
 fn port_answers(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     std::net::TcpStream::connect_timeout(&addr, TIMEOUTS.connect).is_ok()
 }
 
-/// What `core.json` tells about the core.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
-    /// No `core.json`, or its process is gone.
     NotRunning,
-    /// Its pid is alive but is another process: another creation time, and nothing listens on
-    /// its port. The core is not running; the file is left over (PRD-02 decision 26).
     Stale,
     Core(CoreFile),
 }
@@ -84,7 +64,6 @@ pub fn recorded(ctx: &Ctx) -> Recorded {
     Recorded::Core(core)
 }
 
-/// The core `core.json` names, when its process is alive and it answers `GET /api/hub`.
 pub fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
     let Recorded::Core(core) = recorded(ctx) else {
         return None;
@@ -93,15 +72,13 @@ pub fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
     Some((core, info))
 }
 
-/// Whether `pid` is still the process `core.json` recorded (same creation time, within 1 s).
+/// The OS reuses pids, so the creation time has to match too.
 pub(crate) fn same_process(ctx: &Ctx, pid: u32, started_at: u64) -> bool {
     ctx.platform
         .process_started_at(pid)
         .is_some_and(|t| t.abs_diff(started_at) <= SAME_START_MS)
 }
 
-/// Waits up to `limit` for the process to be gone: `pid` not alive, or (when it was the
-/// recorded process to begin with) now another process.
 fn wait_until_gone(ctx: &Ctx, pid: u32, started_at: u64, limit: Duration) -> bool {
     let was_ours = same_process(ctx, pid, started_at);
     let deadline = Instant::now() + limit;
@@ -123,8 +100,6 @@ fn load_config(ctx: &Ctx) -> Result<Config, ExitCode> {
     })
 }
 
-/// What runs in the background: the installed executable when there is one, otherwise this one
-/// (built from source, not installed).
 fn core_exe(ctx: &Ctx) -> std::io::Result<PathBuf> {
     let installed = paths::installed_exe(&ctx.data_dir);
     if installed.is_file() {
@@ -133,30 +108,24 @@ fn core_exe(ctx: &Ctx) -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// How `start_core` ended well: the port the core answers on.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Started {
     Already(u16),
     Now(u16),
 }
 
-/// Why `start_core` did not start the core.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
-    /// The message to print (`config.json` is not valid, the folder cannot be made).
     Config(String),
     PortInUse(u16),
-    /// It did not come up; the reason when there is one.
     Failed(Option<String>),
 }
 
-/// Starts the core in the background unless it runs already; `start` and `install`.
 pub fn start_core(ctx: &Ctx) -> Result<Started, StartError> {
     let config = config::load(&ctx.data_dir).map_err(StartError::Config)?;
     if let Some((core, _)) = running_core(ctx) {
         return Ok(Started::Already(core.port));
     }
-    // Free right now? Only tried and let go; the core binds it again.
     if TcpListener::bind(("127.0.0.1", config.port)).is_err() {
         return Err(StartError::PortInUse(config.port));
     }
@@ -179,7 +148,6 @@ pub fn start_core(ctx: &Ctx) -> Result<Started, StartError> {
                 "--data-dir".into(),
                 ctx.data_dir.clone().into_os_string(),
             ];
-            // Without HUB_PORT the core takes the port from config.json, like at login.
             ctx.platform
                 .spawn_detached(&exe, &args, &ctx.data_dir, &["HUB_PORT"])
                 .map(Some)
@@ -223,9 +191,6 @@ pub fn start(ctx: &Ctx) -> ExitCode {
     }
 }
 
-/// Polls until the new core answers `GET /api/auth/state`; its port. `spawned` is the pid of a
-/// process this command started (`None` when systemd started it), which must be the one that
-/// wrote `core.json`; when it exits, waiting stops.
 fn wait_for_start(ctx: &Ctx, spawned: Option<u32>) -> Option<u16> {
     let deadline = Instant::now() + START_WAIT;
     while Instant::now() < deadline {
@@ -248,14 +213,12 @@ fn wait_for_start(ctx: &Ctx, spawned: Option<u32>) -> Option<u16> {
     None
 }
 
-/// How `stop` ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StopResult {
     NotRunning,
-    /// Not running, and the left-over `core.json` was deleted.
     Stale,
     Stopped,
-    /// `core.json` has no creation time: a PRD-01 `serve` without the stop endpoint.
+    /// An early version's `serve`: no creation time in `core.json` and no stop endpoint.
     OldCore,
     Failed(u32),
 }
@@ -263,7 +226,6 @@ pub enum StopResult {
 pub fn stop_core(ctx: &Ctx) -> StopResult {
     let core = match recorded(ctx) {
         Recorded::NotRunning => return StopResult::NotRunning,
-        // The process with that pid is not touched.
         Recorded::Stale => {
             let _ = std::fs::remove_file(ctx.data_dir.join(hub_client::CORE_FILE));
             return StopResult::Stale;
@@ -275,7 +237,6 @@ pub fn stop_core(ctx: &Ctx) -> StopResult {
     };
     let pid = core.pid;
 
-    // 1. Ask. A core that does not answer in time is stuck; go straight on.
     let asked = Client::connect_any_version(&ctx.data_dir, TIMEOUTS)
         .and_then(|c| c.stop())
         .is_ok();
@@ -283,7 +244,6 @@ pub fn stop_core(ctx: &Ctx) -> StopResult {
         return StopResult::Stopped;
     }
 
-    // 2. Make it.
     if ctx.service_managed() {
         if ctx
             .platform
@@ -304,9 +264,6 @@ pub fn stop_core(ctx: &Ctx) -> StopResult {
     StopResult::Failed(pid)
 }
 
-/// R2: the pid's creation time matches `core.json`, and when the core answers
-/// `GET /api/hub` within 3 s, it reports the same pid. A core that accepts but never answers
-/// counts as not answering.
 pub fn may_terminate(ctx: &Ctx, core: &CoreFile, started_at: u64) -> bool {
     if !same_process(ctx, core.pid, started_at) {
         return false;
@@ -354,7 +311,6 @@ pub fn restart(ctx: &Ctx) -> ExitCode {
     start(ctx)
 }
 
-/// Everything `status` shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub version: String,
@@ -364,17 +320,12 @@ pub struct Status {
     pub login: LoginState,
     pub linger: Option<bool>,
     pub web: (bool, Option<String>),
-    /// A newer release named by `update.json`, when the update check is on (text only).
     pub new_version: Option<String>,
-    /// The running core's `hubId` from `core.json` (JSON only); `None` when it is not running.
     pub hub_id: Option<String>,
-    /// The running core's `boundToSession` from `core.json` (JSON only); false when it is not
-    /// running.
     pub bound_to_session: bool,
 }
 
 pub fn gather(ctx: &Ctx, config: &Config) -> Status {
-    // Only a core that answers counts: a `core.json` left behind must not report an id.
     let (core, running) = running_core(ctx).unzip();
     Status {
         version: crate::version::current(),

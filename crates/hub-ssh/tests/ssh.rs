@@ -1,6 +1,3 @@
-//! `resolve`, `probe`, `pin`, `exec`, `detect_os` against the sshd container, with the real
-//! ssh of this machine (Windows: the system OpenSSH). Needs `HUB_TEST_SSHD_IMAGE`.
-
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -65,7 +62,6 @@ async fn probe_shows_the_host_key_and_whether_the_key_works() {
     assert_eq!(password_only.fingerprint, key.fingerprint);
     assert_ne!(password_only.alias, key.alias);
 
-    // Nothing was pinned, and no temporary file is left.
     let ssh_dir = env.data_dir().join("ssh");
     let mut names: Vec<String> = std::fs::read_dir(&ssh_dir)
         .unwrap()
@@ -114,7 +110,6 @@ async fn pinned_keys_are_checked() {
         })
     );
 
-    // Another Hub data folder has not pinned the alias.
     let other = tempfile::tempdir().unwrap();
     env.sshd.put_hub_key(other.path());
     let stranger =
@@ -177,8 +172,6 @@ async fn a_command_that_runs_too_long_is_ended() {
         Err(SshError::Timeout)
     );
     assert!(started.elapsed() < Duration::from_secs(10));
-    // The ssh process is gone: the connection of that session closed while `sleep 60` still
-    // ran, which sshd logs.
     let log = env.sshd.sshd_log();
     let port = log
         .lines()

@@ -1,9 +1,3 @@
-//! Writing a whole file the user edits here, whatever part of the web app the edit comes from: into
-//! the file a link leads to, only over the content the edit was made to (ADR-40-3), one write of a
-//! file at a time, and never half of it. A caller finds the file ([`Target::of`]), checks that the
-//! Hub does not keep it to itself, takes its turn ([`Turns::turn`]) and calls [`write`] or
-//! [`remove`].
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -31,24 +25,18 @@ use super::{FileError, millis};
 #[cfg(test)]
 mod tests;
 
-/// In the data folder: the copies of files whose own folder takes no new file, while they are
-/// written to.
 const FAR_COPIES: &str = "edit-backups";
-/// Older than any save still running: a part file this old was left by a core that stopped.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 /// As many links as Linux follows in one path.
 const MAX_LINKS: usize = 40;
 
-/// What a write needs besides the file.
 pub struct Ctx {
     pub protected: Protected,
     pub data_dir: PathBuf,
     pub log: Log,
-    /// The most bytes the file may hold now: more is `TOO_BIG`.
     pub limit: u64,
 }
 
-/// The file as this write left it.
 #[derive(Debug, Serialize)]
 pub struct Saved {
     pub hash: String,
@@ -56,11 +44,6 @@ pub struct Saved {
     pub mtime: i64,
 }
 
-/// Writes what `make_content` gives to `target`, if its content is still the one of hash `base`
-/// (`None`: there should be no file, and it is made with the folders above it). `make_content` gets
-/// the bytes the file has now. A file that is made gets the permission bits `new_mode` on Linux
-/// (`None`: those any new file gets); one that is there keeps its own. Call it while holding the
-/// file's turn.
 pub fn write(
     ctx: &Ctx,
     target: &Target,
@@ -78,8 +61,6 @@ pub fn write(
     Ok(saved)
 }
 
-/// Deletes the file at `target` (what a link leads to, not the link), if its content is still the
-/// one of hash `base`. Call it while holding the file's turn.
 pub fn remove(ctx: &Ctx, target: &Target, base: &str) -> Result<(), ApiError> {
     if !target.exists {
         return Err(ItemError::gone().into_api());
@@ -92,7 +73,6 @@ pub fn remove(ctx: &Ctx, target: &Target, base: &str) -> Result<(), ApiError> {
     if hash(&old) != base {
         return Err(changed());
     }
-    // A file marked read-only stays, as it does in a write, though its folder would let it go.
     let opened = File::options().write(true).open(target);
     drop(opened.map_err(|e| io_error(&e))?);
     if !fs::metadata(target).is_ok_and(|now| looks_same(&now, &read_as)) {
@@ -101,9 +81,8 @@ pub fn remove(ctx: &Ctx, target: &Target, base: &str) -> Result<(), ApiError> {
     fs::remove_file(target).map_err(|e| io_error(&e))
 }
 
-/// What the file at `target` holds, and what it was like when that was read.
 fn read_now(ctx: &Ctx, target: &Path) -> Result<(Vec<u8>, Metadata), ApiError> {
-    // Looked at before it is opened: opening a FIFO waits for a writer.
+    // Opening a FIFO waits for a writer.
     if !fs::metadata(target).map_err(|e| io_error(&e))?.is_file() {
         return Err(FileError::NotAFile.into_api());
     }
@@ -131,14 +110,12 @@ pub(crate) fn too_big() -> ApiError {
     )
 }
 
-/// The whole file, or `None` once more than `limit` bytes came: it may be growing.
 pub fn read_at_most(file: &mut File, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
-/// SHA-256 as lowercase hex.
 pub fn hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
@@ -147,14 +124,12 @@ fn io_error(e: &io::Error) -> ApiError {
     ItemError::from_io(e).into_api()
 }
 
-/// Where a path leads once every link in it is followed.
 pub struct Target {
     pub path: PathBuf,
     exists: bool,
 }
 
 impl Target {
-    /// A link whose file is gone leads to where that file was, so it can be made again.
     pub fn of(path: &Path) -> Result<Target, ApiError> {
         let mut path = path.to_path_buf();
         for _ in 0..MAX_LINKS {
@@ -183,8 +158,6 @@ impl Target {
     }
 }
 
-/// `path` with the part of it that exists resolved. Nothing under a missing folder is a link, so
-/// `..` there only takes the part before it off.
 fn resolve_missing(path: &Path) -> PathBuf {
     let Some((above, found)) = path
         .ancestors()
@@ -214,13 +187,10 @@ fn saved(path: &Path, content: &[u8]) -> Result<Saved, ApiError> {
     })
 }
 
-/// Deletes what stopped saves of the file at `target` left beside it. What cannot be deleted stays:
-/// this write is done either way.
 fn remove_leftovers(target: &Path) {
     let Some(folder) = target.parent() else {
         return;
     };
-    // As a part file has it: a long name is cut short there.
     let Ok(part) = part_beside(target) else {
         return;
     };
@@ -251,7 +221,6 @@ fn remove_leftovers(target: &Path) {
     }
 }
 
-/// `<name>.alweice-backup-<random>`, a long name cut short.
 fn copy_name(target: &Path) -> OsString {
     let end = format!(".alweice-backup-{}", new_hex_id());
     let name = target.file_name().unwrap_or_default();
@@ -260,12 +229,10 @@ fn copy_name(target: &Path) -> OsString {
     name
 }
 
-/// A new name beside `target` of the kind the lists leave out.
 fn part_beside(target: &Path) -> Result<PartFile, ApiError> {
     PartFile::beside_edited(target).ok_or_else(|| FileError::NotAFile.into_api())
 }
 
-/// Saves into the file at `target`, if its content is the one of hash `base`.
 fn replace(
     ctx: &Ctx,
     base: &str,
@@ -279,7 +246,6 @@ fn replace(
     let content = make_content(Some(&old))?;
 
     let temp = part_beside(target)?;
-    // Not a `PartFile` for as long as it is in use: for a moment it is the old content.
     let aside = part_beside(target)?.path().to_path_buf();
     let copy = copy_name(target);
     let (copy, far_copy) = (
@@ -316,7 +282,6 @@ fn looks_same(a: &Metadata, b: &Metadata) -> bool {
     a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
-/// Makes the file at `target`, with the folders above it, unless something is there by then.
 fn make(
     ctx: &Ctx,
     target: &Path,
@@ -336,14 +301,12 @@ fn make(
         }
         other => other.into_api(),
     })?;
-    // Again, now that the folder is there: a link may have been put in the way meanwhile.
     if let Some(lock) = ctx.protected.inside_lock_kind(target) {
         return Err(path_locked(lock));
     }
     let temp = part_beside(target)?;
     let made = match mode {
         Some(mode) => hub_platform::create_new_with_mode(temp.path(), mode),
-        // Made as any new file is, so it gets the permissions one gets here.
         None => File::create_new(temp.path()),
     };
     let written = made.and_then(|mut file| {
@@ -359,7 +322,6 @@ fn make(
     saved(target, &content)
 }
 
-/// Lets one write at a time at each file, by its resolved path.
 #[derive(Default)]
 pub struct Turns {
     files: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -368,7 +330,6 @@ pub struct Turns {
 pub struct Turn {
     turns: Arc<Turns>,
     key: String,
-    /// `None` only while it is dropped.
     held: Option<OwnedMutexGuard<()>>,
 }
 
@@ -396,7 +357,6 @@ impl Drop for Turn {
     fn drop(&mut self) {
         let mut files = self.turns.files();
         self.held = None;
-        // Whoever waits for it holds it too.
         if files
             .get(&self.key)
             .is_some_and(|f| Arc::strong_count(f) == 1)

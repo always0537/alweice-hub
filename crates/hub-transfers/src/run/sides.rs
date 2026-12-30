@@ -1,6 +1,3 @@
-//! The engine's way to both ends of a transfer: this machine through its own functions, any
-//! other through its data link, and the wait for one that cannot be used.
-
 use std::sync::{Arc, RwLock, Weak};
 
 use async_trait::async_trait;
@@ -16,7 +13,6 @@ use crate::state::TransfersInner;
 use crate::wait::{AFTER_BREAKS, Cancelled, Waiter};
 
 pub(crate) struct TransferSides {
-    /// Weak: the engine lives in the state; once it cannot be had the core is stopping.
     state: Weak<TransfersInner>,
     waiter: RwLock<Arc<Waiter>>,
 }
@@ -29,7 +25,6 @@ impl TransferSides {
         }
     }
 
-    /// The waits from now on go through `waiter` (a test's, with fake machines).
     #[cfg(feature = "test-hooks")]
     pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
         *self.waiter.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(waiter);
@@ -52,7 +47,6 @@ impl Sides for TransferSides {
     }
 
     async fn first_try_over(&self, m: &MachineId) {
-        // The state is not held meanwhile, so the core can stop.
         let machines = self.state.upgrade().map(|s| s.machines.clone());
         if let Some(machines) = machines {
             machines.first_try_over(m).await;
@@ -67,8 +61,6 @@ impl Sides for TransferSides {
         broke: Option<BrokeOff>,
     ) -> Result<Arc<dyn Side>, Cancelled> {
         if m == LOCAL {
-            // This machine is never waited for; a file of its own that keeps breaking off
-            // waits as one of another's would (detail 19).
             if broke.is_some() {
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(Cancelled),

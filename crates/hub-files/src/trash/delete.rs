@@ -1,5 +1,3 @@
-//! `POST /api/files/delete` (I7): items into the trash, or, once the user said so, gone for good.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,9 +18,6 @@ use crate::manage::protect::{Protected, protected};
 
 pub(crate) const DELETE_PATH: &str = "/api/files/delete";
 
-/// `POST /api/files/delete` with `{"paths": [...], "forever": false}`: `200 {"items": [...]}`,
-/// one per path in the same order, each `{"path", "trashId"}` (forever: `{"path"}`) or
-/// `{"path", "error"}`.
 pub(crate) async fn delete(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,

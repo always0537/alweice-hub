@@ -1,7 +1,3 @@
-//! The plugins turned on and off for one project in every agent of a kind (PRD-54), kept in the
-//! `project_switches` table. An agent the Hub starts is given them then, and [`super::project_sync`]
-//! writes them to the project's files too, for one that is started elsewhere (ADR-64-1).
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +14,6 @@ use super::project_sync::Codes;
 use super::removals;
 use super::service::{Driver, Inner, Plugins};
 
-/// What is set for each project, and what an agent is given of it. A clone is the same one.
 #[derive(Clone)]
 pub struct ProjectPlugins {
     pub(super) inner: Arc<Inner>,
@@ -26,17 +21,13 @@ pub struct ProjectPlugins {
 }
 
 pub(crate) enum NotSet {
-    /// There is no such plugin, project or kind of agent here.
     NotFound,
-    /// The plugin is being removed.
     Removing,
-    /// Why nobody can tell which project it is.
     NoProject(String),
     Failed(String),
 }
 
 impl ProjectPlugins {
-    /// Lets `plugins` know the projects too.
     pub(crate) fn new(plugins: &Plugins, folders: Arc<Folders>) -> ProjectPlugins {
         let _ = plugins.0.folders.set(folders.clone());
         ProjectPlugins {
@@ -45,10 +36,6 @@ impl ProjectPlugins {
         }
     }
 
-    /// What the agent with the id `agent` is given when it starts in `cwd`; `None` when nothing
-    /// is set there, or nobody can tell which project that is. A plugin that is off is in it
-    /// whatever the store holds, and one that is being removed is off. `Err` is why the agent must
-    /// not start: it would have a plugin the user turned off. Poll it on a Tokio worker: it runs git.
     pub async fn for_launch(
         &self,
         agent: &str,
@@ -64,7 +51,6 @@ impl ProjectPlugins {
                 None => Ok(BTreeMap::new()),
             })
             .await?;
-        // Without any setting nothing else is looked at, so that starting takes no longer.
         if set.is_empty() {
             return Ok(None);
         }
@@ -94,7 +80,6 @@ impl ProjectPlugins {
         }))
     }
 
-    /// What an agent that starts now is given where `set` is set for the project.
     pub(crate) async fn given(&self, mut set: Switches) -> Result<Switches, String> {
         let read = self.inner.settings.db.call(move |c| {
             for (name, on) in &mut set {
@@ -105,7 +90,6 @@ impl ProjectPlugins {
         read.await
     }
 
-    /// Makes sure the folders that turn the plugins `off` do so, when the agent uses them.
     async fn check_off(&self, agent: &str, off: Vec<String>) -> Result<(), String> {
         if off.is_empty() {
             return Ok(());
@@ -143,9 +127,6 @@ impl ProjectPlugins {
         Ok(set.remove(project).unwrap_or_default())
     }
 
-    /// Turns the installed plugin `name` on or off in the agents of the kind of the one with the id
-    /// `agent`, for the project `cwd` belongs to; `None` leaves it as it is everywhere else. Answers
-    /// everything set there now. No agent is asked. Poll it on a Tokio worker: it runs git.
     pub(crate) async fn set(
         &self,
         agent: &str,
@@ -188,13 +169,10 @@ impl ProjectPlugins {
             Some(now) => now,
             None => self.make_and_save(change).await?,
         };
-        // What is wrong with the files is told with the project.
         self.write_set(&of, &key).await;
         Ok(now)
     }
 
-    /// [`ProjectPlugins::set`] for the agents of `kind` in the project with the key `project`, which
-    /// has to have sessions here: what is wrong with its files then.
     pub(crate) async fn set_listed(
         &self,
         project: String,
@@ -215,7 +193,6 @@ impl ProjectPlugins {
             project,
             plugin,
             on,
-            // It is set whether or not the folder can be made: that is a problem of the files.
             driver: None,
         };
         let shelf = self.inner.read_shelf().await;
@@ -228,8 +205,6 @@ impl ProjectPlugins {
         Ok(self.write_set(&of, &key).await)
     }
 
-    /// Keeps `on` for the installed plugin `plugin` in the agents of `kind`, and what was set
-    /// before. The files are the caller's to write.
     pub(super) async fn replace(
         &self,
         kind: &str,
@@ -249,8 +224,6 @@ impl ProjectPlugins {
         .await
     }
 
-    /// Writes what was just set to the project's files, and tells every open page. It is set all the
-    /// same when that does not work: what is wrong.
     async fn write_set(&self, kind: &str, project: &str) -> Codes {
         let written = self.write_files(kind, project).await;
         self.inner.publish(true);
@@ -260,7 +233,6 @@ impl ProjectPlugins {
         })
     }
 
-    /// The installed plugin `name`, in any case, as the store spells it.
     async fn installed(&self, name: String) -> Result<String, NotSet> {
         let shelf = self.inner.read_shelf().await;
         let store = self.inner.store();
@@ -283,8 +255,6 @@ impl ProjectPlugins {
         saved.await.map_err(NotSet::Failed)?
     }
 
-    /// How the plugins of the agent with the id `agent` are managed; `None` when it is gone, or
-    /// of a kind this version does not have.
     async fn driver_of(&self, agent: &str) -> Result<Option<Driver>, String> {
         let id = agent.to_string();
         let kind = self.inner.settings.db.call(move |c| kind_of(c, &id));
@@ -295,16 +265,12 @@ impl ProjectPlugins {
     }
 }
 
-/// A change of what is set for a project. All of it blocks, and is done with the shelf held.
 #[derive(Clone)]
 struct Change {
-    /// The kind of agent.
     kind: String,
-    /// The project's key.
     project: String,
     plugin: String,
     on: Option<bool>,
-    /// The kind's, when it is given folders and the change needs one.
     driver: Option<Driver>,
 }
 
@@ -318,14 +284,12 @@ impl Change {
         }
     }
 
-    /// Makes that folder. Only with the shelf written.
     fn make_folder(&self, inner: &Inner) -> Result<(), NotSet> {
         self.check_installed(inner)?;
         let folders = inner.switch_folders();
         match (&self.driver, self.on) {
             _ if self.has_folder(inner) => Ok(()),
             (Some(driver), Some(true)) => match folders.make_on(&self.plugin, driver.get()) {
-                // In use by another session: the older one serves until it can be replaced.
                 Err(why) if folders.has_on(&self.plugin) => {
                     let line = format!("plugins: {}", mask(&why));
                     inner.settings.log.error(&line);
@@ -338,7 +302,6 @@ impl Change {
         .map_err(NotSet::Failed)
     }
 
-    /// Everything set for the project then.
     fn save(&self, inner: &Inner) -> Result<Switches, NotSet> {
         self.check_installed(inner)?;
         let saved = inner.settings.db.call_blocking(|c| {
@@ -349,7 +312,6 @@ impl Change {
         Ok(now.remove(&self.project).unwrap_or_default())
     }
 
-    /// The shelf was free since the plugin was found: a setting must not outlive its plugin.
     fn check_installed(&self, inner: &Inner) -> Result<(), NotSet> {
         let installed = package::installed(&inner.store());
         in_store(&installed, &self.plugin).ok_or(NotSet::NotFound)?;
@@ -362,7 +324,6 @@ impl Change {
     }
 }
 
-/// Runs `f`, which works on files, on a blocking thread; it goes on when the future is dropped.
 pub(super) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -370,14 +331,11 @@ pub(super) async fn blocking<T: Send + 'static>(
     done.map_err(|e| e.to_string())
 }
 
-/// The kind of the agent with the id `agent`; `None` when it is gone.
 fn kind_of(conn: &Connection, agent: &str) -> rusqlite::Result<Option<String>> {
     let sql = "SELECT kind FROM agents WHERE id = ?1";
     conn.query_row(sql, [agent], |r| r.get(0)).optional()
 }
 
-/// What is set in the agents of `kind`: each project's plugins by the project's key, and whether
-/// each is on.
 pub(super) fn of_kind(
     conn: &Connection,
     kind: &str,
@@ -392,10 +350,8 @@ pub(super) fn of_kind(
     Ok(found)
 }
 
-/// Each plugin that is set, and whether it is on.
 pub(super) type Switches = BTreeMap<String, bool>;
 
-/// What is set, by the project's key and the kind of agent.
 pub(super) fn all(
     conn: &Connection,
 ) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, Switches>>> {
@@ -409,7 +365,6 @@ pub(super) fn all(
     Ok(found)
 }
 
-/// Writes none for a kind whose last agent was removed meanwhile.
 pub(super) fn set(
     conn: &Connection,
     kind: &str,

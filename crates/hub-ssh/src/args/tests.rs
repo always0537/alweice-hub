@@ -8,7 +8,6 @@ fn strings(args: &[OsString]) -> Vec<String> {
         .collect()
 }
 
-/// The `-o` values, in order.
 fn o_values(args: &[OsString]) -> Vec<String> {
     let all = strings(args);
     all.windows(2)

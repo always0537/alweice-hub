@@ -1,7 +1,3 @@
-//! What the user is told of the plugins that update themselves (PRD-67). The agents' plugins are in
-//! memory and the marketplaces are Git repositories on this machine. That something is not told shows
-//! in the next notice, which is of something else.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -16,7 +12,6 @@ use common::sign_in;
 use hub_base::clock::Clock;
 use serde_json::{Value, json};
 
-/// The notice of these updates: the plugin, its version and the agents it was turned off in.
 fn updated(plugins: &[(&str, &str, &[&str])]) -> Value {
     let plugin = |(name, version, off): &(&str, &str, &[&str])| json!({ "name": name, "version": version, "off": off });
     let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
@@ -27,7 +22,6 @@ fn failed(problems: &[Value]) -> Value {
     json!({ "event": "failed", "problems": problems })
 }
 
-/// Of a plugin whose newer one cannot be installed.
 fn cant_install(name: &str, blocked: &str, extras: &[&str]) -> Value {
     let why = json!({
         "code": "CANT_INSTALL",
@@ -38,7 +32,6 @@ fn cant_install(name: &str, blocked: &str, extras: &[&str]) -> Value {
     json!({ "kind": "update", "name": name, "why": why })
 }
 
-/// Of a plugin that Codex does not take.
 fn codex_failed(name: &str, message: &str) -> Value {
     let why = json!({
         "code": "AGENTS_FAILED",
@@ -48,7 +41,6 @@ fn codex_failed(name: &str, message: &str) -> Value {
     json!({ "kind": "update", "name": name, "why": why })
 }
 
-/// Reads a notice that only this could not be checked, after `before`.
 fn assert_not_checked(told: &Value, before: &[Value], name: &str) {
     let problems = told["problems"].as_array().unwrap();
     let (last, rest) = problems.split_last().unwrap();
@@ -62,7 +54,6 @@ fn assert_not_checked(told: &Value, before: &[Value], name: &str) {
     assert_eq!(last["why"].as_object().unwrap().len(), 2);
 }
 
-/// A repository that cannot be downloaded until it is put back.
 struct Away {
     dir: PathBuf,
     away: PathBuf,
@@ -83,8 +74,6 @@ impl Away {
     }
 }
 
-/// Goes on for `secs`, in which nothing is told but an update of `wiki` that was owed. What was told
-/// with it, or after it, is what the next notice shows.
 fn only_wiki_is_told(hub: &mut Hub, secs: i64) {
     let version = hub.row("wiki")["version"].clone();
     hub.owe("wiki", &hub.content("wiki"), &[]);
@@ -93,7 +82,6 @@ fn only_wiki_is_told(hub: &mut Hub, secs: i64) {
     assert_eq!(hub.told(), expected);
 }
 
-/// Every agent keeps copies, and has those of both plugins.
 fn all_keep_copies(hub: &Hub) {
     hub.fake.keep_copies("claude");
     wait_until("the copies", || {
@@ -138,7 +126,6 @@ fn says_where_it_was_turned_off() {
     hub.refresh();
     let expected = updated(&[("jira", "2.0.0", &["B"]), ("wiki", "2.0.0", &[])]);
     assert_eq!(hub.told(), expected);
-    // It is off there already.
     hub.commit("3", &[]);
     hub.refresh();
     let expected = updated(&[("jira", "3.0.0", &[]), ("wiki", "3.0.0", &[])]);
@@ -171,7 +158,6 @@ fn told_once_an_agent_has_it() {
     hub.later(HOUR);
     hub.has_left(&[]);
 
-    // Where one that was not told yet turned it off is told with the next.
     all_fail(&hub);
     hub.fake.cannot_use("codex", "odd");
     hub.commit("4", &[("wiki/.mcp.json", MCP)]);
@@ -201,7 +187,6 @@ fn the_users_own_update_is_not_told() {
     assert_eq!(hub.update("jira"), None);
     assert_eq!(hub.in_store("jira"), "2");
     assert_eq!(hub.owed("jira"), None);
-    // Nothing newer.
     hub.refresh();
     hub.commit("3", &[]);
     hub.refresh();
@@ -252,7 +237,6 @@ fn one_that_was_not_replaced_is_not_told() {
     assert_eq!(hub.owed("jira"), None);
     drop(open);
 
-    // With one that no agent has yet.
     all_fail(&hub);
     hub.later(HOUR);
     hub.has("jira", "2");
@@ -310,7 +294,6 @@ fn one_that_cannot_be_installed_is_told_at_once() {
     assert_eq!(hub.told(), updated(&[("wiki", "3.0.0", &[])]));
     assert_eq!(hub.told(), hooks);
 
-    // That can be so only for now.
     hub.commit("4", &[("jira/.claude-plugin/plugin.json", "{")]);
     hub.refresh();
     assert_eq!(hub.told(), updated(&[("wiki", "4.0.0", &[])]));
@@ -459,7 +442,6 @@ fn one_that_is_off_or_gone_does_not_count() {
     hub.refresh();
     let left = ["0 jira 1 - no", "0 wiki 1 - no"];
     hub.has_left(&left);
-    // The next batch comes after the end of the first.
     let tries = hub.count("claude install_copy wiki");
     hub.later(HOUR);
     wait_until("the next try", || {
@@ -489,7 +471,6 @@ fn trying_it_oneself_does_not_start_over() {
     let both = [codex_failed("jira", "no"), codex_failed("wiki", "no")];
     assert_eq!(hub.told(), failed(&both));
 
-    // The user presses `Try again` while the Hub's own job waits, which is theirs then.
     let held = hub.fake.hold("codex", "install_copy");
     hub.later(HOUR);
     let waiting = |hub: &Hub| {

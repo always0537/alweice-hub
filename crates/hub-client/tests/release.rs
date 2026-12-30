@@ -1,6 +1,3 @@
-//! `release`: `SHA256SUMS`, checking a file, unpacking the web app archive, downloading from the
-//! fake Release server, and the download base.
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -16,8 +13,6 @@ use tar::{EntryType, Header};
 
 const HASH_A: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"; // "a"
 const HASH_B: &str = "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"; // "b"
-
-// ---- SHA256SUMS ----
 
 #[test]
 fn sums_accepts_the_sha256sum_format() {
@@ -64,8 +59,6 @@ fn sums_rejects_a_name_listed_twice() {
     assert!(err.to_string().contains("x is listed twice"), "{err}");
 }
 
-// ---- verify ----
-
 #[test]
 fn verify_accepts_a_matching_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,17 +96,13 @@ fn verify_rejects_a_file_not_listed() {
     assert!(!file.exists(), "an unlisted file must not stay");
 }
 
-// ---- extract_web ----
-
-/// How an archive entry is written.
 enum Raw<'a> {
     File(&'a str, &'a [u8]),
     Dir(&'a str),
     Link(&'a str, EntryType, &'a str),
 }
 
-/// Writes the name straight into the header: `Header::set_path` refuses the bad paths the tests
-/// need.
+/// `Header::set_path` refuses the bad paths the tests need.
 fn header(name: &str, kind: EntryType, size: u64) -> Header {
     let mut header = Header::new_old();
     let field = &mut header.as_old_mut().name;
@@ -209,8 +198,6 @@ fn extract_refuses_a_folder_that_is_not_empty() {
     assert!(!out.path().join("index.html").exists());
 }
 
-/// Each bad archive fails, and nothing at all is written: not in the target folder, not next to
-/// it.
 #[test]
 fn extract_rejects_unsafe_entries_and_writes_nothing() {
     let marker = format!("alweice-hub-test-abs-{}", std::process::id());
@@ -255,8 +242,6 @@ fn extract_rejects_unsafe_entries_and_writes_nothing() {
     }
     assert!(!Path::new(&absolute).exists());
 }
-
-// ---- download ----
 
 #[test]
 fn download_from_the_fake_release() {
@@ -308,8 +293,6 @@ fn download_reports_a_server_that_is_gone() {
     assert!(matches!(err, ReleaseError::Network { .. }), "{err:?}");
 }
 
-// ---- the base ----
-
 #[test]
 fn production_base_is_the_github_releases() {
     assert_eq!(
@@ -341,8 +324,7 @@ fn base_is_production_unless_the_test_variable_is_set() {
     assert_eq!(release::TEST_RELEASE_BASE_ENV, "HUB_TEST_RELEASE_BASE");
 }
 
-/// An `https://` base goes through rustls with the ring provider: the fake server does not speak
-/// TLS, so the handshake fails with an error (a missing crypto provider would panic instead).
+/// The fake server does not speak TLS; a missing crypto provider would panic instead of fail.
 #[test]
 fn https_goes_through_tls() {
     let server = FakeRelease::start();
@@ -359,8 +341,6 @@ fn download_from_an_empty_base_is_refused() {
     assert!(matches!(err, ReleaseError::BadBase(_)), "{err:?}");
 }
 
-/// A write that fails halfway (here a file where a folder must go) leaves nothing behind, so a
-/// retry is not refused for a folder that is not empty.
 #[test]
 fn extract_failing_while_writing_removes_what_it_wrote() {
     let src = tempfile::tempdir().unwrap();

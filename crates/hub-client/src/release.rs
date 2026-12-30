@@ -1,15 +1,3 @@
-//! Files from a GitHub Release: download, check against the Release's `SHA256SUMS`, and unpack
-//! the web app archive; the version of the latest release (`latest.json` on GitHub Pages); and
-//! the release signature: `SHA256SUMS.sig` signs the version together with `SHA256SUMS`, and
-//! `download_verified` checks it before it downloads any other file.
-//!
-//! A release build reads `latest.json` only from its built-in address, downloads only from its
-//! built-in base, and accepts only its built-in public key; only a test build can point
-//! elsewhere. `alweice-hub update` downloads through `download_verified`, so it checks the
-//! signature and the SHA-256 of every file. `install` and `web install` check `SHA256SUMS`
-//! only: a Release replaced as a whole is not caught there, only a partial or damaged download
-//! is. There is no way to install a chosen version.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
@@ -26,36 +14,27 @@ use tar::{Archive, EntryType};
 
 use crate::version::Version;
 
-/// Where releases are downloaded from: `<base>/v<version>/<file>`. Fixed at build time; only a
-/// test build can point somewhere else.
 pub const PRODUCTION_RELEASE_BASE: &str =
     "https://github.com/always0537/alweice-hub/releases/download";
 
-/// The checksum file on every Release.
 pub const SUMS_FILE: &str = "SHA256SUMS";
 
-/// The signature of `SHA256SUMS` (see `signing_message`).
 pub const SIG_FILE: &str = "SHA256SUMS.sig";
 
-/// A test build reads the base from this variable when it is set.
 #[cfg(feature = "test-hooks")]
 pub const TEST_RELEASE_BASE_ENV: &str = "HUB_TEST_RELEASE_BASE";
 
-/// Where the version of the latest release is read from: `{"version":"<x.y.z>"}` on GitHub Pages.
-/// Fixed at build time; only a test build can point somewhere else (see `latest_url`).
 pub const PRODUCTION_LATEST_URL: &str = "https://always0537.github.io/alweice-hub/latest.json";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How long `latest_version_from` waits: to connect, and for the whole request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LatestTimeouts {
     pub connect: Duration,
     pub total: Duration,
 }
 
-/// The timeouts `latest_version` uses.
 pub const LATEST_TIMEOUTS: LatestTimeouts = LatestTimeouts {
     connect: Duration::from_secs(10),
     total: Duration::from_secs(20),
@@ -63,39 +42,16 @@ pub const LATEST_TIMEOUTS: LatestTimeouts = LatestTimeouts {
 
 #[derive(Debug)]
 pub enum ReleaseError {
-    /// A download base that is not an `http(s)://` URL.
     BadBase(String),
-    /// The server answered with a status other than 2xx.
-    Status {
-        url: String,
-        status: u16,
-    },
-    /// No answer, a broken connection, or a refused redirect.
-    Network {
-        url: String,
-        message: String,
-    },
-    Io {
-        path: PathBuf,
-        error: io::Error,
-    },
-    /// A `SHA256SUMS` line that is not `<64 lowercase hex>  <name>`, or a name listed twice.
+    Status { url: String, status: u16 },
+    Network { url: String, message: String },
+    Io { path: PathBuf, error: io::Error },
     Sums(String),
-    /// The file is not listed in `SHA256SUMS`.
     NotListed(String),
-    /// The file's SHA-256 differs from `SHA256SUMS`.
     Mismatch(String),
-    /// An archive entry that would write outside the folder, or is not a file or a folder.
     Archive(String),
-    /// A `latest.json` that is not `{"version":"<major>.<minor>.<patch>"}`; `what` says why.
-    BadLatest {
-        url: String,
-        what: String,
-    },
-    /// A test build without `<executable>.test-latest-url`: there is no `latest.json` to read.
+    BadLatest { url: String, what: String },
     NoLatestUrl,
-    /// `SHA256SUMS.sig` is missing or does not verify. Unlike a network error, not worth
-    /// retrying.
     Signature(SignatureError),
 }
 
@@ -133,9 +89,6 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ReleaseError + '_ {
     }
 }
 
-/// The base to use: `env` (the test variable's value) when given, else the production base.
-/// An empty `env` counts as not given. `env` must be an `http://` or `https://` URL; a trailing
-/// `/` is dropped.
 pub fn base_url_from(env: Option<&str>) -> Result<String, ReleaseError> {
     match env.filter(|v| !v.trim().is_empty()) {
         Some(base) => checked_base(base),
@@ -143,7 +96,6 @@ pub fn base_url_from(env: Option<&str>) -> Result<String, ReleaseError> {
     }
 }
 
-/// `base` without a trailing `/`, when it is an `http://` or `https://` URL.
 fn checked_base(base: &str) -> Result<String, ReleaseError> {
     let trimmed = base.trim().trim_end_matches('/');
     let host = trimmed
@@ -155,34 +107,25 @@ fn checked_base(base: &str) -> Result<String, ReleaseError> {
     Ok(trimmed.to_string())
 }
 
-/// The base this build downloads from.
 #[cfg(feature = "test-hooks")]
 pub fn base_url() -> Result<String, ReleaseError> {
     base_url_from(std::env::var(TEST_RELEASE_BASE_ENV).ok().as_deref())
 }
 
-/// The base this build downloads from.
 #[cfg(not(feature = "test-hooks"))]
 pub fn base_url() -> Result<String, ReleaseError> {
     Ok(PRODUCTION_RELEASE_BASE.to_string())
 }
 
-/// The Ed25519 public key Releases are signed with. Fixed at build time; only a test build can
-/// use another key (see `update_public_key`).
 pub const PUBLIC_KEY: [u8; 32] = [
     0xd0, 0xd1, 0x85, 0xe8, 0x9b, 0xe6, 0x9d, 0xbf, 0x24, 0x99, 0x5e, 0xd6, 0x35, 0x7f, 0x2c, 0x15,
     0x3b, 0x65, 0xc1, 0x9e, 0x80, 0xe1, 0xc3, 0xa3, 0xbb, 0xec, 0x1a, 0xff, 0xa0, 0x4b, 0x53, 0x2b,
 ];
 
-/// Why `SHA256SUMS.sig` was not accepted. None of these is worth retrying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureError {
-    /// Not base64, or not 64 bytes once decoded.
     Malformed,
-    /// The signature does not verify: signed with another key or for other bytes, or there is no
-    /// valid key to check it with.
     Mismatch,
-    /// The Release has no `SHA256SUMS.sig`.
     Missing,
 }
 
@@ -200,18 +143,13 @@ impl fmt::Display for SignatureError {
 
 impl std::error::Error for SignatureError {}
 
-/// What a Release signs: `alweice-hub release v<version>\n`, then `SHA256SUMS` byte for byte.
-/// The version is part of it, so an older Release's `SHA256SUMS` does not pass for a newer
-/// version. Never change this: older builds could no longer verify newer Releases.
+/// Never change this: older versions could no longer verify newer Releases.
 pub fn signing_message(version: &Version, sums: &[u8]) -> Vec<u8> {
     let mut message = format!("alweice-hub release v{version}\n").into_bytes();
     message.extend_from_slice(sums);
     message
 }
 
-/// Checks `sig_file_text` (the content of `SHA256SUMS.sig`: standard base64 of a 64-byte
-/// signature, surrounding whitespace ignored) against `SHA256SUMS` of `version`, with `key`.
-/// `key: None` or a key that is not a valid Ed25519 point never verifies.
 pub fn verify_sums_signature_with(
     key: Option<[u8; 32]>,
     version: &Version,
@@ -230,7 +168,6 @@ pub fn verify_sums_signature_with(
         .map_err(|_| SignatureError::Mismatch)
 }
 
-/// `verify_sums_signature_with` with the key this build uses.
 pub fn verify_sums_signature(
     version: &Version,
     sums: &[u8],
@@ -239,9 +176,6 @@ pub fn verify_sums_signature(
     verify_sums_signature_with(update_public_key(), version, sums, sig_file_text)
 }
 
-/// The key this build checks Releases with. A test build uses the key in
-/// `<executable>.test-update-key` (64 hex characters) and has none without that file, so nothing
-/// verifies.
 #[cfg(feature = "test-hooks")]
 pub fn update_public_key() -> Option<[u8; 32]> {
     let text = test_sidecar_text("test-update-key")?;
@@ -255,16 +189,11 @@ pub fn update_public_key() -> Option<[u8; 32]> {
     Some(key)
 }
 
-/// The key this build checks Releases with: always `PUBLIC_KEY`.
 #[cfg(not(feature = "test-hooks"))]
 pub fn update_public_key() -> Option<[u8; 32]> {
     Some(PUBLIC_KEY)
 }
 
-/// The trimmed content of `<executable>.<ending>` next to this executable (for example
-/// `alweice-hub.exe.test-update-key`); `None` when it is missing, unreadable, not UTF-8 or only
-/// whitespace. Files, not environment variables: a core started in the background does not get
-/// the test's environment.
 #[cfg(feature = "test-hooks")]
 fn test_sidecar_text(ending: &str) -> Option<String> {
     let mut name = std::env::current_exe().ok()?.into_os_string();
@@ -275,7 +204,6 @@ fn test_sidecar_text(ending: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// The proxy rule lives in `hub-http`; it is re-exported here so its old path still works.
 pub use hub_http::proxy_for;
 
 fn agent(url: &str, connect: Duration, total: Duration) -> Result<ureq::Agent, ReleaseError> {
@@ -285,8 +213,6 @@ fn agent(url: &str, connect: Duration, total: Duration) -> Result<ureq::Agent, R
     })
 }
 
-/// The error for a failed request: `Status` for an HTTP status ureq refuses (not 2xx),
-/// `Network` for everything else.
 fn request_error(url: &str) -> impl Fn(ureq::Error) -> ReleaseError + '_ {
     move |e| match e {
         ureq::Error::StatusCode(status) => ReleaseError::Status {
@@ -300,30 +226,21 @@ fn request_error(url: &str) -> impl Fn(ureq::Error) -> ReleaseError + '_ {
     }
 }
 
-/// Where this build reads `latest.json` from: always `PRODUCTION_LATEST_URL`.
 #[cfg(not(feature = "test-hooks"))]
 pub fn latest_url() -> Option<String> {
     Some(PRODUCTION_LATEST_URL.to_string())
 }
 
-/// Where this build reads `latest.json` from. A test build uses the address in
-/// `<executable>.test-latest-url` (it may be `http://`) and has none without that file, so it
-/// never asks the real GitHub Pages.
 #[cfg(feature = "test-hooks")]
 pub fn latest_url() -> Option<String> {
     test_sidecar_text("test-latest-url")
 }
 
-/// The version of the latest release, from `latest_url()` with `LATEST_TIMEOUTS`. Without an
-/// address (a test build without `.test-latest-url`) it fails with `NoLatestUrl` and sends no
-/// request.
 pub fn latest_version() -> Result<Version, ReleaseError> {
     let url = latest_url().ok_or(ReleaseError::NoLatestUrl)?;
     latest_version_from(&url, LATEST_TIMEOUTS)
 }
 
-/// Reads `{"version":"<major>.<minor>.<patch>"}` from `url` (one GET, no retry; other keys are
-/// ignored). Only a hint of which version to fetch: nothing here trusts it beyond its format.
 pub fn latest_version_from(url: &str, timeouts: LatestTimeouts) -> Result<Version, ReleaseError> {
     let mut response = agent(url, timeouts.connect, timeouts.total)?
         .get(url)
@@ -358,15 +275,12 @@ pub fn latest_version_from(url: &str, timeouts: LatestTimeouts) -> Result<Versio
         .ok_or_else(|| bad(format!("version {text} is not <major>.<minor>.<patch>")))
 }
 
-/// `<to_file>.part`: where the download goes until it is complete.
 fn part_path(to_file: &Path) -> PathBuf {
     let mut name = to_file.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     to_file.with_file_name(name)
 }
 
-/// Downloads `<base>/v<version>/<name>` into the file `to_file`: written to `<to_file>.part`
-/// first, renamed when complete, so `to_file` is never a partial download.
 pub fn download_from(
     base: &str,
     version: &str,
@@ -382,7 +296,7 @@ pub fn download_from(
     let part = part_path(to_file);
     let result = (|| {
         let mut out = File::create(&part).map_err(io_error(&part))?;
-        // Streamed (read_to_vec stops at 10 MiB); reading is the network, writing the disk.
+        // Streamed: `read_to_vec` stops at 10 MiB.
         let mut reader = response.body_mut().as_reader();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
@@ -409,12 +323,10 @@ pub fn download_from(
     result
 }
 
-/// [`download_from`] the base this build uses.
 pub fn download(version: &str, name: &str, to_file: &Path) -> Result<(), ReleaseError> {
     download_from(&base_url()?, version, name, to_file)
 }
 
-/// File name → SHA-256 (64 lowercase hex characters), as listed in a `SHA256SUMS`.
 pub type Sha256Sums = BTreeMap<String, String>;
 
 fn is_sums_line(line: &str) -> Option<(&str, &str)> {
@@ -427,8 +339,6 @@ fn is_sums_line(line: &str) -> Option<(&str, &str)> {
     (hash_ok && name_ok).then_some((hash, name))
 }
 
-/// Reads a `SHA256SUMS`: every line is exactly `<64 lowercase hex>  <name>` (two spaces, no `*`
-/// binary marker); empty lines are skipped; a name listed twice is an error.
 pub fn parse_sha256sums(text: &str) -> Result<Sha256Sums, ReleaseError> {
     let mut sums = Sha256Sums::new();
     for (index, line) in text.split('\n').enumerate() {
@@ -445,7 +355,6 @@ pub fn parse_sha256sums(text: &str) -> Result<Sha256Sums, ReleaseError> {
     Ok(sums)
 }
 
-/// The SHA-256 of a file, as 64 lowercase hex characters.
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -464,8 +373,6 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         .collect())
 }
 
-/// Checks `file` against the line for `name` in `sums`. When it does not match, or `name` is not
-/// listed, the file is deleted, so it cannot be installed by mistake.
 pub fn verify(file: &Path, name: &str, sums: &Sha256Sums) -> Result<(), ReleaseError> {
     let Some(expected) = sums.get(name) else {
         let _ = fs::remove_file(file);
@@ -479,7 +386,6 @@ pub fn verify(file: &Path, name: &str, sums: &Sha256Sums) -> Result<(), ReleaseE
     Ok(())
 }
 
-/// [`download_verified_from`] the base and with the key this build uses.
 pub fn download_verified(
     version: &Version,
     required: &[&str],
@@ -496,15 +402,6 @@ pub fn download_verified(
     )
 }
 
-/// Downloads `SHA256SUMS` and `SHA256SUMS.sig` of `version` into `dir` (which must exist) and
-/// checks the signature with `key`; only then downloads `required` and `optional` (an
-/// `optional` file the Release does not have is skipped), each under its Release name, and
-/// checks each against `SHA256SUMS`. `Ok` only when everything passed.
-///
-/// No other file is downloaded when the signature does not verify. A missing `SHA256SUMS` is a
-/// `Status` error, a missing `SHA256SUMS.sig` is `Signature(Missing)`. On failure the files
-/// downloaded so far stay in `dir` (a file that fails its check is deleted); clearing `dir` is
-/// the caller's job.
 pub fn download_verified_from(
     base: &str,
     key: Option<[u8; 32]>,
@@ -538,7 +435,6 @@ pub fn download_verified_from(
     Ok(())
 }
 
-/// The `SHA256SUMS` in `dir`, once its signature there verifies with `key` for `version`.
 fn verified_sums(
     dir: &Path,
     key: Option<[u8; 32]>,
@@ -558,9 +454,6 @@ fn verified_sums(
     parse_sha256sums(&sums_text)
 }
 
-/// The signed `SHA256SUMS` of `version`, from `cache` (a folder per version, made when missing)
-/// or, the first time, the Release. The signature is checked every time, so a changed copy in
-/// `cache` is downloaded again.
 pub fn release_sums_from(
     base: &str,
     key: Option<[u8; 32]>,
@@ -576,7 +469,6 @@ pub fn release_sums_from(
     verified_sums(&dir, key, version)
 }
 
-/// The SHA-256 of every `alweice-hub` executable in `sums`.
 pub fn executable_hashes(sums: &Sha256Sums) -> Vec<String> {
     sums.iter()
         .filter(|(name, _)| name.starts_with("alweice-hub-"))
@@ -584,14 +476,11 @@ pub fn executable_hashes(sums: &Sha256Sums) -> Vec<String> {
         .collect()
 }
 
-/// What an archive entry is allowed to be.
 enum Kind {
     File,
     Dir,
 }
 
-/// The parts of an entry's path, or why it may not be unpacked: no absolute path, no `..`, no
-/// drive letter or `:`, no `\`. `.` and empty parts are dropped.
 fn safe_parts(raw: &[u8]) -> Result<Vec<String>, String> {
     let path = std::str::from_utf8(raw).map_err(|_| "a path that is not UTF-8".to_string())?;
     if path.starts_with('/') {
@@ -620,8 +509,6 @@ fn archive_error(tar_gz: &Path) -> impl Fn(io::Error) -> ReleaseError + '_ {
     move |e| ReleaseError::Archive(format!("{}: {e}", tar_gz.display()))
 }
 
-/// Every entry of the archive, checked; nothing is written. Any entry that is not a plain file or
-/// folder, or whose path leaves the folder, fails the whole archive.
 fn checked_entries(tar_gz: &Path) -> Result<Vec<(Vec<String>, Kind)>, ReleaseError> {
     let mut archive = open_archive(tar_gz)?;
     let mut entries = Vec::new();
@@ -646,13 +533,7 @@ fn checked_entries(tar_gz: &Path) -> Result<Vec<(Vec<String>, Kind)>, ReleaseErr
     Ok(entries)
 }
 
-/// Unpacks the web app archive (`alweice-web.tar.gz`) into `to`, which must be missing or empty.
-///
-/// Every entry is checked before anything is written (`tar`'s own `unpack_in` silently skips a
-/// `..` path instead of failing): only plain files and folders, only relative paths without `..`,
-/// drive letters or `\`. One bad entry fails the whole archive and nothing is written. When
-/// writing itself fails (disk full, a file where a folder should be), what was written is removed
-/// again: the folders this call created go, and a `to` that was there empty is emptied again.
+/// `tar`'s own `unpack_in` silently skips a `..` path instead of failing.
 pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
     let existed = to.exists();
     if existed {
@@ -665,7 +546,6 @@ pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
         }
     }
     let checked = checked_entries(tar_gz)?;
-    // The outermost folder this call creates, so a failure removes exactly what it made.
     let created = to
         .ancestors()
         .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
@@ -678,7 +558,6 @@ pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
             Some(dir) => {
                 let _ = fs::remove_dir_all(dir);
             }
-            // `to` was there and empty: empty it again, keeping the folder itself.
             None => {
                 for entry in fs::read_dir(to).into_iter().flatten().flatten() {
                     let path = entry.path();

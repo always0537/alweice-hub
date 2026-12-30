@@ -1,5 +1,3 @@
-//! Named as in `tests/common` of hub-core, so a test moved from there keeps its `use` lines.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

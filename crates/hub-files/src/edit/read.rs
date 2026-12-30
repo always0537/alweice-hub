@@ -1,5 +1,3 @@
-//! `GET /api/files/edit`: a text file as the editor shows it, with what a save needs to know.
-
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -29,10 +27,6 @@ pub(crate) struct ReadQuery {
     editing: Option<String>,
 }
 
-/// `GET /api/files/edit?path=<abs>[&encoding=<name>][&known=<hash>][&editing=1]`: the file's text
-/// (as [`decode`] gives it), encoding, line end, SHA-256, and whether it can be written to. When
-/// the hash is still `known`, no text comes and `encoding` is not looked at. `editing=1`: the file
-/// is open in an editor already, so it may have grown to what a save takes.
 pub(crate) async fn read(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -77,7 +71,6 @@ async fn run(
         limit,
         protected: protected(state).await?,
     };
-    // The answer is made there too: a big file's text takes a while to turn into JSON.
     tokio::task::spawn_blocking(move || {
         answer(opened, query.encoding.as_deref(), query.known.as_deref())
     })
@@ -144,8 +137,7 @@ fn answer(
     .into_response())
 }
 
-/// Whether the regular file at `path` opens for writing; nothing is written. One another program
-/// holds counts: that passes.
+/// A file another program holds counts: that passes.
 fn is_writable(path: &Path) -> bool {
     match OpenOptions::new().write(true).open(path) {
         Ok(_) => true,

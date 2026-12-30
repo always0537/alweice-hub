@@ -1,6 +1,3 @@
-//! `StdioProcess` against real processes: the recording fake CLI, and scripts of this file's
-//! own for what that CLI does not do (start a grandchild, not read stdin, exit by itself).
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -9,17 +6,13 @@ use hub_platform::testing::{CliScript, write_recording_cli};
 use serde_json::json;
 use tokio::process::Command;
 
-/// How long a test waits for a process to start, end or be gone before it fails. Generous: on a
-/// slow CI machine (Windows runners in particular) PowerShell can take several seconds just to
-/// start. The processes these tests expect to be killed sleep 60 seconds, so being gone within
-/// this limit still means they were killed.
+/// On a slow Windows CI machine PowerShell can take several seconds just to start.
 const WAIT: Duration = Duration::from_secs(30);
 
 fn fake_cli(dir: &Path, script: CliScript) -> PathBuf {
     write_recording_cli(dir, "agent", &script).unwrap()
 }
 
-/// Waits up to `limit` for `pid` to be gone.
 fn gone_within(pid: u32, limit: Duration) -> bool {
     let platform = hub_platform::native();
     let deadline = Instant::now() + limit;
@@ -34,7 +27,6 @@ fn gone_within(pid: u32, limit: Duration) -> bool {
     }
 }
 
-/// The pid written to `file`, waiting up to `WAIT` for it.
 fn read_pid(file: &Path) -> u32 {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -48,9 +40,6 @@ fn read_pid(file: &Path) -> u32 {
     }
 }
 
-/// A process that writes its pid to `own`, starts a grandchild sleeping 60 seconds whose pid it
-/// writes to `grandchild` (its stdout is the same pipe), then sleeps 60 seconds itself, or
-/// exits at once when `exit_at_once`. It never reads stdin.
 #[cfg(windows)]
 fn with_grandchild(own: &Path, grandchild: &Path, exit_at_once: bool) -> Command {
     let script = format!(
@@ -82,7 +71,6 @@ fn with_grandchild(own: &Path, grandchild: &Path, exit_at_once: bool) -> Command
     cmd
 }
 
-/// A process that exits with 0 at once, without reading stdin.
 #[cfg(windows)]
 fn exits_at_once() -> Command {
     let mut cmd = Command::new("cmd");
@@ -157,7 +145,6 @@ async fn exit_reason_uses_the_last_stderr_line() {
 async fn next_line_survives_being_cancelled() {
     const LINES: usize = 200;
     let dir = tempfile::tempdir().unwrap();
-    // Long lines, so the pipe fills and lines arrive in pieces while reads are cancelled.
     let pad = "p".repeat(4000);
     let cli = fake_cli(
         dir.path(),
@@ -170,7 +157,6 @@ async fn next_line_survives_being_cancelled() {
     );
     let mut proc = StdioProcess::spawn(Command::new(&cli)).unwrap();
     let mut got = Vec::new();
-    // Wait for the first line, so the cancelled reads below happen while lines are coming.
     got.push(proc.next_line().await.unwrap());
     let mut cancelled = 0;
     while cancelled < 20 {
@@ -218,12 +204,10 @@ async fn exit_kills_grandchildren_holding_stdout() {
         .expect("wait_exit within WAIT");
     assert_eq!(exit.code, Some(0));
     let grandchild = read_pid(&grandchild_file);
-    // The group was killed before wait_exit returned; the OS may take a moment to end it.
     assert!(
         gone_within(grandchild, WAIT),
         "grandchild {grandchild} still runs"
     );
-    // The grandchild no longer holds stdout, so it ends.
     let rest =
         tokio::time::timeout(WAIT, async { while proc.next_line().await.is_some() {} }).await;
     assert!(rest.is_ok(), "stdout did not end");
@@ -231,7 +215,6 @@ async fn exit_kills_grandchildren_holding_stdout() {
 
 #[tokio::test]
 async fn send_to_an_exited_process_is_exited() {
-    // (a) After close_stdin.
     let dir = tempfile::tempdir().unwrap();
     let cli = fake_cli(dir.path(), CliScript::default());
     let mut proc = StdioProcess::spawn(Command::new(&cli)).unwrap();
@@ -246,7 +229,6 @@ async fn send_to_an_exited_process_is_exited() {
         Err(DriverError::Exited)
     );
 
-    // (b) It exits by itself; stdin was never closed.
     let mut proc = StdioProcess::spawn(exits_at_once()).unwrap();
     let exit = tokio::time::timeout(WAIT, proc.wait_exit())
         .await
@@ -258,7 +240,6 @@ async fn send_to_an_exited_process_is_exited() {
     assert_eq!(send, Err(DriverError::Exited));
 }
 
-/// The line in `got`; fails on an exit.
 fn line(got: LineOrExit) -> serde_json::Value {
     match got {
         LineOrExit::Line(value) => value,
@@ -266,7 +247,6 @@ fn line(got: LineOrExit) -> serde_json::Value {
     }
 }
 
-/// The exit in `got`; fails on a line.
 fn exited(got: LineOrExit) -> ExitInfo {
     match got {
         LineOrExit::Exited(info) => info,
@@ -278,7 +258,6 @@ fn exited(got: LineOrExit) -> ExitInfo {
 async fn next_line_or_exit_survives_being_cancelled() {
     const LINES: usize = 200;
     let dir = tempfile::tempdir().unwrap();
-    // Long lines, so the pipe fills and lines arrive in pieces while reads are cancelled.
     let pad = "p".repeat(4000);
     let cli = fake_cli(
         dir.path(),
@@ -291,7 +270,6 @@ async fn next_line_or_exit_survives_being_cancelled() {
     );
     let mut proc = StdioProcess::spawn(Command::new(&cli)).unwrap();
     let mut got = Vec::new();
-    // Wait for the first line, so the cancelled reads below happen while lines are coming.
     got.push(line(proc.next_line_or_exit().await));
     let mut cancelled = 0;
     while cancelled < 20 {
@@ -329,7 +307,6 @@ async fn next_line_or_exit_sees_the_exit_past_a_grandchild() {
     let own = dir.path().join("own.pid");
     let grandchild_file = dir.path().join("grandchild.pid");
     let mut proc = StdioProcess::spawn(with_grandchild(&own, &grandchild_file, true)).unwrap();
-    // The grandchild holds stdout for 60 seconds; the exit must be seen long before.
     let info = tokio::time::timeout(WAIT, async {
         loop {
             if let LineOrExit::Exited(info) = proc.next_line_or_exit().await {
@@ -341,15 +318,12 @@ async fn next_line_or_exit_sees_the_exit_past_a_grandchild() {
     .expect("next_line_or_exit sees the exit within WAIT");
     assert_eq!(info.code, Some(0));
     let grandchild = read_pid(&grandchild_file);
-    // The group was killed when the exit was seen; the OS may take a moment to end it.
     assert!(
         gone_within(grandchild, WAIT),
         "grandchild {grandchild} still runs"
     );
 }
 
-/// A process that copies its stdin to its stdout as it comes: while nobody reads its output, it
-/// takes in no more input.
 #[cfg(windows)]
 fn copies_stdin() -> Command {
     let script = "[Console]::OpenStandardInput().CopyTo([Console]::OpenStandardOutput())";
@@ -363,7 +337,6 @@ fn copies_stdin() -> Command {
     Command::new("cat")
 }
 
-/// A line as long as one with five pictures of the most bytes a picture may have.
 fn long_line() -> serde_json::Value {
     json!({"pictures": "x".repeat(25_000_000)})
 }
@@ -384,7 +357,6 @@ async fn a_long_line_gets_through_while_the_output_comes_back() {
 #[tokio::test]
 async fn a_long_line_is_finished_after_its_send_was_cancelled() {
     let long = long_line();
-    // By the next read, and by the next send.
     for send_next in [false, true] {
         let mut proc = StdioProcess::spawn(copies_stdin()).unwrap();
         proc.send_line(&json!({"n": 1})).await.unwrap();

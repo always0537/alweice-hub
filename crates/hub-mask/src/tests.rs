@@ -1,5 +1,3 @@
-//! The error text masking.
-
 use super::{MESSAGE_CHARS, mask};
 
 #[test]
@@ -34,13 +32,9 @@ fn mask_rules() {
 
 #[test]
 fn mask_drops_other_escape_sequences() {
-    // DCS up to the next escape, then `ESC \` (two characters).
     assert_eq!(mask("a\u{1b}Pdata\u{1b}\\b"), "ab");
-    // An OSC ended by `ESC \` instead of BEL.
     assert_eq!(mask("\u{1b}]8;;x\u{1b}\\link"), "link");
-    // Unfinished at the end.
     assert_eq!(mask("ok\u{1b}[12"), "ok");
     assert_eq!(mask("ok\u{1b}"), "ok");
-    // C1 controls.
     assert_eq!(mask("a\u{85}\u{9b}b"), "ab");
 }

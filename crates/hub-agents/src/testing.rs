@@ -1,5 +1,3 @@
-//! What the tests of this crate and of those that use it share.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,14 +7,11 @@ use hub_base::store::Migration;
 
 use crate::{AgentChanges, ChangeError, Deps};
 
-/// The upgrades a database needs for this part.
 pub fn migrations() -> Vec<Migration> {
     [hub_base::store::MIGRATIONS, crate::MIGRATIONS].concat()
 }
 
 impl Deps {
-    /// With no kind of agent (the crates of the adapters are not this one's to use) and no other
-    /// part: removing an agent answers that it is done and leaves it in the list.
     pub fn for_test(env: &PartEnv) -> Deps {
         let config = &env.config;
         Deps {
