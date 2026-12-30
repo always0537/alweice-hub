@@ -18,6 +18,7 @@ pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
 use hub_base::paths::PathRules;
+use hub_base::stop::{StopReason, StopRequest};
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
@@ -175,7 +176,7 @@ pub struct RunningServer {
     addr: SocketAddr,
     web_found: bool,
     stop: Option<oneshot::Sender<()>>,
-    stop_requested: watch::Receiver<bool>,
+    stop_requested: watch::Receiver<Option<StopRequest>>,
     closing: watch::Sender<bool>,
     #[cfg(feature = "test-hooks")]
     files: FilesState,
@@ -206,10 +207,11 @@ impl RunningServer {
         self.web_found
     }
 
-    pub fn stop_requested(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn stop_requested(&self) -> impl Future<Output = Option<StopReason>> + Send + 'static {
         let mut rx = self.stop_requested.clone();
         async move {
-            let _ = rx.wait_for(|requested| *requested).await;
+            let asked = rx.wait_for(Option::is_some).await.ok()?;
+            asked.as_ref()?.reason
         }
     }
 
@@ -363,7 +365,7 @@ pub async fn serve(
     let addr = listener.local_addr()?;
     let web = WebFiles::new(&config.web_dir);
     let web_found = web.found();
-    let (stop_tx, stop_requested) = watch::channel(false);
+    let (stop_tx, stop_requested) = watch::channel(None);
     let stop_tx = Arc::new(stop_tx);
     let (closing, closing_rx) = watch::channel(false);
     let log = Log::new(&config.data_dir);

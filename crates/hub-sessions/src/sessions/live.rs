@@ -10,6 +10,7 @@ use hub_agent_base::session::{
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, title_without_attachments, with_pictures,
 };
+use hub_base::stop::StopReason;
 use hub_folders::Follower;
 use hub_live::caller::{Owner, new_owner};
 use hub_live::still_working::StillWorking;
@@ -1162,7 +1163,7 @@ impl Sessions {
         }
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn shutdown(&self, _reason: Option<StopReason>) {
         self.quotas.shutdown();
         self.live().shutting_down = true;
         self.stopping.send_replace(true);

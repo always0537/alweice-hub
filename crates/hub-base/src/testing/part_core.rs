@@ -14,6 +14,7 @@ use crate::clock::ManualClock;
 use crate::config::ProxyOrigin;
 use crate::log::Log;
 use crate::paths::PathRules;
+use crate::stop::StopRequest;
 use crate::store::{Migration, open_partial};
 use crate::web::layers;
 use crate::{AuthState, BaseHooks, CoreConfig, Db, Part, PartEnv, auth, lock};
@@ -45,8 +46,7 @@ struct Running<S> {
     stop_part: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     closing: watch::Sender<bool>,
     stop_server: oneshot::Sender<()>,
-    /// Without a receiver, `send` on `PartEnv::stop_requested` would fail.
-    _stop_requested: watch::Receiver<bool>,
+    stop_requested: watch::Receiver<Option<StopRequest>>,
     server: JoinHandle<std::io::Result<()>>,
 }
 
@@ -135,7 +135,7 @@ where
             bus.set_capacity(capacity);
         }
         let (closing, closing_rx) = watch::channel(false);
-        let (stop_requested, stop_requested_rx) = watch::channel(false);
+        let (stop_requested, stop_requested_rx) = watch::channel(None);
         let auth = AuthState::new(
             self.port,
             config.clone(),
@@ -181,7 +181,7 @@ where
             stop_part: Mutex::new(part.stop),
             closing,
             stop_server,
-            _stop_requested: stop_requested_rx,
+            stop_requested: stop_requested_rx,
             server,
         });
     }
@@ -229,6 +229,11 @@ impl<S, H> PartCore<S, H> {
 
     pub fn state(&self) -> &S {
         &self.running.as_ref().expect("the core is stopped").state
+    }
+
+    pub fn stop_requested(&self) -> Option<StopRequest> {
+        let running = self.running.as_ref().expect("the core is stopped");
+        *running.stop_requested.borrow()
     }
 
     pub fn base_hooks_mut(&mut self) -> &mut BaseHooks {

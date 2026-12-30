@@ -163,11 +163,11 @@ impl Running {
 
     pub async fn run_until(self, shutdown: impl Future<Output = io::Result<()>>) -> io::Result<()> {
         let stop_requested = self.server.stop_requested();
-        let result = tokio::select! {
-            r = shutdown => r,
-            () = stop_requested => {
+        let (result, reason) = tokio::select! {
+            r = shutdown => (r, None),
+            reason = stop_requested => {
                 self.log.info("Stop requested through the API.");
-                Ok(())
+                (Ok(()), reason)
             }
         };
         if let Err(e) = &result {
@@ -183,7 +183,7 @@ impl Running {
         let terminals = self.server.terminals();
         let (stopped, (), ()) = tokio::join!(
             self.server.stop(),
-            sessions.shutdown(),
+            sessions.shutdown(reason),
             terminals.shutdown()
         );
         if let Err(e) = stopped {

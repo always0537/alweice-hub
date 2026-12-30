@@ -5,6 +5,7 @@ use hub_base::clock::Clock;
 use hub_base::error::{self, ApiError};
 use hub_base::log::Log;
 use hub_base::paths::PathRules;
+use hub_base::stop::StopRequest;
 use hub_base::{AuthState, BaseHooks, CoreConfig, Db};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -36,7 +37,7 @@ pub struct MachinesState {
     /// The event sockets outlive the HTTP connection they came from, so the graceful shutdown
     /// does not end them.
     pub(crate) closing: watch::Receiver<bool>,
-    pub(crate) stop_requested: Arc<watch::Sender<bool>>,
+    pub(crate) stop_requested: Arc<watch::Sender<Option<StopRequest>>>,
     pub(crate) rules: PathRules,
     pub(crate) hooks: Hooks,
     pub(crate) base_hooks: BaseHooks,

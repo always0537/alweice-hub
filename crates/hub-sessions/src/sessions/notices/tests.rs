@@ -302,7 +302,7 @@ async fn the_title_and_the_stop_for_the_notifier() {
     assert_eq!(sessions.title_of("nope").await.unwrap(), None);
     let stopping = sessions.stopping();
     assert!(!*stopping.borrow());
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
     assert!(*stopping.borrow());
 }
 

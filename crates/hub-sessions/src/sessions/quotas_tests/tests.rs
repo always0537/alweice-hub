@@ -473,7 +473,7 @@ async fn shutdown_drops_reads() {
 
     sessions.quotas().read_now(&fx.ok.id, Trigger::New);
     eventually("the read to start", || double.calls().len() == 1).await;
-    tokio::time::timeout(Duration::from_secs(4), sessions.shutdown())
+    tokio::time::timeout(Duration::from_secs(4), sessions.shutdown(None))
         .await
         .expect("shutdown took longer than 4 seconds");
     let dropped = double.dropped.clone();
