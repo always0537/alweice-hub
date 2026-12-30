@@ -7,7 +7,7 @@ use hub_base::clock::Clock;
 use hub_mask::mask;
 use tokio::process::Command;
 
-use crate::probe::{KEEP_BYTES, ask_nothing, first_error_line, ssh_is_set};
+use crate::probe::{KEEP_BYTES, first_error_line, why};
 use crate::reader::{Reader, reading_command};
 
 const AGAIN_AFTER: i64 = 30;
@@ -108,24 +108,20 @@ fn command(git: &Path, root: &Path, remote: &str, ssh_is_set: bool) -> Command {
         remote,
         &branches,
     ];
-    let mut cmd = reading_command(git, root, &args);
-    ask_nothing(&mut cmd, ssh_is_set);
-    cmd
+    reading_command(git, root, ssh_is_set, &args)
 }
 
 pub(crate) async fn fetch(git: &Reader, remote: &str, limit: Duration) -> Fetched {
-    let fetching = async {
-        let ssh_is_set = ssh_is_set(&git.git, &git.root).await?;
-        let cmd = command(&git.git, &git.root, remote, ssh_is_set);
-        let done = hub_platform::run_once(cmd, limit, KEEP_BYTES).await;
-        done.map_err(|e| format!("Couldn't run git: {e}"))
-    };
-    match tokio::time::timeout(limit, fetching).await {
-        Err(_) => Fetched::TooSlow(limit),
-        Ok(Err(why)) => Fetched::Failed(why),
-        Ok(Ok(done)) if done.timed_out => Fetched::TooSlow(limit),
-        Ok(Ok(done)) if done.code == Some(0) => Fetched::Updated,
-        Ok(Ok(done)) => Fetched::Failed(first_error_line(&done)),
+    let cmd = command(&git.git, &git.root, remote, git.ssh_is_set);
+    match hub_platform::run_once(cmd, limit, KEEP_BYTES).await {
+        Err(e) => Fetched::Failed(format!("Couldn't run git: {e}")),
+        Ok(done) if done.timed_out => Fetched::TooSlow(limit),
+        Ok(done) if done.code == Some(0) => Fetched::Updated,
+        Ok(done) => {
+            let said = String::from_utf8_lossy(&done.stderr);
+            let reason = why(&said).map(str::to_string);
+            Fetched::Failed(reason.unwrap_or_else(|| first_error_line(&done)))
+        }
     }
 }
 

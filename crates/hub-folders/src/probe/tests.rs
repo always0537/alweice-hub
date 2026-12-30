@@ -330,3 +330,52 @@ async fn the_ssh_of_the_user_is_found() {
     let none = write_failing_cli(tmp.path(), "none", "none", 1).unwrap();
     assert_eq!(has_ssh_command(&none, tmp.path()).await, Ok(false));
 }
+
+#[test]
+fn the_line_that_says_why() {
+    let rights =
+        "\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+    for (stderr, line) in [
+        (
+            format!(
+                "Cloning into 'x'...\ngit@github.com: Permission denied (publickey).\r\n\
+                 fatal: Could not read from remote repository.\n{rights}"
+            ),
+            Some("git@github.com: Permission denied (publickey)."),
+        ),
+        (
+            format!("ERROR: Repository not found.\n{NOT_READ}\n{rights}"),
+            Some("ERROR: Repository not found."),
+        ),
+        (
+            format!("fatal: something else\n{rights}"),
+            Some("fatal: something else"),
+        ),
+        (format!("{NOT_READ}\n{rights}"), Some(NOT_READ)),
+        (
+            format!("ssh: connect to host x port 22: Connection refused\n{NOT_READ}"),
+            Some("ssh: connect to host x port 22: Connection refused"),
+        ),
+        (
+            "Cloning into 'x'...\nfatal: repository 'https://x/y.git/' not found\n\n".to_string(),
+            Some("fatal: repository 'https://x/y.git/' not found"),
+        ),
+        (
+            "Cloning into 'x'...\nerror: invalid path 'a:b.txt'\n\
+             fatal: unable to checkout working tree\n\
+             warning: Clone succeeded, but checkout failed.\n\
+             You can inspect what was checked out with 'git status'\n\
+             and retry with 'git restore --source=HEAD :/'\n\n"
+                .to_string(),
+            Some("error: invalid path 'a:b.txt'"),
+        ),
+        (
+            "warning: one\nsomething else\n".to_string(),
+            Some("something else"),
+        ),
+        (rights.to_string(), None),
+        (" \n\n".to_string(), None),
+    ] {
+        assert_eq!(why(&stderr), line, "{stderr}");
+    }
+}

@@ -91,7 +91,9 @@ days are deleted.
 - **Git runs what the user and the repository have set up for it.** To show what changed in a
   session's folder, the Hub runs git there, and git runs the `filter` programs set for its files;
   updating what is known of the remote also runs the credential helpers and the hooks a fetch
-  uses. An agent that uses git in that folder makes it run the same programs, as the same user.
+  uses, and so can showing what changed in a partial clone, where git gets a missing file from the
+  remote by itself. Git is told not to ask for a password then. An agent that uses git in that
+  folder makes it run the same programs, as the same user.
 - **Phones show a picture of the page among recent apps.** The lock comes when the page goes to
   the background, but the phone may already have taken that picture.
 - **A locked sign-in still counts as used.** Requests from a locked device (such as reading

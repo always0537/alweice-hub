@@ -8,7 +8,9 @@ use hub_platform::Finished;
 use tokio::process::Command;
 use tokio::time::Instant;
 
-use crate::probe::{KEEP_BYTES, first_error_line, first_line, git_command};
+use crate::probe::{
+    KEEP_BYTES, ask_nothing, first_error_line, first_line, git_command, ssh_is_set,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unreadable(pub(crate) String);
@@ -70,7 +72,7 @@ impl Output {
     }
 }
 
-pub(crate) fn reading_command(git: &Path, root: &Path, args: &[&str]) -> Command {
+pub(crate) fn reading_command(git: &Path, root: &Path, ssh_is_set: bool, args: &[&str]) -> Command {
     let settings = [
         "--no-optional-locks",
         "-c",
@@ -79,19 +81,38 @@ pub(crate) fn reading_command(git: &Path, root: &Path, args: &[&str]) -> Command
         "-c",
         "diff.autoRefreshIndex=false",
     ];
-    git_command(git, root, &[&settings, args].concat())
+    let mut cmd = git_command(git, root, &[&settings, args].concat());
+    ask_nothing(&mut cmd, ssh_is_set);
+    cmd
 }
 
 pub(crate) struct Reader {
     pub(crate) git: PathBuf,
     pub(crate) root: PathBuf,
     pub(crate) deadline: Deadline,
-    pub(crate) output_limit: usize,
+    output_limit: usize,
+    pub(crate) ssh_is_set: bool,
 }
 
 impl Reader {
+    pub(crate) async fn new(
+        git: PathBuf,
+        root: PathBuf,
+        deadline: Deadline,
+        output_limit: usize,
+    ) -> Result<Reader, Unreadable> {
+        let ssh_is_set = deadline.hold(ssh_is_set(&git, &root)).await?;
+        Ok(Reader {
+            ssh_is_set: ssh_is_set.map_err(Unreadable)?,
+            git,
+            root,
+            deadline,
+            output_limit,
+        })
+    }
+
     async fn run(&self, args: &[&str], limit: usize) -> Result<Finished, Unreadable> {
-        let cmd = reading_command(&self.git, &self.root, args);
+        let cmd = reading_command(&self.git, &self.root, self.ssh_is_set, args);
         let left = self.deadline.at.saturating_duration_since(Instant::now());
         let done = hub_platform::run_once(cmd, left, limit + 1).await;
         let done = done.map_err(|e| Unreadable(format!("Couldn't run git: {e}")))?;
@@ -133,3 +154,6 @@ impl Reader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

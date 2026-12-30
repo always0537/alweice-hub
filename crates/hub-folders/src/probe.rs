@@ -16,6 +16,10 @@ pub const GIT_NOT_FOUND: &str = "git not found";
 
 pub const GIT_TIMED_OUT: &str = "git did not answer within 5 seconds";
 
+/// What git says after the reason when ssh could not read a repository.
+const RIGHTS: &str = "Please make sure you have the correct access rights";
+const NOT_READ: &str = "fatal: Could not read from remote repository.";
+
 pub(crate) const CLEARED_VARS: [&str; 4] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -126,6 +130,27 @@ pub(crate) fn first_error_line(output: &Finished) -> String {
             Some(code) => format!("git failed (exit code {code})"),
             None => "git failed".to_string(),
         },
+    }
+}
+
+/// After an ssh error git ends with advice that is the same for every reason; advice can follow
+/// its other errors too.
+pub fn why(stderr: &str) -> Option<&str> {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let is_error = |line: &&str| line.starts_with("error:") || line.starts_with("fatal:");
+    let end = lines
+        .iter()
+        .position(|line| line.starts_with(RIGHTS))
+        .or_else(|| Some(lines.iter().position(is_error)? + 1))
+        .unwrap_or(lines.len());
+    match &lines[..end] {
+        [.., reason, last] if *last == NOT_READ => Some(reason),
+        [.., last] => Some(last),
+        [] => None,
     }
 }
 

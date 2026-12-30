@@ -65,7 +65,7 @@ impl FoldersState {
     pub(crate) async fn diff(&self, root: PathBuf, asked: &Asked) -> Result<Diff, ApiError> {
         let _turn = self.reads.acquire().await;
         let deadline = Deadline::after(self.limits.time);
-        Ok(diff::read(&self.reader(root, deadline)?, asked).await?)
+        Ok(diff::read(&self.reader(root, deadline).await?, asked).await?)
     }
 
     async fn read_changes(&self, cwd: PathBuf) -> Result<Changes, Unreadable> {
@@ -76,13 +76,13 @@ impl FoldersState {
             let last_fetch = self.last_fetches.of(&fetch::key_of(&repo, remote));
             last_fetch.and_then(|fetched| fetched.problem())
         };
-        changes::read(&self.reader(root, deadline)?, problem_of).await
+        changes::read(&self.reader(root, deadline).await?, problem_of).await
     }
 
     pub(crate) async fn fetch(&self, cwd: &Path) -> Result<Option<String>, ApiError> {
         let deadline = Deadline::after(self.limits.time);
         let Place { root, repo } = deadline.hold(self.folders.place_of(cwd)).await??;
-        let git = self.reader(root, deadline)?;
+        let git = self.reader(root, deadline).await?;
         let Some(remote) = compared::remote(&git).await? else {
             return Ok(None);
         };
@@ -104,14 +104,9 @@ impl FoldersState {
         fetched
     }
 
-    fn reader(&self, root: PathBuf, deadline: Deadline) -> Result<Reader, Unreadable> {
+    async fn reader(&self, root: PathBuf, deadline: Deadline) -> Result<Reader, Unreadable> {
         let git = self.folders.git();
         let git = git.ok_or_else(|| Unreadable(GIT_NOT_FOUND.to_string()))?;
-        Ok(Reader {
-            git: git.to_path_buf(),
-            root,
-            deadline,
-            output_limit: self.limits.output,
-        })
+        Reader::new(git.to_path_buf(), root, deadline, self.limits.output).await
     }
 }

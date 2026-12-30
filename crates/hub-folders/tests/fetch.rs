@@ -138,6 +138,16 @@ fn a_remote_that_cannot_be_read() {
         assert!(problem.as_str().is_some_and(|p| !p.is_empty()), "{name}");
         assert_eq!(w.changes(&repo)["fetchProblem"], problem, "{name}");
     }
+
+    let repo = w.repo("no-key");
+    let url = "ssh://me@host.example/r.git";
+    run(&repo, &["remote", "add", "origin", url]);
+    let ssh = "echo '** WARNING: something else' >&2; \
+               echo 'Permission denied (publickey).' >&2; exit 255 #";
+    run(&repo, &["config", "core.sshCommand", ssh]);
+    run(&repo, &["config", "ssh.variant", "ssh"]);
+    let problem = w.fetch(&repo)["problem"].take();
+    assert_eq!(problem, "Permission denied (publickey).");
 }
 
 #[test]

@@ -119,3 +119,22 @@ pub fn diff_path(root: &Path, group: &str, path: &str, from: Option<&str>) -> St
     let from = from.map_or(String::new(), |from| format!("&from={}", encoded(from)));
     format!("/api/git/diff?root={root}&group={group}&path={path}{from}")
 }
+
+pub fn assert_asks_nobody(command: impl Fn(bool) -> tokio::process::Command) {
+    for (ssh_is_set, ssh) in [(false, Some("ssh -o BatchMode=yes")), (true, None)] {
+        let cmd = command(ssh_is_set);
+        for (name, value) in [
+            ("GIT_TERMINAL_PROMPT", Some("0")),
+            ("GCM_INTERACTIVE", Some("never")),
+            ("GIT_ASKPASS", Some("")),
+            ("SSH_ASKPASS", Some("")),
+            ("SSH_ASKPASS_REQUIRE", Some("never")),
+            ("GIT_SSH_COMMAND", ssh),
+        ] {
+            let mut envs = cmd.as_std().get_envs();
+            let set = envs.find(|(set, _)| set.eq_ignore_ascii_case(name));
+            let set = set.and_then(|(_, value)| value?.to_str());
+            assert_eq!(set, value, "{name}");
+        }
+    }
+}

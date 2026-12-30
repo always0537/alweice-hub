@@ -1,23 +1,8 @@
-use std::collections::BTreeMap;
-
 use super::*;
+use crate::testing::assert_asks_nobody;
 
 #[test]
 fn asks_nobody() {
-    for (ssh_is_set, ssh) in [(false, Some("ssh -o BatchMode=yes")), (true, None)] {
-        let cmd = command(Path::new("git"), Path::new("r"), "origin", ssh_is_set);
-        let envs = cmd.as_std().get_envs();
-        let envs: BTreeMap<_, _> = envs
-            .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
-            .collect();
-        for (name, value) in [
-            ("GIT_TERMINAL_PROMPT", Some("0")),
-            ("GCM_INTERACTIVE", Some("never")),
-            ("GIT_ASKPASS", Some("")),
-            ("SSH_ASKPASS", Some("")),
-            ("GIT_SSH_COMMAND", ssh),
-        ] {
-            assert_eq!(envs.get(name).copied(), value, "{name}");
-        }
-    }
+    let (git, root) = (Path::new("git"), Path::new("r"));
+    assert_asks_nobody(|ssh_is_set| command(git, root, "origin", ssh_is_set));
 }
