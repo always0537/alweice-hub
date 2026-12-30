@@ -64,10 +64,16 @@ fn parse(output: &Output) -> Option<Status> {
             }),
             "2" => {
                 let Some(from) = records.next() else { break };
+                let mut fields = rest.splitn(9, ' ').skip(7);
+                let is_copy = fields.next()?.starts_with('C');
                 status.tracked.push(Tracked {
-                    path: rest.splitn(9, ' ').nth(8)?.to_string(),
-                    from: Some(from),
-                    change: Change::Renamed,
+                    path: fields.next()?.to_string(),
+                    from: (!is_copy).then_some(from),
+                    change: if is_copy {
+                        Change::Added
+                    } else {
+                        Change::Renamed
+                    },
                     is_conflicted: false,
                 });
             }

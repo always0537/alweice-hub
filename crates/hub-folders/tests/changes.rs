@@ -355,6 +355,26 @@ fn the_settings_of_the_repo_change_nothing() {
     assert!(ran.exists());
 }
 #[test]
+fn a_copy_is_a_new_file() {
+    let w = world();
+    let repo = w.repo("r");
+    let old = "1\n2\n3\n4\n5\n6\n";
+    commit_file(&repo, "a.txt", old);
+    write(&repo, "a.txt", format!("{old}7\n"));
+    write(&repo, "b.txt", old);
+    run(&repo, &["add", "a.txt", "b.txt"]);
+    for setting in ["diff.renames", "status.renames"] {
+        run(&repo, &["config", setting, "copies"]);
+        let listed = files(&w.changes(&repo)["uncommitted"]);
+        let expected = ["modified a.txt +1 -0", "added b.txt +6 -0"];
+        assert_eq!(listed, expected, "{setting}");
+        let copy = w.diff(&repo, "uncommitted", "b.txt", None);
+        assert_eq!(copy["status"], "added", "{setting}");
+        run(&repo, &["config", "--unset", setting]);
+    }
+}
+
+#[test]
 fn reading_changes_nothing() {
     let w = world();
     let repo = w.pushed_repo("r");

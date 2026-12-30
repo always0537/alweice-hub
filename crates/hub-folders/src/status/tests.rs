@@ -29,6 +29,8 @@ fn every_kind_of_record() {
             &format!("1 D. {REST} gone.txt"),
             &format!("2 R. {REST} R100 new name.txt"),
             "old name.txt",
+            &format!("2 C. {REST} C100 copy.txt"),
+            "a b.txt",
             "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.txt",
             "? 新 檔.txt",
         ],
@@ -41,6 +43,7 @@ fn every_kind_of_record() {
             tracked("a b.txt", None, Change::Modified),
             tracked("gone.txt", None, Change::Deleted),
             tracked("new name.txt", Some("old name.txt"), Change::Renamed),
+            tracked("copy.txt", None, Change::Added),
             Tracked {
                 is_conflicted: true,
                 ..tracked("both.txt", None, Change::Modified)
