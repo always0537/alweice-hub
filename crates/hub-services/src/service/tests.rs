@@ -35,6 +35,7 @@ fn bitbucket_reads_from_json() {
         "name": "Bitbucket",
         "about": "Read, review and merge pull requests",
         "url": "https://mcp.atlassian.com/v2/mcp?tools=all",
+        "api": "https://api.bitbucket.org/2.0",
         "toolPrefix": "bb",
         "signInHint": "On the sign-in page, choose only your Bitbucket workspace. Atlassian refuses the sign-in when a Jira site is chosen too.",
         "scopes": [
@@ -88,5 +89,5 @@ fn a_service_may_lack_most_fields() {
         (Some("There."), None)
     );
     assert!(read.scopes.is_empty() && read.sites.is_none() && read.account.is_none());
-    assert!(read.tool_prefix.is_none() && read.sign_in_hint.is_none());
+    assert!(read.api.is_none() && read.tool_prefix.is_none() && read.sign_in_hint.is_none());
 }
