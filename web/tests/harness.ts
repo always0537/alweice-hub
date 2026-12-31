@@ -3,7 +3,14 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
-import { API_VERSION, type AuthState, type CommandSpec, type DeviceInfo, type Session } from '../src/api'
+import {
+  API_VERSION,
+  type AuthState,
+  type CommandSpec,
+  type DeviceInfo,
+  type Session,
+  type Terminal,
+} from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetServices } from '../src/services'
 import { resetSession } from '../src/session'
@@ -266,6 +273,13 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
     /^(\/api\/machines\/[^/]+)?\/api\/variables$/.test(path)
   ) {
     reply = { status: 200, body: { variables: [], agents: [] } }
+  }
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/terminals$/.test(path)
+  ) {
+    reply = { status: 200, body: { terminals: [] } }
   }
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
     reply = { status: 204 }
@@ -563,6 +577,25 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
     report: null,
     unread: {},
     asks: [],
+    ...over,
+  }
+}
+
+export const aTerminal = (id: string, over: Partial<Terminal> = {}): Terminal => {
+  const cwd = over.cwd ?? '/w'
+  return {
+    id,
+    name: `Shell ${id}`,
+    shell: 'bash',
+    cwd,
+    folder: sessionOf(id, { cwd }).folder,
+    state: 'running',
+    busy: false,
+    endReason: null,
+    owner: (over.state ?? 'running') === 'ended' ? null : 'self',
+    createdAt: 1765000000,
+    lastTypedAt: null,
+    pinnedAt: null,
     ...over,
   }
 }

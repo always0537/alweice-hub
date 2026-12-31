@@ -16,6 +16,7 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly detail?: string,
+    readonly programs?: string[],
   ) {
     super(message)
   }
@@ -59,9 +60,15 @@ export function onStartedElsewhere(handler: (m: MachineId) => void): void {
 }
 
 function apiErrorIn(status: number, body: any): ApiError | null {
-  const { code, message, detail } = body?.error ?? {}
+  const { code, message, detail, programs } = body?.error ?? {}
   if (typeof code !== 'string' || typeof message !== 'string') return null
-  return new ApiError(status, code, message, typeof detail === 'string' ? detail : undefined)
+  return new ApiError(
+    status,
+    code,
+    message,
+    typeof detail === 'string' ? detail : undefined,
+    Array.isArray(programs) ? programs.map(String) : undefined,
+  )
 }
 
 async function errorBody(res: Response): Promise<ApiError | null> {
@@ -1268,4 +1275,77 @@ export async function putPushSubscription(sub: PushSubscriptionJSON, test: boole
 
 export async function deletePushSubscription(): Promise<void> {
   await request('DELETE', '/api/push/subscription', undefined, TIMEOUT_MS, { quiet: true })
+}
+
+export type TerminalEndReason = 'exit' | 'hub-stopped'
+
+export interface Terminal {
+  id: string
+  name: string
+  shell: string
+  cwd: string
+  folder: SessionFolder
+  state: 'running' | 'ended'
+  busy: boolean
+  endReason: TerminalEndReason | null
+  owner: string | null
+  createdAt: number
+  lastTypedAt: number | null
+  pinnedAt: number | null
+}
+
+export interface TerminalOptions {
+  shells: { id: string; name: string }[]
+  lastShell: string | null
+  folders: { path: string; used: number }[]
+}
+
+const terminalAt = (id: string, rest = '') => `/api/terminals/${encodeURIComponent(id)}${rest}`
+
+const askTerminals = (
+  m: MachineId,
+  method: string,
+  path: string,
+  body?: unknown,
+  timeoutMs = TIMEOUT_MS,
+) => request(method, path, body, timeoutMs, { machine: m, apiErrors: true })
+
+export async function listTerminals(
+  m: MachineId,
+): Promise<{ terminals: Terminal[]; offline?: boolean; incompatible?: boolean }> {
+  return (await askTerminals(m, 'GET', '/api/terminals')).json()
+}
+
+export async function terminalOptions(m: MachineId): Promise<TerminalOptions> {
+  return (await askTerminals(m, 'GET', '/api/terminals/options')).json()
+}
+
+export async function createTerminal(m: MachineId, shell: string, cwd: string): Promise<Terminal> {
+  return (await askTerminals(m, 'POST', '/api/terminals', { shell, cwd }, SLOW_TIMEOUT_MS)).json()
+}
+
+export async function changeTerminal(
+  m: MachineId,
+  id: string,
+  change: { name: string } | { pinned: boolean },
+): Promise<Terminal> {
+  return (await askTerminals(m, 'PATCH', terminalAt(id), change)).json()
+}
+
+export async function restartTerminal(m: MachineId, id: string): Promise<Terminal> {
+  return (await askTerminals(m, 'POST', terminalAt(id, '/start'), {}, SLOW_TIMEOUT_MS)).json()
+}
+
+export async function takeOverTerminal(m: MachineId, id: string): Promise<Terminal> {
+  return (await askTerminals(m, 'POST', terminalAt(id, '/take-over'), {}, SLOW_TIMEOUT_MS)).json()
+}
+
+export async function deleteTerminal(m: MachineId, id: string, force: boolean): Promise<void> {
+  const path = terminalAt(id, force ? '?force=1' : '')
+  await askTerminals(m, 'DELETE', path, undefined, SLOW_TIMEOUT_MS)
+}
+
+export function terminalSocketUrl(m: MachineId, id: string): string {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${scheme}//${location.host}${machinePath(m, terminalAt(id, '/socket'))}`
 }
