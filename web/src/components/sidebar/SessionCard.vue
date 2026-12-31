@@ -21,6 +21,7 @@ const {
   selected,
   now,
   dimmed = false,
+  machineName = null,
 } = defineProps<{
   session: Session
   machine?: MachineId
@@ -30,6 +31,7 @@ const {
   selected: boolean
   now: number
   dimmed?: boolean
+  machineName?: string | null
 }>()
 const emit = defineEmits<{ delete: [] }>()
 
@@ -40,7 +42,8 @@ function open(e: MouseEvent) {
 }
 
 const title = computed(() => titleOf(session))
-const pinned = computed(() => session.pinnedAt !== null)
+const canPin = computed(() => session.lead === null)
+const pinned = computed(() => canPin.value && session.pinnedAt !== null)
 
 const pinning = ref(false)
 const pinError = ref('')
@@ -103,8 +106,12 @@ const onHover =
           title
         }}</span>
         <span
-          class="min-w-10 shrink-0 text-right font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-[4.625rem] md:group-focus-within:mr-[1.625rem] md:group-hover:mr-[1.625rem]"
-          :class="[pinned ? 'mr-6' : '', renaming ? 'invisible' : '']"
+          class="min-w-10 shrink-0 text-right font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible md:group-focus-within:mr-[1.625rem] md:group-hover:mr-[1.625rem]"
+          :class="[
+            canPin ? 'max-md:mr-[4.625rem]' : 'max-md:mr-[3rem]',
+            pinned ? 'mr-6' : '',
+            renaming ? 'invisible' : '',
+          ]"
           data-test="session-time"
           >{{ ago(session.updatedAt, now) }}</span
         >
@@ -123,6 +130,15 @@ const onHover =
         <span v-else class="min-w-0 truncate" data-test="session-agent">{{
           session.agentName
         }}</span>
+        <span
+          v-if="machineName !== null"
+          class="flex min-w-0 shrink items-center gap-1 rounded-sm bg-rail-raise px-1 text-[11px]"
+          :data-tip="machineName"
+          data-test="session-machine"
+        >
+          <Icon name="server" :size="11" class="shrink-0 text-rail-faint" />
+          <span class="truncate">{{ machineName }}</span>
+        </span>
         <BackgroundCount :items="session.background ?? []" />
       </span>
     </RouterLink>
@@ -138,7 +154,7 @@ const onHover =
     <button
       ref="renameButton"
       type="button"
-      :class="[btn, onHover, 'right-[3.625rem] hover:text-rail-fg']"
+      :class="[btn, onHover, canPin ? 'right-[3.625rem]' : 'right-8', 'hover:text-rail-fg']"
       :aria-label="texts.rename"
       :data-tip="texts.rename"
       :disabled="renameBusy"
@@ -149,7 +165,7 @@ const onHover =
     </button>
     <button
       type="button"
-      :class="[btn, onHover, 'right-8 hover:text-error']"
+      :class="[btn, onHover, canPin ? 'right-8' : 'right-1.5', 'hover:text-error']"
       :aria-label="texts.deleteConversation(title)"
       :data-tip="texts.deleteConversation(title)"
       data-test="delete-session"
@@ -158,6 +174,7 @@ const onHover =
       <Icon name="close" :size="13" />
     </button>
     <button
+      v-if="canPin"
       type="button"
       :class="[btn, pinned ? 'text-rail-fg' : onHover, 'right-1.5 hover:text-rail-fg']"
       :aria-label="pinned ? texts.unpin : texts.pin"
@@ -184,5 +201,6 @@ const onHover =
     >
       {{ renameError }}
     </p>
+    <slot />
   </li>
 </template>

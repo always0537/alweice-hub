@@ -38,6 +38,11 @@ export function machineReady(m: MachineId): boolean {
   return x !== null && x.state === 'connected' && x.compatible === true
 }
 
+export function machineUnusable(m: MachineId): boolean {
+  const view = machineOf(m)
+  return view !== null && (view.state === 'offline' || !view.compatible)
+}
+
 export function resetMachines(): void {
   machinesState.list = []
   machinesState.order = ['local']

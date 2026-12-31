@@ -107,6 +107,15 @@ describe('usePrefs', () => {
     expect(setItem).toHaveBeenCalledTimes(2)
     expect(p.prefs.value.collapsed).toEqual(['st:idle'])
   })
+
+  it('folded teams are kept until their team is gone', () => {
+    const p = usePrefs()
+    p.toggle('tm:L1')
+    p.toggle('m:a:tm:L2')
+    expect(usePrefs().prefs.value.collapsed).toEqual(['tm:L1', 'm:a:tm:L2'])
+    p.keepOnly(new Set(['m:a:tm:L2']))
+    expect(usePrefs().prefs.value.collapsed).toEqual(['m:a:tm:L2'])
+  })
 })
 
 describe('useMachinePrefs (PRD-33)', () => {
