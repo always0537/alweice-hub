@@ -39,7 +39,8 @@ async fn change_what_was_seen(
     input["pullRequestId"] = json!(needed(&now, "data.pull", "/id", Value::as_str)?);
     match change(at, mutation, name, input).await {
         Err(HostError::Refused(said)) => Err(match newest(at, &pull.id).await {
-            Ok(now) if now["state"] != "OPEN" => HostError::Unknown,
+            Ok(now) if now["state"] == "MERGED" => HostError::Unknown,
+            Ok(now) if now["state"] == "CLOSED" => HostError::Gone,
             Ok(now) if now["headRefOid"] != json!(pull.head) => HostError::NewCommits,
             _ => HostError::Refused(said),
         }),

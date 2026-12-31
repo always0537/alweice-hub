@@ -86,7 +86,7 @@ async fn merged_although_it_said_no() {
     for operation in [MERGE, APPROVE] {
         let (fake, at, pull) = read_once(|_| {}).await;
         fake.instead(operation, refused("Something went wrong."));
-        fake.world().is_merged_by_changes = true;
+        fake.world().state_after_changes = Some("MERGED");
         assert_eq!(act(&at, &pull, operation).await, Err(HostError::Unknown));
     }
 
@@ -94,7 +94,7 @@ async fn merged_although_it_said_no() {
     let rig = fake.rig();
     rig.update().await;
     fake.instead(MERGE, refused("Something went wrong."));
-    fake.world().is_merged_by_changes = true;
+    fake.world().state_after_changes = Some("MERGED");
     let seen = Seen {
         head: Some(HEAD.to_string()),
         updated_at: 0,
@@ -104,6 +104,16 @@ async fn merged_although_it_said_no() {
     let outcome = rig.pulls.act(key, seen, merge).await;
     assert_eq!(outcome, Outcome::Done(Merged::default()));
     assert!(rig.keys().is_empty());
+}
+
+#[tokio::test]
+async fn closed_by_someone_else() {
+    for operation in [MERGE, APPROVE] {
+        let (fake, at, pull) = read_once(|_| {}).await;
+        fake.instead(operation, refused("It is closed."));
+        fake.world().state_after_changes = Some("CLOSED");
+        assert_eq!(act(&at, &pull, operation).await, Err(HostError::Gone));
+    }
 }
 
 #[tokio::test]

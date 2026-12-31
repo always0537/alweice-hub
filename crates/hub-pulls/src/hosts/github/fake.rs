@@ -30,7 +30,7 @@ pub(super) struct World {
     pub(super) pulls_from_branch: Vec<&'static str>,
     pub(super) has_no_branch: bool,
     pub(super) pushed_before_changes: bool,
-    pub(super) is_merged_by_changes: bool,
+    pub(super) state_after_changes: Option<&'static str>,
     pub(super) is_silent_after_changes: bool,
     pub(super) instead: HashMap<&'static str, Answer>,
 }
@@ -165,9 +165,9 @@ impl World {
                 pull["headRefOid"] = json!(PUSHED);
             }
         }
-        if self.is_merged_by_changes {
+        if let Some(state) = self.state_after_changes {
             for pull in &mut self.pulls {
-                pull["state"] = json!("MERGED");
+                pull["state"] = json!(state);
             }
         }
         if self.is_silent_after_changes {
