@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use hub_base::tool::ToolOutcome;
+use hub_live::tool::ToolOutcome;
 use serde_json::Value;
 
 use super::InboxError;

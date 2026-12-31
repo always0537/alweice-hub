@@ -7,9 +7,9 @@ use hub_agent_base::{AgentEnv, AgentError, ErrorClass, Kinds};
 use hub_base::clock::Clock;
 use hub_base::error::{self, ApiError};
 use hub_base::log::Log;
-use hub_base::tool::ToolSource;
 use hub_base::{AuthState, CoreConfig, Db};
 use hub_files::FilesState;
+use hub_live::tool::ToolSource;
 
 use crate::agent_mcp::AgentMcp;
 use crate::sessions::{SessionError, Sessions};

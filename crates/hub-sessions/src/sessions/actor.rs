@@ -10,7 +10,7 @@ use hub_agent_base::session::{
     LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request, RequestOutcome,
     SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
-use hub_base::caller::new_owner;
+use hub_live::caller::new_owner;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;

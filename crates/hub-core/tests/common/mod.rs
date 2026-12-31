@@ -22,13 +22,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use hub_base::testing::{
-    Client, JSON, Resp, START, Socket, asker, askpass_exe, bind, files_under, next, origin, raw,
+    Client, JSON, Resp, START, Socket, askpass_exe, bind, files_under, next, origin, raw,
     read_message, req, sign_in, try_connect,
 };
 use hub_core::agent_mcp::LaunchTicket;
 use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
+pub use hub_live::testing::asker;
 use hub_platform::pty::FakePtyHost;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

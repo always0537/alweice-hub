@@ -611,7 +611,7 @@ async fn cleanup_drops_old_drafts() {
         Vec::new(),
     );
     let _c = mcp
-        .prepare_launch(hub_base::testing::asker("C", tmp.path()), None, None)
+        .prepare_launch(hub_live::testing::asker("C", tmp.path()), None, None)
         .await;
     super::cleanup_once(&db, &clock, &data, &mcp.active_sessions())
         .await

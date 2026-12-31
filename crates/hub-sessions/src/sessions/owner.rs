@@ -1,9 +1,9 @@
-use hub_base::caller::Owner;
+use hub_live::caller::Owner;
 
 use super::live::Entry;
 use super::{SessionError, Sessions};
 
-pub use hub_base::caller::{Caller, LAUNCH_HEADER, Launch};
+pub use hub_live::caller::{Caller, LAUNCH_HEADER, Launch};
 
 impl Sessions {
     pub(super) fn owner_label(&self, id: &str) -> Option<String> {

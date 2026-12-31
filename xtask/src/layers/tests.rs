@@ -105,3 +105,13 @@ fn lower_crates_are_not_checked() {
     ]);
     assert_eq!(found, NONE);
 }
+
+#[test]
+fn the_base_may_not_use_the_live_parts() {
+    let found = problems(&[
+        ("hub-base", &[("hub-live", None)]),
+        ("hub-live", &[("hub-base", None)]),
+        ("hub-sessions", &[("hub-base", None), ("hub-live", None)]),
+    ]);
+    assert_eq!(found, ["hub-base → hub-live (normal) is not allowed"]);
+}

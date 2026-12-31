@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::*;
-use hub_base::testing::asker;
-use hub_base::tool::{Approved, Called, Decision};
+use hub_live::testing::asker;
+use hub_live::tool::{Approved, Called, Decision};
 
 struct FakeTool {
     name: &'static str,

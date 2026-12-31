@@ -28,6 +28,7 @@ hub-agents.workspace = true
 hub-base.workspace = true
 hub-files.workspace = true
 hub-folders.workspace = true
+hub-live.workspace = true
 hub-machines.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-plugins.workspace = true
@@ -53,6 +54,7 @@ hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
+hub-live = { workspace = true, features = ["testing"] }
 hub-machines = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 hub-plugins = { workspace = true, features = ["testing"] }

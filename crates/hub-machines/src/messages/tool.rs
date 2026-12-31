@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hub_base::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
+use hub_live::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use serde_json::{Value, json};
 
 use super::{LIST_SESSIONS, Messages, SEND_MESSAGE};

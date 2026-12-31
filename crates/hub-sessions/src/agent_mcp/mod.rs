@@ -11,15 +11,15 @@ use std::time::Duration;
 
 pub use http::MCP_PATH;
 pub(crate) use http::handle;
-pub use hub_base::tool::{
+pub use hub_live::tool::{
     AgentTool, PROTOCOL_VERSIONS, ToolContext, ToolDef, ToolError, ToolOutcome, ToolPrep,
     ToolSource,
 };
 
 use hub_base::auth::{same_secret, sha256_hex};
-use hub_base::caller::new_key;
 use hub_base::log::Log;
-use hub_base::tool::Asker;
+use hub_live::caller::new_key;
+use hub_live::tool::Asker;
 
 use crate::sessions::Sessions;
 

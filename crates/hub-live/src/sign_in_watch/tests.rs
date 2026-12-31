@@ -4,10 +4,10 @@ use futures_util::FutureExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::config::CoreConfig;
-use crate::lock::LOCK_AFTER_SECS;
-use crate::log::Log;
-use crate::{BaseHooks, Db, store};
+use hub_base::config::CoreConfig;
+use hub_base::lock::LOCK_AFTER_SECS;
+use hub_base::log::Log;
+use hub_base::{BaseHooks, Db, store};
 
 const ID: &str = "sign-in";
 const NOW: i64 = 1_800_000_000;

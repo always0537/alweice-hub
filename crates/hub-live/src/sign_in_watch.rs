@@ -6,8 +6,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
-use crate::AuthState;
-use crate::clock::Clock;
+use hub_base::AuthState;
+use hub_base::clock::Clock;
 
 #[cfg(test)]
 mod tests;

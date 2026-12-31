@@ -6,7 +6,7 @@ use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use hub_base::tool::{Asker, Called, Decision, ToolDef, ToolOutcome, ToolSource};
+use hub_live::tool::{Asker, Called, Decision, ToolDef, ToolOutcome, ToolSource};
 
 use crate::sessions::{Answered, CallId, Sessions, ToolQuestion};
 

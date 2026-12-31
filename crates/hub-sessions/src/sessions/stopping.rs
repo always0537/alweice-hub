@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews, Item, Mail};
-use hub_base::still_working::StillWorking;
+use hub_live::still_working::StillWorking;
 use tokio::sync::{oneshot, watch};
 
 use super::actor::{Command, Message};

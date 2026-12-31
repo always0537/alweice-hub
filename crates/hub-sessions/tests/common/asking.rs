@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use hub_base::tool::{Approved, Asker, Called, Decision, ToolDef, ToolOutcome, ToolSource};
+use hub_live::tool::{Approved, Asker, Called, Decision, ToolDef, ToolOutcome, ToolSource};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
