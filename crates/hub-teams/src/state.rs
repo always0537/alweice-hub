@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use hub_base::PartEnv;
 use hub_base::bus::Bus;
 use hub_base::log::Log;
-use hub_machines::machines::datalink::LOCAL;
 use hub_machines::messages::Sight;
 use tokio::sync::watch;
 
@@ -75,10 +74,6 @@ impl TeamsState {
 
     pub(crate) fn sight(&self) -> Arc<dyn Sight> {
         Arc::new(TeamSight(Arc::downgrade(&self.0)))
-    }
-
-    pub fn read_here_anew(&self) {
-        self.0.follower.read_anew(LOCAL);
     }
 
     pub async fn caught_up(&self) {

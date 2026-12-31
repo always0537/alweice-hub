@@ -28,6 +28,7 @@ pub(crate) struct Event {
 }
 
 const QUOTA: &str = "agent.quota";
+const RENAMED: &str = "agent.renamed";
 const OF_SESSIONS: [&str; 5] = [
     "session.added",
     "session.updated",
@@ -37,7 +38,7 @@ const OF_SESSIONS: [&str; 5] = [
 ];
 
 pub(crate) fn is_followed(kind: &str) -> bool {
-    kind == QUOTA || OF_SESSIONS.contains(&kind)
+    kind == QUOTA || kind == RENAMED || OF_SESSIONS.contains(&kind)
 }
 
 struct Ordered {
@@ -151,6 +152,9 @@ impl Side {
         if event.kind == QUOTA {
             return self.apply_quota(event);
         }
+        if event.kind == RENAMED {
+            return self.apply_name(event);
+        }
         let Some(id) = &event.session else {
             return Change::Nothing;
         };
@@ -170,11 +174,16 @@ impl Side {
                 let Some(session) = Session::read(&event.data) else {
                     return Change::Nothing;
                 };
+                self.rename_agent(&session.agent_id, &session.agent_name);
                 self.sessions.insert(id.clone(), Kept::new(session));
                 Change::OfTeams
             }
             ("session.added" | "session.updated", Some(kept)) => {
-                Session::read(&event.data).map_or(Change::Nothing, |session| kept.set(session))
+                let Some(session) = Session::read(&event.data) else {
+                    return Change::Nothing;
+                };
+                let (agent, name) = (session.agent_id.clone(), session.agent_name.clone());
+                kept.set(session).max(self.rename_agent(&agent, &name))
             }
             ("session.patch" | "session.state", Some(kept)) => {
                 let mut session = kept.session.clone();
@@ -183,6 +192,26 @@ impl Side {
             }
             _ => Change::Nothing,
         }
+    }
+
+    fn apply_name(&mut self, event: &Event) -> Change {
+        let (id, name) = (event.data["id"].as_str(), event.data["name"].as_str());
+        match (id, name) {
+            (Some(id), Some(name)) if event.seq > self.seq => self.rename_agent(id, name),
+            _ => Change::Nothing,
+        }
+    }
+
+    fn rename_agent(&mut self, id: &str, name: &str) -> Change {
+        let mut change = Change::Nothing;
+        for kept in self.sessions.values_mut() {
+            let session = &mut kept.session;
+            if session.agent_id == id && session.agent_name != name {
+                session.agent_name = name.to_string();
+                change = Change::Something;
+            }
+        }
+        change
     }
 
     fn apply_quota(&mut self, event: &Event) -> Change {

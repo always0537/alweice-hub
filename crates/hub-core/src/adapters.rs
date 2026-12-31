@@ -12,7 +12,7 @@ use hub_base::tool::{Approved, Asker, Called, Decision, GivenService, Place, Too
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
@@ -106,9 +106,10 @@ impl AgentChanges for AgentParts {
         }
     }
 
-    fn renamed(&self) {
+    fn renamed(&self, id: &str, name: &str) {
         if let Some(state) = self.state() {
-            state.teams.read_here_anew();
+            let data = json!({ "id": id, "name": name });
+            state.env.bus.publish("agent.renamed", None, data);
         }
     }
 }

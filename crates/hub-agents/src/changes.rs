@@ -7,7 +7,7 @@ pub trait AgentChanges: Send + Sync {
 
     fn changed(&self);
 
-    fn renamed(&self) {}
+    fn renamed(&self, _id: &str, _name: &str) {}
 }
 
 #[derive(Debug)]

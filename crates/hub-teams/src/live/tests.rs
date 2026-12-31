@@ -309,3 +309,21 @@ fn only_what_teams_look_at_changes_the_teams() {
     live.hear(event(9, "session.patch", "S1", json!({"asks": []})));
     assert_eq!(changes(&live), before + 1);
 }
+
+#[test]
+fn a_new_name_of_an_agent_is_the_name_in_all_its_sessions() {
+    let of_other = with("S3", json!({"agentId": "A2", "agentName": "Other"}));
+    let live = Fixture::holding(5, &[view("S1"), view("S2"), of_other]);
+    let names = |live: &Fixture| ["S1", "S2", "S3"].map(|id| live.get(id).agent_name);
+    let renamed = |seq, name: &str| Event {
+        session: None,
+        ..event(seq, RENAMED, "", json!({"id": "A1", "name": name}))
+    };
+    live.hear(renamed(5, "Old"));
+    assert_eq!(names(&live), ["Work", "Work", "Other"]);
+    live.hear(renamed(6, "Office"));
+    assert_eq!(names(&live), ["Office", "Office", "Other"]);
+    let updated = with("S1", json!({"agentName": "Home"}));
+    live.hear(event(7, "session.updated", "S1", updated));
+    assert_eq!(names(&live), ["Home", "Home", "Other"]);
+}

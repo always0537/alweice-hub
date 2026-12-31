@@ -635,18 +635,28 @@ fn each_session_lists_only_who_it_can_see() {
 
 #[test]
 fn a_renamed_agent_is_listed_by_its_new_name() {
-    let a = hub();
+    let (a, b) = (hub(), hub());
+    connect_hub(&a.c, "b", &b.c);
     let ming = a.start("ming");
-    let agent = || {
+    let x = start_on(&a, "b", &b, "x");
+    let agent_of = |session: &Value| {
         let text = a.tool(&ming, "list_sessions", json!({})).unwrap();
-        let mut list: Value = serde_json::from_str(&text).unwrap();
-        list["sessions"][0]["agent"].take()
+        let list: Value = serde_json::from_str(&text).unwrap();
+        let mut sessions = list["sessions"].as_array().unwrap().iter();
+        let found = sessions.find(|s| s["id"] == session["id"]);
+        found.map(|s| s["agent"].clone())
     };
-    assert_eq!(agent(), "Work");
-    let path = format!("/api/agents/{}", a.agent);
-    let r = a.page("PATCH", &path, r#"{"name":"Office"}"#);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(agent(), "Office");
+    let rename = |hub: &Hub| {
+        let path = format!("/api/agents/{}", hub.agent);
+        let r = hub.page("PATCH", &path, r#"{"name":"Office"}"#);
+        assert_eq!(r.status, 200, "{}", r.body);
+    };
+    assert_eq!(agent_of(&ming), Some(json!("Work")));
+    rename(&a);
+    assert_eq!(agent_of(&ming), Some(json!("Office")));
+    wait_until("x", || agent_of(&x) == Some(json!("Work")));
+    rename(&b);
+    wait_until("the new name", || agent_of(&x) == Some(json!("Office")));
 }
 
 fn kept_list(hub: &Hub) -> String {
