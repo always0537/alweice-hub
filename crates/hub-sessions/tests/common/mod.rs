@@ -8,8 +8,6 @@ pub mod team;
 pub use hub_base::testing::*;
 pub use hub_live::testing::asker;
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,13 +60,6 @@ pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
         .block_on(agent_mcp.prepare_launch(asker(session, cwd), None, None))
 }
 
-pub const INSTALLING: &str = "installing";
-
-fn still_there(install: &Path) -> bool {
-    let asked = OpenOptions::new().append(true).open(install);
-    asked.is_ok_and(|mut file| file.write_all(b".").is_ok())
-}
-
 pub fn start() -> TestCore {
     start_with(None)
 }
@@ -86,10 +77,8 @@ pub fn start_with(notices: Option<UnboundedSender<Notice>>) -> TestCore {
             let env = env.clone();
             let notices = notices.clone();
             Box::pin(async move {
-                let install = env.config.data_dir.join(INSTALLING);
                 let deps = hub_sessions::Deps {
                     kinds: Kinds::new(adapters::ALL),
-                    installing: Arc::new(move || still_there(&install)),
                     notices,
                     ..hub_sessions::Deps::for_test(&env).await
                 };

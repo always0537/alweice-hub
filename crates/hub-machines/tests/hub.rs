@@ -3,7 +3,6 @@
 mod common;
 
 use common::{JSON, TestCore};
-use hub_base::stop::{StopReason, StopRequest};
 
 fn sign_in(c: &TestCore, password: &str) -> String {
     c.set_password(password);
@@ -36,39 +35,6 @@ fn stop_with_a_cookie_is_refused_and_the_core_keeps_running() {
     );
     assert_eq!(c.get("/api/auth/state").status, 200);
     assert_eq!(c.stop_requested(), None);
-}
-
-#[test]
-fn a_stop_may_say_why() {
-    let cases = [
-        (r#"{"reason":"update"}"#, Some(StopReason::Update)),
-        (r#"{"reason":"restart"}"#, Some(StopReason::Restart)),
-        ("{}", None),
-        (r#"{"reason":"x"}"#, None),
-        ("not JSON", None),
-    ];
-    for (body, reason) in cases {
-        let c = common::start();
-        let bearer = c.bearer();
-        let cookie = sign_in(&c, "a test password");
-        let r = c.req(
-            "POST",
-            "/api/hub/stop",
-            &[("Cookie", &cookie), JSON],
-            Some(body),
-        );
-        assert_eq!((r.status, r.code().as_str()), (403, "TOKEN_REQUIRED"));
-        assert_eq!(c.stop_requested(), None, "{body}");
-
-        let stop = |body| {
-            let headers = [("Authorization", &*bearer), JSON];
-            c.req("POST", "/api/hub/stop", &headers, Some(body)).status
-        };
-        assert_eq!(stop(body), 202, "{body}");
-        assert_eq!(c.stop_requested(), Some(StopRequest { reason }), "{body}");
-        assert_eq!(stop("{}"), 202);
-        assert_eq!(c.stop_requested(), Some(StopRequest { reason }), "{body}");
-    }
 }
 
 #[test]

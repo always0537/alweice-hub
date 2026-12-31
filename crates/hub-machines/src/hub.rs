@@ -11,6 +11,7 @@ use hub_base::auth::Auth;
 use hub_base::error::ApiError;
 use hub_base::stop::{StopReason, StopRequest};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::MachinesState;
 use crate::errors;
@@ -69,13 +70,17 @@ async fn stop(State(state): State<MachinesState>, req: Request) -> Response {
     // Read the body first: on Windows closing a socket that still holds unread bytes sends a
     // reset, which can make the client lose the 202 already sent.
     let body = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
-    let reason = body.ok().and_then(|body| reason_of(&body));
-    state.stop_requested.send_if_modified(|asked| {
+    ask_to_stop(&state.stop_requested, &body.unwrap_or_default());
+    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
+fn ask_to_stop(stop_requested: &watch::Sender<Option<StopRequest>>, body: &[u8]) {
+    let reason = reason_of(body);
+    stop_requested.send_if_modified(|asked| {
         let first = asked.is_none();
         asked.get_or_insert(StopRequest { reason });
         first
     });
-    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
 
 fn reason_of(body: &[u8]) -> Option<StopReason> {
@@ -104,3 +109,6 @@ async fn update_state(State(state): State<MachinesState>, req: Request) -> Respo
     state.self_update.taken_over().await;
     Json(state.self_update.current()).into_response()
 }
+
+#[cfg(test)]
+mod tests;
