@@ -40,6 +40,8 @@ fn reads_need_sign_in() {
         "/api/quotas".to_string(),
         "/api/agents/prompts".to_string(),
         format!("/api/agents/{ID}/recent-folders"),
+        format!("/api/pictures/{ID}"),
+        format!("/api/pictures/{ID}/view"),
     ] {
         assert_needs_an_unlocked_sign_in(&Method::GET, &path);
         assert_eq!(refusal(&Method::GET, &path, &[]), None, "{path}");
@@ -84,5 +86,39 @@ fn how_much_a_prompt_may_hold() {
     for forwarded in [false, true] {
         let limit = rules.limit_of("/api/agents/a1/prompt", forwarded);
         assert_eq!(limit, 1024 * 1024);
+    }
+}
+
+#[test]
+fn an_uploaded_picture_needs_the_mark_or_a_json_type() {
+    let upload = "/api/attachments";
+    assert_needs_an_unlocked_sign_in(&Method::PUT, upload);
+    for (headers, refused) in [
+        (vec![(UPLOAD_HEADER, "1")], None),
+        (vec![("content-type", "application/json")], None),
+        (
+            vec![("content-type", "image/png")],
+            Some("UNSUPPORTED_MEDIA_TYPE"),
+        ),
+    ] {
+        let got = refusal(&Method::PUT, upload, &headers);
+        assert_eq!(got, refused, "{headers:?}");
+    }
+}
+
+#[test]
+fn an_agent_needs_neither_an_origin_nor_a_json_type() {
+    for (method, headers, refused) in [
+        (Method::POST, vec![], None),
+        (Method::POST, vec![("origin", "https://evil.example")], None),
+        (
+            Method::POST,
+            vec![("host", "evil.example")],
+            Some("BAD_HOST"),
+        ),
+        (Method::OPTIONS, vec![], Some("METHOD_NOT_ALLOWED")),
+    ] {
+        let got = refusal(&method, MCP_PATH, &headers);
+        assert_eq!(got, refused, "{method} {headers:?}");
     }
 }

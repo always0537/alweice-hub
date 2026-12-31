@@ -5874,3 +5874,107 @@ async fn every_start_has_the_list_its_hub_gave() {
     let expected = [Some("one"), Some("two"), Some("three"), None];
     assert_eq!(given, expected.map(|list| list.map(str::to_string)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn items_tell_about_send_now() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let told = async |id: &str| {
+        let view = serde_json::to_value(sessions.items(id).await.unwrap()).unwrap();
+        (view["sendingNow"].clone(), view["canSendNow"].clone())
+    };
+    let mut cannot = unread_script(json!([]), json!({}));
+    cannot["live"]["start"]["canSendNow"] = json!(false);
+    let id = with_unread(&fx, &sessions, &mut sub, cannot, &["more"]).await;
+    assert_eq!(told(&id).await, (json!(false), json!(false)));
+
+    let slow = json!({"sendNow": {"reply": "hang"}, "forceSendNow": {"reply": "hang"}});
+    let slow = unread_script(json!([]), slow);
+    let id = with_unread(&fx, &sessions, &mut sub, slow, &["more"]).await;
+    assert_eq!(told(&id).await, (json!(false), json!(true)));
+    let pressed = spawn_send_now(&sessions, &id);
+    until_sending(&mut sub, true).await;
+    assert_eq!(told(&id).await, (json!(true), json!(true)));
+    sessions.end(&id).await.unwrap();
+    assert_eq!(pressed.await.unwrap(), Err(SessionError::SessionEnded));
+    until_ended(&mut sub, &id).await;
+    assert_eq!(told(&id).await, (json!(false), json!(false)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_to_the_agents_own_request() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([request("q1")]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "waiting"
+    })
+    .await;
+    let refused = async |request: &str, text: &str| {
+        let e = sessions.reply(&id, request, text).await.unwrap_err();
+        (e.status().as_u16(), e.code(), e.to_string())
+    };
+    let refusals = || -> Vec<(String, String)> {
+        let calls = fx.driver.calls().into_iter();
+        let refusal = calls.filter_map(|c| match c {
+            ScriptCall::Refuse {
+                request_id, words, ..
+            } => Some((request_id, words)),
+            _ => None,
+        });
+        refusal.collect()
+    };
+    let empty = (400, "EMPTY_PROMPT", "Type a message first.".to_string());
+    assert_eq!(refused("g1-q1", " \n").await, empty);
+    let unknown = (404, "REQUEST_NOT_FOUND", "Request not found.".to_string());
+    assert_eq!(refused("g1-q9", "Why?").await, unknown);
+    assert!(prompts_added(&fx).is_empty() && refusals().is_empty());
+
+    let mut rest = on_prompt(json!([]));
+    rest["addPrompts"] = json!([{"error": {"kind": "rejected", "message": "busy"}}]);
+    fx.write_script(live(json!({}), rest));
+    let busy = (424, "AGENT_REJECTED", "busy".to_string());
+    assert_eq!(refused("g1-q1", "Why?").await, busy);
+    assert_eq!(pending(&sessions, &id).await, ["g1-q1"]);
+    assert!(refusals().is_empty());
+
+    fx.write_script(live(json!({}), json!({})));
+    let before = fx.driver.calls().len();
+    sessions.reply(&id, "g1-q1", " Why? ").await.unwrap();
+    let calls = fx.driver.calls();
+    let [
+        ScriptCall::AddPrompt { text, .. },
+        ScriptCall::Refuse {
+            request_id, words, ..
+        },
+    ] = &calls[before..]
+    else {
+        panic!("{:?}", &calls[before..]);
+    };
+    assert_eq!((&**text, &**words), (" Why? ", " Why? "));
+    assert_eq!(request_id, "q1");
+    let events = until(&mut sub, "session.user_message", |e| {
+        e["data"]["text"] == " Why? "
+    })
+    .await;
+    let closed = data_of(&events, "session.request_closed");
+    assert_eq!(closed[0]["label"], "Replied");
+    let items = sessions.items(&id).await.unwrap();
+    let items = serde_json::to_value(items.items).unwrap();
+    let items = items.as_array().unwrap();
+    let has = |pick: &dyn Fn(&Value) -> bool| items.iter().any(pick);
+    assert!(has(&|i| i["type"] == "request" && i["label"] == "Replied"));
+    assert!(has(&|i| i["type"] == "user"
+        && i["text"] == " Why? "
+        && i["sent"] != false));
+    assert!(pending(&sessions, &id).await.is_empty());
+
+    let answered = (409, "ALREADY_ANSWERED", "Already answered.".to_string());
+    assert_eq!(refused("g1-q1", "Why?").await, answered);
+    let again = sessions.answer(&id, "g1-q1", allow("allow")).await;
+    assert_eq!(again, Err(SessionError::AlreadyAnswered));
+    assert_eq!(fx.driver.calls().len(), calls.len());
+}

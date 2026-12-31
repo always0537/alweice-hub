@@ -4,14 +4,12 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
 
 use common::{JSON, Resp, TestCore, files_under, sign_in};
 
 const URL: &str = "/api/attachments";
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-const PNG_ID: &str = "f02a830cf03a1cf756c0461481db682bc9254a5a399f847494d33850c3ff7156.png";
 
 fn core() -> (TestCore, String) {
     let c = common::start();
@@ -90,59 +88,6 @@ fn each_format_is_kept_and_read_back() {
         }
     }
     assert_eq!(kept(&c).len(), 5);
-}
-
-#[test]
-fn the_same_picture_is_kept_once_and_starts_its_30_days_again() {
-    let (c, cookie) = core();
-    assert_eq!(id_of(&upload(&c, &cookie, URL, PNG)), PNG_ID);
-    let path = c.data_dir().join("attachments").join(PNG_ID);
-    let long_ago = SystemTime::now() - Duration::from_secs(20 * 86_400);
-    fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(long_ago)
-        .unwrap();
-    assert_eq!(id_of(&upload(&c, &cookie, URL, PNG)), PNG_ID);
-    assert_eq!(kept(&c), std::slice::from_ref(&path));
-    assert_eq!(fs::read(&path).unwrap(), PNG);
-    let age = fs::metadata(&path)
-        .unwrap()
-        .modified()
-        .unwrap()
-        .elapsed()
-        .unwrap_or_default();
-    assert!(age < Duration::from_secs(60), "{age:?}");
-}
-
-#[test]
-fn what_is_refused_is_not_kept() {
-    let (c, cookie) = core();
-    let mut big = PNG.to_vec();
-    big.resize(3_750_001, 0);
-    assert_error(&upload(&c, &cookie, URL, &big), 413, "PAYLOAD_TOO_LARGE");
-    for content in [
-        &b""[..],
-        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
-        b"RIFF1234WAVE",
-    ] {
-        let r = upload(&c, &cookie, URL, content);
-        assert_error(&r, 400, "NOT_A_PICTURE");
-        assert_eq!(
-            r.json()["error"]["message"],
-            "This is not a PNG, JPEG, GIF or WebP picture."
-        );
-    }
-    let no_mark = put(&c, URL, &[&cookie, "Content-Type: image/png"], PNG);
-    assert_error(&no_mark, 415, "UNSUPPORTED_MEDIA_TYPE");
-    let json = put(&c, URL, &[&cookie, "Content-Type: application/json"], PNG);
-    assert_error(&json, 400, "BAD_REQUEST");
-    assert_error(&put(&c, URL, &[MARK], PNG), 401, "UNAUTHORIZED");
-    assert!(kept(&c).is_empty());
-
-    big.truncate(3_750_000);
-    id_of(&upload(&c, &cookie, URL, &big));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -8,6 +9,7 @@ use hub_agent::adapters;
 use hub_agent_base::Kinds;
 use hub_agent_base::registry::{self, NewAgent, Record};
 use hub_base::auth::Auth;
+use hub_base::clock::ManualClock;
 use hub_base::testing::part_env;
 use hub_base::{BaseHooks, Db};
 use rusqlite::Connection;
@@ -21,6 +23,7 @@ pub(crate) struct Alone {
     root: PathBuf,
     router: Router,
     pub(crate) state: SessionsState,
+    pub(crate) clock: Arc<ManualClock>,
 }
 
 pub(crate) struct Answer {
@@ -57,7 +60,7 @@ impl Alone {
         fs::create_dir(&data).unwrap();
         fs::create_dir(&home).unwrap();
         let db = Db::new(store::open(&data).unwrap());
-        let (env, _) = part_env(&data, Some(home), db, BaseHooks::default());
+        let (env, clock) = part_env(&data, Some(home), db, BaseHooks::default());
         let deps = Deps {
             kinds: Kinds::new(adapters::ALL),
             ..Deps::for_test(&env).await
@@ -69,6 +72,7 @@ impl Alone {
             root,
             router: part.router,
             state: part.state,
+            clock,
         }
     }
 
@@ -76,8 +80,12 @@ impl Alone {
         self.root.join("home")
     }
 
+    pub(crate) fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
     pub(crate) fn conn(&self) -> Connection {
-        store::open(&self.root.join("data")).unwrap()
+        store::open(&self.data()).unwrap()
     }
 
     pub(crate) fn log(&self) -> String {

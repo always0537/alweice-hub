@@ -1,9 +1,11 @@
 use std::path::Path;
 
 use rusqlite::Connection;
+use serde_json::json;
 
 use crate::sessions::SessionError;
 use crate::sessions::db::{self, NewSession};
+use crate::sessions::live::tests::{live, subscribe, until_ended};
 use crate::sessions::recent;
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 
@@ -173,4 +175,63 @@ fn removing_an_agent_removes_its_folders() {
     db::remove_agent(&mut conn, &fx.ok.id).unwrap();
     assert_eq!(rows_of(&conn, &fx.ok.id), 0);
     assert_eq!(list(&conn, &fx.off.id), [z]);
+}
+
+#[tokio::test]
+async fn each_folder_has_a_number_that_orders_every_agent_together() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let (ok, off) = (&fx.ok.id, &fx.off.id);
+    insert(&mut conn, ok, S1, &folder(&fx, "a")).unwrap();
+    insert(&mut conn, off, S2, &folder(&fx, "c")).unwrap();
+    insert(&mut conn, ok, S3, &folder(&fx, "b")).unwrap();
+    let sessions = fx.open();
+    let used = async |agent: &str| {
+        let folders = sessions.recent_folders(agent).await.unwrap();
+        folders.into_iter().map(|f| f.used).collect::<Vec<_>>()
+    };
+    let (work, other) = (used(ok).await, used(off).await);
+    assert_eq!((work.len(), other.len()), (2, 1));
+    assert!(work[0] > other[0], "{work:?} {other:?}");
+    assert!(other[0] > work[1], "{work:?} {other:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompts_and_resumes_do_not_count() {
+    let fx = Fixture::new();
+    let mut script = live(json!({"agentSessionId": S1}), json!({}));
+    script["history"] = json!({ S1: {"items": []} });
+    fx.write_script(script);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let ok = &fx.ok.id;
+    let (a, b) = (folder(&fx, "a"), folder(&fx, "b"));
+    let id = sessions.create(ok, &a, "").await.unwrap().id;
+    insert(&mut fx.conn(), ok, S2, &b).unwrap();
+    let expected = [b, a];
+    let folders = async || {
+        let folders = sessions.recent_folders(ok).await.unwrap();
+        folders.into_iter().map(|f| f.path).collect::<Vec<_>>()
+    };
+    assert_eq!(folders().await, expected);
+    sessions.prompt(&id, "hi", &[]).await.unwrap();
+    assert_eq!(folders().await, expected);
+    sessions.end(&id).await.unwrap();
+    until_ended(&mut sub, &id).await;
+    assert_eq!(folders().await, expected);
+    sessions.resume(&id, None).await.unwrap();
+    assert_eq!(folders().await, expected);
+}
+
+/// Windows tells folders apart without case.
+#[cfg(windows)]
+#[test]
+fn case_only_differences_are_one_folder() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let ok = &fx.ok.id;
+    let lower = fx.work_str().to_lowercase();
+    insert(&mut conn, ok, S1, &fx.work_str().to_uppercase()).unwrap();
+    insert(&mut conn, ok, S2, &lower).unwrap();
+    assert_eq!(list(&conn, ok), [lower]);
 }

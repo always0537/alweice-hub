@@ -4,7 +4,6 @@ mod common;
 
 use common::{Resp, TestCore};
 use hub_base::clock::Clock;
-use serde_json::json;
 
 fn store(core: &TestCore, html: &str) -> String {
     let id = next_id(core);
@@ -86,109 +85,4 @@ fn picture_page_is_sandboxed() {
     assert!(script.contains("alweice-picture"));
     assert!(script.contains(r#""alweice-picture-ping""#));
     assert_eq!(rest, format!("{VIEWPORT}{html}"));
-}
-
-#[test]
-fn picture_page_viewport_and_token() {
-    let core = common::start();
-    let html = r#"<META NAME="Viewport" content="width=500"><p>x</p>"#;
-    let id = store(&core, html);
-    let r = get(&core, &format!("/api/pictures/{id}/view?t={TOKEN}"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let (_, rest) = split_page(&r.body);
-    assert_eq!(rest, html);
-
-    let fifteen = "A".repeat(15);
-    let sixty_five = "A".repeat(65);
-    let sixty_four = "A".repeat(64);
-    for (query, token) in [
-        ("".to_string(), ""),
-        (format!("?t={fifteen}"), ""),
-        (format!("?t={sixty_five}"), ""),
-        ("?t=Abc123Abc123Abc12-".to_string(), ""),
-        ("?t=Abc123Abc123Abc12%22".to_string(), ""),
-        (format!("?x=1&t={TOKEN}"), TOKEN),
-        (format!("?t={sixty_four}"), sixty_four.as_str()),
-    ] {
-        let r = get(&core, &format!("/api/pictures/{id}/view{query}"));
-        assert_eq!(r.status, 200, "{query}: {}", r.body);
-        let (script, _) = split_page(&r.body);
-        assert_eq!(ready_token(script), token, "{query}");
-    }
-}
-
-#[test]
-fn picture_page_csp_follows_the_host() {
-    let mut core = common::start();
-    core.proxy_origins = vec![hub_base::config::ProxyOrigin::parse("https://hub.example").unwrap()];
-    core.restart();
-    let id = store(&core, "<p>x</p>");
-    let bearer = core.bearer();
-    let r = core.req(
-        "GET",
-        &format!("/api/pictures/{id}/view"),
-        &[("Host", "hub.example"), ("Authorization", &bearer)],
-        None,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_page_headers(&r, "hub.example");
-}
-
-#[test]
-fn picture_page_expired_missing_and_signed_out() {
-    let core = common::start();
-    let id = store(&core, "<p>x</p>");
-    let host = format!("127.0.0.1:{}", core.port);
-    let view = format!("/api/pictures/{id}/view?t={TOKEN}");
-
-    core.clock.advance(30 * 86_400);
-    assert_eq!(get(&core, &view).status, 200);
-    core.clock.advance(1);
-    let expired = |r: &Resp, token: &str| {
-        assert_eq!(r.status, 404, "{}", r.body);
-        assert_page_headers(r, &host);
-        let (script, rest) = split_page(&r.body);
-        assert_eq!(ready_token(script), token);
-        assert!(rest.contains("Picture expired"), "{rest}");
-    };
-    expired(&get(&core, &view), TOKEN);
-    expired(
-        &get(&core, &format!("/api/pictures/{}/view", "0".repeat(32))),
-        "",
-    );
-    for bad in ["ABC", "0123456789ABCDEF0123456789ABCDEF", &"0".repeat(33)] {
-        expired(
-            &get(&core, &format!("/api/pictures/{bad}/view?t={TOKEN}")),
-            TOKEN,
-        );
-    }
-
-    core.set_password("a test password");
-    let fresh = store(&core, "<p>y</p>");
-    let r = core.get(&format!("/api/pictures/{fresh}/view"));
-    assert_eq!(r.status, 401, "{}", r.body);
-    assert_eq!(r.code(), "UNAUTHORIZED");
-}
-
-#[test]
-fn picture_status() {
-    let core = common::start();
-    let id = store(&core, "<p>x</p>");
-    let r = get(&core, &format!("/api/pictures/{id}"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"id": id}));
-
-    let not_found = |r: Resp| {
-        assert_eq!(r.status, 404, "{}", r.body);
-        assert_eq!(r.code(), "NOT_FOUND");
-    };
-    not_found(get(&core, &format!("/api/pictures/{}", "0".repeat(32))));
-    not_found(get(&core, "/api/pictures/ABC"));
-    core.clock.advance(30 * 86_400 + 1);
-    not_found(get(&core, &format!("/api/pictures/{id}")));
-
-    core.set_password("a test password");
-    let fresh = store(&core, "<p>y</p>");
-    let r = core.get(&format!("/api/pictures/{fresh}"));
-    assert_eq!(r.status, 401, "{}", r.body);
 }
