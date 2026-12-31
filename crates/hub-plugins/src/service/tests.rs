@@ -3,7 +3,7 @@ use hub_base::clock::ManualClock;
 use super::*;
 use crate::alone::{Alone, MARKET, address_of, update, url_of};
 use crate::store;
-use crate::testing::{offering, own, write};
+use crate::testing::{SKILL, offering, own, write};
 
 #[tokio::test]
 async fn no_update_or_move_while_its_marketplace_is_removed() {
@@ -278,5 +278,101 @@ async fn a_failure_is_kept_for_a_while() {
     assert_eq!(alone.jobs(), [again]);
     alone.time_passes(KEEP / 2).await;
     assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+
+#[tokio::test]
+async fn a_press_is_not_undone() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let look = async || {
+        for _ in 0..3 {
+            alone.look_around().await;
+        }
+    };
+    let press = |on| alone.plugins.switch("jira".into(), "claude".into(), on);
+    assert_eq!(alone.take(&id, "jira").await, None);
+    let held = alone.fake.hold("claude", "turn_off");
+    let pressed = alone.begin(press(false)).await;
+    alone.held_at("claude", "turn_off").await;
+    look().await;
+    held.add_permits(9);
+    assert_eq!(alone.end_of(&pressed).await, None);
+    look().await;
+    alone.quiet().await;
+    assert_eq!(alone.has("claude"), ["jira off"]);
+    assert!(alone.set().await.contains(&"claude jira off".to_string()));
+
+    let held = alone.fake.hold("claude", "set_on");
+    alone.change_in_agent("claude", "jira", Some(true));
+    alone.look_around().await;
+    alone.held_at("claude", "set_on").await;
+    let pressed = alone.begin(press(true)).await;
+    held.add_permits(99);
+    assert_eq!(alone.end_of(&pressed).await, None);
+    look().await;
+    alone.quiet().await;
+    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert!(alone.set().await.contains(&"claude jira on".to_string()));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn nothing_else_changes_one_that_is_going() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let (plugins, fake) = (&alone.plugins, &alone.fake);
+    assert_eq!(alone.take(&id, "jira").await, None);
+    let newer = format!("{SKILL}newer");
+    let files = [("jira/skills/a/SKILL.md", &*newer)];
+    alone.git.commit(&url_of("qa"), &files);
+    alone.refresh_and_rest(&id).await;
+    fake.put("claude", own("jira", Some("qa"), "1.0.0", true));
+    let requests = async || {
+        let jira = || "jira".to_string();
+        let agents = vec!["claude".to_string()];
+        [
+            plugins.switch(jira(), "claude".into(), false).await,
+            plugins.switch(jira(), "agy".into(), true).await,
+            plugins.update(jira()).await,
+            plugins.settle(jira(), "codex".into()).await,
+            plugins.move_to_hub(id.clone(), jira(), agents, None).await,
+        ]
+    };
+
+    let held = fake.hold("claude", "turn_on");
+    let other = alone
+        .begin(plugins.install(id.clone(), "wiki".into()))
+        .await;
+    alone.held_at("claude", "turn_on").await;
+    let waiting = requests().await.map(Result::unwrap);
+    fake.fail("codex", "remove", "codex said no");
+    let of_jira = |set: Vec<String>| -> Vec<String> {
+        set.into_iter().filter(|row| row.contains("jira")).collect()
+    };
+    let set = of_jira(alone.set().await);
+    assert_eq!(set.len(), 3);
+    let before = alone.changes().len();
+    let marker = alone.marker("jira");
+    let removing = alone.begin(plugins.uninstall("jira".into())).await;
+    held.add_permits(9);
+    assert_eq!(alone.end_of(&other).await, None);
+    assert!(alone.end_of(&removing).await.is_some());
+    let refused = json!({ "code": "PLUGIN_REMOVING", "message": "This plugin is being removed." });
+    for id in waiting {
+        let failed = alone.end_of(&id).await.unwrap();
+        assert_eq!(failed["error"], refused);
+    }
+
+    let jobs = alone.jobs();
+    for refused in requests().await {
+        assert_eq!(refused, Err(Refused::Removing));
+    }
+    assert_eq!(alone.jobs(), jobs);
+    let removals = ["agy remove jira", "claude remove jira", "codex remove jira"];
+    assert_eq!(of_jira(alone.changes().split_off(before)), removals);
+    assert_eq!(of_jira(alone.set().await), set);
+    assert!(alone.pending().await.is_empty());
+    assert_eq!(alone.marker("jira"), marker);
     alone.plugins.shutdown().await;
 }

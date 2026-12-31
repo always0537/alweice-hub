@@ -3,6 +3,16 @@ use serde_json::{Value, json};
 use super::*;
 use crate::alone::{Alone, url_of};
 use crate::testing::{MCP, SKILL, found, offering, own, row, states, versioned};
+use std::fs;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::alone::{Alone, OFFERED, url_of};
+use crate::testing::{CANNOT, SKILL, found, offering, own, states};
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
 
 #[tokio::test]
 async fn installed_outside_the_hub() {
@@ -118,6 +128,112 @@ async fn says_what_can_be_moved() {
     assert_eq!(update["version"], "1.14.0");
     let there = movable(&id, "jira", json!("1.13.0"), &[]);
     assert_eq!(moves(&alone, "a").await, [there]);
+async fn theirs(alone: &Alone, agent: &str) -> Vec<Value> {
+    let listed = alone.outside(agent).await;
+    assert_eq!(listed["error"], Value::Null);
+    let rows = listed["plugins"].as_array().unwrap().clone();
+    for row in &rows {
+        assert_ne!(row["move"].is_null(), row["blocked"].is_null(), "{row}");
+        let has_extras = row["extras"] != json!([]);
+        assert_eq!(has_extras, row["blocked"] == "extras", "{row}");
+        assert_eq!(row["project"], false);
+    }
+    rows
+}
+
+async fn blocked(alone: &Alone, agent: &str) -> Vec<String> {
+    let rows = theirs(alone, agent).await.into_iter();
+    let text = |row: Value| {
+        let why = row["blocked"].as_str().unwrap_or("move").to_string();
+        format!("{}: {why}", row["name"].as_str().unwrap())
+    };
+    rows.map(text).collect()
+}
+
+async fn offer_what_cannot(alone: &Alone) {
+    let mut offered = offering("more", &CANNOT.map(|(name, ..)| name));
+    for plugin in offered["plugins"].as_array_mut().unwrap() {
+        match plugin["name"].as_str().unwrap() {
+            "needs-settings" => plugin["userConfig"] = json!({ "token": {} }),
+            "needs-others" => plugin["dependencies"] = json!(["other"]),
+            "npm" => plugin["source"] = json!({ "source": "npm", "package": "x" }),
+            _ => {}
+        }
+    }
+    let files = CANNOT.iter().flat_map(|(name, files, _)| {
+        let of_it = files.iter();
+        of_it.map(move |(path, text)| (format!("{name}/{path}"), *text))
+    });
+    let files: Vec<(String, &str)> = files.collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (&**path, *text)).collect();
+    alone.add("more", &offered, &files).await;
+    alone.put_in_store("01ANOTHER", "taken", &SKILLS);
+}
+
+#[tokio::test]
+async fn why_a_copy_cannot_be_moved() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let fake = &alone.fake;
+    offer_what_cannot(&alone).await;
+    for (name, ..) in CANNOT {
+        fake.put("claude", own(name, Some("more"), "1.0.0", true));
+        fake.put("agy", own(name, None, "1.0.0", false));
+    }
+    let mut cannot = CANNOT.map(|(name, _, why)| format!("{name}: {why}"));
+    cannot.sort();
+    assert_eq!(blocked(&alone, "claude").await, cannot);
+    assert_eq!(blocked(&alone, "agy").await, cannot);
+    let rows = theirs(&alone, "claude").await;
+    let extra = rows.iter().find(|row| row["name"] == "with-agents");
+    assert_eq!(
+        *extra.unwrap(),
+        json!({ "name": "with-agents", "marketplace": "more", "version": "1.0.0", "enabled": true,
+                "kind": "own", "project": false, "move": null, "blocked": "extras",
+                "extras": ["agents"] })
+    );
+
+    for kind in ["claude", "agy"] {
+        fake.reset(kind);
+    }
+    let other_hub = |from: Option<&str>| Found {
+        from_other_hub: true,
+        ..own("jira", from, "1.0.0", true)
+    };
+    fake.put("claude", found("left", true, true));
+    fake.put("claude", other_hub(Some("alweice-hub-zq81")));
+    fake.put("claude", own("jira", Some("nobodys"), "1.0.0", true));
+    fake.put("claude", own("Jira", Some("qa"), "1.0.0", true));
+    fake.put("claude", own("other", Some("qa"), "1.0.0", true));
+    let rows = theirs(&alone, "claude").await;
+    let texts = rows.iter().map(|row| {
+        let text = |key: &str| row[key].as_str().unwrap().to_string();
+        [text("name"), text("kind"), text("blocked")].join(" ")
+    });
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        [
+            "jira other_hub other_hub",
+            "jira own no_marketplace",
+            "Jira own not_offered",
+            "left leftover leftover",
+            "other own not_offered",
+        ]
+    );
+    fake.put("agy", other_hub(None));
+    fake.put("agy", own("Wiki", None, "1.0.0", true));
+    let of_agy = ["jira: other_hub", "Wiki: unknown_source"];
+    assert_eq!(blocked(&alone, "agy").await, of_agy);
+
+    let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+    alone.git.commit(&url_of("qa"), &[("wiki/.mcp.json", mcp)]);
+    assert_eq!(alone.refresh(&id).await, None);
+    for (kind, from) in [("claude", Some("qa")), ("agy", None)] {
+        fake.reset(kind);
+        fake.put(kind, own("wiki", from, "1.0.0", true));
+        assert_eq!(blocked(&alone, kind).await, ["wiki: move"]);
+        fake.cannot_use(kind, "odd");
+        assert_eq!(blocked(&alone, kind).await, ["wiki: cant_use"]);
+    }
     alone.plugins.shutdown().await;
 }
 
@@ -145,6 +261,71 @@ async fn says_why_nothing_can_be_moved() {
     let why = moves(&alone, "a").await;
     assert_eq!(why, ["extras", "leftover", "same_name"]);
     assert_eq!(moves(&alone, "b").await, ["extras", "same_name"]);
+async fn a_copy_that_can_be_moved() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let fake = &alone.fake;
+    let version = [("jira/.claude-plugin/plugin.json", r#"{"version":"3.0.0"}"#)];
+    alone.git.commit(&url_of("qa"), &version);
+    assert_eq!(alone.refresh(&id).await, None);
+    let mut far = offering("far", &["far"]);
+    far["plugins"][0]["source"] = json!({ "source": "github", "repo": "owner/far" });
+    let elsewhere = alone.add("far", &far, &[]).await;
+    fake.put("claude", own("jira", Some("qa"), "1.0.0", false));
+    fake.put("claude", own("jira", Some("another"), "0.9.0", true));
+    fake.put("claude", own("far", Some("far"), "1.0.0", true));
+    fake.save_data("claude", "jira", "qa");
+    fake.put("codex", own("jira", Some("qa"), "1.0.0", true));
+    let rows = theirs(&alone, "claude").await;
+    let to_move: Vec<&Value> = rows.iter().map(|row| &row["move"]).collect();
+    let others = json!(["agy", "codex"]);
+    assert_eq!(
+        to_move,
+        [
+            &json!({ "marketplace": elsewhere, "plugin": "far", "version": null, "unchecked": true,
+                     "savedData": false, "unknownSource": false, "alsoHub": false, "stays": null,
+                     "others": others }),
+            &Value::Null,
+            &json!({ "marketplace": id, "plugin": "jira", "version": "3.0.0",
+                     "unchecked": false, "savedData": true, "unknownSource": false,
+                     "alsoHub": false, "stays": "another", "others": others }),
+        ]
+    );
+    assert_eq!(rows[1]["blocked"], "no_marketplace");
+
+    let take = async |to_move: &Value, agent: &str| {
+        let [from, plugin] = ["marketplace", "plugin"].map(|key| to_move[key].as_str().unwrap());
+        assert_eq!(alone.move_in(from, plugin, &[agent]).await, None);
+    };
+    take(to_move[2], "claude").await;
+    assert_eq!(alone.has("claude"), ["jira off"]);
+    assert!(alone.has("codex").is_empty());
+
+    let rows = theirs(&alone, "codex").await;
+    let there = &rows[0]["move"];
+    assert_eq!(there["others"], json!([]));
+    assert_eq!(there["alsoHub"], false);
+    alone.put("codex", "jira", true);
+    let rows = theirs(&alone, "codex").await;
+    assert_eq!(rows[0]["move"]["alsoHub"], true);
+    take(&rows[0]["move"], "codex").await;
+    assert!(theirs(&alone, "codex").await.is_empty());
+
+    offer_what_cannot(&alone).await;
+    let files = ["with-agents/skills/a/SKILL.md", "jira/skills/a/SKILL.md"];
+    let files = files.map(|path| (path, SKILL));
+    let offered = offering("last", &["with-agents", "jira"]);
+    let last = alone.add("last", &offered, &files).await;
+    assert_eq!(alone.switch("jira", "agy", false).await, None);
+    fake.put("agy", own("with-agents", None, "1.0.0", true));
+    fake.put("agy", own("jira", None, "1.0.0", true));
+    let rows = theirs(&alone, "agy").await;
+    let from = |row: &Value| row["move"]["marketplace"].clone();
+    assert_eq!(from(&rows[0]), id.as_str());
+    assert_eq!(from(&rows[1]), last.as_str());
+    assert_eq!(rows[1]["move"]["unknownSource"], true);
+    assert_eq!(rows[1]["marketplace"], Value::Null);
+    take(&rows[1]["move"], "agy").await;
+    assert_eq!(alone.has("agy"), ["with-agents on"]);
     alone.plugins.shutdown().await;
 }
 
@@ -193,6 +374,43 @@ async fn why_an_agent_is_not_moved() {
     assert_eq!(moves(&alone, "a").await, ["cant_use"]);
     fake.put("claude", other_hub);
     assert_eq!(moves(&alone, "a").await, ["other_hub", "cant_use"]);
+async fn asks_one_agent() {
+    let (alone, _) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let fake = &alone.fake;
+    fake.put("codex", own("jira", Some("qa"), "1.0.0", true));
+    let held = fake.hold("claude", "list");
+    let meanwhile = async {
+        alone.held_at("claude", "list").await;
+        let calls = fake.calls();
+        assert_eq!(blocked(&alone, "codex").await, ["jira: move"]);
+        assert_eq!(fake.calls()[calls.len()..], ["codex list"]);
+        held.add_permits(9);
+    };
+    let (slow, ()) = tokio::join!(theirs(&alone, "claude"), meanwhile);
+    assert!(slow.is_empty());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_read() {
+    let (alone, _) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let fake = &alone.fake;
+    fake.put("claude", own("jira", Some("qa"), "1.0.0", true));
+    fake.fail("claude", "list", "claude said no to me@example.com");
+    let listed = alone.outside("claude").await;
+    let why = "claude said no to [email]";
+    assert_eq!(listed, json!({ "error": why, "plugins": [] }));
+
+    alone.remove_cli("agy");
+    let reason = alone.list().await["agents"][0]["reason"].clone();
+    assert!(reason.is_string());
+    let calls = fake.calls();
+    let listed = alone.outside("agy").await;
+    assert_eq!(listed, json!({ "error": reason, "plugins": [] }));
+    assert_eq!(fake.calls(), calls);
+
+    let nobody = alone.plugins.outside("none", None).await;
+    assert!(nobody.unwrap().is_none());
     alone.plugins.shutdown().await;
 }
 
@@ -221,4 +439,62 @@ async fn several_copies_in_one_agent() {
     let fields = json!({ "savedData": true, "alsoHub": true, "version": version });
     assert_eq!(shown[2], with(there, fields));
     alone.plugins.shutdown().await;
+}
+async fn reading_an_agent_keeps_and_puts_back() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    alone.put_in_store(&id, "jira", &SKILLS);
+    alone.put("claude", "jira", true);
+    alone.take_events();
+    assert!(theirs(&alone, "claude").await.is_empty());
+    assert_eq!(alone.set().await, ["claude jira on"]);
+    assert_eq!(alone.take_events(), [json!({ "done": true })]);
+    theirs(&alone, "claude").await;
+    assert_eq!(alone.take_events(), [Value::Null; 0]);
+    assert!(alone.changes_in_agents().is_empty());
+
+    alone.change_in_agent("claude", "jira", Some(false));
+    theirs(&alone, "claude").await;
+    alone.quiet().await;
+    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert!(alone.set().await.contains(&"claude jira on".to_string()));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_copy_of_one_that_is_not_offered_any_more() {
+    let not_listed = async |alone: &Alone, id: &str| {
+        alone.publish("qa", &offering("qa", &["wiki"]));
+        assert_eq!(alone.refresh(id).await, None);
+    };
+    let not_read = async |alone: &Alone, id: &str| {
+        let folder = alone.inner().marketplaces().join(id);
+        fs::remove_file(folder.join(OFFERED)).unwrap();
+        assert!(alone.list().await["marketplaces"][0]["error"].is_string());
+    };
+    for is_read in [true, false] {
+        let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+        alone.put_in_store(&id, "jira", &SKILLS);
+        match is_read {
+            true => not_listed(&alone, &id).await,
+            false => not_read(&alone, &id).await,
+        }
+        for (kind, from, why) in [
+            ("claude", Some("qa"), "not_offered"),
+            ("agy", None, "unknown_source"),
+        ] {
+            alone.fake.put(kind, own("Jira", from, "1.0.0", true));
+            assert_eq!(blocked(&alone, kind).await, [format!("Jira: {why}")]);
+            alone.fake.reset(kind);
+
+            alone.fake.put(kind, own("jira", from, "1.0.0", true));
+            let rows = theirs(&alone, kind).await;
+            let to_move = &rows[0]["move"];
+            assert_eq!(to_move["marketplace"], id.as_str(), "{}", rows[0]);
+            assert_eq!(to_move["others"], json!([]));
+            assert_eq!(alone.move_in(&id, "jira", &[kind]).await, None);
+            assert_eq!(alone.has(kind), ["jira on"]);
+            assert!(theirs(&alone, kind).await.is_empty());
+        }
+        alone.plugins.shutdown().await;
+    }
 }

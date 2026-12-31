@@ -42,6 +42,11 @@ impl State {
         self.seen.stamps.clear();
         self.seen.jobs += 1;
     }
+
+    #[cfg(test)]
+    pub fn is_looking(&self) -> bool {
+        self.is_looking
+    }
 }
 
 struct Unlike {
@@ -78,12 +83,16 @@ pub(super) fn keep_looking(inner: &Arc<Inner>, every: Duration) {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            start(&inner, &mut inner.lock(), Look::Changed);
-            inner.project_sync.wake();
-            checks::look_for_due(&inner).await;
-            auto::look_again(&inner);
+            look_around(&inner).await;
         }
     });
+}
+
+pub(super) async fn look_around(inner: &Arc<Inner>) {
+    start(inner, &mut inner.lock(), Look::Changed);
+    inner.project_sync.wake();
+    checks::look_for_due(inner).await;
+    auto::look_again(inner);
 }
 
 struct Looking(Arc<Inner>);

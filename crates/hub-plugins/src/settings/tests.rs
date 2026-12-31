@@ -1,6 +1,12 @@
 use super::*;
+use crate::alone::{Alone, url_of};
 use crate::pending;
+use crate::service::LIMIT;
 use crate::store;
+use crate::testing::{SKILL, own};
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
 
 fn rows(c: &Connection) -> Vec<String> {
     let mut rows: Vec<String> = all(c)
@@ -65,4 +71,139 @@ fn what_is_set() {
     conn.execute("DELETE FROM agents WHERE id = 'b'", [])
         .unwrap();
     assert_eq!(rows(&conn), ["a wiki true"]);
+}
+
+#[tokio::test]
+async fn the_first_start_keeps_everything_as_it_is() {
+    let (mut alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    alone.put_in_store(&id, "jira", &SKILLS);
+    alone.put("claude", "jira", true);
+    alone.put("codex", "jira", false);
+    assert!(alone.set().await.is_empty());
+    alone.restart().await;
+    alone.quiet().await;
+    let set = ["agy jira off", "claude jira on", "codex jira off"];
+    assert_eq!(alone.set().await, set);
+    assert_eq!(alone.changes_in_agents(), [""; 0]);
+    assert!(alone.jobs().is_empty());
+    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert_eq!(alone.has("codex"), ["jira off"]);
+    assert!(alone.has("agy").is_empty());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn what_is_not_written_down() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    alone.put_in_store(&id, "jira", &SKILLS);
+    alone.put_in_store(&id, "wiki", &SKILLS);
+    let held = alone.fake.hold("claude", "install_copy");
+    alone.put("claude", "wiki", true);
+    alone.leave("claude", "wiki", false, None).await;
+    alone.fake.fail("codex", "list", "codex cannot be read");
+    alone.put("codex", "jira", true);
+    alone.fake.put("agy", own("Jira", None, "1.0.0", true));
+    alone.plugins.check().await.unwrap();
+    alone.held_at("claude", "install_copy").await;
+    assert_eq!(alone.set().await, ["agy wiki off"]);
+    held.add_permits(9);
+    alone.quiet().await;
+    assert_eq!(alone.set().await, ["agy wiki off", "claude jira off"]);
+    assert_eq!(alone.has("claude"), ["jira off", "wiki on"]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_change_that_worked_is_kept() {
+    let (mut alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    alone.fake.fail("codex", "turn_on", "codex said no");
+    assert!(alone.take(&id, "jira").await.is_some());
+    assert_eq!(alone.set().await, ["agy jira on", "claude jira on"]);
+
+    assert_eq!(alone.switch("jira", "claude", false).await, None);
+    assert_eq!(alone.set().await, ["agy jira on", "claude jira off"]);
+    alone.fake.fail("claude", "turn_on", "claude said no");
+    assert!(alone.switch("jira", "claude", true).await.is_some());
+    assert_eq!(alone.set().await, ["agy jira on", "claude jira off"]);
+    assert_eq!(alone.switch("jira", "agy", false).await, None);
+    assert_eq!(alone.set().await, ["agy jira off", "claude jira off"]);
+
+    alone.leave("claude", "jira", true, None).await;
+    alone.fake.fail("claude", "set_on", "claude said no");
+    assert!(alone.settle("jira", "claude").await.is_some());
+    assert_eq!(alone.set().await, ["agy jira off", "claude jira off"]);
+    alone.fake.mend("claude", "set_on");
+    assert_eq!(alone.settle("jira", "claude").await, None);
+    assert_eq!(alone.set().await, ["agy jira off", "claude jira on"]);
+
+    let theirs = |on| own("wiki", Some("qa"), "1.0.0", on);
+    alone.fake.put("claude", theirs(false));
+    alone.fake.put("codex", theirs(true));
+    alone.fake.fail("codex", "install_copy", "codex said no");
+    let moved = alone.move_in(&id, "wiki", &["claude", "codex"]).await;
+    assert!(moved.is_some());
+    let set = [
+        "agy jira off",
+        "agy wiki on",
+        "claude jira on",
+        "claude wiki off",
+    ];
+    assert_eq!(alone.set().await, set);
+
+    alone.fake.mend("claude", "turn_on");
+    alone.restart().await;
+    alone.quiet().await;
+    let set = alone.set().await;
+    assert!(set.contains(&"claude jira on".to_string()), "{set:?}");
+    alone.fake.hold("claude", "turn_off");
+    let asked = alone.plugins.switch("jira".into(), "claude".into(), false);
+    let job = alone.begin(asked).await;
+    alone.held_at("claude", "turn_off").await;
+    alone.time_passes(LIMIT).await;
+    let failed = alone.end_of(&job).await.unwrap();
+    assert_eq!(failed["error"]["code"], "TIMED_OUT");
+    assert_eq!(alone.set().await, set);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_goes_by_the_setting() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    for on in [false, true] {
+        for kind in KINDS {
+            assert_eq!(alone.switch("jira", kind, on).await, None);
+        }
+        let set = alone.set().await;
+        let wanted = |kind: &str| match (kind, on) {
+            (_, true) => vec!["jira on"],
+            ("agy", false) => vec![],
+            (_, false) => vec!["jira off"],
+        };
+        let upset = || {
+            for kind in ["claude", "codex"] {
+                alone.change_in_agent(kind, "jira", Some(!on));
+            }
+            alone.change_in_agent("agy", "jira", (!on).then_some(true));
+        };
+
+        upset();
+        let skill = format!("{SKILL}{on}");
+        let files = [("jira/skills/a/SKILL.md", &*skill)];
+        alone.git.commit(&url_of("qa"), &files);
+        alone.refresh_and_rest(&id).await;
+        assert_eq!(alone.update("jira").await, None);
+        for kind in KINDS {
+            assert_eq!(alone.has(kind), wanted(kind), "{kind} {on}");
+        }
+        assert_eq!(alone.set().await, set);
+
+        upset();
+        for kind in KINDS {
+            assert_eq!(alone.settle("jira", kind).await, None);
+            assert_eq!(alone.has(kind), wanted(kind), "{kind} {on}");
+        }
+        assert_eq!(alone.set().await, set);
+    }
+    alone.plugins.shutdown().await;
 }

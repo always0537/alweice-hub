@@ -350,5 +350,107 @@ async fn says_what_is_left() {
     alone.settled().await;
     assert!(alone.jobs().is_empty());
     assert_eq!(alone.shown_as_left().await, none);
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+
+async fn undone(alone: &Alone, plugin: &str) -> Vec<String> {
+    let row = row(&alone.list().await, plugin);
+    let text = |agent: &Value| {
+        let state = agent["state"].as_str().unwrap();
+        match &agent["pending"] {
+            Value::Null => state.to_string(),
+            pending => format!("{state}: {}", pending["error"]),
+        }
+    };
+    row["agents"].as_array().unwrap().iter().map(text).collect()
+}
+
+#[tokio::test]
+async fn the_hubs_own_list_waits_for_no_agent() {
+    let (mut alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(alone.switch("jira", "codex", false).await, None);
+    let held = KINDS.map(|kind| alone.fake.hold(kind, "list"));
+    alone.restart().await;
+    for kind in KINDS {
+        alone.held_at(kind, "list").await;
+    }
+    let calls = alone.fake.calls();
+    let listed = alone.list().await;
+    assert_eq!(states(&listed, "jira"), ["on", "on", "off"]);
+    assert_eq!(listed["marketplaces"][0]["name"], "qa");
+    assert_eq!(row(&listed, "jira")["installed"], true);
+    assert_eq!(row(&listed, "wiki")["install"], "yes");
+    assert_eq!(alone.fake.calls(), calls);
+    held.iter().for_each(|permits| permits.add_permits(99));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_state_by_the_setting() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    alone.put_setting("agy", "JIRA", false).await;
+    assert_eq!(undone(&alone, "jira").await, ["off", "on", "on"]);
+    assert_eq!(undone(&alone, "wiki").await, ["unknown"; 3]);
+
+    alone.leave("codex", "jira", false, None).await;
+    assert_eq!(undone(&alone, "jira").await, ["off", "on", "off: \"no\""]);
+    let untried = "UPDATE plugin_pending SET error = NULL";
+    alone.db(|c| c.execute(untried, [])).await;
+    assert_eq!(undone(&alone, "jira").await, ["off", "on", "off: null"]);
+    let held = alone.fake.hold("codex", "set_on");
+    let asked = alone.plugins.settle("jira".into(), "codex".into());
+    let job = alone.begin(asked).await;
+    alone.held_at("codex", "set_on").await;
+    assert_eq!(undone(&alone, "jira").await, ["off", "on", "off"]);
+    held.add_permits(9);
+    assert_eq!(alone.end_of(&job).await, None);
+    assert_eq!(undone(&alone, "jira").await, ["off", "on", "off"]);
+
+    let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", MCP)];
+    alone.put_in_store(&id, "odd", &files);
+    alone.fake.cannot_use("claude", "odd");
+    alone.put_setting("claude", "odd", true).await;
+    alone.put_setting("agy", "odd", true).await;
+    assert_eq!(undone(&alone, "odd").await, ["on", "cant_use", "unknown"]);
+    alone.git.commit(&url_of("qa"), &[("wiki/.mcp.json", MCP)]);
+    assert_eq!(alone.refresh(&id).await, None);
+    let of_wiki = ["unknown", "cant_use", "unknown"];
+    assert_eq!(undone(&alone, "wiki").await, of_wiki);
+
+    alone.remove_cli("claude");
+    for plugin in ["jira", "odd", "wiki"] {
+        assert_eq!(undone(&alone, plugin).await[1], "unavailable");
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_list_says_what_is_being_removed() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let removing = async |plugin: &str| row(&alone.list().await, plugin)["removing"].clone();
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(removing("jira").await, Value::Null);
+    alone.fake.fail("codex", "remove", "codex said no");
+    assert!(alone.uninstall("jira").await.is_some());
+    let why = json!({ "error": "CODEX: codex said no" });
+    assert_eq!(removing("jira").await, why);
+    assert_eq!(removing("wiki").await, Value::Null);
+    assert_eq!(undone(&alone, "jira").await, ["on"; 3]);
+
+    alone.fake.fail("agy", "remove", "nor me@example.com");
+    let held = alone.fake.hold("codex", "remove");
+    let again = alone.begin(alone.plugins.uninstall("jira".into())).await;
+    alone.held_at("codex", "remove").await;
+    assert_eq!(removing("jira").await, json!({ "error": null }));
+    let old = "UPDATE plugin_removals SET error = 'old'";
+    alone.db(|c| c.execute(old, [])).await;
+    assert_eq!(removing("jira").await, json!({ "error": null }));
+    held.add_permits(9);
+    assert!(alone.end_of(&again).await.is_some());
+    assert_eq!(removing("jira").await, why);
+    let untried = "UPDATE plugin_removals SET error = NULL";
+    alone.db(|c| c.execute(untried, [])).await;
+    assert_eq!(removing("jira").await, json!({ "error": null }));
     alone.plugins.shutdown().await;
 }

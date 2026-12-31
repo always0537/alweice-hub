@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub_agent::adapters;
-use hub_agent_base::plugins::{Found, MARKER_FILE, Unsupported};
+use hub_agent_base::plugins::{Found, MARKER_FILE, Stamp, Unsupported};
 use hub_agent_base::{AgentEnv, Kinds};
 use hub_base::Db;
 use hub_base::clock::ManualClock;
@@ -352,5 +352,188 @@ async fn nothing_is_missing() {
     check(&alone).await;
     assert!(alone.jobs().is_empty());
     assert_eq!(alone.fake.calls(), ["claude list"]);
+    alone.plugins.shutdown().await;
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+
+#[tokio::test]
+async fn a_start_puts_it_back() {
+    let (mut alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(alone.take(&id, "wiki").await, None);
+    for kind in KINDS {
+        assert_eq!(alone.switch("wiki", kind, false).await, None);
+    }
+    let set = alone.set().await;
+    for kind in ["claude", "codex"] {
+        alone.change_in_agent(kind, "jira", Some(false));
+        alone.change_in_agent(kind, "wiki", Some(true));
+    }
+    alone.change_in_agent("agy", "wiki", Some(true));
+    alone.restart().await;
+    alone.quiet().await;
+    for kind in ["claude", "codex"] {
+        assert_eq!(alone.has(kind), ["jira on", "wiki off"], "{kind}");
+    }
+    assert_eq!(alone.has("agy"), ["jira on"]);
+    assert_eq!(alone.set().await, set);
+    assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn it_is_put_back_while_the_hub_runs() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(alone.switch("jira", "codex", false).await, None);
+    let set = alone.set().await;
+    alone.change_in_agent("claude", "jira", Some(false));
+    alone.change_in_agent("codex", "jira", Some(true));
+    alone.time_passes(alone.knobs.sync).await;
+    let is_back = || alone.has("claude") == ["jira on"] && alone.has("codex") == ["jira off"];
+    alone.until("both", is_back).await;
+    assert_eq!(alone.set().await, set);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_that_was_removed_comes_back() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(alone.take(&id, "wiki").await, None);
+    for kind in KINDS {
+        assert_eq!(alone.switch("wiki", kind, false).await, None);
+        for plugin in ["jira", "wiki"] {
+            alone.change_in_agent(kind, plugin, None);
+        }
+    }
+    let set = alone.set().await;
+    alone.check_and_rest().await;
+    for kind in ["claude", "codex"] {
+        assert_eq!(alone.has(kind), ["jira on", "wiki off"], "{kind}");
+    }
+    assert_eq!(alone.has("agy"), ["jira on"]);
+    assert_eq!(alone.set().await, set);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_old_copy_is_replaced() {
+    let alone = Alone::start_three(&KINDS, |_| {}).await;
+    pack(&alone, "jira");
+    pack(&alone, "wiki");
+    alone.fake.put("codex", found("jira", true, false));
+    alone.fake.put("codex", found("wiki", true, false));
+    alone.fake.put("agy", found("jira", true, true));
+    alone.put_setting("codex", "wiki", true).await;
+    alone.fake.put("claude", found("jira", true, true));
+    alone.put_setting("claude", "wiki", false).await;
+    alone.put("claude", "wiki", false);
+    alone.check_and_rest().await;
+    assert_eq!(alone.has("codex"), ["jira off", "wiki on"]);
+    assert_eq!(alone.has("agy"), ["jira on"]);
+    for kind in ["codex", "agy"] {
+        for copy in alone.fake.plugins(kind) {
+            let packed = Some(alone.marker(&copy.name));
+            assert_eq!(copy.packed, packed, "{kind} {}", copy.name);
+        }
+    }
+    let changes = alone.changes();
+    let of_claude = changes.iter().filter(|call| call.starts_with("claude"));
+    assert_eq!(of_claude.count(), 0, "{changes:?}");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn others_are_left_alone() {
+    let mut alone = Alone::start_three(&KINDS, |_| {}).await;
+    for plugin in ["jira", "wiki", "both"] {
+        pack(&alone, plugin);
+        for kind in KINDS {
+            alone.put_setting(kind, plugin, true).await;
+        }
+    }
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("wiki", Some("alweice-hub-zq81"), "1.0.0", false)
+    };
+    let beside = own("both", Some("qa"), "1.0.0", false);
+    let fake = &alone.fake;
+    fake.put("claude", own("jira", Some("qa"), "1.0.0", false));
+    fake.put("claude", other_hub);
+    fake.put("claude", beside.clone());
+    alone.put("claude", "both", false);
+    fake.fail("codex", "list", "codex cannot be read");
+    alone.put("codex", "jira", false);
+    alone.remove_cli("agy");
+    let before = KINDS.map(|kind| fake.plugins(kind));
+    alone.restart().await;
+    alone.quiet().await;
+    assert_eq!(alone.changes_in_agents(), ["claude set_on both true"]);
+    let [mut claude, codex, agy] = before;
+    claude.last_mut().unwrap().enabled = true;
+    assert_eq!(alone.fake.plugins("claude"), claude);
+    assert!(claude.contains(&beside));
+    assert_eq!(alone.fake.plugins("codex"), codex);
+    assert_eq!(alone.fake.plugins("agy"), agy);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_that_cannot_be_put_back_waits() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    alone.fake.fail("claude", "set_on", "claude said no");
+    alone.change_in_agent("claude", "jira", Some(false));
+    alone.look_and_rest().await;
+    let left = ["claude jira on - claude said no"];
+    assert_eq!(alone.left().await, left);
+    let before = alone.count("claude set_on jira true");
+    assert!(before > 0);
+    for _ in 0..4 {
+        alone.look_and_rest().await;
+    }
+    assert_eq!(alone.count("claude set_on jira true"), before);
+    assert_eq!(alone.left().await, left);
+    assert!(alone.set().await.contains(&"claude jira on".to_string()));
+
+    alone.fake.mend("claude", "set_on");
+    assert_eq!(alone.settle("jira", "claude").await, None);
+    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert_eq!(alone.left().await, [""; 0]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn asks_only_when_something_changed() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let file = alone.home().join("stamp");
+    let stamp = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        Stamp::of(std::slice::from_ref(&file)).unwrap()
+    };
+    let asked = || KINDS.map(|kind| alone.count(&format!("{kind} list")));
+    alone.fake.set_stamp("claude", stamp("1"));
+    alone.fake.set_stamp("codex", stamp("1"));
+    assert_eq!(alone.take(&id, "jira").await, None);
+    alone.look_and_rest().await;
+    let [claude, codex, agy] = asked();
+    for _ in 0..4 {
+        alone.look_and_rest().await;
+    }
+    assert_eq!(asked(), [claude, codex, agy + 4]);
+
+    alone.change_in_agent("claude", "jira", Some(false));
+    alone.fake.set_stamp("claude", stamp("22"));
+    alone.look_and_rest().await;
+    assert_eq!(alone.has("claude"), ["jira on"]);
+    alone.fake.fail("codex", "list", "codex cannot be read");
+    alone.fake.set_stamp("codex", stamp("333"));
+    let [_, codex, _] = asked();
+    for _ in 0..3 {
+        alone.look_and_rest().await;
+    }
+    assert_eq!(asked()[1], codex + 3);
     alone.plugins.shutdown().await;
 }

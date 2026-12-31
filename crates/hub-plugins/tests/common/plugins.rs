@@ -314,25 +314,3 @@ fn with_agents(
     let ids = kinds.iter().zip('A'..).map(add).collect();
     (c, cookie, fake, ids)
 }
-
-pub fn offer_what_cannot(c: &TestCore, cookie: &str) {
-    let plugins = CANNOT.map(|(name, ..)| match name {
-        "needs-settings" => json!({ "name": name, "source": format!("./{name}"),
-                                    "userConfig": { "token": {} } }),
-        "needs-others" => json!({ "name": name, "source": format!("./{name}"),
-                                  "dependencies": ["other"] }),
-        "npm" => json!({ "name": name, "source": { "source": "npm", "package": "x" } }),
-        _ => json!({ "name": name, "source": format!("./{name}") }),
-    });
-    let files = CANNOT.iter().flat_map(|(name, files, _)| {
-        files
-            .iter()
-            .map(move |(path, text)| (format!("{name}/{path}"), *text))
-    });
-    let files: Vec<(String, &str)> = files.collect();
-    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
-    let offered = json!({ "name": "more", "plugins": plugins });
-    add(c, cookie, &Repo::market(c, "more", &offered, &files).url());
-    let skill = [("skills/a/SKILL.md", SKILL)];
-    install(c, "01ANOTHER", "taken", &skill);
-}
