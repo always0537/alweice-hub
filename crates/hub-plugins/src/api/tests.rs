@@ -184,3 +184,20 @@ async fn updates_and_retries_that_are_refused() {
     assert!(alone.jobs().is_empty());
     alone.plugins.shutdown().await;
 }
+
+#[tokio::test]
+async fn moves_out_of_a_project_that_are_refused() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    for sent in [
+        r#"{"marketplace":"01M","plugin":"jira","agents":["a"],"project":1}"#,
+        r#"{"marketplace":"01M","plugin":"jira","agents":["a"],"project":null}"#,
+        r#"{"marketplace":"01M","plugin":"jira","agents":[],"project":"p"}"#,
+        r#"{"marketplace":"01M","plugin":"jira","agents":["a","b"],"project":"p"}"#,
+    ] {
+        let state = State(state_of(&alone));
+        let answer = move_to_hub(state, signed_in(), HeaderMap::new(), Ok(sent.into()));
+        assert_bad(answer.await, sent).await;
+    }
+    assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}
