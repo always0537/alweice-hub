@@ -6,10 +6,14 @@ use futures_util::FutureExt;
 use hub_base::bus::{Bus, BusEvent, Subscription};
 use hub_machines::machines::datalink::LOCAL;
 use hub_machines::machines::relay::RemoteEvent;
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::unconstrained;
 
-use crate::act::{Listing, Quotas, TeamSessions};
+use crate::act::{Listing, MailStatus, Quotas, TeamSessions};
+use crate::acting::Place;
+use crate::check::Duties;
 use crate::hubs::{Feed, Hubs};
 use crate::live::{Event, LiveSessions, is_followed};
 
@@ -17,6 +21,7 @@ use crate::live::{Event, LiveSessions, is_followed};
 mod tests;
 
 const RETRY_AFTER: Duration = Duration::from_secs(2);
+const TEAM_MAIL: &str = "session.team_mail";
 const CATCH_UP_WITHIN: Duration = Duration::from_secs(5);
 
 enum Told {
@@ -57,6 +62,7 @@ pub(crate) struct Following {
     pub hubs: Arc<dyn Hubs>,
     pub bus: Weak<Bus>,
     pub follower: Follower,
+    pub duties: Arc<dyn Duties>,
     pub closing: watch::Receiver<bool>,
 }
 
@@ -191,6 +197,7 @@ impl Task {
             }
             ("machine.resync", Some(id)) => self.on_other_run(id),
             ("machine.removed", Some(id)) => self.forget(id),
+            (TEAM_MAIL, _) => self.on_mail_moved(LOCAL, event.session.as_deref(), &event.data),
             (kind, _) if is_followed(kind) => self.live().event(LOCAL, &event_here(event)),
             _ => {}
         }
@@ -206,8 +213,17 @@ impl Task {
             }
             return;
         };
-        if is_followed(&event.kind) {
+        if event.kind == TEAM_MAIL {
+            self.on_mail_moved(&event.machine, event.session.as_deref(), &event.data);
+        } else if is_followed(&event.kind) {
             self.live().event(&event.machine, &event_there(&event));
+        }
+    }
+
+    fn on_mail_moved(&self, machine: &str, session: Option<&str>, status: &Value) {
+        if let (Some(session), Ok(status)) = (session, MailStatus::deserialize(status)) {
+            let lead = Place::new(machine, session);
+            self.following.duties.mail_moved(&lead, &status);
         }
     }
 

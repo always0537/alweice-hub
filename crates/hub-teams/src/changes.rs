@@ -23,7 +23,8 @@ mod moving;
 mod opening;
 mod whole;
 
-pub(crate) use gone::TeamDuties;
+pub(crate) use gone::duties;
+pub(crate) use moving::report_mail;
 use moving::{Unfinished, Unsure};
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use hub_base::log::Log;
 use hub_machines::machines::datalink::LOCAL;
 use tokio::sync::watch;
 
-use crate::act::ActError;
+use crate::act::{ActError, MailStatus};
 use crate::acting::{Acting, Place};
 use crate::changes::write_team;
 use crate::follow::Follower;
@@ -28,6 +28,22 @@ pub(crate) trait Duties: Send + Sync {
     fn worker_gone(&self, lead: &Place, worker: &Member);
 
     fn lead_gone(&self, worker: &Place, lead: &Member);
+
+    fn mail_moved(&self, lead: &Place, status: &MailStatus);
+}
+
+pub(crate) struct NoDuties;
+
+impl Duties for NoDuties {
+    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
+
+    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
+
+    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
+
+    fn lead_gone(&self, _worker: &Place, _lead: &Member) {}
+
+    fn mail_moved(&self, _lead: &Place, _status: &MailStatus) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

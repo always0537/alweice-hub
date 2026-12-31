@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
-use crate::changes::{TeamChanges, TeamDuties};
+use crate::changes::{TeamChanges, duties};
 use crate::check::{Check, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
@@ -109,12 +109,14 @@ impl TeamsState {
             return;
         };
         inner.acting.set_here(here.clone());
+        let duties = duties(inner.is_on, &inner.changes, &inner.closing);
         let following = Following {
             live: inner.live.clone(),
             here,
             hubs: inner.hubs.clone(),
             bus: inner.bus.clone(),
             follower: inner.follower.clone(),
+            duties: duties.clone(),
             closing: inner.closing.clone(),
         };
         tokio::spawn(following.run(inbox));
@@ -125,7 +127,7 @@ impl TeamsState {
             acting: inner.acting.clone(),
             follower: inner.follower.clone(),
             turns: inner.turns.clone(),
-            duties: Arc::new(TeamDuties(inner.changes.clone())),
+            duties,
             log: inner.log.clone(),
             closing: inner.closing.clone(),
         };

@@ -1,6 +1,7 @@
 use hub_machines::messages::Sight;
 
 use super::*;
+use crate::act::TeamMail;
 use crate::check::TEAM_TAKEN;
 use crate::fake::{HERE, HUB_HERE, HUB_THERE, THERE, World, agent, with};
 use crate::live::LiveSessions;
@@ -492,4 +493,100 @@ async fn a_lead_that_became_a_worker_meanwhile_gets_none() {
     assert_eq!(told, Err(why.to_string()));
     assert_eq!(teams.world.there.calls().last().unwrap(), "remove W-m1");
     assert_eq!(teams.team(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_what_is_being_opened_waits_until_it_is() {
+    let one = led("X", "L");
+    let teams = Teams::of(&[leading("L"), one.clone()], &[]).await;
+    teams.world.start_checking(&teams.inner);
+    let of_opened = |times: usize| (0..times).map(|_| Opening::begin(&teams.world.live, "L", HERE));
+    let [first, second] = of_opened(2).collect::<Vec<_>>().try_into().ok().unwrap();
+    let result = json!({"report": {"no": 1, "read": 0}, "told": {"state": "ended"}});
+    let show = |id: &str| {
+        let mut view = led(id, "L");
+        view["report"] = result["report"].clone();
+        view["told"] = result["told"].clone();
+        view
+    };
+    teams
+        .world
+        .here
+        .hold(&[leading("L"), one, show("W"), show("V")]);
+    for id in ["W", "V"] {
+        teams.world.bus.publish("session.added", Some(id), show(id));
+        teams.world.wait_for(HERE, id, |_| true).await;
+    }
+    teams.world.change_here("X", result);
+    let told = async |expected: &[&str]| {
+        let mails = || {
+            teams
+                .world
+                .here
+                .mails()
+                .into_iter()
+                .map(|(_, mail)| mail.id)
+        };
+        while mails().count() < expected.len() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(mails().collect::<Vec<_>>(), expected);
+    };
+    told(&["X:1:report"]).await;
+    first.done("W");
+    told(&["X:1:report", "W:1:report"]).await;
+    drop(second);
+    told(&["X:1:report", "W:1:report", "V:1:report"]).await;
+}
+
+async fn until_reported(teams: &Teams, side: &crate::fake::FakeSide) {
+    let is_report = |(to, mail): &(String, TeamMail)| to == "L" && mail.id == "W-m1:1:report";
+    let waiting = async {
+        while !side.mails().iter().any(is_report) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let waited = tokio::time::timeout(crate::fake::WITHIN, waiting).await;
+    assert!(waited.is_ok(), "{:?}", teams.world.live.all());
+}
+
+fn cut_off() -> Value {
+    json!({"report": {"no": 1, "read": 0}, "told": {"state": "ended"}})
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_worker_whose_start_was_never_answered_still_reports() {
+    let teams = Teams::of(&[lead()], &[]).await;
+    teams.world.start_checking(&teams.inner);
+    let there = Arc::downgrade(&teams.world.there);
+    teams.world.there.fail(move |call| {
+        there.upgrade().unwrap().runs_as("r2");
+        call.starts_with("create").then_some(ActError::Unknown)
+    });
+    let told = teams.call("L", far_away()).await;
+    assert_eq!(told, Err(MAY_BE_STARTING.to_string()));
+    teams.world.there.change("W-m1", &cut_off());
+    teams.world.connect();
+    until_reported(&teams, &teams.world.here).await;
+    assert_eq!(teams.names("L"), ["W-m1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_worker_that_could_not_be_taken_back_still_reports() {
+    let teams = Teams::of(&[], &[lead()]).await;
+    teams.world.start_checking(&teams.inner);
+    teams.world.there.fail(|call| {
+        let machine = "dev-box".to_string();
+        let is_cut = !call.starts_with("create") && !call.starts_with("report");
+        is_cut.then_some(ActError::Offline { machine })
+    });
+    let told = teams.call("L", json!({"task": "Fix"})).await;
+    assert_eq!(told, Err("dev-box is offline.".to_string()));
+    teams.world.disconnect();
+    let away = |live: &LiveSessions| !live.is_online(THERE);
+    teams.world.wait("the machine to go", away).await;
+    teams.world.there.fail(|_| None);
+    teams.world.there.change("W-m1", &cut_off());
+    teams.world.connect();
+    until_reported(&teams, &teams.world.there).await;
 }

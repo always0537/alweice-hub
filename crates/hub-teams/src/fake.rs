@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,12 +14,12 @@ use crate::act::{
     TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
-use crate::changes::{TeamChanges, TeamDuties};
-use crate::check::{Check, Hub};
+use crate::changes::{TeamChanges, duties};
+use crate::check::{Check, Duties, Hub};
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
-use crate::session::{HandedBy, Member, Session, Team};
+use crate::session::{Ask, HandedBy, Member, Session, Team};
 use crate::state::Inner;
 
 pub(crate) const HERE: &str = "local";
@@ -130,6 +130,10 @@ impl FakeSide {
     pub(crate) fn opened(&self) -> Vec<NewWorker> {
         let opened = self.opened.lock().unwrap();
         opened.iter().map(|(worker, _)| worker.clone()).collect()
+    }
+
+    pub(crate) fn answer_mail_with(&self, state: MailState) {
+        *self.mail_state.lock().unwrap() = state;
     }
 
     pub(crate) fn mails(&self) -> Vec<(String, TeamMail)> {
@@ -244,20 +248,24 @@ impl TeamSessions for FakeSide {
         self.called(format!("report {session}")).await?;
         let sessions = self.sessions.lock().unwrap();
         let view = sessions.iter().find(|view| view["id"] == session);
-        let report = view.map(|view| view["report"].clone()).unwrap_or_default();
-        Ok(Report {
-            no: report["no"].as_i64().unwrap_or_default(),
-            read: report["read"].as_i64().unwrap_or_default(),
-            state: None,
-            reason: None,
-            background: 2,
-            reply: Some(format!("{session} is on it")),
-            user_said: vec!["Hurry".to_string()],
-        })
+        let mut report = json!({"no": 0, "read": 0, "state": null, "reason": null,
+                                "background": 2, "reply": format!("{session} is on it"),
+                                "userSaid": ["Hurry"]});
+        for part in ["report", "told"] {
+            let part = view.map(|view| view[part].clone()).unwrap_or_default();
+            for (key, value) in part.as_object().into_iter().flatten() {
+                report[key] = value.clone();
+            }
+        }
+        serde_json::from_value(report).map_err(|_| ActError::Unknown)
     }
 
     async fn read(&self, session: &str, no: i64) -> Result<(), ActError> {
-        self.called(format!("read {session} {no}")).await
+        self.called(format!("read {session} {no}")).await?;
+        let mut sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter_mut().find(|view| view["id"] == session);
+        view.unwrap()["report"]["read"] = json!(no);
+        Ok(())
     }
 
     async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
@@ -360,6 +368,25 @@ impl Hubs for FakeHubs {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Given(OnceLock<Arc<dyn Duties>>);
+
+impl Duties for Given {
+    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
+
+    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
+
+    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
+
+    fn lead_gone(&self, _worker: &Place, _lead: &Member) {}
+
+    fn mail_moved(&self, lead: &Place, status: &MailStatus) {
+        if let Some(duties) = self.0.get() {
+            duties.mail_moved(lead, status);
+        }
+    }
+}
+
 pub(crate) const CAPACITY: usize = 4;
 
 pub(crate) struct World {
@@ -370,6 +397,7 @@ pub(crate) struct World {
     pub live: Arc<LiveSessions>,
     pub acting: Arc<Acting>,
     pub follower: Follower,
+    duties: Arc<Given>,
     closing: watch::Sender<bool>,
     dir: tempfile::TempDir,
 }
@@ -392,12 +420,14 @@ impl World {
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
         acting.set_here(here.clone());
         let (closing, closing_rx) = watch::channel(false);
+        let duties = Arc::new(Given::default());
         let following = Following {
             live: live.clone(),
             here: here.clone(),
             hubs: hubs.clone(),
             bus: Arc::downgrade(&bus),
             follower: follower.clone(),
+            duties: duties.clone(),
             closing: closing_rx,
         };
         tokio::spawn(following.run(inbox));
@@ -409,6 +439,7 @@ impl World {
             live,
             acting,
             follower,
+            duties,
             closing,
             dir: tempfile::tempdir().unwrap(),
         }
@@ -441,6 +472,8 @@ impl World {
     }
 
     pub(crate) fn start_checking(&self, teams: &Inner) {
+        let duties = duties(teams.is_on, &teams.changes, &teams.closing);
+        let _ = self.duties.0.set(duties.clone());
         let check = Check {
             own: teams.own.clone(),
             live: teams.live.clone(),
@@ -448,7 +481,7 @@ impl World {
             acting: teams.acting.clone(),
             follower: teams.follower.clone(),
             turns: teams.turns.clone(),
-            duties: Arc::new(TeamDuties(teams.changes.clone())),
+            duties,
             log: teams.log.clone(),
             closing: teams.closing.clone(),
         };

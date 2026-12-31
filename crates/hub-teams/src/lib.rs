@@ -14,6 +14,7 @@ pub mod live;
 mod open;
 mod order;
 mod remote;
+mod reports;
 pub mod session;
 mod sight;
 mod state;

@@ -49,7 +49,7 @@ struct Moving {
     to: Option<Seen>,
 }
 
-pub(super) fn report_mail(state: ReportState, from: MailFrom, last: Option<Report>) -> Mail {
+pub(crate) fn report_mail(state: ReportState, from: MailFrom, last: Option<Report>) -> Mail {
     let (reason, background, user_said, reply) = match last {
         Some(last) => (last.reason, last.background, last.user_said, last.reply),
         None => (None, 0, Vec::new(), None),

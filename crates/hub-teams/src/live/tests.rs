@@ -232,6 +232,25 @@ fn a_report_that_was_read_stays_read() {
 }
 
 #[test]
+fn a_result_is_from_before_when_the_lead_came_back_after_it() {
+    let report = |no| json!({"report": {"no": no, "read": 0}});
+    let live = Fixture::holding(5, &[view("L"), with("W", report(1))]);
+    let is_from_before = |live: &Fixture, no| live.0.is_from_before(&at("L"), &at("W"), no);
+    assert!(!is_from_before(&live, 1));
+    live.hear(event(6, "session.state", "L", json!({"state": "ended"})));
+    live.hear(event(7, "session.patch", "W", report(2)));
+    assert!(!is_from_before(&live, 2));
+    live.hear(state(8, "L", false));
+    assert!(is_from_before(&live, 2));
+    assert!(!is_from_before(&live, 3));
+    live.hear(state(9, "L", true));
+    live.read(10, &[view("L"), with("W", report(2))]);
+    assert!(is_from_before(&live, 2));
+    live.hear(event(11, "session.patch", "W", report(3)));
+    assert!(!is_from_before(&live, 3));
+}
+
+#[test]
 fn a_new_worker_works_until_it_has_stopped() {
     let live = Fixture::holding(5, &[]);
     live.0.opened(M, session(&view("W")));
