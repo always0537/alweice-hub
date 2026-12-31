@@ -14,13 +14,13 @@ import {
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
-import { encodeFileLink, resolveFileLink } from '../files/api'
+import { encodeFileLink, type FileLink, resolveFileLink } from '../files/api'
 import { retargetDrafts } from '../files/edit/drafts'
 import { editOf, retargetEdits, saveBeforeRetarget } from '../files/edit/edits'
 import { hub } from '../files/edit/reach'
 import { hasText } from '../files/edit/tabEdits'
 import { retargetFileTabs } from '../files/fileTabs'
-import { baseName, movedPath, parentOf, pathKey } from '../files/path'
+import { baseName, joinPath, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
 import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
@@ -56,10 +56,21 @@ import {
 export { tabKey }
 export type { Layout, PartId, Side }
 
+export type DiffGroup = 'uncommitted' | 'committed'
+
 export type Tab =
   | { kind: 'session'; machine: MachineId; id: string }
   | { kind: 'file'; machine: MachineId; path: string; line?: number; mode?: 'edit' }
+  | {
+      kind: 'diff'
+      machine: MachineId
+      root: string
+      path: string
+      from: string | null
+      group: DiffGroup
+    }
 type FileOf = Tab & { kind: 'file' }
+type CodedTab = Tab & { kind: 'file' | 'diff' }
 
 export type FileMode = 'view' | 'edit'
 
@@ -114,7 +125,7 @@ let undecided = false
 let beside: string | null = null
 const writing: { to: string }[] = []
 let turn = 0
-type Back = { before: Layout; text: Tab; picked: FileOf[] }
+type Back = { before: Layout; text: Tab; picked: CodedTab[] }
 let leaving: Back | undefined
 let pick = 0
 let question: { tab: Tab } | null = null
@@ -136,13 +147,25 @@ export const steppingOver: Readonly<Ref<boolean>> = stepping
 export const fileLinkState = reactive({ state: 'none' as 'none' | 'resolving' | 'gone' })
 export const onFileAddress = (): boolean => typeof lastRoute?.params.code === 'string'
 const codeOfTab = new Map<string, string>()
-const fileOfCode = new Map<string, { machine: MachineId; path: string }>()
+const fileOfCode = new Map<string, FileLink>()
 const askedCodes = new Map<string, Promise<CodeAnswer>>()
 let resolving: string | null = null
 
-function remember(code: string, tab: FileOf): void {
-  codeOfTab.set(tabKey(tab), code)
-  fileOfCode.set(code, { machine: tab.machine, path: tab.path })
+function linkedDiff(tab: CodedTab): FileLink['diff'] {
+  if (tab.kind === 'file') return undefined
+  const { root, group, from } = tab
+  return { root, group, from }
+}
+
+const tabOfLink = ({ machine, path, diff }: FileLink): CodedTab =>
+  diff ? { kind: 'diff', machine, path, ...diff } : { kind: 'file', machine, path }
+
+const codeKey = (tab: Tab): string =>
+  tab.kind === 'diff' ? `${tabKey(tab)}\u0000${tab.from ?? ''}` : tabKey(tab)
+
+function remember(code: string, tab: CodedTab): void {
+  codeOfTab.set(codeKey(tab), code)
+  fileOfCode.set(code, { machine: tab.machine, path: tab.path, diff: linkedDiff(tab) })
 }
 
 function forgetCodes(): void {
@@ -194,18 +217,18 @@ function machineGone(m: MachineId): boolean {
 
 function gone(t: Tab): boolean {
   if (machineGone(t.machine)) return true
-  if (t.kind === 'file') return false
+  if (t.kind !== 'session') return false
   const listed = sessionsOf(t.machine).sessions
   return listed !== null && !listed.some((s) => s.id === t.id)
 }
 
 type CodeAnswer = 'known' | 'refused' | 'unreachable'
 
-function learnCode(t: FileOf): Promise<CodeAnswer> {
-  const key = tabKey(t)
+function learnCode(t: CodedTab): Promise<CodeAnswer> {
+  const key = codeKey(t)
   const before = askedCodes.get(key)
   if (before) return before
-  const asked: Promise<CodeAnswer> = encodeFileLink(t.machine, t.path)
+  const asked: Promise<CodeAnswer> = encodeFileLink(t.machine, t.path, linkedDiff(t))
     .then(
       (code): CodeAnswer => {
         remember(code, t)
@@ -224,11 +247,11 @@ function currentAddress(): string | null {
   const t = activeTab.value
   if (t === null) return '/'
   if (t.kind === 'session') return sessionPath(t.machine, t.id)
-  const code = codeOfTab.get(tabKey(t))
+  const code = codeOfTab.get(codeKey(t))
   if (code === undefined) return null
   const path =
     t.machine === 'local' ? `/files/${code}` : `/m/${encodeURIComponent(t.machine)}/files/${code}`
-  return t.line === undefined ? path : `${path}?line=${t.line}`
+  return t.kind === 'diff' || t.line === undefined ? path : `${path}?line=${t.line}`
 }
 
 function fileTabOf(m: MachineId, path: string): FileOf | null {
@@ -339,7 +362,7 @@ async function follow(
   const r = router
   if (r === null) return
   const tab = activeTab.value
-  if (tab?.kind === 'file' && currentAddress() === null) {
+  if (tab !== null && tab.kind !== 'session' && currentAddress() === null) {
     leaving = back
     const answer = await learnCode(tab)
     if (mine !== turn) return
@@ -407,11 +430,16 @@ export function showTab(key: string): void {
   show(withCurrent(state.value, key), { picked: true })
 }
 
+function asAskedFor(found: Tab, tab: Tab): Tab {
+  if (found.kind === 'diff' && tab.kind === 'diff') return found.from === tab.from ? found : tab
+  if (found.kind !== 'file' || tab.kind !== 'file') return found
+  return tab.line === undefined || tab.line === found.line ? found : { ...found, line: tab.line }
+}
+
 function withFound(l: Layout, found: Tab, tab: Tab): Layout {
-  const line = tab.kind === 'file' ? tab.line : undefined
   const key = tabKey(found)
-  if (found.kind !== 'file' || line === undefined || found.line === line) return withCurrent(l, key)
-  return withCurrent(withTabChanged(l, key, { ...found, line }), key)
+  const next = asAskedFor(found, tab)
+  return withCurrent(next === found ? l : withTabChanged(l, key, next), key)
 }
 
 function partFor(from: PartId | undefined): PartBox {
@@ -421,7 +449,7 @@ function partFor(from: PartId | undefined): PartBox {
 }
 
 function backFrom(tab: Tab): Back | undefined {
-  if (tab.kind !== 'file') return undefined
+  if (tab.kind === 'session') return undefined
   const text = activeTab.value
   if (text === null || isSame(text, tab) || !hasText(text)) {
     return leaving && { ...leaving, picked: [...leaving.picked, tab] }
@@ -440,7 +468,8 @@ function goBack({ before, text, picked }: Back): void {
     return active === p.active ? p : { ...p, active }
   })
   for (const t of picked) {
-    if (partWith(before.root, tabKey(t)) || editOf(t.machine, t.path)?.status) continue
+    const isUnsaved = t.kind === 'file' && !!editOf(t.machine, t.path)?.status
+    if (partWith(before.root, tabKey(t)) || isUnsaved) continue
     next = withoutTab(next, tabKey(t), latest)
   }
   put(withCurrent(next, tabKey(back)))
@@ -463,8 +492,8 @@ function open(tab: Tab, from?: PartId): void {
     const down = session.phase === 'unreachable' || hub.down
     if (
       !down ||
-      shown.kind !== 'file' ||
-      codeOfTab.has(tabKey(shown)) ||
+      shown.kind === 'session' ||
+      codeOfTab.has(codeKey(shown)) ||
       !hasText(text) ||
       isSame(text!, shown)
     ) {
@@ -536,6 +565,23 @@ export function openFile(m: MachineId, path: string, line?: number, from?: PartI
   open(line === undefined ? tab : { ...tab, line }, from)
 }
 
+export function openDiff(
+  m: MachineId,
+  root: string,
+  { path, from }: { path: string; from: string | null },
+  group: DiffGroup,
+): void {
+  if (!router) return
+  if (ui.rightDrawer) setRightDrawer(false)
+  open({ kind: 'diff', machine: m, root, path, from, group })
+}
+
+export function openTab(tab: Tab, line?: number): void {
+  if (tab.kind === 'session') openSession(tab.machine, tab.id)
+  else if (tab.kind === 'file') openFile(tab.machine, tab.path, line)
+  else openDiff(tab.machine, tab.root, tab, tab.group)
+}
+
 let closeGuard: ((tab: Tab) => Promise<boolean>) | null = null
 const closing = new Map<string, Promise<boolean>>()
 
@@ -599,8 +645,8 @@ export function insertTab(tab: Tab, to: Target | null): void {
     show(next, { how: 'push' })
     return
   }
-  const code = codeOfTab.get(tabKey(question!.tab))
-  if (code !== undefined) codeOfTab.set(tabKey(tab), code)
+  const code = codeOfTab.get(codeKey(question!.tab))
+  if (code !== undefined) codeOfTab.set(codeKey(tab), code)
   put(next)
   decided()
 }
@@ -653,6 +699,10 @@ export function resizeSplit(path: number[], index: number, delta: number, box: S
   if (next !== state.value) put(next)
 }
 
+export function fullPathOf(tab: CodedTab): string {
+  return tab.kind === 'file' ? tab.path : joinPath(tab.machine, tab.root, tab.path)
+}
+
 export function tabLabel(tab: Tab): { title: string; detail: string | null } {
   if (tab.kind === 'session') {
     const s = sessionsOf(tab.machine).sessions?.find((x) => x.id === tab.id)
@@ -660,11 +710,16 @@ export function tabLabel(tab: Tab): { title: string; detail: string | null } {
   }
   const title = baseName(tab.machine, tab.path)
   const detail: string[] = []
-  const key = tabKey(tab)
+  const full = fullPathOf(tab)
+  const key = pathKey(tab.machine, full)
   const twin = tabs.value.some(
-    (t) => t.kind === 'file' && tabKey(t) !== key && baseName(t.machine, t.path) === title,
+    (t) =>
+      t.kind !== 'session' &&
+      t.kind === tab.kind &&
+      pathKey(t.machine, fullPathOf(t)) !== key &&
+      baseName(t.machine, t.path) === title,
   )
-  const parent = twin ? parentOf(tab.machine, tab.path) : null
+  const parent = twin ? parentOf(tab.machine, full) : null
   if (parent !== null) detail.push(baseName(tab.machine, parent))
   if (tab.machine !== 'local') detail.push(machineOf(tab.machine)?.name ?? tab.machine)
   return { title, detail: detail.length > 0 ? detail.join(' · ') : null }
@@ -833,8 +888,8 @@ function sync(r: Router): void {
 
 function settle(r: Router, route: RouteLocationNormalizedLoaded): void {
   if (typeof route.params.code === 'string') {
-    const file = fileAt(r, route, route.params.code)
-    if (file) reach(r, file)
+    const tab = tabAt(r, route, route.params.code)
+    if (tab) reach(r, tab)
     return
   }
   const id = selectedSessionId(route)
@@ -905,7 +960,7 @@ function lineOf(route: RouteLocationNormalizedLoaded): number | undefined {
   return typeof q === 'string' && /^[1-9]\d*$/.test(q) ? Number(q) : undefined
 }
 
-function fileAt(r: Router, route: RouteLocationNormalizedLoaded, code: string): FileOf | null {
+function tabAt(r: Router, route: RouteLocationNormalizedLoaded, code: string): CodedTab | null {
   const m = typeof route.params.machine === 'string' ? route.params.machine : 'local'
   if (machineGone(m)) return null
   const known = fileOfCode.get(code)
@@ -917,8 +972,12 @@ function fileAt(r: Router, route: RouteLocationNormalizedLoaded, code: string): 
     linkGone()
     return null
   }
+  const tab = tabOfLink(known)
+  if (tab.kind === 'diff') {
+    codeOfTab.set(codeKey(tab), code)
+    return tab
+  }
   const line = lineOf(route)
-  const tab: FileOf = { kind: 'file', machine: m, path: known.path }
   codeOfTab.set(tabKey(fileTabOf(m, known.path) ?? tab), code)
   return line === undefined ? tab : { ...tab, line }
 }

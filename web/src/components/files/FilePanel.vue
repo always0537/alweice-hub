@@ -19,7 +19,7 @@ import {
 } from '../../files/tree'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
-import { rightPanelShown } from '../../workspace/layout'
+import { isViewShown, rightView } from '../../workspace/rightView'
 import {
   canUpdate,
   canUpdateLocalFor,
@@ -113,7 +113,7 @@ function retry() {
 
 const watched = computed(() => {
   const l = loc.value
-  if (!l || !rightPanelShown.value || !panelReady()) return null
+  if (!l || !isViewShown('files') || !panelReady()) return null
   if (filesSupport(l.machine) === 'outdated') return null
   const m = l.machine
   const rootState = folderOf(m, l.root)
@@ -207,6 +207,7 @@ watch(
 
 const transfersShown = computed(() => transfersView.open && !severalPanes.value)
 const covered = computed(() => trashOpen(pane.id) || transfersView.open)
+const isDrawn = computed(() => rightView.value === 'files' && paneShown(pane.id))
 
 const notePlace = 'shrink-0 border-b border-line px-3 py-2 text-[12.5px]'
 const smallBtn =
@@ -294,12 +295,12 @@ const smallBtn =
       :rows="rows"
       :machine="machine"
       :stale="stale && hasTree"
-      :shown="!covered && paneShown(pane.id)"
+      :shown="!covered && isDrawn"
     />
     <TrashView
       v-if="trashOpen(pane.id) && loc !== null"
       :machine="machine"
-      :shown="!transfersView.open && paneShown(pane.id)"
+      :shown="!transfersView.open && isDrawn"
     />
     <TransfersView v-if="transfersShown" />
     <PanelFooter scope="pane" />

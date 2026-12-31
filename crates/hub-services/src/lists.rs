@@ -80,7 +80,9 @@ impl Services {
         let read = match self.tools_by(slot, deadline).await {
             Ok(tools) => Ok((tools, self.look(slot, &sign_in, deadline).await)),
             Err(ServiceError::Unreachable(reason)) => Err(reason.to_string()),
-            Err(ServiceError::Refused(why)) => Err(format!("It refused: {}", sentence(&why))),
+            Err(ServiceError::Refused { said, .. }) => {
+                Err(format!("It refused: {}", sentence(&said)))
+            }
             Err(_) => return,
         };
         let (services, now) = (self.clone(), self.0.clock.now());

@@ -696,7 +696,7 @@ describe('Hub commands', () => {
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
     await enter('/compact')
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
-    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+    expect(calls.filter((c) => c.method === 'POST' && c.path !== '/api/pulls/refresh')).toHaveLength(0)
   })
 
   const compactButton = () => wrapper.find('[data-test=compact]')
@@ -839,7 +839,10 @@ describe('/plugins', () => {
   const typed = () => (input().element as HTMLTextAreaElement).value
   const isOpen = () => wrapper.find('dialog').exists()
   const search = () => (byTest('plugin-search').element as HTMLInputElement).value
-  const posts = () => calls.filter((c) => c.method === 'POST').map((c) => c.path)
+  const posts = () =>
+    calls
+      .filter((c) => c.method === 'POST' && c.path !== '/api/pulls/refresh')
+      .map((c) => c.path)
 
   beforeEach(() => {
     answer('GET /api/commands', { status: 200, body: { commands: [COMPACT, RESUME, PLUGINS] } })

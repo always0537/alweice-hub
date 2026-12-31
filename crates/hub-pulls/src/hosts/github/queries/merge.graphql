@@ -1,0 +1,8 @@
+mutation Merge($input: MergePullRequestInput!) {
+  mergePullRequest(input: $input) {
+    pullRequest {
+      id
+      headRefName
+    }
+  }
+}

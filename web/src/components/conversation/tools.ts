@@ -30,10 +30,10 @@ export function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 }
 
-export const codePre =
-  'scroll-thin m-0 max-h-64 overflow-auto font-mono text-[12.5px] leading-[1.55] whitespace-pre'
+export const codeText = 'm-0 font-mono text-[12.5px] leading-[1.55] whitespace-pre'
+export const codePre = `scroll-thin max-h-64 overflow-auto ${codeText}`
 
-export type DiffRow = { line: string; kind: 'add' | 'del' | 'ctx' }
+export type DiffRow = { line: string; kind: 'add' | 'del' | 'ctx' | 'gap' }
 
 const diffCache = new WeakMap<ToolDiff, DiffRow[]>()
 

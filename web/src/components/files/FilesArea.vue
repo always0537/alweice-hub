@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
+import { conflictState } from '../../files/conflicts'
+import { foreverAsk } from '../../files/deleteItems'
 import { flashedPane, mainFits, paneShown, paneWidth, severalPanes } from '../../files/extraPanes'
 import { allPanes, MAIN } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
-import { narrowScreen, RIGHT_PANEL_WIDTH } from '../../workspace/layout'
+import { noTrashAsk } from '../../files/transferAsk'
+import { workFoldersAsk } from '../../files/workFolders'
+import { narrowScreen, RIGHT_PANEL_WIDTH, rightPanelShown } from '../../workspace/layout'
+import { rightView, showRight } from '../../workspace/rightView'
 import ConflictDialog from './ConflictDialog.vue'
 import DropHint from './DropHint.vue'
 import FilePanel from './FilePanel.vue'
@@ -13,16 +18,33 @@ import PanelFooter from './PanelFooter.vue'
 import PaneTabs from './PaneTabs.vue'
 import TransfersView from './TransfersView.vue'
 
+const isPicked = computed(() => rightView.value === 'files')
+const isAsking = computed(
+  () =>
+    conflictState.current !== null ||
+    workFoldersAsk.chats !== null ||
+    noTrashAsk.machine !== null ||
+    foreverAsk.title !== null,
+)
+watch(
+  () => isAsking.value && !isPicked.value && rightPanelShown.value,
+  (isHidden) => {
+    if (isHidden) showRight('files')
+  },
+  { immediate: true },
+)
+
 const covered = computed(() => transfersView.open && severalPanes.value)
+const columnsHidden = computed(() => covered.value || !isPicked.value)
 
 const columnsEl = useTemplateRef<HTMLElement>('columns')
 // Hidden, the lists have no layout: how far they are scrolled sideways is put back after.
 let scrolledTo = 0
-watch(covered, (now) => {
+watch(columnsHidden, (now) => {
   if (now) scrolledTo = columnsEl.value?.scrollLeft ?? 0
 })
 watch(
-  covered,
+  columnsHidden,
   (now) => {
     if (!now && columnsEl.value) columnsEl.value.scrollLeft = scrolledTo
   },
@@ -60,12 +82,16 @@ watch(
         data-test="file-pane"
       >
         <FilePanel :pane="pane" />
-        <PaneResize :pane="pane.id" />
+        <PaneResize v-if="isPicked" :pane="pane.id" />
       </div>
     </div>
     <div v-if="covered" class="relative flex min-h-0 flex-1 flex-col">
       <TransfersView />
-      <PaneResize v-if="mainFits >= RIGHT_PANEL_WIDTH.min" :pane="MAIN" :most="mainFits" />
+      <PaneResize
+        v-if="isPicked && mainFits >= RIGHT_PANEL_WIDTH.min"
+        :pane="MAIN"
+        :most="mainFits"
+      />
     </div>
     <PanelFooter scope="area" />
     <JobQuestions />

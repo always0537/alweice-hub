@@ -42,6 +42,8 @@ import { trackGone } from './gone'
 import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
+import { resetPulls, startPulls } from './pulls'
+import { startRemoteClock } from './remoteClock'
 import { resetRestarts } from './restart'
 import { finishSignIn, resetServices } from './services'
 import { session } from './session'
@@ -53,6 +55,8 @@ import { closeDialog, openSettings, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
 import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
+import './workspace/registerRightViews'
+import { isDrawerFor } from './workspace/rightView'
 import { startSides } from './workspace/sides'
 import {
   activeTab,
@@ -103,6 +107,8 @@ watch(
   { immediate: true },
 )
 watch(sides, (now) => now?.fit(null), { flush: 'post' })
+startPulls()
+startRemoteClock()
 startRetarget()
 startPathLinks()
 
@@ -112,6 +118,7 @@ watch(
   () => {
     const fromRight = ui.rightDrawer
     setDrawer(false)
+    if (isDrawerFor(activeTab.value)) return
     setRightDrawer(false)
     if (fromRight) focusContent()
   },
@@ -140,6 +147,7 @@ watch(
     resetNotifications()
     resetSignIns()
     resetServices()
+    resetPulls()
     resetRestarts()
   },
 )

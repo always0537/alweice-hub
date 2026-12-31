@@ -10,7 +10,8 @@ use hub_agent::session::{self, PluginSwitches};
 use hub_base::log::Log;
 use hub_live::tool::{Approved, Asker, Called, Decision, GivenService, Place, ToolDef, ToolSource};
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
-use hub_services::Services;
+use hub_pulls::CallError;
+use hub_services::{ServiceError, Services};
 use hub_sessions::LaunchPlugins;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -317,6 +318,42 @@ impl ServiceCalls for ServicesForMachines {
 
     async fn decide(&self, machine: &str, session: &str, from: &Place, tool: &str) -> Decision {
         self.0.decide(machine, session, from, tool)
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        self.0.changed()
+    }
+}
+
+pub(crate) struct ServicesForPulls(pub Services);
+
+fn call_error(error: ServiceError) -> CallError {
+    match error {
+        ServiceError::NotConnected | ServiceError::SignInAgain => CallError::NotConnected,
+        ServiceError::Unreachable(reason) => CallError::Unreachable(reason.to_string()),
+        ServiceError::Refused { status, said } => CallError::Refused { status, said },
+        ServiceError::Unknown => CallError::Unknown,
+    }
+}
+
+#[async_trait]
+impl hub_pulls::ServiceCalls for ServicesForPulls {
+    fn sign_in(&self, service: &str) -> Option<u64> {
+        self.0.sign_in_number(service)
+    }
+
+    async fn call(&self, service: &str, tool: &str, args: Value) -> Result<Value, CallError> {
+        let result = self.0.call(service, tool, args).await.map_err(call_error)?;
+        Ok(json!({ "content": result.content, "isError": result.is_error }))
+    }
+
+    async fn send(
+        &self,
+        service: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, CallError> {
+        self.0.send(service, path, body).await.map_err(call_error)
     }
 
     fn changed(&self) -> watch::Receiver<u64> {

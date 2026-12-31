@@ -66,7 +66,7 @@ export async function packTab(key: string): Promise<Packed | null> {
   const mine = { tab }
   out.add(mine)
   const before = layout.value
-  const parts = tab.kind === 'file' ? fileParts(tab) : conversationParts(tab)
+  const parts = partsOf(tab)
   const stopFollowing = onFilesMoved((m, from, to) => {
     const { tab: now } = mine
     if (now.kind !== 'file' || now.machine !== m) return
@@ -107,6 +107,19 @@ interface Parts {
   moved(path: string): void
   keep(): void
   forget(): void
+}
+
+const nothingMore: Parts = {
+  gone: Promise.resolve(),
+  pack: () => ({}),
+  moved() {},
+  keep() {},
+  forget() {},
+}
+
+function partsOf(tab: Tab): Parts {
+  if (tab.kind === 'file') return fileParts(tab)
+  return tab.kind === 'session' ? conversationParts(tab) : nothingMore
 }
 
 function conversationParts({ id, machine }: Tab & { kind: 'session' }): Parts {
@@ -210,7 +223,8 @@ export function unpackTab(sent: TabPack, to: Target | null): void {
   const { tab } = pack
   if (!isIn(tabs.value, tab)) {
     if (tab.kind === 'file') unpackFile(tab, pack)
-    else if (pack.conversation) rememberUi(tab.id, tab.machine, pack.conversation)
+    else if (tab.kind === 'session' && pack.conversation)
+      rememberUi(tab.id, tab.machine, pack.conversation)
   }
   insertTab(tab, to)
 }

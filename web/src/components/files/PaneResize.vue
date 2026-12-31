@@ -5,19 +5,28 @@ import { MAIN, type PaneId } from '../../files/panes'
 import { texts } from '../../texts'
 import { clampWidth, RIGHT_PANEL_WIDTH } from '../../workspace/layout'
 
-const { pane, most = RIGHT_PANEL_WIDTH.max } = defineProps<{ pane: PaneId; most?: number }>()
+const {
+  pane,
+  most = RIGHT_PANEL_WIDTH.max,
+  alone = false,
+} = defineProps<{ pane: PaneId; most?: number; alone?: boolean }>()
 
 const handleEl = useTemplateRef<HTMLElement>('handle')
 const max = computed(() => Math.min(RIGHT_PANEL_WIDTH.max, most))
 const width = computed(() => Math.min(paneWidth(pane), max.value))
 const resizing = ref(false)
+const isAmongPanes = computed(() => severalPanes.value && !alone)
 
 async function resize(to: number) {
+  const next = Math.min(clampWidth(to), max.value)
+  if (next === width.value) return
+  if (alone) {
+    setPaneWidth(pane, next)
+    return
+  }
   const column = handleEl.value?.parentElement
   const columns = column?.parentElement
   if (!column || !columns) return
-  const next = Math.min(clampWidth(to), max.value)
-  if (next === width.value) return
   const before = column.getBoundingClientRect().right
   setPaneWidth(pane, next)
   await nextTick()
@@ -76,7 +85,7 @@ function onKey(e: KeyboardEvent) {
     :aria-valuemax="max"
     :data-tip="texts.resizeSidebar"
     class="group/handle absolute inset-y-0 z-10 cursor-col-resize max-md:hidden"
-    :class="severalPanes ? 'left-0 w-1.5' : '-left-1 w-2'"
+    :class="isAmongPanes ? 'left-0 w-1.5' : '-left-1 w-2'"
     :data-test="pane === MAIN ? 'right-resize' : 'pane-resize'"
     @pointerdown="startResize"
     @dblclick="resize(RIGHT_PANEL_WIDTH.initial)"
@@ -85,7 +94,7 @@ function onKey(e: KeyboardEvent) {
     <span
       class="absolute inset-y-0 w-0.5 bg-accent transition-opacity duration-100 group-hover/handle:opacity-100 group-focus-visible/handle:opacity-100 motion-reduce:transition-none"
       :class="[
-        severalPanes ? 'left-0' : 'left-1/2 -translate-x-1/2',
+        isAmongPanes ? 'left-0' : 'left-1/2 -translate-x-1/2',
         resizing ? 'opacity-100' : 'opacity-0',
       ]"
     />

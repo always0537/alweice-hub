@@ -79,7 +79,17 @@ fn the_agent_is_told() {
             "Could not reach Jira: It answered with error 503.",
         ),
         (
-            ServiceError::Refused("No such tool".to_string()),
+            ServiceError::Refused {
+                status: None,
+                said: "No such tool".to_string(),
+            },
+            "Jira refused: No such tool.",
+        ),
+        (
+            ServiceError::Refused {
+                status: Some(403),
+                said: "No such tool.".to_string(),
+            },
             "Jira refused: No such tool.",
         ),
         (
