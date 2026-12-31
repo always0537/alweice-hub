@@ -5,7 +5,7 @@ use std::thread;
 
 use crate::display::Display;
 
-pub(crate) const READ_BYTES: usize = 64 * 1024;
+const READ_BYTES: usize = 64 * 1024;
 
 pub(crate) fn follow(
     reader: Box<dyn Read + Send>,

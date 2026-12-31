@@ -143,6 +143,24 @@ impl TestCore {
         shown
     }
 
+    pub fn watch_wide(&self, terminal: &Value) -> (Viewer, Page) {
+        let mut viewer = self.watch(terminal);
+        viewer.size(250, 24);
+        let page = viewer.page();
+        (viewer, page)
+    }
+
+    pub fn print_over_a_mebibyte(&self, terminal: &Value) {
+        self.watch_wide(terminal).0.leave();
+        let line = "0123456789".repeat(24);
+        let lines: String = (0..5000).map(|n| format!("{n} {line}\r\n")).collect();
+        let shell = self.pty.opened().pop().unwrap();
+        let before = shell.written().len();
+        shell.print(lines.as_bytes());
+        shell.print(b"\x1b[6n");
+        wait_until("the answer", || shell.written().len() > before);
+    }
+
     pub fn shell(&self, n: usize) -> FakePty {
         self.pty.opened()[n].clone()
     }

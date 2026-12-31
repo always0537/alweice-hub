@@ -77,28 +77,14 @@ fn a_removed_terminal_says_so() {
     }
 }
 
-const MORE_THAN_A_CONNECTION_TAKES: usize = 12 * 1024 * 1024;
-
-fn print_few_cells_of_many_bytes(c: &TestCore) {
-    let address = "0123456789".repeat(800);
-    for n in 0..1600 {
-        let link = format!("\x1b]8;;https://example.com/{n}/{address}\x1b\\{n}\r\n");
-        c.shell(0).print(link.as_bytes());
-    }
-    c.shell(0).print(b"\x1b[6n");
-    wait_until("the answer", || !c.shell(0).written().is_empty());
-}
-
-fn watch_and_get_stuck(c: &TestCore, terminal: &Value) -> ([Viewer; 2], usize) {
-    print_few_cells_of_many_bytes(c);
-    let mut normal = c.watch(terminal);
-    normal.size(80, 24);
-    let length = normal.page().drawing.len();
-    assert!(length > MORE_THAN_A_CONNECTION_TAKES, "{length}");
+fn watch_and_get_stuck(c: &TestCore, terminal: &Value) -> [Viewer; 2] {
+    c.print_over_a_mebibyte(terminal);
+    let (normal, page) = c.watch_wide(terminal);
+    assert!(page.drawing.len() > 1024 * 1024, "{}", page.drawing.len());
     let mut stuck = c.watch(terminal);
-    stuck.size(80, 24);
-    assert_eq!(stuck.said()["type"], "screen");
-    ([normal, stuck], length)
+    stuck.size(250, 24);
+    stuck.page_start();
+    [normal, stuck]
 }
 
 #[test]
@@ -115,7 +101,7 @@ fn a_locked_device_sees_nothing_more() {
     ] {
         let c = start();
         let terminal = c.create(&c.work("work"));
-        let ([mut normal, mut stuck], whole_screen) = watch_and_get_stuck(&c, &terminal);
+        let [mut normal, mut stuck] = watch_and_get_stuck(&c, &terminal);
         let r = c.ask("POST", path, json!({}));
         assert_eq!(r.status, 204, "{}", r.body);
         assert_eq!(normal.closed(), (code, vec![]));
@@ -123,14 +109,14 @@ fn a_locked_device_sees_nothing_more() {
         let (stuck_code, output) = stuck.closed();
         assert_eq!(stuck_code, code);
         assert!(!is_in(&output));
-        assert!(output.len() < whole_screen, "{}", output.len());
+        assert!(output.len() <= 128 * 1024, "{}", output.len());
         let line = format!("Closed a terminal's socket: {log}");
         wait_until("the log", || c.log().matches(&line).count() == 2);
     }
 
     let mut c = start();
     let terminal = c.create(&c.work("work"));
-    let ([mut normal, stuck], _) = watch_and_get_stuck(&c, &terminal);
+    let [mut normal, stuck] = watch_and_get_stuck(&c, &terminal);
     let terminals = c.terminals();
     let answers = std::thread::spawn(move || normal.closed().0);
     c.stop();

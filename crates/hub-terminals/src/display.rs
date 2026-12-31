@@ -25,7 +25,6 @@ pub(crate) struct Size {
 pub(crate) struct Page {
     pub(crate) size: Size,
     pub(crate) mine: bool,
-    pub(crate) drawing: Vec<u8>,
 }
 
 struct Shell {
@@ -154,11 +153,10 @@ impl Display {
         let mut shown = self.shown();
         let size = shown.size;
         let drawing = shown.screen.as_mut()?.snapshot();
-        viewer.takes_screen(drawing.len());
+        viewer.takes_screen(drawing);
         Some(Page {
             size,
             mine: viewer.has_the_size(),
-            drawing,
         })
     }
 }

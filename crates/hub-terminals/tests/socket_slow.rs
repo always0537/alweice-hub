@@ -100,10 +100,11 @@ fn a_big_screen_is_sent_once() {
     let c = start_with_quick_beats(patient());
     let terminal = c.create(&c.work("work"));
     print_a_long_history(&c, &terminal);
-    let (mut viewer, length) = watch(&c, &terminal);
+    let (mut normal, length) = watch(&c, &terminal);
     assert!(length > 512 * KIB, "{length}");
-    let (mut normal, length_too) = watch(&c, &terminal);
-    normal.ack(length_too);
+    let mut viewer = c.watch(&terminal);
+    viewer.size(80, 24);
+    let mut page = viewer.page_start();
     let mut printed = String::new();
     for n in 0..TIMES {
         let line = format!("new {n}\r\n");
@@ -112,8 +113,59 @@ fn a_big_screen_is_sent_once() {
         printed.push_str(&line);
         viewer.ack(length.div_ceil(TIMES));
     }
+    viewer.finish(&mut page);
+    assert_eq!(page.drawing.len(), length);
     assert_eq!(viewer.output(printed.len()), printed.as_bytes());
     assert_eq!(viewer.output_until_quiet(), b"");
+}
+
+#[test]
+fn typing_while_a_big_screen_loads_is_kept() {
+    let stale_after = Duration::from_millis(1500);
+    let pty = FakePtyHost::default();
+    let hooks = Hooks {
+        beat_every: Some(Duration::from_millis(100)),
+        stale_after: Some(stale_after),
+        ..Hooks::default()
+    };
+    let c = start_with(pty.clone(), Arc::new(pty), hooks);
+    let terminal = c.create(&c.work("work"));
+    c.print_over_a_mebibyte(&terminal);
+    let answers = c.shell(0).written().len();
+    let whole = c.watch_wide(&terminal).1.drawing;
+    assert!(whole.len() > 1024 * KIB, "{}", whole.len());
+
+    let mut viewer = c.watch(&terminal);
+    viewer.size(250, 24);
+    let mut page = viewer.page_start();
+    page.drawing = viewer.output_until_quiet();
+    let first = page.drawing.len();
+    assert!((64 * KIB..=128 * KIB).contains(&first), "{first}");
+    let start = Instant::now();
+    let mut typed = String::new();
+    let mut is_loading = true;
+    while is_loading {
+        let key = char::from(b'a' + (typed.len() % 26) as u8).to_string();
+        viewer.type_in(&key);
+        typed.push_str(&key);
+        viewer.ack(64 * KIB);
+        for got in [viewer.until_next_beat(), viewer.until_next_beat()].concat() {
+            match got {
+                Got::Output(piece) => page.drawing.extend(piece),
+                got => {
+                    assert_eq!(got, Got::Said(json!({ "type": "screen-end" })));
+                    is_loading = false;
+                }
+            }
+        }
+    }
+    assert!(start.elapsed() > stale_after, "{:?}", start.elapsed());
+    assert!(page.drawing == whole);
+    assert_eq!(viewer.output_until_quiet(), b"");
+    viewer.type_in("!");
+    typed.push('!');
+    wait_until("the last key", || c.shell(0).written().ends_with(b"!"));
+    assert_eq!(c.shell(0).written()[answers..], *typed.as_bytes());
 }
 
 #[test]
@@ -124,14 +176,15 @@ fn only_the_newest_screen_is_sent() {
 
     let mut viewer = c.watch(&terminal);
     viewer.claim(140, 30);
-    let page = viewer.page();
-    assert!(page.drawing.len() > 512 * KIB, "{}", page.drawing.len());
+    let mut page = viewer.page_start();
+    page.drawing = viewer.output_until_quiet();
     for cols in [141, 142, 143] {
         viewer.claim(cols, 30);
     }
     wait_until("the sizes", || c.shell(0).sizes().ends_with(&[(143, 30)]));
     assert_eq!(viewer.output_until_quiet(), b"");
-    viewer.ack(page.drawing.len());
+    viewer.finish(&mut page);
+    assert_eq!(page.cols, 140);
     let newest = viewer.page();
     assert_eq!(newest.cols, 143);
     ack_and_wait(&c, &mut viewer, newest.drawing.len());

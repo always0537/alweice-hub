@@ -13,6 +13,7 @@ use crate::terminals::lock;
 const MAX_UNACKED: usize = 128 * 1024;
 const MAX_HELD: usize = 512 * 1024;
 const CAUGHT_UP_BELOW: usize = 64 * 1024;
+const MAX_PIECE: usize = 64 * 1024;
 
 const MAX_INPUT_WAITING: usize = 1024 * 1024;
 
@@ -24,6 +25,7 @@ pub(crate) struct Colors {
 
 pub(crate) enum ToSend {
     Screen,
+    ScreenEnd,
     Output(Bytes),
     Ended(EndReason),
 }
@@ -38,6 +40,7 @@ enum Next {
 
 struct State {
     next: Next,
+    drawing: Option<VecDeque<Bytes>>,
     output: VecDeque<Bytes>,
     held: usize,
     unacked: usize,
@@ -79,6 +82,7 @@ impl Viewer {
             room: Arc::new(Semaphore::new(MAX_INPUT_WAITING)),
             state: Mutex::new(State {
                 next,
+                drawing: None,
                 output: VecDeque::new(),
                 held: 0,
                 unacked: 0,
@@ -150,11 +154,7 @@ impl Viewer {
         let mut state = self.state();
         state.drop_held();
         if state.next == Next::Output {
-            state.next = if state.unacked > MAX_UNACKED {
-                Next::CatchUp
-            } else {
-                Next::Screen
-            };
+            state.next = Next::Screen;
         }
         self.changed.notify_one();
     }
@@ -174,10 +174,16 @@ impl Viewer {
         self.changed.notify_one();
     }
 
-    pub(crate) fn takes_screen(&self, length: usize) {
+    pub(crate) fn takes_screen(&self, drawing: Vec<u8>) {
+        let mut rest = Bytes::from(drawing);
+        let mut pieces = VecDeque::new();
+        while rest.len() > MAX_PIECE {
+            pieces.push_back(rest.split_to(MAX_PIECE));
+        }
+        pieces.push_back(rest);
         let mut state = self.state();
         state.next = Next::Output;
-        state.unacked += length;
+        state.drawing = Some(pieces);
     }
 
     pub(crate) fn ended(&self, reason: EndReason) {
@@ -212,22 +218,34 @@ impl Viewer {
     }
 }
 
+fn take_if_it_fits(waiting: &mut VecDeque<Bytes>, unacked: &mut usize) -> Option<Bytes> {
+    let first = waiting.pop_front_if(|first| *unacked + first.len() <= MAX_UNACKED)?;
+    *unacked += first.len();
+    Some(first)
+}
+
 impl State {
     fn take(&mut self) -> Option<ToSend> {
+        if let Some(pieces) = &mut self.drawing {
+            let Some(piece) = take_if_it_fits(pieces, &mut self.unacked) else {
+                let is_all_sent = pieces.is_empty();
+                return is_all_sent.then(|| {
+                    self.drawing = None;
+                    ToSend::ScreenEnd
+                });
+            };
+            return Some(ToSend::Output(piece));
+        }
         match self.next {
             Next::FirstSize => None,
             Next::CatchUp if self.unacked >= CAUGHT_UP_BELOW => None,
             Next::CatchUp | Next::Screen => Some(ToSend::Screen),
             Next::Output => {
-                let Some(first) = self.output.front() else {
+                if self.output.is_empty() {
                     return self.end.take().map(ToSend::Ended);
-                };
-                if self.unacked + first.len() > MAX_UNACKED {
-                    return None;
                 }
-                let output = self.output.pop_front()?;
+                let output = take_if_it_fits(&mut self.output, &mut self.unacked)?;
                 self.held -= output.len();
-                self.unacked += output.len();
                 Some(ToSend::Output(output))
             }
         }

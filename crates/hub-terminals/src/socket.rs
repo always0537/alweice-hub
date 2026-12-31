@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::pending;
 use std::ops::RangeInclusive;
@@ -6,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
-use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -26,9 +24,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::TerminalsState;
 use crate::beats::Beats;
-use crate::display::Size;
+use crate::display::{Page, Size};
 use crate::hooks::Hooks;
-use crate::output::READ_BYTES;
 use crate::screen::Rgb;
 use crate::terminals::{REMOVED, Terminals, Watched};
 use crate::viewer::{Colors, ToSend};
@@ -208,8 +205,8 @@ async fn send_all(
     beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut outgoing = Outgoing {
         watching,
+        first_beat: Some(next_beat(beats)),
         page: None,
-        waiting: VecDeque::from([next_beat(beats)]),
     };
     loop {
         let message = tokio::select! {
@@ -232,23 +229,19 @@ fn next_beat(beats: &Beats) -> Message {
 
 struct Outgoing<'a> {
     watching: &'a Watching,
-    page: Option<JoinHandle<Option<VecDeque<Message>>>>,
-    waiting: VecDeque<Message>,
+    first_beat: Option<Message>,
+    page: Option<JoinHandle<Option<Page>>>,
 }
 
 impl Outgoing<'_> {
     async fn next(&mut self) -> Option<Message> {
-        loop {
-            if let Some(message) = self.waiting.pop_front() {
-                return Some(message);
-            }
-            if let Some(page) = &mut self.page {
-                self.waiting = page.await.ok()??;
-                self.page = None;
-                continue;
-            }
+        if let Some(beat) = self.first_beat.take() {
+            return Some(beat);
+        }
+        if self.page.is_none() {
             match self.watching.watched.viewer.next().await {
-                ToSend::Screen => self.page = Some(self.watching.run(|_, watched| page(watched))),
+                ToSend::Screen => {}
+                ToSend::ScreenEnd => return Some(text(&json!({ "type": "screen-end" }))),
                 ToSend::Output(output) => return Some(Message::Binary(output)),
                 ToSend::Ended(reason) => {
                     let ended = json!({ "type": "ended", "reason": reason.as_str() });
@@ -256,24 +249,19 @@ impl Outgoing<'_> {
                 }
             }
         }
+        let page = self.page.get_or_insert_with(|| {
+            let draw = |_: &Terminals, watched: &Watched| watched.display.page(&watched.viewer);
+            self.watching.run(draw)
+        });
+        let page = page.await.ok()??;
+        self.page = None;
+        Some(text(&json!({
+            "type": "screen",
+            "cols": page.size.cols,
+            "rows": page.size.rows,
+            "mine": page.mine,
+        })))
     }
-}
-
-fn page(watched: &Watched) -> Option<VecDeque<Message>> {
-    let page = watched.display.page(&watched.viewer)?;
-    let mut drawing = Bytes::from(page.drawing);
-    let mut messages = VecDeque::from([text(&json!({
-        "type": "screen",
-        "cols": page.size.cols,
-        "rows": page.size.rows,
-        "mine": page.mine,
-    }))]);
-    while drawing.len() > READ_BYTES {
-        messages.push_back(Message::Binary(drawing.split_to(READ_BYTES)));
-    }
-    messages.push_back(Message::Binary(drawing));
-    messages.push_back(text(&json!({ "type": "screen-end" })));
-    Some(messages)
 }
 
 async fn receive_all(stream: &mut SplitStream<&mut WebSocket>, watching: &Watching, beats: &Beats) {

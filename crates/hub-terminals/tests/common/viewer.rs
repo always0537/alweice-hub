@@ -8,9 +8,10 @@ use tokio_tungstenite::tungstenite::Message;
 use super::path_of;
 
 const HISTORY_LINES: usize = 10_000;
+const ACK_EVERY: usize = 64 * 1024;
 const LIMIT: Duration = Duration::from_secs(20);
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Got {
     Said(Value),
     Output(Vec<u8>),
@@ -158,6 +159,12 @@ impl Viewer {
     }
 
     pub fn page(&mut self) -> Page {
+        let mut page = self.page_start();
+        self.finish(&mut page);
+        page
+    }
+
+    pub fn page_start(&mut self) -> Page {
         let start = loop {
             match self.next() {
                 Got::Said(said) => break said,
@@ -168,22 +175,47 @@ impl Viewer {
         assert_eq!(start["type"], "screen", "{start}");
         assert_eq!(start.as_object().unwrap().len(), 4, "{start}");
         let side = |name: &str| u16::try_from(start[name].as_u64().unwrap()).unwrap();
-        let mut pieces = Vec::new();
-        let end = loop {
-            match self.next() {
-                Got::Output(piece) => pieces.push(piece),
-                Got::Said(said) => break said,
-                Got::Closed(code) => panic!("closed with {code}"),
-            }
-        };
-        assert_eq!(end, json!({ "type": "screen-end" }));
-        assert!(!pieces.is_empty());
-        assert!(pieces.iter().all(|piece| piece.len() <= 64 * 1024));
         Page {
             cols: side("cols"),
             rows: side("rows"),
             mine: start["mine"].as_bool().unwrap(),
-            drawing: pieces.concat(),
+            drawing: Vec::new(),
+        }
+    }
+
+    pub fn finish(&mut self, page: &mut Page) {
+        let mut unacked = page.drawing.len();
+        let mut pieces = 0;
+        loop {
+            if unacked >= ACK_EVERY {
+                self.ack(unacked);
+                unacked = 0;
+            }
+            match self.next() {
+                Got::Output(piece) => {
+                    assert!(piece.len() <= 64 * 1024);
+                    unacked += piece.len();
+                    pieces += 1;
+                    page.drawing.extend(piece);
+                }
+                Got::Said(end) => {
+                    assert_eq!(end, json!({ "type": "screen-end" }));
+                    assert!(pieces > 0);
+                    return;
+                }
+                Got::Closed(code) => panic!("closed with {code}"),
+            }
+        }
+    }
+
+    pub fn until_next_beat(&mut self) -> Vec<Got> {
+        let mut all = Vec::new();
+        loop {
+            let got = self.read();
+            if self.is_beat(&got) {
+                return all;
+            }
+            all.push(got);
         }
     }
 

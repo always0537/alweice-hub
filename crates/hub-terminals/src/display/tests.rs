@@ -26,6 +26,7 @@ fn sent(display: &Display, viewer: &Viewer) -> Vec<&'static str> {
                 display.page(viewer).unwrap();
                 "screen"
             }
+            ToSend::ScreenEnd => "screen end",
             ToSend::Output(_) => "output",
             ToSend::Ended(_) => "ended",
         });
@@ -37,7 +38,7 @@ fn sent(display: &Display, viewer: &Viewer) -> Vec<&'static str> {
 fn the_end_waits_for_the_last_output() {
     let display = display();
     let viewer = display.join(false);
-    assert_eq!(sent(&display, &viewer), ["screen"]);
+    assert_eq!(sent(&display, &viewer), ["screen", "output", "screen end"]);
     display.end(EndReason::Exit, true);
     display.feed(b"bye");
     assert_eq!(sent(&display, &viewer), ["output"]);
@@ -49,7 +50,7 @@ fn the_end_waits_for_the_last_output() {
 fn the_end_is_told_once_when_programs_are_left() {
     let display = display();
     let viewer = display.join(false);
-    assert_eq!(sent(&display, &viewer), ["screen"]);
+    assert_eq!(sent(&display, &viewer), ["screen", "output", "screen end"]);
     display.end(EndReason::Exit, false);
     assert_eq!(sent(&display, &viewer), ["ended"]);
     display.feed(b"from a program left behind");
