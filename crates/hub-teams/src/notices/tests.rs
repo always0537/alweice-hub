@@ -476,13 +476,10 @@ async fn a_done_let_go_while_the_hold_is_written_is_not_held_after_all() {
     ship.turn("W", false).await;
     assert!(ship.sends(notice("L", NeedsYou)).await);
     gate.add_permits(100);
-    while ship.world.here.calls().len() < 2 {
-        tokio::task::yield_now().await;
-    }
+    ship.has_written(&[true, false]).await;
     ship.held(false).await;
-    let held = |call: &String| call.contains(r#""held":true"#);
-    let calls: Vec<bool> = ship.world.here.calls().iter().map(held).collect();
-    assert_eq!(calls, [true, false]);
+    ship.soon().await;
+    assert!(ship.told.is_empty());
 }
 
 const RESET: i64 = 9000;
@@ -790,6 +787,24 @@ async fn a_done_during_a_change_of_the_team_waits_and_one_told_before_does_not()
 }
 
 impl Ship {
+    fn written(&self) -> Vec<bool> {
+        let calls = self.world.here.calls().into_iter();
+        let written = calls.filter(|call| call.starts_with("set_team"));
+        written
+            .map(|call| call.contains(r#""held":true"#))
+            .collect()
+    }
+
+    async fn has_written(&self, expected: &[bool]) {
+        let waiting = async {
+            while self.written() != expected {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let waited = tokio::time::timeout(WITHIN, waiting).await;
+        assert!(waited.is_ok(), "{:?}", self.written());
+    }
+
     async fn soon(&self) {
         for _ in 0..30 {
             self.world.follower.caught_up().await;
@@ -974,4 +989,53 @@ async fn a_worker_that_just_read_its_mail_goes_on() {
     let read = json!({"id": "01MAIL", "state": "read"});
     ship.world.say_here("session.team_mail", "W", read);
     assert!(!ship.sends(notice("L", Done)).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_done_held_while_the_last_one_is_noted_as_told_is_told_later() {
+    let mut ship = Ship::read(&[lead(true), worker("W", quiet())], &[]).await;
+    let gate = ship.world.here.hold_the_calls();
+    ship.turn("L", true).await;
+    ship.start();
+    assert!(ship.sends(notice("L", Done)).await);
+    ship.called("set_team").await;
+    ship.turn("W", true).await;
+    assert!(!ship.sends(done_let_go()).await);
+    ship.turn("L", false).await;
+    ship.soon().await;
+    gate.add_permits(1000);
+    ship.has_written(&[false, true]).await;
+    ship.held(true).await;
+    assert!(ship.told.is_empty());
+    ship.turn("W", false).await;
+    ship.tells_once().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_whose_answer_was_lost_does_not_come_back() {
+    let ship = Ship::read(&[lead(false), worker("W", busy())], &[]).await;
+    let gate = ship.world.here.hold_the_calls();
+    let side = ship.world.here.clone();
+    ship.world.here.fail(move |call| {
+        let is_hold = call.starts_with("set_team") && call.contains(r#""held":true"#);
+        is_hold.then(|| {
+            side.change("L", &json!({ "team": lead(true)["team"] }));
+            ActError::Unknown
+        })
+    });
+    ship.start();
+    assert!(!ship.sends(notice("L", Done)).await);
+    gate.add_permits(2);
+    let log = ship.dir.path().join("logs").join("core.log");
+    while !std::fs::read_to_string(&log).is_ok_and(|log| log.contains("session L")) {
+        tokio::task::yield_now().await;
+    }
+    assert!(ship.sends(notice("L", NeedsYou)).await);
+    ship.soon().await;
+    gate.add_permits(1000);
+    ship.has_written(&[true, true, false]).await;
+    ship.held(false).await;
+    ship.turn("W", false).await;
+    ship.soon().await;
+    assert!(ship.told.is_empty());
 }

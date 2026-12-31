@@ -105,6 +105,7 @@ pub(crate) struct LeadNotices {
     told_limits: Vec<i64>,
     unwritten: Option<bool>,
     is_settling: bool,
+    unsure_since: Option<u64>,
     judged: Option<TurnEnd>,
     is_let_go: bool,
 }
@@ -141,7 +142,8 @@ impl LeadNotices {
             Some(team) => !self.is_unwritten(team),
             None => self.unwritten == Some(false),
         };
-        if is_written {
+        let is_sure = !self.is_settling && self.unsure_since.is_none();
+        if is_written && is_sure {
             self.unwritten = None;
         }
     }
@@ -329,6 +331,9 @@ impl Notices {
                 continue;
             }
             let lead = leads.entry(id.clone()).or_default();
+            let is_read_since =
+                |since: &mut u64| self.live.was_read_after(&seen.place.machine, *since);
+            lead.unsure_since.take_if(is_read_since);
             lead.follow(seen);
             self.live.hold_is_on_the_new_team(&seen.place);
             let team = seen.session.team.as_ref();
@@ -369,6 +374,9 @@ impl Notices {
         };
         if let Some(lead) = self.leads().get_mut(&place.session) {
             lead.is_settling = false;
+            if let Err(ActError::Unknown | ActError::Offline { .. }) = written {
+                lead.unsure_since = Some(self.live.now());
+            }
         }
         match written {
             Ok(()) => self.wake.notify_one(),
