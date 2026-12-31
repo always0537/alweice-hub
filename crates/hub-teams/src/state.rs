@@ -8,6 +8,7 @@ use tokio::sync::watch;
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
+use crate::changes::TeamChanges;
 use crate::check::{Check, Duties, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
@@ -24,6 +25,7 @@ pub(crate) struct Inner {
     pub follower: Follower,
     inbox: Mutex<Option<FollowerInbox>>,
     turns: Arc<Turns>,
+    changes: Arc<TeamChanges>,
     duties: Arc<dyn Duties>,
     bus: Weak<Bus>,
     log: Log,
@@ -43,16 +45,27 @@ impl TeamsState {
     ) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
-        let acting = Acting::new(hubs.clone(), live.clone(), follower.clone());
+        let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
+        let turns = Arc::<Turns>::default();
+        let changes = TeamChanges {
+            own: own.clone(),
+            live: live.clone(),
+            hubs: hubs.clone(),
+            acting: acting.clone(),
+            follower: follower.clone(),
+            turns: turns.clone(),
+            unfinished: Mutex::default(),
+        };
         TeamsState(Arc::new(Inner {
             is_on,
             own,
-            acting: Arc::new(acting),
+            acting,
             hubs,
             live,
             follower,
             inbox: Mutex::new(Some(inbox)),
-            turns: Arc::default(),
+            turns,
+            changes: Arc::new(changes),
             duties,
             bus: Arc::downgrade(&env.bus),
             log: env.log.clone(),
@@ -70,6 +83,14 @@ impl TeamsState {
 
     pub fn live(&self) -> &LiveSessions {
         &self.0.live
+    }
+
+    pub(crate) fn changes(&self) -> Arc<TeamChanges> {
+        self.0.changes.clone()
+    }
+
+    pub(crate) fn log(&self) -> &Log {
+        &self.0.log
     }
 
     pub(crate) fn sight(&self) -> Arc<dyn Sight> {

@@ -1,0 +1,78 @@
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::extract::rejection::BytesRejection;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Extension, Json, Router};
+use hub_base::auth::{Auth, allow_browser};
+use hub_base::body::object;
+use hub_base::error::{ApiError, internal};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::acting::Place;
+use crate::changes::{Failed, TeamChanges};
+use crate::state::TeamsState;
+
+const MOVE_PATH: &str = "/api/teams/move";
+
+pub(crate) fn routes() -> Router<TeamsState> {
+    Router::new().route(MOVE_PATH, post(move_session))
+}
+
+type Body = Result<Bytes, BytesRejection>;
+
+fn place(body: &Map<String, Value>, key: &str) -> Result<Place, ApiError> {
+    let place = body
+        .get(key)
+        .and_then(|place| Place::deserialize(place).ok());
+    place.ok_or_else(|| {
+        let shape = format!("\"{key}\" must have the strings \"machine\" and \"id\".");
+        ApiError::bad_request(shape)
+    })
+}
+
+fn place_or_null(body: &Map<String, Value>, key: &str) -> Result<Option<Place>, ApiError> {
+    match body.get(key) {
+        Some(Value::Null) => Ok(None),
+        _ => place(body, key).map(Some),
+    }
+}
+
+impl TeamsState {
+    async fn finish<F>(&self, change: impl FnOnce(Arc<TeamChanges>) -> F) -> Response
+    where
+        F: Future<Output = Result<Vec<Failed>, ApiError>> + Send + 'static,
+    {
+        let changing = tokio::spawn(change(self.changes()));
+        let changed = changing.await;
+        let changed = changed.unwrap_or_else(|e| Err(internal(self.log(), "change a team", e)));
+        match changed {
+            Ok(failed) => Json(json!({ "failed": failed })).into_response(),
+            Err(e) => e.into_response(),
+        }
+    }
+}
+
+async fn move_session(
+    State(state): State<TeamsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let asked = allow_browser(auth.as_deref(), &headers).and_then(|()| {
+        let body = object(body)?;
+        Ok((place(&body, "session")?, place_or_null(&body, "to")?))
+    });
+    let (session, to) = match asked {
+        Ok(asked) => asked,
+        Err(e) => return e.into_response(),
+    };
+    let change = |changes: Arc<TeamChanges>| async move {
+        changes.move_session(&session, to.as_ref()).await
+    };
+    state.finish(change).await
+}

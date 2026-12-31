@@ -256,3 +256,16 @@ fn a_launch_gets_its_project_plugins() {
         "{start}"
     );
 }
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_teams_part_is_wired_once_it_is_on() {
+    let (mut c, _) = core();
+    c.teams = Some(true);
+    c.restart();
+    let cookie = sign_in(&c);
+    let nobody = json!({ "machine": "local", "id": "nope" });
+    let body = json!({ "session": nobody, "to": null }).to_string();
+    let r = browser(&c, &cookie, "POST", "/api/teams/move", Some(&body));
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+}

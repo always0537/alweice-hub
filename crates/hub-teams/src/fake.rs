@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::act::{
-    ActError, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail, TeamSessions,
+    ActError, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report, TeamMail,
+    TeamSessions,
 };
 use crate::acting::{Acting, Place};
 use crate::follow::{Follower, Following};
@@ -45,6 +46,7 @@ pub(crate) struct FakeSide {
     seq: Mutex<u64>,
     sessions: Mutex<Vec<Value>>,
     calls: Mutex<Vec<String>>,
+    mails: Mutex<Vec<(String, TeamMail)>>,
     failing: Mutex<Failing>,
     lists: watch::Sender<usize>,
     gate: Mutex<Option<Arc<Semaphore>>>,
@@ -58,6 +60,7 @@ impl FakeSide {
             seq: Mutex::default(),
             sessions: Mutex::default(),
             calls: Mutex::default(),
+            mails: Mutex::default(),
             failing: Mutex::new(Box::new(|_| None)),
             lists: watch::Sender::new(0),
             gate: Mutex::default(),
@@ -85,6 +88,17 @@ impl FakeSide {
 
     pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    pub(crate) fn take_mails(&self) -> Vec<(String, TeamMail)> {
+        std::mem::take(&mut self.mails.lock().unwrap())
+    }
+
+    fn launched(&self) -> HashMap<String, String> {
+        let sessions = self.sessions.lock().unwrap();
+        let own = sessions.iter().filter(|view| view["owner"] == "self");
+        let id = |view: &Value| view["id"].as_str().unwrap().to_string();
+        own.map(|view| (id(view), "self".to_string())).collect()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -173,8 +187,20 @@ impl TeamSessions for FakeSide {
             .await
     }
 
-    async fn report(&self, _session: &str) -> Result<Report, ActError> {
-        Err(ActError::Unknown)
+    async fn report(&self, session: &str) -> Result<Report, ActError> {
+        self.called(format!("report {session}")).await?;
+        let sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter().find(|view| view["id"] == session);
+        let report = view.map(|view| view["report"].clone()).unwrap_or_default();
+        Ok(Report {
+            no: report["no"].as_i64().unwrap_or_default(),
+            read: report["read"].as_i64().unwrap_or_default(),
+            state: None,
+            reason: None,
+            background: 2,
+            reply: Some(format!("{session} is on it")),
+            user_said: vec!["Hurry".to_string()],
+        })
     }
 
     async fn read(&self, session: &str, no: i64) -> Result<(), ActError> {
@@ -183,7 +209,12 @@ impl TeamSessions for FakeSide {
 
     async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
         self.called(format!("mail {session} {}", mail.id)).await?;
-        Err(ActError::Unknown)
+        let status = MailStatus {
+            id: mail.id.clone(),
+            state: MailState::Waiting,
+        };
+        self.mails.lock().unwrap().push((session.to_string(), mail));
+        Ok(status)
     }
 
     async fn stop(&self, session: &str) -> Result<(), ActError> {
@@ -272,7 +303,7 @@ impl Hubs for FakeHubs {
     }
 
     async fn owners_on(&self, _machine: &str) -> HashMap<String, String> {
-        HashMap::new()
+        self.there.launched()
     }
 }
 
@@ -378,6 +409,7 @@ impl FakeHubs {
             name: "dev-box".to_string(),
             hub: Some(HUB_THERE.to_string()),
             is_online,
+            has_teams: true,
         }];
     }
 

@@ -16,7 +16,7 @@ use crate::turns::Turns;
 #[cfg(test)]
 mod tests;
 
-const TEAM_TAKEN: &str = "TEAM_TAKEN";
+pub(crate) const TEAM_TAKEN: &str = "TEAM_TAKEN";
 
 pub(crate) trait Duties: Send + Sync {
     fn result_unread(&self, lead: &Place, worker: &Place);
@@ -63,9 +63,9 @@ pub(crate) struct Check {
     pub closing: watch::Receiver<bool>,
 }
 
-struct Everyone {
-    seen: Vec<Seen>,
-    hubs: HashMap<String, Hub>,
+pub(crate) struct Everyone {
+    pub seen: Vec<Seen>,
+    pub hubs: HashMap<String, Hub>,
 }
 
 fn unanswered(asks: &[Ask]) -> Vec<Ask> {
@@ -75,7 +75,21 @@ fn unanswered(asks: &[Ask]) -> Vec<Ask> {
 }
 
 impl Everyone {
-    fn is_known(&self, live: &LiveSessions, seen: &Seen) -> bool {
+    pub(crate) fn now(own: &Hub, hubs: &dyn Hubs, live: &LiveSessions) -> Everyone {
+        let mut known = HashMap::from([(LOCAL.to_string(), own.clone())]);
+        for machine in hubs.machines() {
+            if let Some(id) = machine.hub {
+                let name = machine.name;
+                known.insert(machine.id, Hub { id, machine: name });
+            }
+        }
+        Everyone {
+            seen: live.all(),
+            hubs: known,
+        }
+    }
+
+    pub(crate) fn is_known(&self, live: &LiveSessions, seen: &Seen) -> bool {
         seen.is_online && live.is_whole(&seen.place.machine)
     }
 
@@ -87,20 +101,20 @@ impl Everyone {
         teams.filter(|(_, team)| team.hub == own.id)
     }
 
-    fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
+    pub(crate) fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
         self.seen.iter().filter(|seen| {
             let its_lead = seen.session.lead.as_ref();
             its_lead.is_some_and(|its_lead| its_lead.session == lead.session)
         })
     }
 
-    fn machine_of(&self, hub: &str) -> Option<&str> {
+    pub(crate) fn machine_of(&self, hub: &str) -> Option<&str> {
         let mut hubs = self.hubs.iter();
         let (machine, _) = hubs.find(|(_, known)| known.id == hub)?;
         Some(machine)
     }
 
-    fn unnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> Vec<Member> {
+    pub(crate) fn unnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> Vec<Member> {
         let is_named = |id: &str| team.elsewhere.iter().any(|worker| worker.session == id);
         self.workers_of(lead)
             .filter(|worker| worker.place.machine != lead.machine)
@@ -120,17 +134,7 @@ impl Everyone {
 
 impl Check {
     fn everyone(&self) -> Everyone {
-        let mut hubs = HashMap::from([(LOCAL.to_string(), self.own.clone())]);
-        for machine in self.hubs.machines() {
-            if let Some(id) = machine.hub {
-                let name = machine.name;
-                hubs.insert(machine.id, Hub { id, machine: name });
-            }
-        }
-        Everyone {
-            seen: self.live.all(),
-            hubs,
-        }
+        Everyone::now(&self.own, self.hubs.as_ref(), &self.live)
     }
 
     pub(crate) fn needs(&self) -> Needs {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use tokio::sync::{Mutex as Turn, OwnedMutexGuard};
@@ -19,6 +19,14 @@ impl Turns {
             })
         };
         turn.lock_owned().await
+    }
+
+    pub(crate) async fn in_order(&self, leads: &BTreeSet<String>) -> Vec<OwnedMutexGuard<()>> {
+        let mut held = Vec::new();
+        for lead in leads {
+            held.push(self.turn(lead).await);
+        }
+        held
     }
 }
 
