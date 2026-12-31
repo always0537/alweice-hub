@@ -90,7 +90,10 @@ impl Asker {
         wait: Duration,
     ) -> Result<(StatusCode, Bytes), Unasked> {
         let (this, machine) = (self.clone(), machine.to_string());
-        let asked = tokio::spawn(async move { this.ask_to_the_end(&machine, asking).await });
+        let asked = tokio::spawn(async move {
+            this.ask_to_the_end(&machine, asking, wait + MAIL_WAIT)
+                .await
+        });
         match tokio::time::timeout(wait, asked).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) | Err(_) => Err(Unasked::Unknown),
@@ -101,6 +104,7 @@ impl Asker {
         &self,
         machine: &MachineId,
         asking: Asking,
+        within: Duration,
     ) -> Result<(StatusCode, Bytes), Unasked> {
         let _turn = match asking.launching {
             Some(_) => {
@@ -109,7 +113,7 @@ impl Asker {
             }
             None => None,
         };
-        match tokio::time::timeout(MAIL_WAIT, self.send(machine, asking)).await {
+        match tokio::time::timeout(within, self.send(machine, asking)).await {
             Ok(answer) => answer.map_err(Unasked::from),
             Err(_) => Err(Unasked::Unknown),
         }

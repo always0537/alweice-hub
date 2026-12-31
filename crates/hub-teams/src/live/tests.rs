@@ -323,7 +323,16 @@ fn a_new_name_of_an_agent_is_the_name_in_all_its_sessions() {
     assert_eq!(names(&live), ["Work", "Work", "Other"]);
     live.hear(renamed(6, "Office"));
     assert_eq!(names(&live), ["Office", "Office", "Other"]);
+    let begun_before = view("S1");
+    live.hear(event(7, "session.updated", "S1", begun_before));
+    assert_eq!(names(&live), ["Office", "Office", "Other"]);
+}
+
+#[test]
+fn a_machine_that_does_not_tell_of_a_rename_shows_it_in_a_view() {
+    let live = Fixture::holding(5, &[view("S1"), view("S2")]);
     let updated = with("S1", json!({"agentName": "Home"}));
-    live.hear(event(7, "session.updated", "S1", updated));
-    assert_eq!(names(&live), ["Home", "Home", "Other"]);
+    live.hear(event(6, "session.updated", "S1", updated));
+    assert_eq!(live.get("S1").agent_name, "Home");
+    assert_eq!(live.get("S2").agent_name, "Home");
 }

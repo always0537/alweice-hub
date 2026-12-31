@@ -136,6 +136,7 @@ struct Side {
     sessions: BTreeMap<String, Kept>,
     removed: HashMap<String, u64>,
     quotas: HashMap<String, AgentQuota>,
+    renamed: HashMap<String, String>,
 }
 
 impl Side {
@@ -165,27 +166,32 @@ impl Side {
         if event.seq <= self.seq || was_acted_on || self.removed.contains_key(id) {
             return Change::Nothing;
         }
-        match (event.kind.as_str(), self.sessions.get_mut(id)) {
-            ("session.removed", Some(_)) => {
+        match (event.kind.as_str(), self.sessions.contains_key(id)) {
+            ("session.removed", true) => {
                 self.sessions.remove(id);
                 Change::OfTeams
             }
-            ("session.added" | "session.updated", None) => {
-                let Some(session) = Session::read(&event.data) else {
+            ("session.added" | "session.updated", false) => {
+                let Some(session) = self.read_view(&event.data) else {
                     return Change::Nothing;
                 };
                 self.rename_agent(&session.agent_id, &session.agent_name);
                 self.sessions.insert(id.clone(), Kept::new(session));
                 Change::OfTeams
             }
-            ("session.added" | "session.updated", Some(kept)) => {
-                let Some(session) = Session::read(&event.data) else {
+            ("session.added" | "session.updated", true) => {
+                let Some(session) = self.read_view(&event.data) else {
                     return Change::Nothing;
                 };
                 let (agent, name) = (session.agent_id.clone(), session.agent_name.clone());
-                kept.set(session).max(self.rename_agent(&agent, &name))
+                let renamed = self.rename_agent(&agent, &name);
+                let kept = self.sessions.get_mut(id);
+                kept.map_or(renamed, |kept| kept.set(session).max(renamed))
             }
-            ("session.patch" | "session.state", Some(kept)) => {
+            ("session.patch" | "session.state", true) => {
+                let Some(kept) = self.sessions.get_mut(id) else {
+                    return Change::Nothing;
+                };
                 let mut session = kept.session.clone();
                 session.change(&event.data);
                 kept.set(session)
@@ -194,10 +200,21 @@ impl Side {
         }
     }
 
+    fn read_view(&self, view: &Value) -> Option<Session> {
+        let mut session = Session::read(view)?;
+        if let Some(name) = self.renamed.get(&session.agent_id) {
+            session.agent_name.clone_from(name);
+        }
+        Some(session)
+    }
+
     fn apply_name(&mut self, event: &Event) -> Change {
         let (id, name) = (event.data["id"].as_str(), event.data["name"].as_str());
         match (id, name) {
-            (Some(id), Some(name)) if event.seq > self.seq => self.rename_agent(id, name),
+            (Some(id), Some(name)) if event.seq > self.seq => {
+                self.renamed.insert(id.to_string(), name.to_string());
+                self.rename_agent(id, name)
+            }
             _ => Change::Nothing,
         }
     }
@@ -426,6 +443,7 @@ impl LiveSessions {
             side.run = run.to_string();
             side.seq = 0;
             side.quota_seq = 0;
+            side.renamed.clear();
         }
     }
 
@@ -455,6 +473,7 @@ impl LiveSessions {
             side.run = list.run;
             side.seq = list.seq;
             side.quota_seq = quotas.seq;
+            side.renamed.clear();
             side.quotas = quotas
                 .agents
                 .into_iter()

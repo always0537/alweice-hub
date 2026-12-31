@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use hub_agent_base::session::{Mail, MailFrom};
-use hub_base::paths::MAX_TEXT;
+use hub_base::body;
 use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::session::{HandedBy, Member, Session, Team};
@@ -219,21 +219,7 @@ pub trait TeamSessions: Send + Sync {
     async fn remove_agent(&self, agent: &str) -> Result<(), ActError>;
 }
 
-fn fits(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.len() <= MAX_TEXT,
-        Value::Array(values) => values.iter().all(fits),
-        Value::Object(fields) => fields.values().all(fits),
-        _ => true,
-    }
-}
-
 pub(crate) fn check_texts(sent: &impl Serialize) -> Result<(), ActError> {
-    if serde_json::to_value(sent).is_ok_and(|sent| fits(&sent)) {
-        return Ok(());
-    }
-    Err(ActError::refused(
-        "BAD_REQUEST",
-        "A text can be at most 64 KB.",
-    ))
+    let checked = body::check_texts([&json!(sent)]);
+    checked.map_err(|e| ActError::refused(e.code, e.message))
 }
