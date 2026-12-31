@@ -3,13 +3,19 @@ import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { ApiError, connectMachine, type MachineId, restartTerminal, takeOverTerminal } from '../../api'
 import { machineOf, machineReady } from '../../machines'
 import { isOwnTerminal, readTerminals, replaceLaunched, terminalOf } from '../../terminals'
+import { asTyped } from '../../terminal/clipboard'
+import { useKeyboardCover } from '../../terminal/keyboardCover'
+import { useTypedCommand } from '../../terminal/typedCommand'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
+import PhoneControls from './PhoneControls.vue'
 import TerminalNotice from './TerminalNotice.vue'
 import TerminalPanel from './TerminalPanel.vue'
 
 const { machine, id } = defineProps<{ machine: MachineId; id: string }>()
 
+const onTouch = touchPrimary()
+const box = useTemplateRef<HTMLElement>('box')
 const panel = useTemplateRef<InstanceType<typeof TerminalPanel>>('panel')
 const terminal = computed(() => terminalOf(machine, id))
 const isOwn = computed(() => terminal.value !== null && isOwnTerminal(terminal.value, machine))
@@ -45,6 +51,16 @@ const notice = computed<Notice | null>(() => {
   return null
 })
 const viewOnly = computed(() => notice.value !== null || isOwn.value !== true)
+const canType = computed(() => panel.value?.connected === true && !viewOnly.value)
+
+const { text: typed, clear: clearTyped } = useTypedCommand(machine, id)
+const covered = useKeyboardCover(box)
+
+function sendTyped(): void {
+  if (!canType.value) return
+  panel.value!.send(`${asTyped(typed.value)}\r`)
+  clearTyped()
+}
 
 const isBusy = ref(false)
 const error = ref('')
@@ -62,7 +78,7 @@ async function act({ run, saysWhy }: NonNullable<Notice['action']>): Promise<voi
   try {
     await run()
     await nextTick()
-    if (!touchPrimary()) panel.value?.focus()
+    if (!onTouch) panel.value?.focus()
   } catch (e) {
     if (!(e instanceof ApiError)) return
     if (LIST_IS_OLD.includes(e.code)) await readTerminals(machine)
@@ -93,16 +109,30 @@ watch(() => machineReady(machine), reconnectWhenReady)
 </script>
 
 <template>
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col" data-test="terminal-tab">
-    <TerminalPanel ref="panel" :machine="machine" :id="id" :view-only="viewOnly" />
-    <TerminalNotice
-      v-if="notice"
-      :text="notice.text"
-      :action="notice.action?.label"
-      :busy="isBusy"
-      :error="error"
-      :data-kind="notice.kind"
-      @act="notice.action && act(notice.action)"
-    />
+  <div
+    ref="box"
+    class="flex min-h-0 min-w-0 flex-1 flex-col"
+    :style="{ paddingBottom: `${covered}px` }"
+    data-test="terminal-tab"
+  >
+    <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <TerminalPanel
+        ref="panel"
+        :machine="machine"
+        :id="id"
+        :view-only="viewOnly"
+        :typed-elsewhere="onTouch"
+      />
+      <TerminalNotice
+        v-if="notice"
+        :text="notice.text"
+        :action="notice.action?.label"
+        :busy="isBusy"
+        :error="error"
+        :data-kind="notice.kind"
+        @act="notice.action && act(notice.action)"
+      />
+    </div>
+    <PhoneControls v-if="onTouch" v-model="typed" :can-type="canType" @send="sendTyped" />
   </div>
 </template>

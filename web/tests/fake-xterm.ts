@@ -8,6 +8,7 @@ export class FakeXterm implements Xterm {
   isReadOnly = true
   isDisposed = false
   isFocused = false
+  isFocusable = true
   isSlow = false
   applicationCursorKeys = false
   colors: unknown = null
@@ -44,6 +45,9 @@ export class FakeXterm implements Xterm {
   setReadOnly(isReadOnly: boolean) {
     this.isReadOnly = isReadOnly
   }
+  setFocusable(isFocusable: boolean) {
+    this.isFocusable = isFocusable
+  }
   hasApplicationCursorKeys = () => this.applicationCursorKeys
   hasBracketedPaste = () => this.bracketedPaste
   selection = () => this.selected
@@ -51,7 +55,7 @@ export class FakeXterm implements Xterm {
     this.selected = ''
   }
   focus() {
-    this.isFocused = true
+    this.isFocused = this.isFocusable
   }
   dispose() {
     this.isDisposed = true

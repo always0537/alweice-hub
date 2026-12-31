@@ -18,6 +18,7 @@ export interface Xterm {
   pixelsToCursorBottom(): number
   setColors(colors: TerminalColors): void
   setReadOnly(isReadOnly: boolean): void
+  setFocusable(isFocusable: boolean): void
   hasApplicationCursorKeys(): boolean
   hasBracketedPaste(): boolean
   selection(): string
@@ -131,6 +132,7 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     },
     setColors: (colors) => (terminal.options.theme = themeOf(colors)),
     setReadOnly: (isReadOnly) => (terminal.options.disableStdin = isReadOnly),
+    setFocusable: (isFocusable) => (terminal.textarea!.disabled = !isFocusable),
     hasApplicationCursorKeys: () => terminal.modes.applicationCursorKeysMode,
     hasBracketedPaste: () => terminal.modes.bracketedPasteMode,
     selection: () => terminal.getSelection(),

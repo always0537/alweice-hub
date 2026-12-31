@@ -32,6 +32,7 @@ const CONNECT_AGAIN = 4410
 const WITHOUT_CODE = [1005, 1006]
 
 const RETRY_MS = [1000, 2000, 4000, 5000]
+const FIRST_SOUND_MS = 12_000
 const SILENT_MS = 6000
 
 const ACK_BYTES = 64 * 1024
@@ -67,13 +68,13 @@ export function openTerminalSocket(
     ws.binaryType = 'arraybuffer'
     socket = ws
     unacked = 0
-    waitForSound()
+    waitForSound(FIRST_SOUND_MS)
     ws.onopen = () => {
       if (socket === ws) on.opened()
     }
     ws.onmessage = ({ data }: MessageEvent) => {
       if (socket !== ws) return
-      waitForSound()
+      waitForSound(SILENT_MS)
       if (typeof data === 'string') hear(data)
       else on.output(new Uint8Array(data as ArrayBuffer))
     }
@@ -84,12 +85,12 @@ export function openTerminalSocket(
     }
   }
 
-  function waitForSound(): void {
+  function waitForSound(ms: number): void {
     clearTimeout(silence)
     silence = setTimeout(() => {
       leave()
       void follow(WITHOUT_CODE[0]!)
-    }, SILENT_MS)
+    }, ms)
   }
 
   async function follow(code: number): Promise<void> {

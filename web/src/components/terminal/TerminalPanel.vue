@@ -34,7 +34,12 @@ import { copyText } from '../../useCopy'
 import { useInCurrentPart } from '../../workspace/partContext'
 import PasteQuestion from './PasteQuestion.vue'
 
-const props = defineProps<{ machine: MachineId; id: string; viewOnly: boolean }>()
+const props = defineProps<{
+  machine: MachineId
+  id: string
+  viewOnly: boolean
+  typedElsewhere?: boolean
+}>()
 
 const box = useTemplateRef<HTMLElement>('box')
 const scroller = useTemplateRef<HTMLElement>('scroller')
@@ -199,10 +204,17 @@ function takeFocusIfHere(): void {
 let resized: ReturnType<typeof setTimeout> | undefined
 const resizer = new ResizeObserver(() => {
   clearTimeout(resized)
-  resized = setTimeout(() => sendSize(false), RESIZED_MS)
+  resized = setTimeout(() => {
+    sendSize(false)
+    if (!mine.value && touchPrimary()) showCursor()
+  }, RESIZED_MS)
 })
 
 watch(canType, (is) => xterm?.setReadOnly(!is))
+watch(
+  () => props.typedElsewhere,
+  (is) => xterm?.setFocusable(!is),
+)
 watch(useTheme(), () => {
   xterm?.setColors(terminalColors())
   sendColors()
@@ -219,6 +231,7 @@ onMounted(async () => {
     return
   }
   xterm = opened
+  xterm.setFocusable(!props.typedElsewhere)
   socket.value = openTerminalSocket(props.machine, props.id, {
     opened: onOpened,
     screen: (screen) => playback?.start(screen),

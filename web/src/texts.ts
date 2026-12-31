@@ -721,6 +721,7 @@ export const texts = {
   },
   startNewShell: 'Start a new shell',
   terminalElsewhere: 'This terminal is used from another Hub.',
+  typeACommand: 'Type a command',
   pasteLines: (n: number) => (n === 1 ? 'Paste 1 line?' : `Paste ${n} lines?`),
   pasteLinesRun: 'This shell runs each line as soon as it is pasted.',
   takeOver: 'Take over',
