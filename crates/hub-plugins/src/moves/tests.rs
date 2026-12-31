@@ -14,8 +14,9 @@ const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 const EVERYWHERE: [(&str, bool); 3] = [("claude", true), ("codex", true), ("agy", true)];
 
 async fn to_move(alone: &Alone, agent: &str) -> Vec<Value> {
-    let rows = alone.outside(agent).await["plugins"].clone();
-    let rows = rows.as_array().unwrap().iter();
+    let answer = alone.outside(agent).await;
+    assert_eq!(answer["error"], Value::Null);
+    let rows = answer["plugins"].as_array().unwrap().iter();
     rows.map(|row| row["move"].clone()).collect()
 }
 

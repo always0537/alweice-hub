@@ -926,13 +926,13 @@ async fn tries_one_agent_again() {
 #[tokio::test]
 async fn the_start_goes_on_with_what_was_left() {
     let mut alone = Alone::with_installed(KINDS).await;
-    let calls = alone.fake.calls().len();
+    let (calls, before) = (alone.fake.calls().len(), alone.changes().len());
     alone.restart().await;
     let has_looked = || alone.fake.calls().len() >= calls + 3;
     alone.until("the look", has_looked).await;
     assert!(alone.jobs().is_empty());
     assert_eq!(alone.fake.calls().len(), calls + 3);
-    let before = alone.changes().len();
+    assert_eq!(alone.changes().len(), before);
 
     alone.leave("b", false, None, true).await;
     alone.leave("c", true, None, true).await;
