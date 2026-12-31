@@ -205,10 +205,12 @@ describe('while the Hub installs an update', () => {
     await openHub([])
     fakeTimers()
     await says('local', INSTALLING)
+    const asked = calls.filter((c) => c.path === '/api/hub').length
     answer('GET /api/machines', machineList([], localHub({ update: failedResult('boom') })))
     await passPoll()
     expect(cover().exists()).toBe(false)
     expect(find('toast').text()).toContain('boom')
+    expect(calls.filter((c) => c.path === '/api/hub')).toHaveLength(asked + 1)
     await says('local', INSTALLING)
     expect(cover().exists()).toBe(true)
   })
@@ -238,6 +240,18 @@ describe('while the Hub installs an update', () => {
     expect(find('toast').exists()).toBe(false)
   })
 
+  it('says why the update of this computer failed before it was installed', async () => {
+    const reload = onReload()
+    await openHub([])
+    await says('local', PREPARING)
+    await says('local', failedResult('no network'))
+    await settle()
+    expect(find('toast').text()).toContain("Couldn't update this computer")
+    expect(find('toast').text()).toContain('no network')
+    expect(ui.dialog).toBe('none')
+    expect(reload).not.toHaveBeenCalled()
+  })
+
   it('stays as it is after a wait that ended on the same core', async () => {
     const reload = onReload()
     await openHub([])
@@ -248,6 +262,7 @@ describe('while the Hub installs an update', () => {
     await vi.waitFor(() => expect(asked()).toBe(before + 1))
     await settle()
     expect(reload).not.toHaveBeenCalled()
+    expect(find('toast').exists()).toBe(false)
   })
 
   it('says once that this computer was updated, also when loaded before the end', async () => {

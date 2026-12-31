@@ -41,13 +41,22 @@ export function tellUpdatedOnLoad(update: UpdateResult | null): void {
   if (update?.status === 'done' && !isStillCompared) tellUpdated(update)
 }
 
-async function reloadForNewCore(asked: Promise<number | null>, update: UpdateResult | null) {
+function tellResult(update: UpdateResult | null): void {
+  if (update?.status === 'done') {
+    tellUpdated(update)
+    return
+  }
+  const result = resultText(machinesState, null, update)
+  if (result) showToast(result.detail ? `${result.label}\n${result.detail}` : result.label)
+}
+
+async function reloadOrTell(asked: Promise<number | null>, update: UpdateResult | null) {
   const before = await asked
   const now = await askPid()
   if (localUpdateState.waiting) return
   const isMissed = before === null && update?.status === 'done'
   if (isMissed || (before !== null && now !== null && now !== before)) page.reload()
-  else if (update?.status === 'done') tellUpdated(update)
+  else if (update?.status !== 'canceled') tellResult(update)
 }
 
 export function followLocalUpdate(): void {
@@ -58,7 +67,7 @@ export function followLocalUpdate(): void {
       if (!isUnderway(update)) {
         const asked = pidBefore
         pidBefore = null
-        if (asked !== null && !localUpdateState.waiting) void reloadForNewCore(asked, update)
+        if (asked !== null && !localUpdateState.waiting) void reloadOrTell(asked, update)
         return
       }
       pidBefore ??= askPid()
@@ -101,12 +110,7 @@ async function poll(mine: number) {
     const update = list.local?.update ?? null
     if (update?.status !== 'running') {
       stopWaiting()
-      if (update?.status === 'done') {
-        tellUpdated(update)
-        return
-      }
-      const result = resultText(machinesState, null, update)
-      if (result) showToast(result.detail ? `${result.label}\n${result.detail}` : result.label)
+      tellResult(update)
       return
     }
   } catch (e) {
@@ -123,12 +127,8 @@ async function poll(mine: number) {
   pollLater(mine)
 }
 
-export function resetLocalUpdate(): void {
-  pidBefore = null
-  stopWaiting()
-}
-
 export function stopWaiting(): void {
+  pidBefore = null
   generation++
   clearTimeout(timer)
   timer = undefined
