@@ -33,6 +33,17 @@ pub(crate) fn sees(by: Option<&Session>, other: &Session) -> bool {
     }
 }
 
+pub(crate) fn is_own(seen: &Seen, launched: Option<&HashMap<String, String>>) -> bool {
+    let session = &seen.session;
+    let Some(owner) = &session.owner else {
+        return true;
+    };
+    if seen.place.machine == LOCAL {
+        return owner == OWN;
+    }
+    launched.and_then(|launched| launched.get(&session.id)) == Some(owner)
+}
+
 struct Others {
     names: HashMap<String, String>,
     owners: HashMap<String, HashMap<String, String>>,
@@ -40,15 +51,7 @@ struct Others {
 
 impl Others {
     fn is_own(&self, seen: &Seen) -> bool {
-        let session = &seen.session;
-        let Some(owner) = &session.owner else {
-            return true;
-        };
-        if seen.place.machine == LOCAL {
-            return owner == OWN;
-        }
-        let owners = self.owners.get(&seen.place.machine);
-        owners.and_then(|owners| owners.get(&session.id)) == Some(owner)
+        is_own(seen, self.owners.get(&seen.place.machine))
     }
 
     fn in_sight(&self, seen: &Seen) -> Option<InSight> {

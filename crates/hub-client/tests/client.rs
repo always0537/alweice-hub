@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hub_client::{
-    API_VERSION, Client, ClientError, NOT_RESPONDING, NOT_RUNNING, Timeouts, VERSION_MISMATCH,
+    API_VERSION, Client, ClientError, NOT_RESPONDING, NOT_RUNNING, NotRemoved, Timeouts,
+    VERSION_MISMATCH, WorkersOfItsLeads,
 };
 
 fn short() -> Timeouts {
@@ -200,7 +201,7 @@ fn requests_carry_the_token_and_json() {
     let client = connect(dir.path()).unwrap();
     let agent = client.add_agent("k", None, "n").unwrap();
     assert_eq!(agent.name, "n");
-    client.remove_agent("A").unwrap();
+    client.remove_agent("A", WorkersOfItsLeads::Keep).unwrap();
     let seen = seen.lock().unwrap().clone();
     let post = &seen[1];
     assert!(post.head.starts_with("POST /api/agents "), "{}", post.head);
@@ -488,7 +489,35 @@ fn remove_agent_has_its_own_timeout() {
         ..short()
     };
     let client = Client::connect(dir.path(), timeouts).unwrap();
-    client.remove_agent("01JF9Q0000000000000000000").unwrap();
+    let agent = "01JF9Q0000000000000000000";
+    let removed = client.remove_agent(agent, WorkersOfItsLeads::Keep);
+    assert_eq!(removed.unwrap(), []);
     let err = client.list_sessions().err().unwrap();
     assert!(matches!(err, ClientError::NotResponding), "{err:?}");
+}
+
+#[test]
+fn an_agent_is_removed_with_the_workers_of_its_leads() {
+    let dir = tempfile::tempdir().unwrap();
+    let failed = r#"{"failed":[{"session":{"machine":"local","id":"S1"},
+                                "title":"Fix tests","message":"Try again."}]}"#;
+    let (port, seen) = fake_core(move |line| {
+        if line.starts_with("GET /api/auth/state") {
+            return state(API_VERSION);
+        }
+        (200, failed.to_string())
+    });
+    write_core(dir.path(), port);
+    let client = connect(dir.path()).unwrap();
+    let left = client.remove_agent("A1", WorkersOfItsLeads::Remove);
+    let not_removed = NotRemoved {
+        title: "Fix tests".to_string(),
+        message: "Try again.".to_string(),
+    };
+    assert_eq!(left.unwrap(), [not_removed]);
+    let seen = seen.lock().unwrap();
+    let asked = seen.last().unwrap();
+    let line = "POST /api/teams/remove-agent HTTP/1.1";
+    assert_eq!(asked.head.lines().next(), Some(line));
+    assert_eq!(asked.body, r#"{"agent":"A1","machine":"local"}"#);
 }

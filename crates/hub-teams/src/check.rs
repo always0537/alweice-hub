@@ -16,7 +16,7 @@ use crate::turns::Turns;
 #[cfg(test)]
 mod tests;
 
-const TEAM_TAKEN: &str = "TEAM_TAKEN";
+pub(crate) const TEAM_TAKEN: &str = "TEAM_TAKEN";
 
 pub(crate) trait Duties: Send + Sync {
     fn result_unread(&self, lead: &Place, worker: &Place);
@@ -24,16 +24,8 @@ pub(crate) trait Duties: Send + Sync {
     fn asks_the_lead(&self, lead: &Place, worker: &Place, asks: &[Ask]);
 
     fn worker_gone(&self, lead: &Place, worker: &Member);
-}
 
-pub(crate) struct NoDuties;
-
-impl Duties for NoDuties {
-    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
-
-    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
-
-    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
+    fn lead_gone(&self, worker: &Place, lead: &Member);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +40,7 @@ pub(crate) struct Needs {
     pub asks: Vec<(Place, Place, Vec<Ask>)>,
     pub unnamed: Vec<Place>,
     pub gone: Vec<(Place, Member)>,
+    pub leadless: Vec<(Place, Member)>,
     pub to_read: HashSet<String>,
 }
 
@@ -63,9 +56,15 @@ pub(crate) struct Check {
     pub closing: watch::Receiver<bool>,
 }
 
-struct Everyone {
-    seen: Vec<Seen>,
-    hubs: HashMap<String, Hub>,
+enum Missing {
+    No,
+    OnceRead(String),
+    Surely,
+}
+
+pub(crate) struct Everyone {
+    pub seen: Vec<Seen>,
+    pub hubs: HashMap<String, Hub>,
 }
 
 fn unanswered(asks: &[Ask]) -> Vec<Ask> {
@@ -75,7 +74,21 @@ fn unanswered(asks: &[Ask]) -> Vec<Ask> {
 }
 
 impl Everyone {
-    fn is_known(&self, live: &LiveSessions, seen: &Seen) -> bool {
+    pub(crate) fn now(own: &Hub, hubs: &dyn Hubs, live: &LiveSessions) -> Everyone {
+        let mut known = HashMap::from([(LOCAL.to_string(), own.clone())]);
+        for machine in hubs.machines() {
+            if let Some(id) = machine.hub {
+                let name = machine.name;
+                known.insert(machine.id, Hub { id, machine: name });
+            }
+        }
+        Everyone {
+            seen: live.all(),
+            hubs: known,
+        }
+    }
+
+    pub(crate) fn is_known(&self, live: &LiveSessions, seen: &Seen) -> bool {
         seen.is_online && live.is_whole(&seen.place.machine)
     }
 
@@ -87,20 +100,20 @@ impl Everyone {
         teams.filter(|(_, team)| team.hub == own.id)
     }
 
-    fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
+    pub(crate) fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
         self.seen.iter().filter(|seen| {
             let its_lead = seen.session.lead.as_ref();
             its_lead.is_some_and(|its_lead| its_lead.session == lead.session)
         })
     }
 
-    fn machine_of(&self, hub: &str) -> Option<&str> {
+    pub(crate) fn machine_of(&self, hub: &str) -> Option<&str> {
         let mut hubs = self.hubs.iter();
         let (machine, _) = hubs.find(|(_, known)| known.id == hub)?;
         Some(machine)
     }
 
-    fn unnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> Vec<Member> {
+    pub(crate) fn unnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> Vec<Member> {
         let is_named = |id: &str| team.elsewhere.iter().any(|worker| worker.session == id);
         self.workers_of(lead)
             .filter(|worker| worker.place.machine != lead.machine)
@@ -120,17 +133,7 @@ impl Everyone {
 
 impl Check {
     fn everyone(&self) -> Everyone {
-        let mut hubs = HashMap::from([(LOCAL.to_string(), self.own.clone())]);
-        for machine in self.hubs.machines() {
-            if let Some(id) = machine.hub {
-                let name = machine.name;
-                hubs.insert(machine.id, Hub { id, machine: name });
-            }
-        }
-        Everyone {
-            seen: self.live.all(),
-            hubs,
-        }
+        Everyone::now(&self.own, self.hubs.as_ref(), &self.live)
     }
 
     pub(crate) fn needs(&self) -> Needs {
@@ -155,25 +158,52 @@ impl Check {
             }
             self.look_for(&everyone, lead, team, &mut needs);
         }
+        self.look_for_leads(&everyone, &mut needs);
         needs
     }
 
     fn look_for(&self, everyone: &Everyone, lead: &Place, team: &Team, needs: &mut Needs) {
         for worker in &team.elsewhere {
-            let Some(machine) = everyone.machine_of(&worker.hub) else {
+            match self.is_missing(everyone, lead, worker) {
+                Missing::Surely => needs.gone.push((lead.clone(), worker.clone())),
+                Missing::OnceRead(machine) => {
+                    needs.to_read.insert(machine);
+                }
+                Missing::No => {}
+            }
+        }
+    }
+
+    fn look_for_leads(&self, everyone: &Everyone, needs: &mut Needs) {
+        for worker in &everyone.seen {
+            let Some(lead) = &worker.session.lead else {
                 continue;
             };
-            let place = Place::new(machine, &worker.session);
-            if !self.live.is_online(machine) || self.live.get(&place).is_some() {
+            if !everyone.is_known(&self.live, worker) {
                 continue;
             }
-            match self.live.was_read_since_named(lead, &place) {
-                Some(true) => needs.gone.push((lead.clone(), worker.clone())),
-                Some(false) => {
-                    needs.to_read.insert(machine.to_string());
+            match self.is_missing(everyone, &worker.place, lead) {
+                Missing::Surely => needs.leadless.push((worker.place.clone(), lead.clone())),
+                Missing::OnceRead(machine) => {
+                    needs.to_read.insert(machine);
                 }
-                None => {}
+                Missing::No => {}
             }
+        }
+    }
+
+    fn is_missing(&self, everyone: &Everyone, by: &Place, named: &Member) -> Missing {
+        let Some(machine) = everyone.machine_of(&named.hub) else {
+            return Missing::No;
+        };
+        let place = Place::new(machine, &named.session);
+        if !self.live.is_online(machine) || self.live.get(&place).is_some() {
+            return Missing::No;
+        }
+        match self.live.was_read_since_named(by, &place) {
+            Some(true) => Missing::Surely,
+            Some(false) => Missing::OnceRead(machine.to_string()),
+            None => Missing::No,
         }
     }
 
@@ -187,6 +217,9 @@ impl Check {
         }
         for (lead, worker) in &needs.gone {
             self.duties.worker_gone(lead, worker);
+        }
+        for (worker, lead) in &needs.leadless {
+            self.duties.lead_gone(worker, lead);
         }
         for machine in &needs.to_read {
             self.follower.read_again(machine);

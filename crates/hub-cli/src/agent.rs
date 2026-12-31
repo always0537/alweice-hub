@@ -3,7 +3,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use hub_client::{Agent, Client, ClientError, ScanResult, Session, Timeouts, name_key};
+use hub_client::{
+    Agent, Client, ClientError, NotRemoved, ScanResult, Session, Timeouts, WorkersOfItsLeads,
+    name_key,
+};
 use unicode_width::UnicodeWidthStr;
 
 use crate::paths;
@@ -41,6 +44,9 @@ pub enum AgentCommand {
         /// Do not ask first
         #[arg(long)]
         yes: bool,
+        /// Also remove the workers its leads have from other agents
+        #[arg(long, hide = true)]
+        with_workers: bool,
     },
 }
 
@@ -202,6 +208,22 @@ fn remove_question(name: &str, sessions: Option<(usize, usize)>) -> String {
     question
 }
 
+fn workers_of_its_leads(with_workers: bool) -> WorkersOfItsLeads {
+    if with_workers {
+        WorkersOfItsLeads::Remove
+    } else {
+        WorkersOfItsLeads::Keep
+    }
+}
+
+fn not_removed(agent: &str, left: &[NotRemoved]) -> String {
+    let mut text = format!("\"{agent}\" was not removed. Run the command again to go on.");
+    for one in left {
+        text.push_str(&format!("\n  {}: {}", one.title, one.message));
+    }
+    text
+}
+
 fn run_command(command: AgentCommand) -> Result<(), String> {
     let client = connect()?;
     let err = |e: ClientError| e.to_string();
@@ -236,7 +258,11 @@ fn run_command(command: AgentCommand) -> Result<(), String> {
             let renamed = client.rename_agent(&agent.id, &new_name).map_err(err)?;
             println!("Renamed \"{}\" to \"{}\".", agent.name, renamed.name);
         }
-        AgentCommand::Remove { name, yes } => {
+        AgentCommand::Remove {
+            name,
+            yes,
+            with_workers,
+        } => {
             let agent = find(&client, &name)?;
             if !yes && io::stdin().is_terminal() {
                 let sessions = session_count(client.list_sessions(), &agent.id);
@@ -244,7 +270,11 @@ fn run_command(command: AgentCommand) -> Result<(), String> {
                     return Err("Cancelled.".to_string());
                 }
             }
-            client.remove_agent(&agent.id).map_err(err)?;
+            let workers = workers_of_its_leads(with_workers);
+            let left = client.remove_agent(&agent.id, workers).map_err(err)?;
+            if !left.is_empty() {
+                return Err(not_removed(&agent.name, &left));
+            }
             println!("Removed \"{}\".", agent.name);
         }
     }

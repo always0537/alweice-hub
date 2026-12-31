@@ -13,7 +13,7 @@ use crate::act::{
 };
 use crate::session::{HandedBy, Member, Session, Team};
 
-const FEATURE: &str = "session-teams";
+pub(crate) const FEATURE: &str = "session-teams";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {

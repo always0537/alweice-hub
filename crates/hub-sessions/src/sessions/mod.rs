@@ -26,6 +26,7 @@ use hub_folders::{FolderView, Folders, Follower};
 mod actor;
 mod bus;
 mod db;
+mod leaving;
 mod live;
 mod mail;
 mod marks;

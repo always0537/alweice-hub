@@ -1,5 +1,7 @@
 pub mod act;
 pub mod acting;
+mod api;
+mod changes;
 mod check;
 #[cfg(test)]
 mod fake;
@@ -16,12 +18,13 @@ mod turns;
 use std::sync::Arc;
 
 use axum::Router;
-use hub_base::paths::PathRule;
+use hub_base::paths::PathMatch::Prefix;
+use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
 
-use check::{Hub, NoDuties};
+use check::Hub;
 use hubs::OtherHubs;
 use sight::OpenGate;
 
@@ -34,7 +37,10 @@ const TEAMS: bool = false;
 pub const MIGRATIONS: &[Migration] = &[];
 
 pub fn rules() -> Vec<PathRule> {
-    Vec::new()
+    vec![PathRule {
+        forward: Forward::Refused,
+        ..PathRule::new(Prefix("/api/teams/"))
+    }]
 }
 
 pub struct Deps {
@@ -52,11 +58,16 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
         relay: deps.machines.relay(),
         waits: hooks.waits(),
     };
-    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), Arc::new(NoDuties));
+    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs));
     deps.machines.set_sight(state.sight());
     deps.machines.set_notice_gate(Arc::new(OpenGate));
+    let router = if state.is_on() {
+        api::routes().with_state(state.clone())
+    } else {
+        Router::new()
+    };
     Ok(Part {
-        router: Router::new(),
+        router,
         state,
         stop: Box::new(|| Box::pin(async {})),
     })

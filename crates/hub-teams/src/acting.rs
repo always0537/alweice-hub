@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use hub_machines::machines::datalink::LOCAL;
+use serde::{Deserialize, Serialize};
 
 use crate::act::{
     ActError, LeadAnswer, MailStatus, NewWorker, Report, TeamMail, TeamSessions, check_texts,
@@ -10,9 +11,10 @@ use crate::hubs::Hubs;
 use crate::live::LiveSessions;
 use crate::session::{HandedBy, Member, Session, Team};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Place {
     pub machine: String,
+    #[serde(rename = "id")]
     pub session: String,
 }
 
