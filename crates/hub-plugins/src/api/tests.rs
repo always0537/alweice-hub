@@ -1,10 +1,13 @@
 use axum::body::to_bytes;
+use axum::http::{HeaderValue, Method};
+use hub_base::auth::{VIA_BROWSER, VIA_HEADER};
+use hub_base::lock::allowed_while_locked;
 use hub_folders::Folders;
 
 use super::*;
 use crate::alone::Alone;
 use crate::projects::ProjectPlugins;
-use crate::testing::NoSessions;
+use crate::testing::{NoSessions, offering, row};
 
 fn state_of(alone: &Alone) -> PluginsState {
     let settings = &alone.inner().settings;
@@ -182,5 +185,86 @@ async fn updates_and_retries_that_are_refused() {
     );
     assert_bad(answer.await, "[]").await;
     assert!(alone.jobs().is_empty());
+#[tokio::test]
+async fn switches_that_are_refused() {
+    let alone = Alone::start_with(&["claude"], |_| {}).await;
+    let names = ["jira", "wiki", "away"];
+    let files = names.map(|name| format!("{name}/SKILL.md"));
+    let files = files.each_ref().map(|path| (&**path, "x"));
+    let id = alone.add("qa", &offering("qa", &names), &files).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(alone.take(&id, "wiki").await, None);
+    alone.fake.fail("claude", "remove", "no");
+    assert!(alone.uninstall("wiki").await.is_some());
+    let state = || State(state_of(&alone));
+    let cookie = || {
+        let id_hash = String::new();
+        Some(Auth::Cookie { id_hash })
+    };
+    let of_marketplace = async |id: &str, auth: Option<Auth>, headers, body: &'static str| {
+        let (auth, body) = (auth.map(Extension), Ok(body.into()));
+        read(set_marketplace_auto(state(), auth, headers, Path(id.into()), body).await).await
+    };
+    let of_plugin = async |name: &str, auth: Option<Auth>, headers, body: &'static str| {
+        let (auth, body) = (auth.map(Extension), Ok(body.into()));
+        read(set_plugin_auto(state(), auth, headers, Path(name.into()), body).await).await
+    };
+    let none = HeaderMap::new;
+    let off = r#"{"on":false}"#;
+    let mut answers = Vec::new();
+    for body in [r#"{"on":"x"}"#, r#"{"on":null}"#, "{}", "[]", "1", "x"] {
+        for answer in [
+            of_marketplace(&id, cookie(), none(), body).await,
+            of_plugin("jira", cookie(), none(), body).await,
+        ] {
+            answers.push((answer, 400, "BAD_REQUEST"));
+        }
+    }
+    let gone = of_marketplace("01NONE", cookie(), none(), off).await;
+    answers.push((gone, 404, "NOT_FOUND"));
+    for name in ["none", "away"] {
+        let gone = of_plugin(name, cookie(), none(), off).await;
+        answers.push((gone, 404, "NOT_FOUND"));
+    }
+    let removing = of_plugin("wiki", cookie(), none(), off).await;
+    answers.push((removing, 409, "PLUGIN_REMOVING"));
+    for auth in [None, Some(Auth::Bearer)] {
+        for answer in [
+            of_marketplace(&id, auth.clone(), none(), off).await,
+            of_plugin("jira", auth.clone(), none(), off).await,
+        ] {
+            answers.push((answer, 403, "BROWSER_ONLY"));
+        }
+    }
+    for ((status, body), expected, code) in answers {
+        assert_eq!((status, &body["error"]["code"]), (expected, &json!(code)));
+    }
+    for path in [
+        format!("/api/plugins/marketplaces/{id}/auto-update"),
+        "/api/plugins/installed/jira/auto-update".to_string(),
+    ] {
+        assert!(!allowed_while_locked(&Method::PUT, &path), "{path}");
+    }
+    let switches = async || {
+        let listed = alone.list().await;
+        let of_plugin = row(&listed, "jira")["autoUpdate"].clone();
+        [listed["marketplaces"][0]["autoUpdate"].clone(), of_plugin]
+    };
+    assert_eq!(switches().await, [true, true]);
+    let rows = "SELECT count(*) FROM plugin_auto";
+    let rows = alone.db(|c| c.query_row(rows, [], |r| r.get::<_, i64>(0)));
+    assert_eq!(rows.await, 0);
+
+    let via = || {
+        HeaderMap::from_iter([(
+            VIA_HEADER.parse().unwrap(),
+            HeaderValue::from_static(VIA_BROWSER),
+        )])
+    };
+    let bearer = || Some(Auth::Bearer);
+    let done = (204, Value::Null);
+    assert_eq!(of_marketplace(&id, bearer(), via(), off).await, done);
+    assert_eq!(of_plugin("jira", bearer(), via(), off).await, done);
+    assert_eq!(switches().await, [false, false]);
     alone.plugins.shutdown().await;
 }

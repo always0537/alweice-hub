@@ -454,3 +454,189 @@ async fn the_list_says_what_is_being_removed() {
     assert_eq!(removing("jira").await, json!({ "error": null }));
     alone.plugins.shutdown().await;
 }
+
+const MANIFEST: &str = ".claude-plugin/plugin.json";
+
+fn manifest(version: &str) -> String {
+    json!({ "version": version }).to_string()
+}
+
+fn at(name: &str, rel: &str) -> String {
+    format!("{name}/{rel}")
+}
+
+fn newer(version: Value) -> Value {
+    json!({ "version": version, "blocked": null, "extras": [], "addsMcpServers": 0 })
+}
+
+async fn with_installed(names: &[&str], more: &[(&str, &str)]) -> (Alone, String) {
+    let alone = Alone::start_with(&["claude"], |_| {}).await;
+    let files: Vec<String> = names
+        .iter()
+        .map(|name| at(name, "skills/a/SKILL.md"))
+        .collect();
+    let files = files.iter().map(|path| (&**path, SKILL));
+    let files: Vec<(&str, &str)> = files.chain(more.iter().copied()).collect();
+    let id = alone.add("qa", &offering("qa", names), &files).await;
+    for name in names {
+        assert_eq!(alone.take(&id, name).await, None, "{name}");
+    }
+    (alone, id)
+}
+
+#[tokio::test]
+async fn says_there_is_a_newer_one() {
+    let names = ["raised", "same", "none"];
+    let [raised, same] = ["raised", "same"].map(|name| at(name, MANIFEST));
+    let versions = ["1.12.1", "2.0.0", "1.13.0"].map(manifest);
+    let more = [(&*raised, &*versions[0]), (&*same, &*versions[1])];
+    let (alone, id) = with_installed(&names, &more).await;
+    let listed = alone.list().await;
+    for name in names {
+        assert_eq!(row(&listed, name)["update"], Value::Null, "{name}");
+    }
+    let files = [
+        (&*raised, &*versions[2]),
+        ("same/skills/a/SKILL.md", "Another way"),
+        ("none/skills/a/SKILL.md", "Another way"),
+    ];
+    alone.git.commit(&url_of("qa"), &files);
+    assert_eq!(alone.refresh(&id).await, None);
+    let listed = alone.list().await;
+    for (name, version) in [
+        ("raised", json!("1.13.0")),
+        ("same", json!("2.0.0")),
+        ("none", Value::Null),
+    ] {
+        let row = row(&listed, name);
+        assert_eq!(row["update"], newer(version), "{name}");
+        assert_eq!(row["updateError"], Value::Null);
+    }
+    assert_eq!(row(&listed, "raised")["version"], "1.12.1");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn says_nothing_without_a_newer_one() {
+    let alone = Alone::start_with(&["claude"], |_| {}).await;
+    let names = ["kept", "bare", "away", "taken", "gone"];
+    let first = manifest("1.0.0");
+    let files = names.map(|name| at(name, "skills/a/SKILL.md"));
+    let mut files: Vec<(&str, &str)> = files.iter().map(|path| (&**path, SKILL)).collect();
+    files.push(("kept/.claude-plugin/plugin.json", &first));
+    let id = alone.add("qa", &offering("qa", &names), &files).await;
+    for name in ["kept", "bare", "gone"] {
+        assert_eq!(alone.take(&id, name).await, None, "{name}");
+    }
+    alone.put_in_store("01ANOTHER", "taken", &[("skills/a/SKILL.md", "x")]);
+    let changed = [
+        ("away/skills/a/SKILL.md", "Another way"),
+        ("taken/skills/a/SKILL.md", "Another way"),
+        ("README.md", "x"),
+    ];
+    alone.git.commit(&url_of("qa"), &changed);
+    alone.publish("qa", &offering("qa", &names[..4]));
+    assert_eq!(alone.refresh(&id).await, None);
+    let listed = alone.list().await;
+    let plugins = listed["plugins"].as_array().unwrap();
+    assert!(plugins.len() >= names.len());
+    for plugin in plugins {
+        assert_eq!(plugin["update"], Value::Null, "{plugin}");
+    }
+    assert_eq!(row(&listed, "gone")["installed"], true);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_newer_one_that_cannot_be_installed() {
+    let names = ["hooked", "asks", "emptied", "npm", "broken", "clash"];
+    let (alone, id) = with_installed(&names, &[]).await;
+    let before = alone.list().await;
+
+    let mut offered = offering("qa", &names);
+    offered["plugins"][1]["userConfig"] = json!({ "token": {} });
+    offered["plugins"][3]["source"] = json!({ "source": "npm", "package": "x" });
+    offered["plugins"][5]["skills"] = json!("./more");
+    let version = manifest("3.0.0");
+    let files = [
+        ("hooked/hooks/hooks.json", "{}"),
+        ("emptied/README.md", "x"),
+        ("broken/.claude-plugin/plugin.json", "{"),
+        ("clash/more/a/SKILL.md", SKILL),
+        ("clash/.claude-plugin/plugin.json", &version),
+    ];
+    let gone = "emptied/skills";
+    alone.git.commit_without(&url_of("qa"), gone, &files);
+    alone.publish("qa", &offered);
+    assert_eq!(alone.refresh(&id).await, None);
+    let listed = alone.list().await;
+    for (name, blocked, extras, version) in [
+        ("hooked", "extras", json!(["hooks"]), Value::Null),
+        ("asks", "settings", json!(["settings"]), Value::Null),
+        ("emptied", "empty", json!([]), Value::Null),
+        ("npm", "source", json!([]), Value::Null),
+        ("broken", "unreadable", json!([]), Value::Null),
+        ("clash", "unreadable", json!([]), json!("3.0.0")),
+    ] {
+        let now = row(&listed, name);
+        assert_eq!(
+            now["update"],
+            json!({ "version": version, "blocked": blocked, "extras": extras,
+                    "addsMcpServers": 0 }),
+            "{name}"
+        );
+        let old = row(&before, name);
+        for field in ["installed", "version", "skills", "mcpServers", "agents"] {
+            assert_eq!(now[field], old[field], "{field} of {name}");
+        }
+        let there = alone.inner().store().join("plugins").join(name);
+        let there = fs::read_to_string(there.join("skills/a/SKILL.md"));
+        assert_eq!(there.unwrap(), SKILL, "{name}");
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn counts_new_mcp_servers() {
+    let names = ["more", "fewer", "changed"];
+    let one = r#"{"mcpServers":{"one":{"command":"x"}}}"#;
+    let files = names.map(|name| at(name, ".mcp.json"));
+    let first = files.each_ref().map(|path| (&**path, one));
+    let (alone, id) = with_installed(&names, &first).await;
+    let more = r#"{"one":{"command":"x"},"two":{"command":"x"},"three":{"command":"x"}}"#;
+    let changed = [
+        (&*files[0], more),
+        (&*files[1], "{}"),
+        (&*files[2], r#"{"one":{"command":"y"}}"#),
+    ];
+    alone.git.commit(&url_of("qa"), &changed);
+    assert_eq!(alone.refresh(&id).await, None);
+    let listed = alone.list().await;
+    for (name, adds) in names.iter().zip([2, 0, 0]) {
+        let update = &row(&listed, name)["update"];
+        assert_eq!(update["blocked"], Value::Null, "{name}: {update}");
+        assert_eq!(update["addsMcpServers"], adds, "{name}");
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_name_in_another_case() {
+    let alone = Alone::start_with(&["claude"], |_| {}).await;
+    let files = [("jira/SKILL.md", SKILL)];
+    let id = alone.add("qa", &offering("qa", &["jira"]), &files).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    let mut renamed = offering("qa", &["JIRA"]);
+    renamed["plugins"][0]["source"] = json!("./jira");
+    alone.publish("qa", &renamed);
+    assert_eq!(alone.refresh(&id).await, None);
+    let now = row(&alone.list().await, "jira");
+    assert_eq!(now["installed"], true);
+    assert_eq!(now["update"], Value::Null);
+    let changed = [("jira/SKILL.md", "Another way")];
+    alone.git.commit(&url_of("qa"), &changed);
+    assert_eq!(alone.refresh(&id).await, None);
+    let now = row(&alone.list().await, "jira");
+    assert_eq!(now["update"], newer(Value::Null));
+    alone.plugins.shutdown().await;
+}
