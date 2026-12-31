@@ -311,7 +311,7 @@ impl Subject {
         if !self.place.is_repo() {
             return Ok(None);
         }
-        let git = self.inner.settings.git.as_deref();
+        let git = self.inner.settings.git.as_deref().map(|git| git.program());
         Ok(Some(Repo {
             git: git.ok_or_else(|| ProjectProblem::failed(GIT_NOT_FOUND))?,
             root: self.place.root(),

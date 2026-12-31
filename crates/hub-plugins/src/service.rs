@@ -29,6 +29,7 @@ use tokio::time::Instant;
 use super::address::Address;
 use super::backups::Backups;
 use super::folder::same_name;
+use super::git::Git;
 use super::list::{Inspected, PackedIds};
 use super::pending::Pending;
 use super::project_place::Place;
@@ -87,7 +88,7 @@ pub(crate) struct Settings {
     pub db: Db,
     pub clock: Arc<dyn Clock>,
     pub log: Log,
-    pub git: Option<PathBuf>,
+    pub git: Option<Arc<dyn Git>>,
     pub limit: Duration,
     pub settle_limit: Duration,
     pub sync: Duration,
