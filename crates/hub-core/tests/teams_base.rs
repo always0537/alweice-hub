@@ -445,7 +445,12 @@ const STOP: &str = "/api/sessions/S1/team/stop";
 
 #[test]
 fn the_launch_of_an_answer_that_came_too_late_is_kept() {
-    let a = hub();
+    let a = hub_with(|c| {
+        c.team_waits = Some(Waits {
+            to_start: Duration::from_secs(1),
+            ..Waits::default()
+        });
+    });
     let fake = fake_remote_holding(
         &a.c,
         |seen| seen.path == RESUME,
