@@ -91,6 +91,9 @@ uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
 [prompts_cross]
 uses = ["hub-agents", "hub-files", "hub-machines", "hub-sessions"]
 
+[pulls_cross]
+uses = ["hub-pulls", "hub-services"]
+
 [push_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
