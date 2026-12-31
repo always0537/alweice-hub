@@ -6,23 +6,14 @@ pub use hub_services::{
     Hooks, McpResult, Service, ServiceError, ServiceState, ServiceStatus, Services,
 };
 
-use hub_base::paths::PathRules;
-use hub_services::{Deps, ServicesState};
+use hub_services::ServicesState;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 pub type TestCore = PartCore<ServicesState, Hooks>;
 
 pub fn start(hooks: Hooks) -> (TestCore, String) {
-    let core = PartCore::start(
-        PathRules::new(hub_services::rules()),
-        hub_services::testing::migrations(),
-        hooks,
-        |env, hooks| {
-            let env = env.clone();
-            Box::pin(async move { hub_services::assemble(&env, Deps::for_test(), hooks).await })
-        },
-    );
+    let core = hub_services::testing::start(hooks);
     core.set_password(PASSWORD);
     let cookie = sign_in(&core);
     (core, cookie)
