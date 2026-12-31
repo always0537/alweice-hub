@@ -88,12 +88,6 @@ impl Rig {
         self.listed(id).await["unread"].take()
     }
 
-    async fn users_items(&self, id: &str) -> Vec<Value> {
-        let mut items = self.items(id).await["items"].take();
-        let items = std::mem::take(items.as_array_mut().unwrap());
-        items.into_iter().filter(|i| i["type"] == "user").collect()
-    }
-
     async fn twice_dropped(&self, mail: &str) -> String {
         let steps = json!([dropped("p2"), turn_done(), dropped("p4")]);
         self.write_script(asking_script(steps, never_read()));

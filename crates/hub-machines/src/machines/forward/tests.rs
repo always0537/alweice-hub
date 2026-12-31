@@ -1,6 +1,8 @@
 use axum::http::header::{self, HeaderMap, HeaderValue};
 
 use super::*;
+use crate::machines::tests::{harness, row};
+use crate::state::tests::state_with;
 
 fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut h = HeaderMap::new();
@@ -249,4 +251,59 @@ fn only_the_two_lists_are_answered_offline() {
     assert_eq!(listed_at(&Method::GET, "terminals"), Some(Kind::Terminal));
     assert_eq!(listed_at(&Method::POST, "terminals"), None);
     assert_eq!(listed_at(&Method::GET, "terminals/options"), None);
+}
+
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+
+async fn remote_that_gives_a_launch(seen: Seen) -> u16 {
+    let app = Router::new().fallback(move |req: Request| async move {
+        let path = req.uri().path().to_string();
+        let shown = req.headers().get(LAUNCH_HEADER);
+        let shown = shown.map(|launch| launch.to_str().unwrap().to_string());
+        let starts = req.method() == Method::POST && path == "/api/sessions";
+        seen.lock().unwrap().push((path, shown));
+        let launch = starts.then_some([(LAUNCH_HEADER, "S1:the-launch")]);
+        (StatusCode::FAILED_DEPENDENCY, launch, Json(json!({})))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    port
+}
+
+#[tokio::test]
+async fn every_request_about_a_session_shows_its_launch() {
+    let seen = Seen::default();
+    let port = remote_that_gives_a_launch(seen.clone()).await;
+    let h = harness(Vec::new());
+    let host = format!("127.0.0.1:{port}");
+    let route = Route::Up {
+        base: format!("http://{host}"),
+        host,
+        token: "a token".to_string(),
+    };
+    h.machines.connect_for_test(row("m1", 1), route).await;
+    let state = state_with(&h, std::sync::Arc::default()).await;
+    for (method, rest, shown) in [
+        ("POST", "sessions/S1/prompts", None),
+        ("POST", "sessions", None),
+        ("POST", "sessions/S1/interrupt", Some("the-launch")),
+        ("DELETE", "sessions/S1/queue/p1", Some("the-launch")),
+        ("POST", "sessions/S1/resume", Some("the-launch")),
+        ("GET", "sessions/S1/items", Some("the-launch")),
+        ("POST", "sessions/S2/interrupt", None),
+    ] {
+        let path = Path(("m1".to_string(), rest.to_string()));
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/machines/m1/api/{rest}"))
+            .body(Body::from("{}"))
+            .unwrap();
+        let answer = forward(State(state.clone()), Ok(path), request).await;
+        assert_eq!(answer.status(), StatusCode::FAILED_DEPENDENCY, "{rest}");
+        assert!(!answer.headers().contains_key(LAUNCH_HEADER), "{rest}");
+        let last = seen.lock().unwrap().last().cloned();
+        let shown = shown.map(str::to_string);
+        assert_eq!(last, Some((format!("/api/{rest}"), shown)));
+    }
 }

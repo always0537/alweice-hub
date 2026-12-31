@@ -223,3 +223,99 @@ async fn a_message_does_not_start_a_session_whose_team_another_hub_runs() {
         }
     }
 }
+
+#[derive(Default)]
+struct KeepingInbox(std::sync::Mutex<Vec<(String, String)>>);
+
+#[async_trait]
+impl SessionInbox for KeepingInbox {
+    async fn owner_elsewhere(&self, id: &str) -> Option<String> {
+        (id == "ELSEWHERE").then(|| "owner".to_string())
+    }
+
+    async fn deliver(&self, id: &str, mail: Mail) -> Result<(), InboxError> {
+        self.0.lock().unwrap().push((id.to_string(), mail.text));
+        Ok(())
+    }
+
+    async fn deliver_as(&self, _id: &str, _mail: Mail, _caller: Caller) -> Delivered {
+        unreachable!("the agents of this machine are no other Hub")
+    }
+
+    fn is_owner(&self, _id: &str, _caller: &Caller) -> bool {
+        true
+    }
+}
+
+fn keeping(seen: Vec<InSight>) -> (Messages, Arc<KeepingInbox>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::new(dir.path());
+    let relays = Relays::new(watch::channel(0).0, Duration::ZERO);
+    let services = Arc::new(ServiceTools::new(log.clone()));
+    let messages = Messages::new(log, relays, services, MAIL_WAIT, WAIT);
+    let inbox = Arc::new(KeepingInbox::default());
+    messages.set_inbox(inbox.clone());
+    let handed = None;
+    messages.set_sight(Arc::new(FakeSight { seen, handed }));
+    (messages, inbox, dir)
+}
+
+#[tokio::test]
+async fn a_message_may_have_64_kb() {
+    let (messages, inbox, _dir) = keeping(vec![in_sight("S", 2), in_sight("TO", 1)]);
+    let send = async |text: &str| {
+        let args = json!({"session": "TO", "text": text});
+        messages.call("S", SEND_MESSAGE, args, UNKNOWN).await
+    };
+    let most = "\u{1}".repeat(64 * 1024);
+    let delivered = ToolOutcome::Ok("Delivered to the session.".to_string());
+    assert_eq!(send(&most).await, delivered);
+    let more = format!("{}字", "a".repeat(64 * 1024 - 2));
+    let too_long = "Not delivered: the message is too long (64 KB at most).";
+    assert_eq!(send(&more).await, ToolOutcome::Err(too_long.to_string()));
+    assert_eq!(*inbox.0.lock().unwrap(), [("TO".to_string(), most)]);
+}
+
+#[tokio::test]
+async fn an_agent_sees_the_sessions_it_can_send_to() {
+    let named = |id: &str, title: &str, updated_at: i64, reach: Reach| InSight {
+        title: title.to_string(),
+        reach,
+        ..in_sight(id, updated_at)
+    };
+    let (messages, ..) = keeping(vec![
+        named("1", "ended", 1, Reach::Ended),
+        named("2", "", 2, Reach::Ended),
+        named("3", "", 3, Reach::Running),
+        named("4", "long \"quoted\"", 3, Reach::Running),
+    ]);
+    let entry = |id: &str, title: &str, state: &str, you: bool| {
+        let title = json!(title);
+        format!(
+            r#"{{"id":"{id}","title":{title},"agent":"Work","machine":"PC","folder":"/srv","state":"{state}","you":{you}}}"#
+        )
+    };
+    let newest_first = [
+        entry("4", "long \"quoted\"", "running", false),
+        entry("3", "", "running", true),
+        entry("2", "", "ended", false),
+        entry("1", "ended", "ended", false),
+    ];
+    let list = format!(r#"{{"sessions":[{}]}}"#, newest_first.join(","));
+    let listed = messages.call("3", LIST_SESSIONS, json!({}), NO_ANSWER);
+    assert_eq!(listed.await, ToolOutcome::Ok(list));
+}
+
+#[tokio::test]
+async fn the_tools_need_the_hub_that_owns_the_session() {
+    let (messages, inbox, _dir) = keeping(vec![in_sight("ELSEWHERE", 2), in_sight("TO", 1)]);
+    let away = "The Hub that started this session is not connected.";
+    let list = messages.call("ELSEWHERE", LIST_SESSIONS, json!({}), NO_ANSWER);
+    assert_eq!(list.await, ToolOutcome::Err(away.to_string()));
+    let args = json!({"session": "TO", "text": "hi"});
+    let sent = messages.call("ELSEWHERE", SEND_MESSAGE, args, UNKNOWN);
+    let not_delivered =
+        "Not delivered: the Hub that started this session is not connected.".to_string();
+    assert_eq!(sent.await, ToolOutcome::Err(not_delivered));
+    assert!(inbox.0.lock().unwrap().is_empty());
+}

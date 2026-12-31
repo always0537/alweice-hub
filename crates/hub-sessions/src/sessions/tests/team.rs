@@ -182,6 +182,12 @@ impl Rig {
         json!(self.sessions.items(id).await.unwrap())
     }
 
+    pub(crate) async fn users_items(&self, id: &str) -> Vec<Value> {
+        let mut items = self.items(id).await["items"].take();
+        let items = std::mem::take(items.as_array_mut().unwrap());
+        items.into_iter().filter(|i| i["type"] == "user").collect()
+    }
+
     pub(crate) async fn tell(&self, id: &str, text: &str) {
         self.sessions.prompt(id, text, &[]).await.unwrap();
     }

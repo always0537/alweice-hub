@@ -70,3 +70,6 @@ async fn mail(
     };
     (launch_header(&id, launch), answer).into_response()
 }
+
+#[cfg(test)]
+mod tests;

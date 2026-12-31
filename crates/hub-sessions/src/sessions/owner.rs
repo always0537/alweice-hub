@@ -54,3 +54,6 @@ impl Sessions {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
