@@ -13,6 +13,7 @@ import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import ProjectPlugins from './components/dialogs/ProjectPlugins.vue'
 import Settings from './components/dialogs/Settings.vue'
+import TeamTasks from './components/dialogs/TeamTasks.vue'
 import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
@@ -219,6 +220,7 @@ onMounted(async () => {
       :session-id="ui.session"
       @close="closeDialog()"
     />
+    <TeamTasks />
     <CloseQuestion />
     <TabMenu />
     <Tooltip />

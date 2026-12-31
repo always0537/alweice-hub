@@ -1107,6 +1107,20 @@ export const texts = {
   sortBy: 'Sort by',
   sortByName: { added: 'Added', lastSent: 'Last sent' },
   viewOptions: 'View options',
+  moveToTeam: 'Move to team…',
+  moveToTeamTitle: 'Move to team',
+  removeFromTeam: 'Remove from team',
+  endTeam: 'End team',
+  move: 'Move',
+  teamsToJoin: 'Teams to move it to',
+  noOtherLead: 'No other conversation to move it to.',
+  moveTeamConfirm: (title: string, workers: number, to: string) =>
+    `Move ${workers + 1} conversations to the team of "${to}"? "${title}" and its ${
+      workers === 1 ? 'worker both' : `${workers} workers all`
+    } become workers there.`,
+  couldntMove: (title: string, why: string) => `Couldn't move "${title}": ${why}`,
+  couldntEnd: (title: string, why: string) => `Couldn't end "${title}": ${why}`,
+  tryAgainForRest: 'Try again to finish the rest.',
   teamSummary: (count: number, working: number) =>
     working > 0 ? `${count} sessions · ${working} working` : `${count} sessions`,
   usagePanel: 'Usage',

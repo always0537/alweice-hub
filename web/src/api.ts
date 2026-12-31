@@ -964,6 +964,32 @@ export async function takeOver(id: string, m: MachineId = 'local'): Promise<Sess
   return (await res.json()) as Session
 }
 
+export interface SessionPlace {
+  machine: MachineId
+  id: string
+}
+
+export interface TeamFailure {
+  session: SessionPlace
+  title: string
+  message: string
+}
+
+async function changeTeam(change: string, body: unknown): Promise<TeamFailure[]> {
+  const res = await request('POST', `/api/teams/${change}`, body, LONG_TIMEOUT_MS)
+  return ((await res.json()) as { failed: TeamFailure[] }).failed
+}
+
+export const moveSession = (session: SessionPlace, to: SessionPlace | null) =>
+  changeTeam('move', { session, to })
+
+export const endTeam = (lead: SessionPlace) => changeTeam('end', { lead })
+
+export const removeTeam = (lead: SessionPlace) => changeTeam('remove', { lead })
+
+export const removeAgentAndWorkers = (machine: MachineId, agent: string) =>
+  changeTeam('remove-agent', { machine, agent })
+
 export async function listExisting(
   agentId: string,
   cwd: string,
@@ -1070,6 +1096,7 @@ export interface HubInfo {
   pid: number
   os?: 'linux' | 'windows'
   features?: string[]
+  hubId?: string
 }
 
 export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): Promise<HubInfo> {
