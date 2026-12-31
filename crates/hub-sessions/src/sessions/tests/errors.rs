@@ -21,6 +21,13 @@ fn errors_of_teams_have_their_codes_and_messages() {
             "BAD_REQUEST",
             "There is no report with that number yet.",
         ),
+        (
+            SessionError::QuotaPaused,
+            409,
+            "QUOTA_PAUSED",
+            "This agent's plan is almost used up, and going on may cost extra. To go on anyway, \
+             choose Use extra usage in the Usage panel.",
+        ),
     ] {
         assert_eq!(err.status(), status, "{err:?}");
         assert_eq!(err.code(), code, "{err:?}");

@@ -299,3 +299,83 @@ async fn a_number_is_never_used_again() {
     used.extend(place(&one).await);
     assert_eq!(used, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+async fn read_of(rig: &Rig, id: &str, no: i64) -> Value {
+    let report = rig.wait_report(id, no).await;
+    json!([report["read"], report["state"], report["userSaid"]])
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_lead_stops_is_read_already() {
+    let rig = Rig::new();
+    rig.write_script(new_script(prompt_rules(&[
+        ("long", json!([])),
+        ("", json!([turn_done()])),
+    ])));
+    let id = rig.worker().await;
+    rig.tell(&id, "Go").await;
+    assert_eq!(read_of(&rig, &id, 1).await, json!([0, "done", ["Go"]]));
+    rig.tell(&id, "long").await;
+    rig.wait_busy(&id).await;
+    rig.sessions.stop_for_lead(&id).await.unwrap();
+    assert_eq!(read_of(&rig, &id, 2).await, json!([2, "stopped", []]));
+
+    rig.sessions.stop_for_lead(&id).await.unwrap();
+    rig.tell(&id, "Go").await;
+    assert_eq!(read_of(&rig, &id, 3).await, json!([2, "done", ["Go"]]));
+
+    rig.tell(&id, "long").await;
+    rig.wait_busy(&id).await;
+    rig.sessions.end_for_lead(&id).await.unwrap();
+    rig.wait_ended(&id).await;
+    assert_eq!(read_of(&rig, &id, 4).await, json!([4, "ended", []]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_ends_by_itself_is_not_read_by_the_leads_stop() {
+    let rig = Rig::new();
+    let id = rig.worker().await;
+    for (no, late_end, state) in [
+        (1, turn_done(), "done"),
+        (3, turn_failed("no network"), "failed"),
+    ] {
+        let mut rules = prompt_rules(&[("long", json!([]))]);
+        rules["interrupt"] = json!({"endTurn": false, "steps": [late_end]});
+        rig.write_script(new_script(rules));
+        rig.tell(&id, "long").await;
+        rig.wait_busy(&id).await;
+        rig.sessions.stop_for_lead(&id).await.unwrap();
+        let late = read_of(&rig, &id, no).await;
+        assert_eq!(late, json!([no - 1, state, ["long"]]));
+        rig.sessions.read_report(&id, no).await.unwrap();
+
+        rig.write_script(new_script(prompt_rules(&[("long", json!([]))])));
+        rig.tell(&id, "long").await;
+        rig.wait_busy(&id).await;
+        rig.stop(&id).await;
+        let by_user = read_of(&rig, &id, no + 1).await;
+        assert_eq!(by_user, json!([no, "stopped", ["long"]]));
+        rig.sessions.read_report(&id, no + 1).await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_the_lead_before_is_not_the_new_ones() {
+    let rig = Rig::new();
+    let mut rules = prompt_rules(&[("long", json!([]))]);
+    rules["interrupt"] = json!({"endTurn": false});
+    rig.write_script(new_script(rules));
+    let id = rig.worker().await;
+    rig.tell(&id, "long").await;
+    rig.wait_busy(&id).await;
+    rig.sessions.stop_for_lead(&id).await.unwrap();
+    let new_lead = member("01LEADB", "Ship v2");
+    rig.put_lead(&id, &new_lead).await.unwrap();
+    rig.write_script(new_script(json!({})));
+    rig.stop(&id).await;
+    let report = rig.wait_report(&id, 2).await;
+    assert_eq!(
+        (&report["state"], &report["read"]),
+        (&json!("stopped"), &json!(1))
+    );
+}
