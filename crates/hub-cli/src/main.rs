@@ -19,7 +19,11 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand};
+use hub_client::version::Version;
+
+use crate::update::{Order, Step};
+use crate::update_result::By;
 
 #[derive(Parser)]
 #[command(
@@ -78,6 +82,8 @@ enum Command {
         command: web::WebCommand,
     },
     /// Update to the latest release (downloads it and checks its signature first)
+    #[command(group = ArgGroup::new("step").args(["prepare", "prepared"]).requires("record"))]
+    #[command(group = ArgGroup::new("record").args(["background", "result_file"]))]
     Update {
         /// Also write how the update goes to this file (`update-result.json`)
         #[arg(long, hide = true)]
@@ -89,6 +95,18 @@ enum Command {
         /// Put back an update that was cut off, and say so in update-result.json
         #[arg(long, hide = true, conflicts_with_all = ["result_file", "background"])]
         recover: bool,
+        /// Only download the new version, check it and keep it in the data folder (with
+        /// `--background` or `--result-file`)
+        #[arg(long, hide = true, conflicts_with_all = ["recover", "prepared"])]
+        prepare: bool,
+        /// Check and install the version `--prepare` left in the data folder (with `--background`
+        /// or `--result-file`)
+        #[arg(long, hide = true, conflicts_with = "recover", value_name = "VERSION")]
+        #[arg(value_parser = update::parse_version)]
+        prepared: Option<Version>,
+        /// Who asked for it, for update-result.json (with `--prepare` or `--prepared`)
+        #[arg(long, hide = true, requires = "step")]
+        by: Option<By>,
     },
     /// Stop the core and remove it, its login start and its PATH entry; the data stays
     Uninstall {
@@ -194,15 +212,25 @@ fn main() -> ExitCode {
             result_file,
             background,
             recover,
+            prepare,
+            prepared,
+            by,
         } => {
+            let step = match prepared {
+                Some(version) => Step::Install(version),
+                None if prepare => Step::Prepare,
+                None => Step::Whole,
+            };
+            let by = by.unwrap_or_default();
+            let order = Order { step, by };
             if background {
-                with_ctx(update::background)
+                with_ctx(|ctx| update::background(ctx, order))
             } else if recover {
                 with_ctx(update::recover)
             } else {
                 with_ctx(|ctx| match terminal::hub_around(ctx) {
                     Some(hub) if result_file.is_none() => update::run_in_terminal(ctx, hub),
-                    _ => update::run(ctx, result_file.as_deref()),
+                    _ => update::run(ctx, result_file.as_deref(), order),
                 })
             }
         }

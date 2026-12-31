@@ -789,7 +789,7 @@ pub fn run(
     web_archive: Option<PathBuf>,
     result_file: Option<PathBuf>,
 ) -> ExitCode {
-    let record = Record::new(result_file.as_deref());
+    let record = Record::that_goes_on(result_file.as_deref());
     if let Some(message) = hub_platform::os_too_old_message() {
         return fail(
             ctx,

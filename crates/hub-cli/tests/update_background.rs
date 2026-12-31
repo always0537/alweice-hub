@@ -3,11 +3,12 @@
 mod common;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::install_env::Env;
+use common::install_env::{Env, real_os, run_timed};
 use common::update_env;
 use common::{DataDir, files_under, hub_at, installed_exe, put_installed, text};
 use hub_client::testing::fake_release::FakeRelease;
@@ -351,4 +352,137 @@ fn recover_finds_the_swap_finished() {
         result(&file),
         json!({"status":"done","from":null,"to":"0.0.2"})
     );
+}
+
+fn ended_of(file: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let seen = fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        match seen {
+            Some(found) if found["status"] != "running" => return found,
+            _ => assert!(Instant::now() < deadline, "still {seen:?} after 120 s"),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn first_line(out: &Output) -> Value {
+    exit_ok(out);
+    serde_json::from_str(text(&out.stdout).trim()).unwrap()
+}
+
+fn core_pid(data: &Path) -> u64 {
+    common::read_core_json(data).expect("core.json")["pid"]
+        .as_u64()
+        .unwrap()
+}
+
+const PREPARE: &[&str] = &["update", "--background", "--prepare", "--by", "web"];
+const INSTALL: &[&str] = &[
+    "update",
+    "--background",
+    "--prepared",
+    "0.0.2",
+    "--by",
+    "web",
+];
+
+fn ready() -> Value {
+    json!({"status": "ready", "to": "0.0.2", "by": "web"})
+}
+
+#[test]
+#[ignore]
+fn an_update_prepared_and_then_installed() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let run = |exe: &Path, args: &[&str]| {
+        let mut cmd = e.cmd(exe, args);
+        cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+        run_timed(cmd)
+    };
+    let signer = TestSigner::from_seed([1; 32]);
+    let first = e.downloaded("0.0.1", false);
+    update_env::point_at(&first, &e.server, &signer);
+    e.publish_web("0.0.1");
+    let port = common::free_port().to_string();
+    exit_ok(&run(&first, &["install", "--port", &port, "--with-web"]));
+    update_env::publish(&e.server, &signer, "0.0.2", true, &[]);
+    let pid = core_pid(&e.data());
+    let file = e.data().join("update-result.json");
+    let kept = e.data().join("update-ready");
+
+    let first = first_line(&run(&e.exe(), PREPARE));
+    assert_eq!(first["status"], "running", "{first}");
+    assert_eq!(first["phase"], "preparing", "{first}");
+    assert_eq!(first["by"], "web", "{first}");
+    assert_eq!(ended_of(&file), ready());
+    assert!(hub_client::install_lock::acquire(&e.data()).is_ok());
+    for name in [
+        update_env::asset(),
+        update_env::ARCHIVE,
+        "SHA256SUMS",
+        "SHA256SUMS.sig",
+    ] {
+        assert!(kept.join(name).is_file(), "{name}");
+    }
+    assert_eq!(core_pid(&e.data()), pid);
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+
+    let first = first_line(&run(&e.exe(), INSTALL));
+    assert_eq!(first["status"], "running", "{first}");
+    assert_eq!(first["phase"], Value::Null, "{first}");
+    assert_eq!(
+        ended_of(&file),
+        json!({"status": "done", "from": "0.0.1", "to": "0.0.2", "by": "web"})
+    );
+    assert_eq!(e.status()["runningVersion"], "0.0.2");
+    let web = e.bin().join("alweice-web").join("version.txt");
+    assert_eq!(fs::read_to_string(web).unwrap().trim(), "0.0.2");
+    assert!(!kept.exists());
+}
+
+#[test]
+fn what_was_changed_since_is_not_installed() {
+    let s = Setup::new();
+    let signer = TestSigner::from_seed([1; 32]);
+    update_env::publish(&s.server, &signer, "0.0.2", false, &[]);
+    let run = |args: &[&str]| {
+        let out = hub_at(&installed_exe(&s.d()), &s.d(), args)
+            .env("HUB_TEST_RELEASE_BASE", s.server.base())
+            .env("HUB_TEST_NO_SYSTEMD", "1")
+            .output()
+            .unwrap();
+        exit_ok(&out);
+    };
+    run(&["config", "set", "port", &common::free_port().to_string()]);
+    run(&["start"]);
+    let pid = core_pid(&s.d());
+    let _ = fs::remove_file(s.result_file());
+
+    run(PREPARE);
+    assert_eq!(ended_of(&s.result_file()), ready());
+    let kept = s.d().join("update-ready");
+    let mut changed = fs::OpenOptions::new()
+        .append(true)
+        .open(kept.join(update_env::asset()))
+        .unwrap();
+    changed.write_all(b"changed").unwrap();
+    drop(changed);
+
+    run(INSTALL);
+    let found = ended_of(&s.result_file());
+    assert_eq!(found["status"], "failed", "{found}");
+    assert_eq!(found["step"], "verify", "{found}");
+    assert_eq!(found["by"], "web", "{found}");
+    let why = format!("Checksum mismatch: {}", update_env::asset());
+    assert!(found["message"].as_str().unwrap().contains(&why), "{found}");
+    assert_eq!(core_pid(&s.d()), pid);
+    let is_alive = hub_platform::native().is_alive(u32::try_from(pid).unwrap());
+    assert!(is_alive);
+    assert!(!kept.exists());
 }

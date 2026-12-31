@@ -72,7 +72,8 @@ impl Updater for InstalledUpdater {
             |pid, started_at| manage::same_process(&ctx, pid, started_at),
         )?;
         Some(match found {
-            update_result::UpdateResult::Running { .. } => UpdateResult::Running,
+            update_result::UpdateResult::Running { .. }
+            | update_result::UpdateResult::Ready { .. } => UpdateResult::Running,
             update_result::UpdateResult::Done { from, to } => UpdateResult::Done { from, to },
             update_result::UpdateResult::UpToDate { version } => UpdateResult::UpToDate { version },
             update_result::UpdateResult::Failed(f) => UpdateResult::Failed {
