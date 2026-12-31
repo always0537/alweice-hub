@@ -438,3 +438,40 @@ async fn a_lead_can_still_answer_what_the_user_is_asked() {
     world.after_another_request().await;
     assert_eq!(world.handed(ANSWERED), []);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_missed_on_the_machine_of_both_is_told_unless_the_lead_never_had_it() {
+    let kept = MailState::Kept {
+        why: KeptWhy::Quota,
+    };
+    for (state, times) in [
+        (MailState::Waiting, 1),
+        (MailState::Read, 1),
+        (DONE, 1),
+        (kept, 0),
+    ] {
+        let world = there(&[(ASKS, state)]);
+        world.start_checking(&world.teams(true));
+        until("the request", || !world.there.mails().is_empty()).await;
+        if state == kept {
+            until("the user", || world.times(ASKED_THE_USER) == 1).await;
+        }
+        let is_away = |live: &LiveSessions| !live.is_online(THERE);
+        world.disconnect();
+        world.wait("the machine to go", is_away).await;
+        let mut later = asking("V");
+        later["asks"][0]["requestId"] = json!("g1-q7");
+        world.there.change("W", &asks(&[]));
+        world.connect();
+        world
+            .wait_for(THERE, "W", |seen| seen.session.asks.is_empty())
+            .await;
+        world.hubs.say(9, "session.added", "V", later);
+        let id_is = |wanted: &str| {
+            let mails = world.there.mails().into_iter();
+            mails.filter(|(_, mail)| mail.id == wanted).count()
+        };
+        until("another request", || id_is("V:0:asks:g1-q7") == 1).await;
+        assert_eq!(id_is(ANSWERED), times, "{state:?}");
+    }
+}

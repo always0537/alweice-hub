@@ -41,6 +41,7 @@ struct Closed(Option<Outcome>);
 struct Known {
     asks: Handed,
     reminder: Handed,
+    has_reached_the_lead: bool,
     moves: u64,
     decision: Decision,
     closed: Option<Closed>,
@@ -48,6 +49,9 @@ struct Known {
 
 impl Known {
     fn set(&mut self, letter: Letter, handed: Handed) {
+        if let (Letter::Asks, Handed::At(state)) = (letter, handed) {
+            self.has_reached_the_lead = !matches!(state, MailState::Kept { .. });
+        }
         match letter {
             Letter::Asks => self.asks = handed,
             Letter::Reminder => self.reminder = handed,
@@ -62,14 +66,10 @@ impl Known {
     }
 
     fn missed(&self, kept: Option<&Value>) -> Option<Outcome> {
-        let has_reached_the_lead = match self.asks {
-            Handed::At(MailState::Kept { .. }) | Handed::NotYet | Handed::NotTaken => false,
-            Handed::At(_) => true,
-        };
         match kept {
             _ if self.decision == Decision::Answered => None,
             Some(outcome) => Outcome::kept(outcome),
-            None => has_reached_the_lead.then_some(Outcome::NOT_KNOWN),
+            None => self.has_reached_the_lead.then_some(Outcome::NOT_KNOWN),
         }
     }
 
