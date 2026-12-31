@@ -15,6 +15,7 @@ import {
   startTabDrag,
   tabMenu,
 } from '../../workspace/tabDrag'
+import { sidePanelCount, sidePanelName } from '../../workspace/rightView'
 import {
   closeTab,
   fullPathOf,
@@ -27,6 +28,7 @@ import {
 } from '../../workspace/tabs'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import CountBadge from './CountBadge.vue'
 import GroupIcon from './GroupIcon.vue'
 import StuckDot from './StuckDot.vue'
 import TabList from './TabList.vue'
@@ -176,15 +178,16 @@ function onKey(t: Tab, e: KeyboardEvent) {
       <button
         v-if="files"
         type="button"
-        class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
+        class="relative inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
         :class="rightPanel.open ? 'bg-sunken text-fg' : ''"
-        :aria-label="texts.files"
-        :data-tip="texts.files"
+        :aria-label="sidePanelName"
+        :data-tip="sidePanelName"
         :aria-pressed="rightPanel.open"
         data-test="files-button"
         @click="toggleRightPanel()"
       >
         <Icon name="files" />
+        <CountBadge :count="sidePanelCount" />
       </button>
     </div>
   </div>

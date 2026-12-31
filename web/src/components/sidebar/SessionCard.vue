@@ -10,6 +10,7 @@ import Icon from '../ui/Icon.vue'
 import RenameField from '../ui/RenameField.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import { useRename } from '../../useRename'
+import { showRight } from '../../workspace/rightView'
 import { openSession } from '../../workspace/tabs'
 
 const {
@@ -39,6 +40,13 @@ function open(e: MouseEvent) {
   if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
   e.preventDefault()
   openSession(machine, session.id)
+}
+
+const isInGit = computed(() => ['main', 'worktree'].includes(session.folder.kind))
+
+function openGitChanges() {
+  openSession(machine, session.id)
+  showRight('git', { machine, id: session.id })
 }
 
 const title = computed(() => titleOf(session))
@@ -118,6 +126,7 @@ const onHover =
       </span>
       <span
         class="flex w-full min-w-0 items-center gap-1.5 pl-[18px] text-[11.5px] text-rail-muted"
+        :class="isInGit ? 'pr-5' : ''"
       >
         <AgentLogo :kind="kindOf(session.agentId, machine)" :size="12" class="text-rail-faint" />
         <span
@@ -142,6 +151,17 @@ const onHover =
         <BackgroundCount :items="session.background ?? []" />
       </span>
     </RouterLink>
+    <button
+      v-if="isInGit"
+      type="button"
+      :class="[btn, 'right-1.5 mt-6 hover:text-rail-fg']"
+      :aria-label="texts.gitChanges"
+      :data-tip="texts.gitChanges"
+      data-test="session-git"
+      @click="openGitChanges"
+    >
+      <Icon name="branch" :size="13" />
+    </button>
     <RenameField
       v-if="renaming"
       class="absolute top-1.5 right-[5.125rem] left-[calc(0.625rem+1px+18px)] h-6 rounded-md border border-line-strong bg-rail-raise px-1.5 text-[13px] text-rail-fg focus:border-accent focus:outline-none"
