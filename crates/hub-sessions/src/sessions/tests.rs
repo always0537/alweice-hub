@@ -18,6 +18,10 @@ use super::*;
 use crate::store;
 use hub_base::clock::ManualClock;
 
+pub(crate) mod app;
+mod errors;
+pub(crate) mod team;
+
 pub(crate) const START: i64 = 1_765_000_000;
 pub(crate) const S1: &str = "11111111-1111-1111-1111-111111111111";
 pub(crate) const S2: &str = "22222222-2222-2222-2222-222222222222";

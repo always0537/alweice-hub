@@ -10,6 +10,7 @@ use crate::sessions::live::tests::{
     background, bg_item, delay, ev, live, on_prompt, request, subscribe, sync, turn_done,
     until_kind,
 };
+use crate::sessions::tests::team::{Rig, new_script};
 use crate::sessions::tests::{Fixture, lead_of};
 use crate::sessions::{HandedBy, SessionState};
 
@@ -95,4 +96,21 @@ async fn a_worker_that_waits_for_its_lead() {
     sync(&sessions, &worker).await;
     assert!(of(&worker).0);
     assert_eq!(waiting.borrow().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_the_lead_ends_is_not_waited_for() {
+    let rig = Rig::new();
+    rig.write_script(new_script(json!({
+        "prompts": [{"steps": [request("q1")]}],
+        "close": {"exit": false},
+        "addPrompts": [{"read": "never"}],
+    })));
+    let id = rig.create("ask").await;
+    rig.wait_request(&id).await;
+    rig.sessions.ask_to_stop().await;
+    let waiting = rig.sessions.waiting();
+    assert_eq!(waiting.borrow().len(), 1);
+    rig.sessions.end_for_lead(&id).await.unwrap();
+    assert!(waiting.borrow().is_empty());
 }
