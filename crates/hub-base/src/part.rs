@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use crate::bus::Bus;
 use crate::clock::Clock;
 use crate::log::Log;
+use crate::stop::StopRequest;
 use crate::{AuthState, BaseHooks, CoreConfig, Db};
 
 #[derive(Clone)]
@@ -17,7 +18,7 @@ pub struct PartEnv {
     pub log: Log,
     pub bus: Arc<Bus>,
     pub closing: watch::Receiver<bool>,
-    pub stop_requested: Arc<watch::Sender<bool>>,
+    pub stop_requested: Arc<watch::Sender<Option<StopRequest>>>,
     pub auth: AuthState,
     pub hooks: BaseHooks,
 }

@@ -57,6 +57,10 @@ impl Handle {
         (work.needs_you || work.turn || work.background > 0).then_some(work)
     }
 
+    pub(super) fn has_to_go_on(&self) -> bool {
+        (self.stopping.asked || self.work().is_some()) && !self.stopping.by_user
+    }
+
     pub(super) fn begin_to_end(&mut self) {
         self.ending = true;
         self.stopping.waited_for = None;

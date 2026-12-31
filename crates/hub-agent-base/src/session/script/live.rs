@@ -6,9 +6,9 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    LiveScript, OnInterrupt, OptionalReply, ReadAt, Recorder, ReplyKind, ScriptCall, ScriptPicture,
-    ScriptStep, SwitchScript, add_prompt_rule, append_to_log, first_match, first_refusing_match,
-    stop_task_rule,
+    CloseScript, LiveScript, OnInterrupt, OptionalReply, ReadAt, Recorder, ReplyKind, ScriptCall,
+    ScriptPicture, ScriptStep, SwitchScript, add_prompt_rule, append_to_log, first_match,
+    first_refusing_match, stop_task_rule,
 };
 use crate::session::command::text_of;
 use crate::session::{
@@ -978,13 +978,18 @@ impl LiveSession for ScriptLive {
     }
 
     async fn close(&mut self) {
-        let exit = self
+        let close = self
             .command(ScriptCall::Close {
                 agent_session_id: self.id(),
             })
-            .map_or(true, |script| script.close.exit);
-        if exit && !self.ended {
+            .map_or_else(|_| CloseScript::default(), |script| script.close);
+        if self.ended {
+            return;
+        }
+        if close.exit {
             self.end_with(None);
+        } else {
+            self.push_steps(close.steps);
         }
     }
 

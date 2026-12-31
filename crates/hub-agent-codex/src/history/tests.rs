@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, hub_stops, hub_updated, only_users, picture_line,
-    read_mid_turn, team_prompts, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, hub_restarted_unanswered, hub_stops, hub_updated,
+    only_users, picture_line, questions_without_an_answer, read_mid_turn, team_prompts, user_items,
 };
 use hub_agent_base::session::{AgentCtx, DriverError, Folder, Item, ToolDiff, ToolKind};
 use hub_agent_base::{AgentEnv, AgentKind};
@@ -588,6 +588,14 @@ fn history_shows_what_the_hub_says() {
             read_mid_turn(hub_updated()),
         ]
     );
+}
+
+#[test]
+fn a_question_cut_off_reads_back() {
+    let items = content_of(fixture("question_cut_0.180.0_2026-12-31.json"));
+    assert_eq!(questions_without_an_answer(&items), 2);
+    let users = only_users(items);
+    assert_eq!(users.last(), Some(&hub_restarted_unanswered()));
 }
 
 #[test]

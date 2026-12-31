@@ -14,6 +14,7 @@ use hub_agent_base::session::{
 use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
+use tokio::task::JoinSet;
 
 use crate::LaunchPlugins;
 use crate::agent_mcp::AgentMcp;
@@ -34,6 +35,7 @@ mod owner;
 mod recent;
 mod rename;
 mod reports;
+mod returns;
 mod stopping;
 mod team_mail;
 mod teams;
@@ -50,6 +52,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
+pub use returns::{Installing, NO_RETURN_FILE, ReturnNote, ReturnNoteKind};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -91,6 +94,8 @@ pub struct SessionView {
     pub last_sent_at: Option<i64>,
     /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
+    pub returning: bool,
+    pub return_notes: Vec<ReturnNote>,
     pub folder: FolderView,
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
@@ -154,6 +159,11 @@ pub struct Queued {
     pub of_team: Option<actor::team_mail::OfTeam>,
 }
 
+impl Queued {
+    fn is_from_hub(&self) -> bool {
+        self.mail.as_ref().is_some_and(|mail| mail.hub.is_some())
+    }
+}
 fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Named {
@@ -445,6 +455,9 @@ pub struct Sessions {
     tool_wait: Option<Duration>,
     write_backs: Arc<Mutex<rename::WriteBacks>>,
     computer_name: String,
+    version: String,
+    installing: Installing,
+    list_updates: Arc<Mutex<JoinSet<()>>>,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
 }
@@ -501,6 +514,9 @@ impl Sessions {
             tool_wait: None,
             write_backs: Arc::default(),
             computer_name: String::new(),
+            version: String::new(),
+            installing: Arc::new(|| false),
+            list_updates: Arc::default(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
         }
@@ -508,6 +524,16 @@ impl Sessions {
 
     pub(crate) fn with_computer_name(mut self, computer_name: String) -> Sessions {
         self.computer_name = computer_name;
+        self
+    }
+
+    pub(crate) fn with_version(mut self, version: String) -> Sessions {
+        self.version = version;
+        self
+    }
+
+    pub(crate) fn with_installing(mut self, installing: Installing) -> Sessions {
+        self.installing = installing;
         self
     }
 
@@ -783,6 +809,12 @@ impl Sessions {
     }
 
     async fn recorded_items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        while let Some((seq, queued)) = self.queued_for_return(id) {
+            let view = self.items_in_record(id, seq).await?;
+            if self.live().is_returning(id) {
+                return Ok(ItemsView { queued, ..view });
+            }
+        }
         if let Some(snapshot) = self.live_items(id).await {
             let key = id.to_string();
             let row = self
@@ -808,14 +840,35 @@ impl Sessions {
                 can_send_now: snapshot.can_send_now,
             });
         }
+        let mut view = self.items_in_record(id, self.seq()).await?;
+        view.items.extend(self.not_sent(id));
+        Ok(view)
+    }
+
+    async fn items_in_record(&self, id: &str, seq: u64) -> Result<ItemsView, SessionError> {
         let env = self.env()?;
-        let seq = self.seq();
         let key = id.to_string();
         let row = self
             .with_db(move |conn| db::find(conn, &key))
             .await?
             .ok_or(SessionError::SessionNotFound)?;
         self.ended_items(env, row, seq).await
+    }
+
+    fn not_sent(&self, id: &str) -> Vec<Item> {
+        let live = self.live();
+        let ended = live.ended.get(id).into_iter();
+        let not_sent = ended.flat_map(|ended| ended.not_sent.iter().cloned());
+        not_sent
+            .map(|queued| Item::User {
+                text: queued.text,
+                sent: false,
+                mid_turn: false,
+                pictures: queued.pictures,
+                mail: queued.mail,
+                notes: queued.notes,
+            })
+            .collect()
     }
 
     async fn ended_items(

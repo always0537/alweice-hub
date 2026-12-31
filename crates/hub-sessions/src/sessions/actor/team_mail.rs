@@ -157,7 +157,7 @@ impl Actor {
             };
             match self.hand_over(message).await {
                 Ok(_) => {}
-                Err(SessionError::SessionEnded) => {
+                Err(SessionError::SessionEnded | SessionError::ShuttingDown) => {
                     let why = self.sessions.why_ended(&self.agent_id);
                     self.keep_letter(Letter { of_team, mail }, why).await;
                 }

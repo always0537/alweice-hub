@@ -272,7 +272,7 @@ impl Sessions {
             })
             .await?;
         let report = found.unwrap_or_else(|| ReportView {
-            background: count_of(&self.state_of(id).2),
+            background: count_of(&self.state_of(id).background),
             ..ReportView::default()
         });
         Ok(ReportView {

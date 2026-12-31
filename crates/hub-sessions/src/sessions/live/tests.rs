@@ -353,7 +353,7 @@ async fn create_errors() {
     assert!(ready_now(&mut sub).await.is_empty());
     assert!(sessions.list().await.unwrap().0.is_empty());
 
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
     fx.write_script(live(json!({}), json!({})));
     assert_eq!(
         sessions.create(ok, &work, "  ").await,
@@ -1454,7 +1454,7 @@ async fn resume_errors() {
     );
     assert_eq!(deleting.await.unwrap(), Ok(()));
 
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
     fx.write_script(resumable(0, &[S1, S2, S3]));
     assert_eq!(
         sessions.resume("01C", None).await,
@@ -1641,7 +1641,7 @@ async fn shutdown_ends_everything_within_four_seconds() {
     }
 
     let before = tokio::time::Instant::now();
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
     let took = before.elapsed();
     assert!(took >= Duration::from_secs(3), "{took:?}");
     assert!(took < Duration::from_secs(4), "{took:?}");
@@ -1694,7 +1694,7 @@ async fn after_a_restart_everything_is_ended() {
     let crashed = fx.create(&sessions, "two").await;
     let mut sub = subscribe(&sessions).await;
     let _ = until_ended(&mut sub, &crashed).await;
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
     drop(sessions);
 
     let sessions = fx.open();
@@ -2259,7 +2259,7 @@ async fn background_is_empty_after_a_restart() {
         serde_json::to_value(&sessions.list().await.unwrap().0[0].background).unwrap(),
         json!([a])
     );
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
     drop(sessions);
 
     let sessions = fx.open();
@@ -3723,11 +3723,11 @@ async fn resume_keeps_what_is_not_an_empty_session() {
     ];
     for (id, replaces) in cases {
         let rows = fx.rows();
-        let state = sessions.state_of(replaces).0;
+        let state = sessions.state_of(replaces).state;
         let view = sessions.resume(id, Some(replaces)).await.unwrap();
         assert_eq!(view.id, id);
         all_done().await;
-        assert_eq!(sessions.state_of(replaces).0, state, "{replaces}");
+        assert_eq!(sessions.state_of(replaces).state, state, "{replaces}");
         assert_eq!(fx.rows(), rows, "{replaces}");
         assert_eq!(closes(&fx), 1, "{replaces}");
     }
@@ -3749,13 +3749,13 @@ async fn a_failed_resume_replaces_nothing() {
     );
     all_done().await;
     assert!(in_list(&fx, &empty));
-    assert_eq!(sessions.state_of(&empty).0, SessionState::Running);
+    assert_eq!(sessions.state_of(&empty).state, SessionState::Running);
 
     fx.write_script(resumable(0, &[S1]));
     sessions.resume("01A", None).await.unwrap();
     all_done().await;
     assert!(in_list(&fx, &empty));
-    assert_eq!(sessions.state_of(&empty).0, SessionState::Running);
+    assert_eq!(sessions.state_of(&empty).state, SessionState::Running);
     assert_eq!(closes(&fx), 0);
 }
 
@@ -3815,7 +3815,7 @@ async fn replacing_goes_on_without_the_caller() {
     .await;
     assert!(gave_up.is_err());
     all_done().await;
-    assert_eq!(sessions.state_of("01A").0, SessionState::Running);
+    assert_eq!(sessions.state_of("01A").state, SessionState::Running);
     assert!(!in_list(&fx, &empty));
 }
 
@@ -3835,7 +3835,7 @@ async fn a_session_named_or_pinned_while_ending_stays() {
         } else {
             sessions.set_pinned(&empty, true).await.unwrap();
         }
-        assert_eq!(sessions.state_of(&empty).0, SessionState::Running);
+        assert_eq!(sessions.state_of(&empty).state, SessionState::Running);
         all_done().await;
 
         let view = listed(sessions.list().await.unwrap().0, &empty);
