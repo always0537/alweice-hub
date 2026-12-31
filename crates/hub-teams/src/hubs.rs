@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use hub_machines::machines::relay::{Relay, RemoteEvent, RemoteSubscription};
-use hub_machines::machines::{MachineState, Machines};
+use hub_machines::machines::{MachineState, MachineView, Machines};
 use hub_machines::messages::Asker;
 
 use crate::act::TeamSessions;
@@ -16,6 +16,18 @@ pub(crate) struct Machine {
     pub hub: Option<String>,
     pub is_online: bool,
     pub has_teams: bool,
+}
+
+impl Machine {
+    fn of(machine: MachineView, hub: Option<String>) -> Machine {
+        Machine {
+            hub,
+            is_online: machine.state == MachineState::Connected && machine.compatible,
+            has_teams: machine.features.iter().any(|feature| feature == FEATURE),
+            id: machine.id,
+            name: machine.name,
+        }
+    }
 }
 
 #[async_trait]
@@ -57,15 +69,9 @@ impl Hubs for OtherHubs {
     fn machines(&self) -> Vec<Machine> {
         let machines = self.machines.list().into_iter();
         machines
-            .map(|machine| Machine {
-                hub: self
-                    .machines
-                    .row(&machine.id)
-                    .and_then(|row| row.remote_hub_id),
-                is_online: machine.state == MachineState::Connected && machine.compatible,
-                has_teams: machine.features.iter().any(|feature| feature == FEATURE),
-                id: machine.id,
-                name: machine.name,
+            .map(|machine| {
+                let row = self.machines.row(&machine.id);
+                Machine::of(machine, row.and_then(|row| row.remote_hub_id))
             })
             .collect()
     }
@@ -91,3 +97,6 @@ impl Hubs for OtherHubs {
         self.machines.own_sessions(&machine.to_string()).await
     }
 }
+
+#[cfg(test)]
+mod tests;

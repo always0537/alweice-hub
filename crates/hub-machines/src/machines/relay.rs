@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::http::HeaderMap;
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use hub_base::bus::Bus;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::cache::{self, Coalesced};
 use super::forward::Target;
@@ -351,6 +353,21 @@ impl Relay {
             async move { machines.read_lists(&id).await }
         });
         list.poke();
+        let open =
+            |to, since, run: Option<String>| async move { open(&to, since, run.as_deref()).await };
+        self.keep_reading(&id, &list, open).await;
+    }
+
+    async fn keep_reading<S, Opening>(
+        &self,
+        id: &MachineId,
+        list: &Coalesced,
+        open: impl Fn(Target, u64, Option<String>) -> Opening,
+    ) where
+        S: Stream<Item = tungstenite::Result<Message>> + Sink<Message> + Unpin,
+        Opening: Future<Output = Result<S, NotOpened>>,
+    {
+        let machines = &self.inner.machines;
         let mut period = Period {
             announce: true,
             cut: Cut::default(),
@@ -358,18 +375,18 @@ impl Relay {
         let mut refreshed = false;
         let mut outage = Outage::default();
         loop {
-            let Route::Up { base, host, token } = machines.route(&id) else {
+            let Route::Up { base, host, token } = machines.route(id) else {
                 return;
             };
-            let (since, run) = locked(&self.inner.buffers).cursor(&id);
+            let (since, run) = locked(&self.inner.buffers).cursor(id);
             let to = Target { base, host, token };
-            match open(&to, since, run.as_deref()).await {
+            match open(to, since, run).await {
                 Ok(socket) => {
                     refreshed = false;
                     outage.clear();
-                    self.read(&id, socket, &mut period, &list).await;
+                    self.read(id, socket, &mut period, list).await;
                 }
-                Err(NotOpened::Refused) if !refreshed && machines.refresh_token(&id).await => {
+                Err(NotOpened::Refused) if !refreshed && machines.refresh_token(id).await => {
                     refreshed = true;
                     continue;
                 }
@@ -380,7 +397,7 @@ impl Relay {
                 }
                 Err(NotOpened::NotFound | NotOpened::Offline | NotOpened::Failed) => {
                     if outage.failed(Instant::now()) {
-                        if !machines.check_answers(&id).await {
+                        if !machines.check_answers(id).await {
                             return;
                         }
                         outage.clear();
@@ -394,11 +411,10 @@ impl Relay {
     async fn read(
         &self,
         id: &str,
-        mut socket: RemoteSocket,
+        mut socket: impl Stream<Item = tungstenite::Result<Message>> + Sink<Message> + Unpin,
         period: &mut Period,
         list: &Coalesced,
     ) {
-        use futures_util::{SinkExt, StreamExt};
         let mut browsers = self.inner.browsers.clone();
         let mut told = *browsers.borrow_and_update();
         if socket.send(viewers(told)).await.is_err() {
@@ -524,9 +540,12 @@ impl Relay {
 }
 
 async fn open(to: &Target, since: u64, run: Option<&str>) -> Result<RemoteSocket, NotOpened> {
+    socket::connect(to, &events_from(since, run), HeaderMap::new(), None).await
+}
+
+fn events_from(since: u64, run: Option<&str>) -> String {
     let run = run.map(|run| format!("&run={run}")).unwrap_or_default();
-    let path = format!("{EVENTS_PATH}?since={since}{run}&relay=1");
-    socket::connect(to, &path, HeaderMap::new(), None).await
+    format!("{EVENTS_PATH}?since={since}{run}&relay=1")
 }
 
 fn viewers(browsers: usize) -> Message {

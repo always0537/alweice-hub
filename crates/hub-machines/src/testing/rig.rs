@@ -3,11 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hub_base::testing::{Client, askpass_exe, next, try_connect};
+use hub_base::testing::{Client, askpass_exe};
 use hub_ssh::testing::{Account, Sshd};
 use hub_ssh::{Ssh, parse_target};
 use rusqlite::Connection;
-use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use crate::machines::{MachineRow, MachineState, MachineView, Machines, Reason, Route};
@@ -183,27 +182,6 @@ impl<C: MachinesCore> Rig<C> {
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
-}
-
-pub fn state_events(c: &Client, mut done: impl FnMut(&[Value]) -> bool) -> Vec<Value> {
-    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    let mut events = Vec::new();
-    while !done(&events) {
-        let event = next(&mut socket);
-        if event["type"] == "machine.state" {
-            events.push(event);
-        }
-    }
-    events
-}
-
-pub fn states_of<'a>(events: &'a [Value], id: &str) -> Vec<&'a str> {
-    events
-        .iter()
-        .filter(|e| e["data"]["id"] == id)
-        .map(|e| e["data"]["state"].as_str().unwrap())
-        .collect()
 }
 
 pub fn test_row(id: &str) -> MachineRow {

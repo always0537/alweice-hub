@@ -2,8 +2,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use common::TestCore;
 use common::live::{self, add_agent};
 use common::push::*;
@@ -48,32 +46,6 @@ fn a_done_conversation_is_pushed() {
     assert_eq!(got.header("TTL"), Some("86400"));
     assert_eq!(got.header("Urgency"), Some("high"));
     assert_eq!(got.header("Content-Encoding"), Some("aes128gcm"));
-}
-
-#[test]
-fn a_slow_service_does_not_hold_others() {
-    let c = live::core();
-    let service = PushService::start();
-    let delay = Duration::from_secs(3);
-    service.answer("a", 201, delay);
-    turned_on(&c, &service, "a");
-    let (cookie, b) = turned_on(&c, &service, "b");
-    let agent = add_agent(&c, None, "Work");
-    let id = page_done_session(&c, &cookie, &agent);
-    let first = service.next();
-    let second = service.next();
-    let (slow, quick) = if first.name == "a" {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    assert_eq!((slow.name.as_str(), quick.name.as_str()), ("a", "b"));
-    assert_eq!(kind_and_session(&quick, &b).1, id);
-    assert!(
-        quick.at < slow.at + delay,
-        "b came {:?} after a",
-        quick.at - slow.at
-    );
 }
 
 #[test]

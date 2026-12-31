@@ -73,8 +73,6 @@ pub struct TestCore {
     pub remote_start_wait: Option<Duration>,
     pub relay_grace: Option<Duration>,
     pub relay_pong_timeout: Option<Duration>,
-    pub mail_wait: Option<Duration>,
-    pub request_wait: Option<Duration>,
     pub version: Option<String>,
     pub install_base: Option<String>,
     pub add_hub_id: Option<String>,
@@ -153,8 +151,6 @@ impl TestCore {
             remote_start_wait: None,
             relay_grace: None,
             relay_pong_timeout: None,
-            mail_wait: None,
-            request_wait: None,
             version: None,
             install_base: None,
             add_hub_id: None,
@@ -235,8 +231,6 @@ impl TestCore {
         hooks.machines.remote_start_wait = self.remote_start_wait;
         hooks.machines.relay_grace = self.relay_grace;
         hooks.machines.relay_pong_timeout = self.relay_pong_timeout;
-        hooks.machines.mail_wait = self.mail_wait;
-        hooks.machines.request_wait = self.request_wait;
         hooks.machines.install_base = self.install_base.clone();
         hooks.machines.add_hub_id = self.add_hub_id.clone();
         hooks.machines.ssh_programs = self.ssh_programs.clone();

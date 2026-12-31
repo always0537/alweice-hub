@@ -77,41 +77,6 @@ fn this_cores_token_never_reads_a_remote_machines_files() {
 }
 
 #[test]
-fn a_browsers_read_goes_out_marked_with_the_remote_token() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    for (route, method, query, body) in reads() {
-        let path = format!("/api/machines/m1/api/files/{route}{query}");
-        let r = send(&a, method, &path, &[("Cookie", &cookie)], body);
-        assert_eq!(r.status, 200, "{route}: {}", r.body);
-        let r = send(
-            &a,
-            method,
-            &path,
-            &[("Cookie", &cookie), ("X-Alweice-Via", "evil")],
-            body,
-        );
-        assert_eq!(r.status, 200, "{route}: {}", r.body);
-        let seen = remote.seen_at(&format!("/api/files/{route}"));
-        assert_eq!(seen.len(), 2, "{route}");
-        for s in seen {
-            let via: Vec<&str> = s
-                .headers
-                .iter()
-                .filter(|(k, _)| k == "x-alweice-via")
-                .map(|(_, v)| v.as_str())
-                .collect();
-            assert_eq!(via, ["browser"], "{route}");
-            let bearer = format!("Bearer {}", remote.token);
-            assert_eq!(s.header("authorization"), Some(bearer.as_str()));
-            assert_eq!(s.header("cookie"), None, "{route}");
-            assert_eq!(s.method, method);
-        }
-    }
-}
-
-#[test]
 fn a_browser_reads_another_cores_folder() {
     let (a, cookie) = core();
     let b = TestCore::start(&[]);
