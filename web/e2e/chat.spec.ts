@@ -303,4 +303,3 @@ test('end and resume', async ({ page, context }) => {
   await expect(page.getByTestId('chat-input')).toBeVisible()
   await expect(page.getByTestId('resume-error')).toHaveCount(0)
 })
-
