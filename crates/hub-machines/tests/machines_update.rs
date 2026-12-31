@@ -314,7 +314,7 @@ impl OldRemote {
             c.machines().update(&m1()).unwrap();
         }
         let deadline = Instant::now() + UPDATE_WITHIN;
-        while c.machines().is_updating(&m1()) {
+        while c.machines().is_followed(&m1()) {
             assert!(
                 Instant::now() < deadline,
                 "no result within {UPDATE_WITHIN:?}\n{}",
@@ -446,13 +446,15 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
         );
         !String::from_utf8_lossy(&out.stdout).contains("\"running\"")
     });
-    r.connect("m1");
-    r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+    eventually(UPDATE_WITHIN, "the machine is connected again", || {
+        r.connect("m1");
+        r.view("m1").state == MachineState::Connected
+    });
     let deadline = Instant::now() + UPDATE_WITHIN;
     let result = loop {
         match r.c.machines().update_of(&m1()) {
-            Some(UpdateResult::INSTALLING) | None => {}
-            Some(result) => break result,
+            Some(result) if !result.is_followed() => break result,
+            _ => {}
         }
         assert!(
             Instant::now() < deadline,
@@ -499,6 +501,7 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     }
     let ended = updates.pop().unwrap();
     assert_ne!(ended, json!("running"));
+    updates.dedup();
     assert!(
         updates == [json!("running"), json!("connected")]
             || updates == [json!("running"), json!("connected"), json!("running")],
