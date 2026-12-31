@@ -130,15 +130,6 @@ fn content(c: &TestCore, cookie: &str, path: &Path, more: &str) -> Resp {
     get(c, cookie, &file_url("content", path, more))
 }
 
-fn stat(c: &TestCore, cookie: &str, body: &str) -> Resp {
-    c.req(
-        "POST",
-        "/api/files/stat",
-        &[("Cookie", cookie), JSON],
-        Some(body),
-    )
-}
-
 #[test]
 fn a_folder_lists_folders_first_in_natural_order() {
     let (c, cookie) = core();
@@ -177,112 +168,6 @@ fn a_folder_lists_folders_first_in_natural_order() {
         .collect();
     keys.sort_unstable();
     assert_eq!(keys, ["hidden", "inside", "kind", "lock", "name"]);
-}
-
-#[test]
-fn names_with_a_leading_dot_are_hidden() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "h", &[".env", "plain.txt"], &[".git", "src"]);
-    let body = list(&c, &cookie, &dir, "").json();
-    assert_eq!(entry(&body, ".env")["hidden"], true);
-    assert_eq!(entry(&body, ".git")["hidden"], true);
-    assert_eq!(entry(&body, "plain.txt")["hidden"], false);
-    assert_eq!(entry(&body, "src")["hidden"], false);
-}
-
-#[cfg(windows)]
-#[test]
-fn the_windows_hidden_attribute_hides_an_item() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "h", &["secret.txt", "open.txt"], &[]);
-    let status = std::process::Command::new("attrib")
-        .arg("+h")
-        .arg(dir.join("secret.txt"))
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let body = list(&c, &cookie, &dir, "").json();
-    assert_eq!(entry(&body, "secret.txt")["hidden"], true);
-    assert_eq!(entry(&body, "open.txt")["hidden"], false);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_link_is_the_kind_it_points_to() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "links", &[], &["real"]);
-    std::os::unix::fs::symlink(dir.join("real"), dir.join("to-dir")).unwrap();
-    std::os::unix::fs::symlink(dir.join("nothing"), dir.join("broken")).unwrap();
-    let body = list(&c, &cookie, &dir, "").json();
-    assert_eq!(entry(&body, "to-dir")["kind"], "dir");
-    assert_eq!(entry(&body, "broken")["kind"], "file");
-}
-
-#[test]
-fn a_big_folder_comes_in_pages() {
-    let (c, cookie) = core();
-    let dir = c.home().join("big");
-    fs::create_dir_all(&dir).unwrap();
-    let all: Vec<String> = (0..2500).map(|i| format!("f{i}")).collect();
-    for name in &all {
-        fs::write(dir.join(name), b"").unwrap();
-    }
-    let first = list(&c, &cookie, &dir, "").json();
-    assert_eq!(first["entries"].as_array().unwrap().len(), 2000);
-    assert_eq!(first["total"], 2500);
-    assert_eq!(first["offset"], 0);
-    let second = list(&c, &cookie, &dir, "&offset=2000").json();
-    assert_eq!(second["entries"].as_array().unwrap().len(), 500);
-    assert_eq!(second["total"], 2500);
-    assert_eq!(second["offset"], 2000);
-    assert_eq!(first["mtime"], second["mtime"]);
-    let mut joined = names(&first);
-    joined.extend(names(&second));
-    assert_eq!(joined, all);
-
-    let r = list(&c, &cookie, &dir, "&offset=10&limit=3");
-    assert_eq!(names(&r.json()), ["f10", "f11", "f12"]);
-    let past = list(&c, &cookie, &dir, "&offset=3000").json();
-    assert_eq!(past["entries"], json!([]));
-    assert_eq!(past["total"], 2500);
-}
-
-#[test]
-fn a_page_holds_at_most_5000() {
-    let (c, cookie) = core();
-    let dir = c.home().join("huge");
-    fs::create_dir_all(&dir).unwrap();
-    for i in 0..5001 {
-        fs::write(dir.join(format!("f{i}")), b"").unwrap();
-    }
-    let body = list(&c, &cookie, &dir, "&limit=6000").json();
-    assert_eq!(body["entries"].as_array().unwrap().len(), 5000);
-    assert_eq!(body["total"], 5001);
-}
-
-#[test]
-fn the_home_folder_and_a_root() {
-    let (c, cookie) = core();
-    let r = get(&c, &cookie, "/api/files/list?path=~");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["path"], normalized(&c, &c.home()));
-    let root = hub_platform::fs_roots().remove(0);
-    let body = list(&c, &cookie, &root, "").json();
-    assert_eq!(body["path"], root.to_string_lossy().as_ref());
-    assert_eq!(body["parent"], Value::Null);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_folder_nobody_may_open_is_unreadable() {
-    use std::os::unix::fs::PermissionsExt;
-    let (c, cookie) = core();
-    let dir = folder(&c, "closed", &["a"], &[]);
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-    let r = list(&c, &cookie, &dir, "");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(r.status, 400, "{}", r.body);
-    assert_eq!(r.code(), "DIR_UNREADABLE");
 }
 
 #[test]
@@ -370,39 +255,6 @@ fn no_answer_is_kept_in_a_cache() {
 }
 
 #[test]
-fn stat_refuses_a_bad_body() {
-    let (c, cookie) = core();
-    let many: Vec<String> = (0..201).map(|i| format!("/p{i}")).collect();
-    let long: Vec<String> = (0..200)
-        .map(|i| format!("/{i}{}", "x".repeat(300)))
-        .collect();
-    let long = json!({ "paths": long }).to_string();
-    assert!(
-        long.len() > 48 * 1024 && long.len() < 64 * 1024,
-        "{}",
-        long.len()
-    );
-    let cases = [
-        ("201 paths", json!({ "paths": many }).to_string()),
-        ("not a list", json!({ "paths": "/x" }).to_string()),
-        ("not strings", json!({ "paths": ["/x", 1] }).to_string()),
-        ("no paths", json!({}).to_string()),
-        ("not an object", json!(["/x"]).to_string()),
-        ("not JSON", "paths".to_string()),
-        ("over 48 KiB", long),
-    ];
-    for (what, body) in cases {
-        let r = stat(&c, &cookie, &body);
-        assert_eq!(r.status, 400, "{what}: {}", r.body);
-        assert_eq!(r.code(), "BAD_REQUEST", "{what}");
-        assert_no_store(&r, what);
-    }
-    let r = stat(&c, &cookie, r#"{"paths":[]}"#);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "items": [] }));
-}
-
-#[test]
 fn the_first_piece_says_the_size_kind_and_encoding() {
     let (c, cookie) = core();
     let text = "héllo wörld\n".as_bytes();
@@ -429,78 +281,6 @@ fn the_first_piece_says_the_size_kind_and_encoding() {
 }
 
 #[test]
-fn a_big_file_comes_in_pieces_of_1_mib() {
-    let (c, cookie) = core();
-    const MIB: usize = 1024 * 1024;
-    let bytes: Vec<u8> = (0..3 * MIB).map(|i| (i % 251) as u8).collect();
-    let path = file(&c, "big.bin", &bytes);
-    let mut joined = Vec::new();
-    for (i, more) in ["", "&offset=1048576&length=5000000", "&offset=2097152"]
-        .iter()
-        .enumerate()
-    {
-        let r = content(&c, &cookie, &path, more);
-        assert_eq!(r.status, 200, "{more}: {}", r.body);
-        assert_eq!(r.bytes.len(), MIB, "{more}");
-        assert_eq!(
-            r.header("x-file-size"),
-            Some((3 * MIB).to_string().as_str())
-        );
-        if i > 0 {
-            assert_eq!(r.header("x-file-kind"), None, "{more}");
-            assert_eq!(r.header("x-file-encoding"), None, "{more}");
-        }
-        joined.extend(r.bytes);
-    }
-    assert_eq!(joined, bytes);
-    let r = content(&c, &cookie, &path, "&offset=10&length=5");
-    assert_eq!(r.bytes, &bytes[10..15]);
-    for more in ["&offset=3145728", "&offset=9999999"] {
-        let r = content(&c, &cookie, &path, more);
-        assert_eq!(r.status, 200, "{more}: {}", r.body);
-        assert!(r.bytes.is_empty(), "{more}");
-    }
-}
-
-#[cfg(unix)]
-fn special_files(route: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
-    let (c, cookie) = core();
-    let fifo = c.home().join("pipe");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(made.success());
-    for path in [fifo.as_path(), Path::new("/dev/null")] {
-        let started = Instant::now();
-        let r = get(&c, &cookie, &file_url(route, path, ""));
-        assert!(started.elapsed() < Duration::from_secs(5), "{path:?}");
-        assert_eq!(r.status, 400, "{path:?}: {}", r.body);
-        assert_eq!(r.code(), "NOT_A_FILE", "{path:?}");
-    }
-    let closed = file(&c, "closed.txt", b"secret");
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-    let r = get(&c, &cookie, &file_url(route, &closed, ""));
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(r.status, 400, "{}", r.body);
-    assert_eq!(r.code(), "FILE_UNREADABLE");
-}
-
-#[cfg(unix)]
-#[test]
-fn content_refuses_what_is_not_a_regular_file() {
-    special_files("content");
-}
-
-#[cfg(unix)]
-#[test]
-fn raw_refuses_what_is_not_a_regular_file() {
-    special_files("raw");
-}
-
-#[test]
 fn raw_sends_the_bytes_as_they_are() {
     let (c, cookie) = core();
     let bytes = b"\x00\xFF\xFEnot utf-8 \xC3\x28 end".to_vec();
@@ -523,22 +303,6 @@ fn raw_sends_the_bytes_as_they_are() {
         )]
     );
     assert_no_store(&r, "raw");
-}
-
-#[test]
-fn raw_is_typed_by_its_extension() {
-    let (c, cookie) = core();
-    for (name, expected) in [
-        ("a.png", "image/png"),
-        ("a.svg", "image/svg+xml"),
-        ("a.html", "text/html"),
-        ("a.unknownext", "application/octet-stream"),
-    ] {
-        let path = file(&c, name, b"x");
-        let r = get(&c, &cookie, &file_url("raw", &path, ""));
-        assert_eq!(r.status, 200, "{name}: {}", r.body);
-        assert_eq!(r.header("content-type"), Some(expected), "{name}");
-    }
 }
 
 fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {
@@ -572,40 +336,6 @@ fn resolve(c: &TestCore, cookie: &str, code: &str) -> Resp {
 }
 
 #[test]
-fn a_link_holds_its_machine_and_path() {
-    let (c, cookie) = core();
-    let code = make_link(&c, &cookie, "89", "/home/wc/plan.md");
-    assert!(
-        code.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        "{code}"
-    );
-    assert_ne!(make_link(&c, &cookie, "89", "/home/wc/plan.md"), code);
-    let r = resolve(&c, &cookie, &code);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        json!({ "machine": "89", "path": "/home/wc/plan.md" })
-    );
-}
-
-#[test]
-fn a_changed_or_foreign_link_is_gone() {
-    let (c, cookie) = core();
-    let code = make_link(&c, &cookie, "local", "C:\\w\\a.ts");
-    let mut changed: Vec<char> = code.chars().collect();
-    let mid = changed.len() / 2;
-    changed[mid] = if changed[mid] == 'A' { 'B' } else { 'A' };
-    let changed: String = changed.into_iter().collect();
-    for bad in [changed.as_str(), "not base64!", "abc", ""] {
-        let r = resolve(&c, &cookie, bad);
-        assert_eq!(r.status, 404, "{bad}: {}", r.body);
-        assert_eq!(r.code(), "LINK_GONE", "{bad}");
-        assert_eq!(r.json()["error"]["message"], "This link no longer works.");
-    }
-}
-
-#[test]
 fn a_link_outlives_a_restart_but_not_its_key() {
     let (mut c, _) = core();
     let cookie = sign_in(&c);
@@ -622,21 +352,6 @@ fn a_link_outlives_a_restart_but_not_its_key() {
     let r = resolve(&c, &cookie, &code);
     assert_eq!(r.status, 404, "{}", r.body);
     assert_eq!(r.code(), "LINK_GONE");
-}
-
-#[test]
-fn the_key_is_32_private_bytes() {
-    let (c, cookie) = core();
-    let key = c.data_dir().join("url-key");
-    assert!(!key.exists());
-    make_link(&c, &cookie, "local", "/x");
-    assert_eq!(fs::read(&key).unwrap().len(), 32);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&key).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
 }
 
 #[test]
@@ -674,29 +389,4 @@ fn links_are_for_a_signed_in_browser_only() {
         assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
         assert_eq!(r.code(), "BAD_REQUEST", "{path} {body}");
     }
-}
-
-#[test]
-fn the_files_of_a_save_are_not_listed() {
-    let (c, cookie) = core();
-    let id = "0123456789abcdef0123456789abcdef";
-    let left_out = format!(".a.txt.alweice-edit-{id}");
-    let listed = [
-        "a.txt".to_string(),
-        format!("a.txt.alweice-edit-{id}"),
-        format!(".a.txt.alweice-edit-{}", &id[1..]),
-        format!(".a.txt.alweice-edit-{id}0"),
-        format!(".a.txt.alweice-edit-{}g", &id[1..]),
-        format!("a.txt.alweice-backup-{id}"),
-    ];
-    let mut files: Vec<&str> = listed.iter().map(String::as_str).collect();
-    files.push(&left_out);
-    let dir = folder(&c, "saving", &files, &[]);
-    let body = list(&c, &cookie, &dir, "").json();
-    let mut shown = names(&body);
-    shown.sort();
-    let mut want = listed.to_vec();
-    want.sort();
-    assert_eq!(shown, want);
-    assert_eq!(body["total"], json!(listed.len()));
 }

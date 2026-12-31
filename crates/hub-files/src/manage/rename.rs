@@ -115,3 +115,6 @@ fn rename_case(path: &Path, parent: &Path, to: &Path, name: &str) -> Result<Path
         let _ = place_no_replace(&aside, path);
     })
 }
+
+#[cfg(test)]
+mod tests;
