@@ -173,15 +173,20 @@ fn migrate(conn: &mut Connection, migrations: &[Migration]) -> Result<(), StoreE
     Ok(())
 }
 
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub fn write_elsewhere(data_dir: &Path) -> std::thread::JoinHandle<()> {
+    write_elsewhere_for(data_dir, Duration::from_secs(1))
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub fn write_elsewhere_for(data_dir: &Path, held: Duration) -> std::thread::JoinHandle<()> {
     let other = Connection::open(data_dir.join(DB_FILE)).unwrap();
     other.busy_timeout(BUSY_TIMEOUT).unwrap();
     other
         .execute_batch("BEGIN IMMEDIATE; UPDATE hub_meta SET hub_id = hub_id;")
         .unwrap();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(held);
         other.execute_batch("COMMIT").unwrap();
     })
 }

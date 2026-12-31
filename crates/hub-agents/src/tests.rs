@@ -13,6 +13,7 @@ use hub_agent_base::{AgentEnv, AgentKind, Kinds, Status};
 use hub_base::bus::Bus;
 use hub_base::clock::SystemClock;
 use hub_base::log::Log;
+use hub_base::testing::while_writing;
 use hub_base::{AuthState, BaseHooks, CoreConfig, Db, PartEnv};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
@@ -285,4 +286,19 @@ async fn account_email_is_read_on_each_request() {
     fs::write(&file, r#"{"numStartups":3}"#).unwrap();
     let answer = account(&state, &id).await;
     assert_eq!(answer, (200, json!({ "email": null })));
+}
+
+#[tokio::test]
+async fn an_agent_is_added_and_renamed_while_another_connection_writes() {
+    let machine = Machine::new();
+    let state = machine.start().await;
+    let data_dir = machine.dir.path().join("data");
+    let id = while_writing(&data_dir, added(&state, None, "Work")).await;
+
+    let path = axum::extract::Path(id.as_str().unwrap().to_string());
+    let name = Ok(Bytes::from(r#"{"name": "Home"}"#));
+    let renamed = crate::rename(State(state.clone()), path, name);
+    let (status, agent) = read(while_writing(&data_dir, renamed).await).await;
+    assert_eq!((status, &agent["name"]), (200, &json!("Home")), "{agent}");
+    assert_eq!(list(&state).await["agents"][0]["name"], "Home");
 }
