@@ -4,8 +4,14 @@ import type { Item, ToolItem } from '../../api'
 import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
+import Icon from '../ui/Icon.vue'
 import CompactionDivider from './CompactionDivider.vue'
+import { leadDecision } from './decision'
+import { useHanded } from './handed'
+import HandedCard from './HandedCard.vue'
+import MailNote from './MailNote.vue'
 import MailSource from './MailSource.vue'
+import { showsMailText } from './mail'
 import ThinkingRow from './ThinkingRow.vue'
 import PictureCard from './PictureCard.vue'
 import SentFiles from './SentFiles.vue'
@@ -25,6 +31,22 @@ const own = computed(() => {
   return item.mail ? { typed: item.text, paths: [] } : splitFiles(item.text)
 })
 
+const notes = computed(() => (props.item.type === 'user' ? (props.item.notes ?? []) : []))
+
+const showsText = computed(() => {
+  const item = props.item
+  if (item.type !== 'user') return false
+  if (own.value.typed !== '') return true
+  if (item.pictures?.length || own.value.paths.length) return false
+  return !item.mail || showsMailText(item.mail, item.text)
+})
+
+const handed = useHanded(() => props.item)
+
+const decision = computed(() =>
+  props.item.type === 'request' ? leadDecision(props.item) : null,
+)
+
 const small = 'text-[12px] text-faint'
 
 type Shown = ToolItem & { picture: { id: string; path: string; title: string | null } }
@@ -37,18 +59,19 @@ const picture = computed<Shown | null>(() => {
 
 <template>
   <li :data-item="item.type" :data-index="index" data-test="item" class="flex min-w-0 flex-col">
+    <MailNote v-for="(note, i) in notes" :key="i" :mail="note" searched />
     <div
       v-if="item.type === 'user'"
       class="my-1 flex max-w-[80%] flex-col gap-1 part-narrow:max-w-[92%]"
       :class="item.mail ? 'items-start self-start' : 'items-end self-end'"
       :data-test="item.mail ? 'mail' : undefined"
     >
-      <MailSource v-if="item.mail" :mail="item.mail" />
+      <MailSource v-if="item.mail" :mail="item.mail" searched />
       <SentPictures v-if="item.pictures?.length" :ids="item.pictures" />
       <SentFiles v-if="own.paths.length > 0" :paths="own.paths" searched />
       <!-- No whitespace around the text: pre-wrap would show it -->
       <p
-        v-if="own.typed !== '' || !(item.pictures?.length || own.paths.length)"
+        v-if="showsText"
         class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg"
         data-test="item-text"
         data-find
@@ -69,7 +92,24 @@ const picture = computed<Shown | null>(() => {
       :index="index"
       :live="live"
     />
+    <HandedCard v-else-if="handed" :handed="handed" searched />
     <ToolCard v-else-if="item.type === 'tool'" :tool="item" :index="index" :live="live" />
+    <p
+      v-else-if="decision"
+      class="flex min-h-[26px] min-w-0 items-center gap-2 text-[14px]"
+      data-test="lead-decision"
+    >
+      <Icon name="shield" :size="15" class="text-faint" />
+      <span class="min-w-0 truncate text-fg-2" :data-tip="decision.text" data-find>{{ decision.text }}</span>
+      <span
+        v-if="decision.about !== null"
+        class="min-w-0 truncate text-faint"
+        :data-tip="decision.about"
+        data-test="lead-decision-about"
+        data-find
+        >{{ decision.about }}</span
+      >
+    </p>
     <div
       v-else-if="item.type === 'request'"
       class="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px]"

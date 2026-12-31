@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { Item, Request, ToolItem, ToolKind } from '../src/api'
 import ConversationItem from '../src/components/conversation/ConversationItem.vue'
 import QueuedItem from '../src/components/conversation/QueuedItem.vue'
 import RequestCard from '../src/components/conversation/RequestCard.vue'
 import ToolCard from '../src/components/conversation/ToolCard.vue'
-import { answer, calls, error, useFakeCore } from './harness'
+import { sessionsState } from '../src/sessions'
+import { answer, calls, error, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -274,6 +275,76 @@ describe('items', () => {
     expect(w.get('[data-test=item-text]').text()).toBe('later')
     expect(w.get('[data-test=deferred]').text()).toBe('my agy will read this with your next message')
     expect(w.text()).not.toContain('Queued')
+  })
+})
+
+describe('what a lead decided', () => {
+  const decided = (label: string, title: string) =>
+    item({ type: 'request', kind: 'permission', title, label, by: 'lead' })
+
+  it.each(['Lead allowed', 'Lead denied'])('%s is one line with what it was about', (label) => {
+    const w = decided(label, 'git push <b>x</b>')
+    expect(w.get('[data-test=lead-decision]').text()).toBe(`${label}: git push <b>x</b>`)
+    expect(w.find('[data-test=answered-request]').exists()).toBe(false)
+  })
+
+  it('an answer is followed by the question', () => {
+    const w = decided('Lead answered: Blue', 'Which colour?')
+    expect(w.get('[data-test=lead-decision]').text()).toContain('Lead answered: Blue')
+    expect(w.get('[data-test=lead-decision-about]').text()).toBe('Which colour?')
+  })
+
+  it('an answer of the user looks as it did', () => {
+    const w = item({ type: 'request', kind: 'permission', title: 'ls', label: 'Allow', by: 'user' })
+    expect(w.find('[data-test=lead-decision]').exists()).toBe(false)
+    expect(w.get('[data-test=request-label]').text()).toBe('Allow')
+  })
+})
+
+describe('the tools of a team', () => {
+  const team = (target: string, input: object, over: Partial<ToolItem> = {}) =>
+    card(toolOf({ kind: 'team', title: target, target, input: JSON.stringify(input), ...over }))
+  const title = (w: VueWrapper) => w.get('[data-test=tool-title]').text()
+
+  beforeEach(() => {
+    sessionsState.sessions = [sessionOf('S2', { title: 'Fix tests' })]
+  })
+
+  it.each([
+    ['list_agents', {}, 'List agents'],
+    ['stop_worker', { worker: 'S2' }, 'Stop worker Fix tests'],
+    ['end_worker', { worker: 'S9' }, 'End worker S9'],
+    ['answer_worker', { worker: 'S2', request: 'g1-q1' }, 'Answer worker Fix tests'],
+    ['ask_user', { worker: 'S2', request: 'g1-q1', note: 'Is that OK?' }, 'Ask you for Fix tests'],
+    ['create_worker', { task: 'Run them', title: 'Tests' }, 'Open worker Tests'],
+    ['create_worker', { task: 'Run them' }, 'Open worker'],
+    ['train_worker', { worker: 'S2' }, 'Use team tool Fix tests'],
+  ])('%s %j says what it does, and to which worker', (tool, input, words) => {
+    const w = team(tool, input)
+    expect(iconOf(w)).toBe('layers')
+    expect(title(w)).toBe(words)
+  })
+
+  it('a worker that was opened is named as in the list', () => {
+    const opened = (id: string) => ({ output: `{"session":"${id}"}\nIt has started.` })
+    expect(title(team('create_worker', { title: 'Tests' }, opened('S2')))).toBe(
+      'Open worker Fix tests',
+    )
+    expect(title(team('create_worker', {}, opened('S9')))).toBe('Open worker S9')
+  })
+
+  it('shows that it runs, and why it failed', () => {
+    const running = team('stop_worker', { worker: 'S2' }, { ok: null })
+    expect(running.get('[data-test=tool]').attributes('data-state')).toBe('running')
+    const why = 'That worker is not in your team.'
+    const failed = team('stop_worker', { worker: 'S2' }, { ok: false, output: why })
+    expect(failed.get('[data-test=tool-status]').text()).toBe('Failed')
+    expect(failed.get('[data-test=tool-body] pre').text()).toBe(why)
+  })
+
+  it('with an input it cannot read shows the tool alone', () => {
+    const w = card(toolOf({ kind: 'team', target: 'stop_worker', input: '{"worker":' }))
+    expect(title(w)).toBe('Stop worker')
   })
 })
 

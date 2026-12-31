@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Item, Session } from '../src/api'
+import type { Item, Mail, Report, Session } from '../src/api'
 import {
   escapeForRegExp,
   findMatches,
@@ -46,6 +46,16 @@ const n = (text: string): Item => ({ type: 'notice', text })
 
 const MAIL = { from: { session: 'S2', title: 't', agent: 'a', machine: 'B' }, text: '' }
 
+const reportOf = (report: Report, text: string): Mail => ({ ...MAIL, kind: 'report', report, text })
+const REPORTED: Item = {
+  type: 'user',
+  text: 'Next?\n\n[File: /w/build.log]',
+  notes: [
+    reportOf({ state: 'done', background: 1, userSaid: ['Skip it'] }, 'All pass'),
+    reportOf({ state: 'ended' }, ''),
+  ],
+}
+
 const none = new Map<number, TodoChange>()
 const at = (m: Match) => [m.index, m.segment, m.start, m.end, m.nth]
 
@@ -62,6 +72,21 @@ describe('searchable text', () => {
     expect(segmentsOf(a('Some **bold** [link](https://x.test) words.'), null)).toEqual([
       'Some bold link words.\n',
     ])
+    const byLead = (title: string, label: string) =>
+      segmentsOf({ ...req(title, label), by: 'lead' } as Item, null)
+    expect(byLead('git push', 'Lead allowed')).toEqual(['Lead allowed: git push'])
+    expect(byLead('Colour?', 'Lead answered: Blue')).toEqual(['Lead answered: Blue', 'Colour?'])
+    const stopping = { kind: 'team', target: 'stop_worker', input: '{"worker":"S7"}' }
+    expect(segmentsOf(tool(stopping), null)).toEqual(['S7'])
+    expect(segmentsOf(REPORTED, null)).toEqual([
+      'Done · 1 background task running',
+      'You told it: Skip it',
+      'All pass',
+      'Ended',
+      'build.log',
+      'Next?',
+    ])
+
     const code = segmentsOf(a('Look:\n\n```rust\nfn main() {}\n```\n'), null)
     expect(code).toHaveLength(1)
     expect(code[0]).toContain('fn main() {}')
@@ -240,6 +265,12 @@ const everything: Item[] = [
   req('Allow rm?', null),
   n('The agent failed: out of memory'),
   a('All done.'),
+  REPORTED,
+  { type: 'user', text: 'Bye', mail: reportOf({ state: 'done' }, 'Bye') },
+  { type: 'request', kind: 'permission', title: 'git push', label: 'Lead allowed', by: 'lead' },
+  { type: 'request', kind: 'question', title: 'Colour?', label: 'Lead answered: Blue', by: 'lead' },
+  tool({ ok: true, kind: 'team', target: 'stop_worker', input: '{"worker":"S1"}' }),
+  tool({ ok: true, kind: 'team', target: 'list_agents', input: '{}' }),
   u('Second turn'),
   tool({ ok: true, target: 'ls' }),
   tool({ ok: null, target: 'sleep 5' }),

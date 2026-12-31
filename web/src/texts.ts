@@ -605,6 +605,25 @@ export const texts = {
 
   untitledConversation: 'New conversation',
   mailFrom: (title: string, agent: string, machine: string) => `From ${title} (${agent}, ${machine})`,
+  taskFrom: (title: string, agent: string, machine: string) =>
+    `Task from ${title} (${agent}, ${machine})`,
+  leadFrom: (title: string, agent: string, machine: string) =>
+    `From your lead, ${title} (${agent}, ${machine})`,
+  reportAbout: (title: string, agent: string, machine: string) => `${title} (${agent}, ${machine})`,
+  reportDone: 'Done',
+  reportFailed: (reason: string) => (reason === '' ? 'Failed' : `Failed: ${reason}`),
+  reportUsageLimit: 'Failed · usage limit',
+  reportStopped: 'Stopped',
+  reportEnded: 'Ended',
+  reportAsks: (title: string) => `Asks: ${title}`,
+  reportStillWaiting: (title: string) => `Still waiting: ${title}`,
+  reportJoined: 'Joined your team',
+  reportLeft: 'Left your team',
+  reportRemoved: 'Removed from the Hub',
+  reportAnswered: (label: string) => `Answered by you: ${label}`,
+  reportBackground: (count: number) =>
+    `${counted(count, 'background task', 'background tasks')} running`,
+  toldWorker: (text: string) => `You told it: ${text}`,
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {
@@ -928,8 +947,29 @@ export const texts = {
     agent: 'Delegate',
     todos: 'Check to-dos',
     picture: 'Show picture',
+    team: 'Use team tool',
     other: 'Use tool',
   },
+  teamVerb: {
+    list_agents: 'List agents',
+    create_worker: 'Open worker',
+    stop_worker: 'Stop worker',
+    end_worker: 'End worker',
+    answer_worker: 'Answer worker',
+    ask_user: 'Ask you for',
+  } as Partial<Record<string, string>>,
+  workerAsks: 'asks',
+  leadsNote: "Lead's note",
+  noLongerNeeded: 'No longer needed',
+  cantAnswerNow: {
+    updating: (machine: string) => `${machine} is updating.`,
+    offline: (machine: string) =>
+      `${machine} is offline. You can answer once it's connected again.`,
+    incompatible: (machine: string) =>
+      `The Alweice Hub version on ${machine} doesn't match this one.`,
+  },
+  workerElsewhere: 'This worker was started by another Hub. Answer it there.',
+  leadDecided: (label: string, title: string) => `${label}: ${title}`,
   toolRunning: 'Running',
   copyEditedCode: 'Copy the edited code',
   copyToolOutput: 'Copy tool output',

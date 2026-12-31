@@ -590,6 +590,7 @@ export type ToolKind =
   | 'agent'
   | 'todos'
   | 'picture'
+  | 'team'
   | 'other'
 
 export interface ToolDiff {
@@ -620,22 +621,53 @@ export interface ToolItem {
   picture?: { id: string | null; path: string; title: string | null }
 }
 
+export interface MailPeer {
+  session: string
+  title: string
+  agent: string
+  machine: string
+}
+
+export type ReportState =
+  | { state: 'done' | 'failed' | 'stopped' | 'ended' | 'joined' }
+  | { state: 'asks' | 'reminder'; request: Request }
+  | { state: 'left'; how: 'moved' | 'removed' }
+  | { state: 'answered'; requestId: string; label?: string; by?: 'user' | 'lead' }
+
+export type Report = ReportState & {
+  reason?: string
+  background?: number
+  userSaid?: string[]
+}
+
 export interface Mail {
-  from: {
-    session: string
-    title: string
-    agent: string
-    machine: string
-  }
+  kind?: 'lead' | 'task' | 'report'
+  from: MailPeer
+  lead?: MailPeer
+  report?: Report
   text: string
 }
 
 export type Item =
-  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean; pictures?: string[]; mail?: Mail }
+  | {
+      type: 'user'
+      text: string
+      sent?: boolean
+      midTurn?: boolean
+      pictures?: string[]
+      mail?: Mail
+      notes?: Mail[]
+    }
   | { type: 'assistant'; text: string; messageId?: string }
   | { type: 'thinking'; text: string; messageId?: string }
   | ToolItem
-  | { type: 'request'; kind: RequestKind; title: string; label: string | null }
+  | {
+      type: 'request'
+      kind: RequestKind
+      title: string
+      label: string | null
+      by?: 'user' | 'lead'
+    }
   | { type: 'notice'; text: string }
   | { type: 'compaction'; trigger: 'manual' | 'auto'; state?: 'pending' | 'failed' }
 
@@ -678,6 +710,7 @@ export interface QueuedPrompt {
   deferred?: boolean
   pictures?: string[]
   mail?: Mail
+  notes?: Mail[]
 }
 
 export interface CommandSpec {

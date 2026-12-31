@@ -1,6 +1,9 @@
 import type { Item } from '../../api'
 import { md } from '../../markdown'
 import { fileNameOf, splitFiles } from '../../messageFiles'
+import { leadDecision } from './decision'
+import { mailSegments } from './mail'
+import { toolTarget } from './team'
 import { todoChangeText, type TodoChange } from './todos'
 
 export interface Match {
@@ -34,9 +37,10 @@ function answerText(item: object, text: string): string {
 export function segmentsOf(item: Item, change: TodoChange | null): string[] {
   switch (item.type) {
     case 'user': {
-      if (item.mail) return [item.text]
+      const notes = (item.notes ?? []).flatMap((note) => mailSegments(note, note.text))
+      if (item.mail) return [...notes, ...mailSegments(item.mail, item.text)]
       const { typed, paths } = splitFiles(item.text)
-      return [...paths.map(fileNameOf), typed]
+      return [...notes, ...paths.map(fileNameOf), typed]
     }
     case 'assistant':
       return [answerText(item, item.text)]
@@ -44,10 +48,14 @@ export function segmentsOf(item: Item, change: TodoChange | null): string[] {
       const kind = item.kind ?? null
       if (kind === null) return [item.title]
       if (kind === 'todos' && change !== null) return [todoChangeText(change)]
-      return item.target ? [item.target] : []
+      const target = toolTarget(item)
+      return target ? [target] : []
     }
-    case 'request':
+    case 'request': {
+      const decision = leadDecision(item)
+      if (decision) return [decision.text, ...(decision.about === null ? [] : [decision.about])]
       return item.label === null ? [] : [item.title, item.label]
+    }
     case 'notice':
       return [item.text]
     case 'thinking':

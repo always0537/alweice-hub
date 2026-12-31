@@ -26,6 +26,16 @@ const ev = (type: string, data: Record<string, unknown>): SessionEvent =>
 const nulls = { output: null, diff: null, title: null, kind: null, target: null, truncated: false }
 
 describe('conversation', () => {
+  it('a closed request keeps who answered it', () => {
+    const view = viewOf()
+    const request = { requestId: 'r1', kind: 'permission', title: 'git push', body: null, options: [] }
+    const closed = { requestId: 'r1', outcome: 'answered', label: 'Lead allowed' }
+    applyEvent(view, ev('request', request))
+    applyEvent(view, ev('request_closed', { ...closed, by: 'lead' }))
+    const item = { type: 'request', kind: 'permission', title: 'git push', label: 'Lead allowed' }
+    expect(view.items).toEqual([{ ...item, by: 'lead' }])
+  })
+
   it('tool events fold like the core', () => {
     const view = viewOf()
     const diff = { path: 'src/main.rs', oldText: 'fn a() {}\n', newText: 'fn b() {}\n' }

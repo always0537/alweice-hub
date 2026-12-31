@@ -4,6 +4,7 @@ import type { Item } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import ConversationItem from './ConversationItem.vue'
+import { toolTarget } from './team'
 import { toolVerb } from './tools'
 import type { Entry } from './turns'
 
@@ -27,9 +28,10 @@ const current = computed(() => {
   if (props.group.current === null) return null
   const item = props.items[props.group.current]
   if (item?.type !== 'tool') return null
-  const verb = toolVerb(item.kind ?? null)
+  const verb = toolVerb(item)
   if (verb === null) return item.title
-  return item.target ? `${verb} ${item.target}` : verb
+  const target = toolTarget(item)
+  return target ? `${verb} ${target}` : verb
 })
 </script>
 

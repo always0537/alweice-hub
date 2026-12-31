@@ -73,6 +73,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         kind: request.kind,
         title: request.title,
         label: d.outcome === 'answered' ? (d.label ?? null) : null,
+        ...(d.by ? { by: d.by } : {}),
       })
       break
     }
@@ -189,10 +190,17 @@ export function compactionBusy(view: ItemsView): boolean {
   )
 }
 
-function extrasOf(prompt: { pictures?: string[]; mail?: Mail }): { pictures?: string[]; mail?: Mail } {
+interface Extras {
+  pictures?: string[]
+  mail?: Mail
+  notes?: Mail[]
+}
+
+function extrasOf(prompt: Extras): Extras {
   return {
     ...(prompt.pictures?.length ? { pictures: prompt.pictures } : {}),
     ...(prompt.mail ? { mail: prompt.mail } : {}),
+    ...(prompt.notes?.length ? { notes: prompt.notes } : {}),
   }
 }
 
