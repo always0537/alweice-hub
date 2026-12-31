@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef } from 'vue'
 import { ApiError, setPinned, Unreachable, type MachineId, type Session } from '../../api'
+import { canDragConversations, startConversationDrag } from '../../conversationDrag'
 import { kindOf, sessionRoute, titleOf, type SessionStatus } from '../../sessions'
+import { hasTeams } from '../../teams'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import AgentLogo from '../ui/AgentLogo.vue'
@@ -41,6 +43,8 @@ function open(e: MouseEvent) {
   e.preventDefault()
   openSession(machine, session.id)
 }
+
+const draggable = computed(() => (hasTeams() ? canDragConversations() : undefined))
 
 const isInGit = computed(() => ['main', 'worktree'].includes(session.folder.kind))
 
@@ -106,7 +110,9 @@ const onHover =
       :data-state="session.state"
       :data-status="status"
       data-test="session"
+      :draggable="draggable"
       @click.capture="open"
+      @dragstart="startConversationDrag($event, { machine, id: session.id })"
     >
       <span class="flex w-full items-center gap-2">
         <StatusMark :status="status" />
