@@ -368,3 +368,44 @@ fn each_command_says_why_it_stops() {
         assert_eq!(told.join().unwrap(), said, "{name}");
     }
 }
+
+#[test]
+fn start_on_a_used_port_says_how_to_pick_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    let c = ctx(&p, dir.path());
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let config = serde_json::json!({ "port": port });
+    std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+
+    assert_eq!(start_core(&c), Err(StartError::PortInUse(port)));
+    assert_eq!(start(&c), ExitCode::FAILURE);
+    assert_eq!(
+        port_in_use(port),
+        format!("Port {port} is in use. Use alweice-hub config set port <port> to pick another.")
+    );
+    assert!(p.state().spawned.is_empty());
+    assert!(!dir.path().join("core.json").exists());
+}
+
+#[test]
+fn status_shows_the_installed_web_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    let c = ctx(&p, dir.path());
+    let shown = || {
+        let status = gather(&c, &Config::default());
+        let text = status_text(&c, &status);
+        let line = text.lines().find(|line| line.starts_with("Web app: "));
+        let installed = status_json(&status)["webInstalled"].clone();
+        (line.unwrap().to_string(), installed.as_bool().unwrap())
+    };
+    assert_eq!(shown(), ("Web app: not installed".to_string(), false));
+    let web = paths::installed_web_dir(dir.path());
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("index.html"), "x").unwrap();
+    assert_eq!(shown(), ("Web app: installed".to_string(), true));
+    std::fs::write(web.join("version.txt"), "0.3.0\n").unwrap();
+    assert_eq!(shown(), ("Web app: installed 0.3.0".to_string(), true));
+}

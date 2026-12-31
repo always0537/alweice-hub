@@ -585,6 +585,44 @@ mod whole {
     }
 
     #[test]
+    fn an_update_that_fails_says_why() {
+        type Break = fn(&Hub);
+        let breaks: [(&str, Break); 2] = [
+            ("download", |hub| hub.server.not_found("0.0.2", asset())),
+            ("verify", |hub| hub.server.put("0.0.2", asset(), b"other")),
+        ];
+        for (step, breaks) in breaks {
+            let hub = installed("0.0.2");
+            breaks(&hub);
+            let why = assert_failed_at(&hub, step).join("\n");
+            let started = Started {
+                first: UpdateResult::Running {
+                    pid: 7,
+                    started_at: hub_platform::FAKE_STARTED_AT,
+                    preparing: false,
+                },
+                to: Version::parse("0.0.2").unwrap(),
+            };
+            let ended = hub.with(|ctx, _, _| wait_for_end(ctx, &started, Duration::ZERO));
+            assert_eq!(ended, Err(why));
+            assert!(hub.p.state().terminated.is_empty());
+        }
+    }
+
+    #[test]
+    fn nothing_to_update_is_said_at_once() {
+        let hub = installed("0.0.1");
+        let exe = paths::installed_exe(&hub.data);
+        let started = hub.with(|ctx, _, releases| start_outside(ctx, 7, &exe, releases));
+        assert!(matches!(started, Ok(None)));
+        assert!(!file(&hub).exists());
+        assert!(hub.p.state().spawned.is_empty());
+        let same = Version::parse("0.0.1").unwrap();
+        let said = "Alweice Hub 0.0.1 is up to date.";
+        assert_eq!(nothing_newer(&same, &same), said);
+    }
+
+    #[test]
     fn update_removes_a_leftover_update_folder() {
         let hub = installed("0.0.2");
         let dir = update_dir(&hub.data);

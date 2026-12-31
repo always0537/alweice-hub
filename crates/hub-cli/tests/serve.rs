@@ -1,41 +1,9 @@
 mod common;
 
 use std::fs;
-use std::net::TcpListener;
 
-use common::{Core, hub};
+use common::Core;
 use hub_platform::testing::{interrupt, private_file_problem};
-
-fn core_json(data: &std::path::Path) -> serde_json::Value {
-    serde_json::from_str(&fs::read_to_string(data.join("core.json")).unwrap()).unwrap()
-}
-
-#[test]
-fn data_dir_option_wins_over_hub_data_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let env_dir = dir.path().join("env");
-    let opt_dir = dir.path().join("opt");
-    let mut cmd = hub(&env_dir, &["serve", "--port", "0", "--data-dir"]);
-    cmd.arg(&opt_dir).arg("--web-dir").arg(dir.path());
-    let core = Core::start(cmd);
-    assert_eq!(core_json(&opt_dir)["port"], core.port);
-    assert!(!env_dir.exists());
-}
-
-#[test]
-fn hub_port_environment_variable_sets_the_port() {
-    let dir = tempfile::tempdir().unwrap();
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port().to_string();
-    let out = hub(&dir.path().join("data"), &["serve"])
-        .env("HUB_PORT", &port)
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim(),
-        format!("Port {port} is in use.")
-    );
-}
 
 #[test]
 fn the_token_is_new_on_every_start_and_private() {

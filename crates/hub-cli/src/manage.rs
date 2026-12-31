@@ -160,6 +160,10 @@ pub fn start_core(ctx: &Ctx) -> Result<Started, StartError> {
         .ok_or(StartError::Failed(None))
 }
 
+fn port_in_use(port: u16) -> String {
+    format!("Port {port} is in use. Use alweice-hub config set port <port> to pick another.")
+}
+
 pub fn start(ctx: &Ctx) -> ExitCode {
     let log = paths::log_file(&ctx.data_dir);
     match start_core(ctx) {
@@ -176,9 +180,7 @@ pub fn start(ctx: &Ctx) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(StartError::PortInUse(port)) => {
-            eprintln!(
-                "Port {port} is in use. Use alweice-hub config set port <port> to pick another."
-            );
+            eprintln!("{}", port_in_use(port));
             ExitCode::FAILURE
         }
         Err(StartError::Failed(Some(e))) => {

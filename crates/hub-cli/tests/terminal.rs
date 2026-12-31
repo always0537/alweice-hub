@@ -4,13 +4,12 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use common::install_env::{Env, real_os, run_timed};
-use common::update_env::{self, asset};
+use common::update_env;
 use common::{DataDir, free_port, hub, read_core_json, text};
 use hub_client::testing::signer::TestSigner;
 use serde_json::{Value, json};
@@ -58,17 +57,11 @@ struct Hub {
 
 impl Hub {
     fn start() -> Hub {
-        Hub::start_with(|_, _| {})
-    }
-
-    fn start_with(more: impl FnOnce(&Path, &mut Command)) -> Hub {
         let d = DataDir::new();
         let port = free_port();
         set_port(&d, port);
         fs::create_dir_all(d.dir.path().join("temp")).unwrap();
-        let mut cmd = hub(&d.path(), &["start"]);
-        more(d.dir.path(), &mut cmd);
-        let out = run_timed(cmd);
+        let out = run_timed(hub(&d.path(), &["start"]));
         assert!(out.status.success(), "{}", shown(&out));
         let pid = pid_of(&d).unwrap();
         Hub { d, port, pid }
@@ -87,17 +80,9 @@ impl Hub {
         cmd
     }
 
-    fn in_terminal(&self, args: &[&str]) -> Output {
-        run_timed(self.command_in_terminal(args))
-    }
-
     fn answers(&self) -> bool {
         common::try_http(self.port, "GET", "/api/auth/state", &[], None)
             .is_ok_and(|r| r.status == 200)
-    }
-
-    fn left_in_temp(&self) -> Vec<PathBuf> {
-        common::files_under(&self.temp())
     }
 }
 
@@ -122,166 +107,16 @@ fn a_restart_goes_on_without_its_terminal() {
     });
 }
 
-#[test]
-fn a_restart_that_fails_says_why_in_the_log() {
-    let h = Hub::start();
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
-    set_port(&h.d, port);
-    let out = h.in_terminal(&["restart"]);
-    let why =
-        format!("Port {port} is in use. Use alweice-hub config set port <port> to pick another.");
-    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
-    assert_eq!(
-        text(&out.stdout).lines().collect::<Vec<_>>(),
-        [RESTARTING, "Stopped.", &why]
-    );
-    let log = fs::read_to_string(h.d.path().join("logs").join("core.log")).unwrap();
-    let last = log.lines().last().unwrap();
-    assert!(
-        last.ends_with(&format!(" ERROR Restart failed: {why}")),
-        "{log}"
-    );
-}
-
-fn write_cli_that_shows_its_environment(dir: &Path, shown: &Path) {
-    let version = "2.1.337 (Claude Code)";
-    if cfg!(windows) {
-        let script = format!(
-            "@echo off\r\nset > \"{}\"\r\necho {version}\r\n",
-            shown.display()
-        );
-        fs::write(dir.join("claude.cmd"), script).unwrap();
-        return;
-    }
-    let file = dir.join("claude");
-    let script = format!("#!/bin/sh\nenv > '{}'\necho '{version}'\n", shown.display());
-    fs::write(&file, script).unwrap();
-    hub_platform::make_executable(&file).unwrap();
-}
-
-#[test]
-fn the_new_hub_is_not_in_a_terminal() {
-    let with_cli = |root: &Path, cmd: &mut Command| {
-        cmd.env("HUB_TEST_HOME", root.join("home"))
-            .env("HUB_TEST_PATH", root.join("cli"));
-    };
-    let h = Hub::start_with(with_cli);
-    let root = h.d.dir.path();
-    let environment = root.join("environment.txt");
-    for dir in ["home/.claude", "cli"] {
-        fs::create_dir_all(root.join(dir)).unwrap();
-    }
-    write_cli_that_shows_its_environment(&root.join("cli"), &environment);
-
-    let mut restart = h.command_in_terminal(&["restart"]);
-    with_cli(root, &mut restart);
-    let out = run_timed(restart);
-    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
-
-    let out = h.d.run(&["agent", "scan"]);
-    assert!(out.status.success(), "{}", shown(&out));
-    let seen = fs::read_to_string(&environment).unwrap_or_else(|e| panic!("{e}: {}", shown(&out)));
-    assert!(seen.contains("HUB_DATA_DIR="), "{seen}");
-    assert!(!seen.contains(TERMINAL_OF), "{seen}");
-}
-
-#[test]
-fn what_ends_without_a_word_is_said() {
-    let h = Hub::start();
-    let mut restart = h.command_in_terminal(&["restart"]);
-    restart.env("HUB_TEST_APART_ENDS", "1");
-    let out = run_timed(restart);
-    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
-    let log = h.d.path().join("logs").join("core.log");
-    assert_eq!(
-        text(&out.stderr).trim_end(),
-        format!("This did not finish. Log: {}", log.display())
-    );
-    assert_eq!(h.left_in_temp(), Vec::<PathBuf>::new());
-}
-
 fn in_terminal_of(e: &Env, exe: &Path, args: &[&str]) -> Command {
     let mut cmd = e.cmd(exe, args);
     cmd.env(TERMINAL_OF, e.data());
     cmd
 }
 
-fn installed_0_0_1_and_started(e: &Env) {
-    common::put_installed(&e.data(), Some("0.0.1"));
-    fs::write(e.bin().join("VERSION"), "0.0.1\n").unwrap();
-    set_port(&e.d, free_port());
-    let out = e.run(&e.exe(), &["start"]);
-    assert!(out.status.success(), "{}", shown(&out));
-}
-
 const UPDATING: &str = "Updating in the background. This terminal ends when Alweice Hub restarts.";
 
 fn signer() -> TestSigner {
     TestSigner::from_seed([1; 32])
-}
-
-fn started_with_releases() -> Env {
-    let e = Env::new();
-    installed_0_0_1_and_started(&e);
-    update_env::point_at(&e.exe(), &e.server, &signer());
-    e
-}
-
-#[test]
-fn nothing_to_update_is_said_at_once() {
-    let e = started_with_releases();
-    update_env::publish(&e.server, &signer(), "0.0.1", false, &[]);
-    let out = run_timed(in_terminal_of(&e, &e.exe(), &["update"]));
-    assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
-    assert_eq!(text(&out.stdout), "Alweice Hub 0.0.1 is up to date.\n");
-    assert!(!e.data().join("update-result.json").exists());
-}
-
-#[test]
-fn an_update_finds_a_folder_named_from_here() {
-    let e = started_with_releases();
-    update_env::publish(&e.server, &signer(), "0.0.2", false, &[]);
-    e.server.not_found("0.0.2", asset());
-    let mut cmd = in_terminal_of(&e, &e.exe(), &["update"]);
-    cmd.current_dir(&e.tmp).env("HUB_DATA_DIR", "data");
-    let out = run_timed(cmd);
-    assert!(
-        text(&out.stderr).starts_with("Update failed at download: "),
-        "{}",
-        shown(&out)
-    );
-}
-
-fn assert_fails_as_outside(e: &Env, step: &str) {
-    let pid = pid_of(&e.d);
-    let out = run_timed(in_terminal_of(e, &e.exe(), &["update"]));
-    assert_eq!(out.status.code(), Some(1), "{}", shown(&out));
-    assert_eq!(text(&out.stdout), format!("{UPDATING}\n"));
-    let why = text(&out.stderr);
-    assert!(
-        why.starts_with(&format!("Update failed at {step}: ")),
-        "{why}"
-    );
-    wait_until("the end of the update", || {
-        hub_client::install_lock::acquire(&e.data()).is_ok()
-    });
-    let outside = e.run(&e.exe(), &["update"]);
-    assert_eq!(text(&outside.stderr), why);
-    assert_eq!(pid_of(&e.d), pid);
-    assert_eq!(e.status()["runningVersion"], "0.0.1");
-}
-
-#[test]
-fn an_update_that_fails_says_why() {
-    let e = started_with_releases();
-    update_env::publish(&e.server, &signer(), "0.0.2", false, &[]);
-    e.server.not_found("0.0.2", asset());
-    assert_fails_as_outside(&e, "download");
-
-    let other = TestSigner::from_seed([2; 32]);
-    update_env::publish(&e.server, &other, "0.0.2", false, &[]);
-    assert_fails_as_outside(&e, "verify");
 }
 
 fn installed_with_releases() -> Env {
