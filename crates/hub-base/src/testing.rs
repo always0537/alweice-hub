@@ -10,16 +10,20 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
+mod app;
 mod events;
 mod part_core;
 mod part_env;
 
+pub use app::App;
 pub use part_core::PartCore;
 pub use part_env::part_env;
 
 pub const START: i64 = 1_800_000_000;
 
 pub const PASSWORD: &str = "pw-Kq7!zR2w";
+
+pub const TOKEN: &str = "test-token-0123456789";
 
 pub struct Resp {
     pub status: u16,
@@ -53,6 +57,26 @@ impl Resp {
             .as_str()
             .unwrap_or("")
             .to_string()
+    }
+
+    pub fn cookie(&self) -> String {
+        let set = self.header("set-cookie").unwrap();
+        set.split(';').next().unwrap().to_string()
+    }
+
+    pub async fn of(response: axum::response::Response) -> Resp {
+        let (head, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        Resp {
+            status: head.status.as_u16(),
+            headers: head
+                .headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_string()))
+                .collect(),
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes: bytes.to_vec(),
+        }
     }
 }
 

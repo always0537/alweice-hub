@@ -1,7 +1,7 @@
 mod common;
 
 use common::live::PASSWORD;
-use common::{JSON, Resp, START, TestCore, sign_in};
+use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -60,31 +60,10 @@ fn ids(list: &[Value]) -> Vec<&str> {
     list.iter().map(|d| d["id"].as_str().unwrap()).collect()
 }
 
-fn find<'a>(list: &'a [Value], id: &str) -> &'a Value {
-    list.iter().find(|d| d["id"] == id).unwrap()
-}
-
 fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
     assert_eq!(r.status, status, "{}", r.body);
     assert_eq!(r.code(), code);
     assert_eq!(r.json()["error"]["message"], message);
-}
-
-#[test]
-fn background_requests_do_not_move_last_used() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    let b_id = device_id(&c, &b);
-    c.clock.advance(120);
-    for path in ["/api/sessions", "/api/quotas", "/api/auth/state"] {
-        let r = with_cookie(&c, "GET", path, &b);
-        assert_ne!(r.status, 423, "{path}: {}", r.body);
-        assert_ne!(r.status, 401, "{path}: {}", r.body);
-    }
-    assert_eq!(find(&devices(&c, &this), &b_id)["lastUsedAt"], START);
-    assert_eq!(with_cookie(&c, "POST", "/api/activity", &b).status, 204);
-    assert_eq!(find(&devices(&c, &this), &b_id)["lastUsedAt"], START + 120);
 }
 
 fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {

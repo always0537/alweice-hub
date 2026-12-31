@@ -1,5 +1,9 @@
-use super::device::{MAX_NAME_CHARS, PasskeyOrigin, device_name, passkey_origin, truncate_name};
+use super::device::{MAX_NAME_CHARS, PasskeyOrigin, truncate_name};
+use super::*;
+use crate::auth::sha256_hex;
 use crate::config::ProxyOrigin;
+use crate::rig::{PROBE, Rig};
+use crate::testing::START;
 
 #[test]
 fn device_names() {
@@ -126,4 +130,32 @@ fn passkey_origins() {
         available,
         ["yes", "use_localhost", "needs_https", "needs_hostname"]
     );
+}
+
+fn last_used_at(rig: &Rig, cookie: &str) -> Option<i64> {
+    let id_hash = sha256_hex(cookie.split_once('=').unwrap().1);
+    rig.db()
+        .query_row(
+            "SELECT last_used_at FROM login_sessions WHERE id_hash = ?1",
+            [id_hash],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn background_requests_do_not_move_last_used() {
+    let rig = Rig::new();
+    let this = rig.app.sign_in().await;
+    let other = rig.app.sign_in().await;
+    rig.clock.advance(120);
+    for path in [PROBE, STATE_PATH] {
+        let r = rig.app.as_browser("GET", path, &other).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+    }
+    assert_eq!(last_used_at(&rig, &other), Some(START));
+    let r = rig.app.as_browser("POST", ACTIVITY_PATH, &other).await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(last_used_at(&rig, &other), Some(START + 120));
+    assert_eq!(last_used_at(&rig, &this), Some(START));
 }

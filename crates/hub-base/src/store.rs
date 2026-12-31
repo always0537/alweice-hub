@@ -72,7 +72,7 @@ pub fn open_all(data_dir: &Path, all: &[Migration]) -> Result<Connection, StoreE
     open_sorted(data_dir, &sorted)
 }
 
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub fn open_partial(data_dir: &Path, migrations: &[Migration]) -> Result<Connection, StoreError> {
     open_sorted(data_dir, &in_order(migrations))
 }

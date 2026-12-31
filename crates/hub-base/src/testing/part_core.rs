@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::{Client, START, askpass_exe, bind, events};
+use super::{Client, START, TOKEN, askpass_exe, bind, events};
 use crate::bus::Bus;
 use crate::clock::ManualClock;
 use crate::config::ProxyOrigin;
@@ -97,7 +97,7 @@ where
             port: 0,
             client: Client {
                 port: 0,
-                token: "test-token-0123456789".to_string(),
+                token: TOKEN.to_string(),
             },
             no_home: false,
             proxy_origins: Vec::new(),

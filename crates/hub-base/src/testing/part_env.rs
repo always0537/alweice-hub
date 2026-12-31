@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use super::START;
+use super::{START, TOKEN};
 use crate::bus::Bus;
 use crate::clock::ManualClock;
 use crate::log::Log;
@@ -21,7 +21,7 @@ pub fn part_env(
         home,
         data_dir: data_dir.to_path_buf(),
         clock: clock.clone(),
-        token: String::new(),
+        token: TOKEN.to_string(),
         proxy_origins: Vec::new(),
         askpass_exe: PathBuf::new(),
         computer_name: String::new(),

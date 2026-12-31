@@ -5,6 +5,8 @@ use futures_util::stream;
 use tokio::time::Instant;
 
 use super::*;
+use crate::rig::Rig;
+use crate::testing::JSON;
 
 fn body(chunks: usize, every: Duration, ends: bool, left: Arc<Mutex<usize>>) -> Body {
     *left.lock().unwrap() = chunks;
@@ -121,5 +123,41 @@ async fn layers_answer_json_404_and_405() {
         let (got, body) = ask(&app, method, path).await;
         assert_eq!(got, status, "{method} {path}");
         assert_eq!(body["error"]["code"], error.code, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn a_chunked_body_over_64_kib_is_413() {
+    let rig = Rig::new();
+    let send = async |chunks: usize| {
+        let chunk = Bytes::from("x".repeat(16 * 1024));
+        let chunks = vec![Ok::<_, Infallible>(chunk); chunks];
+        let body = Body::from_stream(stream::iter(chunks));
+        rig.app.req("POST", auth::LOGIN_PATH, &[JSON], body).await
+    };
+    let r = send(4).await;
+    assert_eq!((r.status, r.code().as_str()), (400, "BAD_REQUEST"));
+    let r = send(5).await;
+    assert_eq!(r.status, 413, "{}", r.body);
+    assert_eq!(r.code(), "PAYLOAD_TOO_LARGE");
+}
+
+#[tokio::test]
+async fn every_response_has_the_csp() {
+    let rig = Rig::new();
+    let csp = "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
+    let host = format!("evil.example:{}", rig.app.port);
+    for (method, path, headers, status) in [
+        ("GET", auth::STATE_PATH, vec![], 200),
+        ("GET", "/", vec![], 200),
+        ("GET", "/api/nope", vec![], 401),
+        ("GET", "/", vec![("Host", host.as_str())], 421),
+        ("OPTIONS", "/", vec![], 405),
+        ("POST", "/api/x", vec![], 415),
+    ] {
+        let r = rig.app.req(method, path, &headers, "").await;
+        assert_eq!(r.status, status, "{method} {path}");
+        assert_eq!(r.all("content-security-policy"), [csp], "{method} {path}");
+        assert_eq!(r.header("access-control-allow-origin"), None);
     }
 }
