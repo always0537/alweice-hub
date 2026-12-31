@@ -173,21 +173,14 @@ async fn a_team_with_another_worker_stays() {
     assert!(view_of(&sessions, "01L").await.team.is_some());
 }
 
-#[tokio::test]
-async fn a_worker_that_failed_to_start_never_left() {
-    let fx = Fixture::new();
-    fx.add_row("01L", &fx.ok, S1, "lead", START);
-    fx.add_row("01W", &fx.ok, S2, "worker", START);
-    fx.write_script(answering());
-    let sessions = fx.open();
-    put_under(&sessions, "01W", "01L").await;
+fn with_no_such_model(fx: &Fixture) -> NewWorker {
     let lead = MailFrom {
         session: "01L".to_string(),
         title: "Ship".to_string(),
         agent: "work".to_string(),
         machine: "PC".to_string(),
     };
-    let worker = NewWorker {
+    NewWorker {
         agent_id: fx.ok.id.clone(),
         cwd: fx.work_str(),
         lead: member("01L"),
@@ -196,8 +189,18 @@ async fn a_worker_that_failed_to_start_never_left() {
         task: "Fix the tests".to_string(),
         title: None,
         model: Some("nope".to_string()),
-    };
-    let started = sessions.start_worker(Ulid::new(), worker, Caller::Here);
+    }
+}
+
+#[tokio::test]
+async fn a_worker_that_failed_to_start_never_left() {
+    let fx = Fixture::new();
+    fx.add_row("01L", &fx.ok, S1, "lead", START);
+    fx.add_row("01W", &fx.ok, S2, "worker", START);
+    fx.write_script(answering());
+    let sessions = fx.open();
+    put_under(&sessions, "01W", "01L").await;
+    let started = sessions.start_worker(Ulid::new(), with_no_such_model(&fx), Caller::Here);
     assert!(started.await.is_err());
     sessions.delete("01W").await.unwrap();
     poll_until("the mail to be kept", || !kept_for(&fx, "01L").is_empty()).await;
@@ -361,4 +364,48 @@ async fn who_led_it_is_forgotten_once_it_has_left() {
     let left = sessions.set_lead("01W", None).await.unwrap();
     assert_eq!(kept_for(&fx, "01W"), ["01MAIL"]);
     assert_eq!(left.unread["01L"], 1);
+}
+
+#[tokio::test]
+async fn the_end_of_a_worker_that_is_removed_is_no_result_to_read() {
+    let fx = Fixture::new();
+    let other = fx.add_agent(".claude-more", "more", true);
+    fx.add_row("01L", &fx.ok, S1, "lead", START);
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        json!({ "prompts": [{ "steps": [delay(1_000_000)] }] }),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let started = sessions.start_worker(Ulid::new(), with_no_such_model(&fx), Caller::Here);
+    assert!(started.await.is_err());
+
+    let on_agents = [fx.ok.id.clone(), other.id.clone()];
+    for (is_agents, agent_id) in [false, true].into_iter().zip(on_agents) {
+        let worker = NewWorker {
+            agent_id: agent_id.clone(),
+            model: None,
+            ..with_no_such_model(&fx)
+        };
+        let started = sessions.start_worker(Ulid::new(), worker, Caller::Here);
+        let (worker, _) = started.await.unwrap();
+        if is_agents {
+            sessions.remove_agent(&agent_id).await.unwrap();
+        } else {
+            sessions.delete(&worker.id).await.unwrap();
+        }
+    }
+    let mut removed = 0;
+    let mut counted = 0;
+    while removed < 3 {
+        for event in until(&mut sub, "session.removed", |_| true).await {
+            removed += usize::from(event["type"] == "session.removed");
+            let report = &event["data"]["report"];
+            if event["type"] == "session.patch" && report["no"].is_i64() {
+                counted += 1;
+                assert_eq!(report["no"], report["read"], "{event}");
+            }
+        }
+    }
+    assert_eq!(counted, 3);
 }

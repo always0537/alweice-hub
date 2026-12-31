@@ -961,8 +961,9 @@ impl Actor {
             (None, Some(reason)) => StoppedAs::Failed(reason.to_string()),
             (None, None) => StoppedAs::Ended,
         };
+        let is_read = self.end_is_leads || self.sessions.is_leaving(&self.id, &self.agent_id);
         self.sessions
-            .worker_stopped(&self.id, stopped, Now::default(), self.end_is_leads)
+            .worker_stopped(&self.id, stopped, Now::default(), is_read)
             .await;
     }
 

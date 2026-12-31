@@ -4,7 +4,8 @@ use hub_machines::machines::datalink::LOCAL;
 use serde::{Deserialize, Serialize};
 
 use crate::act::{
-    ActError, LeadAnswer, MailStatus, NewWorker, Report, TeamMail, TeamSessions, check_texts,
+    ActError, Agents, LeadAnswer, MailStatus, NewWorker, Report, TeamMail, TeamSessions,
+    check_texts,
 };
 use crate::follow::Follower;
 use crate::hubs::Hubs;
@@ -81,6 +82,10 @@ impl Acting {
         self.see(machine, done, |session| {
             self.live.acted_on(machine, session.clone());
         })
+    }
+
+    pub async fn agents(&self, machine: &str) -> Result<Agents, ActError> {
+        self.on(machine)?.agents().await
     }
 
     pub async fn create(&self, machine: &str, worker: NewWorker) -> Result<Session, ActError> {

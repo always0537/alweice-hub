@@ -1,34 +1,59 @@
 use std::sync::Arc;
 
 use hub_agent_base::session::{LeftHow, MailFrom, ReportState};
+use tokio::sync::watch;
 
 use super::moving::report_mail;
 use super::{TeamChanges, is_gone};
-use crate::act::{ActError, TeamMail};
+use crate::act::{ActError, MailStatus, TeamMail};
 use crate::acting::Place;
-use crate::check::Duties;
+use crate::check::{Duties, NoDuties};
 use crate::live::Seen;
+use crate::reports::Reports;
 use crate::session::{Ask, Member};
 use crate::sight::is_own;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) struct TeamDuties(pub Arc<TeamChanges>);
+struct TeamDuties {
+    changes: Arc<TeamChanges>,
+    reports: Reports,
+}
+
+pub(crate) fn duties(
+    is_on: bool,
+    changes: &Arc<TeamChanges>,
+    closing: &watch::Receiver<bool>,
+) -> Arc<dyn Duties> {
+    if !is_on {
+        return Arc::new(NoDuties);
+    }
+    Arc::new(TeamDuties {
+        changes: changes.clone(),
+        reports: Reports::new(changes.clone(), closing.clone()),
+    })
+}
 
 impl Duties for TeamDuties {
-    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
+    fn result_unread(&self, lead: &Place, worker: &Place) {
+        self.reports.result_unread(lead, worker);
+    }
 
     fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
 
     fn worker_gone(&self, lead: &Place, worker: &Member) {
-        let (changes, lead, worker) = (self.0.clone(), lead.clone(), worker.clone());
+        let (changes, lead, worker) = (self.changes.clone(), lead.clone(), worker.clone());
         tokio::spawn(async move { changes.let_go_of(&lead, &worker).await });
     }
 
     fn lead_gone(&self, worker: &Place, lead: &Member) {
-        let (changes, worker, lead) = (self.0.clone(), worker.clone(), lead.clone());
+        let (changes, worker, lead) = (self.changes.clone(), worker.clone(), lead.clone());
         tokio::spawn(async move { changes.free(&worker, &lead).await });
+    }
+
+    fn mail_moved(&self, lead: &Place, status: &MailStatus) {
+        self.reports.mail_moved(lead, status);
     }
 }
 
@@ -38,7 +63,11 @@ impl TeamChanges {
         if !self.is_named_and_gone(lead, worker) {
             return;
         }
-        let told = self.tell(lead, &self.of_the_removal(worker)).await;
+        let told = if self.was_undone(&worker.session) {
+            Ok(())
+        } else {
+            self.tell(lead, &self.of_the_removal(worker)).await
+        };
         let done = match told {
             Err(e) if !is_gone(&e) => Err(e),
             _ => self.take_out(lead, worker).await,
@@ -56,8 +85,7 @@ impl TeamChanges {
         let Some(seen) = self.live.get(worker) else {
             return;
         };
-        let its_lead = seen.session.lead.as_ref();
-        let still_names_it = its_lead.is_some_and(|its_lead| its_lead.session == lead.session);
+        let still_names_it = seen.session.led_by() == Some(&lead.session);
         if !still_names_it || self.is_seen(&lead.session) || !self.is_own(&seen).await {
             return;
         }

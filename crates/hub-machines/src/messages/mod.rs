@@ -6,6 +6,7 @@ mod services;
 mod sight;
 mod tool;
 
+use std::ops::Not;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -20,8 +21,9 @@ use hub_base::paths::MAX_TEXT;
 use hub_live::once::Once;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, SessionInbox};
 pub use remote::{Asker, Asking, Unasked};
+pub use requests::REQUEST_WAIT;
 use requests::{Answer, Requests, Unanswered};
-pub use sight::{InSight, Reach, Sight};
+pub use sight::{Handed, InSight, Reach, Sight};
 pub use tool::{ListSessions, SendMessage};
 
 use crate::machines::{MachineId, Machines};
@@ -36,11 +38,12 @@ const LIST_SESSIONS: &str = "list_sessions";
 const SEND_MESSAGE: &str = "send_message";
 
 const DELIVERED: &str = "Delivered to the session.";
+const DELIVERED_IN_TEAM: &str = "Delivered. list_sessions shows \"unread\" until it has read it.";
 const MACHINE_OFFLINE: &str = "the session's machine is offline.";
 const UNKNOWN: &str =
     "It is not known whether the message was delivered. Do not send it again without checking.";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
-const NO_ANSWER: &str = "The Hub that started this session did not answer.";
+pub const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
 pub struct Messages {
@@ -63,10 +66,20 @@ struct Listed {
     folder: String,
     state: &'static str,
     you: bool,
+    #[serde(skip_serializing_if = "Not::not")]
+    worker: bool,
+    #[serde(skip_serializing_if = "Not::not")]
+    lead: bool,
+    #[serde(skip_serializing_if = "is_none")]
+    unread: i64,
     #[serde(skip)]
     updated_at: i64,
     #[serde(skip)]
     on: Option<MachineId>,
+}
+
+fn is_none(count: &i64) -> bool {
+    *count == 0
 }
 
 const RUNNING: &str = "running";
@@ -126,7 +139,13 @@ impl Messages {
         &self.requests
     }
 
-    async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
+    pub async fn call(
+        &self,
+        by: &str,
+        tool: &'static str,
+        args: Value,
+        if_unanswered: &str,
+    ) -> ToolOutcome {
         let Some(asked) = self.ask_owner(by, tool, args.clone()).await else {
             return self.handle(by, tool, &args).await;
         };
@@ -136,7 +155,7 @@ impl Messages {
             Err(why) => why,
         };
         let text = match (tool, why) {
-            (SEND_MESSAGE, Unanswered::Taken) => UNKNOWN,
+            (_, Unanswered::Taken) => if_unanswered,
             (SEND_MESSAGE, _) => SEND_OWNER_AWAY,
             (_, Unanswered::NoRelay) => OWNER_AWAY,
             _ => NO_ANSWER,
@@ -193,6 +212,9 @@ impl Messages {
                     Reach::Ended => ENDED,
                     Reach::Offline => OFFLINE,
                 },
+                worker: s.is_worker,
+                lead: s.is_lead,
+                unread: s.unread,
                 updated_at: s.updated_at,
                 on: s.on,
             })
@@ -252,6 +274,14 @@ impl Messages {
             },
             text: text.to_string(),
         };
+        if let Some(handed) = self.sight()?.send(to, &mail).await {
+            return Ok(match handed {
+                Handed::Delivered => ToolOutcome::Ok(DELIVERED_IN_TEAM.to_string()),
+                Handed::Refused(why) => not_delivered(&why),
+                Handed::Offline => not_delivered(MACHINE_OFFLINE),
+                Handed::Unknown => ToolOutcome::Err(UNKNOWN.to_string()),
+            });
+        }
         if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
             let asker = Asker::new(machines.clone(), self.services.clone());
             return remote::hand_over(asker, machine, to, mail, self.mail_wait).await;
@@ -260,3 +290,6 @@ impl Messages {
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests;

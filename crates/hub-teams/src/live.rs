@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -51,6 +51,9 @@ struct Kept {
     acted: Option<u64>,
     ordered: Option<Ordered>,
     is_new: bool,
+    runs_since: u64,
+    result_since: u64,
+    turns_over: u64,
 }
 
 fn last_no(session: &Session) -> i64 {
@@ -65,16 +68,32 @@ fn is_same_for_teams(one: &Session, other: &Session) -> bool {
 }
 
 impl Kept {
-    fn new(session: Session) -> Kept {
+    fn new(session: Session, now: u64) -> Kept {
         Kept {
             session,
             acted: None,
             ordered: None,
             is_new: false,
+            runs_since: 0,
+            result_since: now,
+            turns_over: 0,
         }
     }
 
-    fn set(&mut self, mut session: Session) -> Change {
+    fn note_what_happened(&mut self, session: &Session, now: u64) {
+        let was = &self.session;
+        if was.state == SessionState::Ended && session.state != SessionState::Ended {
+            self.runs_since = now;
+        }
+        if last_no(session) > last_no(was) {
+            self.result_since = now;
+        }
+        if was.turn_running && !session.turn_running {
+            self.turns_over += 1;
+        }
+    }
+
+    fn set(&mut self, mut session: Session, now: u64) -> Change {
         if let (Some(was), Some(now)) = (self.session.report, session.report) {
             session.report = Some(Reports {
                 no: was.no.max(now.no),
@@ -88,6 +107,7 @@ impl Kept {
         } else {
             Change::OfTeams
         };
+        self.note_what_happened(&session, now);
         self.session = session;
         self.look_at_marks();
         change
@@ -127,6 +147,7 @@ struct Reading {
 
 #[derive(Default)]
 struct Side {
+    now: u64,
     is_online: bool,
     run: String,
     seq: u64,
@@ -176,7 +197,8 @@ impl Side {
                     return Change::Nothing;
                 };
                 self.rename_agent(&session.agent_id, &session.agent_name);
-                self.sessions.insert(id.clone(), Kept::new(session));
+                let kept = Kept::new(session, self.now);
+                self.sessions.insert(id.clone(), kept);
                 Change::OfTeams
             }
             ("session.added" | "session.updated", true) => {
@@ -186,7 +208,7 @@ impl Side {
                 let (agent, name) = (session.agent_id.clone(), session.agent_name.clone());
                 let renamed = self.rename_agent(&agent, &name);
                 let kept = self.sessions.get_mut(id);
-                kept.map_or(renamed, |kept| kept.set(session).max(renamed))
+                kept.map_or(renamed, |kept| kept.set(session, self.now).max(renamed))
             }
             ("session.patch" | "session.state", true) => {
                 let Some(kept) = self.sessions.get_mut(id) else {
@@ -194,7 +216,7 @@ impl Side {
                 };
                 let mut session = kept.session.clone();
                 session.change(&event.data);
-                kept.set(session)
+                kept.set(session, self.now)
             }
             _ => Change::Nothing,
         }
@@ -254,10 +276,10 @@ impl Side {
                 Some(kept) if kept.acted.is_some_and(|at| at > begun) => kept,
                 Some(mut kept) => {
                     kept.acted = None;
-                    kept.set(session);
+                    kept.set(session, self.now);
                     kept
                 }
-                None => Kept::new(session),
+                None => Kept::new(session, self.now),
             };
             self.sessions.insert(id, kept);
         }
@@ -272,6 +294,7 @@ struct Live {
     machines: BTreeMap<String, Side>,
     named: HashMap<(String, String), u64>,
     last_seen: HashMap<String, Session>,
+    opening: Vec<BeingOpened>,
 }
 
 impl Live {
@@ -310,7 +333,10 @@ impl Live {
     }
 
     fn side(&mut self, machine: &str) -> &mut Side {
-        self.machines.entry(machine.to_string()).or_default()
+        let now = self.tick();
+        let side = self.machines.entry(machine.to_string()).or_default();
+        side.now = now;
+        side
     }
 
     fn kept(&mut self, place: &Place) -> Option<&mut Kept> {
@@ -325,6 +351,59 @@ pub struct Seen {
     pub session: Session,
     pub is_online: bool,
     pub is_working: bool,
+}
+
+struct BeingOpened {
+    no: u64,
+    lead: String,
+    machine: String,
+    known: HashSet<String>,
+}
+
+pub(crate) struct Opening {
+    live: Arc<LiveSessions>,
+    no: u64,
+    lead: String,
+    pub machine: String,
+}
+
+impl Opening {
+    pub(crate) fn begin(live: &Arc<LiveSessions>, lead: &str, machine: &str) -> Opening {
+        let (lead, machine) = (lead.to_string(), machine.to_string());
+        let mut now = live.lock();
+        let no = now.tick();
+        let known = now.side(&machine).sessions.keys().cloned().collect();
+        now.opening.push(BeingOpened {
+            no,
+            lead: lead.clone(),
+            machine: machine.clone(),
+            known,
+        });
+        drop(now);
+        Opening {
+            live: live.clone(),
+            no,
+            lead,
+            machine,
+        }
+    }
+
+    pub(crate) fn done(self, worker: &str) {
+        let mut live = self.live.lock();
+        let of_same = |one: &&mut BeingOpened| one.lead == self.lead && one.machine == self.machine;
+        for other in live.opening.iter_mut().filter(of_same) {
+            other.known.insert(worker.to_string());
+        }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.live.change(|live| {
+            live.opening.retain(|one| one.no != self.no);
+            Change::OfTeams
+        });
+    }
 }
 
 #[derive(Default)]
@@ -409,11 +488,48 @@ impl LiveSessions {
         side.is_some_and(|side| side.whole_since.is_some())
     }
 
+    pub(crate) fn last_read(&self, machine: &str) -> Option<u64> {
+        self.lock().machines.get(machine)?.whole_since
+    }
+
+    pub(crate) fn turns_over(&self, session: &Place) -> Option<u64> {
+        let mut live = self.lock();
+        live.kept(session).map(|kept| kept.turns_over)
+    }
+
+    pub(crate) fn is_from_before(&self, lead: &Place, worker: &Place, no: i64) -> bool {
+        let mut live = self.lock();
+        let runs_since = live.kept(lead).map_or(0, |lead| lead.runs_since);
+        let worker = live.kept(worker);
+        worker.is_some_and(|worker| {
+            no <= last_no(&worker.session) && worker.result_since < runs_since
+        })
+    }
+
     pub(crate) fn was_read_since_named(&self, by: &Place, named: &Place) -> Option<bool> {
         let live = self.lock();
         let read = live.machines.get(&named.machine)?.whole_since?;
         let name = (by.session.clone(), named.session.clone());
         live.named.get(&name).map(|since| read > *since)
+    }
+
+    pub(crate) fn is_being_opened(&self, lead: &Place, worker: &Place) -> bool {
+        let live = self.lock();
+        live.opening.iter().any(|one| {
+            one.lead == lead.session
+                && one.machine == worker.machine
+                && !one.known.contains(&worker.session)
+        })
+    }
+
+    pub(crate) fn now(&self) -> u64 {
+        self.lock().tick()
+    }
+
+    pub(crate) fn was_read_after(&self, machine: &str, moment: u64) -> bool {
+        let live = self.lock();
+        let side = live.machines.get(machine);
+        side.is_none_or(|side| side.whole_since.is_some_and(|read| read > moment))
     }
 
     pub(crate) fn last_seen(&self, session: &str) -> Option<Session> {
@@ -523,9 +639,9 @@ impl LiveSessions {
             let kept = side
                 .sessions
                 .entry(session.id.clone())
-                .or_insert_with(|| Kept::new(session.clone()));
+                .or_insert_with(|| Kept::new(session.clone(), at));
             kept.acted = Some(at);
-            kept.set(session);
+            kept.set(session, at);
             Change::OfTeams
         });
     }
@@ -557,6 +673,7 @@ impl LiveSessions {
 
     pub(crate) fn report_read(&self, place: &Place, no: i64) {
         self.change(|live| {
+            let now = live.tick();
             let Some(kept) = live.kept(place) else {
                 return Change::Nothing;
             };
@@ -564,7 +681,7 @@ impl LiveSessions {
             if let Some(report) = &mut session.report {
                 report.read = report.read.max(no);
             }
-            kept.set(session)
+            kept.set(session, now)
         });
     }
 

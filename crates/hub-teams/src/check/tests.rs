@@ -52,6 +52,10 @@ impl Duties for Noted {
     fn lead_gone(&self, worker: &Place, lead: &Member) {
         self.note(format!("{} lost {}", worker.session, lead.session));
     }
+
+    fn mail_moved(&self, lead: &Place, status: &MailStatus) {
+        self.note(format!("{} moved for {}", status.id, lead.session));
+    }
 }
 
 struct Teams {
@@ -91,14 +95,7 @@ impl Teams {
     }
 
     async fn read(here: &[Value], there: &[Value]) -> Teams {
-        let world = World::with(|side, other, hubs| {
-            side.hold(here);
-            other.hold(there);
-            hubs.set_machine(true);
-        });
-        let read = |live: &LiveSessions| live.is_whole(HERE) && live.is_whole(THERE);
-        world.wait("both lists", read).await;
-        Teams::new(world)
+        Teams::new(World::known(here, there).await)
     }
 
     async fn named(&self, workers: &[&str]) {

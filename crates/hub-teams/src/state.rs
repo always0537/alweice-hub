@@ -3,32 +3,34 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use hub_base::PartEnv;
 use hub_base::bus::Bus;
 use hub_base::log::Log;
-use hub_machines::messages::Sight;
+use hub_live::tool::AgentTool;
+use hub_machines::messages::{Messages, Sight};
 use tokio::sync::watch;
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
-use crate::changes::{TeamChanges, TeamDuties};
+use crate::changes::{TeamChanges, duties};
 use crate::check::{Check, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
 use crate::sight::TeamSight;
+use crate::tools;
 use crate::turns::Turns;
 
 pub(crate) struct Inner {
-    is_on: bool,
+    pub is_on: bool,
     pub own: Hub,
-    acting: Arc<Acting>,
+    pub acting: Arc<Acting>,
     pub hubs: Arc<dyn Hubs>,
     pub live: Arc<LiveSessions>,
     pub follower: Follower,
-    inbox: Mutex<Option<FollowerInbox>>,
-    turns: Arc<Turns>,
-    changes: Arc<TeamChanges>,
-    bus: Weak<Bus>,
-    log: Log,
-    closing: watch::Receiver<bool>,
+    pub inbox: Mutex<Option<FollowerInbox>>,
+    pub turns: Arc<Turns>,
+    pub changes: Arc<TeamChanges>,
+    pub bus: Weak<Bus>,
+    pub log: Log,
+    pub closing: watch::Receiver<bool>,
 }
 
 #[derive(Clone)]
@@ -50,6 +52,7 @@ impl TeamsState {
             log: env.log.clone(),
             unfinished: Mutex::default(),
             unsure: Mutex::default(),
+            undone: Mutex::default(),
         };
         TeamsState(Arc::new(Inner {
             is_on,
@@ -87,6 +90,10 @@ impl TeamsState {
         &self.0.log
     }
 
+    pub fn tools(&self, messages: &Arc<Messages>) -> Vec<Arc<dyn AgentTool>> {
+        tools::given(self.0.is_on, &Arc::downgrade(messages))
+    }
+
     pub(crate) fn sight(&self) -> Arc<dyn Sight> {
         Arc::new(TeamSight(Arc::downgrade(&self.0)))
     }
@@ -102,12 +109,14 @@ impl TeamsState {
             return;
         };
         inner.acting.set_here(here.clone());
+        let duties = duties(inner.is_on, &inner.changes, &inner.closing);
         let following = Following {
             live: inner.live.clone(),
             here,
             hubs: inner.hubs.clone(),
             bus: inner.bus.clone(),
             follower: inner.follower.clone(),
+            duties: duties.clone(),
             closing: inner.closing.clone(),
         };
         tokio::spawn(following.run(inbox));
@@ -118,7 +127,7 @@ impl TeamsState {
             acting: inner.acting.clone(),
             follower: inner.follower.clone(),
             turns: inner.turns.clone(),
-            duties: Arc::new(TeamDuties(inner.changes.clone())),
+            duties,
             log: inner.log.clone(),
             closing: inner.closing.clone(),
         };

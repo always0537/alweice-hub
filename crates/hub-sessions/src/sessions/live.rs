@@ -901,6 +901,11 @@ impl Sessions {
         Ok(())
     }
 
+    pub(super) fn is_leaving(&self, id: &str, agent_id: &str) -> bool {
+        let live = self.live();
+        live.deleting.contains_key(id) || live.removing.contains_key(agent_id)
+    }
+
     pub(super) async fn delete_untold(&self, id: &str) -> Result<Vec<Leaving>, SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
         self.end_and_wait(id).await;
@@ -1063,8 +1068,7 @@ impl Sessions {
                 .await?
                 .ok_or(SessionError::SessionNotFound)?;
             {
-                let live = self.live();
-                if live.deleting.contains_key(id) || live.removing.contains_key(&row.agent_id) {
+                if self.is_leaving(id, &row.agent_id) {
                     return Err(SessionError::SessionNotFound);
                 }
             }

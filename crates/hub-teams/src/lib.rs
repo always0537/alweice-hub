@@ -1,5 +1,6 @@
 pub mod act;
 pub mod acting;
+mod agents;
 mod api;
 mod changes;
 mod check;
@@ -8,11 +9,16 @@ mod fake;
 mod follow;
 mod hooks;
 mod hubs;
+mod letters;
 pub mod live;
+mod open;
+mod order;
 mod remote;
+mod reports;
 pub mod session;
 mod sight;
 mod state;
+mod tools;
 mod turns;
 
 use std::sync::Arc;
