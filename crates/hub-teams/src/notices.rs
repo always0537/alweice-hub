@@ -194,7 +194,6 @@ impl LeadNotices {
 }
 
 pub(crate) struct Notices {
-    pub is_on: bool,
     pub own: String,
     pub live: Arc<LiveSessions>,
     pub follower: Follower,
@@ -209,11 +208,7 @@ pub(crate) struct Notices {
 impl Notices {
     pub(crate) async fn decide(&self, notice: SessionNotice) -> Option<SessionNotice> {
         self.follower.caught_up().await;
-        let notice = self.to_send(notice)?;
-        Some(SessionNotice {
-            quota_until: notice.quota_until.filter(|_| self.is_on),
-            ..notice
-        })
+        self.to_send(notice)
     }
 
     fn to_send(&self, notice: SessionNotice) -> Option<SessionNotice> {

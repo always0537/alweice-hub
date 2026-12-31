@@ -34,22 +34,6 @@ pub(crate) trait Duties: Send + Sync {
     fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool);
 }
 
-pub(crate) struct NoDuties;
-
-impl Duties for NoDuties {
-    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
-
-    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
-
-    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
-
-    fn lead_gone(&self, _worker: &Place, _lead: &Member) {}
-
-    fn mail_moved(&self, _lead: &Place, _status: &MailStatus) {}
-
-    fn request_closed(&self, _worker: &Place, _closed: &RequestClosed, _is_new: bool) {}
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hub {
     pub id: String,

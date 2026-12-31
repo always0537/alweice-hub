@@ -6,15 +6,32 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::*;
-use crate::act::MailState;
+use crate::act::{MailState, MailStatus, RequestClosed};
 use crate::changes::tests::{Teams, here, there, worker};
-use crate::check::{Check, Hub, Needs, NoDuties};
+use crate::check::{Check, Duties, Hub, Needs};
 use crate::fake::{FakeSide, HUB_HERE, HUB_THERE, THERE, WITHIN, own, view, with};
+use crate::session::{Ask, Member};
 use crate::sight::is_own;
 
 const HUB_BEFORE: &str = "01HUA";
 const BEFORE: &str = "the hub before";
 const POLL: Duration = Duration::from_millis(10);
+
+struct NoDuties;
+
+impl Duties for NoDuties {
+    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
+
+    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
+
+    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
+
+    fn lead_gone(&self, _worker: &Place, _lead: &Member) {}
+
+    fn mail_moved(&self, _lead: &Place, _status: &MailStatus) {}
+
+    fn request_closed(&self, _worker: &Place, _closed: &RequestClosed, _is_new: bool) {}
+}
 
 fn a_worker(id: &str, more: Value) -> Value {
     let mut view = worker(id, "L", json!({"owner": BEFORE, "turnRunning": true}));
@@ -145,7 +162,7 @@ async fn what_the_workers_need_goes_to_the_hub_that_took_over() {
     let needed = vec![(there("L"), there("W"))];
     assert_eq!(teams.needs_of(own()), Needs::default());
     assert_eq!(teams.needs_of(hub_before()).unread, needed);
-    let now = teams.world.teams(true);
+    let now = teams.world.teams();
     teams.world.start_checking(&now);
 
     let gate = there_now.hold_the_calls();
@@ -191,7 +208,7 @@ async fn the_hub_before_stops_in_the_middle_of_a_report() {
         world.there.answer_mail_with(MailState::Read);
         let fails = move |call: &str| call.starts_with(step).then_some(ActError::Unknown);
         world.there.fail(fails);
-        world.start_checking(&world.teams_of(hub_before(), true));
+        world.start_checking(&world.teams_of(hub_before()));
         until(step, || is_called(&world.there, step)).await;
 
         let mut taken = the_lead(&[])["team"].take();

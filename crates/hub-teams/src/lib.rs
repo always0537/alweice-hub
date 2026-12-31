@@ -28,7 +28,6 @@ mod turns;
 
 use std::sync::Arc;
 
-use axum::Router;
 use hub_base::paths::PathMatch::Prefix;
 use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
@@ -41,8 +40,6 @@ use hubs::OtherHubs;
 pub use hooks::Hooks;
 pub use remote::Waits;
 pub use state::TeamsState;
-
-const TEAMS: bool = false;
 
 pub const MIGRATIONS: &[Migration] = &[];
 
@@ -70,16 +67,11 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
     };
     let machines = deps.machines.clone();
     let tell = Arc::new(move |notice| machines.notify_on_behalf(notice));
-    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), tell);
+    let state = TeamsState::new(env, own, Arc::new(hubs), tell);
     deps.machines.set_sight(state.sight());
     deps.machines.set_notice_gate(state.notice_gate());
-    let router = if state.is_on() {
-        api::routes().with_state(state.clone())
-    } else {
-        Router::new()
-    };
     Ok(Part {
-        router,
+        router: api::routes().with_state(state.clone()),
         state,
         stop: Box::new(|| Box::pin(async {})),
     })

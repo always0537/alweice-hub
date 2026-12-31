@@ -161,7 +161,7 @@ impl Hub {
 }
 
 pub fn hub_with_teams() -> (Hub, Value) {
-    let hub = hub_with(|c| c.teams = Some(true));
+    let hub = hub();
     let default = json!({ "id": hub.agent }).to_string();
     let set = hub.page("PUT", "/api/agents/default", &default);
     assert_eq!(set.status, 200);

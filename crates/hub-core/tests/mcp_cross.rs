@@ -53,7 +53,18 @@ fn mcp_answers_what_claude_and_agy_send() {
                     let tools = answer["result"]["tools"].as_array().unwrap();
                     let names: Vec<&str> =
                         tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-                    assert_eq!(names, ["render_html", "list_sessions", "send_message"]);
+                    let expected = [
+                        "render_html",
+                        "list_sessions",
+                        "send_message",
+                        "list_agents",
+                        "create_worker",
+                        "stop_worker",
+                        "end_worker",
+                        "answer_worker",
+                        "ask_user",
+                    ];
+                    assert_eq!(names, expected);
                 }
                 other => panic!("not in the fixtures: {other}"),
             }

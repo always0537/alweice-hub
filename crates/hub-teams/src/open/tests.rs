@@ -30,7 +30,7 @@ fn lead_member() -> Value {
 impl Teams {
     async fn of(here: &[Value], there: &[Value]) -> Teams {
         let world = World::known(here, there).await;
-        let inner = world.teams(true);
+        let inner = world.teams();
         Teams { world, inner }
     }
 

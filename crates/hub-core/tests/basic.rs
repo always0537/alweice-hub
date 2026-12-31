@@ -60,7 +60,9 @@ fn the_folders_part_is_wired() {
     let r = with_token(&c, "GET", "/api/hub", None);
     let features = r.json()["features"].take();
     let features = features.as_array().unwrap();
-    assert!(features.contains(&json!("git-changes")), "{features:?}");
+    for feature in ["git-changes", "session-teams"] {
+        assert!(features.contains(&json!(feature)), "{features:?}");
+    }
 }
 
 #[test]
@@ -260,10 +262,8 @@ fn a_launch_gets_its_project_plugins() {
 
 #[cfg(feature = "test-hooks")]
 #[test]
-fn the_teams_part_is_wired_once_it_is_on() {
-    let (mut c, _) = core();
-    c.teams = Some(true);
-    c.restart();
+fn the_teams_part_is_wired() {
+    let (c, _) = core();
     let cookie = sign_in(&c);
     let nobody = json!({ "machine": "local", "id": "nope" });
     let body = json!({ "session": nobody, "to": null }).to_string();

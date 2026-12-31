@@ -14,7 +14,7 @@ use crate::act::{
 };
 use crate::session::{HandedBy, Member, Session, Team};
 
-pub(crate) const FEATURE: &str = "session-teams";
+pub(crate) const FEATURE: &str = hub_machines::hub::SESSION_TEAMS;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {

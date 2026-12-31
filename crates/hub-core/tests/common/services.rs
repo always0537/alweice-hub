@@ -13,7 +13,17 @@ use super::messages::{Hub, hub_with, id};
 use super::plugins::{Repo, repo_key};
 use super::{JSON, TestCore, sha256};
 
-pub const HUB_TOOLS: [&str; 3] = ["render_html", "list_sessions", "send_message"];
+pub const HUB_TOOLS: [&str; 9] = [
+    "render_html",
+    "list_sessions",
+    "send_message",
+    "list_agents",
+    "create_worker",
+    "stop_worker",
+    "end_worker",
+    "answer_worker",
+    "ask_user",
+];
 
 pub fn hub_with_jira(configure: impl FnOnce(&mut TestCore)) -> (Hub, FakeService) {
     let fake = FakeService::start();

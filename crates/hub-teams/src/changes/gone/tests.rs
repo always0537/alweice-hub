@@ -8,10 +8,6 @@ use crate::decisions::Decisions;
 use crate::fake::{THERE, view};
 
 fn checked(teams: &Teams) -> watch::Sender<bool> {
-    checked_while(true, teams)
-}
-
-fn checked_while(is_on: bool, teams: &Teams) -> watch::Sender<bool> {
     let changes = teams.changes.clone();
     let (closing, closing_rx) = watch::channel(false);
     let decisions = Decisions::new(changes.clone(), closing_rx.clone());
@@ -23,7 +19,7 @@ fn checked_while(is_on: bool, teams: &Teams) -> watch::Sender<bool> {
         follower: changes.follower.clone(),
         turns: changes.turns.clone(),
         log: changes.log.clone(),
-        duties: duties(is_on, &changes, &decisions, &closing_rx),
+        duties: duties(&changes, &decisions, &closing_rx),
         closing: closing_rx,
     };
     tokio::spawn(Arc::new(check).run());
@@ -195,34 +191,4 @@ async fn one_that_has_another_lead_by_now_keeps_it() {
     teams.changes.free(&here("W"), &named("M")).await;
     teams.changes.free(&here("W"), &named("L")).await;
     assert_eq!(teams.changing_calls(), Vec::<String>::new());
-}
-
-#[tokio::test(start_paused = true)]
-async fn while_teams_are_off_nobody_is_told_or_freed() {
-    let unread = json!({"report": {"no": 4, "read": 3}});
-    let here_now = [
-        lead("L", &["V"]),
-        worker("W", "L", unread),
-        led_by("F", json!({})),
-        lead("M", &[]),
-    ];
-    let one = worker("U", "M", json!({}));
-    let teams = Teams::new(&here_now, std::slice::from_ref(&one)).await;
-    let needs = |live: &crate::live::LiveSessions| live.is_whole(THERE);
-    teams.world.wait("the lists", needs).await;
-    let _closing = checked_while(false, &teams);
-    let named = |live: &crate::live::LiveSessions| {
-        let team = live.get(&here("M")).and_then(|seen| seen.session.team);
-        team.is_some_and(|team| !team.elsewhere.is_empty())
-    };
-    teams.world.wait("the check to run", named).await;
-    for _ in 0..3 {
-        teams.world.follower.caught_up().await;
-    }
-    assert_eq!(teams.told().len(), 0);
-    let calls = teams.changing_calls();
-    assert!(
-        calls.iter().all(|call| call.starts_with("set_team M")),
-        "{calls:?}"
-    );
 }

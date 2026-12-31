@@ -117,19 +117,15 @@ impl Sight for TeamSight {
         let around = teams.around().await?;
         let by = around.find(session).map(|seen| &seen.session);
         let seen = around.own.iter().filter(|seen| sees(by, &seen.session));
-        let shown_to = by.filter(|_| teams.is_on);
-        Ok(seen
-            .filter_map(|seen| around.in_sight(seen, shown_to))
-            .collect())
+        Ok(seen.filter_map(|seen| around.in_sight(seen, by)).collect())
     }
 
     async fn send(&self, to: &str, mail: &Mail) -> Option<Handed> {
-        let teams = self.0.upgrade().filter(|teams| teams.is_on)?;
-        teams.send(to, mail).await
+        self.0.upgrade()?.send(to, mail).await
     }
 
     async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {
-        let teams = self.0.upgrade().filter(|teams| teams.is_on)?;
+        let teams = self.0.upgrade()?;
         match tool {
             LIST_AGENTS => Some(teams.list_agents().await),
             CREATE_WORKER => Some(teams.create_worker(session, args).await),

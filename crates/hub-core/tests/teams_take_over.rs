@@ -4,7 +4,7 @@ mod common;
 
 use common::live::{create_body, wait_until, work_text};
 use common::machines::{connect_hub, hub_id};
-use common::messages::{Hub, hub_with, id};
+use common::messages::{Hub, hub, id};
 use hub_agent::session::MailFrom;
 use hub_teams::act::{LeadOfWorker, NewWorker, Task};
 use hub_teams::acting::Place;
@@ -13,10 +13,6 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 const THERE: &str = "c";
-
-fn with_teams() -> Hub {
-    hub_with(|c| c.teams = Some(true))
-}
 
 fn open_lead(by: &Hub, there: &Hub) -> Value {
     let body = create_body(&there.agent, &work_text(&there.c), "long");
@@ -80,7 +76,7 @@ fn owns(hub: &Hub, there: &Hub, session: &Value) -> bool {
 
 #[test]
 fn the_whole_team_comes_over() {
-    let (a, b, c) = (with_teams(), with_teams(), with_teams());
+    let (a, b, c) = (hub(), hub(), hub());
     connect_hub(&a.c, THERE, &c.c);
     connect_hub(&b.c, THERE, &c.c);
     let lead = open_lead(&a, &c);
