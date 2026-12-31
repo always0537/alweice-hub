@@ -579,6 +579,20 @@ describe('to merge', () => {
     expect(session.phase).toBe('ready')
   })
 
+  it('an update while choosing, of a pull request whose newest commit is not known', async () => {
+    const unknown = (updatedAt: number) => pull(1, { head: null, updatedAt })
+    await choosing(1, [unknown(100), pull(2)])
+    await changed([unknown(100), pull(2, { title: 'Another' })])
+    expect(isChoosing(1)).toBe(true)
+    await changed([unknown(200), pull(2)])
+    expect(isChoosing(1)).toBe(false)
+    expect(textIn(1, 'pull-note')).toBe('This PR has new commits. Check it again.')
+
+    await choose(2)
+    await changed([unknown(200), pull(2, { updatedAt: 200 })])
+    expect(isChoosing(2)).toBe(true)
+  })
+
   it('an update while choosing', async () => {
     await choosing(2, [pull(1), pull(2), pull(3)])
     const box = find('pull-delete-branch').element as HTMLElement

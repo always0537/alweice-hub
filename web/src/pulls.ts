@@ -72,7 +72,7 @@ export interface PullDetails {
 
 export interface Choosing {
   key: string
-  head: string | null
+  seen: Pick<Pull, 'head' | 'updatedAt'>
   index: number
   method: Method | null
   deleteBranch: boolean
@@ -137,10 +137,16 @@ function takeList(list: PullList): void {
   stopChoosingWhenOutdated()
 }
 
+function mayHaveNewCommits(seen: Choosing['seen'], now: Pull): boolean {
+  if (seen.head === null || now.head === null) return seen.updatedAt !== now.updatedAt
+  return seen.head !== now.head
+}
+
 function stopChoosingWhenOutdated(): void {
   const { choosing, busy } = pullsState
   if (!choosing || busy.has(choosing.key)) return
-  if (pullOf(choosing.key)?.head !== choosing.head) sayNewCommits(choosing.key)
+  const now = pullOf(choosing.key)
+  if (now && mayHaveNewCommits(choosing.seen, now)) sayNewCommits(choosing.key)
 }
 
 function sayNewCommits(key: string): void {
@@ -183,7 +189,7 @@ export function choosePull(pull: Pull): void {
   pullsState.notes.delete(pull.key)
   pullsState.choosing = {
     key: pull.key,
-    head: pull.head,
+    seen: { head: pull.head, updatedAt: pull.updatedAt },
     index: pullsInOrder.value.findIndex(({ key }) => key === pull.key),
     method: null,
     deleteBranch: true,
