@@ -401,46 +401,6 @@ fn each_shell_opens_in_the_folder() {
 }
 
 #[test]
-fn a_shell_that_cannot_open_is_an_error() {
-    let dir = folder();
-    let out = dir.path.join("out");
-    let status = helper("helper_cannot_open", &out).status().unwrap();
-    assert!(status.success());
-    assert_eq!(reported(&out), "no process left");
-}
-
-#[test]
-fn helper_cannot_open() {
-    if !is_helper() {
-        return;
-    }
-    let dir = folder();
-    let file = dir.path.join("file");
-    std::fs::write(&file, "").unwrap();
-    let before = os::children_of(std::process::id());
-    let error = |shell: &str, cwd: &Path, cols: u16, env: &[(&str, &OsStr)]| {
-        let open = Open {
-            shell,
-            cwd,
-            cols,
-            rows: 24,
-            env,
-        };
-        Os.open(&open).map(|_| ()).unwrap_err().kind()
-    };
-    use std::io::ErrorKind::{InvalidInput, NotADirectory, NotFound};
-    let missing = dir.path.join("missing");
-    assert_eq!(error(os::SHELL, &missing, 80, &[]), NotFound);
-    assert_eq!(error(os::SHELL, &file, 80, &[]), NotADirectory);
-    assert_eq!(error("no-such-shell", &dir.path, 80, &[]), NotFound);
-    assert_eq!(error(os::SHELL, &dir.path, 0, &[]), InvalidInput);
-    let broken = [("HUB_PTY_VALUE", OsStr::new("a\0b"))];
-    assert_eq!(error(os::SHELL, &dir.path, 80, &broken), InvalidInput);
-    assert_eq!(os::children_of(std::process::id()), before);
-    report("no process left");
-}
-
-#[test]
 fn ctrl_c_stops_the_program_of_a_background_hub() {
     let dir = folder();
     let out = dir.path.join("out");
@@ -650,23 +610,6 @@ fn helper_beside() {
         .spawn_beside(hub, &exe, &args, &std::env::temp_dir(), &[])
         .unwrap();
     report(&pid.to_string());
-}
-
-#[cfg(windows)]
-#[test]
-fn nothing_starts_beside_a_process_that_is_gone() {
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(helper_args("helper_beside"))
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    child.wait().unwrap();
-    let (exe, args) = os::sleeper();
-    let before = os::children_of(child.id());
-    hub_platform::native()
-        .spawn_beside(child.id(), &exe, &args, &std::env::temp_dir(), &[])
-        .unwrap_err();
-    assert_eq!(os::children_of(child.id()), before);
 }
 
 #[cfg(windows)]

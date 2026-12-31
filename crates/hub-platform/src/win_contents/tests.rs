@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use super::*;
 
+mod replace;
+
 struct Place {
     dir: tempfile::TempDir,
     target: PathBuf,

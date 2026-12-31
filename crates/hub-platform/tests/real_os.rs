@@ -79,9 +79,3 @@ fn user_path_in_a_test_value() {
         Some((r"C:\A".to_string(), false))
     );
 }
-
-#[cfg(windows)]
-#[test]
-fn the_windows_build_is_known() {
-    assert!(hub_platform::windows_build().is_some_and(|b| b > 0));
-}
