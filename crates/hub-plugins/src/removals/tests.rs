@@ -1,11 +1,12 @@
 use std::fs;
 
 use hub_agent::adapters;
+use hub_agent_base::plugins::Found;
 use serde_json::json;
 
 use crate::alone::Alone;
 use crate::service::Refused;
-use crate::testing::{SKILL, found, row};
+use crate::testing::{SKILL, failures, files_of, found, own, row, some_files};
 
 const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
 
@@ -132,4 +133,108 @@ async fn an_agent_whose_default_folder_is_gone_does_not_stop_a_remove() {
     assert_eq!(alone.changes(), ["codex remove jira"]);
     assert!(alone.stored().is_empty());
     alone.plugins.shutdown().await;
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+
+#[tokio::test]
+async fn removing_gives_the_own_copy_back() {
+    let alone = Alone::with_own(KINDS, &[("agy", true)]).await;
+    alone.lose_own("agy", "c").await;
+    let is_kept = async || {
+        assert_eq!(alone.pending().await.len(), 1);
+        assert_eq!(alone.backed_up("c"), Some(some_files()));
+    };
+    let failed = failures(alone.uninstall("jira").await);
+    assert_eq!(failed, json!([["c", "nor this"]]));
+    is_kept().await;
+    assert_eq!(row(&alone.list().await, "jira")["installed"], true);
+
+    let folder = alone.default_dir("agy");
+    fs::remove_dir_all(&folder).unwrap();
+    let failed = failures(alone.uninstall("jira").await);
+    assert_eq!(failed, json!([["c", "Your own copy can't be put back."]]));
+    is_kept().await;
+    fs::create_dir_all(&folder).unwrap();
+
+    alone.fake.mend("agy", "put_back");
+    let before = alone.fake.calls().len();
+    assert_eq!(alone.uninstall("jira").await, None);
+    let mut calls = alone.fake.calls().split_off(before);
+    calls.retain(|call| call.starts_with("agy"));
+    assert_eq!(calls, ["agy list", "agy put_back jira", "agy list"]);
+    assert_eq!(alone.has("agy"), ["own 1.0.0 true"]);
+    assert_eq!(alone.fake.files("agy", "jira"), some_files());
+    assert!(!alone.backup("c").exists());
+    assert!(!alone.has_folder());
+    alone.assert_untouched().await;
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_leaves_a_newer_own_copy() {
+    let first = files_of("1.0.0", "the first");
+    let newer = files_of("5.0.0", "another one, which is newer");
+    let broken = files_of("1.0.0", "broken");
+    for (version, files, left, puts_back) in [
+        ("5.0.0", &newer, &newer, false),
+        ("1.0.0", &first, &first, false),
+        ("1.0.0", &broken, &first, true),
+    ] {
+        let mut alone = Alone::installed_since(KINDS, version, files).await;
+        let before = alone.changes().len();
+        assert_eq!(alone.uninstall("jira").await, None);
+        let mut calls = vec!["agy compare jira"];
+        calls.extend(puts_back.then_some("agy put_back jira"));
+        assert_eq!(alone.changes_of("agy", before), calls);
+        assert_eq!(alone.has("agy"), [format!("own {version} true")]);
+        assert_eq!(&alone.fake.files("agy", "jira"), left);
+        alone.assert_untouched().await;
+        let kept = (version == "5.0.0").then_some(&first);
+        assert_eq!(alone.backed_up("c").as_ref(), kept);
+        alone.go_on().await;
+        assert_eq!(alone.backed_up("c").as_ref(), kept);
+        assert_eq!(&alone.fake.files("agy", "jira"), left);
+        alone.plugins.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn removing_leaves_another_hubs_copy() {
+    let alone = Alone::with_own(KINDS, &[("agy", true)]).await;
+    alone.lose_own("agy", "c").await;
+    alone.fake.mend("agy", "put_back");
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("jira", None, "9.0.0", true)
+    };
+    alone.fake.put("agy", other_hub.clone());
+    let failed = failures(alone.uninstall("jira").await);
+    assert_eq!(failed, json!([["c", "Installed by another Alweice Hub."]]));
+    assert_eq!(alone.fake.plugins("agy"), [other_hub]);
+    assert_eq!(alone.pending().await.len(), 1);
+    assert_eq!(alone.backed_up("c"), Some(some_files()));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_calls_a_move_off() {
+    for failing in ["claude", "codex"] {
+        let with_own = [("claude", true), ("codex", true)];
+        let mut alone = Alone::with_own(KINDS, &with_own).await;
+        alone.fake.fail("claude", "remove_own", "it is in use");
+        failures(alone.move_in(&["a", "b"]).await);
+        assert_eq!(alone.pending().await.len(), 1);
+        alone.fake.mend("claude", "remove_own");
+        alone.fake.fail(failing, "remove", "it said no");
+        failures(alone.uninstall("jira").await);
+        assert!(alone.pending().await.is_empty(), "{failing}");
+        let has = alone.has("claude");
+        assert_eq!(has[0], "own 1.0.0 true", "{failing}");
+        assert_eq!(has.len(), if failing == "claude" { 2 } else { 1 });
+
+        alone.go_on().await;
+        assert_eq!(alone.has("claude"), has, "{failing}");
+        alone.plugins.shutdown().await;
+    }
 }

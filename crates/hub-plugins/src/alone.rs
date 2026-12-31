@@ -421,4 +421,6 @@ async fn serve(
     plugins.await.unwrap()
 }
 
+pub mod jira;
+
 mod tests;

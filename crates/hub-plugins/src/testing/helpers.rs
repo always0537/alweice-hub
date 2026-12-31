@@ -7,6 +7,7 @@ use hub_agent_base::plugins::Marker;
 use hub_base::testing::{Client, Resp, Socket, browser, eventually, next, try_connect, with_token};
 use serde_json::{Value, json};
 
+use super::fake_plugins::{Files, some_files};
 use crate::inspect::inspect;
 use crate::market::{Entry, Source};
 use crate::package;
@@ -228,4 +229,26 @@ pub fn put_in_store(
         content: None,
     };
     package::package(&dir, &entry, &found, store, market, &marker).unwrap();
+}
+
+pub const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+
+pub fn versioned(version: &str) -> String {
+    json!({ "version": version }).to_string()
+}
+
+pub fn files_of(version: &str, skill: &str) -> Files {
+    let mut files = some_files();
+    files.insert("plugin.json".into(), versioned(version));
+    files.insert("skills/a/SKILL.md".into(), skill.into());
+    files
+}
+
+pub fn failures(failed: Option<Value>) -> Value {
+    let failed = failed.unwrap();
+    assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
+    let failures = failed["failures"].as_array().unwrap().iter();
+    failures
+        .map(|f| json!([f["agent"], f["message"]]))
+        .collect()
 }
