@@ -140,3 +140,7 @@ impl App {
 pub(crate) fn launch_of(r: &Resp) -> Option<(&str, &str)> {
     r.header(LAUNCH_HEADER)?.split_once(':')
 }
+
+pub(crate) fn bearer() -> String {
+    format!("Bearer {TOKEN}")
+}
