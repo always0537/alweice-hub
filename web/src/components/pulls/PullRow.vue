@@ -1,21 +1,32 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { actionOf, isReadable, obstaclesOf, type Pull } from '../../pulls'
+import {
+  actionOf,
+  type Choosing,
+  isReadable,
+  type Note,
+  obstaclesOf,
+  type Pull,
+} from '../../pulls'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import { iconButton } from '../files/iconButton'
 import Icon from '../ui/Icon.vue'
+import MergeOptions from './MergeOptions.vue'
 import PersonMark from './PersonMark.vue'
 import PullDetails from './PullDetails.vue'
 import { tones } from './tones'
 
-const { pull, now, room, isOpen } = defineProps<{
+const { pull, now, room, isOpen, choosing, isBusy, note } = defineProps<{
   pull: Pull
   now: number
   room: number
   isOpen: boolean
+  choosing: Choosing | null
+  isBusy: boolean
+  note: Note | null
 }>()
-const emit = defineEmits<{ toggle: [] }>()
+const emit = defineEmits<{ toggle: []; choose: []; cancel: []; merge: [] }>()
 
 const obstacle = computed(() => obstaclesOf(pull)[0] ?? null)
 
@@ -37,16 +48,36 @@ const isBuildShown = ref(false)
 const actions = {
   merge: { icon: 'merge', name: texts.mergePull, look: 'bg-accent border-accent text-accent-ink' },
   approve: { icon: 'check', name: texts.approvePull, look: 'border-line-strong text-fg' },
+  cancel: { icon: 'close', name: texts.cancel, look: 'border-line-strong text-fg' },
 } as const
 const action = computed(() => {
-  const what = actionOf(pull)
+  const what = choosing ? 'cancel' : actionOf(pull)
   return what === null ? null : { what, ...actions[what] }
 })
-const isBlocked = computed(() => !isReadable(pull))
+const isWaiting = computed(() => isBusy && !choosing)
+const isBlocked = computed(() => isBusy || (!choosing && !isReadable(pull)))
+
+function act() {
+  if (isBlocked.value) return
+  if (action.value?.what === 'merge') emit('choose')
+  if (action.value?.what === 'cancel') emit('cancel')
+}
+
+function onEscape(e: Event) {
+  if (!choosing) return
+  e.preventDefault()
+  e.stopPropagation()
+  emit('cancel')
+}
 </script>
 
 <template>
-  <li class="border-b border-line" :data-pull="pull.key" data-test="pull">
+  <li
+    class="border-b border-line"
+    :data-pull="pull.key"
+    data-test="pull"
+    @keydown.esc="onEscape"
+  >
     <div
       class="flex min-w-0 cursor-pointer items-center gap-2 px-3 py-2 hover:bg-sunken"
       data-test="pull-head"
@@ -120,11 +151,16 @@ const isBlocked = computed(() => !isReadable(pull))
         :aria-label="action.name"
         :data-tip="action.name"
         :aria-disabled="isBlocked || undefined"
-        :data-action="action.what"
+        :aria-busy="isWaiting || undefined"
         data-test="pull-action"
-        @click.stop
+        @click.stop="act"
       >
-        <Icon :name="action.icon" />
+        <span
+          v-if="isWaiting"
+          class="mark mark-working border-current border-r-transparent"
+          aria-hidden="true"
+        />
+        <Icon v-else :name="action.icon" />
       </button>
     </div>
     <p
@@ -136,6 +172,22 @@ const isBlocked = computed(() => !isReadable(pull))
     >
       {{ build.text }}
     </p>
+    <p
+      v-if="note"
+      class="px-3 pb-2 text-xs break-words"
+      :class="note.isFailure ? 'text-error' : 'text-muted'"
+      :role="note.isFailure ? 'alert' : 'status'"
+      data-test="pull-note"
+    >
+      {{ note.text }}
+    </p>
+    <MergeOptions
+      v-if="choosing"
+      :pull="pull"
+      :choosing="choosing"
+      :is-busy="isBusy"
+      @merge="emit('merge')"
+    />
     <PullDetails v-if="isOpen" :pull="pull" />
   </li>
 </template>

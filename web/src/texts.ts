@@ -725,6 +725,11 @@ export const texts = {
   pulls: 'Pull requests',
   mergePull: 'Merge',
   approvePull: 'Approve',
+  mergeMethod: 'Merge method',
+  mergeMethods: { squash: 'Squash', merge: 'Merge commit', rebase: 'Rebase' },
+  deleteBranch: 'Delete branch',
+  branchNotDeleted: (why: string) => `Merged, but the branch was not deleted: ${why}`,
+  newCommits: 'This PR has new commits. Check it again.',
   pullNumberAndTime: (number: number, when: string) => ` #${number} · ${when}`,
   pullReason: {
     draft: 'Draft',

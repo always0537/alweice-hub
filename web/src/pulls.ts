@@ -1,9 +1,11 @@
 import { computed, onScopeDispose, reactive, watch } from 'vue'
-import { request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from './api'
+import { ApiError, request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from './api'
 import { onAgentEvent, onResync } from './events'
 import { panelReady } from './files/panel'
 import { onRemoteTick } from './remoteClock'
+import { whyOf } from './services'
 import { texts } from './texts'
+import { showToast } from './toast'
 import { detached } from './windows/me'
 import { isViewShown } from './workspace/rightView'
 
@@ -18,6 +20,8 @@ export type Reason =
   | 'openTasks'
   | 'behind'
   | 'other'
+
+export type Method = 'squash' | 'merge' | 'rebase'
 
 export interface Person {
   name: string
@@ -41,7 +45,7 @@ export interface Pull {
   said: string | null
   build: 'running' | 'failed' | 'passed' | null
   canApprove: boolean
-  methods: ('squash' | 'merge' | 'rebase')[]
+  methods: Method[]
   canDeleteBranch: boolean
   target: string | null
   people: Person[]
@@ -66,9 +70,27 @@ export interface PullDetails {
   removed: number | null
 }
 
+export interface Choosing {
+  key: string
+  head: string | null
+  index: number
+  method: Method | null
+  deleteBranch: boolean
+}
+
+export interface Note {
+  text: string
+  isFailure: boolean
+  asksToCheck: boolean
+  isOver: (now: Pull) => boolean
+}
+
 const fresh = () => ({
   list: null as PullList | null,
   open: new Set<string>(),
+  choosing: null as Choosing | null,
+  busy: new Set<string>(),
+  notes: new Map<string, Note>(),
 })
 
 export const pullsState = reactive(fresh())
@@ -78,21 +100,63 @@ const QUIETLY = { quiet: true, apiErrors: true }
 let asked = 0
 let shown = 0
 let isReadOwed = false
+let epoch = 0
 
 function ignoreEarlierReads(): void {
   shown = ++asked
 }
 
 export function resetPulls(): void {
+  epoch++
   Object.assign(pullsState, fresh())
   ignoreEarlierReads()
   isReadOwed = false
 }
 
+const pullOf = (key: string): Pull | undefined =>
+  pullsState.list?.pulls.find((pull) => pull.key === key)
+
+export const pullsInOrder = computed(() => {
+  const pulls = pullsState.list?.pulls ?? []
+  const { choosing } = pullsState
+  const held = pulls.find(({ key }) => key === choosing?.key)
+  if (!choosing || !held) return pulls
+  const others = pulls.filter((pull) => pull !== held)
+  return [...others.slice(0, choosing.index), held, ...others.slice(choosing.index)]
+})
+
 function takeList(list: PullList): void {
   pullsState.list = list
-  const keys = new Set(list.pulls.map(({ key }) => key))
-  for (const key of pullsState.open) if (!keys.has(key)) pullsState.open.delete(key)
+  const { open, notes, choosing } = pullsState
+  for (const key of open) if (!pullOf(key)) open.delete(key)
+  for (const [key, { isOver }] of notes) {
+    const pull = pullOf(key)
+    if (!pull || isOver(pull)) notes.delete(key)
+  }
+  if (choosing && !pullOf(choosing.key)) pullsState.choosing = null
+  stopChoosingWhenOutdated()
+}
+
+function stopChoosingWhenOutdated(): void {
+  const { choosing, busy } = pullsState
+  if (!choosing || busy.has(choosing.key)) return
+  if (pullOf(choosing.key)?.head !== choosing.head) sayNewCommits(choosing.key)
+}
+
+function sayNewCommits(key: string): void {
+  if (pullsState.choosing?.key === key) pullsState.choosing = null
+  note(key, texts.newCommits, { asksToCheck: true })
+}
+
+function note(key: string, text: string, more: Partial<Note> = {}): void {
+  if (!pullOf(key)) return
+  const failure = { text, isFailure: true, asksToCheck: false, isOver: () => false }
+  pullsState.notes.set(key, { ...failure, ...more })
+}
+
+function differsFrom(before: Pull | undefined): (now: Pull) => boolean {
+  const was = JSON.stringify(before)
+  return (now) => JSON.stringify(now) !== was
 }
 
 async function readPulls(): Promise<void> {
@@ -114,8 +178,87 @@ export async function refreshPulls(maxAge: number): Promise<void> {
   await request('POST', '/api/pulls/refresh', { maxAge }, TIMEOUT_MS, QUIETLY).catch(() => {})
 }
 
+export function choosePull(pull: Pull): void {
+  if (!canMerge(pull) || pullsState.busy.has(pull.key)) return
+  pullsState.notes.delete(pull.key)
+  pullsState.choosing = {
+    key: pull.key,
+    head: pull.head,
+    index: pullsInOrder.value.findIndex(({ key }) => key === pull.key),
+    method: null,
+    deleteBranch: true,
+  }
+}
+
+export function stopChoosing(): void {
+  const { choosing, busy, notes } = pullsState
+  if (!choosing || busy.has(choosing.key)) return
+  notes.delete(choosing.key)
+  pullsState.choosing = null
+}
+
+export function methodOf({ method }: Choosing, { methods }: Pull): Method | null {
+  if (method !== null && methods.includes(method)) return method
+  return methods.includes('squash') ? 'squash' : (methods[0] ?? null)
+}
+
+function dropPull(key: string): void {
+  ignoreEarlierReads()
+  const { list } = pullsState
+  if (list) takeList({ ...list, pulls: list.pulls.filter((pull) => pull.key !== key) })
+  void readPulls()
+}
+
+function takeFailure(pull: Pull, e: unknown): void {
+  const { key } = pull
+  const code = e instanceof ApiError ? e.code : null
+  if (code === 'PULL_GONE') return dropPull(key)
+  if (code === 'NEW_COMMITS') sayNewCommits(key)
+  else if (code === 'BUSY') {
+    note(key, whyOf(e), { isFailure: false, isOver: differsFrom(pullOf(key)) })
+  } else note(key, whyOf(e))
+  if (code === null || code === 'NEW_COMMITS') void readPulls()
+  if (code === 'BUSY' || code === 'NOT_KNOWN') void refreshPulls(0)
+}
+
+async function act<T>(pull: Pull, what: 'merge', how: object): Promise<T | null> {
+  const { key, head, updatedAt } = pull
+  const { busy, notes } = pullsState
+  if (busy.has(key)) return null
+  const mine = epoch
+  busy.add(key)
+  notes.delete(key)
+  try {
+    const body = { key, head, updatedAt, ...how }
+    const res = await request('POST', `/api/pulls/${what}`, body, ACT_TIMEOUT_MS, QUIETLY)
+    const answer = (await res.json()) as T
+    return mine === epoch ? answer : null
+  } catch (e) {
+    if (mine === epoch) takeFailure(pull, e)
+    return null
+  } finally {
+    busy.delete(key)
+    stopChoosingWhenOutdated()
+  }
+}
+
+export async function mergePull(pull: Pull): Promise<void> {
+  const { choosing } = pullsState
+  if (choosing?.key !== pull.key || !canMerge(pull)) return
+  const done = await act<{ branchProblem: string | null }>(pull, 'merge', {
+    method: methodOf(choosing, pull),
+    deleteBranch: pull.canDeleteBranch && choosing.deleteBranch,
+  })
+  if (done === null) return
+  dropPull(pull.key)
+  if (done.branchProblem !== null) showToast(texts.branchNotDeleted(done.branchProblem))
+}
+
 export function togglePull(key: string): void {
-  if (!pullsState.open.delete(key)) pullsState.open.add(key)
+  const { open, notes } = pullsState
+  if (open.delete(key)) return
+  open.add(key)
+  if (notes.get(key)?.asksToCheck) notes.delete(key)
 }
 
 export async function readDetails(key: string): Promise<PullDetails | null> {
@@ -128,6 +271,7 @@ export async function readDetails(key: string): Promise<PullDetails | null> {
   }
 }
 
+const ACT_TIMEOUT_MS = 90_000
 const SEEN_MAX_AGE = 45
 const UNSEEN_MAX_AGE = 240
 
@@ -154,6 +298,8 @@ export const hostOf = (pull: Pull): PullHost | undefined =>
   pullsState.list?.hosts.find(({ id }) => id === pull.host)
 
 export const isReadable = (pull: Pull): boolean => hostOf(pull)?.problem === null
+
+export const canMerge = (pull: Pull): boolean => pull.merge === 'yes' && isReadable(pull)
 
 export function actionOf({ merge, canApprove }: Pull): 'merge' | 'approve' | null {
   if (merge === 'yes') return 'merge'

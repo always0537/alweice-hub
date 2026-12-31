@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { useNow } from '../../now'
-import { pullsState, refreshPulls, togglePull } from '../../pulls'
+import {
+  choosePull,
+  mergePull,
+  pullsInOrder,
+  pullsState,
+  refreshPulls,
+  stopChoosing,
+  togglePull,
+} from '../../pulls'
 import { texts } from '../../texts'
 import { RIGHT_PANEL_WIDTH } from '../../workspace/layout'
 import { iconButton } from '../files/iconButton'
@@ -29,14 +37,13 @@ const room = computed(() =>
 )
 
 const hosts = computed(() => pullsState.list?.hosts ?? [])
-const pulls = computed(() => pullsState.list?.pulls ?? [])
 const problems = computed(() =>
   hosts.value.flatMap(({ id, name, problem }) =>
     problem === null ? [] : [{ id, text: texts.cantReadHost(name, problem) }],
   ),
 )
 const message = computed(() => {
-  if (pulls.value.length > 0) return null
+  if (pullsInOrder.value.length > 0) return null
   if (hosts.value.some(({ readAt, problem }) => readAt === null && problem === null)) {
     return texts.loading
   }
@@ -83,13 +90,19 @@ const message = computed(() => {
       </p>
       <ul v-else class="m-0 list-none p-0">
         <PullRow
-          v-for="pull in pulls"
+          v-for="pull in pullsInOrder"
           :key="pull.key"
           :pull="pull"
           :now="now"
           :room="room"
           :is-open="pullsState.open.has(pull.key)"
+          :choosing="pullsState.choosing?.key === pull.key ? pullsState.choosing : null"
+          :is-busy="pullsState.busy.has(pull.key)"
+          :note="pullsState.notes.get(pull.key) ?? null"
           @toggle="togglePull(pull.key)"
+          @choose="choosePull(pull)"
+          @cancel="stopChoosing"
+          @merge="mergePull(pull)"
         />
       </ul>
     </div>

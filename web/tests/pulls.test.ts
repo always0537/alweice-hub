@@ -9,6 +9,7 @@ import { useAnyCore } from './any-core'
 import {
   answer,
   calls,
+  error,
   lastSocket,
   later,
   open,
@@ -378,6 +379,226 @@ describe('a row that is open', () => {
     await press(inRow(1, 'pull-title'))
     await changed([pull(1, { head: 'newer' })])
     expect(textIn(1, 'pull-changes')).toMatch(/^7 files/)
+  })
+})
+
+const MERGE = 'POST /api/pulls/merge'
+const merges = () =>
+  sent('POST', '/api/pulls/merge').map((c) => JSON.parse(c.body!) as Record<string, unknown>)
+const merged = (branchProblem: string | null = null) => ({ status: 200, body: { branchProblem } })
+const optionsOf = () => all('pull-merge-options')
+const isChoosing = (number: number) => inRow(number, 'pull-merge-options').exists()
+const choose = (number: number) => press(inRow(number, 'pull-action'))
+const merge = () => press(find('pull-merge'))
+const checkbox = () => find('pull-delete-branch').element as HTMLInputElement
+const methodButton = () => wrapper.get('#pull-merge-method')
+async function pickMethod(label: string) {
+  await press(methodButton())
+  const option = optionsOf()[0]!.findAll('[role=option]').find((o) => o.text() === label)!
+  await option.trigger('mousedown')
+  await settle()
+}
+async function choosing(number: number, pulls: Pull[]) {
+  await showing(pulls)
+  await choose(number)
+}
+
+describe('the merge options', () => {
+  it('choosing how to merge', async () => {
+    await choosing(1, [pull(1), pull(2)])
+    expect(isChoosing(1)).toBe(true)
+    expect(merges()).toEqual([])
+    expect(optionsOf()[0]!.element.contains(focused())).toBe(true)
+    expect(nameIn(1, 'pull-action')).toBe('Cancel')
+    expect(find('pull-details').exists()).toBe(false)
+
+    await choose(2)
+    expect(isChoosing(1)).toBe(false)
+    expect(isChoosing(2)).toBe(true)
+    await pickMethod('Rebase')
+    await find('pull-delete-branch').setValue(false)
+    expect(methodButton().text()).toBe('Rebase')
+
+    ;(inRow(2, 'pull-action').element as HTMLElement).focus()
+    await choose(2)
+    expect(optionsOf()).toHaveLength(0)
+    expect(nameIn(2, 'pull-action')).toBe('Merge')
+    expect(focused()).toBe(inRow(2, 'pull-action').element)
+
+    await choose(2)
+    expect(methodButton().text()).toBe('Squash')
+    expect(checkbox().checked).toBe(true)
+    await find('pull-delete-branch').trigger('keydown', { key: 'Escape' })
+    await settle()
+    expect(optionsOf()).toHaveLength(0)
+    expect(focused()).toBe(inRow(2, 'pull-action').element)
+    expect(merges()).toEqual([])
+  })
+
+  it('what a host allows', async () => {
+    await choosing(1, [pull(1), pull(2, { methods: ['rebase', 'merge'], canDeleteBranch: false })])
+    const labels = () => optionsOf()[0]!.findAll('[role=option]').map((o) => o.text())
+    expect(labels()).toEqual(['Squash', 'Merge commit', 'Rebase'])
+    expect(methodButton().text()).toBe('Squash')
+
+    await choose(2)
+    expect(labels()).toEqual(['Rebase', 'Merge commit'])
+    expect(methodButton().text()).toBe('Rebase')
+    expect(find('pull-delete-branch').exists()).toBe(false)
+    answer(MERGE, merged())
+    await merge()
+    expect(merges()).toMatchObject([{ method: 'rebase', deleteBranch: false }])
+  })
+})
+
+describe('to merge', () => {
+  it('merging', async () => {
+    await choosing(2, [pull(1), pull(2), pull(3)])
+    await pickMethod('Merge commit')
+    await find('pull-delete-branch').setValue(false)
+    const slow = later()
+    answer(MERGE, slow.reply)
+    ;(find('pull-merge').element as HTMLElement).focus()
+    const button = find('pull-merge').element as HTMLElement
+    button.click()
+    button.click()
+    await settle()
+    await merge()
+    expect(merges()).toEqual([
+      {
+        key: 'a:acme/web-app:2',
+        head: 'head-2',
+        updatedAt: pull(2).updatedAt,
+        method: 'merge',
+        deleteBranch: false,
+      },
+    ])
+    expect(find('pull-merge').attributes()).toMatchObject({
+      'aria-busy': 'true',
+      'aria-disabled': 'true',
+    })
+    await choose(2)
+    expect(isChoosing(2)).toBe(true)
+
+    const stale = later()
+    answer(LIST, stale.reply, listed([pull(1), pull(3)]))
+    await event('pulls.changed')
+    slow.give(merged())
+    await settle()
+    expect(numbers()).toEqual([1, 3])
+    expect(focused()).toBe(inRow(3, 'pull-title').element)
+    expect(find('toast').exists()).toBe(false)
+    stale.give(listed([pull(1), pull(2), pull(3)]))
+    await settle()
+    expect(numbers()).toEqual([1, 3])
+
+    serve([pull(1)])
+    answer(MERGE, merged('It is protected.'))
+    await choose(3)
+    await merge()
+    expect(numbers()).toEqual([1])
+    expect(focused()).toBe(inRow(1, 'pull-title').element)
+    expect(text('toast')).toBe('Merged, but the branch was not deleted: It is protected.')
+
+    serve([])
+    answer(MERGE, merged())
+    await choose(1)
+    await merge()
+    expect(focused()).toBe(find('pulls-list').element)
+    expect(text('pulls-message')).toBe('No open pull requests')
+  })
+
+  it('merging that fails', async () => {
+    await choosing(1, [pull(1), pull(2)])
+    const said = (code: string, status = 424) => error(status, code, `${code} says why.`)
+    const refused = async (reply: Reply) => {
+      answer(MERGE, reply)
+      const before = { reads: reads(), ages: ages().length }
+      await merge()
+      return { reads: reads() - before.reads, ages: ages().slice(before.ages) }
+    }
+    const stays = (note: string) => {
+      expect(textIn(1, 'pull-note')).toBe(note)
+      expect(isChoosing(1)).toBe(true)
+      expect(find('pull-merge').attributes('aria-disabled')).toBeUndefined()
+    }
+    expect(await refused(said('HOST_REFUSED'))).toEqual({ reads: 0, ages: [] })
+    stays('HOST_REFUSED says why.')
+    expect(await refused(said('HOST_UNREACHABLE'))).toEqual({ reads: 0, ages: [] })
+    stays('HOST_UNREACHABLE says why.')
+    expect(await refused(said('NOT_KNOWN'))).toEqual({ reads: 0, ages: [0] })
+    stays('NOT_KNOWN says why.')
+    expect(inRow(1, 'pull-note').attributes('role')).toBe('alert')
+    expect(await refused(said('BUSY', 409))).toEqual({ reads: 0, ages: [0] })
+    stays('BUSY says why.')
+    expect(inRow(1, 'pull-note').attributes('role')).toBe('status')
+    await changed([pull(1), pull(2, { title: 'Another' })])
+    stays('BUSY says why.')
+    await changed([pull(1, { build: 'running' }), pull(2)])
+    expect(inRow(1, 'pull-note').exists()).toBe(false)
+
+    const hub = "Can't reach the Hub. Check that it is running, then try again."
+    expect(await refused('network-error')).toEqual({ reads: 1, ages: [] })
+    stays(hub)
+    expect(session.phase).toBe('ready')
+
+    answer(MERGE, 'pending')
+    await merge()
+    expect(inRow(1, 'pull-note').exists()).toBe(false)
+    await pass(89_000)
+    expect(inRow(1, 'pull-note').exists()).toBe(false)
+    await pass(1000)
+    stays(hub)
+    expect(session.phase).toBe('ready')
+
+    serve([pull(1, { head: 'newer' }), pull(2)])
+    expect((await refused(said('NEW_COMMITS', 409))).reads).toBe(1)
+    expect(textIn(1, 'pull-note')).toBe('This PR has new commits. Check it again.')
+    expect(isChoosing(1)).toBe(false)
+    await press(inRow(1, 'pull-title'))
+    expect(inRow(1, 'pull-note').exists()).toBe(false)
+
+    await choose(1)
+    serve([pull(2)])
+    await refused(said('PULL_GONE', 404))
+    expect(numbers()).toEqual([2])
+
+    await choose(2)
+    serve([])
+    await refused('network-error')
+    expect(numbers()).toEqual([])
+    expect(session.phase).toBe('ready')
+  })
+
+  it('an update while choosing', async () => {
+    await choosing(2, [pull(1), pull(2), pull(3)])
+    const box = find('pull-delete-branch').element as HTMLElement
+    box.focus()
+    await changed([pull(2), pull(3), pull(1)])
+    expect(numbers()).toEqual([3, 2, 1])
+    expect(isChoosing(2)).toBe(true)
+    expect(focused()).toBe(box)
+    await choose(2)
+    expect(numbers()).toEqual([2, 3, 1])
+
+    await choose(3)
+    await changed([pull(2), pull(3, { merge: 'checking' }), pull(1)])
+    expect(isChoosing(3)).toBe(true)
+    expect(find('pull-merge').attributes('aria-disabled')).toBe('true')
+    await merge()
+    expect(merges()).toEqual([])
+
+    ;(find('pull-delete-branch').element as HTMLElement).focus()
+    await changed([pull(2), pull(3, { head: 'newer' }), pull(1)])
+    expect(optionsOf()).toHaveLength(0)
+    expect(textIn(3, 'pull-note')).toBe('This PR has new commits. Check it again.')
+    expect(focused()).toBe(inRow(3, 'pull-action').element)
+
+    await choose(3)
+    await changed([pull(2), pull(1)])
+    expect(numbers()).toEqual([2, 1])
+    expect(optionsOf()).toHaveLength(0)
+    expect(focused()).toBe(inRow(1, 'pull-title').element)
   })
 })
 
