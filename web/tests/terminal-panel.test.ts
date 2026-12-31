@@ -418,6 +418,25 @@ describe('a connection that is lost', () => {
     expect([...old.sent, ...socket().sent].filter((m) => m.type === 'input')).toEqual([])
   })
 
+  it('has 12 seconds for the first message each time, and 6 from then on', async () => {
+    await mounted()
+    fakeTimers()
+    for (const _ of ['first', 'again']) {
+      page.vm.reconnect()
+      const slow = socket()
+      slow.serverOpen()
+      await pass(11 * SECOND)
+      expect(slow.closedWith).toBeNull()
+      slow.serverSend({ type: 'beat', n: 1 })
+      expect(page.vm.link).toBe('open')
+      await pass(5.9 * SECOND)
+      expect(slow.closedWith).toBeNull()
+      await pass(0.1 * SECOND)
+      expect(slow.closedWith).not.toBeNull()
+      expect(page.vm.link).toBe('reconnecting')
+    }
+  })
+
   it('is not one whose beats wait behind much output', async () => {
     await open()
     fakeTimers()

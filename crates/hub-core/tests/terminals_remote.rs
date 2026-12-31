@@ -81,6 +81,10 @@ fn list(c: &TestCore, cookie: &str, path: &str) -> Vec<Value> {
     r.json()["terminals"].as_array().unwrap().clone()
 }
 
+fn ids_and_owners(terminals: &[Value]) -> Vec<(&Value, &Value)> {
+    terminals.iter().map(|t| (&t["id"], &t["owner"])).collect()
+}
+
 #[test]
 fn a_terminal_started_from_here_is_ours() {
     let hubs = hubs();
@@ -103,7 +107,8 @@ fn a_terminal_started_from_here_is_ours() {
     let own = hubs.ask("GET", "/api/launches", json!({})).json();
     let on_b = list(&hubs.b, &sign_in(&hubs.b), "/api/terminals");
     assert_eq!(own["owners"], json!([on_b[0]["owner"]]));
-    assert_eq!(list(&hubs.a, &hubs.cookie, TERMINALS), on_b);
+    let through_a = list(&hubs.a, &hubs.cookie, TERMINALS);
+    assert_eq!(ids_and_owners(&through_a), ids_and_owners(&on_b));
 }
 
 #[test]

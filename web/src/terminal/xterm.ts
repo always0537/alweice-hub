@@ -1,8 +1,10 @@
 import type { ITheme } from '@xterm/xterm'
 import { type TerminalColors, terminalColors } from './colors'
+import { actsAfterComposition } from './composing'
 import { openLink } from './links'
 import { leaveAnswersToHub } from './quiet'
 import { constructedStyles } from './styles'
+import { type SelectionBox, touchSelection } from './touchSelection'
 
 export interface Size {
   cols: number
@@ -18,10 +20,16 @@ export interface Xterm {
   pixelsToCursorBottom(): number
   setColors(colors: TerminalColors): void
   setReadOnly(isReadOnly: boolean): void
+  setFocusable(isFocusable: boolean): void
   hasApplicationCursorKeys(): boolean
   hasBracketedPaste(): boolean
   selection(): string
   clearSelection(): void
+  selectWordAt(x: number, y: number): void
+  selectTo(x: number, y: number): void
+  selectionBox(): SelectionBox | null
+  scrollBy(pixels: number): void
+  afterComposition(act: () => void): void
   focus(): void
   dispose(): void
 }
@@ -30,6 +38,7 @@ export interface XtermEvents {
   data(data: string, isFromWheel: boolean): void
   copyKey(): void
   programCopies(data: string): void
+  selectionMoved(): void
 }
 
 const FONT_SIZE = 13
@@ -109,6 +118,10 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     if (isAscii(data)) on.data(data, isInWheel)
   })
   terminal.open(host)
+  terminal.onSelectionChange(on.selectionMoved)
+  terminal.onRender(on.selectionMoved)
+  const { cellHeight, ...touch } = touchSelection(terminal)
+  let unscrolled = 0
 
   return {
     write: (data, done) => terminal.write(data, done),
@@ -131,10 +144,18 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     },
     setColors: (colors) => (terminal.options.theme = themeOf(colors)),
     setReadOnly: (isReadOnly) => (terminal.options.disableStdin = isReadOnly),
+    setFocusable: (isFocusable) => (terminal.textarea!.disabled = !isFocusable),
     hasApplicationCursorKeys: () => terminal.modes.applicationCursorKeysMode,
     hasBracketedPaste: () => terminal.modes.bracketedPasteMode,
     selection: () => terminal.getSelection(),
     clearSelection: () => terminal.clearSelection(),
+    ...touch,
+    scrollBy(pixels) {
+      const lines = (unscrolled + pixels) / cellHeight()
+      terminal.scrollLines(Math.trunc(lines))
+      unscrolled = (lines % 1) * cellHeight()
+    },
+    afterComposition: actsAfterComposition(terminal.textarea!),
     focus: () => terminal.focus(),
     dispose() {
       terminal.dispose()

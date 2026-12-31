@@ -1,3 +1,4 @@
+import { actsAfterComposition } from '../src/terminal/composing'
 import type { Size, Xterm, XtermEvents } from '../src/terminal/xterm'
 
 export class FakeXterm implements Xterm {
@@ -8,6 +9,7 @@ export class FakeXterm implements Xterm {
   isReadOnly = true
   isDisposed = false
   isFocused = false
+  isFocusable = true
   isSlow = false
   applicationCursorKeys = false
   colors: unknown = null
@@ -15,7 +17,17 @@ export class FakeXterm implements Xterm {
   selected = ''
   private written: (() => void)[] = []
 
-  constructor(readonly on: XtermEvents) {
+  readonly afterComposition: (act: () => void) => void
+  readonly field = document.createElement('textarea')
+
+  constructor(host: HTMLElement, readonly on: XtermEvents) {
+    host.append(this.field)
+    this.field.addEventListener('input', () => on.data(this.field.value, false))
+    this.field.addEventListener('compositionend', () =>
+      setTimeout(() => on.data(this.field.value, false)),
+    )
+    this.field.addEventListener('blur', () => (this.field.value = ''))
+    this.afterComposition = actsAfterComposition(this.field)
     FakeXterm.last = this
   }
 
@@ -44,18 +56,39 @@ export class FakeXterm implements Xterm {
   setReadOnly(isReadOnly: boolean) {
     this.isReadOnly = isReadOnly
   }
+  setFocusable(isFocusable: boolean) {
+    this.isFocusable = isFocusable
+    this.field.disabled = !isFocusable
+  }
   hasApplicationCursorKeys = () => this.applicationCursorKeys
   hasBracketedPaste = () => this.bracketedPaste
   selection = () => this.selected
   clearSelection() {
     this.selected = ''
+    this.on.selectionMoved()
+  }
+  selectWordAt(x: number, y: number) {
+    this.select(`the word at ${x},${y}`)
+  }
+  selectTo(x: number, y: number) {
+    this.select(`up to ${x},${y}`)
+  }
+  private select(what: string) {
+    this.selected = what
+    this.on.selectionMoved()
+  }
+  selectionBox = () => (this.selected === '' ? null : { left: 20, top: 100, bottom: 116 })
+  scrollBy(pixels: number) {
+    this.actionsAndByteCounts.push(`scroll ${pixels}`)
   }
   focus() {
-    this.isFocused = true
+    this.isFocused = this.isFocusable
+    this.field.focus()
   }
   dispose() {
     this.isDisposed = true
   }
 }
 
-export const openXterm = (_: HTMLElement, on: XtermEvents) => Promise.resolve(new FakeXterm(on))
+export const openXterm = (host: HTMLElement, on: XtermEvents) =>
+  Promise.resolve(new FakeXterm(host, on))
