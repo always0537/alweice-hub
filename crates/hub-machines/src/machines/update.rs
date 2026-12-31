@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::params;
 use serde_json::{Map, Value};
 use tokio::time::Instant;
 
@@ -131,16 +132,19 @@ impl Inner {
         table.entries.get(id).is_some_and(Entry::is_installing)
     }
 
-    fn show_update(&self, id: &str, generation: u64, update: UpdateResult) {
+    fn show_update(&self, id: &str, generation: u64, update: UpdateResult) -> bool {
         let mut table = self.table();
-        if let Some(entry) = table.entries.get_mut(id)
-            && entry.generation == generation
-            && entry.is_followed()
-            && entry.update.as_ref() != Some(&update)
-        {
+        let Some(entry) = table.entries.get_mut(id) else {
+            return false;
+        };
+        if entry.generation != generation || !entry.is_followed() {
+            return false;
+        }
+        if entry.update.as_ref() != Some(&update) {
             self.emit_update(id, &update);
             entry.update = Some(update);
         }
+        true
     }
 
     fn reach_to_press(&self, id: &str) -> Result<Reach, NotPressed> {
@@ -300,7 +304,10 @@ impl Machines {
 
     async fn follow_update(&self, id: &MachineId, generation: u64) {
         let ended = match self.start_update(id, generation).await {
-            Some(Ok(())) => self.poll_update(id, generation).await,
+            Some(Ok(())) => {
+                self.note_that_it_is_followed(id).await;
+                self.poll_update(id, generation).await
+            }
             Some(Err(result)) => Some(Ended::Plain(result)),
             None => None,
         };
@@ -347,7 +354,8 @@ impl Machines {
             match answer {
                 Ok((200, body)) => match serde_json::from_slice::<Option<UpdateResult>>(&body) {
                     Ok(Some(result)) => break result,
-                    _ => return,
+                    Ok(None) => return self.follow_no_more(id, None).await,
+                    Err(_) => return,
                 },
                 Ok((status, body)) if token_refused(status, &body) && !refreshed => {
                     refreshed = true;
@@ -373,31 +381,79 @@ impl Machines {
         if running {
             let ended = self.poll_update(id, generation).await;
             self.end_update(id, generation, ended).await;
+        } else {
+            self.follow_no_more(id, Some(&result)).await;
         }
     }
 
     async fn end_update(&self, id: &MachineId, generation: u64, ended: Option<Ended>) {
-        match ended {
-            None => {}
-            Some(Ended::Plain(result)) => {
-                let mut table = self.inner.table();
-                if let Some(entry) = table.entries.get_mut(id)
-                    && entry.generation == generation
-                    && entry.is_followed()
-                {
-                    entry.update = Some(result.clone());
-                    self.inner.emit_update(id, &result);
+        let has_ended = match ended {
+            None => return,
+            Some(Ended::Silent) => {
+                if self.inner.following(id, generation) {
+                    self.take_offline(id, Reason::Disconnected, None).await;
                 }
+                return;
             }
-            Some(Ended::Answered(result)) => self.after_update(id, generation, result).await,
+            Some(Ended::Plain(result)) => {
+                let is_shown = self.inner.show_update(id, generation, result.clone());
+                is_shown.then_some(Some(result))
+            }
+            Some(Ended::Answered(result)) => {
+                let is_shown = self.after_update(id, generation, result.clone()).await;
+                is_shown.then_some(result)
+            }
             Some(Ended::FromFile(result)) => {
-                self.end_offline(id, generation, Some(result), Reason::StartFailed, None)
+                let result = Some(result);
+                let is_shown = self
+                    .end_offline(id, generation, result.clone(), Reason::StartFailed, None)
                     .await;
+                is_shown.then_some(result)
             }
-            Some(Ended::Silent) if self.inner.following(id, generation) => {
-                self.take_offline(id, Reason::Disconnected, None).await;
-            }
-            Some(Ended::Silent) => {}
+        };
+        if let Some(result) = has_ended {
+            self.follow_no_more(id, result.as_ref()).await;
+        }
+    }
+
+    async fn follow_no_more(&self, id: &MachineId, result: Option<&UpdateResult>) {
+        let machine = id.clone();
+        let forgotten = self.inner.db.call(move |conn| {
+            conn.execute(
+                "DELETE FROM machine_updates WHERE machine_id = ?1",
+                [machine],
+            )
+        });
+        if let Err(e) = forgotten.await {
+            self.inner
+                .log
+                .error(&format!("Couldn't forget the update of machine {id}: {e}"));
+            return;
+        }
+        if let Some(result) = result {
+            self.tell_how_it_ended(id, result);
+        }
+    }
+
+    pub(crate) fn tell_how_it_ended(&self, id: &MachineId, result: &UpdateResult) {
+        if let Some(row) = self.row(id) {
+            (self.inner.update_ended)(&row, result);
+        }
+    }
+
+    async fn note_that_it_is_followed(&self, id: &MachineId) {
+        let (machine, now) = (id.clone(), self.inner.clock.now());
+        let noted = self.inner.db.call(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO machine_updates (machine_id, started_at)
+                 SELECT id, ?2 FROM machines WHERE id = ?1",
+                params![machine, now],
+            )
+        });
+        if let Err(e) = noted.await {
+            self.inner.log.error(&format!(
+                "The update of machine {id} is not followed after a restart: {e}"
+            ));
         }
     }
 
@@ -562,9 +618,14 @@ impl Machines {
             .filter(|result| !result.is_followed())
     }
 
-    async fn after_update(&self, id: &MachineId, generation: u64, result: Option<UpdateResult>) {
+    async fn after_update(
+        &self,
+        id: &MachineId,
+        generation: u64,
+        result: Option<UpdateResult>,
+    ) -> bool {
         let Some(reach) = self.inner.reach(id, generation) else {
-            return;
+            return false;
         };
         let inner = Arc::clone(&self.inner);
         let wanted_id = id.clone();
@@ -573,10 +634,10 @@ impl Machines {
             Ok(reread) => {
                 let mut table = self.inner.table();
                 let Some(entry) = table.entries.get_mut(id) else {
-                    return;
+                    return false;
                 };
                 if entry.generation != generation || !entry.is_followed() {
-                    return;
+                    return false;
                 }
                 if let (Some(token), Some(link)) = (reread.token, entry.link.as_mut()) {
                     link.token = token;
@@ -593,8 +654,9 @@ impl Machines {
                 if let Some(result) = result {
                     self.inner.emit_update(id, &result);
                 }
+                true
             }
-            Err(OpenError::Abandoned) => {}
+            Err(OpenError::Abandoned) => false,
             Err(
                 OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail },
             ) => {
@@ -602,7 +664,7 @@ impl Machines {
                     "Couldn't connect to machine {} again after its update: {detail}",
                     reach.row.name
                 ));
-                self.end_offline(id, generation, result, reason, None).await;
+                self.end_offline(id, generation, result, reason, None).await
             }
             Err(OpenError::Unofficial { build, detail, .. }) => {
                 self.inner.log.info(&format!(
@@ -610,7 +672,7 @@ impl Machines {
                     reach.row.name
                 ));
                 self.end_offline(id, generation, result, Reason::Unofficial, Some(build))
-                    .await;
+                    .await
             }
         }
     }
@@ -647,14 +709,14 @@ impl Machines {
         result: Option<UpdateResult>,
         reason: Reason,
         held: Option<String>,
-    ) {
+    ) -> bool {
         {
             let mut table = self.inner.table();
             let Some(entry) = table.entries.get_mut(id) else {
-                return;
+                return false;
             };
             if entry.generation != generation || !entry.is_followed() {
-                return;
+                return false;
             }
             entry.update.clone_from(&result);
         }
@@ -662,5 +724,6 @@ impl Machines {
         if let Some(result) = result {
             self.inner.emit_update(id, &result);
         }
+        true
     }
 }

@@ -6,7 +6,9 @@ use axum::http::StatusCode;
 use base64::Engine;
 use hub_base::API_VERSION;
 use hub_base::Db;
+use hub_base::clock::ManualClock;
 use hub_base::log::Log;
+use hub_base::testing::START;
 use hub_ssh::{Output, Pinned, RemoteCmd, Ssh, SshError, Target};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -14,6 +16,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::remote::{Answer, Forward, Remote, http_client};
 use super::rules::{self, RemoteStatus};
 use super::*;
+use crate::push::Push;
+use crate::push::updates::told_by;
 
 #[test]
 fn parse_hub_reads_the_features_when_there_are_any() {
@@ -425,7 +429,9 @@ pub(crate) struct Harness {
     pub(crate) calls: mpsc::UnboundedReceiver<Call>,
     pub(crate) events: Arc<Mutex<Vec<(String, Value)>>>,
     pub(crate) db: Db,
-    pub(crate) dir: tempfile::TempDir,
+    pub(crate) dir: Arc<tempfile::TempDir>,
+    pub(crate) push: Arc<Push>,
+    told: Arc<Mutex<Vec<(MachineId, UpdateResult)>>>,
 }
 
 pub(crate) fn row(id: &str, created_at: i64) -> MachineRow {
@@ -525,10 +531,31 @@ fn harness_of(
         )
         .unwrap();
     }
-    let db = Db::new(conn);
+    harness_on(
+        Arc::new(dir),
+        Db::new(conn),
+        rows,
+        Vec::new(),
+        data_links,
+        releases,
+    )
+}
+
+fn harness_on(
+    dir: Arc<tempfile::TempDir>,
+    db: Db,
+    rows: Vec<MachineRow>,
+    followed: Vec<MachineId>,
+    data_links: bool,
+    releases: Option<Arc<dyn Updater>>,
+) -> Harness {
     let (calls_tx, calls) = mpsc::unbounded_channel();
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
+    let clock = Arc::new(ManualClock::new(START));
+    let push = Arc::new(Push::new(db.clone(), Log::new(dir.path()), clock.clone()));
+    let told: Arc<Mutex<Vec<_>>> = Arc::default();
+    let (kept, push_it) = (told.clone(), told_by(push.clone()));
     let machines = Machines::new(
         rows,
         Setup {
@@ -537,6 +564,14 @@ fn harness_of(
             http: http_client(),
             db: db.clone(),
             log: Log::new(dir.path()),
+            clock,
+            followed,
+            update_ended: Arc::new(move |machine, result| {
+                kept.lock()
+                    .unwrap()
+                    .push((machine.id.clone(), result.clone()));
+                push_it(machine, result);
+            }),
             publish: Arc::new(move |kind: &str, data: Value| {
                 seen.lock().unwrap().push((kind.to_string(), data));
             }),
@@ -551,6 +586,8 @@ fn harness_of(
         events,
         db,
         dir,
+        push,
+        told,
     }
 }
 
@@ -1518,6 +1555,19 @@ impl Harness {
         }
     }
 
+    async fn restarted(self) -> Harness {
+        let rows = load(&self.db).await.unwrap();
+        let followed = load_followed(&self.db).await.unwrap();
+        harness_on(self.dir, self.db, rows, followed, false, None)
+    }
+
+    fn told(&self) -> Vec<(MachineId, Value)> {
+        let told = self.told.lock().unwrap();
+        let told = told.iter();
+        told.map(|(id, result)| (id.clone(), json!(result)))
+            .collect()
+    }
+
     fn put_update(&self, update: UpdateResult) {
         self.put_update_of("m1", update);
     }
@@ -1572,7 +1622,7 @@ impl Harness {
         entry.features = vec!["gentle-update".to_string()];
     }
 
-    async fn read_again(&mut self, token: &str) {
+    pub(crate) async fn read_again(&mut self, token: &str) {
         let status = status_json(Some("hub-m1"), json!(true), false);
         self.after_forward(&status, token, API_VERSION).await;
         self.settle().await;
@@ -2184,6 +2234,56 @@ async fn a_silent_machine_waits_no_more() {
     assert_eq!(h.machines.update_of(&m1()), None);
     let offline = state("offline", Some("disconnected"));
     assert_eq!(h.states(), [offline]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restarted_hub_follows_on() {
+    let ends = [
+        (json!(a_wait()), Some(done_there())),
+        (json!(UpdateResult::INSTALLING), Some(failed("boom"))),
+        (done_there(), None),
+        (failed("boom"), None),
+    ];
+    for (found, later) in ends {
+        let mut h = harness(vec![row("m1", 1)]);
+        let _forward = h.waiting().await;
+        let mut h = h.restarted().await;
+        let _forward = h.connected("m1", "hub-m1").await;
+        h.poll_finds(found.clone()).await;
+        assert_eq!(json!(h.machines.update_of(&m1())), found);
+        let ended = later.clone().unwrap_or(found);
+        if let Some(later) = later {
+            assert_eq!(h.told(), []);
+            h.poll_finds(later).await;
+            h.read_again("tok-1").await;
+        }
+        let told = [(m1(), ended)];
+        while h.told().is_empty() {
+            h.settle().await;
+        }
+        assert_eq!(h.told(), told);
+        assert_eq!(load_followed(&h.db).await.unwrap(), Vec::<MachineId>::new());
+
+        let mut h = h.restarted().await;
+        let _forward = h.connected("m1", "hub-m1").await;
+        assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+        assert_eq!(h.told(), []);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_that_is_gone_is_followed_no_more() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.waiting().await;
+    assert_eq!(load_followed(&h.db).await.unwrap(), [m1()]);
+    let mut h = h.restarted().await;
+    let _forward = h.connected("m1", "hub-m1").await;
+    h.poll_finds(Value::Null).await;
+    while !load_followed(&h.db).await.unwrap().is_empty() {
+        h.settle().await;
+    }
+    assert_eq!(h.machines.update_of(&m1()), None);
+    assert_eq!(h.told(), []);
 }
 
 #[tokio::test(start_paused = true)]

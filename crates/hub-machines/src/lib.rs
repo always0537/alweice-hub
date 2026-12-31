@@ -64,6 +64,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 39,
         sql: include_str!("../migrations/0039_service_lists.sql"),
     },
+    Migration {
+        number: 40,
+        sql: include_str!("../migrations/0040_machine_updates.sql"),
+    },
 ];
 
 pub struct Deps {
@@ -98,6 +102,7 @@ pub async fn assemble(
     ));
     let machines = {
         let rows = machines::load(&env.db).await?;
+        let followed = machines::load_followed(&env.db).await?;
         let ssh = hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());
         let bus = Arc::downgrade(&env.bus);
         let http = machines::http_client();
@@ -112,6 +117,9 @@ pub async fn assemble(
                 http,
                 db: env.db.clone(),
                 log: env.log.clone(),
+                clock: env.clock.clone(),
+                followed,
+                update_ended: push::updates::told_by(push.clone()),
                 publish: Arc::new(move |kind: &str, data: serde_json::Value| {
                     if let Some(bus) = bus.upgrade() {
                         bus.publish(kind, None, data);

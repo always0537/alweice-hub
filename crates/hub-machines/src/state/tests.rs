@@ -56,6 +56,7 @@ pub(crate) async fn state_with(h: &Harness, updater: Arc<FakeUpdater>) -> Machin
     let updates = part.state.updates.clone();
     let self_update = update_api::self_update(updater, machines.clone(), updates, h.dir.path());
     MachinesState {
+        push: h.push.clone(),
         machines,
         self_update,
         ..part.state

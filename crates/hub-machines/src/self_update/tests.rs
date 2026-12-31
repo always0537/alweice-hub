@@ -362,7 +362,7 @@ struct Waiting {
     updater: Arc<FakeUpdater>,
     sessions: Arc<FakeSessions>,
     update: SelfUpdate,
-    changes: broadcast::Receiver<UpdateResult>,
+    changes: broadcast::Receiver<Change>,
 }
 
 const READY: &str = "0.9.0";
@@ -389,7 +389,7 @@ impl Waiting {
 
     async fn next(&mut self) -> UpdateResult {
         let change = tokio::time::timeout(Duration::from_secs(60), self.changes.recv()).await;
-        change.expect("no change came").unwrap()
+        change.expect("no change came").unwrap().update
     }
 
     async fn no_more(&mut self) {

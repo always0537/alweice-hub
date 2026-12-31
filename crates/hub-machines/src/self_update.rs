@@ -198,8 +198,15 @@ pub struct SelfUpdate {
 #[derive(Debug, Clone)]
 struct State {
     update: Option<UpdateResult>,
+    by: AskedBy,
     waits_for_no_session: bool,
     hub_stops: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub update: UpdateResult,
+    pub by: AskedBy,
 }
 
 struct Inner {
@@ -207,7 +214,7 @@ struct Inner {
     around: Arc<dyn AroundTheInstall>,
     sessions: OnceLock<Arc<dyn SessionsForUpdate>>,
     state: watch::Sender<State>,
-    changes: broadcast::Sender<UpdateResult>,
+    changes: broadcast::Sender<Change>,
     taken_over: watch::Sender<bool>,
 }
 
@@ -215,6 +222,7 @@ impl SelfUpdate {
     pub(crate) fn new(updater: Arc<dyn Updater>, around: Arc<dyn AroundTheInstall>) -> SelfUpdate {
         let state = State {
             update: None,
+            by: AskedBy::Command,
             waits_for_no_session: false,
             hub_stops: false,
         };
@@ -247,7 +255,7 @@ impl SelfUpdate {
         self.current().is_some_and(|update| update.is_followed())
     }
 
-    pub(crate) fn changes(&self) -> broadcast::Receiver<UpdateResult> {
+    pub(crate) fn changes(&self) -> broadcast::Receiver<Change> {
         self.inner.changes.subscribe()
     }
 
@@ -280,6 +288,7 @@ impl SelfUpdate {
             Ok(()) => {
                 self.inner.change(|state| {
                     state.waits_for_no_session = false;
+                    state.by = by;
                     Some(UpdateResult::PREPARING)
                 });
                 *run = Some(tokio::spawn(self.inner.clone().update(by)));
@@ -326,18 +335,22 @@ impl SelfUpdate {
 
     pub(crate) async fn take_over(&self) {
         let mut run = self.run.lock().await;
-        if self.current().is_none() {
-            match self.inner.read().await {
-                None => {}
-                Some(Stage::Preparing | Stage::PreparingCutOff | Stage::Ready { .. }) => {
+        if self.current().is_none()
+            && let Some(Progress { by, stage }) = self.inner.read().await
+        {
+            match stage {
+                Stage::Preparing | Stage::PreparingCutOff | Stage::Ready { .. } => {
                     self.inner.clear().await;
                     self.inner.discard().await;
                 }
-                Some(Stage::Installing) => {
-                    self.inner.show(UpdateResult::INSTALLING);
+                Stage::Installing => {
+                    self.inner.show_as(by, UpdateResult::INSTALLING);
                     *run = Some(tokio::spawn(self.inner.clone().follow_install()));
                 }
-                Some(Stage::Ended(result)) => self.inner.end(result).await,
+                Stage::Ended(result) => {
+                    self.inner.clear().await;
+                    self.inner.show_as(by, result);
+                }
             }
         }
         self.inner.taken_over.send_replace(true);
@@ -381,9 +394,9 @@ impl Inner {
         started.unwrap_or_else(|e| Err(StartFailure::Other(e)))
     }
 
-    async fn read(&self) -> Option<Stage> {
+    async fn read(&self) -> Option<Progress> {
         let progress = self.blocking(|updater| updater.result()).await;
-        progress.ok().flatten().map(|progress| progress.stage)
+        progress.ok().flatten()
     }
 
     async fn clear(&self) {
@@ -401,13 +414,23 @@ impl Inner {
                 return false;
             };
             state.update = Some(next.clone());
-            let _ = self.changes.send(next);
+            let _ = self.changes.send(Change {
+                update: next,
+                by: state.by,
+            });
             true
         });
     }
 
     fn show(&self, update: UpdateResult) {
         self.change(|_| Some(update));
+    }
+
+    fn show_as(&self, by: AskedBy, update: UpdateResult) {
+        self.change(|state| {
+            state.by = by;
+            Some(update)
+        });
     }
 
     async fn end(&self, result: UpdateResult) {
@@ -417,9 +440,15 @@ impl Inner {
 
     async fn update(self: Arc<Self>, by: AskedBy) {
         let to = match self.poll(|stage| *stage == Stage::Preparing).await {
-            Some(Stage::Ready { to }) => to,
-            Some(Stage::Installing) => {
-                self.show(UpdateResult::INSTALLING);
+            Some(Progress {
+                stage: Stage::Ready { to },
+                ..
+            }) => to,
+            Some(Progress {
+                stage: Stage::Installing,
+                by,
+            }) => {
+                self.show_as(by, UpdateResult::INSTALLING);
                 return self.follow_install().await;
             }
             ended => return self.end(result_of(ended)).await,
@@ -520,12 +549,12 @@ impl Inner {
         result_of(self.poll(|stage| *stage == Stage::Installing).await)
     }
 
-    async fn poll(&self, goes_on: fn(&Stage) -> bool) -> Option<Stage> {
+    async fn poll(&self, goes_on: fn(&Stage) -> bool) -> Option<Progress> {
         let mut missing = false;
         loop {
             tokio::time::sleep(POLL).await;
             match self.read().await {
-                Some(stage) if goes_on(&stage) => missing = false,
+                Some(progress) if goes_on(&progress.stage) => missing = false,
                 None if !missing => missing = true,
                 ended => return ended,
             }
@@ -533,8 +562,8 @@ impl Inner {
     }
 }
 
-fn result_of(ended: Option<Stage>) -> UpdateResult {
-    match ended {
+fn result_of(ended: Option<Progress>) -> UpdateResult {
+    match ended.map(|progress| progress.stage) {
         Some(Stage::Ended(result)) => result,
         _ => UpdateResult::failed(ENDED_WITHOUT_RESULT),
     }

@@ -287,6 +287,7 @@ impl TransferClient {
 impl TransferClient {
     pub fn for_test(base: &str) -> TransferClient {
         use super::{Entry, Link, MachineRow, Setup, SshRemote, http_client};
+        use crate::self_update::UpdateResult;
         let dir = std::env::temp_dir();
         let ssh = hub_ssh::Ssh::new(dir.clone(), dir.join("askpass"));
         let http = http_client();
@@ -302,6 +303,9 @@ impl TransferClient {
                 http,
                 db: hub_base::Db::new(conn),
                 log: hub_base::log::Log::new(&dir),
+                clock: Arc::new(hub_base::clock::SystemClock),
+                followed: Vec::new(),
+                update_ended: Arc::new(|_: &MachineRow, _: &UpdateResult| {}),
                 publish: Arc::new(|_: &str, _: Value| {}),
                 start_wait: std::time::Duration::from_secs(1),
                 data_links: false,

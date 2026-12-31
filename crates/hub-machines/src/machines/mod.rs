@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use hub_base::Db;
+use hub_base::clock::Clock;
 use hub_base::log::Log;
 use hub_ssh::{Pinned, Secret, Ssh, SshError, parse_target};
 use rusqlite::params;
@@ -18,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::launches::Launches;
+use crate::push::updates::UpdateEnded;
 
 pub(crate) mod add;
 pub(crate) mod api;
@@ -410,6 +412,8 @@ struct Inner {
     launches: Launches,
     first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
     changes: watch::Sender<()>,
+    clock: Arc<dyn Clock>,
+    update_ended: UpdateEnded,
 }
 
 impl Inner {
@@ -509,6 +513,9 @@ pub(crate) struct Setup {
     pub http: HttpClient,
     pub db: Db,
     pub log: Log,
+    pub clock: Arc<dyn Clock>,
+    pub followed: Vec<MachineId>,
+    pub update_ended: UpdateEnded,
     pub publish: Publish,
     pub start_wait: Duration,
     pub data_links: bool,
@@ -540,13 +547,23 @@ pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
     .await
 }
 
+pub(crate) async fn load_followed(db: &Db) -> Result<Vec<MachineId>, String> {
+    db.call(|conn| {
+        let mut stmt = conn.prepare("SELECT machine_id FROM machine_updates")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    })
+    .await
+}
+
 impl Machines {
     pub(crate) fn new(rows: Vec<MachineRow>, setup: Setup) -> Machines {
+        let entry_of = |row: MachineRow| Entry {
+            update_lost: setup.followed.contains(&row.id),
+            ..Entry::new(row)
+        };
+        let entries = rows.into_iter().map(|row| (row.id.clone(), entry_of(row)));
         let table = Table {
-            entries: rows
-                .into_iter()
-                .map(|row| (row.id.clone(), Entry::new(row)))
-                .collect(),
+            entries: entries.collect(),
             ..Table::default()
         };
         Machines {
@@ -564,6 +581,8 @@ impl Machines {
                 releases: setup.releases,
                 first_tries: Mutex::default(),
                 changes: watch::Sender::default(),
+                clock: setup.clock,
+                update_ended: setup.update_ended,
             }),
         }
     }

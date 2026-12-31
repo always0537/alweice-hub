@@ -30,9 +30,10 @@ use crate::errors;
 use crate::machines::{
     MachineId, MachineState, MachineView, Machines, NotPressed, UpdateRefused, update_data,
 };
+use crate::push;
 use crate::self_update::{
-    self, ALREADY_UPDATING, AroundTheInstall, AskedBy, Begin, Button, SelfUpdate, UpdateResult,
-    Updater,
+    self, ALREADY_UPDATING, AroundTheInstall, AskedBy, Begin, Button, Change, SelfUpdate,
+    UpdateResult, Updater,
 };
 
 #[cfg(test)]
@@ -228,9 +229,9 @@ pub(crate) fn follow_local(state: MachinesState) {
     let mut closing = state.closing.clone();
     tokio::spawn(async move {
         loop {
-            let result = tokio::select! {
-                result = changes.recv() => match result {
-                    Ok(result) => result,
+            let Change { update, by } = tokio::select! {
+                change = changes.recv() => match change {
+                    Ok(change) => change,
                     Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return,
                 },
@@ -238,9 +239,12 @@ pub(crate) fn follow_local(state: MachinesState) {
             };
             state
                 .machines
-                .publish("machine.update", update_data(LOCAL, &result));
-            if !result.is_followed() {
-                local_ended(&state, &result).await;
+                .publish("machine.update", update_data(LOCAL, &update));
+            if by == AskedBy::Web {
+                push::updates::tell(&state.push, None, &update).await;
+            }
+            if !update.is_followed() {
+                local_ended(&state, &update).await;
             }
         }
     });
@@ -410,6 +414,7 @@ fn not_started(state: &MachinesState, id: &MachineId, message: &str) {
     state
         .machines
         .publish("machine.update", update_data(id, &result));
+    state.machines.tell_how_it_ended(id, &result);
 }
 
 fn start_remotes(state: &MachinesState, ids: &[MachineId]) {
