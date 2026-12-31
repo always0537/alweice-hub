@@ -48,6 +48,10 @@ impl Rig {
         Rig::over(tmp, hooks)
     }
 
+    pub(crate) fn restarted(self) -> Rig {
+        Rig::over(self.tmp, BaseHooks::default())
+    }
+
     fn over(tmp: tempfile::TempDir, hooks: BaseHooks) -> Rig {
         let (data_dir, home) = (tmp.path().join("data"), tmp.path().join("home"));
         let clock = Arc::new(ManualClock::new(START));

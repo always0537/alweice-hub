@@ -495,3 +495,132 @@ mod windows {
         assert!(!w.on_event(Ok(e)).replan);
     }
 }
+
+mod on_this_system {
+    use std::fs;
+
+    use notify::event::{DataChange, ModifyKind};
+
+    use super::*;
+
+    struct OnDisk {
+        dir: tempfile::TempDir,
+        watches: Watches,
+        lease: Option<String>,
+    }
+
+    fn on_disk() -> OnDisk {
+        OnDisk {
+            dir: tempfile::tempdir().unwrap(),
+            watches: watches(Rule::of_host()).0,
+            lease: None,
+        }
+    }
+
+    impl OnDisk {
+        fn at(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn watch(&mut self, path: &Path) {
+            let plans = vec![plan(self.watches.rule(), path)];
+            let told = self.watches.subscribe(self.lease.as_deref(), plans, NOW);
+            assert_eq!(told.watching, [path.to_string_lossy()]);
+            self.lease = Some(told.lease);
+        }
+
+        fn changed(&mut self, kind: EventKind, paths: &[&Path]) -> Vec<PathBuf> {
+            let event = paths
+                .iter()
+                .fold(Event::new(kind), |event, path| event.add_path(path.into()));
+            let event = long_names(self.watches.rule(), event);
+            let changed = self.watches.on_event(Ok(event)).changed;
+            changed.into_iter().map(PathBuf::from).collect()
+        }
+    }
+
+    const WRITTEN: EventKind = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    const MADE: EventKind = EventKind::Create(CreateKind::Any);
+
+    #[test]
+    fn a_watched_file_rewritten_changes_it() {
+        let mut d = on_disk();
+        let (file, other) = (d.at("f.md"), d.at("other.md"));
+        fs::write(&file, "one").unwrap();
+        fs::write(&other, "one").unwrap();
+        d.watch(&file);
+        assert!(d.changed(WRITTEN, &[&other]).is_empty());
+        assert_eq!(d.changed(WRITTEN, &[&file]), [file]);
+    }
+
+    #[test]
+    fn a_missing_path_is_watched_and_changes_when_it_appears() {
+        let mut d = on_disk();
+        let new = d.at("new.md");
+        d.watch(&new);
+        fs::write(&new, "x").unwrap();
+        assert_eq!(d.changed(MADE, &[&new]), [new]);
+    }
+
+    #[test]
+    fn a_file_removed_and_renamed_over_changes() {
+        let mut d = on_disk();
+        let (file, part) = (d.at("f.md"), d.at("f.md.tmp"));
+        fs::write(&file, "one").unwrap();
+        fs::write(&part, "two").unwrap();
+        d.watch(&file);
+        fs::remove_file(&file).unwrap();
+        let removed = EventKind::Remove(RemoveKind::Any);
+        assert_eq!(d.changed(removed, &[&file]), [&*file]);
+        fs::rename(&part, &file).unwrap();
+        let renamed = |mode| EventKind::Modify(ModifyKind::Name(mode));
+        assert!(d.changed(renamed(RenameMode::From), &[&part]).is_empty());
+        assert_eq!(d.changed(renamed(RenameMode::To), &[&file]), [&*file]);
+        let both = renamed(RenameMode::Both);
+        assert_eq!(d.changed(both, &[&part, &file]), [&*file]);
+    }
+
+    #[test]
+    fn a_folder_that_appears_is_watched_itself_after_the_renewal() {
+        let mut d = on_disk();
+        let sub = d.at("sub");
+        let inside = sub.join("x.md");
+        d.watch(&sub);
+        fs::create_dir(&sub).unwrap();
+        assert_eq!(d.changed(MADE, &[&sub]), [&*sub]);
+        assert!(d.changed(MADE, &[&inside]).is_empty());
+        d.watch(&sub);
+        assert_eq!(d.changed(MADE, &[&inside]), [&*sub]);
+    }
+
+    /// `None` when the volume makes no 8.3 names.
+    #[cfg(windows)]
+    fn short_path(path: &Path) -> Option<PathBuf> {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("cmd")
+            .raw_arg(format!(
+                r#"/c for %I in ("{}") do @echo %~sI"#,
+                path.display()
+            ))
+            .output()
+            .unwrap();
+        let short = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        (out.status.success() && short != path && short.exists()).then_some(short)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_change_made_through_a_short_name_is_heard() {
+        let mut d = on_disk();
+        let folder = d.at("a folder with a long name");
+        fs::create_dir(&folder).unwrap();
+        let Some(short) = short_path(&folder) else {
+            eprintln!("skipped: no 8.3 name for {}", folder.display());
+            return;
+        };
+        d.watch(&folder);
+        let new = short.join("new.md");
+        fs::write(&new, "x").unwrap();
+        assert_eq!(d.changed(MADE, &[&new]), [folder]);
+    }
+}

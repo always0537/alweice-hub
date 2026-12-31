@@ -59,86 +59,6 @@ fn read_path(path: &Path, offset: &str) -> String {
     )
 }
 
-#[cfg(unix)]
-fn read(c: &TestCore, cookie: &str, path: &Path, offset: &str) -> Resp {
-    browser(c, cookie, "GET", &read_path(path, offset), None)
-}
-
-#[cfg(unix)]
-fn plan(c: &TestCore, cookie: &str, paths: &[&Path]) -> Vec<Value> {
-    let paths: Vec<String> = paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    let r = post(c, cookie, PLAN, &json!({ "paths": paths }));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-type"), Some("application/x-ndjson"));
-    assert!(r.body.ends_with('\n'), "{}", r.body);
-    r.body
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
-        .collect()
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unreadable_folder_and_a_fifo_are_error_lines() {
-    use std::os::unix::fs::PermissionsExt;
-    let (c, cookie) = core();
-    let data = c.home().join("data");
-    fs::create_dir_all(data.join("closed")).unwrap();
-    fs::write(data.join("closed/in.txt"), b"in").unwrap();
-    fs::write(data.join("z.txt"), b"z").unwrap();
-    let made = std::process::Command::new("mkfifo")
-        .arg(data.join("pipe"))
-        .status()
-        .unwrap();
-    assert!(made.success());
-    fs::set_permissions(data.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
-    let lines = plan(&c, &cookie, &[&data]);
-    fs::set_permissions(data.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
-    let rels: Vec<(&str, Option<&str>)> = lines[1..lines.len() - 1]
-        .iter()
-        .map(|l| (l["rel"].as_str().unwrap(), l["error"]["code"].as_str()))
-        .collect();
-    assert_eq!(
-        rels,
-        vec![
-            ("", None),
-            ("closed", None),
-            ("closed", Some("PERMISSION_DENIED")),
-            ("pipe", Some("FAILED")),
-            ("z.txt", None),
-        ]
-    );
-    assert_eq!(lines[3]["top"], 0);
-    assert_eq!(
-        lines[4],
-        json!({"top": 0, "rel": "pipe",
-               "error": {"code": "FAILED", "message": "not a regular file"}})
-    );
-    assert_eq!(
-        lines.last().unwrap(),
-        &json!({"end": true, "files": 1, "bytes": 1})
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unreadable_file_and_a_link_are_not_read() {
-    use std::os::unix::fs::PermissionsExt;
-    let (c, cookie) = core();
-    let f = c.home().join("closed.bin");
-    fs::write(&f, b"abc").unwrap();
-    fs::set_permissions(&f, fs::Permissions::from_mode(0o000)).unwrap();
-    let r = read(&c, &cookie, &f, "0");
-    fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_error(&r, 400, "PERMISSION_DENIED");
-    let link = c.home().join("link.bin");
-    std::os::unix::fs::symlink(&f, &link).unwrap();
-    assert_error(&read(&c, &cookie, &link, "0"), 400, "NOT_A_FILE");
-}
-
 fn routes(home: &Path) -> Vec<(&'static str, String, Option<String>)> {
     let keep = home.join("keep.txt");
     let keep_text = keep.to_string_lossy().into_owned();
@@ -223,15 +143,6 @@ fn trash(c: &TestCore, cookie: &str, top: &Path, rel: &str, entry: Option<&str>)
         cookie,
         TRASH,
         &json!({"top": top.to_string_lossy(), "rel": rel, "entry": entry, "forever": false}),
-    )
-}
-
-fn forever(c: &TestCore, cookie: &str, top: &Path, rel: &str) -> Resp {
-    post(
-        c,
-        cookie,
-        TRASH,
-        &json!({"top": top.to_string_lossy(), "rel": rel, "entry": null, "forever": true}),
     )
 }
 
@@ -329,63 +240,6 @@ fn originals_go_file_by_file_into_one_trash_item() {
     assert_eq!(fs::read(top.join("b/z.txt")).unwrap(), b"zzz");
     assert!(top.join("c").is_dir());
     assert!(listed(&c, &cookie).is_empty());
-}
-
-#[test]
-fn a_top_with_a_file_left_is_not_empty() {
-    let (c, cookie) = core();
-    let top = data_tree(&c);
-    let id = entry_of(&trash(&c, &cookie, &top, "a/x.txt", None));
-    let r = trash(&c, &cookie, &top, "", Some(&id));
-    assert_error(&r, 409, "NOT_EMPTY");
-    assert_eq!(fs::read(top.join("a/y.txt")).unwrap(), b"yy");
-    assert!(top.join("c").is_dir());
-    assert!(!in_trash(&c, &id).join("c").exists());
-    let items = listed(&c, &cookie);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["id"], id);
-    eventually("the size is counted", || {
-        listed(&c, &cookie)[0]["size"] == json!(1)
-    });
-}
-
-#[test]
-fn forever_deletes_without_the_trash() {
-    let (c, cookie) = core();
-    let top = data_tree(&c);
-    let mut socket = events(&c);
-    let r = forever(&c, &cookie, &top, "a/x.txt");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"entry": null}));
-    assert_trash_event(&mut socket);
-    assert!(!top.join("a/x.txt").exists());
-    assert_eq!(rows(&c), 0);
-
-    assert_error(&forever(&c, &cookie, &top, ""), 409, "NOT_EMPTY");
-    assert!(top.join("a/y.txt").is_file());
-    for rel in ["a/y.txt", "b/z.txt"] {
-        assert_eq!(forever(&c, &cookie, &top, rel).status, 200);
-    }
-    assert_eq!(
-        forever(&c, &cookie, &top, "").json(),
-        json!({"entry": null})
-    );
-    assert!(!top.exists());
-    assert_eq!(rows(&c), 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn forever_deletes_a_link_not_what_it_points_to() {
-    let (c, cookie) = core();
-    let target = c.home().join("target.txt");
-    fs::write(&target, b"t").unwrap();
-    let top = c.home().join("data");
-    fs::create_dir(&top).unwrap();
-    std::os::unix::fs::symlink(&target, top.join("link")).unwrap();
-    assert_eq!(forever(&c, &cookie, &top, "link").status, 200);
-    assert!(fs::symlink_metadata(top.join("link")).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"t");
 }
 
 #[test]

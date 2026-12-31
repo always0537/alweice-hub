@@ -208,3 +208,139 @@ async fn a_hash_of_a_file_that_changed_is_changed() {
         .unwrap_err();
     assert_eq!((e.status.as_u16(), e.code), (409, "CHANGED"));
 }
+
+mod of_the_state {
+    use super::*;
+    use crate::rig::{Rig, eventually};
+    use crate::trash::events::TRASH_EVENT;
+
+    fn data_tree(rig: &Rig) -> PathBuf {
+        for (name, text) in [("a/x.txt", "x"), ("a/y.txt", "yy"), ("b/z.txt", "zzz")] {
+            rig.file(&format!("data/{name}"), text.as_bytes());
+        }
+        rig.folder("data/c");
+        rig.at("data")
+    }
+
+    async fn forever(rig: &Rig, top: &Path, rel: &str) -> Result<Option<String>, ApiError> {
+        trash(&rig.state, top, rel, None, true).await
+    }
+
+    fn assert_not_empty(done: Result<Option<String>, ApiError>) {
+        let e = done.unwrap_err();
+        assert_eq!((e.status.as_u16(), e.code), (409, "NOT_EMPTY"));
+    }
+
+    #[tokio::test]
+    async fn a_top_with_a_file_left_is_not_empty() {
+        let rig = Rig::new();
+        let top = data_tree(&rig);
+        let first = trash(&rig.state, &top, "a/x.txt", None, false).await;
+        let id = first.unwrap().unwrap();
+        assert_not_empty(trash(&rig.state, &top, "", Some(&id), false).await);
+        assert_eq!(fs::read(top.join("a").join("y.txt")).unwrap(), b"yy");
+        assert!(top.join("c").is_dir());
+        assert!(!rig.in_trash(&id).join("c").exists());
+        let trashed = || {
+            let sql = "SELECT id, size FROM trash_items";
+            let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+            rig.db().query_row(sql, [], row).unwrap()
+        };
+        let counted = (id.clone(), Some(1));
+        eventually("the size is counted", || trashed() == counted).await;
+        assert_eq!(rig.trashed_items(), 1);
+    }
+
+    #[tokio::test]
+    async fn forever_deletes_without_the_trash() {
+        let rig = Rig::new();
+        let top = data_tree(&rig);
+        let mut told = rig.state.bus.subscribe(rig.state.bus.seq(), None);
+        assert_eq!(forever(&rig, &top, "a/x.txt").await, Ok(None));
+        while told.next().await.unwrap().kind != TRASH_EVENT {}
+        assert!(!top.join("a").join("x.txt").exists());
+
+        assert_not_empty(forever(&rig, &top, "").await);
+        assert!(top.join("a").join("y.txt").is_file());
+        for rel in ["a/y.txt", "b/z.txt", ""] {
+            assert_eq!(forever(&rig, &top, rel).await, Ok(None), "{rel}");
+        }
+        assert!(!top.exists());
+        assert_eq!(rig.trashed_items(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn forever_deletes_a_link_not_what_it_points_to() {
+        let rig = Rig::new();
+        let target = rig.file("target.txt", b"t");
+        let top = rig.folder("data");
+        std::os::unix::fs::symlink(&target, top.join("link")).unwrap();
+        assert_eq!(forever(&rig, &top, "link").await, Ok(None));
+        assert!(fs::symlink_metadata(top.join("link")).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"t");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_folder_and_a_fifo_are_error_lines() {
+        use crate::rig::{Answer, body, browser, text};
+        let rig = Rig::new();
+        let data = rig.folder("data");
+        let closed = rig.folder("data/closed");
+        rig.file("data/closed/in.txt", b"in");
+        rig.file("data/z.txt", b"z");
+        crate::tests::mkfifo(&data.join("pipe"));
+        hub_platform::set_unix_mode(&closed, 0o000).unwrap();
+        let asked = body(&json!({ "paths": [text(&data)] }));
+        let planned = post_plan(rig.state(), browser(), HeaderMap::new(), asked).await;
+        let planned = Answer::of(planned).await;
+        hub_platform::set_unix_mode(&closed, 0o755).unwrap();
+        assert_eq!(planned.status, 200);
+        assert_eq!(planned.header("content-type"), Some("application/x-ndjson"));
+        assert!(planned.text().ends_with('\n'));
+        let lines: Vec<Value> = planned
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let found: Vec<(&str, Option<&str>)> = lines[1..lines.len() - 1]
+            .iter()
+            .map(|l| (l["rel"].as_str().unwrap(), l["error"]["code"].as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("", None),
+                ("closed", None),
+                ("closed", Some("PERMISSION_DENIED")),
+                ("pipe", Some("FAILED")),
+                ("z.txt", None),
+            ]
+        );
+        assert_eq!(lines[3]["top"], 0);
+        assert_eq!(
+            lines[4],
+            json!({"top": 0, "rel": "pipe",
+                   "error": {"code": "FAILED", "message": "not a regular file"}})
+        );
+        let end = json!({"end": true, "files": 1, "bytes": 1});
+        assert_eq!(lines.last(), Some(&end));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_file_and_a_link_are_not_read() {
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("closed.bin");
+    fs::write(&f, b"abc").unwrap();
+    hub_platform::set_unix_mode(&f, 0o000).unwrap();
+    let e = open_read(&f, 0).await.err().unwrap();
+    hub_platform::set_unix_mode(&f, 0o644).unwrap();
+    assert_eq!((e.status.as_u16(), e.code), (400, "PERMISSION_DENIED"));
+    let link = t.path().join("link.bin");
+    std::os::unix::fs::symlink(&f, &link).unwrap();
+    let e = open_read(&link, 0).await.err().unwrap();
+    assert_eq!((e.status.as_u16(), e.code), (400, "NOT_A_FILE"));
+}
