@@ -88,9 +88,6 @@ uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 [quota_schedule_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
 
-[relay_side_cross]
-uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
-
 [remote_notices]
 uses = ["hub-cli", "hub-machines", "hub-sessions", "hub-teams"]
 runs_the_executable = "the container runs the built alweice-hub"

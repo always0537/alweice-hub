@@ -4,7 +4,7 @@ use hub_base::log::Log;
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use super::super::tests::{Harness, harness, m1, row, status_json};
+use super::super::tests::{Call, Harness, harness, m1, row, status_json};
 use super::*;
 use crate::launches::Kind;
 use crate::launches::tests::launches;
@@ -13,6 +13,8 @@ use crate::push::SessionNotice;
 use crate::relays::Relays;
 use crate::service_tools::ServiceTools;
 use crate::testing::remote::{Answer, serve};
+use crate::testing::rig::route_to;
+use crate::testing::socket::{FakeSocket, FarEnd, fake_socket};
 
 fn event(id: &str, seq: u64) -> RemoteEvent {
     RemoteEvent {
@@ -339,6 +341,7 @@ fn an_open_socket_starts_the_outage_over() {
 struct Fixture {
     h: Harness,
     relay: Relay,
+    browsers: watch::Sender<usize>,
     _notices: UnboundedReceiver<FromRemote>,
 }
 
@@ -362,8 +365,51 @@ impl Fixture {
         Fixture {
             h,
             relay,
+            browsers,
             _notices: notices,
         }
+    }
+
+    async fn up() -> Fixture {
+        let f = Fixture::new();
+        let nowhere = route_to(9, "t");
+        f.h.machines.connect_for_test(row("m1", 1), nowhere).await;
+        f
+    }
+
+    fn reads(&self, answers: impl IntoIterator<Item = Opened>) -> Reading {
+        let answers = Mutex::new(answers.into_iter().collect::<VecDeque<_>>());
+        let asked: Asked = Arc::default();
+        let (noted, relay, list) = (asked.clone(), self.relay.clone(), self.list());
+        let task = tokio::spawn(async move {
+            let open = |_: Target, since, run| {
+                locked(&noted).push((since, run, Instant::now()));
+                let answer = locked(&answers).pop_front();
+                async move {
+                    match answer {
+                        Some(answer) => answer,
+                        None => std::future::pending().await,
+                    }
+                }
+            };
+            relay.keep_reading(&m1(), &list, open).await;
+        });
+        Reading { asked, task }
+    }
+
+    fn resyncs(&self) -> usize {
+        let events = self.h.events.lock().unwrap();
+        let resync = ("machine.resync".to_string(), json!({"id": "m1"}));
+        events.iter().filter(|event| **event == resync).count()
+    }
+
+    async fn until(&self, what: &str, is_so: impl Fn() -> bool) {
+        let all = tokio::time::timeout(Duration::from_secs(60), async {
+            while !is_so() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        all.await.unwrap_or_else(|_| panic!("{what}"));
     }
 
     fn list(&self) -> Coalesced {
@@ -380,6 +426,42 @@ impl Fixture {
         let tasks = locked(&self.relay.inner.tasks);
         tasks.get("m1").map(JoinHandle::id)
     }
+}
+
+type Remote = FakeSocket<Message, tungstenite::Error>;
+type Opened = Result<Remote, NotOpened>;
+type Asked = Arc<Mutex<Vec<(u64, Option<String>, Instant)>>>;
+
+struct Reading {
+    asked: Asked,
+    task: JoinHandle<()>,
+}
+
+impl Reading {
+    fn asked_from(&self) -> Vec<(u64, Option<String>)> {
+        let asked = locked(&self.asked);
+        asked
+            .iter()
+            .map(|(at, run, _)| (*at, run.clone()))
+            .collect()
+    }
+
+    fn gaps(&self) -> Vec<Duration> {
+        let asked = locked(&self.asked);
+        asked.windows(2).map(|two| two[1].2 - two[0].2).collect()
+    }
+}
+
+fn saying(messages: &[String]) -> (Opened, FarEnd<Message>) {
+    let (socket, far) = fake_socket();
+    for message in messages {
+        far.says.send(Message::text(message.clone())).unwrap();
+    }
+    (Ok(socket), far)
+}
+
+fn closes(far: &FarEnd<Message>) {
+    far.says.send(Message::Close(None)).unwrap();
 }
 
 fn first_period() -> Period {
@@ -446,4 +528,128 @@ async fn a_remote_core_started_over_as_another_version_is_read_again() {
         panic!("m1 is not up");
     };
     assert_eq!(token, "tok-2");
+}
+
+#[test]
+fn the_events_are_asked_for_from_where_it_was() {
+    assert_eq!(events_from(0, None), "/api/events?since=0&relay=1");
+    let again = "/api/events?since=2&run=R1&relay=1";
+    assert_eq!(events_from(2, Some("R1")), again);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_event_socket_is_opened_again_from_where_it_was() {
+    let mut f = Fixture::up().await;
+    let text = |seq: u64| {
+        json!({"machine": "local", "seq": seq, "type": "session.text", "session": "S1",
+               "data": {"n": seq}})
+        .to_string()
+    };
+    let resync = json!({"machine": "local", "seq": 5, "type": "resync", "session": null,
+                        "data": {}});
+    let (first, lost) = saying(&[hello("R1"), text(1), text(2)]);
+    closes(&lost);
+    let (second, _far) = saying(&[hello("R2"), resync.to_string()]);
+    let reading = f.reads([first, second]);
+    let runs = |run: &str| f.relay.runs().get("m1").is_some_and(|now| now == run);
+    f.until("the second socket", || runs("R2")).await;
+    f.h.settle().await;
+    let from = [(0, None), (2, Some("R1".to_string()))];
+    assert_eq!(reading.asked_from(), from);
+    assert_eq!(reading.gaps(), [RECONNECT_AFTER]);
+
+    let kinds: Vec<String> = {
+        let events = f.h.events.lock().unwrap();
+        events.iter().map(|(kind, _)| kind.clone()).collect()
+    };
+    assert_eq!(kinds, ["machine.state", "machine.resync", "machine.resync"]);
+    let old = f.relay.subscribe(&[cursor("m1", "R1", 0)]);
+    assert_eq!(old.resync, ["m1"]);
+    let current = f.relay.subscribe(&[cursor("m1", "R2", 5)]);
+    assert!(current.resync.is_empty());
+    assert_eq!(f.h.view("m1").state, MachineState::Connected);
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!((reading.asked_from().len(), f.resyncs()), (2, 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_opened_again_tells_the_viewers_again() {
+    let f = Fixture::up().await;
+    f.browsers.send_replace(1);
+    let (first, mut lost) = saying(&[hello("R1")]);
+    closes(&lost);
+    let (second, mut far) = saying(&[hello("R1")]);
+    let _reading = f.reads([first, second]);
+    let within = Duration::from_secs(60);
+    for told in [&mut lost.got, &mut far.got] {
+        let told = tokio::time::timeout(within, told.recv()).await;
+        assert_eq!(told.unwrap(), Some(viewers(1)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_incompatible_machine_is_not_relayed_nor_its_list_kept() {
+    let f = Fixture::new();
+    let incompatible = Route::Incompatible;
+    let connected = f.h.machines.connect_for_test(row("m1", 1), incompatible);
+    connected.await;
+    let state = f.last_state();
+    assert_eq!(state["state"], "connected");
+    assert_eq!(state["compatible"], false);
+    f.relay.on_state(&state);
+    f.relay.reconcile();
+    assert_eq!(f.task(), None);
+    assert!(f.relay.runs().is_empty());
+    assert_eq!(f.resyncs(), 0);
+    assert_eq!(f.h.machines.session_cache(&m1()).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_that_refuses_the_relay_takes_the_machine_offline() {
+    for (new_token, tries) in [(None, 1), (Some("new"), 2)] {
+        let f = Fixture::up().await;
+        if let Some(token) = new_token {
+            f.h.machines.set_token_for_test(&m1(), token);
+        }
+        let refused = || Err(NotOpened::Refused);
+        let reading = f.reads([refused(), refused(), refused()]);
+        let reason = || f.h.view("m1").reason;
+        f.until("m1 offline", || reason() == Some(Reason::HubMissing))
+            .await;
+        assert_eq!(reading.asked_from().len(), tries);
+        reading.task.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_core_that_stops_answering_takes_the_machine_offline() {
+    let mut f = Fixture::up().await;
+    let (socket, far) = saying(&[hello("R1")]);
+    let down = (0..60).map(|_| Err(NotOpened::Failed));
+    let reading = f.reads(std::iter::once(socket).chain(down));
+    f.until("m1 relayed", || f.relay.runs().contains_key("m1"))
+        .await;
+    let shut = Instant::now();
+    closes(&far);
+    let asked = f.h.next_within(Duration::from_secs(60)).await;
+    let Some(Call::Get { path, reply, .. }) = asked else {
+        panic!("the remote core was not asked whether it is there: {asked:?}");
+    };
+    assert_eq!(path, "/api/auth/state");
+    let elapsed = shut.elapsed();
+    assert!(
+        elapsed >= DOWN_FOR && elapsed < Duration::from_secs(15),
+        "{elapsed:?}"
+    );
+    assert_eq!(f.h.view("m1").state, MachineState::Connected);
+    reply.send(Err("refused".to_string())).unwrap();
+    reading.task.await.unwrap();
+
+    let offline = f.last_state();
+    assert_eq!(offline["state"], "offline");
+    assert_eq!(offline["reason"], "disconnected");
+    assert_eq!(f.h.machines.route(&m1()), Route::Offline);
+    f.relay.on_state(&offline);
+    assert!(!f.relay.runs().contains_key("m1"));
 }

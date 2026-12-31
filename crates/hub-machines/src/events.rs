@@ -2,12 +2,13 @@ use std::time::Duration;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::ws::{Message, WebSocketUpgrade, close_code};
 use axum::extract::{Query, State};
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use hub_base::auth::Auth;
 use hub_base::bus::Subscription;
 use hub_base::error::ApiError;
@@ -164,14 +165,7 @@ async fn events(
         None => state.relay.runs(),
     };
     let mut local = state.bus.subscribe(since, run.as_deref());
-    let relay = relay.then(|| {
-        let relay = state.relays.connect();
-        state.services.note_change();
-        for text in state.messages.requests().open() {
-            relay.say(text);
-        }
-        relay
-    });
+    let mut relay = relay.then(|| connect_relay(&state));
     local.add_to_hello("machines", json!(runs));
     if let Some(remote) = &remote {
         for id in &remote.resync {
@@ -181,11 +175,24 @@ async fn events(
     let subscription = Feed { local, remote };
     let open = Counted::new(&state.sockets);
     let browser = sign_in.is_some().then(|| Counted::new(&state.browsers));
-    upgrade.on_upgrade(move |socket| async move {
-        stream(socket, subscription, state, sign_in, relay).await;
+    upgrade.on_upgrade(move |mut socket| async move {
+        let code = stream(&mut socket, subscription, &state, sign_in, &mut relay).await;
+        if let Some(code) = code {
+            close(&mut socket, code).await;
+        }
+        drop(relay);
         drop(browser);
         drop(open);
     })
+}
+
+fn connect_relay(state: &MachinesState) -> RelayGuard {
+    let relay = state.relays.connect();
+    state.services.note_change();
+    for text in state.messages.requests().open() {
+        relay.say(text);
+    }
+    relay
 }
 
 pub(crate) struct Counted(watch::Sender<usize>);
@@ -204,12 +211,12 @@ impl Drop for Counted {
 }
 
 async fn stream(
-    mut socket: WebSocket,
+    socket: &mut (impl Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Unpin),
     mut subscription: Feed,
-    state: MachinesState,
+    state: &MachinesState,
     sign_in: Option<String>,
-    mut relay: Option<RelayGuard>,
-) {
+    relay: &mut Option<RelayGuard>,
+) -> Option<u16> {
     let mut closing = state.closing.clone();
     let every = state.base_hooks.events_ping();
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
@@ -231,26 +238,24 @@ async fn stream(
                     LOCKED => state.log.info(LOCKED_LOG),
                     _ => {}
                 }
-                close(&mut socket, code).await;
-                return;
+                return Some(code);
             }
             event = subscription.next() => {
                 let Some(event) = event else {
                     state.log.info(LAGGED_LOG);
-                    close(&mut socket, close_code::AWAY).await;
-                    return;
+                    return Some(close_code::AWAY);
                 };
                 match event {
                     Ok(text) => Message::Text(text.into()),
                     Err(e) => {
                         state.log.error(&format!("Cannot send an event: {e}"));
-                        return;
+                        return None;
                     }
                 }
             }
-            text = said(&mut relay) => Message::Text(text.into()),
-            message = socket.recv() => match message {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+            text = said(relay) => Message::Text(text.into()),
+            message = socket.next() => match message {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
                 Some(Ok(Message::Pong(_))) => {
                     last_pong = Instant::now();
                     continue;
@@ -265,8 +270,7 @@ async fn stream(
             },
             () = tokio::time::sleep_until(last_pong + pong_timeout), if relay.is_some() => {
                 state.log.info(RELAY_PONG_TIMEOUT_LOG);
-                close(&mut socket, close_code::AWAY).await;
-                return;
+                return Some(close_code::AWAY);
             }
             _ = ping.tick() => Message::Ping(Default::default()),
         };
@@ -277,7 +281,7 @@ async fn stream(
                 Ok(()) => false,
                 Err(_) => {
                     state.log.info(SEND_FAILED_LOG);
-                    return;
+                    return None;
                 }
             },
             () = server_stops(&mut closing) => true,
@@ -287,8 +291,7 @@ async fn stream(
             }
         };
         if end {
-            close(&mut socket, close_code::AWAY).await;
-            return;
+            return Some(close_code::AWAY);
         }
     }
 }

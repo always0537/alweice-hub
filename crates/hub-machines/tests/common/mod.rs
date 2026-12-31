@@ -2,7 +2,6 @@
 
 pub mod live;
 pub mod machines;
-pub mod quota;
 
 pub use hub_base::testing::*;
 pub use hub_machines::testing::{push, remote};
@@ -68,14 +67,6 @@ impl TestCore {
 
     pub fn bus(&self) -> Arc<Bus> {
         self.state().bus.clone()
-    }
-
-    pub fn relays(&self) -> usize {
-        self.state().relays()
-    }
-
-    pub fn browsers(&self) -> usize {
-        self.state().browsers()
     }
 }
 
