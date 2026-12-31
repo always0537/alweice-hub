@@ -186,7 +186,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
         data-test="files-button"
         @click="toggleRightPanel()"
       >
-        <Icon name="files" />
+        <Icon name="rightPanel" />
         <CountBadge :count="sidePanelCount" />
       </button>
     </div>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import AgentLogo from '../src/components/ui/AgentLogo.vue'
+import Icon from '../src/components/ui/Icon.vue'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { resetRightPanel } from '../src/workspace/layout'
@@ -474,5 +475,21 @@ describe('the files panel on a narrow screen', () => {
     await router.push('/sessions/S1')
     await settle()
     expect(ui.rightDrawer).toBe(false)
+  })
+})
+
+describe('the buttons of the side panel', () => {
+  it('have an icon of their own, not the one of Files', async () => {
+    setWidth(1600)
+    signedInWith([])
+    answerFilePanel()
+    await open('/')
+    const iconOf = (selector: string) => wrapper.get(selector).getComponent(Icon).props('name')
+    for (const test of ['files-button', 'narrow-files']) {
+      expect(iconOf(`[data-test=${test}]`)).toBe('rightPanel')
+      expect(wrapper.get(`[data-test=${test}]`).attributes('aria-label')).toBe('Side panel')
+    }
+    await wrapper.get('[data-test=files-button]').trigger('click')
+    expect(iconOf('[data-test=right-view][data-view=files]')).toBe('files')
   })
 })

@@ -1,0 +1,122 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { actionOf, isReadable, obstaclesOf, type Pull } from '../../pulls'
+import { texts } from '../../texts'
+import { ago } from '../../time'
+import { iconButton } from '../files/iconButton'
+import Icon from '../ui/Icon.vue'
+import PersonMark from './PersonMark.vue'
+
+const { pull, now, room } = defineProps<{ pull: Pull; now: number; room: number }>()
+
+const tones = { bad: 'text-error', open: 'text-waiting', quiet: 'text-muted' }
+const obstacle = computed(() => obstaclesOf(pull)[0] ?? null)
+
+const fitting = computed(() => (pull.people.length > room ? room - 1 : pull.people.length))
+const first = computed(() => pull.people.slice(0, fitting.value))
+const rest = computed(() => pull.people.slice(fitting.value))
+const isRestShown = ref(false)
+
+const builds = {
+  running: { icon: 'clock', color: 'text-waiting' },
+  failed: { icon: 'failed', color: 'text-error' },
+} as const
+const build = computed(() => {
+  if (pull.build === null || pull.build === 'passed') return null
+  return { ...builds[pull.build], text: texts.pullBuild[pull.build] }
+})
+const isBuildShown = ref(false)
+
+const actions = {
+  merge: { icon: 'merge', name: texts.mergePull, look: 'bg-accent border-accent text-accent-ink' },
+  approve: { icon: 'check', name: texts.approvePull, look: 'border-line-strong text-fg' },
+} as const
+const action = computed(() => {
+  const what = actionOf(pull)
+  return what === null ? null : { what, ...actions[what] }
+})
+const isBlocked = computed(() => !isReadable(pull))
+</script>
+
+<template>
+  <li class="border-b border-line" :data-pull="pull.key" data-test="pull">
+    <div class="flex min-w-0 items-center gap-2 px-3 py-2">
+      <div class="min-w-0 flex-1">
+        <p class="truncate text-[13px] text-fg" :data-tip="pull.title" data-test="pull-title">
+          {{ pull.title }}
+        </p>
+        <p class="flex min-w-0 text-xs text-muted" data-test="pull-where">
+          <span class="truncate">{{ pull.repo }}</span>
+          <span class="shrink-0 whitespace-pre">{{
+            texts.pullNumberAndTime(pull.number, ago(pull.updatedAt, now))
+          }}</span>
+        </p>
+        <div
+          v-if="obstacle || pull.people.length > 0"
+          class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+        >
+          <div v-if="first.length > 0" class="flex shrink-0 items-center gap-1">
+            <PersonMark v-for="(person, i) in first" :key="i" :person="person" />
+            <button
+              v-if="rest.length > 0"
+              type="button"
+              class="h-5 min-w-5 rounded-full px-1 text-[11px] text-muted hover:bg-line hover:text-fg"
+              :aria-label="texts.moreReviewers(rest.length)"
+              :data-tip="texts.moreReviewers(rest.length)"
+              :aria-expanded="isRestShown"
+              data-test="pull-more-people"
+              @click="isRestShown = !isRestShown"
+            >
+              +{{ rest.length }}
+            </button>
+          </div>
+          <div v-if="isRestShown && rest.length > 0" class="flex w-full flex-wrap gap-1">
+            <PersonMark v-for="(person, i) in rest" :key="i" :person="person" />
+          </div>
+          <span
+            v-if="obstacle"
+            class="max-w-full min-w-0 truncate text-xs"
+            :class="tones[obstacle.tone]"
+            :data-tip="obstacle.text"
+            data-test="pull-reason"
+            >{{ obstacle.text }}</span
+          >
+        </div>
+      </div>
+      <button
+        v-if="build"
+        type="button"
+        :class="[iconButton(), build.color]"
+        :aria-label="build.text"
+        :data-tip="build.text"
+        :aria-expanded="isBuildShown"
+        data-test="pull-build"
+        @click="isBuildShown = !isBuildShown"
+      >
+        <Icon :name="build.icon" />
+      </button>
+      <button
+        v-if="action"
+        type="button"
+        class="inline-grid size-[34px] shrink-0 place-items-center rounded-lg border aria-disabled:opacity-45"
+        :class="action.look"
+        :aria-label="action.name"
+        :data-tip="action.name"
+        :aria-disabled="isBlocked || undefined"
+        :data-action="action.what"
+        data-test="pull-action"
+      >
+        <Icon :name="action.icon" />
+      </button>
+    </div>
+    <p
+      v-if="build && isBuildShown"
+      class="truncate px-3 pb-2 text-xs"
+      :class="build.color"
+      role="status"
+      data-test="pull-build-text"
+    >
+      {{ build.text }}
+    </p>
+  </li>
+</template>

@@ -16,6 +16,7 @@ import { resetDrafts } from '../src/files/edit/drafts'
 import { resetEdits } from '../src/files/edit/edits'
 import { resetTransfers } from '../src/files/transfers'
 import { clearPromptDrafts } from '../src/promptDrafts'
+import { resetPulls } from '../src/pulls'
 import { resetPrompts } from '../src/prompts'
 import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer, type SettingsSection } from '../src/ui'
@@ -300,6 +301,12 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
     reply = { status: 200, body: { services: [] } }
   }
   if (reply === undefined && method === 'POST' && path === '/api/services/refresh') {
+    reply = { status: 202, body: {} }
+  }
+  if (reply === undefined && method === 'GET' && path === '/api/pulls') {
+    reply = { status: 200, body: { updating: false, hosts: [], pulls: [] } }
+  }
+  if (reply === undefined && method === 'POST' && path === '/api/pulls/refresh') {
     reply = { status: 202, body: {} }
   }
   if (reply === undefined && method === 'GET' && path === '/api/plugins/hub') {
@@ -670,6 +677,7 @@ export function useFakeCore() {
     resetNotifications()
     resetSignIns()
     resetServices()
+    resetPulls()
     stopWaiting()
     hideToast()
     closeDialog()

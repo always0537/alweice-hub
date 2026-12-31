@@ -106,7 +106,7 @@ const btn =
       data-test="narrow-files"
       @click="setRightDrawer(true)"
     >
-      <Icon name="files" />
+      <Icon name="rightPanel" />
       <CountBadge :count="sidePanelCount" />
     </button>
   </header>
