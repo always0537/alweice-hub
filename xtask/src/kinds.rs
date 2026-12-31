@@ -151,9 +151,12 @@ const KINDS_ALLOWED: &[&str] = &[
     "crates/hub-agent-agy/src/",
 ];
 
+const MARKETPLACE_FORMAT_WITH_A_SOURCE_CALLED_GITHUB: &str = "crates/hub-plugins/src/market.rs";
+
 const HOSTS_ALLOWED: &[&str] = &[
     "crates/hub-pulls/src/hosts/",
     "crates/hub-services/src/service.rs",
+    MARKETPLACE_FORMAT_WITH_A_SOURCE_CALLED_GITHUB,
 ];
 
 pub fn name_check_covers(allowed: &[&str], path: &str) -> bool {
@@ -321,13 +324,23 @@ mod tests {
     fn a_git_host_is_named_only_by_itself() {
         let found = |path: &str, line: &str| {
             name_check_covers(HOSTS_ALLOWED, path)
-                && !literals_of(&["bitbucket".to_string()], path, line).is_empty()
+                && !literals_of(&host_names(), path, line).is_empty()
         };
         for (path, line, is_found) in [
             (
                 "crates/hub-pulls/src/pulls.rs",
                 r#"if id == "bitbucket" {"#,
                 true,
+            ),
+            (
+                "crates/hub-pulls/src/board.rs",
+                r#"if id == "github" {"#,
+                true,
+            ),
+            (
+                "crates/hub-plugins/src/market.rs",
+                r#""github" => read(source),"#,
+                false,
             ),
             (
                 "crates/hub-services/src/client.rs",

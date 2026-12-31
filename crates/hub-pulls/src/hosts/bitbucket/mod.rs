@@ -8,12 +8,13 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
+use super::answers::needed;
 use super::{Details, GitHost, HostError, MergeHow, Merged};
 use crate::calls::CallError;
 use crate::ctx::HostCtx;
 use crate::pull::{Method, Pull, PullId, has_my_approval};
 
-use answers::{OPEN, Row, needed};
+use answers::{OPEN, Row};
 use api::{Miss, Newest};
 use checks::{Verdict, checks_in};
 

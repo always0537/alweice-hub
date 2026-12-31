@@ -190,7 +190,7 @@ pub(crate) fn github() -> Service {
         name: "GitHub".to_string(),
         about: "Read and change repositories, issues and pull requests".to_string(),
         url: "https://api.githubcopilot.com/mcp/x/all".to_string(),
-        api: None,
+        api: Some("https://api.github.com".to_string()),
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: Some(

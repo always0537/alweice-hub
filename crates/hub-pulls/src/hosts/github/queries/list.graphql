@@ -1,0 +1,42 @@
+query List(
+  $mine: String!
+  $mineAfter: String
+  $mineIsRead: Boolean!
+  $asked: String!
+  $askedAfter: String
+  $askedIsRead: Boolean!
+  $reviewed: String!
+  $reviewedAfter: String
+  $reviewedIsRead: Boolean!
+) {
+  viewer {
+    login
+  }
+  mine: search(type: ISSUE, first: 10, after: $mineAfter, query: $mine) @skip(if: $mineIsRead) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      ...PullFields
+    }
+  }
+  asked: search(type: ISSUE, first: 10, after: $askedAfter, query: $asked) @skip(if: $askedIsRead) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      ...PullFields
+    }
+  }
+  reviewed: search(type: ISSUE, first: 10, after: $reviewedAfter, query: $reviewed) @skip(if: $reviewedIsRead) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      ...PullFields
+    }
+  }
+}

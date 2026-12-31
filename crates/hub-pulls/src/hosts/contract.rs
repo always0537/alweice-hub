@@ -3,7 +3,7 @@ use std::sync::Arc;
 use hub_base::clock::ManualClock;
 use hub_base::testing::START;
 
-use super::{ALL, GitHost, HostError, MergeHow, Merged, bitbucket};
+use super::{ALL, GitHost, HostError, MergeHow, Merged, bitbucket, github};
 use crate::ctx::{HostCtx, Memo};
 use crate::pull::{PersonStatus, PullId};
 use crate::testing::FakeCalls;
@@ -23,6 +23,7 @@ pub(crate) trait Stage {
 fn stage_of(host: &dyn GitHost) -> Box<dyn Stage> {
     match host.id() {
         "bitbucket" => bitbucket::fake::stage(),
+        "github" => github::fake::stage(),
         id => panic!("{id} has no stage: every host has to pass this"),
     }
 }
