@@ -1,5 +1,5 @@
 use super::*;
-use crate::alone::{Alone, MARKET, update, url_of};
+use crate::alone::{Alone, Knobs, MARKET, update, url_of};
 use crate::testing::{SKILL, offering, own, row, sh, states, write};
 
 fn is_the_hubs(alone: &Alone, name: &str) -> bool {
@@ -526,8 +526,12 @@ const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 const HOUR: i64 = 60 * 60;
 const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
+fn turn_auto_on(knobs: &mut Knobs) {
+    knobs.auto = true;
+}
+
 async fn by_itself() -> (Alone, String) {
-    Alone::with_two_installed(&KINDS, |knobs| knobs.auto = true).await
+    Alone::with_two_installed(&KINDS, turn_auto_on).await
 }
 
 async fn field(alone: &Alone, plugin: &str, key: &str) -> Value {
@@ -603,8 +607,7 @@ async fn installing_again_turns_it_on() {
 
 #[tokio::test]
 async fn moving_one_to_the_hub_turns_it_on() {
-    let configure = |knobs: &mut crate::alone::Knobs| knobs.auto = true;
-    let (alone, id) = Alone::with_two_offered(&KINDS, configure).await;
+    let (alone, id) = Alone::with_two_offered(&KINDS, turn_auto_on).await;
     let off = "INSERT INTO plugin_auto (plugin, is_on) VALUES ('JIRA', 0)";
     alone.db(|c| c.execute(off, [])).await;
     let theirs = own("jira", Some("qa"), "1.0.0", true);
@@ -911,8 +914,7 @@ fn commit_far(alone: &Alone, version: &str) {
 }
 
 async fn with_far() -> (Alone, String) {
-    let configure = |knobs: &mut crate::alone::Knobs| knobs.auto = true;
-    let alone = Alone::start_three(&KINDS, configure).await;
+    let alone = Alone::start_three(&KINDS, turn_auto_on).await;
     commit_far(&alone, "1");
     let mut offered = offering("more", &["far"]);
     offered["plugins"][0]["source"] = json!({ "source": "url", "url": url_of("far") });
