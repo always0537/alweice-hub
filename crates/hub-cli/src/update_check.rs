@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use hub_client::release;
 use hub_client::version::Version;
 
 pub const UPDATE_FILE: &str = "update.json";
@@ -77,10 +78,14 @@ pub fn check_delay_text(text: &str) -> Option<Duration> {
     text.parse().ok().map(Duration::from_secs)
 }
 
-pub fn check(data_dir: &Path, log_error: impl Fn(&str)) {
+pub fn address(update_check: bool, latest_url: Option<String>) -> Option<String> {
+    latest_url.filter(|_| update_check)
+}
+
+pub fn check(latest_url: &str, data_dir: &Path, log_error: impl Fn(&str)) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-    match hub_client::release::latest_version() {
+    match release::latest_version_from(latest_url, release::LATEST_TIMEOUTS) {
         Ok(latest) => {
             if let Err(e) = write_latest(data_dir, &latest) {
                 log_error(&format!("Cannot write update.json: {e}"));
@@ -90,7 +95,12 @@ pub fn check(data_dir: &Path, log_error: impl Fn(&str)) {
     }
 }
 
-pub fn spawn(data_dir: PathBuf, first_delay: Duration, log_error: impl Fn(&str) + Send + 'static) {
+pub fn spawn(
+    latest_url: String,
+    data_dir: PathBuf,
+    first_delay: Duration,
+    log_error: impl Fn(&str) + Send + 'static,
+) {
     std::thread::spawn(move || {
         check_loop(
             first_delay,
@@ -99,7 +109,7 @@ pub fn spawn(data_dir: PathBuf, first_delay: Duration, log_error: impl Fn(&str) 
                 std::thread::sleep(d);
                 true
             },
-            || check(&data_dir, &log_error),
+            || check(&latest_url, &data_dir, &log_error),
         );
     });
 }

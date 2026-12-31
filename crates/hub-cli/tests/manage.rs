@@ -1,7 +1,5 @@
 mod common;
 
-use std::fs;
-use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 use common::{DataDir, free_port, hub, read_core_json, text};
@@ -96,21 +94,6 @@ fn start_status_and_stop() {
     assert_eq!(status_json(&d)["running"], false);
 }
 
-#[test]
-fn start_on_a_used_port_says_how_to_pick_another() {
-    let d = DataDir::new();
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
-    set_port(&d, port);
-    let out = start(&d);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        format!("Port {port} is in use. Use alweice-hub config set port <port> to pick another.")
-    );
-    assert!(read_core_json(&d.path()).is_none());
-}
-
 fn login_code(port: u16, host: Option<&str>, origin: &str) -> (u16, String) {
     let mut headers = vec![("Content-Type", "application/json"), ("Origin", origin)];
     if let Some(h) = host {
@@ -160,24 +143,4 @@ fn proxy_origins_take_effect_on_restart() {
     restart("http://b.lan:8080");
     assert_eq!(login_code(port, b.0, b.1), (421, "BAD_HOST".to_string()));
     assert_eq!(login_code(port, None, b.1), (403, "CROSS_SITE".to_string()));
-}
-
-#[test]
-fn status_shows_the_installed_web_app() {
-    let d = DataDir::new();
-    let line = |d: &DataDir| {
-        text(&d.run(&["status"]).stdout)
-            .lines()
-            .find(|l| l.starts_with("Web app: "))
-            .unwrap()
-            .to_string()
-    };
-    assert_eq!(line(&d), "Web app: not installed");
-    let web = d.path().join("bin").join("alweice-web");
-    fs::create_dir_all(&web).unwrap();
-    fs::write(web.join("index.html"), "x").unwrap();
-    assert_eq!(line(&d), "Web app: installed");
-    assert_eq!(status_json(&d)["webInstalled"], true);
-    fs::write(web.join("version.txt"), "0.3.0\n").unwrap();
-    assert_eq!(line(&d), "Web app: installed 0.3.0");
 }

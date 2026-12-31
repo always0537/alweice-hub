@@ -36,6 +36,11 @@ fn only_a_release_that_could_not_be_asked_is_unavailable() {
     );
 }
 
+#[test]
+fn the_client_speaks_the_core_s_api_version() {
+    assert_eq!(hub_client::API_VERSION, API_VERSION);
+}
+
 fn updater() -> (tempfile::TempDir, InstalledUpdater) {
     let dir = tempfile::tempdir().unwrap();
     let updater = InstalledUpdater {
@@ -152,5 +157,51 @@ fn how_far_an_update_is() {
     ] {
         std::fs::write(updater.data_dir.join(update_result::FILE), written).unwrap();
         assert_eq!(updater.result().unwrap().stage, stage);
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+mod checking {
+    use super::*;
+
+    use hub_client::testing::fake_release::FakeRelease;
+
+    fn set_update_check(updater: &InstalledUpdater, on: bool) {
+        let config = serde_json::json!({ "updateCheck": on });
+        std::fs::write(updater.data_dir.join("config.json"), config.to_string()).unwrap();
+    }
+
+    #[test]
+    fn update_check_off_does_not_check() {
+        let (_dir, updater) = updater();
+        let server = FakeRelease::start();
+        server.put_latest("0.4.0");
+        let file = updater.data_dir.join(update_check::UPDATE_FILE);
+
+        set_update_check(&updater, false);
+        updater.check_at(Some(server.latest_url()));
+        assert_eq!(server.requests(), Vec::<String>::new());
+        assert!(!file.exists());
+
+        set_update_check(&updater, true);
+        updater.check_at(Some(server.latest_url()));
+        assert_eq!(server.requests(), ["/latest.json"]);
+        assert_eq!(updater.latest().as_deref(), Some("0.4.0"));
+    }
+
+    #[test]
+    fn a_failed_check_keeps_update_json_and_logs() {
+        let (_dir, updater) = updater();
+        let server = FakeRelease::start();
+        let file = updater.data_dir.join(update_check::UPDATE_FILE);
+        let before = r#"{"latest":"0.3.5"}"#;
+        std::fs::write(&file, before).unwrap();
+
+        updater.check_at(Some(server.latest_url()));
+        assert_eq!(server.requests(), ["/latest.json"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(updater.latest().as_deref(), Some("0.3.5"));
+        let log = std::fs::read_to_string(paths::log_file(&updater.data_dir)).unwrap();
+        assert!(log.contains("Update check failed: "), "{log}");
     }
 }

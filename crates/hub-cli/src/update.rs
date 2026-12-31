@@ -148,12 +148,16 @@ impl<'a> Record<'a> {
     }
 
     pub(crate) fn write(&self, result: &UpdateResult) {
-        if let Some(path) = self.path
-            && let Err(e) = update_result::write(path, self.by, result)
-            && !self.warned.replace(true)
-        {
-            eprintln!("Could not write {}: {e}", path.display());
+        if let Some(warning) = self.write_or_warning(result) {
+            eprintln!("{warning}");
         }
+    }
+
+    fn write_or_warning(&self, result: &UpdateResult) -> Option<String> {
+        let path = self.path?;
+        let e = update_result::write(path, self.by, result).err()?;
+        let is_first = !self.warned.replace(true);
+        is_first.then(|| format!("Could not write {}: {e}", path.display()))
     }
 
     pub(crate) fn fail(&self, lines: &[String], failed: impl FnOnce(String) -> Failed) -> ExitCode {
@@ -248,6 +252,14 @@ fn current_version(ctx: &Ctx) -> Result<Version, String> {
     version.ok_or_else(|| VERSION_MISSING.to_string())
 }
 
+fn nothing_newer(current: &Version, latest: &Version) -> String {
+    if latest == current {
+        format!("Alweice Hub {current} is up to date.")
+    } else {
+        format!("Alweice Hub {current} is newer than the latest release {latest}; nothing to do.")
+    }
+}
+
 fn find_newer(ctx: &Ctx, releases: &Releases) -> Result<Release, String> {
     let latest = (releases.latest)().map_err(|e| {
         format!(
@@ -259,40 +271,46 @@ fn find_newer(ctx: &Ctx, releases: &Releases) -> Result<Release, String> {
     if latest > current {
         return Ok(Release::Newer { current, latest });
     }
-    if latest == current {
-        println!("Alweice Hub {current} is up to date.");
-    } else {
-        println!("Alweice Hub {current} is newer than the latest release {latest}; nothing to do.");
-    }
+    println!("{}", nothing_newer(&current, &latest));
     Ok(Release::UpToDate { version: current })
 }
 
 pub fn run(ctx: &Ctx, result_file: Option<&Path>, order: Order) -> ExitCode {
+    run_with(ctx, result_file, order, &PUBLISHED, check_installed)
+}
+
+fn run_with(
+    ctx: &Ctx,
+    result_file: Option<&Path>,
+    order: Order,
+    releases: &Releases,
+    check: impl FnOnce(&Ctx) -> Result<PathBuf, String>,
+) -> ExitCode {
     let record = Record::new(result_file, order.by);
     record.write(&running(ctx, order.step == Step::Prepare));
-    if let Err(line) = check_installed(ctx) {
+    if let Err(line) = check(ctx) {
         return record.fail_plain(line);
     }
     match order.step {
-        Step::Whole => update(ctx, &record),
-        Step::Prepare => prepare(ctx, &record, &PUBLISHED),
+        Step::Whole => update(ctx, &record, releases),
+        Step::Prepare => prepare(ctx, &record, releases),
         Step::Install(version) => install_prepared(ctx, &record, version),
     }
 }
 
-fn update(ctx: &Ctx, record: &Record) -> ExitCode {
+fn update(ctx: &Ctx, record: &Record, releases: &Releases) -> ExitCode {
     let _lock = match web::lock(ctx) {
         Ok(lock) => lock,
         Err(message) => return record.fail_plain(message),
     };
-    let (current, latest) = match find_newer(ctx, &PUBLISHED) {
+    let (current, latest) = match find_newer(ctx, releases) {
         Ok(Release::Newer { current, latest }) => (current, latest),
         Ok(Release::UpToDate { version }) => return up_to_date(record, version),
         Err(line) => return record.fail_plain(line),
     };
     let dir = update_dir(&ctx.data_dir);
     let installed = Wanted::now(ctx, "download").and_then(|wanted| {
-        download(&wanted, &latest, &dir, &PUBLISHED)?;
+        download(&wanted, &latest, &dir, releases)?;
         install_from(&wanted, &dir, record.path)
     });
     finish(ctx, record, &dir, installed, current, latest)

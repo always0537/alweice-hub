@@ -93,18 +93,6 @@ impl Release {
         self.env.data().join("update")
     }
 
-    fn result_file(&self) -> PathBuf {
-        self.env.data().join("update-result.json")
-    }
-
-    fn update_recorded(&self) -> (Output, Value) {
-        let file = self.result_file();
-        let out = self.update_with(&["update", "--result-file", file.to_str().unwrap()]);
-        let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-        let found = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
-        (out, found)
-    }
-
     fn old_exe(&self) -> PathBuf {
         sidecar(&self.env.exe(), "old")
     }
@@ -272,34 +260,6 @@ fn a_new_version_that_bumps_the_database_is_rolled_back() {
         r.db_bytes() == before,
         "hub.db is not the one before\n{why}"
     );
-}
-
-#[test]
-#[ignore]
-fn a_rollback_that_failed_is_recorded() {
-    if !real_os() {
-        return;
-    }
-    let r = Release::new();
-    let e = &r.env;
-    r.install_old(false);
-    fs::write(sidecar(&e.exe(), "test-fail-serve"), "").unwrap();
-    r.publish_new("0.0.2", &r.key, &["test-fail-serve"]);
-
-    let (out, found) = r.update_recorded();
-    let why = format!("{}\nresult: {found}", shown(&out));
-    assert_eq!(out.status.code(), Some(1), "{why}");
-    assert_eq!(found["status"], "failed", "{why}");
-    assert_eq!(found["rollbackFailed"], true, "{why}");
-    assert_eq!(found["kept"], Value::Null, "{why}");
-    let message = found["message"].as_str().unwrap_or_default();
-    assert_eq!(
-        message.lines().last(),
-        Some("Could not go back to 0.0.1; run the install command again to repair."),
-        "{why}"
-    );
-    assert!(!message.contains("Kept"), "{why}");
-    assert!(e.data().join("no-return").is_file(), "{why}");
 }
 
 #[test]

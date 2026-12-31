@@ -17,6 +17,7 @@ use crate::web::remove_any;
 const CLEANUP_WAIT: Duration = Duration::from_secs(60);
 const DELETE_TRIES: Duration = Duration::from_secs(20);
 
+#[derive(Debug)]
 struct Failure(&'static str, String);
 
 fn remove_login_start(ctx: &Ctx) -> Result<(), String> {
@@ -119,8 +120,24 @@ fn steps(ctx: &Ctx, purge: bool) -> Result<(), Failure> {
     delete(ctx, &target, lock).map_err(|m| Failure("files", m))
 }
 
-pub fn run(ctx: &Ctx, purge: bool) -> ExitCode {
+fn failure_text(ctx: &Ctx, failure: &Failure) -> String {
     let log = paths::log_file(&ctx.data_dir);
+    match failure {
+        Failure("lock", message) if message == install_lock::BUSY => message.clone(),
+        Failure("stop", pid) if pid.parse::<u32>().is_ok() => format!(
+            "Uninstall stopped: Alweice Hub is still running (pid {pid}). Nothing was removed. \
+             Log: {}",
+            log.display()
+        ),
+        Failure(step, reason) => format!(
+            "Uninstall failed at {step}: {}. Log: {}",
+            reason.trim_end_matches('.'),
+            log.display()
+        ),
+    }
+}
+
+pub fn run(ctx: &Ctx, purge: bool) -> ExitCode {
     if !ctx.data_dir.exists() {
         let _ = remove_login_start(ctx);
         if let Ok(names) = ctx.os_names() {
@@ -152,24 +169,8 @@ pub fn run(ctx: &Ctx, purge: bool) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(Failure("lock", message)) if message == install_lock::BUSY => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
-        Err(Failure("stop", pid)) if pid.parse::<u32>().is_ok() => {
-            eprintln!(
-                "Uninstall stopped: Alweice Hub is still running (pid {pid}). Nothing was removed. \
-                 Log: {}",
-                log.display()
-            );
-            ExitCode::FAILURE
-        }
-        Err(Failure(step, reason)) => {
-            eprintln!(
-                "Uninstall failed at {step}: {}. Log: {}",
-                reason.trim_end_matches('.'),
-                log.display()
-            );
+        Err(failure) => {
+            eprintln!("{}", failure_text(ctx, &failure));
             ExitCode::FAILURE
         }
     }

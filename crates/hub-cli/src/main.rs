@@ -272,3 +272,6 @@ fn main() -> ExitCode {
         Command::Apart { output, args } => with_ctx(|ctx| terminal::apart(ctx, &output, &args)),
     }
 }
+
+#[cfg(test)]
+mod tests;

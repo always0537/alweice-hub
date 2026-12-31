@@ -15,15 +15,17 @@ pub fn from_env() -> Option<ExitCode> {
     Some(run(&args.join(" ")))
 }
 
+fn reply(prompt: &str, password: Option<String>, alias: &str) -> Option<String> {
+    password.filter(|_| hub_ssh::askpass_reply(prompt, alias))
+}
+
 /// Exit code 1 makes ssh give up that login.
 pub fn run(prompt: &str) -> ExitCode {
-    let Ok(password) = std::env::var(hub_ssh::ASKPASS_ENV) else {
+    let password = std::env::var(hub_ssh::ASKPASS_ENV).ok();
+    let alias = std::env::var(hub_ssh::ASKPASS_HOST_ENV).unwrap_or_default();
+    let Some(password) = reply(prompt, password, &alias) else {
         return ExitCode::FAILURE;
     };
-    let alias = std::env::var(hub_ssh::ASKPASS_HOST_ENV).unwrap_or_default();
-    if !hub_ssh::askpass_reply(prompt, &alias) {
-        return ExitCode::FAILURE;
-    }
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{password}")
         .and_then(|()| out.flush())
@@ -33,3 +35,6 @@ pub fn run(prompt: &str) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+#[cfg(test)]
+mod tests;
