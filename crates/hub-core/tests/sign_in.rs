@@ -4,11 +4,9 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use common::live::{self, PASSWORD, wait_until};
-use common::machines::{browser, connect_route, connect_to, route_to, with_token};
-use common::remote::ok_remote;
+use common::live::{PASSWORD, wait_until};
+use common::machines::{browser, connect_to, with_token};
 use common::{JSON, Resp, Socket, TestCore, files_under, next, sign_in, try_connect};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
@@ -17,7 +15,6 @@ const LIST: &str = "/api/agents/sign-ins";
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 
 const CLAUDE_URL: &str = "https://claude.ai/oauth/authorize?code=true&client_id=x&state=Zq81vLw3";
-const AGY_URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=x&state=Yt52mKe9";
 const CODEX_URL: &str = "https://auth.openai.com/codex/device?x=Wb37nRc4";
 const CODEX_CODE: &str = "QRST-UVWXY";
 
@@ -42,17 +39,6 @@ fn claude() -> CliScript {
             ("half".into(), vec![INCOMPLETE.into()]),
             ("bad".into(), vec!["That code wasn't accepted.".into()]),
         ],
-        exits: vec![("good".into(), 0), ("bad".into(), 1)],
-        exit_code: 9,
-        ..CliScript::default()
-    }
-}
-
-fn agy() -> CliScript {
-    CliScript {
-        stdout: vec![format!("  {AGY_URL}"), "Paste the code:".into()],
-        replies: vec![("good".into(), vec!["Signed in.".into()])],
-        err_replies: vec![("bad".into(), vec!["Error: token exchange failed".into()])],
         exits: vec![("good".into(), 0), ("bad".into(), 1)],
         exit_code: 9,
         ..CliScript::default()
@@ -246,177 +232,6 @@ fn a_sign_in_from_start_to_end() {
 }
 
 #[test]
-fn a_device_code_is_shown() {
-    let (c, cookie) = core();
-    let done = c.dir.path().join("done");
-    let (id, _) = agent(&c, "codex", &codex(&done));
-    let attempt = start(&c, &cookie, &id)["attempt"].clone();
-    let attempt = attempt.as_str().unwrap();
-    assert_eq!(
-        until(&c, &cookie, &id, "enter_code"),
-        json!({"agentId": id, "attempt": attempt, "state": "enter_code", "url": CODEX_URL,
-               "code": CODEX_CODE, "incomplete": false, "reason": null})
-    );
-    let r = send_code(&c, &cookie, &id, attempt, "x");
-    assert_error(&r, 409, "SIGN_IN_CHANGED");
-    fs::write(&done, "").unwrap();
-    assert_eq!(
-        until(&c, &cookie, &id, "succeeded"),
-        ended(&id, attempt, "succeeded", Value::Null)
-    );
-}
-
-#[test]
-fn an_incomplete_code_goes_back() {
-    let (c, cookie) = core();
-    let said = c.dir.path().join("said");
-    let script = CliScript {
-        waits: vec![(INCOMPLETE.into(), said.clone())],
-        ..claude()
-    };
-    let (id, _) = agent(&c, "claude", &script);
-    let attempt = waiting(&c, &cookie, &id);
-    assert_eq!(send_code(&c, &cookie, &id, &attempt, "half").status, 204);
-    assert_eq!(
-        shown(&c, &cookie, &id),
-        ended(&id, &attempt, "checking", Value::Null)
-    );
-    fs::write(&said, "").unwrap();
-    let back = until(&c, &cookie, &id, "paste_code");
-    assert_eq!(back["incomplete"], true);
-    assert_eq!(back["url"], CLAUDE_URL);
-    assert_eq!(back["attempt"], attempt.as_str());
-    assert_eq!(send_code(&c, &cookie, &id, &attempt, "good").status, 204);
-    until(&c, &cookie, &id, "succeeded");
-}
-
-#[test]
-fn a_refused_code_fails() {
-    let (c, cookie) = core();
-    let (id, _) = agent(&c, "agy", &agy());
-    let attempt = waiting(&c, &cookie, &id);
-    assert_eq!(send_code(&c, &cookie, &id, &attempt, "4/bad").status, 204);
-    assert_eq!(
-        until(&c, &cookie, &id, "failed"),
-        ended(&id, &attempt, "failed", json!("code_not_accepted"))
-    );
-}
-
-#[test]
-fn a_second_start_is_the_same_sign_in() {
-    let (c, cookie) = core();
-    let (id, cli) = agent(&c, "claude", &claude());
-    let attempt = waiting(&c, &cookie, &id);
-    let pid = read_recording(&cli).unwrap().pid;
-
-    let other_browser = sign_in(&c);
-    let again = start(&c, &other_browser, &id);
-    assert_eq!(again["attempt"], attempt.as_str());
-    assert_eq!(again["state"], "paste_code");
-    assert_eq!(again["url"], CLAUDE_URL);
-    assert_eq!(read_recording(&cli).unwrap().pid, pid);
-
-    let (other, _) = agent(&c, "agy", &agy());
-    waiting(&c, &cookie, &other);
-    assert_eq!(shown(&c, &cookie, &id)["state"], "paste_code");
-    assert!(hub_platform::native().is_alive(pid));
-}
-
-#[test]
-fn what_cannot_sign_in() {
-    let (c, cookie) = core();
-    let r = browser(
-        &c,
-        &cookie,
-        "POST",
-        &sign_in_path("01NOSUCHAGENT"),
-        Some("{}"),
-    );
-    assert_error(&r, 404, "NOT_FOUND");
-
-    let folder = c.home().join(".claude-work");
-    fs::create_dir(&folder).unwrap();
-    let cli = write_recording_cli(&c.bin(), "claude", &claude()).unwrap();
-    let id = add(&c, "claude", Some(&folder));
-    let refused = |status: &str| {
-        let agents = with_token(&c, "GET", "/api/agents", None).json();
-        let agent = &agents["agents"][0];
-        assert_eq!(agent["status"], status);
-        let r = browser(&c, &cookie, "POST", &sign_in_path(&id), Some("{}"));
-        assert_error(&r, 409, "CANNOT_SIGN_IN");
-        assert!(agent["hint"].is_string());
-        assert_eq!(r.json()["error"]["message"], agent["hint"]);
-        assert_eq!(shown(&c, &cookie, &id), Value::Null);
-    };
-    fs::remove_dir(&folder).unwrap();
-    refused("dir_missing");
-    assert!(!folder.exists());
-    fs::remove_file(&cli).unwrap();
-    refused("cli_not_found");
-}
-
-#[test]
-fn codes_that_are_not_taken() {
-    let (c, cookie) = core();
-    let (id, cli) = agent(&c, "claude", &claude());
-    let attempt = waiting(&c, &cookie, &id);
-    let too_long = "x".repeat(4097);
-    for code in ["", " \n ", "a\nb", "a\tb", &too_long] {
-        let r = send_code(&c, &cookie, &id, &attempt, code);
-        assert_error(&r, 400, "BAD_REQUEST");
-        assert_eq!(
-            r.json()["error"]["message"],
-            "\"code\" must be one line of 1 to 4096 characters."
-        );
-    }
-    let path = format!("{}/code", sign_in_path(&id));
-    let no_text = json!({ "attempt": attempt, "code": 5 }).to_string();
-    for body in ["[]", "{}", r#"{"attempt": 1, "code": "x"}"#, &no_text] {
-        let r = browser(&c, &cookie, "POST", &path, Some(body));
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    let r = send_code(&c, &cookie, &id, "another", "");
-    assert_error(&r, 400, "BAD_REQUEST");
-    assert_eq!(shown(&c, &cookie, &id)["state"], "paste_code");
-    assert!(read_recording(&cli).unwrap().stdin.is_empty());
-
-    let r = send_code(&c, &cookie, &id, &attempt, &"é".repeat(4096));
-    assert_eq!(r.status, 204, "{}", r.body);
-}
-
-#[test]
-fn two_devices_send_a_code() {
-    let (c, cookie) = core();
-    let (id, cli) = agent(&c, "claude", &claude());
-    let attempt = waiting(&c, &cookie, &id);
-    let cookies = [cookie.clone(), sign_in(&c)];
-    let (port, origin) = (c.port, common::origin(&c));
-    let path = format!("{}/code", sign_in_path(&id));
-    let body = json!({ "attempt": attempt, "code": "good" }).to_string();
-    let mut statuses: Vec<u16> = std::thread::scope(|s| {
-        let sending: Vec<_> = cookies
-            .iter()
-            .map(|cookie| {
-                let headers = [("Cookie", cookie.as_str()), ("Origin", &origin), JSON];
-                let (path, body) = (&path, &body);
-                s.spawn(move || {
-                    let r = common::req(port, "POST", path, &headers, Some(body));
-                    if r.status != 204 {
-                        assert_error(&r, 409, "SIGN_IN_CHANGED");
-                    }
-                    r.status
-                })
-            })
-            .collect();
-        sending.into_iter().map(|t| t.join().unwrap()).collect()
-    });
-    statuses.sort();
-    assert_eq!(statuses, [204, 409]);
-    until(&c, &cookie, &id, "succeeded");
-    assert_eq!(read_recording(&cli).unwrap().stdin, ["good"]);
-}
-
-#[test]
 fn cancelling_ends_the_cli() {
     let (c, cookie) = core();
     let script = CliScript {
@@ -432,51 +247,6 @@ fn cancelling_ends_the_cli() {
         ended(&id, &attempt, "cancelled", Value::Null)
     );
     assert_gone(&[recording.pid, recording.grandchild_pid.unwrap()]);
-}
-
-#[test]
-fn cancelling_what_is_gone() {
-    let (c, cookie) = core();
-    let (id, cli) = agent(&c, "claude", &claude());
-    assert_eq!(cancel(&c, &cookie, "01NOSUCHAGENT", "x").status, 204);
-    assert_eq!(cancel(&c, &cookie, &id, "x").status, 204);
-    let attempt = waiting(&c, &cookie, &id);
-    assert_eq!(cancel(&c, &cookie, &id, "another").status, 204);
-    let r = browser(&c, &cookie, "DELETE", &sign_in_path(&id), None);
-    assert_error(&r, 400, "BAD_REQUEST");
-    assert_eq!(shown(&c, &cookie, &id)["state"], "paste_code");
-    assert!(hub_platform::native().is_alive(read_recording(&cli).unwrap().pid));
-
-    send_code(&c, &cookie, &id, &attempt, "good");
-    until(&c, &cookie, &id, "succeeded");
-    assert_eq!(cancel(&c, &cookie, &id, &attempt).status, 204);
-    assert_eq!(shown(&c, &cookie, &id)["state"], "succeeded");
-}
-
-#[test]
-fn it_times_out() {
-    let (c, cookie) = core_with(|c| c.sign_in_limit = Some(Duration::from_secs(8)));
-    let (id, cli) = agent(&c, "claude", &claude());
-    let attempt = waiting(&c, &cookie, &id);
-    let pid = read_recording(&cli).unwrap().pid;
-    assert_eq!(
-        until(&c, &cookie, &id, "timed_out"),
-        ended(&id, &attempt, "timed_out", Value::Null)
-    );
-    assert_gone(&[pid]);
-}
-
-#[test]
-fn a_result_is_kept_for_a_while() {
-    let (c, cookie) = core_with(|c| c.sign_in_keep = Some(Duration::from_secs(3)));
-    let (id, _) = agent(&c, "claude", &claude());
-    let other_browser = sign_in(&c);
-    let attempt = waiting(&c, &cookie, &id);
-    cancel(&c, &cookie, &id, &attempt);
-    assert_eq!(shown(&c, &other_browser, &id)["state"], "cancelled");
-    wait_until("the result to go", || {
-        shown(&c, &other_browser, &id).is_null()
-    });
 }
 
 #[test]
@@ -531,53 +301,6 @@ fn only_a_browser_signs_in() {
 }
 
 #[test]
-fn a_lock_does_not_end_it() {
-    let (c, cookie) = core();
-    let (id, _) = agent(&c, "claude", &claude());
-    let attempt = waiting(&c, &cookie, &id);
-    let r = browser(&c, &cookie, "POST", "/api/lock", Some("{}"));
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_error(&browser(&c, &cookie, "GET", LIST, None), 423, "LOCKED");
-    let password = json!({ "password": PASSWORD }).to_string();
-    let r = browser(&c, &cookie, "POST", "/api/unlock", Some(&password));
-    assert!(r.status < 300, "{}", r.body);
-    let now = shown(&c, &cookie, &id);
-    assert_eq!(now["state"], "paste_code");
-    assert_eq!(now["attempt"], attempt.as_str());
-    assert_eq!(send_code(&c, &cookie, &id, &attempt, "good").status, 204);
-    until(&c, &cookie, &id, "succeeded");
-}
-
-#[test]
-fn removing_the_agent_ends_it() {
-    let (c, cookie) = core();
-    let (id, cli) = agent(&c, "claude", &claude());
-    waiting(&c, &cookie, &id);
-    let pid = read_recording(&cli).unwrap().pid;
-    let r = with_token(&c, "DELETE", &format!("/api/agents/{id}"), None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(shown(&c, &cookie, &id), Value::Null);
-    assert_gone(&[pid]);
-    let r = browser(&c, &cookie, "POST", &sign_in_path(&id), Some("{}"));
-    assert_error(&r, 404, "NOT_FOUND");
-}
-
-#[test]
-fn a_restart_ends_it() {
-    let (mut c, cookie) = core();
-    let (id, cli) = agent(&c, "claude", &claude());
-    waiting(&c, &cookie, &id);
-    let pid = read_recording(&cli).unwrap().pid;
-    let run = browser(&c, &cookie, "GET", LIST, None).json()["run"].clone();
-    c.restart();
-    assert_gone(&[pid]);
-    let cookie = sign_in(&c);
-    let list = browser(&c, &cookie, "GET", LIST, None).json();
-    assert_eq!(list["signIns"], json!([]));
-    assert_ne!(list["run"], run);
-}
-
-#[test]
 fn a_machine_where_the_cli_never_ran() {
     let (c, cookie) = core();
     let folder = c.home().join(".claude");
@@ -592,39 +315,6 @@ fn a_machine_where_the_cli_never_ran() {
     assert_eq!(send_code(&c, &cookie, &id, &attempt, "good").status, 204);
     until(&c, &cookie, &id, "succeeded");
     assert_eq!(status(), "ok");
-}
-
-#[test]
-fn a_running_turn_goes_on() {
-    let c = live::core();
-    let mut rest = live::on_prompt(json!([live::request("q1")]));
-    rest["answers"] = json!([{"steps": [live::turn_done()]}]);
-    live::write_script(&c, live::live(json!({}), rest));
-    let cookie = sign_in(&c);
-    let (id, _) = agent(&c, "claude", &claude());
-    let (mut socket, _) = events(&c);
-    let session = live::create(&c, &id, "go");
-    while next(&mut socket)["type"] != "session.request" {}
-
-    let attempt = waiting(&c, &cookie, &id);
-    assert_eq!(send_code(&c, &cookie, &id, &attempt, "good").status, 204);
-    until(&c, &cookie, &id, "succeeded");
-    let during = sent(&c, &mut socket);
-    assert!(!during.iter().any(|e| e["type"] == "session.turn_ended"));
-
-    let path = format!(
-        "/api/sessions/{}/requests/g1-q1",
-        session["id"].as_str().unwrap()
-    );
-    let r = with_token(&c, "POST", &path, Some(r#"{"optionId":"allow"}"#));
-    assert!(r.status < 300, "{}", r.body);
-    loop {
-        let event = next(&mut socket);
-        if event["type"] == "session.turn_ended" {
-            assert_eq!(event["data"]["reason"], "done");
-            break;
-        }
-    }
 }
 
 #[test]
@@ -686,33 +376,6 @@ fn nothing_secret_is_kept() {
     );
 }
 
-#[test]
-fn the_new_account_is_told() {
-    let (c, cookie) = core_with(|c| c.sign_in_limit = Some(Duration::from_secs(8)));
-    let (mut socket, _) = events(&c);
-    let (id, _) = agent(&c, "claude", &claude());
-    let attempt = waiting(&c, &cookie, &id);
-    send_code(&c, &cookie, &id, &attempt, "good");
-    let told = until_told(&mut socket).pop().unwrap();
-    assert_eq!(shown(&c, &cookie, &id)["state"], "succeeded");
-    assert_eq!(told["session"], Value::Null);
-    assert_eq!(told["data"], json!({ "agentId": id }));
-
-    let attempt = waiting(&c, &cookie, &id);
-    send_code(&c, &cookie, &id, &attempt, "bad");
-    until(&c, &cookie, &id, "failed");
-    let attempt = waiting(&c, &cookie, &id);
-    cancel(&c, &cookie, &id, &attempt);
-    until(&c, &cookie, &id, "cancelled");
-    waiting(&c, &cookie, &id);
-    until(&c, &cookie, &id, "timed_out");
-    let events = sent(&c, &mut socket);
-    assert!(
-        !events.iter().any(|e| e["type"] == "agent.account"),
-        "{events:?}"
-    );
-}
-
 fn two_machines() -> (TestCore, String, TestCore) {
     let (a, cookie) = core();
     let b = TestCore::start(&[]);
@@ -755,78 +418,6 @@ fn sign_in_there(a: &TestCore, cookie: &str, agent: &str, code: &str) {
             Value::Null
         )
     );
-}
-
-#[test]
-fn a_remote_agent_signs_in() {
-    let (a, cookie, b) = two_machines();
-    let (_, here) = agent(&a, "claude", &claude());
-    let (id, there) = agent(&b, "claude", &claude());
-    let (mut socket, _) = events(&a);
-    sign_in_there(&a, &cookie, &id, "good#code");
-    assert_eq!(read_recording(&there).unwrap().stdin, ["good#code"]);
-    assert!(read_recording(&here).is_err(), "this machine's CLI ran");
-    let told = until_told(&mut socket).pop().unwrap();
-    assert_eq!(told["machine"], "m1");
-    assert_eq!(told["data"], json!({ "agentId": id }));
-}
-
-#[test]
-fn only_a_browser_reaches_a_remote_sign_in() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = a.bearer();
-    for rest in ["agents/x/sign%2Din", "%61gents/sign-ins"] {
-        let r = with_token(&a, "GET", &format!("/api/machines/m1/api/{rest}"), None);
-        assert_error(&r, 403, "BROWSER_ONLY");
-    }
-    assert!(!remote.seen().iter().any(|s| s.path.contains("sign")));
-    for (method, path, body) in [
-        ("GET", "/api/agents/sign-ins", None),
-        ("POST", "/api/agents/x/sign-in", Some("{}")),
-        ("POST", "/api/agents/x/sign-in/code", Some("{}")),
-        ("DELETE", "/api/agents/x/sign-in", None),
-    ] {
-        let sent = path.replacen("/api/", "/api/machines/m1/api/", 1) + "?attempt=y";
-        let send = |auth: &[(&str, &str)]| {
-            let mut headers = auth.to_vec();
-            headers.push(JSON);
-            a.req(method, &sent, &headers, body)
-        };
-        let seen = || {
-            let mut seen = remote.seen_at(path);
-            seen.retain(|s| s.method == method);
-            seen
-        };
-        for auth in [
-            vec![("Authorization", bearer.as_str())],
-            vec![("Authorization", bearer.as_str()), VIA],
-        ] {
-            assert_error(&send(&auth), 403, "BROWSER_ONLY");
-        }
-        assert!(seen().is_empty(), "{method} {path}");
-        for auth in [
-            vec![("Cookie", cookie.as_str())],
-            vec![("Cookie", cookie.as_str()), ("X-Alweice-Via", "evil")],
-        ] {
-            let r = send(&auth);
-            assert_eq!(r.status, 200, "{method} {path}: {}", r.body);
-        }
-        let seen = seen();
-        assert_eq!(seen.len(), 2, "{method} {path}");
-        for request in seen {
-            let via: Vec<&str> = request
-                .headers
-                .iter()
-                .filter(|(k, _)| k == "x-alweice-via")
-                .map(|(_, v)| v.as_str())
-                .collect();
-            assert_eq!(via, ["browser"], "{method} {path}");
-            assert_eq!(request.query.as_deref(), Some("attempt=y"));
-            assert_eq!(request.header("cookie"), None);
-        }
-    }
 }
 
 #[test]

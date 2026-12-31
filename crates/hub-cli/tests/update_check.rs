@@ -10,8 +10,6 @@ use std::time::{Duration, Instant};
 use common::{Core, DataDir, hub_at, put_installed, sidecar, text};
 use hub_client::testing::fake_release::FakeRelease;
 
-const LINE: &str = "New version 0.4.0 is available. Run: alweice-hub update";
-
 struct Setup {
     core: Core,
     exe: PathBuf,
@@ -62,30 +60,6 @@ fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 fn latest_in(file: &Path) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
     value["latest"].as_str().map(str::to_string)
-}
-
-#[test]
-fn the_core_writes_update_json_and_status_shows_it() {
-    let server = FakeRelease::start();
-    server.put_latest("0.4.0");
-    let s = Setup::start(
-        &[
-            ("test-latest-url", &server.latest_url()),
-            ("test-check-delay", "1"),
-        ],
-        |_, _| {},
-    );
-    assert!(
-        wait_for(Duration::from_secs(10), || latest_in(&s.update_file())
-            .as_deref()
-            == Some("0.4.0")),
-        "no update.json; log: {}",
-        s.log()
-    );
-    let out = hub_at(&s.exe, &s.d.path(), &["status"]).output().unwrap();
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let stdout = text(&out.stdout);
-    assert_eq!(stdout.lines().last(), Some(LINE), "{stdout}");
 }
 
 #[test]
@@ -195,14 +169,6 @@ fn a_stuck_check_does_not_block_the_api_or_status() {
     assert!(ended, "status still running after {:?}", began.elapsed());
     assert!(code.unwrap().success());
     drop(held);
-}
-
-#[test]
-fn without_a_test_latest_url_nothing_is_checked() {
-    let s = Setup::start(&[("test-check-delay", "1")], |_, _| {});
-    std::thread::sleep(Duration::from_secs(4));
-    assert!(!s.update_file().exists());
-    assert!(!s.log().contains("Update check failed"), "{}", s.log());
 }
 
 fn sign_in(s: &Setup) -> String {

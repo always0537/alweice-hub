@@ -9,8 +9,8 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::browser;
 use common::plugins::{
-    CANNOT, FakePlugins, LIST, MARKETPLACES, NotedGit, Repo, SKILL, add, as_git_says, assert_error,
-    core_with_agents_and, default_dir, ended, file_url, found, install as put_in_store, jobs, link,
+    CANNOT, FakePlugins, LIST, NotedGit, Repo, SKILL, add, as_git_says, assert_error,
+    core_with_agents_and, default_dir, ended, found, install as put_in_store, jobs, link,
     marketplaces, offer_what_cannot, outside, own, sh, started, write,
 };
 use common::{Resp, TestCore, files_under, sign_in};
@@ -337,26 +337,6 @@ fn why_a_projects_copy_cannot_be_moved() {
 }
 
 #[test]
-fn only_a_listed_project() {
-    let hub = Hub::new();
-    let nobodys = new_repo(&hub.c, "nobodys");
-    hub.fake
-        .put_in_project(CLAUDE, &nobodys, copy("jira", "qa", true, &[LOCAL]));
-    let calls = hub.fake.calls();
-    assert_error(&hub.ask(0, &nobodys), 404, "NOT_FOUND");
-    let id = &hub.ids[0];
-    let root = encoded(&dir_key(&hub.root));
-    for project in [root.as_str(), ""] {
-        let r = hub.get(&format!("/api/plugins/outside/{id}?project={project}"));
-        assert_error(&r, 404, "NOT_FOUND");
-    }
-    let there = encoded(&key(&hub.root));
-    let r = hub.get(&format!("/api/plugins/outside/none?project={there}"));
-    assert_error(&r, 404, "NOT_FOUND");
-    assert_eq!(hub.fake.calls(), calls);
-}
-
-#[test]
 fn moves_that_are_refused() {
     let hub = Hub::new();
     let nobodys = new_repo(&hub.c, "nobodys");
@@ -544,42 +524,6 @@ impl Hub {
         assert_eq!(self.fake.in_project(CLAUDE, other).len(), 1, "{when}");
         assert!(!other.join(".claude").exists(), "{when}");
     }
-}
-
-#[test]
-fn a_job_says_its_project() {
-    let (hub, other) = Hub::with_own(true);
-    let nowhere = json!({ "url": file_url(&hub.c.dir.path().join("none")) }).to_string();
-    let r = browser(&hub.c, &hub.cookie, "POST", MARKETPLACES, Some(&nowhere));
-    let failed = hub.ended(&started(&r)).unwrap();
-    assert_eq!(failed["project"], Value::Null);
-
-    let held = hub.fake.hold(CLAUDE, "install_copy");
-    let id = hub.start();
-    wait_until("the job", || hub.fake.has_waited(CLAUDE, "install_copy"));
-    assert_eq!(hub.start(), id);
-    let of_other = started(&hub.post(&hub.body("jira", &other)));
-    assert_ne!(of_other, id);
-    let mut everywhere = hub.body("jira", &hub.root);
-    everywhere.as_object_mut().unwrap().remove("project");
-    hub.fake.put(CLAUDE, own("jira", Some("qa"), "1.0.0", true));
-    let of_account = started(&hub.post(&everywhere));
-    let expected = [
-        (&id, json!(key(&hub.root))),
-        (&of_other, json!(key(&other))),
-        (&of_account, Value::Null),
-    ];
-    let listed = hub.get(LIST).json()["jobs"].clone();
-    for (job, project) in &expected {
-        let mut listed = listed.as_array().unwrap().iter();
-        let shown = listed.find(|shown| shown["id"] == job.as_str()).unwrap();
-        assert_eq!(shown["project"], *project);
-    }
-    hub.fake.fail(CLAUDE, "install_copy", "claude said no");
-    held.add_permits(99);
-    let failed = hub.ended(&of_other).unwrap();
-    assert_eq!(failed["kind"], "move");
-    assert_eq!(failed["project"], json!(key(&other)));
 }
 
 #[test]

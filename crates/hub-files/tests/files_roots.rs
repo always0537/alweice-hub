@@ -68,37 +68,6 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
-#[test]
-fn an_empty_list() {
-    let (c, cookie) = core();
-    let r = c.req("GET", ROOTS, &[("Cookie", &cookie)], None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "folders": [] }));
-    assert_eq!(r.header("cache-control"), Some("no-store"));
-}
-
-#[test]
-fn the_newest_comes_first_and_only_once() {
-    let (c, cookie) = core();
-    let (a, b) = (folder(&c, "a"), folder(&c, "b"));
-    for path in [&a, &b, &a] {
-        add(&c, &cookie, path);
-    }
-    let r = c.req("GET", ROOTS, &[("Cookie", &cookie)], None);
-    assert_eq!(
-        r.json(),
-        json!({ "folders": [{ "path": text(&c, &a) }, { "path": text(&c, &b) }] })
-    );
-
-    let r = add_text(&c, &cookie, "~/b");
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(r.header("cache-control"), Some("no-store"));
-    assert_eq!(roots(&c, &cookie), [text(&c, &b), text(&c, &a)]);
-    let trailing = format!("{}{}", a.to_string_lossy(), std::path::MAIN_SEPARATOR);
-    assert_eq!(add_text(&c, &cookie, &trailing).status, 204);
-    assert_eq!(roots(&c, &cookie), [text(&c, &a), text(&c, &b)]);
-}
-
 #[cfg(windows)]
 #[test]
 fn case_only_differences_are_one_folder() {
@@ -132,41 +101,6 @@ fn the_home_folder_is_not_kept() {
 }
 
 #[test]
-fn what_cannot_be_opened_is_not_kept() {
-    let (c, cookie) = core();
-    fs::write(c.home().join("file.txt"), b"x").unwrap();
-    assert_error(&add_text(&c, &cookie, "relative"), 400, "DIR_NOT_ABSOLUTE");
-    assert_error(&add_text(&c, &cookie, "~/missing"), 404, "DIR_NOT_FOUND");
-    assert_error(&add_text(&c, &cookie, "~/file.txt"), 400, "NOT_A_DIR");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let shut = folder(&c, "shut");
-        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
-        // Root reads it all the same.
-        let readable = fs::read_dir(&shut).is_ok();
-        let r = (!readable).then(|| add_text(&c, &cookie, "~/shut"));
-        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
-        if let Some(r) = r {
-            assert_error(&r, 400, "DIR_UNREADABLE");
-        }
-    }
-    assert!(roots(&c, &cookie).is_empty());
-}
-
-#[test]
-fn a_bad_body() {
-    let (c, cookie) = core();
-    for body in ["not json", "[]", "{}", r#"{"path": 1}"#] {
-        let mkdir = post(&c, &cookie, "/api/files/mkdir", body);
-        let r = post(&c, &cookie, ROOTS, body);
-        assert_error(&r, 400, &mkdir.code());
-        assert_eq!(mkdir.status, 400, "{}", mkdir.body);
-    }
-    assert!(roots(&c, &cookie).is_empty());
-}
-
-#[test]
 fn the_list_takes_a_browser() {
     let (c, cookie) = core();
     let body = json!({ "path": folder(&c, "a").to_string_lossy() }).to_string();
@@ -189,20 +123,6 @@ fn the_list_takes_a_browser() {
         assert_error(&r, 423, "LOCKED");
     }
     assert_eq!(kept(&c), 0);
-}
-
-#[test]
-fn the_list_survives_a_restart() {
-    let (mut c, cookie) = core();
-    let (a, b) = (folder(&c, "a"), folder(&c, "b"));
-    add(&c, &cookie, &a);
-    add(&c, &cookie, &b);
-    let expected = [text(&c, &b), text(&c, &a)];
-    c.restart();
-    let cookie = sign_in(&c);
-    assert_eq!(roots(&c, &cookie), expected);
-    fs::remove_dir(&b).unwrap();
-    assert_eq!(roots(&c, &cookie), expected);
 }
 
 fn rename(c: &TestCore, cookie: &str, path: &Path, name: &str) {

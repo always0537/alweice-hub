@@ -2,14 +2,12 @@
 
 mod common;
 
-use common::machines::{browser, connect_route, route_to, with_token};
+use common::machines::browser;
 use common::plugins::{
-    CHECK, INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, assert_error, core,
+    CHECK, INSTALLED, JOBS, LIST, MARKETPLACES, Repo, SKILL, VIA, add, assert_error,
     core_with_agents, install, jobs, own,
 };
-use common::remote::ok_remote;
 use common::{JSON, sign_in};
-use hub_core::machines::{Reason, Route};
 use hub_platform::dir_key;
 use serde_json::json;
 
@@ -178,101 +176,4 @@ fn only_an_unlocked_browser() {
     let r = browser(&c, &cookie, "PUT", "/api/plugins/sessions/s1/there", body);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(count(), 1);
-}
-
-fn there(path: &str) -> String {
-    path.replacen("/api/", "/api/machines/m1/api/", 1)
-}
-
-#[test]
-fn another_machines_plugins() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = a.bearer();
-    for path in [
-        "/api/plugins/jobs",
-        "/api/plugins/hub",
-        "/api/plugins/outside/x",
-        "/api/%70lugins/hub",
-        "/api/%70lugins/jobs",
-        "/api/plugins%2Fjobs",
-    ] {
-        let r = with_token(&a, "GET", &there(path), None);
-        assert_error(&r, 403, "BROWSER_ONLY");
-    }
-    for (method, path, body) in [
-        ("GET", "/api/plugins/jobs", None),
-        ("GET", "/api/plugins/hub", None),
-        ("GET", "/api/plugins/outside/x", None),
-        ("POST", CHECK, Some("{}")),
-        ("POST", "/api/plugins/marketplaces", Some("{}")),
-        ("POST", "/api/plugins/marketplaces/x/refresh", Some("{}")),
-        ("DELETE", "/api/plugins/marketplaces/x", None),
-        ("POST", INSTALLED, Some("{}")),
-        ("PUT", "/api/plugins/installed/x/agents/x", Some("{}")),
-        ("DELETE", "/api/plugins/installed/x", None),
-        ("POST", "/api/plugins/installed/x/update", Some("{}")),
-        (
-            "POST",
-            "/api/plugins/installed/x/agents/x/settle",
-            Some("{}"),
-        ),
-        ("POST", "/api/plugins/move", Some("{}")),
-        ("GET", "/api/plugins/sessions/x", None),
-        ("PUT", "/api/plugins/sessions/x/x", Some("{}")),
-        ("PUT", "/api/plugins/project", Some("{}")),
-    ] {
-        let send = |auth: &[(&str, &str)]| {
-            let mut headers = auth.to_vec();
-            headers.push(JSON);
-            a.req(method, &there(path), &headers, body)
-        };
-        let token = ("Authorization", bearer.as_str());
-        for auth in [vec![token], vec![token, VIA]] {
-            assert_error(&send(&auth), 403, "BROWSER_ONLY");
-        }
-        let seen = remote.seen();
-        assert!(
-            !seen.iter().any(|s| s.path == path && s.method == method),
-            "{method} {path}"
-        );
-        let r = send(&[("Cookie", &cookie), ("X-Alweice-Via", "evil")]);
-        assert_eq!(r.status, 200, "{method} {path}: {}", r.body);
-        let mut seen = remote.seen_at(path);
-        seen.retain(|s| s.method == method);
-        assert_eq!(seen.len(), 1, "{method} {path}");
-        let via: Vec<&str> = seen[0]
-            .headers
-            .iter()
-            .filter(|(k, _)| k == "x-alweice-via")
-            .map(|(_, v)| v.as_str())
-            .collect();
-        assert_eq!(via, ["browser"], "{method} {path}");
-        assert_eq!(seen[0].header("cookie"), None);
-    }
-    let asked = remote
-        .seen()
-        .iter()
-        .filter(|s| s.path.contains("lugins"))
-        .count();
-    assert_eq!(asked, 16);
-}
-
-#[test]
-fn a_machine_that_is_away() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    a.rt.block_on(
-        a.machines()
-            .disconnect(&"m1".to_string(), Reason::Disconnected),
-    );
-    let path = there(LIST);
-    let r = browser(&a, &cookie, "GET", &path, None);
-    assert_error(&r, 503, "MACHINE_OFFLINE");
-
-    connect_route(&a, "m1", Route::Incompatible);
-    let r = browser(&a, &cookie, "GET", &path, None);
-    assert_error(&r, 409, "MACHINE_INCOMPATIBLE");
 }

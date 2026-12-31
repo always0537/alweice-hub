@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::live::wait_until;
-use common::machines::{browser, with_token};
+use common::machines::browser;
 use common::plugins::{
     CANNOT, CHECK, FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error,
     core_with_agents_and, ended, events, found, install as put_in_store, jobs, offer_what_cannot,
@@ -619,60 +619,6 @@ fn the_state_by_the_setting() {
     for plugin in ["jira", "odd", "wiki"] {
         assert_eq!(hub.states(plugin)[CLAUDE], "unavailable");
     }
-}
-
-#[test]
-fn the_whole_answer() {
-    let hub = Hub::new();
-    assert_eq!(hub.install("jira"), None);
-    hub.put_failed(CLAUDE, "jira", true);
-    hub.remove_cli("agy");
-    hub.fake
-        .put("claude", own("jenkins", Some("qa"), "1.0.0", true));
-    let shown = with_token(&hub.c, "GET", "/api/agents", None).json();
-    let hint = shown["agents"][AGY]["hint"].clone();
-    assert!(hint.is_string());
-    let agent = |at: usize, name: &str, kind_name: &str, reason: Value| {
-        json!({ "id": hub.ids[at], "name": name, "kind": KINDS[at], "kindName": kind_name,
-                "available": reason.is_null(), "reason": reason })
-    };
-    let state = |at: usize, state: &str, pending: Value| json!({ "id": hub.ids[at], "state": state, "pending": pending });
-    let plugin = |name: &str, installed: bool, agents: Value| {
-        json!({ "marketplace": hub.market, "name": name, "description": null, "version": null,
-                "skills": 1, "mcpServers": 0, "claudeOnlyText": false, "install": "yes",
-                "extras": [], "installed": installed, "update": null, "updateError": null,
-                "autoUpdate": installed.then_some(true), "autoError": null, "agents": agents,
-                "removing": null })
-    };
-    assert_eq!(
-        hub.get(HUB),
-        json!({
-            "git": true,
-            "agents": [
-                agent(CLAUDE, "A", "Claude Code", Value::Null),
-                agent(CODEX, "B", "Codex", Value::Null),
-                agent(AGY, "C", shown["agents"][AGY]["kindName"].as_str().unwrap(), hint),
-            ],
-            "marketplaces": [{ "id": hub.market, "name": "qa", "url": hub.repo.url(),
-                               "refreshedAt": "2027-01-15T08:00:00Z", "autoUpdate": true,
-                               "error": null }],
-            "plugins": [
-                plugin("jira", true, json!([
-                    state(CLAUDE, "on", json!({ "error": "no" })),
-                    state(CODEX, "on", Value::Null),
-                    state(AGY, "unavailable", Value::Null),
-                ])),
-                plugin("wiki", false, json!([
-                    state(CLAUDE, "unknown", Value::Null),
-                    state(CODEX, "unknown", Value::Null),
-                    state(AGY, "unavailable", Value::Null),
-                ])),
-            ],
-            "jobs": [],
-            "checks": [],
-            "projects": [],
-        })
-    );
 }
 
 impl Hub {

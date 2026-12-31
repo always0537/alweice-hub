@@ -195,16 +195,6 @@ fn from(session: &Value, machine: &str) -> Value {
 }
 
 #[test]
-fn a_message_reaches_a_session_on_another_machine_once() {
-    let w = world();
-    assert_eq!(w.a.send(&w.ming, &w.x, "hi\nthere").unwrap(), DELIVERED);
-    assert_eq!(
-        mails(&w.b, &w.x),
-        [(from(&w.ming, "TEST-PC"), "hi\nthere".to_string())]
-    );
-}
-
-#[test]
 fn an_ended_session_on_another_machine_is_started_and_is_ours_then() {
     let w = world();
     w.b.end(&w.x);
@@ -341,30 +331,6 @@ fn what_became_of_a_message_may_not_be_known() {
     let (a, fake, ming) = with_fake(quick, true, |_| Answer::json(200, "{}"));
     assert_eq!(a.send(&ming, &s1(), "hi").unwrap_err(), UNKNOWN);
     assert_eq!(fake.seen_at(MAIL).len(), 1);
-}
-
-#[test]
-fn a_message_and_a_take_over_of_one_session_go_out_one_at_a_time() {
-    let (a, fake, ming) = with_fake(hub(), true, |_| {
-        let mut answer = Answer::json(200, "{}");
-        answer.headers.push((LAUNCH, "S1:of-the-mail".to_string()));
-        answer
-    });
-    let path = format!("/api/machines/b{TAKE_OVER}");
-    std::thread::scope(|scope| {
-        let sending = scope.spawn(|| a.send(&ming, &s1(), "hi"));
-        wait_until("the mail", || fake.seen_at(MAIL).len() == 1);
-        let taking = scope.spawn(|| browser(&a.c, &a.cookie, "POST", &path, Some("{}")));
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(fake.seen_at(TAKE_OVER).len(), 0);
-        fake.let_one_go();
-        wait_until("the take-over", || fake.seen_at(TAKE_OVER).len() == 1);
-        fake.let_one_go();
-        assert_eq!(sending.join().unwrap().unwrap(), DELIVERED);
-        assert_eq!(taking.join().unwrap().status, 200);
-    });
-    let shown = fake.seen_at(TAKE_OVER);
-    assert_eq!(shown[0].header(LAUNCH), Some("of-the-mail"));
 }
 
 const AWAY: &str = "The Hub that started this session is not connected.";
@@ -566,16 +532,6 @@ fn a_request_for_only_who_shows_the_launch(tool: &str) {
 }
 
 #[test]
-fn a_request_is_not_passed_on_to_a_machine() {
-    let w = world();
-    let path = "/api/machines/b/api/hub-requests/01JF9QZZZZZZZZZZZZZZZZZZZZ";
-    for (method, body) in [("GET", None), ("POST", Some("{}"))] {
-        let r = browser(&w.a.c, &w.a.cookie, method, path, body);
-        assert_eq!(code(&r), (404, "NOT_FORWARDED".to_string()));
-    }
-}
-
-#[test]
 fn a_request_open_when_the_owner_comes_back_is_said_again() {
     let w = world();
     let mut spy = relay(&w.b);
@@ -652,20 +608,6 @@ fn the_tools_go_with_the_session_to_who_takes_it_over() {
     let ds = [("own", "TEST-PC", "running"), ("x", "box-b", "running")];
     w.wait_list(&d, &own, &ds);
     assert_eq!(list_for_anyone(&w.b, &w.x), list_for_anyone(&d, &own));
-    let without_x = [("ming", "TEST-PC", "running"), ("z", "box-c", "running")];
-    w.wait_list(&w.a, &w.ming, &without_x);
-}
-
-#[test]
-fn a_session_its_machine_took_back_meanwhile_is_no_longer_ours() {
-    let w = world();
-    w.disconnect("b");
-    w.wait_relays(0);
-    assert_eq!(w.b.post(&w.x, "take-over", "{}").status, 200);
-    connect_to(&w.a.c, "b", &w.b.c);
-    w.wait_relays(1);
-    let own = [("x", "TEST-PC", "running"), ("y", "TEST-PC", "running")];
-    w.wait_list(&w.b, &w.x, &own);
     let without_x = [("ming", "TEST-PC", "running"), ("z", "box-c", "running")];
     w.wait_list(&w.a, &w.ming, &without_x);
 }

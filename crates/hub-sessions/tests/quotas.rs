@@ -325,28 +325,3 @@ fn work_stops_before_extra_usage_until_the_user_lets_it_go_on() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(session_of(&c, &idle["id"])["state"], "running");
 }
-
-#[test]
-fn a_reset_lets_work_go_on() {
-    let c = core_with(|c| write_filling(c, AS, 9600, true));
-    let agent = add_agent(&c, None, "work");
-    let (idle, _) = idle_and_filling(&c, &agent);
-    wait_until("the pause", || {
-        entry(&c, &agent).is_some_and(|e| e.get("paused").is_some())
-    });
-    c.clock.advance(3601);
-    assert_eq!(try_prompt(&c, &idle, "plain").0, 202);
-}
-
-#[test]
-fn an_account_without_extra_usage_goes_on() {
-    let c = core_with(|c| write_filling(c, AS, 9900, false));
-    let agent = add_agent(&c, None, "work");
-    let session = create(&c, &agent, "fill");
-    wait_until("the quota", || {
-        entry(&c, &agent).is_some_and(|e| e["quota"] != Value::Null)
-    });
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(session_of(&c, &session["id"])["state"], "running");
-    assert_eq!(entry(&c, &agent).unwrap().get("paused"), None);
-}

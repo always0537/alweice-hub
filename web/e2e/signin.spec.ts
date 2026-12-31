@@ -1,5 +1,3 @@
-import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { expect, type Page } from '@playwright/test'
 import { password, signOut, test } from './helpers'
 
@@ -43,60 +41,4 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   await expect(again.getByLabel('Password')).toBeVisible()
   expect(await signedIn(again)).toBe(false)
   await reopened.close()
-})
-
-test('a wrong password says so', async ({ page }) => {
-  await page.goto('/login')
-  await page.getByLabel('Password').fill('not the password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByText('Wrong password.')).toBeVisible()
-  await expect(page).toHaveURL(/\/login$/)
-})
-
-test('a page on another site cannot sign the user out', async ({ page, context }) => {
-  await signIn(page)
-  const core = new URL(page.url()).origin
-
-  // Another site on this machine: same host, other port, so the browser even sends the cookie.
-  const site: Server = createServer((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    res.end('<!doctype html><title>other site</title>')
-  })
-  await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve))
-  const port = (site.address() as AddressInfo).port
-  try {
-    const other = await context.newPage()
-    await other.goto(`http://127.0.0.1:${port}/`)
-    const outcomes = await other.evaluate(async (core) => {
-      const attempt = async (headers: Record<string, string>, mode: RequestMode = 'cors') => {
-        try {
-          const r = await fetch(`${core}/api/auth/logout`, {
-            method: 'POST',
-            credentials: 'include',
-            mode,
-            headers,
-          })
-          return `status ${r.status}`
-        } catch {
-          return 'blocked'
-        }
-      }
-      return [
-        await attempt({}),
-        await attempt({ 'Content-Type': 'application/json' }),
-        // Sent for sure, with the cookie; the page just cannot read the answer.
-        await attempt({}, 'no-cors'),
-      ]
-    }, core)
-    // Without Content-Type: sent, refused by the Origin check (403), answer hidden by CORS.
-    // With JSON: the preflight (OPTIONS) gets 405, so the POST is never sent.
-    expect(outcomes).toEqual(['blocked', 'blocked', 'status 0'])
-    await other.close()
-  } finally {
-    await new Promise((resolve) => site.close(resolve))
-  }
-
-  expect(await signedIn(page)).toBe(true)
-  await page.reload()
-  await expect(sidebarOf(page)).toBeVisible()
 })

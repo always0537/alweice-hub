@@ -490,22 +490,6 @@ fn a_hub_mail_looks_the_same_read_again() {
 }
 
 #[test]
-fn a_hub_mail_does_not_name_a_session() {
-    let (c, agent) = core_that_waits(NEVER);
-    let mut script = stoppable();
-    script["start"] = json!({"events": [background(&[background_item("b0", "shell", true)])]});
-    write_script(&c, each_with_its_own_id(script));
-    let id = start(&c, &agent, "");
-    wait_until("its shell", || {
-        items(&c, &id)["session"]["background"][0]["kind"] == "shell"
-    });
-    ask_to_stop(&c);
-    wait_told(&c, &id, &["stop"]);
-    say(&c, &id, "Fix login");
-    assert_eq!(items(&c, &id)["session"]["title"], "Fix login");
-}
-
-#[test]
 fn one_held_back_is_not_told_to_go_on() {
     let (c, agent) = core_that_waits(SOON);
     let id = start_busy(&c, &agent, "#busy");

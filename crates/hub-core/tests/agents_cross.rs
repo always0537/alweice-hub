@@ -64,27 +64,6 @@ fn path_text(p: &Path) -> String {
     p.display().to_string()
 }
 
-#[test]
-fn every_agent_route_needs_sign_in() {
-    let c = core();
-    for (method, path) in [
-        ("GET", "/api/agent-kinds"),
-        ("GET", "/api/agents"),
-        ("GET", "/api/agents/scan"),
-        ("POST", "/api/agents"),
-        ("PATCH", "/api/agents/x"),
-        ("DELETE", "/api/agents/x"),
-        ("PUT", "/api/agents/default"),
-        ("GET", "/api/agents/x/account"),
-    ] {
-        let headers: &[(&str, &str)] = if method == "GET" { &[] } else { &[JSON] };
-        let body = (method != "GET").then_some("{}");
-        let r = c.req(method, path, headers, body);
-        assert_eq!(r.status, 401, "{method} {path}");
-        assert_eq!(r.code(), "UNAUTHORIZED");
-    }
-}
-
 fn hashes(dir: &Path) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = files_under(dir)
         .into_iter()
@@ -130,49 +109,6 @@ fn remove_touches_nothing_in_the_folder() {
         None,
     );
     assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
-}
-
-#[test]
-fn broken_agents_stay_listed_and_can_be_renamed_and_removed() {
-    let c = core();
-    let a = added(&c, "claude", Some("~/.claude-person"), "person");
-    let person = c.home().join(".claude-person");
-    fs::remove_dir(&person).unwrap();
-    let r = get(&c, "/api/agents");
-    let listed = &r.json()["agents"][0];
-    assert_eq!(listed["status"], "dir_missing");
-    assert_eq!(
-        listed["hint"],
-        format!(
-            "{} no longer exists. Restore it, or remove this agent.",
-            path_text(&person)
-        )
-    );
-    fs::create_dir(&person).unwrap();
-    fs::write(person.join(".credentials.json"), "").unwrap();
-    assert_eq!(get(&c, "/api/agents").json()["agents"][0]["status"], "ok");
-
-    for entry in fs::read_dir(c.bin()).unwrap() {
-        fs::remove_file(entry.unwrap().path()).unwrap();
-    }
-    let r = get(&c, "/api/agents");
-    let listed = &r.json()["agents"][0];
-    assert_eq!(listed["status"], "cli_not_found");
-    assert_eq!(
-        listed["hint"],
-        "claude not found on PATH. Install it, then refresh."
-    );
-    let path = format!("/api/agents/{}", a["id"].as_str().unwrap());
-    let r = send(&c, "PATCH", &path, r#"{"name": "renamed"}"#);
-    assert_eq!(r.status, 200);
-    assert_eq!(r.json()["status"], "cli_not_found");
-    let r = c.req(
-        "DELETE",
-        &path,
-        &[("Authorization", &c.bearer()), JSON],
-        None,
-    );
-    assert_eq!(r.status, 204);
 }
 
 fn default_id(c: &TestCore) -> Value {

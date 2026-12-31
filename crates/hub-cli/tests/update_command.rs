@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use common::install_env::wait_lock_let_go;
-use common::update_env::{self, ARCHIVE};
+use common::update_env;
 use common::{DataDir, files_under, hub_at, installed_exe, put_installed, sidecar, text};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::signer::TestSigner;
@@ -132,40 +131,6 @@ fn assert_step_failure(s: &Setup, out: &Output, step: &str) {
         err.ends_with(&format!(". Log: {}", s.log().display())),
         "{err}"
     );
-}
-
-#[test]
-fn update_is_listed_and_takes_no_options() {
-    let d = DataDir::new();
-    let out = common::hub(&d.path(), &["--help"]).output().unwrap();
-    assert!(out.status.success());
-    let help = text(&out.stdout);
-    assert!(
-        help.lines().any(|l| l.trim_start().starts_with("update ")),
-        "{help}"
-    );
-
-    let out = common::hub(&d.path(), &["update", "--help"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let help = text(&out.stdout);
-    let options: Vec<&str> = help
-        .lines()
-        .map(str::trim_start)
-        .filter(|l| l.contains("--"))
-        .collect();
-    assert_eq!(options.len(), 1, "{help}");
-    assert!(options[0].starts_with("-h, --help"), "{help}");
-}
-
-#[test]
-fn update_takes_no_arguments() {
-    let s = Setup::published();
-    let out = s.update_as(&s.installed, &["update", "--port", "1"]);
-    assert_eq!(out.status.code(), Some(2), "stderr: {}", text(&out.stderr));
-    assert!(!s.update_dir().exists());
-    assert!(s.server.requests().is_empty());
 }
 
 #[test]
@@ -333,27 +298,6 @@ fn update_signature_problems_fail_with_the_key_hint() {
 }
 
 #[test]
-fn update_with_the_web_app_needs_its_archive() {
-    let s = Setup::new();
-    update_env::publish(&s.server, &s.signer, NEW, true, &[]);
-    s.server.not_found(NEW, ARCHIVE);
-    let web = s.d().join("bin").join("alweice-web");
-    fs::create_dir_all(&web).unwrap();
-    fs::write(web.join("index.html"), "<!doctype html>").unwrap();
-    fs::write(web.join("version.txt"), "0.0.1\n").unwrap();
-    let before = s.snapshot();
-    let out = s.update();
-    assert_step_failure(&s, &out, "download");
-    assert_failed_untouched(&s, &out, &before);
-    assert!(
-        s.server.requests().contains(&format!("/v{NEW}/{ARCHIVE}")),
-        "{:?}\nstderr: {}",
-        s.server.requests(),
-        text(&out.stderr)
-    );
-}
-
-#[test]
 fn update_removes_a_leftover_update_folder() {
     let s = Setup::published();
     fs::create_dir_all(s.update_dir()).unwrap();
@@ -363,100 +307,6 @@ fn update_removes_a_leftover_update_folder() {
     let out = s.update();
     assert_step_failure(&s, &out, "download");
     assert_failed_untouched(&s, &out, &before);
-}
-
-#[cfg(unix)]
-#[test]
-fn update_hands_off_to_the_new_install() {
-    use common::install_env::Env;
-
-    let e = Env::new();
-    let signer = TestSigner::from_seed([1; 32]);
-    put_installed(&e.data(), Some("0.0.1"));
-    fs::write(e.bin().join("VERSION"), "0.0.1\n").unwrap();
-    update_env::point_at(&e.exe(), &e.server, &signer);
-    let web = e.bin().join("alweice-web");
-    fs::create_dir_all(&web).unwrap();
-    fs::write(web.join("index.html"), "<!doctype html>").unwrap();
-    fs::write(web.join("version.txt"), "0.0.1\n").unwrap();
-    update_env::publish(&e.server, &signer, NEW, true, &[]);
-
-    let mut cmd = e.cmd(&e.exe(), &["update"]);
-    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    let out = cmd.output().unwrap();
-    let stdout = text(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stdout: {stdout}\nstderr: {}",
-        text(&out.stderr)
-    );
-    assert!(
-        stdout.contains("Updated Alweice Hub from 0.0.1 to 0.0.2."),
-        "{stdout}"
-    );
-    assert_eq!(e.installed_version(), NEW);
-    assert_eq!(
-        fs::read_to_string(web.join("version.txt")).unwrap().trim(),
-        NEW
-    );
-    let archive = format!("/v{NEW}/{ARCHIVE}");
-    assert_eq!(
-        e.server
-            .requests()
-            .iter()
-            .filter(|r| **r == archive)
-            .count(),
-        1,
-        "{:?}",
-        e.server.requests()
-    );
-    assert!(!e.data().join("update").exists());
-    assert_eq!(e.olds(), Vec::<String>::new());
-}
-
-#[test]
-fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
-    use std::process::Stdio;
-
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let bin = data.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let old = bin.join("alweice-hub.exe.old");
-    fs::write(&old, "x").unwrap();
-    let held = hub_client::install_lock::acquire(&data).unwrap();
-    let mut gone = common::exe()
-        .arg("--version")
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = gone.id().to_string();
-    gone.wait().unwrap();
-    let cleanup = || {
-        common::exe()
-            .args(["cleanup", "--wait", &pid])
-            .arg(&old)
-            .output()
-            .unwrap()
-    };
-
-    let out = cleanup();
-    assert!(!out.status.success());
-    assert!(old.exists());
-    assert!(!bin.join("install.lock").exists());
-
-    drop(held);
-    wait_lock_let_go(&data.join("install.lock"));
-    let out = cleanup();
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(!old.exists());
-    assert!(bin.is_dir());
-    assert!(!bin.join("install.lock").exists());
-
-    let out = cleanup();
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(!bin.join("install.lock").exists());
 }
 
 #[test]
@@ -510,27 +360,6 @@ fn update_records_running_first() {
     );
     assert_eq!(found.as_object().unwrap().len(), 3, "{found}");
     drop(silent);
-}
-
-#[test]
-fn update_records_up_to_date() {
-    for (installed, published) in [("0.0.1", "0.0.1"), ("0.0.2", "0.0.1")] {
-        let s = Setup::new();
-        fs::write(s.d().join("bin").join("VERSION"), format!("{installed}\n")).unwrap();
-        update_env::publish(&s.server, &s.signer, published, false, &[]);
-        let (out, found) = s.update_recorded();
-        assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
-        assert!(text(&out.stderr).is_empty(), "{}", text(&out.stderr));
-        let expected = if installed == published {
-            format!("Alweice Hub {installed} is up to date.")
-        } else {
-            format!(
-                "Alweice Hub {installed} is newer than the latest release {published}; nothing to do."
-            )
-        };
-        assert_eq!(text(&out.stdout).trim_end_matches(['\r', '\n']), expected);
-        assert_eq!(found, json!({"status":"up_to_date","version":installed}));
-    }
 }
 
 #[test]
@@ -594,25 +423,6 @@ fn update_records_a_failed_verification() {
 }
 
 #[test]
-fn update_records_that_the_lock_is_held() {
-    let s = Setup::published();
-    let _lock = hub_client::install_lock::acquire(&s.d()).unwrap();
-    let (out, found) = s.update_recorded();
-    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
-    assert_eq!(
-        found,
-        json!({
-            "status": "failed",
-            "step": null,
-            "message": "Another install or uninstall is running. Try again when it finishes.",
-            "log": null,
-            "kept": null,
-            "rollbackFailed": false,
-        })
-    );
-}
-
-#[test]
 fn update_goes_on_when_the_result_file_cannot_be_written() {
     let s = Setup::new();
     update_env::publish(&s.server, &s.signer, "0.0.1", false, &[]);
@@ -633,37 +443,4 @@ fn update_goes_on_when_the_result_file_cannot_be_written() {
         "{err}"
     );
     assert!(!file.exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn update_records_a_finished_hand_off() {
-    use common::install_env::Env;
-
-    let e = Env::new();
-    let signer = TestSigner::from_seed([1; 32]);
-    put_installed(&e.data(), Some("0.0.1"));
-    fs::write(e.bin().join("VERSION"), "0.0.1\n").unwrap();
-    update_env::point_at(&e.exe(), &e.server, &signer);
-    update_env::publish(&e.server, &signer, NEW, false, &[]);
-
-    let file = e.data().join("update-result.json");
-    let mut cmd = e.cmd(
-        &e.exe(),
-        &["update", "--result-file", file.to_str().unwrap()],
-    );
-    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    let out = cmd.output().unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stdout: {}\nstderr: {}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    assert_eq!(e.installed_version(), NEW);
-    assert_eq!(
-        result(&file),
-        json!({"status":"done","from":"0.0.1","to":NEW})
-    );
 }

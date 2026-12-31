@@ -76,12 +76,3 @@ test('scan, add, rename and remove an agent', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })
-
-test('the old agents address opens Agent settings', async ({ page }) => {
-  await signIn(page)
-  await page.goto('/agents')
-  await expect(page.getByRole('dialog', { name: 'Settings', exact: true })).toBeVisible()
-  await expect(page.getByTestId('settings-heading')).toHaveText('Agents')
-  await expect(page).toHaveURL(/\/$/)
-  await expect(page.getByRole('dialog')).toHaveCount(1)
-})

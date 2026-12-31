@@ -3,7 +3,7 @@ use hub_base::clock::ManualClock;
 use super::*;
 use crate::alone::{Alone, MARKET, update};
 use crate::store;
-use crate::testing::own;
+use crate::testing::{own, write};
 
 #[tokio::test]
 async fn no_update_or_move_while_its_marketplace_is_removed() {
@@ -155,4 +155,32 @@ async fn the_hubs_own_job_keeps_why_a_move_failed() {
     busy.add_permits(9);
     alone.settled().await;
     plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_start_cleans_up() {
+    let mut alone = Alone::start(&["claude"]).await;
+    alone.offer("c1", &[("jira", "1"), ("wiki", "1")]).await;
+    alone.install("jira").await;
+    alone.install("wiki").await;
+    let inner = alone.inner();
+    let (kept, work, markets) = (inner.store(), inner.work(), inner.marketplaces());
+    let index = kept.join(".claude-plugin").join("marketplace.json");
+    let whole = fs::read(&index).unwrap();
+    alone.plugins.shutdown().await;
+    fs::rename(kept.join("plugins/jira"), kept.join(".old-jira")).unwrap();
+    write(&kept, ".old-wiki/skills/a/SKILL.md", "old");
+    write(&kept, ".tmp-1/x", "");
+    write(&work, "01OLD/new/x", "");
+    write(&markets, "01NOROW/x", "");
+    fs::remove_file(&index).unwrap();
+
+    alone.restart().await;
+    alone.settled().await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "1"]);
+    assert_eq!(fs::read(&index).unwrap(), whole);
+    let left = |folder: &Path| fs::read_dir(folder).map_or(0, Iterator::count);
+    assert_eq!([left(&kept), left(&work), left(&markets)], [2, 0, 1]);
+    assert!(markets.join(MARKET).is_dir());
+    alone.plugins.shutdown().await;
 }

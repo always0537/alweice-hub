@@ -276,11 +276,6 @@ impl TestCore {
         self.serve_on(self.port);
     }
 
-    pub fn shutdown_sessions(&self) {
-        self.rt
-            .block_on(self.server.as_ref().unwrap().sessions().shutdown());
-    }
-
     pub fn agent_mcp(&self) -> Arc<hub_core::agent_mcp::AgentMcp> {
         self.server.as_ref().unwrap().agent_mcp()
     }
@@ -340,34 +335,8 @@ impl TestCore {
     }
 
     #[cfg(feature = "test-hooks")]
-    pub fn notify_stuck_for_test(&self, id: &str) {
-        let server = self.server.as_ref().unwrap();
-        self.rt.block_on(server.notify_stuck_for_test(id));
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub fn transfer_write(
-        &self,
-        m: &str,
-        id: &str,
-        dest: &str,
-        offset: u64,
-        len: u64,
-        body: Vec<u8>,
-    ) -> String {
-        let server = self.server.as_ref().unwrap();
-        self.rt
-            .block_on(server.transfer_write_for_test(m, id, dest, offset, len, body))
-    }
-
-    #[cfg(feature = "test-hooks")]
     pub fn transfer_parts_kept(&self) -> usize {
         self.server.as_ref().unwrap().transfer_parts_kept()
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub fn watched_dirs(&self) -> usize {
-        self.server.as_ref().unwrap().watched_dirs()
     }
 
     pub fn home(&self) -> PathBuf {

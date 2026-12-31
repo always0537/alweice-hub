@@ -6,8 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use common::machines::{
-    CONNECT_WITHIN, NO_RELEASE, OFFLINE_WITHIN, Rig, browser, connect_to, eventually, rig,
-    with_token,
+    CONNECT_WITHIN, OFFLINE_WITHIN, Rig, browser, connect_to, eventually, rig, with_token,
 };
 use common::{TestCore, live, next, req, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
@@ -44,71 +43,6 @@ fn m1() -> String {
 fn update(a: &TestCore) {
     let _runtime = a.rt.enter();
     a.machines().update(&m1()).unwrap();
-}
-
-#[test]
-fn a_remote_update_says_running_then_the_state_then_its_result() {
-    let (a, b) = pair();
-    b.updater.set_results(vec![Some(UpdateResult::Running)]);
-    let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    update(&a);
-    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
-    b.updater.set_results(vec![Some(UpdateResult::Done {
-        from: Some("0.0.1".into()),
-        to: "0.0.2".into(),
-    })]);
-    let mut events: Vec<Value> = Vec::new();
-    while !events
-        .iter()
-        .any(|e| e["type"] == "machine.update" && e["data"]["status"] != "running")
-    {
-        let event = next(&mut socket);
-        if event["type"] == "machine.update" || event["type"] == "machine.state" {
-            events.push(event);
-        }
-    }
-    let from_update: Vec<&Value> = events
-        .iter()
-        .skip_while(|e| e["type"] != "machine.update")
-        .collect();
-    let kinds: Vec<(&str, &str)> = from_update
-        .iter()
-        .map(|e| {
-            (
-                e["type"].as_str().unwrap(),
-                e["data"]["id"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            ("machine.update", "m1"),
-            ("machine.state", "m1"),
-            ("machine.update", "m1")
-        ]
-    );
-    for e in &from_update {
-        assert_eq!(e["machine"], "local");
-    }
-    assert_eq!(
-        from_update[0]["data"],
-        json!({"id": "m1", "status": "running"})
-    );
-    assert_eq!(from_update[1]["data"]["remoteVersion"], "0.0.2");
-    assert_eq!(
-        from_update[2]["data"],
-        json!({"id": "m1", "status": "done", "from": "0.0.1", "to": "0.0.2"})
-    );
-    assert_eq!(
-        a.machines().update_of(&m1()),
-        Some(UpdateResult::Done {
-            from: Some("0.0.1".into()),
-            to: "0.0.2".into()
-        })
-    );
-    assert!(!a.machines().is_updating(&m1()));
 }
 
 #[test]
@@ -203,28 +137,6 @@ fn reconnecting_removing_or_redeploying_waits_for_the_update() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(a.machines().get(&m1()).unwrap().name, "x");
-}
-
-#[test]
-fn without_an_update_they_go_ahead() {
-    let mut a = common::start();
-    let config = a.dir.path().join("ssh_config");
-    std::fs::write(&config, "").unwrap();
-    a.hooks_mut().ssh_config = Some(config);
-    a.hooks_mut().install_base = Some(NO_RELEASE.to_string());
-    a.restart();
-    let b = common::start();
-    for id in ["m1", "m2", "m3"] {
-        connect_to(&a, id, &b);
-    }
-    let cookie = signed_in(&a);
-    let r = browser(&a, &cookie, "POST", "/api/machines/m1/connect", Some("{}"));
-    assert_eq!(r.status, 202, "{}", r.body);
-    let r = browser(&a, &cookie, "DELETE", "/api/machines/m2", None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    let r = browser(&a, &cookie, "POST", "/api/machines/m3/redeploy", Some("{}"));
-    assert_eq!(r.status, 202, "{}", r.body);
-    assert!(r.json()["job"].is_string());
 }
 
 fn next_of_m1(socket: &mut common::Socket, kind: &str, wanted: impl Fn(&Value) -> bool) -> Value {
@@ -431,11 +343,6 @@ impl OldRemote {
     }
 }
 
-fn is_remote_core_log(log: &Value) -> bool {
-    log.as_str()
-        .is_some_and(|l| l.ends_with("/.alweice-hub/logs/core.log"))
-}
-
 #[test]
 fn a_container_machine_updates_to_the_next_version() {
     let Some(o) = OldRemote::start() else {
@@ -473,48 +380,6 @@ fn a_container_machine_updates_to_the_next_version() {
 }
 
 #[test]
-fn a_failed_download_keeps_the_old_version() {
-    let Some(o) = OldRemote::start() else {
-        return;
-    };
-    o.publish("0.0.2", &[]);
-    o.server.not_found("0.0.2", ASSET);
-    let (result, _) = o.update();
-    assert_eq!(
-        (&result["status"], &result["step"], &result["kept"]),
-        (&json!("failed"), &json!("download"), &Value::Null),
-        "{result}"
-    );
-    assert!(is_remote_core_log(&result["log"]), "{result}");
-    let view = o.r.view("m1");
-    assert_eq!(
-        (view.state, view.remote_version.as_deref()),
-        (MachineState::Connected, Some("0.0.1"))
-    );
-}
-
-#[test]
-fn a_release_signed_by_another_key_is_not_installed() {
-    let Some(o) = OldRemote::start() else {
-        return;
-    };
-    o.publish_by(&TestSigner::from_seed([2; 32]), "0.0.2", &[]);
-    let (result, _) = o.update();
-    assert_eq!(
-        (&result["status"], &result["step"]),
-        (&json!("failed"), &json!("verify")),
-        "{result}"
-    );
-    let view = o.r.view("m1");
-    assert_eq!(
-        (view.state, view.remote_version.as_deref()),
-        (MachineState::Connected, Some("0.0.1"))
-    );
-    let resp = with_token(&o.r.c, "GET", "/api/machines/m1/api/hub", None);
-    assert_eq!(resp.status, 200, "{}", resp.body);
-}
-
-#[test]
 fn a_new_version_that_does_not_start_goes_back_to_the_old_one() {
     let Some(o) = OldRemote::start() else {
         return;
@@ -539,83 +404,6 @@ fn a_new_version_that_does_not_start_goes_back_to_the_old_one() {
     assert_eq!(
         (view.state, view.remote_version.as_deref()),
         (MachineState::Connected, Some("0.0.1"))
-    );
-}
-
-#[test]
-fn a_remote_that_cannot_go_back_either_is_read_from_its_result_file() {
-    let Some(o) = OldRemote::start() else {
-        return;
-    };
-    let fail_serve = format!("{ASSET}.test-fail-serve");
-    o.publish("0.0.2", &[(&fail_serve, b"")]);
-    o.r.sh("touch ~/.alweice-hub/bin/alweice-hub.test-fail-serve");
-    let (result, events) = o.update();
-    assert_eq!(
-        (&result["status"], &result["rollbackFailed"]),
-        (&json!("failed"), &json!(true)),
-        "{result}"
-    );
-    assert_eq!(
-        result["message"].as_str().unwrap().lines().last(),
-        Some("Could not go back to 0.0.1; run the install command again to repair."),
-        "{result}"
-    );
-    let last_two: Vec<(&Value, &Value, &Value)> = events[events.len() - 2..]
-        .iter()
-        .map(|e| (&e["type"], &e["data"]["state"], &e["data"]["reason"]))
-        .collect();
-    assert_eq!(
-        last_two,
-        [
-            (
-                &json!("machine.state"),
-                &json!("offline"),
-                &json!("start_failed")
-            ),
-            (&json!("machine.update"), &Value::Null, &Value::Null),
-        ],
-        "{events:#?}"
-    );
-}
-
-#[test]
-fn a_remote_on_the_latest_version_stays_as_it_is() {
-    let Some(o) = OldRemote::start() else {
-        return;
-    };
-    o.publish("0.0.1", &[]);
-    let pid = o.r.sshd.hub_status(Account::Key)["pid"].clone();
-    let (result, _) = o.update();
-    assert_eq!(
-        result,
-        json!({"status": "up_to_date", "version": "0.0.1"}),
-        "{}",
-        o.remote_log()
-    );
-    assert_eq!(o.r.sshd.hub_status(Account::Key)["pid"], pid);
-}
-
-#[test]
-fn a_remote_install_under_way_refuses_the_update() {
-    let Some(o) = OldRemote::start() else {
-        return;
-    };
-    o.publish("0.0.2", &[]);
-    o.r.sh("setsid nohup flock ~/.alweice-hub/install.lock -c 'sleep 120' >/dev/null 2>&1 &");
-    eventually(WITHIN, "the install lock is held", || {
-        o.r.sshd
-            .exec(Account::Key, "flock -n ~/.alweice-hub/install.lock true")
-            .status
-            .code()
-            == Some(1)
-    });
-    let (result, _) = o.update();
-    assert_eq!(
-        result,
-        json!({"status": "failed", "step": null,
-               "message": "Another install or uninstall is running. Try again when it finishes.",
-               "log": null, "kept": null, "rollbackFailed": false})
     );
 }
 

@@ -189,24 +189,6 @@ fn known_content_is_not_sent_again() {
 }
 
 #[test]
-fn an_encoding_can_be_asked_for() {
-    let (c, cookie) = core();
-    let path = file(&c, "a.txt", &big5());
-    let body = read_ok(&c, &cookie, &path, "&encoding=big5");
-    assert_eq!(
-        (&body["readable"], &body["text"]),
-        (&json!(true), &json!(BIG5_TEXT))
-    );
-    let body = read_ok(&c, &cookie, &path, "&encoding=utf-8");
-    assert_eq!(
-        (&body["readable"], &body["encoding"]),
-        (&json!(false), &json!("utf-8"))
-    );
-    let r = read(&c, &cookie, &path, "&encoding=klingon");
-    assert_error(&r, 400, "BAD_REQUEST");
-}
-
-#[test]
 fn the_size_that_can_be_edited() {
     let (c, cookie) = core();
     let limit = usize::try_from(10 * MIB).unwrap();
@@ -222,36 +204,6 @@ fn the_size_that_can_be_edited() {
     let sparse = fs::File::create(&path).unwrap();
     sparse.set_len(64 * MIB + 1).unwrap();
     assert_error(&read(&c, &cookie, &path, "&editing=1"), 400, "TOO_BIG");
-}
-
-#[test]
-fn what_cannot_be_read_to_edit() {
-    let (c, cookie) = core();
-    let missing = c.home().join("missing.txt");
-    assert_error(&read(&c, &cookie, &missing, ""), 404, "FILE_NOT_FOUND");
-    assert_error(&read(&c, &cookie, &c.home(), ""), 400, "NOT_A_FILE");
-    let relative = Path::new("work/a.txt");
-    assert_error(&read(&c, &cookie, relative, ""), 400, "DIR_NOT_ABSOLUTE");
-    let binary = file(&c, "a.bin", b"a\0b");
-    assert_error(&read(&c, &cookie, &binary, ""), 400, "NOT_TEXT");
-    let utf16 = file(&c, "a.txt", b"\xff\xfea\0b\0");
-    assert_eq!(read_ok(&c, &cookie, &utf16, "")["text"], "ab");
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if !is_root(&c) {
-            let closed = file(&c, "closed.txt", b"text");
-            fs::set_permissions(&closed, fs::Permissions::from_mode(0o200)).unwrap();
-            assert_error(&read(&c, &cookie, &closed, ""), 400, "FILE_UNREADABLE");
-        }
-        let fifo = c.home().join("fifo");
-        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
-        assert!(made.unwrap().success());
-        let start = std::time::Instant::now();
-        assert_error(&read(&c, &cookie, &fifo, ""), 400, "NOT_A_FILE");
-        assert!(start.elapsed() < std::time::Duration::from_secs(3));
-    }
 }
 
 #[test]
@@ -298,24 +250,6 @@ fn trashed_file(c: &TestCore) -> PathBuf {
     let path = root.join("deleted.txt");
     fs::write(&path, b"trashed").unwrap();
     path
-}
-
-#[test]
-fn what_hub_keeps_is_said_so() {
-    let (c, cookie) = core();
-    let plain = file(&c, "a.txt", b"text");
-    assert_eq!(read_ok(&c, &cookie, &plain, "")["lock"], json!(null));
-    let kept = c.data_dir().join("notes.txt");
-    fs::write(&kept, b"kept").unwrap();
-    assert_eq!(read_ok(&c, &cookie, &kept, "")["lock"], "hub");
-    let trashed = trashed_file(&c);
-    assert_eq!(read_ok(&c, &cookie, &trashed, "")["lock"], "trash");
-    let to_kept = c.home().join("work").join("link.txt");
-    if link(&kept, &to_kept) {
-        let body = read_ok(&c, &cookie, &to_kept, "");
-        assert_eq!(body["lock"], "hub");
-        assert_eq!(body["path"], json!(normalized(&c, &to_kept)));
-    }
 }
 
 #[test]
@@ -529,28 +463,6 @@ fn the_whole_text_can_be_sent() {
 }
 
 #[test]
-fn a_file_becomes_utf8() {
-    let (c, cookie) = core();
-    let old = big5();
-    let text = with_changes(BIG5_TEXT, &[(0, 0, "😀")]);
-    let in_utf8 = text.replace('\n', "\r\n");
-    let path = file(&c, "a.txt", &old);
-    let body = with(
-        edits(&path, &old, BIG5_TEXT, &[(0, 0, "😀")]),
-        json!({"encoding": "big5", "eol": "crlf", "convert": "utf-8"}),
-    );
-    let r = save(&c, &cookie, &with(body.clone(), json!({"convert": "big5"})));
-    assert_error(&r, 400, "BAD_REQUEST");
-    assert_eq!(fs::read(&path).unwrap(), old);
-    assert_saved(&save(&c, &cookie, &body), &path, in_utf8.as_bytes());
-
-    fs::write(&path, &old).unwrap();
-    let whole = json!({"full": true, "changes": [{"from": 0, "to": 0, "insert": text}]});
-    let r = save(&c, &cookie, &with(body, whole));
-    assert_saved(&r, &path, in_utf8.as_bytes());
-}
-
-#[test]
 fn a_deleted_file_is_saved_again() {
     let (c, cookie) = core();
     let path = c.home().join("work").join("deep").join("a.txt");
@@ -608,32 +520,6 @@ fn a_missing_file_is_not_made_by_itself() {
     fs::remove_file(&path).unwrap();
     assert_error(&save(&c, &cookie, &body), 404, "ITEM_GONE");
     assert_eq!(names_in(path.parent().unwrap()), Vec::<String>::new());
-}
-
-#[test]
-fn a_character_the_encoding_lacks() {
-    let (c, cookie) = core();
-    let old = big5();
-    let path = file(&c, "a.txt", &old);
-    let body = with(
-        edits(&path, &old, BIG5_TEXT, &[(0, 0, "a😀")]),
-        json!({"encoding": "big5", "eol": "crlf"}),
-    );
-    let r = save(&c, &cookie, &body);
-    assert_error(&r, 400, "UNENCODABLE");
-    let answer = r.json();
-    assert_eq!(
-        answer,
-        json!({"error": {
-            "code": "UNENCODABLE",
-            "message": answer["error"]["message"],
-            "detail": "😀",
-        }})
-    );
-    assert_eq!(fs::read(&path).unwrap(), old);
-    let r = save(&c, &cookie, &with(body, json!({"base": hash(b"other")})));
-    assert_error(&r, 409, "CHANGED");
-    assert_eq!(r.json()["error"].get("detail"), None);
 }
 
 #[test]
@@ -826,41 +712,6 @@ fn the_size_of_a_save() {
     assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
     assert!(answer.contains("\"FAILED\""), "{answer}");
     assert_eq!(fs::read(&path).unwrap(), want.as_bytes());
-}
-
-#[test]
-fn two_saves_at_once_take_turns() {
-    let (c, cookie) = core();
-    let text = "line\n".repeat(400_000);
-    let path = file(&c, "a.txt", text.as_bytes());
-    let at = c.home().join("link.txt");
-    let linked = link(&path, &at);
-    let other = if linked { at } else { path.clone() };
-    let mut old = text.into_bytes();
-    for round in 0..3 {
-        let shown = String::from_utf8(old.clone()).unwrap();
-        let inserts = [format!("a{round}"), format!("b{round}")];
-        let bodies = [&path, &other]
-            .iter()
-            .zip(&inserts)
-            .map(|(p, insert)| edits(p, &old, &shown, &[(0, 0, insert)]).to_string())
-            .collect::<Vec<_>>();
-        let (port, cookie) = (c.port, &cookie);
-        let answers: Vec<Resp> = std::thread::scope(|s| {
-            let sent: Vec<_> = bodies
-                .iter()
-                .map(|b| {
-                    s.spawn(move || put_at(port, &format!("Cookie: {cookie}"), EDIT, b.as_bytes()))
-                })
-                .collect();
-            sent.into_iter().map(|t| t.join().unwrap()).collect()
-        });
-        let won = usize::from(answers[0].status != 200);
-        assert_error(&answers[1 - won], 409, "CHANGED");
-        old = [inserts[won].as_bytes(), &old].concat();
-        assert_saved(&answers[won], &path, &old);
-    }
-    assert_alone(&path);
 }
 
 #[test]

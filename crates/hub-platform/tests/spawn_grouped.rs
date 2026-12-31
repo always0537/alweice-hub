@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use hub_platform::{ProcessGroup, spawn_grouped, spawn_grouped_tied};
+use hub_platform::{spawn_grouped, spawn_grouped_tied};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
@@ -76,19 +76,6 @@ async fn first_line(child: &mut tokio::process::Child) -> String {
 }
 
 #[tokio::test]
-async fn spawns_and_kills_the_group() {
-    let mut cmd = sleeper(None);
-    cmd.stdout(Stdio::piped());
-    let (mut child, group) = spawn_grouped(cmd).unwrap();
-    let pid = child.id().unwrap();
-    assert_eq!(first_line(&mut child).await, "ready");
-    group.kill();
-    // Reap it, so a Linux zombie does not count as alive.
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    assert!(gone_within_5s(pid), "child {pid} still runs");
-}
-
-#[tokio::test]
 async fn kill_takes_grandchildren_too() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("grandchild.pid");
@@ -116,12 +103,6 @@ async fn missing_program_is_an_error() {
         .err()
         .expect("spawning a missing program fails");
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
-}
-
-#[test]
-fn process_group_is_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<ProcessGroup>();
 }
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";

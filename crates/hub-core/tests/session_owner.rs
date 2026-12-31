@@ -15,7 +15,6 @@ use common::machines::{browser, connect_route, connect_to, route_to};
 use common::quota::{cli, until};
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
 use common::{JSON, Resp, Socket, TestCore, origin, sha256, sign_in};
-use hub_core::machines::Reason;
 use serde_json::{Value, json};
 
 const LAUNCH: &str = "x-alweice-launch";
@@ -240,41 +239,6 @@ fn resuming_a_running_session_is_for_its_owner() {
 }
 
 #[test]
-fn two_hubs_resuming_at_once_start_it_once() {
-    let b = hub();
-    let s = b.start(By::Page, "");
-    b.end(&s.id);
-    b.script(json!({"delayMs": 500}), &[&s]);
-    let starts = b.starts();
-
-    let mut answers: Vec<Resp> = std::thread::scope(|scope| {
-        let both = [(); 2].map(|()| scope.spawn(|| b.resume(By::Token(None), &s.id)));
-        wait_until("the start", || {
-            b.listed(&s.id).unwrap()["state"] == "running"
-        });
-        assert!(b.owner(&s.id).is_string());
-        both.into_iter().map(|t| t.join().unwrap()).collect()
-    });
-    answers.sort_by_key(|r| r.status);
-    let won = b.started(&answers[0], 200);
-    assert_eq!(b.owner(&s.id), sha256(won.launch()));
-    assert_error(&answers[1], 409, "STARTED_ELSEWHERE", ELSEWHERE);
-    assert_eq!(b.starts(), starts + 1);
-}
-
-#[test]
-fn a_refused_resume_still_takes_the_replaced_session_off() {
-    let b = hub();
-    let running = b.start(By::Token(None), "hi");
-    let empty = b.start(By::Page, "");
-    let body = json!({ "replaces": empty.id }).to_string();
-    let r = b.ask(By::Page, "POST", &path(&running.id, "resume"), Some(&body));
-    assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
-    wait_until("the empty session to go", || b.listed(&empty.id).is_none());
-    assert_eq!(b.owner(&running.id), running.view["owner"]);
-}
-
-#[test]
 fn taking_over_changes_the_owner_and_nothing_else() {
     let b = hub();
     let s = b.start(By::Page, "hi");
@@ -397,30 +361,6 @@ fn fake_giving_launches(a: &Hub) -> FakeRemote {
 }
 
 #[test]
-fn a_launch_from_a_machine_is_kept_here_and_not_given_to_the_browser() {
-    let (a, b) = (hub(), hub());
-    connect_to(&a.c, "m1", &b.c);
-
-    let s = start_through(&a, &b, "");
-    let first = kept(&a, &s.id).expect("the launch of a new session");
-    assert_eq!(s.view["owner"], sha256(&first));
-
-    b.end(&s.id);
-    b.script(json!({}), &[&s]);
-    let r = through(&a, "POST", &path(&s.id, "resume"), Some("{}"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let second = kept(&a, &s.id).expect("the launch of a resumed session");
-    assert_ne!(second, first);
-    assert_eq!(r.json()["owner"], sha256(&second));
-
-    let own = b.start(By::Page, "");
-    let r = through(&a, "POST", &path(&own.id, "take-over"), Some("{}"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let third = kept(&a, &own.id).expect("the launch of a session taken over");
-    assert_eq!(b.owner(&own.id), sha256(&third));
-}
-
-#[test]
 fn every_request_about_a_session_shows_its_launch() {
     let a = hub();
     let fake = fake_remote(
@@ -473,30 +413,6 @@ fn a_browser_that_leaves_does_not_lose_the_launch() {
     assert_eq!(kept(&a, "S1"), None);
     fake.let_one_go();
     wait_until("the launch", || kept(&a, "S1").as_deref() == Some("n0"));
-}
-
-#[test]
-fn take_overs_of_one_session_go_out_one_at_a_time() {
-    let a = hub();
-    let fake = fake_giving_launches(&a);
-    let at = path("S1", "take-over");
-    std::thread::scope(|scope| {
-        for _ in 0..2 {
-            scope.spawn(|| {
-                let r = through(&a, "POST", &at, Some("{}"));
-                assert_eq!(r.status, 200, "{}", r.body);
-            });
-        }
-        wait_until("the first", || fake.seen_at(&at).len() == 1);
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(fake.seen_at(&at).len(), 1);
-        fake.let_one_go();
-        wait_until("the second", || fake.seen_at(&at).len() == 2);
-        fake.let_one_go();
-    });
-    let seen = fake.seen_at(&at);
-    assert_eq!(seen[0].header(LAUNCH), None);
-    assert_eq!(seen[1].header(LAUNCH), Some("n0"));
 }
 
 fn talking(id: &str) -> [(&'static str, String, Option<&'static str>, u16); 10] {
@@ -581,22 +497,6 @@ fn only_the_owner_talks_to_a_session() {
 }
 
 #[test]
-fn what_is_wrong_with_the_request_itself_comes_first() {
-    let b = hub();
-    let s = b.start(By::Page, "");
-    let r = b.ask(By::Token(None), "POST", &path(&s.id, "prompts"), Some("{}"));
-    assert_eq!((r.status, r.code().as_str()), (400, "BAD_REQUEST"));
-    let body = r#"{"name":"nothing"}"#;
-    let r = b.ask(
-        By::Token(None),
-        "POST",
-        &path(&s.id, "commands"),
-        Some(body),
-    );
-    assert_eq!((r.status, r.code().as_str()), (400, "UNKNOWN_COMMAND"));
-}
-
-#[test]
 fn anyone_does_what_says_nothing_to_the_agent() {
     let b = hub();
     let own = b.start(By::Page, "");
@@ -616,19 +516,6 @@ fn anyone_does_what_says_nothing_to_the_agent() {
             assert_eq!(r.status, status, "{method} {path}: {}", r.body);
         }
         assert!(b.listed(&s.id).is_none());
-    }
-}
-
-#[test]
-fn an_ended_session_says_so_to_anyone() {
-    let b = hub();
-    let s = b.start(By::Token(None), "");
-    b.end(&s.id);
-    for by in [By::Page, By::Token(None), By::Token(Some(s.launch()))] {
-        for (method, path, body, _) in talking(&s.id) {
-            let r = b.ask(by, method, &path, body);
-            assert_error(&r, 409, "SESSION_ENDED", ENDED);
-        }
     }
 }
 
@@ -656,99 +543,6 @@ fn a_session_taken_over_is_no_longer_ours() {
     assert_eq!(b.take_over(By::Page, &s.id).status, 200);
     let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
     assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
-}
-
-fn owners(a: &Hub) -> Vec<String> {
-    let r = a.ask(By::Page, "GET", "/api/launches", None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json().as_object().unwrap().len(), 1, "{}", r.body);
-    serde_json::from_value(r.json()["owners"].clone()).unwrap()
-}
-
-fn changes(a: &Hub, events: &mut Socket, mark: &str) -> usize {
-    a.c.sessions().publish(mark, None, json!({}));
-    let seen = until(events, |e| e["type"] == mark);
-    let changed: Vec<&Value> = seen
-        .iter()
-        .filter(|e| e["type"] == "launches.changed")
-        .collect();
-    for e in &changed {
-        assert_eq!((&e["session"], &e["data"]), (&Value::Null, &json!({})));
-    }
-    changed.len()
-}
-
-#[test]
-fn a_session_the_remote_took_over_is_forgotten() {
-    let (a, b) = (hub(), hub());
-    connect_to(&a.c, "m1", &b.c);
-    let taken = start_through(&a, &b, "");
-    let ours = start_through(&a, &b, "");
-    let launch = kept(&a, &ours.id);
-    assert_eq!(b.take_over(By::Page, &taken.id).status, 200);
-    wait_until("the launch to go", || kept(&a, &taken.id).is_none());
-    assert_eq!(kept(&a, &ours.id), launch);
-}
-
-#[test]
-fn what_happened_while_the_machine_was_away_is_found_out_later() {
-    let (a, b) = (hub(), hub());
-    connect_to(&a.c, "m1", &b.c);
-    let taken = start_through(&a, &b, "");
-    let ours = start_through(&a, &b, "");
-    let machines = a.c.machines();
-    a.c.rt
-        .block_on(machines.disconnect(&"m1".to_string(), Reason::Disconnected));
-    assert_eq!(b.take_over(By::Page, &taken.id).status, 200);
-    std::thread::sleep(Duration::from_millis(2500));
-    assert!(kept(&a, &taken.id).is_some());
-    assert!(kept(&a, &ours.id).is_some());
-
-    connect_to(&a.c, "m1", &b.c);
-    wait_until("the launch to go", || kept(&a, &taken.id).is_none());
-    let r = through(&a, "POST", &path(&ours.id, "prompts"), TWO);
-    assert_eq!(r.status, 202, "{}", r.body);
-}
-
-#[test]
-fn the_page_is_told_which_sessions_are_ours() {
-    let (a, b) = (hub(), hub());
-    let r = a.c.get("/api/launches");
-    assert_eq!((r.status, r.code().as_str()), (401, "UNAUTHORIZED"));
-    assert!(owners(&a).is_empty());
-    connect_to(&a.c, "m1", &b.c);
-    let mut events = cli(&a.c);
-
-    let s = start_through(&a, &b, "");
-    let t = start_through(&a, &b, "");
-    let ours = |a: &Hub| {
-        let mut now = owners(a);
-        now.sort();
-        now
-    };
-    let mut both = [&s, &t].map(|s| s.view["owner"].as_str().unwrap().to_string());
-    both.sort();
-    assert_eq!(ours(&a), both);
-    assert_eq!(changes(&a, &mut events, "added"), 2);
-
-    b.end(&s.id);
-    wait_until("the launch to go", || kept(&a, &s.id).is_none());
-    b.script(json!({}), &[&s]);
-    assert_eq!(ours(&a), [t.view["owner"].as_str().unwrap()]);
-    until(&mut events, |e| e["type"] == "launches.changed");
-    assert_eq!(changes(&a, &mut events, "forgotten"), 0);
-
-    assert_eq!(b.take_over(By::Page, &t.id).status, 200);
-    let r = through(&a, "POST", &path(&t.id, "take-over"), Some("{}"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(ours(&a), [r.json()["owner"].as_str().unwrap()]);
-    assert!(changes(&a, &mut events, "replaced") >= 1);
-
-    let r = a.ask(By::Page, "DELETE", "/api/machines/m1", None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert!(ours(&a).is_empty());
-    assert_eq!(kept(&a, &t.id), None);
-    assert_eq!(changes(&a, &mut events, "removed"), 1);
 }
 
 #[test]

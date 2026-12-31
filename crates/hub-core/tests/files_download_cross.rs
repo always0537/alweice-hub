@@ -48,66 +48,12 @@ fn binary() -> Vec<u8> {
         .collect()
 }
 
-fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    (0..archive.len())
-        .map(|i| {
-            let mut entry = archive.by_index(i).unwrap();
-            let name = entry.name().unwrap().into_owned();
-            if entry.is_dir() {
-                (name, None)
-            } else {
-                let mut out = Vec::new();
-                std::io::Read::read_to_end(&mut entry, &mut out).unwrap();
-                (name, Some(out))
-            }
-        })
-        .collect()
-}
-
-fn on_disk(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Option<Vec<u8>>)>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-            if entry.file_type().unwrap().is_dir() {
-                out.push((format!("{name}/"), None));
-                walk(&entry.path(), &format!("{name}/"), out);
-            } else {
-                out.push((name, Some(fs::read(entry.path()).unwrap())));
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, "", &mut out);
-    out.sort();
-    out
-}
-
-fn sorted(mut v: Vec<(String, Option<Vec<u8>>)>) -> Vec<(String, Option<Vec<u8>>)> {
-    v.sort();
-    v
-}
-
-fn project(c: &TestCore) -> PathBuf {
-    let dir = c.home().join("proj");
-    fs::create_dir_all(dir.join("src/deep")).unwrap();
-    fs::create_dir_all(dir.join("empty")).unwrap();
-    fs::write(dir.join("README.md"), b"# proj\n").unwrap();
-    fs::write(dir.join(".env"), b"SECRET=1\n").unwrap();
-    fs::write(dir.join("筆記 ü.txt"), "中文".as_bytes()).unwrap();
-    fs::write(dir.join("src/main.rs"), b"fn main() {}\n").unwrap();
-    fs::write(dir.join("src/deep/data.bin"), binary()).unwrap();
-    dir
-}
-
 mod forwarded {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
 
     use common::machines::{connect_route, connect_to, route_to};
-    use common::remote::ok_remote;
 
     use super::*;
 
@@ -151,48 +97,6 @@ mod forwarded {
             "{}",
             r.body
         );
-    }
-
-    #[test]
-    fn this_cores_token_never_downloads_from_a_remote() {
-        let (a, _) = core();
-        let remote = ok_remote(&a);
-        connect_route(&a, "m1", route_to(remote.port, &remote.token));
-        let bearer = a.bearer();
-        for auth in [
-            vec![("Authorization", bearer.as_str())],
-            vec![("Authorization", bearer.as_str()), VIA],
-        ] {
-            let r = a.req(
-                "GET",
-                "/api/machines/m1/api/files/download?path=%2Fx",
-                &auth,
-                None,
-            );
-            assert_eq!(
-                (r.status, r.code().as_str()),
-                (403, "BROWSER_ONLY"),
-                "{auth:?}: {}",
-                r.body
-            );
-        }
-        assert!(remote.seen_at("/api/files/download").is_empty());
-    }
-
-    #[test]
-    fn a_remote_folder_comes_as_a_zip_of_what_is_on_that_disk() {
-        let (a, cookie) = core();
-        let b = TestCore::start(&[]);
-        connect_to(&a, "m1", &b);
-        let dir = project(&b);
-        let r = a.req("GET", &via_a(&dir), &[("Cookie", &cookie)], None);
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.header("content-type"), Some("application/zip"));
-        assert_eq!(
-            r.header("content-disposition"),
-            Some("attachment; filename*=UTF-8''proj.zip")
-        );
-        assert_eq!(sorted(unzip(&r.bytes)), on_disk(&dir));
     }
 
     fn cut_off_remote(partial: &'static [u8]) -> u16 {

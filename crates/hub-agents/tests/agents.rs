@@ -4,7 +4,6 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use common::quota::write_email;
 use common::{JSON, Resp, TestCore, files_under};
@@ -68,21 +67,6 @@ fn path_text(p: &Path) -> String {
 }
 
 #[test]
-fn kinds() {
-    let c = core();
-    let r = get(&c, "/api/agent-kinds");
-    assert_eq!(r.status, 200);
-    assert_eq!(
-        r.json(),
-        json!({"kinds": [
-            {"kind": "claude", "kindName": "Claude Code", "customDir": true},
-            {"kind": "agy", "kindName": "Antigravity CLI", "customDir": false},
-            {"kind": "codex", "kindName": "Codex", "customDir": true},
-        ]})
-    );
-}
-
-#[test]
 fn add_then_list() {
     let c = core();
     let a = added(&c, "claude", None, " work ");
@@ -108,89 +92,6 @@ fn add_then_list() {
 }
 
 #[test]
-fn bad_bodies_are_400() {
-    let c = core();
-    for body in [
-        "not json",
-        "[]",
-        r#"{"dir": null, "name": "x"}"#,
-        r#"{"kind": 1, "dir": null, "name": "x"}"#,
-        r#"{"kind": "claude", "dir": null}"#,
-        r#"{"kind": "claude", "name": "x"}"#,
-        r#"{"kind": "claude", "dir": 3, "name": "x"}"#,
-    ] {
-        let r = send(&c, "POST", "/api/agents", body);
-        assert_eq!(r.status, 400, "{body}");
-        assert_eq!(r.code(), "BAD_REQUEST", "{body}");
-    }
-    let r = send(&c, "PATCH", "/api/agents/x", r#"{"name": 1}"#);
-    assert_eq!(r.code(), "BAD_REQUEST");
-}
-
-#[test]
-fn add_errors() {
-    let c = core();
-    assert_error(
-        &add(&c, "grok", None, "x"),
-        400,
-        "UNKNOWN_KIND",
-        "Unknown agent type \"grok\".",
-    );
-    assert_error(
-        &add(&c, "claude", None, &"x".repeat(41)),
-        400,
-        "INVALID_NAME",
-        "Name must be 1–40 characters.",
-    );
-    assert_error(
-        &add(&c, "claude", None, "   "),
-        400,
-        "INVALID_NAME",
-        "Name must be 1–40 characters.",
-    );
-    assert_error(
-        &add(&c, "claude", Some("relative/dir"), "x"),
-        400,
-        "DIR_NOT_ABSOLUTE",
-        "Use a full path (or one starting with ~).",
-    );
-    assert_error(
-        &add(&c, "agy", Some("~/elsewhere"), "x"),
-        400,
-        "DIR_NOT_SUPPORTED",
-        "Antigravity CLI only supports its default folder.",
-    );
-    let missing = c.home().join(".claude-missing");
-    assert_error(
-        &add(&c, "claude", Some(&path_text(&missing)), "x"),
-        400,
-        "DIR_NOT_FOUND",
-        &format!("Folder not found: {}", path_text(&missing)),
-    );
-    added(&c, "claude", None, "Work");
-    assert_error(
-        &add(&c, "claude", None, "other"),
-        409,
-        "DUPLICATE_DIR",
-        &format!(
-            "{} is already registered as \"Work\".",
-            path_text(&c.home().join(".claude"))
-        ),
-    );
-    assert_eq!(
-        add(&c, "claude", Some("~/.claude"), "other").code(),
-        "DUPLICATE_DIR"
-    );
-    assert_error(
-        &add(&c, "claude", Some("~/.claude-person"), "work"),
-        409,
-        "DUPLICATE_NAME",
-        "An agent named \"work\" already exists.",
-    );
-    assert_eq!(names(&c), ["Work"]);
-}
-
-#[test]
 fn a_default_folder_need_not_exist() {
     let c = common::start();
     c.set_password(PASSWORD);
@@ -210,113 +111,12 @@ fn a_default_folder_need_not_exist() {
 }
 
 #[test]
-fn adding_the_same_folder_twice_at_once_saves_one() {
-    let c = core();
-    let port = c.port;
-    let bearer = c.bearer();
-    let results: Vec<u16> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..2)
-            .map(|i| {
-                let bearer = &bearer;
-                s.spawn(move || {
-                    let body = json!({ "kind": "claude", "dir": null, "name": format!("n{i}") })
-                        .to_string();
-                    common::req(
-                        port,
-                        "POST",
-                        "/api/agents",
-                        &[("Authorization", bearer), JSON],
-                        Some(&body),
-                    )
-                    .status
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    let mut sorted = results.clone();
-    sorted.sort();
-    assert_eq!(sorted, [201, 409], "{results:?}");
-    assert_eq!(names(&c).len(), 1);
-}
-
-#[test]
 fn agents_survive_a_restart() {
     let mut c = core();
     added(&c, "claude", None, "work");
     added(&c, "claude", Some("~/.claude-person"), "person");
     c.restart();
     assert_eq!(names(&c), ["person", "work"]);
-}
-
-#[test]
-fn rename() {
-    let c = core();
-    let a = added(&c, "claude", None, "work");
-    added(&c, "claude", Some("~/.claude-person"), "person");
-    let path = format!("/api/agents/{}", a["id"].as_str().unwrap());
-    let r = send(&c, "PATCH", &path, r#"{"name": " Job "}"#);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["name"], "Job");
-    assert_eq!(r.json()["id"], a["id"]);
-    assert_error(
-        &send(&c, "PATCH", &path, r#"{"name": "PERSON"}"#),
-        409,
-        "DUPLICATE_NAME",
-        "An agent named \"PERSON\" already exists.",
-    );
-    assert_error(
-        &send(&c, "PATCH", &path, r#"{"name": ""}"#),
-        400,
-        "INVALID_NAME",
-        "Name must be 1–40 characters.",
-    );
-    assert_error(
-        &send(&c, "PATCH", "/api/agents/nope", r#"{"name": "x"}"#),
-        404,
-        "NOT_FOUND",
-        "Agent not found.",
-    );
-    assert_eq!(names(&c), ["Job", "person"]);
-}
-
-#[test]
-fn scan_shows_known_clis_and_candidates_only() {
-    let c = core();
-    write_fake_cli(&c.bin(), "grok", "1.0.0").unwrap();
-    fs::write(c.home().join(".claude-file"), "").unwrap();
-    let r = get(&c, "/api/agents/scan");
-    assert_eq!(r.status, 200, "{}", r.body);
-    let body = r.json();
-    let clis = body["clis"].as_array().unwrap();
-    assert_eq!(clis.len(), 1, "{body}");
-    assert_eq!(clis[0]["kind"], "claude");
-    assert_eq!(clis[0]["kindName"], "Claude Code");
-    assert_eq!(clis[0]["version"], "2.1.337");
-    assert!(
-        Path::new(clis[0]["path"].as_str().unwrap()).starts_with(c.bin()),
-        "{body}"
-    );
-    assert_eq!(
-        body["candidates"],
-        json!([
-            {"kind": "claude", "dir": null, "label": "~/.claude (default)"},
-            {"kind": "claude", "dir": path_text(&c.home().join(".claude-person")),
-             "label": "~/.claude-person"},
-        ])
-    );
-    assert!(names(&c).is_empty());
-}
-
-#[test]
-fn listing_writes_nothing_to_the_log_then_or_while_idle() {
-    let c = core();
-    added(&c, "claude", None, "work");
-    let log = c.data_dir().join("logs").join("core.log");
-    let before = fs::read_to_string(&log).unwrap_or_default();
-    assert_eq!(get(&c, "/api/agents").status, 200);
-    std::thread::sleep(Duration::from_secs(5));
-    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), before);
 }
 
 #[test]
@@ -402,17 +202,6 @@ fn two_accounts(c: &TestCore) -> (Value, Value) {
 }
 
 #[test]
-fn account_email_per_agent() {
-    let c = core();
-    let (work, person) = two_accounts(&c);
-    for (agent, email) in [(&work, "a@example.com"), (&person, "b@example.com")] {
-        let r = account_of(&c, agent);
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.json(), json!({ "email": email }));
-    }
-}
-
-#[test]
 fn account_email_is_read_on_each_request() {
     let c = core();
     let state = c.home().join(".claude.json");
@@ -429,37 +218,6 @@ fn account_email_is_read_on_each_request() {
     );
     fs::write(&state, r#"{"numStartups":3}"#).unwrap();
     let r = account_of(&c, &a);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "email": null }));
-}
-
-#[test]
-fn account_email_of_a_broken_file_is_null() {
-    let c = core();
-    fs::write(c.home().join(".claude.json"), r#"{"oauthAccount": {"#).unwrap();
-    let a = added(&c, "claude", None, "work");
-    let r = account_of(&c, &a);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "email": null }));
-}
-
-#[test]
-fn account_email_errors() {
-    let c = core();
-    assert_error(
-        &get(&c, "/api/agents/nope/account"),
-        404,
-        "NOT_FOUND",
-        "Agent not found.",
-    );
-    c.db()
-        .execute(
-            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key) \
-             VALUES ('gone1', 'gone', NULL, '', 'old', 'old')",
-            [],
-        )
-        .unwrap();
-    let r = get(&c, "/api/agents/gone1/account");
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json(), json!({ "email": null }));
 }

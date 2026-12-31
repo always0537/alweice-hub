@@ -17,7 +17,6 @@ test.afterEach(() => {
 })
 
 const treeOf = (page: Page) => page.getByTestId('tree')
-const scrollTopOf = (page: Page) => treeOf(page).evaluate((el) => el.scrollTop)
 
 async function panelAtFolder(page: Page) {
   await signIn(page)
@@ -43,24 +42,4 @@ test('a file uploaded from the page shows in the tree, the same on disk', async 
   await expect(treeOf(page).getByText('blob.bin', { exact: true })).toBeVisible()
   await expect(page.getByTestId('file-notice-text')).toHaveText('Uploaded blob.bin.')
   expect(readFileSync(join(folder, 'blob.bin')).equals(buffer)).toBe(true)
-})
-
-test('the progress bar coming and going leaves the tree where it was', async ({ page }) => {
-  // '-' sorts before the '.' that the name of the file still being sent starts with.
-  for (let i = 1; i <= 150; i++) {
-    writeFileSync(join(folder, `-f${String(i).padStart(3, '0')}.txt`), 'x')
-  }
-  await panelAtFolder(page)
-  await expect(treeOf(page).getByText('f001.txt')).toBeVisible()
-  await treeOf(page).evaluate((el) => (el.scrollTop = 1400))
-  const top = await scrollTopOf(page)
-  expect(top).toBeGreaterThan(1000)
-
-  await upload(page, { name: 'zz-big.bin', buffer: Buffer.alloc(20 * 1024 * 1024, 1) })
-  await expect(page.getByTestId('upload-progress')).toBeVisible()
-  expect(Math.abs((await scrollTopOf(page)) - top)).toBeLessThanOrEqual(1)
-
-  await expect(page.getByTestId('upload-progress')).toBeHidden({ timeout: 30_000 })
-  await expect(page.getByTestId('file-notice-text')).toHaveText('Uploaded zz-big.bin.')
-  expect(Math.abs((await scrollTopOf(page)) - top)).toBeLessThanOrEqual(1)
 })

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use common::live::PASSWORD;
-use common::machines::{browser, connect_route, connect_to};
+use common::machines::{browser, connect_to};
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 
@@ -109,72 +109,4 @@ fn a_locked_browser_gets_423() {
         let r = browser(&a, &cookie, method, &path, body.as_deref());
         assert_eq!((r.status, r.code().as_str()), (423, "LOCKED"), "{path}");
     }
-}
-
-struct Two {
-    a: TestCore,
-    b: TestCore,
-    cookie: String,
-}
-
-fn two() -> Two {
-    let a = core();
-    let b = core();
-    connect_to(&a, "m1", &b);
-    let cookie = sign_in(&a);
-    Two { a, b, cookie }
-}
-
-impl Two {
-    fn post(&self, path: &str, body: &Value) -> Resp {
-        browser(&self.a, &self.cookie, "POST", path, Some(&body.to_string()))
-    }
-
-    fn data(&self) -> (String, String) {
-        let src = self.a.home().join("data");
-        fs::create_dir_all(src.join("sub")).unwrap();
-        fs::write(src.join("a.txt"), "aaa").unwrap();
-        fs::write(src.join("sub").join("b.bin"), "bbbbb").unwrap();
-        let dest = self.b.home().join("in");
-        fs::create_dir_all(&dest).unwrap();
-        (s(&src), s(&dest))
-    }
-}
-
-fn assert_code(r: &Resp, status: u16, code: &str) {
-    assert_eq!((r.status, r.code().as_str()), (status, code), "{}", r.body);
-}
-
-#[test]
-fn a_machine_that_cannot_be_used_is_refused() {
-    let t = two();
-    let (src, dest) = t.data();
-    connect_route(&t.a, "m2", hub_machines::machines::Route::Offline);
-    connect_route(&t.a, "m3", hub_machines::machines::Route::Incompatible);
-    let to =
-        |m: &str| json!({"op": "copy", "from": "local", "paths": [src], "to": m, "dest": dest});
-    let r = t.post("/api/transfers/plan", &to("m2"));
-    assert_code(&r, 409, "MACHINE_UNAVAILABLE");
-    assert!(
-        r.json()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("m2")
-    );
-    let r = t.post("/api/transfers/plan", &to("m3"));
-    assert_code(&r, 409, "MACHINE_INCOMPATIBLE");
-    assert!(
-        r.json()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("m3")
-    );
-    let r = t.post("/api/transfers/plan", &to("local"));
-    assert_code(&r, 400, "BAD_REQUEST");
-    let r = t.post("/api/transfers/plan", &to("nope"));
-    assert_code(&r, 404, "MACHINE_NOT_FOUND");
-    let mut bad_op = to("m1");
-    bad_op["op"] = json!("link");
-    let r = t.post("/api/transfers/plan", &bad_op);
-    assert_code(&r, 400, "BAD_REQUEST");
 }

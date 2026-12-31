@@ -132,14 +132,6 @@ impl NotedGit {
         text.lines().map(str::to_string).collect()
     }
 
-    pub fn downloads(&self, name: &str) -> usize {
-        let is_one = |run: &&String| {
-            (run.contains(" clone ") || run.contains(" fetch "))
-                && run.contains(&format!("/repos/{name}"))
-        };
-        self.runs().iter().filter(is_one).count()
-    }
-
     pub fn hold(&self) {
         self.hold_only("-");
     }

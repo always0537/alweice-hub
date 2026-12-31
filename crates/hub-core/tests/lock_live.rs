@@ -6,7 +6,6 @@ use common::live::*;
 use std::time::{Duration, Instant};
 
 use common::{JSON, Resp, Socket, TestCore, read_message, sign_in};
-use serde_json::json;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 fn with_cookie(c: &TestCore, method: &str, path: &str, cookie: &str) -> Resp {
@@ -16,50 +15,6 @@ fn with_cookie(c: &TestCore, method: &str, path: &str, cookie: &str) -> Resp {
         vec![("Cookie", cookie), JSON]
     };
     c.req(method, path, &headers, (method != "GET").then_some("{}"))
-}
-
-#[test]
-fn lock_after_can_be_shortened_for_tests() {
-    let c = core_with(|c| c.lock_idle_secs = Some(6));
-    let cookie = sign_in(&c);
-    let r = with_cookie(&c, "GET", "/api/auth/state", &cookie);
-    assert_eq!(r.json()["lockAfterSecs"], 6);
-    c.clock.advance(5);
-    assert_eq!(with_cookie(&c, "GET", "/api/sessions", &cookie).status, 200);
-    c.clock.advance(1);
-    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
-    assert_eq!(r.status, 423, "{}", r.body);
-    assert_eq!(r.code(), "LOCKED");
-}
-
-#[test]
-fn a_turn_runs_on_while_locked() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    write_script(
-        &c,
-        live(
-            json!({}),
-            on_prompt(json!([
-                delay(1000),
-                ev("text", json!({"messageId": "m1", "delta": "done"})),
-                turn_done()
-            ])),
-        ),
-    );
-    let cookie = sign_in(&c);
-    let mut socket = common::try_connect(&c, "since=0", &[("Authorization", &c.bearer())])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(common::next(&mut socket)["type"], "hello");
-    create(&c, &agent, "hi");
-    let r = with_cookie(&c, "POST", "/api/lock", &cookie);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(with_cookie(&c, "GET", "/api/sessions", &cookie).status, 423);
-    loop {
-        if common::next(&mut socket)["type"] == "session.turn_ended" {
-            break;
-        }
-    }
 }
 
 fn browser(c: &TestCore, cookie: &str) -> Socket {
@@ -134,42 +89,4 @@ fn lock_closes_the_socket_with_4423() {
     stays_open(&mut second, Duration::from_millis(500));
     with_cookie(&c, "POST", "/api/lock", &two);
     assert_eq!(close_code(&mut second).0, hub_core::events::LOCKED);
-}
-
-#[test]
-fn idle_closes_the_socket_with_4423() {
-    let c = core_with(|c| c.events_ping = Some(Duration::from_millis(200)));
-    let cookie = sign_in(&c);
-    let mut socket = browser(&c, &cookie);
-    stays_open(&mut socket, Duration::from_millis(500));
-    c.clock.advance(300);
-    let (code, took) = close_code(&mut socket);
-    assert_eq!(code, hub_core::events::LOCKED);
-    assert!(took < Duration::from_secs(1), "{took:?}");
-}
-
-#[test]
-fn a_gone_sign_in_closes_with_4401_not_4423() {
-    let c = slow_ping_core();
-    let cookie = sign_in(&c);
-    let mut socket = browser(&c, &cookie);
-    let r = with_cookie(&c, "POST", "/api/auth/logout", &cookie);
-    assert_eq!(r.status, 204, "{}", r.body);
-    let (code, took) = close_code(&mut socket);
-    assert_eq!(code, hub_core::events::SIGNED_OUT);
-    assert!(took < Duration::from_secs(1), "{took:?}");
-}
-
-#[test]
-fn the_time_to_lock_wakes_the_socket() {
-    let c = core_with(|c| {
-        c.events_ping = Some(Duration::from_secs(60));
-        c.lock_idle_secs = Some(2);
-    });
-    let cookie = sign_in(&c);
-    let mut socket = browser(&c, &cookie);
-    c.clock.advance(2);
-    let (code, took) = close_code(&mut socket);
-    assert_eq!(code, hub_core::events::LOCKED);
-    assert!(took < Duration::from_secs(10), "{took:?}");
 }

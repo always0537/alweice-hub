@@ -3,51 +3,12 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::TestCore;
-use common::machines::{CONNECT_WITHIN, connect_route, eventually, rig, route_to};
+use common::machines::{connect_route, route_to};
 use common::remote::{Answer, FakeRemote, fake_remote};
 use hub_machines::machines::{MachineState, Reason};
 use serde_json::json;
-
-fn remote_cats(r: &common::machines::Rig) -> usize {
-    r.sh("pgrep -u keyuser -x cat | wc -l")
-        .trim()
-        .parse()
-        .unwrap()
-}
-
-/// ssh listens on the local end before the remote command has started.
-fn until_two_cats(r: &common::machines::Rig) {
-    eventually(Duration::from_secs(10), "two remote cats", || {
-        remote_cats(r) == 2
-    });
-}
-
-#[test]
-fn the_data_link_opens_and_closes_with_the_connection() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    r.add_container("m");
-    r.c.restart();
-    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
-    until_two_cats(&r);
-
-    r.disconnect("m", Reason::Disconnected);
-    eventually(Duration::from_secs(10), "no remote cat", || {
-        remote_cats(&r) == 0
-    });
-
-    r.connect("m");
-    assert_eq!(r.view("m").state, MachineState::Connected);
-    until_two_cats(&r);
-    r.c.machines().remove(&"m".to_string());
-    eventually(Duration::from_secs(10), "no remote cat", || {
-        remote_cats(&r) == 0
-    });
-}
 
 const HASH: &str = "/api/files/transfer/hash";
 

@@ -224,6 +224,18 @@ async fn core_json_holds_the_os_creation_time_of_this_process() {
 }
 
 #[tokio::test]
+async fn the_data_folder_is_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = hub_platform::native();
+    let running = start(opts(dir.path()), &*native, Arc::new(SystemClock))
+        .await
+        .unwrap();
+    let problem = hub_platform::testing::private_dir_problem(&dir.path().join("data")).unwrap();
+    running.run_until(async { Ok(()) }).await.unwrap();
+    assert_eq!(problem, None);
+}
+
+#[tokio::test]
 async fn the_port_comes_from_config_json_unless_given() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

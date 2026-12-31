@@ -1227,7 +1227,6 @@ dependencies = [
  "tokio-tungstenite",
  "ulid",
  "workspace-hack",
- "zip",
 ]
 
 [[package]]
@@ -1342,7 +1341,6 @@ name = "hub-platform"
 version = "0.21.0"
 dependencies = [
  "libc",
- "serde_json",
  "tempfile",
  "tokio",
  "windows",
@@ -1425,7 +1423,6 @@ name = "hub-ssh"
 version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
- "hub-client",
  "hub-platform",
  "serde_json",
  "tempfile",

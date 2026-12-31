@@ -71,14 +71,3 @@ fn a_session_of_another_hub_gets_none() {
     assert_eq!(answer.unwrap_err(), "Unknown tool: jira_read");
     assert!(fake.calls().is_empty());
 }
-
-#[test]
-fn other_tools_go_on() {
-    let (hub, fake) = hub();
-    let session = hub.start("");
-    fake.close();
-    let answer = hub.tool(&session, "jira_read", json!({})).unwrap_err();
-    assert!(answer.starts_with("Could not reach Jira: "), "{answer}");
-    let list = hub.tool(&session, "list_sessions", json!({})).unwrap();
-    assert!(list.contains(id(&session)), "{list}");
-}

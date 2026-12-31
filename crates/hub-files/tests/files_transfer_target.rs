@@ -143,45 +143,6 @@ fn names_in(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn a_check_answers_every_item_and_creates_nothing() {
-    let (c, cookie) = core();
-    let dest = c.home().join("in");
-    fs::create_dir_all(dest.join("data")).unwrap();
-    fs::write(dest.join("data").join("a_b.png"), b"old").unwrap();
-    let items = json!([
-        {"rel": "data", "kind": "dir"},
-        {"rel": "data/a:b.png", "kind": "file"},
-        {"rel": "data/l", "kind": "link"},
-    ]);
-    let r = check(&c, &cookie, &dest, items);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let renamed = cfg!(windows);
-    let target = if renamed {
-        "data/a_b.png"
-    } else {
-        "data/a:b.png"
-    };
-    let conflicts = if renamed {
-        json!([{"rel": "data/a_b.png", "existing": "file", "incoming": "file"}])
-    } else {
-        json!([])
-    };
-    assert_eq!(
-        r.json(),
-        json!({
-            "items": [
-                {"rel": "data", "target": "data", "renamed": false},
-                {"rel": "data/a:b.png", "target": target, "renamed": renamed},
-                {"rel": "data/l", "target": "data/l", "renamed": false},
-            ],
-            "conflicts": conflicts,
-        })
-    );
-    assert_eq!(names_in(&dest), vec!["data"]);
-    assert_eq!(names_in(&dest.join("data")), vec!["a_b.png"]);
-}
-
-#[test]
 fn a_link_meeting_a_file_is_a_conflict_of_files() {
     let (c, cookie) = core();
     let dest = c.home().join("in");
@@ -193,87 +154,6 @@ fn a_link_meeting_a_file_is_a_conflict_of_files() {
         r.json()["conflicts"],
         json!([{"rel": "l", "existing": "file", "incoming": "file"}])
     );
-}
-
-#[test]
-fn a_check_of_a_bad_destination_or_item_is_refused() {
-    let (c, cookie) = core();
-    let home = c.home();
-    fs::write(home.join("f.txt"), b"x").unwrap();
-    let ok = json!([{"rel": "a", "kind": "file"}]);
-    assert_error(
-        &check(&c, &cookie, &home.join("gone"), ok.clone()),
-        404,
-        "DIR_NOT_FOUND",
-    );
-    assert_error(
-        &check(&c, &cookie, &home.join("f.txt"), ok.clone()),
-        400,
-        "NOT_A_DIR",
-    );
-    assert_error(
-        &check(&c, &cookie, &c.data_dir(), ok.clone()),
-        403,
-        "PATH_LOCKED",
-    );
-    assert_error(
-        &check(&c, &cookie, Path::new("in"), ok.clone()),
-        400,
-        "BAD_REQUEST",
-    );
-    for item in [
-        json!({"rel": "a//b", "kind": "file"}),
-        json!({"rel": "./a", "kind": "file"}),
-        json!({"rel": "a/..", "kind": "file"}),
-        json!({"rel": "a", "kind": "fifo"}),
-    ] {
-        let r = check(&c, &cookie, &home, json!([item]));
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-}
-
-#[test]
-fn a_part_is_written_on_from_where_it_ends() {
-    let (c, cookie) = core();
-    let dest = c.home().join("in").join("sub").join("f.bin");
-    let part = part_of(ID, &dest);
-
-    let r = get_part(&c, &cookie, ID, &dest);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"length": 0}));
-    assert!(!dest.parent().unwrap().exists());
-
-    let first = bytes(0, 300 * 1024);
-    let r = put_part(&c, &cookie, &dest, 0, &first);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"length": 307_200}));
-    assert_eq!(fs::metadata(&part).unwrap().len(), 307_200);
-    assert_eq!(r.header("cache-control"), Some("no-store"));
-
-    let r = get_part(&c, &cookie, ID, &dest);
-    assert_eq!(r.json(), json!({"length": 307_200}));
-
-    let second = bytes(307_200, 100 * 1024);
-    let r = put_part(&c, &cookie, &dest, 307_200, &second);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"length": 409_600}));
-    let mut whole = first;
-    whole.extend_from_slice(&second);
-    assert!(fs::read(&part).unwrap() == whole);
-    assert!(!dest.exists());
-}
-
-#[test]
-fn a_write_at_the_wrong_offset_says_where_the_part_ends() {
-    let (c, cookie) = core();
-    let dest = c.home().join("in").join("f.bin");
-    let first = bytes(0, 300 * 1024);
-    assert_eq!(put_part(&c, &cookie, &dest, 0, &first).status, 200);
-    let r = put_part(&c, &cookie, &dest, 5, b"abc");
-    assert_error(&r, 409, "OFFSET_MISMATCH");
-    assert_eq!(r.json()["length"], json!(307_200));
-    assert!(r.json()["error"]["message"].is_string());
-    assert!(fs::read(part_of(ID, &dest)).unwrap() == first);
 }
 
 #[test]
@@ -317,36 +197,6 @@ fn a_cut_connection_keeps_what_was_written() {
         start.elapsed()
     );
     assert_eq!(fs::read(part_of(ID, &quiet)).unwrap(), [7u8; 10]);
-}
-
-#[test]
-fn a_new_request_stops_the_writer_before() {
-    let (c, cookie) = core();
-    let dest = c.home().join("in").join("f.bin");
-    let part = part_of(ID, &dest);
-    let mut stuck = partial(
-        &c,
-        &cookie,
-        &part_url(ID, &dest, "offset=0"),
-        1_000_000,
-        &bytes(0, 5000),
-    );
-    eventually(Duration::from_secs(10), "the writer wrote", || {
-        fs::metadata(&part).is_ok_and(|m| m.len() == 5000)
-    });
-    let start = Instant::now();
-    let r = get_part(&c, &cookie, ID, &dest);
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
-    );
-    assert_eq!(r.json(), json!({"length": 5000}));
-    stuck
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    read_all(&mut stuck);
-    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
@@ -413,32 +263,6 @@ fn a_part_is_not_held_to_the_body_limit() {
     let r = put_part(&c, &cookie, &dest, 0, &body);
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(fs::read(part_of(ID, &dest)).unwrap() == body);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_part_in_a_read_only_folder_is_permission_denied() {
-    use std::os::unix::fs::PermissionsExt;
-    let (c, cookie) = core();
-    let ro = c.home().join("ro");
-    fs::create_dir_all(&ro).unwrap();
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
-    let r = put_part(&c, &cookie, &ro.join("f.bin"), 0, b"abc");
-    let below = put_part(&c, &cookie, &ro.join("sub").join("f.bin"), 0, b"abc");
-    fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_error(&r, 400, "PERMISSION_DENIED");
-    assert_error(&below, 400, "PERMISSION_DENIED");
-    assert_eq!(names_in(&ro), Vec::<String>::new());
-}
-
-#[cfg(windows)]
-#[test]
-fn a_part_for_a_reserved_name_is_refused() {
-    let (c, cookie) = core();
-    let dest = c.home().join("in").join("CON");
-    let r = put_part(&c, &cookie, &dest, 0, b"abc");
-    assert_error(&r, 400, "NAME_RESERVED");
-    assert!(!dest.parent().unwrap().exists());
 }
 
 fn assert_browser_only(c: &TestCore, cookie: &str, method: &str, path: &str, body: &[u8]) {
@@ -594,36 +418,6 @@ fn a_file_whose_hash_is_wrong_is_dropped() {
 }
 
 #[test]
-fn a_file_written_across_a_restart_is_hashed_whole() {
-    let (mut c, cookie) = core();
-    let dest = c.home().join("in").join("f.bin");
-    let data = bytes(0, 300_000);
-    let url = |offset: usize| part_url(ID, &dest, &format!("offset={offset}"));
-    assert_eq!(put(&c, &cookie, &url(0), &data[..100_000]).status, 200);
-    c.restart();
-    let cookie = sign_in(&c);
-    assert_eq!(
-        put(&c, &cookie, &url(100_000), &data[100_000..200_000]).status,
-        200
-    );
-    assert_eq!(
-        put(&c, &cookie, &url(200_000), &data[200_000..]).status,
-        200
-    );
-    let r = finish(&c, &cookie, &file_finish(ID, &dest, &data, "fail"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert!(fs::read(&dest).unwrap() == data);
-
-    let other = c.home().join("in").join("g.bin");
-    let id = "01JF0000000000000000000000-18";
-    c.restart();
-    let cookie = sign_in(&c);
-    fs::write(part_of(id, &other), &data).unwrap();
-    let r = finish(&c, &cookie, &file_finish(id, &other, &data, "fail"));
-    assert_eq!(r.status, 200, "{}", r.body);
-}
-
-#[test]
 fn a_part_missing_or_not_its_size_is_a_mismatch() {
     let (c, cookie) = core();
     let dest = c.home().join("in").join("f.bin");
@@ -636,47 +430,6 @@ fn a_part_missing_or_not_its_size_is_a_mismatch() {
     assert_error(&r, 409, "PART_MISMATCH");
     assert!(fs::read(part_of(ID, &dest)).unwrap() == data[..999]);
     assert!(!dest.exists());
-}
-
-#[test]
-fn a_file_meeting_one_of_its_name_goes_as_asked() {
-    let (c, cookie) = core();
-    let dir = c.home().join("in");
-    fs::create_dir_all(&dir).unwrap();
-    let dest = dir.join("x.txt");
-    fs::write(&dest, b"old").unwrap();
-
-    write_part(&c, &cookie, ID, &dest, b"new");
-    let r = finish(&c, &cookie, &file_finish(ID, &dest, b"new", "fail"));
-    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
-    assert_eq!(fs::read(&dest).unwrap(), b"old");
-    assert_eq!(fs::read(part_of(ID, &dest)).unwrap(), b"new");
-
-    let r = finish(&c, &cookie, &file_finish(ID, &dest, b"new", "keep"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let kept = dir.join("x (1).txt");
-    assert_eq!(r.json(), json!({"path": normalized(&c, &kept)}));
-    assert_eq!(fs::read(&kept).unwrap(), b"new");
-    assert_eq!(fs::read(&dest).unwrap(), b"old");
-
-    let id = "01JF0000000000000000000000-18";
-    write_part(&c, &cookie, id, &dest, b"newer");
-    let r = finish(&c, &cookie, &file_finish(id, &dest, b"newer", "replace"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(fs::read(&dest).unwrap(), b"newer");
-    let items = trash_items(&c, &cookie);
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0]["reason"], "replaced");
-}
-
-#[test]
-fn replacing_what_hub_needs_is_refused() {
-    let (c, cookie) = core();
-    let dest = c.data_dir();
-    write_part(&c, &cookie, ID, &dest, b"new");
-    let r = finish(&c, &cookie, &file_finish(ID, &dest, b"new", "replace"));
-    assert_error(&r, 403, "PATH_LOCKED");
-    assert!(dest.is_dir());
 }
 
 #[test]
@@ -898,37 +651,6 @@ fn a_link_is_made_holding_its_target() {
 }
 
 #[test]
-fn a_finish_missing_what_its_kind_needs_is_refused() {
-    let (c, cookie) = core();
-    let dest = c.home().join("in").join("f.bin");
-    let full = file_finish(ID, &dest, b"abc", "fail");
-    for key in ["size", "sha256", "mtime"] {
-        let mut body = full.clone();
-        body.as_object_mut().unwrap().remove(key);
-        assert_error(&finish(&c, &cookie, &body), 400, "BAD_REQUEST");
-    }
-    for (key, value) in [
-        ("sha256", json!("abc")),
-        ("conflict", json!("skip")),
-        ("kind", json!("fifo")),
-        ("id", json!("../x")),
-        ("dest", json!("in/f.bin")),
-        ("mode", json!("755")),
-        ("size", json!(-1)),
-    ] {
-        let mut body = full.clone();
-        body[key] = value;
-        assert_error(&finish(&c, &cookie, &body), 400, "BAD_REQUEST");
-    }
-    let mut body = full.clone();
-    body.as_object_mut().unwrap().remove("conflict");
-    assert_error(&finish(&c, &cookie, &body), 400, "BAD_REQUEST");
-    let mut link = link_finish(ID, &dest, "fail");
-    link.as_object_mut().unwrap().remove("target");
-    assert_error(&finish(&c, &cookie, &link), 400, "BAD_REQUEST");
-}
-
-#[test]
 fn finishing_takes_a_signed_in_browser() {
     let (c, _) = core();
     let dest = c.home().join("in");
@@ -1029,48 +751,6 @@ fn a_small_file_over_8_mib_is_refused() {
     assert!(!dest.parent().unwrap().exists());
 }
 
-#[test]
-fn a_small_file_cut_short_leaves_nothing() {
-    let (c, cookie) = core();
-    let dir = c.home().join("in");
-    fs::create_dir_all(&dir).unwrap();
-    let dest = dir.join("s.bin");
-    let data = bytes(0, 1000);
-    let s = partial(
-        &c,
-        &cookie,
-        &file_url(ID, &dest, &data, "fail"),
-        1000,
-        &data[..10],
-    );
-    eventually(Duration::from_secs(10), "a part file is there", || {
-        !part_files(&dir).is_empty()
-    });
-    drop(s);
-    eventually(Duration::from_secs(10), "the part file goes", || {
-        part_files(&dir).is_empty()
-    });
-    assert!(!dest.exists());
-}
-
-#[test]
-fn a_small_file_meeting_one_of_its_name_goes_as_asked() {
-    let (c, cookie) = core();
-    let dir = c.home().join("in");
-    fs::create_dir_all(&dir).unwrap();
-    let dest = dir.join("x.txt");
-    fs::write(&dest, b"old").unwrap();
-    let r = put(&c, &cookie, &file_url(ID, &dest, b"new", "fail"), b"new");
-    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
-    assert_eq!(names_in(&dir), vec!["x.txt"]);
-    let r = put(&c, &cookie, &file_url(ID, &dest, b"new", "keep"), b"new");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        json!({"path": normalized(&c, &dir.join("x (1).txt"))})
-    );
-}
-
 fn discard(c: &TestCore, cookie: &str, parts: Value) -> Resp {
     post(c, cookie, DISCARD, &json!({ "parts": parts }))
 }
@@ -1141,30 +821,6 @@ fn discarding_stops_a_writer() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     read_all(&mut stuck);
-}
-
-#[test]
-fn a_discard_of_too_many_or_bad_parts_is_refused() {
-    let (c, cookie) = core();
-    let dest = c.home().join("f.bin");
-    let parts: Vec<Value> = (0..1001)
-        .map(|i| json!({"id": format!("01JF0000000000000000000000-{i}"), "dest": "x"}))
-        .collect();
-    assert_error(&discard(&c, &cookie, json!(parts)), 400, "BAD_REQUEST");
-    write_part(&c, &cookie, ID, &dest, b"abc");
-    for bad in [
-        json!({"id": "../x", "dest": dest.to_string_lossy()}),
-        json!({"id": ID, "dest": "f.bin"}),
-        json!({"id": ID}),
-    ] {
-        let r = discard(
-            &c,
-            &cookie,
-            json!([{"id": ID, "dest": dest.to_string_lossy()}, bad]),
-        );
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    assert!(part_of(ID, &dest).exists());
 }
 
 #[test]

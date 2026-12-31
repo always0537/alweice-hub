@@ -63,6 +63,34 @@ fn linux_appends_the_key_once() {
     assert!(!arg.contains("> \"$f\"\n"));
 }
 
+#[cfg(unix)]
+#[test]
+fn linux_keeps_the_keys_that_were_there() {
+    let _children = crate::tests::CHILDREN.blocking_read();
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    let file = ssh.join("authorized_keys");
+    let other = "ssh-ed25519 AAAAother someone@else";
+    std::fs::write(&file, other).unwrap();
+    let os = RemoteOs::Linux {
+        arch: "x86_64".into(),
+    };
+    let arg = add_key_command(&os, KEY).unwrap().to_ssh_arg();
+    for _ in 0..2 {
+        let status = std::process::Command::new("sh")
+            .args(["-c", &arg])
+            .env("HOME", home.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{other}\n{KEY}\n")
+        );
+    }
+}
+
 #[test]
 fn a_key_line_with_other_characters_is_refused() {
     assert_eq!(

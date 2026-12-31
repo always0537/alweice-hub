@@ -918,6 +918,19 @@ mod tests {
         assert_eq!(process_started_at(0), None);
     }
 
+    #[test]
+    fn a_process_that_ended_has_no_start_time() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/d", "/c", "exit"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!is_alive(pid));
+        assert_eq!(process_started_at(pid), None);
+        drop(child);
+    }
+
     /// An administrator with SeDebugPrivilege on (an SSH session, a CI runner) opens any
     /// process; while this lives, this thread acts without it.
     struct WithoutDebugPrivilege;

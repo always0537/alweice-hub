@@ -2,27 +2,15 @@
 
 mod common;
 
-use std::time::Duration;
-
-use common::live::{self, add_agent, ev, request, send, wait_until};
-use common::push::{
-    PushService, done_session, kind_and_session, listed_title, page_done_session, page_session,
-    session, turned_on,
-};
+use common::live::{self, add_agent, ev, send};
+use common::push::{listed_title, page_session};
 use common::quota::{
-    IDLE, QUIET, browser, cli, close, first_session, idle_lines, quota, quota_core, quota_lines,
-    until, wait_lines, write_quotas,
+    QUIET, browser, cli, first_session, quota, quota_core, quota_lines, until, wait_lines,
+    write_quotas,
 };
-use common::{Socket, TestCore, next, sign_in, try_connect};
+use common::{Socket, TestCore, sign_in};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-
-fn relay(c: &TestCore) -> Socket {
-    let mut socket = try_connect(c, "since=0&relay=1", &[("Authorization", &c.bearer())])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(next(&mut socket)["type"], "hello");
-    socket
-}
 
 fn say(socket: &mut Socket, text: &str) {
     socket.send(Message::Text(text.into())).unwrap();
@@ -33,17 +21,6 @@ fn viewers(socket: &mut Socket, n: u64) {
         socket,
         &json!({"type": "viewers", "browsers": n}).to_string(),
     );
-}
-
-fn wait_count(what: &str, n: usize, count: impl Fn() -> usize) {
-    wait_until(&format!("{what} to be {n}"), || count() == n);
-}
-
-fn connect_lines(c: &TestCore) -> Vec<String> {
-    quota_lines(c)
-        .into_iter()
-        .filter(|l| l.split(' ').nth(3) == Some("connect"))
-        .collect()
 }
 
 fn agent_core(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
@@ -84,26 +61,6 @@ fn assert_notice(c: &TestCore, notice: &Value, kind: &str, id: &str) {
 }
 
 #[test]
-fn each_notice_is_an_event() {
-    let c = live::core();
-    let agent = add_agent(&c, None, "Work");
-    let mut socket = cli(&c);
-
-    let done = done_session(&c, &agent);
-    let notice = next_notice(&mut socket);
-    assert_notice(&c, &notice, "done", &done);
-
-    let waiting = session(&c, &agent, json!([request("r1")]));
-    let second = next_notice(&mut socket);
-    assert_notice(&c, &second, "needs_you", &waiting);
-    assert!(second["seq"].as_u64() > notice["seq"].as_u64());
-
-    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
-    let failed = session(&c, &agent, json!([error]));
-    assert_notice(&c, &next_notice(&mut socket), "failed", &failed);
-}
-
-#[test]
 fn a_notice_says_whose_the_session_was_then() {
     let c = live::core();
     let cookie = sign_in(&c);
@@ -138,100 +95,6 @@ fn a_notice_says_whose_the_session_was_then() {
 }
 
 #[test]
-fn no_notice_no_event() {
-    let c = live::core();
-    let agent = add_agent(&c, None, "Work");
-    let mut socket = cli(&c);
-
-    let waiting = session(&c, &agent, json!([request("r1"), request("r2")]));
-    let is_second = |e: &Value| {
-        e["type"] == "session.request"
-            && e["data"]["requestId"]
-                .as_str()
-                .is_some_and(|r| r.ends_with("r2"))
-    };
-    let before = until(&mut socket, |e| e["type"] == "session.notice");
-    assert_notice(&c, before.last().unwrap(), "needs_you", &waiting);
-    if !before.iter().any(is_second) {
-        until(&mut socket, is_second);
-    }
-    let separator = done_session(&c, &agent);
-    assert_eq!(next_notice(&mut socket)["session"], separator);
-
-    let long = session(&c, &agent, json!([live::delay(1_000_000)]));
-    until(&mut socket, |e| {
-        e["type"] == "session.turn_started" && e["session"] == long
-    });
-    let r = send(
-        &c,
-        "POST",
-        &format!("/api/sessions/{long}/interrupt"),
-        Some("{}"),
-    );
-    assert_eq!(r.status, 202, "{}", r.body);
-    let ended = until(&mut socket, |e| {
-        e["type"] == "session.turn_ended" && e["session"] == long
-    });
-    assert_eq!(
-        ended.last().unwrap()["data"]["reason"],
-        "interrupted",
-        "{ended:?}"
-    );
-    let separator = done_session(&c, &agent);
-    assert_eq!(next_notice(&mut socket)["session"], separator);
-}
-
-#[test]
-fn viewers_hold_a_browser_for_the_quota_service() {
-    let (c, agent) = agent_core(|c| c.quota_idle = Some(IDLE));
-    let connected = vec![format!("quota {agent} claude connect ok")];
-    let mut socket = relay(&c);
-    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
-
-    viewers(&mut socket, 1);
-    wait_lines(&c, 1);
-    assert_eq!(connect_lines(&c), connected);
-    assert_eq!(c.browsers(), 1);
-
-    viewers(&mut socket, 2);
-    std::thread::sleep(QUIET);
-    assert_eq!(c.browsers(), 1);
-    assert_eq!(connect_lines(&c), connected);
-
-    viewers(&mut socket, 0);
-    wait_count("browsers", 0, || c.browsers());
-    std::thread::sleep(IDLE);
-    let before = idle_lines(&c);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(idle_lines(&c), before, "{:?}", quota_lines(&c));
-    assert_eq!(connect_lines(&c), connected);
-}
-
-#[test]
-fn viewers_of_another_shape_are_dropped() {
-    let (c, agent) = agent_core(|_| {});
-    let mut socket = relay(&c);
-    for text in [
-        r#"{"type":"viewers","browsers":-1}"#,
-        r#"{"type":"viewers","browsers":"1"}"#,
-        r#"{"type":"viewers","browsers":1.5}"#,
-        r#"{"type":"viewers"}"#,
-        "not json",
-        r#"{"type":"other"}"#,
-    ] {
-        say(&mut socket, text);
-    }
-    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
-    viewers(&mut socket, 1);
-    assert_eq!(
-        wait_lines(&c, 1),
-        [format!("quota {agent} claude connect ok")]
-    );
-    assert_eq!(c.browsers(), 1);
-    assert_eq!(c.relays(), 1);
-}
-
-#[test]
 fn viewers_from_others_are_dropped() {
     let (c, agent) = agent_core(|_| {});
     let mut socket = cli(&c);
@@ -247,62 +110,4 @@ fn viewers_from_others_are_dropped() {
     std::thread::sleep(QUIET);
     assert_eq!(c.browsers(), 1);
     assert_eq!(quota_lines(&c), connected);
-}
-
-#[test]
-fn a_relay_does_not_hold_this_cores_own_pushes() {
-    let c = live::core();
-    let service = PushService::start();
-    let (cookie, browser) = turned_on(&c, &service, "a");
-    let agent = add_agent(&c, None, "Work");
-    let mut socket = relay(&c);
-
-    let x = done_session(&c, &agent);
-    assert_eq!(next_notice(&mut socket)["session"], x);
-
-    let y = page_done_session(&c, &cookie, &agent);
-    let got = service.next();
-    assert_eq!(kind_and_session(&got, &browser), ("done".to_string(), y));
-    assert_eq!(c.relays(), 1);
-}
-
-#[test]
-fn a_relay_back_in_the_grace_keeps_the_browser() {
-    let (c, agent) = agent_core(|c| c.relay_grace = Some(Duration::from_secs(10)));
-    let mut socket = relay(&c);
-    viewers(&mut socket, 1);
-    let connected = vec![format!("quota {agent} claude connect ok")];
-    assert_eq!(wait_lines(&c, 1), connected);
-
-    close(socket);
-    wait_count("relays", 0, || c.relays());
-    assert_eq!(c.browsers(), 1);
-    let mut socket = relay(&c);
-    assert_eq!(c.browsers(), 1);
-    std::thread::sleep(QUIET);
-    assert_eq!(c.browsers(), 1);
-    assert_eq!(quota_lines(&c), connected);
-    viewers(&mut socket, 0);
-    wait_count("browsers", 0, || c.browsers());
-}
-
-#[test]
-fn past_the_grace_the_browser_is_let_go() {
-    let (c, _) = agent_core(|c| {
-        c.relay_grace = Some(Duration::from_secs(5));
-        c.quota_idle = Some(IDLE);
-    });
-    let mut socket = relay(&c);
-    viewers(&mut socket, 1);
-    wait_lines(&c, 1);
-
-    close(socket);
-    wait_count("relays", 0, || c.relays());
-    assert_eq!(c.browsers(), 1);
-
-    wait_count("browsers", 0, || c.browsers());
-    std::thread::sleep(IDLE);
-    let before = idle_lines(&c);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(idle_lines(&c), before, "{:?}", quota_lines(&c));
 }

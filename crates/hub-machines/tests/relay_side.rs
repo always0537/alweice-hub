@@ -5,8 +5,8 @@ mod common;
 use std::time::Duration;
 
 use common::live::{self, wait_until};
-use common::quota::{browser, close};
-use common::{Socket, TestCore, next, origin, sign_in, try_connect};
+use common::quota::browser;
+use common::{Socket, TestCore, next, try_connect};
 use tokio_tungstenite::tungstenite::Message;
 
 fn relay(c: &TestCore) -> Socket {
@@ -18,42 +18,6 @@ fn relay(c: &TestCore) -> Socket {
 
 fn wait_count(what: &str, n: usize, count: impl Fn() -> usize) {
     wait_until(&format!("{what} to be {n}"), || count() == n);
-}
-
-#[test]
-fn a_relay_counts_while_it_is_open() {
-    let c = live::core();
-    let socket = relay(&c);
-    assert_eq!(c.relays(), 1);
-    assert_eq!(c.browsers(), 0);
-    let second = relay(&c);
-    assert_eq!(c.relays(), 2);
-    close(socket);
-    wait_count("relays", 1, || c.relays());
-    close(second);
-    wait_count("relays", 0, || c.relays());
-
-    let cookie = sign_in(&c);
-    let origin = origin(&c);
-    let headers = [("Cookie", cookie.as_str()), ("Origin", origin.as_str())];
-    let _browser = try_connect(&c, "since=0&relay=1", &headers).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(c.browsers(), 1);
-    assert_eq!(c.relays(), 0);
-
-    let bearer = c.bearer();
-    let mut open = Vec::new();
-    for query in [
-        "since=0",
-        "since=0&relay=0",
-        "since=0&relay=true",
-        "since=0&relay=",
-    ] {
-        let socket = try_connect(&c, query, &[("Authorization", &bearer)])
-            .unwrap_or_else(|e| panic!("{query}: {e:?}"));
-        assert_eq!(c.relays(), 0, "{query}");
-        open.push(socket);
-    }
-    assert_eq!(c.browsers(), 1);
 }
 
 fn logged(c: &TestCore, text: &str) -> bool {

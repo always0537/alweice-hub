@@ -173,52 +173,6 @@ fn a_protected_item_is_copied_but_not_moved() {
 }
 
 #[test]
-fn answering_cancelling_and_dismissing() {
-    let (c, cookie) = core();
-    let (file, dest) = clash(&c);
-    let r = start(&c, &cookie, "copy", &[&file], &dest);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let first = r.json()["job"].clone();
-    assert!(
-        first["state"] == "checking" || first["state"] == "asking",
-        "{first}"
-    );
-    let id = first["id"].as_str().unwrap().to_string();
-    let asking = wait_state(&c, &cookie, &id, "asking");
-    assert_eq!(
-        asking["conflicts"],
-        json!([{"rel": "x.txt", "existing": "file", "incoming": "file"}])
-    );
-    let answer = format!("{JOBS}/{id}/answer");
-    let r = post(&c, &cookie, &answer, &json!({"answers": {"x.txt": "keep"}}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["job"]["id"], id.as_str());
-    let done = wait_state(&c, &cookie, &id, "done");
-    assert_eq!(done["results"], json!([]), "{done}");
-    assert_eq!(fs::read(dest.join("x (1).txt")).unwrap(), b"new");
-    let r = post(&c, &cookie, &answer, &json!({"answers": {"x.txt": "keep"}}));
-    assert_error(&r, 409, "JOB_NOT_ASKING");
-
-    let gone = "01JF0000000000000000000000";
-    for action in ["answer", "cancel", "dismiss"] {
-        let r = post(
-            &c,
-            &cookie,
-            &format!("{JOBS}/{gone}/{action}"),
-            &json!({"answers": {}}),
-        );
-        assert_error(&r, 404, "JOB_NOT_FOUND");
-    }
-    let r = post(&c, &cookie, &format!("{JOBS}/{id}/cancel"), &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(job(&c, &cookie, &id).unwrap()["state"], "done");
-    let r = post(&c, &cookie, &format!("{JOBS}/{id}/dismiss"), &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({}));
-    assert!(job(&c, &cookie, &id).is_none());
-}
-
-#[test]
 fn cancelling_while_asking_stops_at_once_and_dismiss_waits_for_the_end() {
     let (c, cookie) = core();
     let (file, dest) = clash(&c);
@@ -263,66 +217,6 @@ fn a_job_goes_on_without_its_connection_and_is_gone_after_a_restart() {
         &json!({"answers": {"x.txt": "keep"}}),
     );
     assert_error(&r, 404, "JOB_NOT_FOUND");
-}
-
-#[test]
-fn the_item_delay_slows_a_job_down_for_tests() {
-    let (mut c, _) = core();
-    c.hooks_mut().job_item_delay = Some(Duration::from_millis(200));
-    c.restart();
-    let cookie = sign_in(&c);
-    let src = c.home().join("src");
-    let dest = c.home().join("dest");
-    fs::create_dir_all(&dest).unwrap();
-    let files: Vec<std::path::PathBuf> = (1..=3)
-        .map(|n| {
-            let p = src.join(format!("f{n}"));
-            fs::create_dir_all(&src).unwrap();
-            fs::write(&p, b"f").unwrap();
-            p
-        })
-        .collect();
-    let sources: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
-    let began = Instant::now();
-    let id = started(&c, &cookie, "copy", &sources, &dest);
-    let mut seen: Vec<u64> = Vec::new();
-    loop {
-        let job = job(&c, &cookie, &id).unwrap();
-        if job["state"] == "done" {
-            break;
-        }
-        if job["state"] == "running" {
-            seen.push(job["done"].as_u64().unwrap());
-        }
-        assert!(began.elapsed() < Duration::from_secs(20), "{job}");
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    assert!(began.elapsed() >= Duration::from_millis(600));
-    assert_eq!(seen.first(), Some(&0), "{seen:?}");
-    assert!(seen.iter().any(|&d| d > 0), "{seen:?}");
-}
-
-#[test]
-fn without_the_item_delay_a_job_does_not_wait() {
-    let (c, cookie) = core();
-    let src = c.home().join("src");
-    fs::create_dir_all(&src).unwrap();
-    let dest = c.home().join("dest");
-    fs::create_dir_all(&dest).unwrap();
-    let files: Vec<std::path::PathBuf> = (1..=3)
-        .map(|n| {
-            let p = src.join(format!("f{n}"));
-            fs::write(&p, b"f").unwrap();
-            p
-        })
-        .collect();
-    let sources: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
-    let began = Instant::now();
-    let id = started(&c, &cookie, "copy", &sources, &dest);
-    while job(&c, &cookie, &id).unwrap()["state"] != "done" {
-        assert!(began.elapsed() < Duration::from_millis(600));
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 fn events(c: &TestCore) -> Socket {

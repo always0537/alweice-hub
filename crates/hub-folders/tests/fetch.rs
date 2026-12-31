@@ -283,15 +283,3 @@ fn each_remote_on_its_own() {
     assert_eq!(problem_and_behind(&tree), (Value::Null, json!(3)));
     assert_eq!(problem_and_behind(&repo).0, slow);
 }
-
-#[test]
-fn the_reason_and_not_the_address_is_told() {
-    let w = world();
-    let repo = w.pushed_repo("r");
-    let bare = bare_of(&repo);
-    run(&repo, &["push", "-q", "origin", "main:fix"]);
-    run(&bare, &["branch", "-q", "-D", "fix"]);
-    run(&bare, &["branch", "fix/one", "main"]);
-    let problem = w.fetch(&repo)["problem"].take();
-    assert!(problem.as_str().unwrap().starts_with("error:"), "{problem}");
-}

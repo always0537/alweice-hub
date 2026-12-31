@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hub_ssh::testing::{Account, Sshd};
@@ -16,18 +16,13 @@ pub struct Env {
 
 impl Env {
     pub fn start(askpass: PathBuf) -> Option<Env> {
-        let env = Env::start_without_key(|| askpass)?;
-        env.sshd.put_hub_key(env.data.path());
-        Some(env)
-    }
-
-    pub fn start_without_key(askpass: impl FnOnce() -> PathBuf) -> Option<Env> {
         let sshd = Sshd::start()?;
         let data = tempfile::tempdir().unwrap();
+        sshd.put_hub_key(data.path());
         let config_dir = tempfile::tempdir().unwrap();
         let config = config_dir.path().join("config");
         std::fs::write(&config, "").unwrap();
-        let ssh = Ssh::new(data.path().to_path_buf(), askpass()).with_config_file(config.clone());
+        let ssh = Ssh::new(data.path().to_path_buf(), askpass).with_config_file(config.clone());
         Some(Env {
             sshd,
             data,
@@ -35,10 +30,6 @@ impl Env {
             config,
             ssh,
         })
-    }
-
-    pub fn data_dir(&self) -> &Path {
-        self.data.path()
     }
 
     pub async fn pinned(&self, a: Account) -> Pinned {
@@ -63,8 +54,4 @@ pub fn eventually(within: Duration, mut check: impl FnMut() -> bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-pub fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).trim().to_string()
 }

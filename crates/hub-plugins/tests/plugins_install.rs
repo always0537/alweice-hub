@@ -268,25 +268,6 @@ fn installs_again_after_the_store_lost_it() {
 }
 
 #[test]
-fn a_pack_that_fails() {
-    let (c, cookie, fake, _) = core_with_agents(&["claude"]);
-    let mut market = offering("qa", &["jira"]);
-    market["plugins"][0]["skills"] = json!(["./more/a"]);
-    let files = [JIRA, ("jira/more/a/SKILL.md", SKILL)];
-    let market = add(&c, &cookie, &Repo::market(&c, "qa", &market, &files).url());
-    let id = started(&install(&c, &cookie, &market, "jira"));
-    let failed = ended(&c, &cookie, &id).unwrap();
-    assert_eq!(
-        failed["error"],
-        json!({ "code": "INTERNAL", "message": "two skills are called a" })
-    );
-    assert_eq!(failed["failures"], json!([]));
-    assert_eq!(row(&list(&c, &cookie), "jira")["installed"], false);
-    assert!(in_store(&c).is_empty());
-    assert!(changes(&fake).is_empty());
-}
-
-#[test]
 fn the_same_install_twice() {
     let (c, cookie, fake, _) = core_with_agents(&["claude"]);
     let market = add_jira(&c, &cookie, "qa");

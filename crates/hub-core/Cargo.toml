@@ -69,4 +69,3 @@ tokio = { workspace = true, features = ["test-util"] }
 # The event tests' WebSocket client; the version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 ulid = "1.2.1"
-zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

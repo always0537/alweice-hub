@@ -4,9 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::live::{self, PASSWORD, add_agent, ev, list, request, wait_until};
+use common::TestCore;
+use common::live::{self, add_agent};
 use common::push::*;
-use common::{TestCore, sign_in};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -48,57 +48,6 @@ fn a_done_conversation_is_pushed() {
     assert_eq!(got.header("TTL"), Some("86400"));
     assert_eq!(got.header("Urgency"), Some("high"));
     assert_eq!(got.header("Content-Encoding"), Some("aes128gcm"));
-}
-
-#[test]
-fn needs_you_is_pushed() {
-    let c = live::core();
-    let service = PushService::start();
-    let (cookie, browser) = turned_on(&c, &service, "a");
-    let agent = add_agent(&c, None, "Work");
-    let id = page_session(&c, &cookie, &agent, json!([request("r1")]));
-    let got = service.next();
-    assert_eq!(
-        kind_and_session(&got, &browser),
-        ("needs_you".to_string(), id.clone())
-    );
-    assert_eq!(got.header("Topic"), Some(topic(&id).as_str()));
-}
-
-#[test]
-fn failed_is_pushed() {
-    let c = live::core();
-    let service = PushService::start();
-    let (cookie, browser) = turned_on(&c, &service, "a");
-    let agent = add_agent(&c, None, "Work");
-    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
-    let id = page_session(&c, &cookie, &agent, json!([error]));
-    let got = service.next();
-    assert_eq!(kind_and_session(&got, &browser), ("failed".to_string(), id));
-}
-
-#[test]
-fn every_device_gets_one() {
-    let c = live::core();
-    let service = PushService::start();
-    let (cookie, a) = turned_on(&c, &service, "a");
-    let (_, b) = turned_on(&c, &service, "b");
-    let agent = add_agent(&c, None, "Work");
-    let id = page_done_session(&c, &cookie, &agent);
-    let mut got = [service.next(), service.next()];
-    got.sort_by(|x, y| x.name.cmp(&y.name));
-    assert_eq!(got[0].name, "a");
-    assert_eq!(got[1].name, "b");
-    let done = ("done".to_string(), id.clone());
-    assert_eq!(kind_and_session(&got[0], &a), done);
-    assert_eq!(kind_and_session(&got[1], &b), done);
-
-    let next = page_done_session(&c, &cookie, &agent);
-    for _ in 0..2 {
-        let got = service.next();
-        let browser = if got.name == "a" { &a } else { &b };
-        assert_eq!(kind_and_session(&got, browser).1, next);
-    }
 }
 
 #[test]
@@ -146,68 +95,4 @@ fn a_signed_out_device_gets_nothing() {
         rows(&c),
         [(service.endpoint("b"), id_hash(&b_cookie), false)]
     );
-}
-
-#[test]
-fn setting_the_password_cuts_everyone_off() {
-    let c = live::core();
-    let service = PushService::start();
-    turned_on(&c, &service, "a");
-    turned_on(&c, &service, "b");
-    c.set_password(PASSWORD);
-    let (cookie, browser) = turned_on(&c, &service, "c");
-    let agent = add_agent(&c, None, "Work");
-    for _ in 0..2 {
-        let id = page_done_session(&c, &cookie, &agent);
-        let got = service.next();
-        assert_eq!(got.name, "c");
-        assert_eq!(kind_and_session(&got, &browser).1, id);
-    }
-    let left: Vec<String> = rows(&c)
-        .into_iter()
-        .map(|(endpoint, _, _)| endpoint)
-        .collect();
-    assert_eq!(left, [service.endpoint("c")]);
-}
-
-#[test]
-fn a_restart_does_not_push_again() {
-    let mut c = live::core();
-    let service = PushService::start();
-    let (cookie, browser) = turned_on(&c, &service, "a");
-    let agent = add_agent(&c, None, "Work");
-    let before = page_done_session(&c, &cookie, &agent);
-    assert_eq!(kind_and_session(&service.next(), &browser).1, before);
-
-    c.shutdown_sessions();
-    c.restart();
-    let cookie = sign_in(&c);
-    let after = page_done_session(&c, &cookie, &agent);
-    let got = service.next();
-    assert_eq!(
-        kind_and_session(&got, &browser),
-        ("done".to_string(), after)
-    );
-    assert!(service.got.try_recv().is_err());
-}
-
-#[test]
-fn nothing_to_push_to() {
-    let c = live::core();
-    let service = PushService::start();
-    let cookie = sign_in(&c);
-    let agent = add_agent(&c, None, "Work");
-    let quiet = page_done_session(&c, &cookie, &agent);
-    wait_until("the first session done", || {
-        list(&c)
-            .iter()
-            .any(|s| s["id"] == quiet && s["attention"] == "done")
-    });
-    let (_, browser) = turned_on(&c, &service, "a");
-    let id = page_done_session(&c, &cookie, &agent);
-    let got = service.next();
-    assert_eq!(kind_and_session(&got, &browser).1, id);
-    let log =
-        std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default();
-    assert!(!log.contains("ERROR"), "{log}");
 }

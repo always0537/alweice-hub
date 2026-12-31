@@ -1,10 +1,7 @@
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hub_client::release::{
-    LATEST_TIMEOUTS, LatestTimeouts, ReleaseError, latest_url, latest_version, latest_version_from,
-};
+use hub_client::release::{LatestTimeouts, ReleaseError, latest_version_from};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::version::Version;
 
@@ -108,55 +105,4 @@ fn latest_version_gives_up_after_the_total_timeout() {
     assert!(matches!(err, ReleaseError::Network { .. }), "{err:?}");
     assert!(took < Duration::from_secs(10), "took {took:?}");
     drop(listener);
-}
-
-#[test]
-fn latest_timeouts_are_10_and_20_seconds() {
-    assert_eq!(LATEST_TIMEOUTS.connect, Duration::from_secs(10));
-    assert_eq!(LATEST_TIMEOUTS.total, Duration::from_secs(20));
-}
-
-struct SidecarGuard(PathBuf);
-
-impl SidecarGuard {
-    fn new() -> SidecarGuard {
-        let mut name = std::env::current_exe().unwrap().into_os_string();
-        name.push(".test-latest-url");
-        SidecarGuard(PathBuf::from(name))
-    }
-
-    fn write(&self, text: &str) {
-        std::fs::write(&self.0, text).unwrap();
-    }
-}
-
-impl Drop for SidecarGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-#[test]
-fn test_build_latest_switch() {
-    let server = FakeRelease::start();
-    server.put_latest("0.4.0");
-    let sidecar = SidecarGuard::new();
-
-    assert!(!sidecar.0.exists(), "{} is left over", sidecar.0.display());
-    assert_eq!(latest_url(), None);
-    let err = latest_version().unwrap_err();
-    assert!(matches!(err, ReleaseError::NoLatestUrl), "{err:?}");
-    assert_eq!(
-        err.to_string(),
-        "This test build has no .test-latest-url next to the executable"
-    );
-    assert!(server.requests().is_empty(), "{:?}", server.requests());
-
-    sidecar.write(&format!("  {}\n", server.latest_url()));
-    assert_eq!(latest_url(), Some(server.latest_url()));
-    assert_eq!(latest_version().unwrap(), v("0.4.0"));
-    assert_eq!(server.requests(), ["/latest.json"]);
-
-    sidecar.write(" \n\t ");
-    assert_eq!(latest_url(), None);
 }

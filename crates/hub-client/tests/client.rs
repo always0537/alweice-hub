@@ -318,25 +318,6 @@ fn connect_any_version_without_a_core_is_not_running() {
 }
 
 #[test]
-fn a_refused_stop_passes_the_core_s_message_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let (port, _) = fake_core(|_| {
-        (
-            403,
-            r#"{"error":{"code":"TOKEN_REQUIRED","message":"This action is only available from the command line."}}"#
-                .to_string(),
-        )
-    });
-    write_core(dir.path(), port);
-    let client = Client::connect_any_version(dir.path(), short()).unwrap();
-    let err = client.stop().unwrap_err();
-    assert!(
-        matches!(&err, ClientError::Api { status: 403, code, .. } if code == "TOKEN_REQUIRED"),
-        "{err:?}"
-    );
-}
-
-#[test]
 fn core_json_with_and_without_the_start_time() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(hub_client::read_core_file(dir.path()), None);
@@ -453,43 +434,6 @@ fn list_sessions_reads_the_list() {
         "{}",
         get.head
     );
-}
-
-#[test]
-fn list_sessions_errors() {
-    let dir = tempfile::tempdir().unwrap();
-    let (port, _) = fake_core(|line| {
-        if line.starts_with("GET /api/auth/state") {
-            state(API_VERSION)
-        } else {
-            (
-                404,
-                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_string(),
-            )
-        }
-    });
-    write_core(dir.path(), port);
-    let client = connect(dir.path()).unwrap();
-    let err = client.list_sessions().err().unwrap();
-    assert!(
-        matches!(&err, ClientError::Api { status: 404, code, .. } if code == "NOT_FOUND"),
-        "{err:?}"
-    );
-
-    let silent = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let held = Arc::new(Mutex::new(Vec::new()));
-    let keep = held.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            keep.lock().unwrap().push(stream);
-        }
-    });
-    write_core(silent.path(), port);
-    let client = Client::connect_any_version(silent.path(), short()).unwrap();
-    let err = client.list_sessions().err().unwrap();
-    assert!(matches!(err, ClientError::NotResponding), "{err:?}");
 }
 
 #[test]

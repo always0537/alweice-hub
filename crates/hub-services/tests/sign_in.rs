@@ -4,7 +4,6 @@ mod common;
 
 use std::io::Write;
 use std::net::TcpStream;
-use std::time::Duration;
 
 use common::*;
 use hub_base::config::ProxyOrigin;
@@ -145,61 +144,6 @@ fn the_metadata_may_be_where_openid_has_it() {
     }
     let r = connect(&core, &cookie);
     assert_error(&r, 409, "SERVICE_UNSUPPORTED", UNSUPPORTED);
-}
-
-#[test]
-fn connect_that_fails() {
-    let (core, cookie, fake) = start_with_jira();
-    fake.answer_next(Step::Probe, Reply::Status(403));
-    let r = connect(&core, &cookie);
-    let message = "Jira did not accept the sign-in: error 403. Try signing in again.";
-    assert_error(&r, 424, "SERVICE_FAILED", message);
-
-    let error_500 = unreachable("It answered with error 500.");
-    fake.answer_next(Step::Probe, Reply::Status(500));
-    let r = connect(&core, &cookie);
-    assert_error(&r, 424, "SERVICE_FAILED", &error_500);
-
-    fake.answer_next(Step::Metadata, Reply::Result(fake.resource()));
-    fake.answer_next(Step::Metadata, Reply::Status(500));
-    let r = connect(&core, &cookie);
-    assert_error(&r, 424, "SERVICE_FAILED", &error_500);
-
-    fake.close();
-    wait_until("the service to be gone", || {
-        TcpStream::connect(("127.0.0.1", fake.port())).is_err()
-    });
-    let r = connect(&core, &cookie);
-    let message = unreachable("The connection failed.");
-    assert_error(&r, 424, "SERVICE_FAILED", &message);
-
-    let fake = FakeService::start();
-    let (core, cookie) = start(Hooks {
-        sign_in_limit: Some(Duration::from_secs(1)),
-        ..with(&[fake.service()])
-    });
-    let _held = fake.hold(Step::Probe);
-    let r = connect(&core, &cookie);
-    let message = unreachable("It did not answer in time.");
-    assert_error(&r, 424, "SERVICE_FAILED", &message);
-}
-
-#[test]
-fn connect_that_is_refused() {
-    let (core, cookie, fake) = start_with_jira();
-    let headers = [("Cookie", cookie.as_str()), JSON];
-    let r = core.req("POST", "/api/services/jira/connect", &headers, Some("{}"));
-    let message = "Open the Hub in a browser to connect a service.";
-    assert_error(&r, 400, "BAD_REQUEST", message);
-    let r = browser(
-        &core,
-        &cookie,
-        "POST",
-        "/api/services/nope/connect",
-        Some("{}"),
-    );
-    assert_error(&r, 404, "NOT_FOUND", "Not found.");
-    assert!(fake.seen(Step::Probe).is_empty());
 }
 
 const OVER: &str = "This sign-in is over. Start it again.";

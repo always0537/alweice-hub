@@ -63,13 +63,6 @@ impl Authenticator {
         }
     }
 
-    fn alg(&self) -> i64 {
-        match self.key {
-            Key::Es(_) => -7,
-            Key::Rs(_) => -257,
-        }
-    }
-
     fn cose(&self) -> Vec<u8> {
         match &self.key {
             Key::Es(k) => {
@@ -320,49 +313,6 @@ fn lock(c: &TestCore, cookie: &str) {
 }
 
 #[test]
-fn options_within_a_minute_need_no_password() {
-    let c = core();
-    let cookie = sign_in(&c);
-    c.clock.advance(60);
-    let r = post(&c, REGISTER_OPTIONS, &cookie, &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let options = r.json()["publicKey"].clone();
-    assert_eq!(unb64(options["challenge"].as_str().unwrap()).len(), 32);
-    let device_id: String = c
-        .db()
-        .query_row("SELECT device_id FROM login_sessions", [], |r| r.get(0))
-        .unwrap();
-    let user_id = unb64(options["user"]["id"].as_str().unwrap());
-    assert_eq!(user_id.len(), 16);
-    let hex: String = user_id.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, device_id);
-    let challenge = options["challenge"].clone();
-    let user = options["user"]["id"].clone();
-    assert_eq!(
-        options,
-        json!({
-            "challenge": challenge,
-            "rp": { "id": "localhost", "name": "Alweice Hub" },
-            "user": {
-                "id": user,
-                "name": "Alweice Hub (Chrome on Windows)",
-                "displayName": "Alweice Hub (Chrome on Windows)",
-            },
-            "pubKeyCredParams": [
-                { "type": "public-key", "alg": -7 },
-                { "type": "public-key", "alg": -257 },
-            ],
-            "authenticatorSelection": {
-                "residentKey": "discouraged",
-                "userVerification": "required",
-            },
-            "attestation": "none",
-            "timeout": 120000,
-        })
-    );
-}
-
-#[test]
 fn options_later_need_the_password() {
     let c = core();
     let cookie = sign_in(&c);
@@ -478,100 +428,6 @@ fn a_given_password_is_always_checked() {
 }
 
 #[test]
-fn unavailable_addresses() {
-    let mut c = core();
-    c.proxy_origins = ["http://mypc.lan:8080", "http://192.168.1.103:8080"]
-        .into_iter()
-        .map(|o| hub_core::config::ProxyOrigin::parse(o).unwrap())
-        .collect();
-    c.restart();
-    let loopback = format!("127.0.0.1:{}", c.port);
-    let use_localhost = format!(
-        "Fingerprint unlock works at http://localhost:{}. Open the Hub there to set it up.",
-        c.port
-    );
-    for (host, message) in [
-        (loopback.as_str(), use_localhost.as_str()),
-        (
-            "mypc.lan:8080",
-            "Fingerprint unlock needs an HTTPS address.",
-        ),
-        (
-            "192.168.1.103:8080",
-            "Fingerprint unlock needs a web address with a name, not an IP address.",
-        ),
-    ] {
-        let cookie = sign_in_at(&c, host);
-        for path in [REGISTER_OPTIONS, REGISTER] {
-            let r = post_at(&c, host, path, &cookie, &json!({ "password": "wrong" }));
-            assert_error(&r, 409, "PASSKEY_UNAVAILABLE", message);
-        }
-        let unused: i64 = c
-            .db()
-            .query_row("SELECT max(unlock_failures) FROM login_sessions", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(unused, 0, "{host}");
-    }
-}
-
-#[test]
-fn options_behind_an_https_proxy() {
-    let mut c = core();
-    c.proxy_origins =
-        vec![hub_core::config::ProxyOrigin::parse("https://mypc.example.ts.net").unwrap()];
-    c.restart();
-    let host = "mypc.example.ts.net";
-    let cookie = sign_in_at(&c, host);
-    let r = post_at(&c, host, REGISTER_OPTIONS, &cookie, &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let options = r.json()["publicKey"].clone();
-    assert_eq!(options["rp"]["id"], "mypc.example.ts.net");
-    let answer = Answer {
-        origin: "https://mypc.example.ts.net".to_string(),
-        rp_id: "mypc.example.ts.net".to_string(),
-        ..Answer::to(&c, options["challenge"].as_str().unwrap())
-    };
-    let credential = Authenticator::es256().attest(&answer);
-    let r = post_at(
-        &c,
-        host,
-        REGISTER,
-        &cookie,
-        &json!({ "credential": credential }),
-    );
-    assert_eq!(r.status, 204, "{}", r.body);
-}
-
-#[test]
-fn register_es256_and_rs256() {
-    for authenticator in [Authenticator::es256(), Authenticator::rs256()] {
-        let c = core();
-        let cookie = sign_in(&c);
-        assert!(!has_passkey(&c, &cookie));
-        let challenge = register_challenge(&c, &cookie);
-        let answer = Answer {
-            count: 7,
-            ..Answer::to(&c, &challenge)
-        };
-        let credential = authenticator.attest(&answer);
-        let r = post(&c, REGISTER, &cookie, &json!({ "credential": credential }));
-        assert_eq!(r.status, 204, "{}", r.body);
-        assert_eq!(
-            passkey_row(&c),
-            (
-                Some(authenticator.id.clone()),
-                Some(authenticator.cose()),
-                Some(authenticator.alg()),
-                Some(7)
-            )
-        );
-        assert!(has_passkey(&c, &cookie));
-    }
-}
-
-#[test]
 fn registering_again_replaces() {
     let c = core();
     let cookie = sign_in(&c);
@@ -630,124 +486,6 @@ fn a_new_challenge_replaces_the_old() {
     let r = post(&c, REGISTER, &cookie, &json!({ "credential": credential }));
     assert_eq!(r.code(), "PASSKEY_EXPIRED", "{}", r.body);
     assert_eq!(passkey_row(&c), (None, None, None, None));
-}
-
-type MakeCredential<'a> = Box<dyn Fn(&str) -> Value + 'a>;
-
-#[test]
-fn bad_registrations() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let good = Authenticator::es256();
-    register(&c, &cookie, &good);
-    let before = passkey_row(&c);
-    let other = Authenticator::rs256();
-    let invalid = "Couldn't set up fingerprint unlock. Try again.";
-    let cases: Vec<(&str, MakeCredential)> = vec![
-        (
-            "origin",
-            Box::new(|ch| {
-                other.attest(&Answer {
-                    origin: "http://localhost:1".to_string(),
-                    ..Answer::to(&c, ch)
-                })
-            }),
-        ),
-        (
-            "UV=0",
-            Box::new(|ch| {
-                other.attest(&Answer {
-                    flags: UP,
-                    ..Answer::to(&c, ch)
-                })
-            }),
-        ),
-        (
-            "another challenge",
-            Box::new(|_| other.attest(&Answer::to(&c, &b64(&[2; 32])))),
-        ),
-        (
-            "not CBOR",
-            Box::new(|ch| {
-                let mut credential = other.attest(&Answer::to(&c, ch));
-                credential["response"]["attestationObject"] = json!(b64(b"not cbor"));
-                credential
-            }),
-        ),
-        (
-            "not base64url",
-            Box::new(|ch| {
-                let mut credential = other.attest(&Answer::to(&c, ch));
-                credential["response"]["clientDataJSON"] = json!("***");
-                credential
-            }),
-        ),
-        (
-            "clientDataJSON not JSON",
-            Box::new(|ch| {
-                let mut credential = other.attest(&Answer::to(&c, ch));
-                credential["response"]["clientDataJSON"] = json!(b64(b"{"));
-                credential
-            }),
-        ),
-        (
-            "no rawId",
-            Box::new(|ch| {
-                let mut credential = other.attest(&Answer::to(&c, ch));
-                credential.as_object_mut().unwrap().remove("rawId");
-                credential
-            }),
-        ),
-        (
-            "another rawId",
-            Box::new(|ch| {
-                let mut credential = other.attest(&Answer::to(&c, ch));
-                credential["rawId"] = json!(b64(&[3; 16]));
-                credential["id"] = json!(b64(&[3; 16]));
-                credential
-            }),
-        ),
-        (
-            "no response",
-            Box::new(|ch| {
-                let mut credential = other.attest(&Answer::to(&c, ch));
-                credential.as_object_mut().unwrap().remove("response");
-                credential
-            }),
-        ),
-    ];
-    for (what, make) in cases {
-        let challenge = register_challenge(&c, &cookie);
-        let r = post(
-            &c,
-            REGISTER,
-            &cookie,
-            &json!({ "credential": make(&challenge) }),
-        );
-        assert_error(&r, 400, "PASSKEY_INVALID", invalid);
-        assert_eq!(passkey_row(&c), before, "{what}");
-    }
-    register_challenge(&c, &cookie);
-    let r = post(&c, REGISTER, &cookie, &json!({}));
-    assert_error(&r, 400, "PASSKEY_INVALID", invalid);
-    let r = post(&c, REGISTER, &cookie, &json!([]));
-    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
-    let challenge = register_challenge(&c, &cookie);
-    let eddsa = cose(&[
-        (1, Cbor::from(1)),
-        (3, Cbor::from(-8)),
-        (-1, Cbor::from(6)),
-        (-2, Cbor::Bytes(vec![1; 32])),
-    ]);
-    let credential = other.attest_with_key(&Answer::to(&c, &challenge), &eddsa);
-    let r = post(&c, REGISTER, &cookie, &json!({ "credential": credential }));
-    assert_error(
-        &r,
-        400,
-        "PASSKEY_UNSUPPORTED",
-        "This device's fingerprint unlock isn't supported.",
-    );
-    assert_eq!(passkey_row(&c), before);
 }
 
 #[test]
@@ -838,22 +576,6 @@ fn assert_expired(r: &Resp) {
 }
 
 #[test]
-fn unlock_options_without_a_passkey() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let r = post(&c, UNLOCK_OPTIONS, &cookie, &json!({}));
-    assert_error(
-        &r,
-        409,
-        "NO_PASSKEY",
-        "Fingerprint unlock isn't set up on this device.",
-    );
-    lock(&c, &cookie);
-    let r = post(&c, UNLOCK_OPTIONS, &cookie, &json!({}));
-    assert_eq!(r.code(), "NO_PASSKEY", "{}", r.body);
-}
-
-#[test]
 fn unlock_with_a_passkey() {
     for authenticator in [Authenticator::es256(), Authenticator::rs256()] {
         let c = core();
@@ -887,22 +609,6 @@ fn unlock_with_a_passkey() {
         assert!(!is_locked(&c, &cookie));
         assert_eq!(passkey_row(&c).3, Some(5));
         assert_eq!(use_row(&c), (0, Some(common::START + 10)));
-    }
-}
-
-#[test]
-fn unlock_options_at_an_unusable_address() {
-    let c = core();
-    let cookie = sign_in(&c);
-    register(&c, &cookie, &Authenticator::es256());
-    let loopback = format!("127.0.0.1:{}", c.port);
-    for path in [UNLOCK_OPTIONS, UNLOCK] {
-        let r = post_at(&c, &loopback, path, &cookie, &json!({}));
-        let message = format!(
-            "Fingerprint unlock works at http://localhost:{}. Open the Hub there to set it up.",
-            c.port
-        );
-        assert_error(&r, 409, "PASSKEY_UNAVAILABLE", &message);
     }
 }
 

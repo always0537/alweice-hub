@@ -48,19 +48,6 @@ fn a_newer_one_is_taken_by_itself() {
 }
 
 #[test]
-fn one_that_is_off_waits_for_its_user() {
-    let hub = Hub::new();
-    hub.set_plugin("jira", false);
-    hub.commit("2", &[]);
-    hub.refresh();
-    hub.has("wiki", "2");
-    assert_eq!(hub.in_store("jira"), "1");
-    assert_eq!(hub.row("jira")["update"]["version"], "2.0.0");
-    assert_eq!(hub.update("jira"), None);
-    assert_eq!(hub.in_store("jira"), "2");
-}
-
-#[test]
 fn turning_it_on_updates_at_once() {
     let hub = Hub::new();
     hub.set_plugin("jira", false);

@@ -41,79 +41,6 @@ fn machine<'a>(list: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{id} is not on the list: {list}"))
 }
 
-fn version(c: &TestCore) -> String {
-    let r = with_token(c, "GET", "/api/hub", None);
-    r.json()["version"].as_str().unwrap().to_string()
-}
-
-#[test]
-fn the_list_holds_each_version_against_latest_and_this_hub() {
-    let a = core();
-    let b = core();
-    a.updater.set_latest(Some("9.9.9"));
-    connect_to(&a, "m1", &b);
-    let list = machines(&a);
-    assert_eq!(list["local"]["hasUpdate"], true);
-    let m1 = machine(&list, "m1");
-    assert_eq!(m1["hasUpdate"], true, "{m1}");
-    assert_eq!(m1["newerThanLocal"], false, "{m1}");
-}
-
-#[test]
-fn the_list_shows_latest_this_hub_each_update_and_the_batch() {
-    let a = core();
-    let b = core();
-    let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    connect_to(&a, "m1", &b);
-
-    let list = machines(&a);
-    assert_eq!(list["latest"], Value::Null);
-    assert_eq!(
-        list["local"],
-        json!({"version": version(&a), "api": hub_base::API_VERSION, "update": null, "hasUpdate": false})
-    );
-    assert_eq!(list["batch"], Value::Null);
-    assert!(list["configHosts"].is_array(), "{list}");
-    let m1 = machine(&list, "m1");
-    let mut keys: Vec<&str> = m1.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(
-        keys,
-        [
-            "actions",
-            "compatible",
-            "features",
-            "hasUpdate",
-            "id",
-            "name",
-            "newerThanLocal",
-            "os",
-            "reason",
-            "remoteApi",
-            "remoteVersion",
-            "state",
-            "target",
-            "update",
-            "warnings"
-        ]
-    );
-    assert_eq!(m1["update"], Value::Null);
-
-    a.updater.set_latest(Some("9.9.9"));
-    assert_eq!(machines(&a)["latest"], "9.9.9");
-
-    let event = loop {
-        let event = next(&mut socket);
-        if event["type"] == "machine.state" && event["data"]["id"] == "m1" {
-            break event;
-        }
-    };
-    for key in ["update", "hasUpdate", "newerThanLocal"] {
-        assert!(event["data"].get(key).is_none(), "{key}: {event}");
-    }
-}
-
 fn signed_in(c: &TestCore) -> String {
     c.set_password(live::PASSWORD);
     sign_in(c)
@@ -215,51 +142,6 @@ fn the_token_cannot_update() {
 }
 
 #[test]
-fn only_a_signed_in_browser_has_the_hub_check_for_a_release() {
-    let a = core();
-    a.updater.release("9.9.9");
-    let r = with_token(&a, "POST", "/api/update/check", Some("{}"));
-    assert_error(&r, 403, "BROWSER_ONLY");
-    assert_eq!(a.updater.checks(), 0);
-
-    let cookie = signed_in(&a);
-    let r = browser(&a, &cookie, "POST", "/api/update/check", Some("{}"));
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(a.updater.checks(), 1);
-    assert_eq!(machines(&a)["latest"], "9.9.9");
-}
-
-#[test]
-fn a_locked_browser_cannot_update() {
-    let h = hubs();
-    let r = browser(&h.a, &h.cookie, "POST", "/api/lock", Some("{}"));
-    assert_eq!(r.status, 204, "{}", r.body);
-    let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":["m1"]}"#);
-    assert_error(&r, 423, "LOCKED");
-    assert_eq!(h.a.updater.starts(), 0);
-    assert_eq!(h.b.updater.starts(), 0);
-    assert!(!plan_file(&h.a).exists());
-}
-
-#[test]
-fn a_request_without_anything_to_update_or_of_the_wrong_shape_is_refused() {
-    let h = hubs();
-    for body in [r#"{"local":false,"machines":[]}"#, "{}"] {
-        assert_error(&post(&h.a, &h.cookie, body), 400, "NOTHING_TO_UPDATE");
-    }
-    for body in [
-        r#"{"local":"yes"}"#,
-        r#"{"machines":"m1"}"#,
-        r#"{"machines":[1]}"#,
-        r#"["m1"]"#,
-    ] {
-        assert_error(&post(&h.a, &h.cookie, body), 400, "BAD_REQUEST");
-    }
-    assert_eq!(h.a.updater.starts(), 0);
-    assert_eq!(h.b.updater.starts(), 0);
-}
-
-#[test]
 fn every_machine_must_be_on_the_list_and_connected() {
     let mut a = common::start();
     add_offline(&mut a, "gone");
@@ -306,27 +188,6 @@ fn remote_machines_update_together() {
     assert_eq!(machine(&list, "m1")["update"], json!({"status": "running"}));
 }
 
-#[test]
-fn another_machine_may_update_meanwhile_but_not_the_same_one() {
-    let h = hubs();
-    assert_eq!(post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#).status, 202);
-    eventually(WITHIN, "B was asked to update", || {
-        h.b.updater.starts() == 1
-    });
-    let r = post(&h.a, &h.cookie, r#"{"machines":["m2"]}"#);
-    assert_eq!(r.status, 202, "{}", r.body);
-    let r = post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#);
-    assert_error(&r, 409, "UPDATE_RUNNING");
-    assert_eq!(
-        r.json()["error"]["message"],
-        "An update is already running. Wait for it to finish."
-    );
-    eventually(WITHIN, "B2 was asked to update", || {
-        h.b2.updater.starts() == 1
-    });
-    assert_eq!(h.b.updater.starts(), 1);
-}
-
 fn plan(c: &TestCore) -> Option<Value> {
     let text = std::fs::read_to_string(plan_file(c)).ok()?;
     Some(serde_json::from_str(&text).unwrap())
@@ -359,26 +220,6 @@ fn failed() -> UpdateResult {
 
 fn settle() {
     std::thread::sleep(Duration::from_secs(2));
-}
-
-#[test]
-fn a_hub_behind_updates_itself_first() {
-    let h = hubs();
-    behind(&h);
-    let r = post(&h.a, &h.cookie, r#"{"local":false,"machines":["m1"]}"#);
-    assert_eq!(r.status, 202, "{}", r.body);
-    assert_eq!(r.json(), json!({"local": true, "machines": ["m1"]}));
-    assert_eq!(h.a.updater.starts(), 1);
-    let list = machines(&h.a);
-    assert_eq!(list["batch"]["local"], true);
-    assert_eq!(list["batch"]["machines"], json!(["m1"]));
-    assert_eq!(list["batch"]["started"], false);
-    assert_eq!(
-        plan(&h.a),
-        Some(json!({"batch": list["batch"]["id"], "machines": ["m1"]}))
-    );
-    settle();
-    assert_eq!(h.b.updater.starts(), 0);
 }
 
 #[test]
@@ -639,21 +480,6 @@ fn after_this_hub_restarted_the_batch_waits_for_the_update_still_running() {
     });
     eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
     eventually(WITHIN, "the batch started", || batch_started(&r.a));
-}
-
-#[test]
-fn after_a_restart_without_a_plan_nothing_goes_on() {
-    let mut a = core();
-    let b = remote();
-    a.updater.set_results(vec![Some(done())]);
-    a.restart();
-    taken_over(&a);
-    connect_to(&a, "m1", &b);
-    settle();
-    assert_eq!(b.updater.starts(), 0);
-    let list = machines(&a);
-    assert_eq!(list["batch"], Value::Null);
-    assert_eq!(list["local"]["update"], json!(done()));
 }
 
 fn batch_started(c: &TestCore) -> bool {

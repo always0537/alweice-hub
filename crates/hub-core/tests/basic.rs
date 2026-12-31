@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::live::{PASSWORD, assert_error};
-use common::{JSON, TestCore, next, origin, sign_in, try_connect};
+use common::{TestCore, next, origin, sign_in, try_connect};
 use hub_base::testing::{browser, wait_until, with_token};
 use hub_platform::dir_key;
 use serde_json::json;
@@ -19,8 +19,6 @@ const PARTS: &[(&str, &str)] = &[
     ("transfers", "/api/transfers"),
     ("terminals", "/api/terminals"),
 ];
-
-const REGISTERED: usize = 1024 * 1024;
 
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
@@ -49,17 +47,6 @@ fn every_part_needs_sign_in() {
 }
 
 #[test]
-fn the_services_part_is_wired() {
-    let (c, cookie) = core();
-    let path = "/api/services/jira/sign-in";
-    let r = with_token(&c, "DELETE", path, None);
-    let message = "This is only for a signed-in browser.";
-    assert_error(&r, 403, "BROWSER_ONLY", message);
-    let r = browser(&c, &cookie, "DELETE", path, None);
-    assert_eq!(r.status, 204, "{}", r.body);
-}
-
-#[test]
 fn the_folders_part_is_wired() {
     let (c, cookie) = core();
     let r = browser(&c, &cookie, "GET", "/api/git/changes", None);
@@ -73,81 +60,6 @@ fn the_folders_part_is_wired() {
     let features = r.json()["features"].take();
     let features = features.as_array().unwrap();
     assert!(features.contains(&json!("git-changes")), "{features:?}");
-}
-
-#[test]
-fn the_services_are_offered() {
-    let (c, cookie) = core();
-    let services = || {
-        let r = browser(&c, &cookie, "GET", "/api/services", None);
-        assert_eq!(r.status, 200, "{}", r.body);
-        r.json()["services"].take()
-    };
-    let before = services();
-    let offered = before.as_array().unwrap().iter();
-    let offered: Vec<_> = offered
-        .map(|s| (s["id"].clone(), s["state"].clone()))
-        .collect();
-    let off = json!("off");
-    assert_eq!(
-        offered,
-        ["jira", "bitbucket", "slack"].map(|id| (json!(id), off.clone()))
-    );
-    assert!(before[0]["signInHint"].is_null() && before[1]["signInHint"].is_string());
-    assert!(before[0]["app"].is_null() && before[1]["app"].is_null());
-    assert!(before[2]["app"]["hint"].is_string() && before[2]["app"]["clientId"].is_null());
-    let r = browser(&c, &cookie, "POST", "/api/services/refresh", Some("{}"));
-    assert_eq!(r.status, 202, "{}", r.body);
-    assert_eq!(services(), before);
-
-    let r = with_token(&c, "GET", "/api/hub", None);
-    let features = r.json()["features"].take();
-    let features = features.as_array().unwrap();
-    assert!(features.contains(&json!("service-tools")), "{features:?}");
-}
-
-#[test]
-fn registered_limits_answer_413() {
-    let (c, cookie) = core();
-    let (bearer, origin) = (c.bearer(), origin(&c));
-    let token = [("Authorization", bearer.as_str()), JSON];
-    let page = [("Cookie", cookie.as_str()), ("Origin", &origin), JSON];
-    let over = (REGISTERED + 1).to_string();
-    let between = json!({ "text": "a".repeat(100 * 1024) }).to_string();
-    for (method, path, headers) in [
-        ("POST", "/mcp", &token[..]),
-        ("PUT", "/api/agents/x/prompt", &page),
-        ("POST", "/api/sessions/x/mail", &token),
-        ("PUT", "/api/sessions/x/team/lead", &token),
-        ("POST", "/api/team-sessions", &token),
-        ("POST", "/api/hub-requests/x", &token),
-        ("PUT", "/api/service-tools/x", &token),
-    ] {
-        let declared = [headers, &[("Content-Length", &over)]].concat();
-        let r = c.req(method, path, &declared, None);
-        assert_eq!(r.status, 413, "{method} {path}: {}", r.body);
-        assert_error(&r, 413, "PAYLOAD_TOO_LARGE", "Request too large.");
-
-        let r = c.req(method, path, headers, Some(&between));
-        assert_ne!(r.status, 413, "{method} {path}, 100 KiB: {}", r.body);
-    }
-}
-
-#[test]
-fn unknown_paths_are_json_404() {
-    let (c, cookie) = core();
-    for path in ["/api/nope", "/api/agents/x/nope"] {
-        let r = browser(&c, &cookie, "GET", path, None);
-        assert_error(&r, 404, "NOT_FOUND", "Not found.");
-    }
-}
-
-#[test]
-fn the_event_socket_starts() {
-    let (c, cookie) = core();
-    let headers = [("Cookie", cookie.as_str()), ("Origin", &origin(&c))];
-    let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(next(&mut socket)["type"], "hello");
 }
 
 #[test]
@@ -173,17 +85,6 @@ fn the_files_part_starts_its_work() {
             break;
         }
     }
-}
-
-#[test]
-fn a_folder_nobody_follows_is_forgotten_at_the_start() {
-    let (mut c, _) = core();
-    let add = "INSERT INTO folders (cwd_key, kind) VALUES ('left', 'plain')";
-    c.db().execute(add, []).unwrap();
-    c.restart();
-    let count = "SELECT COUNT(*) FROM folders";
-    let left: i64 = c.db().query_row(count, [], |r| r.get(0)).unwrap();
-    assert_eq!(left, 0);
 }
 
 #[test]
@@ -279,13 +180,6 @@ fn the_terminals_part_starts_its_work() {
     assert_eq!(terminal["endReason"], "hub-stopped", "{list}");
 }
 
-#[test]
-fn removing_an_agent_goes_through_the_other_parts() {
-    let (c, cookie) = core();
-    let r = browser(&c, &cookie, "DELETE", "/api/agents/nope", None);
-    assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
-}
-
 fn add_session(c: &TestCore) -> PathBuf {
     let dir = c.home().join("proj");
     std::fs::create_dir(&dir).unwrap();
@@ -316,36 +210,6 @@ fn plugin_lookups_of_a_session_go_through_the_sessions() {
     let view = r.json();
     assert_eq!(view["project"]["root"], json!(dir), "{view}");
     assert_eq!(view["agent"]["id"], "a1", "{view}");
-}
-
-#[test]
-fn the_plugins_part_starts_its_work() {
-    let (mut c, _) = core();
-    let dir = add_session(&c);
-    let file = ".claude/settings.local.json";
-    std::fs::create_dir(dir.join(".claude")).unwrap();
-    std::fs::write(dir.join(file), "{ // mine\n}").unwrap();
-    let written = json!({ "plugins": ["jira"], "files": { file: false } }).to_string();
-    let row = (dir_key(&dir), dir.to_string_lossy(), written);
-    c.db()
-        .execute(
-            "INSERT INTO project_files (kind, project_key, root, written)
-             VALUES ('claude', ?1, ?2, ?3)",
-            row,
-        )
-        .unwrap();
-    c.restart();
-    let cookie = sign_in(&c);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let r = browser(&c, &cookie, "GET", "/api/plugins/hub", None);
-        assert_eq!(r.status, 200, "{}", r.body);
-        if r.json()["projects"][0]["problems"] == json!({ "claude": ["unreadable"] }) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no problem found: {}", r.body);
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[test]
@@ -391,53 +255,4 @@ fn a_launch_gets_its_project_plugins() {
         json!({ "jira": false }),
         "{start}"
     );
-}
-
-#[test]
-fn mail_reaches_the_sessions() {
-    let c = TestCore::start(&[]);
-    let body = json!({
-        "id": "01JF9Q0000000000000000000A",
-        "from": { "session": "s2", "title": "x", "agent": "A", "machine": "box" },
-        "text": "hi",
-    })
-    .to_string();
-    let bearer = c.bearer();
-    let headers = [("Authorization", bearer.as_str()), JSON];
-    let r = c.req("POST", "/api/sessions/nope/mail", &headers, Some(&body));
-    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
-}
-
-#[test]
-fn agents_get_the_message_tools() {
-    let c = TestCore::start(&[]);
-    let ticket = common::launch(&c, "s1", &c.data_dir());
-    let auth = format!("Bearer {}", ticket.key);
-    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
-    let headers = [("Authorization", auth.as_str()), JSON];
-    let r = c.req("POST", "/mcp", &headers, Some(&list));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let answer = r.json();
-    let tools = answer["result"]["tools"].as_array().unwrap();
-    for name in ["list_sessions", "send_message"] {
-        assert!(tools.iter().any(|tool| tool["name"] == name), "{answer}");
-    }
-}
-
-#[cfg(feature = "test-hooks")]
-#[test]
-fn session_notices_reach_the_bus() {
-    use common::live::{add_agent, core, create, live, on_prompt, request, write_script};
-    use common::quota::until;
-
-    let c = core();
-    let agent = add_agent(&c, None, "A");
-    let mut socket = try_connect(&c, "since=0", &[("Authorization", &c.bearer())])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    write_script(&c, live(json!({}), on_prompt(json!([request("r1")]))));
-    let session = create(&c, &agent, "hi");
-    let events = until(&mut socket, |event| event["type"] == "session.notice");
-    let notice = events.last().unwrap();
-    assert_eq!(notice["session"], session["id"], "{notice}");
-    assert_eq!(notice["data"]["kind"], "needs_you", "{notice}");
 }

@@ -31,23 +31,6 @@ fn this_process_started_a_moment_ago() {
 }
 
 #[test]
-fn an_exited_process_has_no_start_time() {
-    let p = hub_platform::native();
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["no_test_has_this_name", "--exact"])
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    child.wait().unwrap();
-    if p.is_alive(pid) {
-        eprintln!("pid {pid} was reused at once");
-        return;
-    }
-    assert_eq!(p.process_started_at(pid), None);
-}
-
-#[test]
 fn terminate_ends_a_process_and_a_second_call_is_fine() {
     let p = hub_platform::native();
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -79,11 +62,6 @@ fn systemd_exec_quoting() {
     assert_eq!(systemd_quote_exec(r"/h/a\b"), r#""/h/a\\b""#);
     assert_eq!(systemd_quote_exec(r#"/h/"q""#), r#""/h/\"q\"""#);
     assert_eq!(systemd_quote_exec(r#"/x y/%$\""#), r#""/x y/%%$$\\\"""#);
-}
-
-#[test]
-fn has_console_window_does_not_fail() {
-    let _ = hub_platform::has_console_window();
 }
 
 #[test]

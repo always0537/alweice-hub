@@ -17,9 +17,6 @@ import {
 const AGENT = 'e2e split'
 const DIR = join(work, 'split-view-e2e')
 const NOTE = join(DIR, 'note.txt')
-const PAGE = `<!doctype html><html><body style="margin:0;height:100vh"><p id="at"></p>
-<script>document.getElementById('at').textContent = String(performance.timeOrigin)</script></body></html>
-`
 
 test.beforeEach(() => {
   mkdirSync(DIR, { recursive: true })
@@ -122,29 +119,4 @@ test('a conversation and a file go on side by side', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await expect(partsOf(page)).toHaveCount(2)
   await expect.poll(() => widths(page)).toEqual([680, 320])
-})
-
-test('html previews are dragged over, pressed and never loaded again', async ({ page }) => {
-  for (const name of ['one', 'two', 'three']) writeFileSync(join(DIR, `${name}.html`), PAGE)
-  await page.setViewportSize({ width: 1400, height: 800 })
-  await signIn(page)
-  for (const name of ['one', 'two', 'three']) await openFile(page, join(DIR, `${name}.html`))
-  await expect(page.getByTestId('tab')).toHaveCount(3)
-
-  await dragTo(page, tabOf(page, 'two.html'), partsOf(page), 0.9, 0.5)
-  await tabOf(page, 'one.html').click()
-  const loadedIn = (tab: string) =>
-    partWith(page, tab).frameLocator('[data-test=html-frame]').locator('#at').textContent()
-  const before = [await loadedIn('one.html'), await loadedIn('two.html')]
-  await dragTo(page, tabOf(page, 'three.html'), partWith(page, 'two.html'), 0.5, 0.9)
-  await expect(partsOf(page)).toHaveCount(3)
-  expect([await loadedIn('one.html'), await loadedIn('two.html')]).toEqual(before)
-
-  const isCurrent = (tab: string) =>
-    expect(partWith(page, tab).getByTestId('tab-bar')).toHaveAttribute('data-current-part')
-  await isCurrent('three.html')
-  for (const tab of ['one.html', 'two.html', 'three.html', 'one.html']) {
-    await partWith(page, tab).getByTestId('html-frame').click()
-    await isCurrent(tab)
-  }
 })

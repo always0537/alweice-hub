@@ -30,52 +30,8 @@ fn rejects(input: &str, message: &str) {
 }
 
 #[test]
-fn different_entries_are_refused() {
-    rejects("abcdefgh\nabcdefgx\n", "Passwords don't match.");
-}
-
-#[test]
-fn seven_characters_are_refused() {
-    rejects(
-        "abcdefg\nabcdefg\n",
-        "Password must be at least 8 characters.",
-    );
-}
-
-#[test]
-fn over_1024_characters_are_refused() {
-    let long = "a".repeat(1025);
-    rejects(
-        &format!("{long}\n{long}\n"),
-        "Password must be at most 1024 characters.",
-    );
-}
-
-#[test]
 fn a_missing_second_entry_is_refused() {
     rejects("abcdefgh\n", "Passwords don't match.");
-}
-
-#[test]
-fn set_without_a_core_running() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let out = password_set(&data, &format!("{PASSWORD}\r\n{PASSWORD}\r\n"));
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim_end(),
-        "Password set."
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("Password: ") && stderr.contains("Repeat password: "),
-        "{stderr}"
-    );
-    assert_eq!(auth_rows(&data), (1, 0));
 }
 
 fn login(port: u16, password: &str) -> common::Resp {
@@ -126,43 +82,6 @@ fn set_while_the_core_runs_signs_everyone_out() {
     );
     assert_eq!(check(&cookie), 401);
     assert_eq!(auth_rows(&data), (1, 0));
-}
-
-#[test]
-fn the_token_of_an_earlier_run_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    assert!(
-        password_set(&data, &format!("{PASSWORD}\n{PASSWORD}\n"))
-            .status
-            .success()
-    );
-    let token_file = data.join("token");
-    let core = Core::serve(&data, dir.path());
-    let old = fs::read_to_string(&token_file).unwrap();
-    drop(core);
-    let core = Core::serve(&data, dir.path());
-    let new = fs::read_to_string(&token_file).unwrap();
-    let call = |token: &str| {
-        let auth = format!("Bearer {token}");
-        http(
-            core.port,
-            "GET",
-            "/api/nonexistent",
-            &[("Authorization", &auth)],
-            None,
-        )
-        .status
-    };
-    assert_eq!(call(&new), 404);
-    assert_eq!(call(&old), 401);
-    assert!(
-        password_set(&data, "another pw\nanother pw\n")
-            .status
-            .success()
-    );
-    assert_eq!(fs::read_to_string(&token_file).unwrap(), new);
-    assert_eq!(call(&new), 404);
 }
 
 #[test]

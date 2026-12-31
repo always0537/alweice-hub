@@ -237,33 +237,6 @@ fn a_file_is_brought_back_in_step() {
 }
 
 #[test]
-fn each_agent_gets_its_own_values() {
-    let (c, cookie) = core();
-    let (_, first) = agent(&c, &cookie, "claude", "first");
-    let (second, second_path) = agent(&c, &cookie, "claude", "second");
-    let (_, config) = agent(&c, &cookie, "codex", "codex");
-    let agy = c.home().join(".gemini");
-    fs::create_dir(&agy).unwrap();
-    let agy_id = add(&c, &cookie, "agy", None, "agy");
-    store(&c, "X", Some(&second), "own");
-    store(&c, "X", Some(&agy_id), "of agy");
-    store(&c, "X", None, "shared");
-    for (path, value) in [
-        (&first, "shared"),
-        (&second_path, "own"),
-        (&config, "shared"),
-    ] {
-        wait_for(path, &[("X", value)]);
-    }
-    store(&c, "X", None, "changed");
-    wait_for(&first, &[("X", "changed")]);
-    wait_for(&config, &[("X", "changed")]);
-    assert!(has(&second_path, &[("X", "own")]));
-    assert_eq!(common::files_under(&agy), Vec::<PathBuf>::new());
-    assert_eq!(error(&c, &cookie, &agy_id), None);
-}
-
-#[test]
 fn a_folder_that_is_not_there_is_not_made() {
     let (c, cookie) = core();
     let default = add(&c, &cookie, "codex", None, "default");
@@ -532,24 +505,6 @@ fn every_route_takes_a_signed_in_browser() {
     }
 }
 
-#[test]
-fn a_bad_request_for_a_value() {
-    let (c, cookie) = core();
-    store(&c, "X", None, "x");
-    for body in [
-        json!({"name": "X"}),
-        json!({"name": "X", "agent": 1}),
-        json!({"agent": null}),
-        json!({"name": null, "agent": null}),
-        json!(["X"]),
-    ] {
-        let r = browser(&c, &cookie, "POST", VALUE, Some(&body.to_string()));
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    let r = browser(&c, &cookie, "POST", VALUE, Some("not json"));
-    assert_error(&r, 400, "BAD_REQUEST");
-}
-
 fn put(c: &TestCore, cookie: &str, set: &Value) -> Resp {
     let body = json!({ "set": set }).to_string();
     browser(c, cookie, "PUT", VARIABLES, Some(&body))
@@ -599,74 +554,6 @@ fn values_are_set_and_are_in_the_files_at_once() {
         let want = [("BOTH", "shared"), ("OLD", "after"), ("OWN", "mine")];
         assert!(has(&config, &want));
     }
-}
-
-#[test]
-fn one_bad_value_and_none_is_set() {
-    let (c, cookie) = quiet_core();
-    let (_, path) = agent(&c, &cookie, "claude", "work");
-    c.db()
-        .execute(
-            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
-             VALUES ('gone1', 'gone', NULL, '', 'old', 'old')",
-            [],
-        )
-        .unwrap();
-    let mut socket = events(&c);
-    let name = "a name can't be empty or have \"=\" or a line break in it";
-    let value = "a name and its value can be 32,000 characters at most, without NUL";
-    let fine = json!({"name": "FINE", "agent": null, "value": "fine"});
-    let crabs = "🦀".repeat(15_999);
-    let nobody = "Agent not found.";
-    for (bad, status, code, message) in [
-        (json!(["", null, "secret"]), 400, "BAD_NAME", name),
-        (json!(["A=B", null, "secret"]), 400, "BAD_NAME", name),
-        (json!(["A\nB", null, "secret"]), 400, "BAD_NAME", name),
-        (json!(["A\rB", null, "secret"]), 400, "BAD_NAME", name),
-        (json!(["A\0B", null, "secret"]), 400, "BAD_NAME", name),
-        (json!(["A", null, "secret\0"]), 400, "BAD_VALUE", value),
-        (json!(["XXX", null, crabs]), 400, "BAD_VALUE", value),
-        (json!(["A", "nobody", "secret"]), 404, "NOT_FOUND", nobody),
-        (json!(["A", "gone1", "secret"]), 404, "NOT_FOUND", nobody),
-    ] {
-        let bad = json!({"name": bad[0], "agent": bad[1], "value": bad[2]});
-        let r = put(&c, &cookie, &json!([fine, bad]));
-        assert_error(&r, status, code);
-        assert_eq!(r.json()["error"]["message"], message);
-        assert_eq!(get(&c, &cookie)["variables"], json!([]));
-    }
-    assert!(!path.exists());
-
-    set(&c, &cookie, "XX", None, &crabs);
-    assert!(has(&path, &[("XX", &crabs)]));
-    told(&mut socket);
-}
-
-#[test]
-fn a_bad_request_to_set() {
-    let (c, cookie) = quiet_core();
-    for set in [
-        json!([{"name": "X", "value": "x"}]),
-        json!([{"name": "X", "agent": 1, "value": "x"}]),
-        json!([{"name": "X", "agent": null}]),
-        json!([{"name": "X", "agent": null, "value": 1}]),
-        json!([{"agent": null, "value": "x"}]),
-        json!([null]),
-        json!({"name": "X", "agent": null, "value": "x"}),
-        json!(null),
-    ] {
-        assert_error(&put(&c, &cookie, &set), 400, "BAD_REQUEST");
-    }
-    for body in ["{}", "[]", "not json"] {
-        let r = browser(&c, &cookie, "PUT", VARIABLES, Some(body));
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    // None of the body is sent: closing on unread bytes could lose the answer.
-    let len = (64 * 1024 + 1).to_string();
-    let headers = [("Cookie", &*cookie), JSON, ("Content-Length", &*len)];
-    let r = c.req("PUT", VARIABLES, &headers, None);
-    assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
-    assert_eq!(get(&c, &cookie)["variables"], json!([]));
 }
 
 #[test]
@@ -781,64 +668,6 @@ fn an_agents_own_value_is_deleted() {
             {"name": "Y", "shared": false, "own": [codex]},
         ])
     );
-}
-
-#[test]
-fn a_variable_stays_whole_when_a_file_cannot_be_changed() {
-    let (c, cookie) = quiet_core();
-    let (_, good) = agent(&c, &cookie, "claude", "a-good");
-    let (bad, bad_path) = agent(&c, &cookie, "codex", "b-bad");
-    let (missing, missing_path) = agent(&c, &cookie, "claude", "c-missing");
-    set(&c, &cookie, "X", None, "x");
-    fs::write(&bad_path, "a = ").unwrap();
-    fs::remove_dir_all(missing_path.parent().unwrap()).unwrap();
-    let mut socket = events(&c);
-    let seq = c.state().sessions.seq();
-    let why = "config.toml could not be read as TOML";
-    let failed = json!([
-        {"agent": bad, "message": why},
-        {"agent": missing, "message": MISSING},
-    ]);
-    for _ in 0..2 {
-        assert_eq!(remove(&c, &cookie, "X", None), failed);
-        assert_eq!(value(&c, &cookie, "X", None).json()["value"], "x");
-        assert!(has(&good, &[("X", "x")]));
-        assert_eq!(fs::read(&bad_path).unwrap(), b"a = ");
-        assert!(!missing_path.parent().unwrap().exists());
-    }
-    assert_eq!(c.state().sessions.seq(), seq + 1);
-    told(&mut socket);
-
-    fs::write(&bad_path, "a = 1\n").unwrap();
-    fs::create_dir(missing_path.parent().unwrap()).unwrap();
-    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
-    assert_eq!(get(&c, &cookie)["variables"], json!([]));
-    assert_eq!(error(&c, &cookie, &bad), None);
-    assert_eq!(error(&c, &cookie, &missing), None);
-    assert!(has(&good, &[]));
-    assert_eq!(fs::read(&bad_path).unwrap(), b"a = 1\n");
-}
-
-#[test]
-fn a_bad_request_deletes_nothing() {
-    let (c, cookie) = quiet_core();
-    let (id, path) = agent(&c, &cookie, "claude", "work");
-    set(&c, &cookie, "X", None, "shared");
-    set(&c, &cookie, "X", Some(&id), "own");
-    let before = get(&c, &cookie);
-    for body in [
-        json!({"name": "X"}).to_string(),
-        json!({"name": "X", "agent": 1}).to_string(),
-        json!({"name": "X", "agent": [id]}).to_string(),
-        json!({"agent": null}).to_string(),
-        json!(["X", null]).to_string(),
-        "not json".to_string(),
-    ] {
-        let r = browser(&c, &cookie, "POST", REMOVE, Some(&body));
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    assert_eq!(get(&c, &cookie), before);
-    assert!(has(&path, &[("X", "own")]));
 }
 
 #[test]

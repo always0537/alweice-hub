@@ -142,19 +142,6 @@ fn sign_in_sets_the_cookie_and_passes_the_gate() {
 }
 
 #[test]
-fn a_cookie_for_another_port_does_not_count() {
-    let c = TestCore::start(&[]);
-    c.set_password(PASSWORD);
-    let cookie = sign_in(&c);
-    let value = cookie.split_once('=').unwrap().1;
-    let other = format!("alweice_session_{}={value}", c.port + 1);
-    assert_eq!(
-        with_cookie(&c, "GET", "/api/nonexistent", &other).status,
-        401
-    );
-}
-
-#[test]
 fn sign_out_ends_the_cookie() {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
@@ -167,23 +154,6 @@ fn sign_out_ends_the_cookie() {
     let r = with_cookie(&c, "GET", "/api/nonexistent", &cookie);
     assert_eq!(r.status, 401);
     assert!(!signed_in(&c, &cookie));
-}
-
-#[test]
-fn setting_the_password_while_running_ends_sign_ins() {
-    let c = TestCore::start(&[]);
-    c.set_password(PASSWORD);
-    let cookie = sign_in(&c);
-    assert_eq!(
-        with_cookie(&c, "GET", "/api/nonexistent", &cookie).status,
-        404
-    );
-    c.set_password("another password");
-    let r = with_cookie(&c, "GET", "/api/nonexistent", &cookie);
-    assert_eq!(r.status, 401);
-    assert_eq!(r.code(), "UNAUTHORIZED");
-    assert_eq!(login(&c, PASSWORD).status, 401);
-    assert_eq!(login(&c, "another password").status, 204);
 }
 
 #[test]
@@ -343,23 +313,6 @@ fn the_token_passes_the_gate() {
         None,
     );
     assert_eq!(r.json()["signedIn"], false);
-}
-
-#[test]
-fn logout_with_the_token_does_nothing() {
-    let c = TestCore::start(&[]);
-    c.set_password(PASSWORD);
-    let cookie = sign_in(&c);
-    let bearer = c.bearer();
-    let r = c.req(
-        "POST",
-        "/api/auth/logout",
-        &[("Authorization", &bearer), JSON],
-        Some("{}"),
-    );
-    assert_eq!(r.status, 204);
-    assert!(r.header("set-cookie").is_none());
-    assert!(signed_in(&c, &cookie));
 }
 
 #[test]

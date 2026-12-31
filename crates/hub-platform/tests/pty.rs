@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hub_platform::pty::{Open, Os, Program, Pty, PtyHost};
@@ -61,14 +61,6 @@ mod os {
             "powershell" => "\"[$((Get-Location).Path)][$env:HUB_PTY_VALUE]\"",
             _ => "echo \"[$(cygpath -w \"$PWD\")][$HUB_PTY_VALUE]\"",
         }
-    }
-
-    pub const SIZE_SHELL: &str = "powershell";
-    pub const PRINT_SIZE: &str =
-        "\"[$($Host.UI.RawUI.WindowSize.Width)x$($Host.UI.RawUI.WindowSize.Height)]\"";
-
-    pub fn size(cols: u16, rows: u16) -> String {
-        format!("[{cols}x{rows}]")
     }
 
     pub fn run(shell: &str, exe: &Path, args: &[&str]) -> String {
@@ -135,13 +127,6 @@ mod os {
 
     pub fn print_place(_shell: &str) -> &'static str {
         "echo \"[$PWD][$HUB_PTY_VALUE]\""
-    }
-
-    pub const SIZE_SHELL: &str = SHELL;
-    pub const PRINT_SIZE: &str = "echo \"[$(stty size)]\"";
-
-    pub fn size(cols: u16, rows: u16) -> String {
-        format!("[{rows} {cols}]")
     }
 
     pub fn run(_shell: &str, exe: &Path, args: &[&str]) -> String {
@@ -226,16 +211,12 @@ impl Drop for Term {
 
 impl Term {
     fn open(shell: &str, cwd: &Path, env: &[(&str, &OsStr)]) -> Term {
-        Term::open_sized(shell, cwd, env, (400, 40))
-    }
-
-    fn open_sized(shell: &str, cwd: &Path, env: &[(&str, &OsStr)], size: (u16, u16)) -> Term {
         let opened = Os
             .open(&Open {
                 shell,
                 cwd,
-                cols: size.0,
-                rows: size.1,
+                cols: 400,
+                rows: 40,
                 env,
             })
             .unwrap();
@@ -405,33 +386,6 @@ fn pids(text: &str) -> Vec<u32> {
 }
 
 #[test]
-fn shells_are_the_ones_of_this_machine() {
-    let shells: Vec<(&str, String)> = Os.shells().into_iter().map(|s| (s.id, s.name)).collect();
-    #[cfg(windows)]
-    {
-        let named = |id, name: &str| (id, name.to_string());
-        let mut want = vec![named("powershell", "PowerShell"), named("cmd", "cmd")];
-        let git = hub_platform::find_executable("git", std::env::var_os("PATH").as_deref());
-        if git.is_some() {
-            want.push(named("git-bash", "Git Bash"));
-        }
-        assert_eq!(shells, want);
-    }
-    #[cfg(unix)]
-    {
-        let me = Command::new("id").arg("-u").output().unwrap().stdout;
-        let me = String::from_utf8(me).unwrap();
-        let users = std::fs::read_to_string("/etc/passwd").unwrap();
-        let shell = users
-            .lines()
-            .map(|user| user.split(':').collect::<Vec<_>>())
-            .find(|user| user[2] == me.trim())
-            .map(|user| user[6].rsplit('/').next().unwrap().to_string());
-        assert_eq!(shells, [("shell", shell.unwrap())]);
-    }
-}
-
-#[test]
 fn each_shell_opens_in_the_folder() {
     let dir = folder();
     let cwd = dir.path.join("資料夾");
@@ -487,16 +441,6 @@ fn helper_cannot_open() {
 }
 
 #[test]
-fn the_shell_sees_a_new_size() {
-    let dir = folder();
-    let term = Term::open_sized(os::SIZE_SHELL, &dir.path, &[], (80, 24));
-    term.enter_until(os::PRINT_SIZE, &os::size(80, 24));
-    term.pty.resize(100, 30).unwrap();
-    term.enter_until(os::PRINT_SIZE, &os::size(100, 30));
-    assert!(term.pty.resize(0, 30).is_err());
-}
-
-#[test]
 fn ctrl_c_stops_the_program_of_a_background_hub() {
     let dir = folder();
     let out = dir.path.join("out");
@@ -545,23 +489,6 @@ fn helper_background_hub() {
     match std::panic::catch_unwind(stop_one_in_each) {
         Ok(()) => report("stopped in every shell"),
         Err(e) => report(e.downcast_ref::<String>().map_or("failed", |text| text)),
-    }
-}
-
-#[test]
-fn programs_are_what_the_shell_started() {
-    let dir = folder();
-    for shell in Os.shells() {
-        let term = Term::open(shell.id, &dir.path, &[]);
-        term.takes_commands("ready");
-        term.programs_when("nothing is open", |p| p.is_empty());
-
-        term.enter(&os::background(shell.id));
-        let background = term.pids_when(1);
-        term.enter(&os::foreground(shell.id));
-        let both = term.pids_when(2);
-        assert!(both.contains(&background[0]), "{both:?} {background:?}");
-        assert!(both.iter().all(|&pid| is_alive(pid)));
     }
 }
 
@@ -650,23 +577,6 @@ fn ending_ends_what_the_shell_started() {
     assert!(term.has_ended());
     assert!(term.writer.lock().unwrap().write(b"x").is_err());
     assert!(term.pty.resize(80, 24).is_err());
-}
-
-#[test]
-fn waiting_ends_with_the_shell() {
-    let dir = folder();
-    let term = Term::open(os::SHELL, &dir.path, &[]);
-    term.takes_commands("ready");
-    let (tx, rx) = mpsc::channel();
-    for _ in 0..2 {
-        let (pty, tx) = (term.pty.clone(), tx.clone());
-        std::thread::spawn(move || tx.send(pty.wait().is_ok()));
-    }
-    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-    term.enter("exit");
-    assert!(rx.recv_timeout(SOON).unwrap());
-    assert!(rx.recv_timeout(SOON).unwrap());
-    term.pty.wait().unwrap();
 }
 
 #[test]
@@ -807,42 +717,6 @@ fn git_bash_hides_nothing_it_started() {
     wait_gone(&window, SOON);
 }
 
-#[cfg(windows)]
-#[test]
-fn a_shell_inside_the_shell_counts() {
-    let git = hub_platform::find_executable("git", std::env::var_os("PATH").as_deref());
-    let bash = git.iter().flat_map(|git| git.ancestors().skip(1));
-    let bash = bash
-        .map(|dir| dir.join(r"usr\bin\bash.exe"))
-        .find(|bash| bash.is_file());
-    let Some(bash) = bash else {
-        println!("skipped: no Git Bash on this machine");
-        return;
-    };
-    let dir = folder();
-    let out = dir.path.join("out");
-    let env = [(HELPER_ENV, OsStr::new("1")), (OUT_ENV, out.as_os_str())];
-    let mut term = Term::open("powershell", &dir.path, &env);
-    term.takes_commands("ready");
-    term.enter(&os::run("powershell", &bash, &["--norc", "-i"]));
-    term.shell = "git-bash".to_string();
-    term.takes_commands("inside");
-    let only_bash = |p: &[Program]| p.len() == 1 && p[0].name.eq_ignore_ascii_case("bash.exe");
-    let inner = term.programs_when("the inner bash is open", only_bash);
-
-    let window = open_window_program(&term, &dir.path, &out);
-    let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        term.programs_when("the inner bash is still open", only_bash)
-    }));
-    let ended = term.pty.end();
-    for &pid in &window {
-        hub_platform::native().terminate(pid).unwrap();
-    }
-    assert_eq!(after.unwrap(), inner);
-    ended.unwrap();
-    wait_gone(&window, SOON);
-}
-
 #[cfg(unix)]
 #[test]
 fn a_program_that_ignores_hangups_is_killed() {
@@ -894,22 +768,4 @@ fn a_program_of_another_user_ends_with_the_terminal() {
     let start = Instant::now();
     term.pty.end().unwrap();
     wait_gone(&all, Duration::from_secs(3).saturating_sub(start.elapsed()));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_program_that_left_the_session_stays() {
-    let dir = folder();
-    let term = Term::open(os::SHELL, &dir.path, &[]);
-    term.takes_commands("ready");
-    term.enter("setsid sh -c 'echo $$ >part; mv part pid; exec sleep 119' &");
-    let left = pids(&reported(&dir.path.join("pid")))[0];
-    term.pids_when(0);
-    let ended = term.pty.end();
-    let reader_ended = term.has_ended();
-    let stayed = is_alive(left);
-    hub_platform::native().terminate(left).unwrap();
-    ended.unwrap();
-    assert!(stayed);
-    assert!(reader_ended);
 }

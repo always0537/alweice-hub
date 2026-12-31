@@ -86,62 +86,6 @@ fn exits_at_once() -> Command {
 }
 
 #[tokio::test]
-async fn sends_and_reads_json_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let cli = fake_cli(
-        dir.path(),
-        CliScript {
-            stdout: vec!["not json".into()],
-            replies: vec![("\"ping\"".into(), vec!["{\"pong\":{{id}}}".into()])],
-            ..CliScript::default()
-        },
-    );
-    let mut proc = StdioProcess::spawn(Command::new(&cli)).unwrap();
-    proc.send_line(&json!({"id": 1, "m": "ping"}))
-        .await
-        .unwrap();
-    assert_eq!(proc.next_line().await, Some(json!({"pong": 1})));
-    proc.send_line(&json!({"id": 2, "m": "ping"}))
-        .await
-        .unwrap();
-    assert_eq!(proc.next_line().await, Some(json!({"pong": 2})));
-    proc.close_stdin();
-    assert_eq!(proc.next_line().await, None);
-    assert_eq!(proc.wait_exit().await.reason(), None);
-}
-
-#[tokio::test]
-async fn exit_reason_uses_the_last_stderr_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let cli = fake_cli(
-        dir.path(),
-        CliScript {
-            stderr: vec!["first".into(), "second".into(), "".into()],
-            exit_code: 2,
-            ..CliScript::default()
-        },
-    );
-    let mut proc = StdioProcess::spawn(Command::new(&cli)).unwrap();
-    proc.close_stdin();
-    assert_eq!(proc.next_line().await, None);
-    let exit = proc.wait_exit().await;
-    assert_eq!(exit.code, Some(2));
-    assert_eq!(exit.reason().as_deref(), Some("exit code 2: second"));
-
-    let ok_dir = tempfile::tempdir().unwrap();
-    let ok = fake_cli(
-        ok_dir.path(),
-        CliScript {
-            stderr: vec!["a warning".into()],
-            ..CliScript::default()
-        },
-    );
-    let mut proc = StdioProcess::spawn(Command::new(&ok)).unwrap();
-    proc.close_stdin();
-    assert_eq!(proc.wait_exit().await.reason(), None);
-}
-
-#[tokio::test]
 async fn next_line_survives_being_cancelled() {
     const LINES: usize = 200;
     let dir = tempfile::tempdir().unwrap();

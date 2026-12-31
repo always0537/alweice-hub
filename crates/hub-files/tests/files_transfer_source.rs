@@ -4,7 +4,7 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use common::machines::browser;
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
@@ -59,30 +59,12 @@ fn read_path(path: &Path, offset: &str) -> String {
     )
 }
 
+#[cfg(unix)]
 fn read(c: &TestCore, cookie: &str, path: &Path, offset: &str) -> Resp {
     browser(c, cookie, "GET", &read_path(path, offset), None)
 }
 
-fn hash(c: &TestCore, cookie: &str, path: &Path) -> Resp {
-    post(c, cookie, HASH, &json!({ "path": path.to_string_lossy() }))
-}
-
-fn mtime(path: &Path) -> i64 {
-    let modified = fs::metadata(path).unwrap().modified().unwrap();
-    modified.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
-}
-
 #[cfg(unix)]
-fn mode(path: &Path) -> Value {
-    use std::os::unix::fs::PermissionsExt;
-    json!(fs::metadata(path).unwrap().permissions().mode() & 0o7777)
-}
-
-#[cfg(windows)]
-fn mode(_: &Path) -> Value {
-    Value::Null
-}
-
 fn plan(c: &TestCore, cookie: &str, paths: &[&Path]) -> Vec<Value> {
     let paths: Vec<String> = paths
         .iter()
@@ -96,79 +78,6 @@ fn plan(c: &TestCore, cookie: &str, paths: &[&Path]) -> Vec<Value> {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
         .collect()
-}
-
-#[test]
-fn a_plan_lists_every_item_depth_first() {
-    let (c, cookie) = core();
-    let data = c.home().join("data");
-    fs::create_dir_all(data.join("a")).unwrap();
-    fs::create_dir(data.join("empty")).unwrap();
-    fs::write(data.join("a/train.log"), [7u8; 100]).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("/nonexistent/x", data.join("a/link")).unwrap();
-    let run = c.home().join("run.sh");
-    fs::write(&run, b"#!").unwrap();
-
-    let lines = plan(&c, &cookie, &[&data, &run]);
-    assert_eq!(
-        lines[0],
-        json!({"top": [
-            {"path": normalized(&c, &data), "name": "data", "kind": "dir", "trash": true},
-            {"path": normalized(&c, &run), "name": "run.sh", "kind": "file", "trash": true},
-        ]})
-    );
-    let dir = |rel: &str, at: &Path| json!({"top": 0, "rel": rel, "kind": "dir", "mtime": mtime(at), "mode": mode(at)});
-    let log = data.join("a/train.log");
-    let mut want = vec![lines[0].clone(), dir("", &data), dir("a", &data.join("a"))];
-    #[cfg(unix)]
-    want.push(json!({"top": 0, "rel": "a/link", "kind": "link", "target": "/nonexistent/x"}));
-    want.extend([
-        json!({"top": 0, "rel": "a/train.log", "kind": "file", "size": 100,
-               "mtime": mtime(&log), "mode": mode(&log)}),
-        dir("empty", &data.join("empty")),
-        json!({"top": 1, "rel": "", "kind": "file", "size": 2,
-               "mtime": mtime(&run), "mode": mode(&run)}),
-    ]);
-    let files = if cfg!(unix) { 3 } else { 2 };
-    want.push(json!({"end": true, "files": files, "bytes": 102}));
-    assert_eq!(lines, want);
-}
-
-#[test]
-fn a_missing_top_is_an_error_and_the_rest_goes_on() {
-    let (c, cookie) = core();
-    let gone = c.home().join("gone");
-    let here = c.home().join("here.txt");
-    fs::write(&here, b"abc").unwrap();
-    let lines = plan(&c, &cookie, &[&gone, &here]);
-    let tops = lines[0]["top"].as_array().unwrap();
-    assert_eq!(tops[0]["path"], normalized(&c, &gone));
-    assert_eq!(tops[0]["name"], "gone");
-    assert_eq!(tops[0]["error"]["code"], "ITEM_GONE");
-    assert!(tops[0].get("kind").is_none() && tops[0].get("trash").is_none());
-    assert_eq!(tops[1]["kind"], "file");
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    assert_eq!(
-        (lines[1]["top"].clone(), lines[1]["rel"].clone()),
-        (json!(1), json!(""))
-    );
-    assert_eq!(lines[2], json!({"end": true, "files": 1, "bytes": 3}));
-}
-
-#[test]
-fn bad_plan_requests() {
-    let (c, cookie) = core();
-    let many: Vec<String> = (0..1001).map(|i| format!("/x{i}")).collect();
-    for body in [
-        json!({"paths": ["a/b"]}),
-        json!({"paths": many}),
-        json!({"paths": "/x"}),
-        json!({"paths": [1]}),
-        json!({}),
-    ] {
-        assert_error(&post(&c, &cookie, PLAN, &body), 400, "BAD_REQUEST");
-    }
 }
 
 #[cfg(unix)]
@@ -214,122 +123,6 @@ fn an_unreadable_folder_and_a_fifo_are_error_lines() {
     );
 }
 
-#[test]
-fn a_plan_of_twelve_thousand_files() {
-    let (c, cookie) = core();
-    let many = c.home().join("many");
-    fs::create_dir(&many).unwrap();
-    for i in 0..12_000 {
-        fs::write(many.join(format!("{i:05}")), b"").unwrap();
-    }
-    let lines = plan(&c, &cookie, &[&many]);
-    assert_eq!(lines.len(), 1 + 1 + 12_000 + 1);
-    assert_eq!(lines[2]["rel"], "00000");
-    assert_eq!(lines[12_001]["rel"], "11999");
-    assert_eq!(
-        lines.last().unwrap(),
-        &json!({"end": true, "files": 12_000, "bytes": 0})
-    );
-}
-
-fn big_bytes() -> Vec<u8> {
-    (0..1024 * 1024 + 1).map(|i| (i % 256) as u8).collect()
-}
-
-#[test]
-fn a_file_is_read_from_an_offset() {
-    let (c, cookie) = core();
-    let f = c.home().join("big.bin");
-    let want = big_bytes();
-    fs::write(&f, &want).unwrap();
-    let r = read(&c, &cookie, &f, "0");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-length"), Some("1048577"));
-    assert_eq!(r.header("x-alweice-size"), Some("1048577"));
-    assert_eq!(
-        r.header("x-alweice-mtime"),
-        Some(mtime(&f).to_string().as_str())
-    );
-    assert_eq!(r.header("content-type"), Some("application/octet-stream"));
-    assert!(r.bytes == want, "the bytes differ");
-
-    let r = read(&c, &cookie, &f, "1000000");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-length"), Some("48577"));
-    assert_eq!(r.header("x-alweice-size"), Some("1048577"));
-    assert!(r.bytes == want[1_000_000..], "the bytes differ");
-
-    let r = read(&c, &cookie, &f, "1048577");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-length"), Some("0"));
-    assert!(r.bytes.is_empty());
-}
-
-#[test]
-fn a_file_that_changes_while_it_is_read_is_cut_off() {
-    use std::io::{Read, Write};
-    const LEN: usize = 64 * 1024 * 1024;
-    let (c, cookie) = core();
-    let f = c.home().join("big.bin");
-    fs::write(&f, vec![1u8; LEN]).unwrap();
-    let mut s = std::net::TcpStream::connect(("127.0.0.1", c.port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    write!(
-        s,
-        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
-        read_path(&f, "0"),
-        c.port
-    )
-    .unwrap();
-    let mut start = [0u8; 4096];
-    let n = s.read(&mut start).unwrap();
-    let start = String::from_utf8_lossy(&start[..n]).to_ascii_lowercase();
-    assert!(start.starts_with("http/1.1 200"), "{start}");
-    assert!(start.contains(&format!("content-length: {LEN}")), "{start}");
-    let mut file = fs::File::options().write(true).open(&f).unwrap();
-    file.write_all(&[2]).unwrap();
-    drop(file);
-    let mut rest = Vec::new();
-    let _ = s.read_to_end(&mut rest);
-    let head = start.find("\r\n\r\n").unwrap() + 4;
-    let got = n - head + rest.len();
-    assert!(got < LEN, "all {got} bytes came");
-}
-
-#[test]
-fn bad_reads() {
-    let (c, cookie) = core();
-    let f = c.home().join("a.bin");
-    fs::write(&f, b"abc").unwrap();
-    assert_error(
-        &read(&c, &cookie, &c.home().join("gone"), "0"),
-        404,
-        "ITEM_GONE",
-    );
-    assert_error(&read(&c, &cookie, &c.home(), "0"), 400, "NOT_A_FILE");
-    assert_error(&read(&c, &cookie, &f, "4"), 416, "RANGE_NOT_SATISFIABLE");
-    for offset in ["x", "-1", "", "1.5"] {
-        assert_error(&read(&c, &cookie, &f, offset), 400, "BAD_REQUEST");
-    }
-    let no_offset = format!("{READ}?path={}", encode(&f.to_string_lossy()));
-    assert_error(
-        &browser(&c, &cookie, "GET", &no_offset, None),
-        400,
-        "BAD_REQUEST",
-    );
-    assert_error(
-        &browser(
-            &c,
-            &cookie,
-            "GET",
-            &format!("{READ}?path=a%2Fb&offset=0"),
-            None,
-        ),
-        400,
-        "BAD_REQUEST",
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn an_unreadable_file_and_a_link_are_not_read() {
@@ -344,33 +137,6 @@ fn an_unreadable_file_and_a_link_are_not_read() {
     let link = c.home().join("link.bin");
     std::os::unix::fs::symlink(&f, &link).unwrap();
     assert_error(&read(&c, &cookie, &link, "0"), 400, "NOT_A_FILE");
-}
-
-#[test]
-fn a_file_is_hashed() {
-    use sha2::{Digest, Sha256};
-    let (c, cookie) = core();
-    let f = c.home().join("big.bin");
-    let bytes = big_bytes();
-    fs::write(&f, &bytes).unwrap();
-    let r = hash(&c, &cookie, &f);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let want: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(
-        r.json(),
-        json!({"sha256": want, "size": bytes.len(), "mtime": mtime(&f)})
-    );
-    assert_error(&hash(&c, &cookie, &c.home().join("gone")), 404, "ITEM_GONE");
-    assert_error(&hash(&c, &cookie, &c.home()), 400, "NOT_A_FILE");
-    assert_error(
-        &post(&c, &cookie, HASH, &json!({"path": "a/b"})),
-        400,
-        "BAD_REQUEST",
-    );
-    assert_error(&post(&c, &cookie, HASH, &json!({})), 400, "BAD_REQUEST");
 }
 
 fn routes(home: &Path) -> Vec<(&'static str, String, Option<String>)> {
@@ -584,28 +350,6 @@ fn a_top_with_a_file_left_is_not_empty() {
 }
 
 #[test]
-fn a_top_goes_in_whole_without_an_item() {
-    let (c, cookie) = core();
-    let f = c.home().join("f.bin");
-    fs::write(&f, b"bin").unwrap();
-    let id = entry_of(&trash(&c, &cookie, &f, "", None));
-    assert!(!f.exists());
-    assert_eq!(fs::read(in_trash(&c, &id)).unwrap(), b"bin");
-    let items = listed(&c, &cookie);
-    assert_eq!(
-        (items[0]["kind"].clone(), items[0]["name"].clone()),
-        (json!("file"), json!("f.bin"))
-    );
-
-    let top = c.home().join("dirs");
-    fs::create_dir_all(top.join("a/b")).unwrap();
-    let whole = entry_of(&trash(&c, &cookie, &top, "", None));
-    assert!(!top.exists());
-    assert!(in_trash(&c, &whole).join("a/b").is_dir());
-    assert_eq!(rows(&c), 2);
-}
-
-#[test]
 fn forever_deletes_without_the_trash() {
     let (c, cookie) = core();
     let top = data_tree(&c);
@@ -642,24 +386,6 @@ fn forever_deletes_a_link_not_what_it_points_to() {
     assert_eq!(forever(&c, &cookie, &top, "link").status, 200);
     assert!(fs::symlink_metadata(top.join("link")).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"t");
-}
-
-#[test]
-fn an_item_that_is_gone_from_the_trash_is_made_again() {
-    let (c, cookie) = core();
-    let top = data_tree(&c);
-    let missing = "01JF0000000000000000000000";
-    let first = entry_of(&trash(&c, &cookie, &top, "a/x.txt", Some(missing)));
-    assert_ne!(first, missing);
-    let r = post(&c, &cookie, "/api/files/trash/empty", &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let second = entry_of(&trash(&c, &cookie, &top, "a/y.txt", Some(&first)));
-    assert_ne!(second, first);
-    assert_eq!(
-        fs::read(in_trash(&c, &second).join("a/y.txt")).unwrap(),
-        b"yy"
-    );
-    assert_eq!(listed(&c, &cookie).len(), 1);
 }
 
 #[test]

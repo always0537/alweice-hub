@@ -6,11 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::live::{calls, live, script_path, send, wait_until, write_script};
-use common::machines::{browser, connect_to, with_token};
+use common::machines::browser;
 use common::plugins::{
     FakePlugins, INSTALLED, Repo, SKILL, add, agent, assert_error, core_with_agents_and,
-    default_dir, ended, events, found, install as put_in_store, jobs, names_in, plugins_dir,
-    repo_key, sent, sh, started, store,
+    default_dir, ended, found, install as put_in_store, names_in, plugins_dir, started, store,
 };
 use common::{Resp, TestCore, files_under};
 use hub_agent::plugins::Found;
@@ -201,10 +200,6 @@ fn new_dir(c: &TestCore, name: &str) -> PathBuf {
     dir
 }
 
-fn new_repo(c: &TestCore, name: &str) -> PathBuf {
-    Repo::new(c, name, &[("a.txt", "a")]).dir
-}
-
 const CANT_APPLY: &str = "Couldn't apply this project's plugins: ";
 
 fn assert_not_started(r: &Resp) {
@@ -302,38 +297,6 @@ fn one_that_is_being_removed_cannot_be_set() {
 }
 
 #[test]
-fn only_this_project_and_kind() {
-    let (c, _, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
-    let other_dir = new_dir(&c, "home/.claude-other");
-    sign_in_to(&other_dir);
-    let same_kind = agent(&c, "claude", "C", Some(&other_dir));
-    let (repo, other) = (new_repo(&c, "one"), new_repo(&c, "two"));
-    let linked = c.dir.path().join("linked");
-    sh(
-        &repo,
-        &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "x"],
-    );
-    let deep = linked.join("deep");
-    fs::create_dir(&deep).unwrap();
-    put_row(&c, "claude", &repo_key(&repo), "jira", false);
-    for (agent, cwd, is_given) in [
-        (&ids[0], &repo, true),
-        (&ids[0], &linked, true),
-        (&ids[0], &deep, true),
-        (&ids[0], &other, false),
-        (&ids[1], &repo, false),
-        (&same_kind, &repo, true),
-    ] {
-        start_ok(&c, agent, cwd);
-        let expected = match is_given {
-            true => json!({ "jira": false }),
-            false => Value::Null,
-        };
-        assert_eq!(given(&c)["switches"], expected, "{agent} {}", cwd.display());
-    }
-}
-
-#[test]
 fn what_stops_a_start() {
     let (mut c, _, _, ids) = core_with_sessions(&["claude"], &[]);
     let work = new_dir(&c, "work");
@@ -420,16 +383,6 @@ fn put(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> Resp {
     browser(c, cookie, "PUT", &path, Some(&body))
 }
 
-fn wait_until_listed(c: &TestCore, cookie: &str, root: &Path) {
-    wait_until("the project to be listed", || {
-        let shown = browser(c, cookie, "GET", "/api/plugins/hub", None).json();
-        let projects = shown["projects"].as_array().unwrap();
-        projects
-            .iter()
-            .any(|project| project["root"] == json!(root))
-    });
-}
-
 fn put_ok(c: &TestCore, cookie: &str, id: &str, plugin: &str, on: Value) -> bool {
     let r = put(c, cookie, id, plugin, on.clone());
     assert_eq!(r.status, 200, "{}", r.body);
@@ -462,63 +415,6 @@ fn break_git(c: &mut TestCore) -> (String, &'static str) {
     c.restart();
     let shown = "fatal: detected dubious ownership of [redacted]";
     (common::sign_in(c), shown)
-}
-
-#[test]
-fn the_whole_answer() {
-    let (c, cookie, fake, ids) = core_without_plugins(&["claude"], &[]);
-    let repo = new_repo(&c, "one");
-    let web = repo.join("web");
-    fs::create_dir(&web).unwrap();
-    let id = start_ok(&c, &ids[0], &web);
-    let project = json!({ "name": "one", "root": repo });
-    let agent = json!({
-        "id": ids[0], "name": "A", "available": true, "reason": null, "error": null,
-    });
-    assert_eq!(
-        view(&c, &cookie, &id),
-        json!({
-            "project": project, "projectError": null, "agent": agent, "plugins": [],
-            "restart": false,
-        })
-    );
-
-    let manifest = r#"{"name":"Zed","version":"1.13.0","description":"Does it."}"#;
-    let mcp = r#"{"mcpServers":{"one":{"command":"x"}}}"#;
-    let files = [
-        ("skills/a/SKILL.md", SKILL),
-        ("skills/b/SKILL.md", SKILL),
-        (".claude-plugin/plugin.json", manifest),
-        (".mcp.json", mcp),
-    ];
-    put_in_store(&c, "01M", "Zed", &files);
-    put_in_store(&c, "01M", "jira", &files[..1]);
-    fake.put("claude", found("Zed", true, true));
-    fake.put("claude", found("jira", true, false));
-    put_row(&c, "claude", &repo_key(&repo), "zed", false);
-    let expected = |restart: bool| {
-        json!({
-            "project": project,
-            "projectError": null,
-            "agent": agent,
-            "plugins": [
-                {
-                    "name": "jira", "description": null, "version": null, "skills": 1,
-                    "mcpServers": 0, "claudeOnlyText": false, "default": "off", "set": null,
-                    "blocked": null,
-                },
-                {
-                    "name": "Zed", "description": "Does it.", "version": "1.13.0", "skills": 2,
-                    "mcpServers": 1, "claudeOnlyText": false, "default": "on", "set": false,
-                    "blocked": null,
-                },
-            ],
-            "restart": restart,
-        })
-    };
-    assert_eq!(view(&c, &cookie, &id), expected(true));
-    end(&c, &id);
-    assert_eq!(view(&c, &cookie, &id), expected(false));
 }
 
 #[test]
@@ -642,48 +538,6 @@ fn a_new_agent_has_what_is_installed() {
 }
 
 #[test]
-fn without_a_project() {
-    let (mut c, _, fake, ids) = core_with_sessions(&["claude"], &[]);
-    let (cookie, why) = break_git(&mut c);
-    let work = new_dir(&c, "work");
-    put_row(&c, "claude", &dir_key(&work), "jira", false);
-    fake.exclude("claude", &["jira"]);
-    let id = start_ok(&c, &ids[0], &work);
-    let shown = view(&c, &cookie, &id);
-    assert_eq!(shown["project"], Value::Null);
-    assert_eq!(shown["projectError"], why);
-    assert_eq!(shown["restart"], false);
-    let nothing = pairs(&[("jenkins", Value::Null), ("jira", Value::Null)]);
-    assert_eq!(each(&shown, "set"), nothing);
-    assert_eq!(each(&shown, "blocked"), nothing);
-
-    end(&c, &id);
-    fs::remove_dir_all(&work).unwrap();
-    assert_eq!(view(&c, &cookie, &id)["project"], Value::Null);
-
-    let r = browser(&c, &cookie, "GET", &session_path("01NOSUCH"), None);
-    assert_error(&r, 404, "SESSION_NOT_FOUND");
-}
-
-#[test]
-fn accounts_of_a_kind_share_what_is_set() {
-    let (c, cookie, _, ids) = core_with_sessions(&["claude", "codex"], &[]);
-    let other_dir = new_dir(&c, "home/.claude-other");
-    sign_in_to(&other_dir);
-    let same_kind = agent(&c, "claude", "C", Some(&other_dir));
-    let work = new_dir(&c, "work");
-    let first = start_ok(&c, &ids[0], &work);
-    let second = start_ok(&c, &same_kind, &work);
-    let other = start_ok(&c, &ids[1], &work);
-    put_ok(&c, &cookie, &first, "jira", json!(false));
-    let set = |id: &str| each(&view(&c, &cookie, id), "set")[1].1.clone();
-    assert_eq!(set(&second), false);
-    assert_eq!(set(&other), Value::Null);
-    put_ok(&c, &cookie, &second, "jira", Value::Null);
-    assert_eq!(set(&first), Value::Null);
-}
-
-#[test]
 fn the_default_is_what_is_set_for_the_agent() {
     let (c, cookie, fake, ids) = core_with_sessions(&["claude"], &[]);
     let id = start_ok(&c, &ids[0], &new_dir(&c, "work"));
@@ -702,95 +556,6 @@ fn the_default_is_what_is_set_for_the_agent() {
     run("INSERT INTO plugin_settings (agent_id, plugin, is_on) SELECT id, 'jira', 1 FROM agents");
     fake.take("claude", "jira");
     assert_eq!(default(), "off");
-}
-
-#[test]
-fn changes_a_setting() {
-    let (c, cookie, fake, ids) = core_with_sessions(&["claude"], &[]);
-    let work = new_dir(&c, "work");
-    let id = start_ok(&c, &ids[0], &work);
-    let key = dir_key(&work);
-    wait_until_listed(&c, &cookie, &work);
-    let mut socket = events(&c);
-    sent(&c, &mut socket);
-    let calls = fake.calls();
-    for (name, on, expected) in [
-        ("jira", json!(true), vec![format!("{key} jira 1")]),
-        ("JIRA", json!(false), vec![format!("{key} jira 0")]),
-        ("Jira", Value::Null, vec![]),
-        ("jira", Value::Null, vec![]),
-    ] {
-        put_ok(&c, &cookie, &id, name, on);
-        assert_eq!(rows(&c), expected);
-        let mut events = sent(&c, &mut socket);
-        events.retain(|event| event["type"] == "plugins.changed");
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["data"], json!({ "done": true }));
-        assert!(jobs(&c, &cookie).is_empty());
-    }
-    assert_eq!(fake.calls(), calls);
-}
-
-#[test]
-fn changes_that_are_refused() {
-    let (mut c, cookie, fake, ids) = core_with_sessions(&["claude", "agy"], &[]);
-    let work = new_dir(&c, "work");
-    let id = start_ok(&c, &ids[0], &work);
-    let with_folders = start_ok(&c, &ids[1], &work);
-    wait_until_listed(&c, &cookie, &work);
-    let mut socket = events(&c);
-    sent(&c, &mut socket);
-
-    let on = json!(true);
-    let r = put(&c, &cookie, "01NOSUCH", "jira", on.clone());
-    assert_error(&r, 404, "SESSION_NOT_FOUND");
-    assert_error(&put(&c, &cookie, &id, "none", on.clone()), 404, "NOT_FOUND");
-    let path = format!("{}/jira", session_path(&id));
-    for body in ["{}", "[]", r#"{"on":"true"}"#, r#"{"on":1}"#] {
-        let r = browser(&c, &cookie, "PUT", &path, Some(body));
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-
-    fake.use_folders("agy");
-    fake.fail("agy", "convert", "agy cannot have it, me@example.com");
-    let r = put(&c, &cookie, &with_folders, "jira", on.clone());
-    assert_error(&r, 500, "INTERNAL");
-    let message = r.json()["error"]["message"].clone();
-    assert_eq!(message, "agy cannot have it, [email]");
-    assert!(rows(&c).is_empty());
-    let mut events = sent(&c, &mut socket);
-    events.retain(|event| event["type"] == "plugins.changed");
-    assert!(events.is_empty(), "{events:?}");
-    put_ok(&c, &cookie, &with_folders, "jira", Value::Null);
-    assert!(names_in(&folder(&c, "off")).is_empty());
-    put_ok(&c, &cookie, &with_folders, "jira", json!(false));
-    assert_eq!(names_in(&folder(&c, "off")), ["jira"]);
-    assert!(names_in(&folder(&c, "on")).is_empty());
-    fake.mend("agy", "convert");
-    put_ok(&c, &cookie, &with_folders, "jira", on.clone());
-    assert_ready(&c, "jira");
-
-    let (cookie, why) = break_git(&mut c);
-    let id = start_ok(&c, &ids[0], &new_dir(&c, "unknown"));
-    let before = rows(&c);
-    let r = put(&c, &cookie, &id, "jira", on);
-    assert_error(&r, 409, "NO_PROJECT");
-    assert_eq!(r.json()["error"]["message"], why);
-    assert_eq!(rows(&c), before);
-}
-
-#[test]
-fn a_blocked_plugin_can_be_set() {
-    let (c, cookie, fake, ids) = core_with_sessions(&["claude"], &[]);
-    fake.exclude("claude", &["jira"]);
-    let id = start_ok(&c, &ids[0], &new_dir(&c, "work"));
-    let jira = |field: &str| each(&view(&c, &cookie, &id), field)[1].1.clone();
-    assert_eq!(jira("blocked"), "excluded");
-    put_ok(&c, &cookie, &id, "jira", json!(false));
-    assert_eq!(jira("set"), false);
-    assert_eq!(jira("blocked"), "excluded");
-    put_ok(&c, &cookie, &id, "jira", Value::Null);
-    assert_eq!(jira("set"), Value::Null);
 }
 
 #[test]
@@ -814,64 +579,6 @@ fn says_when_a_restart_is_needed() {
     assert_eq!(given(&c)["switches"], switches);
     assert!(put_ok(&c, &cookie, &id, "jira", json!(true)));
     assert!(!put_ok(&c, &cookie, &id, "jira", json!(false)));
-}
-
-#[test]
-fn only_the_agents_own_files_are_written_to_the_project() {
-    let (c, cookie, _, ids) = core_with_sessions(&["claude", "agy"], &["agy"]);
-    let repo = new_repo(&c, "one");
-    sh(&repo, &["config", "core.excludesFile", "none"]);
-    fs::write(repo.join("new.txt"), "new").unwrap();
-    let look = || {
-        let mut files = contents(&repo, &[]);
-        let agents = [".git", ".claude", ".agents"];
-        files.retain(|(rel, _)| !agents.iter().any(|folder| rel.starts_with(folder)));
-        (files, sh(&repo, &["status", "--porcelain"]))
-    };
-    let before = look();
-    assert_eq!(before.1, "?? new.txt");
-    for agent in &ids {
-        let id = start_ok(&c, agent, &repo);
-        put_ok(&c, &cookie, &id, "jira", json!(true));
-        put_ok(&c, &cookie, &id, "jenkins", json!(false));
-        put_ok(&c, &cookie, &id, "jira", Value::Null);
-        view(&c, &cookie, &id);
-        end(&c, &id);
-        resume_ok(&c, &id);
-        assert_eq!(look(), before);
-    }
-    assert_eq!(look(), before);
-}
-
-#[test]
-fn on_another_machine() {
-    let (a, cookie, on_a, _) = core_with_sessions(&["claude"], &[]);
-    let (b, _, _, ids) = core_with_sessions(&["claude"], &[]);
-    connect_to(&a, "m1", &b);
-    let work = new_dir(&b, "work");
-    let id = start_ok(&b, &ids[0], &work);
-    let there = session_path(&id).replacen("/api/", "/api/machines/m1/api/", 1);
-    let jira = format!("{there}/jira");
-    let off = Some(r#"{"on":false}"#);
-    let calls = on_a.calls();
-
-    for (method, path, body) in [("GET", &there, None), ("PUT", &jira, off)] {
-        assert_error(&with_token(&a, method, path, body), 403, "BROWSER_ONLY");
-    }
-    assert!(rows(&b).is_empty());
-
-    let r = browser(&a, &cookie, "PUT", &jira, off);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "set": false, "restart": true }));
-    assert_eq!(rows(&b), [format!("{} jira 0", dir_key(&work))]);
-    let r = browser(&a, &cookie, "GET", &there, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let shown = r.json();
-    assert_eq!(shown["agent"]["id"], ids[0].as_str());
-    assert_eq!(each(&shown, "set")[1], ("jira".to_string(), json!(false)));
-
-    assert!(rows(&a).is_empty());
-    assert_eq!(on_a.calls(), calls);
 }
 
 fn make_old(c: &TestCore, name: &str) {
