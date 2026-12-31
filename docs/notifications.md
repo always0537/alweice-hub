@@ -16,18 +16,40 @@ There is one switch per device. Once on, the device gets all of these:
 
 - **Needs you**: an agent is waiting for your answer.
 - **Done**: a conversation finished its turn.
-- **Failed**: a conversation stopped with an error.
+- **Failed**: a conversation stopped with an error, or at its usage limit.
 - **Plugins**: the Hub updated plugins by itself, or couldn't (see [Plugin updates](#plugin-updates)).
 
-A notification about a conversation shows only its title and `Needs you`, `Done` or `Failed`; for
-a conversation on another machine, the word is followed by that machine's name (for example
-`Needs you · dev-box`, see below). It never shows what was said in the conversation. The device
-that has that conversation open in front of you shows nothing; and when you open a conversation
-on a device, its notifications on that device go away.
+Conversations that work for another one, its workers, notify only in a few cases (see
+[Teams](#teams)).
+
+A notification about a conversation shows only its title and `Needs you`, `Done`, `Failed` or
+`Failed · usage limit`; for a conversation on another machine, that is followed by the machine's
+name (for example `Needs you · dev-box`, see below). It never shows what was said in the
+conversation. The device that has that conversation open in front of you shows nothing; and when
+you open a conversation on a device, its notifications on that device go away.
 
 Each row of **Settings** › **Devices** says whether that device has notifications on
 (`Notifications on` or `Notifications off`). You cannot turn another device's notifications off
 from here; to cut a device off, remove it from **Settings** › **Devices** (this signs it out).
+
+## Teams
+
+In a team, one conversation, the lead, has others work for it. What the workers finish or ask for
+goes to the lead, so it is the lead that notifies you:
+
+- **Needs you** and **Failed** come at once.
+- **Done** comes once, when the whole team has stopped and the lead has read the last report. While
+  a worker is still working or waiting for an answer, the lead finishing a turn of its own does not
+  notify. A worker that only has background tasks left does not hold it back.
+- When the usage limit stops the lead too, you get one `Failed · usage limit` from the lead, however
+  many conversations of the team it stopped. When it stops only workers, the lead is told and you
+  get nothing.
+
+A worker notifies by itself in three cases:
+
+- You sent it a message: the turn that answers you notifies.
+- Its lead has ended.
+- It needs an answer from you: the lead handed it to you or did not answer, or only you may answer.
 
 ## Plugin updates
 
@@ -52,10 +74,11 @@ Clicking it opens the **Plugins** page of the machine it is about. Updates you s
 ## Conversations on other machines
 
 Conversations on the other machines added to this Hub (the ones under **Settings** ›
-**Machines**) notify too. Each conversation notifies from one Hub only: the one it was started
-from, or the one that took it over since. Every device that turned notifications on at that Hub
-gets them, and no other device does. So for a conversation you started from here on another
-machine, turn notifications on here; that machine needs nothing turned on for this.
+**Machines**) notify too, those in a team as described above. Each conversation notifies from one
+Hub only: the one it was started from, or the one that took it over since. Every device that
+turned notifications on at that Hub gets them, and no other device does. So for a conversation you
+started from here on another machine, turn notifications on here; that machine needs nothing turned
+on for this.
 
 - The notification says the machine after what happened, for example `Needs you · dev-box`. It
   uses the machine's name at the moment the notification shows; renaming the machine later does
