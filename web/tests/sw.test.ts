@@ -849,6 +849,76 @@ describe("a click on a transfer's notice (PRD-39)", () => {
   })
 })
 
+describe('a push about an update of the Hub (PRD-78)', () => {
+  const done = { v: 1, kind: 'hub-update', machine: null, status: 'done', version: '0.22.0' }
+  const failed = { v: 1, kind: 'hub-update', machine: null, status: 'failed', message: 'No space.' }
+  const machine = { id: 'M1', name: 'dev-box' }
+  const shown = async (content: unknown) => {
+    const scope = scopeWith([])
+    await push(scope, content)
+    expect(scope.registration.showNotification).toHaveBeenCalledOnce()
+    return scope.registration.showNotification.mock.calls[0]!
+  }
+
+  it.each<[string, unknown, string, string, string]>([
+    ['done here', done, 'Alweice Hub was updated to 0.22.0', 'This computer', 'local'],
+    ['failed here', failed, "Couldn't update Alweice Hub", 'No space.', 'local'],
+    [
+      'done there',
+      { ...done, machine },
+      'Alweice Hub was updated to 0.22.0 · dev-box',
+      'dev-box',
+      'M1',
+    ],
+    [
+      'failed there',
+      { ...failed, machine },
+      "Couldn't update Alweice Hub · dev-box",
+      'No space.',
+      'M1',
+    ],
+  ])('says how it ended: %s', async (_name, content, title, body, id) => {
+    expect(await shown(content)).toEqual([
+      title,
+      { body, ...ICONS, tag: `hub-update-${id}`, renotify: true, data: { hub: true } },
+    ])
+  })
+
+  it.each<[string, unknown]>([
+    ['another version of the push', { ...done, v: 2 }],
+    ['no machine at all', { ...done, machine: undefined }],
+    ['a machine without a name', { ...done, machine: { id: 'M1' } }],
+    ['a machine that is a text', { ...done, machine: 'M1' }],
+    ['a status nobody knows here', { ...done, status: 'waiting' }],
+    ['done without a version', { ...done, version: undefined }],
+    ['a version that is no text', { ...done, version: 22 }],
+    ['failed without a message', { ...failed, message: undefined }],
+  ])("shows something for what it can't read: %s", async (_name, content) => {
+    const [title, options] = await shown(content)
+    expect([title, options.body]).toEqual(['Alweice Hub', 'Something changed in Alweice Hub.'])
+  })
+
+  it('a click brings the most recent main window to the front, and changes nothing in it', async () => {
+    const windows = [windowOf('A', false), windowOf('B', true), windowOf('A', true)]
+    const scope = scopeWith(windows)
+    const close = await click(scope, { hub: true })
+    expect(close).toHaveBeenCalledOnce()
+    expect(windows.map((w) => w.focus.mock.calls.length)).toEqual([0, 1, 0])
+    expect(windows.map(sent)).toEqual([[], [], []])
+    expect(scope.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('a click opens the Hub when there is no main window', async () => {
+    const detached = windowOf('A', false)
+    for (const windows of [[], [detached]]) {
+      const scope = scopeWith(windows)
+      await click(scope, { hub: true })
+      expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith('/')
+    }
+    expect(detached.focus).not.toHaveBeenCalled()
+  })
+})
+
 describe('a click on a notice about plugins (PRD-67)', () => {
   const theirs = { plugins: true, machine: 'M1' }
 

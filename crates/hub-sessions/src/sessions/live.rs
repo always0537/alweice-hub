@@ -10,6 +10,7 @@ use hub_agent_base::session::{
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, title_without_attachments, with_pictures,
 };
+use hub_base::stop::StopReason;
 use hub_folders::Follower;
 use hub_live::caller::{Owner, new_owner};
 use hub_live::still_working::StillWorking;
@@ -19,13 +20,15 @@ use tokio::time::Instant;
 
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
-use super::actor::{self, Command, Message, Sender, Snapshot};
+use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
 use super::leaving::Leaving;
+use super::returns::{Parked, ReturnNote, Returning, Settings, Unfinished};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
+use super::view::{Facts, Now};
 use super::{
-    Caller, DRIVER_TIMEOUT, Launch, SessionError, SessionState, SessionView, Sessions,
+    Caller, DRIVER_TIMEOUT, Launch, Queued, SessionError, SessionState, SessionView, Sessions,
     TIMEOUT_REASON, db, driver_reason, off_db,
 };
 use crate::agent_mcp::LaunchTicket;
@@ -41,8 +44,10 @@ pub(super) const END_GRACE: Duration = Duration::from_secs(10);
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
+const KILL_BEFORE_LIMIT: Duration = Duration::from_millis(500);
+
 /// Below the 5 seconds systemd gives the service to stop (`TimeoutStopSec`).
-const SHUTDOWN_LIMIT: Duration = Duration::from_secs(4);
+const SHUTDOWN_LIMIT: Duration = Duration::from_millis(3900);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct QuotaStop {
@@ -53,12 +58,15 @@ pub(crate) struct QuotaStop {
 #[derive(Default)]
 pub(super) struct Live {
     pub entries: HashMap<String, Entry>,
+    pub returning: HashMap<String, Returning>,
+    pub parked: Vec<Parked>,
     pub ended: HashMap<String, EndedInfo>,
     pub counters: HashMap<String, Counters>,
     pub mails: HashMap<String, HashMap<String, Followed>>,
     pub removing: HashMap<String, usize>,
     pub deleting: HashMap<String, usize>,
     pub shutting_down: bool,
+    pub stopped_by: Option<Instant>,
     pub asked_to_stop: bool,
     pub waiting: watch::Sender<Vec<StillWorking>>,
 }
@@ -67,9 +75,10 @@ pub(super) enum Entry {
     Starting {
         agent_id: String,
         owner: Owner,
+        in_list: bool,
         done: watch::Receiver<()>,
     },
-    Running(Handle),
+    Running(Box<Handle>),
 }
 
 #[derive(Clone)]
@@ -83,6 +92,11 @@ pub(super) struct Handle {
     pub asks: Vec<Ask>,
     pub compacting: bool,
     pub has_unread: bool,
+    pub unread: Vec<Queued>,
+    pub unsaid: bool,
+    pub settings: Settings,
+    pub return_notes: Vec<ReturnNote>,
+    pub not_told_yet: Option<(Unfinished, Settings)>,
     pub names: Names,
     pub stopping: Stopping,
     pub ending: bool,
@@ -98,6 +112,7 @@ impl Handle {
 
 pub(super) struct Started {
     pub live: Box<dyn LiveSession>,
+    pub is_new: bool,
     /// A moment just before the start: the CLI may have read its account at any time after it.
     pub at: Instant,
     pub switches: BTreeMap<String, bool>,
@@ -119,6 +134,7 @@ pub(super) enum EndedBy {
 pub(super) struct EndedInfo {
     pub by: EndedBy,
     pub exit_reason: Option<String>,
+    pub not_sent: Vec<Queued>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -142,7 +158,29 @@ pub(super) struct StartGuard<'a> {
     id: String,
     owner: Owner,
     armed: bool,
-    _done: watch::Sender<()>,
+    done: watch::Sender<()>,
+}
+
+pub(super) struct StartedAgain {
+    row: db::Row,
+    facts: Facts,
+    started: Started,
+    launch: Option<LaunchTicket>,
+}
+
+impl StartGuard<'_> {
+    pub(super) fn park(mut self) {
+        self.armed = false;
+        self.sessions.live().parked.push(Parked {
+            id: self.id.clone(),
+            done: self.done.clone(),
+        });
+    }
+
+    pub(super) fn give_up(mut self, live: &mut Live) {
+        self.armed = false;
+        live.entries.remove(&self.id);
+    }
 }
 
 impl Drop for StartGuard<'_> {
@@ -151,6 +189,9 @@ impl Drop for StartGuard<'_> {
             let mut live = self.sessions.live();
             if let Some(Entry::Starting { .. }) = live.entries.get(&self.id) {
                 live.entries.remove(&self.id);
+            }
+            if !live.shutting_down {
+                live.returning.remove(&self.id);
             }
         }
     }
@@ -164,46 +205,42 @@ pub(super) fn title_of(text: &str) -> String {
     line.chars().take(TITLE_CHARS).collect()
 }
 
+const FOLDER_VARIABLE: &str = "ALWEICE_HUB_SESSION";
+
+fn with_the_hub(Variables(mut variables): Variables, data_dir: &Path) -> Variables {
+    variables.retain(|name, _| !hub_platform::same_variable(name, FOLDER_VARIABLE));
+    let folder = data_dir.to_string_lossy().into_owned();
+    variables.insert(FOLDER_VARIABLE.to_string(), folder);
+    Variables(variables)
+}
+
 impl Sessions {
     pub(super) fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(super) fn state_of(
-        &self,
-        id: &str,
-    ) -> (
-        SessionState,
-        bool,
-        Vec<BackgroundItem>,
-        Option<String>,
-        Option<String>,
-    ) {
+    pub(super) fn state_of(&self, id: &str) -> Now {
         let live = self.live();
+        if let Some(returning) = live.returning.get(id) {
+            return Now {
+                returning: true,
+                ..Now::started_by(&returning.owner)
+            };
+        }
         match live.entries.get(id) {
-            Some(Entry::Running(handle)) => (
-                handle.state,
-                handle.turn_running,
-                handle.background.clone(),
-                None,
-                Some(handle.owner.label()),
-            ),
-            Some(Entry::Starting { owner, .. }) => (
-                SessionState::Running,
-                false,
-                Vec::new(),
-                None,
-                Some(owner.label()),
-            ),
-            None => (
-                SessionState::Ended,
-                false,
-                Vec::new(),
+            Some(Entry::Running(handle)) => Now {
+                state: handle.state,
+                turn_running: handle.turn_running,
+                background: handle.background.clone(),
+                return_notes: handle.return_notes.clone(),
+                ..Now::started_by(&handle.owner)
+            },
+            Some(Entry::Starting { owner, .. }) => Now::started_by(owner),
+            None => Now::ended(
                 live.ended
                     .get(id)
                     .filter(|e| e.by == EndedBy::Agent)
                     .and_then(|e| e.exit_reason.clone()),
-                None,
             ),
         }
     }
@@ -244,6 +281,19 @@ impl Sessions {
         stopped
     }
 
+    pub(crate) fn allow_extra(&self, agent_id: &str) {
+        if !self.quotas.allow_extra(self, agent_id) {
+            return;
+        }
+        for entry in self.live().entries.values() {
+            if let Entry::Running(handle) = entry
+                && handle.agent_id == agent_id
+            {
+                let _ = handle.commands.send(Command::ExtraAllowed);
+            }
+        }
+    }
+
     pub(super) fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
         match self.quotas.paused(agent_id) {
             Some(_) => Err(SessionError::QuotaPaused),
@@ -264,7 +314,7 @@ impl Sessions {
         loop {
             let mut done = match self.live().entries.get(id) {
                 None => return None,
-                Some(Entry::Running(handle)) => return Some(handle.clone()),
+                Some(Entry::Running(handle)) => return Some((**handle).clone()),
                 Some(Entry::Starting { done, .. }) => done.clone(),
             };
             let _ = done.changed().await;
@@ -276,6 +326,7 @@ impl Sessions {
         id: &str,
         agent_id: &str,
         owner: Owner,
+        in_list: bool,
         removing: SessionError,
     ) -> Result<Option<StartGuard<'_>>, SessionError> {
         let (sender, receiver) = watch::channel(());
@@ -297,6 +348,7 @@ impl Sessions {
             Entry::Starting {
                 agent_id: agent_id.to_string(),
                 owner: owner.clone(),
+                in_list,
                 done: receiver,
             },
         );
@@ -306,8 +358,24 @@ impl Sessions {
             id: id.to_string(),
             owner,
             armed: true,
-            _done: sender,
+            done: sender,
         }))
+    }
+
+    pub(super) fn unpark(&self, id: &str) -> Option<StartGuard<'_>> {
+        let mut live = self.live();
+        let at = live.parked.iter().position(|parked| parked.id == id)?;
+        let parked = live.parked.remove(at);
+        let Some(Entry::Starting { owner, .. }) = live.entries.get(id) else {
+            return None;
+        };
+        Some(StartGuard {
+            sessions: self,
+            id: parked.id,
+            owner: owner.clone(),
+            armed: true,
+            done: parked.done,
+        })
     }
 
     pub(super) async fn start_live(
@@ -324,11 +392,12 @@ impl Sessions {
             dir: dir.map(Path::new),
         };
         let mut stopping = self.stopping.subscribe();
+        let is_new = spec.resume.is_none();
         let at = Instant::now();
         let start = async {
             let plugins = self.plugins_for(agent_id, &spec.cwd).await?;
             let switches = plugins.as_ref().map(|plugins| plugins.switches.clone());
-            let variables = self.variables_for(agent_id).await?;
+            let variables = with_the_hub(self.variables_for(agent_id).await?, &self.data_dir);
             let spec = StartSpec {
                 plugins,
                 variables,
@@ -337,6 +406,7 @@ impl Sessions {
             let live = driver.start(ctx, spec).await?;
             Ok::<_, DriverError>(Started {
                 live,
+                is_new,
                 at,
                 switches: switches.unwrap_or_default(),
             })
@@ -394,7 +464,7 @@ impl Sessions {
             let mut state = self.live();
             state.entries.insert(
                 id.clone(),
-                Entry::Running(Handle {
+                Entry::Running(Box::new(Handle {
                     agent_id: agent_id.to_string(),
                     owner: guard.owner.clone(),
                     commands: commands.clone(),
@@ -404,6 +474,11 @@ impl Sessions {
                     asks: Vec::new(),
                     compacting: false,
                     has_unread: false,
+                    unread: Vec::new(),
+                    unsaid: started.is_new,
+                    settings: Settings::default(),
+                    return_notes: Vec::new(),
+                    not_told_yet: None,
                     names: Names {
                         title: view.title.clone(),
                         agent: view.agent_name.clone(),
@@ -412,7 +487,7 @@ impl Sessions {
                     ending: false,
                     switches: started.switches,
                     ended: ended_rx,
-                }),
+                })),
             );
             state.ended.remove(&id);
             let counters = state.counters.get(&id).copied().unwrap_or_default();
@@ -427,6 +502,7 @@ impl Sessions {
             id,
             agent_id.to_string(),
             started.live,
+            started.is_new,
             started.at,
             launch,
             receiver,
@@ -483,7 +559,7 @@ impl Sessions {
         let folder: PathBuf = self.working_folder(env, opening.cwd).await?;
         let id = opening.id;
         let guard = self
-            .register_start(&id, &agent.id, owner, SessionError::AgentNotFound)?
+            .register_start(&id, &agent.id, owner, false, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         let launch = self
             .prepare_launch(&guard, &agent.id, &agent.kind, &folder)
@@ -525,15 +601,7 @@ impl Sessions {
         };
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
-        let owner = Some(guard.owner.label());
-        let view = row.view(
-            SessionState::Running,
-            false,
-            Vec::new(),
-            None,
-            owner,
-            &facts,
-        );
+        let view = row.view(Now::started_by(&guard.owner), &facts);
         let commands = self.run_actor(guard, &agent.id, started, launch, "session.added", &view);
         let follower = Follower::Session(view.id.clone());
         self.folders.track(&follower, &folder);
@@ -635,10 +703,12 @@ impl Sessions {
 
     pub(super) fn publish_updated(&self, view: &mut SessionView) {
         let mut live = self.live();
+        view.returning = live.is_returning(&view.id);
         if view.state != SessionState::Ended
             && let Some(Entry::Running(handle)) = live.entries.get_mut(&view.id)
         {
             view.owner = Some(handle.owner.label());
+            view.return_notes.clone_from(&handle.return_notes);
             view.asks.clone_from(&handle.asks);
             handle.names = Names {
                 title: view.title.clone(),
@@ -681,8 +751,15 @@ impl Sessions {
         }
         self.refuse_paused_session(id)?;
         let text = if is_blank { "" } else { text }.to_string();
+        let given = self.with_attachments(&text, pictures).await?;
+        if let Some(queue_id) = self.queue_for_return(id, &text, pictures)? {
+            if matches!(sender, Sender::User) {
+                self.user_said(id, said_by_user(&text)).await;
+            }
+            return Ok(queue_id);
+        }
         let message = Message {
-            given: self.with_attachments(&text, pictures).await?,
+            given,
             text,
             pictures: pictures.to_vec(),
             sender,
@@ -700,7 +777,7 @@ impl Sessions {
             .map(|_| ())
     }
 
-    async fn with_attachments(
+    pub(super) async fn with_attachments(
         &self,
         text: &str,
         pictures: &[String],
@@ -715,7 +792,7 @@ impl Sessions {
         {
             return Err(SessionError::BadPictures);
         }
-        let (dir, ids) = (self.attachments.clone(), pictures.to_vec());
+        let (dir, ids) = (self.data_dir.join(attachments::DIR), pictures.to_vec());
         let read = move || {
             ids.iter()
                 .map(|id| attachments::read(&dir, id))
@@ -863,6 +940,9 @@ impl Sessions {
     }
 
     async fn end_as(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
+        if self.cancel_return(id, by_lead).await {
+            return Ok(());
+        }
         if self.settle(id).await.is_some() && self.begin_end_as(id, END_GRACE, by_lead).is_some() {
             return Ok(());
         }
@@ -884,7 +964,7 @@ impl Sessions {
         };
         handle.begin_to_end();
         let _ = handle.commands.send(Command::End { by_lead, grace });
-        let handle = handle.clone();
+        let handle = (**handle).clone();
         live.publish_waiting();
         Some(handle)
     }
@@ -912,6 +992,7 @@ impl Sessions {
 
     pub(super) async fn delete_untold(&self, id: &str) -> Result<Vec<Leaving>, SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
+        self.cancel_return(id, false).await;
         self.end_and_wait(id).await;
         let key = id.to_string();
         let leaving = self.with_db(move |conn| db::delete(conn, &key)).await?;
@@ -924,6 +1005,7 @@ impl Sessions {
         let key = agent_id.to_string();
         let all = self.with_db(move |conn| db::sessions_of(conn, &key));
         let last = self.last_reports(all.await?).await;
+        self.cancel_returns_of(agent_id).await;
         loop {
             let ids: Vec<String> = self
                 .live()
@@ -1089,20 +1171,16 @@ impl Sessions {
             if while_paused == WhilePaused::Refuse {
                 self.refuse_paused(&row.agent_id)?;
             }
-            let env = self.env()?;
-            let facts = self.facts_of(&row).await?;
-            if facts.status != hub_agent_base::Status::Ok {
-                return Err(SessionError::AgentUnavailable(
-                    facts.hint.clone().unwrap_or_default(),
-                ));
-            }
-            if !facts.cwd_ok {
-                return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
-            }
+            let facts = self.facts_to_start(&row).await?;
             let owner = new_owner(caller);
             let new_launch = owner.launch();
-            let Some(guard) =
-                self.register_start(id, &row.agent_id, owner, SessionError::SessionNotFound)?
+            let Some(guard) = self.register_start(
+                id,
+                &row.agent_id,
+                owner,
+                true,
+                SessionError::SessionNotFound,
+            )?
             else {
                 continue;
             };
@@ -1114,44 +1192,99 @@ impl Sessions {
             {
                 return Err(SessionError::SessionNotFound);
             }
-            let cwd = PathBuf::from(&row.cwd);
-            let launch = self
-                .prepare_launch(&guard, &row.agent_id, &row.kind, &cwd)
-                .await;
-            let spec = StartSpec {
-                cwd,
-                resume: Some(row.agent_session_id.clone()),
-                agent_mcp: agent_mcp_spec(launch.as_ref()),
-                plugins: None,
-                variables: Variables::default(),
-            };
-            let mut started = self
-                .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)
-                .await?;
-            if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
-                started.live.kill();
-                return Err(e);
-            }
-            let follower = Follower::Session(row.id.clone());
-            self.folders.track(&follower, Path::new(&row.cwd));
-            let view = row.view(
-                SessionState::Running,
-                false,
-                Vec::new(),
-                None,
-                Some(guard.owner.label()),
-                &facts,
-            );
-            self.run_actor(
-                guard,
-                &row.agent_id,
-                started,
-                launch,
-                "session.updated",
-                &view,
-            );
-            return Ok((view, new_launch));
+            let resume = Some(row.agent_session_id.clone());
+            let again = self.start_again(&guard, row, facts, resume).await?;
+            return Ok((self.run_again(guard, again), new_launch));
         }
+    }
+
+    pub(super) async fn facts_to_start(&self, row: &db::Row) -> Result<Facts, SessionError> {
+        let facts = self.facts_of(row).await?;
+        if facts.status != hub_agent_base::Status::Ok {
+            return Err(SessionError::AgentUnavailable(
+                facts.hint.clone().unwrap_or_default(),
+            ));
+        }
+        if !facts.cwd_ok {
+            return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
+        }
+        Ok(facts)
+    }
+
+    pub(super) async fn start_again(
+        &self,
+        guard: &StartGuard<'_>,
+        row: db::Row,
+        facts: Facts,
+        resume: Option<String>,
+    ) -> Result<StartedAgain, SessionError> {
+        let env = self.env()?;
+        let cwd = PathBuf::from(&row.cwd);
+        let launch = self
+            .prepare_launch(guard, &row.agent_id, &row.kind, &cwd)
+            .await;
+        let spec = StartSpec {
+            cwd,
+            resume,
+            agent_mcp: agent_mcp_spec(launch.as_ref()),
+            plugins: None,
+            variables: Variables::default(),
+        };
+        let mut started = self
+            .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)
+            .await?;
+        if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
+            started.live.kill();
+            return Err(e);
+        }
+        Ok(StartedAgain {
+            row,
+            facts,
+            started,
+            launch,
+        })
+    }
+
+    pub(super) async fn start_over(
+        &self,
+        guard: &StartGuard<'_>,
+        row: db::Row,
+        facts: Facts,
+    ) -> Result<StartedAgain, SessionError> {
+        let id = row.id.clone();
+        let mut again = self.start_again(guard, row, facts, None).await?;
+        let agent_session_id = again.started.live.agent_session_id().to_string();
+        let noted = self
+            .with_db(move |conn| db::set_agent_session(conn, &id, &agent_session_id))
+            .await;
+        match noted {
+            Ok(row) => Ok(StartedAgain { row, ..again }),
+            Err(e) => {
+                again.started.live.kill();
+                Err(e)
+            }
+        }
+    }
+
+    pub(super) fn run_again(&self, guard: StartGuard<'_>, again: StartedAgain) -> SessionView {
+        let StartedAgain {
+            row,
+            facts,
+            started,
+            launch,
+        } = again;
+        let follower = Follower::Session(row.id.clone());
+        self.folders.track(&follower, Path::new(&row.cwd));
+        let view = row.view(self.state_of(&row.id), &facts);
+        self.run_actor(
+            guard,
+            &row.agent_id,
+            started,
+            launch,
+            "session.updated",
+            &view,
+        );
+        view
     }
 
     async fn prepare_launch(
@@ -1185,10 +1318,16 @@ impl Sessions {
         }
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn shutdown(&self, reason: Option<StopReason>) {
+        let limit = Instant::now() + SHUTDOWN_LIMIT;
         self.quotas.shutdown();
-        self.live().shutting_down = true;
+        self.begin_shutdown(reason, limit);
         self.stopping.send_replace(true);
+        if reason.is_some() {
+            self.write_returns().await;
+        }
+        let left = limit.saturating_duration_since(Instant::now());
+        let grace = SHUTDOWN_GRACE.min(left.saturating_sub(KILL_BEFORE_LIMIT));
         let all_ended = async {
             loop {
                 let ids: Vec<String> = self.live().entries.keys().cloned().collect();
@@ -1197,7 +1336,7 @@ impl Sessions {
                 }
                 let ending: Vec<Handle> = ids
                     .iter()
-                    .filter_map(|id| self.begin_end(id, SHUTDOWN_GRACE))
+                    .filter_map(|id| self.begin_end(id, grace))
                     .collect();
                 for handle in ending {
                     wait_ended(handle).await;
@@ -1207,7 +1346,8 @@ impl Sessions {
                 }
             }
         };
-        let _ = tokio::time::timeout(SHUTDOWN_LIMIT, all_ended).await;
+        let _ = tokio::time::timeout_at(limit, all_ended).await;
+        let _ = tokio::time::timeout_at(limit, self.list_is_up_to_date()).await;
     }
 }
 

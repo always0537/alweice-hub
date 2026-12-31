@@ -281,6 +281,19 @@ pub(super) fn touch(conn: &Connection, id: &str, now: i64) -> Result<Row, Sessio
     find(conn, id)?.ok_or(SessionError::SessionNotFound)
 }
 
+pub(super) fn set_agent_session(
+    conn: &Connection,
+    id: &str,
+    agent_session_id: &str,
+) -> Result<Row, SessionError> {
+    conn.execute(
+        "UPDATE sessions SET agent_session_id = ?2 WHERE id = ?1",
+        params![id, agent_session_id],
+    )
+    .map_err(internal)?;
+    find(conn, id)?.ok_or(SessionError::SessionNotFound)
+}
+
 pub(super) fn title_if_untitled(
     conn: &Connection,
     id: &str,

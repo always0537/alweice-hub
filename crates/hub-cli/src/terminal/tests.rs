@@ -1,11 +1,14 @@
+use clap::Parser;
+
 use super::*;
+use crate::Cli;
 
 fn folder() -> PathBuf {
     paths::tidy(&std::env::temp_dir().join("Hub Data")).unwrap()
 }
 
 fn is_terminal(value: impl AsRef<OsStr>) -> bool {
-    is_terminal_of(Some(value.as_ref()), &folder())
+    names_folder(Some(value.as_ref()), &folder())
 }
 
 #[test]
@@ -16,7 +19,7 @@ fn a_terminal_is_the_hub_s_only_when_it_names_the_same_folder() {
     assert!(!is_terminal(folder().with_file_name("Other")));
     assert!(!is_terminal(""));
     assert!(!is_terminal("Hub Data"));
-    assert!(!is_terminal_of(None, &folder()));
+    assert!(!names_folder(None, &folder()));
 }
 
 #[test]
@@ -63,4 +66,56 @@ fn only_reports_older_than_a_day_are_removed() {
     let mut kept = kept.to_vec();
     kept.sort();
     assert_eq!(left, kept);
+}
+
+#[test]
+fn a_conversation_is_told_from_a_terminal() {
+    let (here, elsewhere) = (folder(), folder().join("other"));
+    let place = |session: Option<&PathBuf>, terminal: Option<&PathBuf>| {
+        let variable = |name: &str| match name {
+            "ALWEICE_HUB_SESSION" => session.map(|folder| folder.clone().into_os_string()),
+            "ALWEICE_HUB_TERMINAL" => terminal.map(|folder| folder.clone().into_os_string()),
+            other => panic!("{other}"),
+        };
+        place_in(variable, &here)
+    };
+    assert_eq!(place(None, None), None);
+    assert_eq!(place(Some(&here), None), Some(Place::Conversation));
+    assert_eq!(place(None, Some(&here)), Some(Place::Terminal));
+    assert_eq!(place(Some(&elsewhere), None), None);
+    assert_eq!(place(Some(&elsewhere), Some(&here)), Some(Place::Terminal));
+    assert_eq!(place(Some(&here), Some(&here)), Some(Place::Conversation));
+}
+
+#[test]
+fn what_stops_the_hub_runs_outside_and_says_so() {
+    let said = |line: &str| {
+        let args = std::iter::once("alweice-hub").chain(line.split(' '));
+        let outside = Cli::try_parse_from(args).ok().unwrap().command.outside();
+        outside.map(|outside| {
+            [Place::Conversation, Place::Terminal].map(|place| outside.notice(place))
+        })
+    };
+    let both =
+        |text: &str| Some(["conversation", "terminal"].map(|place| text.replace("PLACE", place)));
+    let restarting = both("Restarting. This PLACE ends now.");
+    assert_eq!(said("restart"), restarting);
+    let updating = both("Updating in the background. This PLACE ends when Alweice Hub restarts.");
+    assert_eq!(said("update"), updating);
+    let installing = both("Installing. This PLACE ends when Alweice Hub restarts.");
+    assert_eq!(said("install --port auto"), installing);
+    let uninstalling = both("This page closes when Alweice Hub is removed.");
+    assert_eq!(said("uninstall --purge"), uninstalling);
+    for line in [
+        "install --update",
+        "update --result-file x",
+        "update --background",
+        "update --background --prepare",
+        "update --recover",
+        "start",
+        "stop",
+        "status",
+    ] {
+        assert_eq!(said(line), None, "{line}");
+    }
 }

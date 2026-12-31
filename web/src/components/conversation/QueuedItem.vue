@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { CommandSpec, Mail } from '../../api'
+import { shownText } from '../../mail'
 import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
@@ -36,7 +37,7 @@ function onBlur(e: FocusEvent) {
 }
 
 const own = computed(() =>
-  props.mail || props.spec ? { typed: props.text, paths: [] } : splitFiles(props.text),
+  props.mail || props.spec ? { typed: shownText(props), paths: [] } : splitFiles(props.text),
 )
 const shown = computed(() => {
   const spec = props.spec

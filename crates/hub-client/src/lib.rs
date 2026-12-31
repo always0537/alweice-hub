@@ -243,8 +243,8 @@ impl Client {
         Self::parse(&answer.json)
     }
 
-    pub fn stop(&self) -> Result<(), ClientError> {
-        let body = json!({});
+    pub fn stop(&self, reason: Option<&str>) -> Result<(), ClientError> {
+        let body = reason.map_or_else(|| json!({}), |reason| json!({ "reason": reason }));
         self.send(
             Method::Post,
             "/api/hub/stop",

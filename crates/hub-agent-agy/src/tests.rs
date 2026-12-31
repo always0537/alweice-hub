@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use hub_agent_base::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use hub_agent_base::adapters::rfc3339;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, hub_stops, hub_updated, mail_prompt, only_users,
-    picture_id, picture_line, team_prompts, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, hub_restarted_unanswered, hub_stops, hub_updated,
+    mail_prompt, only_users, picture_id, picture_line, questions_without_an_answer, team_prompts,
+    user_items,
 };
 use hub_agent_base::session::{
     AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
@@ -1618,25 +1619,35 @@ async fn history_shows_mail() {
     }
 }
 
-#[tokio::test]
-async fn history_shows_what_the_hub_says() {
+async fn items_of_replay(name: &str) -> Vec<Item> {
     let fake = Fake::new();
     let work = work_dir(&fake);
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/hub_mail_replay.jsonl");
-    let replay: Vec<String> = std::fs::read_to_string(path)
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live");
+    let replay: Vec<String> = std::fs::read_to_string(live.join(name))
         .unwrap()
         .lines()
         .map(str::to_string)
         .collect();
     let entry = s1_entry(&work);
     history_agy(&fake, json!([entry]), &replay, &reply(LOAD_RESULT));
-
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    transcript.items
+}
 
+#[tokio::test]
+async fn a_question_cut_off_reads_back() {
+    let items = items_of_replay("question_cut_replay_1.6.5_2026-12-31.jsonl").await;
+    assert_eq!(questions_without_an_answer(&items), 2);
+    let users = only_users(items);
+    assert_eq!(users.last(), Some(&hub_restarted_unanswered()));
+}
+
+#[tokio::test]
+async fn history_shows_what_the_hub_says() {
+    let items = items_of_replay("hub_mail_replay.jsonl").await;
     let after = user("Fix the login too.");
     assert_eq!(
-        only_users(transcript.items),
+        only_users(items),
         [
             hub_stops(),
             user(AFTER_BUSY_MAIL),

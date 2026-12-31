@@ -521,11 +521,15 @@ fn stop_task_rule(rules: Vec<StopTaskRule>, task_id: &str) -> StopTaskRule {
 #[serde(default)]
 struct CloseScript {
     exit: bool,
+    steps: Vec<ScriptStep>,
 }
 
 impl Default for CloseScript {
     fn default() -> CloseScript {
-        CloseScript { exit: true }
+        CloseScript {
+            exit: true,
+            steps: Vec::new(),
+        }
     }
 }
 

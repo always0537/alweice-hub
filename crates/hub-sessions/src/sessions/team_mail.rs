@@ -250,7 +250,7 @@ impl Sessions {
                 let state = self.mail_state(session, &id);
                 Ok(status(state.unwrap_or(MailState::Waiting)))
             }
-            Err(SessionError::SessionEnded) => {
+            Err(SessionError::SessionEnded | SessionError::ShuttingDown) => {
                 let why = self.why_ended(&agent_id);
                 self.keep_mail(session, &id, is_request, why).await;
                 Ok(status(MailState::Kept { why }))

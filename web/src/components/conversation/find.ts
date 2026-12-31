@@ -1,4 +1,5 @@
 import type { Item } from '../../api'
+import { shownText } from '../../mail'
 import { md } from '../../markdown'
 import { fileNameOf, splitFiles } from '../../messageFiles'
 import { leadDecision } from './decision'
@@ -38,7 +39,7 @@ export function segmentsOf(item: Item, change: TodoChange | null): string[] {
   switch (item.type) {
     case 'user': {
       const notes = (item.notes ?? []).flatMap((note) => mailSegments(note, note.text))
-      if (item.mail) return [...notes, ...mailSegments(item.mail, item.text)]
+      if (item.mail) return [...notes, ...mailSegments(item.mail, shownText(item))]
       const { typed, paths } = splitFiles(item.text)
       return [...notes, ...paths.map(fileNameOf), typed]
     }

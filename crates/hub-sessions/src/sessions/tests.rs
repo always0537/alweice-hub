@@ -114,7 +114,7 @@ impl Fixture {
             env,
             Some(driver),
             None,
-            self.data.join("attachments"),
+            self.data.clone(),
             Kinds::new(adapters::ALL),
             Arc::new(super::Bus::new()),
         )
@@ -128,7 +128,7 @@ impl Fixture {
             Some(self.env()),
             Some(self.driver.clone()),
             Some(git),
-            self.data.join("attachments"),
+            self.data.clone(),
             Kinds::new(adapters::ALL),
             Arc::new(super::Bus::new()),
         );
@@ -191,6 +191,15 @@ impl Fixture {
 
     pub(crate) fn log_text(&self) -> String {
         std::fs::read_to_string(Log::new(&self.data).path()).unwrap_or_default()
+    }
+}
+
+pub(crate) fn lead_of(session: &str) -> TeamMember {
+    TeamMember {
+        session: session.to_string(),
+        hub: "a hub".to_string(),
+        title: "Release".to_string(),
+        machine: "OFFICE-PC".to_string(),
     }
 }
 
@@ -406,6 +415,8 @@ async fn list_is_newest_first() {
             pinned_at: None,
             last_sent_at: None,
             owner: None,
+            returning: false,
+            return_notes: Vec::new(),
             folder: fx.unknown_folder(),
             lead: None,
             team: None,
@@ -665,6 +676,8 @@ async fn import_adds_a_row() {
             pinned_at: None,
             last_sent_at: None,
             owner: None,
+            returning: false,
+            return_notes: Vec::new(),
             folder: fx.unknown_folder(),
             lead: None,
             team: None,
@@ -1387,7 +1400,7 @@ async fn folder_goes_out_as_session_patch() {
         let id = event.session.clone().unwrap();
         assert!(patched.insert(id.clone()), "{id} told twice: {data}");
     }
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1424,5 +1437,5 @@ async fn a_new_session_is_added_before_its_folder_is_told() {
         })
         .await;
     }
-    sessions.shutdown().await;
+    sessions.shutdown(None).await;
 }

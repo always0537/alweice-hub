@@ -157,7 +157,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       view.effort = d.effort ?? null
       break
     case 'session.updated': {
-      const was = view.session.state
+      const was = view.session
       const now = d as Session
       view.session = now
       if (now.state === 'ended') {
@@ -174,7 +174,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         view.efforts = null
         view.effort = null
         view.usage = null
-      } else if (was === 'ended') {
+      } else if (was.state === 'ended' || (was.returning && !now.returning)) {
         return 'read-again'
       }
       break

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Item, ToolItem } from '../../api'
+import { shownText } from '../../mail'
 import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
@@ -28,7 +29,7 @@ const props = defineProps<{
 const own = computed(() => {
   const item = props.item
   if (item.type !== 'user') return { typed: '', paths: [] }
-  return item.mail ? { typed: item.text, paths: [] } : splitFiles(item.text)
+  return item.mail ? { typed: shownText(item), paths: [] } : splitFiles(item.text)
 })
 
 const notes = computed(() => (props.item.type === 'user' ? (props.item.notes ?? []) : []))

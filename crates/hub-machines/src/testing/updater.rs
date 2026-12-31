@@ -2,7 +2,14 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::self_update::{Release, StartFailure, UpdateResult, Updater};
+use crate::self_update::{AskedBy, Progress, Release, Stage, StartFailure, UpdateResult, Updater};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Prepare(AskedBy),
+    Install(String, AskedBy),
+    Discard,
+}
 
 #[derive(Default)]
 pub struct FakeUpdater {
@@ -10,11 +17,19 @@ pub struct FakeUpdater {
     released: Mutex<Option<String>>,
     checks: Mutex<usize>,
     start: Mutex<Option<StartFailure>>,
-    results: Mutex<VecDeque<Option<UpdateResult>>>,
+    install: Mutex<Option<StartFailure>>,
+    installed: Mutex<Vec<Option<Progress>>>,
+    asked: Mutex<Vec<Asked>>,
+    installing: Mutex<bool>,
+    results: Mutex<VecDeque<Option<Progress>>>,
     result_delay: Mutex<Duration>,
-    starts: Mutex<usize>,
     clears: Mutex<usize>,
     release: Mutex<Option<Release>>,
+}
+
+fn progress_of(results: Vec<Option<UpdateResult>>) -> Vec<Option<Progress>> {
+    let progress = results.into_iter();
+    progress.map(|result| result.map(Progress::from)).collect()
 }
 
 impl FakeUpdater {
@@ -34,8 +49,38 @@ impl FakeUpdater {
         *self.start.lock().unwrap() = failure;
     }
 
+    pub fn set_install(&self, failure: Option<StartFailure>) {
+        *self.install.lock().unwrap() = failure;
+    }
+
+    pub fn set_ready(&self, to: &str, installed: Vec<Option<UpdateResult>>) {
+        let to = to.to_string();
+        self.set_progress(vec![Some(Progress {
+            by: AskedBy::Web,
+            stage: Stage::Ready { to },
+        })]);
+        *self.installed.lock().unwrap() = progress_of(installed);
+    }
+
     pub fn set_results(&self, results: Vec<Option<UpdateResult>>) {
-        *self.results.lock().unwrap() = results.into();
+        self.set_progress(progress_of(results));
+    }
+
+    pub fn set_progress(&self, progress: Vec<Option<Progress>>) {
+        *self.results.lock().unwrap() = progress.into();
+    }
+
+    pub fn set_installing(&self, installing: bool) {
+        *self.installing.lock().unwrap() = installing;
+    }
+
+    pub fn asked(&self) -> Vec<Asked> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn ask(&self, asked: Asked, failure: &Mutex<Option<StartFailure>>) -> Result<(), StartFailure> {
+        self.asked.lock().unwrap().push(asked);
+        failure.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 
     pub fn set_result_delay(&self, delay: Duration) {
@@ -46,8 +91,21 @@ impl FakeUpdater {
         *self.release.lock().unwrap() = Some(release);
     }
 
-    pub fn starts(&self) -> usize {
-        *self.starts.lock().unwrap()
+    fn count(&self, is_wanted: fn(&Asked) -> bool) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|asked| is_wanted(asked)).count()
+    }
+
+    pub fn prepares(&self) -> usize {
+        self.count(|asked| matches!(asked, Asked::Prepare(_)))
+    }
+
+    pub fn installs(&self) -> usize {
+        self.count(|asked| matches!(asked, Asked::Install(..)))
+    }
+
+    pub fn discards(&self) -> usize {
+        self.count(|asked| *asked == Asked::Discard)
     }
 
     pub fn clears(&self) -> usize {
@@ -75,15 +133,26 @@ impl Updater for FakeUpdater {
         matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
     }
 
-    fn start(&self) -> Result<(), StartFailure> {
-        *self.starts.lock().unwrap() += 1;
-        match self.start.lock().unwrap().clone() {
-            None => Ok(()),
-            Some(failure) => Err(failure),
-        }
+    fn prepare(&self, by: AskedBy) -> Result<(), StartFailure> {
+        self.ask(Asked::Prepare(by), &self.start)
     }
 
-    fn result(&self) -> Option<UpdateResult> {
+    fn install(&self, to: &str, by: AskedBy) -> Result<(), StartFailure> {
+        self.ask(Asked::Install(to.to_string(), by), &self.install)?;
+        let installed = std::mem::take(&mut *self.installed.lock().unwrap());
+        self.results.lock().unwrap().extend(installed);
+        Ok(())
+    }
+
+    fn discard(&self) {
+        self.asked.lock().unwrap().push(Asked::Discard);
+    }
+
+    fn installing(&self) -> bool {
+        *self.installing.lock().unwrap()
+    }
+
+    fn result(&self) -> Option<Progress> {
         std::thread::sleep(*self.result_delay.lock().unwrap());
         let mut results = self.results.lock().unwrap();
         if results.len() > 1 {

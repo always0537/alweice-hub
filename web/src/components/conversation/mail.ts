@@ -1,4 +1,5 @@
 import type { Mail, Report } from '../../api'
+import { sourceOf } from '../../mail'
 import { texts } from '../../texts'
 
 export interface MailLines {
@@ -50,8 +51,8 @@ export function mailLines(mail: Mail): MailLines {
     return { source: texts.reportAbout(title, agent, machine), status, said }
   }
   const from =
-    mail.kind === 'task' ? texts.taskFrom : mail.kind === 'lead' ? texts.leadFrom : texts.mailFrom
-  return { source: from(title, agent, machine), status, said: [] }
+    mail.kind === 'task' ? texts.taskFrom : mail.kind === 'lead' ? texts.leadFrom : null
+  return { source: from ? from(title, agent, machine) : sourceOf(mail), status, said: [] }
 }
 
 export function showsMailText(mail: Mail, text: string): boolean {

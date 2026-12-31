@@ -843,6 +843,41 @@ describe('machines dialog: versions and updates (PRD35-S5)', () => {
     expect(row('a').get('[data-test=machine-remove]').attributes('disabled')).toBeUndefined()
   })
 
+  it.each<[string, UpdateResult]>([
+    ['prepares', { status: 'running', phase: 'preparing' }],
+    ['waits', { status: 'waiting', to: '0.9.0', for: null, sessions: [] }],
+  ])('a machine that %s for its update holds nothing but its own Update', async (_name, update) => {
+    await openMachines(
+      [
+        listed('a', { actions: ['reconnect'] }, { hasUpdate: true, update }),
+        listed('b', {}, { hasUpdate: true }),
+        listed('c', { remoteVersion: '1.0.0' }, { newerThanLocal: true }),
+      ],
+      [],
+      updateFields({}, { hasUpdate: true }),
+    )
+    const isFree = (r: ReturnType<typeof row>, test: string) =>
+      r.get(`[data-test=${test}]`).attributes('disabled') === undefined
+    expect(has(row('a'), 'machine-update')).toBe(false)
+    expect(isFree(row('a'), 'machine-reconnect')).toBe(true)
+    expect(isFree(row('a'), 'machine-remove')).toBe(true)
+    expect(isFree(row('b'), 'machine-update')).toBe(true)
+    expect(isFree(localRow() as never, 'machine-local-update')).toBe(true)
+
+    await send('machine.update', { id: 'local', ...update })
+    expect(has(localRow(), 'machine-local-update')).toBe(false)
+    expect(has(row('c'), 'machine-update-local')).toBe(false)
+    expect(row('c').get('[data-test=machine-remote-newer]').text()).toBe('Newer than this computer')
+    expect(isFree(row('b'), 'machine-update')).toBe(true)
+  })
+
+  it('a canceled update says so, for each', async () => {
+    const update = { status: 'canceled' } as const
+    await openMachines([listed('a', {}, { update })], [], updateFields({}, { update }))
+    expect(row('a').get('[data-test=machine-update-result]').text()).toBe('Update canceled')
+    expect(localRow().get('[data-test=machine-local-result]').text()).toBe('Update canceled')
+  })
+
   it('each row says how its last update went (V9)', async () => {
     await openMachines(
       [

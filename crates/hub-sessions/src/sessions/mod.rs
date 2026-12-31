@@ -14,6 +14,7 @@ use hub_agent_base::session::{
 use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
+use tokio::task::JoinSet;
 
 use crate::LaunchPlugins;
 use crate::agent_mcp::AgentMcp;
@@ -35,6 +36,7 @@ mod owner;
 mod recent;
 mod rename;
 mod reports;
+mod returns;
 mod stopping;
 mod team_mail;
 mod teams;
@@ -52,6 +54,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
+pub use returns::{Installing, ReturnNote, ReturnNoteKind};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -93,6 +96,8 @@ pub struct SessionView {
     pub last_sent_at: Option<i64>,
     /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
+    pub returning: bool,
+    pub return_notes: Vec<ReturnNote>,
     pub folder: FolderView,
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
@@ -158,6 +163,11 @@ pub struct Queued {
     pub by_user: bool,
 }
 
+impl Queued {
+    fn is_from_hub(&self) -> bool {
+        self.mail.as_ref().is_some_and(|mail| mail.hub.is_some())
+    }
+}
 fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Named {
@@ -194,6 +204,29 @@ pub struct ItemsView {
     pub usage: Option<Usage>,
     pub sending_now: bool,
     pub can_send_now: bool,
+}
+
+impl ItemsView {
+    fn of_record(items: Vec<Item>, unavailable: bool, session: SessionView, seq: u64) -> ItemsView {
+        ItemsView {
+            items,
+            unavailable,
+            session,
+            pending: Vec::new(),
+            queued: Vec::new(),
+            turn_running: false,
+            seq,
+            model: None,
+            mode: None,
+            models: None,
+            modes: None,
+            efforts: None,
+            effort: None,
+            usage: None,
+            sending_now: false,
+            can_send_now: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -444,11 +477,14 @@ pub struct Sessions {
     agent_mcp: Option<Arc<AgentMcp>>,
     launch_plugins: Arc<OnceLock<Arc<dyn LaunchPlugins>>>,
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
-    attachments: PathBuf,
+    data_dir: PathBuf,
     taken_over: Arc<tokio::sync::watch::Sender<u64>>,
     tool_wait: Option<Duration>,
     write_backs: Arc<Mutex<rename::WriteBacks>>,
     computer_name: String,
+    version: String,
+    installing: Installing,
+    list_updates: Arc<Mutex<JoinSet<()>>>,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
 }
@@ -465,7 +501,7 @@ impl Sessions {
         env: Option<AgentEnv>,
         driver_override: Option<Arc<dyn SessionDriver>>,
         git: Option<PathBuf>,
-        attachments: PathBuf,
+        data_dir: PathBuf,
         kinds: Kinds,
         bus: Arc<Bus>,
     ) -> Sessions {
@@ -500,11 +536,14 @@ impl Sessions {
             agent_mcp: None,
             launch_plugins: Arc::default(),
             notices: None,
-            attachments,
+            data_dir,
             taken_over: Arc::default(),
             tool_wait: None,
             write_backs: Arc::default(),
             computer_name: String::new(),
+            version: String::new(),
+            installing: Arc::new(|| false),
+            list_updates: Arc::default(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
         }
@@ -512,6 +551,16 @@ impl Sessions {
 
     pub(crate) fn with_computer_name(mut self, computer_name: String) -> Sessions {
         self.computer_name = computer_name;
+        self
+    }
+
+    pub(crate) fn with_version(mut self, version: String) -> Sessions {
+        self.version = version;
+        self
+    }
+
+    pub(crate) fn with_installing(mut self, installing: Installing) -> Sessions {
+        self.installing = installing;
         self
     }
 
@@ -787,6 +836,16 @@ impl Sessions {
     }
 
     async fn recorded_items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        while let Some((seq, queued)) = self.queued_for_return(id) {
+            let view = if self.is_unsaid(id) {
+                self.no_items(id, seq).await?
+            } else {
+                self.items_in_record(id, seq).await?
+            };
+            if self.live().is_returning(id) {
+                return Ok(ItemsView { queued, ..view });
+            }
+        }
         if let Some(snapshot) = self.live_items(id).await {
             let key = id.to_string();
             let row = self
@@ -812,8 +871,13 @@ impl Sessions {
                 can_send_now: snapshot.can_send_now,
             });
         }
+        let mut view = self.items_in_record(id, self.seq()).await?;
+        view.items.extend(self.not_sent(id));
+        Ok(view)
+    }
+
+    async fn items_in_record(&self, id: &str, seq: u64) -> Result<ItemsView, SessionError> {
         let env = self.env()?;
-        let seq = self.seq();
         let key = id.to_string();
         let row = self
             .with_db(move |conn| db::find(conn, &key))
@@ -822,29 +886,44 @@ impl Sessions {
         self.ended_items(env, row, seq).await
     }
 
+    async fn no_items(&self, id: &str, seq: u64) -> Result<ItemsView, SessionError> {
+        let key = id.to_string();
+        let row = self
+            .with_db(move |conn| db::find(conn, &key))
+            .await?
+            .ok_or(SessionError::SessionNotFound)?;
+        Ok(ItemsView::of_record(
+            Vec::new(),
+            false,
+            self.view(row).await?,
+            seq,
+        ))
+    }
+
+    fn not_sent(&self, id: &str) -> Vec<Item> {
+        let live = self.live();
+        let ended = live.ended.get(id).into_iter();
+        let not_sent = ended.flat_map(|ended| ended.not_sent.iter().cloned());
+        not_sent
+            .map(|queued| Item::User {
+                text: queued.text,
+                sent: false,
+                mid_turn: false,
+                pictures: queued.pictures,
+                mail: queued.mail,
+                notes: queued.notes,
+            })
+            .collect()
+    }
+
     async fn ended_items(
         &self,
         env: &AgentEnv,
         row: db::Row,
         seq: u64,
     ) -> Result<ItemsView, SessionError> {
-        let ended = |items: Vec<Item>, unavailable: bool, session: SessionView| ItemsView {
-            items,
-            unavailable,
-            session,
-            pending: Vec::new(),
-            queued: Vec::new(),
-            turn_running: false,
-            seq,
-            model: None,
-            mode: None,
-            models: None,
-            modes: None,
-            efforts: None,
-            effort: None,
-            usage: None,
-            sending_now: false,
-            can_send_now: false,
+        let ended = |items: Vec<Item>, unavailable: bool, session: SessionView| {
+            ItemsView::of_record(items, unavailable, session, seq)
         };
         let Some(driver) = self.driver(&row.kind) else {
             return Ok(ended(Vec::new(), true, self.view(row).await?));

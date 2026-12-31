@@ -32,6 +32,6 @@ async fn allow_extra(
     if let Err(e) = hub_base::auth::allow_browser(auth.as_deref(), &headers) {
         return ApiError::into_response(e);
     }
-    state.sessions.quotas().allow_extra(&state.sessions, &agent);
+    state.sessions.allow_extra(&agent);
     StatusCode::NO_CONTENT.into_response()
 }

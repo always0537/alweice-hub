@@ -465,6 +465,13 @@ export const texts = {
   machineUpdating: 'Updating…',
   machineUpdatingComposer: 'This machine is updating.',
   updateFailed: 'Update failed',
+  updateCanceled: 'Update canceled',
+  waitingToStop: (n: number, version: string) =>
+    `Waiting for ${counted(n, 'conversation', 'conversations')} to stop before updating to ${version}`,
+  waitingForMachine: (name: string) => `Waiting for ${name} to finish updating`,
+  waitingToUpdate: 'Waiting to update',
+  updateNow: 'Update now',
+  backgroundTasks: (n: number) => counted(n, 'background task', 'background tasks'),
   localUpdateFailed: "Couldn't update this computer",
   upToDate: 'Already up to date',
   upToDateStillIncompatible:
@@ -481,6 +488,10 @@ export const texts = {
   updateRestarts: (name: string) => `Alweice Hub on ${name} restarts.`,
   localRestarts: 'This page loses its connection until Alweice Hub on this computer is back.',
   localFirst: (v: string) => `This computer is updated to ${v} first.`,
+  workingConversations: (n: number) =>
+    n === 1
+      ? '1 conversation is working. The Hub asks it to stop first, and it continues after the update.'
+      : `${n} conversations are working. The Hub asks them to stop first, and they continue after the update.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
   transfersPause: (n: number) =>
@@ -489,11 +500,12 @@ export const texts = {
       : `${n} transfers will pause and continue after the update.`,
   localUpdating: 'Updating this computer… The page reloads when Alweice Hub is back.',
   batchRunning: 'Updating…',
-  batchSummary: (done: number, upToDate: number, failed: string[]) =>
+  batchSummary: (done: number, upToDate: number, failed: string[], canceled: string[]) =>
     [
       done > 0 ? `Updated ${done}.` : '',
       upToDate > 0 ? `Already up to date: ${upToDate}.` : '',
       failed.length > 0 ? `Failed: ${failed.join(', ')}.` : '',
+      canceled.length > 0 ? `Canceled: ${canceled.join(', ')}.` : '',
     ]
       .filter((part) => part !== '')
       .join(' '),
@@ -581,6 +593,13 @@ export const texts = {
   interrupted: 'Interrupted.',
   turnError: (message: string) => `This turn failed: ${message}`,
   resumedNotice: 'Resumed this conversation.',
+  modeNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the mode back to ${name}: ${why} Set the mode you want, then send a message to go on.`,
+  modelNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the model back to ${name}: ${why}`,
+  effortNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the effort back to ${name}: ${why}`,
+  notAskedToGoOn: (why: string) => `Resumed, but not asked to go on: ${why}`,
   removeLiveSessionConfirm: (title: string, agentName: string) =>
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
   removeSessionConfirm: (title: string, agentName: string) =>
@@ -626,6 +645,15 @@ export const texts = {
   reportBackground: (count: number) =>
     `${counted(count, 'background task', 'background tasks')} running`,
   toldWorker: (text: string) => `You told it: ${text}`,
+  mailFromHub: (machine: string) =>
+    machine === '' ? 'From Alweice Hub' : `From Alweice Hub (${machine})`,
+  hubAsksToStop: 'Asked to stop at a safe point: Alweice Hub is about to restart.',
+  hubUpdated: (version: string) => `Alweice Hub was updated to ${version}.`,
+  hubRestarted: 'Alweice Hub restarted.',
+  hubNotUpdated: 'Alweice Hub was not updated.',
+  hubAskedToGoOn: 'Asked to go on.',
+  hubAskedToCheckSchedules: 'Asked to check its schedules.',
+  hubMessage: 'A message from Alweice Hub.',
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {
@@ -695,6 +723,7 @@ export const texts = {
   permissionMode: 'Permission mode',
   settingRejected: (why: string) => `The agent didn't accept this setting: ${why}`,
   resumeConversation: 'Resume conversation',
+  returning: 'Resuming…',
   resumingConversation: (agentName: string) =>
     `Resuming… reading the conversation and starting ${agentName}`,
   connectionLost: 'Lost the connection to Alweice Hub. Reconnecting…',
@@ -1181,6 +1210,8 @@ export const texts = {
   pushTransferOffline: (machine: string) => ` · ${machine} is offline`,
   pushTransferNeeds: (machine: string, version: string) => ` · ${machine} needs Hub ${version}`,
   pushTransferUpdating: (machine: string) => ` · ${machine} is updating`,
+  pushHubUpdated: (version: string) => `Alweice Hub was updated to ${version}`,
+  pushHubNotUpdated: "Couldn't update Alweice Hub",
   pushPlugins: {
     updated: 'Plugins updated',
     plugin: (name: string, version: string | null, off: string[]) =>

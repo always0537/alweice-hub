@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::machines::{browser, connect_to, with_token};
 use common::{JSON, TestCore};
 use serde_json::Value;
 
@@ -29,6 +30,22 @@ fn signed_in(c: &TestCore) -> String {
 }
 
 #[test]
+fn only_the_token_may_say_now_or_cancel() {
+    let c = started();
+    let cookie = signed_in(&c);
+    connect_to(&c, "m1", &started());
+    for path in ["/api/hub/update/now", "/api/hub/update/cancel"] {
+        let r = browser(&c, &cookie, "POST", path, Some("{}"));
+        assert_eq!((r.status, r.code().as_str()), (403, "TOKEN_REQUIRED"));
+        let r = with_token(&c, "POST", path, Some("{}"));
+        assert_eq!((r.status, r.code().as_str()), (409, "NOT_WAITING"));
+        let forwarded = format!("/api/machines/m1{path}");
+        let r = with_token(&c, "POST", &forwarded, Some("{}"));
+        assert_eq!((r.status, r.code().as_str()), (404, "NOT_FORWARDED"));
+    }
+}
+
+#[test]
 fn a_cookie_is_refused_on_both_methods() {
     let c = started();
     let cookie = signed_in(&c);
@@ -43,5 +60,5 @@ fn a_cookie_is_refused_on_both_methods() {
     let r = c.req("GET", "/api/hub/update", &[("Cookie", &cookie)], None);
     assert_eq!(r.status, 403);
     assert_eq!(r.code(), "TOKEN_REQUIRED");
-    assert_eq!(c.updater.starts(), 0);
+    assert_eq!(c.updater.prepares(), 0);
 }

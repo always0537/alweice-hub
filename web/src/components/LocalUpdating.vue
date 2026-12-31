@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
+import { useCountedModal } from '../modals'
 import { texts } from '../texts'
 
+useCountedModal()
 const textId = useId()
 const dialogEl = useTemplateRef<HTMLDialogElement>('dialog')
 let returnTo: HTMLElement | null = null

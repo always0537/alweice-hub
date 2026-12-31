@@ -90,6 +90,7 @@ pub fn start_with(notices: Option<UnboundedSender<Notice>>) -> TestCore {
                     ..hub_agents::Deps::for_test(&env)
                 };
                 let agents = hub_agents::assemble(&env, deps, ()).await?;
+                sessions.state.sessions.bring_back();
                 Ok(Part {
                     router: sessions.router.merge(agents.router),
                     state: sessions.state,

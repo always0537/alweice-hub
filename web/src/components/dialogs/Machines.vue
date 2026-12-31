@@ -10,6 +10,7 @@ import {
   removeMachine,
   renameMachine,
   type HostKeyProbe,
+  type MachineId,
   type MachineView,
 } from '../../api'
 import { stuckOn } from '../../files/edit/edits'
@@ -21,22 +22,26 @@ import { ui } from '../../ui'
 import {
   batchText,
   canUpdate,
+  canUpdateLocal,
   canUpdateLocalFor,
   infoOf,
+  isNewerThanLocal,
   localHasUpdate,
-  localRunning,
   localUpdateBlocked,
-  machineUpdating,
+  machineInstalling,
   remoteUpdateBlocked,
   resultText,
   updateAllBlocked,
   updateAllPlan,
+  updateOf,
+  waitOf,
   type UpdatePlan,
 } from '../../update'
 import Btn from '../ui/Btn.vue'
 import AddMachine from './AddMachine.vue'
 import MachineProgress from './MachineProgress.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
+import UpdateWaiting from './UpdateWaiting.vue'
 
 watch(
   () => ui.section === 'machines',
@@ -284,9 +289,8 @@ const newVersionOf = (m: MachineView) =>
   m.state === 'connected' && infoOf(machinesState, m.id).hasUpdate && machinesState.latest !== null
     ? texts.newVersion(machinesState.latest)
     : null
-const updating = (m: MachineView) => machineUpdating(machinesState, m.id)
-const resultOf = (m: MachineView) =>
-  resultText(machinesState, m, infoOf(machinesState, m.id).update)
+const updating = (m: MachineView) => machineInstalling(machinesState, m.id)
+const resultOf = (m: MachineView) => resultText(machinesState, m, updateOf(machinesState, m.id))
 
 const localVersion = computed(
   () => machinesState.local?.version ?? machinesState.localVersion ?? texts.noVersion,
@@ -296,12 +300,11 @@ const localNewVersion = computed(() =>
     ? texts.newVersion(machinesState.latest)
     : null,
 )
-const localCanUpdate = computed(
-  () => localHasUpdate(machinesState) && !localRunning(machinesState),
-)
+const localCanUpdate = computed(() => canUpdateLocal(machinesState))
 const localResult = computed(() =>
-  resultText(machinesState, null, machinesState.local?.update ?? null),
+  resultText(machinesState, null, updateOf(machinesState, 'local')),
 )
+const localWait = computed(() => waitOf(machinesState, 'local'))
 const localBlocked = computed(() => localUpdateBlocked(machinesState))
 const remoteBlocked = computed(() => remoteUpdateBlocked(machinesState))
 
@@ -343,6 +346,11 @@ function startAdding() {
   adding.value = true
 }
 
+const rowOf = (id: MachineId) =>
+  [
+    ...document.querySelectorAll<HTMLElement>('[data-test=machine-local-row], [data-test=machine]'),
+  ].find((el) => el.dataset.id === id)
+
 watch(
   () => ui.machinesOpts,
   async (opts) => {
@@ -351,14 +359,13 @@ watch(
       startAdding()
       return
     }
-    const m = opts?.machine === undefined ? null : machineOf(opts.machine)
-    if (!m) return
+    if (opts?.machine === undefined) return
+    const m = machineOf(opts.machine)
+    if (!m && opts.machine !== 'local') return
     adding.value = false
     await nextTick()
-    const rowEl = [...document.querySelectorAll<HTMLElement>('[data-test=machine]')].find(
-      (el) => el.dataset.id === m.id,
-    )
-    rowEl?.scrollIntoView?.({ block: 'nearest' })
+    rowOf(opts.machine)?.scrollIntoView?.({ block: 'nearest' })
+    if (!m) return
     if (opts?.action === 'password') await startPassword(m)
     else if (opts?.action === 'redeploy') await redeploy(m)
     else if (opts?.action === 'accept_host_key') await checkHostKey(m)
@@ -408,7 +415,7 @@ const input =
         @done="closeAsking"
       />
       <ul v-if="!adding" class="divide-y divide-line rounded-lg border border-line">
-        <li class="flex flex-col gap-2 px-3.5 py-2.5" data-test="machine-local-row">
+        <li class="flex flex-col gap-2 px-3.5 py-2.5" data-test="machine-local-row" data-id="local">
           <div class="min-w-0">
             <p class="truncate text-[14px] font-medium" data-test="machine-local-name">
               {{ texts.localMachine }}
@@ -427,6 +434,7 @@ const input =
               }}</span>
             </p>
           </div>
+          <UpdateWaiting v-if="localWait" machine="local" :wait="localWait" />
           <div v-if="localCanUpdate" class="flex flex-wrap items-center gap-1.5">
             <Btn
               size="sm"
@@ -506,7 +514,7 @@ const input =
                 <span aria-hidden="true">·</span>
                 <span class="text-accent" data-test="machine-new-version">{{ newVersionOf(m) }}</span>
               </template>
-              <template v-if="canUpdateLocalFor(machinesState, m)">
+              <template v-if="isNewerThanLocal(machinesState, m)">
                 <span aria-hidden="true">·</span>
                 <span data-test="machine-remote-newer">{{ texts.remoteNewer }}</span>
               </template>
@@ -518,6 +526,11 @@ const input =
               }}</span>
             </p>
           </div>
+          <UpdateWaiting
+            v-if="waitOf(machinesState, m.id)"
+            :machine="m.id"
+            :wait="waitOf(machinesState, m.id)!"
+          />
           <p
             v-for="(text, i) in m.warnings.map(texts.machineWarning).filter((t) => t !== null)"
             :key="i"

@@ -33,6 +33,7 @@ fn refused() -> impl Iterator<Item = PathRule> {
         Prefix("/api/hub/stop/"),
         Exact("/api/hub/update"),
         Prefix("/api/hub/update/"),
+        Prefix("/api/update/"),
         Exact("/api/push"),
         Prefix("/api/push/"),
         Exact("/api/launches"),
