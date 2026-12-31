@@ -416,3 +416,108 @@ fn a_folder_item_that_holds_a_way_back_is_a_loop() {
     let zip = zip_of_items(&disk, vec![top]);
     assert_eq!(skipped(&zip), "top/sub \u{2014} link loop\n");
 }
+
+mod of_the_route {
+    use axum::http::HeaderMap;
+
+    use super::super::download;
+    use super::*;
+    use crate::rig::{Answer, Rig, browser, query, text};
+
+    async fn downloaded(rig: &Rig, path: &Path) -> Answer {
+        let query = query(&[("path", &text(path))]);
+        Answer::of(download(rig.state(), browser(), HeaderMap::new(), query).await).await
+    }
+
+    #[tokio::test]
+    async fn a_file_comes_as_it_is_on_disk() {
+        let rig = Rig::new();
+        let bytes = noise(1024 * 1024 + 4097, 11);
+        assert!(bytes.contains(&0) && std::str::from_utf8(&bytes).is_err());
+        let r = downloaded(&rig, &rig.file("data.bin", &bytes)).await;
+        assert_eq!(r.status, 200);
+        assert!(r.bytes == bytes, "the body differs from the file");
+        for (name, value) in [
+            ("content-length", &*bytes.len().to_string()),
+            ("content-type", "application/octet-stream"),
+            (
+                "content-disposition",
+                "attachment; filename*=UTF-8''data.bin",
+            ),
+        ] {
+            assert_eq!(r.header(name), Some(value), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    fn lock(path: &Path) {
+        hub_platform::set_unix_mode(path, 0o000).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fifo_is_not_a_file_and_is_never_opened() {
+        let rig = Rig::new();
+        let fifo = rig.home().join("pipe");
+        crate::tests::mkfifo(&fifo);
+        let started = Instant::now();
+        let r = downloaded(&rig, &fifo).await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        r.assert_error(400, "NOT_A_FILE");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_read_permission_a_file_or_folder_is_unreadable() {
+        let rig = Rig::new();
+        if crate::tests::is_root(&rig.home()) {
+            return;
+        }
+        let (file, folder) = (rig.file("secret.txt", b"secret"), rig.folder("closed"));
+        for path in [file, folder] {
+            lock(&path);
+            let r = downloaded(&rig, &path).await;
+            r.assert_error(400, "FILE_UNREADABLE");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_is_left_out_and_listed() {
+        let dir = tree(&[
+            ("a.txt", b"a"),
+            ("sub/secret.txt", b"s"),
+            ("sub/z.txt", b"z"),
+            ("locked/in.txt", b"i"),
+        ]);
+        if crate::tests::is_root(dir.path()) {
+            return;
+        }
+        lock(&dir.path().join("sub/secret.txt"));
+        lock(&dir.path().join("locked"));
+        let zip = zip_of(&RealDisk, dir.path());
+        assert_eq!(
+            skipped(&zip),
+            "locked \u{2014} permission denied\nsub/secret.txt \u{2014} permission denied\n"
+        );
+        let names: Vec<String> = entries(&zip).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["a.txt", "sub/", "sub/z.txt", SKIPPED_NAME]);
+        assert_eq!(file_in(&zip, "a.txt"), Some(b"a".to_vec()));
+        assert_eq!(file_in(&zip, "sub/z.txt"), Some(b"z".to_vec()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_a_folder_is_left_out_without_waiting() {
+        let dir = tree(&[("a.txt", b"a")]);
+        crate::tests::mkfifo(&dir.path().join("pipe"));
+        let started = Instant::now();
+        let zip = zip_of(&RealDisk, dir.path());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(skipped(&zip), "pipe \u{2014} not a regular file\n");
+        assert_eq!(file_in(&zip, "a.txt"), Some(b"a".to_vec()));
+    }
+}

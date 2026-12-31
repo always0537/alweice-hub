@@ -551,3 +551,6 @@ async fn make_folder(inner: &Arc<Inner>, driver: Driver, name: String) -> Result
     });
     made.await.map_err(|e| e.message)?.map_err(|why| mask(&why))
 }
+
+#[cfg(test)]
+mod tests;

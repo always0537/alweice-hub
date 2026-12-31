@@ -12,8 +12,10 @@ use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
 mod events;
 mod part_core;
+mod part_env;
 
 pub use part_core::PartCore;
+pub use part_env::part_env;
 
 pub const START: i64 = 1_800_000_000;
 

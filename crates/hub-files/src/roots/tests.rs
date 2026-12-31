@@ -147,3 +147,115 @@ async fn a_row_changed_meanwhile_is_left() {
         .unwrap();
     s.assert_list(&["b", "to"]).await;
 }
+
+mod of_the_routes {
+    use super::*;
+    use crate::manage::rename::rename;
+    use crate::rig::{Answer, Rig, body, browser, text};
+
+    async fn add_text(rig: &Rig, path: &str) {
+        let asked = body(&json!({ "path": path }));
+        let added = add(rig.state(), browser(), HeaderMap::new(), asked).await;
+        assert_eq!(Answer::of(added).await.status, 204);
+    }
+
+    async fn roots(rig: &Rig) -> Vec<String> {
+        let listed = list(rig.state(), browser(), HeaderMap::new()).await;
+        let listed = Answer::of(listed).await.json();
+        let folders = listed["folders"].as_array().unwrap().iter();
+        folders
+            .map(|folder| folder["path"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn texts(rig: &Rig, names: &[&str]) -> Vec<String> {
+        let names = names.iter();
+        names.map(|name| rig.normalized(&rig.at(name))).collect()
+    }
+
+    async fn listing(names: &[&str]) -> Rig {
+        let rig = Rig::new();
+        for name in names.iter().rev() {
+            add_text(&rig, &text(&rig.folder(name))).await;
+        }
+        assert_eq!(roots(&rig).await, texts(&rig, names));
+        rig
+    }
+
+    async fn rename_to(rig: &Rig, from: &str, name: &str) {
+        let asked = body(&json!({"path": texts(rig, &[from])[0], "name": name}));
+        let renamed = rename(rig.state(), browser(), HeaderMap::new(), asked).await;
+        assert_eq!(Answer::of(renamed).await.status, 200);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn case_only_differences_are_one_folder() {
+        let rig = listing(&["Docs"]).await;
+        let upper = texts(&rig, &["Docs"])[0].to_uppercase();
+        add_text(&rig, &upper).await;
+        assert_eq!(roots(&rig).await, [upper]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn case_tells_folders_apart() {
+        listing(&["docs", "Docs"]).await;
+    }
+
+    #[tokio::test]
+    async fn the_home_folder_is_not_kept() {
+        let rig = Rig::new();
+        add_text(&rig, "~").await;
+        add_text(&rig, &text(&rig.home())).await;
+        assert!(roots(&rig).await.is_empty());
+        add_text(&rig, &text(&rig.folder("a"))).await;
+        assert_eq!(roots(&rig).await, texts(&rig, &["a"]));
+    }
+
+    #[tokio::test]
+    async fn a_rename_moves_the_list_along() {
+        let rig = listing(&["x/p/sub", "y", "x/pp", "x/p"]).await;
+        rename_to(&rig, "x/p", "q").await;
+        let moved = texts(&rig, &["x/q/sub", "y", "x/pp", "x/q"]);
+        assert_eq!(roots(&rig).await, moved);
+    }
+
+    #[tokio::test]
+    async fn two_that_become_one_folder() {
+        for order in [["x/new", "y", "x/old"], ["x/old", "y", "x/new"]] {
+            let rig = listing(&order).await;
+            fs::remove_dir(rig.at("x/new")).unwrap();
+            rename_to(&rig, "x/old", "new").await;
+            assert_eq!(roots(&rig).await, texts(&rig, &["x/new", "y"]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_case_only() {
+        let rig = listing(&["x/Docs/sub", "y", "x/Docs"]).await;
+        rename_to(&rig, "x/Docs", "docs").await;
+        let moved = texts(&rig, &["x/docs/sub", "y", "x/docs"]);
+        assert_eq!(roots(&rig).await, moved);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_change_of_case_leaves_the_other_folder() {
+        let rig = listing(&["x/DOCS", "x/Docs"]).await;
+        rename_to(&rig, "x/Docs", "docs").await;
+        assert_eq!(roots(&rig).await, texts(&rig, &["x/DOCS", "x/docs"]));
+    }
+
+    #[tokio::test]
+    async fn a_rename_succeeds_without_the_list() {
+        let rig = Rig::new();
+        let old = rig.folder("old");
+        rig.db().execute("DROP TABLE file_roots", []).unwrap();
+        let errors = || rig.log().matches(" ERROR ").count();
+        let before = errors();
+        rename_to(&rig, "old", "new").await;
+        assert!(!old.exists() && rig.home().join("new").is_dir());
+        assert_eq!(errors(), before + 1);
+    }
+}

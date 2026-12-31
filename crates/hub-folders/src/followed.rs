@@ -92,3 +92,6 @@ impl Folders {
 fn not_a_repo() -> Unreadable {
     Unreadable("This folder is not in a git repository.".to_string())
 }
+
+#[cfg(test)]
+mod tests;

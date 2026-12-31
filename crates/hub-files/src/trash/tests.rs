@@ -5,6 +5,7 @@ use hub_base::clock::ManualClock;
 use serde_json::Value;
 
 use super::*;
+use crate::rig::eventually;
 use crate::store;
 
 const START: i64 = 1_800_000_000;
@@ -162,16 +163,6 @@ fn setup_in(tmp: tempfile::TempDir, data: &Path, home: &Path) -> Setup {
         published,
         trash,
     }
-}
-
-async fn eventually(mut check: impl FnMut() -> bool) {
-    for _ in 0..500 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("never happened");
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ const READS_AT_ONCE: usize = 4;
 #[derive(Clone)]
 pub struct FoldersState {
     pub(crate) folders: Arc<Folders>,
-    limits: Limits,
+    pub(crate) limits: Limits,
     log: Log,
     reads: Arc<Semaphore>,
     changes: Arc<Turns<Result<Changes, Unreadable>>>,
@@ -110,3 +110,6 @@ impl FoldersState {
         Reader::new(git.to_path_buf(), root, deadline, self.limits.output).await
     }
 }
+
+#[cfg(test)]
+mod tests;

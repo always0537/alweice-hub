@@ -155,3 +155,6 @@ pub(crate) async fn resolve(
         None => link_gone().into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests;

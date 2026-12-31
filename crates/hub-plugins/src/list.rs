@@ -623,3 +623,6 @@ pub(super) fn outside_of<'a>(
     let found = plugins.into_iter().map(|plugin| (plugin, whose(plugin)));
     found.collect()
 }
+
+#[cfg(test)]
+mod tests;

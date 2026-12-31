@@ -218,3 +218,6 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|e| state.internal(SAVING, e))?
 }
+
+#[cfg(test)]
+mod tests;

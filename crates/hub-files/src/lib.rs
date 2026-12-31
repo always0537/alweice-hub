@@ -10,6 +10,8 @@ mod link;
 pub mod list;
 pub mod manage;
 mod remote;
+#[cfg(test)]
+mod rig;
 mod roots;
 mod rules;
 mod stat;

@@ -54,3 +54,6 @@ fn forwarded(path: PathMatch, forward: Forward) -> PathRule {
         ..PathRule::new(path)
     }
 }
+
+#[cfg(test)]
+mod tests;
