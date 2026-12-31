@@ -69,6 +69,7 @@ pub(crate) struct FakeSide {
     failing: Mutex<Failing>,
     lists: watch::Sender<usize>,
     gate: Mutex<Option<Arc<Semaphore>>>,
+    tells_hubs_apart: Mutex<bool>,
 }
 
 impl FakeSide {
@@ -86,6 +87,7 @@ impl FakeSide {
             failing: Mutex::new(Box::new(|_| None)),
             lists: watch::Sender::new(0),
             gate: Mutex::default(),
+            tells_hubs_apart: Mutex::default(),
         })
     }
 
@@ -169,11 +171,38 @@ impl FakeSide {
 
     async fn changed(&self, what: &str, id: &str, fields: Value) -> Result<Session, ActError> {
         self.called(format!("{what} {id} {fields}")).await?;
-        self.change(id, &fields);
+        self.now(id, &fields)
+    }
+
+    fn now(&self, id: &str, fields: &Value) -> Result<Session, ActError> {
+        self.change(id, fields);
         let sessions = self.sessions.lock().unwrap();
         let view = sessions.iter().find(|view| view["id"] == id);
         view.and_then(Session::read)
             .ok_or_else(|| ActError::refused("SESSION_NOT_FOUND", "Session not found."))
+    }
+
+    pub(crate) fn tell_hubs_apart(&self) {
+        *self.tells_hubs_apart.lock().unwrap() = true;
+    }
+
+    fn knows_hubs(&self) -> bool {
+        *self.tells_hubs_apart.lock().unwrap()
+    }
+
+    fn may_talk(&self, session: &str) -> Result<(), ActError> {
+        let owner = self.field(session, "owner");
+        if self.knows_hubs() && !owner.is_null() && owner != "self" {
+            let elsewhere = "This session was started by another Hub.";
+            return Err(ActError::refused("STARTED_ELSEWHERE", elsewhere));
+        }
+        Ok(())
+    }
+
+    fn field(&self, id: &str, key: &str) -> Value {
+        let sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter().find(|view| view["id"] == id);
+        view.map(|view| view[key].clone()).unwrap_or_default()
     }
 }
 
@@ -238,14 +267,20 @@ impl TeamSessions for FakeSide {
         &self,
         session: &str,
         team: Option<Team>,
-        _was: Option<String>,
+        was: Option<String>,
     ) -> Result<Session, ActError> {
-        self.changed("set_team", session, json!({ "team": team }))
-            .await
+        let fields = json!({ "team": team });
+        self.called(format!("set_team {session} {fields}")).await?;
+        if self.knows_hubs() && self.field(session, "team")["hub"].as_str() != was.as_deref() {
+            let taken = "Another Hub runs this team now.";
+            return Err(ActError::refused("TEAM_TAKEN", taken));
+        }
+        self.now(session, &fields)
     }
 
     async fn report(&self, session: &str) -> Result<Report, ActError> {
         self.called(format!("report {session}")).await?;
+        self.may_talk(session)?;
         let sessions = self.sessions.lock().unwrap();
         let view = sessions.iter().find(|view| view["id"] == session);
         let mut report = json!({"no": 0, "read": 0, "state": null, "reason": null,
@@ -262,6 +297,7 @@ impl TeamSessions for FakeSide {
 
     async fn read(&self, session: &str, no: i64) -> Result<(), ActError> {
         self.called(format!("read {session} {no}")).await?;
+        self.may_talk(session)?;
         let mut sessions = self.sessions.lock().unwrap();
         let view = sessions.iter_mut().find(|view| view["id"] == session);
         view.unwrap()["report"]["read"] = json!(no);
@@ -270,6 +306,7 @@ impl TeamSessions for FakeSide {
 
     async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
         self.called(format!("mail {session} {}", mail.id)).await?;
+        self.may_talk(session)?;
         let state = *self.mail_state.lock().unwrap();
         let id = mail.id.clone();
         let mut mails = self.mails.lock().unwrap();
@@ -305,11 +342,19 @@ impl TeamSessions for FakeSide {
     }
 
     async fn take_over(&self, session: &str) -> Result<Session, ActError> {
-        self.changed("take_over", session, json!({})).await
+        self.called(format!("take_over {session}")).await?;
+        if self.field(session, "state") == "ended" {
+            return Err(ActError::refused(
+                "SESSION_ENDED",
+                "This session has ended.",
+            ));
+        }
+        self.now(session, &json!({"owner": "self"}))
     }
 
     async fn resume(&self, session: &str) -> Result<Session, ActError> {
-        self.changed("resume", session, json!({})).await
+        self.called(format!("resume {session}")).await?;
+        self.now(session, &json!({"state": "running", "owner": "self"}))
     }
 
     async fn remove(&self, session: &str) -> Result<(), ActError> {
@@ -457,8 +502,12 @@ impl World {
     }
 
     pub(crate) fn changes(&self) -> Arc<TeamChanges> {
+        self.changes_of(own())
+    }
+
+    pub(crate) fn changes_of(&self, own: Hub) -> Arc<TeamChanges> {
         Arc::new(TeamChanges {
-            own: own(),
+            own,
             live: self.live.clone(),
             hubs: self.hubs.clone(),
             acting: self.acting.clone(),
@@ -489,10 +538,14 @@ impl World {
     }
 
     pub(crate) fn teams(&self, is_on: bool) -> Arc<Inner> {
-        let changes = self.changes();
+        self.teams_of(own(), is_on)
+    }
+
+    pub(crate) fn teams_of(&self, own: Hub, is_on: bool) -> Arc<Inner> {
+        let changes = self.changes_of(own.clone());
         Arc::new(Inner {
             is_on,
-            own: own(),
+            own,
             acting: self.acting.clone(),
             hubs: self.hubs.clone(),
             live: self.live.clone(),

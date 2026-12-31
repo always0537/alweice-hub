@@ -19,7 +19,7 @@ const AGENT_NOT_FOUND: &str = "NOT_FOUND";
 
 const LEAD_ENDS_WITHIN: Duration = Duration::from_secs(15);
 
-fn has_ended(seen: &Seen) -> bool {
+pub(super) fn has_ended(seen: &Seen) -> bool {
     seen.session.state == SessionState::Ended
 }
 

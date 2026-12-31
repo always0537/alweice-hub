@@ -496,6 +496,26 @@ async fn a_lead_that_became_a_worker_meanwhile_gets_none() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_team_taken_by_another_hub_meanwhile_gets_none() {
+    let teams = Teams::of(&[lead()], &[]).await;
+    let gate = teams.world.there.hold_the_calls();
+    let while_it_starts = async {
+        while teams.world.there.calls().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let team = json!({"hub": HUB_THERE, "held": false, "elsewhere": []});
+        teams.world.change_here("L", json!({ "team": team }));
+        let is_taken = |seen: &Seen| seen.session.team.is_some();
+        teams.world.wait_for(HERE, "L", is_taken).await;
+        gate.add_permits(100);
+    };
+    let (told, ()) = tokio::join!(teams.call("L", far_away()), while_it_starts);
+    assert_eq!(told, Err(TAKEN.to_string()));
+    assert_eq!(teams.world.there.calls().last().unwrap(), "remove W-m1");
+    assert_eq!(teams.world.here.calls(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_what_is_being_opened_waits_until_it_is() {
     let one = led("X", "L");
     let teams = Teams::of(&[leading("L"), one.clone()], &[]).await;

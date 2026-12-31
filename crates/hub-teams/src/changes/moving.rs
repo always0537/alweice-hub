@@ -90,7 +90,7 @@ impl TeamChanges {
         Ok(failed)
     }
 
-    fn leads_in(&self, session: &Place, to: Option<&Place>) -> BTreeSet<String> {
+    pub(super) fn leads_in(&self, session: &Place, to: Option<&Place>) -> BTreeSet<String> {
         let lead = self.live.get(session).and_then(|seen| seen.session.lead);
         let from = lead.map_or_else(|| session.session.clone(), |lead| lead.session);
         let to = to.map(|to| to.session.clone());

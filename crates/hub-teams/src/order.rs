@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::act::ActError;
 use crate::acting::Place;
+use crate::open::TAKEN;
 use crate::state::Inner;
 use crate::tools::MAY_BE_DONE;
 
@@ -44,6 +45,9 @@ impl Inner {
         let around = self.around().await.map_err(|e| e.to_string())?;
         let lead = around.find(by).filter(|by| by.session.lead.is_none());
         let lead = lead.ok_or(NOT_YOURS)?;
+        if self.changes.why_not_its_team(lead).is_some() {
+            return Err(TAKEN.to_string());
+        }
         let mut all = self.live.all().into_iter();
         let worker = all.find(|seen| {
             seen.session.id == worker && seen.session.led_by() == Some(&lead.session.id)

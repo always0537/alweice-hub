@@ -4,7 +4,7 @@ use hub_machines::messages::Sight;
 use serde_json::json;
 
 use super::*;
-use crate::fake::{HUB_HERE, World, view, with};
+use crate::fake::{HUB_HERE, HUB_THERE, World, view, with};
 use crate::sight::TeamSight;
 
 fn worker(id: &str, lead: &str) -> Value {
@@ -75,4 +75,16 @@ async fn a_worker_that_could_not_be_told_says_why() {
         let told = call(&world, "L", "stop_worker", json!({"worker": "V"})).await;
         assert_eq!(told, Err(why.to_string()));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_workers_of_a_team_another_hub_runs_are_left_alone() {
+    let team = json!({"hub": HUB_THERE, "held": false, "elsewhere": []});
+    let here = [with("L", json!({ "team": team })), worker("W", "L")];
+    let world = World::known(&here, &[]).await;
+    for tool in ["stop_worker", "end_worker"] {
+        let told = call(&world, "L", tool, json!({"worker": "W"})).await;
+        assert_eq!(told, Err(TAKEN.to_string()));
+    }
+    assert_eq!(world.here.calls(), Vec::<String>::new());
 }

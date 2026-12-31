@@ -21,6 +21,7 @@ const MOVE_PATH: &str = "/api/teams/move";
 const END_PATH: &str = "/api/teams/end";
 const REMOVE_PATH: &str = "/api/teams/remove";
 const REMOVE_AGENT_PATH: &str = "/api/teams/remove-agent";
+const TAKE_OVER_PATH: &str = "/api/teams/take-over";
 
 pub(crate) fn routes() -> Router<TeamsState> {
     Router::new()
@@ -28,6 +29,7 @@ pub(crate) fn routes() -> Router<TeamsState> {
         .route(END_PATH, post(end_team))
         .route(REMOVE_PATH, post(remove_team))
         .route(REMOVE_AGENT_PATH, post(remove_agent))
+        .route(TAKE_OVER_PATH, post(take_over))
 }
 
 type Body = Result<Bytes, BytesRejection>;
@@ -136,4 +138,21 @@ async fn remove_agent(State(state): State<TeamsState>, body: Body) -> Response {
     let remove =
         |changes: Arc<TeamChanges>| async move { changes.remove_agent(&machine, &agent).await };
     state.finish(remove).await
+}
+
+async fn take_over(
+    State(state): State<TeamsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let asked =
+        allow_browser(auth.as_deref(), &headers).and_then(|()| place(&object(body)?, "session"));
+    match asked {
+        Ok(session) => {
+            let take = |changes: Arc<TeamChanges>| async move { changes.take_over(&session).await };
+            state.finish(take).await
+        }
+        Err(e) => e.into_response(),
+    }
 }
