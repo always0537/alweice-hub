@@ -116,9 +116,14 @@ impl Returning {
 }
 
 impl Handle {
+    fn settings_to_keep(&self) -> Settings {
+        let before = self.not_told_yet.as_ref().map(|(_, settings)| settings);
+        before.unwrap_or(&self.settings).clone()
+    }
+
     fn unfinished(&self) -> Unfinished {
-        if let Some(not_told_yet) = self.not_told_yet {
-            return not_told_yet;
+        if let Some((unfinished, _)) = self.not_told_yet {
+            return unfinished;
         }
         Unfinished {
             go_on: self.has_to_go_on(),
@@ -146,7 +151,7 @@ impl Entry {
         match self {
             Entry::Running(handle) if !handle.ending => Some(Returning {
                 unfinished: handle.unfinished(),
-                settings: handle.settings.clone(),
+                settings: handle.settings_to_keep(),
                 unread: handle.unread.clone(),
                 ..nothing_done_yet(&handle.owner)
             }),

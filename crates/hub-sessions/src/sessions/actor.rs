@@ -581,7 +581,7 @@ impl Actor {
             self.to_give.extend(returning.sent_since);
             if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
                 handle.return_notes = notes;
-                handle.not_told_yet = Some(returning.unfinished);
+                handle.not_told_yet = Some((returning.unfinished, returning.settings));
             }
             self.show_messages(&mut live);
         }
@@ -996,6 +996,7 @@ impl Actor {
     async fn on_dropped(&mut self, prompt_id: &str, reason: Option<&str>) {
         let by_agent = reason.is_some() || !self.stopping;
         if let Some(prompt) = take(&mut self.unread, prompt_id) {
+            self.show_work();
             let mail = Carried::by(&prompt);
             if !self.comes_back(&prompt) {
                 self.drop_queued(prompt, reason);
@@ -1456,7 +1457,9 @@ impl Actor {
             return;
         }
         let sent = self.live.interrupt().await;
-        while let Some(queued) = self.queue.pop_front() {
+        let dropped = std::mem::take(&mut self.queue);
+        self.show_work();
+        for queued in dropped {
             self.sessions
                 .leave_out_of_the_list(&self.id, &queued.queue_id);
             self.drop_queued(queued, None);

@@ -1233,3 +1233,29 @@ fn a_letter_of_the_team_waits_where_the_team_keeps_it() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn stopped_again_without_its_mode_it_still_wants_it() {
+    let (mut c, agent) = core_running(different_work());
+    let id = planning(&c, &agent);
+    let mut refuses = each_with_its_own_id(different_work());
+    refuses["live"]["setMode"] = json!({"reply": "reject", "message": "not now"});
+    fs::write(install_file(&c), "").unwrap();
+    restart_with(&mut c, refuses.clone());
+    let mut socket = connect(&c);
+    let locked = lock(&c);
+    let_them_come(&c);
+    until(&mut socket, |event| {
+        event["type"] == "session.updated" && event["data"]["returning"] == false
+    });
+    stop_while_the_database_waits(&c, &locked);
+    let kept = &rows(&c)[0];
+    assert_eq!(kept["mode"], "plan");
+    assert_eq!(kept["goOn"], 1);
+
+    remember(&c, refuses, &[]);
+    c.restart();
+    wait_until("the row to go", || rows(&c).is_empty());
+    assert_eq!(told(&c, &id), ["read this"]);
+    assert_eq!(view(&c, &id)["returnNotes"][0]["kind"], "mode");
+}

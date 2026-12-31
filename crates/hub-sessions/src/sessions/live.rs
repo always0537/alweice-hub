@@ -88,7 +88,7 @@ pub(super) struct Handle {
     pub unread: Vec<Queued>,
     pub settings: Settings,
     pub return_notes: Vec<ReturnNote>,
-    pub not_told_yet: Option<Unfinished>,
+    pub not_told_yet: Option<(Unfinished, Settings)>,
     pub names: Names,
     pub stopping: Stopping,
     pub ending: bool,
