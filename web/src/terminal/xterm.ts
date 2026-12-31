@@ -3,6 +3,7 @@ import { type TerminalColors, terminalColors } from './colors'
 import { openLink } from './links'
 import { leaveAnswersToHub } from './quiet'
 import { constructedStyles } from './styles'
+import { type SelectionBox, touchSelection } from './touchSelection'
 
 export interface Size {
   cols: number
@@ -23,6 +24,10 @@ export interface Xterm {
   hasBracketedPaste(): boolean
   selection(): string
   clearSelection(): void
+  selectWordAt(x: number, y: number): void
+  selectTo(x: number, y: number): void
+  selectionBox(): SelectionBox | null
+  scrollBy(pixels: number): void
   focus(): void
   dispose(): void
 }
@@ -31,6 +36,7 @@ export interface XtermEvents {
   data(data: string, isFromWheel: boolean): void
   copyKey(): void
   programCopies(data: string): void
+  selectionMoved(): void
 }
 
 const FONT_SIZE = 13
@@ -110,6 +116,10 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     if (isAscii(data)) on.data(data, isInWheel)
   })
   terminal.open(host)
+  terminal.onSelectionChange(on.selectionMoved)
+  terminal.onRender(on.selectionMoved)
+  const { cellHeight, ...touch } = touchSelection(terminal)
+  let unscrolled = 0
 
   return {
     write: (data, done) => terminal.write(data, done),
@@ -137,6 +147,12 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     hasBracketedPaste: () => terminal.modes.bracketedPasteMode,
     selection: () => terminal.getSelection(),
     clearSelection: () => terminal.clearSelection(),
+    ...touch,
+    scrollBy(pixels) {
+      const lines = (unscrolled + pixels) / cellHeight()
+      terminal.scrollLines(Math.trunc(lines))
+      unscrolled = (lines % 1) * cellHeight()
+    },
     focus: () => terminal.focus(),
     dispose() {
       terminal.dispose()

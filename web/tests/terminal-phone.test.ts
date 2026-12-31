@@ -328,6 +328,110 @@ describe('direct typing', () => {
   })
 })
 
+describe('selecting by touch', () => {
+  const panel = () => byTest('terminal-panel').element
+  const writeText = vi.fn(() => Promise.resolve())
+
+  beforeEach(async () => {
+    writeText.mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }))
+    await openTerminal()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  function touch(type: 'start' | 'move' | 'end', x = 0, y = 0): Event {
+    const e = new Event(`touch${type}`, { bubbles: true, cancelable: true })
+    const touches = type === 'end' ? [] : [{ clientX: x, clientY: y }]
+    panel().dispatchEvent(Object.assign(e, { touches }))
+    return e
+  }
+
+  async function hold(x: number, y: number) {
+    touch('start', x, y)
+    vi.advanceTimersByTime(500)
+    await flushPromises()
+  }
+
+  async function tapPanel() {
+    touch('start', 200, 200)
+    const isTaken = touch('end').defaultPrevented
+    if (!isTaken) await byTest('terminal-panel').trigger('click')
+    await flushPromises()
+    return isTaken
+  }
+
+  it('holding selects a word, dragging changes it, and a tap elsewhere only ends it', async () => {
+    touch('start', 50, 60)
+    vi.advanceTimersByTime(490)
+    expect(xterm().selected).toBe('')
+    touch('move', 53, 63)
+    vi.advanceTimersByTime(10)
+    const menu = new Event('contextmenu', { bubbles: true, cancelable: true })
+    panel().dispatchEvent(menu)
+    expect(menu.defaultPrevented).toBe(true)
+    await flushPromises()
+    expect(xterm().selected).toBe('the word at 50,60')
+    expect(byTest('terminal-copy').text()).toBe('Copy')
+
+    expect(touch('move', 90, 80).defaultPrevented).toBe(true)
+    expect(xterm().selected).toBe('up to 90,80')
+    expect(touch('end').defaultPrevented).toBe(true)
+    expect(byTest('terminal-copy').exists()).toBe(true)
+
+    expect(await tapPanel()).toBe(true)
+    expect(xterm().selected).toBe('')
+    expect(byTest('terminal-copy').exists()).toBe(false)
+    expect(await tapPanel()).toBe(false)
+    expect(inputs()).toEqual([])
+  })
+
+  it('moving first scrolls and selects nothing', () => {
+    touch('start', 50, 300)
+    touch('move', 50, 280)
+    touch('move', 50, 250)
+    vi.advanceTimersByTime(1000)
+    touch('end')
+    const scrolls = xterm().actionsAndByteCounts.slice(-2)
+    expect(scrolls).toEqual(['scroll 20', 'scroll 30'])
+    expect(xterm().selected).toBe('')
+  })
+
+  it('moving over a terminal wider than the screen shows the rest of it', async () => {
+    socket().serverSend({ type: 'screen', cols: 200, rows: 50, mine: false })
+    socket().serverSend({ type: 'screen-end' })
+    await flushPromises()
+    touch('start', 300, 300)
+    touch('move', 220, 300)
+    touch('end')
+    expect(panel().firstElementChild!.scrollLeft).toBe(80)
+    expect(xterm().selected).toBe('')
+    expect(socket().sent.filter((m) => m.type === 'size')).toEqual([])
+  })
+
+  it('Copy copies and ends the selection, or says that it could not', async () => {
+    await hold(50, 60)
+    writeText.mockRejectedValueOnce(new Error('no'))
+    await tap('terminal-copy')
+    expect(toastState.text).toBe("Couldn't copy")
+    expect(byTest('terminal-copy').exists()).toBe(true)
+
+    await tap('terminal-copy')
+    expect(writeText).toHaveBeenLastCalledWith('the word at 50,60')
+    expect(xterm().selected).toBe('')
+    expect(byTest('terminal-copy').exists()).toBe(false)
+  })
+
+  it('is not there on a computer', async () => {
+    wrapper.unmount()
+    vi.useRealTimers()
+    setTouchPrimary(false)
+    await openTerminal()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await hold(50, 60)
+    expect(xterm().selected).toBe('')
+  })
+})
+
 describe('what is typed and not sent', () => {
   it('stays with its terminal: another tab, a new page, the lock', async () => {
     await openTerminal()

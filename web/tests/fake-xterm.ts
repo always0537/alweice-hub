@@ -58,6 +58,21 @@ export class FakeXterm implements Xterm {
   selection = () => this.selected
   clearSelection() {
     this.selected = ''
+    this.on.selectionMoved()
+  }
+  selectWordAt(x: number, y: number) {
+    this.select(`the word at ${x},${y}`)
+  }
+  selectTo(x: number, y: number) {
+    this.select(`up to ${x},${y}`)
+  }
+  private select(what: string) {
+    this.selected = what
+    this.on.selectionMoved()
+  }
+  selectionBox = () => (this.selected === '' ? null : { left: 20, top: 100, bottom: 116 })
+  scrollBy(pixels: number) {
+    this.actionsAndByteCounts.push(`scroll ${pixels}`)
   }
   focus() {
     this.isFocused = this.isFocusable

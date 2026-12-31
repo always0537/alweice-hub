@@ -14,6 +14,7 @@ export interface TerminalPanel {
 
 const ARROWS = { ArrowUp: 'A', ArrowDown: 'B', ArrowRight: 'C', ArrowLeft: 'D' }
 const RESIZED_MS = 100
+const COPY = { width: 80, height: 40, gap: 8 }
 </script>
 
 <script setup lang="ts">
@@ -25,6 +26,7 @@ import { terminalColors } from '../../terminal/colors'
 import { isFocusOrMouseReport } from '../../terminal/input'
 import { type Playback, playInto, type ScreenStart } from '../../terminal/playback'
 import { type Link, openTerminalSocket, type TerminalSocket } from '../../terminal/socket'
+import { followTouches } from '../../terminal/touches'
 import { openXterm, type Size, type Xterm } from '../../terminal/xterm'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -32,6 +34,7 @@ import { showToast } from '../../toast'
 import { touchPrimary } from '../../touch'
 import { copyText } from '../../useCopy'
 import { useInCurrentPart } from '../../workspace/partContext'
+import Btn from '../ui/Btn.vue'
 import PasteQuestion from './PasteQuestion.vue'
 
 const props = defineProps<{
@@ -41,6 +44,7 @@ const props = defineProps<{
   typedElsewhere?: boolean
 }>()
 
+const onTouch = touchPrimary()
 const box = useTemplateRef<HTMLElement>('box')
 const scroller = useTemplateRef<HTMLElement>('scroller')
 const host = useTemplateRef<HTMLElement>('host')
@@ -180,6 +184,42 @@ async function copySelection(): Promise<void> {
   if (text !== '' && (await copy(text))) xterm?.clearSelection()
 }
 
+const copyPlace = shallowRef<{ left: string; top: string } | null>(null)
+
+function placeCopy(): void {
+  const selected = onTouch ? xterm?.selectionBox() : null
+  if (!selected) {
+    copyPlace.value = null
+    return
+  }
+  const { width, height, gap } = COPY
+  const room = box.value!.getBoundingClientRect()
+  const above = selected.top - gap - height
+  const top = above >= room.top ? above : Math.min(selected.bottom + gap, room.bottom - height - gap)
+  const left = Math.max(room.left + gap, Math.min(selected.left, room.right - width - gap))
+  copyPlace.value = { left: `${left}px`, top: `${top}px` }
+}
+
+function isSelectionLeft(): boolean {
+  if (xterm === null || xterm.selection() === '') return false
+  xterm.clearSelection()
+  return true
+}
+
+let leaveTouches = () => {}
+
+function scrollBy(right: number, down: number): void {
+  let rest = down
+  if (!mine.value) {
+    const el = scroller.value!
+    const before = el.scrollTop
+    el.scrollLeft += right
+    el.scrollTop += down
+    rest -= el.scrollTop - before
+  }
+  xterm?.scrollBy(rest)
+}
+
 function onProgramCopies(data: string): void {
   if (playback?.isDrawing() || !document.hasFocus()) return
   const text = textOfAllowedCopy(data)
@@ -192,7 +232,7 @@ const inCurrentPart = useInCurrentPart()
 let content: HTMLElement | null = null
 
 function takeFocus(): void {
-  if (!touchPrimary()) focus()
+  if (!onTouch) focus()
 }
 
 function takeFocusIfHere(): void {
@@ -206,7 +246,7 @@ const resizer = new ResizeObserver(() => {
   clearTimeout(resized)
   resized = setTimeout(() => {
     sendSize(false)
-    if (!mine.value && touchPrimary()) showCursor()
+    if (!mine.value && onTouch) showCursor()
   }, RESIZED_MS)
 })
 
@@ -225,6 +265,7 @@ onMounted(async () => {
     data: onData,
     copyKey: () => void copySelection(),
     programCopies: onProgramCopies,
+    selectionMoved: placeCopy,
   })
   if (isGone) {
     opened.dispose()
@@ -241,6 +282,14 @@ onMounted(async () => {
     removed: () => readTerminals(props.machine),
   })
   resizer.observe(box.value!)
+  if (onTouch) {
+    leaveTouches = followTouches(box.value!, {
+      hold: (x, y) => opened.selectWordAt(x, y),
+      drag: (x, y) => opened.selectTo(x, y),
+      scroll: scrollBy,
+      isTapTaken: isSelectionLeft,
+    })
+  }
   content = box.value!.closest('[data-part-content]')
   content?.addEventListener('focus', takeFocus)
   takeFocusIfHere()
@@ -251,6 +300,7 @@ onBeforeUnmount(() => {
   question.value?.answer(false)
   clearTimeout(resized)
   resizer.disconnect()
+  leaveTouches()
   content?.removeEventListener('focus', takeFocus)
   playback?.stop()
   socket.value?.close()
@@ -268,6 +318,7 @@ defineExpose<
   <section
     ref="box"
     class="min-h-0 min-w-0 flex-1 overflow-hidden bg-code p-2"
+    :class="onTouch && 'touch-none'"
     :aria-label="texts.terminal"
     data-test="terminal-panel"
     @click="claimSize"
@@ -277,5 +328,16 @@ defineExpose<
       <div ref="host" class="size-full" :class="mine ? '' : 'terminal-wide'" />
     </div>
   </section>
+  <Btn
+    v-if="copyPlace"
+    class="fixed z-10 h-10! w-20 justify-center shadow-md"
+    :style="copyPlace"
+    data-test="terminal-copy"
+    @pointerdown.prevent
+    @mousedown.prevent
+    @click="copySelection"
+  >
+    {{ texts.copy }}
+  </Btn>
   <PasteQuestion v-if="question" :lines="question.lines" @answer="question.answer" />
 </template>

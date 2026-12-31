@@ -114,7 +114,7 @@ describe('the keys and the clipboard', () => {
     document.body.append(host)
     typed = []
     const data = (text: string) => typed.push(text)
-    xterm = await openXterm(host, { data, copyKey, programCopies })
+    xterm = await openXterm(host, { data, copyKey, programCopies, selectionMoved: () => {} })
     xterm.setReadOnly(false)
   })
   afterEach(() => {
@@ -182,5 +182,50 @@ describe('links', () => {
       ['http://example.com/', '_blank', 'noopener'],
     ])
     opened.mockRestore()
+  })
+})
+
+describe('what is selected by touch', () => {
+  const host = document.createElement('div')
+  let xterm: Xterm
+  const write = (text: string) => new Promise<void>((done) => xterm.write(text, done))
+
+  beforeEach(async () => {
+    document.body.append(host)
+    const nothing = () => {}
+    const on = { data: nothing, copyKey: nothing, programCopies: nothing, selectionMoved: nothing }
+    xterm = await openXterm(host, on)
+    xterm.startOver({ cols: 10, rows: 5 })
+    const screen = host.querySelector('.xterm-screen')!
+    screen.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100)
+  })
+  afterEach(() => {
+    xterm.dispose()
+    host.remove()
+  })
+
+  const at = (column: number, row: number) => [column * 10 + 5, row * 20 + 10] as const
+
+  it.each([
+    ['a word between spaces', 'ab cde f', at(4, 0), 'cde'],
+    ['a path', '(/tmp/a.b)', at(3, 0), '/tmp/a.b'],
+    ['a word that goes on in the next line', 'ls /tmp/one/two', at(2, 1), '/tmp/one/two'],
+    ['the right half of a wide character', 'a 中文 b', at(5, 0), '中文'],
+    ['nothing but a space', 'ab cd', at(2, 0), ' '],
+  ])('is %s', async (_, text, [x, y], selected) => {
+    await write(text)
+    xterm.selectWordAt(x, y)
+    expect(xterm.selection()).toBe(selected)
+    expect(xterm.selectionBox() === null).toBe(selected === ' ')
+  })
+
+  it('goes from the first word to where the finger is, both ways, also below a program that takes the mouse', async () => {
+    await write('\x1b[?1000hone two\r\nab 中文')
+    xterm.selectWordAt(...at(5, 0))
+    xterm.selectTo(...at(3, 1))
+    expect(xterm.selection()).toBe('two\nab 中')
+    xterm.selectTo(...at(1, 0))
+    expect(xterm.selection()).toBe('ne two')
+    expect(xterm.selectionBox()).toEqual({ left: 10, top: 0, bottom: 20 })
   })
 })
