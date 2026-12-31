@@ -5,9 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::alone::{Alone, url_of};
-use crate::testing::{SKILL, failures, found, offering, row, states};
-
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+use crate::testing::{MCP, SKILL, failures, found, offering, row, states};
 
 #[tokio::test]
 async fn the_state_in_each_agent() {

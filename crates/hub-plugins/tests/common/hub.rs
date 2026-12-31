@@ -14,8 +14,9 @@ use super::plugins::{
 };
 use super::{Resp, TestCore, sign_in};
 
+pub use super::plugins::MCP;
+
 pub const HOUR: i64 = 60 * 60;
-pub const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 pub const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
 pub struct Hub {

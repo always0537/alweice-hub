@@ -5,11 +5,10 @@ use serde_json::{Value, json};
 use super::*;
 use crate::alone::{Alone, OFFERED, url_of};
 use crate::service::LIMIT;
-use crate::testing::{SKILL, found, names_in, offering, row, states, write};
+use crate::testing::{MCP, SKILL, found, names_in, offering, row, states, write};
 
 const JIRA: (&str, &str) = ("jira/skills/a/SKILL.md", SKILL);
 const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
 #[tokio::test]
 async fn installs_that_are_refused() {
