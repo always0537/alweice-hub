@@ -91,3 +91,26 @@ fn no_more_than_the_limit_is_read() {
         Found::TooLarge
     ));
 }
+
+struct NeverEnds;
+
+impl Read for NeverEnds {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        loop {
+            thread::park();
+        }
+    }
+}
+
+#[test]
+fn an_error_in_a_stream_that_stays_open_goes_by_its_status() {
+    for status in [401, 403, 404, 503] {
+        let response = Response::builder()
+            .status(status)
+            .header("Content-Type", "text/event-stream")
+            .body(Body::builder().reader(NeverEnds))
+            .unwrap();
+        let answer = read(response, Some(1), time::Instant::now()).unwrap();
+        assert_eq!((answer.status, answer.body), (status, Vec::new()));
+    }
+}

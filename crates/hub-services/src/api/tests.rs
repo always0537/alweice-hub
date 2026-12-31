@@ -67,3 +67,69 @@ fn the_issuer_is_read_as_it_came() {
         refused
     );
 }
+
+fn body_of(r: Response) -> Value {
+    let body = axum::body::to_bytes(r.into_body(), 1024 * 1024);
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let body = runtime.unwrap().block_on(body);
+    serde_json::from_slice(&body.unwrap()).unwrap()
+}
+
+fn refused(r: Response) -> (u16, String) {
+    let status = r.status().as_u16();
+    let message = body_of(r)["error"]["message"].take();
+    (status, message.as_str().unwrap().to_string())
+}
+
+fn signed_in() -> Option<Extension<Auth>> {
+    let id_hash = "browser".to_string();
+    Some(Extension(Auth::Cookie { id_hash }))
+}
+
+fn sent(body: Value) -> Result<Bytes, BytesRejection> {
+    Ok(Bytes::from(body.to_string()))
+}
+
+#[test]
+fn a_client_id_is_only_for_a_service_that_needs_one() {
+    let not_found = (404, "Not found.".to_string());
+    let put = |one: &OneService, id: &str| {
+        let (state, id) = (State(one.core.state().clone()), Path(id.to_string()));
+        let body = sent(json!({ "clientId": "12.34" }));
+        one.core.rt.block_on(set_app(state, signed_in(), id, body))
+    };
+    let one = OneService::with_own_app();
+    assert_eq!(refused(put(&one, "nope")), not_found);
+    let r = put(&one, "jira");
+    assert_eq!(r.status(), StatusCode::OK);
+    let shown = body_of(r);
+    assert_eq!(shown, serde_json::to_value(one.slot().view()).unwrap());
+    assert_eq!(shown["app"]["clientId"], "12.34");
+
+    let one = OneService::jira();
+    assert_eq!(refused(put(&one, "jira")), not_found);
+    assert_eq!(one.kept_app(), None);
+
+    let r = now_set(&one.services(), &one.slot(), Err(NotSet::Connected));
+    assert_eq!(refused(r), (409, "Disconnect Jira first.".to_string()));
+}
+
+#[test]
+fn a_client_id_is_text() {
+    let slot = Slot::new(own_app(jira()), Default::default());
+    let message = "\"clientId\" must be a string.".to_string();
+    assert_eq!(read(&slot, json!({})), Err(message));
+}
+
+#[test]
+fn a_callback_brings_a_code_or_an_error() {
+    let refused = read_callback(sent(json!({ "state": "s" }))).err().unwrap();
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.message, "\"code\" must be a string.");
+    let body = json!({ "state": "s", "error": "x", "errorDescription": "Why." });
+    let read = read_callback(sent(body)).ok().unwrap().returned;
+    assert!(matches!(
+        read,
+        Returned::Error { code, description } if code == "x" && description.as_deref() == Some("Why.")
+    ));
+}
