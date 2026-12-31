@@ -97,4 +97,4 @@ fn write_in_place(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

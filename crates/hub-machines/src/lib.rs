@@ -61,12 +61,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0025_started.sql"),
     },
     Migration {
-        number: 39,
-        sql: include_str!("../migrations/0039_service_lists.sql"),
+        number: 40,
+        sql: include_str!("../migrations/0040_service_lists.sql"),
     },
     Migration {
-        number: 40,
-        sql: include_str!("../migrations/0040_machine_updates.sql"),
+        number: 41,
+        sql: include_str!("../migrations/0041_machine_updates.sql"),
     },
 ];
 

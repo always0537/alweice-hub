@@ -85,8 +85,8 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0037_last_report_no.sql"),
     },
     Migration {
-        number: 38,
-        sql: include_str!("../migrations/0038_session_returns.sql"),
+        number: 39,
+        sql: include_str!("../migrations/0039_session_returns.sql"),
     },
 ];
 

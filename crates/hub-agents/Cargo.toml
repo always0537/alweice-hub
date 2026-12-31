@@ -26,6 +26,7 @@ workspace-hack.workspace = true
 hub-agent.workspace = true
 hub-base = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.

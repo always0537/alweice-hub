@@ -336,3 +336,6 @@ async fn keep_tail(stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<VecDeque<Stri
         tail.push_back(line);
     }
 }
+
+#[cfg(test)]
+mod tests;

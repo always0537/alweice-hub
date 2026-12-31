@@ -1,5 +1,7 @@
 use super::*;
 
+pub(crate) mod replace;
+
 const OLD: &[u8] = b"the old content, all of it";
 
 struct Place {

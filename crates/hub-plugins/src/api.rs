@@ -486,3 +486,6 @@ async fn needs_restart(
     let started_with = state.places.switches_of(id);
     Ok(started_with.is_some_and(|started_with| started_with != given))
 }
+
+#[cfg(test)]
+mod tests;

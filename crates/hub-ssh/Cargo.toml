@@ -23,7 +23,7 @@ workspace-hack.workspace = true
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake", "process"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt", "rt-multi-thread", "macros", "test-util"] }
 
 [[test]]
 name = "ssh"

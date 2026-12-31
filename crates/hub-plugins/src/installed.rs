@@ -642,3 +642,6 @@ fn pack(inner: &Inner, ready: Ready) -> Result<(), String> {
         &origin,
     )
 }
+
+#[cfg(test)]
+mod tests;

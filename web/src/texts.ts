@@ -89,6 +89,8 @@ export const texts = {
   serviceSites: (sites: string[]) => `Access to ${sites.join(', ')}`,
   connectService: 'Connect',
   clientId: 'Client ID',
+  clientSecret: 'Client secret',
+  clientSecretSaved: 'Saved',
   disconnectService: 'Disconnect',
   signInAgain: 'Sign in again',
   signingInToService: 'Signing in…',

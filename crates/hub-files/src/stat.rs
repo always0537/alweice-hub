@@ -142,3 +142,6 @@ pub(crate) async fn stat(
         Err(e) => state.internal("stat paths", e).into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests;

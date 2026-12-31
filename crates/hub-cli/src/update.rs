@@ -427,6 +427,7 @@ fn start_in_background(
             ctx.service_managed(),
         )
     })
+    .map(|first| first.to_line(order.by))
 }
 
 fn start_with(
@@ -434,7 +435,7 @@ fn start_with(
     order: Order,
     wait: Duration,
     spawn: impl FnOnce(&[OsString]) -> io::Result<u32>,
-) -> Result<String, String> {
+) -> Result<UpdateResult, String> {
     let file = ctx.data_dir.join(update_result::FILE);
     remove_any(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut args: Vec<OsString> = vec![
@@ -447,8 +448,7 @@ fn start_with(
     // systemd-run without a user manager starts, then fails and writes nothing.
     let deadline = Instant::now() + wait;
     loop {
-        let (by, found) = update_result::read_with_by(&file);
-        let shown = match found {
+        let shown = match update_result::read(&file) {
             Found::Missing => None,
             Found::Unreadable => Some(UpdateResult::Failed(Failed::plain(
                 update_result::UNREADABLE,
@@ -465,7 +465,7 @@ fn start_with(
             Found::Ended(ended) => Some(ended),
         };
         if let Some(result) = shown {
-            return Ok(result.to_line(by));
+            return Ok(result);
         }
         if Instant::now() >= deadline {
             return Err(NOT_STARTED.to_string());
@@ -478,11 +478,11 @@ pub fn run_outside(ctx: &Ctx, around: Around) -> ExitCode {
     let started = check_installed(ctx)
         .and_then(|installed| start_outside(ctx, around.hub, &installed, &PUBLISHED));
     let ended = started.and_then(|started| {
-        if !started {
+        let Some(started) = started else {
             return Ok(());
-        }
+        };
         println!("{}", Outside::Update.notice(around.place));
-        wait_for_end(ctx)
+        wait_for_end(ctx, &started, SETTLE_WAIT)
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
@@ -493,34 +493,59 @@ pub fn run_outside(ctx: &Ctx, around: Around) -> ExitCode {
     }
 }
 
+struct Started {
+    first: UpdateResult,
+    to: Version,
+}
+
 fn start_outside(
     ctx: &Ctx,
     hub: u32,
     installed: &Path,
     releases: &Releases,
-) -> Result<bool, String> {
+) -> Result<Option<Started>, String> {
     let lock = web::lock(ctx)?;
-    if let Release::UpToDate { .. } = find_newer(ctx, releases)? {
-        return Ok(false);
-    }
+    let Release::Newer { latest, .. } = find_newer(ctx, releases)? else {
+        return Ok(None);
+    };
     drop(lock);
-    start_with(ctx, Order::default(), BACKGROUND_WAIT, |args| {
+    let first = start_with(ctx, Order::default(), BACKGROUND_WAIT, |args| {
         terminal::spawn_outside(ctx, hub, installed, args)
     })?;
-    Ok(true)
+    Ok(Some(Started { first, to: latest }))
 }
 
-fn wait_for_end(ctx: &Ctx) -> Result<(), String> {
+fn still_runs(ctx: &Ctx, seen: &UpdateResult) -> bool {
+    match seen {
+        UpdateResult::Running {
+            pid, started_at, ..
+        } => manage::same_process(ctx, *pid, *started_at),
+        _ => false,
+    }
+}
+
+fn is_installed(ctx: &Ctx, version: &Version) -> bool {
+    install::installed_version(&ctx.data_dir)
+        .as_deref()
+        .and_then(Version::parse)
+        .as_ref()
+        == Some(version)
+}
+
+fn wait_for_end(ctx: &Ctx, started: &Started, settle: Duration) -> Result<(), String> {
     let file = ctx.data_dir.join(update_result::FILE);
     loop {
         let result = update_result::judge(
-            || read_settled(&file, SETTLE_WAIT),
+            || read_settled(&file, settle),
             |pid, started_at| manage::same_process(ctx, pid, started_at),
         );
         match result {
             Some(UpdateResult::Running { .. }) => std::thread::sleep(BACKGROUND_POLL),
             Some(UpdateResult::Done { .. } | UpdateResult::UpToDate { .. }) => return Ok(()),
             Some(UpdateResult::Failed(failed)) => return Err(failed.message),
+            None if !still_runs(ctx, &started.first) && is_installed(ctx, &started.to) => {
+                return Ok(());
+            }
             Some(UpdateResult::Ready { .. }) | None => {
                 return Err(update_result::ENDED_WITHOUT_RESULT.to_string());
             }

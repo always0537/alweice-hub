@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::ServicesState;
-use crate::app::valid_client_id;
+use crate::app::{EnteredApp, valid_client_id, valid_client_secret};
 use crate::errors::{SignInError, conflict, over};
 use crate::secret::Secret;
 use crate::services::{Services, Slot};
@@ -108,6 +108,7 @@ fn now_set(services: &Services, slot: &Slot, done: Result<(), NotSet>) -> Respon
             ApiError::bad_request(format!("{name} has no tool \"{tool}\"."))
         }
         Err(NotSet::Connected) => conflict(format!("Disconnect {name} first.")),
+        Err(NotSet::NoClientSecret) => ApiError::bad_request("Enter the client secret too."),
         Err(NotSet::Database(e)) => services.internal(e),
     };
     refused.into_response()
@@ -200,17 +201,32 @@ async fn set_app(
     if !slot.needs_app() {
         return ApiError::not_found().into_response();
     }
-    let client_id = match read_client_id(body) {
-        Ok(client_id) => client_id,
+    let entered = match read_app(body, &slot) {
+        Ok(entered) => entered,
         Err(e) => return e.into_response(),
     };
-    let done = state.services.set_app(&slot, client_id).await;
+    let done = state.services.set_app(&slot, entered).await;
     now_set(&state.services, &slot, done)
 }
 
-fn read_client_id(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
+fn read_app(body: Result<Bytes, BytesRejection>, slot: &Slot) -> Result<EnteredApp, ApiError> {
+    const SECRET: &str = "clientSecret";
     let body = object(body)?;
-    valid_client_id(string_field(&body, "clientId")?)
+    let client_id = valid_client_id(string_field(&body, "clientId")?)?;
+    let has_secret = body.contains_key(SECRET);
+    if has_secret && !slot.needs_app_secret() {
+        let name = &slot.service.name;
+        return Err(ApiError::bad_request(format!(
+            "{name} has no client secret here."
+        )));
+    }
+    let client_secret = has_secret
+        .then(|| valid_client_secret(string_field(&body, SECRET)?))
+        .transpose()?;
+    Ok(EnteredApp {
+        client_id,
+        client_secret,
+    })
 }
 
 async fn connect(
@@ -247,7 +263,11 @@ async fn callback(
         Ok(id_hash) => id_hash,
         Err(refused) => return refused,
     };
-    let (secret, returned) = match read_callback(body) {
+    let Callback {
+        state: secret,
+        issuer,
+        returned,
+    } = match read_callback(body) {
         Ok(read) => read,
         Err(e) => return e.into_response(),
     };
@@ -256,15 +276,27 @@ async fn callback(
         return over().into_response();
     };
     let service = &slot.service;
-    match services.finish(&slot, pending, returned).await {
+    let finished = services.finish(&slot, pending, issuer.as_deref(), returned);
+    match finished.await {
         Ok(()) => Json(json!({ "service": service.id })).into_response(),
         Err(e) => refusal(services, &service.name, e),
     }
 }
 
-fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<(String, Returned), ApiError> {
+struct Callback {
+    state: String,
+    issuer: Option<String>,
+    returned: Returned,
+}
+
+fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<Callback, ApiError> {
+    const ISSUER: &str = "iss";
     let body = object(body)?;
     let state = string_field(&body, "state")?.to_string();
+    let issuer = body
+        .contains_key(ISSUER)
+        .then(|| string_field(&body, ISSUER).map(str::to_string))
+        .transpose()?;
     let returned = if body.contains_key("error") {
         let description = body.get("errorDescription").and_then(|v| v.as_str());
         Returned::Error {
@@ -274,7 +306,11 @@ fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<(String, Returne
     } else {
         Returned::Code(Secret(string_field(&body, "code")?.to_string()))
     };
-    Ok((state, returned))
+    Ok(Callback {
+        state,
+        issuer,
+        returned,
+    })
 }
 
 async fn sign_out(
@@ -291,3 +327,6 @@ async fn sign_out(
         Err(e) => state.services.internal(e).into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2,6 +2,7 @@
 import { type Service, servicesState } from '../../services'
 import { texts } from '../../texts'
 import InfoTip from '../ui/InfoTip.vue'
+import ServiceLogo from '../ui/ServiceLogo.vue'
 
 const { service } = defineProps<{ service: Service }>()
 defineSlots<{ default?(): unknown }>()
@@ -10,6 +11,7 @@ defineSlots<{ default?(): unknown }>()
 <template>
   <div class="min-w-0">
     <div class="flex items-center gap-1">
+      <ServiceLogo class="mr-1" :service="service.id" />
       <h4 class="min-w-0 text-[14px] font-semibold break-words">{{ service.name }}</h4>
       <InfoTip :label="texts.aboutPlugin(service.name)">
         <div class="flex flex-col gap-1.5 break-words">

@@ -363,7 +363,8 @@ mod prepared {
             }
             let installed = paths::installed_exe(&hub.data);
             let started = hub.with(|ctx, _, releases| start_outside(ctx, 77, &installed, releases));
-            assert_eq!(started, Ok(starts));
+            let to = started.map(|started| started.map(|started| started.to));
+            assert_eq!(to, Ok(starts.then(|| Version::parse("0.0.2").unwrap())));
             let spawned = hub.p.state().spawned.clone();
             assert_eq!(spawned.len(), usize::from(starts));
             for spawned in spawned {
@@ -553,5 +554,93 @@ mod settled {
             read_settled(&file, Duration::from_millis(1)),
             Found::Missing
         );
+    }
+}
+
+mod taken {
+    use super::*;
+
+    use hub_platform::FakePlatform;
+
+    use crate::autostart;
+
+    const UPDATER: u32 = 4321;
+    const AT_ONCE: Duration = Duration::from_millis(1);
+
+    struct Case {
+        dir: tempfile::TempDir,
+        platform: FakePlatform,
+    }
+
+    impl Case {
+        fn new(installed: &str, updater_lives: bool) -> Case {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = paths::bin_dir(dir.path());
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("VERSION"), format!("{installed}\n")).unwrap();
+            let platform = FakePlatform::new("/h");
+            platform.state().alive = Some(updater_lives.then_some(UPDATER).into_iter().collect());
+            Case { dir, platform }
+        }
+
+        fn file(&self) -> PathBuf {
+            self.dir.path().join(update_result::FILE)
+        }
+
+        fn running(&self) -> UpdateResult {
+            UpdateResult::Running {
+                pid: UPDATER,
+                started_at: self.platform.state().started_at,
+                preparing: false,
+            }
+        }
+
+        fn wait(&self, settle: Duration) -> Result<(), String> {
+            let ctx = Ctx {
+                platform: &self.platform,
+                data_dir: self.dir.path().to_path_buf(),
+                names: autostart::names(),
+                no_systemd: false,
+            };
+            let started = Started {
+                first: self.running(),
+                to: Version::parse("0.0.2").unwrap(),
+            };
+            wait_for_end(&ctx, &started, settle)
+        }
+    }
+
+    fn without_result() -> Result<(), String> {
+        Err("The update ended without a result.".to_string())
+    }
+
+    #[test]
+    fn a_taken_result_with_the_new_version_installed_is_done() {
+        assert_eq!(Case::new("0.0.2", false).wait(AT_ONCE), Ok(()));
+    }
+
+    #[test]
+    fn a_taken_result_with_the_old_version_installed_is_no_result() {
+        assert_eq!(Case::new("0.0.1", false).wait(AT_ONCE), without_result());
+    }
+
+    #[test]
+    fn a_missing_result_of_a_live_update_is_not_done() {
+        assert_eq!(Case::new("0.0.2", true).wait(AT_ONCE), without_result());
+    }
+
+    #[test]
+    fn a_live_update_is_waited_for_though_the_new_version_is_installed() {
+        let case = Case::new("0.0.2", true);
+        let file = case.file();
+        update_result::write(&file, By::Command, &case.running()).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let failed = UpdateResult::Failed(Failed::plain("Kept 0.0.1."));
+            update_result::write(&file, By::Command, &failed).unwrap();
+        });
+        let ended = case.wait(Duration::from_secs(10));
+        writer.join().unwrap();
+        assert_eq!(ended, Err("Kept 0.0.1.".to_string()));
     }
 }

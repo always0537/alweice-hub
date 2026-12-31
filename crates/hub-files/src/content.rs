@@ -212,3 +212,6 @@ fn csp(host: &str) -> String {
          style-src 'unsafe-inline'"
     )
 }
+
+#[cfg(test)]
+mod tests;

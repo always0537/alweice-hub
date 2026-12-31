@@ -416,3 +416,6 @@ async fn take_out_again(inner: &Arc<Inner>, plugin: &str, others: Vec<String>) {
         inner.internal(e);
     }
 }
+
+#[cfg(test)]
+mod tests;

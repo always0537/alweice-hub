@@ -45,3 +45,6 @@ pub fn acquire(dir: &Path) -> Result<Guard, LockError> {
         Err(TryLockError::Error(e)) => Err(LockError::Io(e)),
     }
 }
+
+#[cfg(test)]
+mod tests;

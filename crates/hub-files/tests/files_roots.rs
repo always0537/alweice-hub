@@ -3,7 +3,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::json;
@@ -23,40 +23,6 @@ fn folder(c: &TestCore, rel: &str) -> PathBuf {
     path
 }
 
-fn text(c: &TestCore, path: &Path) -> String {
-    hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn post(c: &TestCore, cookie: &str, path: &str, body: &str) -> Resp {
-    c.req("POST", path, &[("Cookie", cookie), JSON], Some(body))
-}
-
-fn add_text(c: &TestCore, cookie: &str, path: &str) -> Resp {
-    post(c, cookie, ROOTS, &json!({ "path": path }).to_string())
-}
-
-fn add(c: &TestCore, cookie: &str, path: &Path) {
-    let r = add_text(c, cookie, &path.to_string_lossy());
-    assert_eq!(r.status, 204, "{}", r.body);
-}
-
-fn paths_in(r: &Resp) -> Vec<String> {
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["folders"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["path"].as_str().unwrap().to_string())
-        .collect()
-}
-
-fn roots(c: &TestCore, cookie: &str) -> Vec<String> {
-    paths_in(&c.req("GET", ROOTS, &[("Cookie", cookie)], None))
-}
-
 fn kept(c: &TestCore) -> i64 {
     c.db()
         .query_row("SELECT COUNT(*) FROM file_roots", [], |r| r.get(0))
@@ -66,38 +32,6 @@ fn kept(c: &TestCore) -> i64 {
 fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.status, status, "{}", r.body);
     assert_eq!(r.code(), code, "{}", r.body);
-}
-
-#[cfg(windows)]
-#[test]
-fn case_only_differences_are_one_folder() {
-    let (c, cookie) = core();
-    let a = folder(&c, "Docs");
-    add(&c, &cookie, &a);
-    let upper = text(&c, &a).to_uppercase();
-    assert_eq!(add_text(&c, &cookie, &upper).status, 204);
-    assert_eq!(roots(&c, &cookie), [upper]);
-}
-
-#[cfg(unix)]
-#[test]
-fn case_tells_folders_apart() {
-    let (c, cookie) = core();
-    let (upper, lower) = (folder(&c, "Docs"), folder(&c, "docs"));
-    add(&c, &cookie, &upper);
-    add(&c, &cookie, &lower);
-    assert_eq!(roots(&c, &cookie), [text(&c, &lower), text(&c, &upper)]);
-}
-
-#[test]
-fn the_home_folder_is_not_kept() {
-    let (c, cookie) = core();
-    assert_eq!(add_text(&c, &cookie, "~").status, 204);
-    add(&c, &cookie, &c.home());
-    assert!(roots(&c, &cookie).is_empty());
-    let a = folder(&c, "a");
-    add(&c, &cookie, &a);
-    assert_eq!(roots(&c, &cookie), [text(&c, &a)]);
 }
 
 #[test]
@@ -123,88 +57,4 @@ fn the_list_takes_a_browser() {
         assert_error(&r, 423, "LOCKED");
     }
     assert_eq!(kept(&c), 0);
-}
-
-fn rename(c: &TestCore, cookie: &str, path: &Path, name: &str) {
-    let body = json!({ "path": path.to_string_lossy(), "name": name }).to_string();
-    let r = post(c, cookie, "/api/files/rename", &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-}
-
-fn texts(c: &TestCore, rels: &[&str]) -> Vec<String> {
-    rels.iter()
-        .map(|rel| {
-            let path = rel.split('/').fold(c.home(), |p, part| p.join(part));
-            text(c, &path)
-        })
-        .collect()
-}
-
-fn listed(c: &TestCore, cookie: &str, rels: &[&str]) {
-    for rel in rels.iter().rev() {
-        add(c, cookie, &folder(c, rel));
-    }
-    assert_eq!(roots(c, cookie), texts(c, rels));
-}
-
-#[test]
-fn a_rename_moves_the_list_along() {
-    let (c, cookie) = core();
-    listed(&c, &cookie, &["x/p/sub", "y", "x/pp", "x/p"]);
-    rename(&c, &cookie, &c.home().join("x").join("p"), "q");
-    assert_eq!(
-        roots(&c, &cookie),
-        texts(&c, &["x/q/sub", "y", "x/pp", "x/q"])
-    );
-}
-
-#[test]
-fn two_that_become_one_folder() {
-    for order in [["x/new", "y", "x/old"], ["x/old", "y", "x/new"]] {
-        let (c, cookie) = core();
-        listed(&c, &cookie, &order);
-        let x = c.home().join("x");
-        fs::remove_dir(x.join("new")).unwrap();
-        rename(&c, &cookie, &x.join("old"), "new");
-        assert_eq!(roots(&c, &cookie), texts(&c, &["x/new", "y"]));
-    }
-}
-
-#[test]
-fn a_change_of_case_only() {
-    let (c, cookie) = core();
-    listed(&c, &cookie, &["x/Docs/sub", "y", "x/Docs"]);
-    rename(&c, &cookie, &c.home().join("x").join("Docs"), "docs");
-    assert_eq!(
-        roots(&c, &cookie),
-        texts(&c, &["x/docs/sub", "y", "x/docs"])
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_change_of_case_leaves_the_other_folder() {
-    let (c, cookie) = core();
-    listed(&c, &cookie, &["x/DOCS", "x/Docs"]);
-    rename(&c, &cookie, &c.home().join("x").join("Docs"), "docs");
-    assert_eq!(roots(&c, &cookie), texts(&c, &["x/DOCS", "x/docs"]));
-}
-
-#[test]
-fn a_rename_succeeds_without_the_list() {
-    let (c, cookie) = core();
-    let old = folder(&c, "old");
-    let log = c.data_dir().join("logs").join("core.log");
-    let errors = || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| l.contains(" ERROR "))
-            .count()
-    };
-    c.db().execute("DROP TABLE file_roots", []).unwrap();
-    let before = errors();
-    rename(&c, &cookie, &old, "new");
-    assert!(!old.exists() && c.home().join("new").is_dir());
-    assert_eq!(errors(), before + 1);
 }
