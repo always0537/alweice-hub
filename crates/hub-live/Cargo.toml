@@ -6,7 +6,6 @@ license.workspace = true
 publish = false
 
 [features]
-# The testing module: for tests only, so no normal dependency may turn it on.
 testing = []
 
 [dependencies]
