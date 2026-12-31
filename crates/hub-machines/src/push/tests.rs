@@ -312,15 +312,22 @@ fn parsed(body: &[u8]) -> serde_json::Value {
     serde_json::from_slice(body).unwrap()
 }
 
+fn dev_box() -> Option<payload::Machine<'static>> {
+    Some(payload::Machine {
+        id: "m1",
+        name: "dev-box",
+    })
+}
+
 #[test]
 fn a_remote_notice_names_the_machine() {
-    let body = payload::remote_notice(NoticeKind::Done, "S", "T", "m1", "dev-box");
+    let body = payload::notice(NoticeKind::Done, "S", "T", dev_box(), false);
     assert_eq!(
         parsed(&body),
         json!({"v": 1, "kind": "done", "session": "S", "title": "T",
                "machine": {"id": "m1", "name": "dev-box"}})
     );
-    let body = payload::remote_notice(NoticeKind::NeedsYou, "S", "", "m1", "dev-box");
+    let body = payload::notice(NoticeKind::NeedsYou, "S", "", dev_box(), false);
     assert_eq!(
         parsed(&body),
         json!({"v": 1, "kind": "needs_you", "session": "S", "title": "",
@@ -330,7 +337,7 @@ fn a_remote_notice_names_the_machine() {
 
 #[test]
 fn a_local_notice_has_no_machine() {
-    let body = payload::notice(NoticeKind::Failed, "S", "T");
+    let body = payload::notice(NoticeKind::Failed, "S", "T", None, false);
     assert_eq!(
         parsed(&body),
         json!({"v": 1, "kind": "failed", "session": "S", "title": "T"})

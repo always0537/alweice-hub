@@ -21,6 +21,12 @@ impl Turns {
         turn.lock_owned().await
     }
 
+    pub(crate) fn is_taken(&self, lead: &str) -> bool {
+        let turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = turns.get(lead).and_then(Weak::upgrade);
+        turn.is_some_and(|turn| turn.try_lock().is_err())
+    }
+
     pub(crate) async fn in_order(&self, leads: &BTreeSet<String>) -> Vec<OwnedMutexGuard<()>> {
         let mut held = Vec::new();
         for lead in leads {

@@ -11,6 +11,7 @@ mod hooks;
 mod hubs;
 mod letters;
 pub mod live;
+mod notices;
 mod open;
 mod order;
 mod remote;
@@ -32,7 +33,6 @@ use hub_machines::MachinesState;
 
 use check::Hub;
 use hubs::OtherHubs;
-use sight::OpenGate;
 
 pub use hooks::Hooks;
 pub use remote::Waits;
@@ -64,9 +64,11 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
         relay: deps.machines.relay(),
         waits: hooks.waits(),
     };
-    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs));
+    let machines = deps.machines.clone();
+    let tell = Arc::new(move |notice| machines.notify_on_behalf(notice));
+    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), tell);
     deps.machines.set_sight(state.sight());
-    deps.machines.set_notice_gate(Arc::new(OpenGate));
+    deps.machines.set_notice_gate(state.notice_gate());
     let router = if state.is_on() {
         api::routes().with_state(state.clone())
     } else {

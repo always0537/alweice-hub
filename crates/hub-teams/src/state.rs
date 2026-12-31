@@ -5,7 +5,8 @@ use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_live::tool::AgentTool;
 use hub_machines::messages::{Messages, Sight};
-use tokio::sync::watch;
+use hub_machines::push::NoticeGate;
+use tokio::sync::{Notify, watch};
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
@@ -14,6 +15,7 @@ use crate::check::{Check, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
+use crate::notices::{Notices, TeamGate, Tell};
 use crate::sight::TeamSight;
 use crate::tools;
 use crate::turns::Turns;
@@ -28,6 +30,7 @@ pub(crate) struct Inner {
     pub inbox: Mutex<Option<FollowerInbox>>,
     pub turns: Arc<Turns>,
     pub changes: Arc<TeamChanges>,
+    pub notices: Arc<Notices>,
     pub bus: Weak<Bus>,
     pub log: Log,
     pub closing: watch::Receiver<bool>,
@@ -37,7 +40,13 @@ pub(crate) struct Inner {
 pub struct TeamsState(Arc<Inner>);
 
 impl TeamsState {
-    pub(crate) fn new(is_on: bool, env: &PartEnv, own: Hub, hubs: Arc<dyn Hubs>) -> TeamsState {
+    pub(crate) fn new(
+        is_on: bool,
+        env: &PartEnv,
+        own: Hub,
+        hubs: Arc<dyn Hubs>,
+        tell: Tell,
+    ) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
@@ -54,6 +63,18 @@ impl TeamsState {
             unsure: Mutex::default(),
             undone: Mutex::default(),
         };
+        let notices = Notices {
+            is_on,
+            own: own.id.clone(),
+            live: live.clone(),
+            follower: follower.clone(),
+            acting: acting.clone(),
+            turns: turns.clone(),
+            tell,
+            log: env.log.clone(),
+            leads: Mutex::default(),
+            wake: Notify::new(),
+        };
         TeamsState(Arc::new(Inner {
             is_on,
             own,
@@ -64,6 +85,7 @@ impl TeamsState {
             inbox: Mutex::new(Some(inbox)),
             turns,
             changes: Arc::new(changes),
+            notices: Arc::new(notices),
             bus: Arc::downgrade(&env.bus),
             log: env.log.clone(),
             closing: env.closing.clone(),
@@ -98,6 +120,10 @@ impl TeamsState {
         Arc::new(TeamSight(Arc::downgrade(&self.0)))
     }
 
+    pub(crate) fn notice_gate(&self) -> Arc<dyn NoticeGate> {
+        Arc::new(TeamGate(Arc::downgrade(&self.0)))
+    }
+
     pub async fn caught_up(&self) {
         self.0.follower.caught_up().await;
     }
@@ -120,6 +146,7 @@ impl TeamsState {
             closing: inner.closing.clone(),
         };
         tokio::spawn(following.run(inbox));
+        tokio::spawn(inner.notices.clone().run(inner.closing.clone()));
         let check = Check {
             own: inner.own.clone(),
             live: inner.live.clone(),

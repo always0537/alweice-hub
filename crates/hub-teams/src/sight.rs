@@ -7,7 +7,6 @@ use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
 use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Sight};
-use hub_machines::push::{NoticeGate, SessionNotice};
 use serde_json::Value;
 
 use crate::letters::{InTeam, in_team};
@@ -136,14 +135,5 @@ impl Sight for TeamSight {
             END_WORKER => Some(teams.order(session, Order::End, args).await),
             _ => None,
         }
-    }
-}
-
-pub(crate) struct OpenGate;
-
-#[async_trait]
-impl NoticeGate for OpenGate {
-    async fn lets_through(&self, _notice: &SessionNotice) -> bool {
-        true
     }
 }

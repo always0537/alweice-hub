@@ -121,6 +121,7 @@ async fn the_resync_of_a_machine_is_sent_before_its_new_events() {
             kind: "session.text".into(),
             session: None,
             data: json!({}),
+            is_new: true,
         });
         bus.publish("machine.resync", None, json!({"id": "m1"}));
         let mut sent = Vec::new();

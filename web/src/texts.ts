@@ -1026,6 +1026,7 @@ export const texts = {
   usageMachineLabel: (name: string, state: string | null) =>
     state === null ? name : `${name} · ${state}`,
   pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
+  pushFailedFor: { quota: 'Failed · usage limit' },
   pushKindOn: (kind: string, machine: string) => `${kind} · ${machine}`,
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',

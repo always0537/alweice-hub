@@ -7,11 +7,10 @@ use hub_base::bus::{Bus, BusEvent, Subscription};
 use hub_machines::machines::datalink::LOCAL;
 use hub_machines::machines::relay::RemoteEvent;
 use serde::Deserialize;
-use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::unconstrained;
 
-use crate::act::{Listing, MailStatus, Quotas, TeamSessions};
+use crate::act::{Listing, MailState, MailStatus, Quotas, TeamSessions};
 use crate::acting::Place;
 use crate::check::Duties;
 use crate::hubs::{Feed, Hubs};
@@ -97,6 +96,7 @@ fn event_here(event: &BusEvent) -> Event {
         kind: event.kind.clone(),
         session: event.session.clone(),
         data: event.data.clone(),
+        is_new: true,
     }
 }
 
@@ -106,6 +106,7 @@ fn event_there(event: &RemoteEvent) -> Event {
         kind: event.kind.clone(),
         session: event.session.clone(),
         data: event.data.clone(),
+        is_new: event.is_new,
     }
 }
 
@@ -197,7 +198,7 @@ impl Task {
             }
             ("machine.resync", Some(id)) => self.on_other_run(id),
             ("machine.removed", Some(id)) => self.forget(id),
-            (TEAM_MAIL, _) => self.on_mail_moved(LOCAL, event.session.as_deref(), &event.data),
+            (TEAM_MAIL, _) => self.on_mail_moved(LOCAL, &event_here(event)),
             (kind, _) if is_followed(kind) => self.live().event(LOCAL, &event_here(event)),
             _ => {}
         }
@@ -214,16 +215,20 @@ impl Task {
             return;
         };
         if event.kind == TEAM_MAIL {
-            self.on_mail_moved(&event.machine, event.session.as_deref(), &event.data);
+            self.on_mail_moved(&event.machine, &event_there(&event));
         } else if is_followed(&event.kind) {
             self.live().event(&event.machine, &event_there(&event));
         }
     }
 
-    fn on_mail_moved(&self, machine: &str, session: Option<&str>, status: &Value) {
-        if let (Some(session), Ok(status)) = (session, MailStatus::deserialize(status)) {
-            let lead = Place::new(machine, session);
-            self.following.duties.mail_moved(&lead, &status);
+    fn on_mail_moved(&self, machine: &str, event: &Event) {
+        let status = MailStatus::deserialize(&event.data);
+        if let (Some(session), Ok(status)) = (&event.session, status) {
+            let to = Place::new(machine, session);
+            if event.is_new && status.state == MailState::Read {
+                self.live().mail_was_read(&to);
+            }
+            self.following.duties.mail_moved(&to, &status);
         }
     }
 

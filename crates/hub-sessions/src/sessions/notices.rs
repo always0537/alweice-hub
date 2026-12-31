@@ -31,6 +31,16 @@ pub struct Notice {
     pub session: String,
     pub kind: NoticeKind,
     pub owner: Option<String>,
+    pub by_user: bool,
+    pub again: bool,
+    pub quota_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Why {
+    pub by_user: bool,
+    pub again: bool,
+    pub quota_until: Option<i64>,
 }
 
 impl Notice {
@@ -45,12 +55,15 @@ impl Sessions {
         self
     }
 
-    pub(crate) fn notify(&self, id: &str, kind: NoticeKind) {
+    pub(crate) fn notify(&self, id: &str, kind: NoticeKind, why: Why) {
         if let Some(notices) = &self.notices {
             let _ = notices.send(Notice {
                 session: id.to_string(),
                 kind,
                 owner: self.owner_label(id),
+                by_user: why.by_user,
+                again: why.again,
+                quota_until: why.quota_until,
             });
         }
     }

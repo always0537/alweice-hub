@@ -385,6 +385,9 @@ fn push_notice(notice: sessions::Notice) -> push::Notice {
             sessions::NoticeKind::Failed => push::NoticeKind::Failed,
         },
         owner: notice.owner,
+        by_user: notice.by_user,
+        again: notice.again,
+        quota_until: notice.quota_until,
     }
 }
 

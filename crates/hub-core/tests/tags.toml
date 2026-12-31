@@ -133,6 +133,9 @@ uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 [teams_moves]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
+[teams_notices]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
 [teams_take_over]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 

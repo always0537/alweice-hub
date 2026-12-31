@@ -7,7 +7,7 @@ use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_machines::machines::relay::RemoteEvent;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 
 use crate::act::{
     ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
@@ -19,6 +19,7 @@ use crate::check::{Check, Duties, Hub};
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
+use crate::notices::Notices;
 use crate::session::{Ask, HandedBy, Member, Session, Team};
 use crate::state::Inner;
 
@@ -545,14 +546,26 @@ impl World {
         let changes = self.changes_of(own.clone());
         Arc::new(Inner {
             is_on,
-            own,
+            own: own.clone(),
             acting: self.acting.clone(),
             hubs: self.hubs.clone(),
             live: self.live.clone(),
             follower: self.follower.clone(),
             inbox: Mutex::default(),
             turns: changes.turns.clone(),
-            changes,
+            changes: changes.clone(),
+            notices: Arc::new(Notices {
+                is_on,
+                own: own.id,
+                live: self.live.clone(),
+                follower: self.follower.clone(),
+                acting: self.acting.clone(),
+                turns: changes.turns.clone(),
+                tell: Arc::new(|_| {}),
+                log: Log::new(self.dir.path()),
+                leads: Mutex::default(),
+                wake: Notify::new(),
+            }),
             bus: Arc::downgrade(&self.bus),
             log: Log::new(self.dir.path()),
             closing: self.closing.subscribe(),
@@ -576,7 +589,15 @@ impl World {
 
     pub(crate) fn change_here(&self, id: &str, fields: Value) {
         self.here.change(id, &fields);
-        let seq = self.bus.publish("session.patch", Some(id), fields);
+        self.say_here("session.patch", id, fields);
+    }
+
+    pub(crate) fn say_here(&self, kind: &str, id: &str, data: Value) {
+        let last = *self.here.seq.lock().unwrap();
+        while self.bus.seq() < last {
+            self.bus.publish("session.text", Some(id), json!({}));
+        }
+        let seq = self.bus.publish(kind, Some(id), data);
         *self.here.seq.lock().unwrap() = seq;
     }
 
@@ -620,12 +641,17 @@ impl FakeHubs {
     }
 
     pub(crate) fn say(&self, seq: u64, kind: &str, id: &str, data: Value) {
+        self.relay(true, seq, kind, id, data);
+    }
+
+    pub(crate) fn relay(&self, is_new: bool, seq: u64, kind: &str, id: &str, data: Value) {
         let _ = self.events.send(Arc::new(RemoteEvent {
             machine: THERE.to_string(),
             seq,
             kind: kind.to_string(),
             session: Some(id.to_string()),
             data,
+            is_new,
         }));
     }
 }
