@@ -3,11 +3,6 @@ use std::ffi::OsStr;
 use super::*;
 
 #[test]
-fn the_client_speaks_the_core_s_api_version() {
-    assert_eq!(hub_client::API_VERSION, hub_core::API_VERSION);
-}
-
-#[test]
 fn askpass_is_not_in_the_help() {
     let help = Cli::command().render_long_help().to_string();
     assert!(help.contains("uninstall"), "{help}");

@@ -36,6 +36,11 @@ fn only_a_release_that_could_not_be_asked_is_unavailable() {
     );
 }
 
+#[test]
+fn the_client_speaks_the_core_s_api_version() {
+    assert_eq!(hub_client::API_VERSION, API_VERSION);
+}
+
 fn updater() -> (tempfile::TempDir, InstalledUpdater) {
     let dir = tempfile::tempdir().unwrap();
     let updater = InstalledUpdater {
@@ -160,14 +165,10 @@ mod checking {
     use super::*;
 
     use hub_client::testing::fake_release::FakeRelease;
-    use hub_core::config::{self, Config, Key};
 
     fn set_update_check(updater: &InstalledUpdater, on: bool) {
-        let wanted = Config {
-            update_check: on,
-            ..Config::default()
-        };
-        config::set(&updater.data_dir, Key::UpdateCheck, &wanted).unwrap();
+        let config = serde_json::json!({ "updateCheck": on });
+        std::fs::write(updater.data_dir.join("config.json"), config.to_string()).unwrap();
     }
 
     #[test]

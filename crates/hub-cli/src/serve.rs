@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use hub_client::install_lock::{self, LockError};
 use hub_client::release::{self, ReleaseError, Sha256Sums};
 use hub_client::version::Version;
+#[cfg(test)]
+use hub_core::API_VERSION;
 use hub_core::clock::SystemClock;
 use hub_core::self_update::{
     AskedBy, Progress, Release, Stage, StartFailure, UpdateResult, Updater,
