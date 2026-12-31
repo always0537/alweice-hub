@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::*;
+use crate::changes::{TeamChanges, duties};
 use crate::fake::{HERE, HUB_HERE, HUB_THERE, THERE, WITHIN, World, with};
 use crate::live::LiveSessions;
 use crate::session::Session;
@@ -97,6 +98,7 @@ fn quiet() -> Value {
 struct Ship {
     world: World,
     notices: Arc<Notices>,
+    changes: Arc<TeamChanges>,
     told: UnboundedReceiver<SessionNotice>,
     dir: tempfile::TempDir,
     closing: watch::Sender<bool>,
@@ -110,13 +112,14 @@ impl Ship {
     fn switched(is_on: bool, world: World) -> Ship {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = unbounded_channel();
+        let changes = world.changes();
         let notices = Arc::new(Notices {
             is_on,
             own: HUB_HERE.to_string(),
             live: world.live.clone(),
             follower: world.follower.clone(),
             acting: world.acting.clone(),
-            turns: Arc::default(),
+            turns: changes.turns.clone(),
             tell: Arc::new(move |notice| tell.send(notice).unwrap()),
             log: Log::new(dir.path()),
             leads: Mutex::default(),
@@ -125,6 +128,7 @@ impl Ship {
         Ship {
             world,
             notices,
+            changes,
             told,
             dir,
             closing: watch::Sender::new(false),
@@ -145,6 +149,13 @@ impl Ship {
     fn start(&self) {
         let running = self.notices.clone().run(self.closing.subscribe());
         tokio::spawn(running);
+    }
+
+    fn let_go(&self) -> Vec<SessionNotice> {
+        let everyone = self.world.live.all().into_iter();
+        everyone
+            .filter_map(|seen| self.notices.let_go_of(&seen.place))
+            .collect()
     }
 
     fn goes_on(&self) -> bool {
@@ -315,7 +326,7 @@ async fn a_held_done_goes_out_when_the_last_worker_is_ended() {
     assert_eq!(told, done_let_go());
     assert!(ship.sends(told).await);
     ship.held(false).await;
-    assert!(ship.notices.let_go().is_empty());
+    assert!(ship.let_go().is_empty());
     assert!(ship.told.is_empty());
 }
 
@@ -329,32 +340,32 @@ async fn a_done_held_before_a_restart_waits_for_a_machine_that_is_away() {
     });
     world.wait_for(HERE, "L", |_| true).await;
     let ship = Ship::new(world);
-    assert!(ship.notices.let_go().is_empty(), "nobody knows how W does");
+    assert!(ship.let_go().is_empty(), "nobody knows how W does");
 
     ship.world.connect();
     let is_busy = |seen: &Seen| seen.is_online && seen.session.turn_running;
     ship.world.wait_for(THERE, "W", is_busy).await;
-    assert!(ship.notices.let_go().is_empty());
+    assert!(ship.let_go().is_empty());
     ship.world.disconnect();
     ship.world
         .wait_for(THERE, "W", |seen| !seen.is_online)
         .await;
-    assert!(ship.notices.let_go().is_empty());
+    assert!(ship.let_go().is_empty());
     ship.world.connect();
     ship.world
         .wait("the list", |live| live.is_whole(THERE))
         .await;
-    assert!(ship.notices.let_go().is_empty());
+    assert!(ship.let_go().is_empty());
 
     let done = json!({"turnRunning": false, "report": {"no": 2, "read": 1}});
     ship.world.change_there("W", done);
     ship.world
         .wait_for(THERE, "W", |seen| !seen.session.turn_running)
         .await;
-    assert!(ship.notices.let_go().is_empty(), "its result is unread");
+    assert!(ship.let_go().is_empty(), "its result is unread");
     ship.world.live.report_read(&Place::new(THERE, "W"), 2);
-    assert_eq!(ship.notices.let_go(), [done_let_go()]);
-    assert!(ship.notices.let_go().is_empty());
+    assert_eq!(ship.let_go(), [done_let_go()]);
+    assert!(ship.let_go().is_empty());
     assert!(ship.sends(done_let_go()).await);
     assert!(!ship.sends(done_let_go()).await);
 }
@@ -384,7 +395,7 @@ async fn a_lead_that_is_not_idle_lets_nothing_go() {
         lead["state"] = json!(state);
         lead["turnRunning"] = json!(turn_running);
         let ship = Ship::read(&[lead], &there).await;
-        assert!(ship.notices.let_go().is_empty(), "{state}");
+        assert!(ship.let_go().is_empty(), "{state}");
     }
 }
 
@@ -406,9 +417,9 @@ async fn the_notice_of_a_turn_stands_for_the_held_one() {
         ("error", notice("L", Failed)),
     ] {
         let ship = after_a_turn_that_ended(reason).await;
-        assert!(ship.notices.let_go().is_empty(), "{reason}");
+        assert!(ship.let_go().is_empty(), "{reason}");
         assert!(ship.sends(of).await, "{reason}");
-        assert!(ship.notices.let_go().is_empty(), "{reason}");
+        assert!(ship.let_go().is_empty(), "{reason}");
         assert!(!ship.sends(done_let_go()).await, "{reason}");
     }
 }
@@ -416,7 +427,7 @@ async fn the_notice_of_a_turn_stands_for_the_held_one() {
 #[tokio::test(start_paused = true)]
 async fn a_turn_without_a_notice_lets_the_held_one_go() {
     let ship = after_a_turn_that_ended("interrupted").await;
-    assert_eq!(ship.notices.let_go(), [done_let_go()]);
+    assert_eq!(ship.let_go(), [done_let_go()]);
     assert!(ship.sends(done_let_go()).await);
     assert!(!ship.sends(done_let_go()).await);
 }
@@ -551,7 +562,7 @@ async fn a_turn_whose_notice_will_not_come_does_not_keep_the_held_one() {
         hubs.relay(is_new, 9, "session.turn_ended", "L", ended.clone());
         ship.world.follower.caught_up().await;
         let expected = if is_new { vec![] } else { vec![away.clone()] };
-        assert_eq!(ship.notices.let_go(), expected);
+        assert_eq!(ship.let_go(), expected);
         if is_new {
             ship.world.disconnect();
             ship.world
@@ -560,7 +571,212 @@ async fn a_turn_whose_notice_will_not_come_does_not_keep_the_held_one() {
             ship.world.connect();
             let is_read = |live: &LiveSessions| live.is_whole(THERE);
             ship.world.wait("the list", is_read).await;
-            assert_eq!(ship.notices.let_go(), std::slice::from_ref(&away));
+            assert_eq!(ship.let_go(), std::slice::from_ref(&away));
         }
+    }
+}
+
+fn lead_naming(worker: &str) -> Value {
+    let mut lead = lead(true);
+    lead["team"]["elsewhere"] = json!([{"session": worker, "hub": HUB_THERE, "title": worker,
+                                        "machine": "dev-box"}]);
+    lead
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Leaves {
+    RemovedHere,
+    RemovedThere,
+    MovedOut,
+}
+
+async fn after_the_last_worker(leaves: Leaves) -> Ship {
+    let last = [worker("W", busy())];
+    let ship = match leaves {
+        Leaves::RemovedThere => Ship::read(&[lead_naming("W")], &last).await,
+        Leaves::RemovedHere | Leaves::MovedOut => {
+            Ship::read(&[&[lead(true)][..], &last].concat(), &[]).await
+        }
+    };
+    assert!(ship.let_go().is_empty(), "W still works");
+    match leaves {
+        Leaves::RemovedHere => {
+            ship.world.here.hold(&[lead(true)]);
+            ship.world.say_here("session.removed", "W", json!({}));
+            ship.world.change_here("L", json!({ "team": null }));
+        }
+        Leaves::RemovedThere => {
+            ship.world.live.removed(&Place::new(THERE, "W"));
+            let team = ship.world.live.get(&Place::new(HERE, "L"));
+            let team = team.unwrap().session.team.unwrap();
+            let duties = duties(true, &ship.changes, &ship.closing.subscribe());
+            duties.worker_gone(&Place::new(HERE, "L"), &team.elsewhere[0]);
+        }
+        Leaves::MovedOut => {
+            let place = Place::new(HERE, "W");
+            let moved = ship.changes.clone().move_session(&place, None).await;
+            assert_eq!(moved.unwrap(), []);
+        }
+    }
+    ship.world
+        .wait_for(HERE, "L", |seen| seen.session.team.is_none())
+        .await;
+    ship
+}
+
+const WAYS: [Leaves; 3] = [Leaves::RemovedHere, Leaves::RemovedThere, Leaves::MovedOut];
+
+#[tokio::test(start_paused = true)]
+async fn a_held_done_goes_out_once_when_the_last_worker_leaves() {
+    for leaves in WAYS {
+        let mut ship = after_the_last_worker(leaves).await;
+        ship.start();
+        let told = ship.next().await;
+        assert_eq!(told, done_let_go(), "{leaves:?}");
+        assert!(ship.sends(told).await, "{leaves:?}");
+        ship.turn("L", true).await;
+        assert!(!ship.sends(done_let_go()).await, "{leaves:?}");
+        ship.turn("L", false).await;
+        assert!(ship.let_go().is_empty() && ship.told.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_turn_that_hears_of_the_last_worker_tells_the_held_done() {
+    for leaves in WAYS {
+        let ship = after_the_last_worker(leaves).await;
+        ship.turn("L", true).await;
+        ship.start();
+        assert!(ship.sends(done_let_go()).await, "{leaves:?}");
+        assert!(!ship.sends(done_let_go()).await, "{leaves:?}");
+        ship.turn("L", false).await;
+        assert!(ship.let_go().is_empty() && ship.told.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_goes_over_to_the_next_team() {
+    let ship = after_the_last_worker(Leaves::MovedOut).await;
+    ship.turn("L", true).await;
+    ship.start();
+    let team = lead(false)["team"].clone();
+    ship.world.change_here("W", worker("W", busy()));
+    ship.world.change_here("L", json!({ "team": team }));
+    ship.held(true).await;
+    assert!(!ship.sends(done_let_go()).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_done_let_go_does_not_come_back_with_the_team() {
+    let ship = Ship::read(&[lead(true)], &[]).await;
+    assert_eq!(ship.let_go(), [done_let_go()]);
+    ship.world.change_here("L", json!({ "team": null }));
+    ship.world
+        .wait_for(HERE, "L", |seen| seen.session.team.is_none())
+        .await;
+    assert!(ship.notices.to_settle().is_empty());
+    assert!(ship.let_go().is_empty());
+    assert!(ship.sends(done_let_go()).await);
+    assert!(!ship.sends(done_let_go()).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_that_becomes_a_worker_tells_no_held_done() {
+    a_lead_becomes_a_worker(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_whose_turn_ends_while_it_moves_tells_no_done() {
+    a_lead_becomes_a_worker(true).await;
+}
+
+async fn a_lead_becomes_a_worker(own_turn_ends: bool) {
+    let here = [lead(true), worker("W", busy()), with("M", json!({}))];
+    let ship = Ship::read(&here, &[]).await;
+    ship.world.wait_for(HERE, "M", |_| true).await;
+    let (changes, turns) = (ship.changes.clone(), ship.notices.turns.clone());
+    let gate = ship.world.here.hold_the_calls();
+    let (moved, to) = (Place::new(HERE, "L"), Place::new(HERE, "M"));
+    let moving = tokio::spawn({
+        let (changes, moved, to) = (changes.clone(), moved.clone(), to.clone());
+        async move { changes.move_session(&moved, Some(&to)).await }
+    });
+    if own_turn_ends {
+        ship.turn("L", true).await;
+    }
+    ship.start();
+    let of_l = |call: &String| call == "report L";
+    while !ship.world.here.calls().iter().any(of_l) {
+        if gate.available_permits() == 0 {
+            gate.add_permits(1);
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!ship.goes_on(), "its worker has left already");
+    if own_turn_ends {
+        let ended = json!({"reason": "done"});
+        ship.world.say_here("session.turn_ended", "L", ended);
+        assert!(!ship.sends(notice("L", Done)).await);
+        ship.turn("L", false).await;
+    }
+    for _ in 0..20 {
+        ship.world.follower.caught_up().await;
+        tokio::task::yield_now().await;
+    }
+    assert!(ship.told.is_empty());
+    gate.add_permits(100);
+    assert_eq!(moving.await.unwrap().unwrap(), []);
+    let _settled = turns.turn("L").await;
+    assert!(ship.told.is_empty());
+    let now = ship.world.live.get(&moved).unwrap();
+    let its_lead = now.session.lead.map(|lead| lead.session);
+    assert_eq!((its_lead.as_deref(), now.session.team), (Some("M"), None));
+    assert!(!ship.sends(done_let_go()).await);
+    assert!(!ship.sends(notice("L", Done)).await);
+
+    assert_eq!(changes.move_session(&moved, None).await.unwrap(), []);
+    assert!(ship.let_go().is_empty() && ship.told.is_empty());
+    assert!(!ship.sends(done_let_go()).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_from_before_does_not_bring_a_told_hold_back() {
+    let theirs = [lead(true), with("X", json!({}))];
+    let ship = Ship::read(&[], &theirs).await;
+    let begun = *ship.world.there.lists_begun().borrow();
+    let gate = ship.world.there.hold_the_calls();
+    ship.world.follower.read_again(THERE);
+    let mut lists = ship.world.there.lists_begun();
+    lists.wait_for(|lists| *lists > begun).await.unwrap();
+    ship.world.change_there("L", json!({ "team": null }));
+    let no_team = |seen: &Seen| seen.session.team.is_none();
+    ship.world.wait_for(THERE, "L", no_team).await;
+    let done = there(done_let_go());
+    assert_eq!(ship.let_go(), std::slice::from_ref(&done));
+    assert!(ship.sends(done.clone()).await);
+    assert!(ship.notices.to_settle().is_empty());
+
+    gate.add_permits(10);
+    let l = Place::new(THERE, "L");
+    let since = *ship.world.there.lists_begun().borrow();
+    ship.world.follower.read_again(THERE);
+    lists.wait_for(|lists| *lists > since).await.unwrap();
+    ship.world.follower.caught_up().await;
+    assert_eq!(ship.world.live.get(&l).unwrap().lost_hold, None);
+    assert!(ship.let_go().is_empty());
+    assert!(!ship.sends(done).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_done_during_a_change_of_the_team_waits_and_one_told_before_does_not() {
+    for (of, told_later) in [
+        (notice("L", Done), vec![done_let_go()]),
+        (done_let_go(), vec![]),
+    ] {
+        let ship = Ship::read(&[lead(false), worker("W", quiet())], &[]).await;
+        let changing = ship.notices.turns.turn("L").await;
+        assert!(!ship.sends(of).await);
+        drop(changing);
+        assert_eq!(ship.let_go(), told_later);
     }
 }

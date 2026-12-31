@@ -57,6 +57,7 @@ struct Kept {
     result_since: u64,
     turns_over: u64,
     last_end: Option<TurnEnd>,
+    lost_hold: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,7 @@ impl Kept {
             result_since: now,
             turns_over: 0,
             last_end: None,
+            lost_hold: None,
         }
     }
 
@@ -118,6 +120,13 @@ impl Kept {
             Change::OfTeams
         };
         self.note_what_happened(&session, now);
+        if session.lead.is_some() {
+            self.lost_hold = None;
+        } else if session.team.is_none()
+            && let Some(team) = self.session.team.take_if(|team| team.held)
+        {
+            self.lost_hold = Some(team.hub);
+        }
         self.session = session;
         self.look_at_marks();
         change
@@ -181,6 +190,7 @@ impl Side {
             is_new: kept.is_new,
             was_read: self.was_read,
             last_end: kept.last_end,
+            lost_hold: kept.lost_hold.clone(),
             is_told_to_stop: kept.ordered.is_some(),
         }
     }
@@ -297,6 +307,25 @@ impl Side {
         Change::Something
     }
 
+    fn lost_holds(&self) -> HashMap<String, Option<String>> {
+        let without_team = self.sessions.iter();
+        without_team
+            .filter(|(_, kept)| kept.session.team.is_none())
+            .map(|(id, kept)| (id.clone(), kept.lost_hold.clone()))
+            .collect()
+    }
+
+    fn keep_lost_holds(&mut self, without_team: HashMap<String, Option<String>>) {
+        for (id, lost_hold) in without_team {
+            if let Some(kept) = self.sessions.get_mut(&id)
+                && kept.session.team.is_none()
+                && kept.session.lead.is_none()
+            {
+                kept.lost_hold = lost_hold;
+            }
+        }
+    }
+
     fn take_list(&mut self, begun: u64, sessions: Vec<Session>) {
         let mut before = std::mem::take(&mut self.sessions);
         self.removed.retain(|_, at| *at > begun);
@@ -388,6 +417,7 @@ pub struct Seen {
     pub is_told_to_stop: bool,
     pub was_read: bool,
     pub last_end: Option<TurnEnd>,
+    pub lost_hold: Option<String>,
 }
 
 struct BeingOpened {
@@ -656,12 +686,14 @@ impl LiveSessions {
                 .into_iter()
                 .map(|quota| (quota.agent_id.clone(), quota))
                 .collect();
+            let without_team = side.lost_holds();
             side.take_list(begun, list.sessions);
             side.whole_since = Some(begun);
             side.was_read = true;
             for event in &reading.since {
                 side.apply(event);
             }
+            side.keep_lost_holds(without_team);
             Change::OfTeams
         });
     }
@@ -728,6 +760,20 @@ impl LiveSessions {
             }
             kept.set(session, now)
         });
+    }
+
+    pub(crate) fn forget_lost_hold(&self, place: &Place) {
+        if let Some(kept) = self.lock().kept(place) {
+            kept.lost_hold = None;
+        }
+    }
+
+    pub(crate) fn hold_is_on_the_new_team(&self, place: &Place) {
+        if let Some(kept) = self.lock().kept(place)
+            && kept.session.team.is_some()
+        {
+            kept.lost_hold = None;
+        }
     }
 
     pub(crate) fn told_to_stop(&self, place: &Place) {

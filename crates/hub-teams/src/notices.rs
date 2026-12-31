@@ -104,14 +104,20 @@ const SAME_RESET_SECS: u64 = 60;
 pub(crate) struct LeadNotices {
     told_limits: Vec<i64>,
     unwritten: Option<bool>,
-    is_writing: bool,
+    is_settling: bool,
     judged: Option<TurnEnd>,
     is_let_go: bool,
 }
 
 impl LeadNotices {
-    fn is_held(&self, team: &Team) -> bool {
-        self.unwritten.unwrap_or(team.held)
+    fn is_held(&self, lead: &Seen) -> bool {
+        let team = lead.session.team.as_ref();
+        self.unwritten
+            .unwrap_or(lead.lost_hold.is_some() || team.is_some_and(|team| team.held))
+    }
+
+    fn is_unwritten(&self, team: &Team) -> bool {
+        self.unwritten.is_some_and(|held| held != team.held)
     }
 
     fn is_new_limit(&mut self, until: i64) -> bool {
@@ -121,6 +127,23 @@ impl LeadNotices {
             self.told_limits.push(until);
         }
         is_new
+    }
+
+    fn follow(&mut self, seen: &Seen) {
+        let team = seen.session.team.as_ref();
+        if seen.session.lead.is_some() {
+            self.is_let_go = false;
+            self.unwritten = team.is_some_and(|team| team.held).then_some(false);
+        } else if team.is_some() && seen.lost_hold.is_some() {
+            self.unwritten.get_or_insert(true);
+        }
+        let is_written = match team {
+            Some(team) => !self.is_unwritten(team),
+            None => self.unwritten == Some(false),
+        };
+        if is_written {
+            self.unwritten = None;
+        }
     }
 
     fn let_go(&mut self) {
@@ -136,17 +159,17 @@ impl LeadNotices {
         &mut self,
         notice: &SessionNotice,
         lead: &Seen,
-        team: &Team,
         team_goes_on: bool,
+        is_changing: bool,
     ) -> Ruling {
         if notice.kind != NoticeKind::NeedsYou {
             self.judged = lead.last_end;
         }
-        let is_done_again = notice.kind == NoticeKind::Done && notice.again;
-        if is_done_again && std::mem::take(&mut self.is_let_go) {
+        let is_done = notice.kind == NoticeKind::Done;
+        if is_done && notice.again && std::mem::take(&mut self.is_let_go) {
             return Ruling::Send;
         }
-        let is_held = self.is_held(team);
+        let is_held = self.is_held(lead);
         let ruling = rule(
             notice,
             Standing::Lead {
@@ -154,6 +177,11 @@ impl LeadNotices {
                 is_held,
             },
         );
+        let ruling = if is_done && ruling == Ruling::Send && is_changing {
+            Ruling::Hold
+        } else {
+            ruling
+        };
         match ruling {
             Ruling::Send => self.unwritten = Some(false),
             Ruling::Hold => self.unwritten = Some(true),
@@ -187,11 +215,12 @@ impl Notices {
     }
 
     fn to_send(&self, notice: SessionNotice) -> Option<SessionNotice> {
+        let mut leads = self.leads();
         let everyone = self.live.all();
         let Some((lead, until)) = self.team_at_its_limit(&notice, &everyone) else {
-            return (self.rule_on(&notice, &everyone) == Ruling::Send).then_some(notice);
+            let ruling = self.rule_on(&notice, &everyone, &mut leads);
+            return (ruling == Ruling::Send).then_some(notice);
         };
-        let mut leads = self.leads();
         let told = leads.entry(lead.session.id.clone()).or_default();
         told.is_new_limit(until).then(|| as_session(lead, notice))
     }
@@ -220,28 +249,43 @@ impl Notices {
         self.leads.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn team_of<'a>(&self, seen: &'a Seen) -> Option<&'a Team> {
-        let team = seen.session.team.as_ref();
-        team.filter(|team| team.hub == self.own && seen.session.lead.is_none())
+    fn is_of_another_hub(&self, seen: &Seen) -> bool {
+        let team = seen.session.team.as_ref().map(|team| &team.hub);
+        team.or(seen.lost_hold.as_ref())
+            .is_some_and(|hub| *hub != self.own)
     }
 
-    fn rule_on(&self, notice: &SessionNotice, everyone: &[Seen]) -> Ruling {
+    fn is_followed(&self, seen: &Seen, leads: &HashMap<String, LeadNotices>) -> bool {
+        let has_team = seen.session.team.is_some() || seen.lost_hold.is_some();
+        !self.is_of_another_hub(seen) && (has_team || leads.contains_key(&seen.session.id))
+    }
+
+    fn rule_on(
+        &self,
+        notice: &SessionNotice,
+        everyone: &[Seen],
+        leads: &mut HashMap<String, LeadNotices>,
+    ) -> Ruling {
         let place = place_of(notice);
         let Some(of) = everyone.iter().find(|seen| seen.place == place) else {
             return rule(notice, ALONE);
         };
+        let id = &of.session.id;
         if let Some(lead) = &of.session.lead {
             let lead = everyone.iter().find(|seen| seen.session.id == lead.session);
             let has_lead = lead.is_some_and(|lead| lead.session.state != SessionState::Ended);
             return rule(notice, Standing::Worker { has_lead });
         }
-        let Some(team) = self.team_of(of) else {
+        if !self.is_followed(of, leads) {
             return rule(notice, ALONE);
-        };
-        let team_goes_on = workers_of(everyone, &of.session.id).any(goes_on);
-        let mut leads = self.leads();
-        let lead = leads.entry(of.session.id.clone()).or_default();
-        let ruling = lead.rule(notice, of, team, team_goes_on);
+        }
+        let team_goes_on = of.session.team.is_some() && workers_of(everyone, id).any(goes_on);
+        let is_changing = self.turns.is_taken(id);
+        let lead = leads.entry(id.clone()).or_default();
+        let ruling = lead.rule(notice, of, team_goes_on, is_changing);
+        if ruling == Ruling::Send {
+            self.live.forget_lost_hold(&place);
+        }
         self.wake.notify_one();
         ruling
     }
@@ -249,7 +293,10 @@ impl Notices {
     pub(crate) async fn run(self: Arc<Self>, mut closing: watch::Receiver<bool>) {
         let mut changes = self.live.changes();
         loop {
-            self.look_at_teams().await;
+            for lead in self.to_settle() {
+                let this = self.clone();
+                tokio::spawn(async move { this.settle(&lead).await });
+            }
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() {
                     return;
@@ -260,113 +307,69 @@ impl Notices {
         }
     }
 
-    async fn look_at_teams(self: &Arc<Self>) {
-        if self.holds_any() {
-            self.follower.caught_up().await;
-            for notice in self.let_go() {
-                (self.tell)(notice);
+    fn to_settle(&self) -> Vec<Place> {
+        let mut leads = self.leads();
+        let mut everyone = self.live.all();
+        for seen in &mut everyone {
+            let lead = leads.get(&seen.session.id);
+            if lead.is_some_and(|lead| lead.unwritten == Some(false)) {
+                self.live.forget_lost_hold(&seen.place);
+                seen.lost_hold = None;
             }
         }
-        for lead in self.to_write() {
-            let this = self.clone();
-            tokio::spawn(async move { this.write(&lead).await });
-        }
-    }
-
-    fn holds_any(&self) -> bool {
-        let leads = self.leads();
-        self.live.all().iter().any(|seen| {
-            self.team_of(seen).is_some_and(|team| {
-                let lead = leads.get(&seen.session.id);
-                lead.map_or(team.held, |lead| lead.is_held(team))
-            })
-        })
-    }
-
-    fn let_go(&self) -> Vec<SessionNotice> {
-        let everyone = self.live.all();
-        let mut leads = self.leads();
-        let mut told = Vec::new();
-        for seen in &everyone {
-            let session = &seen.session;
-            let Some(team) = self.team_of(seen) else {
-                continue;
-            };
-            let is_idle = session.state == SessionState::Running && !session.turn_running;
-            let is_known = seen.is_online && self.live.is_whole(&seen.place.machine);
-            let lead = leads.entry(session.id.clone()).or_default();
-            if is_idle
-                && is_known
-                && lead.is_held(team)
-                && !lead.will_hear_of(seen.last_end)
-                && workers_of(&everyone, &session.id).all(is_surely_quiet)
-            {
-                lead.let_go();
-                told.push(SessionNotice {
-                    machine: elsewhere(&seen.place),
-                    session: session.id.clone(),
-                    title: session.title.clone(),
-                    kind: NoticeKind::Done,
-                    by_user: false,
-                    again: true,
-                    quota_until: None,
-                });
-            }
-        }
-        told
-    }
-
-    fn to_write(&self) -> Vec<Place> {
-        let everyone = self.live.all();
-        let mut leads = self.leads();
         leads.retain(|id, _| everyone.iter().any(|seen| seen.session.id == *id));
-        let mut to_write = Vec::new();
+        let mut to_settle = Vec::new();
         for seen in everyone.iter().filter(|seen| seen.is_online) {
-            let Some(lead) = leads.get_mut(&seen.session.id) else {
+            let id = &seen.session.id;
+            if !self.is_followed(seen, &leads) {
                 continue;
-            };
-            if lead.unwritten.is_some() && !lead.is_writing {
-                lead.is_writing = true;
-                to_write.push(seen.place.clone());
+            }
+            let lead = leads.entry(id.clone()).or_default();
+            lead.follow(seen);
+            self.live.hold_is_on_the_new_team(&seen.place);
+            let team = seen.session.team.as_ref();
+            let has_work = team.is_some_and(|team| lead.is_unwritten(team))
+                || self.may_let_go(seen, &everyone, lead);
+            if has_work && !lead.is_settling {
+                lead.is_settling = true;
+                to_settle.push(seen.place.clone());
             }
         }
-        to_write
+        to_settle
     }
 
-    fn team_to_write(&self, place: &Place) -> Option<Team> {
-        let seen = self.live.get(place);
-        let team = seen.as_ref().and_then(|seen| self.team_of(seen));
-        let mut leads = self.leads();
-        let lead = leads.get_mut(&place.session)?;
-        let changed = team
-            .zip(lead.unwritten)
-            .filter(|(team, held)| team.held != *held);
-        let Some((team, held)) = changed else {
-            lead.unwritten = None;
-            return None;
-        };
-        Some(Team {
-            held,
-            ..team.clone()
-        })
+    fn may_let_go(&self, seen: &Seen, everyone: &[Seen], lead: &LeadNotices) -> bool {
+        let session = &seen.session;
+        session.lead.is_none()
+            && !self.is_of_another_hub(seen)
+            && lead.is_held(seen)
+            && session.state == SessionState::Running
+            && !session.turn_running
+            && seen.is_online
+            && self.live.is_whole(&seen.place.machine)
+            && !lead.will_hear_of(seen.last_end)
+            && workers_of(everyone, &session.id).all(is_surely_quiet)
     }
 
-    async fn write(&self, place: &Place) {
+    async fn settle(&self, place: &Place) {
         let _turn = self.turns.turn(&place.session).await;
+        self.follower.caught_up().await;
+        if let Some(notice) = self.let_go_of(place) {
+            (self.tell)(notice);
+        }
         let written = match self.team_to_write(place) {
             Some(team) => {
                 let was = Some(self.own.clone());
-                self.acting.set_team(place, Some(team), was).await
+                let written = self.acting.set_team(place, Some(team), was).await;
+                written.map(|_| ())
             }
-            None => {
-                self.no_longer_writing(place);
-                self.wake.notify_one();
-                return;
-            }
+            None => Ok(()),
         };
-        self.no_longer_writing(place);
+        if let Some(lead) = self.leads().get_mut(&place.session) {
+            lead.is_settling = false;
+        }
         match written {
-            Ok(_) => self.wake.notify_one(),
+            Ok(()) => self.wake.notify_one(),
             Err(ActError::Refused { code, .. }) if code == TEAM_TAKEN => {}
             Err(e) => self.log.error(&format!(
                 "Couldn't note whether a done of session {} is held back: {e:?}",
@@ -375,10 +378,39 @@ impl Notices {
         }
     }
 
-    fn no_longer_writing(&self, place: &Place) {
-        if let Some(lead) = self.leads().get_mut(&place.session) {
-            lead.is_writing = false;
+    fn let_go_of(&self, place: &Place) -> Option<SessionNotice> {
+        let mut leads = self.leads();
+        let everyone = self.live.all();
+        let seen = everyone.iter().find(|seen| seen.place == *place)?;
+        let lead = leads.entry(place.session.clone()).or_default();
+        if !self.may_let_go(seen, &everyone, lead) {
+            return None;
         }
+        lead.let_go();
+        self.live.forget_lost_hold(place);
+        Some(SessionNotice {
+            machine: elsewhere(place),
+            session: place.session.clone(),
+            title: seen.session.title.clone(),
+            kind: NoticeKind::Done,
+            by_user: false,
+            again: true,
+            quota_until: None,
+        })
+    }
+
+    fn team_to_write(&self, place: &Place) -> Option<Team> {
+        let leads = self.leads();
+        let seen = self.live.get(place)?;
+        if self.is_of_another_hub(&seen) {
+            return None;
+        }
+        let team = seen.session.team?;
+        let lead = leads.get(&place.session)?;
+        lead.is_unwritten(&team).then_some(Team {
+            held: !team.held,
+            ..team
+        })
     }
 }
 
