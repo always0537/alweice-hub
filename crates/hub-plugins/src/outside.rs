@@ -471,3 +471,6 @@ fn view(row: Row) -> PluginView {
         extras: row.extras,
     }
 }
+
+#[cfg(test)]
+mod tests;

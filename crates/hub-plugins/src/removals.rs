@@ -155,3 +155,6 @@ pub(super) async fn go_on(plugins: &Plugins) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
