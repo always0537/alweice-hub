@@ -163,15 +163,15 @@ describe('the text field', () => {
     expect(inputs()).toHaveLength(1)
   })
 
-  it("sends at once a Latin word that Android's keyboard still composes", async () => {
+  it.each(['ls', 'für', 'файл'])("sends at once %s, which Android's keyboard still composes", async (word) => {
     await openTerminal()
     field().element.focus()
-    endsWhenLeft(field().element, 'ls')
+    endsWhenLeft(field().element, word)
     compose('start', '')
-    compose('update', 'ls')
-    await field().setValue('ls')
+    compose('update', word)
+    await field().setValue(word)
     await send()
-    expect(inputs()).toEqual(['ls\r'])
+    expect(inputs()).toEqual([`${word}\r`])
     expect(document.activeElement).toBe(field().element)
   })
 

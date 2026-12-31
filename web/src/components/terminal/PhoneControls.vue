@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
-import { finishComposition, isLatin } from '../../terminal/composing'
+import { finishComposition, isPlainWord } from '../../terminal/composing'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import type { Key } from './TerminalPanel.vue'
@@ -61,7 +61,7 @@ function readField(): void {
 function onSend(): void {
   if (composed !== null) {
     isSendWaiting = true
-    if (isLatin(composed)) finishComposition(field.value!)
+    if (isPlainWord(composed)) finishComposition(field.value!)
     return
   }
   readField()

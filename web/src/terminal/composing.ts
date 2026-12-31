@@ -14,7 +14,11 @@ function unheard(moveFocus: () => void): void {
   for (const type of ['blur', 'focus']) document.removeEventListener(type, stop, true)
 }
 
-export const isLatin = (text: string): boolean => /^[\x20-\x7e]+$/.test(text)
+const MAY_BE_UNFINISHED =
+  /[\p{Script=Bopomofo}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ˊˇˋ˙]/u
+
+export const isPlainWord = (composed: string): boolean =>
+  composed !== '' && !MAY_BE_UNFINISHED.test(composed)
 
 export function actsAfterComposition(field: HTMLTextAreaElement): (act: () => void) => void {
   let composed: string | null = null
@@ -34,6 +38,6 @@ export function actsAfterComposition(field: HTMLTextAreaElement): (act: () => vo
       return
     }
     waiting.push(act)
-    if (isLatin(composed)) finishComposition(field)
+    if (isPlainWord(composed)) finishComposition(field)
   }
 }

@@ -316,7 +316,7 @@ onBeforeUnmount(() => {
 const reconnect = () => socket.value?.reconnect()
 
 defineExpose<
-  TerminalPanel & { 
+  TerminalPanel & {
     link: Ref<Link>
     ended: Ref<TerminalEndReason | null>
     reconnect(): void
