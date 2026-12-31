@@ -605,6 +605,25 @@ export const texts = {
 
   untitledConversation: 'New conversation',
   mailFrom: (title: string, agent: string, machine: string) => `From ${title} (${agent}, ${machine})`,
+  taskFrom: (title: string, agent: string, machine: string) =>
+    `Task from ${title} (${agent}, ${machine})`,
+  leadFrom: (title: string, agent: string, machine: string) =>
+    `From your lead, ${title} (${agent}, ${machine})`,
+  reportAbout: (title: string, agent: string, machine: string) => `${title} (${agent}, ${machine})`,
+  reportDone: 'Done',
+  reportFailed: (reason: string) => (reason === '' ? 'Failed' : `Failed: ${reason}`),
+  reportUsageLimit: 'Failed · usage limit',
+  reportStopped: 'Stopped',
+  reportEnded: 'Ended',
+  reportAsks: (title: string) => `Asks: ${title}`,
+  reportStillWaiting: (title: string) => `Still waiting: ${title}`,
+  reportJoined: 'Joined your team',
+  reportLeft: 'Left your team',
+  reportRemoved: 'Removed from the Hub',
+  reportAnswered: (label: string) => `Answered by you: ${label}`,
+  reportBackground: (count: number) =>
+    `${counted(count, 'background task', 'background tasks')} running`,
+  toldWorker: (text: string) => `You told it: ${text}`,
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {

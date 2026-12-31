@@ -1,6 +1,7 @@
 import type { Item } from '../../api'
 import { md } from '../../markdown'
 import { fileNameOf, splitFiles } from '../../messageFiles'
+import { mailSegments } from './mail'
 import { todoChangeText, type TodoChange } from './todos'
 
 export interface Match {
@@ -34,9 +35,10 @@ function answerText(item: object, text: string): string {
 export function segmentsOf(item: Item, change: TodoChange | null): string[] {
   switch (item.type) {
     case 'user': {
-      if (item.mail) return [item.text]
+      const notes = (item.notes ?? []).flatMap((note) => mailSegments(note, note.text))
+      if (item.mail) return [...notes, ...mailSegments(item.mail, item.text)]
       const { typed, paths } = splitFiles(item.text)
-      return [...paths.map(fileNameOf), typed]
+      return [...notes, ...paths.map(fileNameOf), typed]
     }
     case 'assistant':
       return [answerText(item, item.text)]

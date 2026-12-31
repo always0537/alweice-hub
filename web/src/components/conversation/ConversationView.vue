@@ -1185,6 +1185,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :text="q.text"
                 :pictures="q.pictures"
                 :mail="q.mail"
+                :notes="q.notes"
                 :spec="specOf(q)"
                 :agent-name="current.agentName"
                 :deferred="q.deferred"
