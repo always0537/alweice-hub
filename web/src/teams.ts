@@ -25,6 +25,14 @@ export function countWorkers(lead: Session): { count: number; working: number } 
   }
 }
 
+export function leadsOtherAgents(lead: PlacedSession): boolean {
+  const { machine, session } = lead
+  const isOther = (w: PlacedSession) =>
+    w.machine !== machine || w.session.agentId !== session.agentId
+  const seen = workersOf(session.id)
+  return session.lead === null && (seen.some(isOther) || countWorkers(session).count > seen.length)
+}
+
 export const hasWorkers = (s: Session): boolean => s.lead === null && countWorkers(s).count > 0
 
 export function canJoin(moved: SessionPlace, lead: PlacedSession): boolean {

@@ -1,7 +1,13 @@
 import { reactive } from 'vue'
-import { ApiError, endTeam, moveSession, reasonOf, type SessionPlace } from './api'
+import {
+  ApiError,
+  endTeam,
+  moveSession,
+  reasonOf,
+  type SessionPlace,
+  type TeamFailure,
+} from './api'
 import { hasWorkers, isSamePlace, sessionAt } from './teams'
-import { texts } from './texts'
 
 export interface TeamTask {
   id: number
@@ -10,8 +16,8 @@ export interface TeamTask {
   to: SessionPlace | null
   step: 'choose' | 'confirm' | 'failed'
   isGoing: boolean
-  problems: string[]
-  isPartlyDone: boolean
+  refusal: string
+  failed: TeamFailure[]
 }
 
 export const teamTasks = reactive({ asked: [] as TeamTask[] })
@@ -31,8 +37,8 @@ function newTask(kind: TeamTask['kind'], session: SessionPlace): TeamTask {
     to: null,
     step: 'choose',
     isGoing: false,
-    problems: [],
-    isPartlyDone: false,
+    refusal: '',
+    failed: [],
   })
 }
 
@@ -45,11 +51,14 @@ export function closeTask(task: TeamTask): void {
   teamTasks.asked = teamTasks.asked.filter((other) => other !== task)
 }
 
-async function send({ kind, session, to }: TeamTask): Promise<string[]> {
-  const isMove = kind === 'move'
-  const failed = await (isMove ? moveSession(session, to) : endTeam(session))
-  const say = isMove ? texts.couldntMove : texts.couldntEnd
-  return failed.map((f) => say(f.title || texts.untitledConversation, f.message))
+const send = ({ kind, session, to }: TeamTask): Promise<TeamFailure[]> =>
+  kind === 'move' ? moveSession(session, to) : endTeam(session)
+
+function stopGoing(task: TeamTask): boolean {
+  const wasGoing = going.includes(task)
+  going = going.filter((other) => other !== task)
+  task.isGoing = false
+  return wasGoing
 }
 
 export async function run(task: TeamTask): Promise<void> {
@@ -58,22 +67,17 @@ export async function run(task: TeamTask): Promise<void> {
   if (going.some(isSame)) return
   going.push(task)
   task.isGoing = true
-  let problems: string[] = []
-  let isPartlyDone = true
+  let failed: TeamFailure[] = []
+  let refusal = ''
   try {
-    problems = await send(task)
+    failed = await send(task)
   } catch (e) {
-    if (!(e instanceof ApiError)) return
-    problems = [reasonOf(e)]
-    isPartlyDone = false
-  } finally {
-    task.isGoing = false
-    const wasReset = !going.includes(task)
-    going = going.filter((other) => other !== task)
-    if (wasReset) problems = []
+    if (e instanceof ApiError) refusal = reasonOf(e)
+    else return void stopGoing(task)
   }
-  if (problems.length === 0) return closeTask(task)
-  Object.assign(task, { problems, isPartlyDone })
+  if (!stopGoing(task)) return
+  if (failed.length === 0 && refusal === '') return closeTask(task)
+  Object.assign(task, { failed, refusal })
   show(task, 'failed')
 }
 

@@ -7,6 +7,7 @@ import { countWorkers, sessionAt } from '../../teams'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
+import TeamFailures from '../ui/TeamFailures.vue'
 import LeadPicker from './LeadPicker.vue'
 
 const { task } = defineProps<{ task: TeamTask }>()
@@ -15,6 +16,8 @@ const title = computed(() => {
   if (task.kind === 'end') return texts.endTeam
   return task.to === null && task.step === 'failed' ? texts.removeFromTeam : texts.moveToTeamTitle
 })
+
+const say = computed(() => (task.kind === 'end' ? texts.couldntEnd : texts.couldntMove))
 
 const question = computed(() => {
   const moved = sessionAt(task.session)
@@ -53,14 +56,15 @@ const send = () => void run(task)
       >
         {{ question }}
       </p>
-      <div v-else role="alert" class="flex flex-col gap-1.5 text-[13.5px] break-words">
-        <p v-for="(problem, i) in task.problems" :key="i" class="text-error" data-test="team-problem">
-          {{ problem }}
-        </p>
-        <p v-if="task.isPartlyDone" class="text-fg-2" data-test="try-again-text">
-          {{ texts.tryAgainForRest }}
-        </p>
-      </div>
+      <p
+        v-else-if="task.refusal"
+        class="text-[13.5px] break-words text-error"
+        role="alert"
+        data-test="team-refusal"
+      >
+        {{ task.refusal }}
+      </p>
+      <TeamFailures v-else :failed="task.failed" :say="say" />
     </div>
     <template v-if="task.step !== 'choose'" #footer>
       <Btn ref="cancel" data-test="team-cancel" @click="closeTask(task)">{{ texts.cancel }}</Btn>

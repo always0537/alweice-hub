@@ -7,12 +7,14 @@ import {
   setDefaultAgent,
   listKinds,
   removeAgent,
+  removeAgentAndWorkers,
   renameAgent,
   scanAgents,
   type Agent,
   type AgentKind,
   type MachineId,
   type ScanResult,
+  type TeamFailure,
 } from '../../api'
 import { onAgentEvent } from '../../events'
 import { reloadSessions, removeSessions, sessionsOf } from '../../sessions'
@@ -25,6 +27,7 @@ import {
   watchSignIns,
   type SignInView,
 } from '../../signIns'
+import { hasTeams, leadsOtherAgents } from '../../teams'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
 import AgentLogo from '../ui/AgentLogo.vue'
@@ -32,6 +35,8 @@ import Btn from '../ui/Btn.vue'
 import FolderPicker from '../ui/FolderPicker.vue'
 import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
+import TeamFailures from '../ui/TeamFailures.vue'
+import WorkersChoice from '../ui/WorkersChoice.vue'
 import SignInSteps from './SignInSteps.vue'
 
 const { machine, isHidden = false } = defineProps<{ machine: MachineId; isHidden?: boolean }>()
@@ -266,6 +271,24 @@ async function saveRename(agent: Agent) {
 const removingId = ref<string | null>(null)
 const removeBusy = ref(false)
 const removeError = ref('')
+const removesWorkers = ref(false)
+const notRemoved = ref<TeamFailure[]>([])
+
+function leadsWorkersOfOthers(agent: Agent): boolean {
+  const sessions = sessionsOf(machine).sessions ?? []
+  return (
+    hasTeams() &&
+    sessions.some((s) => s.agentId === agent.id && leadsOtherAgents({ machine, session: s }))
+  )
+}
+
+async function removeWithChoice(agent: Agent): Promise<TeamFailure[]> {
+  if (leadsWorkersOfOthers(agent) && removesWorkers.value) {
+    return removeAgentAndWorkers(machine, agent.id)
+  }
+  await removeAgent(agent.id, machine)
+  return []
+}
 
 function sessionIdsOf(agent: Agent): string[] {
   return (sessionsOf(machine).sessions ?? []).filter((s) => s.agentId === agent.id).map((s) => s.id)
@@ -285,6 +308,8 @@ function removeText(agent: Agent): string {
 function askRemove(agent: Agent) {
   renamingId.value = null
   removeError.value = ''
+  removesWorkers.value = false
+  notRemoved.value = []
   removingId.value = agent.id
 }
 
@@ -302,9 +327,10 @@ async function confirmRemove(agent: Agent) {
   if (removeBusy.value) return
   removeBusy.value = true
   removeError.value = ''
+  notRemoved.value = []
   try {
-    await removeAgent(agent.id, machine)
-    await afterRemove(agent)
+    notRemoved.value = await removeWithChoice(agent)
+    if (notRemoved.value.length === 0) await afterRemove(agent)
   } catch (e) {
     if (!isApiError(e)) return
     if (e.code === 'NOT_FOUND') {
@@ -583,6 +609,19 @@ const heading = 'flex-1 text-[13px] font-semibold'
             class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"
           >
             <p class="text-[13px]" data-test="remove-text">{{ removeText(agent) }}</p>
+            <WorkersChoice
+              v-if="leadsWorkersOfOthers(agent)"
+              v-model="removesWorkers"
+              :question="texts.agentLeadsOthers"
+              :keep="texts.keepWorkers"
+              :remove="texts.removeWorkersToo"
+              :disabled="removeBusy"
+            />
+            <TeamFailures
+              v-if="notRemoved.length > 0"
+              :failed="notRemoved"
+              :say="texts.couldntRemove"
+            />
             <p v-if="removeError" class="text-[13px] text-error" role="alert" data-test="remove-error">
               {{ removeError }}
             </p>

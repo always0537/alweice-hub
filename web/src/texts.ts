@@ -1120,6 +1120,17 @@ export const texts = {
     } become workers there.`,
   couldntMove: (title: string, why: string) => `Couldn't move "${title}": ${why}`,
   couldntEnd: (title: string, why: string) => `Couldn't end "${title}": ${why}`,
+  couldntRemove: (title: string, why: string) => `Couldn't remove "${title}": ${why}`,
+  leadHasWorkers: (title: string, workers: number, working: number) =>
+    `"${title}" has ${counted(workers, 'worker', 'workers')}${
+      working > 0 ? `, ${working} still working` : ''
+    }.`,
+  removeOnlyLead: 'Remove only this conversation',
+  workersStay: 'Its workers stay, each on its own.',
+  removeWholeTeam: 'Remove the whole team',
+  agentLeadsOthers: 'Some of its conversations lead workers of other agents.',
+  keepWorkers: 'Keep those workers',
+  removeWorkersToo: 'Remove those workers too',
   tryAgainForRest: 'Try again to finish the rest.',
   teamSummary: (count: number, working: number) =>
     working > 0 ? `${count} sessions · ${working} working` : `${count} sessions`,

@@ -230,7 +230,7 @@ describe('the menu', () => {
     await openAt('W1')
     await press('more')
     await press('remove-from-team')
-    expect(allText('team-problem')).toEqual([why])
+    expect(allText('team-refusal')).toEqual([why])
     expect(isThere('try-again-text')).toBe(false)
     await press('team-again')
     expect(isThere('team-task')).toBe(false)
@@ -324,5 +324,156 @@ describe('the menu', () => {
     expect(isThere('team-task')).toBe(false)
     expect(document.activeElement).toBe(byTest('more').element)
     expect(changes()).toEqual([])
+  })
+})
+
+const deletes = () => calls.filter((c) => c.method === 'DELETE').map((c) => c.path)
+const cardIds = () =>
+  wrapper
+    .findAll('[data-test=session]')
+    .map((c) => c.attributes('href')!.split('/').at(-1)!)
+    .sort()
+
+describe('removing a lead', () => {
+  const THIRD = sessionOf('W4', { title: 'Check it', ...under('L1') })
+  const ASK = 'POST /api/teams/remove'
+
+  async function askToRemove(id: string) {
+    const card = wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
+    const item = card.element.closest('li')!
+    item.querySelector<HTMLElement>('[data-test=delete-session]')!.click()
+    await settle()
+  }
+
+  it('offers to remove only it, or the whole team (V10)', async () => {
+    await openAt('L2', [...TEAM, THIRD])
+    await askToRemove('L1')
+    expect(byTest('workers-question').text()).toBe('"Ship v1" has 3 workers, 1 still working.')
+    const labels = wrapper.findAll('dialog label').map((l) => l.text())
+    expect(labels).toEqual([
+      'Remove only this conversationIts workers stay, each on its own.',
+      'Remove the whole team',
+    ])
+    expect((byTest('keep-workers').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('dialog footer button').trigger('click')
+    await settle()
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(changes()).toEqual([])
+    expect(deletes()).toEqual([])
+  })
+
+  it('alone, as before (V10)', async () => {
+    answer('DELETE /api/sessions/L1', { status: 204 })
+    await openAt('L2')
+    await askToRemove('L1')
+    await press('confirm-remove-session')
+    expect(deletes()).toEqual(['/api/sessions/L1'])
+    expect(changes()).toEqual([])
+    expect(cardIds()).toEqual(['L2', 'L3', 'W1', 'W2', 'W3'])
+  })
+
+  it('with its team, saying what is left when some fail (V10)', async () => {
+    const failed = [{ session: local('W1'), title: 'Fix tests', message: 'It did not answer.' }]
+    answer(ASK, ok({ failed }), DONE)
+    await openAt('L2')
+    await askToRemove('L1')
+    await byTest('remove-workers').setValue()
+    await press('confirm-remove-session')
+    expect(allText('team-problem')).toEqual(['Couldn\'t remove "Fix tests": It did not answer.'])
+    expect(byTest('try-again-text').text()).toBe('Try again to finish the rest.')
+    await press('confirm-remove-session')
+    expect(sent('/api/teams/remove')).toEqual([{ lead: local('L1') }, { lead: local('L1') }])
+    expect(deletes()).toEqual([])
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(cardIds()).toEqual(['L2', 'L3', 'W3'])
+  })
+
+  it('says why the team was not removed (V10)', async () => {
+    answer(ASK, error(409, 'CANT_CHANGE_TEAM', 'Take it over first.'))
+    await openAt('L2')
+    await askToRemove('L1')
+    await byTest('remove-workers').setValue()
+    await press('confirm-remove-session')
+    expect(byTest('remove-session-error').text()).toBe('Take it over first.')
+  })
+
+  it('is not asked for a worker or a conversation without workers (V11)', async () => {
+    await openAt('L1')
+    for (const id of ['W1', 'L2']) {
+      await askToRemove(id)
+      expect(byTest('remove-session-text').exists()).toBe(true)
+      expect(isThere('workers-question')).toBe(false)
+      await wrapper.get('dialog footer button').trigger('click')
+      await settle()
+    }
+  })
+})
+
+describe('removing an agent', () => {
+  const ASK = 'POST /api/teams/remove-agent'
+
+  async function askToRemove(name: string, sessions: Session[]) {
+    await openAt('L2', sessions)
+    await wrapper.get('[data-test=settings]').trigger('click')
+    await press('settings-nav-agents')
+    const row = wrapper
+      .findAll('[data-test=agent]')
+      .find((a) => a.get('[data-test=name]').text() === name)!
+    await row
+      .findAll('button')
+      .find((b) => b.text() === 'Remove')!
+      .trigger('click')
+    await settle()
+  }
+
+  it('asks once about the workers of other agents, for every team (V12)', async () => {
+    const second = [
+      { ...OTHER, state: 'running' as const, owner: 'self' },
+      sessionOf('W5', { agentId: 'A2', ...under('L2') }),
+    ]
+    answer(ASK, DONE)
+    await askToRemove('work', [LEAD, WORKER, WORKING, ...second])
+    expect(allText('workers-question')).toEqual([
+      'Some of its conversations lead workers of other agents.',
+    ])
+    expect(wrapper.findAll('fieldset label').map((l) => l.text())).toEqual([
+      'Keep those workers',
+      'Remove those workers too',
+    ])
+    await byTest('remove-workers').setValue()
+    await press('confirm-remove')
+    expect(sent('/api/teams/remove-agent')).toEqual([{ machine: 'local', agent: 'A1' }])
+    expect(deletes()).toEqual([])
+  })
+
+  it('keeps them unless told otherwise (V12)', async () => {
+    answer('DELETE /api/agents/A1', { status: 204 })
+    await askToRemove('work', TEAM)
+    await press('confirm-remove')
+    expect(deletes()).toEqual(['/api/agents/A1'])
+    expect(changes()).toEqual([])
+  })
+
+  it('names what it could not remove, and keeps asking (V12)', async () => {
+    const failed = [{ session: local('L1'), title: 'Ship v1', message: 'It did not end.' }]
+    answer(ASK, ok({ failed }))
+    await askToRemove('work', TEAM)
+    await byTest('remove-workers').setValue()
+    await press('confirm-remove')
+    expect(allText('team-problem')).toEqual(['Couldn\'t remove "Ship v1": It did not end.'])
+    expect(isThere('confirm-remove')).toBe(true)
+  })
+
+  it('does not ask when its leads have only workers of its own, or none (V12)', async () => {
+    answer('DELETE /api/agents/A1', { status: 204 })
+    await askToRemove('work', [LEAD, OTHER, WORKER])
+    expect(isThere('workers-question')).toBe(false)
+    await press('confirm-remove')
+    expect(deletes()).toEqual(['/api/agents/A1'])
+    wrapper.unmount()
+
+    await askToRemove('job', TEAM)
+    expect(byTest('remove-text').exists()).toBe(true)
+    expect(isThere('workers-question')).toBe(false)
   })
 })
