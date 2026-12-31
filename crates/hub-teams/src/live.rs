@@ -167,6 +167,8 @@ impl Side {
             session: kept.session.clone(),
             is_online: self.is_online,
             is_working: kept.is_working(),
+            is_new: kept.is_new,
+            is_told_to_stop: kept.ordered.is_some(),
         }
     }
 
@@ -351,6 +353,8 @@ pub struct Seen {
     pub session: Session,
     pub is_online: bool,
     pub is_working: bool,
+    pub is_new: bool,
+    pub is_told_to_stop: bool,
 }
 
 struct BeingOpened {

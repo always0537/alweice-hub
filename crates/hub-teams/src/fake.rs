@@ -19,6 +19,7 @@ use crate::check::{Check, Duties, Hub};
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
+use crate::notices::Notices;
 use crate::session::{Ask, HandedBy, Member, Session, Team};
 use crate::state::Inner;
 
@@ -553,6 +554,11 @@ impl World {
             inbox: Mutex::default(),
             turns: changes.turns.clone(),
             changes,
+            notices: Arc::new(Notices {
+                own: HUB_HERE.to_string(),
+                live: self.live.clone(),
+                follower: self.follower.clone(),
+            }),
             bus: Arc::downgrade(&self.bus),
             log: Log::new(self.dir.path()),
             closing: self.closing.subscribe(),

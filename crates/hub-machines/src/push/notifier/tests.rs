@@ -128,9 +128,13 @@ mod on_behalf {
 
     #[async_trait]
     impl NoticeGate for Gate {
-        async fn lets_through(&self, notice: &SessionNotice) -> bool {
+        async fn decide(&self, notice: SessionNotice) -> Option<SessionNotice> {
             self.asked.lock().unwrap().push(notice.clone());
-            notice.session != self.shut_for
+            match notice.session.as_str() {
+                session if session == self.shut_for => None,
+                "WORKER" => Some(needs_you(None, "LEAD")),
+                _ => Some(notice),
+            }
         }
     }
 
@@ -262,5 +266,18 @@ mod on_behalf {
         let asked = gate.asked.lock().unwrap();
         assert!(asked.iter().all(|notice| notice.session != "ELSEWHERE"));
         assert_eq!(asked.len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_notice_goes_out_as_the_session_the_gate_names() {
+        let f = Fixture::new(Arc::default()).await;
+        let from_there = FromRemote::Session(needs_you(Some(m1()), "WORKER"));
+        f.remote.send(from_there).unwrap();
+        let got = f.service.got.recv_timeout(WAIT).unwrap();
+        let expected = json!({"v": 1, "kind": "needs_you", "session": "LEAD",
+                              "title": "lead LEAD"});
+        assert_eq!(got.payload(&f.browser), expected);
+        let topic = payload::topic("LEAD");
+        assert_eq!(got.header("Topic"), Some(topic.as_str()));
     }
 }

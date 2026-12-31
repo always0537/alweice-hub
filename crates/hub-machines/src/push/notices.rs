@@ -57,5 +57,5 @@ pub struct SessionNotice {
 
 #[async_trait]
 pub trait NoticeGate: Send + Sync {
-    async fn lets_through(&self, notice: &SessionNotice) -> bool;
+    async fn decide(&self, notice: SessionNotice) -> Option<SessionNotice>;
 }

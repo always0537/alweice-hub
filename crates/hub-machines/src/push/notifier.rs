@@ -66,11 +66,13 @@ struct OwnNotices {
 
 impl OwnNotices {
     async fn send(&self, notice: SessionNotice) {
-        if let Some(gate) = &self.gate
-            && !gate.lets_through(&notice).await
-        {
+        let notice = match &self.gate {
+            Some(gate) => gate.decide(notice).await,
+            None => Some(notice),
+        };
+        let Some(notice) = notice else {
             return;
-        }
+        };
         if let Some((body, topic)) = session_push(&notice, &self.machines.list()) {
             send(&self.push, body, topic).await;
         }
