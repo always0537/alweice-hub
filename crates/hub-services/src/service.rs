@@ -16,6 +16,7 @@ pub struct Service {
     #[serde(default)]
     pub app_secret: bool,
     pub revoke_url: Option<String>,
+    pub revoke_grant_url: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     pub sites: Option<Lookup>,
@@ -55,6 +56,7 @@ pub(crate) fn jira() -> Service {
         app_hint: None,
         app_secret: false,
         revoke_url: None,
+        revoke_grant_url: None,
         scopes: [
             "offline_access",
             "read:me",
@@ -98,6 +100,7 @@ pub(crate) fn bitbucket() -> Service {
         app_hint: None,
         app_secret: false,
         revoke_url: None,
+        revoke_grant_url: None,
         scopes: [
             "offline_access",
             "read:me",
@@ -132,6 +135,7 @@ pub(crate) fn slack() -> Service {
         ),
         app_secret: false,
         revoke_url: Some("https://slack.com/api/auth.revoke".to_string()),
+        revoke_grant_url: None,
         scopes: [
             "search:read.public",
             "search:read.private",

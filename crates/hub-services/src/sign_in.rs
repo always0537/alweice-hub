@@ -148,8 +148,12 @@ impl Services {
         &self,
         slot: &Arc<Slot>,
         pending: Pending,
+        issuer: Option<&str>,
         returned: Returned,
     ) -> Result<(), SignInError> {
+        if !pending.metadata.may_come_from(issuer) {
+            return Err(SignInError::AnotherAddress);
+        }
         let code = match returned {
             Returned::Code(code) => code,
             Returned::Error { code, .. } if code == "access_denied" => {
@@ -262,11 +266,12 @@ impl Services {
             let _leaving = leaving;
             let _turn = slot.turn.lock().await;
             let old = slot.sign_in();
+            let secret = slot.app_secret();
             services.change(&slot, |_, _| Ok(None)).await?;
             if let Some(old) = old {
                 let revoke = services.clone();
                 let slot = slot.clone();
-                let revoke = async move { revoke.revoke(&slot, old).await };
+                let revoke = async move { revoke.revoke(&slot, old, secret).await };
                 services.0.runtime.spawn(revoke);
             }
             Ok(())
@@ -275,13 +280,15 @@ impl Services {
         done.unwrap_or_else(|e| Err(e.to_string()))
     }
 
-    async fn revoke(&self, slot: &Slot, old: SignIn) {
+    async fn revoke(&self, slot: &Slot, old: SignIn, client_secret: Option<Secret>) {
         if old.refresh_token.is_none() && old.access_token.is_none() {
             return;
         }
         let deadline = Instant::now() + self.0.limits.revoke;
         if let Ok(metadata) = self.metadata(slot, deadline).await {
-            self.oauth(slot).revoke(&metadata, &old, deadline).await;
+            let oauth = self.oauth(slot);
+            let secret = client_secret.as_ref();
+            oauth.revoke(&metadata, &old, secret, deadline).await;
         }
     }
 
@@ -298,3 +305,6 @@ impl Services {
         Ok(metadata)
     }
 }
+
+#[cfg(test)]
+mod tests;

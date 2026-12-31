@@ -96,6 +96,11 @@ pub(crate) fn over() -> ApiError {
     )
 }
 
+fn not_accepted(name: &str, why: &str) -> String {
+    let why = sentence(why);
+    format!("{name} did not accept the sign-in: {why} Try signing in again.")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignInError {
     NoOrigin,
@@ -109,6 +114,7 @@ pub(crate) enum SignInError {
     WrongClientIdOrSecret,
     Slow,
     Cancelled,
+    AnotherAddress,
     Database(String),
 }
 
@@ -152,10 +158,10 @@ impl SignInError {
                 "You did not finish signing in. Try again when you are ready.",
             ),
             SignInError::Database(_) => ApiError::internal(),
-            SignInError::Refused(why) => failed(format!(
-                "{name} did not accept the sign-in: {} Try signing in again.",
-                sentence(why)
-            )),
+            SignInError::Refused(why) => failed(not_accepted(name, why)),
+            SignInError::AnotherAddress => {
+                failed(not_accepted(name, "The answer came from another address"))
+            }
         }
     }
 }

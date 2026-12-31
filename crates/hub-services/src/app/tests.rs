@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::service::{Service, jira};
-use crate::testing::Step;
 use crate::testing::one_service::{CLIENT_SECRET, OneService, app_with_secret, own_app};
+use crate::testing::{Reply, Step};
 
 fn app(client_id: &str, client_secret: Option<&str>) -> OwnApp {
     OwnApp {
@@ -116,4 +116,20 @@ fn signing_in_with_the_secret() {
     let form = &one.fake.seen(Step::Exchange)[0].body;
     assert_eq!(form["client_id"], "12.34");
     assert!(form.get("client_secret").is_none());
+}
+
+#[test]
+fn a_wrong_client_secret() {
+    let one = OneService::with_app_secret();
+    one.enter("12.34", Some("wrong")).unwrap();
+    let url = one.connect().unwrap();
+    let reply = json!({ "error": "incorrect_client_credentials" });
+    one.fake.answer_next(Step::Exchange, Reply::Result(reply));
+    assert_eq!(one.come_back(&url), Err(SignInError::WrongClientIdOrSecret));
+    assert_eq!(one.kept_app(), Some(app("12.34", Some("wrong"))));
+    assert_eq!(one.slot().sign_in(), None);
+
+    one.enter("12.34", Some(CLIENT_SECRET)).unwrap();
+    one.sign_in();
+    assert!(lock(&one.slot().known).is_connected());
 }

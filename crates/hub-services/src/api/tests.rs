@@ -48,3 +48,22 @@ fn a_missing_secret_is_asked_for() {
     let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
     assert!(body.contains("\"Enter the client secret too.\""), "{body}");
 }
+
+#[test]
+fn the_issuer_is_read_as_it_came() {
+    let read = |body: Value| {
+        let read = read_callback(Ok(Bytes::from(body.to_string())));
+        read.map(|read| read.issuer).map_err(|e| e.message)
+    };
+    let issuer = "https://a.example/b/";
+    let code = json!({ "state": "s", "code": "c", "iss": issuer });
+    assert_eq!(read(code), Ok(Some(issuer.to_string())));
+    let error = json!({ "state": "s", "error": "access_denied", "iss": issuer });
+    assert_eq!(read(error), Ok(Some(issuer.to_string())));
+    assert_eq!(read(json!({ "state": "s", "code": "c" })), Ok(None));
+    let refused = Err("\"iss\" must be a string.".to_string());
+    assert_eq!(
+        read(json!({ "state": "s", "code": "c", "iss": 1 })),
+        refused
+    );
+}

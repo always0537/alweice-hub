@@ -78,13 +78,18 @@ impl OneService {
 
     pub(crate) fn come_back(&self, url: &str) -> Result<(), SignInError> {
         let code = Returned::Code(Secret(self.fake.authorize(url)));
-        self.come_back_with(url, code)
+        self.come_back_with(url, None, code)
     }
 
-    pub(crate) fn come_back_with(&self, url: &str, returned: Returned) -> Result<(), SignInError> {
+    pub(crate) fn come_back_with(
+        &self,
+        url: &str,
+        issuer: Option<&str>,
+        returned: Returned,
+    ) -> Result<(), SignInError> {
         let services = self.services();
         let (slot, pending) = services.returned(&state_of(url), BROWSER).unwrap();
-        let finish = services.finish(&slot, pending, returned);
+        let finish = services.finish(&slot, pending, issuer, returned);
         self.core.rt.block_on(finish)
     }
 

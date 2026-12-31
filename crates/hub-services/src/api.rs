@@ -263,7 +263,11 @@ async fn callback(
         Ok(id_hash) => id_hash,
         Err(refused) => return refused,
     };
-    let (secret, returned) = match read_callback(body) {
+    let Callback {
+        state: secret,
+        issuer,
+        returned,
+    } = match read_callback(body) {
         Ok(read) => read,
         Err(e) => return e.into_response(),
     };
@@ -272,15 +276,27 @@ async fn callback(
         return over().into_response();
     };
     let service = &slot.service;
-    match services.finish(&slot, pending, returned).await {
+    let finished = services.finish(&slot, pending, issuer.as_deref(), returned);
+    match finished.await {
         Ok(()) => Json(json!({ "service": service.id })).into_response(),
         Err(e) => refusal(services, &service.name, e),
     }
 }
 
-fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<(String, Returned), ApiError> {
+struct Callback {
+    state: String,
+    issuer: Option<String>,
+    returned: Returned,
+}
+
+fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<Callback, ApiError> {
+    const ISSUER: &str = "iss";
     let body = object(body)?;
     let state = string_field(&body, "state")?.to_string();
+    let issuer = body
+        .contains_key(ISSUER)
+        .then(|| string_field(&body, ISSUER).map(str::to_string))
+        .transpose()?;
     let returned = if body.contains_key("error") {
         let description = body.get("errorDescription").and_then(|v| v.as_str());
         Returned::Error {
@@ -290,7 +306,11 @@ fn read_callback(body: Result<Bytes, BytesRejection>) -> Result<(String, Returne
     } else {
         Returned::Code(Secret(string_field(&body, "code")?.to_string()))
     };
-    Ok((state, returned))
+    Ok(Callback {
+        state,
+        issuer,
+        returned,
+    })
 }
 
 async fn sign_out(

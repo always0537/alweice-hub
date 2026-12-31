@@ -47,6 +47,12 @@ fn the_browser_is_told_of_its_own_app() {
             424,
             "Jira does not accept this Client ID and client secret.",
         ),
+        (
+            SignInError::AnotherAddress,
+            424,
+            "Jira did not accept the sign-in: The answer came from another address. Try signing \
+             in again.",
+        ),
     ] {
         let told = error.answer("Jira");
         assert_eq!(
