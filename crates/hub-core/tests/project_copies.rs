@@ -9,19 +9,17 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::browser;
 use common::plugins::{
-    CANNOT, FakePlugins, LIST, NotedGit, Repo, SKILL, add, as_git_says, assert_error,
-    core_with_agents_and, default_dir, ended, found, install as put_in_store, jobs, link,
-    marketplaces, offer_what_cannot, outside, own, sh, started, write,
+    FakePlugins, LIST, Repo, SKILL, add, as_git_says, assert_error, core_with_agents_and, ended,
+    jobs, own, started, write,
 };
-use common::{Resp, TestCore, files_under, sign_in};
-use hub_agent::plugins::{Found, ProjectCopy};
+use common::{Resp, TestCore, sign_in};
+use hub_agent::plugins::ProjectCopy;
 use hub_platform::dir_key;
 use serde_json::{Value, json};
 
 const CLAUDE: &str = "claude";
 const KINDS: [&str; 3] = [CLAUDE, "codex", "agy"];
 const LOCAL: &str = ".claude/settings.local.json";
-const TEAM: &str = ".claude/settings.json";
 
 fn copy(name: &str, market: &str, enabled: bool, files: &[&str]) -> ProjectCopy {
     ProjectCopy {
@@ -42,28 +40,18 @@ fn key(root: &Path) -> String {
     }
 }
 
-fn encoded(key: &str) -> String {
-    let bytes = key.bytes().map(|byte| format!("%{byte:02X}"));
-    bytes.collect()
-}
-
 struct Hub {
     c: TestCore,
     cookie: String,
     fake: FakePlugins,
     ids: Vec<String>,
     market: String,
-    git: NotedGit,
     root: PathBuf,
 }
 
 impl Hub {
     fn new() -> Hub {
-        let mut git = None;
         let (c, cookie, fake, ids) = core_with_agents_and(&KINDS, |c| {
-            let noted = NotedGit::new(c);
-            c.git = Some(noted.path.clone());
-            git = Some(noted);
             c.folders_poll = Some(Duration::from_millis(200));
         });
         fake.turn_on_copies("codex");
@@ -79,7 +67,6 @@ impl Hub {
             fake,
             ids,
             market,
-            git: git.unwrap(),
             root,
         };
         let root = hub.root.clone();
@@ -123,39 +110,6 @@ impl Hub {
         browser(&self.c, &self.cookie, "GET", path, None)
     }
 
-    fn ask(&self, agent: usize, root: &Path) -> Resp {
-        let (id, key) = (&self.ids[agent], encoded(&key(root)));
-        self.get(&format!("/api/plugins/outside/{id}?project={key}"))
-    }
-
-    fn listed(&self, agent: usize, root: &Path) -> Vec<Value> {
-        let r = self.ask(agent, root);
-        assert_eq!(r.status, 200, "{}", r.body);
-        let body = r.json();
-        assert_eq!(body["error"], Value::Null);
-        let rows = body["plugins"].as_array().unwrap().clone();
-        for row in &rows {
-            assert_ne!(row["move"].is_null(), row["blocked"].is_null(), "{row}");
-            let has_extras = row["extras"] != json!([]);
-            assert_eq!(has_extras, row["blocked"] == "extras", "{row}");
-        }
-        rows
-    }
-
-    fn blocked_in(&self, agent: usize, root: &Path) -> Vec<String> {
-        let rows = self.listed(agent, root).into_iter();
-        let rows = rows.filter(|row| row["project"] == true);
-        let text = |row: Value| {
-            let why = row["blocked"].as_str().unwrap_or("move").to_string();
-            format!("{}: {why}", row["name"].as_str().unwrap())
-        };
-        rows.map(text).collect()
-    }
-
-    fn blocked(&self) -> Vec<String> {
-        self.blocked_in(0, &self.root)
-    }
-
     fn post(&self, body: &Value) -> Resp {
         let path = "/api/plugins/move";
         browser(&self.c, &self.cookie, "POST", path, Some(&body.to_string()))
@@ -165,258 +119,6 @@ impl Hub {
         json!({ "marketplace": self.market, "plugin": plugin, "agents": [self.ids[0]],
                 "project": key(root) })
     }
-
-    fn put(&self, copy: ProjectCopy) {
-        self.fake.put_in_project(CLAUDE, &self.root, copy);
-    }
-}
-
-#[test]
-fn lists_the_projects_own() {
-    let hub = Hub::new();
-    let mine = own("wiki", Some("elsewhere"), "0.9.0", true);
-    hub.fake.put(CLAUDE, mine);
-    hub.put(copy("wiki", "qa", false, &[TEAM]));
-    hub.put(copy("jira", "qa", true, &[LOCAL, TEAM]));
-    hub.fake.save_data(CLAUDE, "jira", "qa");
-    let calls = hub.fake.calls().len();
-    let before = outside(&hub.c, &hub.cookie, &hub.ids[0]);
-    let of_account = json!({ "name": "wiki", "marketplace": "elsewhere", "version": "0.9.0",
-                             "enabled": true, "kind": "own", "project": false, "move": null,
-                             "blocked": "no_marketplace", "extras": [] });
-    assert_eq!(before, json!({ "error": null, "plugins": [of_account] }));
-    assert_eq!(hub.fake.calls()[calls..], ["claude list"]);
-
-    let to_move = json!({ "marketplace": hub.market, "plugin": "jira", "version": null,
-                          "unchecked": false, "savedData": true, "unknownSource": false,
-                          "alsoHub": false, "stays": null, "others": [hub.ids[1], hub.ids[2]] });
-    let jira = json!({ "name": "jira", "marketplace": "qa", "version": "1.0.0", "enabled": true,
-                       "kind": "own", "project": true, "move": to_move, "blocked": null,
-                       "extras": [] });
-    let wiki = json!({ "name": "wiki", "marketplace": "qa", "version": "1.0.0", "enabled": false,
-                       "kind": "own", "project": true, "move": null, "blocked": "own_copy",
-                       "extras": [] });
-    let ls_files = |from: usize| {
-        let runs = hub.git.runs().split_off(from).into_iter();
-        runs.filter(|run| run.contains("ls-files")).count()
-    };
-    let runs = hub.git.runs().len();
-    assert_eq!(hub.listed(0, &hub.root), [of_account.clone(), jira, wiki]);
-    assert_eq!(ls_files(runs), 1);
-
-    let lists = ["list", "list_project"].map(|method| (method, hub.fake.hold(CLAUDE, method)));
-    std::thread::scope(|s| {
-        let slow = s.spawn(|| hub.listed(0, &hub.root));
-        for (method, _) in &lists {
-            wait_until(method, || hub.fake.has_waited(CLAUDE, method));
-        }
-        lists.iter().for_each(|(_, held)| held.add_permits(9));
-        assert_eq!(slow.join().unwrap().len(), 3);
-    });
-
-    put_in_store(&hub.c, &hub.market, "jira", &[("skills/a/SKILL.md", SKILL)]);
-    hub.fake.put(CLAUDE, found("jira", true, false));
-    let rows = hub.listed(0, &hub.root);
-    assert_eq!(rows[1]["move"]["alsoHub"], true);
-    assert_eq!(rows[1]["move"]["others"], json!([]));
-
-    hub.fake.clear_project(CLAUDE, &hub.root);
-    let runs = hub.git.runs().len();
-    assert_eq!(hub.listed(0, &hub.root), [of_account]);
-    assert_eq!(ls_files(runs), 0);
-
-    hub.fake.fail(CLAUDE, "list_project", "it cannot be read");
-    let r = hub.ask(0, &hub.root);
-    let failed = json!({ "error": "it cannot be read", "plugins": [] });
-    assert_eq!(r.json(), failed);
-}
-
-#[test]
-fn why_a_projects_copy_cannot_be_moved() {
-    let mut hub = Hub::new();
-    offer_what_cannot(&hub.c, &hub.cookie);
-    for (name, ..) in CANNOT {
-        hub.put(copy(name, "more", true, &[LOCAL]));
-    }
-    let of_market = CANNOT.iter().map(|(name, _, why)| format!("{name}: {why}"));
-    let mut of_market: Vec<String> = of_market.collect();
-    of_market.sort();
-    assert_eq!(hub.blocked(), of_market);
-
-    write(&hub.root, TEAM, "{}");
-    sh(&hub.root, &["add", TEAM]);
-    hub.fake.clear_project(CLAUDE, &hub.root);
-    let other_hub = |files: &[&str]| {
-        let mut other = copy("a", "alweice-hub-zq81", true, files);
-        other.found.from_other_hub = true;
-        other
-    };
-    hub.put(other_hub(&[]));
-    hub.put(other_hub(&[TEAM]));
-    hub.put(copy("b", "nobodys", true, &[LOCAL, TEAM]));
-    hub.put(copy("c", "nobodys", true, &[LOCAL]));
-    hub.put(copy("d", "qa", true, &[LOCAL]));
-    hub.put(copy("wiki", "qa", true, &[LOCAL]));
-    hub.put(copy("jira", "qa", true, &[LOCAL]));
-    hub.fake.put(CLAUDE, own("wiki", Some("qa"), "1.0.0", true));
-    let first = [
-        "a: agent_folder",
-        "a: other_hub",
-        "b: tracked",
-        "c: no_marketplace",
-        "d: not_offered",
-    ];
-    let and = |rest: [&str; 2]| {
-        let all = first.iter().chain(&rest);
-        all.map(|row| row.to_string()).collect::<Vec<String>>()
-    };
-    assert_eq!(hub.blocked(), and(["jira: move", "wiki: own_copy"]));
-    for (makes, code) in [
-        ("busy", "busy"),
-        ("link", "link"),
-        ("the disk is full", "failed"),
-    ] {
-        hub.fake.fail(CLAUDE, "plan_project", makes);
-        let jira = format!("jira: {code}");
-        assert_eq!(hub.blocked(), and([&jira, "wiki: own_copy"]));
-    }
-    hub.fake.mend(CLAUDE, "plan_project");
-    write(&hub.root, LOCAL, "{ // mine\n}");
-    let unreadable = "jira: project_unreadable";
-    assert_eq!(hub.blocked(), and([unreadable, "wiki: own_copy"]));
-    write(&hub.root, LOCAL, "{}");
-    sh(&hub.root, &["add", "-f", LOCAL]);
-    hub.fake.clear_project(CLAUDE, &hub.root);
-    hub.put(copy("jira", "qa", true, &[TEAM]));
-    assert_eq!(hub.blocked(), ["jira: tracked"]);
-    sh(&hub.root, &["rm", "-q", "--cached", TEAM]);
-    assert_eq!(hub.blocked(), ["jira: tracked"]);
-    sh(&hub.root, &["rm", "-q", "--cached", LOCAL]);
-    assert_eq!(hub.blocked(), ["jira: move"]);
-
-    hub.fake
-        .put(CLAUDE, own("jira", Some("elsewhere"), "1.0.0", true));
-    assert_eq!(hub.blocked(), ["jira: own_copy"]);
-    put_in_store(&hub.c, &hub.market, "jira", &[("skills/a/SKILL.md", SKILL)]);
-    hub.fake.put(CLAUDE, found("jira", true, false));
-    assert_eq!(hub.blocked(), ["jira: move"]);
-
-    let folder = ProjectCopy {
-        found: Found {
-            marketplace: None,
-            ..own("jira", None, "1.0.0", true)
-        },
-        files: Vec::new(),
-    };
-    hub.fake.put_in_project("agy", &hub.root, folder);
-    assert_eq!(hub.blocked_in(2, &hub.root), ["jira: agent_folder"]);
-
-    let home = hub.c.home();
-    let away = hub.c.dir.path().join("away");
-    fs::create_dir(&away).unwrap();
-    hub.work_in(&[&home, &away]);
-    assert!(default_dir(&hub.c, CLAUDE).starts_with(&home));
-    let wiki = || copy("wiki", "qa", true, &[LOCAL]);
-    hub.fake.reset(CLAUDE);
-    for root in [&home, &away] {
-        hub.fake.put_in_project(CLAUDE, root, wiki());
-    }
-    assert_eq!(hub.blocked_in(0, &home), ["wiki: account_folder"]);
-    assert_eq!(hub.blocked_in(0, &away), ["wiki: move"]);
-    fs::remove_dir(&away).unwrap();
-    let id = encoded(&dir_key(&away));
-    let r = hub.get(&format!("/api/plugins/outside/{}?project={id}", hub.ids[0]));
-    assert_eq!(r.json()["plugins"][0]["blocked"], "missing", "{}", r.body);
-
-    let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
-    let files = [("skills/a/SKILL.md", SKILL), (".mcp.json", mcp)];
-    put_in_store(&hub.c, &hub.market, "wiki", &files);
-    hub.fake.cannot_use(CLAUDE, "odd");
-    hub.fake.put_in_project(CLAUDE, &hub.root, wiki());
-    assert_eq!(hub.blocked(), ["jira: move", "wiki: cant_use"]);
-}
-
-#[test]
-fn moves_that_are_refused() {
-    let hub = Hub::new();
-    let nobodys = new_repo(&hub.c, "nobodys");
-    for root in [&nobodys, &hub.root] {
-        hub.fake
-            .put_in_project(CLAUDE, root, copy("wiki", "qa", true, &[LOCAL]));
-    }
-    hub.put(copy("jira", "elsewhere", true, &[LOCAL]));
-    hub.fake.put(CLAUDE, own("jira", Some("qa"), "1.0.0", true));
-    offer_what_cannot(&hub.c, &hub.cookie);
-    let more = marketplaces(&hub.c)[1]["id"].clone();
-    for (name, ..) in CANNOT {
-        hub.put(copy(name, "more", true, &[LOCAL]));
-    }
-    let with = |plugin: &str, field: &str, value: Value| {
-        let mut body = hub.body(plugin, &hub.root);
-        body[field] = value;
-        body
-    };
-    let (claude, codex) = (&hub.ids[0], &hub.ids[1]);
-    let mut refused = vec![
-        (with("wiki", "project", json!(1)), 400, "BAD_REQUEST"),
-        (with("wiki", "project", Value::Null), 400, "BAD_REQUEST"),
-        (with("wiki", "agents", json!([])), 400, "BAD_REQUEST"),
-        (
-            with("wiki", "agents", json!([claude, codex])),
-            400,
-            "BAD_REQUEST",
-        ),
-        (hub.body("wiki", &nobodys), 404, "NOT_FOUND"),
-        (with("wiki", "project", json!(hub.root)), 404, "NOT_FOUND"),
-        (with("wiki", "marketplace", json!("x")), 404, "NOT_FOUND"),
-        (hub.body("none", &hub.root), 404, "NOT_FOUND"),
-        (hub.body("jira", &hub.root), 409, "NOTHING_TO_MOVE"),
-        (
-            with("wiki", "agents", json!([codex])),
-            409,
-            "NOTHING_TO_MOVE",
-        ),
-        (with("wiki", "agents", json!(["x"])), 409, "NOTHING_TO_MOVE"),
-    ];
-    for (name, ..) in CANNOT {
-        let body = with(name, "marketplace", more.clone());
-        refused.push((body, 409, "NOTHING_TO_MOVE"));
-    }
-    let untouched = files_under(&hub.root);
-    let refuses = |refused: &[(Value, u16, &str)]| {
-        for (body, status, code) in refused {
-            let r = hub.post(body);
-            assert_eq!((r.status, r.code().as_str()), (*status, *code), "{body}");
-        }
-    };
-    refuses(&refused);
-    write(&hub.root, TEAM, "{}");
-    sh(&hub.root, &["add", TEAM]);
-    hub.fake.clear_project(CLAUDE, &hub.root);
-    hub.put(copy("wiki", "qa", true, &[LOCAL, TEAM]));
-    refuses(&[(hub.body("wiki", &hub.root), 409, "NOTHING_TO_MOVE")]);
-    fs::remove_file(hub.root.join(TEAM)).unwrap();
-
-    let skill = [("skills/a/SKILL.md", SKILL)];
-    put_in_store(&hub.c, &hub.market, "wiki", &skill);
-    let mark = "INSERT INTO plugin_removals (plugin) VALUES ('wiki')";
-    hub.c.db().execute(mark, []).unwrap();
-    refuses(&[(hub.body("wiki", &hub.root), 409, "PLUGIN_REMOVING")]);
-
-    assert!(jobs(&hub.c, &hub.cookie).is_empty());
-    let calls = hub.fake.calls();
-    let changes = calls.iter().filter(|call| !call.contains(" list"));
-    assert_eq!(changes.count(), 0, "{calls:?}");
-    let is_ours = |file: &&PathBuf| !file.starts_with(hub.root.join(".git"));
-    let now = files_under(&hub.root);
-    assert_eq!(
-        now.iter().filter(is_ours).collect::<Vec<_>>(),
-        untouched.iter().filter(is_ours).collect::<Vec<_>>()
-    );
-    let count =
-        "SELECT (SELECT count(*) FROM project_switches) + (SELECT count(*) FROM plugin_pending)";
-    let rows: i64 = hub.c.db().query_row(count, [], |r| r.get(0)).unwrap();
-    assert_eq!(rows, 0);
 }
 
 const MINE: &str = r#"{"model":"opus","enabledPlugins":{"jira@qa":true}}"#;
@@ -440,28 +142,6 @@ impl Hub {
 
     fn ended(&self, job: &str) -> Option<Value> {
         ended(&self.c, &self.cookie, job)
-    }
-
-    fn failures(&self, failed: &Value) -> Vec<(usize, String)> {
-        assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
-        let failures = failed["failures"].as_array().unwrap().iter();
-        let failure = |failure: &Value| {
-            let agent = self
-                .ids
-                .iter()
-                .position(|id| failure["agent"] == id.as_str());
-            let why = failure["message"].as_str().unwrap().to_string();
-            (agent.unwrap(), why)
-        };
-        failures.map(failure).collect()
-    }
-
-    fn why(&self, job: &str) -> String {
-        let failed = self.ended(job).expect("it to fail");
-        let mut failures = self.failures(&failed);
-        assert_eq!(failures.len(), 1, "{failed}");
-        assert_eq!(failures[0].0, 0);
-        failures.remove(0).1
     }
 
     fn rows(&self, sql: &str) -> Vec<String> {
@@ -554,97 +234,6 @@ fn moves_a_projects_copy() {
     );
 }
 
-#[test]
-fn one_that_is_off_stays_off() {
-    let (hub, _) = Hub::with_own(false);
-    assert_eq!(hub.ended(&hub.start()), None);
-    assert!(!hub.has_own());
-    assert_eq!(hub.set(), [""; 0]);
-    assert_eq!(fs::read_to_string(hub.root.join(LOCAL)).unwrap(), MINE);
-    assert_eq!(hub.fake.ours(CLAUDE, "jira"), Some(false));
-    assert_eq!(hub.settings(), ["0", "0", "0"]);
-}
-
-#[test]
-fn one_the_hub_has_already() {
-    for claude in [None, Some(false), Some(true)] {
-        let (hub, other) = Hub::with_own(true);
-        let skill = [("skills/a/SKILL.md", SKILL)];
-        put_in_store(&hub.c, &hub.market, "jira", &skill);
-        let packed =
-            hub_agent::plugins::Marker::read(&common::plugins::store(&hub.c).join("plugins/jira"));
-        let ours = |on: bool| Found {
-            packed: packed.clone(),
-            ..found("jira", true, on)
-        };
-        hub.fake.put("codex", ours(true));
-        if let Some(on) = claude {
-            hub.fake.put(CLAUDE, ours(on));
-        }
-        let set = "INSERT INTO plugin_settings (agent_id, plugin, is_on) VALUES (?1, 'jira', ?2)";
-        let on = claude.unwrap_or(true);
-        for (id, on) in [(&hub.ids[0], on), (&hub.ids[1], true)] {
-            hub.c.db().execute(set, (id, on)).unwrap();
-        }
-        let elsewhere = format!("codex {} jira 0", key(&other));
-        let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
-                   VALUES ('codex', ?1, 'jira', 0)";
-        hub.c.db().execute(sql, [key(&other)]).unwrap();
-        let settings = hub.settings();
-        let before = hub.fake.calls().len();
-        assert_eq!(hub.ended(&hub.start()), None);
-        assert!(!hub.has_own());
-        assert_eq!(hub.in_file(), Some(true));
-        assert_eq!(hub.set(), [hub.jira_on(), elsewhere]);
-        assert_eq!(hub.settings()[..2], settings[..2]);
-        assert_eq!(hub.fake.ours(CLAUDE, "jira"), Some(on));
-        assert_eq!(hub.fake.ours("codex", "jira"), Some(true));
-        let calls = hub.fake.calls().split_off(before);
-        let installs = calls.iter().filter(|call| call.contains("install_copy"));
-        assert_eq!(installs.count(), usize::from(claude.is_none()), "{calls:?}");
-    }
-}
-
-#[test]
-fn a_project_that_cannot_be_written() {
-    let (hub, _) = Hub::with_own(true);
-    hub.fake.fail(CLAUDE, "busy", "");
-    let why = hub.why(&hub.start());
-    assert_eq!(
-        why,
-        "This project's settings file keeps changing. Try again."
-    );
-    assert!(hub.has_own());
-    assert_eq!(hub.set(), [""; 0]);
-    assert_eq!(hub.in_file(), None);
-
-    let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
-               VALUES ('claude', ?1, 'jira', 0)";
-    hub.c.db().execute(sql, [key(&hub.root)]).unwrap();
-    hub.why(&hub.start());
-    assert_eq!(hub.set(), [format!("claude {} jira 0", key(&hub.root))]);
-    assert!(hub.has_own());
-    hub.fake.mend(CLAUDE, "busy");
-
-    let held = hub.fake.hold(CLAUDE, "list_project");
-    let started = std::thread::scope(|s| {
-        let asked = s.spawn(|| hub.start());
-        wait_until("the request", || {
-            hub.fake.has_waited(CLAUDE, "list_project")
-        });
-        held.add_permits(1);
-        asked.join().unwrap()
-    });
-    sh(&hub.root, &["add", "-f", LOCAL]);
-    held.add_permits(9);
-    let why = hub.why(&started);
-    assert_eq!(why, "This project's settings file is shared in Git.");
-    assert!(hub.has_own());
-    let calls = hub.fake.calls();
-    let is_removal = |call: &String| call.contains("remove");
-    assert!(!calls.iter().any(is_removal), "{calls:?}");
-}
-
 const STEPS: [(&str, &str); 5] = [
     (CLAUDE, "install_copy"),
     (CLAUDE, "install_copy done"),
@@ -679,131 +268,11 @@ fn goes_on_when_pressed_again() {
     });
 }
 
-#[test]
-fn goes_on_after_a_failure() {
-    let steps = [
-        "install_copy",
-        "set_on",
-        "remove_project",
-        "remove_project done",
-    ];
-    std::thread::scope(|s| {
-        for method in steps {
-            s.spawn(move || {
-                let (hub, other) = Hub::with_own(true);
-                hub.fake.fail(CLAUDE, method, "claude said no");
-                assert_eq!(hub.why(&hub.start()), "claude said no", "{method}");
-                hub.assert_one(method);
-                assert_eq!(hub.fake.ours("codex", "jira"), Some(false), "{method}");
-                hub.fake.mend(CLAUDE, method);
-                press_again(&hub, method);
-                hub.assert_moved(&other, method);
-            });
-        }
-    });
-}
-
 fn press_again(hub: &Hub, when: &str) {
     let r = hub.post(&hub.body("jira", &hub.root));
     if hub.has_own() {
         assert_eq!(hub.ended(&started(&r)), None, "{when}");
     } else {
         assert_error(&r, 409, "NOTHING_TO_MOVE");
-    }
-}
-
-#[test]
-fn one_that_is_switched_meanwhile() {
-    for was_on in [false, true] {
-        let (hub, _) = Hub::with_own(was_on);
-        let held = hub.fake.hold(CLAUDE, "install_copy");
-        let id = hub.start();
-        wait_until("the job", || hub.fake.has_waited(CLAUDE, "install_copy"));
-        hub.fake.clear_project(CLAUDE, &hub.root);
-        hub.put(copy("jira", "qa", !was_on, &[LOCAL]));
-        held.add_permits(9);
-        let why = "Your own copy was turned on or off meanwhile. Try again.";
-        assert_eq!(hub.why(&id), why);
-        assert!(hub.has_own());
-        assert_eq!(hub.set(), [""; 0]);
-        assert_eq!(hub.in_file(), None);
-
-        press_again(&hub, "switched");
-        assert!(!hub.has_own());
-        assert_eq!(hub.in_file(), (!was_on).then_some(true));
-    }
-}
-
-#[test]
-fn a_folder_another_project_writes_to() {
-    let mut hub = Hub::new();
-    let folder = hub.c.dir.path().join("folder");
-    let way = hub.c.dir.path().join("way");
-    fs::create_dir(&folder).unwrap();
-    link(&folder, &way);
-    hub.work_in(&[&folder, &way]);
-    hub.root = way.clone();
-    write(&way, LOCAL, MINE);
-    hub.put(copy("jira", "qa", true, &[LOCAL]));
-    assert_eq!(hub.blocked(), ["jira: move"]);
-
-    let held = hub.fake.hold(CLAUDE, "install_copy");
-    let id = hub.start();
-    wait_until("the job", || hub.fake.has_waited(CLAUDE, "install_copy"));
-    let sql = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
-               VALUES ('claude', ?1, 'jira', 0)";
-    hub.c.db().execute(sql, [key(&folder)]).unwrap();
-    held.add_permits(9);
-    let why = "This project's settings can't be written; see logs/core.log.";
-    assert_eq!(hub.why(&id), why);
-    assert!(hub.has_own());
-    let of_folder = format!("{CLAUDE} {} jira 0", key(&folder));
-    assert_eq!(hub.set(), [of_folder]);
-    wait_until("the other's setting", || hub.in_file() == Some(false));
-    assert_eq!(hub.blocked(), ["jira: failed"]);
-    let r = hub.post(&hub.body("jira", &way));
-    assert_error(&r, 409, "NOTHING_TO_MOVE");
-    assert!(hub.has_own());
-
-    let path = "/api/plugins/project";
-    let unset = json!({ "project": key(&folder), "kind": CLAUDE, "plugin": "jira", "on": null });
-    let r = browser(&hub.c, &hub.cookie, "PUT", path, Some(&unset.to_string()));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(hub.in_file(), None);
-    assert_eq!(hub.ended(&hub.start()), None);
-    assert!(!hub.has_own());
-    assert_eq!(hub.set(), [hub.jira_on()]);
-    assert_eq!(hub.in_file(), Some(true));
-}
-
-#[test]
-fn another_agent_that_fails() {
-    let (hub, _) = Hub::with_own(true);
-    hub.fake.fail("codex", "install_copy", "codex said no");
-    let failed = hub.ended(&hub.start()).unwrap();
-    assert_eq!(hub.failures(&failed), [(1, "codex said no".to_string())]);
-    assert_eq!(failed["project"], json!(key(&hub.root)));
-    assert!(!hub.has_own());
-    assert_eq!(hub.in_file(), Some(true));
-    assert_eq!(hub.set(), [hub.jira_on()]);
-    assert_eq!(hub.pending(), [format!("{} codex said no", hub.ids[1])]);
-}
-
-#[test]
-fn the_users_own_stays_when_the_hubs_is_removed() {
-    for (kind, method) in &STEPS[..3] {
-        let (hub, _) = Hub::with_own(true);
-        let held = hub.fake.hold(kind, method);
-        let id = hub.start();
-        wait_until(method, || hub.fake.has_waited(kind, method));
-        let path = "/api/plugins/installed/jira";
-        let removal = started(&browser(&hub.c, &hub.cookie, "DELETE", path, None));
-        held.add_permits(99);
-        assert!(hub.ended(&id).is_some(), "{method}");
-        assert_eq!(hub.ended(&removal), None, "{method}");
-        assert!(hub.has_own(), "{method}");
-        assert_eq!(hub.fake.ours(CLAUDE, "jira"), None, "{method}");
-        assert_eq!(hub.set(), [""; 0], "{method}");
-        assert_eq!(hub.in_file(), None, "{method}");
     }
 }

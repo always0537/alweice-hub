@@ -1,6 +1,7 @@
 //! The repository is someone else's: git must run nothing of it. Nothing here logs, and the
 //! caller must not either: a message can hold the address.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +14,7 @@ use hub_platform::{Finished, run_once};
 use tokio::process::Command;
 
 use super::market::Rev;
+use super::project_git::{Exclude, Repo};
 
 const LIMIT: Duration = Duration::from_secs(5 * 60);
 
@@ -40,7 +42,13 @@ pub trait Git: Send + Sync {
         work: &Path,
     ) -> Result<String, String>;
 
-    fn program(&self) -> &Path;
+    async fn tracked(
+        &self,
+        root: &Path,
+        paths: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String>;
+
+    async fn exclude(&self, root: &Path) -> Result<Exclude, String>;
 }
 
 pub struct GitProgram(pub PathBuf);
@@ -66,8 +74,18 @@ impl Git for GitProgram {
         download(&self.0, url, rev, dir, work).await
     }
 
-    fn program(&self) -> &Path {
-        &self.0
+    async fn tracked(
+        &self,
+        root: &Path,
+        paths: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
+        let git = &self.0;
+        Repo { git, root }.tracked(paths).await
+    }
+
+    async fn exclude(&self, root: &Path) -> Result<Exclude, String> {
+        let git = &self.0;
+        Repo { git, root }.exclude().await
     }
 }
 

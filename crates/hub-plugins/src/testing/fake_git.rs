@@ -1,20 +1,21 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use hub_base::auth::sha256_hex;
+use hub_platform::dir_key;
 use tokio::sync::Semaphore;
 
 use super::helpers::write;
 use crate::git::Git;
 use crate::market::Rev;
+use crate::project_git::Exclude;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct FakeGit {
     repos: Arc<Mutex<Repos>>,
-    program: PathBuf,
 }
 
 #[derive(Default)]
@@ -26,21 +27,14 @@ struct Repos {
     waited: HashSet<String>,
     asks: Vec<String>,
     downloads: Vec<String>,
+    tracked: HashMap<String, BTreeSet<String>>,
+    looks: usize,
 }
 
 #[derive(Clone)]
 struct Commit {
     id: String,
     files: BTreeMap<String, String>,
-}
-
-impl Default for FakeGit {
-    fn default() -> FakeGit {
-        FakeGit {
-            repos: Arc::default(),
-            program: super::git(),
-        }
-    }
 }
 
 impl FakeGit {
@@ -108,6 +102,15 @@ impl FakeGit {
         self.with(|repos| repos.downloads.iter().filter(|there| *there == url).count())
     }
 
+    pub fn track(&self, root: &Path, files: &[&str]) {
+        let files = files.iter().map(|file| file.to_string()).collect();
+        self.with(|repos| repos.tracked.insert(dir_key(root), files));
+    }
+
+    pub fn looks_for_tracked(&self) -> usize {
+        self.with(|repos| repos.looks)
+    }
+
     async fn pass(&self, url: &str) -> Result<(), String> {
         let held = self.with(|repos| repos.held.get(url).cloned());
         if let Some(held) = held {
@@ -167,8 +170,20 @@ impl Git for FakeGit {
         Ok(commit.id)
     }
 
-    fn program(&self) -> &Path {
-        &self.program
+    async fn tracked(
+        &self,
+        root: &Path,
+        paths: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
+        Ok(self.with(|repos| {
+            repos.looks += 1;
+            let tracked = repos.tracked.get(&dir_key(root));
+            tracked.map_or_else(BTreeSet::new, |tracked| tracked & paths)
+        }))
+    }
+
+    async fn exclude(&self, root: &Path) -> Result<Exclude, String> {
+        Ok(Exclude(root.join(".git")))
     }
 }
 

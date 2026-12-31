@@ -9,6 +9,7 @@ use hub_agent_base::{AgentEnv, Kinds};
 use hub_base::Db;
 use hub_base::clock::ManualClock;
 use hub_base::log::Log;
+use hub_folders::Folders;
 use hub_platform::testing::write_fake_cli;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ use crate::address::{self, Address};
 use crate::fill;
 use crate::git::Git;
 use crate::pending::{self, Pending};
+use crate::projects::ProjectPlugins;
 use crate::service::{
     EVENT, Inner, KEEP, LIMIT, Plugins, Refused, SETTLE_LIMIT, SYNC, Settings, Task,
 };
@@ -44,6 +46,7 @@ pub struct Alone {
     dir: tempfile::TempDir,
     first: String,
     pub plugins: Plugins,
+    pub projects: ProjectPlugins,
     pub fake: FakePlugins,
     pub git: FakeGit,
     pub clock: Arc<ManualClock>,
@@ -86,8 +89,10 @@ impl Alone {
         let db = Db::new(store::open(&data).unwrap());
         let events = Arc::default();
         let clock = Arc::new(ManualClock::new(1_800_000_000));
+        let plugins = serve(dir.path(), db, &fake, &clock, &knobs, &events).await;
         let alone = Alone {
-            plugins: serve(dir.path(), db, &fake, &clock, &knobs, &events).await,
+            projects: with_projects(&plugins),
+            plugins,
             dir,
             first: kinds.first().copied().unwrap_or_default().to_string(),
             fake,
@@ -189,6 +194,7 @@ impl Alone {
         let db = self.inner().settings.db.clone();
         let (dir, clock, knobs) = (self.dir.path(), &self.clock, &self.knobs);
         self.plugins = serve(dir, db, &self.fake, clock, knobs, &self.events).await;
+        self.projects = with_projects(&self.plugins);
     }
 
     pub fn log(&self) -> String {
@@ -604,6 +610,11 @@ pub fn address_of(url: &str) -> Address {
     address::parse(url).unwrap()
 }
 
+fn with_projects(plugins: &Plugins) -> ProjectPlugins {
+    let db = plugins.0.settings.db.clone();
+    ProjectPlugins::new(plugins, Folders::new(db, None, |_, _| {}))
+}
+
 async fn serve(
     dir: &Path,
     db: Db,
@@ -640,5 +651,6 @@ async fn serve(
 }
 
 pub mod jira;
+pub mod projects;
 
 mod tests;

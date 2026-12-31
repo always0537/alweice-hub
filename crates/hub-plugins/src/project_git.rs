@@ -88,7 +88,7 @@ pub(super) fn line_of(path: &str) -> String {
 }
 
 #[derive(Clone)]
-pub(super) struct Exclude(PathBuf);
+pub struct Exclude(pub(super) PathBuf);
 
 impl Exclude {
     pub fn missing(&self, lines: BTreeSet<String>) -> Result<BTreeSet<String>, ProjectProblem> {

@@ -278,3 +278,6 @@ async fn write(
         None => Ok(written.switches),
     }
 }
+
+#[cfg(test)]
+mod tests;

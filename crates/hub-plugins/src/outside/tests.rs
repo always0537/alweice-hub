@@ -1,10 +1,12 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::*;
+use crate::alone::projects::{LOCAL, TEAM, copy};
 use crate::alone::{Alone, OFFERED, url_of};
-use crate::testing::{CANNOT, MCP, SKILL, found, offering, own, row, states, versioned};
+use crate::testing::{CANNOT, MCP, SKILL, found, offering, own, row, states, versioned, write};
 
 #[tokio::test]
 async fn installed_outside_the_hub() {
@@ -248,7 +250,7 @@ async fn blocked(alone: &Alone, agent: &str) -> Vec<String> {
     rows.map(text).collect()
 }
 
-async fn offer_what_cannot(alone: &Alone) {
+pub(crate) async fn offer_what_cannot(alone: &Alone) {
     let mut offered = offering("more", &CANNOT.map(|(name, ..)| name));
     for plugin in offered["plugins"].as_array_mut().unwrap() {
         match plugin["name"].as_str().unwrap() {
@@ -502,4 +504,205 @@ async fn a_copy_of_one_that_is_not_offered_any_more() {
         }
         alone.plugins.shutdown().await;
     }
+}
+
+async fn in_project(alone: &Alone, agent: &str, root: &Path) -> Vec<Value> {
+    let listed = alone.outside_in(agent, root).await;
+    assert_eq!(listed["error"], Value::Null);
+    let rows = listed["plugins"].as_array().unwrap().clone();
+    for row in &rows {
+        assert_ne!(row["move"].is_null(), row["blocked"].is_null(), "{row}");
+        let has_extras = row["extras"] != json!([]);
+        assert_eq!(has_extras, row["blocked"] == "extras", "{row}");
+    }
+    rows
+}
+
+async fn blocked_in(alone: &Alone, agent: &str, root: &Path) -> Vec<String> {
+    let rows = in_project(alone, agent, root).await.into_iter();
+    let rows = rows.filter(|row| row["project"] == true);
+    let text = |row: Value| {
+        let why = row["blocked"].as_str().unwrap_or("move").to_string();
+        format!("{}: {why}", row["name"].as_str().unwrap())
+    };
+    rows.map(text).collect()
+}
+
+async fn with_project() -> (Alone, String, PathBuf) {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    let root = alone.new_repo("one");
+    alone.work_in(&[&root]).await;
+    (alone, id, root)
+}
+
+#[tokio::test]
+async fn lists_the_projects_own() {
+    let (alone, id, root) = with_project().await;
+    let fake = &alone.fake;
+    let put = |copy| fake.put_in_project("claude", &root, copy);
+    fake.put("claude", own("wiki", Some("elsewhere"), "0.9.0", true));
+    put(copy("wiki", "qa", false, &[TEAM]));
+    put(copy("jira", "qa", true, &[LOCAL, TEAM]));
+    fake.save_data("claude", "jira", "qa");
+    let calls = fake.calls().len();
+    let of_account = json!({ "name": "wiki", "marketplace": "elsewhere", "version": "0.9.0",
+                             "enabled": true, "kind": "own", "project": false, "move": null,
+                             "blocked": "no_marketplace", "extras": [] });
+    let without = json!({ "error": null, "plugins": [of_account] });
+    assert_eq!(alone.outside("claude").await, without);
+    assert_eq!(fake.calls()[calls..], ["claude list"]);
+
+    let to_move = json!({ "marketplace": id, "plugin": "jira", "version": null,
+                          "unchecked": false, "savedData": true, "unknownSource": false,
+                          "alsoHub": false, "stays": null, "others": ["agy", "codex"] });
+    let jira = json!({ "name": "jira", "marketplace": "qa", "version": "1.0.0", "enabled": true,
+                       "kind": "own", "project": true, "move": to_move, "blocked": null,
+                       "extras": [] });
+    let wiki = json!({ "name": "wiki", "marketplace": "qa", "version": "1.0.0", "enabled": false,
+                       "kind": "own", "project": true, "move": null, "blocked": "own_copy",
+                       "extras": [] });
+    assert_eq!(alone.git.looks_for_tracked(), 0);
+    let rows = in_project(&alone, "claude", &root).await;
+    assert_eq!(rows, [of_account.clone(), jira, wiki]);
+    assert_eq!(alone.git.looks_for_tracked(), 1);
+
+    let methods = ["list", "list_project"];
+    let held = methods.map(|method| fake.hold("claude", method));
+    let let_both_go = async {
+        for method in methods {
+            alone.held_at("claude", method).await;
+        }
+        held.iter().for_each(|held| held.add_permits(9));
+    };
+    let (rows, ()) = tokio::join!(in_project(&alone, "claude", &root), let_both_go);
+    assert_eq!(rows.len(), 3);
+
+    alone.put_in_store(&id, "jira", &SKILLS);
+    fake.put("claude", found("jira", true, false));
+    let rows = in_project(&alone, "claude", &root).await;
+    assert_eq!(rows[1]["move"]["alsoHub"], true);
+    assert_eq!(rows[1]["move"]["others"], json!([]));
+
+    fake.clear_project("claude", &root);
+    let looks = alone.git.looks_for_tracked();
+    assert_eq!(in_project(&alone, "claude", &root).await, [of_account]);
+    assert_eq!(alone.git.looks_for_tracked(), looks);
+
+    fake.fail("claude", "list_project", "it cannot be read");
+    let failed = json!({ "error": "it cannot be read", "plugins": [] });
+    assert_eq!(alone.outside_in("claude", &root).await, failed);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn why_a_projects_copy_cannot_be_moved() {
+    let (alone, _, root) = with_project().await;
+    let fake = &alone.fake;
+    let put = |copy| fake.put_in_project("claude", &root, copy);
+    offer_what_cannot(&alone).await;
+    for (name, ..) in CANNOT {
+        put(copy(name, "more", true, &[LOCAL]));
+    }
+    let mut of_market = CANNOT.map(|(name, _, why)| format!("{name}: {why}"));
+    of_market.sort();
+    let blocked = async || blocked_in(&alone, "claude", &root).await;
+    assert_eq!(blocked().await, of_market);
+
+    alone.git.track(&root, &[TEAM]);
+    fake.clear_project("claude", &root);
+    let other_hub = |files: &[&str]| {
+        let mut other = copy("a", "alweice-hub-zq81", true, files);
+        other.found.from_other_hub = true;
+        other
+    };
+    put(other_hub(&[]));
+    put(other_hub(&[TEAM]));
+    put(copy("b", "nobodys", true, &[LOCAL, TEAM]));
+    put(copy("c", "nobodys", true, &[LOCAL]));
+    put(copy("d", "qa", true, &[LOCAL]));
+    put(copy("wiki", "qa", true, &[LOCAL]));
+    put(copy("jira", "qa", true, &[LOCAL]));
+    fake.put("claude", own("wiki", Some("qa"), "1.0.0", true));
+    let and = |jira: &str| {
+        let first = [
+            "a: agent_folder",
+            "a: other_hub",
+            "b: tracked",
+            "c: no_marketplace",
+            "d: not_offered",
+        ];
+        let first = first.map(str::to_string).into_iter();
+        let last = [format!("jira: {jira}"), "wiki: own_copy".to_string()];
+        first.chain(last).collect::<Vec<String>>()
+    };
+    assert_eq!(blocked().await, and("move"));
+    for (makes, code) in [
+        ("busy", "busy"),
+        ("link", "link"),
+        ("the disk is full", "failed"),
+    ] {
+        fake.fail("claude", "plan_project", makes);
+        assert_eq!(blocked().await, and(code));
+    }
+    fake.mend("claude", "plan_project");
+    write(&root, LOCAL, "{ // mine\n}");
+    assert_eq!(blocked().await, and("project_unreadable"));
+
+    write(&root, LOCAL, "{}");
+    fake.clear_project("claude", &root);
+    put(copy("jira", "qa", true, &[TEAM]));
+    for (tracked, jira) in [
+        (&[LOCAL, TEAM][..], "jira: tracked"),
+        (&[LOCAL], "jira: tracked"),
+        (&[], "jira: move"),
+    ] {
+        alone.git.track(&root, tracked);
+        assert_eq!(blocked().await, [jira]);
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_projects_copy_beside_the_agents_own() {
+    let (alone, id, root) = with_project().await;
+    let fake = &alone.fake;
+    let wiki = || copy("wiki", "qa", true, &[LOCAL]);
+    let put = |copy| fake.put_in_project("claude", &root, copy);
+    put(copy("jira", "qa", true, &[TEAM]));
+    fake.put("claude", own("jira", Some("elsewhere"), "1.0.0", true));
+    let blocked = async || blocked_in(&alone, "claude", &root).await;
+    assert_eq!(blocked().await, ["jira: own_copy"]);
+    alone.put_in_store(&id, "jira", &SKILLS);
+    fake.put("claude", found("jira", true, false));
+    assert_eq!(blocked().await, ["jira: move"]);
+
+    let folder = ProjectCopy {
+        found: own("jira", None, "1.0.0", true),
+        files: Vec::new(),
+    };
+    fake.put_in_project("agy", &root, folder);
+    let of_agy = blocked_in(&alone, "agy", &root).await;
+    assert_eq!(of_agy, ["jira: agent_folder"]);
+
+    let (home, away) = (alone.home(), alone.new_dir("away"));
+    alone.work_in(&[&home, &away]).await;
+    assert!(alone.default_dir("claude").starts_with(&home));
+    fake.reset("claude");
+    for root in [&home, &away] {
+        fake.put_in_project("claude", root, wiki());
+    }
+    let at_home = blocked_in(&alone, "claude", &home).await;
+    assert_eq!(at_home, ["wiki: account_folder"]);
+    let when_away = blocked_in(&alone, "claude", &away).await;
+    assert_eq!(when_away, ["wiki: move"]);
+    fs::remove_dir(&away).unwrap();
+    let when_gone = blocked_in(&alone, "claude", &away).await;
+    assert_eq!(when_gone, ["wiki: missing"]);
+
+    let files = [SKILLS[0], (".mcp.json", MCP)];
+    alone.put_in_store(&id, "wiki", &files);
+    fake.cannot_use("claude", "odd");
+    put(wiki());
+    assert_eq!(blocked().await, ["jira: move", "wiki: cant_use"]);
+    alone.plugins.shutdown().await;
 }

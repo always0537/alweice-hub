@@ -207,3 +207,34 @@ async fn an_update_goes_by_the_setting() {
     }
     alone.plugins.shutdown().await;
 }
+
+#[tokio::test]
+async fn settings_go_with_the_plugin() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    alone.put_setting("codex", "Jira", false).await;
+    alone.put_setting("codex", "wiki", false).await;
+    let why = "codex said no";
+    alone.fake.fail_times("codex", "turn_on", why, 1);
+    assert!(alone.take(&id, "jira").await.is_some());
+    let set = ["agy jira on", "claude jira on", "codex wiki off"];
+    assert_eq!(alone.set().await, set);
+    let theirs = own("wiki", Some("qa"), "1.0.0", true);
+    alone.fake.put("claude", theirs);
+    alone.fake.fail_times("codex", "install_copy", why, 2);
+    assert!(alone.move_of(&id, "wiki", &["claude"]).await.is_some());
+    let of_claude = ["claude jira on", "claude wiki on"];
+    let of_agy = ["agy jira on", "agy wiki on"];
+    assert_eq!(alone.set().await, [of_agy, of_claude].concat());
+
+    let gone = "DELETE FROM agents WHERE id = 'agy'";
+    alone.db(|c| c.execute(gone, [])).await;
+    assert_eq!(alone.set().await, of_claude);
+
+    assert_eq!(alone.switch("jira", "claude", false).await, None);
+    assert_eq!(alone.uninstall("jira").await, None);
+    assert_eq!(alone.set().await, ["claude wiki on"]);
+    assert_eq!(alone.take(&id, "jira").await, None);
+    let set = ["claude jira on", "claude wiki on", "codex jira on"];
+    assert_eq!(alone.set().await, set);
+    alone.plugins.shutdown().await;
+}

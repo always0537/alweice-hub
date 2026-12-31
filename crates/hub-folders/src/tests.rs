@@ -907,3 +907,61 @@ async fn whoever_is_told_of_the_projects_may_ask_the_folders() {
     folders.untrack(&session("s1"));
     assert_eq!(*told.lock().unwrap(), [Some(1), Some(0)]);
 }
+
+#[tokio::test]
+async fn the_projects_are_those_with_conversations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [data, beta, linked, alpha] =
+        ["data", "Beta", "trees/linked", "alpha"].map(|name| tmp.path().join(name));
+    for folder in [&data, &beta, &linked, &alpha] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let known = |kind: FolderKind, has_repo: bool| Known {
+        kind,
+        repo: has_repo.then(|| RepoView {
+            key: "k".into(),
+            name: "Beta".into(),
+            root: s(&beta).into(),
+        }),
+        ..Known::unknown()
+    };
+    let conn = store::open(&data).unwrap();
+    for (folder, known) in [
+        (&beta, known(FolderKind::Main, true)),
+        (&linked, known(FolderKind::Worktree, true)),
+        (&alpha, known(FolderKind::Plain, false)),
+    ] {
+        db::save(&conn, &hub_platform::dir_key(folder), &known).unwrap();
+    }
+    let (folders, _) = folders(&data, None);
+    folders.load().await;
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = changes.clone();
+    folders.on_projects(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let now = || (folders.projects(), changes.load(Ordering::SeqCst));
+    let of_beta = Listed {
+        key: "k".into(),
+        name: "Beta".into(),
+        root: beta.clone(),
+        is_repo: true,
+    };
+    let of_alpha = Listed {
+        key: hub_platform::dir_key(&alpha),
+        name: "alpha".into(),
+        root: alpha.clone(),
+        is_repo: false,
+    };
+    assert_eq!(now(), (vec![], 0));
+    folders.track(&session("in worktree"), &linked);
+    assert_eq!(now(), (vec![of_beta.clone()], 1));
+    folders.track(&session("in repo"), &beta);
+    folders.track(&session("in plain"), &alpha);
+    assert_eq!(now(), (vec![of_alpha, of_beta.clone()], 2));
+    folders.untrack(&session("in worktree"));
+    folders.untrack(&session("in plain"));
+    assert_eq!(now(), (vec![of_beta], 3));
+    folders.untrack(&session("in repo"));
+    assert_eq!(now(), (vec![], 4));
+}
