@@ -83,6 +83,7 @@ describe('the menu (V2)', () => {
       'Upload here',
       'Upload folder',
       'New folder here',
+      'Open terminal here',
       'Set as root',
     ])
   })
@@ -130,6 +131,7 @@ describe('the menu (V2)', () => {
       'Upload here',
       'Upload folder',
       'New folder here',
+      'Open terminal here',
       'Set as root',
     ])
     expect(document.activeElement?.textContent?.trim()).toBe('Rename')
@@ -166,7 +168,13 @@ describe('protected items (V3)', () => {
     )
     await openMenu('/w/p/hub')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
-    expect(menuItems()).toEqual(['Copy', 'Copy path', 'Download as zip', 'Set as root'])
+    expect(menuItems()).toEqual([
+      'Copy',
+      'Copy path',
+      'Download as zip',
+      'Open terminal here',
+      'Set as root',
+    ])
     await openMenu('/w/p/up')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
     expect(menuItems()).toEqual([
@@ -176,6 +184,7 @@ describe('protected items (V3)', () => {
       'Upload here',
       'Upload folder',
       'New folder here',
+      'Open terminal here',
       'Set as root',
     ])
     await openMenu('/w/p/trash')
@@ -189,6 +198,7 @@ describe('protected items (V3)', () => {
       'Upload here',
       'Upload folder',
       'New folder here',
+      'Open terminal here',
       'Set as root',
     ])
     await openMenu('/w/p/a.txt')
@@ -270,5 +280,33 @@ describe('one button per row (V18a)', () => {
     answer(LIST('/w/p/docs'), page('/w/p/docs', [], { parent: '/w/p' }))
     await pick('Set as root')
     expect(panes.main.location?.root).toBe('/w/p/docs')
+  })
+})
+
+describe('Open terminal here', () => {
+  it('opens the New dialog with Terminal and the folder', async () => {
+    answer('GET /api/terminals/options', {
+      status: 200,
+      body: { shells: [{ id: 'login', name: 'bash' }], lastShell: null, folders: [] },
+    })
+    await local()
+    await openMenu('/w/p/docs')
+    await pick('Open terminal here')
+    expect(wrapper.get('#new-conversation-agent').text()).toBe('Terminal')
+    const folder = wrapper.get<HTMLInputElement>('#new-conversation-folder')
+    expect(folder.element.value).toBe('/w/p/docs')
+    expect(folder.attributes('readonly')).toBeDefined()
+  })
+
+  it.each([
+    ['is there on another machine with terminals', ['files', 'files-manage', 'terminals'], true],
+    ['is not there when its Hub has none', ['files', 'files-manage'], false],
+  ])('%s', async (_name, features, isThere) => {
+    remote({ features })
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [dir('d')], { parent: '/r' }))
+    await openPanel('/m/m1/sessions/S9')
+    await hello()
+    await openMenu('/r/x/d')
+    expect(menuItems().includes('Open terminal here')).toBe(isThere)
   })
 })

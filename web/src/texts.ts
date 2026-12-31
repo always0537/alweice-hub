@@ -608,7 +608,9 @@ export const texts = {
   starting: 'Starting…',
   noAvailableAgents: 'No available agents.',
 
-  fieldAgent: 'Agent',
+  newDialog: 'New',
+  fieldAgentOrTerminal: 'Agent or terminal',
+  fieldShell: 'Shell',
   fieldWorkingFolder: 'Working folder',
   workingFolderPlaceholder: 'Absolute path',
   recentFolders: 'Recent folders',
@@ -675,7 +677,7 @@ export const texts = {
   },
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
-  startConversation: 'Start conversation',
+  start: 'Start',
   lookingForEarlier: 'Looking for earlier conversations…',
   noEarlier: (agentName: string, folder: string) =>
     `No earlier conversations for ${agentName} in ${folder}.`,
@@ -721,6 +723,10 @@ export const texts = {
     exit: 'This shell has ended.',
     'hub-stopped': 'This terminal ended when Alweice Hub restarted.',
   },
+  terminalsOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to use terminals there.`,
+  cantReadShells: "Couldn't read the shells of this machine.",
+  openTerminalHere: 'Open terminal here',
   startNewShell: 'Start a new shell',
   terminalElsewhere: 'This terminal is used from another Hub.',
   typeACommand: 'Type a command',

@@ -613,16 +613,16 @@ describe('New conversation', () => {
   it('new conversation fields', async () => {
     await openNew()
     expect(dialogs()).toHaveLength(1)
-    expect(title()).toBe('New conversation')
-    expect(wrapper.find('#new-conversation-agent-label').text()).toBe('Agent')
+    expect(title()).toBe('New')
+    expect(wrapper.find('#new-conversation-agent-label').text()).toBe('Agent or terminal')
     expect(wrapper.find('label[for=new-conversation-folder]').text()).toBe('Working folder')
     expect(folder().attributes('placeholder')).toBe('Absolute path')
     expect(folder().attributes('readonly')).toBeUndefined()
     expect(dialog().findAll('label, [id$=-label]').map((l) => l.text())).toEqual([
-      'Agent',
+      'Agent or terminal',
       'Working folder',
     ])
-    expect(wrapper.find('[data-test=start-conversation]').text()).toBe('Start conversation')
+    expect(wrapper.find('[data-test=start-conversation]').text()).toBe('Start')
     expect(dialog().text()).not.toContain('Add conversation')
     expect(wrapper.find('[data-test=browse-working-folder]').attributes('aria-label')).toBe(
       'Browse folders',
@@ -635,6 +635,7 @@ describe('New conversation', () => {
       { text: 'gone (CLI not found)', disabled: true },
       { text: 'moved (Folder missing)', disabled: true },
       { text: 'job', disabled: false },
+      { text: 'Terminal', disabled: false },
     ])
     await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
     await settle()
@@ -648,19 +649,6 @@ describe('New conversation', () => {
     await settle()
     expect(dialog().exists()).toBe(false)
     expect(ui.dialog).toBe('none')
-
-    answer('GET /api/agents', agentsReply(agentOf('A2', { name: 'off', status: 'not_signed_in' })))
-    openNewConversation()
-    await settle()
-    const none = wrapper.find('[data-test=no-available-agents]')
-    expect(none.text()).toContain('No available agents.')
-    expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
-    expect(wrapper.find('#new-conversation-folder').exists()).toBe(false)
-    await inDialog('Agent settings').trigger('click')
-    await settle()
-    expect(dialogs()).toHaveLength(1)
-    expect([title(), section()]).toEqual(['Settings', 'Agents'])
-    expect(router.currentRoute.value.path).toBe('/')
   })
 
   describe('new conversation never reads earlier ones', () => {
@@ -752,7 +740,7 @@ describe('New conversation', () => {
         .findAll('[data-test=session-title]')
         .map((t) => t.text())
 
-    expect(start().text()).toBe('Start conversation')
+    expect(start().text()).toBe('Start')
     expect(start().attributes('disabled')).toBeDefined()
     await typeFolder('   ')
     expect(start().attributes('disabled')).toBeDefined()
@@ -1173,7 +1161,7 @@ describe('opening the dialogs', () => {
 
     await aside().find('[data-test=new-session]').trigger('click')
     await settle()
-    expect(title()).toBe('New conversation')
+    expect(title()).toBe('New')
     expect(ui.dialog).toBe('newConversation')
     expect(wrapper.find<HTMLInputElement>('#new-conversation-folder').element.value).toBe('')
     closeDialog()
@@ -1181,7 +1169,7 @@ describe('opening the dialogs', () => {
 
     await aside().find('[data-test=new-in-folder]').trigger('click')
     await settle()
-    expect(title()).toBe('New conversation')
+    expect(title()).toBe('New')
     expect(wrapper.find<HTMLInputElement>('#new-conversation-folder').element.value).toBe(
       'D:\\work\\repo',
     )
@@ -1328,6 +1316,26 @@ describe("another machine's dialogs (PRD-33)", () => {
     )
     expect(asked().filter((c) => c.includes('/existing-sessions'))).toEqual([])
     expect(router.currentRoute.value.path).toBe('/m/a/sessions/S9')
+  })
+
+  it('without agents or terminals there is nothing to start, only what to do', async () => {
+    await signedInWithBox()
+    answer(
+      `GET ${remote('/agents')}`,
+      agentsReply(agentOf('B1', { name: 'off', status: 'not_signed_in' })),
+    )
+    openNewConversation({ machine: 'a' })
+    await settle()
+    const none = wrapper.find('[data-test=no-available-agents]')
+    expect(none.text()).toContain('No available agents.')
+    expect(none.text()).toContain('box runs Hub 0.8.0. Update it in Machines to use terminals there.')
+    expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
+    expect(wrapper.find('#new-conversation-folder').exists()).toBe(false)
+    await inDialog('Agent settings').trigger('click')
+    await settle()
+    expect(dialogs()).toHaveLength(1)
+    expect([title(), section()]).toEqual(['Settings', 'Agents'])
+    expect(router.currentRoute.value.path).toBe('/')
   })
 
   it("another machine's recent folders", async () => {
