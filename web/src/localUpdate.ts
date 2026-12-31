@@ -1,10 +1,11 @@
-import { nextTick, reactive } from 'vue'
+import { nextTick, reactive, watch } from 'vue'
 import { ApiError, getHubInfo, listMachines, setQuietAll } from './api'
 import { machinesState, setUpdateInfo } from './machines'
 import { session } from './session'
+import { texts } from './texts'
 import { showToast } from './toast'
 import { closeDialog } from './ui'
-import { resultText } from './update'
+import { isInstalling, isUnderway, resultText, updateOf } from './update'
 
 export const POLL_MS = 2000
 
@@ -15,19 +16,54 @@ export const page = {
   reload: (): void => location.reload(),
 }
 
-let startPid = 0
+let startPid: number | null = null
+let pidBefore: Promise<number | null> | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 
-export async function waitForLocalUpdate(pid: number): Promise<void> {
+const TOLD_KEY = 'alweice-hub-update-told'
+
+export function tellUpdated({ from, to }: { from: string | null; to: string }): void {
+  const told = `${from ?? ''}>${to}`
+  if (localStorage.getItem(TOLD_KEY) === told) return
+  localStorage.setItem(TOLD_KEY, told)
+  showToast(texts.localUpdatedToast(to))
+}
+
+const askPid = (): Promise<number | null> =>
+  getHubInfo({ quiet: true }).then(
+    ({ pid }) => pid,
+    () => null,
+  )
+
+export function followLocalUpdate(): void {
+  watch(
+    () => updateOf(machinesState, 'local'),
+    (update) => {
+      if (!isUnderway(update)) {
+        pidBefore = null
+        return
+      }
+      pidBefore ??= askPid()
+      if (isInstalling(update)) void coverUntilUpdated(pidBefore)
+    },
+    { immediate: true },
+  )
+}
+
+async function coverUntilUpdated(asked: Promise<number | null>): Promise<void> {
   if (localUpdateState.waiting) return
+  const mine = ++generation
   // Two modal dialogs at once do not keep focus and inertness reliably.
   closeDialog()
   await nextTick()
-  startPid = pid
+  if (mine !== generation) return
   setQuietAll(true)
   localUpdateState.waiting = true
-  pollLater(++generation)
+  const pid = (await asked) ?? (await askPid())
+  if (mine !== generation) return
+  startPid = pid
+  pollLater(mine)
 }
 
 function pollLater(mine: number) {
@@ -48,6 +84,10 @@ async function poll(mine: number) {
     const update = list.local?.update ?? null
     if (update?.status !== 'running') {
       stopWaiting()
+      if (update?.status === 'done') {
+        tellUpdated(update)
+        return
+      }
       const result = resultText(machinesState, null, update)
       if (result) showToast(result.detail ? `${result.label}\n${result.detail}` : result.label)
       return

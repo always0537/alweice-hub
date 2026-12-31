@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
-import { ApiError, getHubInfo, startUpdate } from '../../api'
+import { ApiError, startUpdate } from '../../api'
 import { transfers } from '../../files/transfers'
-import { waitForLocalUpdate } from '../../localUpdate'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
 import { sessionsOf } from '../../sessions'
@@ -48,10 +47,8 @@ async function confirm() {
   busy.value = true
   error.value = null
   try {
-    const { pid } = await getHubInfo()
-    const started = await startUpdate(plan)
+    await startUpdate(plan)
     emit('done')
-    if (started.local) void waitForLocalUpdate(pid)
   } catch (e) {
     if (session.signedIn && e instanceof ApiError) error.value = updateErrorText(e.code, e.message)
   } finally {

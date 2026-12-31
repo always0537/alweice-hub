@@ -1062,8 +1062,26 @@ export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): P
   return (await res.json()) as HubInfo
 }
 
+export interface StillWorking {
+  id: string
+  title: string
+  agent: string
+  needsYou: boolean
+  turn: boolean
+  background: number
+}
+
+export interface UpdateWait {
+  status: 'waiting'
+  to: string
+  for: MachineId | null
+  sessions: StillWorking[]
+}
+
 export type UpdateResult =
-  | { status: 'running' }
+  | { status: 'running'; phase?: 'preparing' | 'installing' }
+  | UpdateWait
+  | { status: 'canceled' }
   | { status: 'done'; from: string | null; to: string }
   | { status: 'up_to_date'; version: string }
   | {

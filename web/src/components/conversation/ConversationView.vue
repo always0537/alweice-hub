@@ -73,7 +73,7 @@ import { keepRequestDrafts } from '../../requestDrafts'
 import { restartBlock, restartSession, restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
 import { returnLines } from '../../returnNotes'
-import { isRunning } from '../../update'
+import { machineInstalling } from '../../update'
 import { session } from '../../session'
 import { isOwn, removeSessions, replaceStarted, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
@@ -140,7 +140,7 @@ const machineIncompatible = computed(
     (sessionsOf(machine.value).incompatible || machineOf(machine.value)?.compatible === false),
 )
 const machineUpdating = computed(
-  () => machine.value !== 'local' && isRunning(machinesState.updates[machine.value]?.update),
+  () => machine.value !== 'local' && machineInstalling(machinesState, machine.value),
 )
 const readOnly = computed(
   () => machineOffline.value || machineIncompatible.value || machineUpdating.value,

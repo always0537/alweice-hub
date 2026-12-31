@@ -39,7 +39,7 @@ import './files/registerUploadActions'
 import './files/registerPasteActions'
 import './files/registerTransferActions'
 import { trackGone } from './gone'
-import { localUpdateState } from './localUpdate'
+import { followLocalUpdate, localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { resetRestarts } from './restart'
@@ -117,6 +117,7 @@ watch(
   },
 )
 watchSignIn()
+followLocalUpdate()
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {

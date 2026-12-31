@@ -27,17 +27,22 @@ const NO_INFO: MachineUpdateInfo = { update: null, hasUpdate: false, newerThanLo
 export const infoOf = (st: UpdateView, id: MachineId): MachineUpdateInfo =>
   st.updates[id] ?? NO_INFO
 
-export const isRunning = (u: UpdateResult | null | undefined): boolean => u?.status === 'running'
+export const updateOf = (st: UpdateView, id: MachineId): UpdateResult | null =>
+  id === 'local' ? (st.local?.update ?? null) : infoOf(st, id).update
+
+export const isInstalling = (u: UpdateResult | null): boolean =>
+  u?.status === 'running' && u.phase !== 'preparing'
+
+export const isUnderway = (u: UpdateResult | null): boolean =>
+  u?.status === 'running' || u?.status === 'waiting'
 
 export const localHasUpdate = (st: UpdateView): boolean => st.local?.hasUpdate === true
 
-export const localRunning = (st: UpdateView): boolean => isRunning(st.local?.update)
+export const machineInstalling = (st: UpdateView, m: MachineId): boolean =>
+  isInstalling(updateOf(st, m))
 
-export const remoteRunning = (st: UpdateView): boolean =>
-  Object.values(st.updates).some((info) => isRunning(info.update))
-
-export const machineUpdating = (st: UpdateView, m: MachineId): boolean =>
-  isRunning(infoOf(st, m).update)
+const remoteInstalling = (st: UpdateView): boolean =>
+  Object.values(st.updates).some((info) => isInstalling(info.update))
 
 function olderApi(st: UpdateView, m: MachineView): boolean {
   return !m.compatible && m.remoteApi !== null && st.local !== null && m.remoteApi < st.local.api
@@ -49,7 +54,7 @@ function newerApi(st: UpdateView, m: MachineView): boolean {
 
 export function canUpdate(st: UpdateView, m: MachineView): boolean {
   const info = infoOf(st, m.id)
-  if (m.state !== 'connected' || isRunning(info.update)) return false
+  if (m.state !== 'connected' || isUnderway(info.update)) return false
   return (m.compatible && info.hasUpdate) || olderApi(st, m)
 }
 
@@ -64,7 +69,7 @@ export function updateAllPlan(st: UpdateView, machines: MachineView[]): UpdatePl
     .filter((m) => {
       const info = infoOf(st, m.id)
       return (
-        m.state === 'connected' && info.hasUpdate && !isRunning(info.update) && !newerApi(st, m)
+        m.state === 'connected' && info.hasUpdate && !isUnderway(info.update) && !newerApi(st, m)
       )
     })
     .map((m) => m.id)
@@ -72,11 +77,11 @@ export function updateAllPlan(st: UpdateView, machines: MachineView[]): UpdatePl
 }
 
 export function remoteUpdateBlocked(st: UpdateView): string | null {
-  return localRunning(st) ? texts.waitForLocalUpdate : null
+  return machineInstalling(st, 'local') ? texts.waitForLocalUpdate : null
 }
 
 export function localUpdateBlocked(st: UpdateView): string | null {
-  return remoteRunning(st) ? texts.waitForRemoteUpdates : null
+  return remoteInstalling(st) ? texts.waitForRemoteUpdates : null
 }
 
 export function updateAllBlocked(st: UpdateView, plan: UpdatePlan): string | null {
@@ -116,6 +121,10 @@ export function resultText(
   switch (update.status) {
     case 'running':
       return { label: texts.machineUpdating, detail: null }
+    case 'waiting':
+      return null
+    case 'canceled':
+      return { label: texts.updateCanceled, detail: null }
     case 'done':
       return { label: (m ? texts.updatedTo : texts.localUpdatedTo)(update.to), detail: null }
     case 'up_to_date':
@@ -182,7 +191,7 @@ export function batchText(
 ): ResultText | null {
   const batch = st.batch
   if (batch === null) return null
-  const localUpdate = st.local?.update ?? null
+  const localUpdate = updateOf(st, 'local')
   if (batch.local && localUpdate?.status === 'failed') {
     return { label: texts.localUpdateFailed, detail: localUpdate.message }
   }
@@ -191,12 +200,9 @@ export function batchText(
     ...batch.machines.filter((id) => id in st.updates),
   ]
   const results = ids
-    .map((id) => ({
-      id,
-      update: id === 'local' ? localUpdate : infoOf(st, id).update,
-    }))
+    .map((id) => ({ id, update: updateOf(st, id) }))
     .filter(({ update }) => update !== null || !batch.started)
-  if (results.some(({ update }) => update === null || update.status === 'running')) {
+  if (results.some(({ update }) => update === null || isUnderway(update))) {
     return { label: texts.batchRunning, detail: null }
   }
   if (results.length === 0) return null

@@ -1,9 +1,7 @@
-import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   startUpdate,
   type BackgroundKind,
-  type MachineView,
   type Session,
   type UpdateResult,
 } from '../src/api'
@@ -20,14 +18,24 @@ import {
   error,
   lastSocket,
   later,
-  open,
   openSection,
   sessionOf,
   settle,
-  state,
   useFakeCore,
   wrapper,
 } from './harness'
+import {
+  failedResult,
+  flush,
+  type Listed,
+  localHub,
+  machine,
+  machineList,
+  ok,
+  openHub,
+  sayHello,
+  send,
+} from './update-helpers'
 
 useFakeCore()
 
@@ -35,54 +43,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function flush() {
-  for (let i = 0; i < 5; i++) await flushPromises()
-}
-
-type Listed = MachineView & {
-  update: UpdateResult | null
-  hasUpdate: boolean
-  newerThanLocal: boolean
-}
-
-const machine = (id: string, over: Partial<Listed> = {}): Listed => ({
-  id,
-  name: `box-${id}`,
-  target: `wc@${id}`,
-  os: 'linux',
-  state: 'connected',
-  reason: null,
-  actions: [],
-  warnings: [],
-  compatible: true,
-  remoteVersion: '0.8.0',
-  remoteApi: 1,
-  update: null,
-  hasUpdate: false,
-  newerThanLocal: false,
-  ...over,
-})
-
-const ok = (body: unknown) => ({ status: 200, body })
-
-const machineList = (machines: Listed[], over: Record<string, unknown> = {}) =>
-  ok({
-    machines,
-    configHosts: [],
-    latest: '0.9.0',
-    local: { version: '0.8.0', api: 1, update: null, hasUpdate: false },
-    batch: null,
-    ...over,
-  })
-
-let seq = 0
-async function send(type: string, data: unknown) {
-  lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
-  await flush()
-}
-
 async function signedIn(machines: Listed[], over: Record<string, unknown> = {}) {
-  seq = 0
   session.phase = 'ready'
   session.signedIn = true
   answer('GET /api/machines', machineList(machines, over))
@@ -91,15 +52,7 @@ async function signedIn(machines: Listed[], over: Record<string, unknown> = {}) 
     answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: [] }))
   }
   await startSessions()
-  lastSocket().serverOpen()
-  lastSocket().serverSend({
-    machine: 'local',
-    seq: 0,
-    type: 'hello',
-    session: null,
-    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
-  })
-  await flush()
+  await sayHello(machines)
 }
 
 const machineReads = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/machines')
@@ -208,38 +161,11 @@ describe('update state (PRD35-S5)', () => {
   })
 })
 
-async function openDialog(
-  machines: Listed[],
-  over: Record<string, unknown> = {},
-  sessions: Record<string, Session[]> = {},
-) {
-  seq = 0
-  answer('GET /api/auth/state', state(true, true))
-  answer('GET /api/machines', machineList(machines, over))
-  answer('GET /api/sessions', ok({ sessions: sessions.local ?? [], seq: 0, run: 'R' }))
-  for (const m of machines) {
-    answer(
-      `GET /api/machines/${m.id}/api/sessions`,
-      ok({ sessions: sessions[m.id] ?? [], seq: 0, run: `R-${m.id}` }),
-    )
-    answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: [] }))
-  }
-  await open('/')
-  lastSocket().serverOpen()
-  lastSocket().serverSend({
-    machine: 'local',
-    seq: 0,
-    type: 'hello',
-    session: null,
-    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
-  })
-  await settle()
+async function openDialog(...hub: Parameters<typeof openHub>) {
+  await openHub(...hub)
   await openSection('machines')
 }
 
-const localHub = (over: Record<string, unknown> = {}) => ({
-  local: { version: '0.8.0', api: 1, update: null, hasUpdate: false, ...over },
-})
 const row = (id: string) => wrapper.get(`[data-test=machine][data-id="${id}"]`)
 const question = () => wrapper.get('[data-test=update-question]')
 const lines = () => question().findAll('[data-test=update-line]').map((l) => l.text())
@@ -247,15 +173,6 @@ const posts = () =>
   calls
     .filter((c) => c.method === 'POST' && c.path === '/api/update')
     .map((c) => JSON.parse(c.body!))
-const failedResult = (message: string): UpdateResult => ({
-  status: 'failed',
-  step: null,
-  message,
-  log: null,
-  kept: null,
-  rollbackFailed: false,
-})
-
 describe('looking for a new release (PRD-61)', () => {
   const checks = () => calls.filter((c) => c.path === '/api/update/check')
   const hasButton = () => row('a').find('[data-test=machine-update]').exists()
@@ -638,6 +555,8 @@ describe('waiting for this computer to update (PRD35-S5)', () => {
     await wrapper.get('[data-test=machine-local-update]').trigger('click')
     await question().get('[data-test=update-confirm]').trigger('click')
     await settle()
+    await send('machine.update', { id: 'local', status: 'running', phase: 'preparing' })
+    await send('machine.update', { id: 'local', status: 'running', phase: 'installing' })
   }
 
   it('covers the app, stays quiet while the core is gone, and reloads for a new one (V16)', async () => {

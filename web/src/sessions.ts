@@ -44,6 +44,7 @@ import {
   type MachineEvent,
   type SessionEvent,
 } from './events'
+import { tellUpdated } from './localUpdate'
 import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
@@ -53,8 +54,8 @@ import { clearPromptDrafts } from './promptDrafts'
 import { clearRequestDrafts } from './requestDrafts'
 import { resetResumes } from './resume'
 import { session } from './session'
-import { showToast } from './toast'
 import { texts } from './texts'
+import { isUnderway } from './update'
 import { loadQuotas, noteMachineStates, resetUsage } from './usage'
 import { shownInParts } from './workspace/tabs'
 
@@ -114,7 +115,6 @@ function stateOf(m: MachineId): SessionsState {
 let generation = 0
 let eventsStarted = false
 let updatesRead = false
-const UPDATE_TOLD_KEY = 'alweice-hub-update-told'
 const tabSeqs = new Map<MachineId, Map<string, number>>()
 
 const owners = shallowRef<ReadonlySet<string> | null>(null)
@@ -231,13 +231,7 @@ async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
   if (!updatesRead) {
     updatesRead = true
     const update = list.local?.update
-    if (update?.status === 'done') {
-      const told = `${update.from ?? ''}>${update.to}`
-      if (localStorage.getItem(UPDATE_TOLD_KEY) !== told) {
-        localStorage.setItem(UPDATE_TOLD_KEY, told)
-        showToast(texts.localUpdatedToast(update.to))
-      }
-    }
+    if (update?.status === 'done') tellUpdated(update)
   }
   await Promise.all(
     machines.map(async ({ id }) => {
@@ -477,7 +471,7 @@ function onMachine(e: MachineEvent) {
         const known = machinesState.updates[e.id] ?? { hasUpdate: false, newerThanLocal: false }
         machinesState.updates = { ...machinesState.updates, [e.id]: { ...known, update } }
       }
-      if (update.status !== 'running') refreshUpdatesSoon()
+      if (!isUnderway(update)) refreshUpdatesSoon()
       return
     }
   }

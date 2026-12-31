@@ -465,6 +465,7 @@ export const texts = {
   machineUpdating: 'Updating…',
   machineUpdatingComposer: 'This machine is updating.',
   updateFailed: 'Update failed',
+  updateCanceled: 'Update canceled',
   localUpdateFailed: "Couldn't update this computer",
   upToDate: 'Already up to date',
   upToDateStillIncompatible:

@@ -23,14 +23,15 @@ import {
   canUpdate,
   canUpdateLocalFor,
   infoOf,
+  isUnderway,
   localHasUpdate,
-  localRunning,
   localUpdateBlocked,
-  machineUpdating,
+  machineInstalling,
   remoteUpdateBlocked,
   resultText,
   updateAllBlocked,
   updateAllPlan,
+  updateOf,
   type UpdatePlan,
 } from '../../update'
 import Btn from '../ui/Btn.vue'
@@ -284,9 +285,8 @@ const newVersionOf = (m: MachineView) =>
   m.state === 'connected' && infoOf(machinesState, m.id).hasUpdate && machinesState.latest !== null
     ? texts.newVersion(machinesState.latest)
     : null
-const updating = (m: MachineView) => machineUpdating(machinesState, m.id)
-const resultOf = (m: MachineView) =>
-  resultText(machinesState, m, infoOf(machinesState, m.id).update)
+const updating = (m: MachineView) => machineInstalling(machinesState, m.id)
+const resultOf = (m: MachineView) => resultText(machinesState, m, updateOf(machinesState, m.id))
 
 const localVersion = computed(
   () => machinesState.local?.version ?? machinesState.localVersion ?? texts.noVersion,
@@ -297,10 +297,10 @@ const localNewVersion = computed(() =>
     : null,
 )
 const localCanUpdate = computed(
-  () => localHasUpdate(machinesState) && !localRunning(machinesState),
+  () => localHasUpdate(machinesState) && !isUnderway(updateOf(machinesState, 'local')),
 )
 const localResult = computed(() =>
-  resultText(machinesState, null, machinesState.local?.update ?? null),
+  resultText(machinesState, null, updateOf(machinesState, 'local')),
 )
 const localBlocked = computed(() => localUpdateBlocked(machinesState))
 const remoteBlocked = computed(() => remoteUpdateBlocked(machinesState))

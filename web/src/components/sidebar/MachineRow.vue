@@ -9,7 +9,7 @@ import {
   canUpdate,
   canUpdateLocalFor,
   localUpdateBlocked,
-  machineUpdating,
+  machineInstalling,
   remoteUpdateBlocked,
   type UpdatePlan,
 } from '../../update'
@@ -29,7 +29,7 @@ const emit = defineEmits<{ toggle: [] }>()
 const name = computed(() => view?.name ?? texts.localMachine)
 const offline = computed(() => view?.state === 'offline')
 const incompatible = computed(() => view !== null && !view.compatible)
-const updating = computed(() => view !== null && machineUpdating(machinesState, view.id))
+const updating = computed(() => view !== null && machineInstalling(machinesState, view.id))
 const canUpdateIt = computed(
   () => view !== null && incompatible.value && canUpdate(machinesState, view),
 )
