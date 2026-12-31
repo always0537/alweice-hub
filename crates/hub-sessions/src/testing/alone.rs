@@ -2,60 +2,32 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{HeaderMap, Request};
+use axum::body::Body;
 use hub_agent::adapters;
 use hub_agent_base::Kinds;
 use hub_agent_base::registry::{self, NewAgent, Record};
-use hub_base::auth::Auth;
+use hub_base::auth::{VIA_BROWSER, VIA_HEADER};
 use hub_base::clock::ManualClock;
-use hub_base::testing::part_env;
+use hub_base::paths::PathRules;
+use hub_base::testing::{App, JSON, Resp, part_env};
 use hub_base::{BaseHooks, Db};
+use hub_folders::testing::as_git_spells;
 use rusqlite::Connection;
-use serde_json::Value;
-use tower::ServiceExt;
 
 use crate::{Deps, Hooks, SessionsState, store};
 
 pub(crate) struct Alone {
     _dir: tempfile::TempDir,
     root: PathBuf,
-    router: Router,
+    pub(crate) app: App,
     pub(crate) state: SessionsState,
     pub(crate) clock: Arc<ManualClock>,
-}
-
-pub(crate) struct Answer {
-    pub(crate) status: u16,
-    pub(crate) headers: HeaderMap,
-    pub(crate) bytes: Bytes,
-}
-
-impl Answer {
-    pub(crate) fn json(&self) -> Value {
-        serde_json::from_slice(&self.bytes).unwrap_or_else(|e| panic!("{e}: {}", self.text()))
-    }
-
-    pub(crate) fn text(&self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
-    }
-
-    pub(crate) fn error(&self) -> (u16, String) {
-        let code = self.json()["error"]["code"].take();
-        (self.status, code.as_str().unwrap_or_default().to_string())
-    }
-
-    pub(crate) fn all(&self, name: &str) -> Vec<&str> {
-        let values = self.headers.get_all(name).iter();
-        values.map(|value| value.to_str().unwrap()).collect()
-    }
 }
 
 impl Alone {
     pub(crate) async fn start() -> Alone {
         let dir = tempfile::tempdir().unwrap();
-        let root = spelled_as_the_system_does(dir.path());
+        let root = as_git_spells(dir.path());
         let (data, home) = (root.join("data"), root.join("home"));
         fs::create_dir(&data).unwrap();
         fs::create_dir(&home).unwrap();
@@ -67,10 +39,11 @@ impl Alone {
         };
         let part = crate::assemble(&env, deps, Hooks::default()).await.unwrap();
         (part.stop)().await;
+        let app = App::new(part.router, &env.auth, PathRules::new(crate::rules()), None);
         Alone {
             _dir: dir,
             root,
-            router: part.router,
+            app,
             state: part.state,
             clock,
         }
@@ -112,42 +85,20 @@ impl Alone {
         self.conn().execute(sql, [name]).unwrap();
     }
 
-    pub(crate) async fn ask(&self, method: &str, path: &str, body: impl Into<Body>) -> Answer {
-        self.send(Request::builder().method(method).uri(path), body)
-            .await
+    pub(crate) async fn ask(&self, method: &str, path: &str, body: impl Into<Body>) -> Resp {
+        self.send(method, path, &[JSON], body).await
     }
 
     pub(crate) async fn send(
         &self,
-        request: axum::http::request::Builder,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
         body: impl Into<Body>,
-    ) -> Answer {
-        let signed_in = Auth::Cookie {
-            id_hash: String::new(),
-        };
-        let request = request.extension(signed_in).body(body.into()).unwrap();
-        let answer = self.router.clone().oneshot(request).await.unwrap();
-        let (parts, body) = answer.into_parts();
-        Answer {
-            status: parts.status.as_u16(),
-            headers: parts.headers,
-            bytes: to_bytes(body, usize::MAX).await.unwrap(),
-        }
-    }
-}
-
-fn spelled_as_the_system_does(dir: &Path) -> PathBuf {
-    let real = fs::canonicalize(dir).unwrap();
-    hub_platform::normalize_dir(&real.to_string_lossy(), Path::new("")).unwrap()
-}
-
-pub(crate) fn link(target: &Path, at: &Path) -> bool {
-    match hub_platform::make_link(&target.to_string_lossy(), at) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-            eprintln!("skipped: no right to make links here");
-            false
-        }
-        Err(e) => panic!("{e}"),
+    ) -> Resp {
+        let bearer = self.app.bearer();
+        let signed_in = [("authorization", &*bearer), (VIA_HEADER, VIA_BROWSER)];
+        let headers = [&signed_in, headers].concat();
+        self.app.req(method, path, &headers, body).await
     }
 }

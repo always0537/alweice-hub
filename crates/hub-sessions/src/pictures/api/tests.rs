@@ -1,10 +1,10 @@
-use axum::http::Request;
 use hub_base::clock::Clock;
+use hub_base::testing::Resp;
 
 use super::*;
-use crate::testing::alone::{Alone, Answer};
+use crate::testing::alone::Alone;
 
-const HOST: &str = "127.0.0.1:7801";
+const HOST: &str = "127.0.0.1:0";
 
 const TOKEN: &str = "Abc123Abc123Abc123";
 
@@ -19,13 +19,12 @@ fn store(alone: &Alone, html: &str) -> String {
     id
 }
 
-async fn view_at(alone: &Alone, host: &str, id: &str, query: &str) -> Answer {
+async fn view_at(alone: &Alone, host: &str, id: &str, query: &str) -> Resp {
     let path = format!("/api/pictures/{id}/view{query}");
-    let request = Request::builder().uri(path).header("host", host);
-    alone.send(request, "").await
+    alone.send("GET", &path, &[("host", host)], "").await
 }
 
-async fn view(alone: &Alone, id: &str, query: &str) -> Answer {
+async fn view(alone: &Alone, id: &str, query: &str) -> Resp {
     view_at(alone, HOST, id, query).await
 }
 
@@ -39,7 +38,7 @@ fn picture_csp(host: &str) -> String {
     )
 }
 
-fn assert_page_headers(answer: &Answer, host: &str) {
+fn assert_page_headers(answer: &Resp, host: &str) {
     for (name, value) in [
         ("content-type", "text/html; charset=utf-8"),
         ("content-security-policy", &picture_csp(host)),
@@ -76,7 +75,7 @@ async fn a_page_with_a_viewport_gets_no_other_and_only_a_good_token_is_used() {
     ] {
         let answer = view(&alone, &id, &query).await;
         assert_eq!(answer.status, 200, "{query}");
-        assert_eq!(token_and_page(&answer.text()), (&*token, html), "{query}");
+        assert_eq!(token_and_page(&answer.body), (&*token, html), "{query}");
     }
 }
 
@@ -84,7 +83,7 @@ async fn a_page_with_a_viewport_gets_no_other_and_only_a_good_token_is_used() {
 async fn the_policy_of_a_page_follows_the_host() {
     let alone = Alone::start().await;
     let id = store(&alone, "<p>x</p>");
-    for host in [HOST, "hub.example"] {
+    for host in [HOST, "localhost:0"] {
         let answer = view_at(&alone, host, &id, "").await;
         assert_eq!(answer.status, 200, "{host}");
         assert_page_headers(&answer, host);
@@ -110,8 +109,7 @@ async fn a_page_expires_and_a_missing_one_looks_the_same() {
         let answer = view(&alone, id, query).await;
         assert_eq!(answer.status, 404, "{id}");
         assert_page_headers(&answer, HOST);
-        let text = answer.text();
-        let (used, page) = token_and_page(&text);
+        let (used, page) = token_and_page(&answer.body);
         assert_eq!(used, token, "{id}");
         assert!(page.contains("Picture expired"), "{page}");
     }
@@ -122,11 +120,15 @@ async fn whether_a_picture_is_still_there() {
     let alone = Alone::start().await;
     let id = store(&alone, "<p>x</p>");
     let status = async |id: &str| alone.ask("GET", &format!("/api/pictures/{id}"), "").await;
+    let refused = async |id: &str| {
+        let answer = status(id).await;
+        (answer.status, answer.code())
+    };
     let answer = status(&id).await;
     assert_eq!((answer.status, answer.json()), (200, json!({"id": id})));
     let not_found = (404, "NOT_FOUND".to_string());
-    assert_eq!(status(&"0".repeat(32)).await.error(), not_found);
-    assert_eq!(status("ABC").await.error(), not_found);
+    assert_eq!(refused(&"0".repeat(32)).await, not_found);
+    assert_eq!(refused("ABC").await, not_found);
     alone.clock.advance(KEPT_SECS + 1);
-    assert_eq!(status(&id).await.error(), not_found);
+    assert_eq!(refused(&id).await, not_found);
 }

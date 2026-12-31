@@ -1,10 +1,12 @@
 use std::fs;
 
+use hub_base::testing::Resp;
+
 use super::*;
-use crate::testing::alone::{Alone, Answer};
+use crate::testing::alone::Alone;
 use crate::variables::tests::{agent, assert_has, store};
 
-async fn ask(alone: &Alone, method: &str, path: &str, body: Value) -> Answer {
+async fn ask(alone: &Alone, method: &str, path: &str, body: Value) -> Resp {
     let answer = alone.ask(method, path, body.to_string()).await;
     assert_eq!(answer.all("cache-control"), ["no-store"]);
     answer
@@ -12,7 +14,7 @@ async fn ask(alone: &Alone, method: &str, path: &str, body: Value) -> Answer {
 
 async fn done(alone: &Alone, method: &str, path: &str, body: Value) -> Value {
     let answer = ask(alone, method, path, body).await;
-    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.status, 200, "{}", answer.body);
     answer.json()
 }
 
@@ -20,7 +22,7 @@ async fn get(alone: &Alone) -> Value {
     done(alone, "GET", LIST_PATH, Value::Null).await
 }
 
-async fn value(alone: &Alone, name: &str, agent: Option<&str>) -> Answer {
+async fn value(alone: &Alone, name: &str, agent: Option<&str>) -> Resp {
     let body = json!({"name": name, "agent": agent});
     ask(alone, "POST", VALUE_PATH, body).await
 }
@@ -96,7 +98,10 @@ async fn a_value_is_given_as_it_is() {
         ("SHARED", Some("nobody")),
     ] {
         let answer = value(&alone, name, agent).await;
-        assert_eq!(answer.error(), (404, "NOT_FOUND".to_string()));
+        assert_eq!(
+            (answer.status, answer.code()),
+            (404, "NOT_FOUND".to_string())
+        );
         let message = &answer.json()["error"]["message"];
         assert_eq!(message, "This variable has no such value.");
     }

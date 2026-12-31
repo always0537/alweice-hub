@@ -1,7 +1,10 @@
 use std::time::Duration;
 
+use hub_base::testing::Resp;
+use hub_folders::testing::link;
+
 use super::*;
-use crate::testing::alone::{Alone, Answer, link};
+use crate::testing::alone::Alone;
 
 fn place() -> Place {
     let record = Record {
@@ -50,7 +53,7 @@ fn claude(alone: &Alone, name: &str) -> (String, PathBuf) {
 
 async fn prompts(alone: &Alone) -> Vec<Value> {
     let answer = alone.ask("GET", PROMPTS_PATH, "").await;
-    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(answer.all("cache-control"), ["no-store"]);
     answer.json()["prompts"].as_array().unwrap().clone()
 }
@@ -303,7 +306,7 @@ async fn only_a_browser_reads_the_prompts() {
     assert_eq!(through, StatusCode::OK);
 }
 
-async fn put(alone: &Alone, id: &str, base: Value, content: Value) -> Answer {
+async fn put(alone: &Alone, id: &str, base: Value, content: Value) -> Resp {
     let body = json!({"base": base, "content": content}).to_string();
     let path = PROMPT_PATH.replace("{id}", id);
     alone.ask("PUT", &path, body).await
@@ -311,12 +314,12 @@ async fn put(alone: &Alone, id: &str, base: Value, content: Value) -> Answer {
 
 async fn assert_written(
     alone: &Alone,
-    answer: &Answer,
+    answer: &Resp,
     id: &str,
     path: &FilePath,
     want: Option<&str>,
 ) {
-    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(answer.all("cache-control"), ["no-store"]);
     let there = fs::read(path).ok();
     assert_eq!(there.as_deref(), want.map(str::as_bytes));
@@ -326,8 +329,8 @@ async fn assert_written(
     assert_eq!(written, prompt(alone, id).await);
 }
 
-fn assert_refused(answer: &Answer, status: u16, code: &str) {
-    assert_eq!(answer.error(), (status, code.to_string()));
+fn assert_refused(answer: &Resp, status: u16, code: &str) {
+    assert_eq!((answer.status, answer.code()), (status, code.to_string()));
 }
 
 #[tokio::test]

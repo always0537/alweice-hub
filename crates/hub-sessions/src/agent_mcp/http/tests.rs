@@ -1,9 +1,9 @@
-use axum::http::Request;
+use hub_base::testing::Resp;
 use hub_live::testing::asker;
 
 use super::*;
 use crate::agent_mcp::LaunchTicket;
-use crate::testing::alone::{Alone, Answer};
+use crate::testing::alone::Alone;
 
 /// probe/claude-http11.log lines 1-4 (Claude Code 2.1.345), the "msg" of each.
 const CLAUDE_REQUESTS: &str = include_str!("../../../tests/fixtures/mcp/claude_requests.jsonl");
@@ -16,10 +16,11 @@ async fn launched() -> (Alone, LaunchTicket) {
     (alone, ticket)
 }
 
-async fn send(alone: &Alone, method: &str, ticket: &LaunchTicket, body: &str) -> Answer {
-    let request = Request::builder().method(method).uri(MCP_PATH);
-    let request = request.header("authorization", format!("Bearer {}", ticket.key));
-    alone.send(request, body.to_string()).await
+async fn send(alone: &Alone, method: &str, ticket: &LaunchTicket, body: &str) -> Resp {
+    let key = format!("Bearer {}", ticket.key);
+    let headers = [("authorization", &*key)];
+    let body = body.to_string();
+    alone.app.req(method, MCP_PATH, &headers, body).await
 }
 
 async fn post(alone: &Alone, ticket: &LaunchTicket, body: &str) -> (u16, Value) {

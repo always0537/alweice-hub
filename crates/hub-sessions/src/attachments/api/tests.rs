@@ -1,23 +1,23 @@
 use std::fs;
 use std::time::{Duration, SystemTime};
 
-use axum::http::Request;
-use hub_base::testing::files_under;
+use hub_base::testing::{Resp, files_under};
 
 use super::*;
-use crate::testing::alone::{Alone, Answer};
+use crate::testing::alone::Alone;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
 const PNG_ID: &str = "f02a830cf03a1cf756c0461481db682bc9254a5a399f847494d33850c3ff7156.png";
 
-async fn upload(alone: &Alone, content: &[u8]) -> Answer {
-    let request = Request::builder().method("PUT").uri(UPLOAD_PATH);
-    let request = request.header("x-alweice-upload", "1");
-    alone.send(request, content.to_vec()).await
+async fn upload(alone: &Alone, content: &[u8]) -> Resp {
+    let mark = ("x-alweice-upload", "1");
+    alone
+        .send("PUT", UPLOAD_PATH, &[mark], content.to_vec())
+        .await
 }
 
-fn assert_kept(answer: &Answer) {
-    assert_eq!(answer.status, 200, "{}", answer.text());
+fn assert_kept(answer: &Resp) {
+    assert_eq!(answer.status, 200, "{}", answer.body);
 }
 
 #[tokio::test]
@@ -48,22 +48,28 @@ async fn what_is_refused_is_not_kept() {
     let alone = Alone::start().await;
     let mut big = PNG.to_vec();
     big.resize(3_750_001, 0);
-    let refused = upload(&alone, &big).await.error();
-    assert_eq!(refused, (413, "PAYLOAD_TOO_LARGE".to_string()));
+    let r = upload(&alone, &big).await;
+    assert_eq!((r.status, r.code()), (413, "PAYLOAD_TOO_LARGE".to_string()));
     for content in [
         &b""[..],
         b"<svg xmlns='http://www.w3.org/2000/svg'/>",
         b"RIFF1234WAVE",
     ] {
         let answer = upload(&alone, content).await;
-        assert_eq!(answer.error(), (400, "NOT_A_PICTURE".to_string()));
+        assert_eq!(
+            (answer.status, answer.code()),
+            (400, "NOT_A_PICTURE".to_string())
+        );
         assert_eq!(
             answer.json()["error"]["message"],
             "This is not a PNG, JPEG, GIF or WebP picture."
         );
     }
     let without_mark = alone.ask("PUT", UPLOAD_PATH, PNG).await;
-    assert_eq!(without_mark.error(), (400, "BAD_REQUEST".to_string()));
+    assert_eq!(
+        (without_mark.status, without_mark.code()),
+        (400, "BAD_REQUEST".to_string())
+    );
     assert!(files_under(&alone.data().join(DIR)).is_empty());
 
     big.truncate(3_750_000);

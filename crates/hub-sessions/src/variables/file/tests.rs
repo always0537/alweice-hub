@@ -1,7 +1,9 @@
 use std::fs;
 
+use hub_folders::testing::link;
+
 use super::*;
-use crate::testing::alone::{Alone, link};
+use crate::testing::alone::Alone;
 use crate::variables::tests::assert_has;
 
 #[tokio::test]

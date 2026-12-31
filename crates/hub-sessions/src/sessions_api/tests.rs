@@ -44,7 +44,7 @@ async fn the_list_comes_with_its_number_and_run() {
     let sessions = &alone.state.sessions;
     sessions.publish("session.x", None, json!({}));
     let answer = alone.ask("GET", SESSIONS_PATH, "").await;
-    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.status, 200, "{}", answer.body);
     let run = sessions.run();
     let listed = json!({"sessions": [], "seq": 1, "run": run});
     assert_eq!(answer.json(), listed);
@@ -62,7 +62,10 @@ async fn a_reply_is_text_and_comes_alone() {
         ),
     ] {
         let answer = alone.ask("POST", path, body.to_string()).await;
-        assert_eq!(answer.error(), (400, "BAD_REQUEST".to_string()));
+        assert_eq!(
+            (answer.status, answer.code()),
+            (400, "BAD_REQUEST".to_string())
+        );
         assert_eq!(answer.json()["error"]["message"], message);
     }
 }
@@ -76,7 +79,7 @@ async fn a_recent_folder_has_its_path_and_number() {
     alone.conn().execute(sql, [&id]).unwrap();
     let path = RECENT_FOLDERS_PATH.replace("{id}", &id);
     let answer = alone.ask("GET", &path, "").await;
-    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.status, 200, "{}", answer.body);
     let folders = json!([{"path": "/b", "used": 3}, {"path": "/a", "used": 1}]);
     assert_eq!(answer.json(), json!({ "folders": folders }));
 }
