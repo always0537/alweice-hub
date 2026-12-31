@@ -357,7 +357,8 @@ mod on_behalf {
         let slow = service.hold("a");
         let own = needs_you(None, "S");
         let (body, topic) = session_push(&own, &[]).unwrap();
-        send(&push, body, topic).await;
+        let sending = tokio::time::timeout(WAIT, send(&push, body, topic));
+        sending.await.expect("a slow service held up the sending");
         let mut got = [service.next(), service.next()];
         drop(slow);
         got.sort_by(|one, other| one.name.cmp(&other.name));
