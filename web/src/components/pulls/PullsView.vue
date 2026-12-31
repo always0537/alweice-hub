@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { useNow } from '../../now'
 import {
+  approvePull,
   choosePull,
   mergePull,
   pullsInOrder,
@@ -17,7 +18,7 @@ import Icon from '../ui/Icon.vue'
 import PullRow from './PullRow.vue'
 import { useKeptPlace } from './useKeptPlace'
 
-const PERSON_WIDTH = 24
+const PERSON_WIDTH = 26
 const BESIDE_PEOPLE = 104
 
 const list = useTemplateRef<HTMLElement>('list')
@@ -102,6 +103,7 @@ const message = computed(() => {
           @toggle="togglePull(pull.key)"
           @choose="choosePull(pull)"
           @cancel="stopChoosing"
+          @approve="approvePull(pull)"
           @merge="mergePull(pull)"
         />
       </ul>

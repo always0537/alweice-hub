@@ -35,7 +35,7 @@ onMounted(async () => {
 <template>
   <div
     ref="root"
-    class="mx-3 mb-3 flex min-w-0 flex-col gap-2 rounded-lg bg-sunken p-2.5"
+    class="mx-2 mb-2 flex min-w-0 flex-col gap-2 rounded-lg bg-sunken p-2"
     data-test="pull-merge-options"
   >
     <div class="min-w-0">

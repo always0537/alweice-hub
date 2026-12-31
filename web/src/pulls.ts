@@ -202,26 +202,37 @@ export function methodOf({ method }: Choosing, { methods }: Pull): Method | null
   return methods.includes('squash') ? 'squash' : (methods[0] ?? null)
 }
 
-function dropPull(key: string): void {
+function changePulls(change: (pulls: Pull[]) => Pull[]): void {
   ignoreEarlierReads()
   const { list } = pullsState
-  if (list) takeList({ ...list, pulls: list.pulls.filter((pull) => pull.key !== key) })
+  if (list) takeList({ ...list, pulls: change(list.pulls) })
   void readPulls()
 }
 
-function takeFailure(pull: Pull, e: unknown): void {
-  const { key } = pull
+const dropPull = (key: string): void =>
+  changePulls((pulls) => pulls.filter((pull) => pull.key !== key))
+
+const hasMyApproval = ({ people }: Pull): boolean =>
+  people.some(({ me, status }) => me && status === 'approved')
+
+const approvedByMe = (pull: Pull): Pull => ({
+  ...pull,
+  canApprove: false,
+  people: pull.people.map((person) => (person.me ? { ...person, status: 'approved' } : person)),
+})
+
+function takeFailure({ key }: Pull, what: 'merge' | 'approve', e: unknown): void {
   const code = e instanceof ApiError ? e.code : null
   if (code === 'PULL_GONE') return dropPull(key)
   if (code === 'NEW_COMMITS') sayNewCommits(key)
   else if (code === 'BUSY') {
     note(key, whyOf(e), { isFailure: false, isOver: differsFrom(pullOf(key)) })
-  } else note(key, whyOf(e))
+  } else note(key, whyOf(e), what === 'approve' ? { isOver: hasMyApproval } : {})
   if (code === null || code === 'NEW_COMMITS') void readPulls()
   if (code === 'BUSY' || code === 'NOT_KNOWN') void refreshPulls(0)
 }
 
-async function act<T>(pull: Pull, what: 'merge', how: object): Promise<T | null> {
+async function act<T>(pull: Pull, what: 'merge' | 'approve', how: object): Promise<T | null> {
   const { key, head, updatedAt } = pull
   const { busy, notes } = pullsState
   if (busy.has(key)) return null
@@ -234,7 +245,7 @@ async function act<T>(pull: Pull, what: 'merge', how: object): Promise<T | null>
     const answer = (await res.json()) as T
     return mine === epoch ? answer : null
   } catch (e) {
-    if (mine === epoch) takeFailure(pull, e)
+    if (mine === epoch) takeFailure(pull, what, e)
     return null
   } finally {
     busy.delete(key)
@@ -252,6 +263,13 @@ export async function mergePull(pull: Pull): Promise<void> {
   if (done === null) return
   dropPull(pull.key)
   if (done.branchProblem !== null) showToast(texts.branchNotDeleted(done.branchProblem))
+}
+
+export async function approvePull(pull: Pull): Promise<void> {
+  if (!pull.canApprove || !isReadable(pull)) return
+  const done = await act(pull, 'approve', {})
+  if (done === null) return
+  changePulls((pulls) => pulls.map((now) => (now.key === pull.key ? approvedByMe(now) : now)))
 }
 
 export function togglePull(key: string): void {

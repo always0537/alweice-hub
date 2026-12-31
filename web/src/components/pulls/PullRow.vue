@@ -26,7 +26,7 @@ const { pull, now, room, isOpen, choosing, isBusy, note } = defineProps<{
   isBusy: boolean
   note: Note | null
 }>()
-const emit = defineEmits<{ toggle: []; choose: []; cancel: []; merge: [] }>()
+const emit = defineEmits<{ toggle: []; choose: []; cancel: []; merge: []; approve: [] }>()
 
 const obstacle = computed(() => obstaclesOf(pull)[0] ?? null)
 
@@ -61,6 +61,7 @@ function act() {
   if (isBlocked.value) return
   if (action.value?.what === 'merge') emit('choose')
   if (action.value?.what === 'cancel') emit('cancel')
+  if (action.value?.what === 'approve') emit('approve')
 }
 
 function onEscape(e: Event) {
@@ -103,7 +104,7 @@ function onEscape(e: Event) {
           v-if="obstacle || pull.people.length > 0"
           class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
         >
-          <div v-if="first.length > 0" class="flex shrink-0 items-center gap-1">
+          <div v-if="first.length > 0" class="flex shrink-0 items-center gap-1.5">
             <PersonMark v-for="(person, i) in first" :key="i" :person="person" />
             <button
               v-if="rest.length > 0"
@@ -118,7 +119,7 @@ function onEscape(e: Event) {
               +{{ rest.length }}
             </button>
           </div>
-          <div v-if="isRestShown && rest.length > 0" class="flex w-full flex-wrap gap-1">
+          <div v-if="isRestShown && rest.length > 0" class="flex w-full flex-wrap gap-1.5">
             <PersonMark v-for="(person, i) in rest" :key="i" :person="person" />
           </div>
           <span
@@ -134,14 +135,14 @@ function onEscape(e: Event) {
       <button
         v-if="build"
         type="button"
-        :class="[iconButton(), build.color]"
+        :class="iconButton()"
         :aria-label="build.text"
         :data-tip="build.text"
         :aria-expanded="isBuildShown"
         data-test="pull-build"
         @click.stop="isBuildShown = !isBuildShown"
       >
-        <Icon :name="build.icon" />
+        <Icon :name="build.icon" :class="build.color" />
       </button>
       <button
         v-if="action"

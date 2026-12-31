@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { API_VERSION } from '../src/api'
-import { type Person, type Pull, type PullHost, type PullList, resetPulls } from '../src/pulls'
+import { type Person, type Pull, type PullHost, type PullList, pullsState, resetPulls } from '../src/pulls'
+import { lockNow } from '../src/lock'
 import { resetSession, session } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
@@ -16,6 +17,7 @@ import {
   type Reply,
   settle,
   signIn,
+  signOut,
   state,
   useFakeCore,
   wrapper,
@@ -373,6 +375,13 @@ describe('a row that is open', () => {
     expect(inRow(1, 'pull-details').exists()).toBe(false)
   })
 
+  it('a failed build that is a reason too is said once', async () => {
+    await showing([pull(1, { merge: 'no', reasons: ['buildFailed'], build: 'failed' })])
+    answer(`GET ${DETAILS(1)}`, found())
+    await press(inRow(1, 'pull-title'))
+    expect(textIn(1, 'pull-details')!.match(/Build failed/g)).toHaveLength(1)
+  })
+
   it('new commits change what is in it', async () => {
     await showing([pull(1)])
     answer(`GET ${DETAILS(1)}`, found(), found({ files: 7 }))
@@ -600,6 +609,154 @@ describe('to merge', () => {
     expect(optionsOf()).toHaveLength(0)
     expect(focused()).toBe(inRow(1, 'pull-title').element)
   })
+})
+
+const APPROVE = 'POST /api/pulls/approve'
+const approvals = () => sent('POST', '/api/pulls/approve').map((c) => JSON.parse(c.body!) as object)
+
+describe('to approve', () => {
+  const me = (status: Person['status']) => [person('Bo', 'approved'), person('Me', status, true)]
+  const waiting = (over: Partial<Pull> = {}) =>
+    pull(1, {
+      merge: 'no',
+      reasons: ['needsApproval'],
+      canApprove: true,
+      people: me('waiting'),
+      ...over,
+    })
+  const approved = () => waiting({ canApprove: false, people: me('approved') })
+  const mine = () => rowOf(1).findAll('[data-test=pull-person]')[1]!.attributes('data-status')
+  const approve = () => press(inRow(1, 'pull-action'))
+
+  it('approving', async () => {
+    await showing([waiting(), pull(2)])
+    const slow = later()
+    answer(APPROVE, slow.reply)
+    const button = inRow(1, 'pull-action').element as HTMLElement
+    button.focus()
+    button.click()
+    button.click()
+    await settle()
+    expect(approvals()).toEqual([
+      { key: 'a:acme/web-app:1', head: 'head-1', updatedAt: pull(1).updatedAt },
+    ])
+    expect(inRow(1, 'pull-action').attributes()).toMatchObject({
+      'aria-busy': 'true',
+      'aria-disabled': 'true',
+    })
+    expect(mine()).toBe('waiting')
+
+    answer(LIST, 'pending')
+    slow.give({ status: 200, body: {} })
+    await settle()
+    expect(mine()).toBe('approved')
+    expect(inRow(1, 'pull-action').exists()).toBe(false)
+    expect(focused()).toBe(inRow(1, 'pull-title').element)
+
+    await changed([{ ...approved(), merge: 'yes', reasons: [] }, pull(2)])
+    expect(nameIn(1, 'pull-action')).toBe('Merge')
+    expect(merges()).toEqual([])
+  })
+
+  it('approving that fails', async () => {
+    await showing([waiting(), pull(2)])
+    const refused = async (reply: Reply) => {
+      answer(APPROVE, reply)
+      const before = { reads: reads(), ages: ages().length }
+      await approve()
+      return { reads: reads() - before.reads, ages: ages().slice(before.ages) }
+    }
+    const stays = (note: string) => {
+      expect(textIn(1, 'pull-note')).toBe(note)
+      expect(mine()).toBe('waiting')
+      expect(nameIn(1, 'pull-action')).toBe('Approve')
+      expect(inRow(1, 'pull-action').attributes('aria-disabled')).toBeUndefined()
+    }
+    for (const [code, status, asked] of [
+      ['HOST_REFUSED', 424, []],
+      ['HOST_UNREACHABLE', 424, []],
+      ['BUSY', 409, [0]],
+      ['NOT_KNOWN', 424, [0]],
+    ] as const) {
+      const why = `${code} says why.`
+      expect(await refused(error(status, code, why))).toEqual({ reads: 0, ages: asked })
+      stays(why)
+    }
+    await changed([approved(), pull(2)])
+    expect(inRow(1, 'pull-note').exists()).toBe(false)
+
+    await changed([waiting(), pull(2)])
+    expect(await refused('network-error')).toEqual({ reads: 1, ages: [] })
+    stays("Can't reach the Hub. Check that it is running, then try again.")
+    expect(session.phase).toBe('ready')
+    expect((await refused(error(409, 'NEW_COMMITS', 'x'))).reads).toBe(1)
+    stays('This PR has new commits. Check it again.')
+    serve([pull(2)])
+    await refused(error(404, 'PULL_GONE', 'x'))
+    expect(numbers()).toEqual([2])
+  })
+})
+
+it('every icon has a name', async () => {
+  const people = [
+    person('Bo', 'changes'),
+    ...['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((name) => person(name)),
+  ]
+  const toApprove = pull(2, { merge: 'no', reasons: ['draft'], canApprove: true, build: 'running' })
+  await choosing(1, [pull(1, { people, build: 'failed' }), toApprove, pull(3)])
+  const tests = ['pull-action', 'pull-build', 'pull-more-people', 'pull-person', 'pulls-refresh']
+  for (const test of tests) {
+    expect(all(test).length).toBeGreaterThan(0)
+    for (const el of all(test)) {
+      expect(el.attributes('aria-label')).toBeTruthy()
+      expect(el.attributes('data-tip')).toBe(el.attributes('aria-label'))
+    }
+  }
+  expect(all('pull-action').map((b) => b.attributes('aria-label'))).toEqual([
+    'Cancel',
+    'Approve',
+    'Merge',
+  ])
+  const labelled = find('right-panel')
+    .findAll('button')
+    .filter((b) => b.text() === '' || b.find('[data-test=count-badge]').exists())
+  for (const b of labelled) expect(b.attributes('aria-label')).toBeTruthy()
+  expect(nameIn(1, 'pull-person')).toBe('Bo, Changes requested')
+  expect(icon().attributes('data-tip')).toBe('Pull requests, 3 pull requests you can deal with')
+})
+
+it('signing out', async () => {
+  await showing([pull(1), pull(2)])
+  await choose(1)
+  const slow = later()
+  answer(MERGE, slow.reply)
+  await merge()
+  answer('POST /api/auth/logout', { status: 204 })
+  await signOut()
+  expect(pullsState.list).toBeNull()
+  expect(pullsState.choosing).toBeNull()
+  slow.give(merged('It is protected.'))
+  await settle()
+  expect(find('toast').exists()).toBe(false)
+
+  serve([pull(3)])
+  signedIn()
+  answer('POST /api/auth/login', { status: 204 })
+  await signIn('secret')
+  await hello({})
+  expect(numbers()).toEqual([3])
+
+  const before = reads()
+  lockNow()
+  await settle()
+  expect(find('pulls-view').exists()).toBe(false)
+  serve([pull(3), pull(4)])
+  answer('POST /api/unlock', { status: 204 })
+  await wrapper.get('input[type=password]').setValue('secret')
+  await wrapper.get('form').trigger('submit')
+  await settle()
+  expect(reads()).toBe(before + 1)
+  expect(numbers()).toEqual([3, 4])
 })
 
 describe('the count', () => {

@@ -17,7 +17,14 @@ watch(
   { immediate: true },
 )
 
+const obstacles = computed(() => obstaclesOf(pull))
 const builds = { running: 'text-waiting', failed: 'text-error', passed: 'text-add-ink' }
+const build = computed(() => {
+  if (pull.build === null) return null
+  const text = texts.pullBuild[pull.build]
+  const isSaid = obstacles.value.some((obstacle) => obstacle.text === text)
+  return isSaid ? null : { text, color: builds[pull.build] }
+})
 const files = computed(() => details.value?.files ?? null)
 const added = computed(() => details.value?.added ?? null)
 const removed = computed(() => details.value?.removed ?? null)
@@ -42,7 +49,7 @@ const hasChanges = computed(() => [files, added, removed].some((n) => n.value !=
       </li>
     </ul>
     <p
-      v-for="{ text, tone } in obstaclesOf(pull)"
+      v-for="{ text, tone } in obstacles"
       :key="text"
       class="break-words"
       :class="tones[tone]"
@@ -50,8 +57,8 @@ const hasChanges = computed(() => [files, added, removed].some((n) => n.value !=
     >
       {{ text }}
     </p>
-    <p v-if="pull.build" :class="builds[pull.build]" data-test="pull-build-result">
-      {{ texts.pullBuild[pull.build] }}
+    <p v-if="build" :class="build.color" data-test="pull-build-result">
+      {{ build.text }}
     </p>
     <p v-if="hasChanges" class="flex gap-1.5" data-test="pull-changes">
       <span v-if="files !== null">{{ texts.pullFiles(files) }}</span>
