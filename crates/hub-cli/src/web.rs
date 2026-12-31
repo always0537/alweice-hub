@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use hub_client::install_lock::{self, LockError};
-use hub_client::release;
+use hub_client::release::{self, ReleaseError};
 
 use crate::autostart::Ctx;
 use crate::{config, manage, paths, version};
@@ -74,14 +74,20 @@ pub fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+type Download<'a> = &'a dyn Fn(&str, &str, &Path) -> Result<(), ReleaseError>;
+
 pub fn fetch(version: &str, work: &Path, to: &Path) -> Result<(), String> {
+    fetch_with(&release::download, version, work, to)
+}
+
+fn fetch_with(download: Download, version: &str, work: &Path, to: &Path) -> Result<(), String> {
     remove_any(work).map_err(|e| format!("{}: {e}", work.display()))?;
     fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let result = (|| {
         let sums_file = work.join(release::SUMS_FILE);
         let archive = work.join(ARCHIVE);
-        release::download(version, release::SUMS_FILE, &sums_file).map_err(|e| e.to_string())?;
-        release::download(version, ARCHIVE, &archive).map_err(|e| e.to_string())?;
+        download(version, release::SUMS_FILE, &sums_file).map_err(|e| e.to_string())?;
+        download(version, ARCHIVE, &archive).map_err(|e| e.to_string())?;
         let text =
             fs::read_to_string(&sums_file).map_err(|e| format!("{}: {e}", sums_file.display()))?;
         let sums = release::parse_sha256sums(&text).map_err(|e| e.to_string())?;
@@ -99,6 +105,10 @@ pub enum Installed {
 }
 
 pub fn install_locked(ctx: &Ctx) -> Result<Installed, String> {
+    install_with(ctx, &release::download)
+}
+
+fn install_with(ctx: &Ctx, download: Download) -> Result<Installed, String> {
     let version = version::current();
     if let Some((_, info)) = manage::running_core(ctx)
         && info.version != version
@@ -124,7 +134,7 @@ pub fn install_locked(ctx: &Ctx) -> Result<Installed, String> {
     let old = sibling(&web, ".old");
     let failed = |what: &Path, e: io::Error| format!("{}: {e}", what.display());
     remove_any(&new).map_err(|e| failed(&new, e))?;
-    fetch(&version, &sibling(&web, ".download"), &new)?;
+    fetch_with(download, &version, &sibling(&web, ".download"), &new)?;
     remove_any(&old).map_err(|e| failed(&old, e))?;
     let had_web = web.exists();
     if had_web {
@@ -209,3 +219,6 @@ fn uninstall(ctx: &Ctx) -> ExitCode {
     println!("Web app removed.");
     ExitCode::SUCCESS
 }
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod tests;

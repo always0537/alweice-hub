@@ -265,28 +265,3 @@ impl Drop for Env {
         }
     }
 }
-
-/// On Linux a child that another thread starts holds a copy of the lock until it runs its
-/// program. `/proc/locks` lists the lock as long as any copy holds it.
-pub fn wait_lock_let_go(lock_file: &Path) {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(lock_file).unwrap();
-        let (dev, ino) = (meta.dev(), meta.ino());
-        // Major and minor as the kernel prints them (glibc's encoding of `dev_t`).
-        let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
-        let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
-        let id = format!("{major:02x}:{minor:02x}:{ino}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            let locks = fs::read_to_string("/proc/locks").unwrap();
-            if !locks.lines().any(|l| l.split_whitespace().any(|f| f == id)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = lock_file;
-}

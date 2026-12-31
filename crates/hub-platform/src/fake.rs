@@ -34,6 +34,7 @@ pub struct Spawned {
 pub struct FakeState {
     pub started_at: u64,
     pub alive: Option<BTreeSet<u32>>,
+    pub alive_asked: u32,
     pub terminated: Vec<u32>,
     pub spawned: Vec<Spawned>,
     pub spawn_outside_service_fails: bool,
@@ -53,6 +54,7 @@ pub struct FakeState {
     pub user: String,
     pub computer: String,
     pub user_path: Vec<PathBuf>,
+    pub user_path_add_fails_halfway: bool,
     pub can_delete_running_exe: bool,
     pub cleanup_copies_removed: u32,
 }
@@ -62,6 +64,7 @@ impl Default for FakeState {
         FakeState {
             started_at: FAKE_STARTED_AT,
             alive: None,
+            alive_asked: 0,
             terminated: Vec::new(),
             spawned: Vec::new(),
             spawn_outside_service_fails: false,
@@ -81,6 +84,7 @@ impl Default for FakeState {
             user: "tester".to_string(),
             computer: "TEST-PC".to_string(),
             user_path: Vec::new(),
+            user_path_add_fails_halfway: false,
             can_delete_running_exe: true,
             cleanup_copies_removed: 0,
         }
@@ -190,7 +194,9 @@ impl Platform for FakePlatform {
     }
 
     fn is_alive(&self, pid: u32) -> bool {
-        self.state().alive.as_ref().is_none_or(|a| a.contains(&pid))
+        let mut state = self.state();
+        state.alive_asked += 1;
+        state.alive.as_ref().is_none_or(|a| a.contains(&pid))
     }
 
     fn terminate(&self, pid: u32) -> io::Result<()> {
@@ -368,6 +374,9 @@ impl Platform for FakePlatform {
             return Ok(false);
         }
         state.user_path.push(bin.to_path_buf());
+        if state.user_path_add_fails_halfway {
+            return Err(unsupported("the rest of the path"));
+        }
         Ok(true)
     }
 

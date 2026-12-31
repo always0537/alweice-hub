@@ -2,13 +2,10 @@
 
 mod common;
 
-#[cfg(unix)]
-use common::install_env::run_timed;
 use std::fs;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::install_env::{ARCHIVE, Env, db_backups, real_os, wait_lock_let_go};
+use common::install_env::{Env, db_backups, real_os};
 use common::{VERSION, free_port, text};
 
 fn http_root(port: u16) -> common::Resp {
@@ -136,47 +133,6 @@ fn a_newer_version_replaces_the_running_one() {
     );
 }
 
-fn install_auto(e: &Env, first: u16, count: Option<u16>) -> std::process::Output {
-    let mut cmd = e.cmd(
-        &e.downloaded(VERSION, false),
-        &["install", "--port", "auto"],
-    );
-    cmd.env("HUB_TEST_AUTO_PORT_FIRST", first.to_string());
-    if let Some(count) = count {
-        cmd.env("HUB_TEST_AUTO_PORT_COUNT", count.to_string());
-    }
-    if cfg!(unix) {
-        cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    }
-    common::install_env::run_timed(cmd)
-}
-
-#[test]
-#[cfg_attr(windows, ignore)]
-fn port_auto_over_an_install_changes_nothing() {
-    if cfg!(windows) && !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let (first, held) = common::free_ports_in_a_row(1);
-    drop(held);
-    assert!(install_auto(&e, first, None).status.success());
-    let other = free_port();
-    let mut cmd = e.cmd(&e.exe(), &["config", "set", "port", &other.to_string()]);
-    if cfg!(unix) {
-        cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    }
-    assert!(common::install_env::run_timed(cmd).status.success());
-    let out = install_auto(&e, first, None);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(
-        !text(&out.stdout).contains("Port is already set"),
-        "{}",
-        text(&out.stdout)
-    );
-    assert_eq!(e.config()["port"], other);
-}
-
 #[test]
 #[ignore]
 fn uninstall_and_purge() {
@@ -241,46 +197,6 @@ fn uninstall_and_purge() {
 }
 
 #[test]
-#[ignore]
-fn uninstall_removes_nothing_when_the_core_does_not_stop() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let port = free_port();
-    e.install(
-        &e.downloaded(VERSION, false),
-        &["--port", &port.to_string()],
-    );
-    let out = e.run(&e.exe(), &["stop"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let mut serve = e.cmd(&e.exe(), &["serve", "--data-dir"]);
-    serve.arg(e.data()).env("HUB_TEST_HANG", "1");
-    let core = common::Core::start(serve);
-    let json = e.data().join("core.json");
-    let mut recorded: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
-    recorded["startedAt"] = serde_json::json!(1000);
-    fs::write(&json, recorded.to_string()).unwrap();
-
-    let out = e.run(&e.exe(), &["uninstall"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        format!(
-            "Uninstall stopped: Alweice Hub is still running (pid {}). Nothing was removed. Log: {}",
-            core.pid(),
-            e.data().join("logs").join("core.log").display()
-        )
-    );
-    assert!(e.exe().is_file());
-    assert!(e.on_path());
-    assert!(e.login_start());
-    drop(core);
-    let _ = fs::remove_file(&json);
-}
-
-#[test]
 fn only_one_install_or_uninstall_at_a_time() {
     let e = Env::new();
     let _held = hub_client::install_lock::acquire(&e.data()).unwrap();
@@ -299,148 +215,4 @@ fn only_one_install_or_uninstall_at_a_time() {
     }
     assert!(!e.bin().exists());
     assert!(!e.data().join("config.json").exists());
-}
-
-#[test]
-fn cleanup_waits_for_the_process_then_deletes() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("gone");
-    fs::create_dir_all(target.join("sub")).unwrap();
-    fs::write(target.join("sub").join("f"), "x").unwrap();
-    let mut sleeper = common::exe()
-        .args(["serve", "--port", "0", "--data-dir"])
-        .arg(dir.path().join("data"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut cleanup = common::exe()
-        .args(["cleanup", "--wait", &sleeper.id().to_string()])
-        .arg(&target)
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(target.exists(), "deleted before the process ended");
-    sleeper.kill().unwrap();
-    sleeper.wait().unwrap();
-    assert!(cleanup.wait().unwrap().success());
-    assert!(!target.exists());
-}
-
-#[test]
-fn cleanup_does_not_delete_under_a_running_install() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let bin = data.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("new"), "x").unwrap();
-    let held = hub_client::install_lock::acquire(&data).unwrap();
-    let mut gone = common::exe()
-        .arg("--version")
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = gone.id();
-    gone.wait().unwrap();
-    let out = common::exe()
-        .args(["cleanup", "--wait", &pid.to_string()])
-        .arg(&bin)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(bin.join("new").exists());
-    drop(held);
-    wait_lock_let_go(&data.join("install.lock"));
-    let out = common::exe()
-        .args(["cleanup", "--wait", &pid.to_string()])
-        .arg(&bin)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(!bin.exists());
-    assert!(data.join("install.lock").exists());
-}
-
-#[test]
-#[ignore]
-fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let port = free_port();
-    e.publish_web("0.0.1");
-    let first = e.downloaded("0.0.1", false);
-    e.install(&first, &["--port", &port.to_string(), "--with-web"]);
-    let out = e.run(&e.exe(), &["stop"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let version = e.bin().join("VERSION");
-    fs::rename(&version, e.bin().join("VERSION.old")).unwrap();
-
-    e.install(&first, &[]);
-    assert!(e.olds().is_empty(), "{:?}", e.olds());
-    assert_eq!(e.installed_version(), "0.0.1");
-    assert!(e.bin().join("alweice-web").join("index.html").is_file());
-    assert_eq!(e.status()["runningVersion"], "0.0.1");
-    assert_eq!(
-        e.server
-            .requests()
-            .iter()
-            .filter(|r| r.ends_with(ARCHIVE))
-            .count(),
-        1
-    );
-}
-
-#[test]
-#[ignore]
-fn a_lone_old_web_app_is_put_back() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let port = free_port();
-    e.publish_web(VERSION);
-    let downloaded = e.downloaded(VERSION, false);
-    e.install(&downloaded, &["--port", &port.to_string(), "--with-web"]);
-    let out = e.run(&e.exe(), &["stop"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let web = e.bin().join("alweice-web");
-    fs::rename(&web, e.bin().join("alweice-web.old")).unwrap();
-
-    e.install(&downloaded, &[]);
-    assert!(e.olds().is_empty(), "{:?}", e.olds());
-    assert!(web.join("index.html").is_file());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_path_step_that_fails_halfway_leaves_no_line() {
-    use std::os::unix::fs::PermissionsExt;
-    let e = Env::new();
-    let bashrc = e.home().join(".bashrc");
-    fs::write(&bashrc, "# mine\n").unwrap();
-    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o444)).unwrap();
-    let downloaded = e.downloaded(VERSION, false);
-    let mut cmd = e.cmd(
-        &downloaded,
-        &["install", "--port", &free_port().to_string()],
-    );
-    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    let out = run_timed(cmd);
-    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).starts_with("Install failed at path: "),
-        "{}",
-        text(&out.stderr)
-    );
-    assert!(!e.on_path());
-    assert!(
-        !fs::read_to_string(e.home().join(".profile"))
-            .unwrap_or_default()
-            .contains("added by Alweice Hub")
-    );
-    assert!(!e.data().join("env").exists());
-    assert!(!e.bin().exists());
 }

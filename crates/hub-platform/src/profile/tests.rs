@@ -121,3 +121,25 @@ fn the_line_and_env_quote_the_path() {
         "case \":$PATH:\" in *\":/h/x y/bin:\"*) ;; *) export PATH=\"/h/x y/bin:$PATH\" ;; esac\n"
     );
 }
+
+#[test]
+fn a_path_step_that_fails_halfway_leaves_no_line() {
+    let s = setup(&[(".bashrc", "# mine\n")]);
+    let bashrc = s.home.join(".bashrc");
+    let writable = fs::metadata(&bashrc).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&bashrc, read_only).unwrap();
+
+    let failed = add(&s.bin, &s.data, &s.home);
+    let halfway = count(&s.home.join(".profile"), &line(&s.data));
+    let removed = remove(&s.data, &s.home);
+    fs::set_permissions(&bashrc, writable).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(halfway, 1);
+    removed.unwrap();
+    assert!(!contains(&s.bin, &s.data, &s.home));
+    assert_eq!(fs::read_to_string(s.home.join(".profile")).unwrap(), "");
+    assert_eq!(fs::read_to_string(&bashrc).unwrap(), "# mine\n");
+    assert!(!env_file(&s.data).exists());
+}

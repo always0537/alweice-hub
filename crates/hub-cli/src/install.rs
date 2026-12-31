@@ -51,6 +51,17 @@ fn pick_port(first: u16, count: u16, free: impl Fn(u16) -> bool) -> u16 {
     last
 }
 
+fn port_stays(asked: Option<PortArg>, current: u16) -> Option<String> {
+    let Some(PortArg::Number(port)) = asked else {
+        return None;
+    };
+    (port != current).then(|| {
+        format!(
+            "Port is already set to {current}; change it with alweice-hub config set port {port}."
+        )
+    })
+}
+
 fn port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
@@ -413,13 +424,8 @@ impl<'a, 'b> Install<'a, 'b> {
         let data_dir = &self.ctx.data_dir;
         let current = config::load(data_dir).map_err(|m| failure("config", m))?;
         if !self.fresh {
-            if let Some(PortArg::Number(port)) = self.port
-                && port != current.port
-            {
-                println!(
-                    "Port is already set to {}; change it with alweice-hub config set port {port}.",
-                    current.port
-                );
+            if let Some(line) = port_stays(self.port, current.port) {
+                println!("{line}");
             }
             return Ok(current);
         }
