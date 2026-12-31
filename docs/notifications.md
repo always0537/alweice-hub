@@ -1,8 +1,8 @@
 # Notifications
 
 The Hub can show a system notification on your phone or computer when a conversation needs you,
-is done, or has failed, and when the Hub has updated plugins by itself or couldn't, also while the
-Hub's page is closed. Each device is turned on by itself; this page says how, what it needs, and
+is done, or has failed, when the Hub has updated plugins by itself or couldn't, and when an update
+of the Hub you started has ended, also while the Hub's page is closed. Each device is turned on by itself; this page says how, what it needs, and
 why a device may stop getting them.
 
 ## Turn them on or off
@@ -18,6 +18,8 @@ There is one switch per device. Once on, the device gets all of these:
 - **Done**: a conversation finished its turn.
 - **Failed**: a conversation stopped with an error.
 - **Plugins**: the Hub updated plugins by itself, or couldn't (see [Plugin updates](#plugin-updates)).
+- **Hub updates**: an update of Alweice Hub that you started in the web app is done, or didn't
+  work and why, on this computer or on another machine. Clicking it opens the Hub.
 
 A notification about a conversation shows only its title and `Needs you`, `Done` or `Failed`; for
 a conversation on another machine, the word is followed by that machine's name (for example

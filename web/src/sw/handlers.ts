@@ -247,6 +247,34 @@ function pluginsNotice(push: Fields): Notice | undefined {
   }
 }
 
+function hubUpdateNotice(push: Fields): Notice | undefined {
+  if (push.machine === undefined) return undefined
+  const machine = push.machine === null ? null : machineOf(push)
+  if (machine === undefined) return undefined
+  let said: { title: string; body: string }
+  if (push.status === 'done' && isText(push.version)) {
+    said = {
+      title: texts.pushHubUpdated(push.version),
+      body: machine?.name ?? texts.localMachine,
+    }
+  } else if (push.status === 'failed' && isText(push.message)) {
+    said = { title: texts.pushHubNotUpdated, body: push.message }
+  } else {
+    return undefined
+  }
+  return {
+    title: machine === null ? said.title : texts.pushKindOn(said.title, machine.name),
+    options: {
+      body: said.body,
+      ...ICONS,
+      tag: `hub-update-${machine?.id ?? 'local'}`,
+      renotify: true,
+      data: { hub: true },
+    },
+    ask: null,
+  }
+}
+
 /** Something it cannot read still shows a notice: browsers want one for every push. */
 export function noticeFor(data: unknown): Notice {
   const push = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>
@@ -268,6 +296,10 @@ export function noticeFor(data: unknown): Notice {
   }
   if (push.v === 1 && push.kind === 'plugins') {
     const notice = pluginsNotice(push)
+    if (notice !== undefined) return notice
+  }
+  if (push.v === 1 && push.kind === 'hub-update') {
+    const notice = hubUpdateNotice(push)
     if (notice !== undefined) return notice
   }
   const { session, title } = push
@@ -384,7 +416,7 @@ export function onPush(
   event.waitUntil(showPush(scope, readPush(event.data), newChannel))
 }
 
-type Target = Ask | { kind: 'plugins'; machine: MachineId }
+type Target = Ask | { kind: 'plugins'; machine: MachineId } | { kind: 'hub' }
 type OpenTo = Target | null
 
 interface Where {
@@ -433,7 +465,7 @@ function addressOf(open: OpenTo): string {
   }
 }
 
-function messageFor(open: Target): object {
+function messageFor(open: Target): object | null {
   switch (open.kind) {
     case 'session':
       return { type: 'alweice-open', session: open.session, machine: open.machine }
@@ -441,6 +473,8 @@ function messageFor(open: Target): object {
       return { type: 'alweice-open-transfers' }
     case 'plugins':
       return { type: 'alweice-open-plugins', machine: open.machine }
+    case 'hub':
+      return null
   }
 }
 
@@ -457,7 +491,8 @@ async function openFromNotice(
     return
   }
   await tab.focus().catch(() => {})
-  if (open !== null) tab.postMessage(messageFor(open))
+  const message = open === null ? null : messageFor(open)
+  if (message !== null) tab.postMessage(message)
 }
 
 interface NoticeData {
@@ -465,6 +500,7 @@ interface NoticeData {
   machine?: unknown
   transfers?: unknown
   plugins?: unknown
+  hub?: unknown
 }
 
 function targetOf(data: NoticeData | null): OpenTo {
@@ -472,6 +508,7 @@ function targetOf(data: NoticeData | null): OpenTo {
   const machine = typeof data.machine === 'string' ? data.machine : 'local'
   if (data.transfers === true) return { kind: 'transfers' }
   if (data.plugins === true) return { kind: 'plugins', machine }
+  if (data.hub === true) return { kind: 'hub' }
   return typeof data.session === 'string' ? { kind: 'session', session: data.session, machine } : null
 }
 

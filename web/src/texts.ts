@@ -1071,6 +1071,8 @@ export const texts = {
   pushTransferOffline: (machine: string) => ` · ${machine} is offline`,
   pushTransferNeeds: (machine: string, version: string) => ` · ${machine} needs Hub ${version}`,
   pushTransferUpdating: (machine: string) => ` · ${machine} is updating`,
+  pushHubUpdated: (version: string) => `Alweice Hub was updated to ${version}`,
+  pushHubNotUpdated: "Couldn't update Alweice Hub",
   pushPlugins: {
     updated: 'Plugins updated',
     plugin: (name: string, version: string | null, off: string[]) =>
