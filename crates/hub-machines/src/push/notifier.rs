@@ -29,14 +29,20 @@ pub(crate) fn session_push(
         session,
         title,
         kind,
+        quota_until,
         ..
     } = notice;
+    let is_for_quota = quota_until.is_some();
     let Some(machine) = machine else {
-        let body = payload::notice(*kind, session, title);
+        let body = payload::notice(*kind, session, title, None, is_for_quota);
         return Some((body, payload::topic(session)));
     };
     let machine = machines.iter().find(|m| m.id == *machine)?;
-    let body = payload::remote_notice(*kind, session, title, &machine.id, &machine.name);
+    let named = payload::Machine {
+        id: &machine.id,
+        name: &machine.name,
+    };
+    let body = payload::notice(*kind, session, title, Some(named), is_for_quota);
     Some((body, payload::remote_topic(&machine.id, session)))
 }
 

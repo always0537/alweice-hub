@@ -555,6 +555,7 @@ impl World {
             turns: changes.turns.clone(),
             changes: changes.clone(),
             notices: Arc::new(Notices {
+                is_on,
                 own: HUB_HERE.to_string(),
                 live: self.live.clone(),
                 follower: self.follower.clone(),

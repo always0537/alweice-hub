@@ -64,6 +64,7 @@ impl TeamsState {
             undone: Mutex::default(),
         };
         let notices = Notices {
+            is_on,
             own: own.id.clone(),
             live: live.clone(),
             follower: follower.clone(),

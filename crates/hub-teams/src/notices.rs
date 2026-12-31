@@ -97,8 +97,12 @@ fn is_surely_quiet(worker: &Seen) -> bool {
 
 pub(crate) type Tell = Arc<dyn Fn(SessionNotice) + Send + Sync>;
 
+/// Two readings of one reset may differ by a second or so.
+const SAME_RESET_SECS: u64 = 60;
+
 #[derive(Default)]
 pub(crate) struct LeadNotices {
+    told_limits: Vec<i64>,
     unwritten: Option<bool>,
     is_writing: bool,
     judged: Option<u64>,
@@ -109,6 +113,15 @@ pub(crate) struct LeadNotices {
 impl LeadNotices {
     fn is_held(&self, team: &Team) -> bool {
         self.unwritten.unwrap_or(team.held)
+    }
+
+    fn is_new_limit(&mut self, until: i64) -> bool {
+        let mut told = self.told_limits.iter();
+        let is_new = told.all(|told| told.abs_diff(until) > SAME_RESET_SECS);
+        if is_new {
+            self.told_limits.push(until);
+        }
+        is_new
     }
 
     fn let_go(&mut self, lead: &Seen) {
@@ -159,6 +172,7 @@ impl LeadNotices {
 }
 
 pub(crate) struct Notices {
+    pub is_on: bool,
     pub own: String,
     pub live: Arc<LiveSessions>,
     pub follower: Follower,
@@ -173,7 +187,41 @@ pub(crate) struct Notices {
 impl Notices {
     pub(crate) async fn decide(&self, notice: SessionNotice) -> Option<SessionNotice> {
         self.follower.caught_up().await;
-        (self.rule_on(&notice) == Ruling::Send).then_some(notice)
+        let notice = self.to_send(notice)?;
+        Some(SessionNotice {
+            quota_until: notice.quota_until.filter(|_| self.is_on),
+            ..notice
+        })
+    }
+
+    fn to_send(&self, notice: SessionNotice) -> Option<SessionNotice> {
+        let everyone = self.live.all();
+        let Some((lead, until)) = self.team_at_its_limit(&notice, &everyone) else {
+            return (self.rule_on(&notice, &everyone) == Ruling::Send).then_some(notice);
+        };
+        let mut leads = self.leads();
+        let told = leads.entry(lead.session.id.clone()).or_default();
+        told.is_new_limit(until).then(|| as_session(lead, notice))
+    }
+
+    fn team_at_its_limit<'a>(
+        &self,
+        notice: &SessionNotice,
+        everyone: &'a [Seen],
+    ) -> Option<(&'a Seen, i64)> {
+        let until = notice.quota_until?;
+        let place = place_of(notice);
+        let of = everyone.iter().find(|seen| seen.place == place)?;
+        let lead = match &of.session.lead {
+            Some(lead) => everyone
+                .iter()
+                .find(|seen| seen.session.id == lead.session)?,
+            None => of,
+        };
+        workers_of(everyone, &lead.session.id).next()?;
+        self.live
+            .paused(&lead.place.machine, &lead.session.agent_id)?;
+        Some((lead, until))
     }
 
     fn leads(&self) -> MutexGuard<'_, HashMap<String, LeadNotices>> {
@@ -185,9 +233,8 @@ impl Notices {
         team.filter(|team| team.hub == self.own && seen.session.lead.is_none())
     }
 
-    fn rule_on(&self, notice: &SessionNotice) -> Ruling {
+    fn rule_on(&self, notice: &SessionNotice, everyone: &[Seen]) -> Ruling {
         let place = place_of(notice);
-        let everyone = self.live.all();
         let Some(of) = everyone.iter().find(|seen| seen.place == place) else {
             return rule(notice, ALONE);
         };
@@ -199,7 +246,7 @@ impl Notices {
         let Some(team) = self.team_of(of) else {
             return rule(notice, ALONE);
         };
-        let team_goes_on = workers_of(&everyone, &of.session.id).any(goes_on);
+        let team_goes_on = workers_of(everyone, &of.session.id).any(goes_on);
         let mut leads = self.leads();
         let lead = leads.entry(of.session.id.clone()).or_default();
         let ruling = lead.rule(notice, of, team, team_goes_on);
@@ -262,7 +309,15 @@ impl Notices {
                 && workers_of(&everyone, &session.id).all(is_surely_quiet)
             {
                 lead.let_go(seen);
-                told.push(held_done(seen));
+                told.push(SessionNotice {
+                    machine: elsewhere(&seen.place),
+                    session: session.id.clone(),
+                    title: session.title.clone(),
+                    kind: NoticeKind::Done,
+                    by_user: false,
+                    again: true,
+                    quota_until: None,
+                });
             }
         }
         told
@@ -312,6 +367,7 @@ impl Notices {
             }
             None => {
                 self.no_longer_writing(place);
+                self.wake.notify_one();
                 return;
             }
         };
@@ -333,15 +389,15 @@ impl Notices {
     }
 }
 
-fn held_done(lead: &Seen) -> SessionNotice {
-    let machine = &lead.place.machine;
+fn elsewhere(place: &Place) -> Option<String> {
+    (place.machine != LOCAL).then(|| place.machine.clone())
+}
+
+fn as_session(seen: &Seen, notice: SessionNotice) -> SessionNotice {
     SessionNotice {
-        machine: (machine != LOCAL).then(|| machine.clone()),
-        session: lead.session.id.clone(),
-        title: lead.session.title.clone(),
-        kind: NoticeKind::Done,
-        by_user: false,
-        again: true,
-        quota_until: None,
+        machine: elsewhere(&seen.place),
+        session: seen.session.id.clone(),
+        title: seen.session.title.clone(),
+        ..notice
     }
 }

@@ -53,6 +53,27 @@ fn a_remote_notice_takes_the_machines_name_on_the_list() {
 }
 
 #[test]
+fn a_notice_of_a_usage_limit_says_only_that() {
+    let list = [machine("m1", "dev-box")];
+    let mut here = SessionNotice {
+        machine: None,
+        kind: NoticeKind::Failed,
+        by_user: true,
+        ..notice("m1")
+    };
+    let mut there = notice("m1");
+    there.kind = NoticeKind::Failed;
+    for notice in [&mut here, &mut there] {
+        let plain = body(&session_push(notice, &list).unwrap());
+        assert_eq!(plain.get("reason"), None);
+        notice.quota_until = Some(9000);
+        let mut expected = plain;
+        expected["reason"] = json!("quota");
+        assert_eq!(body(&session_push(notice, &list).unwrap()), expected);
+    }
+}
+
+#[test]
 fn a_removed_machines_notice_is_not_sent() {
     assert_eq!(session_push(&notice("m1"), &[machine("m0", "other")]), None);
     assert_eq!(session_push(&notice("m1"), &[]), None);

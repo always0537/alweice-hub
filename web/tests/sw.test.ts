@@ -197,6 +197,22 @@ describe('a push', () => {
     }
   })
 
+  it('says when a usage limit stopped it', async () => {
+    const machine = { id: 'a', name: 'dev-box' }
+    const failed = { ...done, kind: 'failed' }
+    for (const [push_, body] of [
+      [{ ...failed, reason: 'quota' }, 'Failed · usage limit'],
+      [{ ...failed, reason: 'quota', machine }, 'Failed · usage limit · dev-box'],
+      [{ ...failed, reason: 'weather' }, 'Failed'],
+      [{ ...failed, reason: 7, machine }, 'Failed · dev-box'],
+      [{ ...done, reason: 'quota' }, 'Done'],
+    ] as const) {
+      const scope = scopeWith([])
+      await push(scope, push_)
+      expect(scope.registration.showNotification.mock.calls[0]![1].body).toBe(body)
+    }
+  })
+
   it('an untitled conversation', async () => {
     const scope = scopeWith([])
     await push(scope, { ...done, title: '' })

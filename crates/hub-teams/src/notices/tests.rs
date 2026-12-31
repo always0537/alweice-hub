@@ -104,9 +104,14 @@ struct Ship {
 
 impl Ship {
     fn new(world: World) -> Ship {
+        Ship::switched(true, world)
+    }
+
+    fn switched(is_on: bool, world: World) -> Ship {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = unbounded_channel();
         let notices = Arc::new(Notices {
+            is_on,
             own: HUB_HERE.to_string(),
             live: world.live.clone(),
             follower: world.follower.clone(),
@@ -447,4 +452,79 @@ async fn a_done_let_go_while_the_hold_is_written_is_not_held_after_all() {
     let held = |call: &String| call.contains(r#""held":true"#);
     let calls: Vec<bool> = ship.world.here.calls().iter().map(held).collect();
     assert_eq!(calls, [true, false]);
+}
+
+const RESET: i64 = 9000;
+
+fn at_the_limit(id: &str) -> SessionNotice {
+    SessionNotice {
+        quota_until: Some(RESET),
+        ..notice(id, Failed)
+    }
+}
+
+async fn pause(world: &World, agent: &str) {
+    let paused = json!({"until": RESET, "spending": false});
+    let data = json!({"agentId": agent, "paused": paused});
+    world.bus.publish("agent.quota", None, data);
+    let is_paused = |live: &LiveSessions| live.paused(HERE, agent).is_some();
+    world.wait("the pause", is_paused).await;
+}
+
+fn with_agent(mut view: Value, agent: &str) -> Value {
+    view["agentId"] = json!(agent);
+    view
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_team_at_its_limit_tells_once_as_its_lead() {
+    let here = [lead(true), worker("W", busy())];
+    let ship = Ship::read(&here, &[worker("V", busy())]).await;
+    pause(&ship.world, "A1").await;
+    let away = SessionNotice {
+        title: "V's title".to_string(),
+        ..there(at_the_limit("V"))
+    };
+    let told = ship.notices.decide(away).await;
+    assert_eq!(told, Some(at_the_limit("L")));
+    let a_second_later = SessionNotice {
+        quota_until: Some(RESET + 1),
+        ..at_the_limit("L")
+    };
+    for same in [at_the_limit("W"), at_the_limit("L"), a_second_later] {
+        assert_eq!(ship.notices.decide(same).await, None);
+    }
+    let later = SessionNotice {
+        quota_until: Some(RESET + 3600),
+        ..at_the_limit("L")
+    };
+    let told = ship.notices.decide(later.clone()).await;
+    assert_eq!(told, Some(later));
+    ship.held(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_at_a_limit_its_lead_does_not_have_is_quiet() {
+    let here = [lead(false), with_agent(worker("W", busy()), "A2")];
+    let ship = Ship::read(&here, &[]).await;
+    pause(&ship.world, "A2").await;
+    assert_eq!(ship.notices.decide(at_the_limit("W")).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_without_a_team_tells_each_limit() {
+    let ship = Ship::read(&[with("S", json!({}))], &[]).await;
+    pause(&ship.world, "A1").await;
+    for _ in 0..2 {
+        let told = ship.notices.decide(at_the_limit("S")).await;
+        assert_eq!(told, Some(at_the_limit("S")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_without_teams_does_not_say_it_was_a_limit() {
+    let world = World::with(|here, _, _| here.hold(&[with("S", json!({}))]));
+    let ship = Ship::switched(false, world);
+    let told = ship.notices.decide(at_the_limit("S")).await;
+    assert_eq!(told, Some(notice("S", Failed)));
 }
