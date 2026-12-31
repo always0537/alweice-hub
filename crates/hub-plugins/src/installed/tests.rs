@@ -5,11 +5,10 @@ use serde_json::{Value, json};
 use super::*;
 use crate::alone::{Alone, OFFERED, url_of};
 use crate::service::LIMIT;
-use crate::testing::{SKILL, found, names_in, offering, row, states, write};
+use crate::testing::{MCP, SKILL, found, names_in, offering, row, states, write};
 
 const JIRA: (&str, &str) = ("jira/skills/a/SKILL.md", SKILL);
 const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
 #[tokio::test]
 async fn installs_that_are_refused() {
@@ -833,5 +832,30 @@ async fn installs_what_is_in_another_repo_now() {
     assert_eq!(alone.marker("jira").commit, commit);
     assert_eq!(skills(&alone, "jira"), ["far"]);
     assert!(alone.work().is_empty());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn installing_starts_without_settings() {
+    let alone = Alone::start_with(&["claude"], |_| {}).await;
+    let files = [JIRA, ("jenkins/skills/a/SKILL.md", SKILL)];
+    let offered = offering("qa", &["jira", "jenkins"]);
+    let id = alone.add("qa", &offered, &files).await;
+    for (project, plugin, on) in [
+        ("one", "Jira", false),
+        ("two", "jira", true),
+        ("two", "jenkins", true),
+    ] {
+        alone.switch_in_project("claude", project, plugin, on).await;
+    }
+    assert_eq!(alone.take(&id, "jira").await, None);
+    let left = ["claude two jenkins 1"];
+    assert_eq!(alone.switched_in_projects().await, left);
+
+    let away = "ALTER TABLE project_switches RENAME TO away";
+    alone.db(|c| c.execute(away, [])).await;
+    let failed = alone.take(&id, "jenkins").await.unwrap();
+    assert_eq!(failed["error"]["code"], "INTERNAL");
+    assert_eq!(alone.stored(), ["jira"]);
     alone.plugins.shutdown().await;
 }

@@ -5,9 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::alone::{Alone, url_of};
-use crate::testing::{SKILL, found, offering, row, states};
-
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+use crate::testing::{MCP, SKILL, failures, found, offering, row, states};
 
 #[tokio::test]
 async fn the_state_in_each_agent() {
@@ -316,5 +314,41 @@ async fn reading_jobs_asks_no_agent() {
     }
     alone.list().await;
     assert!(alone.fake.calls().is_empty());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn says_what_is_left() {
+    let mut alone = Alone::with_installed(["claude", "codex", "agy"]).await;
+    let none = [Value::Null, Value::Null, Value::Null];
+    assert_eq!(alone.shown_as_left().await, none);
+    alone.offer_version(2, &[]).await;
+    alone
+        .fake
+        .fail_times("codex", "install_copy", "codex said no", 2);
+    failures(alone.update().await);
+    let left = json!({ "error": "codex said no" });
+    let left = [Value::Null, left, Value::Null];
+    assert_eq!(alone.shown_as_left().await, left);
+    assert_eq!(alone.copy("codex"), Some((false, true)));
+
+    let held = alone.fake.hold("codex", "install_copy");
+    let id = alone.begin_settling("b").await;
+    assert_eq!(alone.shown_as_left().await, none);
+    held.add_permits(9);
+    assert_eq!(alone.end_of(&id).await, None);
+    assert_eq!(alone.shown_as_left().await, none);
+    assert_eq!(alone.copy("codex"), Some((true, true)));
+
+    alone.leave_of("JIRA", "c", true, None, true).await;
+    let untried = json!({ "error": null });
+    assert_eq!(alone.shown_as_left().await[2], untried);
+    let held = alone.fake.hold("agy", "set_on");
+    alone.restart().await;
+    assert_eq!(alone.shown_as_left().await, none);
+    held.add_permits(9);
+    alone.settled().await;
+    assert!(alone.jobs().is_empty());
+    assert_eq!(alone.shown_as_left().await, none);
     alone.plugins.shutdown().await;
 }

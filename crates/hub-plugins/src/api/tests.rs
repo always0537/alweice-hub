@@ -112,3 +112,75 @@ async fn bodies_that_are_refused() {
     assert!(alone.jobs().is_empty());
     alone.plugins.shutdown().await;
 }
+
+fn signed_in() -> Option<Extension<Auth>> {
+    let id_hash = String::new();
+    Some(Extension(Auth::Cookie { id_hash }))
+}
+
+async fn assert_says(alone: &Alone, refused: Refused, code: &str, message: &str) {
+    let (status, body) = read(refusal(&state_of(alone), refused)).await;
+    assert_eq!(status, 409, "{code}");
+    assert_eq!(body["error"]["code"], code);
+    assert_eq!(body["error"]["message"], message);
+}
+
+async fn assert_bad(answer: Response, sent: &str) {
+    let (status, body) = read(answer).await;
+    assert_eq!(status, 400, "{sent}");
+    assert_eq!(body["error"]["code"], "BAD_REQUEST", "{sent}");
+}
+
+#[tokio::test]
+async fn moves_that_are_refused() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let why = "There is nothing to move.";
+    assert_says(&alone, Refused::NothingToMove, "NOTHING_TO_MOVE", why).await;
+    for sent in [
+        "[]",
+        r#"{"marketplace":"01M","plugin":"jira"}"#,
+        r#"{"marketplace":"01M","agents":["a"]}"#,
+        r#"{"plugin":"jira","agents":["a"]}"#,
+        r#"{"marketplace":"01M","plugin":"jira","agents":"x"}"#,
+        r#"{"marketplace":"01M","plugin":"jira","agents":["a",1]}"#,
+        r#"{"marketplace":"01M","plugin":"jira","agents":null}"#,
+    ] {
+        let state = State(state_of(&alone));
+        let answer = move_to_hub(state, signed_in(), HeaderMap::new(), Ok(sent.into()));
+        assert_bad(answer.await, sent).await;
+    }
+    assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn updates_and_retries_that_are_refused() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let why = "There is no update for this plugin.";
+    assert_says(&alone, Refused::NoUpdate, "NO_UPDATE", why).await;
+    let gone = Refused::Unavailable("It is gone.".into());
+    assert_says(&alone, gone, "UNAVAILABLE", "It is gone.").await;
+    let state = || State(state_of(&alone));
+    for sent in ["[]", "1", "{"] {
+        let name = Path("jira".to_string());
+        let answer = update(
+            state(),
+            signed_in(),
+            HeaderMap::new(),
+            name,
+            Ok(sent.into()),
+        );
+        assert_bad(answer.await, sent).await;
+    }
+    let agent = Path(("jira".to_string(), "a".to_string()));
+    let answer = settle(
+        state(),
+        signed_in(),
+        HeaderMap::new(),
+        agent,
+        Ok("[]".into()),
+    );
+    assert_bad(answer.await, "[]").await;
+    assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}
