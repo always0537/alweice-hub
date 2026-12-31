@@ -157,12 +157,7 @@ impl OneService {
             let sign_in = slot.sign_in().unwrap();
             sign_in.listed_at.is_some() && sign_in.account.is_some()
         });
-        self.wait_until_the_change_is_told();
-    }
-
-    fn wait_until_the_change_is_told(&self) {
-        let after_the_change = self.services().0.db.call_blocking(|_| Ok(()));
-        after_the_change.unwrap();
+        wait_until_the_change_is_told(&self.services());
     }
 
     pub(crate) fn sign_out(&self) {
@@ -171,13 +166,7 @@ impl OneService {
     }
 
     pub(crate) fn end_sign_in(&self) {
-        self.fake.expire();
-        self.fake.answer_next(Step::Renew, invalid_grant());
-        self.services().refresh();
-        wait_until("the end of the sign-in", || {
-            self.status().state == ServiceState::SignInAgain
-        });
-        self.wait_until_the_change_is_told();
+        end_sign_in(&self.core, &self.fake);
     }
 
     pub(crate) fn call(&self) -> Result<McpResult, ServiceError> {
@@ -246,6 +235,21 @@ impl OneService {
         let file = self.core.data_dir().join("logs/core.log");
         std::fs::read_to_string(file).unwrap_or_default()
     }
+}
+
+pub(crate) fn end_sign_in(core: &PartCore<ServicesState, Hooks>, fake: &FakeService) {
+    let services = &core.state().services;
+    fake.expire();
+    fake.answer_next(Step::Renew, invalid_grant());
+    services.refresh();
+    wait_until("the end of the sign-in", || {
+        services.status()[0].state == ServiceState::SignInAgain
+    });
+    wait_until_the_change_is_told(services);
+}
+
+fn wait_until_the_change_is_told(services: &Services) {
+    services.0.db.call_blocking(|_| Ok(())).unwrap();
 }
 
 pub(crate) fn invalid_grant() -> Reply {

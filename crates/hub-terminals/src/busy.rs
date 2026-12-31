@@ -6,6 +6,8 @@ use tokio::task::JoinHandle;
 
 use crate::terminals::Terminals;
 
+pub(crate) const EVERY: Duration = Duration::from_secs(1);
+
 pub(crate) fn follow(
     terminals: &Arc<Terminals>,
     every: Duration,

@@ -5,8 +5,6 @@ use tokio::time::sleep;
 use super::*;
 use crate::terminals::tests::Hub;
 
-const EVERY: Duration = Duration::from_secs(1);
-
 #[tokio::test(start_paused = true)]
 async fn it_looks_now_and_then_until_the_hub_closes() {
     let hub = Hub::new();

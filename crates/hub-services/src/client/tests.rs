@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use hub_base::paths::PathRules;
-use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in, wait_until};
+use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in};
 
 use super::*;
-use crate::testing::one_service::{OneService, is_over, reached};
+use crate::testing::one_service::{OneService, end_sign_in, is_over, reached};
 use crate::testing::{FakeService, Reply, Step, migrations, tool};
 use crate::{Deps, Hooks, Service, ServiceState, ServicesState, assemble, rules};
 
@@ -51,16 +51,6 @@ fn sign_out(core: &Client, cookie: &str) {
     let path = "/api/services/jira/sign-in";
     let r = browser(core, cookie, "DELETE", path, None);
     assert_eq!(r.status, 204, "{}", r.body);
-}
-
-fn end_sign_in(core: &Core, fake: &FakeService) {
-    fake.expire();
-    let ended = Reply::OAuthError("invalid_grant".to_string(), "No".to_string());
-    fake.answer_next(Step::Renew, ended);
-    core.state().services.refresh();
-    wait_until("the end of the sign-in", || {
-        state(core) == ServiceState::SignInAgain
-    });
 }
 
 fn send(core: &Core, body: Option<Value>) -> Result<Value, ServiceError> {

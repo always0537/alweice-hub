@@ -1,6 +1,5 @@
-use hub_base::store::open_partial;
-use hub_base::testing::{START, part_env, wait_until};
-use hub_base::{BaseHooks, Db};
+use hub_base::paths::PathRules;
+use hub_base::testing::{PASSWORD, PartCore, START, browser, sign_in, wait_until};
 use hub_folders::Folders;
 use hub_platform::pty::{FakePtyHost, Program};
 
@@ -60,71 +59,63 @@ fn another_hub_is_given_its_launch() {
     assert_eq!(header(made), Some(expected));
 }
 
-async fn started(dir: &std::path::Path, pty: &FakePtyHost) -> TerminalsState {
-    let db = Db::new(open_partial(dir, &migrations()).unwrap());
-    let (env, _) = part_env(dir, None, db.clone(), BaseHooks::default());
-    let deps = Deps {
-        pty: Arc::new(pty.clone()),
-        folders: Folders::new(db, None, |_, _| {}),
-    };
-    let part = assemble(&env, deps, Hooks::default()).await;
-    part.unwrap().state
+fn started(pty: &FakePtyHost) -> PartCore<TerminalsState, Hooks> {
+    let pty = pty.clone();
+    let rules = PathRules::new(crate::rules());
+    PartCore::start(rules, migrations(), Hooks::default(), move |env, hooks| {
+        let (env, pty) = (env.clone(), Arc::new(pty.clone()));
+        Box::pin(async move {
+            let folders = Folders::new(env.db.clone(), None, |_, _| {});
+            assemble(&env, Deps { pty, folders }, hooks).await
+        })
+    })
 }
 
-async fn told(answer: Result<Response, Response>) -> (u16, Value) {
-    let r = answer.unwrap_or_else(|refused| refused);
-    let status = r.status().as_u16();
-    let body = axum::body::to_bytes(r.into_body(), 64 * 1024).await;
-    (
-        status,
-        serde_json::from_slice(&body.unwrap()).unwrap_or_default(),
-    )
-}
-
-#[tokio::test]
-async fn what_a_browser_asks_is_done() {
-    let dir = tempfile::tempdir().unwrap();
+#[test]
+fn what_a_browser_asks_is_done() {
     let pty = FakePtyHost::default();
-    let state = started(dir.path(), &pty).await;
-    let asked = || State(state.clone());
-    let sent = |body: Value| Ok(Bytes::from(body.to_string()));
-    let body = json!({ "shell": "cmd", "cwd": dir.path() });
-    let (status, made) = told(create(asked(), Caller::Here, sent(body)).await).await;
+    let core = started(&pty);
+    core.set_password(PASSWORD);
+    let cookie = sign_in(&core);
+    let ask = |method: &str, path: &str, body: Value| {
+        let r = browser(&core, &cookie, method, path, Some(&body.to_string()));
+        (
+            r.status,
+            serde_json::from_str(&r.body).unwrap_or(Value::Null),
+        )
+    };
+    let body = json!({ "shell": "cmd", "cwd": core.home() });
+    let (status, made) = ask("POST", TERMINALS_PATH, body);
     assert_eq!((status, &made["state"]), (201, &json!("running")));
-    let id = || Path(made["id"].as_str().unwrap().to_string());
+    let path = format!("{TERMINALS_PATH}/{}", made["id"].as_str().unwrap());
 
-    let (status, changed) = told(change(asked(), id(), sent(json!({ "name": "dev" }))).await).await;
+    let (status, changed) = ask("PATCH", &path, json!({ "name": "dev" }));
     assert_eq!((status, &changed["name"]), (200, &json!("dev")));
-    let (status, changed) =
-        told(change(asked(), id(), sent(json!({ "pinned": true }))).await).await;
+    let (status, changed) = ask("PATCH", &path, json!({ "pinned": true }));
     assert_eq!((status, &changed["pinnedAt"]), (200, &json!(START)));
-    let taken = take_over(asked(), elsewhere(None), id(), sent(json!({}))).await;
-    let (status, taken) = told(taken).await;
-    assert_eq!(status, 200);
-    assert_ne!(taken["owner"], "self");
+    let (status, taken) = ask("POST", &format!("{path}/take-over"), json!({}));
+    assert_eq!((status, &taken["owner"]), (200, &json!("self")));
+    let start = || ask("POST", &format!("{path}/start"), json!({}));
+    let (status, running) = start();
+    let code = &running["error"]["code"];
+    assert_eq!((status, code), (409, &json!("TERMINAL_RUNNING")));
 
     pty.opened()[0].exit();
-    wait_until("the end", || !state.terminals.is_any_running());
-    let again = start(asked(), Caller::Here, id(), sent(json!({}))).await;
-    let (status, again) = told(again).await;
-    assert_eq!((status, &again["owner"]), (200, &json!("self")));
+    let terminals = &core.state().terminals;
+    wait_until("the end", || !terminals.is_any_running());
+    let (status, again) = start();
+    assert_eq!((status, &again["state"]), (200, &json!("running")));
 
     let shell = &pty.opened()[1];
     let name = "node.exe".to_string();
     shell.set_programs(vec![Program { pid: 7, name }]);
-    for query in [None, Some("force=0"), Some("x=force=1")] {
-        let query = RawQuery(query.map(str::to_string));
-        let (status, refused) = told(remove(asked(), id(), query).await).await;
-        assert_eq!(
-            (status, &refused["error"]["code"]),
-            (409, &json!("TERMINAL_BUSY"))
-        );
+    for query in ["", "?force=0", "?x=force=1"] {
+        let (status, busy) = ask("DELETE", &format!("{path}{query}"), json!({}));
+        let code = &busy["error"]["code"];
+        assert_eq!((status, code), (409, &json!("TERMINAL_BUSY")));
     }
     assert_eq!(shell.ends(), 0);
-    let force = RawQuery(Some("force=1".to_string()));
-    assert_eq!(
-        told(remove(asked(), id(), force).await).await,
-        (204, Value::Null)
-    );
+    let removed = ask("DELETE", &format!("{path}?force=1"), json!({}));
+    assert_eq!(removed, (204, Value::Null));
     assert_eq!(shell.ends(), 1);
 }
