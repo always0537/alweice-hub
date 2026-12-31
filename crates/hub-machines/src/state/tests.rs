@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Extension;
 use axum::response::Response;
@@ -89,4 +90,19 @@ pub(crate) async fn answer_of(response: Response) -> (u16, Value) {
 pub(crate) fn refused(status: u16, code: &str, message: &str) -> (u16, Value) {
     let body = json!({"error": {"code": code, "message": message}});
     (status, body)
+}
+
+pub(crate) fn token_required() -> (u16, Value) {
+    let message = "This action is only available from the command line.";
+    refused(403, "TOKEN_REQUIRED", message)
+}
+
+pub(crate) async fn comes_true(is_so: impl Fn() -> bool) -> bool {
+    let waiting = async {
+        while !is_so() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let within = Duration::from_secs(60);
+    tokio::time::timeout(within, waiting).await.is_ok()
 }

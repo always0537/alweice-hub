@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::machines::tests::{Harness, harness};
-use crate::state::tests::{answer_of, browser, refused, state_with};
+use crate::state::tests::{answer_of, browser, state_with, token_required};
 use crate::testing::FakeUpdater;
 
 #[test]
@@ -49,11 +49,6 @@ fn from_a_browser() -> Request {
     let mut request = Request::new(Body::from("{}"));
     request.extensions_mut().insert(browser().unwrap().0);
     request
-}
-
-fn token_required() -> (u16, Value) {
-    let message = "This action is only available from the command line.";
-    refused(403, "TOKEN_REQUIRED", message)
 }
 
 #[tokio::test]

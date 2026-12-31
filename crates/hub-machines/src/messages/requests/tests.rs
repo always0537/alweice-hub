@@ -12,7 +12,7 @@ use crate::machines::tests::m1;
 use crate::messages::tests::{Hub, LAUNCH, in_sight};
 use crate::messages::{InSight, ListSessions, SendMessage};
 use crate::service_tools::tests::FakeCalls;
-use crate::state::tests::{answer_of, refused};
+use crate::state::tests::{answer_of, comes_true, refused};
 use crate::testing::remote::{Answer as Reply, FakeRemote, serve};
 
 fn read(body: &Value) -> Result<Value, ApiError> {
@@ -124,19 +124,13 @@ async fn handed_in_by(hub: &Hub, tool: &str, args: Value) -> String {
     launches.keep(&m1(), Kind::Session, &launch).await;
     let data = json!({"id": ID, "owner": sha256_hex(LAUNCH)});
     hub.state.messages.requested("m1", &data);
-    let answered = async {
-        loop {
-            let seen = remote.seen_at(&format!("{REQUESTS_PATH}/{ID}"));
-            if let Some(answer) = seen.into_iter().find(|seen| seen.method == "POST") {
-                return answer.body;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    let answers = || {
+        let seen = remote.seen_at(&format!("{REQUESTS_PATH}/{ID}")).into_iter();
+        let mut answers = seen.filter(|seen| seen.method == "POST");
+        answers.next().map(|answer| answer.body)
     };
-    let within = Duration::from_secs(20);
-    tokio::time::timeout(within, answered)
-        .await
-        .expect("an answer")
+    assert!(comes_true(|| answers().is_some()).await);
+    answers().unwrap()
 }
 
 #[tokio::test]

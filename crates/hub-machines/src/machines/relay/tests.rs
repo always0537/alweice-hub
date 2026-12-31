@@ -12,6 +12,7 @@ use crate::push::NoticeKind;
 use crate::push::SessionNotice;
 use crate::relays::Relays;
 use crate::service_tools::ServiceTools;
+use crate::state::tests::comes_true;
 use crate::testing::remote::{Answer, serve};
 use crate::testing::rig::route_to;
 use crate::testing::socket::{FakeSocket, FarEnd, fake_socket};
@@ -404,12 +405,7 @@ impl Fixture {
     }
 
     async fn until(&self, what: &str, is_so: impl Fn() -> bool) {
-        let all = tokio::time::timeout(Duration::from_secs(60), async {
-            while !is_so() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-        all.await.unwrap_or_else(|_| panic!("{what}"));
+        assert!(comes_true(is_so).await, "{what}");
     }
 
     fn list(&self) -> Coalesced {

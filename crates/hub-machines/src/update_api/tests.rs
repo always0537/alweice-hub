@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::machines::tests::{ForwardControl, Harness, a_wait, harness, m1, row};
 use crate::self_update::StartFailure;
-use crate::state::tests::{answer_of, browser, refused, state_with};
+use crate::state::tests::{answer_of, browser, comes_true, refused, state_with};
 use crate::testing::{FakeSessions, FakeUpdater};
 
 fn is_newer(a: &str, b: &str) -> bool {
@@ -248,13 +248,7 @@ impl Fixture {
     }
 
     async fn until(&self, what: &str, is_so: impl Fn() -> bool) {
-        let all = tokio::time::timeout(Duration::from_secs(60), async {
-            while !is_so() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        });
-        all.await
-            .unwrap_or_else(|_| panic!("{what}: {:?}", self.local()));
+        assert!(comes_true(is_so).await, "{what}: {:?}", self.local());
     }
 
     async fn until_it_waits(&self) {

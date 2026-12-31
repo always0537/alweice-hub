@@ -7,6 +7,7 @@ use crate::machines::tests::{m1, row};
 use crate::machines::{Reason, Route};
 use crate::messages::tests::{Hub, LAUNCH, in_sight};
 use crate::messages::{InSight, MailFrom, Reach};
+use crate::state::tests::comes_true;
 use crate::testing::remote::{Answer as Reply, FakeRemote, Seen, serve, serve_holding};
 use crate::testing::rig::{free_port, route_to};
 
@@ -148,10 +149,10 @@ async fn what_became_of_a_message_may_not_be_known() {
         },
         text: "hi".to_string(),
     };
-    let wait = Duration::from_millis(200);
+    let wait = Duration::from_secs(1);
     let handed = hand_over(hub.state.asker(), m1(), "S1", mail, wait).await;
     assert_eq!(handed, Ok(err(MAY_BE_THERE)));
-    assert!(silent.seen_at(MAIL).len() <= 1);
+    assert_eq!(silent.seen_at(MAIL).len(), 1);
 }
 
 #[tokio::test]
@@ -192,15 +193,7 @@ async fn an_answer_lost_with_the_relay_is_handed_in_later() {
     let said = json!({"id": id, "owner": sha256_hex(LAUNCH)});
     for times in 1..=2 {
         hub.state.messages.requested("m1", &said);
-        let answered = async {
-            while answers().len() < times {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        let within = Duration::from_secs(20);
-        tokio::time::timeout(within, answered)
-            .await
-            .expect("an answer");
+        assert!(comes_true(|| answers().len() >= times).await);
     }
     let done = r#"{"ok":true,"text":"Delivered to the session."}"#;
     assert_eq!(answers(), [done, done]);

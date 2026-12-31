@@ -10,7 +10,7 @@ use hub_base::{AuthState, BaseHooks, CoreConfig, PartEnv};
 use super::*;
 use crate::machines::tests::{Harness, harness, row};
 use crate::machines::{Reason, forward::is_forwarded};
-use crate::state::tests::{answer_of, refused, state_with};
+use crate::state::tests::{answer_of, comes_true, refused, state_with, token_required};
 use crate::testing::remote::{Answer, FakeRemote, serve};
 use crate::{Deps, Hooks};
 
@@ -227,12 +227,6 @@ fn another_hub() -> Caller {
     }
 }
 
-fn token_required() -> (u16, Value) {
-    let e = ApiError::token_required();
-    assert_eq!(e.code, "TOKEN_REQUIRED");
-    refused(403, e.code, &e.message)
-}
-
 fn is_only_for_this_hub(path: &str) {
     let rules = PathRules::new(crate::rules());
     assert!(!is_forwarded(&rules, path.strip_prefix("/api/").unwrap()));
@@ -334,21 +328,13 @@ async fn only_those_concerned_are_told() {
     let telling = telling.tell_changes(h.machines.clone(), changed, state.closing.clone());
     let telling = tokio::spawn(telling);
     let told = |of: usize| remotes[of].seen_at(CHANGES_PATH);
-    let until = async |what: &str, is_so: &dyn Fn() -> bool| {
-        let all = tokio::time::timeout(Duration::from_secs(20), async {
-            while !is_so() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        });
-        all.await.unwrap_or_else(|_| panic!("{what}"));
-    };
     change.send_replace(1);
-    until("the change", &|| told(0).len() == 1).await;
+    assert!(comes_true(|| told(0).len() == 1).await);
     let seen = &told(0)[0];
     assert_eq!((seen.method.as_str(), seen.body.as_str()), ("POST", "{}"));
     start("without").await;
     change.send_replace(2);
-    until("the next", &|| told(0).len() == 2 && !told(1).is_empty()).await;
+    assert!(comes_true(|| told(0).len() == 2 && !told(1).is_empty()).await);
     assert_eq!(told(1).len(), 1);
     drop(change);
     telling.await.unwrap();
