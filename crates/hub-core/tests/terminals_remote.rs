@@ -2,10 +2,9 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::live::{PASSWORD, wait_until};
-use common::machines::{browser, connect_to};
+use common::machines::{browser, connect_route, connect_to, route_to};
+use common::remote::ok_remote;
 use common::{Resp, TestCore, origin, sign_in};
 use hub_base::testing::try_connect_at;
 use hub_platform::pty::FakePty;
@@ -53,8 +52,20 @@ impl Hubs {
         Viewer::open_at(&self.a, &socket_of(terminal), &[("Cookie", &self.cookie)])
     }
 
-    fn uses_of_b(&self) -> usize {
-        Arc::strong_count(&self.b.terminals())
+    fn watch_once_nobody_else_does(&self, terminal: &Value) -> Viewer {
+        let mut alone = None;
+        wait_until("the remote's socket to be closed", || {
+            let mut viewer = self.watch(terminal);
+            viewer.size(90, 25);
+            let page = viewer.page();
+            if (page.cols, page.rows) == (90, 25) {
+                alone = Some(viewer);
+            } else {
+                viewer.leave();
+            }
+            alone.is_some()
+        });
+        alone.unwrap()
     }
 }
 
@@ -129,18 +140,22 @@ fn only_one_hub_types() {
 
 #[test]
 fn only_a_browser_here_reaches_it() {
-    let hubs = hubs();
-    let path = socket_of(&hubs.create());
-    let unused = hubs.uses_of_b();
-    let bearer = hubs.a.bearer();
-    let own = origin(&hubs.a);
+    let a = TestCore::start(&[]);
+    a.set_password(PASSWORD);
+    let cookie = sign_in(&a);
+    let fake = ok_remote(&a);
+    connect_route(&a, "m1", route_to(fake.port, &fake.token));
+    let path = format!("{TERMINALS}/T1/socket");
+    let reached = || fake.seen_at("/api/terminals/T1/socket").len();
+    let bearer = a.bearer();
+    let own = origin(&a);
     let with_token = [
         ("Authorization", bearer.as_str()),
         ("X-Alweice-Via", "browser"),
         ("Origin", own.as_str()),
     ];
     let elsewhere = [
-        ("Cookie", hubs.cookie.as_str()),
+        ("Cookie", cookie.as_str()),
         ("Origin", "https://evil.example"),
     ];
     for (headers, status, code) in [
@@ -148,40 +163,43 @@ fn only_a_browser_here_reaches_it() {
         (&with_token, 403, "BROWSER_ONLY"),
         (&elsewhere, 403, "CROSS_SITE"),
     ] {
-        let found = refused(&hubs.a, &path, headers);
-        assert_eq!(found, (status, code.to_string()));
-        assert_eq!(hubs.uses_of_b(), unused);
+        assert_eq!(refused(&a, &path, headers), (status, code.to_string()));
     }
+    assert_eq!(reached(), 0);
+
+    let signed_in = [("Cookie", cookie.as_str()), ("Origin", own.as_str())];
+    let _socket = try_connect_at(&a, &path, &signed_in).unwrap();
+    wait_until("the request of a browser", || reached() == 1);
 }
 
 #[test]
 fn locking_here_closes_it() {
     let secret = b"after the lock";
     for (path, code) in [("/api/lock", 4423), ("/api/auth/logout", 4401)] {
-        let hubs = hubs();
+        let mut hubs = hubs();
         let terminal = hubs.create();
-        let unused = hubs.uses_of_b();
         let mut viewer = hubs.watch(&terminal);
+        viewer.size(100, 30);
         viewer.page();
-        assert!(hubs.uses_of_b() > unused);
         let r = hubs.ask("POST", path, json!({}));
         assert_eq!(r.status, 204, "{}", r.body);
-        wait_until("the remote's socket to close", || {
-            hubs.uses_of_b() == unused
-        });
+        hubs.cookie = sign_in(&hubs.a);
+        let mut next = hubs.watch_once_nobody_else_does(&terminal);
         hubs.shell().print(secret);
+        assert_eq!(next.output(secret.len()), secret);
         assert_eq!(viewer.closed(), (code, vec![]));
     }
 
     let mut hubs = hubs();
     let terminal = hubs.create();
-    let unused = hubs.uses_of_b();
     let mut viewer = hubs.watch(&terminal);
+    viewer.size(100, 30);
     viewer.page();
     let closed = std::thread::spawn(move || viewer.closed().0);
     hubs.a.stop();
     assert_eq!(closed.join().unwrap(), 1001);
-    wait_until("the remote's socket to close", || {
-        hubs.uses_of_b() == unused
-    });
+    hubs.a.restart();
+    hubs.cookie = sign_in(&hubs.a);
+    connect_to(&hubs.a, "m1", &hubs.b);
+    hubs.watch_once_nobody_else_does(&terminal);
 }

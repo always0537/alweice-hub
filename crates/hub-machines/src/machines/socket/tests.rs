@@ -250,7 +250,7 @@ async fn what_is_said_while_it_opens_is_kept() {
     assert!(early.len() <= MAX_EARLY, "{}", early.len());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_socket_opened_during_a_take_over_shows_the_new_launch() {
     let h = harness(vec![row("m1", 1)]);
     let launches = h.machines.launches();
@@ -262,7 +262,7 @@ async fn a_socket_opened_during_a_take_over_shows_the_new_launch() {
     };
     let taking_over = launches.turn(&m1(), "T1").await;
     let mut shown = pin!(launch_after_a_take_over(&h.machines, &asked));
-    let soon = Duration::from_millis(50);
+    let soon = Duration::from_secs(1);
     assert!(tokio::time::timeout(soon, &mut shown).await.is_err());
     launches.keep(&m1(), Kind::Terminal, "T1:new").await;
     drop(taking_over);
