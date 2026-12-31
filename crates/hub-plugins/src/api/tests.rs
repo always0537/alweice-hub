@@ -3,6 +3,7 @@ use hub_folders::Folders;
 
 use super::*;
 use crate::alone::Alone;
+use crate::alone::projects::{LOCAL, copy, key_of};
 use crate::projects::ProjectPlugins;
 use crate::testing::NoSessions;
 
@@ -199,5 +200,78 @@ async fn moves_out_of_a_project_that_are_refused() {
         assert_bad(answer.await, sent).await;
     }
     assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}
+
+fn state_in(alone: &Alone) -> State<PluginsState> {
+    State(PluginsState {
+        project_plugins: alone.projects.clone(),
+        ..state_of(alone)
+    })
+}
+
+#[tokio::test]
+async fn settings_of_a_listed_project() {
+    let (alone, _) = Alone::with_projects().await;
+    let root = alone.new_repo("one");
+    alone.work_in(&[&root]).await;
+    let put = async |body: String| {
+        let (state, headers) = (state_in(&alone), HeaderMap::new());
+        set_in_listed(state, signed_in(), headers, Ok(body.into())).await
+    };
+    let body = |plugin: &str| {
+        let project = key_of(&root);
+        json!({ "project": project, "kind": "claude", "plugin": plugin, "on": false }).to_string()
+    };
+    let set = read(put(body("jira")).await).await;
+    assert_eq!(set, (200, json!({ "set": false, "problems": [] })));
+    let (status, refused) = read(put(body("none")).await).await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (404, &json!("NOT_FOUND"))
+    );
+    let (status, refused) = read(not_set(&state_in(&alone), NotSet::Removing)).await;
+    let code = &refused["error"]["code"];
+    assert_eq!((status, code), (409, &json!("PLUGIN_REMOVING")));
+    for sent in [
+        "",
+        "[]",
+        r#"{"kind":"claude","plugin":"jira","on":true}"#,
+        r#"{"project":"x","plugin":"jira","on":true}"#,
+        r#"{"project":"x","kind":"claude","on":true}"#,
+        r#"{"project":"x","kind":"claude","plugin":"jira"}"#,
+        r#"{"project":"x","kind":"claude","plugin":"jira","on":"true"}"#,
+        r#"{"project":1,"kind":"claude","plugin":"jira","on":true}"#,
+    ] {
+        assert_bad(put(sent.to_string()).await, sent).await;
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn asks_for_a_projects_own() {
+    let (alone, _) = Alone::with_projects().await;
+    let root = alone.new_repo("one");
+    alone.work_in(&[&root]).await;
+    let own = copy("other", "qa", true, &[LOCAL]);
+    alone.fake.put_in_project("claude", &root, own);
+    let ask = async |query: String| {
+        let uri = format!("/x{query}").parse().unwrap();
+        let (state, headers) = (state_in(&alone), HeaderMap::new());
+        let (agent, query) = (Path("claude".to_string()), Query::try_from_uri(&uri));
+        read(outside(state, signed_in(), headers, agent, query).await).await
+    };
+    let in_project = |key: &str| {
+        let bytes = key.bytes().map(|byte| format!("%{byte:02X}"));
+        format!("?project={}", bytes.collect::<String>())
+    };
+    let (status, listed) = ask(in_project(&key_of(&root))).await;
+    assert_eq!(
+        (status, &listed["plugins"][0]["name"]),
+        (200, &json!("other"))
+    );
+    let none = json!({ "error": null, "plugins": [] });
+    assert_eq!(ask(String::new()).await, (200, none));
+    assert_eq!(ask(in_project("nobodys")).await.0, 404);
     alone.plugins.shutdown().await;
 }

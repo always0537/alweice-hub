@@ -244,3 +244,6 @@ fn blocked(there: &InStore, state: State, agent: &Asked, excluded: &[String]) ->
         None
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -9,8 +9,10 @@ use hub_platform::dir_key;
 use serde_json::{Value, json};
 
 use super::Alone;
+use crate::project_sync::Codes;
+use crate::projects::NotSet;
 use crate::service::Refused;
-use crate::testing::own;
+use crate::testing::{SKILL, offering, own};
 
 pub const LOCAL: &str = ".claude/settings.local.json";
 pub const TEAM: &str = ".claude/settings.json";
@@ -44,6 +46,19 @@ fn session_in(cwd: &Path) -> Follower {
 }
 
 impl Alone {
+    pub async fn with_projects() -> (Alone, String) {
+        let alone = Alone::start_with(&["claude", "codex", "agy"], |_| {}).await;
+        alone.fake.use_folders("agy");
+        let files = ["jira/skills/a/SKILL.md", "wiki/skills/a/SKILL.md"].map(|path| (path, SKILL));
+        let id = alone
+            .add("qa", &offering("qa", &["jira", "wiki"]), &files)
+            .await;
+        for name in ["jira", "wiki"] {
+            assert_eq!(alone.take(&id, name).await, None, "{name}");
+        }
+        (alone, id)
+    }
+
     pub fn new_dir(&self, name: &str) -> PathBuf {
         let dir = self.dir.path().join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -85,6 +100,27 @@ impl Alone {
         })
         .await;
         folders.load().await;
+    }
+
+    pub fn leave_folder(&self, cwd: &Path) {
+        self.projects.folders.untrack(&session_in(cwd));
+    }
+
+    pub async fn listed(&self) -> Vec<Value> {
+        let listed = json!(self.projects.projects().await.unwrap());
+        listed.as_array().unwrap().clone()
+    }
+
+    pub async fn set_in(
+        &self,
+        root: &Path,
+        kind: &str,
+        plugin: &str,
+        on: Option<bool>,
+    ) -> Result<Codes, NotSet> {
+        let (kind, plugin) = (kind.to_string(), plugin.to_string());
+        let set = self.projects.set_listed(key_of(root), kind, plugin, on);
+        set.await
     }
 
     pub async fn outside_in(&self, agent: &str, root: &Path) -> Value {
