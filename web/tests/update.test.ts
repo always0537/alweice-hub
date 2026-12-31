@@ -1,6 +1,12 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { startUpdate, type MachineView, type Session, type UpdateResult } from '../src/api'
+import {
+  startUpdate,
+  type BackgroundKind,
+  type MachineView,
+  type Session,
+  type UpdateResult,
+} from '../src/api'
 import { page } from '../src/localUpdate'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
@@ -296,7 +302,7 @@ describe('looking for a new release (PRD-61)', () => {
 })
 
 describe('asking before an update (PRD35-S5)', () => {
-  it('names the Hub that restarts and the conversations it ends (V11)', async () => {
+  it('names the Hub that restarts and the conversations an older one ends (V11)', async () => {
     const states = ['running', 'running', 'waiting', 'ended'] as const
     await openDialog([machine('a', { hasUpdate: true })], {}, {
       a: states.map((state, i) => sessionOf(`S${i}`, { state })),
@@ -326,16 +332,78 @@ describe('asking before an update (PRD35-S5)', () => {
 
   it('says this computer is updated first when it is behind (V12)', async () => {
     await openDialog([machine('a', { hasUpdate: true })], localHub({ hasUpdate: true }), {
-      local: [sessionOf('L1', { state: 'running' }), sessionOf('L2')],
+      local: [sessionOf('L1', { state: 'running', turnRunning: true }), sessionOf('L2')],
     })
     await row('a').get('[data-test=machine-update]').trigger('click')
     expect(question().get('[data-test=update-local-first]').text()).toBe(
       'This computer is updated to 0.9.0 first.',
     )
     expect(lines()).toEqual([
-      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back. 1 conversation is running; the update ends it.',
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back. 1 conversation is working. The Hub asks it to stop first, and it continues after the update.',
       'Alweice Hub on box-a restarts.',
     ])
+  })
+
+  const idle = (id: string) => sessionOf(id, { state: 'running' })
+  const working = (id: string) => sessionOf(id, { state: 'running', turnRunning: true })
+  const background = (id: string, kind: BackgroundKind) =>
+    sessionOf(id, {
+      state: 'running',
+      background: [{ id: `${id}-1`, kind, description: 'x', startedAt: null }],
+    })
+  const GENTLE = ['gentle-update']
+  const restarts = 'Alweice Hub on box-a restarts.'
+  const one =
+    '1 conversation is working. The Hub asks it to stop first, and it continues after the update.'
+  const two =
+    '2 conversations are working. The Hub asks them to stop first, and they continue after the update.'
+
+  it.each<[string, Session[], string]>([
+    ['two working, one idle', [working('S1'), working('S2'), idle('S3')], `${restarts} ${two}`],
+    ['one working', [working('S1'), idle('S2')], `${restarts} ${one}`],
+    ['none working', [idle('S1'), sessionOf('S2')], restarts],
+    ['only schedules', [background('S1', 'scheduled')], restarts],
+    ['a shell runs', [background('S1', 'shell')], `${restarts} ${one}`],
+    ['waits for an answer', [sessionOf('S1', { state: 'waiting' })], `${restarts} ${one}`],
+  ])('says how many conversations are asked to stop first: %s', async (_name, sessions, line) => {
+    await openDialog([machine('a', { hasUpdate: true, features: GENTLE })], {}, { a: sessions })
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    expect(lines()).toEqual([line])
+  })
+
+  it('counts for each Hub by itself when it updates all', async () => {
+    const transfer = {
+      id: 'T1',
+      op: 'copy',
+      from: 'a',
+      to: 'local',
+      dest: '/in',
+      name: 'data',
+      state: 'running',
+    }
+    answer('GET /api/transfers', ok({ transfers: [transfer] }))
+    await openDialog(
+      [
+        machine('a', { hasUpdate: true, features: GENTLE }),
+        machine('b', { hasUpdate: true }),
+      ],
+      localHub({ hasUpdate: true }),
+      {
+        local: [working('L1'), idle('L2')],
+        a: [working('A1'), working('A2')],
+        b: [idle('B1'), idle('B2')],
+      },
+    )
+    await wrapper.get('[data-test=machine-update-all]').trigger('click')
+    await settle()
+    expect(lines()).toEqual([
+      `Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back. ${one}`,
+      `Alweice Hub on box-a restarts. ${two}`,
+      'Alweice Hub on box-b restarts. 2 conversations are running; the update ends them.',
+    ])
+    expect(question().get('[data-test=update-transfers]').text()).toBe(
+      '1 transfer will pause and continue after the update.',
+    )
   })
 
   it('updates all that can be, after asking (V13)', async () => {

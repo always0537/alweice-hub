@@ -9,7 +9,7 @@ import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
   confirmText,
-  runningCount,
+  conversationsText,
   transfersPausedBy,
   updateErrorText,
   updatesLocal,
@@ -29,7 +29,7 @@ const text = computed(() =>
     machinesState,
     plan,
     (id) => machineOf(id)?.name ?? id,
-    (id) => runningCount(sessionsOf(id).sessions),
+    (id) => conversationsText(machineOf(id), sessionsOf(id).sessions ?? []),
     transfersPausedBy(
       { local: updatesLocal(machinesState, plan), machines: plan.machines },
       transfers().value,

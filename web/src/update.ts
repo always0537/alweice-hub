@@ -83,8 +83,23 @@ export function updateAllBlocked(st: UpdateView, plan: UpdatePlan): string | nul
   return remoteUpdateBlocked(st) ?? (plan.local ? localUpdateBlocked(st) : null)
 }
 
-export function runningCount(sessions: Session[] | null): number {
-  return sessions?.filter((s) => s.state !== 'ended').length ?? 0
+const hasBackgroundWork = (s: Session): boolean =>
+  s.background?.some(({ kind }) => kind !== 'scheduled') ?? false
+
+const isWorking = (s: Session): boolean =>
+  s.state === 'waiting' || s.turnRunning || hasBackgroundWork(s)
+
+const runningCount = (sessions: Session[]): number =>
+  sessions.filter((s) => s.state !== 'ended').length
+
+const asksToStopFirst = (m: MachineView | null): boolean =>
+  m === null || (m.features?.includes('gentle-update') ?? false)
+
+export function conversationsText(m: MachineView | null, sessions: Session[]): string | null {
+  const [n, say] = asksToStopFirst(m)
+    ? [sessions.filter(isWorking).length, texts.workingConversations]
+    : [runningCount(sessions), texts.runningConversations]
+  return n > 0 ? say(n) : null
 }
 
 export interface ResultText {
@@ -117,7 +132,7 @@ export function confirmText(
   st: UpdateView,
   plan: UpdatePlan,
   nameOf: (id: MachineId) => string,
-  runningOf: (id: MachineId) => number,
+  conversationsOf: (id: MachineId) => string | null,
   paused: number,
 ): { localFirst: string | null; lines: string[]; transfers: string | null } {
   const behind = localHasUpdate(st) && plan.machines.length > 0
@@ -126,8 +141,8 @@ export function confirmText(
   const lines = ids.map((id) => {
     const parts = [texts.updateRestarts(id === 'local' ? texts.localMachine : nameOf(id))]
     if (id === 'local') parts.push(texts.localRestarts)
-    const n = runningOf(id)
-    if (n > 0) parts.push(texts.runningConversations(n))
+    const conversations = conversationsOf(id)
+    if (conversations !== null) parts.push(conversations)
     return parts.join(' ')
   })
   const localFirst = behind && st.latest !== null ? texts.localFirst(st.latest) : null

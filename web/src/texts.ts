@@ -481,6 +481,10 @@ export const texts = {
   updateRestarts: (name: string) => `Alweice Hub on ${name} restarts.`,
   localRestarts: 'This page loses its connection until Alweice Hub on this computer is back.',
   localFirst: (v: string) => `This computer is updated to ${v} first.`,
+  workingConversations: (n: number) =>
+    n === 1
+      ? '1 conversation is working. The Hub asks it to stop first, and it continues after the update.'
+      : `${n} conversations are working. The Hub asks them to stop first, and they continue after the update.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
   transfersPause: (n: number) =>
