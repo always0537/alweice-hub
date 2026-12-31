@@ -11,7 +11,7 @@ use crate::terminals::lock;
 use crate::viewer::{Colors, Joining, Viewer};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) const FIRST_SIZE: Size = Size { cols: 80, rows: 24 };
 const HISTORY_LINES: usize = 10_000;

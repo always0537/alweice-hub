@@ -3,183 +3,85 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::*;
 use hub_base::testing::try_connect_at;
 use hub_terminals::Hooks;
 use serde_json::{Value, json};
 
+const SIGNED_OUT: u16 = 4401;
+const LOCKED: u16 = 4423;
+const AWAY: u16 = 1001;
+
+#[test]
+fn a_terminal_is_seen_and_typed_in() {
+    let c = start();
+    let terminal = c.create(&c.work("work"));
+    let shell = c.shell(0);
+    let mut viewer = c.watch(&terminal);
+    viewer.size(120, 30);
+    let colors = json!({ "type": "colors", "fg": "#f8f8f2", "bg": "#112233" });
+    viewer.say(colors);
+    let page = viewer.page();
+    assert_eq!((page.cols, page.rows, page.mine), (120, 30, true));
+    assert_eq!(shell.sizes().last(), Some(&(120, 30)));
+    viewer.type_in("exit\r");
+    wait_until("the input", || shell.written() == b"exit\r");
+    let asked = b"\x1b]11;?\x07";
+    shell.print(asked);
+    assert_eq!(viewer.output(asked.len()), asked);
+    let answered = b"exit\r\x1b]11;rgb:1111/2222/3333\x07";
+    wait_until("the answer", || shell.written() == answered);
+    wait_until("the time", || c.find(id(&terminal))["lastTypedAt"] == START);
+    shell.print(b"bye");
+    shell.exit();
+    assert_eq!(viewer.output(3), b"bye");
+    assert_eq!(viewer.said(), json!({ "type": "ended", "reason": "exit" }));
+}
+
+#[test]
+fn another_hubs_terminal_can_only_be_watched() {
+    let pty = FakePtyHost::default();
+    let hooks = Hooks {
+        first_size_wait: Some(Duration::from_secs(60 * 60)),
+        ..patient()
+    };
+    let c = start_with(pty.clone(), Arc::new(pty), hooks);
+    let r = from_a_hub(&c, "POST", TERMINALS, "", new(&c.work("work")));
+    let terminal = r.json();
+    let launch = r.header("x-alweice-launch").unwrap();
+    let launch = launch.split_once(':').unwrap().1;
+    let shell = c.shell(0);
+
+    let mut here = c.watch(&terminal);
+    let page = here.page();
+    assert_eq!((page.cols, page.rows, page.mine), (80, 24, false));
+    here.claim(100, 30);
+    here.type_in("here");
+    shell.print(b"output");
+    assert_eq!(here.output(6), b"output");
+
+    let bearer = c.bearer();
+    let headers = [
+        ("Authorization", bearer.as_str()),
+        ("X-Alweice-Via", "browser"),
+        ("X-Alweice-Launch", launch),
+    ];
+    let mut there = Viewer::open(&c, &terminal, &headers);
+    there.claim(90, 25);
+    let page = there.page();
+    assert_eq!((page.cols, page.rows, page.mine), (90, 25, true));
+    there.type_in("there");
+    wait_until("the input", || shell.written() == b"there");
+    assert_eq!(shell.sizes(), [(80, 24), (90, 25)]);
+    assert_eq!(here.page().cols, 90);
+}
+
 fn error_code(refused: (u16, String)) -> (u16, String) {
     let body: Value = serde_json::from_str(&refused.1).unwrap();
     let code = body["error"]["code"].as_str().unwrap().to_string();
     (refused.0, code)
-}
-
-#[test]
-fn the_first_viewer_gets_its_size() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    let line = "0123456789".repeat(9);
-    for n in 0..1000 {
-        shell.print(format!("{n} {line}\r\n").as_bytes());
-    }
-    wait_until("the output", || c.shown(&terminal).contains("999 0123"));
-
-    let mut viewer = c.watch(&terminal);
-    viewer.size(120, 30);
-    viewer.say(json!({ "type": "colors", "fg": "#f8f8f2", "bg": "#1b1c18" }));
-    let page = viewer.page();
-    assert_eq!((page.cols, page.rows, page.mine), (120, 30, true));
-    assert!(page.drawing.len() > 64 * 1024, "{}", page.drawing.len());
-    assert_eq!(shell.sizes().last(), Some(&(120, 30)));
-    shell.print(b"after");
-    assert_eq!(viewer.output(5), b"after");
-}
-
-#[test]
-fn a_viewer_that_says_nothing_gets_the_screen() {
-    let wait = Duration::from_millis(300);
-    let pty = FakePtyHost::default();
-    let hooks = Hooks {
-        first_size_wait: Some(wait),
-        ..Hooks::default()
-    };
-    let c = start_with(pty.clone(), Arc::new(pty), hooks);
-    let terminal = c.create(&c.work("work"));
-    let before = Instant::now();
-    let mut viewer = c.watch(&terminal);
-    let page = viewer.page();
-    assert!(before.elapsed() >= wait);
-    assert_eq!((page.cols, page.rows), (80, 24));
-    assert_eq!(c.shell(0).sizes(), [(80, 24)]);
-}
-
-#[test]
-fn a_later_viewer_sees_what_came_before() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    let mut first = c.watch(&terminal);
-    first.size(80, 24);
-    let mut screen = first.page().screen();
-    let mut length = 0;
-    for n in 0..200 {
-        let line = format!("\x1b[3{}mline {n}\r\n", n % 8);
-        shell.print(line.as_bytes());
-        length += line.len();
-    }
-    shell.print(b"the last line");
-    screen.feed(&first.output(length + "the last line".len()));
-
-    let mut second = c.watch(&terminal);
-    second.size(80, 24);
-    let page = second.page();
-    let mut third = c.watch(&terminal);
-    third.size(80, 24);
-    assert_eq!(page.drawing, third.page().drawing);
-    assert_eq!(page.screen().snapshot(), screen.snapshot());
-    assert!(page.text().contains("line 0"));
-    assert!(page.text().contains("the last line"));
-}
-
-#[test]
-fn input_goes_to_the_shell_in_order() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    let mut viewers = [c.watch(&terminal), c.watch(&terminal)];
-    for viewer in &mut viewers {
-        viewer.size(80, 24);
-        viewer.page();
-    }
-    viewers[0].input("a", false);
-    wait_until("the input", || shell.written() == b"a");
-    assert_eq!(c.find(id(&terminal))["lastTypedAt"], json!(null));
-    for data in ["b", "c", "d"] {
-        viewers[0].type_in(data);
-    }
-    wait_until("the input", || shell.written() == b"abcd");
-    wait_until("the time", || c.find(id(&terminal))["lastTypedAt"] == START);
-    for (n, data) in ["e", "f", "g", "h"].into_iter().enumerate() {
-        viewers[n % 2].type_in(data);
-        wait_until("the input", || shell.written().ends_with(data.as_bytes()));
-    }
-    assert_eq!(shell.written(), b"abcdefgh");
-    shell.print(b"echo");
-    for viewer in &mut viewers {
-        assert_eq!(viewer.output(4), b"echo");
-    }
-}
-
-#[test]
-fn what_is_not_understood_is_dropped() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    let mut viewer = c.watch(&terminal);
-    viewer.size(80, 24);
-    viewer.page();
-    viewer.type_in(&"x".repeat(16 * 1024 + 1));
-    for text in [
-        "not json",
-        "[]",
-        r#"{"type":"run","data":"x"}"#,
-        r#"{"data":"x"}"#,
-        r#"{"type":"input","beat":1,"typed":true}"#,
-        r#"{"type":"input","data":"x","beat":1}"#,
-        r#"{"type":"input","data":7,"beat":1,"typed":true}"#,
-        r#"{"type":"size","cols":100}"#,
-        r#"{"type":"size","cols":-1,"rows":30}"#,
-    ] {
-        viewer.say_text(text);
-    }
-    let longest = "y".repeat(16 * 1024);
-    viewer.type_in(&longest);
-    wait_until("the input", || !shell.written().is_empty());
-    assert_eq!(shell.written(), longest.as_bytes());
-    assert_eq!(shell.sizes(), [(80, 24)]);
-    shell.print(b"still here");
-    assert_eq!(viewer.output(10), b"still here");
-}
-
-#[test]
-fn the_last_screen_stays_after_the_shell_ended() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    let mut viewer = c.watch(&terminal);
-    viewer.size(80, 24);
-    viewer.page();
-    let last = "bye ".repeat(25_000);
-    shell.print(last.as_bytes());
-    shell.exit();
-    assert_eq!(viewer.output(last.len()), last.as_bytes());
-    let ended = json!({ "type": "ended", "reason": "exit" });
-    assert_eq!(viewer.said(), ended);
-
-    c.wait_for_end(id(&terminal));
-    let mut later = c.watch(&terminal);
-    assert!(later.page().text().contains("bye"));
-    assert_eq!(later.said(), ended);
-    for viewer in [&mut viewer, &mut later] {
-        viewer.type_in("x");
-        viewer.size(100, 40);
-    }
-    assert_eq!(c.find(id(&terminal))["lastTypedAt"], json!(null));
-    assert_eq!((shell.written(), shell.sizes()), (vec![], vec![(80, 24)]));
-}
-
-#[test]
-fn after_a_restart_there_is_no_screen() {
-    let mut c = start();
-    let terminal = c.create(&c.work("work"));
-    c.shell(0).print(b"before");
-    c.rt.block_on(c.terminals().shutdown());
-    c.restart();
-    let ended = json!({ "type": "ended", "reason": "hub-stopped" });
-    assert_eq!(c.watch(&terminal).said(), ended);
 }
 
 #[test]
@@ -205,4 +107,88 @@ fn only_browsers_open_a_terminal() {
     assert!(try_connect_at(&c, &path, &headers).is_ok());
     let r = browser(&c, &c.cookie, "GET", &path, None);
     assert_error(&r, 400, "BAD_REQUEST", "Connect with a WebSocket.");
+}
+
+fn watch_and_get_stuck(c: &TestCore, terminal: &Value) -> [Viewer; 2] {
+    let mut normal = c.watch(terminal);
+    normal.size(250, 24);
+    normal.page();
+    normal.leave();
+    let line = "0123456789".repeat(24);
+    let lines: String = (0..5000).map(|n| format!("{n} {line}\r\n")).collect();
+    c.shell(0).print(lines.as_bytes());
+    c.shell(0).print(b"\x1b[6n");
+    wait_until("the answer", || !c.shell(0).written().is_empty());
+    let [mut normal, mut stuck] = [c.watch(terminal), c.watch(terminal)];
+    normal.size(250, 24);
+    let page = normal.page();
+    assert!(page.drawing.len() > 1024 * 1024, "{}", page.drawing.len());
+    stuck.size(250, 24);
+    stuck.page_start();
+    [normal, stuck]
+}
+
+#[test]
+fn a_locked_device_sees_nothing_more() {
+    let secret = b"after the lock";
+    let is_in = |output: &[u8]| output.windows(secret.len()).any(|part| part == secret);
+    for (path, code, log) in [
+        ("/api/lock", LOCKED, "its device is locked."),
+        (
+            "/api/auth/logout",
+            SIGNED_OUT,
+            "its sign-in is no longer valid.",
+        ),
+    ] {
+        let c = start();
+        let terminal = c.create(&c.work("work"));
+        let [mut normal, mut stuck] = watch_and_get_stuck(&c, &terminal);
+        let r = c.ask("POST", path, json!({}));
+        assert_eq!(r.status, 204, "{}", r.body);
+        assert_eq!(normal.closed(), (code, vec![]));
+        c.shell(0).print(secret);
+        let (stuck_code, output) = stuck.closed();
+        assert_eq!(stuck_code, code);
+        assert!(!is_in(&output));
+        assert!(output.len() <= 128 * 1024, "{}", output.len());
+        let line = format!("Closed a terminal's socket: {log}");
+        wait_until("the log", || c.log().matches(&line).count() == 2);
+    }
+
+    let mut c = start();
+    let terminal = c.create(&c.work("work"));
+    let [mut normal, stuck] = watch_and_get_stuck(&c, &terminal);
+    let terminals = c.terminals();
+    let answers = std::thread::spawn(move || normal.closed().0);
+    c.stop();
+    assert_eq!(answers.join().unwrap(), AWAY);
+    assert_eq!(Arc::strong_count(&terminals), 1);
+    drop(stuck);
+}
+
+#[test]
+fn nothing_shown_or_typed_is_kept() {
+    let mut c = start();
+    let terminal = c.create(&c.work("work"));
+    let mut viewer = c.watch(&terminal);
+    viewer.size(80, 24);
+    viewer.page();
+    let (shown, typed) = ("shown-Zq81xK", "typed-Vw52pT");
+    c.shell(0).print(shown.as_bytes());
+    assert_eq!(viewer.output(shown.len()), shown.as_bytes());
+    viewer.type_in(typed);
+    wait_until("the input", || c.shell(0).written() == typed.as_bytes());
+    wait_until("the time", || c.find(id(&terminal))["lastTypedAt"] == START);
+    let told = json!(c.events()).to_string();
+    c.rt.block_on(c.terminals().shutdown());
+    c.stop();
+    let files = files_under(&c.data_dir());
+    assert!(files.iter().any(|file| file.ends_with("hub.db")));
+    assert!(files.iter().any(|file| file.ends_with("core.log")));
+    let mut kept: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    kept.push(told.into_bytes());
+    for text in [shown, typed] {
+        let is_in = |file: &Vec<u8>| file.windows(text.len()).any(|part| part == text.as_bytes());
+        assert!(!kept.iter().any(is_in), "{text}");
+    }
 }

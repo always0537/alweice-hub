@@ -1,8 +1,13 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::terminals::lock;
+
+#[cfg(test)]
+mod tests;
 
 struct Beat {
     n: u64,

@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
@@ -17,6 +17,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::Deps;
 use crate::db::{self, EndReason, LastUsed, Record};
@@ -26,6 +27,9 @@ use crate::hooks::Hooks;
 use crate::input::Input;
 use crate::output;
 use crate::viewer::Viewer;
+
+#[cfg(test)]
+mod tests;
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 

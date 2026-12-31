@@ -4,11 +4,13 @@ mod busy;
 mod db;
 mod display;
 mod errors;
+mod heard;
 mod hooks;
 mod input;
 mod output;
 mod rules;
 pub mod screen;
+mod sending;
 mod socket;
 mod terminals;
 #[cfg(any(test, feature = "testing"))]

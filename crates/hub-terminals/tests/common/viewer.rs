@@ -1,17 +1,15 @@
 use std::time::{Duration, Instant};
 
 use hub_base::testing::{Client, Socket, origin, read_message, try_connect_at};
-use hub_terminals::screen::Screen;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::path_of;
 
-const HISTORY_LINES: usize = 10_000;
 const ACK_EVERY: usize = 64 * 1024;
 const LIMIT: Duration = Duration::from_secs(20);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub enum Got {
     Said(Value),
     Output(Vec<u8>),
@@ -28,12 +26,6 @@ pub struct Page {
 impl Page {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.drawing).into_owned()
-    }
-
-    pub fn screen(&self) -> Screen {
-        let mut screen = Screen::new(self.cols, self.rows, HISTORY_LINES);
-        screen.feed(&self.drawing);
-        screen
     }
 }
 
@@ -92,30 +84,8 @@ impl Viewer {
         self.say(json!({ "type": "size", "cols": cols, "rows": rows, "claim": true }));
     }
 
-    pub fn colors(&mut self, fg: &str, bg: &str) {
-        self.say(json!({ "type": "colors", "fg": fg, "bg": bg }));
-    }
-
     pub fn ack(&mut self, bytes: usize) {
         self.say(json!({ "type": "ack", "bytes": bytes }));
-    }
-
-    pub fn output_until_quiet(&mut self) -> Vec<u8> {
-        let mut all = Vec::new();
-        let mut quiet_beats = 0;
-        while quiet_beats < 2 {
-            let got = self.read();
-            if self.is_beat(&got) {
-                quiet_beats += 1;
-                continue;
-            }
-            quiet_beats = 0;
-            match got {
-                Got::Output(output) => all.extend(output),
-                got => panic!("unexpected {got:?}"),
-            }
-        }
-        all
     }
 
     pub fn type_in(&mut self, data: &str) {
@@ -205,17 +175,6 @@ impl Viewer {
                 }
                 Got::Closed(code) => panic!("closed with {code}"),
             }
-        }
-    }
-
-    pub fn until_next_beat(&mut self) -> Vec<Got> {
-        let mut all = Vec::new();
-        loop {
-            let got = self.read();
-            if self.is_beat(&got) {
-                return all;
-            }
-            all.push(got);
         }
     }
 
