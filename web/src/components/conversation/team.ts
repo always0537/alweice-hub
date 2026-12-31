@@ -34,3 +34,8 @@ export function toolTarget(tool: ToolItem): string | null {
   const id = textOf(fieldsOf(tool.input).worker)
   return id === null ? null : workerName(id)
 }
+
+export function askOf(tool: ToolItem) {
+  const { worker, request, note } = fieldsOf(tool.input)
+  return { worker: textOf(worker), request: textOf(request), note: textOf(note) }
+}

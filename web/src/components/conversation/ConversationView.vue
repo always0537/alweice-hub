@@ -57,7 +57,6 @@ import {
 } from '../../events'
 import { carriesRows, type Dragged, droppedRows, endDragging } from '../../files/dragging'
 import { conversationPathsKey } from '../../files/pathLinks'
-import { machineOf, machinesState } from '../../machines'
 import { withFiles } from '../../messageFiles'
 import { addFiles, pendingFiles, removeFiles } from '../../pendingFiles'
 import {
@@ -72,9 +71,15 @@ import {
 import { keepRequestDrafts } from '../../requestDrafts'
 import { restartBlock, restartSession, restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
-import { isRunning } from '../../update'
 import { session } from '../../session'
-import { isOwn, removeSessions, replaceStarted, sessionsOf } from '../../sessions'
+import {
+  isOwn,
+  machineBlock,
+  removeSessions,
+  replaceStarted,
+  sessionsOf,
+  workersOf,
+} from '../../sessions'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openProjectPlugins, ui } from '../../ui'
@@ -88,6 +93,8 @@ import Composer from './Composer.vue'
 import EndedBar from './EndedBar.vue'
 import FindBar from './FindBar.vue'
 import { foldControlKey, type FoldControl } from './fold'
+import { handedOf, leadKey, requestKey } from './handed'
+import HandedCard from './HandedCard.vue'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
@@ -107,6 +114,7 @@ const props = defineProps<{ machine: MachineId; id: string; part: PartId }>()
 const id = computed(() => props.id)
 const machine = computed(() => props.machine)
 provide(machineKey, machine)
+provide(leadKey, id)
 provide(
   partKey,
   computed(() => props.part),
@@ -126,33 +134,16 @@ const talks = computed(() => live.value && own.value === true)
 const viewOnly = computed(() => live.value && !talks.value)
 const startingHere = computed(() => resumeState(machine.value, id.value).resuming)
 const elsewhere = computed(() => live.value && own.value === false && !startingHere.value)
-const machineOffline = computed(
-  () => machine.value !== 'local' && sessionsOf(machine.value).offline,
-)
-const machineIncompatible = computed(
-  () =>
-    machine.value !== 'local' &&
-    (sessionsOf(machine.value).incompatible || machineOf(machine.value)?.compatible === false),
-)
-const machineUpdating = computed(
-  () => machine.value !== 'local' && isRunning(machinesState.updates[machine.value]?.update),
-)
-const readOnly = computed(
-  () => machineOffline.value || machineIncompatible.value || machineUpdating.value,
-)
-const readOnlyText = computed(() =>
-  machineUpdating.value
-    ? texts.machineUpdatingComposer
-    : machineOffline.value
-      ? texts.machineOfflineComposer
-      : texts.machineIncompatibleComposer,
-)
+const machineIs = computed(() => machineBlock(machine.value))
+const readOnly = computed(() => machineIs.value !== null)
+const readOnlyText = computed(() => {
+  if (machineIs.value === 'updating') return texts.machineUpdatingComposer
+  return machineIs.value === 'offline'
+    ? texts.machineOfflineComposer
+    : texts.machineIncompatibleComposer
+})
 const unreadableText = computed(() =>
-  machineUpdating.value
-    ? texts.machineUpdatingComposer
-    : machineOffline.value
-      ? texts.machineOfflineConversation
-      : texts.machineIncompatibleComposer,
+  machineIs.value === 'offline' ? texts.machineOfflineConversation : readOnlyText.value,
 )
 const entry = shallowRef<CachedConversation | null>(null)
 const view = computed(() => (entry.value?.status === 'ready' ? entry.value.view : null))
@@ -276,6 +267,37 @@ watch(
   },
   { immediate: true },
 )
+
+const workers = computed(() => workersOf(id.value))
+const openRequests = computed(() =>
+  workers.value.map(({ machine, session }) => ({
+    conversation: `${machine}/${session.id}`,
+    requests: (session.state === 'ended' ? [] : session.asks)
+      .filter((ask) => ask.outcome === null)
+      .map((ask) => ask.requestId),
+  })),
+)
+const handed = computed(() =>
+  workers.value
+    .flatMap((worker) =>
+      worker.session.asks
+        .filter((ask) => ask.by === 'lead')
+        .map((ask) => handedOf(worker, ask, ask.note)),
+    )
+    .filter((card) => card.result === null),
+)
+watch(
+  openRequests,
+  (now) => {
+    for (const { conversation, requests } of now) keepRequestDrafts(conversation, requests)
+  },
+  { immediate: true },
+)
+
+function waitsForLead(requestId: string): boolean {
+  const ask = current.value?.asks.find((a) => a.requestId === requestId)
+  return ask?.to === 'lead' && ask.outcome === null
+}
 
 const writable = computed(() => view.value !== null && talks.value && !readOnly.value)
 const picturesTaken = computed(() => writable.value && takesPictures(machine.value))
@@ -539,6 +561,28 @@ watch(sendNowIds, (ids) => {
   if (at !== null && at !== document.body && at !== button) return
   if (!touchPrimary() && inCurrentPart.value) composer.value?.focus()
 })
+
+let focusedCard: string | null = null
+
+const cardOf = (el: EventTarget | null): string | null =>
+  (el instanceof Element && el.closest<HTMLElement>('[data-handed]')?.dataset.handed) || null
+
+function onCardFocusOut(e: FocusEvent) {
+  const el = e.target as HTMLElement
+  if (!el.matches(':disabled') && document.activeElement !== el) focusedCard = null
+}
+
+watch(
+  () => openRequests.value.flatMap((w) => w.requests.map((r) => requestKey(w.conversation, r))),
+  (open) => {
+    if (focusedCard === null || open.includes(focusedCard)) return
+    const at = document.activeElement
+    const isInCard = cardOf(at) === focusedCard
+    focusedCard = null
+    if (!isInCard && at !== null && at !== document.body) return
+    if (!touchPrimary() && inCurrentPart.value) composer.value?.focus()
+  },
+)
 
 function isFocusHere(): boolean {
   const at = document.activeElement
@@ -868,23 +912,38 @@ function changedInPlace(
   return now !== null && before !== null && nowId === beforeId && toRaw(now) === toRaw(before)
 }
 
+function noticeScroll() {
+  if (scroller.value?.scrollTop !== placeTop) onScroll()
+}
+
+function followOrKeepPlace() {
+  if (!scrolledUp.value) toBottom()
+  else if (!keepsPlace()) notePlace()
+}
+
 // Setting scrollTop moves the page at once, but its scroll event comes only with the next frame.
 watch(
   () => [id.value, view.value] as const,
   (now, before) => {
-    if (changedInPlace(now, before) && scroller.value?.scrollTop !== placeTop) onScroll()
+    if (changedInPlace(now, before)) noticeScroll()
   },
   { deep: true, flush: 'pre' },
 )
 watch(
   () => [id.value, view.value] as const,
   (now, before) => {
-    if (!changedInPlace(now, before)) return
-    if (!scrolledUp.value) toBottom()
-    else if (!keepsPlace()) notePlace()
+    if (changedInPlace(now, before)) followOrKeepPlace()
   },
   { deep: true, flush: 'post' },
 )
+const shownRequests = computed(() =>
+  JSON.stringify([
+    current.value?.asks,
+    workers.value.map((worker) => worker.session.asks.map((ask) => handedOf(worker, ask, ask.note))),
+  ]),
+)
+watch(shownRequests, () => placedDone && noticeScroll(), { flush: 'pre' })
+watch(shownRequests, () => placedDone && followOrKeepPlace(), { flush: 'post' })
 watch(
   [showResumed, sendNowError],
   ([resumed, failed]) => {
@@ -1147,6 +1206,8 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :aria-busy="resuming"
           :data-resuming="resuming"
           data-test="conversation-body"
+          @focusin="focusedCard = cardOf($event.target)"
+          @focusout="onCardFocusOut"
         >
           <p v-if="view === null && readOnly" :class="notice" data-test="machine-unreadable">
             {{ unreadableText }}
@@ -1221,8 +1282,10 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :session-id="current.id"
                 :request="r"
                 :view-only="viewOnly"
+                :waits-for-lead="waitsForLead(r.requestId)"
               />
             </template>
+            <HandedCard v-for="h in handed" :key="h.key" :handed="h" data-test="handed-open" />
           </template>
         </div>
       </div>

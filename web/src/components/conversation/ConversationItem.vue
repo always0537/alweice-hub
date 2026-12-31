@@ -7,6 +7,8 @@ import Markdown from '../ui/Markdown.vue'
 import Icon from '../ui/Icon.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import { leadDecision } from './decision'
+import { useHanded } from './handed'
+import HandedCard from './HandedCard.vue'
 import MailNote from './MailNote.vue'
 import MailSource from './MailSource.vue'
 import { showsMailText } from './mail'
@@ -38,6 +40,8 @@ const showsText = computed(() => {
   if (item.pictures?.length || own.value.paths.length) return false
   return !item.mail || showsMailText(item.mail, item.text)
 })
+
+const handed = useHanded(() => props.item)
 
 const decision = computed(() =>
   props.item.type === 'request' ? leadDecision(props.item) : null,
@@ -88,6 +92,7 @@ const picture = computed<Shown | null>(() => {
       :index="index"
       :live="live"
     />
+    <HandedCard v-else-if="handed" :handed="handed" searched />
     <ToolCard v-else-if="item.type === 'tool'" :tool="item" :index="index" :live="live" />
     <p
       v-else-if="decision"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { ApiError, answerRequest, type Answer, type Question, type Request } from '../../api'
 import { requestDraft, takesReplies } from '../../requestDrafts'
 import { texts } from '../../texts'
@@ -8,12 +8,17 @@ import { useMachine } from './machine'
 import Btn from '../ui/Btn.vue'
 import Markdown from '../ui/Markdown.vue'
 
-const props = defineProps<{ sessionId: string; request: Request; viewOnly?: boolean }>()
+const props = defineProps<{
+  sessionId: string
+  request: Request
+  viewOnly?: boolean
+  waitsForLead?: boolean
+}>()
 const machine = useMachine()
 
-const answering = ref(false)
 const message = ref('')
 const draft = requestDraft(`${machine.value}/${props.sessionId}`, props.request.requestId)
+const answering = toRef(draft, 'sending')
 for (const q of props.request.questions ?? []) {
   draft.questions[q.id] ??= { picked: [], own: false, text: '' }
 }
@@ -99,10 +104,14 @@ const typing = 'min-w-0 text-fg outline-none placeholder:text-faint'
 <template>
   <section
     class="flex flex-col gap-3 rounded-xl border border-waiting-border bg-waiting-tint px-4 py-3.5 shadow-sm"
-    :aria-label="texts.needsYou"
+    :aria-label="waitsForLead ? texts.statusMark.waitingLead : texts.needsYou"
     :data-kind="request.kind"
     data-test="request"
   >
+    <slot />
+    <p v-if="waitsForLead" class="text-[12.5px] text-muted" data-test="request-waits">
+      {{ texts.statusMark.waitingLead }}
+    </p>
     <h3 :class="title" data-test="request-title">{{ request.title }}</h3>
     <div
       v-if="request.body !== null"

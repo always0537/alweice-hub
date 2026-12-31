@@ -958,6 +958,17 @@ export const texts = {
     answer_worker: 'Answer worker',
     ask_user: 'Ask you for',
   } as Partial<Record<string, string>>,
+  workerAsks: 'asks',
+  leadsNote: "Lead's note",
+  noLongerNeeded: 'No longer needed',
+  cantAnswerNow: {
+    updating: (machine: string) => `${machine} is updating.`,
+    offline: (machine: string) =>
+      `${machine} is offline. You can answer once it's connected again.`,
+    incompatible: (machine: string) =>
+      `The Alweice Hub version on ${machine} doesn't match this one.`,
+  },
+  workerElsewhere: 'This worker was started by another Hub. Answer it there.',
   leadDecided: (label: string, title: string) => `${label}: ${title}`,
   toolRunning: 'Running',
   copyEditedCode: 'Copy the edited code',

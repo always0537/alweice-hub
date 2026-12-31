@@ -45,7 +45,7 @@ import {
   type SessionEvent,
 } from './events'
 import { lockState } from './lock'
-import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
+import { machineOf, machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
 import { clearPendingFiles } from './pendingFiles'
 import { clearPendingPictures } from './pendingPictures'
@@ -55,6 +55,7 @@ import { resetResumes } from './resume'
 import { session } from './session'
 import { showToast } from './toast'
 import { texts } from './texts'
+import { isRunning } from './update'
 import { loadQuotas, noteMachineStates, resetUsage } from './usage'
 import { shownInParts } from './workspace/tabs'
 
@@ -102,7 +103,33 @@ export function sessionsOf(m: MachineId): SessionsState {
   return lists.get(m) ?? noList
 }
 
-export function findSession(id: string): { machine: MachineId; session: Session } | null {
+export type MachineBlock = 'updating' | 'offline' | 'incompatible'
+
+export function machineBlock(m: MachineId): MachineBlock | null {
+  if (m === 'local') return null
+  if (isRunning(machinesState.updates[m]?.update)) return 'updating'
+  const { offline, incompatible } = sessionsOf(m)
+  if (offline) return 'offline'
+  return incompatible || machineOf(m)?.compatible === false ? 'incompatible' : null
+}
+
+export interface PlacedSession {
+  machine: MachineId
+  session: Session
+}
+
+export const areAllListed = (): boolean =>
+  machinesState.loaded && machinesState.order.every((m) => sessionsOf(m).sessions !== null)
+
+export function workersOf(lead: string): PlacedSession[] {
+  return [...lists].flatMap(([machine, { sessions }]) =>
+    (sessions ?? [])
+      .filter((s) => s.lead?.session === lead)
+      .map((session) => ({ machine, session })),
+  )
+}
+
+export function findSession(id: string): PlacedSession | null {
   for (const [machine, { sessions }] of lists) {
     const session = sessions?.find((s) => s.id === id)
     if (session) return { machine, session }
