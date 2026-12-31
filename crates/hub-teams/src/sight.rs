@@ -3,7 +3,7 @@ use std::sync::Weak;
 
 use async_trait::async_trait;
 use hub_agent_base::agent_mcp::{
-    ANSWER_WORKER, CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER,
+    ANSWER_WORKER, ASK_USER, CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER,
 };
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
@@ -136,6 +136,7 @@ impl Sight for TeamSight {
             STOP_WORKER => Some(teams.order(session, Order::Stop, args).await),
             END_WORKER => Some(teams.order(session, Order::End, args).await),
             ANSWER_WORKER => Some(teams.answer_worker(session, args).await),
+            ASK_USER => Some(teams.ask_user(session, args).await),
             _ => None,
         }
     }

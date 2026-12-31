@@ -6,12 +6,13 @@ use async_trait::async_trait;
 use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_machines::machines::relay::RemoteEvent;
+use hub_machines::push::SessionNotice;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, broadcast, watch};
 
 use crate::act::{
     ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
-    TeamMail, TeamSessions,
+    RequestClosed, TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
@@ -444,6 +445,25 @@ impl Duties for Given {
             duties.mail_moved(lead, status);
         }
     }
+
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
+        if let Some(duties) = self.0.get() {
+            duties.request_closed(worker, closed);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FakeNotices(Mutex<Vec<SessionNotice>>);
+
+impl FakeNotices {
+    fn tell(&self, notice: SessionNotice) {
+        self.0.lock().unwrap().push(notice);
+    }
+
+    pub(crate) fn sent(&self) -> Vec<SessionNotice> {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 pub(crate) const CAPACITY: usize = 4;
@@ -456,6 +476,7 @@ pub(crate) struct World {
     pub live: Arc<LiveSessions>,
     pub acting: Arc<Acting>,
     pub follower: Follower,
+    pub notices: Arc<FakeNotices>,
     duties: Arc<Given>,
     closing: watch::Sender<bool>,
     dir: tempfile::TempDir,
@@ -498,6 +519,7 @@ impl World {
             live,
             acting,
             follower,
+            notices: Arc::default(),
             duties,
             closing,
             dir: tempfile::tempdir().unwrap(),
@@ -563,6 +585,7 @@ impl World {
     pub(crate) fn teams_of(&self, own: Hub, is_on: bool) -> Arc<Inner> {
         let changes = self.changes_of(own.clone());
         let decisions = Decisions::new(changes.clone(), self.closing.subscribe());
+        let told = self.notices.clone();
         Arc::new(Inner {
             is_on,
             own: own.clone(),
@@ -581,7 +604,7 @@ impl World {
                 follower: self.follower.clone(),
                 acting: self.acting.clone(),
                 turns: changes.turns.clone(),
-                tell: Arc::new(|_| {}),
+                tell: Arc::new(move |notice| told.tell(notice)),
                 log: Log::new(self.dir.path()),
                 leads: Mutex::default(),
                 wake: Notify::new(),

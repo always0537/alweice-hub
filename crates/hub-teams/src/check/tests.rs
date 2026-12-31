@@ -56,6 +56,13 @@ impl Duties for Noted {
     fn mail_moved(&self, lead: &Place, status: &MailStatus) {
         self.note(format!("{} moved for {}", status.id, lead.session));
     }
+
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
+        self.note(format!(
+            "{} of {} closed",
+            closed.request_id, worker.session
+        ));
+    }
 }
 
 struct Teams {

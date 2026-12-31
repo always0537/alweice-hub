@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use async_trait::async_trait;
-use hub_agent_base::session::{Mail, MailFrom};
+use hub_agent_base::session::{AnsweredBy, Mail, MailFrom, RequestOutcome};
 use hub_base::body;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
@@ -192,6 +192,15 @@ pub struct MailStatus {
     pub id: String,
     #[serde(flatten)]
     pub state: MailState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RequestClosed {
+    pub request_id: String,
+    pub outcome: RequestOutcome,
+    pub label: Option<String>,
+    pub by: Option<AnsweredBy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

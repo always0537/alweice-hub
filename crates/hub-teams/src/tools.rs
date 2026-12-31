@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use hub_agent_base::agent_mcp::{
-    ANSWER_WORKER, CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER,
+    ANSWER_WORKER, ASK_USER, CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER,
 };
 use hub_live::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use hub_machines::messages::{Messages, NO_ANSWER};
@@ -35,7 +35,7 @@ pub(crate) fn given(is_on: bool, messages: &Weak<Messages>) -> Vec<Arc<dyn Agent
     given
 }
 
-fn all(messages: &Weak<Messages>) -> [TeamTool; 5] {
+fn all(messages: &Weak<Messages>) -> [TeamTool; 6] {
     let of_one_worker = json!({
         "type": "object",
         "properties": {
@@ -98,6 +98,21 @@ fn all(messages: &Weak<Messages>) -> [TeamTool; 5] {
                         "description": "For a question: the id of each question with the ids of the options you pick, like {\"0\":[\"1\"]}",
                     },
                     "reason": {"type": "string", "description": "With \"deny\": what the worker is told, at most 64 KB"},
+                },
+                "required": ["worker", "request"],
+            }),
+            if_unanswered: MAY_BE_DECIDED,
+            messages: messages.clone(),
+        },
+        TeamTool {
+            name: ASK_USER,
+            description: "Hand a request one of your workers waits for to the user, when it is not yours to decide. The user is notified and sees the request with your note, and the answer goes straight to the worker; you are told the outcome. You can still answer it yourself with answer_worker: the first answer counts. Only a lead can do this, and only with its own workers.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "worker": {"type": "string", "description": "The id of the worker, from the report"},
+                    "request": {"type": "string", "description": "The requestId of the request, from the report"},
+                    "note": {"type": "string", "description": "What the user should know to decide, at most 64 KB"},
                 },
                 "required": ["worker", "request"],
             }),

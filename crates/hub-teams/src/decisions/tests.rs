@@ -8,6 +8,7 @@ use crate::reports::tests::{lead, until, worker};
 
 const ASKS: &str = "W:0:asks:g1-q1";
 const REMINDER: &str = "W:0:reminder:g1-q1";
+const ANSWERED: &str = "W:0:answered:g1-q1";
 const ASKED_THE_USER: &str = "ask_user W g1-q1 \"hub\" null";
 const DONE: MailState = MailState::Over { end: MailEnd::Done };
 
@@ -36,7 +37,34 @@ fn asking(id: &str) -> Value {
     worker
 }
 
+fn closed(outcome: &str, label: Option<&str>, by: Option<&str>) -> Value {
+    let mut closed = json!({"requestId": "g1-q1", "outcome": outcome, "label": label});
+    if let Some(by) = by {
+        closed["by"] = json!(by);
+    }
+    closed
+}
+
+fn passed_on(outcome: Value) -> Value {
+    let mut ask = ask("g1-q1", "user", Some("lead"));
+    ask["outcome"] = outcome;
+    asks(&[ask])
+}
+
 impl World {
+    fn close(&self, closed: Value, left: Value) {
+        self.bus
+            .publish("session.request_closed", Some("W"), closed);
+        self.change_here("W", left);
+    }
+
+    async fn outcome(&self) -> (bool, Value) {
+        let sent = self.next(ANSWERED).await;
+        assert_eq!(self.handed(ANSWERED).len(), 1);
+        assert_eq!(sent.mail.from.session, "W");
+        (sent.wake, json!(sent.mail.report))
+    }
+
     async fn asked(here: &[Value]) -> World {
         let world = World::reporting(here, &[]).await;
         world.change_here("W", waits_for_the_lead());
@@ -265,4 +293,148 @@ async fn a_worker_that_changes_its_lead_asks_the_new_one() {
     let to = |(to, mail): &(String, crate::act::TeamMail)| (to.clone(), mail.id.clone());
     let sent: Vec<_> = mails.iter().map(to).collect();
     assert_eq!(sent, [("M".to_string(), "W:1:asks:g1-q1".to_string())]);
+}
+
+fn told(label: Option<&str>) -> Value {
+    let mut told = json!({"state": "answered", "requestId": "g1-q1"});
+    if let Some(label) = label {
+        told["label"] = json!(label);
+        told["by"] = json!("user");
+    }
+    told
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lead_hears_what_the_user_answered() {
+    let still_the_leads = waits_for_the_lead();
+    let the_leads = passed_on(Value::Null);
+    let the_hubs = asks(&[ask("g1-q1", "user", Some("hub"))]);
+    let answered = || closed("answered", Some("Allow once"), None);
+    let cancelled = || closed("cancelled", None, None);
+    for (waiting, closing, wakes, label) in [
+        (&still_the_leads, answered(), true, Some("Allow once")),
+        (&the_leads, answered(), true, Some("Allow once")),
+        (&the_hubs, answered(), false, Some("Allow once")),
+        (&still_the_leads, cancelled(), false, None),
+        (&the_leads, cancelled(), false, None),
+        (&the_hubs, cancelled(), false, None),
+    ] {
+        let world = World::asked(&[lead(json!({})), worker("W"), worker("X")]).await;
+        world.say_moved(ASKS, json!({"state": "read"}));
+        world.change_here("W", waiting.clone());
+        world.close(closing, asks(&[]));
+        assert_eq!(world.outcome().await, (wakes, told(label)));
+
+        world.say_moved(ASKS, over("done"));
+        world.after_another_request().await;
+        assert_eq!(world.handed(REMINDER), []);
+        assert_eq!(world.times(ASKED_THE_USER), 0);
+        assert_eq!(world.handed(ANSWERED).len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_user_was_asked_before_the_hub_started_is_told() {
+    let mut passed = worker("W");
+    passed["asks"] = passed_on(Value::Null)["asks"].clone();
+    let world = World::reporting(&[lead(json!({})), passed], &[]).await;
+    let outcome = json!({"label": "Allow", "by": "user"});
+    let answered = closed("answered", Some("Allow"), None);
+    world.close(answered, passed_on(outcome));
+    assert_eq!(world.outcome().await, (true, told(Some("Allow"))));
+    assert_eq!(world.handed(ASKS), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_lead_answered_or_only_the_user_could_is_not_told() {
+    let mut users = ask("g1-q1", "user", Some("hub"));
+    users["userOnly"] = json!(true);
+    let the_hubs = asks(&[ask("g1-q1", "user", Some("hub"))]);
+    let by_lead = closed("answered", Some("Lead allowed"), Some("lead"));
+    for (waiting, closing) in [
+        (waits_for_the_lead(), by_lead.clone()),
+        (the_hubs, by_lead),
+        (asks(&[users]), closed("answered", Some("Allow"), None)),
+    ] {
+        let here = [lead(json!({})), worker("W"), worker("X")];
+        let world = World::reporting(&here, &[]).await;
+        let is_the_leads = waiting == waits_for_the_lead();
+        world.change_here("W", waiting);
+        if is_the_leads {
+            world.next(ASKS).await;
+        }
+        world.close(closing, asks(&[]));
+        world.after_another_request().await;
+        assert_eq!(world.handed(ANSWERED), []);
+        assert_eq!(world.handed(ASKS).len(), usize::from(is_the_leads));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_missed_while_the_machine_was_away_is_told_once() {
+    let outcome = json!({"label": "Allow", "by": "user"});
+    for (left, heard) in [
+        (asks(&[]), (false, told(None))),
+        (passed_on(outcome), (true, told(Some("Allow")))),
+    ] {
+        let here = [lead(json!({})), worker("X")];
+        let world = World::reporting(&here, &[asking("W")]).await;
+        world.next(ASKS).await;
+        let is_away = |live: &LiveSessions| !live.is_online(THERE);
+        world.disconnect();
+        world.wait("the machine to go", is_away).await;
+        world.after_another_request().await;
+        assert_eq!(world.handed(ANSWERED), []);
+        world.there.change("W", &left);
+        world.connect();
+        assert_eq!(world.outcome().await, heard);
+
+        world.disconnect();
+        world.wait("the machine to go", is_away).await;
+        world.connect();
+        world.change_here("X", asks(&[ask("g1-q2", "lead", None)]));
+        world.next("X:0:asks:g1-q2").await;
+        assert_eq!(world.handed(ANSWERED).len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outcome_waits_for_the_leads_machine() {
+    let world = there(&[]);
+    world.start_checking(&world.teams(true));
+    until("the request", || !world.there.mails().is_empty()).await;
+    let offline = ActError::Offline {
+        machine: "dev-box".to_string(),
+    };
+    world.there.fail(move |_| Some(offline.clone()));
+    let answered = closed("answered", Some("Allow"), None);
+    let seq = world.there.change("W", &asks(&[]));
+    world.hubs.say(seq, "session.request_closed", "W", answered);
+    world.say_there(seq, "W", asks(&[]));
+    let tried = format!("mail L {ANSWERED}");
+    until("a try", || world.times(&tried) == 1).await;
+    world.there.fail(|_| None);
+    let is_told = || {
+        let mails = world.there.mails().into_iter();
+        mails.filter(|(_, mail)| mail.id == ANSWERED).count() == 1
+    };
+    until("the outcome", is_told).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_can_still_answer_what_the_user_is_asked() {
+    let world = World::known(&[lead(json!({})), worker("W"), worker("X")], &[]).await;
+    let teams = world.teams(true);
+    world.start_checking(&teams);
+    world.change_here("W", waits_for_the_lead());
+    world.next(ASKS).await;
+    world.say_moved(ASKS, over("stopped"));
+    world.until_the_user_is_asked().await;
+    let args = json!({"worker": "W", "request": "g1-q1", "decision": "allow"});
+    let said = teams.answer_worker("L", &args).await;
+    assert!(matches!(said, ToolOutcome::Ok(_)), "{said:?}");
+    let by_lead = closed("answered", Some("Lead allowed"), Some("lead"));
+    world.close(by_lead, asks(&[]));
+    world.after_another_request().await;
+    assert_eq!(world.handed(ANSWERED), []);
 }

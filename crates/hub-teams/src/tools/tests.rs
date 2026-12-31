@@ -15,6 +15,7 @@ fn the_tools_are_only_there_while_teams_are_on() {
         "stop_worker",
         "end_worker",
         "answer_worker",
+        "ask_user",
     ];
     assert_eq!(names(true), all);
 }
@@ -24,5 +25,15 @@ fn each_tool_that_changes_something_says_it_may_have_been_done() {
     let tools = all(&Weak::new()).map(|tool| tool.if_unanswered);
     let starting = "It may still be starting. Check list_sessions before you try again.";
     let done = "It is not known whether that was done. Check list_sessions before you try again.";
-    assert_eq!(tools, [NO_ANSWER, starting, done, done, MAY_BE_DECIDED]);
+    assert_eq!(
+        tools,
+        [
+            NO_ANSWER,
+            starting,
+            done,
+            done,
+            MAY_BE_DECIDED,
+            MAY_BE_DECIDED
+        ]
+    );
 }

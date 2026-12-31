@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::act::{ActError, LeadAnswer};
 use crate::open::text_of;
-use crate::session::{Ask, Session};
 use crate::state::Inner;
 
 #[cfg(test)]
@@ -103,11 +102,6 @@ pub(crate) fn request_id(args: &Value) -> Result<&str, String> {
     id.ok_or_else(|| NO_REQUEST.to_string())
 }
 
-pub(crate) fn ask_of<'a>(worker: &'a Session, request: &str) -> Option<&'a Ask> {
-    let mut asks = worker.asks.iter();
-    asks.find(|ask| ask.request_id == request)
-}
-
 impl Inner {
     pub(crate) async fn answer_worker(&self, by: &str, args: &Value) -> ToolOutcome {
         match self.answer(by, args).await {
@@ -120,7 +114,7 @@ impl Inner {
         let pair = self.lead_and_worker(by, args).await?;
         let id = request_id(args)?;
         let given = Given::read(args)?;
-        let ask = ask_of(&pair.worker.session, id);
+        let ask = pair.worker.session.ask(id);
         if ask.is_some_and(|ask| ask.user_only) {
             return Err(ONLY_THE_USER.to_string());
         }
@@ -142,7 +136,7 @@ impl Inner {
         let worker = &pair.worker.place;
         match self.acting.answer(worker, id, answer).await {
             Ok(()) => {
-                self.decisions.lead_decided(worker, id);
+                self.decisions.lead_answered(worker, id);
                 Ok(said)
             }
             Err(ActError::Unknown) => Err(MAY_BE_DECIDED.to_string()),

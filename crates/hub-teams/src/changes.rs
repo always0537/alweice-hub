@@ -71,7 +71,7 @@ fn is_gone(e: &ActError) -> bool {
     matches!(e, ActError::Refused { code, .. } if code == "SESSION_NOT_FOUND")
 }
 
-async fn again_if_lost<T, F>(ask: impl Fn() -> F) -> Result<T, ActError>
+pub(crate) async fn again_if_lost<T, F>(ask: impl Fn() -> F) -> Result<T, ActError>
 where
     F: Future<Output = Result<T, ActError>>,
 {

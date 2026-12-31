@@ -17,6 +17,7 @@ pub mod live;
 mod notices;
 mod open;
 mod order;
+mod passing;
 mod remote;
 mod reports;
 pub mod session;

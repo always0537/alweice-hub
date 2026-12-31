@@ -5,7 +5,7 @@ use tokio::sync::watch;
 
 use super::moving::report_mail;
 use super::{TeamChanges, is_gone};
-use crate::act::{ActError, MailStatus, TeamMail};
+use crate::act::{ActError, MailStatus, RequestClosed, TeamMail};
 use crate::acting::Place;
 use crate::check::{Duties, NoDuties};
 use crate::decisions::Decisions;
@@ -61,6 +61,10 @@ impl Duties for TeamDuties {
     fn mail_moved(&self, lead: &Place, status: &MailStatus) {
         self.reports.mail_moved(lead, status);
         self.decisions.mail_moved(lead, status);
+    }
+
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
+        self.decisions.request_closed(worker, closed);
     }
 }
 
