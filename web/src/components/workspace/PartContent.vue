@@ -8,9 +8,10 @@ const drawnBy = shallowReactive(new Map<string, symbol>())
 import { computed, onUnmounted, provide, watchEffect, watchPostEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import { conversationGone } from '../../gone'
-import { machinesState } from '../../machines'
-import { selectedMachine, selectedSessionId } from '../../selected'
+import { machineOf, machinesState } from '../../machines'
+import { selectedMachine, selectedSessionId, selectedTerminalId } from '../../selected'
 import { sessionsOf } from '../../sessions'
+import { terminalOf, terminalsOf } from '../../terminals'
 import { texts } from '../../texts'
 import { myWant } from '../../windows/records'
 import { inCurrentPartKey } from '../../workspace/partContext'
@@ -27,6 +28,7 @@ import type { MachineId } from '../../api'
 import ConversationView from '../conversation/ConversationView.vue'
 import EmptyState from '../EmptyState.vue'
 import FileTab from '../files/FileTab.vue'
+import TerminalTab from '../terminal/TerminalTab.vue'
 
 const props = defineProps<{ part: PartView; current: boolean }>()
 const route = useRoute()
@@ -50,6 +52,7 @@ watchPostEffect(() => release(key.value))
 onUnmounted(() => release(null))
 
 const file = computed(() => (tab.value?.kind === 'file' ? tab.value : null))
+const terminal = computed(() => (tab.value?.kind === 'terminal' ? tab.value : null))
 const conversation = computed(() => (tab.value?.kind === 'session' ? tab.value : null))
 
 const machineGone = (m: MachineId) => machinesState.loaded && !machinesState.order.includes(m)
@@ -61,6 +64,15 @@ function conversationState(m: MachineId, id: string): 'loading' | 'conversation'
   return list.some((s) => s.id === id) ? 'conversation' : 'empty'
 }
 
+function terminalState(m: MachineId, id: string): 'loading' | 'terminal' | 'empty' {
+  if (machineGone(m)) return 'empty'
+  const { terminals, supported } = terminalsOf(m)
+  if (terminals !== null) return terminalOf(m, id) ? 'terminal' : 'empty'
+  const machine = machineOf(m)
+  if (machine?.state === 'offline') return 'terminal'
+  return !supported && machine?.state === 'connected' ? 'empty' : 'loading'
+}
+
 function addressState(): 'loading' | 'empty' | 'link-gone' | 'address' {
   if (route.path === '/') return myWant() === null ? 'empty' : 'loading'
   if (typeof route.params.code === 'string') {
@@ -69,6 +81,10 @@ function addressState(): 'loading' | 'empty' | 'link-gone' | 'address' {
     }
     if (fileLinkState.state === 'gone') return 'link-gone'
     return fileLinkState.state === 'none' ? 'empty' : 'loading'
+  }
+  const terminalId = selectedTerminalId(route)
+  if (terminalId !== null) {
+    return terminalState(selectedMachine(route), terminalId) === 'loading' ? 'loading' : 'empty'
   }
   const id = selectedSessionId(route)
   if (id === null) return 'address'
@@ -79,6 +95,7 @@ const content = computed(() => {
   if (waits.value) return 'waits'
   if (file.value) return 'file'
   if (props.current && (waitingElsewhere.value || steppingOver.value)) return 'loading'
+  if (terminal.value) return terminalState(terminal.value.machine, terminal.value.id)
   if (conversation.value) return conversationState(conversation.value.machine, conversation.value.id)
   return props.current ? addressState() : 'empty'
 })
@@ -117,6 +134,12 @@ const saysGone = computed(() => props.current && conversationGone.value)
         :machine="file.machine"
         :path="file.path"
         :line="file.line"
+      />
+      <TerminalTab
+        v-else-if="terminal && content === 'terminal'"
+        :key="tabKey(terminal)"
+        :machine="terminal.machine"
+        :id="terminal.id"
       />
       <div v-else class="min-h-0 flex-1 overflow-y-auto">
         <p

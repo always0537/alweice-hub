@@ -5,6 +5,8 @@ import { type AgentEvent, onAgentEvent } from './events'
 import { machineOf } from './machines'
 import { isOwn, loadOwners } from './sessions'
 
+export { openTerminal } from './workspace/tabs'
+
 interface TerminalList {
   terminals: Terminal[] | null
   offline: boolean

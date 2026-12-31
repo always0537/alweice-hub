@@ -85,9 +85,9 @@ describe('between windows', () => {
   }
   async function pick(w: Win, tab: Tab, line?: number) {
     await w.go(() =>
-      tab.kind === 'session'
-        ? w.openSession(tab.machine, tab.id)
-        : w.openFile(tab.machine, tab.path, line),
+      tab.kind === 'file'
+        ? w.openFile(tab.machine, tab.path, line)
+        : (tab.kind === 'session' ? w.openSession : w.openTerminal)(tab.machine, tab.id),
     )
     await arrive()
   }
@@ -132,6 +132,17 @@ describe('between windows', () => {
   }
 
   describe('picked in one, and open in another (V1, V7)', () => {
+    it('a terminal: the window that has it comes to the front', async () => {
+      const T1: Tab = { kind: 'terminal', machine: 'local', id: 'T1' }
+      const main = await openMain()
+      await show(main, S(1))
+      const one = await openDetached([T1, S(4)], ID, { opener: main.ref })
+      await pick(main, T1)
+      expect(focused(one)).toBe(1)
+      expect(partsOf(one)).toEqual(['T1* S4'])
+      expect(partsOf(main)).toEqual(['S1*'])
+    })
+
     it.each(['main to detached', 'detached to main', 'detached to detached'])('%s', async (way) => {
       const main = await openMain()
       await show(main, S(1), S(2))

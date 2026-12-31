@@ -19,6 +19,7 @@ import {
   closeTab,
   openFile,
   openSession,
+  openTerminal,
   type PartView,
   tabKey,
   tabLabel,
@@ -59,6 +60,7 @@ function kindOfTab(t: Tab & { kind: 'session' }): string {
 
 function go(t: Tab) {
   if (t.kind === 'session') openSession(t.machine, t.id)
+  else if (t.kind === 'terminal') openTerminal(t.machine, t.id)
   else openFile(t.machine, t.path)
 }
 
@@ -155,7 +157,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
           @dragend="endTabDrag"
         >
           <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
-          <Icon v-else name="file" :size="14" />
+          <Icon v-else :name="t.kind" :size="14" />
           <span class="min-w-0 truncate" data-test="tab-title">{{ tabLabel(t).title }}</span>
           <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
           <span v-if="tabLabel(t).detail" class="shrink-0 text-faint" data-test="tab-detail">

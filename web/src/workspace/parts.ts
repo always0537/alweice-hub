@@ -28,9 +28,9 @@ export const PART_MIN = { width: 320, height: 200 }
 const DIVIDER = 8
 
 export function tabKey(tab: Tab): string {
-  return tab.kind === 'session'
-    ? `session\u0000${tab.machine}\u0000${tab.id}`
-    : `file\u0000${tab.machine}\u0000${tab.path}`
+  return tab.kind === 'file'
+    ? `file\u0000${tab.machine}\u0000${tab.path}`
+    : `${tab.kind}\u0000${tab.machine}\u0000${tab.id}`
 }
 
 export function partsIn(box: Box): PartBox[] {
@@ -281,7 +281,9 @@ export const fieldsOf = (x: unknown) =>
 export function asTab(x: unknown): Tab | null {
   const t = fieldsOf(x)
   if (t === null || !isText(t.machine)) return null
-  if (t.kind === 'session' && isText(t.id)) return { kind: 'session', machine: t.machine, id: t.id }
+  if ((t.kind === 'session' || t.kind === 'terminal') && isText(t.id)) {
+    return { kind: t.kind, machine: t.machine, id: t.id }
+  }
   if (t.kind !== 'file' || !isText(t.path)) return null
   const tab: Tab = { kind: 'file', machine: t.machine, path: t.path }
   if (t.mode === 'edit') tab.mode = 'edit'

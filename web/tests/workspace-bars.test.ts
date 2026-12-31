@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import AgentLogo from '../src/components/ui/AgentLogo.vue'
+import Icon from '../src/components/ui/Icon.vue'
+import { iconPaths } from '../src/components/ui/icons'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { resetRightPanel } from '../src/workspace/layout'
@@ -10,6 +12,8 @@ import { viewOf } from './edit-view-helpers'
 import { serveEdit } from './file-tab-helpers'
 import {
   answer,
+  aTerminal,
+  lastSocket,
   later,
   open,
   router,
@@ -101,7 +105,7 @@ const tabOf = (t: Tab) => {
   if (!found) throw new Error(`no tab ${tabKey(t)}`)
   return found
 }
-const ids = () => tabs.value.map((t) => (t.kind === 'session' ? t.id : t.path))
+const ids = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
 const path = () => router.currentRoute.value.path
 const titleOf = (t: Tab) => tabOf(t).get('[data-test=tab-title]').text()
 const detailOf = (t: Tab) => {
@@ -142,6 +146,35 @@ describe('the tab bar', () => {
     expect(tabOf(file('/w/notes.md')).attributes('data-tip')).toBe('/w/notes.md')
     expect(titleOf(file('/srv/run.log', 'a'))).toBe('run.log')
     expect(detailOf(file('/srv/run.log', 'a'))).toBe('· box')
+  })
+
+  it('a terminal has its icon and its name, also in the list, and follows a new name', async () => {
+    const T1: Tab = { kind: 'terminal', machine: 'local', id: 'T1' }
+    kept([session('S1'), T1])
+    signedInWith([sessionOf('S1')])
+    answer('GET /api/terminals', { status: 200, body: { terminals: [aTerminal('T1')] } })
+    await open('/sessions/S1')
+    expect(titleOf(T1)).toBe('Shell T1')
+    expect(tabOf(T1).findComponent(Icon).props('name')).toBe('terminal')
+
+    lastSocket().serverSend({
+      seq: 9,
+      type: 'terminal.updated',
+      session: null,
+      data: aTerminal('T1', { name: 'build' }),
+    })
+    await settle()
+    expect(titleOf(T1)).toBe('build')
+    const item = wrapper.findAll('[data-test=tab-list-item]')[1]!
+    expect(item.text()).toBe('build')
+    expect(item.findComponent(Icon).props('name')).toBe('terminal')
+
+    await item.trigger('click')
+    await settle()
+    expect(path()).toBe('/terminals/T1')
+    const narrow = wrapper.get('[data-test=narrow-bar]')
+    expect(narrow.get('[data-test=narrow-title]').text()).toBe('build')
+    expect(narrow.html()).toContain(iconPaths.terminal.slice(0, 20))
   })
 
   it('a tab goes to its tab, its × closes it, and dragging moves it', async () => {

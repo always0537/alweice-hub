@@ -78,7 +78,7 @@ const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', mach
 const file = (path: string, machine = 'local', line?: number): Tab =>
   line === undefined ? { kind: 'file', machine, path } : { kind: 'file', machine, path, line }
 const key = (id: string) => tabKey(session(id))
-const nameOf = (t: Tab | null) => (t === null ? null : t.kind === 'session' ? t.id : t.path)
+const nameOf = (t: Tab | null) => (t === null ? null : t.kind === 'file' ? t.path : t.id)
 const shown = () =>
   parts.value.map((p) => {
     const names = p.tabs.map((t) => (t === p.active ? `${nameOf(t)}*` : nameOf(t))).join(' ')
