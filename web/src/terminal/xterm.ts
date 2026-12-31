@@ -1,5 +1,6 @@
 import type { ITheme } from '@xterm/xterm'
 import { type TerminalColors, terminalColors } from './colors'
+import { actsAfterComposition } from './composing'
 import { openLink } from './links'
 import { leaveAnswersToHub } from './quiet'
 import { constructedStyles } from './styles'
@@ -28,6 +29,7 @@ export interface Xterm {
   selectTo(x: number, y: number): void
   selectionBox(): SelectionBox | null
   scrollBy(pixels: number): void
+  afterComposition(act: () => void): void
   focus(): void
   dispose(): void
 }
@@ -153,6 +155,7 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
       terminal.scrollLines(Math.trunc(lines))
       unscrolled = (lines % 1) * cellHeight()
     },
+    afterComposition: actsAfterComposition(terminal.textarea!),
     focus: () => terminal.focus(),
     dispose() {
       terminal.dispose()

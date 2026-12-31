@@ -108,8 +108,15 @@ async function send() {
   await byTest('terminal-send').trigger('click')
 }
 
-function compose(type: 'start' | 'update' | 'end', data: string) {
-  field().element.dispatchEvent(new CompositionEvent(`composition${type}`, { data, bubbles: true }))
+function compose(type: 'start' | 'update' | 'end', data: string, el = field().element) {
+  el.dispatchEvent(new CompositionEvent(`composition${type}`, { data, bubbles: true }))
+}
+
+function endsWhenLeft(el: HTMLTextAreaElement, data: string) {
+  el.blur = () => {
+    compose('end', data, el)
+    HTMLElement.prototype.blur.call(el)
+  }
 }
 
 describe('the text field', () => {
@@ -159,7 +166,7 @@ describe('the text field', () => {
   it("sends at once a Latin word that Android's keyboard still composes", async () => {
     await openTerminal()
     field().element.focus()
-    field().element.addEventListener('blur', () => compose('end', 'ls'))
+    endsWhenLeft(field().element, 'ls')
     compose('start', '')
     compose('update', 'ls')
     await field().setValue('ls')
@@ -540,6 +547,73 @@ describe('the options of a terminal', () => {
     await openTerminal()
     expect(byTest('terminal-options').exists()).toBe(false)
   })
+})
+
+describe('direct typing with a keyboard that composes', () => {
+  const isSent = () => new Promise((done) => setTimeout(done))
+
+  async function composeDirectly(data: string) {
+    await openTerminal()
+    await tap('direct-typing')
+    compose('start', '', xterm().field)
+    compose('update', data, xterm().field)
+    xterm().field.value = data
+  }
+
+  it.each([
+    ['key-Tab', '\t'],
+    ['key-Escape', '\x1b'],
+    ['key-ctrl-c', '\x03'],
+  ])('%s comes after the Latin word before it', async (key, sent) => {
+    await composeDirectly('Doc')
+    endsWhenLeft(xterm().field, 'Doc')
+    await tap(key)
+    await isSent()
+    expect(inputs()).toEqual(['Doc', sent])
+    expect(document.activeElement).toBe(xterm().field)
+  })
+
+  it('so does what follows Ctrl', async () => {
+    await composeDirectly('foo')
+    endsWhenLeft(xterm().field, 'foo')
+    await tap('key-ctrl')
+    await isSent()
+    typeInto(xterm().field, 'w')
+    expect(inputs()).toEqual(['foo', '\x17'])
+  })
+
+  it('the word is not lost when the text field comes back', async () => {
+    await composeDirectly('foo')
+    endsWhenLeft(xterm().field, 'foo')
+    await tap('direct-typing')
+    await isSent()
+    await flushPromises()
+    expect(inputs()).toEqual(['foo'])
+    expect(document.activeElement).toBe(field().element)
+  })
+
+  it('a key waits for a character that is not finished', async () => {
+    await composeDirectly('ㄋㄧ')
+    await tap('key-Tab')
+    await isSent()
+    expect(inputs()).toEqual([])
+    xterm().field.value = '你'
+    compose('end', '你', xterm().field)
+    await isSent()
+    expect(inputs()).toEqual(['你', '\t'])
+  })
+})
+
+it('Ctrl that is held leaves the name of a terminal alone', async () => {
+  setWidth(1000)
+  await openTerminal()
+  await tap('key-ctrl')
+  await tap('terminal-options')
+  await tap('terminal-rename')
+  const typing = new InputEvent('beforeinput', { data: 'c', bubbles: true, cancelable: true })
+  byTest('rename-input').element.dispatchEvent(typing)
+  expect(typing.defaultPrevented).toBe(false)
+  expect(inputs()).toEqual([])
 })
 
 describe('what is typed and not sent', () => {

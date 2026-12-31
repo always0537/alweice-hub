@@ -14,7 +14,7 @@ import { narrowScreen } from '../../workspace/layout'
 import PhoneControls from './PhoneControls.vue'
 import TerminalCorner from './TerminalCorner.vue'
 import TerminalNotice from './TerminalNotice.vue'
-import TerminalPanel from './TerminalPanel.vue'
+import TerminalPanel, { type Key } from './TerminalPanel.vue'
 
 const { machine, id } = defineProps<{ machine: MachineId; id: string }>()
 
@@ -68,7 +68,25 @@ function sendTyped(): void {
 }
 
 const send = (data: string) => panel.value?.send(data)
-const { isHeld: isCtrlHeld, toggle: holdCtrl } = useHeldCtrl(box, send)
+const { isHeld: isCtrlHeld, toggle: toggleCtrl } = useHeldCtrl(box, send)
+
+function afterComposition(act: () => void): void {
+  panel.value?.afterComposition(act)
+}
+
+function press(key: Key): void {
+  afterComposition(() => panel.value?.press(key))
+}
+
+function interrupt(): void {
+  afterComposition(() => send('\x03'))
+}
+
+function holdCtrl(): void {
+  const composedWordIsSent = () => {}
+  afterComposition(composedWordIsSent)
+  toggleCtrl()
+}
 watch(canType, () => (isCtrlHeld.value = false))
 
 const isDirect = ref(false)
@@ -88,7 +106,7 @@ async function paste(): Promise<void> {
     showToast(texts.cantReadClipboard)
     return
   }
-  await panel.value?.paste(text)
+  afterComposition(() => void panel.value?.paste(text))
 }
 
 const isBusy = ref(false)
@@ -171,11 +189,11 @@ watch(() => machineReady(machine), reconnectWhenReady)
       :is-direct="isDirect"
       :is-ctrl-held="isCtrlHeld"
       @send="sendTyped"
-      @press="panel?.press($event)"
-      @interrupt="send('\x03')"
+      @press="press"
+      @interrupt="interrupt"
       @hold-ctrl="holdCtrl"
       @paste="paste"
-      @switch-typing="switchTyping"
+      @switch-typing="afterComposition(switchTyping)"
     />
   </div>
 </template>

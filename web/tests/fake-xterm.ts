@@ -1,3 +1,4 @@
+import { actsAfterComposition } from '../src/terminal/composing'
 import type { Size, Xterm, XtermEvents } from '../src/terminal/xterm'
 
 export class FakeXterm implements Xterm {
@@ -16,11 +17,17 @@ export class FakeXterm implements Xterm {
   selected = ''
   private written: (() => void)[] = []
 
+  readonly afterComposition: (act: () => void) => void
   readonly field = document.createElement('textarea')
 
   constructor(host: HTMLElement, readonly on: XtermEvents) {
     host.append(this.field)
     this.field.addEventListener('input', () => on.data(this.field.value, false))
+    this.field.addEventListener('compositionend', () =>
+      setTimeout(() => on.data(this.field.value, false)),
+    )
+    this.field.addEventListener('blur', () => (this.field.value = ''))
+    this.afterComposition = actsAfterComposition(this.field)
     FakeXterm.last = this
   }
 

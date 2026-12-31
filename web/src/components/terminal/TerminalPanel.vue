@@ -226,6 +226,12 @@ function onProgramCopies(data: string): void {
   if (text !== null) void copy(text)
 }
 
+function afterComposition(act: () => void): void {
+  xterm?.afterComposition(() => {
+    if (!isGone) act()
+  })
+}
+
 const focus = () => xterm?.focus()
 
 const inCurrentPart = useInCurrentPart()
@@ -310,8 +316,13 @@ onBeforeUnmount(() => {
 const reconnect = () => socket.value?.reconnect()
 
 defineExpose<
-  TerminalPanel & { link: Ref<Link>; ended: Ref<TerminalEndReason | null>; reconnect(): void }
->({ send, paste, focus, copySelection, press, connected, link, ended, reconnect })
+  TerminalPanel & { 
+    link: Ref<Link>
+    ended: Ref<TerminalEndReason | null>
+    reconnect(): void
+    afterComposition(act: () => void): void
+  }
+>({ send, paste, focus, copySelection, press, connected, link, ended, reconnect, afterComposition })
 </script>
 
 <template>

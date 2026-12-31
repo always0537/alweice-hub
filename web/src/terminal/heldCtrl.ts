@@ -25,6 +25,8 @@ export function useHeldCtrl(
   let composed = ''
   let putBack: (() => void) | null = null
 
+  const isTyping = (e: Event) => isHeld.value && e.target instanceof HTMLTextAreaElement
+
   function isTaken(typed: string): boolean {
     isHeld.value = false
     const control = controlOf(typed)
@@ -36,12 +38,12 @@ export function useHeldCtrl(
     const isShortcut = e.ctrlKey || e.altKey || e.metaKey
     const isComposing = e.isComposing || e.keyCode === ANDROID_COMPOSES
     const isCharacter = [...e.key].length === 1
-    if (!isHeld.value || isShortcut || isComposing || !isCharacter) return
+    if (!isTyping(e) || isShortcut || isComposing || !isCharacter) return
     if (isTaken(e.key)) stop(e)
   }
 
   function onBeforeInput(e: InputEvent): void {
-    if (!isHeld.value || !e.data) return
+    if (!isTyping(e) || !e.data) return
     const isComposing = e.inputType === 'insertCompositionText'
     const typed = isComposing ? addedTo(composed, e.data) : e.data
     if (typed === '' || !isTaken(typed)) return
