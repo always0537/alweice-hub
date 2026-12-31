@@ -1,5 +1,20 @@
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { expect, expectOk, signIn, test, work } from './helpers'
+import {
+  addAgent,
+  agentIdOf,
+  expect,
+  expectOk,
+  openNewConversation,
+  removeAgents,
+  rowsOf,
+  sidebarOf,
+  signIn,
+  test,
+  work,
+  writeScript,
+} from './helpers'
 
 interface Shell {
   id: string
@@ -33,6 +48,34 @@ async function startTerminal(page: Page, shell: Shell): Promise<string> {
   const res = await page.request.post('/api/terminals', { data: { shell: shell.id, cwd: work } })
   await expectOk(res, 'POST /api/terminals')
   return ((await res.json()) as { id: string }).id
+}
+
+async function endTerminal(page: Page, id: string): Promise<void> {
+  await page.request.delete(`/api/terminals/${id}?force=1`, {
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+async function endAllTerminals(page: Page): Promise<void> {
+  const res = await page.request.get('/api/terminals')
+  await expectOk(res, 'GET /api/terminals')
+  const { terminals } = (await res.json()) as { terminals: { id: string }[] }
+  for (const { id } of terminals) await endTerminal(page, id)
+}
+
+async function addConversations(page: Page, agent: string, folders: string[]): Promise<void> {
+  const existing = folders.map((_, i) => ({
+    agentSessionId: `66666666-6666-4666-8666-${String(i).padStart(12, '0')}`,
+    title: `Talk ${i}`,
+    updatedAt: 1765000000,
+  }))
+  writeScript({ existing })
+  const agentId = await agentIdOf(page, agent)
+  for (const [i, cwd] of folders.entries()) {
+    const { agentSessionId } = existing[i]!
+    const data = { agentId, agentSessionId, cwd }
+    await expectOk(await page.request.post('/api/sessions/import', { data }), 'POST /api/sessions/import')
+  }
 }
 
 function followSockets(page: Page) {
@@ -129,10 +172,71 @@ test('a terminal is used in a tab, loaded again, left and split', async ({ page 
     await run(shell.tellSize)
     await expect(lineOf(await shownSize())).toBeVisible()
   } finally {
-    for (const id of [first, second]) {
-      await page.request.delete(`/api/terminals/${id}?force=1`, {
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
+    for (const id of [first, second]) await endTerminal(page, id)
+  }
+})
+
+test('a terminal is started, used and ended from the sidebar, which stays where it was scrolled', async ({
+  page,
+}) => {
+  test.slow()
+  const AGENT = 'e2e terminals'
+  const below = join(work, 'below')
+  mkdirSync(below, { recursive: true })
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await signIn(page)
+  const sidebar = sidebarOf(page)
+  const cards = sidebar.getByTestId('terminal')
+  const line = sidebar.getByTestId('terminals-line')
+
+  try {
+    await addAgent(page, '~/.claude-e2e', AGENT)
+    await addConversations(page, AGENT, [...Array<string>(12).fill(below), work])
+    await expect(rowsOf(page)).toHaveCount(13)
+
+    const watched = rowsOf(page).filter({ has: page.getByText('Talk 5', { exact: true }) })
+    await watched.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    const topOf = () => watched.evaluate((el) => el.getBoundingClientRect().top)
+    const before = await topOf()
+    const id = await startTerminal(page, await shellOf(page))
+    await expect(cards).toHaveCount(1)
+    await expect(line).toHaveCount(1)
+    await expect(cards).not.toBeInViewport()
+    expect(Math.abs((await topOf()) - before)).toBeLessThanOrEqual(1)
+    await endTerminal(page, id)
+    await expect(cards).toHaveCount(0)
+    await expect(line).toHaveCount(0)
+    expect(Math.abs((await topOf()) - before)).toBeLessThanOrEqual(1)
+
+    const dialog = await openNewConversation(page)
+    await dialog.locator('#new-conversation-agent').click()
+    await dialog.getByRole('option', { name: 'Terminal', exact: true }).click()
+    const folder = dialog.getByLabel('Working folder')
+    await expect(async () => {
+      await folder.fill(work)
+      await expect(folder).toHaveValue(work, { timeout: 500 })
+    }).toPass({ timeout: 5000 })
+    await dialog.getByTestId('start-conversation').click()
+    await expect(dialog).toBeHidden()
+
+    const panel = page.getByTestId('terminal-panel')
+    await expect(panel.getByRole('textbox')).toBeEditable()
+    await panel.locator('.xterm-screen').click()
+    await page.keyboard.type('echo hello')
+    await page.keyboard.press('Enter')
+    const output = panel.locator('.xterm-rows > div').filter({ hasText: /^hello/ })
+    await expect(output).toBeVisible({ timeout: SHELL_STARTS_MS })
+
+    await expect(cards).toHaveAttribute('aria-current', 'page')
+    await expect(cards).toHaveAttribute('data-status', 'idle', { timeout: SHELL_STARTS_MS })
+    await cards.hover()
+    await sidebar.getByTestId('delete-terminal').click()
+    await expect(cards).toHaveCount(0)
+    await expect(panel).toHaveCount(0)
+  } finally {
+    await endAllTerminals(page)
+    writeScript({})
+    await removeAgents((name) => name === AGENT)
+    rmSync(below, { recursive: true, force: true })
   }
 })

@@ -494,6 +494,11 @@ export const texts = {
       : `${n} conversations are working. The Hub asks them to stop first, and they continue after the update.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
+  busyTerminals: (n: number) =>
+    n === 1
+      ? '1 terminal is running a command; the update ends it.'
+      : `${n} terminals are running commands; the update ends them.`,
+  updateEndsTerminals: "The update ends these terminals; it doesn't wait for them.",
   transfersPause: (n: number) =>
     n === 1
       ? '1 transfer will pause and continue after the update.'
