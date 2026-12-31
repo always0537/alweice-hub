@@ -2,14 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hub_base::bus::Bus;
 use hub_base::clock::ManualClock;
 use hub_base::error::ApiError;
-use hub_base::log::Log;
-use hub_base::testing::START;
-use hub_base::{AuthState, BaseHooks, CoreConfig, Db, PartEnv};
+use hub_base::testing::part_env;
+use hub_base::{BaseHooks, Db};
 use serde_json::{Value, json};
-use tokio::sync::watch;
 
 use crate::diff::{Asked, GroupName};
 use crate::reader::{Deadline, Reader};
@@ -34,31 +31,8 @@ impl Rig {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir(&data_dir).unwrap();
-        let clock = Arc::new(ManualClock::new(START));
         let db = Db::new(store::open(&data_dir).unwrap());
-        let log = Log::new(&data_dir);
-        let config = CoreConfig {
-            home: None,
-            data_dir,
-            clock: clock.clone(),
-            token: String::new(),
-            proxy_origins: Vec::new(),
-            askpass_exe: PathBuf::new(),
-            computer_name: String::new(),
-            search_path: None,
-        };
-        let base = BaseHooks::default();
-        let env = PartEnv {
-            auth: AuthState::new(0, config.clone(), db.clone(), log.clone(), base.clone()),
-            config,
-            db: db.clone(),
-            clock: clock.clone(),
-            log,
-            bus: Arc::new(Bus::new()),
-            closing: watch::channel(false).1,
-            stop_requested: Arc::new(watch::channel(false).0),
-            hooks: base,
-        };
+        let (env, clock) = part_env(&data_dir, None, db.clone(), BaseHooks::default());
         let folders = Folders::new(db, git, |_, _| {});
         let mut state = FoldersState::new(&env, folders.clone(), &Hooks::default());
         state.limits.time = LONG_ENOUGH;

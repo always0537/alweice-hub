@@ -9,15 +9,12 @@ use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use hub_base::auth::Auth;
-use hub_base::bus::Bus;
 use hub_base::clock::ManualClock;
-use hub_base::log::Log;
-use hub_base::testing::START;
-use hub_base::{AuthState, BaseHooks, CoreConfig, Db, PartEnv};
+use hub_base::testing::part_env;
+use hub_base::{BaseHooks, Db};
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::sync::watch;
 
 use crate::download::encode_name;
 use crate::trash::RealVolumes;
@@ -54,31 +51,9 @@ impl Rig {
 
     fn over(tmp: tempfile::TempDir, hooks: BaseHooks) -> Rig {
         let (data_dir, home) = (tmp.path().join("data"), tmp.path().join("home"));
-        let clock = Arc::new(ManualClock::new(START));
         let db = Db::new(store::open(&data_dir).unwrap());
-        let log = Log::new(&data_dir);
-        let bus = Arc::new(Bus::new());
-        let config = CoreConfig {
-            home: Some(home.clone()),
-            data_dir: data_dir.clone(),
-            clock: clock.clone(),
-            token: String::new(),
-            proxy_origins: Vec::new(),
-            askpass_exe: PathBuf::new(),
-            computer_name: String::new(),
-            search_path: None,
-        };
-        let env = PartEnv {
-            auth: AuthState::new(0, config.clone(), db.clone(), log.clone(), hooks.clone()),
-            config,
-            db: db.clone(),
-            clock: clock.clone(),
-            log: log.clone(),
-            bus: bus.clone(),
-            closing: watch::channel(false).1,
-            stop_requested: Arc::new(watch::channel(false).0),
-            hooks,
-        };
+        let (env, clock) = part_env(&data_dir, Some(home.clone()), db.clone(), hooks);
+        let bus = env.bus.clone();
         let setup = TrashSetup {
             db,
             clock: clock.clone(),
@@ -89,7 +64,7 @@ impl Rig {
                 bus.publish(kind, None, data);
             }),
         };
-        let files = Files::new(log, setup);
+        let files = Files::new(env.log.clone(), setup);
         let state = FilesState::new(&env, Deps::for_test(&env), Hooks::default(), files);
         Rig { tmp, clock, state }
     }
