@@ -9,8 +9,8 @@ use std::time::Duration;
 
 pub use hub_base::testing::*;
 pub use hub_folders::testing::{
-    as_git_spells, changes_path, commit, diff_path, encoded, git, init, junction, link, sh,
-    worktree,
+    as_git_spells, changed_rows, changes_path, commit, commit_all, commit_file, diff_path, encoded,
+    files, git, init, junction, link, run, s, set_up, sh, state_of, worktree, write,
 };
 pub use hub_folders::{Deps, Folders, FoldersState, Follower, Hooks};
 
@@ -123,77 +123,6 @@ impl World {
     }
 }
 
-pub fn changed_rows(diff: &Value) -> Vec<String> {
-    let rows = diff["rows"].as_array().unwrap().iter();
-    let rows = rows.map(|row| (row["kind"].as_str().unwrap(), row["text"].as_str().unwrap()));
-    rows.filter(|(kind, _)| ["add", "del"].contains(kind))
-        .map(|(kind, text)| format!("{kind} {text}"))
-        .collect()
-}
-
-pub fn state_of(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let kept = files_under(repo).into_iter();
-    let kept = kept.filter(|path| !path.starts_with(repo.join(".git/objects")));
-    kept.map(|path| (path.clone(), fs::read(&path).unwrap()))
-        .collect()
-}
-
-pub fn s(path: &Path) -> &str {
-    path.to_str().unwrap()
-}
-
-pub fn run(repo: &Path, args: &[&str]) -> String {
-    sh(&[&["-C", s(repo)], args].concat())
-}
-pub fn set_up(repo: &Path) {
-    let settings = "[user]\n name = test\n email = me@example.com\n\
-                    [commit]\n gpgSign = false\n\
-                    [core]\n autocrlf = false\n fileMode = false\n hooksPath = no-hooks\n";
-    let config = run(
-        repo,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "config",
-        ],
-    );
-    let mut config = fs::OpenOptions::new().append(true).open(config).unwrap();
-    config.write_all(settings.as_bytes()).unwrap();
-}
-
-pub fn write(repo: &Path, name: &str, text: impl AsRef<[u8]>) {
-    let path = repo.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
-pub fn commit_all(repo: &Path) -> String {
-    run(repo, &["add", "--all"]);
-    run(repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
-    run(repo, &["rev-parse", "HEAD"])
-}
-
-pub fn commit_file(repo: &Path, name: &str, text: &str) -> String {
-    write(repo, name, text);
-    commit_all(repo)
-}
-pub fn files(group: &Value) -> Vec<String> {
-    let files = group["files"].as_array().unwrap().iter();
-    files
-        .map(|file| {
-            let from = file["from"].as_str();
-            let from = from.map_or(String::new(), |from| format!(" from {from}"));
-            format!(
-                "{} {} +{} -{}{from}",
-                file["status"].as_str().unwrap(),
-                file["path"].as_str().unwrap(),
-                file["added"],
-                file["removed"]
-            )
-        })
-        .collect()
-}
 pub fn leaves_a_file(dir: &Path) -> (String, PathBuf) {
     let ran = dir.join("it-ran");
     let program = format!("echo x >> '{}'; true", s(&ran).replace('\\', "/"));
