@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { useNow } from '../../now'
-import { pullsState, refreshPulls } from '../../pulls'
+import { pullsState, refreshPulls, togglePull } from '../../pulls'
 import { texts } from '../../texts'
 import { RIGHT_PANEL_WIDTH } from '../../workspace/layout'
 import { iconButton } from '../files/iconButton'
@@ -82,7 +82,15 @@ const message = computed(() => {
         {{ message }}
       </p>
       <ul v-else class="m-0 list-none p-0">
-        <PullRow v-for="pull in pulls" :key="pull.key" :pull="pull" :now="now" :room="room" />
+        <PullRow
+          v-for="pull in pulls"
+          :key="pull.key"
+          :pull="pull"
+          :now="now"
+          :room="room"
+          :is-open="pullsState.open.has(pull.key)"
+          @toggle="togglePull(pull.key)"
+        />
       </ul>
     </div>
   </div>

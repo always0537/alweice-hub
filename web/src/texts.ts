@@ -739,7 +739,12 @@ export const texts = {
   pullBehind: (target: string | null) => `Behind ${target ?? 'the target branch'}`,
   cantMergeYet: "Can't merge yet",
   pullChecking: 'Checking…',
-  pullBuild: { running: 'Build running', failed: 'Build failed' },
+  pullBuild: { running: 'Build running', failed: 'Build failed', passed: 'Build passed' },
+  pullBy: (author: string) => `By ${author}`,
+  pullFiles: (n: number) => counted(n, 'file', 'files'),
+  openWebsite: 'Open website',
+  pullsToDealWith: (n: number) =>
+    counted(n, 'pull request you can deal with', 'pull requests you can deal with'),
   reviewerStatus: {
     approved: 'Approved',
     changes: 'Changes requested',

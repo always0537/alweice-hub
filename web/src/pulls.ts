@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, reactive, watch } from 'vue'
-import { request, TIMEOUT_MS } from './api'
+import { request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from './api'
 import { onAgentEvent, onResync } from './events'
 import { panelReady } from './files/panel'
 import { onRemoteTick } from './remoteClock'
@@ -60,8 +60,15 @@ export interface PullList {
   pulls: Pull[]
 }
 
+export interface PullDetails {
+  files: number | null
+  added: number | null
+  removed: number | null
+}
+
 const fresh = () => ({
   list: null as PullList | null,
+  open: new Set<string>(),
 })
 
 export const pullsState = reactive(fresh())
@@ -82,6 +89,12 @@ export function resetPulls(): void {
   isReadOwed = false
 }
 
+function takeList(list: PullList): void {
+  pullsState.list = list
+  const keys = new Set(list.pulls.map(({ key }) => key))
+  for (const key of pullsState.open) if (!keys.has(key)) pullsState.open.delete(key)
+}
+
 async function readPulls(): Promise<void> {
   const mine = ++asked
   isReadOwed = false
@@ -90,7 +103,7 @@ async function readPulls(): Promise<void> {
     const list = (await res.json()) as PullList
     if (mine < shown) return
     shown = mine
-    pullsState.list = list
+    takeList(list)
   } catch {
     if (mine === asked) isReadOwed = true
   }
@@ -99,6 +112,20 @@ async function readPulls(): Promise<void> {
 export async function refreshPulls(maxAge: number): Promise<void> {
   if (isReadOwed) void readPulls()
   await request('POST', '/api/pulls/refresh', { maxAge }, TIMEOUT_MS, QUIETLY).catch(() => {})
+}
+
+export function togglePull(key: string): void {
+  if (!pullsState.open.delete(key)) pullsState.open.add(key)
+}
+
+export async function readDetails(key: string): Promise<PullDetails | null> {
+  const path = `/api/pulls/details?key=${encodeURIComponent(key)}`
+  try {
+    const res = await request('GET', path, undefined, SLOW_TIMEOUT_MS, QUIETLY)
+    return (await res.json()) as PullDetails
+  } catch {
+    return null
+  }
 }
 
 const SEEN_MAX_AGE = 45
@@ -132,6 +159,9 @@ export function actionOf({ merge, canApprove }: Pull): 'merge' | 'approve' | nul
   if (merge === 'yes') return 'merge'
   return canApprove ? 'approve' : null
 }
+
+export const countToDealWith = (): number =>
+  pullsState.list?.pulls.filter((pull) => isReadable(pull) && actionOf(pull) !== null).length ?? 0
 
 export interface Obstacle {
   text: string

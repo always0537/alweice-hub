@@ -307,6 +307,107 @@ describe('the rows', () => {
   })
 })
 
+describe('a row that is open', () => {
+  const DETAILS = (number: number) =>
+    `/api/pulls/details?key=${encodeURIComponent(`a:acme/web-app:${number}`)}`
+  const found = (over = {}) => ({
+    status: 200,
+    body: { files: 6, added: 120, removed: 34, ...over },
+  })
+  const asked = (number: number) => sent('GET', DETAILS(number)).length
+
+  it('opening a row', async () => {
+    const people = [person('review-bot', 'approved'), person('Bo Long')]
+    const full = pull(1, {
+      merge: 'no',
+      reasons: ['conflicts', 'needsApproval'],
+      canApprove: true,
+      build: 'failed',
+      people,
+    })
+    await showing([full, pull(2, { url: null }), pull(3, { build: 'passed', people })])
+    answer(`GET ${DETAILS(1)}`, found())
+    answer(`GET ${DETAILS(2)}`, found({ files: 1, added: null, removed: null }))
+    answer(`GET ${DETAILS(3)}`, 'network-error')
+
+    await press(inRow(1, 'pull-action'))
+    await press(inRow(1, 'pull-build'))
+    expect(find('pull-details').exists()).toBe(false)
+    expect(inRow(1, 'pull-title').attributes('aria-expanded')).toBe('false')
+
+    await press(inRow(1, 'pull-where'))
+    expect(inRow(1, 'pull-title').attributes('aria-expanded')).toBe('true')
+    expect(asked(1)).toBe(1)
+    expect(textIn(1, 'pull-author')).toBe('By Ann')
+    const reviewers = rowOf(1).findAll('[data-test=pull-reviewer]')
+    expect(reviewers[0]!.text()).toMatch(/review-bot\s*Approved$/)
+    expect(reviewers[1]!.text()).toMatch(/Bo Long\s*No answer yet$/)
+    expect(textIn(1, 'pull-build-result')).toBe('Build failed')
+    expect(textIn(1, 'pull-changes')).toMatch(/^6 files\s*\+120\s*−34$/)
+    expect(textIn(1, 'pull-host')).toBe('Host A')
+    const obstacles = rowOf(1).findAll('[data-test=pull-obstacle]')
+    expect(obstacles.map((o) => o.text())).toEqual(['Conflicts', 'Needs approval'])
+    const link = inRow(1, 'pull-website')
+    expect(link.text()).toBe('Open website')
+    expect(link.attributes()).toMatchObject({
+      href: full.url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    })
+
+    await press(inRow(2, 'pull-title'))
+    expect(textIn(2, 'pull-changes')).toBe('1 file')
+    expect(inRow(2, 'pull-website').exists()).toBe(false)
+    expect(inRow(2, 'pull-build-result').exists()).toBe(false)
+
+    await press(inRow(3, 'pull-title'))
+    expect(inRow(3, 'pull-changes').exists()).toBe(false)
+    expect(textIn(3, 'pull-author')).toBe('By Ann')
+    expect(textIn(3, 'pull-build-result')).toBe('Build passed')
+
+    await changed([pull(3), pull(9), full])
+    expect(asked(1)).toBe(1)
+    expect(inRow(1, 'pull-details').exists()).toBe(true)
+    await press(inRow(1, 'pull-title'))
+    expect(inRow(1, 'pull-details').exists()).toBe(false)
+  })
+
+  it('new commits change what is in it', async () => {
+    await showing([pull(1)])
+    answer(`GET ${DETAILS(1)}`, found(), found({ files: 7 }))
+    await press(inRow(1, 'pull-title'))
+    await changed([pull(1, { head: 'newer' })])
+    expect(textIn(1, 'pull-changes')).toMatch(/^7 files/)
+  })
+})
+
+describe('the count', () => {
+  it('how many can be dealt with', async () => {
+    const waits = { merge: 'no', reasons: ['needsApproval'] } as const
+    const only = pull(3, { ...waits, reasons: ['conflicts'] })
+    const unreadable = pull(4, { key: 'b:acme/tool:4', host: 'b' })
+    const hosts = [host('a'), host('b', { problem: 'It did not answer.' })]
+    const toApprove = pull(2, { ...waits, reasons: ['needsApproval'], canApprove: true })
+    serve([pull(1), toApprove, only, unreadable], hosts)
+    await start()
+    for (const test of ['files-button', 'narrow-files']) {
+      expect(find(test).get('[data-test=count-badge]').text()).toBe('2')
+      expect(find(test).attributes('aria-label')).toBe(
+        'Side panel, 2 pull requests you can deal with',
+      )
+    }
+    openRightPanel()
+    await settle()
+    expect(icon().get('[data-test=count-badge]').text()).toBe('2')
+
+    await changed([pull(1), only], hosts)
+    expect(icon().attributes('aria-label')).toBe('Pull requests, 1 pull request you can deal with')
+    await changed([only, unreadable], hosts)
+    expect(find('count-badge').exists()).toBe(false)
+    expect(icon().attributes('aria-label')).toBe('Pull requests')
+  })
+})
+
 describe('staying up to date', () => {
   it('keeps up', async () => {
     serve([pull(1)])

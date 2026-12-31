@@ -6,10 +6,17 @@ import { ago } from '../../time'
 import { iconButton } from '../files/iconButton'
 import Icon from '../ui/Icon.vue'
 import PersonMark from './PersonMark.vue'
+import PullDetails from './PullDetails.vue'
+import { tones } from './tones'
 
-const { pull, now, room } = defineProps<{ pull: Pull; now: number; room: number }>()
+const { pull, now, room, isOpen } = defineProps<{
+  pull: Pull
+  now: number
+  room: number
+  isOpen: boolean
+}>()
+const emit = defineEmits<{ toggle: [] }>()
 
-const tones = { bad: 'text-error', open: 'text-waiting', quiet: 'text-muted' }
 const obstacle = computed(() => obstaclesOf(pull)[0] ?? null)
 
 const fitting = computed(() => (pull.people.length > room ? room - 1 : pull.people.length))
@@ -40,11 +47,21 @@ const isBlocked = computed(() => !isReadable(pull))
 
 <template>
   <li class="border-b border-line" :data-pull="pull.key" data-test="pull">
-    <div class="flex min-w-0 items-center gap-2 px-3 py-2">
+    <div
+      class="flex min-w-0 cursor-pointer items-center gap-2 px-3 py-2 hover:bg-sunken"
+      data-test="pull-head"
+      @click="emit('toggle')"
+    >
       <div class="min-w-0 flex-1">
-        <p class="truncate text-[13px] text-fg" :data-tip="pull.title" data-test="pull-title">
+        <button
+          type="button"
+          class="block w-full truncate rounded text-left text-[13px] text-fg focus-visible:outline-offset-0"
+          :data-tip="pull.title"
+          :aria-expanded="isOpen"
+          data-test="pull-title"
+        >
           {{ pull.title }}
-        </p>
+        </button>
         <p class="flex min-w-0 text-xs text-muted" data-test="pull-where">
           <span class="truncate">{{ pull.repo }}</span>
           <span class="shrink-0 whitespace-pre">{{
@@ -65,7 +82,7 @@ const isBlocked = computed(() => !isReadable(pull))
               :data-tip="texts.moreReviewers(rest.length)"
               :aria-expanded="isRestShown"
               data-test="pull-more-people"
-              @click="isRestShown = !isRestShown"
+              @click.stop="isRestShown = !isRestShown"
             >
               +{{ rest.length }}
             </button>
@@ -91,7 +108,7 @@ const isBlocked = computed(() => !isReadable(pull))
         :data-tip="build.text"
         :aria-expanded="isBuildShown"
         data-test="pull-build"
-        @click="isBuildShown = !isBuildShown"
+        @click.stop="isBuildShown = !isBuildShown"
       >
         <Icon :name="build.icon" />
       </button>
@@ -105,6 +122,7 @@ const isBlocked = computed(() => !isReadable(pull))
         :aria-disabled="isBlocked || undefined"
         :data-action="action.what"
         data-test="pull-action"
+        @click.stop
       >
         <Icon :name="action.icon" />
       </button>
@@ -118,5 +136,6 @@ const isBlocked = computed(() => !isReadable(pull))
     >
       {{ build.text }}
     </p>
+    <PullDetails v-if="isOpen" :pull="pull" />
   </li>
 </template>
