@@ -141,7 +141,7 @@ impl OneService {
 
     pub(crate) fn sign_in_and_list(&self) {
         self.sign_in();
-        wait_until_listed(&self.slot());
+        self.wait_until_listed(&self.slot());
     }
 
     pub(crate) fn sign_in_to(&self, id: &str, fake: &FakeService) {
@@ -149,7 +149,20 @@ impl OneService {
         let url = self.connect_to(&slot, ORIGIN).unwrap();
         let code = Returned::Code(Secret(fake.authorize(&url)));
         self.come_back_with(&url, None, code).unwrap();
-        wait_until_listed(&slot);
+        self.wait_until_listed(&slot);
+    }
+
+    fn wait_until_listed(&self, slot: &Slot) {
+        wait_until("the tools and the account", || {
+            let sign_in = slot.sign_in().unwrap();
+            sign_in.listed_at.is_some() && sign_in.account.is_some()
+        });
+        self.wait_until_the_change_is_told();
+    }
+
+    fn wait_until_the_change_is_told(&self) {
+        let after_the_change = self.services().0.db.call_blocking(|_| Ok(()));
+        after_the_change.unwrap();
     }
 
     pub(crate) fn sign_out(&self) {
@@ -164,6 +177,7 @@ impl OneService {
         wait_until("the end of the sign-in", || {
             self.status().state == ServiceState::SignInAgain
         });
+        self.wait_until_the_change_is_told();
     }
 
     pub(crate) fn call(&self) -> Result<McpResult, ServiceError> {
@@ -251,13 +265,6 @@ pub(crate) async fn is_over<T>(task: &JoinHandle<T>) -> bool {
         yield_now().await;
     }
     task.is_finished()
-}
-
-fn wait_until_listed(slot: &Slot) {
-    wait_until("the tools and the account", || {
-        let sign_in = slot.sign_in().unwrap();
-        sign_in.listed_at.is_some() && sign_in.account.is_some()
-    });
 }
 
 pub(crate) fn query<'a>(url: &'a str, name: &str) -> Option<&'a str> {

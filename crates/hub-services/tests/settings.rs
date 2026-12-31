@@ -146,23 +146,6 @@ fn shown(service: &Value) -> Value {
     pairs.collect()
 }
 
-fn requests(fake: &FakeService) -> usize {
-    let steps = [
-        Step::Probe,
-        Step::Metadata,
-        Step::Register,
-        Step::Exchange,
-        Step::Renew,
-        Step::Revoke,
-        Step::Initialize,
-        Step::Initialized,
-        Step::List,
-        Step::Account,
-        Step::Call,
-    ];
-    steps.iter().map(|step| fake.seen(*step).len()).sum()
-}
-
 #[test]
 fn only_a_browser_signed_in_here() {
     let (core, cookie, fake) = with_tools(&[tool("a")]);

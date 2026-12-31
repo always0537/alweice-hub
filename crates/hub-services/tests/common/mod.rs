@@ -1,7 +1,9 @@
 #![allow(dead_code, unused_imports)]
 
 pub use hub_base::testing::*;
-pub use hub_services::testing::{Call, FakeService, Held, Part, Reply, Seen, Step, state_of, tool};
+pub use hub_services::testing::{
+    Call, FakeService, Held, Part, Reply, Seen, Step, requests, state_of, tool,
+};
 pub use hub_services::{
     Hooks, McpResult, Service, ServiceError, ServiceState, ServiceStatus, Services,
 };

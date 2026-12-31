@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 use crate::testing::one_service::OneService;
-use crate::testing::{FakeService, Step, start, tool};
+use crate::testing::{FakeService, Step, requests, start, tool};
 use crate::{Hooks, Service, ServicesState};
 
 fn place() -> Place {
@@ -404,23 +404,6 @@ fn a_start_gets_what_is_on_by_then() {
     assert!(given(&one).is_empty());
     turn_agent(&one, "a1", true);
     assert_eq!(given(&one), ["jira_read", "jira_write"]);
-}
-
-fn requests(fake: &FakeService) -> usize {
-    let steps = [
-        Step::Probe,
-        Step::Metadata,
-        Step::Register,
-        Step::Exchange,
-        Step::Renew,
-        Step::Revoke,
-        Step::Initialize,
-        Step::Initialized,
-        Step::List,
-        Step::Account,
-        Step::Call,
-    ];
-    steps.iter().map(|step| fake.seen(*step).len()).sum()
 }
 
 #[test]

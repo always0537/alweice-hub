@@ -350,6 +350,10 @@ impl Drop for FakeService {
     }
 }
 
+pub fn requests(fake: &FakeService) -> usize {
+    fake.state().seen.len()
+}
+
 pub fn state_of(url: &str) -> String {
     let (_, query) = url.split_once('?').unwrap();
     fields(query)["state"].as_str().unwrap().to_string()

@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::time::advance;
 
 use super::*;
-use crate::testing::migrations;
+use crate::testing::{Changed, migrations};
 use crate::viewer::ToSend;
 
 const START: i64 = 1_800_000_000;
@@ -361,18 +361,6 @@ fn a_shell_that_exits_ends_what_it_left() {
     });
     let refused = hub.terminals.take_over(&id, &Caller::Here);
     assert!(matches!(refused, Err(TerminalError::HasEnded)));
-}
-
-struct Changed<F>(FakePtyHost, F);
-
-impl<F: Fn(Opened) -> Opened + Send + Sync> PtyHost for Changed<F> {
-    fn shells(&self) -> Vec<ShellInfo> {
-        self.0.shells()
-    }
-
-    fn open(&self, o: &Open) -> io::Result<Opened> {
-        self.0.open(o).map(&self.1)
-    }
 }
 
 struct Broken;
