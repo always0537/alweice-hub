@@ -23,15 +23,30 @@ diff 動到 `crates/hub-agent-claude/src/` 時，取最新版官方 Claude Agent
 
 ## 測試層級
 
-審查者判斷一個新增或改寫的測試該放哪一層時看這一節。下表是 alweice-hub 每一層的測試用什麼工具、放在哪、適合驗什麼；規則列在表後。
+審查者判斷一個新增的整合測試或 e2e 該不該有、該放哪一層時看這一節。三條標準：
+
+1. 單元測試驗得出來的，就不寫整合測試。
+2. 整合測試與 e2e 只驗嚴重的問題（下面的嚴重清單）。
+3. 每個主要功能留一個「正常走完」的整合測試或 e2e，只走成功的情況。
+
+**嚴重清單**（取代 dev-team:review 預設的清單）：
+
+- 安全性：沒登入或鎖定時能用 API、讀到或寫到不該碰的路徑、裝了簽章或 `SHA256SUMS` 不對的更新、密鑰外流
+- 資料遺失或損壞：檔案、對話、設定、`hub.db` 不見或壞掉（含搬移、複製、刪除、migration、自動存檔的衝突）
+- Hub 起不來或回不去：安裝或更新失敗後沒有退回能用的舊版，本機與遠端都算
+- agent 失控：按了停止還在跑、額度到了沒停、沒經同意就執行需要同意的動作
+
+**哪些算單元、哪些算整合**：Rust 單元（`tests.rs`）與 web 元件（vitest、假的 `fetch`／`WebSocket`）算單元；`crates/<crate>/tests/`（含 `PartCore`、`TestCore`、跑執行檔的、連 sshd container 的）與 `web/e2e/` 算整合與 e2e。
+
+下表是 alweice-hub 每一層的測試用什麼工具、放在哪、適合驗什麼；規則列在表後。整合之間選能驗到的最低一層：`crates/<part>/tests/` → `crates/hub-core/tests/` → `crates/hub-cli/tests/`、`web/e2e/`。
 
 | 層 | 工具 | 放在哪 | 適合驗什麼 |
 | :--- | :--- | :--- | :--- |
-| Rust 單元 | `cargo nextest`（`cargo xtask ci` 跑） | 模組旁的 `tests.rs`（模組裡 `#[cfg(test)] mod tests;` 指過去） | 單一函式、型別、狀態機的規則 |
-| Rust 的 API／整合 | `cargo nextest`（`cargo xtask ci` 跑；要 test hooks 的帶 `--features hub-cli/test-hooks`） | `crates/<crate>/tests/` | `crates/hub-core/tests/`：`tests/common/mod.rs` 的 `TestCore` 在同一個 process 裡起 core，用 raw HTTP 打 API、收事件 socket；驗 HTTP 端點的狀態碼、body、header、request 檢查、登入、事件的內容與順序，以及 session script（`TestCore` 的 `session_script`，檔案開頭 `#![cfg(feature = "test-hooks")]`）驅動的 agent 行為，不碰真的 CLI。`crates/hub-cli/tests/`：跑建好的 `alweice-hub` 執行檔（`tests/common/mod.rs`；要建出執行檔、開另一個 process，比 `TestCore` 高一層），只驗整個 CLI 執行檔才看得到的——CLI 的輸出與 exit code、子命令之間怎麼接；單看 core 的 API 或單一函式的，放較低的一層。會動真的 OS 設定的：`#[ignore]`，`HUB_TEST_REAL_OS=1` 才做事（`crates/hub-cli/tests/real_os.rs`、`crates/hub-platform/tests/real_os.rs` 檔頭）；CI 用 `cargo xtask real-os` 跑 |
+| Rust 單元 | `cargo nextest`（`cargo xtask ci` 跑） | 模組旁的 `tests.rs`（模組裡 `#[cfg(test)] mod tests;` 指過去） | 單一函式、型別、狀態機的規則，包括錯誤與邊界情況 |
+| Rust 的 API／整合 | `cargo nextest`（`cargo xtask ci` 跑；要 test hooks 的帶 `--features hub-cli/test-hooks`） | `crates/<crate>/tests/` | 嚴重清單上、單元測試觀察不到的問題，以及主要功能正常走完的那一個。`crates/<part>/tests/`：`hub-base` 的 `PartCore` 只起一個部分，用 raw HTTP 打它的 API；驗一個部分（和它可以用的部分）就看得到的。`crates/hub-core/tests/`：`tests/common/mod.rs` 的 `TestCore` 在同一個 process 裡起整個 core，用 raw HTTP 打 API、收事件 socket，也可以用 session script（`TestCore` 的 `session_script`，檔案開頭 `#![cfg(feature = "test-hooks")]`）驅動 agent，不碰真的 CLI；驗要好幾個部分接起來才看得到的。`crates/hub-cli/tests/`：跑建好的 `alweice-hub` 執行檔（`tests/common/mod.rs`；要建出執行檔、開另一個 process，比 `TestCore` 高一層）；驗整個執行檔才看得到的，例如安裝或更新失敗後退回舊版。會動真的 OS 設定的：`#[ignore]`，`HUB_TEST_REAL_OS=1` 才做事（`crates/hub-cli/tests/real_os.rs`、`crates/hub-platform/tests/real_os.rs` 檔頭）；CI 用 `cargo xtask real-os` 跑 |
 | web 元件 | vitest（jsdom、`@vue/test-utils`） | `web/tests/*.test.ts`；`web/tests/harness.ts` 的假 `fetch`／`WebSocket`（`useFakeCore()`） | 畫面的狀態、文字、互動；web 對 API 的呼叫（方法、路徑、body），以及它對回應和事件的反應 |
-| e2e | Playwright；`cargo xtask e2e`（`xtask/src/e2e.rs`：建好執行檔、啟動真的 core、真的 Chromium） | `web/e2e/*.spec.ts` | **只有**真的瀏覽器加真的 core 一起才看得到的行為：web 與 core 整條來回接在一起是否成立（例：登入 cookie 在重新整理與重開瀏覽器後還在、兩個視窗之間的同步、core 推的事件出現在畫面上），以及瀏覽器本身才有的行為（字型的實際算繪、捲動、焦點） |
+| e2e | Playwright；`cargo xtask e2e`（`xtask/src/e2e.rs`：建好執行檔、啟動真的 core、真的 Chromium） | `web/e2e/*.spec.ts` | 嚴重清單上、**只有**真的瀏覽器加真的 core 一起才看得到的問題（例：鎖定後畫面還能用 API、自動存檔的衝突蓋掉檔案），以及要從畫面一路走到 core 的主要功能正常走完的那一個 |
 
 | 類別 | 什麼情況算 | 嚴重度 |
 | :--- | :--- | :--- |
-| 測試層級 | 新增或改寫的端到端測試（`web/e2e/` 的 Playwright，或 `crates/hub-cli/tests/` 這類跑整個執行檔的）驗的東西，在上表較低的一層就觀察得到。finding 寫出是哪一層、放哪個資料夾。「較低的一層」：對 `web/e2e/` 的 e2e，指 Rust 單元、`crates/hub-core/tests/` 的 API 整合、`web/tests/` 的 web 元件；對 `crates/hub-cli/tests/` 這類跑整個執行檔的測試，指不用建出執行檔、不開另一個 process 就觀察得到的層：Rust 單元，以及 `crates/hub-core/tests/` 的 `TestCore`（同一個 process 裡的 API 整合）。例：只看 API 的回應或事件的 e2e → `crates/hub-core/tests/` 的 `TestCore`；只看畫面的狀態、文字或 web 呼叫了哪個 API 的 e2e → `web/tests/` 的 vitest；`crates/hub-cli/tests/` 裡跑執行檔、只為了看 core 的某個 HTTP 端點回什麼的測試 → `crates/hub-core/tests/` 的 `TestCore`；只為了看一個函式怎麼算出設定值的 → 那個模組旁 `tests.rs` 的 Rust 單元測試。這一列取代 dev-team:review 預設的同名一列 | WARN |
+| 測試層級 | 新增的整合測試或 e2e 有下面任一種情況。**(1)** 不屬於「嚴重清單上的問題，而且單元測試觀察不到」，也不屬於「主要功能正常走完的那一個，而且這個功能還沒有這種測試」。**(2)** 放在比需要更高的一層：照上面的順序，較低的一層就驗得到。finding 寫出該改成哪一層的哪種測試，或直接拿掉。搬位置、改名、為了配合產品改動而改寫的舊測試不算新增。這一列取代 dev-team:review 預設的同名一列 | WARN |

@@ -67,7 +67,8 @@ The PR of a SPEC goes into the branch of its PRD (`prd/<NN>`); one PR then merge
 of it on Linux, on Windows only its OS-related tests (`HUB_TEST_OS_ONLY`: those of `hub-platform` and
 those tagged `runs_the_executable`). The PR of a whole PRD, a `*-runs` branch and a release run every
 test on both, so an error that only Windows has shows up there; to check Windows earlier, push
-`<branch>-runs`.
+`<branch>-runs`. `*-runs` does not match a name with a `/`, so push the branch of a whole PRD under a
+name without one, for example `prd66-runs`.
 `crates/hub-core/tests/basic.rs` starts the whole server and runs for every change to the product, so
 only short flows belong in it. `cargo xtask check-tags` (part of `cargo xtask ci`) fails on a test
 file of `hub-core` or `hub-cli` without tags. `cargo xtask check-layers` (part of `cargo xtask ci`)
@@ -99,8 +100,9 @@ run `cargo hakari generate` and `cargo hakari manage-deps`, and update `xtask/re
 **An endpoint**, for example in the plugins: add the route to `routes()` in
 `crates/hub-plugins/src/api.rs`, with a handler that takes `State<PluginsState>`. A path with a body
 limit, an upload or a content policy of its own, or one that is only for browsers or not passed on to
-other machines, needs a `PathRule` in `hub_plugins::rules()`. The test goes in
-`crates/hub-plugins/tests/` and starts the part with `common::start()`. Nothing changes in `hub-core`.
+other machines, needs a `PathRule` in `hub_plugins::rules()`. Which test it needs, and
+where, is in `REVIEW_RULE.md` (測試層級); one in `crates/hub-plugins/tests/` starts the part with
+`common::start()`. Nothing changes in `hub-core`.
 
 **A migration**: take the next number of the whole program and put the file in `migrations/` of the
 part that owns the table; add it to that part's `MIGRATIONS` and `migrations/README.md`. One that
