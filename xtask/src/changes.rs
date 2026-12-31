@@ -340,7 +340,6 @@ const XTASK_FILES: &[XtaskFiles] = &[
         e2e: false,
         paths: &[
             "xtask/release-features.txt",
-            "xtask/src/hakari.rs",
             "xtask/src/hakari/",
             "xtask/src/kinds.rs",
             "xtask/src/layers.rs",

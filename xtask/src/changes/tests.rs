@@ -678,7 +678,6 @@ fn the_e2e_files_of_xtask_pick_its_tests_and_e2e() {
 fn the_files_that_only_xtask_uses_pick_its_tests() {
     for path in [
         "xtask/release-features.txt",
-        "xtask/src/hakari.rs",
         "xtask/src/hakari/tests.rs",
         "xtask/src/kinds.rs",
         "xtask/src/layers.rs",
@@ -706,6 +705,7 @@ fn the_other_files_of_xtask_pick_everything() {
         "xtask/src/ci.rs",
         "xtask/src/ci/tests.rs",
         "xtask/src/empty_binaries.rs",
+        "xtask/src/hakari.rs",
         "xtask/src/junit.rs",
         "xtask/src/main.rs",
         "xtask/src/new.rs",
