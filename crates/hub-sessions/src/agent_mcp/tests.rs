@@ -561,3 +561,26 @@ fn a_session_keeps_the_tools_of_its_start() {
     let calls = source.calls.lock().unwrap();
     assert_eq!((calls.len(), calls[0].0.as_str()), (1, "S1"));
 }
+
+#[tokio::test]
+async fn a_picture_is_shown_while_the_owner_of_the_session_is_away() {
+    let s = setup();
+    let db = hub_base::Db::new(crate::store::open(&s.data).unwrap());
+    let clock = Arc::new(hub_base::clock::ManualClock::new(1_800_000_000));
+    let pictures = crate::pictures::RenderHtml::new(db, clock, false);
+    let (m, owner) = with_source(&s, vec![Arc::new(pictures)]);
+    let away = ToolOutcome::Err("The owner is not connected.".to_string());
+    *owner.answer.lock().unwrap() = away.clone();
+    let ticket = m.prepare_launch(asker("S1", &s.cwd), None, None).await;
+    let launch = m.launch_of(&ticket.key).unwrap();
+
+    assert_eq!(m.call(&launch, "jira_plain", json!({})).await, away);
+    assert_eq!(owner.calls.lock().unwrap().len(), 1);
+    let file = s.data.join("drafts").join("S1").join("a.html");
+    std::fs::write(&file, "<h1>Hi</h1>").unwrap();
+    let shown = m
+        .call(&launch, "render_html", json!({ "path": file }))
+        .await;
+    assert!(matches!(shown, ToolOutcome::Ok(_)), "{shown:?}");
+    assert_eq!(owner.calls.lock().unwrap().len(), 1);
+}
