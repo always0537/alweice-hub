@@ -323,7 +323,10 @@ impl Notices {
                 seen.lost_hold = None;
             }
         }
-        leads.retain(|id, _| everyone.iter().any(|seen| seen.session.id == *id));
+        leads.retain(|id, _| {
+            let seen = everyone.iter().find(|seen| seen.session.id == *id);
+            seen.is_some_and(|seen| !self.is_of_another_hub(seen))
+        });
         let mut to_settle = Vec::new();
         for seen in everyone.iter().filter(|seen| seen.is_online) {
             let id = &seen.session.id;

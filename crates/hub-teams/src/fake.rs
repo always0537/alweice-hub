@@ -546,7 +546,7 @@ impl World {
         let changes = self.changes_of(own.clone());
         Arc::new(Inner {
             is_on,
-            own,
+            own: own.clone(),
             acting: self.acting.clone(),
             hubs: self.hubs.clone(),
             live: self.live.clone(),
@@ -556,7 +556,7 @@ impl World {
             changes: changes.clone(),
             notices: Arc::new(Notices {
                 is_on,
-                own: HUB_HERE.to_string(),
+                own: own.id,
                 live: self.live.clone(),
                 follower: self.follower.clone(),
                 acting: self.acting.clone(),

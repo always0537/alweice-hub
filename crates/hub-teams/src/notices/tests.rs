@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 use super::*;
 use crate::act::ActError;
 use crate::changes::{TeamChanges, duties};
+use crate::check::Hub;
 use crate::fake::{HERE, HUB_HERE, HUB_THERE, THERE, WITHIN, World, with};
 use crate::live::LiveSessions;
 use crate::session::Session;
@@ -1038,4 +1039,142 @@ async fn a_hold_whose_answer_was_lost_does_not_come_back() {
     ship.turn("W", false).await;
     ship.soon().await;
     assert!(ship.told.is_empty());
+}
+
+const HUB_BEFORE: &str = "01HUA";
+
+struct OneHub {
+    changes: Arc<TeamChanges>,
+    notices: Arc<Notices>,
+    told: UnboundedReceiver<SessionNotice>,
+}
+
+impl OneHub {
+    fn new(ship: &Ship, id: &str) -> OneHub {
+        let own = Hub {
+            id: id.to_string(),
+            machine: "HOME-PC".to_string(),
+        };
+        let changes = ship.world.changes_of(own);
+        let (tell, told) = unbounded_channel();
+        let notices = Arc::new(Notices {
+            is_on: true,
+            own: id.to_string(),
+            live: ship.world.live.clone(),
+            follower: ship.world.follower.clone(),
+            acting: ship.world.acting.clone(),
+            turns: changes.turns.clone(),
+            tell: Arc::new(move |notice| tell.send(notice).unwrap()),
+            log: Log::new(ship.dir.path()),
+            leads: Mutex::default(),
+            wake: Notify::new(),
+        });
+        tokio::spawn(notices.clone().run(ship.closing.subscribe()));
+        OneHub {
+            changes,
+            notices,
+            told,
+        }
+    }
+
+    async fn sends(&self, notice: SessionNotice) -> bool {
+        self.notices.decide(notice).await.is_some()
+    }
+}
+
+async fn a_team_of_another_hub() -> Ship {
+    let more = json!({"owner": "the hub before", "turnRunning": true});
+    let mut lead = with("L", more);
+    lead["team"] = lead_of_hub(HUB_BEFORE, false)["team"].take();
+    let ship = Ship::read(&[], &[lead, worker("W", busy())]).await;
+    ship.world.there.tell_hubs_apart();
+    ship
+}
+
+async fn there_is(ship: &Ship, id: &str, holds: impl Fn(&Seen) -> bool) {
+    ship.world.wait_for(THERE, id, holds).await;
+}
+
+fn the_turn_ends_there(ship: &Ship) {
+    let hubs = &ship.world.hubs;
+    let seq = ship.world.there.change("L", &json!({}));
+    hubs.say(seq, "session.turn_ended", "L", json!({"reason": "done"}));
+}
+
+async fn idle_there(ship: &Ship) {
+    let idle = json!({"turnRunning": false});
+    ship.world.change_there("L", idle);
+    there_is(ship, "L", |seen| !seen.session.turn_running).await;
+}
+
+fn is_held(seen: &Seen) -> bool {
+    seen.session.team.as_ref().is_some_and(|team| team.held)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_done_held_by_another_hub_is_told_once_by_the_one_that_took_over() {
+    for lead_runs_again in [false, true] {
+        let ship = a_team_of_another_hub().await;
+        let mut before = OneHub::new(&ship, HUB_BEFORE);
+        let mut now = OneHub::new(&ship, HUB_HERE);
+        the_turn_ends_there(&ship);
+        assert!(!before.sends(there(notice("L", Done))).await);
+        idle_there(&ship).await;
+        there_is(&ship, "L", is_held).await;
+
+        let place = Place::new(THERE, "L");
+        let taken = now.changes.take_over(&place, false).await;
+        assert!(matches!(taken, Ok(failed) if failed.is_empty()));
+        let is_here = |seen: &Seen| seen.session.team.as_ref().unwrap().hub == HUB_HERE;
+        there_is(&ship, "L", |seen| is_here(seen) && is_held(seen)).await;
+        ship.soon().await;
+        assert!(now.told.is_empty(), "W still works");
+
+        if lead_runs_again {
+            let running = json!({"turnRunning": true});
+            ship.world.change_there("L", running);
+            there_is(&ship, "L", |seen| seen.session.turn_running).await;
+        }
+        ship.world.change_there("W", quiet());
+        ship.world.change_there("W", json!({"turnRunning": false}));
+        there_is(&ship, "W", |seen| !seen.session.turn_running).await;
+        let done = there(done_let_go());
+        if lead_runs_again {
+            the_turn_ends_there(&ship);
+            assert!(now.sends(done.clone()).await);
+            idle_there(&ship).await;
+        } else {
+            let told = tokio::time::timeout(WITHIN, now.told.recv()).await;
+            assert_eq!(told.expect("nothing was let go").unwrap(), done);
+            assert!(now.sends(done.clone()).await);
+        }
+        there_is(&ship, "L", |seen| !is_held(seen)).await;
+        ship.soon().await;
+        assert!(!now.sends(done).await);
+        assert!(now.told.try_recv().is_err() && before.told.try_recv().is_err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_that_gets_a_team_back_does_not_tell_what_it_held_before() {
+    let ship = a_team_of_another_hub().await;
+    let mut before = OneHub::new(&ship, HUB_BEFORE);
+    let lost = |call: &str| call.starts_with("set_team").then_some(ActError::Unknown);
+    ship.world.there.fail(lost);
+    assert!(!before.sends(there(notice("L", Done))).await);
+    ship.soon().await;
+    let run_by = |hub: &str| json!({"team": {"hub": hub, "held": false, "elsewhere": []}});
+    for hub in [HUB_HERE, HUB_BEFORE] {
+        ship.world.change_there("L", run_by(hub));
+        let is_run = |seen: &Seen| seen.session.team.as_ref().unwrap().hub == hub;
+        there_is(&ship, "L", is_run).await;
+        ship.soon().await;
+    }
+    ship.world.there.fail(|_| None);
+    idle_there(&ship).await;
+    ship.world.change_there("W", quiet());
+    ship.world.change_there("W", json!({"turnRunning": false}));
+    there_is(&ship, "W", |seen| !seen.session.turn_running).await;
+    ship.soon().await;
+    assert!(before.told.try_recv().is_err());
 }

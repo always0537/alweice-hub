@@ -122,6 +122,9 @@ impl Kept {
             Change::OfTeams
         };
         self.note_what_happened(&session, now);
+        if session.owner != self.session.owner {
+            self.last_end = None;
+        }
         if session.lead.is_some() {
             self.lost_hold = None;
         } else if session.team.is_none()
