@@ -616,6 +616,7 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
     let old = old_version(data_dir);
     let outcome = put_back(ctx, leftovers).map_err(|()| {
         eprintln!("{}", repair_line(old.as_deref()));
+        install::leave_the_sessions_ended(data_dir);
     });
     let ended = found.tells_how_an_install_ended();
     let (result, ok) = recovered_result(

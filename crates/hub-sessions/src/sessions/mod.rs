@@ -52,7 +52,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
-pub use returns::{Installing, NO_RETURN_FILE, ReturnNote, ReturnNoteKind};
+pub use returns::{Installing, ReturnNote, ReturnNoteKind};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 

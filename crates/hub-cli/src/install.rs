@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use hub_base::stop::StopReason;
+use hub_base::stop::{NO_RETURN_FILE, StopReason};
 use hub_client::install_lock::{self, LockError};
 use hub_client::version::Version;
 use hub_core::config::{self as core_config, Config, Key};
@@ -339,9 +339,20 @@ pub(crate) fn recover(ctx: &Ctx) -> Result<Recovered, Failure> {
     }
     stop(ctx, "recover")?;
     // Without a backup or the marker the database stays: older versions made no backups.
-    restore_db(data_dir).map_err(|e| failure("recover", e.to_string()))?;
-    restore_olds(data_dir).map_err(|e| failure("recover", e.to_string()))?;
-    Ok(Recovered::PutBack)
+    match restore_db(data_dir).and_then(|()| restore_olds(data_dir)) {
+        Ok(()) => Ok(Recovered::PutBack),
+        Err(e) => {
+            leave_the_sessions_ended(data_dir);
+            Err(failure("recover", e.to_string()))
+        }
+    }
+}
+
+pub(crate) fn leave_the_sessions_ended(data_dir: &Path) {
+    let file = data_dir.join(NO_RETURN_FILE);
+    if let Err(e) = fs::write(&file, "") {
+        eprintln!("{}: {e}", file.display());
+    }
 }
 
 fn stop_core(ctx: &Ctx) -> StopResult {
@@ -684,6 +695,9 @@ impl<'a, 'b> Install<'a, 'b> {
                 .then(|| manage::start_core(ctx).is_ok());
             let (back, line) =
                 rollback_outcome(bin_restored, db_restored, restarted, old_version.as_deref());
+            if !back {
+                leave_the_sessions_ended(&ctx.data_dir);
+            }
             if back && let Some(v) = old_version {
                 failed.reason = format!("{}. Kept {v}.", failed.reason.trim_end_matches('.'));
                 kept = Some(v);

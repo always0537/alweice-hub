@@ -1,3 +1,5 @@
+pub const NO_RETURN_FILE: &str = "no-return";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     Update,

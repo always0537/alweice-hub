@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews};
-use hub_base::stop::StopReason;
+use hub_base::stop::{NO_RETURN_FILE, StopReason};
 use hub_live::caller::Owner;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -22,8 +22,6 @@ use super::{Queued, SessionError, SessionState, Sessions, db};
 mod table;
 
 use table::{Row, Taken, WriteState};
-
-pub const NO_RETURN_FILE: &str = "no-return";
 
 const WRITE_LIMIT: Duration = Duration::from_secs(1);
 const AT_ONCE: usize = 4;
