@@ -21,10 +21,6 @@ runs_the_executable = "runs the built alweice-hub"
 uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
-[manifest]
-uses = ["hub-cli"]
-runs_the_executable = "reads the built alweice-hub"
-
 [password]
 uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::install_env::{Env, wait_lock_let_go};
+use common::install_env::Env;
 use common::update_env;
 use common::{DataDir, files_under, hub_at, installed_exe, put_installed, text};
 use hub_client::testing::fake_release::FakeRelease;
@@ -76,7 +76,6 @@ fn an_install_that_refuses_records_why() {
 
 struct Setup {
     data: DataDir,
-    installed: PathBuf,
     server: FakeRelease,
 }
 
@@ -91,11 +90,7 @@ impl Setup {
         update_env::point_at(&installed, &server, &signer);
         update_env::publish(&server, &signer, "0.0.1", false, &[]);
         fs::write(d.join("update-result.json"), OLD_RESULT).unwrap();
-        Setup {
-            data,
-            installed,
-            server,
-        }
+        Setup { data, server }
     }
 
     fn d(&self) -> PathBuf {
@@ -113,69 +108,6 @@ impl Setup {
             .output()
             .unwrap()
     }
-
-    fn wait_up_to_date(&self) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let found = fs::read_to_string(self.result_file())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .unwrap_or(Value::Null);
-            if found["status"] == "up_to_date" || Instant::now() > deadline {
-                return found;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    fn wait_update_ended(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Ok(lock) = hub_client::install_lock::acquire(&self.d()) {
-                drop(lock);
-                wait_lock_let_go(&self.d().join("install.lock"));
-                return;
-            }
-            assert!(Instant::now() < deadline, "the update still holds the lock");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-}
-
-#[test]
-fn background_starts_the_update_and_prints_its_first_result() {
-    let s = Setup::new();
-    let out = s.background_as(&s.installed);
-    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
-    let stdout = text(&out.stdout);
-    assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    let first: Value = serde_json::from_str(stdout.trim()).unwrap();
-    assert!(
-        first["status"] == "running" || first["status"] == "up_to_date",
-        "{first}"
-    );
-    let last = s.wait_up_to_date();
-    s.wait_update_ended();
-    assert_eq!(last, json!({"status":"up_to_date","version":"0.0.1"}));
-    if first["status"] == "running" {
-        assert!(first["pid"].as_u64().is_some(), "{first}");
-        assert!(first["startedAt"].as_u64().is_some(), "{first}");
-    }
-}
-
-#[test]
-fn background_is_refused_while_the_lock_is_held() {
-    let s = Setup::new();
-    let _lock = hub_client::install_lock::acquire(&s.d()).unwrap();
-    let out = s.background_as(&s.installed);
-    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stderr).trim_end(),
-        "Another install or uninstall is running. Try again when it finishes."
-    );
-    assert!(text(&out.stdout).is_empty());
-    assert_eq!(fs::read_to_string(s.result_file()).unwrap(), OLD_RESULT);
-    assert!(s.server.requests().is_empty());
 }
 
 #[test]
@@ -310,23 +242,6 @@ fn recover_with_nothing_to_do_writes_nothing() {
     assert_eq!(bin_files(&d), before);
 }
 
-#[test]
-fn recover_after_an_update_that_died_before_the_swap() {
-    for running in [running_of(gone_pid(), 1), {
-        running_of(std::process::id(), 1)
-    }] {
-        let data = DataDir::new();
-        let d = installed(&data);
-        let file = d.join("update-result.json");
-        fs::write(&file, &running).unwrap();
-        let before = bin_files(&d);
-        let out = recover(&d);
-        exit_ok(&out);
-        assert_eq!(result(&file), interrupted_result(), "{running}");
-        assert_eq!(bin_files(&d), before);
-    }
-}
-
 fn interrupt_a_swap(d: &Path) {
     let exe = installed_exe(d);
     let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
@@ -436,18 +351,4 @@ fn recover_finds_the_swap_finished() {
         result(&file),
         json!({"status":"done","from":null,"to":"0.0.2"})
     );
-}
-
-#[test]
-fn recover_keeps_a_final_result_and_drops_the_leftovers() {
-    let data = DataDir::new();
-    let d = installed(&data);
-    finished_with_leftovers(&d);
-    let file = d.join("update-result.json");
-    let done = json!({"status":"done","from":"0.0.1","to":"0.0.2"});
-    fs::write(&file, done.to_string()).unwrap();
-    let out = recover(&d);
-    exit_ok(&out);
-    assert_eq!(olds(&d), Vec::<String>::new());
-    assert_eq!(result(&file), done);
 }

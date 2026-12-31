@@ -1,4 +1,6 @@
 use super::*;
+use crate::autostart::LoginState;
+use hub_platform::FakePlatform;
 
 #[test]
 fn port_values() {
@@ -93,4 +95,84 @@ fn an_opened_executable_is_copied_after_its_folder_is_gone() {
     copy_opened(&mut opened, &to).unwrap();
     assert_eq!(fs::read_to_string(&to).unwrap(), "the new version");
     assert_eq!(fs::metadata(&to).unwrap().permissions(), permissions);
+}
+
+fn ctx(p: &FakePlatform, dir: &Path) -> Ctx<'static> {
+    let p: &'static FakePlatform = Box::leak(Box::new(p.clone()));
+    Ctx {
+        platform: p,
+        data_dir: dir.join("data"),
+        names: autostart::names(),
+        no_systemd: false,
+    }
+}
+
+fn installing<'a>(ctx: &'a Ctx<'static>, fresh: bool) -> Install<'a, 'static> {
+    let mut install = Install {
+        ctx,
+        version: "0.0.2".to_string(),
+        with_web: false,
+        port: None,
+        update: false,
+        web_archive: None,
+        fresh,
+        old_version: None,
+        swapped: None,
+        db_backed_up: false,
+        path_added: false,
+        path_was_there: None,
+        login_before: None,
+        unit_written: false,
+        started: false,
+        notes: Vec::new(),
+    };
+    let config = Config {
+        autostart: true,
+        ..Config::default()
+    };
+    install.path().unwrap();
+    install.autostart(&config).unwrap();
+    install
+}
+
+#[test]
+fn a_failed_fresh_install_takes_back_its_path_and_login_start() {
+    for run_values in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let p = FakePlatform::new(dir.path());
+        p.state().has_run_values = run_values;
+        let c = ctx(&p, dir.path());
+        let bin = paths::bin_dir(&c.data_dir);
+        fs::create_dir_all(&bin).unwrap();
+
+        let mut install = installing(&c, true);
+        assert_eq!(p.state().user_path, std::slice::from_ref(&bin));
+        assert_eq!(autostart::state(&c), LoginState::On);
+
+        let undone = install.undo(failure("start", "boom"));
+        assert_eq!(undone.failed.reason, "boom");
+        assert_eq!((undone.repair, undone.kept), (None, None));
+        assert!(!bin.exists());
+        assert!(p.state().user_path.is_empty());
+        assert_eq!(autostart::state(&c), LoginState::Off);
+        assert!(p.state().units.is_empty());
+    }
+}
+
+#[test]
+fn a_failed_update_keeps_the_path_and_login_start() {
+    for run_values in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let p = FakePlatform::new(dir.path());
+        p.state().has_run_values = run_values;
+        let c = ctx(&p, dir.path());
+        let bin = paths::bin_dir(&c.data_dir);
+        fs::create_dir_all(&bin).unwrap();
+        installing(&c, true);
+
+        installing(&c, false).undo(failure("start", "boom"));
+        assert!(bin.exists());
+        assert_eq!(p.state().user_path, [bin]);
+        assert_eq!(autostart::state(&c), LoginState::On);
+    }
 }

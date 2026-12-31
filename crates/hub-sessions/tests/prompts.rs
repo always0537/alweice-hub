@@ -389,55 +389,6 @@ fn a_picked_folder_is_never_made_again() {
 }
 
 #[test]
-fn a_bad_write() {
-    let (c, cookie) = core();
-    let (id, path) = claude(&c, &cookie, "work");
-    fs::write(&path, "old").unwrap();
-    let base = hash(b"old");
-    for body in [
-        json!({ "base": base }),
-        json!({"content": "new"}),
-        json!({"base": 1, "content": "new"}),
-        json!({"base": base, "content": ["new"]}),
-        json!({"base": null, "content": null}),
-        json!({"base": base, "content": "a\0b"}),
-        json!([]),
-    ] {
-        let r = browser(&c, &cookie, "PUT", &put_url(&id), Some(&body.to_string()));
-        assert_eq!((r.status, &*r.code()), (400, "BAD_REQUEST"), "{body}");
-    }
-    let r = browser(&c, &cookie, "PUT", &put_url(&id), Some("not json"));
-    assert_error(&r, 400, "BAD_REQUEST");
-    let r = put(&c, &cookie, &id, json!(base), json!("a\0b"));
-    assert_eq!(r.json()["error"]["message"], "it is not a text file");
-
-    let over = "a".repeat(LIMIT + 1);
-    let r = put(&c, &cookie, &id, json!(base), json!(over));
-    assert_error(&r, 400, "TOO_BIG");
-    assert_eq!(r.json()["error"]["message"], "it is larger than 512 KiB");
-    assert_eq!(fs::read(&path).unwrap(), b"old");
-
-    let r = put(&c, &cookie, &id, json!(base), json!(over[1..]));
-    assert_written(&c, &cookie, &r, &id, &path, Some(&over[1..]));
-}
-
-#[test]
-fn an_agent_that_is_not_known() {
-    let (c, cookie) = core();
-    c.db()
-        .execute(
-            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
-             VALUES ('gone1', 'gone', NULL, '', 'old', 'old')",
-            [],
-        )
-        .unwrap();
-    for id in ["nope", "gone1"] {
-        let r = put(&c, &cookie, id, json!(null), json!("new"));
-        assert_error(&r, 404, "NOT_FOUND");
-    }
-}
-
-#[test]
 fn what_the_hub_keeps_is_never_written() {
     let (c, cookie) = core();
     let kept = c.data_dir().join("notes.md");

@@ -601,6 +601,17 @@ const STEPS: &[&str] = &[
     "vitest",
 ];
 
+fn selection_of<'a>(
+    step: &str,
+    selection: &'a Selection,
+    for_tests: &'a Selection,
+) -> &'a Selection {
+    match step {
+        "cargo clippy" => selection,
+        _ => for_tests,
+    }
+}
+
 fn run_step(
     name: &str,
     root: &Path,
@@ -651,10 +662,12 @@ pub fn run(all: bool) -> bool {
     let env = nextest::Env::read();
     let report_to = ReportTo::read();
     let selection = changes::read(&root, all);
-    println!("{}", selection.reasons);
+    let for_tests = changes::for_tests(&selection);
+    println!("{}", for_tests.reasons);
     for &name in STEPS {
         println!("==> {name}");
-        if !run_step(name, &root, &web, &env, &report_to, &selection) {
+        let selection = selection_of(name, &selection, &for_tests);
+        if !run_step(name, &root, &web, &env, &report_to, selection) {
             eprintln!("xtask ci: {name} failed");
             return false;
         }

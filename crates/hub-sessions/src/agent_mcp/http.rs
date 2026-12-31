@@ -12,7 +12,7 @@ use super::asking::ServiceCall;
 use super::{AgentMcp, Launch};
 use crate::SessionsState;
 use hub_base::auth;
-use hub_base::tool::{PROTOCOL_VERSIONS, ToolDef, ToolOutcome};
+use hub_live::tool::{PROTOCOL_VERSIONS, ToolDef, ToolOutcome};
 
 pub const MCP_PATH: &str = "/mcp";
 

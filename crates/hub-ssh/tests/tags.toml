@@ -1,7 +1,1 @@
 # What `cargo xtask` needs to know about the test files in this folder.
-
-[install_key]
-runs_the_executable = "ssh asks the built alweice-hub for a password"
-
-[sshd]
-runs_the_executable = "the container runs the built alweice-hub"

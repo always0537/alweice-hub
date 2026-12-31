@@ -5,9 +5,6 @@
 [agents_cross]
 uses = ["hub-agents", "hub-plugins", "hub-sessions"]
 
-[attachments_cross]
-uses = ["hub-machines", "hub-sessions"]
-
 [auth]
 uses = ["hub-agents", "hub-base"]
 
@@ -44,38 +41,17 @@ uses = ["hub-files", "hub-machines"]
 [files_forward]
 uses = ["hub-files", "hub-machines"]
 
-[files_jobs_cross]
-uses = ["hub-files", "hub-machines"]
-
-[files_manage_cross]
-uses = ["hub-files", "hub-machines"]
-
-[files_roots_cross]
-uses = ["hub-files", "hub-machines"]
-
-[files_trash_cross]
-uses = ["hub-files", "hub-machines"]
-
 [files_upload_cross]
 uses = ["hub-files", "hub-machines"]
 
 [files_view]
 uses = ["hub-files", "hub-machines"]
 
-[files_watch_cross]
-uses = ["hub-files", "hub-machines"]
-
 [forward_cross]
 uses = ["hub-agents", "hub-files", "hub-machines", "hub-plugins", "hub-sessions", "hub-transfers"]
 
-[git_cross]
-uses = ["hub-folders", "hub-machines", "hub-sessions"]
-
 [http]
 uses = ["hub-base"]
-
-[hub_cross]
-uses = ["hub-machines"]
 
 [lock]
 uses = ["hub-agents", "hub-base", "hub-machines", "hub-sessions"]
@@ -93,29 +69,14 @@ uses = ["hub-machines", "hub-sessions", "hub-teams"]
 [passkey]
 uses = ["hub-base", "hub-sessions"]
 
-[pictures_cross]
-uses = ["hub-machines", "hub-sessions"]
-
-[plugin_checks_cross]
-uses = ["hub-agents", "hub-machines", "hub-plugins"]
-
 [plugin_move_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
-
-[plugin_notices_cross]
-uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-teams"]
 
 [plugin_settings_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
 
-[plugin_updates_cross]
-uses = ["hub-agents", "hub-machines", "hub-plugins"]
-
 [plugins_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
-
-[plugins_install_cross]
-uses = ["hub-agents", "hub-machines", "hub-plugins"]
 
 [project_copies]
 uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
@@ -132,17 +93,8 @@ uses = ["hub-agents", "hub-files", "hub-machines", "hub-sessions"]
 [push_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
-[push_testing]
-uses = ["hub-machines"]
-
-[push_transfers]
-uses = ["hub-files", "hub-machines", "hub-transfers"]
-
 [quota_schedule_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions"]
-
-[relay_cross]
-uses = ["hub-machines", "hub-sessions"]
 
 [relay_side_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
@@ -186,6 +138,3 @@ uses = ["hub-files", "hub-machines", "hub-transfers"]
 
 [transfers_run]
 uses = ["hub-files", "hub-machines", "hub-transfers"]
-
-[variables_cross]
-uses = ["hub-agents", "hub-files", "hub-machines", "hub-sessions"]

@@ -203,3 +203,39 @@ fn askpass_answers_only_the_prompts_for_the_machine() {
     ));
     assert!(!askpass_reply("pwuser@'s password: ", ""));
 }
+
+#[tokio::test]
+async fn the_hubs_key_is_made_once_and_private() {
+    let _children = CHILDREN.read().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = Ssh::new(dir.path().to_path_buf(), PathBuf::from("alweice-hub"));
+    let public = ssh.ensure_key().await.unwrap();
+    assert!(public.starts_with("ssh-ed25519 "), "{public}");
+    let private = dir.path().join("ssh").join("id_ed25519");
+    assert_eq!(
+        hub_platform::testing::private_file_problem(&private).unwrap(),
+        None
+    );
+    assert_eq!(ssh.ensure_key().await.unwrap(), public);
+}
+
+#[tokio::test]
+async fn a_busy_local_port_is_replaced_twice_at_most() {
+    let _children = CHILDREN.read().await;
+    let dir = tempfile::tempdir().unwrap();
+    let busy = "channel_setup_fwd_listener_tcpip: cannot listen to port: 5000";
+    let ssh = fake_ssh(dir.path(), busy);
+    let pinned = Pinned {
+        target: parse_target("h").unwrap(),
+        alias: "alweice-01test".into(),
+    };
+    let cmd = RemoteCmd::sh("true");
+    let all_busy = ssh.clone().with_forward_ports(vec![5000, 5000, 5000]);
+    assert_eq!(
+        all_busy.forward(&pinned, 7800, &cmd).await.unwrap_err(),
+        SshError::ForwardFailed
+    );
+    let last_free = ssh.with_forward_ports(vec![5000, 5000, 5001]);
+    let err = last_free.forward(&pinned, 7800, &cmd).await.unwrap_err();
+    assert!(matches!(err, SshError::Remote { code: 0, .. }), "{err:?}");
+}

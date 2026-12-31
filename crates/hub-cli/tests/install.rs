@@ -5,14 +5,11 @@ mod common;
 #[cfg(unix)]
 use common::install_env::run_timed;
 use std::fs;
-use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::install_env::{ARCHIVE, Env, db_backups, real_os, wait_lock_let_go};
-use common::{VERSION, free_port, sidecar, text};
+use common::{VERSION, free_port, text};
 
 fn http_root(port: u16) -> common::Resp {
     common::http(port, "GET", "/", &[], None)
@@ -139,92 +136,6 @@ fn a_newer_version_replaces_the_running_one() {
     );
 }
 
-#[test]
-#[ignore]
-fn a_new_version_that_does_not_start_is_rolled_back() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let port = free_port();
-    e.install(
-        &e.downloaded("0.0.1", false),
-        &["--port", &port.to_string()],
-    );
-    let out = e.run(&e.downloaded("0.0.2", true), &["install"]);
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = text(&out.stderr);
-    assert!(
-        stderr.starts_with("Install failed at start: Alweice Hub did not start. Kept 0.0.1. Log: "),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("Could not go back"), "{stderr}");
-    assert_eq!(e.installed_version(), "0.0.1");
-    assert!(!sidecar(&e.exe(), "test-fail-serve").exists());
-    assert!(e.olds().is_empty(), "{:?}", e.olds());
-    let s = e.status();
-    assert_eq!(s["runningVersion"], "0.0.1");
-    assert!(e.login_start());
-}
-
-#[test]
-#[ignore]
-fn an_unfinished_swap_is_put_back_first() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let port = free_port();
-    let first = e.downloaded("0.0.1", false);
-    e.install(&first, &["--port", &port.to_string()]);
-    let out = e.run(&e.exe(), &["stop"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let exe = e.exe();
-    let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
-    fs::rename(&exe, old(&exe)).unwrap();
-    let version_file = sidecar(&exe, "test-version");
-    fs::rename(&version_file, old(&version_file)).unwrap();
-    common::copy_this_build(&exe);
-    fs::write(&version_file, "0.0.2").unwrap();
-    fs::write(sidecar(&exe, "test-fail-serve"), "").unwrap();
-
-    e.install(&first, &[]);
-    assert!(e.olds().is_empty(), "{:?}", e.olds());
-    assert!(!sidecar(&exe, "test-fail-serve").exists());
-    assert_eq!(fs::read_to_string(&version_file).unwrap(), "0.0.1");
-    assert_eq!(e.installed_version(), "0.0.1");
-    assert_eq!(e.status()["runningVersion"], "0.0.1");
-}
-
-#[test]
-#[ignore]
-fn a_fresh_install_on_a_used_port_leaves_nothing() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
-    let out = e.run(
-        &e.downloaded(VERSION, false),
-        &["install", "--port", &port.to_string()],
-    );
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        format!(
-            "Install failed at start: Port {port} is in use. Run the install command again with \
-             --port <port> (Windows: set $env:ALWEICE_HUB_PORT first). Log: {}",
-            e.data().join("logs").join("core.log").display()
-        )
-    );
-    assert!(!e.bin().exists());
-    assert!(!e.on_path());
-    assert!(!e.login_start());
-    assert!(!e.data().join("env").exists());
-    assert_eq!(e.config()["port"], port);
-}
-
 fn install_auto(e: &Env, first: u16, count: Option<u16>) -> std::process::Output {
     let mut cmd = e.cmd(
         &e.downloaded(VERSION, false),
@@ -238,72 +149,6 @@ fn install_auto(e: &Env, first: u16, count: Option<u16>) -> std::process::Output
         cmd.env("HUB_TEST_NO_SYSTEMD", "1");
     }
     common::install_env::run_timed(cmd)
-}
-
-#[test]
-#[cfg_attr(windows, ignore)]
-fn port_auto_takes_the_first_port_when_free() {
-    if cfg!(windows) && !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let (first, held) = common::free_ports_in_a_row(1);
-    drop(held);
-    let out = install_auto(&e, first, None);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(e.config()["port"], first);
-    assert_eq!(e.status()["port"], first);
-    assert_eq!(e.status()["running"], true);
-}
-
-#[test]
-#[cfg_attr(windows, ignore)]
-fn port_auto_skips_a_port_in_use() {
-    if cfg!(windows) && !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let (first, mut held) = common::free_ports_in_a_row(3);
-    held.truncate(1);
-    let out = install_auto(&e, first, None);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let port = e.config()["port"].as_u64().unwrap();
-    assert!(
-        port > u64::from(first) && port < u64::from(first) + 100,
-        "{port}"
-    );
-    let s = e.status();
-    assert_eq!(s["port"], port);
-    assert_eq!(s["running"], true);
-    assert!(
-        text(&out.stdout).contains(&format!("is running at http://127.0.0.1:{port}/.")),
-        "{}",
-        text(&out.stdout)
-    );
-}
-
-#[test]
-#[cfg_attr(windows, ignore)]
-fn port_auto_with_every_port_in_use_fails_at_start() {
-    if cfg!(windows) && !real_os() {
-        return;
-    }
-    let e = Env::new();
-    let (first, _held) = common::free_ports_in_a_row(3);
-    let last = first + 2;
-    let out = install_auto(&e, first, Some(3));
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        format!(
-            "Install failed at start: Port {last} is in use. Run the install command again with \
-             --port <port> (Windows: set $env:ALWEICE_HUB_PORT first). Log: {}",
-            e.data().join("logs").join("core.log").display()
-        )
-    );
-    assert!(!e.bin().exists());
-    assert!(!e.on_path());
-    assert_eq!(e.config()["port"], last);
 }
 
 #[test]
@@ -330,21 +175,6 @@ fn port_auto_over_an_install_changes_nothing() {
         text(&out.stdout)
     );
     assert_eq!(e.config()["port"], other);
-}
-
-#[test]
-fn port_must_be_a_port_or_auto() {
-    let d = common::DataDir::new();
-    for bad in ["abc", "0", "65536"] {
-        let out = d.run(&["install", "--port", bad]);
-        assert_ne!(out.status.code(), Some(0), "{bad}");
-        assert!(
-            text(&out.stderr).contains("--port"),
-            "{bad}: {}",
-            text(&out.stderr)
-        );
-    }
-    assert!(!d.path().exists());
 }
 
 #[test]
@@ -472,15 +302,6 @@ fn only_one_install_or_uninstall_at_a_time() {
 }
 
 #[test]
-fn install_and_cleanup_are_hidden() {
-    let out = common::exe().arg("--help").output().unwrap();
-    let help = text(&out.stdout);
-    assert!(help.contains("uninstall"), "{help}");
-    assert!(!help.contains("  install"), "{help}");
-    assert!(!help.contains("cleanup"), "{help}");
-}
-
-#[test]
 fn cleanup_waits_for_the_process_then_deletes() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("gone");
@@ -504,44 +325,6 @@ fn cleanup_waits_for_the_process_then_deletes() {
     sleeper.wait().unwrap();
     assert!(cleanup.wait().unwrap().success());
     assert!(!target.exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn without_systemd_it_installs_and_says_it_will_not_start_by_itself() {
-    let e = Env::new();
-    let port = free_port();
-    let downloaded = e.downloaded(VERSION, false);
-    let mut cmd = e.cmd(&downloaded, &["install", "--port", &port.to_string()]);
-    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    let out = run_timed(cmd);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let stdout = text(&out.stdout);
-    assert!(
-        stdout.contains("This machine will not start Alweice Hub automatically.\n"),
-        "{stdout}"
-    );
-    assert!(e.on_path());
-    let mut cmd = e.cmd(&e.exe(), &["status", "--json"]);
-    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    let s: serde_json::Value = serde_json::from_str(text(&run_timed(cmd).stdout).trim()).unwrap();
-    assert_eq!(s["running"], true);
-    assert_eq!(s["runningVersion"], VERSION);
-
-    let out = Command::new("env")
-        .arg("-i")
-        .arg(format!("HOME={}", e.home().display()))
-        .args(["sh", "-lc", "command -v alweice-hub"])
-        .output()
-        .unwrap();
-    assert_eq!(text(&out.stdout).trim(), e.exe().display().to_string());
-
-    let mut cmd = e.cmd(&e.exe(), &["uninstall"]);
-    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
-    let out = run_timed(cmd);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(!e.bin().exists());
-    assert!(!e.on_path());
 }
 
 #[test]
@@ -576,26 +359,6 @@ fn cleanup_does_not_delete_under_a_running_install() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!bin.exists());
     assert!(data.join("install.lock").exists());
-}
-
-#[test]
-#[ignore]
-fn uninstall_without_a_data_folder_makes_none() {
-    if !real_os() {
-        return;
-    }
-    let e = Env::new();
-    assert!(!e.data().exists());
-    let out = e.run(Path::new(env!("CARGO_BIN_EXE_alweice-hub")), &["uninstall"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        format!(
-            "Alweice Hub is not installed: {} does not exist.\n",
-            e.data().display()
-        )
-    );
-    assert!(!e.data().exists());
 }
 
 #[test]

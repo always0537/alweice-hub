@@ -94,48 +94,6 @@ fn assert_trash_event(socket: &mut Socket) {
     assert_eq!(event["data"], json!({}), "{event}");
 }
 
-#[test]
-fn deleting_moves_items_into_the_trash() {
-    let (c, cookie) = core();
-    let file = c.home().join("a.png");
-    let dir = c.home().join("old");
-    fs::write(&file, b"png").unwrap();
-    fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("in.txt"), b"in").unwrap();
-    let mut socket = events(&c);
-    let r = delete(&c, &cookie, &[&file, &dir], false);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let items = r.json()["items"].as_array().unwrap().clone();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["path"], normalized(&c, &file));
-    assert_eq!(items[1]["path"], normalized(&c, &dir));
-    let a = items[0]["trashId"].as_str().unwrap();
-    let b = items[1]["trashId"].as_str().unwrap();
-    assert!(fs::symlink_metadata(&file).is_err());
-    assert!(fs::symlink_metadata(&dir).is_err());
-    assert_eq!(fs::read(in_trash(&c, a)).unwrap(), b"png");
-    assert_eq!(fs::read(in_trash(&c, b).join("in.txt")).unwrap(), b"in");
-    assert_trash_event(&mut socket);
-}
-
-#[test]
-fn each_item_fails_on_its_own() {
-    let (c, cookie) = core();
-    let here = c.home().join("here.txt");
-    let gone = c.home().join("gone.txt");
-    let hubs = c.data_dir().join("hub.db");
-    fs::write(&here, b"x").unwrap();
-    let r = delete(&c, &cookie, &[&here, &gone, &hubs], false);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let items = r.json()["items"].clone();
-    assert!(items[0]["trashId"].is_string(), "{items}");
-    assert_eq!(items[1]["error"]["code"], "ITEM_GONE");
-    assert_eq!(items[2]["error"]["code"], "PATH_LOCKED");
-    assert!(items[2]["error"]["message"].is_string());
-    assert!(hubs.is_file());
-    assert_eq!(rows(&c), 1);
-}
-
 #[cfg(windows)]
 #[test]
 fn a_file_another_program_holds_is_in_use() {
@@ -205,32 +163,6 @@ fn forever_deletes_a_link_not_its_folder() {
     assert_eq!(r.json()["items"][0], json!({"path": normalized(&c, &link)}));
     assert!(fs::symlink_metadata(&link).is_err());
     assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"keep");
-}
-
-#[test]
-fn bad_delete_requests() {
-    let (c, cookie) = core();
-    let paths: Vec<String> = (0..=1000).map(|i| format!("~/f{i}")).collect();
-    let r = post(&c, &cookie, DELETE, &json!({ "paths": paths }));
-    assert_error(&r, 400, "BAD_REQUEST");
-    for body in [
-        json!({}),
-        json!({"paths": "~/a"}),
-        json!({"paths": [1]}),
-        json!({"paths": ["~/a"], "forever": "yes"}),
-    ] {
-        let r = post(&c, &cookie, DELETE, &body);
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    fs::write(c.home().join("a.txt"), b"a").unwrap();
-    let r = post(
-        &c,
-        &cookie,
-        DELETE,
-        &json!({"paths": ["~/a.txt", "relative/b.txt"]}),
-    );
-    assert_error(&r, 400, "DIR_NOT_ABSOLUTE");
-    assert!(c.home().join("a.txt").is_file());
 }
 
 fn routes(c: &TestCore, id: &str) -> Vec<(&'static str, &'static str, Value)> {
@@ -437,83 +369,6 @@ fn restoring_makes_the_folders_again() {
     assert_eq!(fs::read(&file).unwrap(), b"c");
 }
 
-fn clash(c: &TestCore, cookie: &str, dir: &str) -> (String, PathBuf) {
-    let folder = c.home().join(dir);
-    fs::create_dir_all(&folder).unwrap();
-    let report = folder.join("report.md");
-    fs::write(&report, b"old").unwrap();
-    let id = trash(c, cookie, &report);
-    fs::write(&report, b"new").unwrap();
-    (id, report)
-}
-
-#[test]
-fn a_clash_at_the_top_asks_first() {
-    let (c, cookie) = core();
-    let (id, report) = clash(&c, &cookie, "one");
-    let free = c.home().join("free.txt");
-    fs::write(&free, b"free").unwrap();
-    let free_id = trash(&c, &cookie, &free);
-    let body = restore(&c, &cookie, &json!({ "ids": [id, free_id] }));
-    assert_eq!(
-        body,
-        json!({"conflicts": [
-            {"id": id, "rel": "", "existing": "file", "incoming": "file"}
-        ]})
-    );
-    assert_eq!(fs::read(&report).unwrap(), b"new");
-    assert!(!free.exists());
-    assert_eq!(rows(&c), 2);
-
-    let body = restore(
-        &c,
-        &cookie,
-        &json!({ "ids": [id, free_id], "answers": { id.clone(): "keep" } }),
-    );
-    let kept = report.with_file_name("report (1).md");
-    assert_eq!(
-        body,
-        json!({"items": [
-            {"id": id, "path": normalized(&c, &kept)},
-            {"id": free_id, "path": normalized(&c, &free)},
-        ]})
-    );
-    assert_eq!(fs::read(&kept).unwrap(), b"old");
-    assert_eq!(fs::read(&report).unwrap(), b"new");
-    assert!(list(&c, &cookie).is_empty());
-}
-
-#[test]
-fn replacing_at_the_top_trashes_the_new_one() {
-    let (c, cookie) = core();
-    let (id, report) = clash(&c, &cookie, "two");
-    let body = restore(
-        &c,
-        &cookie,
-        &json!({ "ids": [id], "answers": { id.clone(): "replace" } }),
-    );
-    assert_eq!(body["items"][0]["path"], normalized(&c, &report));
-    assert_eq!(fs::read(&report).unwrap(), b"old");
-    let items = list(&c, &cookie);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["reason"], "replaced");
-    assert_eq!(items[0]["original"], normalized(&c, &report));
-    let new_id = items[0]["id"].as_str().unwrap();
-    assert_eq!(fs::read(in_trash(&c, new_id)).unwrap(), b"new");
-}
-
-#[test]
-fn skipping_at_the_top_leaves_it_in_the_trash() {
-    let (c, cookie) = core();
-    let (id, report) = clash(&c, &cookie, "three");
-    for answers in [json!({}), json!({ id.clone(): "skip" })] {
-        let body = restore(&c, &cookie, &json!({ "ids": [id], "answers": answers }));
-        assert_eq!(body, json!({"items": []}));
-        assert_eq!(fs::read(&report).unwrap(), b"new");
-        assert_eq!(listed_ids(&c, &cookie), vec![id.clone()]);
-    }
-}
-
 fn project(c: &TestCore, cookie: &str, dir: &str) -> (String, PathBuf) {
     let proj = c.home().join(dir).join("proj");
     fs::create_dir_all(proj.join("sub")).unwrap();
@@ -568,48 +423,6 @@ fn folders_merge_and_a_skip_leaves_part_in_the_trash() {
     assert_eq!(fs::read(proj.join("a.txt")).unwrap(), b"new");
     assert!(list(&c, &cookie).is_empty());
     assert!(!in_trash(&c, &id).exists());
-}
-
-#[test]
-fn folders_merge_and_a_replace_trashes_the_new_file() {
-    let (c, cookie) = core();
-    let (id, proj) = project(&c, &cookie, "two");
-    let body = restore(
-        &c,
-        &cookie,
-        &json!({ "ids": [id], "answers": { format!("{id}/a.txt"): "replace" } }),
-    );
-    assert_eq!(
-        body,
-        json!({"items": [{"id": id, "path": normalized(&c, &proj)}]})
-    );
-    assert_eq!(fs::read(proj.join("a.txt")).unwrap(), b"old a");
-    let items = list(&c, &cookie);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["reason"], "replaced");
-    let new_id = items[0]["id"].as_str().unwrap();
-    assert_eq!(fs::read(in_trash(&c, new_id)).unwrap(), b"new");
-}
-
-#[test]
-fn an_id_not_in_the_trash_is_item_gone() {
-    let (c, cookie) = core();
-    let body = restore(&c, &cookie, &json!({"ids": ["01JF0000000000000000000000"]}));
-    assert_eq!(body["items"][0]["id"], "01JF0000000000000000000000");
-    assert_eq!(body["items"][0]["error"]["code"], "ITEM_GONE");
-    for bad in [
-        json!({}),
-        json!({"ids": "x"}),
-        json!({"ids": ["x"], "answers": []}),
-    ] {
-        assert_error(&post(&c, &cookie, RESTORE, &bad), 400, "BAD_REQUEST");
-    }
-    let ids: Vec<String> = (0..=1000).map(|i| i.to_string()).collect();
-    assert_error(
-        &post(&c, &cookie, RESTORE, &json!({ "ids": ids })),
-        400,
-        "BAD_REQUEST",
-    );
 }
 
 #[cfg(unix)]
@@ -674,52 +487,4 @@ fn deleting_from_the_trash_and_emptying_it() {
     eventually("the items are deleted", || {
         ids.iter().all(|id| !in_trash(&c, id).exists())
     });
-}
-
-#[test]
-fn a_start_clears_what_is_30_days_old() {
-    let (mut c, cookie) = core();
-    let old = c.home().join("old.txt");
-    fs::write(&old, b"x").unwrap();
-    let old_id = trash(&c, &cookie, &old);
-    c.clock.advance(30 * 86_400 + 1);
-    c.restart();
-    let cookie = sign_in(&c);
-    assert_eq!(rows(&c), 0);
-    assert!(list(&c, &cookie).is_empty());
-    eventually("the old item is deleted", || {
-        !in_trash(&c, &old_id).exists()
-    });
-
-    let young = c.home().join("young.txt");
-    fs::write(&young, b"y").unwrap();
-    let young_id = trash(&c, &cookie, &young);
-    c.clock.advance(30 * 86_400 - 10);
-    c.restart();
-    let cookie = sign_in(&c);
-    assert_eq!(listed_ids(&c, &cookie), vec![young_id.clone()]);
-    assert!(in_trash(&c, &young_id).is_file());
-}
-
-#[test]
-fn a_start_clears_orphans() {
-    let (mut c, cookie) = core();
-    let kept = c.home().join("kept.txt");
-    fs::write(&kept, b"k").unwrap();
-    let kept_id = trash(&c, &cookie, &kept);
-    let ms = |secs: i64| (secs * 1000) as u64;
-    let now = c.clock.now();
-    let old = ulid::Ulid::from_parts(ms(now - 2 * 3600), 1).to_string();
-    let new = ulid::Ulid::from_parts(ms(now - 10 * 60), 2).to_string();
-    for name in [&old, &new] {
-        fs::write(trash_files(&c).join(name), b"orphan").unwrap();
-    }
-    fs::write(trash_files(&c).join("notes.txt"), b"n").unwrap();
-    c.restart();
-    eventually("the old orphan is deleted", || {
-        !trash_files(&c).join(&old).exists()
-    });
-    assert!(trash_files(&c).join(&new).exists());
-    assert!(trash_files(&c).join("notes.txt").exists());
-    assert!(in_trash(&c, &kept_id).is_file());
 }

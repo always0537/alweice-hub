@@ -410,50 +410,6 @@ fn a_change_in_the_project_is_put_back() {
 }
 
 #[test]
-fn git_sees_nothing_new() {
-    let hub = Hub::new();
-    let repo = new_repo(&hub.c, "one");
-    let own = "{\n  \"model\": \"opus\"\n}\n";
-    common::plugins::write(&repo, CLAUDE, own);
-    common::plugins::write(&repo, ".gitignore", ".codex/\n.agents/\n");
-    sh(&repo, &["add", ".gitignore"]);
-    sh(&repo, &["commit", "-q", "--no-verify", "-m", "x"]);
-    let exclude = repo.join(".git/info/exclude");
-    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-    fs::write(&exclude, "# mine\n/.agents/plugins/wiki/\n*.log\n").unwrap();
-    let before = (status(&repo), hidden(&repo));
-    hub.all_off(&repo);
-    hub.set("agy", &repo, "wiki", true);
-    start(&hub.c, &hub.ids[0], &repo);
-    wait_until("the files", || hub.left().len() == 3);
-    wait_until("the last file", || repo.join(NAMES).exists());
-    assert_eq!(status(&repo), before.0);
-    let lines = [
-        "/.agents/plugins.json",
-        "/.agents/plugins/wiki/",
-        "/.codex/config.toml",
-    ];
-    let mut now = hidden(&repo);
-    now.sort();
-    assert_eq!(now, lines);
-    let ignored = read(&repo, ".gitignore").unwrap();
-    assert_eq!(ignored, ".codex/\n.agents/\n");
-    sh(&repo, &["checkout", "-q", "-b", "other", "HEAD~1"]);
-    assert!(!repo.join(".gitignore").exists() && repo.join(CODEX).exists());
-    assert_eq!(status(&repo), before.0);
-
-    hub.c
-        .db()
-        .execute("DELETE FROM project_switches", [])
-        .unwrap();
-    wait_until("nothing to be left", || hub.left().is_empty());
-    assert_eq!((status(&repo), hidden(&repo)), before);
-    let left = fs::read_to_string(&exclude).unwrap();
-    assert_eq!(left, "# mine\n/.agents/plugins/wiki/\n*.log\n");
-    assert_eq!(read(&repo, CLAUDE).unwrap(), own);
-}
-
-#[test]
 fn a_tracked_file_is_left_alone() {
     let hub = Hub::new();
     let repo = new_repo(&hub.c, "one");
@@ -469,31 +425,6 @@ fn a_tracked_file_is_left_alone() {
     hub.wait_for_problems(&repo, &tracked);
     assert_eq!(contents(&repo), before);
     assert!(hidden(&repo).is_empty());
-}
-
-#[test]
-fn a_link_is_not_followed() {
-    let hub = Hub::new();
-    let repo = new_repo(&hub.c, "one");
-    let outside = new_dir(&hub.c, "outside");
-    for file in [
-        "settings.local.json",
-        "config.toml",
-        "plugins.json",
-        "plugins/jira/x",
-    ] {
-        common::plugins::write(&outside, file, "{}");
-    }
-    for folder in [".claude", ".codex", ".agents"] {
-        link(&outside, &repo.join(folder));
-    }
-    let before = contents(&outside);
-    hub.all_off(&repo);
-    hub.set("agy", &repo, "wiki", true);
-    start(&hub.c, &hub.ids[0], &repo);
-    let links = json!({ "claude": ["link"], "codex": ["link", "untrusted"], "agy": ["link"] });
-    hub.wait_for_problems(&repo, &links);
-    assert_eq!(contents(&outside), before);
 }
 
 #[test]
@@ -548,28 +479,6 @@ fn writes_only_in_listed_projects() {
     assert!(files_under(&folder).is_empty());
     assert_eq!(contents(hub.c.dir.path().join("repos").as_path()), before);
     assert_eq!(hub.left(), [("claude".to_string(), key(&other))]);
-}
-
-#[test]
-fn an_accounts_own_folder_is_no_project() {
-    let hub = Hub::new();
-    let home = hub.c.home();
-    let account = home.join(".claude-other");
-    sign_in_to(&account);
-    agent(&hub.c, "claude", "D", Some(&account));
-    let folders = [".claude", ".codex", ".claude-other"].map(|name| home.join(name));
-    let look = || folders.each_ref().map(|folder| contents(folder));
-    let before = look();
-    for root in [&home, &account] {
-        hub.set("claude", root, "jira", false);
-        hub.set("codex", root, "jira", false);
-        start(&hub.c, &hub.ids[0], root);
-        let both =
-            json!({ "claude": ["account_folder"], "codex": ["account_folder", "untrusted"] });
-        hub.wait_for_problems(root, &both);
-    }
-    assert_eq!(look(), before);
-    assert!(hub.left().is_empty());
 }
 
 #[test]

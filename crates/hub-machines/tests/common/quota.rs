@@ -8,8 +8,3 @@ pub fn browser(c: &TestCore) -> Socket {
     assert_eq!(next(&mut socket)["type"], "hello");
     socket
 }
-
-pub fn close(mut socket: Socket) {
-    let _ = socket.close(None);
-    while socket.read().is_ok() {}
-}

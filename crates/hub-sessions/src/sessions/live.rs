@@ -10,10 +10,10 @@ use hub_agent_base::session::{
     LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
     picture_media_type, title_without_attachments, with_pictures,
 };
-use hub_base::caller::{Owner, new_owner};
-use hub_base::still_working::StillWorking;
-use hub_base::tool::Asker;
 use hub_folders::Follower;
+use hub_live::caller::{Owner, new_owner};
+use hub_live::still_working::StillWorking;
+use hub_live::tool::Asker;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 

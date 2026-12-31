@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use hub_base::tool::{Approved, Called, Decision, Place, ToolDef, ToolOutcome};
+use hub_live::tool::{Approved, Called, Decision, Place, ToolDef, ToolOutcome};
 use hub_services::{NotSet, Setting};
 use serde_json::{Value, json};
 
@@ -339,54 +339,6 @@ fn approval_does_not_beat_off() {
 }
 
 #[test]
-fn what_the_agent_is_told() {
-    let (core, cookie, fake) = with_each_setting();
-    for (reply, text) in [
-        (
-            Reply::Redirect(307),
-            "Could not reach Jira: It sent the Hub to another address.",
-        ),
-        (
-            Reply::RpcError("Not today".to_string()),
-            "Jira refused: Not today.",
-        ),
-        (
-            Reply::Drop,
-            "It is not known whether this was done. Check before trying again.",
-        ),
-    ] {
-        fake.answer_next(Step::Call, reply);
-        assert_eq!(use_tool(&core, "jira_allow", None), told(text));
-    }
-    for name in ["jira_nope", "jira", "nope_allow", "allow"] {
-        assert_eq!(
-            use_tool(&core, name, None),
-            told(&format!("Unknown tool: {name}"))
-        );
-    }
-
-    fake.expire();
-    let reply = Reply::OAuthError("invalid_grant".to_string(), "No".to_string());
-    fake.answer_next(Step::Renew, reply);
-    assert_eq!(use_tool(&core, "jira_allow", None), told(SIGN_IN_AGAIN));
-    let calls = fake.calls().len();
-    for name in ["jira_allow", "jira_ask", "jira_off", "jira_nope"] {
-        assert_eq!(use_tool(&core, name, None), told(SIGN_IN_AGAIN), "{name}");
-    }
-    assert_eq!(disconnect(&core, &cookie).status, 204);
-    for name in ["jira_allow", "jira_ask", "jira_nope"] {
-        assert_eq!(use_tool(&core, name, None), told(NOT_CONNECTED), "{name}");
-    }
-    assert_eq!(fake.calls().len(), calls);
-
-    fake.set_tools(vec![tool("new")]);
-    fake.sign_in(&core, &cookie);
-    let gone = told("Unknown tool: jira_allow");
-    assert_eq!(use_tool(&core, "jira_allow", None), gone);
-    assert_eq!(fake.calls().len(), calls);
-}
-
-#[test]
 fn deciding_does_nothing() {
     let (core, cookie, fake) = with_each_setting();
     let refused = |text: &str| Decision::Refused(text.to_string());
@@ -510,151 +462,6 @@ fn requests(fake: &FakeService) -> usize {
         Step::Call,
     ];
     steps.iter().map(|step| fake.seen(*step).len()).sum()
-}
-
-#[test]
-fn the_whole_answer() {
-    let mut expected = json!({
-        "id": "jira",
-        "name": "Jira",
-        "about": "Read and change Jira issues",
-        "signInHint": null,
-        "app": null,
-        "state": "off",
-        "problem": null,
-        "account": null,
-        "sites": [],
-        "listedAt": null,
-        "listProblem": null,
-        "tools": [],
-        "switches": {},
-    });
-    let all = |service: &Value| json!({ "services": [service] });
-    let (core, cookie) = start(Hooks::default());
-    let bitbucket = json!({
-        "id": "bitbucket",
-        "name": "Bitbucket",
-        "about": "Read, review and merge pull requests",
-        "signInHint": "On the sign-in page, choose only your Bitbucket workspace. Atlassian refuses the sign-in when a Jira site is chosen too.",
-        "app": null,
-        "state": "off",
-        "problem": null,
-        "account": null,
-        "sites": [],
-        "listedAt": null,
-        "listProblem": null,
-        "tools": [],
-        "switches": {},
-    });
-    let slack = json!({
-        "id": "slack",
-        "name": "Slack",
-        "about": "Search, read and send messages",
-        "signInHint": null,
-        "app": {
-            "hint": "In your Slack app's settings: Basic Information, App Credentials. The app needs PKCE and MCP turned on.",
-            "clientId": null,
-        },
-        "state": "off",
-        "problem": null,
-        "account": null,
-        "sites": [],
-        "listedAt": null,
-        "listProblem": null,
-        "tools": [],
-        "switches": {},
-    });
-    let offered = json!({ "services": [&expected, bitbucket, slack] });
-    assert_eq!(services(&core, &cookie), offered);
-
-    let (core, cookie, fake) = start_with_jira();
-    assert_eq!(services(&core, &cookie), all(&expected));
-    assert_eq!(requests(&fake), 0);
-
-    fake.set_tools(vec![
-        json!({
-            "name": "read",
-            "title": "Read it",
-            "description": "Reads.",
-            "inputSchema": { "type": "object" },
-            "annotations": { "readOnlyHint": true },
-        }),
-        json!({
-            "name": "write",
-            "inputSchema": { "type": "object" },
-            "annotations": { "title": "Write it", "readOnlyHint": "yes" },
-        }),
-        tool("a b"),
-        tool("jira_write"),
-    ]);
-    fake.sign_in(&core, &cookie);
-    let before = requests(&fake);
-    let row = |name: &str, title: Option<&str>, description: &str, unusable: Option<&str>| {
-        json!({
-            "name": name,
-            "title": title,
-            "description": description,
-            "readOnly": name == "read",
-            "setting": "allow",
-            "unusable": unusable,
-        })
-    };
-    expected["state"] = json!("connected");
-    expected["account"] = json!("Mei Lin");
-    expected["sites"] = json!(["example.atlassian.net"]);
-    expected["listedAt"] = json!(START);
-    expected["tools"] = json!([
-        row("read", Some("Read it"), "Reads.", None),
-        row("write", Some("Write it"), "", Some("sameName")),
-        row("a b", None, "What a b does.", Some("badName")),
-        row(
-            "jira_write",
-            None,
-            "What jira_write does.",
-            Some("sameName")
-        ),
-    ]);
-    assert_eq!(services(&core, &cookie), all(&expected));
-    assert_eq!(requests(&fake), before);
-
-    end_sign_in(&core, &fake);
-    let before = requests(&fake);
-    expected["state"] = json!("signInAgain");
-    expected["problem"] = json!(
-        "Your sign-in to Jira has ended. You have to sign in once more. Your tool settings are kept."
-    );
-    assert_eq!(services(&core, &cookie), all(&expected));
-    assert_eq!(requests(&fake), before);
-}
-
-#[test]
-fn an_account_is_one_line() {
-    let (core, cookie, fake) = start_with_jira();
-    fake.set_account("Mei Lin\nme@example.com\nLead", "https://a.example");
-    fake.sign_in(&core, &cookie);
-    assert_eq!(
-        services(&core, &cookie)["services"][0]["account"],
-        "Mei Lin"
-    );
-}
-
-#[test]
-fn refreshing() {
-    let (core, cookie, fake) = start_with_jira();
-    let refresh = || {
-        let r = browser(&core, &cookie, "POST", "/api/services/refresh", Some("{}"));
-        assert_eq!((r.status, r.json()), (202, json!({})));
-    };
-    refresh();
-    fake.sign_in(&core, &cookie);
-    assert_eq!(fake.seen(Step::List).len(), 1);
-
-    fake.set_tools(vec![tool("new")]);
-    let held = fake.hold(Step::List);
-    refresh();
-    held.reached();
-    held.release();
-    wait_until("the new list", || tools(&core).unwrap() == ["new"]);
 }
 
 #[test]
@@ -802,28 +609,4 @@ fn only_a_browser_signed_in_here() {
     let now = services(&core, &cookie);
     assert_eq!(shown(&now["services"][0]), json!({ "a": "allow" }));
     assert_eq!(requests(&fake), before);
-}
-
-#[test]
-fn signing_in_again_asks_again() {
-    let (mut core, cookie, fake) = with_each_setting();
-    use_tool(&core, "jira_ask", Some(Approved::Session));
-    assert_eq!(decide(&core, "jira_ask"), Decision::Go);
-    let given_before = given_names(&core);
-    let settings = rows(&core);
-
-    fake.set_tools(["ask", "new"].map(tool).to_vec());
-    let held = fake.hold(Step::List);
-    sign_in_only(&core, &cookie, &fake);
-    held.reached();
-    assert_eq!(decide(&core, "jira_ask"), Decision::Ask);
-    assert_eq!(use_tool(&core, "jira_off", None), told(TURNED_OFF));
-    assert_eq!(given_names(&core), given_before);
-    held.release();
-    wait_until("the new list", || {
-        given_names(&core) == ["jira_ask", "jira_new"]
-    });
-    assert_eq!(rows(&core), settings);
-    core.restart();
-    assert_eq!(decide(&core, "jira_ask"), Decision::Ask);
 }

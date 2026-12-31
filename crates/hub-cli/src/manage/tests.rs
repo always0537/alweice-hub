@@ -223,6 +223,24 @@ fn a_reused_pid_is_not_ours_and_is_left_alone() {
 }
 
 #[test]
+fn a_reused_pid_is_left_alone_while_its_port_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    p.state().user_services = false;
+    let c = ctx(&p, dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let core = serde_json::json!({
+        "pid": 77,
+        "port": listener.local_addr().unwrap().port(),
+        "startedAt": hub_platform::FAKE_STARTED_AT + 5_000,
+    });
+    std::fs::write(dir.path().join("core.json"), core.to_string()).unwrap();
+    assert_eq!(stop_core(&c), StopResult::Failed(77));
+    assert!(p.state().terminated.is_empty());
+    assert!(dir.path().join("core.json").exists());
+}
+
+#[test]
 fn r2_creation_time_within_a_second() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());

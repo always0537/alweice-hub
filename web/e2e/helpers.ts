@@ -140,26 +140,6 @@ export async function signOut(page: Page) {
   await dialog.getByRole('button', { name: 'Sign out' }).click()
 }
 
-export async function setTheme(page: Page, name: 'Dark' | 'Light') {
-  const dialog = await openSettings(page, 'thisDevice')
-  await dialog.getByRole('button', { name, exact: true }).click()
-  await closeSettings(page)
-}
-
-export async function tabTo(page: Page, stop: Locator) {
-  let reached = false
-  for (let i = 0; i < 40 && !reached; i++) {
-    await page.keyboard.press('Tab')
-    reached = await stop.evaluate((el) => el === document.activeElement)
-  }
-  expect(reached, `Tab reaches ${stop}`).toBe(true)
-  const shown = await stop.evaluate((el) => {
-    const style = getComputedStyle(el)
-    return style.outlineStyle !== 'none' || style.boxShadow !== 'none'
-  })
-  expect(shown, `focus shows on ${stop}`).toBe(true)
-}
-
 export async function addAgent(page: Page, folder: string, name: string) {
   const dialog = await openAgentSettings(page)
   const form = dialog.getByTestId('add-form')
@@ -278,22 +258,4 @@ export async function unfold(page: Page) {
   await expect(content.getByTestId('working')).toHaveCount(0)
   const folded = content.locator('[data-test=group-summary][aria-expanded=false]')
   while ((await folded.count()) > 0) await folded.first().click()
-}
-
-/**
- * Windows cannot remove a folder that is a running process's working folder (EPERM), and the core
- * runs git in a new conversation's folder.
- */
-export async function gitAnsweredFor(page: Page) {
-  const id = decodeURIComponent(new URL(page.url()).pathname.slice('/sessions/'.length))
-  await expect
-    .poll(async () => {
-      const res = await page.request.get('/api/sessions')
-      const { sessions } = (await res.json()) as {
-        sessions: { id: string; folder: { kind: string; gitError: string | null } }[]
-      }
-      const folder = sessions.find((s) => s.id === id)?.folder
-      return folder !== undefined && (folder.kind !== 'unknown' || folder.gitError !== null)
-    })
-    .toBe(true)
 }

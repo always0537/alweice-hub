@@ -28,10 +28,6 @@ pub fn session(c: &TestCore, agent: &str, steps: Value) -> String {
         .to_string()
 }
 
-pub fn done_session(c: &TestCore, agent: &str) -> String {
-    session(c, agent, json!([turn_done()]))
-}
-
 pub fn listed_title(c: &TestCore, id: &str) -> Value {
     list(c)
         .into_iter()

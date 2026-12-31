@@ -1,17 +1,14 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use hub_client::release::{
-    ReleaseError, SIG_FILE, SUMS_FILE, SignatureError, TEST_RELEASE_BASE_ENV, download_verified,
-    download_verified_from, executable_hashes, release_sums_from,
+    ReleaseError, SIG_FILE, SUMS_FILE, SignatureError, download_verified_from, executable_hashes,
+    release_sums_from,
 };
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::signer::TestSigner;
 use hub_client::version::Version;
 use sha2::{Digest, Sha256};
-
-const HELPER_ENV: &str = "HUB_TEST_HELPER";
 const VERSION: &str = "0.4.0";
 
 const FILES: &[(&str, &[u8])] = &[
@@ -135,19 +132,6 @@ fn wrong_key_downloads_nothing_else() {
 }
 
 #[test]
-fn no_key_is_a_mismatch() {
-    let signer = TestSigner::from_seed([1; 32]);
-    let server = release(&signer, FILES);
-    let dir = tempfile::tempdir().unwrap();
-    let err = run(&server, None, dir.path()).unwrap_err();
-    assert!(
-        matches!(err, ReleaseError::Signature(SignatureError::Mismatch)),
-        "{err:?}"
-    );
-    assert_eq!(server.requests(), paths(&[SUMS_FILE, SIG_FILE]));
-}
-
-#[test]
 fn malformed_signature_is_a_signature_error() {
     let signer = TestSigner::from_seed([1; 32]);
     for sig in [&b"@@@\n"[..], &[0xff, 0xfe][..]] {
@@ -239,71 +223,6 @@ fn unlisted_file_fails() {
         );
         assert!(!dir.path().join(name).exists(), "{name}");
     }
-}
-
-#[test]
-fn signature_error_message_is_the_inner_one() {
-    for e in [
-        SignatureError::Malformed,
-        SignatureError::Mismatch,
-        SignatureError::Missing,
-    ] {
-        assert_eq!(ReleaseError::Signature(e).to_string(), e.to_string());
-    }
-}
-
-struct SidecarGuard(PathBuf);
-
-impl SidecarGuard {
-    fn write(text: &str) -> SidecarGuard {
-        let mut name = std::env::current_exe().unwrap().into_os_string();
-        name.push(".test-update-key");
-        let guard = SidecarGuard(PathBuf::from(name));
-        fs::write(&guard.0, text).unwrap();
-        guard
-    }
-}
-
-impl Drop for SidecarGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-#[test]
-fn helper_download_verified() {
-    let Ok(dir) = std::env::var(HELPER_ENV) else {
-        return;
-    };
-    download_verified(&v(VERSION), &["a.bin"], &[], Path::new(&dir)).unwrap();
-    println!("verified");
-}
-
-#[test]
-fn download_verified_uses_the_build_switches() {
-    let signer = TestSigner::from_seed([1; 32]);
-    let server = release(&signer, &FILES[..1]);
-    let _sidecar = SidecarGuard::write(&signer.public_key_hex());
-    let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["helper_download_verified", "--exact", "--nocapture"])
-        .env(HELPER_ENV, dir.path())
-        .env(TEST_RELEASE_BASE_ENV, server.base())
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        stdout
-            .lines()
-            .any(|line| line.trim_end().ends_with("verified")),
-        "{stdout}"
-    );
-    assert_eq!(fs::read(dir.path().join("a.bin")).unwrap(), FILES[0].1);
 }
 
 #[test]

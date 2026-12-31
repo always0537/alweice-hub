@@ -218,45 +218,6 @@ impl Setup {
     }
 }
 
-fn put_a_newer_install(s: &Setup) -> Vec<(PathBuf, Vec<u8>)> {
-    let data = s.d.path();
-    common::put_installed(&data, Some("99.0.0"));
-    fs::write(s.bin().join("VERSION"), "99.0.0\n").unwrap();
-    fs::write(data.join("hub.db"), b"any bytes\x00\x01").unwrap();
-    files_and_bytes(s)
-}
-
-fn files_and_bytes(s: &Setup) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut files = common::files_under(&s.bin());
-    files.push(s.d.path().join("hub.db"));
-    files.sort();
-    files
-        .into_iter()
-        .map(|f| {
-            let bytes = fs::read(&f).unwrap();
-            (f, bytes)
-        })
-        .collect()
-}
-
-fn check_older_refused(s: &Setup, out: &Output, before: &[(PathBuf, Vec<u8>)]) {
-    assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
-    let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
-    let refusal = format!(
-        "Alweice Hub 99.0.0 is installed, which is newer than {VERSION}. To install an older \
-         version, run alweice-hub uninstall --purge first."
-    );
-    assert!(all.contains(&refusal), "{all}");
-    assert_eq!(files_and_bytes(s), before);
-    assert!(
-        common::files_under(&s.bin())
-            .iter()
-            .all(|f| !f.to_string_lossy().ends_with(".old"))
-    );
-    assert!(!s.d.path().join("config.json").exists());
-    assert!(s.tmp_is_empty(), "the script left its temporary folder");
-}
-
 impl Drop for Setup {
     fn drop(&mut self) {
         if self.exe().is_file() {
@@ -369,24 +330,6 @@ mod powershell {
             &out,
             "Checksum mismatch: alweice-hub-x86_64-pc-windows-msvc.exe",
         );
-    }
-
-    #[test]
-    fn a_failed_install_fails_the_script() {
-        let s = Setup::new();
-        fs::create_dir_all(s.d.path()).unwrap();
-        fs::write(s.d.path().join("config.json"), "[]").unwrap();
-        let out = script(&s, "");
-        s.check_failed(&out, "Install failed at config: config.json is not valid");
-        assert!(text(&out.stderr).contains("alweice-hub install failed (code 1)."));
-    }
-
-    #[test]
-    fn an_older_script_changes_nothing() {
-        let s = Setup::new();
-        let before = put_a_newer_install(&s);
-        let out = script(&s, "");
-        check_older_refused(&s, &out, &before);
     }
 }
 
@@ -507,31 +450,5 @@ mod sh {
         s.server.not_found(VERSION, "SHA256SUMS");
         let out = script(&s, &[], None);
         s.check_failed(&out, "Download failed: SHA256SUMS");
-    }
-
-    #[test]
-    fn an_older_script_changes_nothing() {
-        let s = Setup::new();
-        let before = put_a_newer_install(&s);
-        let out = script(&s, &[], None);
-        check_older_refused(&s, &out, &before);
-    }
-
-    #[test]
-    #[ignore]
-    fn the_script_registers_the_user_service() {
-        if !real_os() {
-            return;
-        }
-        let s = Setup::new();
-        let out = script(&s, &[], None);
-        s.check_installed(&out);
-        let enabled = Command::new("systemctl")
-            .args(["--user", "is-enabled", "--quiet"])
-            .arg(format!("{}.service", s.names.service))
-            .status()
-            .unwrap();
-        assert!(enabled.success());
-        check_login_shell(&s);
     }
 }

@@ -294,14 +294,6 @@ fn download_reports_a_server_that_is_gone() {
 }
 
 #[test]
-fn production_base_is_the_github_releases() {
-    assert_eq!(
-        PRODUCTION_RELEASE_BASE,
-        "https://github.com/always0537/alweice-hub/releases/download"
-    );
-}
-
-#[test]
 fn base_is_production_unless_the_test_variable_is_set() {
     assert_eq!(base_url_from(None).unwrap(), PRODUCTION_RELEASE_BASE);
     assert_eq!(

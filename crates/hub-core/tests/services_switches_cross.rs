@@ -8,10 +8,7 @@ use std::path::Path;
 use common::live::{work, work_text};
 use common::messages::Hub;
 use common::plugins::{default_dir, sh};
-use common::quota::{cli, until};
-use common::services::{
-    Call, asked, hub_with_jira, other_claude, questions, repo, service_tools, set, switch,
-};
+use common::services::{Call, hub_with_jira, other_claude, repo, service_tools, switch};
 use hub_platform::testing::{write_failing_cli, write_fake_cli};
 use hub_services::testing::{FakeService, Step};
 use serde_json::{Value, json};
@@ -107,31 +104,6 @@ fn turned_off_while_it_runs() {
     assert_eq!(read(&hub, &of_codex), done());
     assert_eq!(read(&hub, &mine), done());
     assert_eq!(fake.calls().len(), calls + 2);
-}
-
-#[test]
-fn off_ends_the_question() {
-    let (hub, fake) = hub();
-    set(&hub, "write", "ask");
-    let (repo, key) = repo(&hub);
-    let session = hub.start_in(&hub.agent, repo.to_str().unwrap(), "long");
-    let turn_off: [&dyn Fn(); 2] = [&|| set_agent(&hub, &hub.agent, false), &|| {
-        set_project(&hub, &key, json!(false));
-    }];
-    let mut socket = cli(&hub.c);
-    for turn_off in turn_off {
-        set_agent(&hub, &hub.agent, true);
-        let call = Call::start(&hub, &session, "jira_write");
-        let request = asked(&hub, &session, 1);
-        turn_off();
-        assert_eq!(call.outcome(), off());
-        let events = until(&mut socket, |e| {
-            e["type"] == "session.request_closed" && e["data"]["requestId"] == request
-        });
-        assert_eq!(events.last().unwrap()["data"]["outcome"], "cancelled");
-        assert!(questions(&hub, &session).is_empty());
-    }
-    assert!(fake.calls().is_empty());
 }
 
 #[test]

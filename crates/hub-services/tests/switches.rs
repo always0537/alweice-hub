@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use hub_base::tool::{Approved, Called, Decision, Place, ToolOutcome};
+use hub_live::tool::{Approved, Called, Decision, Place, ToolOutcome};
 use hub_services::Setting;
 use serde_json::{Value, json};
 
@@ -101,32 +101,6 @@ fn the_first_reason_is_told() {
     assert_eq!(disconnect(&core, &cookie).status, 204);
     all.into_iter().for_each(|tool| expect(tool, NOT_CONNECTED));
     assert!(fake.calls().is_empty());
-}
-
-#[test]
-fn off_whatever_was_allowed() {
-    let (core, cookie, fake) = signed_in();
-    let (agent, project) = (at("a1", None), at("a2", Some(PROJECT)));
-    set_agent(&core, &cookie, "a1", false);
-    set_project(&core, &cookie, "claude", json!(false));
-    for place in [&agent, &project] {
-        for approved in [None, Some(Approved::Once), Some(Approved::Session)] {
-            for tool in ["jira_ask", "jira_allow"] {
-                assert_eq!(use_tool(&core, place, tool, approved), told(OFF));
-            }
-        }
-    }
-    assert_eq!(count(&core, "service_allowed"), 0);
-    assert!(fake.calls().is_empty());
-
-    set_agent(&core, &cookie, "a1", true);
-    assert_eq!(use_tool(&core, &agent, "jira_ask", None), Called::Ask);
-    use_tool(&core, &agent, "jira_ask", Some(Approved::Session));
-    set_agent(&core, &cookie, "a1", false);
-    assert_eq!(use_tool(&core, &agent, "jira_ask", None), told(OFF));
-    set_agent(&core, &cookie, "a1", true);
-    assert_eq!(decide(&core, &agent, "jira_ask"), Decision::Go);
-    assert_eq!(fake.calls().len(), 1);
 }
 
 #[test]

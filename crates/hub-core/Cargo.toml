@@ -28,6 +28,7 @@ hub-agents.workspace = true
 hub-base.workspace = true
 hub-files.workspace = true
 hub-folders.workspace = true
+hub-live.workspace = true
 hub-machines.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 hub-plugins.workspace = true
@@ -53,6 +54,7 @@ hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
+hub-live = { workspace = true, features = ["testing"] }
 hub-machines = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 hub-plugins = { workspace = true, features = ["testing"] }
@@ -67,4 +69,3 @@ tokio = { workspace = true, features = ["test-util"] }
 # The event tests' WebSocket client; the version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 ulid = "1.2.1"
-zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

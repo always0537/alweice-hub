@@ -6,6 +6,7 @@ pub mod quota;
 pub mod team;
 
 pub use hub_base::testing::*;
+pub use hub_live::testing::asker;
 
 use std::net::TcpStream;
 use std::path::Path;

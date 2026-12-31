@@ -77,54 +77,6 @@ fn a_file_comes_as_it_is_on_disk() {
     assert_no_store(&r, "file");
 }
 
-#[test]
-fn a_file_keeps_its_name() {
-    let (c, cookie) = core();
-    let path = file(&c, "報告 v2#1.md", b"# hi\n");
-    let r = download(&c, &cookie, &path);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.header("content-disposition"),
-        Some("attachment; filename*=UTF-8''%E5%A0%B1%E5%91%8A%20v2%231.md")
-    );
-    assert_eq!(r.bytes, b"# hi\n");
-}
-
-#[test]
-fn an_empty_file_is_downloaded_empty() {
-    let (c, cookie) = core();
-    let path = file(&c, "empty.txt", b"");
-    let r = download(&c, &cookie, &path);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-length"), Some("0"));
-    assert!(r.bytes.is_empty());
-}
-
-#[test]
-fn what_cannot_be_downloaded_is_said_before_any_byte() {
-    let (c, cookie) = core();
-    let missing = c.home().join("nope.txt");
-    let r = download(&c, &cookie, &missing);
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (404, "FILE_NOT_FOUND"),
-        "{}",
-        r.body
-    );
-    assert_no_store(&r, "missing");
-    for raw in ["", "relative/a.txt"] {
-        let path = format!("/api/files/download?path={}", encode(raw));
-        let r = c.req("GET", &path, &[("Cookie", &cookie)], None);
-        assert_eq!(
-            (r.status, r.code().as_str()),
-            (400, "DIR_NOT_ABSOLUTE"),
-            "{raw:?}: {}",
-            r.body
-        );
-        assert_no_store(&r, raw);
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_not_a_file_and_is_never_opened() {
@@ -272,7 +224,7 @@ fn a_folder_comes_as_a_zip_of_what_is_in_it() {
 
 #[cfg(unix)]
 mod unix {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -355,29 +307,6 @@ mod unix {
             "{}",
             r.body
         );
-    }
-
-    #[test]
-    fn links_are_followed_unless_they_loop_or_lead_nowhere() {
-        let (c, cookie) = core();
-        let outside = file(&c, "outside.txt", b"from outside");
-        let dir = c.home().join("proj");
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join("sub/a.txt"), b"a").unwrap();
-        symlink(&outside, dir.join("linked.txt")).unwrap();
-        symlink("..", dir.join("sub/up")).unwrap();
-        symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
-        let r = download(&c, &cookie, &dir);
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(
-            unzipped_file(&r.bytes, "linked.txt"),
-            Some(b"from outside".to_vec())
-        );
-        assert_eq!(
-            skipped(&r.bytes),
-            ["dangling \u{2014} missing", "sub/up \u{2014} link loop"]
-        );
-        assert_eq!(unzipped_file(&r.bytes, "sub/a.txt"), Some(b"a".to_vec()));
     }
 
     #[test]

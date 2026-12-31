@@ -21,6 +21,7 @@ hub-agent-base.workspace = true
 hub-base.workspace = true
 hub-files.workspace = true
 hub-folders.workspace = true
+hub-live.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 lol_html = "3.0.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -40,6 +41,7 @@ hub-agents = { workspace = true, features = ["testing"] }
 hub-base = { workspace = true, features = ["testing"] }
 hub-files = { workspace = true, features = ["testing"] }
 hub-folders = { workspace = true, features = ["testing"] }
+hub-live = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

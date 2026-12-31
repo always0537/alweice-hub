@@ -5,14 +5,13 @@ mod common;
 use std::path::PathBuf;
 
 use common::live::wait_until;
-use common::machines::{browser, connect_to, with_token};
+use common::machines::with_token;
 use common::plugins::{
-    FakePlugins, Files, Repo, SKILL, add, assert_error, core_with_agents, core_with_agents_and,
-    ended, install as put_in_store, jobs, names_in, own, plugins_dir, read_files, some_files,
-    started, store, write,
+    FakePlugins, Files, Repo, SKILL, add, core_with_agents, install as put_in_store, jobs,
+    names_in, own, plugins_dir, read_files, some_files, store, write,
 };
 use common::{TestCore, sign_in};
-use hub_agent::plugins::{Found, Marker};
+use hub_agent::plugins::Marker;
 use serde_json::{Value, json};
 
 fn offering(name: &str, plugins: &[&str]) -> Value {
@@ -156,93 +155,4 @@ fn a_restart_keeps_the_backups() {
     assert_eq!(hub.fake.files(ONLY, "jira"), files);
     assert_eq!(hub.row(), None);
     hub.assert_backup(None);
-}
-
-const KINDS: [&str; 3] = ["claude", "codex", "agy"];
-
-struct Three {
-    c: TestCore,
-    cookie: String,
-    fake: FakePlugins,
-    ids: Vec<String>,
-    market: String,
-}
-
-impl Three {
-    fn new(with_own: &[(&str, bool)]) -> Three {
-        Three::with(with_own, &[], |_| {})
-    }
-
-    fn with(
-        with_own: &[(&str, bool)],
-        more: &[(&str, &str)],
-        configure: impl FnOnce(&mut TestCore),
-    ) -> Three {
-        let (c, cookie, fake, ids) = core_with_agents_and(&KINDS, configure);
-        fake.turn_on_copies("codex");
-        fake.have_one_per_name("agy");
-        let mut files = vec![
-            ("jira/skills/a/SKILL.md", SKILL),
-            ("jira/.claude-plugin/plugin.json", r#"{"version":"3.0.0"}"#),
-        ];
-        files.extend(more);
-        let repo = Repo::market(&c, "qa", &offering("qa", &["jira"]), &files);
-        let market = add(&c, &cookie, &repo.url());
-        for (kind, on) in with_own {
-            let from = (*kind != "agy").then_some("qa");
-            fake.put(kind, own("jira", from, "1.0.0", *on));
-        }
-        Three {
-            c,
-            cookie,
-            fake,
-            ids,
-            market,
-        }
-    }
-
-    fn has(&self, kind: &str) -> Vec<String> {
-        let mut plugins = self.fake.plugins(kind);
-        plugins.retain(|p| p.name == "jira");
-        let text = |p: Found| {
-            let whose = if p.ours { "ours" } else { "own" };
-            format!("{whose} {} {}", p.version.unwrap_or_default(), p.enabled)
-        };
-        plugins.into_iter().map(text).collect()
-    }
-
-    fn count(&self, table: &str) -> i64 {
-        let sql = format!("SELECT count(*) FROM {table}");
-        self.c.db().query_row(&sql, [], |r| r.get(0)).unwrap()
-    }
-
-    fn assert_untouched(&self) {
-        assert_eq!(names_in(&store(&self.c).join("plugins")), [""; 0]);
-        for kind in KINDS {
-            let has = self.has(kind);
-            assert!(has.iter().all(|copy| copy.starts_with("own ")), "{has:?}");
-        }
-        assert_eq!(self.count("plugin_pending"), 0);
-        assert!(names_in(&plugins_dir(&self.c, "work")).is_empty());
-    }
-}
-
-#[test]
-fn on_another_machine() {
-    let there = Three::new(&[("claude", true)]);
-    let here = Three::new(&[("claude", true)]);
-    connect_to(&here.c, "m1", &there.c);
-    let calls = here.fake.calls();
-    let body = json!({ "marketplace": there.market, "plugin": "jira", "agents": [there.ids[0]] });
-    let body = body.to_string();
-    let path = "/api/machines/m1/api/plugins/move";
-    let r = with_token(&here.c, "POST", path, Some(&body));
-    assert_error(&r, 403, "BROWSER_ONLY");
-    assert!(jobs(&there.c, &there.cookie).is_empty());
-    let r = browser(&here.c, &here.cookie, "POST", path, Some(&body));
-    assert_eq!(ended(&there.c, &there.cookie, &started(&r)), None);
-    assert_eq!(there.has("claude"), ["ours 3.0.0 true"]);
-    assert_eq!(here.has("claude"), ["own 1.0.0 true"]);
-    assert_eq!(here.fake.calls(), calls);
-    here.assert_untouched();
 }

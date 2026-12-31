@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use common::machines::{connect_route, route_to};
 use common::{JSON, TestCore, wait_until};
 use hub_base::auth::sha256_hex;
-use hub_base::tool::{Approved, Called, Decision, GivenService, Place, ToolOutcome};
+use hub_live::tool::{Approved, Called, Decision, GivenService, Place, ToolOutcome};
 use hub_machines::messages::{InSight, InboxError, Reach, Sight};
 use hub_machines::service_tools::ServiceCalls;
 use serde_json::{Value, json};

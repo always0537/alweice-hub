@@ -23,6 +23,7 @@ futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hub-base.workspace = true
 hub-http.workspace = true
+hub-live.workspace = true
 hub-platform.workspace = true
 hub-ssh.workspace = true
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }

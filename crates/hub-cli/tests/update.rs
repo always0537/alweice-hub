@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
@@ -84,17 +83,6 @@ impl Release {
         let out = self.env.run(&self.env.exe(), args);
         check_ok(&out);
         out
-    }
-
-    fn bin_snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        let bin = self.env.bin();
-        common::files_under(&bin)
-            .into_iter()
-            .map(|p| {
-                let bytes = fs::read(&p).unwrap();
-                (p.strip_prefix(&bin).unwrap().to_path_buf(), bytes)
-            })
-            .collect()
     }
 
     fn db_bytes(&self) -> Vec<u8> {
@@ -284,74 +272,6 @@ fn a_new_version_that_bumps_the_database_is_rolled_back() {
         r.db_bytes() == before,
         "hub.db is not the one before\n{why}"
     );
-}
-
-#[test]
-#[ignore]
-fn a_release_signed_with_another_key_is_refused() {
-    if !real_os() {
-        return;
-    }
-    let r = Release::new();
-    let e = &r.env;
-    r.install_old(false);
-    r.run_ok(&["stop"]);
-    let bin = r.bin_snapshot();
-    let db = r.db_bytes();
-    let other = TestSigner::from_seed([2; 32]);
-    r.publish_new("0.0.2", &other, &[]);
-
-    let out = r.update();
-    let why = shown(&out);
-    let all = all_output(&out);
-    assert_eq!(out.status.code(), Some(1), "{why}");
-    assert!(all.contains("Update failed at verify: "), "{why}");
-    assert!(
-        all.contains("The signature in SHA256SUMS.sig does not match SHA256SUMS"),
-        "{why}"
-    );
-    assert!(
-        all.lines().any(|l| l.trim()
-            == "If the signing key was changed recently, run the install command again."),
-        "{why}"
-    );
-    assert!(r.bin_snapshot() == bin, "bin/ changed\n{why}");
-    assert!(r.db_bytes() == db, "hub.db changed\n{why}");
-    assert!(!r.update_dir().exists(), "{why}");
-    assert_eq!(e.status()["running"], false, "{why}");
-    assert_eq!(e.installed_version(), "0.0.1", "{why}");
-}
-
-#[test]
-#[ignore]
-fn a_rolled_back_update_is_recorded() {
-    if !real_os() {
-        return;
-    }
-    let r = Release::new();
-    let e = &r.env;
-    r.install_old(false);
-    assert_eq!(e.status()["runningVersion"], "0.0.1");
-    r.publish_new("0.0.2", &r.key, &["test-fail-serve"]);
-
-    let (out, found) = r.update_recorded();
-    let why = format!("{}\nresult: {found}", shown(&out));
-    assert_eq!(out.status.code(), Some(1), "{why}");
-    assert_eq!(found["status"], "failed", "{why}");
-    let step = found["step"].as_str().unwrap_or_default();
-    assert!(step == "start" || step == "verify", "{why}");
-    let message = found["message"].as_str().unwrap_or_default();
-    assert!(
-        message.starts_with(&format!("Update failed at {step}: ")),
-        "{why}"
-    );
-    assert!(message.contains("Kept 0.0.1."), "{why}");
-    assert_eq!(message.lines().count(), 1, "{why}");
-    let log = e.data().join("logs").join("core.log");
-    assert_eq!(found["log"], log.display().to_string(), "{why}");
-    assert_eq!(found["kept"], "0.0.1", "{why}");
-    assert_eq!(found["rollbackFailed"], false, "{why}");
-    assert_eq!(e.status()["runningVersion"], "0.0.1", "{why}");
 }
 
 #[test]

@@ -1133,7 +1133,6 @@ name = "hub-base"
 version = "0.21.0"
 dependencies = [
  "argon2",
- "async-trait",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -1207,6 +1206,7 @@ dependencies = [
  "hub-base",
  "hub-files",
  "hub-folders",
+ "hub-live",
  "hub-machines",
  "hub-platform",
  "hub-plugins",
@@ -1227,7 +1227,6 @@ dependencies = [
  "tokio-tungstenite",
  "ulid",
  "workspace-hack",
- "zip",
 ]
 
 [[package]]
@@ -1285,6 +1284,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-live"
+version = "0.21.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "hub-base",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "workspace-hack",
+]
+
+[[package]]
 name = "hub-machines"
 version = "0.21.0"
 dependencies = [
@@ -1296,6 +1311,7 @@ dependencies = [
  "hub-base",
  "hub-client",
  "hub-http",
+ "hub-live",
  "hub-platform",
  "hub-ssh",
  "hyper-util",
@@ -1325,7 +1341,6 @@ name = "hub-platform"
 version = "0.21.0"
 dependencies = [
  "libc",
- "serde_json",
  "tempfile",
  "tokio",
  "windows",
@@ -1364,6 +1379,7 @@ dependencies = [
  "base64 0.22.1",
  "hub-base",
  "hub-http",
+ "hub-live",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1386,6 +1402,7 @@ dependencies = [
  "hub-base",
  "hub-files",
  "hub-folders",
+ "hub-live",
  "hub-platform",
  "lol_html",
  "rusqlite",
@@ -1406,7 +1423,6 @@ name = "hub-ssh"
 version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
- "hub-client",
  "hub-platform",
  "serde_json",
  "tempfile",
@@ -1424,6 +1440,7 @@ dependencies = [
  "futures-util",
  "hub-agent-base",
  "hub-base",
+ "hub-live",
  "hub-machines",
  "serde",
  "serde_json",
@@ -1441,6 +1458,7 @@ dependencies = [
  "axum",
  "hub-base",
  "hub-folders",
+ "hub-live",
  "hub-platform",
  "rusqlite",
  "serde",
@@ -3398,8 +3416,11 @@ dependencies = [
  "syn 3.0.10",
  "tokio",
  "tokio-util",
+ "toml_datetime",
+ "toml_parser",
  "windows-sys 0.101.0",
  "windows-sys 0.61.2",
+ "winnow",
  "zerocopy",
  "zeroize",
  "zlib-rs",
@@ -3412,7 +3433,6 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "flate2",
- "hub-agent",
  "hub-client",
  "roxmltree",
  "serde_json",

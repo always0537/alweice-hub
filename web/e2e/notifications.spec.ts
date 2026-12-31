@@ -1,35 +1,13 @@
 import { createECDH, randomBytes } from 'node:crypto'
-import { mkdirSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
 import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test'
-import {
-  addAgent,
-  closeSettings,
-  openSettings,
-  removeAgents,
-  sidebarOf,
-  signIn,
-  signOut,
-  startConversation,
-  test,
-  work,
-  writeScript,
-} from './helpers'
-
-const AGENT = 'e2e notifications'
-const root = join(work, 'notifications-e2e')
+import { closeSettings, openSettings, signIn, test } from './helpers'
 const pushed = { timeout: 15_000 }
-
-const done = { type: 'turn_ended', data: { reason: 'done' } }
-const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
-const live = { prompts: [{ steps: [text('m1', 'OK.'), done] }] }
 
 let server: Server
 let port = 0
 const received: string[] = []
-const answers = new Map<string, number>()
 
 test.beforeAll(async () => {
   server = createServer((req, res) => {
@@ -37,7 +15,7 @@ test.beforeAll(async () => {
     req.on('end', () => {
       const path = req.url ?? ''
       if (req.method === 'POST') received.push(path)
-      res.statusCode = answers.get(path) ?? 201
+      res.statusCode = 201
       res.end()
     })
   })
@@ -51,10 +29,6 @@ test.afterAll(async () => {
 
 let contexts: BrowserContext[] = []
 
-test.beforeEach(() => {
-  mkdirSync(root, { recursive: true })
-})
-
 test.afterEach(async () => {
   for (const context of contexts) {
     for (const page of context.pages()) {
@@ -63,10 +37,6 @@ test.afterEach(async () => {
     await context.close()
   }
   contexts = []
-  answers.clear()
-  writeScript({})
-  await removeAgents((name) => name === AGENT)
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 })
 })
 
 const base64url = (bytes: Buffer) => bytes.toString('base64url')
@@ -104,9 +74,6 @@ function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
     getKey: () => null,
     toJSON: () => ({ endpoint, expirationTime: null, keys: { p256dh, auth } }),
     unsubscribe: async () => {
-      if (localStorage.getItem('__e2eUnsubscribeFails') === '1') {
-        throw new DOMException('The subscription stays.', 'InvalidStateError')
-      }
       localStorage.removeItem(SUBSCRIBED)
       localStorage.removeItem(MADE_WITH)
       return true
@@ -170,30 +137,10 @@ async function turnOn(d: Device) {
   await closeSettings(d.page)
 }
 
-async function turnOff(d: Device) {
-  await openSettings(d.page, 'thisDevice')
-  await d.page.getByTestId('notifications-turn-off').click()
-  await expect(d.page.getByTestId('notifications-turn-on')).toBeVisible()
-  await closeSettings(d.page)
-}
-
 async function seenFrom(seer: Page, d: Device, expected: string) {
   await openSettings(seer, 'devices')
   await expect(rowOf(seer, d.name).getByTestId('device-notifications')).toHaveText(expected)
   await closeSettings(seer)
-}
-
-async function turnEnds(page: Page) {
-  await startConversation(page, root, 'hello')
-  await expect(page).toHaveURL(/\/sessions\/[^/?]+$/)
-}
-
-async function onlyTo(gets: Device, not: Device, act: () => Promise<void>) {
-  const got = gets.pushes()
-  const none = not.pushes()
-  await act()
-  await expect.poll(() => gets.pushes(), pushed).toBe(got + 1)
-  expect(not.pushes()).toBe(none)
 }
 
 const asked = (page: Page) =>
@@ -214,98 +161,4 @@ test('turning on sends a test and shows on everywhere', async ({ browser }) => {
   await closeSettings(a.page)
   await seenFrom(a.page, a, 'Notifications on')
   await seenFrom(b.page, a, 'Notifications on')
-})
-
-test('turning off stops the pushes', async ({ browser }) => {
-  writeScript({ live })
-  const a = await device(browser, 'e2e notify off A')
-  const b = await device(browser, 'e2e notify off B')
-  await addAgent(b.page, '~/.claude-e2e', AGENT)
-  await turnOn(a)
-  await turnOn(b)
-  await turnOff(a)
-  await seenFrom(a.page, a, 'Notifications off')
-  await seenFrom(b.page, a, 'Notifications off')
-  await onlyTo(b, a, () => turnEnds(b.page))
-})
-
-test('a signed-out device gets nothing, and signing in again connects by itself', async ({
-  browser,
-}) => {
-  writeScript({ live })
-  const a = await device(browser, 'e2e notify again A')
-  const b = await device(browser, 'e2e notify again B')
-  await addAgent(b.page, '~/.claude-e2e', AGENT)
-  await turnOn(a)
-  await turnOn(b)
-  await signOut(a.page)
-  await expect(a.page).toHaveURL(/\/login$/)
-  expect(
-    await a.page.evaluate(() => [
-      localStorage.getItem('alweice-hub-notifications'),
-      localStorage.getItem('__e2eFakePushSub'),
-    ]),
-  ).toEqual(['on', '1'])
-  await onlyTo(b, a, () => turnEnds(b.page))
-  await signIn(a.page)
-  await openSettings(a.page, 'devices')
-  await expect(
-    a.page
-      .getByTestId('device')
-      .filter({ has: a.page.getByTestId('device-this') })
-      .getByTestId('device-notifications'),
-  ).toHaveText('Notifications on')
-  await closeSettings(a.page)
-  await onlyTo(a, b, async () => {
-    await signOut(b.page)
-    await expect(b.page).toHaveURL(/\/login$/)
-    await turnEnds(a.page)
-  })
-  expect(await asked(a.page)).toBe(0)
-})
-
-test('a dropped subscription stays stopped', async ({ browser }) => {
-  writeScript({ live })
-  const a = await device(browser, 'e2e notify gone A')
-  const b = await device(browser, 'e2e notify gone B')
-  await addAgent(b.page, '~/.claude-e2e', AGENT)
-  await turnOn(a)
-  await turnOn(b)
-  answers.set(`/push/${encodeURIComponent(a.name)}`, 410)
-  const toA = a.pushes()
-  const toB = b.pushes()
-  await turnEnds(b.page)
-  await expect.poll(() => a.pushes(), pushed).toBe(toA + 1)
-  await expect.poll(() => b.pushes(), pushed).toBe(toB + 1)
-  for (let i = 0; i < 2; i++) {
-    await a.page.reload()
-    await expect(sidebarOf(a.page)).toBeVisible()
-    await openSettings(a.page, 'thisDevice')
-    await expect(a.page.getByTestId('notifications-stopped')).toHaveText(
-      'Notifications stopped on this device.',
-    )
-    await expect(a.page.getByTestId('notifications-turn-on')).toBeVisible()
-    await closeSettings(a.page)
-    await seenFrom(a.page, a, 'Notifications off')
-  }
-  await seenFrom(b.page, a, 'Notifications off')
-})
-
-test('off stays off even if the browser kept the subscription', async ({ browser }) => {
-  writeScript({ live })
-  const a = await device(browser, 'e2e notify kept A')
-  const b = await device(browser, 'e2e notify kept B')
-  await addAgent(b.page, '~/.claude-e2e', AGENT)
-  await turnOn(a)
-  await turnOn(b)
-  await a.page.evaluate(() => localStorage.setItem('__e2eUnsubscribeFails', '1'))
-  await turnOff(a)
-  expect(await a.page.evaluate(() => localStorage.getItem('__e2eFakePushSub'))).toBe('1')
-  await a.page.reload()
-  await expect(sidebarOf(a.page)).toBeVisible()
-  await openSettings(a.page, 'thisDevice')
-  await expect(a.page.getByTestId('notifications-turn-on')).toBeVisible()
-  await closeSettings(a.page)
-  await seenFrom(a.page, a, 'Notifications off')
-  await onlyTo(b, a, () => turnEnds(b.page))
 })

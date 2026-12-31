@@ -12,6 +12,23 @@ fn parts_workspace() -> Workspace {
     Workspace::parse(PARTS_METADATA, "/repo").unwrap()
 }
 
+fn select(
+    changed: &[String],
+    workspace: &Workspace,
+    changed_tags: &ChangedTags,
+    base_label: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Selection {
+    super::select(
+        changed,
+        workspace,
+        changed_tags,
+        &ChangedSettings::new(),
+        base_label,
+        exists,
+    )
+}
+
 fn select_with(changed: &[&str], exists: impl Fn(&str) -> bool) -> Selection {
     let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
     select(
@@ -554,6 +571,160 @@ fn a_changed_tag_picks_its_row() {
     assert_eq!(Vec::from_iter(changed_tags(&before, &now)), ["b", "c", "d"]);
 }
 
+fn selected_with_settings(
+    changed: &[&str],
+    settings: &[(&str, Result<&[&str], &str>)],
+) -> Selection {
+    let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
+    let settings = settings
+        .iter()
+        .map(|(path, crates)| {
+            let crates = crates
+                .map(|names| names.iter().map(|name| name.to_string()).collect())
+                .map_err(String::from);
+            (path.to_string(), crates)
+        })
+        .collect();
+    super::select(
+        &changed,
+        &tagged_workspace(),
+        &ChangedTags::new(),
+        &settings,
+        "HEAD^1",
+        |_| true,
+    )
+}
+
+#[test]
+fn changed_settings_pick_like_a_change_to_their_crates() {
+    for name in ["hub-cli", "hub-core", "hub-plugins", "hub-http"] {
+        for path in ["Cargo.lock", "Cargo.toml"] {
+            let by_settings = selected_with_settings(&[path], &[(path, Ok(&[name]))]);
+            let by_source = selected_in_parts(&[&format!("crates/{name}/src/x.rs")]);
+            assert_eq!(
+                by_settings.reasons,
+                by_source.reasons.replace(&format!("crates/{name}"), path)
+            );
+            assert_eq!(parts(by_settings), parts(by_source), "{path}: {name}");
+        }
+    }
+    assert_eq!(
+        selected_with_settings(&["Cargo.toml"], &[("Cargo.toml", Ok(&[]))]).reasons,
+        "changed: Cargo.toml → no tests"
+    );
+}
+
+#[test]
+fn changed_settings_add_to_the_other_changes() {
+    let by_settings = selected_with_settings(
+        &[
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/hub-cli/tests/manifest.rs",
+        ],
+        &[
+            ("Cargo.lock", Ok(&["hub-cli"])),
+            ("Cargo.toml", Ok(&["hub-files"])),
+        ],
+    );
+    let by_source = selected_in_parts(&["crates/hub-cli/src/x.rs", "crates/hub-files/src/x.rs"]);
+    assert_eq!(parts(by_settings), parts(by_source));
+}
+
+#[test]
+fn settings_that_reach_every_crate_pick_everything() {
+    for (crates, why) in [
+        (
+            Ok(&["hub-cli", "workspace-hack"][..]),
+            "base crate workspace-hack",
+        ),
+        (
+            Err("cannot read: git show failed"),
+            "cannot read: git show failed",
+        ),
+        (Err("workspace.package"), "workspace.package"),
+    ] {
+        assert_eq!(
+            selected_with_settings(&["Cargo.lock"], &[("Cargo.lock", crates)]),
+            Selection::everything(&format!("changed Cargo.lock ({why})"))
+        );
+    }
+}
+
+#[test]
+fn the_e2e_files_of_xtask_pick_its_tests_and_e2e() {
+    for path in [
+        "xtask/src/dist.rs",
+        "xtask/src/e2e.rs",
+        "xtask/src/e2e/tests.rs",
+        "xtask/src/e2e_imports.rs",
+        "xtask/src/e2e_report.rs",
+        "xtask/src/e2e_report/tests.rs",
+    ] {
+        assert_eq!(
+            selected_in_parts(&[path]).reasons,
+            "changed: xtask → testing xtask, e2e; skipping vitest, real OS",
+            "{path}"
+        );
+        assert_eq!(
+            parts(selected_in_parts(&[path])),
+            (crates(&["xtask"]), Vitest::None, true, false, false),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_files_that_only_xtask_uses_pick_its_tests() {
+    for path in [
+        "xtask/release-features.txt",
+        "xtask/src/hakari/tests.rs",
+        "xtask/src/kinds.rs",
+        "xtask/src/layers.rs",
+        "xtask/src/layers/tests.rs",
+        "xtask/src/platform.rs",
+        "xtask/src/release/mod.rs",
+        "xtask/src/smoke.rs",
+        "xtask/src/web_tarball.rs",
+        "xtask/src/workflows.rs",
+    ] {
+        assert_eq!(
+            parts(selected_in_parts(&[path])),
+            (crates(&["xtask"]), Vitest::None, false, false, false),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_other_files_of_xtask_pick_everything() {
+    for path in [
+        "xtask/Cargo.toml",
+        "xtask/src/changes.rs",
+        "xtask/src/changes/settings.rs",
+        "xtask/src/ci.rs",
+        "xtask/src/ci/tests.rs",
+        "xtask/src/empty_binaries.rs",
+        "xtask/src/hakari.rs",
+        "xtask/src/junit.rs",
+        "xtask/src/main.rs",
+        "xtask/src/new.rs",
+        "xtask/src/nextest.rs",
+        "xtask/src/rust_report.rs",
+        "xtask/src/scripts/mod.rs",
+        "xtask/src/slowest.rs",
+        "xtask/src/tags.rs",
+        "xtask/src/version.rs",
+        "xtask/src/warm.rs",
+        "xtask/testdata/e2e-report.json",
+    ] {
+        assert_eq!(
+            selected_in_parts(&["xtask/src/e2e.rs", path]),
+            Selection::everything(&format!("changed {path} (shared settings)"))
+        );
+    }
+}
+
 #[test]
 fn basic_runs_for_every_product_change() {
     for name in tagged_workspace().names() {
@@ -793,4 +964,118 @@ fn take_all_flag() {
     assert_eq!(take(&["--all", "--workers", "3"]), Some((true, workers)));
     assert_eq!(take(&["--all", "--all"]), None);
     assert_eq!(take(&["--bogus"]), Some((false, list(&["--bogus"]))));
+}
+
+fn os_only(selection: &Selection) -> Selection {
+    limited(selection, Some("1".to_string()))
+}
+
+#[test]
+fn os_only_keeps_hub_platform_and_the_tests_that_run_the_executable() {
+    for (path, kept) in [
+        (
+            "crates/hub-platform/src/x.rs",
+            rust(&[
+                ("hub-cli", only(&["serve"])),
+                ("hub-core", only(&["remote_notices"])),
+                ("hub-machines", only(&["machines"])),
+                ("hub-platform", Pick::All),
+                ("hub-ssh", only(&["install_key", "sshd"])),
+            ]),
+        ),
+        (
+            "crates/hub-core/src/x.rs",
+            rust(&[
+                ("hub-cli", only(&["serve"])),
+                ("hub-core", only(&["remote_notices"])),
+                ("hub-machines", only(&["machines"])),
+                ("hub-ssh", only(&["install_key", "sshd"])),
+            ]),
+        ),
+        (
+            "crates/hub-cli/tests/serve.rs",
+            rust(&[("hub-cli", only(&["serve"]))]),
+        ),
+    ] {
+        assert_eq!(os_only(&selected_in_parts(&[path])).rust, kept, "{path}");
+    }
+}
+
+#[test]
+fn os_only_adds_no_test_that_was_not_selected() {
+    let selection = selected_in_parts(&["crates/hub-plugins/src/x.rs"]);
+    assert_eq!(
+        selection.rust,
+        rust(&[
+            ("hub-core", unit_and(&["basic", "plugins_cross"])),
+            ("hub-plugins", Pick::All),
+        ])
+    );
+    assert_eq!(os_only(&selection).rust, Rust::None);
+}
+
+#[test]
+fn os_only_runs_no_vitest_and_leaves_the_other_jobs_alone() {
+    for path in ["web/src/api.ts", "web/index.html", "web/package.json"] {
+        let selection = selected_in_parts(&[path, "crates/hub-cli/src/x.rs"]);
+        assert_ne!(selection.vitest, Vitest::None, "{path}");
+        let limited = os_only(&selection);
+        assert_eq!(limited.vitest, Vitest::None, "{path}");
+        assert_eq!(
+            (limited.e2e, limited.real_os),
+            (selection.e2e, selection.real_os),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn os_only_does_not_limit_everything() {
+    for why in ["HUB_TEST_ALL=1", "changed Cargo.lock (shared settings)"] {
+        let everything = Selection::everything(why);
+        let limited = os_only(&everything);
+        assert_eq!(
+            limited.reasons,
+            format!("testing everything: {why}; Windows PR: everything, not OS-related only")
+        );
+        assert_eq!(parts(limited), parts(everything));
+    }
+}
+
+#[test]
+fn os_only_is_off_when_not_set_or_empty() {
+    let selection = selected_in_parts(&["crates/hub-core/src/x.rs", "web/src/api.ts"]);
+    for off in [None, Some(String::new())] {
+        assert_eq!(limited(&selection, off), selection);
+    }
+}
+
+#[test]
+fn os_only_says_what_it_skips() {
+    for (changed, added) in [
+        (
+            &["crates/hub-plugins/src/x.rs"][..],
+            ", skipping 2 crates; no rust tests",
+        ),
+        (
+            &["crates/hub-cli/src/x.rs", "web/src/api.ts"],
+            ", skipping vitest; testing hub-cli (serve), hub-core (remote_notices), \
+             hub-machines (machines), hub-ssh (install_key, sshd)",
+        ),
+        (
+            &[
+                "crates/hub-files/src/x.rs",
+                "crates/hub-cli/tests/serve.rs",
+                "web/src/api.ts",
+            ],
+            ", skipping 4 crates and vitest; testing hub-cli (serve), hub-core (remote_notices)",
+        ),
+        (&["docs/proxy.md"], "; no rust tests"),
+    ] {
+        let selection = selected_in_parts(changed);
+        assert_eq!(
+            os_only(&selection).reasons,
+            format!("{}; Windows PR: OS-related only{added}", selection.reasons)
+        );
+    }
 }

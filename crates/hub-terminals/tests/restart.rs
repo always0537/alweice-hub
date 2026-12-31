@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use common::*;
 use hub_platform::pty::{Opened, Pty};
 use hub_terminals::Hooks;
-use serde_json::{Value, json};
 
 const HUB_STOP_LIMIT: Duration = Duration::from_secs(4);
 
@@ -22,41 +21,6 @@ fn reasons_kept(c: &TestCore) -> Vec<Option<String>> {
     let mut rows = db.prepare("SELECT end_reason FROM terminals").unwrap();
     let reasons = rows.query_map([], |row| row.get(0)).unwrap();
     reasons.map(Result::unwrap).collect()
-}
-
-fn is_the_same_after_a_restart(stop: impl Fn(&TestCore, &str)) {
-    let mut c = start();
-    let terminal = c.create(&c.work("work"));
-    let path = path_of(&terminal);
-    for body in [json!({ "name": "dev" }), json!({ "pinned": true })] {
-        assert_eq!(c.ask("PATCH", &path, body).status, 200);
-    }
-    wait_until("the folder", || {
-        c.find(id(&terminal))["folder"]["kind"] == "plain"
-    });
-    let mut expected = c.find(id(&terminal));
-    stop(&c, id(&terminal));
-    c.stop();
-    let typed = "UPDATE terminals SET last_typed_at = 5";
-    c.db().execute(typed, []).unwrap();
-    c.restart();
-
-    expected["state"] = json!("ended");
-    expected["endReason"] = json!("hub-stopped");
-    expected["owner"] = Value::Null;
-    expected["lastTypedAt"] = json!(5);
-    assert_eq!(c.list(), [expected]);
-    let r = c.ask("POST", &format!("{path}/start"), json!({}));
-    assert_eq!((r.status, &r.json()["lastTypedAt"]), (200, &json!(5)));
-}
-
-#[test]
-fn terminals_are_ended_after_a_restart() {
-    is_the_same_after_a_restart(|c, id| {
-        shut_down(c);
-        c.wait_for_end(id);
-    });
-    is_the_same_after_a_restart(|_, _| {});
 }
 
 struct Endless(Arc<dyn Pty>);

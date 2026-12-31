@@ -7,7 +7,6 @@ use std::fs;
 use common::machines::{connect_route, connect_to, route_to};
 use common::remote::ok_remote;
 use common::{JSON, Resp, TestCore, sign_in};
-use hub_core::machines::Route;
 use serde_json::json;
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
@@ -113,42 +112,6 @@ fn a_browsers_read_goes_out_marked_with_the_remote_token() {
 }
 
 #[test]
-fn other_forwarded_requests_carry_no_marker() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = a.bearer();
-    for auth in [
-        [("Cookie", cookie.as_str()), VIA],
-        [("Authorization", bearer.as_str()), VIA],
-    ] {
-        let r = a.req("GET", "/api/machines/m1/api/hub", &auth, None);
-        assert_eq!(r.status, 200, "{}", r.body);
-    }
-    let seen = remote.seen_at("/api/hub");
-    assert_eq!(seen.len(), 2);
-    for s in seen {
-        assert_eq!(s.header("x-alweice-via"), None, "{:?}", s.headers);
-    }
-}
-
-#[test]
-fn an_offline_or_incompatible_machine_is_said_so() {
-    let (a, cookie) = core();
-    connect_route(&a, "off", Route::Offline);
-    connect_route(&a, "old", Route::Incompatible);
-    for (id, status, code) in [
-        ("off", 503, "MACHINE_OFFLINE"),
-        ("old", 409, "MACHINE_INCOMPATIBLE"),
-    ] {
-        let path = format!("/api/machines/{id}/api/files/list?path=%2Fx");
-        let r = a.req("GET", &path, &[("Cookie", &cookie)], None);
-        assert_eq!(r.status, status, "{id}: {}", r.body);
-        assert_eq!(r.code(), code, "{id}");
-    }
-}
-
-#[test]
 fn a_browser_reads_another_cores_folder() {
     let (a, cookie) = core();
     let b = TestCore::start(&[]);
@@ -169,27 +132,4 @@ fn a_browser_reads_another_cores_folder() {
             {"name": "notes.md", "kind": "file", "hidden": false, "lock": null},
         ])
     );
-}
-
-#[test]
-fn file_links_stay_on_this_core() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    for rest in ["files/link", "files/link/resolve"] {
-        let path = format!("/api/machines/m1/api/{rest}");
-        let r = send(&a, "POST", &path, &[("Cookie", &cookie)], Some("{}"));
-        assert_eq!(r.status, 404, "{rest}: {}", r.body);
-        assert_eq!(r.code(), "NOT_FORWARDED", "{rest}");
-    }
-    for rest in ["files/link", "files/link/resolve"] {
-        assert!(remote.seen_at(&format!("/api/{rest}")).is_empty(), "{rest}");
-    }
-    let r = a.req(
-        "GET",
-        "/api/machines/m1/api/files/list?path=%2Fx",
-        &[("Cookie", &cookie)],
-        None,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
 }

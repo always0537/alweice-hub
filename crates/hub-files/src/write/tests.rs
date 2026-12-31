@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,4 +63,29 @@ fn only_a_new_file_gets_the_mode_asked_for() {
     hub_platform::set_unix_mode(&there, 0o640).unwrap();
     save("there", Some(&hash(b"old")), Some(0o600));
     assert_eq!(mode(&there), on_linux(0o640));
+}
+
+#[test]
+fn a_link_and_its_file_are_one_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let key = |path: &Path| hub_platform::dir_key(&Target::of(path).unwrap().path);
+    fs::create_dir(at("sub")).unwrap();
+    fs::write(at("a.txt"), "").unwrap();
+    fs::write(at("b.txt"), "").unwrap();
+    let same = at("sub").join("..").join("a.txt");
+    assert_eq!(key(&same), key(&at("a.txt")));
+    assert_ne!(key(&at("b.txt")), key(&at("a.txt")));
+
+    for to in ["a.txt", "missing.txt"] {
+        let link = at("sub").join(to);
+        let target = Path::new("..").join(to);
+        match hub_platform::make_link(&target.to_string_lossy(), &link) {
+            Ok(()) => assert_eq!(key(&link), key(&at(to)), "{to}"),
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                eprintln!("skipped: cannot make links here: {e}");
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }

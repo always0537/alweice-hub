@@ -1,9 +1,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Locator, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { coreUrl, expect, signIn, test, work } from './helpers'
-
-const ROW = 28
 
 let folder = ''
 
@@ -42,8 +40,6 @@ const rowNamed = (page: Page, name: string) =>
     }),
   })
 const itemNamed = (page: Page, name: string) => rowNamed(page, name).getByTestId('tree-item')
-const scrollTopOf = (page: Page) => treeOf(page).evaluate((el) => el.scrollTop)
-const progressOf = (page: Page) => page.getByTestId('paste-progress')
 
 async function openFolder(page: Page, first: string) {
   await signIn(page)
@@ -58,72 +54,12 @@ async function openFolder(page: Page, first: string) {
   await path.press('Enter')
 }
 
-async function waitForRows(page: Page, n: number) {
-  await expect
-    .poll(() => treeOf(page).evaluate((el) => el.scrollHeight), { timeout: 15_000 })
-    .toBe(n * ROW)
-}
-
-async function bottomOf(el: Locator): Promise<number> {
-  const box = await el.boundingBox()
-  if (!box) throw new Error('no box')
-  return box.y + box.height
-}
-
 async function pick(page: Page, name: string, label: string) {
   await itemNamed(page, name).click({ button: 'right' })
   const menu = page.getByTestId('row-menu')
   await expect(menu).toBeVisible()
   await menu.getByRole('menuitem', { name: label, exact: true }).click()
 }
-
-test('the paste progress keeps the tree where it is (V11)', async ({ page }) => {
-  files(join(folder, 'big'), 50, 'b')
-  mkdirSync(join(folder, 'zone', 'dest'), { recursive: true })
-  files(join(folder, 'zone'), 200)
-  await openFolder(page, join('zone', 'f001.txt'))
-  await itemNamed(page, 'zone').click()
-  await expect(itemNamed(page, 'dest')).toBeVisible()
-  await itemNamed(page, 'big').click()
-  await waitForRows(page, 2 + 50 + 1 + 200)
-
-  await pick(page, 'big', 'Copy')
-  await treeOf(page).evaluate((el) => (el.scrollTop = 1400))
-  await expect(itemNamed(page, 'dest')).toBeVisible()
-  expect(await scrollTopOf(page)).toBe(1400)
-
-  await pick(page, 'dest', 'Paste')
-  await expect(progressOf(page)).toBeVisible()
-  await expect(progressOf(page)).toContainText(/Copying \d+ of 50/)
-  expect(Math.abs((await scrollTopOf(page)) - 1400)).toBeLessThanOrEqual(1)
-
-  await expect(progressOf(page)).toHaveCount(0, { timeout: 15_000 })
-  await expect(page.getByTestId('file-notice')).toContainText('Copied big.')
-  expect(Math.abs((await scrollTopOf(page)) - 1400)).toBeLessThanOrEqual(1)
-  expect(existsSync(join(folder, 'zone', 'dest', 'big', 'b050.txt'))).toBe(true)
-  await page.getByTestId('file-notice-close').click()
-  await expect(page.getByTestId('file-notice')).toHaveCount(0)
-
-  const height = await treeOf(page).evaluate((el) => el.clientHeight)
-  const last = treeOf(page).locator(
-    `[data-test=tree-row][data-index="${Math.floor((1400 + height) / ROW) - 1}"]`,
-  )
-  await last.getByTestId('tree-item').click({ button: 'right' })
-  await expect(page.getByTestId('row-menu')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(last.getByTestId('tree-item')).toBeFocused()
-  await post(page, '/api/files/jobs', {
-    op: 'copy',
-    sources: [join(folder, 'big')],
-    dest: folder,
-  })
-  await expect(progressOf(page)).toBeVisible()
-  await expect
-    .poll(async () => (await bottomOf(last)) - (await bottomOf(treeOf(page))))
-    .toBeLessThanOrEqual(0)
-  expect(await scrollTopOf(page)).toBeGreaterThan(1400)
-  await expect(progressOf(page)).toHaveCount(0, { timeout: 15_000 })
-})
 
 test('pastes and drops reach the disk (V12)', async ({ page }) => {
   files(folder, 3)

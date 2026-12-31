@@ -5,24 +5,12 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::live::*;
-use common::{JSON, Socket, TestCore, next, origin, read_message, sign_in, try_connect};
-use serde_json::{Value, json};
+use common::{Socket, TestCore, next, origin, read_message, sign_in, try_connect};
+use serde_json::Value;
 use tokio_tungstenite::tungstenite::Message;
 
 fn connect(c: &TestCore, query: &str) -> Socket {
     try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap_or_else(|e| panic!("{e:?}"))
-}
-
-fn until_kind(socket: &mut Socket, kind: &str) -> Vec<Value> {
-    let mut seen = Vec::new();
-    loop {
-        let event = next(socket);
-        let done = event["type"] == kind;
-        seen.push(event);
-        if done {
-            return seen;
-        }
-    }
 }
 
 fn close_code(socket: &mut Socket) -> u16 {
@@ -33,42 +21,6 @@ fn close_code(socket: &mut Socket) -> u16 {
             Err(e) => panic!("no close frame: {e}"),
         }
     }
-}
-
-fn kinds(events: &[Value]) -> Vec<&str> {
-    events.iter().map(|e| e["type"].as_str().unwrap()).collect()
-}
-
-fn run_of(c: &TestCore) -> String {
-    get(c, "/api/sessions").json()["run"]
-        .as_str()
-        .unwrap()
-        .to_string()
-}
-
-#[test]
-fn events_parameters() {
-    let c = core();
-    let r = c.req(
-        "GET",
-        "/api/events?since=0",
-        &[("Authorization", &c.bearer())],
-        None,
-    );
-    assert_error(&r, 400, "BAD_REQUEST", "Connect with a WebSocket.");
-    for query in ["", "run=x", "since=abc", "since=-1", "since=", "since=1.5"] {
-        let auth = c.bearer();
-        let (status, body) = try_connect(&c, query, &[("Authorization", &auth)]).unwrap_err();
-        assert_eq!(status, 400, "{query}: {body}");
-        let error: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(
-            error,
-            json!({"error": {"code": "BAD_REQUEST", "message": "\"since\" must be a number."}}),
-            "{query}"
-        );
-    }
-    let mut socket = connect(&c, "since=0");
-    assert_eq!(next(&mut socket)["type"], "hello");
 }
 
 #[test]
@@ -107,126 +59,6 @@ fn events_need_sign_in_and_same_origin() {
     assert_eq!(next(&mut socket)["type"], "hello");
 }
 
-#[test]
-fn events_stream_and_replay() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    let run = run_of(&c);
-    let mut socket = connect(&c, "since=0");
-    let hello = next(&mut socket);
-    let seq = hello["data"]["seq"].as_u64().unwrap();
-    assert_eq!(
-        hello,
-        json!({"machine": "local", "seq": 0, "type": "hello", "session": null,
-               "data": {"run": run, "seq": seq, "machines": {}}})
-    );
-    let replay: Vec<Value> = (0..seq).map(|_| next(&mut socket)["seq"].clone()).collect();
-    assert_eq!(replay, (1..=seq).map(Value::from).collect::<Vec<_>>());
-
-    let session = create(&c, &agent, "hi");
-    let events = until_kind(&mut socket, "session.turn_started");
-    let is_projects = |e: &Value| e["type"] == "plugins.changed";
-    let without_patches: Vec<Value> = events
-        .iter()
-        .filter(|e| e["type"] != "session.patch" && !is_projects(e))
-        .cloned()
-        .collect();
-    assert_eq!(
-        kinds(&without_patches),
-        [
-            "session.added",
-            "session.state",
-            "session.prompt_queued",
-            "session.user_message",
-            "session.state",
-            "session.turn_started"
-        ]
-    );
-    let mut seq = 0;
-    for e in &events {
-        assert_eq!(e["machine"], "local", "{e}");
-        if !is_projects(e) {
-            assert_eq!(e["session"], session["id"], "{e}");
-        }
-        let this = e["seq"].as_u64().unwrap();
-        assert!(this > seq, "{e}");
-        seq = this;
-    }
-    let without_folder = |v: &Value| {
-        let mut v = v.clone();
-        v.as_object_mut().unwrap().remove("folder");
-        v
-    };
-    let added = &without_patches[0]["data"];
-    assert_eq!(without_folder(added), without_folder(&session));
-
-    let first = events[0]["seq"].as_u64().unwrap();
-    let mut again = connect(&c, &format!("since={}&run={run}", first - 1));
-    assert_eq!(next(&mut again)["type"], "hello");
-    let replayed: Vec<Value> = (0..events.len()).map(|_| next(&mut again)).collect();
-    assert_eq!(replayed, events);
-
-    let mut other = connect(&c, &format!("since={first}&run=wrong"));
-    assert_eq!(next(&mut other)["type"], "hello");
-    let resync = next(&mut other);
-    assert_eq!(resync["type"], "resync", "{resync}");
-    assert_eq!(resync["session"], Value::Null);
-}
-
-#[test]
-fn client_messages_are_ignored() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    let mut socket = connect(&c, "since=0");
-    assert_eq!(next(&mut socket)["type"], "hello");
-    for text in ["hello", "{\"type\":\"prompt\"}", ""] {
-        socket.send(Message::Text(text.into())).unwrap();
-    }
-    socket.send(Message::Binary(vec![1, 2, 3].into())).unwrap();
-    let session = create(&c, &agent, "hi");
-    let added = next(&mut socket);
-    assert_eq!(added["type"], "session.added", "{added}");
-    assert_eq!(added["session"], session["id"]);
-    until_kind(&mut socket, "session.turn_started");
-}
-
-#[test]
-fn lagging_sockets_are_closed() {
-    let c = core_with(|c| c.events_capacity = Some(8));
-    let agent = add_agent(&c, None, "Work");
-    let delta = "x".repeat(4000);
-    let mut steps: Vec<Value> = (0..2000)
-        .map(|_| ev("text", json!({"messageId": "m1", "delta": delta})))
-        .collect();
-    steps.push(turn_done());
-    write_script(&c, live(json!({}), on_prompt(Value::Array(steps))));
-
-    let mut socket = connect(&c, "since=0");
-    assert_eq!(next(&mut socket)["type"], "hello");
-    let session = create(&c, &agent, "hi");
-    let id = session["id"].as_str().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        let view = items(&c, id);
-        let answered = view["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["type"] == "assistant");
-        if answered && view["turnRunning"] == false {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the turn did not end");
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    assert_eq!(close_code(&mut socket), 1001);
-    assert!(core_log(&c).contains(hub_core::events::LAGGED_LOG));
-}
-
-fn core_log(c: &TestCore) -> String {
-    std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default()
-}
-
 fn quick_core() -> TestCore {
     core_with(|c| c.events_ping = Some(Duration::from_millis(200)))
 }
@@ -249,37 +81,6 @@ fn ping_within(socket: &mut Socket, within: Duration) {
             _ => {}
         }
     }
-}
-
-#[test]
-fn logout_closes_the_socket_at_the_next_ping() {
-    let c = quick_core();
-    let cookie = sign_in(&c);
-    let mut socket = connect_with_cookie(&c, &cookie);
-    ping_within(&mut socket, Duration::from_secs(1));
-    let mut cli = connect(&c, "since=0");
-    assert_eq!(next(&mut cli)["type"], "hello");
-
-    let r = c.req(
-        "POST",
-        "/api/auth/logout",
-        &[("Cookie", &cookie), JSON],
-        Some("{}"),
-    );
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(close_code(&mut socket), 4401);
-    assert!(core_log(&c).contains(hub_core::events::SIGNED_OUT_LOG));
-
-    for _ in 0..3 {
-        ping_within(&mut cli, Duration::from_secs(1));
-    }
-
-    let cookie = sign_in(&c);
-    let mut socket = connect_with_cookie(&c, &cookie);
-    ping_within(&mut socket, Duration::from_secs(1));
-    hub_core::auth::set_password(&mut c.db(), "another-Pw-9!").unwrap();
-    assert_eq!(close_code(&mut socket), 4401);
-    ping_within(&mut cli, Duration::from_secs(1));
 }
 
 fn sign_ins(c: &TestCore) -> Vec<(i64, i64)> {

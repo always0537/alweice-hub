@@ -11,7 +11,11 @@ use crate::ci::cargo_command;
 use crate::repo_root;
 use crate::tags::{self, Tag, Tags};
 
-#[derive(Debug, PartialEq)]
+mod settings;
+
+use settings::ChangedSettings;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Selection {
     pub rust: Rust,
     pub vitest: Vitest,
@@ -22,7 +26,7 @@ pub struct Selection {
     pub workspace: Workspace,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Rust {
     All,
     None,
@@ -36,7 +40,7 @@ pub enum Pick {
     UnitTestsAnd(Vec<String>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Vitest {
     All,
     None,
@@ -55,6 +59,50 @@ impl Selection {
             workspace: Workspace::default(),
         }
     }
+
+    fn os_related_only(&self) -> Selection {
+        if self.all {
+            return Selection {
+                reasons: format!(
+                    "{}; Windows PR: everything, not OS-related only",
+                    self.reasons
+                ),
+                ..self.clone()
+            };
+        }
+        let picked = match &self.rust {
+            Rust::Crates(crates) => crates.clone(),
+            Rust::All | Rust::None => BTreeMap::new(),
+        };
+        let kept: BTreeMap<String, Pick> = picked
+            .iter()
+            .filter_map(|(name, pick)| Some((name.clone(), self.workspace.os_related(name, pick)?)))
+            .collect();
+        let mut skipping = Vec::new();
+        if kept.len() < picked.len() {
+            skipping.push(format!("{} crates", picked.len() - kept.len()));
+        }
+        if self.vitest != Vitest::None {
+            skipping.push("vitest".to_string());
+        }
+        let mut reasons = format!("{}; Windows PR: OS-related only", self.reasons);
+        if !skipping.is_empty() {
+            reasons += &format!(", skipping {}", skipping.join(" and "));
+        }
+        let rust = if kept.is_empty() {
+            reasons += "; no rust tests";
+            Rust::None
+        } else {
+            reasons += &format!("; testing {}", pick_texts(&kept).join(", "));
+            Rust::Crates(kept)
+        };
+        Selection {
+            rust,
+            vitest: Vitest::None,
+            reasons,
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +110,7 @@ struct Package {
     name: String,
     folder: String,
     uses: BTreeSet<String>,
+    declares: BTreeSet<String>,
     tests: Vec<String>,
     has_lib: bool,
     has_bin: bool,
@@ -92,7 +141,13 @@ impl Workspace {
             .iter()
             .map(|(at, package)| {
                 let manifest = string(package, "manifest_path", at)?;
-                let uses = array(package, "dependencies", at)?
+                let dependencies = array(package, "dependencies", at)?;
+                let declares = dependencies
+                    .iter()
+                    .filter_map(|d| d["rename"].as_str().or(d["name"].as_str()))
+                    .map(String::from)
+                    .collect();
+                let uses = dependencies
                     .iter()
                     .filter(|dependency| dependency["path"].is_string())
                     .filter_map(|dependency| dependency["name"].as_str())
@@ -106,6 +161,7 @@ impl Workspace {
                     folder: package_folder(manifest, root)
                         .ok_or_else(|| format!("{at}manifest_path is not in {root}: {manifest}"))?,
                     uses,
+                    declares,
                     tests,
                     has_lib: !target_names(package, "lib").is_empty(),
                     has_bin: !target_names(package, "bin").is_empty(),
@@ -161,6 +217,17 @@ impl Workspace {
             .any(|(tagged, tag)| tagged == test && tag.runs_the_executable)
     }
 
+    fn os_related(&self, name: &str, pick: &Pick) -> Option<Pick> {
+        if name == OS_CRATE {
+            return Some(pick.clone());
+        }
+        let mut tests = self.tagged(name, |tag| tag.runs_the_executable);
+        if let Pick::Binaries(picked) | Pick::UnitTestsAnd(picked) = pick {
+            tests.retain(|test| picked.contains(test));
+        }
+        (!tests.is_empty()).then(|| Pick::Binaries(Vec::from_iter(tests)))
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.packages.iter().map(|p| p.name.as_str())
     }
@@ -187,6 +254,14 @@ impl Workspace {
         self.packages
             .iter()
             .find(|p| p.folder.strip_prefix("crates/") == Some(folder))
+    }
+
+    fn that_declare(&self, dependencies: &BTreeSet<String>) -> BTreeSet<String> {
+        self.packages
+            .iter()
+            .filter(|p| !p.declares.is_disjoint(dependencies))
+            .map(|p| p.name.clone())
+            .collect()
     }
 
     fn with_dependents(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
@@ -244,12 +319,57 @@ fn package_folder(manifest: &str, root: &str) -> Option<String> {
         .map(String::from)
 }
 
+struct XtaskFiles {
+    e2e: bool,
+    paths: &'static [&'static str],
+}
+
+const XTASK_FILES: &[XtaskFiles] = &[
+    XtaskFiles {
+        e2e: true,
+        paths: &[
+            "xtask/src/dist.rs",
+            "xtask/src/e2e.rs",
+            "xtask/src/e2e/",
+            "xtask/src/e2e_imports.rs",
+            "xtask/src/e2e_report.rs",
+            "xtask/src/e2e_report/",
+        ],
+    },
+    XtaskFiles {
+        e2e: false,
+        paths: &[
+            "xtask/release-features.txt",
+            "xtask/src/hakari/",
+            "xtask/src/kinds.rs",
+            "xtask/src/layers.rs",
+            "xtask/src/layers/",
+            "xtask/src/platform.rs",
+            "xtask/src/release/",
+            "xtask/src/smoke.rs",
+            "xtask/src/web_tarball.rs",
+            "xtask/src/workflows.rs",
+        ],
+    },
+];
+
+fn xtask_files(path: &str) -> Option<&'static XtaskFiles> {
+    let is_listed =
+        |listed: &&str| path == *listed || (listed.ends_with('/') && path.starts_with(*listed));
+    XTASK_FILES
+        .iter()
+        .find(|files| files.paths.iter().any(is_listed))
+}
+
 enum Class<'a> {
     E2e,
     /// `vitest related` does not follow a file that tests read with `fs`.
     WebAll,
     Web(&'a str),
     Crate(&'a Package),
+    Xtask {
+        e2e: bool,
+    },
     Shared,
     Docs,
     Unclassified,
@@ -273,6 +393,8 @@ fn classify<'a>(path: &'a str, workspace: &'a Workspace) -> Class<'a> {
     const SHARED_FOLDERS: &[&str] = &[".cargo/", ".config/", ".github/", "xtask/"];
     if let Some(package) = workspace.package_in_crates(path) {
         Class::Crate(package)
+    } else if let Some(files) = xtask_files(path) {
+        Class::Xtask { e2e: files.e2e }
     } else if SHARED_FILES.contains(&path) || SHARED_FOLDERS.iter().any(|f| path.starts_with(f)) {
         Class::Shared
     } else if path.starts_with("docs/")
@@ -309,6 +431,8 @@ pub(crate) const ASSEMBLY: &[&str] = &["hub-core", "hub-cli"];
 const BASE_CRATES: &[&str] = &["hub-base", "hub-mask", "workspace-hack"];
 
 const NOT_PRODUCT: &[&str] = &["xtask", "workspace-hack"];
+
+const OS_CRATE: &str = "hub-platform";
 
 const REAL_OS_READERS: &[&str] = &["hub-cli", "hub-client", "hub-core", "hub-platform"];
 
@@ -355,6 +479,7 @@ pub fn select(
     changed: &[String],
     workspace: &Workspace,
     changed_tags: &ChangedTags,
+    changed_settings: &ChangedSettings,
     base_label: &str,
     exists: impl Fn(&str) -> bool,
 ) -> Selection {
@@ -426,10 +551,30 @@ pub fn select(
                     }
                 }
             }
+            Class::Xtask { e2e: with_e2e } => {
+                scopes.insert("xtask");
+                changed_crates.insert("xtask".to_string());
+                e2e |= with_e2e;
+            }
             Class::Docs => {
                 scopes.insert("docs");
             }
-            Class::Shared => for_everything.push(format!("{path} (shared settings)")),
+            Class::Shared => match changed_settings.get(path) {
+                None => for_everything.push(format!("{path} (shared settings)")),
+                Some(Err(why)) => for_everything.push(format!("{path} ({why})")),
+                Some(Ok(crates)) => {
+                    scopes.insert(path);
+                    for name in crates {
+                        if BASE_CRATES.contains(&name.as_str()) {
+                            for_everything.push(format!("{path} (base crate {name})"));
+                        }
+                        if ASSEMBLY.contains(&name.as_str()) {
+                            assembly.insert(name.clone());
+                        }
+                        changed_crates.insert(name.clone());
+                    }
+                }
+            },
             Class::Unclassified => for_everything.push(format!("{path} (not classified)")),
         }
         for (start, reader) in READ_ELSEWHERE {
@@ -525,6 +670,21 @@ pub fn select(
     }
 }
 
+fn pick_texts<'a>(picks: impl IntoIterator<Item = (&'a String, &'a Pick)>) -> Vec<String> {
+    picks
+        .into_iter()
+        .map(|(name, pick)| match pick {
+            Pick::All => name.clone(),
+            Pick::Binaries(binaries) => format!("{name} ({})", binaries.join(", ")),
+            Pick::UnitTestsAnd(binaries) => {
+                let unit_tests = std::iter::once("unit tests");
+                let all = unit_tests.chain(binaries.iter().map(String::as_str));
+                format!("{name} ({})", Vec::from_iter(all).join(", "))
+            }
+        })
+        .collect()
+}
+
 fn reasons(
     scopes: &BTreeSet<&str>,
     changed_crates: &BTreeSet<String>,
@@ -535,20 +695,10 @@ fn reasons(
 ) -> String {
     let scopes = Vec::from_iter(scopes.iter().copied()).join(", ");
     let picked = |is_changed: bool| {
-        crates
+        let picks = crates
             .iter()
-            .filter(|(name, _)| changed_crates.contains(*name) == is_changed)
-            .map(|(name, pick)| match pick {
-                Pick::All => name.clone(),
-                Pick::Binaries(binaries) => format!("{name} ({})", binaries.join(", ")),
-                Pick::UnitTestsAnd(binaries) => {
-                    let unit_tests = std::iter::once("unit tests");
-                    let all = unit_tests.chain(binaries.iter().map(String::as_str));
-                    format!("{name} ({})", Vec::from_iter(all).join(", "))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+            .filter(|(name, _)| changed_crates.contains(*name) == is_changed);
+        pick_texts(picks).join(", ")
     };
     let mut testing = Vec::new();
     let mut skipping = Vec::new();
@@ -598,13 +748,16 @@ enum Base {
 }
 
 /// Empty is the same as not set, because ci.yml can only leave a variable empty.
+fn set(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.is_empty())
+}
+
 fn how_to_start(
     all_flag: bool,
     test_all: Option<String>,
     test_base: Option<String>,
     ci: bool,
 ) -> Start {
-    let set = |value: Option<String>| value.filter(|v| !v.is_empty());
     if all_flag {
         Start::Everything("--all".to_string())
     } else if let Some(value) = set(test_all) {
@@ -731,6 +884,7 @@ fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
         &changed,
         &workspace,
         &read_changed_tags(root, &rev, &changed)?,
+        &settings::read(root, &rev, &changed, &workspace),
         &label,
         |path| root.join(path).exists(),
     ))
@@ -745,8 +899,11 @@ fn or_everything(selection: Result<Selection, String>) -> Selection {
     selection.unwrap_or_else(|e| Selection::everything(&format!("cannot tell what changed: {e}")))
 }
 
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
 pub fn read(root: &Path, all_flag: bool) -> Selection {
-    let variable = |name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
     let ci = std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true");
     let start = how_to_start(
         all_flag,
@@ -758,6 +915,17 @@ pub fn read(root: &Path, all_flag: bool) -> Selection {
         Start::Everything(why) => Selection::everything(&why),
         Start::Since(base) => or_everything(since(root, base, ci)),
     }
+}
+
+fn limited(selection: &Selection, os_only: Option<String>) -> Selection {
+    match set(os_only) {
+        Some(_) => selection.os_related_only(),
+        None => selection.clone(),
+    }
+}
+
+pub fn for_tests(selection: &Selection) -> Selection {
+    limited(selection, variable("HUB_TEST_OS_ONLY"))
 }
 
 fn github_output_lines(selection: &Selection) -> String {
@@ -775,7 +943,7 @@ fn append_github_output(path: &OsStr, selection: &Selection) -> std::io::Result<
 
 pub fn run(github_output: bool) -> bool {
     let selection = read(&repo_root(), false);
-    println!("{}", selection.reasons);
+    println!("{}", for_tests(&selection).reasons);
     if !github_output {
         return true;
     }

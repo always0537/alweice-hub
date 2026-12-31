@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use hub_base::tool::ServiceSwitches;
+use hub_live::tool::ServiceSwitches;
 use serde::Serialize;
 
 use crate::app::ServiceApp;

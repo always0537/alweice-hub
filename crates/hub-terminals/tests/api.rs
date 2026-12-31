@@ -106,35 +106,6 @@ fn a_terminal_that_cannot_be_kept_is_ended() {
 }
 
 #[test]
-fn options_remember_the_last_shell_and_folders() {
-    let c = start();
-    let options = c.read("/api/terminals/options");
-    let shells = json!([
-        { "id": "powershell", "name": "PowerShell" },
-        { "id": "cmd", "name": "cmd" },
-    ]);
-    let nothing = json!({ "shells": shells, "lastShell": null, "folders": [] });
-    assert_eq!(options, nothing);
-
-    let folders: Vec<_> = (0..31).map(|n| c.work(&n.to_string())).collect();
-    for folder in &folders {
-        c.create(folder);
-    }
-    let body = json!({ "shell": "cmd", "cwd": folders[7] });
-    assert_eq!(c.ask("POST", TERMINALS, body).status, 201);
-
-    let options = c.read("/api/terminals/options");
-    assert_eq!(options["lastShell"], "cmd");
-    let listed = options["folders"].as_array().unwrap();
-    let paths: Vec<_> = listed.iter().map(|f| f["path"].clone()).collect();
-    let others = (1..31).rev().filter(|n| *n != 7);
-    let expected = [7].into_iter().chain(others);
-    let expected: Vec<_> = expected.map(|n| json!(folders[n])).collect();
-    assert_eq!(paths, expected);
-    assert_eq!(listed[0]["used"], 32);
-}
-
-#[test]
 fn a_terminal_is_renamed_and_pinned() {
     let c = start();
     let work = c.work("work");

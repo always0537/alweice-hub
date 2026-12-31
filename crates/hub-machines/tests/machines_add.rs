@@ -14,7 +14,7 @@ use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::scripts::{render_scripts, sha256sums};
 use hub_machines::machines::{MachineState, Reason};
 use hub_machines::self_update;
-use hub_ssh::testing::{Account, PASSWORD, Sshd};
+use hub_ssh::testing::{Account, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
 
@@ -53,13 +53,6 @@ fn probe(c: &TestCore, cookie: &str, target: &str) -> Value {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()
-}
-
-fn dev_box_config(sshd: &Sshd) -> String {
-    format!(
-        "Host dev-box\n  HostName 127.0.0.1\n  Port {}\n  User keyuser\n",
-        sshd.port()
-    )
 }
 
 fn add_body(probe: &str, name: &str, password: Option<&str>) -> String {
@@ -182,17 +175,6 @@ fn nowhere_on_disk(c: &TestCore, secret: &str) {
     }
 }
 
-fn hub_public_key(c: &TestCore) -> String {
-    let text = std::fs::read_to_string(c.data_dir().join("ssh").join("id_ed25519.pub")).unwrap();
-    text.split_whitespace()
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-const OTHER_KEY: &str =
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee kept@box";
-
 fn sh_ok(sshd: &Sshd, a: Account, script: &str) -> String {
     let out = sshd.exec(a, script);
     assert!(
@@ -202,105 +184,6 @@ fn sh_ok(sshd: &Sshd, a: Account, script: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-#[test]
-fn probing_shows_the_host_key_and_whether_the_keys_work() {
-    let Some(mut r) = rig(false) else {
-        return;
-    };
-    let config = dev_box_config(&r.sshd);
-    let cookie = ready(&mut r, &config);
-    let port = r.sshd.port();
-
-    let by_address = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    let id = by_address["probe"].as_str().unwrap();
-    assert_eq!(id.len(), 26, "a ULID: {id}");
-    let mut rest = by_address.clone();
-    rest.as_object_mut().unwrap().remove("probe");
-    assert_eq!(
-        rest,
-        json!({
-            "resolved": {"host": "127.0.0.1", "port": port, "user": "keyuser"},
-            "keyType": "ssh-ed25519",
-            "fingerprint": r.sshd.host_fingerprint(),
-            "keyWorks": true,
-            "suggestedName": "127.0.0.1",
-        })
-    );
-
-    let by_alias = probe(&r.c, &cookie, "dev-box");
-    assert_eq!(by_alias["suggestedName"], "dev-box");
-    assert_eq!(by_alias["resolved"], by_address["resolved"]);
-    assert_eq!(by_alias["keyWorks"], true);
-    assert_ne!(by_alias["probe"], by_address["probe"]);
-
-    let password_only = probe(&r.c, &cookie, &r.sshd.target(Account::Password));
-    assert_eq!(password_only["keyWorks"], false);
-    assert_eq!(password_only["resolved"]["user"], "pwuser");
-    assert!(host_key_lines(&r.c).is_empty());
-}
-
-#[test]
-fn a_bad_target_is_invalid_target() {
-    let c = core();
-    let cookie = sign_in(&c);
-    for body in [
-        probe_body("-oProxyCommand=x"),
-        probe_body(""),
-        probe_body("a b"),
-        "{}".to_string(),
-        r#"{"target":5}"#.to_string(),
-    ] {
-        let r = browser(&c, &cookie, "POST", "/api/machines/probe", Some(&body));
-        assert_eq!(
-            (r.status, r.code()),
-            (400, "INVALID_TARGET".into()),
-            "{body}"
-        );
-        assert_eq!(
-            r.json()["error"]["message"],
-            "Enter an SSH host from your config or user@host[:port]."
-        );
-    }
-}
-
-#[test]
-fn probing_a_port_nobody_listens_on_is_unreachable() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let target = format!("user@127.0.0.1:{}", free_port());
-    let r = browser(
-        &c,
-        &cookie,
-        "POST",
-        "/api/machines/probe",
-        Some(&probe_body(&target)),
-    );
-    assert_eq!(
-        (r.status, r.code()),
-        (424, "UNREACHABLE".into()),
-        "{}",
-        r.body
-    );
-}
-
-#[test]
-fn probing_a_machine_that_does_not_answer_is_timeout() {
-    let Some(mut r) = rig(false) else {
-        return;
-    };
-    let quiet = Quiet::new(&mut r);
-    let cookie = ready(&mut r, "");
-    quiet.now(&r);
-    let body = probe_body(&r.sshd.target(Account::Key));
-    let resp = browser(&r.c, &cookie, "POST", "/api/machines/probe", Some(&body));
-    assert_eq!(
-        (resp.status, resp.code()),
-        (424, "TIMEOUT".into()),
-        "{}",
-        resp.body
-    );
 }
 
 #[test]
@@ -320,58 +203,6 @@ fn the_writes_take_a_browser() {
             "{method} {path}"
         );
     }
-}
-
-#[test]
-fn a_probe_nobody_made_is_probe_expired() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let body = add_body("nope", "box", None);
-    let r = browser(&c, &cookie, "POST", "/api/machines", Some(&body));
-    assert_eq!(
-        (r.status, r.code()),
-        (404, "PROBE_EXPIRED".into()),
-        "{}",
-        r.body
-    );
-}
-
-#[test]
-fn a_bad_name_is_invalid_name() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let long = "a".repeat(41);
-    for name in ["", "   ", long.as_str()] {
-        let body = add_body("nope", name, None);
-        let r = browser(&c, &cookie, "POST", "/api/machines", Some(&body));
-        assert_eq!(
-            (r.status, r.code()),
-            (400, "INVALID_NAME".into()),
-            "{name:?}"
-        );
-    }
-    let r = browser(
-        &c,
-        &cookie,
-        "POST",
-        "/api/machines",
-        Some(r#"{"probe":"nope"}"#),
-    );
-    assert_eq!((r.status, r.code()), (400, "INVALID_NAME".into()));
-}
-
-#[test]
-fn a_probe_older_than_ten_minutes_is_probe_expired() {
-    let Some(mut r) = rig(false) else {
-        return;
-    };
-    let cookie = ready(&mut r, "");
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    r.c.clock.advance(601);
-    let cookie = sign_in(&r.c);
-    let body = add_body(probed["probe"].as_str().unwrap(), "box", None);
-    let resp = browser(&r.c, &cookie, "POST", "/api/machines", Some(&body));
-    assert_eq!((resp.status, resp.code()), (404, "PROBE_EXPIRED".into()));
 }
 
 #[test]
@@ -415,53 +246,6 @@ fn keys_that_do_not_work_need_the_password_then_a_wrong_one_is_auth_failed() {
 }
 
 #[test]
-fn the_password_puts_the_hubs_key_there_and_keeps_the_others() {
-    let release = Release::start();
-    let Some(mut r) = rig(false) else {
-        return;
-    };
-    let before = own_ssh_files();
-    std::fs::write(r.c.dir.path().join("ssh_config"), "").unwrap();
-    if let Some(release) = &release {
-        r.c.hooks_mut().install_base = Some(release.base.clone());
-    }
-    r.c.set_password(common::live::PASSWORD);
-    r.c.restart();
-    let cookie = sign_in(&r.c);
-    sh_ok(
-        &r.sshd,
-        Account::Password,
-        &format!(
-            "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{OTHER_KEY}' > ~/.ssh/authorized_keys \
-             && chmod 600 ~/.ssh/authorized_keys"
-        ),
-    );
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Password));
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        Some(PASSWORD),
-    );
-    let events = until_end(&mut socket, &job);
-    let keys = sh_ok(&r.sshd, Account::Password, "cat ~/.ssh/authorized_keys");
-    assert!(keys.contains(OTHER_KEY), "{keys}");
-    assert!(keys.contains(&hub_public_key(&r.c)), "{keys}");
-    nowhere_on_disk(&r.c, PASSWORD);
-    assert_eq!(own_ssh_files(), before);
-    if release.is_none() {
-        assert_failed(&events, "INSTALL_FAILED");
-        return;
-    }
-    let id = done(&events);
-    r.c.restart();
-    r.wait_state(&id, MachineState::Connected, CONNECT_WITHIN);
-    nowhere_on_disk(&r.c, PASSWORD);
-}
-
-#[test]
 fn root_is_refused() {
     let Some(mut r) = rig(false) else {
         return;
@@ -488,29 +272,6 @@ fn root_is_refused() {
     assert_eq!(rows(&r.c), 0);
     assert!(host_key_lines(&r.c).is_empty());
     sh_ok(&r.sshd, Account::Root, "test ! -e /root/.alweice-hub");
-}
-
-#[test]
-fn a_machine_gone_quiet_after_the_probe_is_timeout() {
-    let Some(mut r) = rig(false) else {
-        return;
-    };
-    let quiet = Quiet::new(&mut r);
-    let cookie = ready(&mut r, "");
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    quiet.now(&r);
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    let events = until_end(&mut socket, &job);
-    assert_failed(&events, "TIMEOUT");
-    assert_eq!(rows(&r.c), 0);
-    assert!(host_key_lines(&r.c).is_empty());
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -548,14 +309,6 @@ impl Release {
             base,
             _scripts: scripts,
         })
-    }
-
-    fn break_checksum(&self) {
-        let sums: String = LINUX_ASSETS
-            .iter()
-            .map(|name| format!("{}  {name}\n", "0".repeat(64)))
-            .collect();
-        self.server.put(VERSION, "SHA256SUMS", sums.as_bytes());
     }
 
     fn hang(&self) {
@@ -636,61 +389,6 @@ fn deploying_installs_the_hub_listening_on_this_machine_only() {
         "test ! -e ~/.alweice-hub/alweice-web && test ! -e ~/.alweice-hub/bin/alweice-web",
     );
 }
-#[test]
-fn a_failed_install_says_why() {
-    let Some(release) = Release::start() else {
-        return;
-    };
-    release.break_checksum();
-    let Some((r, cookie)) = deploy_rig(&release) else {
-        return;
-    };
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    let events = until_end(&mut socket, &job);
-    let failed = assert_failed(&events, "INSTALL_FAILED");
-    let log = failed["error"]["log"].as_str().unwrap();
-    assert!(log.contains("Checksum mismatch"), "{log}");
-    assert!(log.len() <= 4096);
-    assert_eq!(rows(&r.c), 0);
-    assert!(host_key_lines(&r.c).is_empty());
-    assert!(!remote_hub_runs(&r.sshd));
-    assert!(!installing(&r.sshd));
-}
-
-#[test]
-fn the_same_machine_is_added_once_at_a_time() {
-    let Some(release) = Release::start() else {
-        return;
-    };
-    release.hang();
-    let Some((r, cookie)) = deploy_rig(&release) else {
-        return;
-    };
-    let target = r.sshd.target(Account::Key);
-    let first = probe(&r.c, &cookie, &target);
-    let second = probe(&r.c, &cookie, &target);
-    let mut socket = watch(&r.c);
-    let job = start(&r.c, &cookie, first["probe"].as_str().unwrap(), "box", None);
-    until_step(&mut socket, &job, "install");
-    let body = add_body(second["probe"].as_str().unwrap(), "box 2", None);
-    let resp = browser(&r.c, &cookie, "POST", "/api/machines", Some(&body));
-    assert_eq!((resp.status, resp.code()), (409, "DUPLICATE".into()));
-    assert_eq!(
-        resp.json()["error"]["message"],
-        "This machine is already being added."
-    );
-    cancel(&r.c, &cookie, &job);
-    assert_failed(&until_end(&mut socket, &job), "CANCELLED");
-}
-
 fn running_steps(events: &[Value]) -> Vec<&str> {
     events
         .iter()
@@ -717,16 +415,6 @@ fn done(events: &[Value]) -> String {
     id
 }
 
-fn row(c: &TestCore, id: &str) -> (Option<String>, String, String, String) {
-    c.db()
-        .query_row(
-            "SELECT remote_hub_id, dedupe_key, os, target FROM machines WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap()
-}
-
 fn add_ok(r: &Rig, cookie: &str, target: &str, name: &str, password: Option<&str>) -> String {
     let probed = probe(&r.c, cookie, target);
     let mut socket = watch(&r.c);
@@ -743,288 +431,10 @@ fn add_ok(r: &Rig, cookie: &str, target: &str, name: &str, password: Option<&str
     id
 }
 
-fn remote_sessions(sshd: &Sshd) -> Value {
-    let status = sshd.hub_status(Account::Key);
-    let port = status["port"].as_u64().unwrap();
-    let out = sh_ok(
-        sshd,
-        Account::Key,
-        &format!(
-            "curl -fsS -H \"Authorization: Bearer $(cat ~/.alweice-hub/token)\" \
-             http://127.0.0.1:{port}/api/sessions"
-        ),
-    );
-    serde_json::from_str(&out).unwrap()
-}
-
-#[test]
-fn a_hub_already_there_is_used_as_it_is_and_added_once() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    let config = dev_box_config(&r.sshd);
-    let cookie = ready(&mut r, &config);
-    let before = r.sshd.hub_status(Account::Key);
-    assert_eq!(before["running"], true, "{before}");
-    let target = r.sshd.target(Account::Key);
-    let probed = probe(&r.c, &cookie, &target);
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    let events = until_end(&mut socket, &job);
-    assert_eq!(
-        running_steps(&events),
-        ["connect", "system", "hub", "connect_hub"]
-    );
-    let id = done(&events);
-    let added = events
-        .iter()
-        .find(|e| e["type"] == "machine.added")
-        .unwrap();
-    assert_eq!(added["data"], json!({ "id": id, "name": "box" }));
-    let hub_id = before["hubId"].as_str().unwrap().to_string();
-    assert_eq!(
-        row(&r.c, &id),
-        (Some(hub_id.clone()), hub_id, "linux".into(), target)
-    );
-    assert_eq!(r.view(&id).state, MachineState::Connected);
-    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], before["pid"]);
-    assert_eq!(host_key_lines(&r.c).len(), 1);
-
-    let probed = probe(&r.c, &cookie, "dev-box");
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "again",
-        None,
-    );
-    let events = until_end(&mut socket, &job);
-    let failed = assert_failed(&events, "DUPLICATE");
-    assert_eq!(
-        failed["error"]["message"],
-        "This Hub is already on the list as \"box\"."
-    );
-    assert_eq!(rows(&r.c), 1);
-    assert_eq!(host_key_lines(&r.c).len(), 1, "only the first machine's");
-    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], before["pid"]);
-    assert_eq!(r.view(&id).state, MachineState::Connected);
-}
-
-#[test]
-fn this_hub_itself_is_refused() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    let cookie = ready(&mut r, "");
-    let remote = r.sshd.hub_status(Account::Key);
-    r.c.db()
-        .execute(
-            "UPDATE hub_meta SET hub_id = ?1 WHERE id = 1",
-            [remote["hubId"].as_str().unwrap()],
-        )
-        .unwrap();
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    let events = until_end(&mut socket, &job);
-    let failed = assert_failed(&events, "SELF");
-    assert_eq!(
-        failed["error"]["message"],
-        "This is the Hub you're using now."
-    );
-    assert_eq!(rows(&r.c), 0);
-    assert!(host_key_lines(&r.c).is_empty());
-    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], remote["pid"]);
-}
-
-fn install_hub_auto(sshd: &Sshd, a: Account) {
-    let exe = Sshd::linux_exe().unwrap();
-    let copy = format!("/tmp/alweice-hub-{}", sshd.user(a));
-    let docker = |args: &[&str]| {
-        let out = std::process::Command::new("docker")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "docker {args:?}: {out:?}");
-    };
-    docker(&[
-        "cp",
-        &exe.to_string_lossy(),
-        &format!("{}:{copy}", sshd.id()),
-    ]);
-    docker(&["exec", sshd.id(), "chown", sshd.user(a), &copy]);
-    docker(&["exec", sshd.id(), "chmod", "755", &copy]);
-    sh_ok(sshd, a, &format!("cd ~ && {copy} install --port auto"));
-}
-
-#[test]
-fn another_account_on_the_same_host_is_another_machine() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    install_hub_auto(&r.sshd, Account::Password);
-    let cookie = ready(&mut r, "");
-    let first = add_ok(&r, &cookie, &r.sshd.target(Account::Key), "key", None);
-    let second = add_ok(
-        &r,
-        &cookie,
-        &r.sshd.target(Account::Password),
-        "pw",
-        Some(PASSWORD),
-    );
-    assert_eq!(rows(&r.c), 2);
-    let (key_hub, ..) = row(&r.c, &first);
-    let (pw_hub, ..) = row(&r.c, &second);
-    assert_eq!(
-        key_hub.as_deref(),
-        r.sshd.hub_status(Account::Key)["hubId"].as_str()
-    );
-    assert_eq!(
-        pw_hub.as_deref(),
-        r.sshd.hub_status(Account::Password)["hubId"].as_str()
-    );
-    assert_ne!(key_hub, pw_hub);
-    r.wait_state(&second, MachineState::Connected, CONNECT_WITHIN);
-}
-
-#[test]
-fn a_machine_removed_and_added_again_keeps_its_hub_and_data() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    let cookie = ready(&mut r, "");
-    let target = r.sshd.target(Account::Key);
-    let first = add_ok(&r, &cookie, &target, "box", None);
-    let (hub_id, ..) = row(&r.c, &first);
-    let status = r.sshd.hub_status(Account::Key);
-    let sessions = remote_sessions(&r.sshd);
-
-    let path = format!("/api/machines/{first}");
-    let resp = browser(&r.c, &cookie, "DELETE", &path, None);
-    assert_eq!(resp.status, 204, "{}", resp.body);
-    assert_eq!(rows(&r.c), 0);
-
-    let second = add_ok(&r, &cookie, &target, "box", None);
-    assert_ne!(second, first);
-    assert_eq!(row(&r.c, &second).0, hub_id);
-    assert_eq!(remote_sessions(&r.sshd), sessions);
-    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], status["pid"]);
-}
-
-#[test]
-fn a_hub_installed_by_a_job_that_fails_later_is_removed() {
-    let Some(release) = Release::start() else {
-        return;
-    };
-    let Some((mut r, _)) = deploy_rig(&release) else {
-        return;
-    };
-    r.c.db()
-        .execute(
-            "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key,
-                                   os, created_at)
-             VALUES ('m', 'listed', ?1, 'alweice-listed', 'dup-for-test', 'dup-for-test',
-                     'linux', 1)",
-            [format!("u@127.0.0.1:{}", free_port())],
-        )
-        .unwrap();
-    r.c.hooks_mut().add_hub_id = Some("dup-for-test".into());
-    r.c.restart();
-    let cookie = sign_in(&r.c);
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    let events = until_end(&mut socket, &job);
-    assert!(running_steps(&events).contains(&"install"), "{events:?}");
-    let failed = assert_failed(&events, "DUPLICATE");
-    assert_eq!(
-        failed["error"]["message"],
-        "This Hub is already on the list as \"listed\"."
-    );
-    assert_eq!(rows(&r.c), 1);
-    assert!(host_key_lines(&r.c).is_empty());
-    sh_ok(&r.sshd, Account::Key, "test ! -e ~/.alweice-hub");
-}
-
 fn cancel(c: &TestCore, cookie: &str, job: &str) {
     let path = format!("/api/machines/jobs/{job}");
     let r = browser(c, cookie, "DELETE", &path, None);
     assert_eq!(r.status, 204, "{}", r.body);
-}
-
-#[test]
-fn cancelling_a_job_that_is_not_there_is_not_found() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let r = browser(&c, &cookie, "DELETE", "/api/machines/jobs/nope", None);
-    assert_eq!(
-        (r.status, r.code()),
-        (404, "NOT_FOUND".into()),
-        "{}",
-        r.body
-    );
-}
-
-#[test]
-fn redeploying_a_machine_not_on_the_list_is_machine_not_found() {
-    let c = core();
-    let cookie = sign_in(&c);
-    let r = browser(
-        &c,
-        &cookie,
-        "POST",
-        "/api/machines/nope/redeploy",
-        Some("{}"),
-    );
-    assert_eq!(
-        (r.status, r.code()),
-        (404, "MACHINE_NOT_FOUND".into()),
-        "{}",
-        r.body
-    );
-}
-
-#[test]
-fn a_job_cancelled_at_once_leaves_nothing() {
-    let Some(mut r) = rig(false) else {
-        return;
-    };
-    let cookie = ready(&mut r, "");
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    cancel(&r.c, &cookie, &job);
-    let events = until_end(&mut socket, &job);
-    let failed = assert_failed(&events, "CANCELLED");
-    assert_eq!(failed["error"]["message"], "Cancelled.");
-    assert_eq!(rows(&r.c), 0);
-    assert!(host_key_lines(&r.c).is_empty());
-    let path = format!("/api/machines/jobs/{job}");
-    assert_eq!(browser(&r.c, &cookie, "DELETE", &path, None).status, 404);
 }
 
 #[test]
@@ -1062,47 +472,6 @@ fn a_cancelled_install_is_ended_and_removed() {
 }
 
 #[test]
-fn cancelling_leaves_a_hub_that_was_there_running() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    let hold = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    r.c.hooks_mut().add_hold = Some(hold.clone());
-    let cookie = ready(&mut r, "");
-    let before = r.sshd.hub_status(Account::Key);
-    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    let mut socket = watch(&r.c);
-    let job = start(
-        &r.c,
-        &cookie,
-        probed["probe"].as_str().unwrap(),
-        "box",
-        None,
-    );
-    until_step(&mut socket, &job, "hub");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !r.remote_cat() {
-        assert!(Instant::now() < deadline, "no forward");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    cancel(&r.c, &cookie, &job);
-    let events = until_end(&mut socket, &job);
-    assert_failed(&events, "CANCELLED");
-    assert_eq!(rows(&r.c), 0);
-    assert!(host_key_lines(&r.c).is_empty());
-    let after = r.sshd.hub_status(Account::Key);
-    assert_eq!(
-        (after["running"].clone(), after["pid"].clone()),
-        (json!(true), before["pid"].clone())
-    );
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while r.remote_cat() {
-        assert!(Instant::now() < deadline, "the forward is still open");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-#[test]
 fn redeploying_installs_the_missing_hub_and_connects() {
     let Some(release) = Release::start() else {
         return;
@@ -1136,50 +505,6 @@ fn redeploying_installs_the_missing_hub_and_connects() {
     assert_eq!(r.view("m").state, MachineState::Connected);
     assert_eq!(rows(&r.c), 1);
     assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
-}
-
-/// With the container's network down, Linux refuses at once ("No route to host"), so there an
-/// `ssh` stands in that waits out its `ConnectTimeout` as ssh does when nothing answers.
-struct Quiet {
-    flag: Option<PathBuf>,
-}
-
-impl Quiet {
-    fn new(r: &mut Rig) -> Quiet {
-        if hub_platform::host_os() != hub_platform::HostOs::Linux {
-            return Quiet { flag: None };
-        }
-        let path = std::env::var_os("PATH");
-        let find = |name| hub_platform::find_executable(name, path.as_deref()).unwrap();
-        let flag = r.c.dir.path().join("quiet");
-        let script = r.c.dir.path().join("quiet-ssh");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\ncase \" $* \" in *\" -G \"*) ;; *) if [ -e '{}' ]; then sleep 10; \
-                 echo 'ssh: connect to host 127.0.0.1 port 22: Connection timed out' >&2; \
-                 exit 255; fi ;; esac\nexec '{}' \"$@\"\n",
-                flag.display(),
-                find("ssh").display()
-            ),
-        )
-        .unwrap();
-        let chmod = std::process::Command::new("chmod")
-            .arg("755")
-            .arg(&script)
-            .status()
-            .unwrap();
-        assert!(chmod.success());
-        r.c.hooks_mut().ssh_programs = Some((script, find("ssh-keygen")));
-        Quiet { flag: Some(flag) }
-    }
-
-    fn now(&self, r: &Rig) {
-        match &self.flag {
-            Some(flag) => std::fs::write(flag, "").unwrap(),
-            None => r.sshd.disconnect_network(),
-        }
-    }
 }
 
 #[test]

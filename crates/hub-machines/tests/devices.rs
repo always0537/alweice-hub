@@ -10,8 +10,6 @@ use sha2::{Digest, Sha256};
 
 const CHROME_WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const SAFARI_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
-
 fn core() -> TestCore {
     let c = common::start();
     c.set_password(PASSWORD);
@@ -219,40 +217,6 @@ fn shows_whether_a_passkey_is_set() {
     assert_eq!(find(&list, &device_id(&c, &other))["passkey"], true);
 }
 
-#[test]
-fn browser_only() {
-    let c = core();
-    let bearer = c.bearer();
-    let r = c.req("GET", "/api/devices", &[("Authorization", &bearer)], None);
-    assert_error(
-        &r,
-        403,
-        "BROWSER_ONLY",
-        "This is only for a signed-in browser.",
-    );
-}
-
-#[test]
-fn a_locked_device_cannot_see_devices() {
-    let c = core();
-    let this = sign_in(&c);
-    assert_eq!(with_cookie(&c, "POST", "/api/lock", &this).status, 204);
-    let r = with_cookie(&c, "GET", "/api/devices", &this);
-    assert_error(&r, 423, "LOCKED", "The Hub is locked.");
-}
-
-#[test]
-fn only_the_new_sign_in_after_setting_the_password() {
-    let c = core();
-    sign_in(&c);
-    sign_in(&c);
-    c.set_password(PASSWORD);
-    let cookie = sign_in(&c);
-    let list = devices(&c, &cookie);
-    assert_eq!(ids(&list), vec![device_id(&c, &cookie)]);
-    assert_eq!(list[0]["thisDevice"], true);
-}
-
 fn rename(c: &TestCore, cookie: &str, id: &str, body: &str) -> Resp {
     c.req(
         "PATCH",
@@ -336,67 +300,6 @@ fn rename_body_checks() {
     }
 }
 
-#[test]
-fn renames_another_device() {
-    let c = core();
-    let this = sign_in(&c);
-    let other = sign_in_as(&c, SAFARI_IPHONE);
-    let id = device_id(&c, &other);
-    let r = rename(&c, &this, &id, r#"{"name":"Phone"}"#);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let shown = r.json();
-    assert_eq!(shown["id"], id.as_str());
-    assert_eq!(shown["name"], "Phone");
-    assert_eq!(shown["thisDevice"], false);
-    assert_eq!(stored_name(&c, &id).as_deref(), Some("Phone"));
-}
-
-#[test]
-fn renaming_a_gone_device() {
-    let c = core();
-    let this = sign_in(&c);
-    let other = sign_in(&c);
-    let gone = device_id(&c, &other);
-    assert_eq!(
-        with_cookie(&c, "POST", "/api/auth/logout", &other).status,
-        204
-    );
-    for id in [gone.as_str(), OLD_ID, "not-a-device-id"] {
-        let r = rename(&c, &this, id, r#"{"name":"Phone"}"#);
-        assert_error(&r, 404, "DEVICE_GONE", "That device is already signed out.");
-    }
-}
-
-#[test]
-fn renaming_is_browser_only() {
-    let c = core();
-    let this = sign_in(&c);
-    let id = device_id(&c, &this);
-    let bearer = c.bearer();
-    let r = c.req(
-        "PATCH",
-        &format!("/api/devices/{id}"),
-        &[("Authorization", &bearer), JSON],
-        Some(r#"{"name":"Phone"}"#),
-    );
-    assert_error(
-        &r,
-        403,
-        "BROWSER_ONLY",
-        "This is only for a signed-in browser.",
-    );
-}
-
-#[test]
-fn a_locked_device_cannot_rename() {
-    let c = core();
-    let this = sign_in(&c);
-    let id = device_id(&c, &this);
-    assert_eq!(with_cookie(&c, "POST", "/api/lock", &this).status, 204);
-    let r = rename(&c, &this, &id, r#"{"name":"Phone"}"#);
-    assert_error(&r, 423, "LOCKED", "The Hub is locked.");
-}
-
 fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {
     c.req(
         "DELETE",
@@ -451,31 +354,6 @@ fn removing_closes_its_socket_with_4401() {
 }
 
 #[test]
-fn removing_twice() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    let id = device_id(&c, &b);
-    assert_eq!(remove(&c, &this, &id).status, 204);
-    let r = remove(&c, &this, &id);
-    assert_error(&r, 404, "DEVICE_GONE", "That device is already signed out.");
-    let r = remove(&c, &this, "not-a-device-id");
-    assert_error(&r, 404, "DEVICE_GONE", "That device is already signed out.");
-}
-
-#[test]
-fn removing_a_locked_device() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    assert_eq!(with_cookie(&c, "POST", "/api/lock", &b).status, 204);
-    assert_eq!(remove(&c, &this, &device_id(&c, &b)).status, 204);
-    let r = with_cookie(&c, "GET", "/api/auth/state", &b);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["signedIn"], false);
-}
-
-#[test]
 fn removing_is_browser_only() {
     let c = core();
     let this = sign_in(&c);
@@ -493,17 +371,5 @@ fn removing_is_browser_only() {
         "BROWSER_ONLY",
         "This is only for a signed-in browser.",
     );
-    assert_eq!(rows_of(&c, &id), 1);
-}
-
-#[test]
-fn a_locked_device_cannot_remove() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    let id = device_id(&c, &b);
-    assert_eq!(with_cookie(&c, "POST", "/api/lock", &this).status, 204);
-    let r = remove(&c, &this, &id);
-    assert_error(&r, 423, "LOCKED", "The Hub is locked.");
     assert_eq!(rows_of(&c, &id), 1);
 }

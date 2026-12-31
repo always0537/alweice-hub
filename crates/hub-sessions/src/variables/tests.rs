@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hub_agent_base::Kinds;
 use hub_agent_base::registry::Record;
 use hub_agent_base::session::Variables;
+use hub_agent_base::{AgentError, Kinds};
 use hub_base::paths::PathRules;
 use hub_base::testing::{PASSWORD, PartCore, browser, sign_in};
 use rusqlite::Connection;
@@ -259,4 +259,46 @@ fn nothing_is_deleted_while_an_agents_disk_hangs() {
         (&json!([]), &json!([]))
     );
     assert!(!paths.iter().any(has_x));
+}
+
+#[test]
+fn what_a_name_and_a_value_cannot_have() {
+    let code = |name: &str, value: &str| {
+        let new = NewValue {
+            name: name.into(),
+            agent: None,
+            value: value.into(),
+        };
+        check(&new).err().map(|e| e.code)
+    };
+    for name in ["", "A=B", "A\nB", "A\rB", "A\0B"] {
+        assert_eq!(code(name, "x"), Some("BAD_NAME"), "{name:?}");
+    }
+    assert_eq!(code("A", "x\0"), Some("BAD_VALUE"));
+    assert_eq!(code("A", "x = y\n"), None);
+}
+
+#[test]
+fn one_unknown_agent_and_none_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = crate::store::open(dir.path()).unwrap();
+    conn.execute_batch(
+        "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+         VALUES ('a1', 'claude', NULL, '', 'work', 'work'), ('a2', 'gone', NULL, '', 'old', 'old')",
+    )
+    .unwrap();
+    let kinds = Kinds::new(hub_agent::adapters::ALL);
+    let mut set = |agent: &str| {
+        let new = [("FINE", None), ("OWN", Some(agent))].map(|(name, agent)| NewValue {
+            name: name.into(),
+            agent: agent.map(str::to_string),
+            value: "x".into(),
+        });
+        let set = db::set(&mut conn, &kinds, &new);
+        (set, Values::read(&conn).unwrap().names().len())
+    };
+    for agent in ["nobody", "a2"] {
+        assert_eq!(set(agent), (Err(AgentError::NotFound), 0), "{agent}");
+    }
+    assert_eq!(set("a1"), (Ok(()), 2));
 }

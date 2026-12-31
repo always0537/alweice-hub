@@ -5,7 +5,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderValue;
 use axum::http::request::Parts;
 
-use crate::auth::{Auth, same_secret, sha256_hex};
+use hub_base::auth::{Auth, same_secret, sha256_hex};
 
 pub const LAUNCH_HEADER: &str = "x-alweice-launch";
 

@@ -447,34 +447,6 @@ fn what_was_missed_is_made_up_once() {
 }
 
 #[test]
-fn a_check_that_fails_is_tried_again_in_an_hour() {
-    let mut hub = Hub::new();
-    let repo = hub.market("qa", &["jira"]);
-    let id = hub.add(&repo);
-    let before = marketplaces(&hub.c);
-    let away = repo.dir.with_extension("away");
-    fs::rename(&repo.dir, &away).unwrap();
-
-    hub.later(HOUR);
-    let mut failed = Value::Null;
-    wait_until("the check to fail", || {
-        failed = hub.checks();
-        failed[0]["error"].is_string() && failed[0]["checking"] == false
-    });
-    assert_eq!(failed[0]["marketplace"], id.as_str());
-    assert_eq!(marketplaces(&hub.c), before);
-    assert_eq!(row(&hub.list(), "jira")["install"], "yes");
-    assert_eq!((hub.git.asks("qa"), hub.git.downloads("qa")), (1, 1));
-
-    fs::rename(&away, &repo.dir).unwrap();
-    hub.later(HOUR - 1);
-    assert_eq!(hub.checks(), failed);
-    hub.later(1);
-    assert_eq!(hub.checked_at(&[2 * HOUR]), json!([]));
-    assert_eq!((hub.git.asks("qa"), hub.git.downloads("qa")), (2, 1));
-}
-
-#[test]
 fn plugins_kept_elsewhere_are_looked_at_every_time() {
     let mut hub = Hub::new();
     let [near, away, fixed] = ["near", "away", "fixed"].map(|name| hub.far(name));

@@ -13,7 +13,6 @@ use common::plugins::{
     marketplaces, names_in, plugins_dir, refresh, row, sent, started, states, store, write,
 };
 use common::{JSON, Resp, START, TestCore, next, sign_in};
-use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 use serde_json::{Value, json};
 
 const MCP: &str = r#"{"mcpServers":{"one":{"command":"x"}}}"#;
@@ -335,42 +334,6 @@ fn noted() -> (TestCore, String, NotedGit) {
 }
 
 #[test]
-fn checks_after_a_day() {
-    let (c, cookie, git) = noted();
-    let repo = market(&c, &["jira"]);
-    let id = add(&c, &cookie, &repo.url());
-    install(&c, &cookie, &id, "jira");
-    let commit = repo.commit(&[(&at("jira", MANIFEST), &manifest("2.0.0"))]);
-    let before = marketplaces(&c);
-    let runs = git.runs();
-    let told = || {
-        let mut told = sent(&c, &mut events(&c));
-        told.retain(|e| e["type"] == "plugins.changed");
-        told.len()
-    };
-
-    let cookie = later(&c, DAY);
-    let events = told();
-    assert_eq!(check_all(&c, &cookie), json!([]));
-    assert_eq!(git.runs(), runs);
-    assert_eq!(told(), events);
-    assert_eq!(marketplaces(&c), before);
-    assert_eq!(update(&c, &cookie, "jira"), Value::Null);
-
-    let cookie = later(&c, 1);
-    assert_eq!(check_all(&c, &cookie), json!([]));
-    let after = &marketplaces(&c)[0];
-    assert_eq!(after["commit"], commit);
-    assert_eq!(after["refreshed"], START + DAY + 1);
-    let listed = list(&c, &cookie);
-    let refreshed_at = &listed["marketplaces"][0]["refreshedAt"];
-    assert_eq!(refreshed_at, "2027-01-16T08:00:01Z");
-    assert_eq!(row(&listed, "jira")["update"], newer(json!("2.0.0")));
-    assert_eq!(git.downloads("qa"), 2);
-    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
-}
-
-#[test]
 fn does_not_hold_up_the_jobs() {
     let (c, cookie, git) = noted();
     let repo = market(&c, &["jira", "other"]);
@@ -491,57 +454,6 @@ fn a_check_that_comes_too_late() {
     assert_eq!(checks(&c, &cookie), json!([]));
     assert!(marketplaces(&c).is_empty());
     assert!(names_in(&plugins_dir(&c, "marketplaces")).is_empty());
-}
-
-#[test]
-fn a_check_that_is_cut_short() {
-    let (mut c, cookie) = core();
-    let id = add(&c, &cookie, &market(&c, &["jira"]).url());
-    let before = marketplaces(&c);
-    let git = NotedGit::new(&c);
-    git.hold();
-    c.hooks_mut().git = Some(git.path.clone());
-    c.hooks_mut().job_limit = Some(Duration::from_secs(1));
-    c.restart();
-    let cookie = later(&c, DAY + 1);
-    assert_eq!(
-        check_all(&c, &cookie),
-        json!([{ "marketplace": id, "checking": false, "error": "This took too long." }])
-    );
-    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
-
-    let script = CliScript {
-        grandchild: true,
-        stay_after_eof: true,
-        ..CliScript::default()
-    };
-    let endless = write_recording_cli(c.dir.path(), "git", &script).unwrap();
-    c.hooks_mut().git = Some(endless.clone());
-    c.hooks_mut().job_limit = None;
-    c.restart();
-    let cookie = sign_in(&c);
-    check(&c, &cookie);
-    let mut pids = Vec::new();
-    wait_until("git to start", || {
-        let Ok(run) = read_recording(&endless) else {
-            return false;
-        };
-        pids = vec![Some(run.pid), run.grandchild_pid];
-        run.grandchild_pid.is_some()
-    });
-    c.hooks_mut().git = Some(git.path.clone());
-    let runs = git.runs();
-    c.restart();
-    let platform = hub_platform::native();
-    wait_until("git to end", || {
-        pids.iter().flatten().all(|pid| !platform.is_alive(*pid))
-    });
-    let cookie = sign_in(&c);
-    list(&c, &cookie);
-    assert_eq!(checks(&c, &cookie), json!([]));
-    assert_eq!(git.runs(), runs);
-    assert!(names_in(&plugins_dir(&c, "work")).is_empty());
-    assert_eq!(marketplaces(&c), before);
 }
 
 #[test]

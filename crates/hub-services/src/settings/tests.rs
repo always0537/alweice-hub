@@ -111,3 +111,59 @@ fn off_while_the_permission_is_kept() {
     let slot = services.slot("jira").unwrap();
     assert_eq!(lock(&slot.known).allowed.len(), 1);
 }
+
+#[test]
+fn signing_in_again_forgets_what_was_allowed() {
+    let (mut core, cookie, fake) = asking();
+    let services = core.state().services.clone();
+    let (args, here) = (json!({}), place());
+    let approved = Some(Approved::Session);
+    let call = services.call_as("local", "s1", &here, "jira_write", args, approved);
+    let answer = core.rt.block_on(call);
+    assert!(matches!(answer, Called::Done(_)), "{answer:?}");
+    let decide = |services: &Services| services.decide("local", "s1", &place(), "jira_write");
+    assert_eq!(decide(&services), Decision::Go);
+
+    fake.sign_in(&core, &cookie);
+    assert_eq!(decide(&services), Decision::Ask);
+    core.restart();
+    assert_eq!(decide(&core.state().services), Decision::Ask);
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[test]
+fn off_for_an_agent_whatever_was_approved() {
+    let (core, _, fake) = asking();
+    let services = core.state().services.clone();
+    let place = place();
+    let turn = |on: bool| {
+        let agent = place.agent.clone();
+        let switch = Switch::Agent { agent, on };
+        let set = services.set_switch("jira", "local".to_string(), switch);
+        core.rt.block_on(set).unwrap();
+    };
+    let call = |approved| {
+        let call = services.call_as("local", "s1", &place, "jira_write", json!({}), approved);
+        core.rt.block_on(call)
+    };
+    turn(false);
+    let off = "The user turned Jira off for this session in Alweice Hub.";
+    let off = Called::Done(ToolOutcome::Err(off.to_string()));
+    for approved in [None, Some(Approved::Once), Some(Approved::Session)] {
+        assert_eq!(call(approved), off, "{approved:?}");
+    }
+    turn(true);
+    assert_eq!(call(None), Called::Ask);
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn names_that_are_no_tool() {
+    let (core, _, _) = asking();
+    let services = &core.state().services;
+    for name in ["jira_nope", "jira", "nope_write", "write"] {
+        let decision = services.decide("local", "s1", &place(), name);
+        let refused = Decision::Refused(format!("Unknown tool: {name}"));
+        assert_eq!(decision, refused);
+    }
+}

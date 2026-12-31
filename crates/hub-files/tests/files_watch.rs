@@ -9,7 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::machines::eventually;
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
 use serde_json::{Value, json};
 
@@ -85,53 +84,6 @@ fn changed(socket: &mut Socket, path: &str) -> Value {
 }
 
 #[test]
-fn a_subscription_answers_its_lease_and_the_paths_it_watches() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let f = d.join("report.md");
-    fs::write(&f, "x").unwrap();
-    let answer = subscribe(&c, &cookie, &[&d, &f], None);
-    assert!(!lease_of(&answer).is_empty(), "{answer}");
-    assert_eq!(answer["watching"], json!([shown(&c, &d), shown(&c, &f)]));
-    assert_eq!(answer["fallback"], json!([]));
-}
-
-#[test]
-fn a_known_lease_is_kept_and_an_unknown_one_replaced() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let lease = lease_of(&subscribe(&c, &cookie, &[&d], None));
-    assert_eq!(
-        lease_of(&subscribe(&c, &cookie, &[&d], Some(&lease))),
-        lease
-    );
-    let other = lease_of(&subscribe(&c, &cookie, &[&d], Some("nope")));
-    assert!(!other.is_empty());
-    assert_ne!(other, "nope");
-}
-
-#[test]
-fn a_wrong_body_is_a_bad_request() {
-    let (c, cookie) = core();
-    let many: Vec<String> = (0..501).map(|i| format!("/p{i}")).collect();
-    let bodies = [
-        json!({ "paths": many }).to_string(),
-        json!({ "paths": "/x" }).to_string(),
-        json!({ "paths": [1] }).to_string(),
-        json!({}).to_string(),
-        json!({ "paths": [], "lease": 5 }).to_string(),
-        json!({ "paths": [], "lease": null }).to_string(),
-        "[]".to_string(),
-        "nope".to_string(),
-    ];
-    for body in bodies {
-        let r = post(&c, &[("Cookie", &cookie)], &body);
-        assert_eq!(r.status, 400, "{body}: {}", r.body);
-        assert_eq!(r.code(), "BAD_REQUEST", "{body}");
-    }
-}
-
-#[test]
 fn only_a_browser_may_subscribe() {
     let (c, _) = core();
     let body = json!({ "paths": [c.home()] }).to_string();
@@ -199,68 +151,6 @@ fn a_file_removed_and_renamed_over_changes() {
 }
 
 #[test]
-fn many_files_written_at_once_are_heard() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    subscribe(&c, &cookie, &[&d], None);
-    let mut socket = events(&c);
-    for i in 0..5 {
-        fs::write(d.join(format!("f{i}.md")), "x").unwrap();
-    }
-    changed(&mut socket, &shown(&c, &d));
-}
-
-#[test]
-fn a_folder_two_leases_want_is_watched_once() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let a = lease_of(&subscribe(&c, &cookie, &[&d], None));
-    let b = lease_of(&subscribe(&c, &cookie, &[&d.join("x.md")], None));
-    assert_eq!(c.state().watched_dirs(), 1);
-    subscribe(&c, &cookie, &[], Some(&a));
-    assert_eq!(c.state().watched_dirs(), 1);
-    subscribe(&c, &cookie, &[], Some(&b));
-    assert_eq!(c.state().watched_dirs(), 0);
-}
-
-#[test]
-fn a_lease_not_renewed_for_a_minute_lets_its_folders_go() {
-    let (mut c, _) = core();
-    c.hooks_mut().watch_sweep = Some(Duration::from_millis(100));
-    c.restart();
-    let cookie = sign_in(&c);
-    let d = folder(&c, "proj");
-    subscribe(&c, &cookie, &[&d], None);
-    c.clock.advance(61);
-    eventually(Duration::from_secs(2), "the lease expired", || {
-        c.state().watched_dirs() == 0
-    });
-
-    let e = folder(&c, "e");
-    let renewed = lease_of(&subscribe(&c, &cookie, &[&d], None));
-    subscribe(&c, &cookie, &[&e], None);
-    c.clock.advance(30);
-    subscribe(&c, &cookie, &[&d], Some(&renewed));
-    c.clock.advance(31);
-    eventually(
-        Duration::from_secs(2),
-        "only the renewed lease is left",
-        || c.state().watched_dirs() == 1,
-    );
-}
-
-#[test]
-fn a_new_list_for_a_lease_replaces_its_old_one() {
-    let (c, cookie) = core();
-    let d1 = folder(&c, "d1");
-    let d2 = folder(&c, "d2");
-    let lease = lease_of(&subscribe(&c, &cookie, &[&d1], None));
-    let answer = subscribe(&c, &cookie, &[&d2], Some(&lease));
-    assert_eq!(answer["watching"], json!([shown(&c, &d2)]));
-    assert_eq!(c.state().watched_dirs(), 1);
-}
-
-#[test]
 fn a_folder_that_appears_is_watched_itself_after_the_renewal() {
     let (c, cookie) = core();
     let d = folder(&c, "proj");
@@ -274,16 +164,6 @@ fn a_folder_that_appears_is_watched_itself_after_the_renewal() {
     changed(&mut socket, &shown(&c, &sub));
 }
 
-#[cfg(unix)]
-#[test]
-fn a_path_under_a_missing_folder_falls_back_to_polling() {
-    let (c, cookie) = core();
-    let nowhere = c.home().join("no").join("such").join("x");
-    let answer = subscribe(&c, &cookie, &[&nowhere], None);
-    assert_eq!(answer["watching"], json!([]));
-    assert_eq!(answer["fallback"], json!([shown(&c, &nowhere)]));
-}
-
 #[cfg(windows)]
 #[test]
 fn a_watched_folders_parents_can_still_be_renamed() {
@@ -294,52 +174,6 @@ fn a_watched_folders_parents_can_still_be_renamed() {
     fs::rename(c.home().join("a"), c.home().join("a2")).unwrap();
     fs::write(c.home().join("a2").join("b").join("x.md"), "x").unwrap();
     subscribe(&c, &cookie, &[&b], Some(&lease));
-}
-
-#[cfg(windows)]
-#[test]
-fn only_changes_of_a_watched_path_are_reported() {
-    let (c, cookie) = core();
-    let d = folder(&c, "d");
-    let e = folder(&c, "e");
-    let deep = d.join("sub").join("deep");
-    fs::create_dir_all(&deep).unwrap();
-    subscribe(&c, &cookie, &[&d], None);
-    let mut socket = events(&c);
-    fs::write(e.join("x.md"), "x").unwrap();
-    fs::write(deep.join("x.md"), "x").unwrap();
-    fs::write(d.join("x.md"), "x").unwrap();
-    let message = changed(&mut socket, &shown(&c, &d));
-    let paths = message["data"]["paths"].as_array().unwrap();
-    assert!(!paths.iter().any(|p| *p == shown(&c, &e)), "{message}");
-}
-
-#[cfg(windows)]
-#[test]
-fn a_path_through_a_junction_changes_with_its_target() {
-    let (c, cookie) = core();
-    let target = folder(&c, "target");
-    fs::create_dir(target.join("sub")).unwrap();
-    let link = c.home().join("link");
-    let made = std::process::Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(&target)
-        .output()
-        .unwrap();
-    if !made.status.success() {
-        eprintln!(
-            "skipped: mklink /J failed ({}): {}",
-            made.status,
-            String::from_utf8_lossy(&made.stderr)
-        );
-        return;
-    }
-    let sub = link.join("sub");
-    subscribe(&c, &cookie, &[&sub], None);
-    let mut socket = events(&c);
-    fs::write(target.join("sub").join("x.md"), "x").unwrap();
-    changed(&mut socket, &shown(&c, &sub));
 }
 
 /// `None` when the volume makes no 8.3 names.

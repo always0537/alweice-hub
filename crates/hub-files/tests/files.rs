@@ -272,34 +272,6 @@ fn the_home_folder_and_a_root() {
     assert_eq!(body["parent"], Value::Null);
 }
 
-#[test]
-fn listing_errors() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "e", &["file.txt"], &[]);
-    let cases = [
-        (list_url(&dir.join("missing"), ""), 404, "DIR_NOT_FOUND"),
-        (list_url(&dir.join("file.txt"), ""), 400, "NOT_A_DIR"),
-        (
-            "/api/files/list?path=rel%2Fx".to_string(),
-            400,
-            "DIR_NOT_ABSOLUTE",
-        ),
-        ("/api/files/list?path=".to_string(), 400, "DIR_NOT_ABSOLUTE"),
-        ("/api/files/list".to_string(), 400, "DIR_NOT_ABSOLUTE"),
-        (list_url(&dir, "&offset=-1"), 400, "BAD_REQUEST"),
-        (list_url(&dir, "&offset=abc"), 400, "BAD_REQUEST"),
-        (list_url(&dir, "&offset="), 400, "BAD_REQUEST"),
-        (list_url(&dir, "&limit=1.5"), 400, "BAD_REQUEST"),
-        (list_url(&dir, "&limit=-5"), 400, "BAD_REQUEST"),
-    ];
-    for (url, status, code) in cases {
-        let r = get(&c, &cookie, &url);
-        assert_eq!(r.status, status, "{url}: {}", r.body);
-        assert_eq!(r.code(), code, "{url}");
-        assert_no_store(&r, &url);
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_folder_nobody_may_open_is_unreadable() {
@@ -398,39 +370,6 @@ fn no_answer_is_kept_in_a_cache() {
 }
 
 #[test]
-fn stat_says_what_each_path_is_in_order() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "s", &["a.txt"], &["sub"]);
-    fs::write(dir.join("a.txt"), b"hello").unwrap();
-    let file = dir.join("a.txt");
-    let sub = dir.join("sub");
-    let gone = dir.join("gone");
-    fs::write(c.home().join("top.txt"), b"x").unwrap();
-    let body = json!({ "paths": [
-        file.to_string_lossy(),
-        sub.to_string_lossy(),
-        gone.to_string_lossy(),
-        "rel/x",
-        "~/top.txt",
-    ]})
-    .to_string();
-    let r = stat(&c, &cookie, &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_no_store(&r, "stat");
-    assert_eq!(
-        r.json(),
-        json!({ "items": [
-            {"path": normalized(&c, &file), "kind": "file", "size": 5, "mtime": mtime_of(&file)},
-            {"path": normalized(&c, &sub), "kind": "dir", "mtime": mtime_of(&sub)},
-            {"path": normalized(&c, &gone), "kind": "missing"},
-            {"path": "rel/x", "kind": "missing"},
-            {"path": normalized(&c, &c.home().join("top.txt")), "kind": "file", "size": 1,
-             "mtime": mtime_of(&c.home().join("top.txt"))},
-        ]})
-    );
-}
-
-#[test]
 fn stat_refuses_a_bad_body() {
     let (c, cookie) = core();
     let many: Vec<String> = (0..201).map(|i| format!("/p{i}")).collect();
@@ -464,15 +403,6 @@ fn stat_refuses_a_bad_body() {
 }
 
 #[test]
-fn a_probe_leaves_network_paths_alone() {
-    let (c, cookie) = core();
-    let body = json!({ "paths": ["//server/share/x"], "probe": true }).to_string();
-    let r = stat(&c, &cookie, &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["items"][0]["kind"], "missing");
-}
-
-#[test]
 fn the_first_piece_says_the_size_kind_and_encoding() {
     let (c, cookie) = core();
     let text = "héllo wörld\n".as_bytes();
@@ -496,39 +426,6 @@ fn the_first_piece_says_the_size_kind_and_encoding() {
     let ascii = file(&c, "a.txt", b"plain");
     let r = content(&c, &cookie, &ascii, "");
     assert_eq!(r.header("x-file-encoding"), Some("utf-8"));
-}
-
-#[test]
-fn utf16_with_its_mark_is_text() {
-    let (c, cookie) = core();
-    let mut bytes = vec![0xFF, 0xFE];
-    for unit in "hi there".encode_utf16() {
-        bytes.extend(unit.to_le_bytes());
-    }
-    let path = file(&c, "w.txt", &bytes);
-    let r = content(&c, &cookie, &path, "");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.bytes, bytes);
-    assert_eq!(r.header("x-file-kind"), Some("text"));
-    assert_eq!(r.header("x-file-encoding"), Some("utf-16le"));
-}
-
-#[test]
-fn binary_and_empty_files() {
-    let (c, cookie) = core();
-    let path = file(&c, "b.bin", b"\x89PNG\0\x01\xFF");
-    let r = content(&c, &cookie, &path, "");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("x-file-kind"), Some("binary"));
-    assert_eq!(r.header("x-file-encoding"), None);
-    assert_eq!(r.bytes, b"\x89PNG\0\x01\xFF");
-
-    let empty = file(&c, "empty.txt", b"");
-    let r = content(&c, &cookie, &empty, "");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("x-file-size"), Some("0"));
-    assert_eq!(r.header("x-file-kind"), Some("text"));
-    assert!(r.bytes.is_empty());
 }
 
 #[test]
@@ -563,48 +460,6 @@ fn a_big_file_comes_in_pieces_of_1_mib() {
         assert_eq!(r.status, 200, "{more}: {}", r.body);
         assert!(r.bytes.is_empty(), "{more}");
     }
-}
-
-fn reading_errors(route: &str) {
-    let (c, cookie) = core();
-    let dir = folder(&c, "e", &[], &["sub"]);
-    let cases = [
-        (
-            file_url(route, &dir.join("missing.txt"), ""),
-            404,
-            "FILE_NOT_FOUND",
-        ),
-        (file_url(route, &dir.join("sub"), ""), 400, "NOT_A_FILE"),
-        (
-            format!("/api/files/{route}?path=rel%2Fx"),
-            400,
-            "DIR_NOT_ABSOLUTE",
-        ),
-        (format!("/api/files/{route}"), 400, "DIR_NOT_ABSOLUTE"),
-    ];
-    for (url, status, code) in cases {
-        let r = get(&c, &cookie, &url);
-        assert_eq!(r.status, status, "{url}: {}", r.body);
-        assert_eq!(r.code(), code, "{url}");
-        assert_no_store(&r, &url);
-    }
-}
-
-#[test]
-fn content_errors() {
-    reading_errors("content");
-    let (c, cookie) = core();
-    let path = file(&c, "x.txt", b"x");
-    for more in ["&offset=-1", "&length=abc"] {
-        let r = content(&c, &cookie, &path, more);
-        assert_eq!(r.status, 400, "{more}: {}", r.body);
-        assert_eq!(r.code(), "BAD_REQUEST", "{more}");
-    }
-}
-
-#[test]
-fn raw_errors() {
-    reading_errors("raw");
 }
 
 #[cfg(unix)]
@@ -684,16 +539,6 @@ fn raw_is_typed_by_its_extension() {
         assert_eq!(r.status, 200, "{name}: {}", r.body);
         assert_eq!(r.header("content-type"), Some(expected), "{name}");
     }
-}
-
-#[test]
-fn raw_ignores_query_parameters_it_does_not_know() {
-    let (c, cookie) = core();
-    let bytes = b"\x89PNG not really".to_vec();
-    let path = file(&c, "a.png", &bytes);
-    let r = get(&c, &cookie, &file_url("raw", &path, "&v=3&r=1"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.bytes, bytes);
 }
 
 fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {

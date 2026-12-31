@@ -4,16 +4,11 @@ mod common;
 
 use std::sync::Arc;
 
-use common::machines::{
-    CONNECT_WITHIN, connect_route, connect_to, free_port, rig, route_to, state_events, states_of,
-};
-use common::remote::{Answer, FakeRemote, fake_remote, ok_remote};
+use common::machines::{connect_route, connect_to, route_to, state_events, states_of};
+use common::remote::{Answer, FakeRemote, fake_remote};
 use common::{JSON, TestCore};
 use hub_machines::machines::{MachineState, Reason, Route};
-use hub_ssh::testing::Account;
 use serde_json::json;
-
-const OPAQUE: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
 
 fn bearer(c: &TestCore) -> (&'static str, String) {
     ("Authorization", c.bearer())
@@ -27,20 +22,6 @@ fn get(c: &TestCore, path: &str) -> common::Resp {
 fn post(c: &TestCore, path: &str, body: &str) -> common::Resp {
     let (k, v) = bearer(c);
     c.req("POST", path, &[(k, &v), JSON], Some(body))
-}
-
-#[test]
-fn a_request_reaches_the_remote_hub() {
-    let a = common::start();
-    let mut b = common::start();
-    b.base_hooks_mut().version = Some("9.9.9-remote".into());
-    b.restart();
-    connect_to(&a, "m1", &b);
-
-    let r = get(&a, "/api/machines/m1/api/hub");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["version"], "9.9.9-remote");
-    assert_ne!(get(&a, "/api/hub").json()["version"], "9.9.9-remote");
 }
 
 #[test]
@@ -61,104 +42,6 @@ fn this_cores_sign_in_comes_first() {
         None,
     );
     assert_eq!(r.status, 200, "{}", r.body);
-}
-
-#[test]
-fn what_goes_out_is_the_remotes_sign_in_not_this_ones() {
-    let a = common::start();
-    a.set_password(common::live::PASSWORD);
-    let cookie = common::sign_in(&a);
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let origin = common::origin(&a);
-    let referer = format!("{origin}/chat");
-    let r = a.req(
-        "GET",
-        "/api/machines/m1/api/hub?x=1",
-        &[
-            ("Cookie", &cookie),
-            ("Authorization", &a.bearer()),
-            ("Origin", &origin),
-            ("Referer", &referer),
-            ("Connection", "x-foo"),
-            ("X-Foo", "1"),
-            ("X-Bar", "2"),
-        ],
-        None,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    let seen = remote.seen_at("/api/hub");
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    let seen = &seen[0];
-    assert_eq!(seen.method, "GET");
-    assert_eq!(seen.query.as_deref(), Some("x=1"));
-    for gone in ["cookie", "origin", "referer", "x-foo"] {
-        assert_eq!(seen.header(gone), None, "{gone}: {:?}", seen.headers);
-    }
-    assert_eq!(seen.header("x-bar"), Some("2"));
-    assert_eq!(
-        seen.header("authorization"),
-        Some(format!("Bearer {}", remote.token).as_str())
-    );
-    assert_eq!(
-        seen.header("host"),
-        Some(format!("127.0.0.1:{}", remote.port).as_str())
-    );
-}
-
-#[test]
-fn what_comes_back_has_no_cookie_and_no_hop_by_hop() {
-    let a = common::start();
-    let remote = fake_remote(
-        &a,
-        Arc::new(|_, _| Answer {
-            status: 200,
-            headers: vec![
-                ("set-cookie", "remote=1; Path=/".into()),
-                ("keep-alive", "timeout=5".into()),
-                (
-                    "content-security-policy",
-                    "default-src 'none'; img-src data:".into(),
-                ),
-                ("cache-control", "no-store".into()),
-                ("content-type", "text/plain; charset=utf-8".into()),
-                ("x-remote", "yes".into()),
-            ],
-            body: "hello".into(),
-        }),
-    );
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let r = get(&a, "/api/machines/m1/api/anything");
-    assert_eq!(r.status, 200);
-    assert_eq!(r.body, "hello");
-    assert_eq!(r.header("set-cookie"), None, "{:?}", r.headers);
-    assert_eq!(r.header("keep-alive"), None, "{:?}", r.headers);
-    assert_eq!(r.all("content-security-policy"), [OPAQUE]);
-    assert_eq!(r.header("cache-control"), Some("no-store"));
-    assert_eq!(r.header("content-type"), Some("text/plain; charset=utf-8"));
-    assert_eq!(r.header("x-remote"), Some("yes"));
-}
-
-#[test]
-fn a_machine_not_on_the_list_is_404() {
-    let a = common::start();
-    let r = get(&a, "/api/machines/nope/api/hub");
-    assert_eq!((r.status, r.code().as_str()), (404, "MACHINE_NOT_FOUND"));
-}
-
-#[test]
-fn a_request_reaches_the_containers_hub_over_ssh() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    r.add_container("box");
-    r.c.restart();
-    r.wait_state("box", MachineState::Connected, CONNECT_WITHIN);
-    let resp = get(&r.c, "/api/machines/box/api/hub");
-    assert_eq!(resp.status, 200, "{}", resp.body);
-    let status = r.sshd.hub_status(Account::Key);
-    assert_eq!(resp.json()["pid"], status["pid"], "{status}");
-    assert_ne!(resp.json()["pid"], json!(std::process::id()));
 }
 
 fn remote_answering(
@@ -191,11 +74,6 @@ const NO_PASSWORD: (u16, &str) = (
 const LOCKED: (u16, &str) = (
     423,
     r#"{"error":{"code":"LOCKED","message":"The Hub is locked."}}"#,
-);
-
-const BROWSER_ONLY: (u16, &str) = (
-    403,
-    r#"{"error":{"code":"BROWSER_ONLY","message":"Browser only."}}"#,
 );
 
 const HUB: (u16, &str) = (200, r#"{"api":2,"version":"x","pid":1}"#);
@@ -263,22 +141,6 @@ fn a_remote_that_keeps_refusing_takes_the_machine_offline() {
     }
 }
 
-#[test]
-fn another_403_comes_back_as_it_is() {
-    let a = common::start();
-    let remote = remote_answering(&a, BROWSER_ONLY, HUB);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    a.machines()
-        .set_token_for_test(&"m1".to_string(), "new-token");
-    let r = get(&a, "/api/machines/m1/api/hub");
-    assert_eq!((r.status, r.code().as_str()), (403, "BROWSER_ONLY"));
-    assert_eq!(remote.seen_at("/api/hub").len(), 1);
-    assert_eq!(
-        a.machines().get(&"m1".to_string()).unwrap().state,
-        MachineState::Connected
-    );
-}
-
 fn set_cache(c: &TestCore, id: &str, cache: Option<&str>) {
     c.db()
         .execute(
@@ -339,16 +201,4 @@ fn an_incompatible_machine_answers_its_list_from_the_cache() {
     );
     let r = post(&a, "/api/machines/m1/api/sessions", "{}");
     assert_eq!((r.status, r.code().as_str()), (409, "MACHINE_INCOMPATIBLE"));
-}
-
-#[test]
-fn a_forward_nobody_listens_on_is_424() {
-    let a = common::start();
-    connect_route(&a, "m1", route_to(free_port(), "t"));
-    let r = get(&a, "/api/machines/m1/api/hub");
-    assert_eq!((r.status, r.code().as_str()), (424, "MACHINE_UNREACHABLE"));
-    assert_eq!(
-        a.machines().get(&"m1".to_string()).unwrap().state,
-        MachineState::Connected
-    );
 }

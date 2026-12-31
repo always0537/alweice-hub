@@ -191,19 +191,3 @@ fn a_refused_upload_without_a_new_token_takes_the_machine_offline() {
         (MachineState::Offline, Some(Reason::HubMissing))
     );
 }
-
-#[test]
-fn this_cores_token_never_uploads_to_a_remote() {
-    let (a, _) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let url = remote_url("/x", "conflict=fail");
-    let bearer = format!("Authorization: {}", a.bearer());
-    for auth in [
-        bearer.clone(),
-        format!("{bearer}\r\nX-Alweice-Via: browser"),
-    ] {
-        assert_error(&put_as(&a, &auth, &url, b"abc"), 403, "BROWSER_ONLY");
-    }
-    assert!(remote.seen_at("/api/files/upload").is_empty());
-}

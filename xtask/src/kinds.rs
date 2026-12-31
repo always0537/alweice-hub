@@ -1,9 +1,22 @@
 use std::path::{Path, PathBuf};
 
+use crate::changes::Workspace;
 use crate::repo_root;
 
-pub fn kind_names() -> Vec<&'static str> {
-    hub_agent::adapters::ALL.iter().map(|k| k.kind()).collect()
+const AGENT_CRATE: &str = "hub-agent-";
+const SHARED_BY_KINDS: &str = "base";
+
+fn kind_names(workspace: &Workspace) -> Result<Vec<String>, String> {
+    let names: Vec<String> = workspace
+        .names()
+        .filter_map(|name| name.strip_prefix(AGENT_CRATE))
+        .filter(|name| *name != SHARED_BY_KINDS)
+        .map(String::from)
+        .collect();
+    if names.is_empty() {
+        return Err(format!("no crate is named {AGENT_CRATE}<kind>"));
+    }
+    Ok(names)
 }
 
 const QUOTES: &[char] = &['"', '\'', '`'];
@@ -15,8 +28,7 @@ pub struct Found {
     pub text: String,
 }
 
-pub fn kind_literals(path: &str, content: &str) -> Vec<Found> {
-    let names = kind_names();
+fn literals_of(names: &[String], path: &str, content: &str) -> Vec<Found> {
     let mut found = Vec::new();
     for (index, line) in content.lines().enumerate() {
         let lower = line.to_lowercase();
@@ -187,6 +199,13 @@ fn scan(
 
 pub fn run_kinds() -> bool {
     let root = repo_root();
+    let names = match Workspace::read(&root).and_then(|workspace| kind_names(&workspace)) {
+        Ok(names) => names,
+        Err(e) => {
+            eprintln!("check-kinds: {e}");
+            return false;
+        }
+    };
     let crates = match std::fs::read_dir(root.join("crates")) {
         Ok(entries) => entries
             .filter_map(Result::ok)
@@ -202,7 +221,9 @@ pub fn run_kinds() -> bool {
     dirs.push(root.join("web").join("src"));
     let result = files(&root, &dirs).and_then(|all| {
         let covered: Vec<String> = all.into_iter().filter(|p| kind_check_covers(p)).collect();
-        scan(&root, &covered, kind_literals)
+        scan(&root, &covered, |path, content| {
+            literals_of(&names, path, content)
+        })
     });
     match result {
         Ok(found) => report(
@@ -236,7 +257,45 @@ pub fn run_cli_core() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn workspace_of(crates: &[&str]) -> Workspace {
+        let id = |name: &str| format!("path+file:///repo/crates/{name}#1.0.0");
+        let packages: Vec<_> = crates
+            .iter()
+            .map(|name| {
+                let manifest = format!("/repo/crates/{name}/Cargo.toml");
+                json!({"id": id(name), "name": name, "manifest_path": manifest, "dependencies": []})
+            })
+            .collect();
+        let members: Vec<_> = crates.iter().map(|name| id(name)).collect();
+        let metadata = json!({"packages": packages, "workspace_members": members});
+        Workspace::parse(&metadata.to_string(), "/repo").unwrap()
+    }
+
+    fn kind_literals(path: &str, content: &str) -> Vec<Found> {
+        literals_of(&["claude", "agy"].map(String::from), path, content)
+    }
+
+    #[test]
+    fn the_kinds_are_the_agent_crates_but_the_base() {
+        let workspace = workspace_of(&[
+            "hub-agent",
+            "hub-agent-base",
+            "hub-agent-claude",
+            "hub-agent-codex",
+            "hub-agents",
+        ]);
+        assert_eq!(kind_names(&workspace).unwrap(), ["claude", "codex"]);
+    }
+
+    #[test]
+    fn no_kinds_at_all_is_a_problem() {
+        let problem = kind_names(&workspace_of(&["hub-agent", "hub-agent-base"]));
+        assert_eq!(problem.unwrap_err(), "no crate is named hub-agent-<kind>");
+    }
 
     #[test]
     fn exact_kind_literals_are_found() {

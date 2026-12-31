@@ -2,10 +2,8 @@
 
 mod common;
 
-use std::net::Shutdown;
 use std::time::Duration;
 
-use common::live::wait_until;
 use common::messages::Hub;
 use common::services::{Call, asked, hub_with_jira, questions, set};
 use hub_services::testing::FakeService;
@@ -84,44 +82,6 @@ fn allowing_the_session_clears_the_others() {
 }
 
 #[test]
-fn off_and_disconnect_while_waiting() {
-    let (hub, fake) = hub(None);
-    let session = hub.start("long");
-    let write = Call::start(&hub, &session, "jira_write");
-    asked(&hub, &session, 1);
-    let read = Call::start(&hub, &session, "jira_read");
-    asked(&hub, &session, 2);
-
-    set(&hub, "write", "off");
-    let off = "The user turned this tool off in Alweice Hub.";
-    assert_eq!(write.outcome(), Err(off.to_string()));
-    assert_eq!(questions(&hub, &session).len(), 1);
-    let r = hub.page("DELETE", "/api/services/jira/sign-in", "{}");
-    assert_eq!(r.status, 204, "{}", r.body);
-    let away =
-        "Jira is not connected. Ask the user to connect it in Alweice Hub, Settings, Services.";
-    assert_eq!(read.outcome(), Err(away.to_string()));
-    assert!(questions(&hub, &session).is_empty());
-    assert!(fake.calls().is_empty());
-}
-
-#[test]
-fn the_agent_gave_up() {
-    let (hub, fake) = hub(None);
-    let session = hub.start("long");
-    let call = Call::start(&hub, &session, "jira_write");
-    let request = asked(&hub, &session, 1);
-    call.socket.shutdown(Shutdown::Both).unwrap();
-    wait_until("the question to go", || {
-        questions(&hub, &session).is_empty()
-    });
-    let body = json!({ "optionId": "allow" }).to_string();
-    let r = hub.post(&session, &format!("requests/{request}"), &body);
-    assert_eq!((r.status, r.code().as_str()), (409, "ALREADY_ANSWERED"));
-    assert!(fake.calls().is_empty());
-}
-
-#[test]
 fn allowed_after_a_resume() {
     let (hub, fake) = hub(None);
     let session = hub.start("long");
@@ -137,24 +97,4 @@ fn allowed_after_a_resume() {
     let again = Call::start(&hub, &session, "jira_write");
     assert_eq!(again.outcome(), done());
     assert_eq!(fake.calls().len(), 2);
-}
-
-#[test]
-fn answered_after_the_call() {
-    let (hub, fake) = hub(Some(Duration::from_millis(75_500)));
-    let session = hub.start("long");
-    let first = Call::start(&hub, &session, "jira_write");
-    let told = first.outcome().unwrap();
-    assert!(told.starts_with("The user has not answered yet"), "{told}");
-    let request = asked(&hub, &session, 1);
-    answer(&hub, &session, &request, "allow");
-    wait_until("the message", || {
-        let given = hub.given(&session);
-        let message = "[Alweice Hub] The user answered: allowed.";
-        given.iter().any(|(_, text)| text.starts_with(message))
-    });
-    assert!(fake.calls().is_empty());
-    let again = Call::start(&hub, &session, "jira_write");
-    assert_eq!(again.outcome(), done());
-    assert_eq!(fake.calls().len(), 1);
 }

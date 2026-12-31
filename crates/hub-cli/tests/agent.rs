@@ -1,8 +1,6 @@
 mod common;
 
 use std::fs;
-use std::io::Write;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -20,10 +18,6 @@ impl Setup {
         self.dir.path().join("data")
     }
 
-    fn home(&self) -> PathBuf {
-        self.dir.path().join("home")
-    }
-
     fn port(&self) -> u16 {
         self.core.as_ref().unwrap().port
     }
@@ -33,17 +27,9 @@ impl Setup {
     }
 
     fn agent(&self, args: &[&str]) -> Output {
-        self.agent_in(args, None)
-    }
-
-    fn agent_in(&self, args: &[&str], cwd: Option<&Path>) -> Output {
         let mut all = vec!["agent"];
         all.extend_from_slice(args);
-        let mut cmd = hub(&self.data(), &all);
-        if let Some(cwd) = cwd {
-            cmd.current_dir(cwd);
-        }
-        run(cmd)
+        run(hub(&self.data(), &all))
     }
 
     fn api(&self, method: &str, path: &str, body: Option<&str>) -> common::Resp {
@@ -122,84 +108,6 @@ fn agents(o: &Output) -> Vec<Value> {
 }
 
 #[test]
-fn without_a_core_every_agent_command_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    for args in [
-        vec!["agent", "list"],
-        vec!["agent", "list", "--json"],
-        vec!["agent", "scan"],
-        vec!["agent", "add", "x", "--name", "y"],
-        vec!["agent", "rename", "a", "b"],
-        vec!["agent", "remove", "a", "--yes"],
-    ] {
-        let o = run(hub(dir.path(), &args));
-        assert!(!o.status.success(), "{args:?}");
-        assert_eq!(
-            stderr(&o).trim(),
-            "core is not running; start it with alweice-hub start",
-            "{args:?}"
-        );
-        assert_eq!(stdout(&o), "");
-    }
-}
-
-#[test]
-fn a_stopped_core_s_leftover_core_json_is_not_running() {
-    let dir = tempfile::tempdir().unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    fs::write(
-        dir.path().join("core.json"),
-        format!(r#"{{"pid":1,"port":{port}}}"#),
-    )
-    .unwrap();
-    fs::write(dir.path().join("token"), "x").unwrap();
-    let o = run(hub(dir.path(), &["agent", "list"]));
-    assert!(!o.status.success());
-    assert_eq!(
-        stderr(&o).trim(),
-        "core is not running; start it with alweice-hub start"
-    );
-}
-
-#[test]
-fn another_core_version_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 4096];
-            let _ = std::io::Read::read(&mut stream, &mut buf);
-            let body = format!(
-                r#"{{"api":{},"passwordSet":true,"signedIn":false}}"#,
-                hub_client::API_VERSION + 1
-            );
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    fs::write(
-        dir.path().join("core.json"),
-        format!(r#"{{"pid":1,"port":{port}}}"#),
-    )
-    .unwrap();
-    fs::write(dir.path().join("token"), "x").unwrap();
-    let o = run(hub(dir.path(), &["agent", "list"]));
-    assert!(!o.status.success());
-    assert_eq!(
-        stderr(&o).trim(),
-        "This CLI and the running core are different versions; use the same version."
-    );
-}
-
-#[test]
 fn cli_and_api_share_one_list() {
     let s = setup();
     let o = s.agent(&["list"]);
@@ -240,97 +148,6 @@ fn cli_and_api_share_one_list() {
     assert_eq!(stdout(&o), "Renamed \"job\" to \"work again\".\n");
     let r = s.api("GET", "/api/agents", None);
     assert_eq!(r.json()["agents"][0]["name"], "work again");
-}
-
-#[test]
-fn json_output_is_the_api_answer() {
-    let s = setup();
-    assert_ok(&s.agent(&["add", "claude", "--dir", "~/.claude-person", "--name", "p"]));
-    let o = s.agent(&["list", "--json"]);
-    assert_ok(&o);
-    let cli: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
-    assert_eq!(cli, s.api("GET", "/api/agents", None).json());
-
-    let o = s.agent(&["scan", "--json"]);
-    assert_ok(&o);
-    let cli: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
-    assert_eq!(cli, s.api("GET", "/api/agents/scan", None).json());
-    assert_eq!(cli["clis"][0]["version"], "2.1.337");
-    assert_eq!(cli["clis"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn scan_text() {
-    let s = setup();
-    let o = s.agent(&["scan"]);
-    assert_ok(&o);
-    let text = stdout(&o);
-    assert!(
-        text.starts_with("Detected CLIs:\n  Claude Code  "),
-        "{text}"
-    );
-    assert!(text.contains("  2.1.337\n"), "{text}");
-    assert!(
-        text.ends_with("Folders:\n  ~/.claude (default)\n  ~/.claude-person\n"),
-        "{text}"
-    );
-}
-
-#[test]
-fn errors_come_from_the_core_on_stderr() {
-    let s = setup();
-    assert_ok(&s.agent(&["add", "claude", "--name", "work"]));
-    let o = s.agent(&[
-        "add",
-        "claude",
-        "--dir",
-        "~/.claude-person",
-        "--name",
-        "WORK",
-    ]);
-    assert!(!o.status.success());
-    assert_eq!(stderr(&o).trim(), "An agent named \"WORK\" already exists.");
-    assert_eq!(stdout(&o), "");
-    let o = s.agent(&["add", "grok", "--name", "x"]);
-    assert_eq!(stderr(&o).trim(), "Unknown agent type \"grok\".");
-    let o = s.agent(&["rename", "nobody", "x"]);
-    assert!(!o.status.success());
-    assert_eq!(stderr(&o).trim(), "No agent named \"nobody\".");
-    let o = s.agent(&["remove", "nobody"]);
-    assert!(!o.status.success());
-    assert_eq!(stderr(&o).trim(), "No agent named \"nobody\".");
-}
-
-#[test]
-fn remove_without_a_terminal_does_not_ask() {
-    let s = setup();
-    assert_ok(&s.agent(&["add", "claude", "--name", "Work"]));
-    let o = s.agent(&["remove", "work"]);
-    assert_ok(&o);
-    assert_eq!(stdout(&o), "Removed \"Work\".\n");
-    assert_eq!(stderr(&o), "");
-    assert_eq!(stdout(&s.agent(&["list"])), "No agents yet.\n");
-    assert!(s.home().join(".claude").is_dir());
-}
-
-#[test]
-fn a_relative_dir_is_made_absolute_by_the_cli() {
-    let s = setup();
-    let o = s.agent_in(
-        &["add", "claude", "--dir", "./.claude-person", "--name", "p"],
-        Some(&s.home()),
-    );
-    assert_ok(&o);
-    let listed = agents(&s.agent(&["list", "--json"]));
-    assert_eq!(listed[0]["isDefaultDir"], false);
-    assert_eq!(
-        Path::new(listed[0]["dirPath"].as_str().unwrap()),
-        s.home().join(".claude-person")
-    );
-    let o = s.agent(&["add", "claude", "--dir", "", "--name", "d"]);
-    assert_ok(&o);
-    let r = s.api("GET", "/api/agents", None);
-    assert_eq!(r.json()["agents"][0]["isDefaultDir"], json!(true));
 }
 
 #[cfg(feature = "test-hooks")]

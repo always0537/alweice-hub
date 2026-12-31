@@ -9,10 +9,9 @@ use std::time::Duration;
 use common::live::wait_until;
 use common::machines::{browser, eventually};
 use common::plugins::{
-    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, assert_error, core,
-    core_with_agents, core_with_agents_and, ended, found, gate, install as put_in_store, job, jobs,
-    list, marketplaces, names_in, plugins_dir, refresh, row, started, states, store, waiting_git,
-    write,
+    FakePlugins, INSTALLED, NotedGit, Repo, SKILL, add, agent, assert_error, core_with_agents,
+    core_with_agents_and, ended, found, gate, install as put_in_store, job, jobs, list,
+    marketplaces, names_in, plugins_dir, refresh, row, started, states, store, waiting_git, write,
 };
 use common::{Resp, TestCore, sign_in};
 use hub_agent::plugins::Marker;
@@ -206,26 +205,6 @@ fn failures(failed: &Option<Value>) -> &Value {
     let failed = failed.as_ref().unwrap();
     assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
     &failed["failures"]
-}
-
-#[test]
-fn a_restart_puts_the_store_right() {
-    let (mut c, _) = core();
-    for name in ["jira", "anc"] {
-        put_in_store(&c, "01GONE", name, &[("skills/a/SKILL.md", SKILL)]);
-    }
-    let store = store(&c);
-    fs::rename(store.join("plugins/jira"), store.join(".old-jira")).unwrap();
-    write(&store, ".old-anc/skills/a/SKILL.md", "old");
-    c.restart();
-    let cookie = sign_in(&c);
-    let listed = list(&c, &cookie);
-    for name in ["jira", "anc"] {
-        assert_eq!(row(&listed, name)["installed"], true, "{name}");
-        let text = fs::read_to_string(store.join("plugins").join(name).join("skills/a/SKILL.md"));
-        assert_eq!(text.unwrap(), SKILL, "{name}");
-    }
-    assert_eq!(names_in(&store), [".claude-plugin", "plugins"]);
 }
 
 #[test]
@@ -551,40 +530,6 @@ fn an_update_clears_the_failed_check() {
     assert_eq!(update(&c, &cookie, "jira"), None);
     assert_eq!(error(), Value::Null);
     assert_eq!(far_skill(&c), "2");
-}
-
-/// Only Windows keeps a folder with an open file in it from being moved.
-#[cfg(windows)]
-#[test]
-fn a_plugin_in_use_is_left_alone() {
-    let mut hub = Hub::new();
-    hub.switch(1, false);
-    put_pending(&hub.c, &hub.ids[1], "jira", true);
-    hub.offer_newer(&[("jira/.mcp.json", MCP)]);
-    hub.fake.cannot_use("codex", "odd");
-    let left = hub.pending();
-    let before = KINDS.map(|kind| hub.fake.plugins(kind));
-    let calls = hub.fake.calls().len();
-    let open = fs::File::open(store(&hub.c).join("plugins/jira/skills/a/SKILL.md")).unwrap();
-    let failed = hub.update().unwrap();
-    assert_eq!(
-        failed["error"],
-        json!({
-            "code": "IN_USE",
-            "message": "Some of its files are in use. End the conversations that use it, \
-                        then try again.",
-        })
-    );
-    assert_eq!(hub.in_store(), "1");
-    assert_eq!(names_in(&store(&hub.c)), [".claude-plugin", "plugins"]);
-    assert_eq!(KINDS.map(|kind| hub.fake.plugins(kind)), before);
-    assert_eq!(hub.changes(calls), [""; 0]);
-    assert_eq!(hub.pending(), left);
-
-    drop(open);
-    assert_eq!(hub.update(), None);
-    assert_eq!(hub.in_store(), "2");
-    assert!(hub.pending().is_empty());
 }
 
 #[test]

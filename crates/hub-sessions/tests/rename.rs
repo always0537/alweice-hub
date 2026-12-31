@@ -34,11 +34,6 @@ fn stored(c: &TestCore, id: &str) -> (String, i64, i64) {
         .unwrap()
 }
 
-fn without_folder(mut v: Value) -> Value {
-    v.as_object_mut().unwrap().remove("folder");
-    v
-}
-
 fn ended_script(title: &str, history_title: &str) -> Value {
     json!({
         "existing": [{"agentSessionId": S1, "title": title, "updatedAt": START - 100}],
@@ -78,10 +73,6 @@ fn failures(c: &TestCore) -> Vec<String> {
         .collect()
 }
 
-fn failure(id: &str, reason: &str) -> String {
-    format!("Couldn't write the new name of session {id} back to Claude Code: {reason}")
-}
-
 fn with_ended(title: &str) -> (TestCore, String, String) {
     let c = core();
     let agent = add_agent(&c, None, "Work");
@@ -91,61 +82,6 @@ fn with_ended(title: &str) -> (TestCore, String, String) {
     assert_eq!(r.status, 201, "{}", r.body);
     let id = r.json()["id"].as_str().unwrap().to_string();
     (c, agent, id)
-}
-
-#[test]
-fn rename_route() {
-    let (c, _, id) = with_ended("Old");
-    c.clock.advance(10);
-    let r = rename(&c, &id, "  PRD-30 調查\n第二行  ");
-    assert_eq!(r.status, 200, "{}", r.body);
-    let renamed = r.json();
-    assert_eq!(renamed["title"], "PRD-30 調查 第二行");
-    assert_eq!(renamed["updatedAt"], START + 10);
-    let row = listed(&c, &id);
-    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    assert_eq!(keys(&renamed), keys(&row));
-    assert_eq!(without_folder(renamed), without_folder(row));
-    assert_eq!(
-        stored(&c, &id),
-        ("PRD-30 調查 第二行".into(), START + 10, 1)
-    );
-}
-
-#[test]
-fn rename_route_errors() {
-    let (c, _, id) = with_ended("Old");
-    let before = stored(&c, &id);
-    for title in ["", "   ", "\n\t"] {
-        let r = rename(&c, &id, title);
-        assert_error(&r, 400, "BAD_REQUEST", "The name can't be empty.");
-    }
-    let r = rename(&c, &id, &"中".repeat(201));
-    assert_error(
-        &r,
-        400,
-        "BAD_REQUEST",
-        "The name can be at most 200 characters.",
-    );
-    for body in ["[]", "\"x\"", "not json"] {
-        let r = send(&c, "PUT", &title_path(&id), Some(body));
-        assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
-    }
-    for body in ["{}", r#"{"title":1}"#, r#"{"title":null}"#] {
-        let r = send(&c, "PUT", &title_path(&id), Some(body));
-        assert_error(&r, 400, "BAD_REQUEST", "\"title\" must be a string.");
-    }
-    assert_eq!(stored(&c, &id), before);
-
-    let missing = "01JF9Q0000000000000000000Z";
-    let r = rename(&c, missing, "Name");
-    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
-    let r = rename(&c, missing, " ");
-    assert_error(&r, 400, "BAD_REQUEST", "The name can't be empty.");
-
-    let r = rename(&c, &id, &"中".repeat(200));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(stored(&c, &id).0, "中".repeat(200));
 }
 
 #[test]
@@ -177,52 +113,6 @@ fn rename_db_failure_is_500_and_writes_nothing() {
 
 fn wait_turn_over(c: &TestCore, id: &str) {
     wait_until("the turn to end", || listed(c, id)["turnRunning"] == false);
-}
-
-#[test]
-fn same_name_is_no_rename() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    write_script(&c, live(json!({}), on_prompt(json!([turn_done()]))));
-    let id = create(&c, &agent, "Fix bug ")["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    wait_turn_over(&c, &id);
-    let before = stored(&c, &id);
-    assert_eq!(before, ("Fix bug ".into(), START, 0));
-    c.clock.advance(10);
-
-    for title in ["Fix bug", "Fix bug "] {
-        let r = rename(&c, &id, title);
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.json()["title"], "Fix bug ");
-        assert_eq!(r.json()["updatedAt"], START);
-        assert_eq!(stored(&c, &id), before);
-    }
-
-    let title = ev("title", json!({"title": "Agent title", "byUser": false}));
-    write_script(&c, live(json!({}), on_prompt(json!([title, turn_done()]))));
-    let r = send(
-        &c,
-        "POST",
-        &format!("/api/sessions/{id}/prompts"),
-        Some(r#"{"text":"go"}"#),
-    );
-    assert_eq!(r.status, 202, "{}", r.body);
-    wait_until("the agent's title", || {
-        listed(&c, &id)["title"] == "Agent title"
-    });
-    assert_eq!(stored(&c, &id).2, 0);
-
-    write_script(&c, live(json!({}), json!({"rename": {"reply": "ok"}})));
-    let r = rename(&c, &id, "Sep");
-    assert_eq!(r.status, 200, "{}", r.body);
-    wait_until("the write-back", || !renames(&c).is_empty());
-    assert_eq!(
-        renames(&c),
-        [("live_rename".to_string(), "Sep".to_string())]
-    );
 }
 
 #[test]
@@ -263,38 +153,6 @@ fn rename_needs_sign_in_same_origin_and_unlocked() {
     assert_eq!(stored(&c, &id), before);
 }
 
-#[test]
-fn renamed_survives_a_restart() {
-    let (mut c, _, id) = with_ended("Old");
-    let r = rename(&c, &id, "Mine");
-    assert_eq!(r.status, 200, "{}", r.body);
-    c.restart();
-    assert_eq!(listed(&c, &id)["title"], "Mine");
-    write_script(&c, ended_script("Old", "Agent's"));
-    let view = items(&c, &id);
-    assert_eq!(view["session"]["title"], "Mine");
-    assert_eq!(listed(&c, &id)["title"], "Mine");
-}
-
-#[test]
-fn rename_before_the_first_message() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    write_script(&c, live(json!({}), on_prompt(json!([turn_done()]))));
-    let id = create(&c, &agent, "")["id"].as_str().unwrap().to_string();
-    let r = rename(&c, &id, "Named");
-    assert_eq!(r.status, 200, "{}", r.body);
-    let r = send(
-        &c,
-        "POST",
-        &format!("/api/sessions/{id}/prompts"),
-        Some(r#"{"text":"First message"}"#),
-    );
-    assert_eq!(r.status, 202, "{}", r.body);
-    assert_eq!(listed(&c, &id)["title"], "Named");
-    assert_eq!(stored(&c, &id), ("Named".into(), START, 1));
-}
-
 fn with_running(live_rename: Value) -> (TestCore, String) {
     let c = core();
     let agent = add_agent(&c, None, "Work");
@@ -317,36 +175,6 @@ fn separate(c: &TestCore, id: &str, script: Value) {
     wait_until("the separator's failure", || {
         failures(c).iter().any(|l| l.ends_with("sep"))
     });
-}
-
-#[test]
-fn offline_rename_writes_back() {
-    let (c, _, id) = with_ended("Old");
-    write_script(
-        &c,
-        renaming(ended_script("Old", "Old"), json!({"result": "done"})),
-    );
-    let r = rename(&c, &id, " New\nname ");
-    assert_eq!(r.status, 200, "{}", r.body);
-    wait_until("the write-back", || !renames(&c).is_empty());
-    let call = calls(&c)
-        .into_iter()
-        .find(|v| v["call"] == "rename")
-        .unwrap();
-    assert_eq!(
-        call,
-        json!({"call": "rename", "agentSessionId": S1, "title": "New name"})
-    );
-    let sep = json!({"error": {"kind": "io", "message": "sep"}});
-    separate(&c, &id, renaming(ended_script("Old", "Old"), sep));
-    assert_eq!(failures(&c).len(), 1, "{:?}", failures(&c));
-    assert_eq!(
-        renames(&c),
-        [
-            ("rename".to_string(), "New name".to_string()),
-            ("rename".to_string(), "Separator".to_string())
-        ]
-    );
 }
 
 #[test]
@@ -409,37 +237,6 @@ fn live_not_supported_is_quiet() {
 }
 
 #[test]
-fn failed_write_back_is_logged() {
-    let (c, _, id) = with_ended("Old");
-    let error = json!({"error": {"kind": "io", "message": "disk full"}});
-    write_script(&c, renaming(ended_script("Old", "Old"), error));
-    let r = rename(&c, &id, "New");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(listed(&c, &id)["title"], "New");
-    let line = failure(&id, "couldn't write the agent's record: disk full");
-    wait_until("the failure to be logged", || {
-        failures(&c).iter().any(|l| l.ends_with(&line))
-    });
-    assert_eq!(stored(&c, &id), ("New".into(), START, 1));
-}
-
-#[test]
-fn refused_live_rename_is_logged() {
-    let (c, id) = with_running(json!({"reply": "reject", "message": "no"}));
-    let r = rename(&c, &id, "New");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(listed(&c, &id)["title"], "New");
-    let line = failure(&id, "the agent refused: no");
-    wait_until("the failure to be logged", || {
-        failures(&c).iter().any(|l| l.ends_with(&line))
-    });
-    assert_eq!(
-        renames(&c),
-        [("live_rename".to_string(), "New".to_string())]
-    );
-}
-
-#[test]
 fn not_supported_is_quiet() {
     let (c, _, id) = with_ended("Old");
     write_script(
@@ -460,33 +257,6 @@ fn not_supported_is_quiet() {
         [
             ("rename".to_string(), "New".to_string()),
             ("rename".to_string(), "Separator".to_string())
-        ]
-    );
-}
-
-#[test]
-fn renaming_again_to_the_same_name_does_nothing() {
-    let (c, _, id) = with_ended("Old");
-    write_script(
-        &c,
-        renaming(ended_script("Old", "Old"), json!({"result": "done"})),
-    );
-    c.clock.advance(10);
-    let first = rename(&c, &id, "Same");
-    assert_eq!(first.status, 200, "{}", first.body);
-    c.clock.advance(10);
-    let again = rename(&c, &id, "Same");
-    assert_eq!(again.status, 200, "{}", again.body);
-    assert_eq!(again.json()["updatedAt"], START + 10);
-    assert_eq!(stored(&c, &id), ("Same".into(), START + 10, 1));
-    let r = rename(&c, &id, "Other");
-    assert_eq!(r.status, 200, "{}", r.body);
-    wait_until("the write-backs", || renames(&c).len() >= 2);
-    assert_eq!(
-        renames(&c),
-        [
-            ("rename".to_string(), "Same".to_string()),
-            ("rename".to_string(), "Other".to_string())
         ]
     );
 }

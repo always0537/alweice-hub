@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hub_agent_base::session::{
     OptionRole, Request, RequestKind, RequestOption, RequestOutcome, SessionEvent, TurnEnd,
 };
-use hub_base::tool::Approved;
+use hub_live::tool::Approved;
 use serde_json::Value;
 use tokio::sync::oneshot;
 

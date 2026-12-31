@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use hub_agent_base::quota::ExtraUsage;
-use hub_base::tool::Approved;
+use hub_live::tool::Approved;
 use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;

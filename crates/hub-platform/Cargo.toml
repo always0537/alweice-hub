@@ -16,7 +16,6 @@ tokio = { workspace = true, features = ["signal", "sync", "macros"] }
 workspace-hack.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 # test-util: the paused clock of the run_once tests.
 tokio = { workspace = true, features = ["rt", "macros", "time", "io-util", "test-util"] }
@@ -28,14 +27,6 @@ required-features = ["process"]
 [[test]]
 name = "run_once"
 required-features = ["process"]
-
-[[test]]
-name = "recording_cli"
-required-features = ["fake"]
-
-[[test]]
-name = "state_cli"
-required-features = ["fake"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [

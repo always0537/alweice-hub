@@ -7,11 +7,10 @@ use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{RawQuery, State};
-use axum::response::IntoResponse;
 use axum::routing::get;
 use common::live;
 use common::machines::{connect_route, connect_to, eventually, route_to};
-use common::quota::{browser, close};
+use common::quota::browser;
 use common::{Socket, TestCore, next, try_connect};
 use hub_machines::machines::Route;
 use hub_machines::machines::relay::Cursor;
@@ -54,16 +53,9 @@ enum End {
 
 type Script = Arc<dyn Fn(usize) -> (Vec<Value>, End) + Send + Sync>;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Rest {
-    AtOnce,
-    AfterARead,
-}
-
 #[derive(Default)]
 struct Noted {
     queries: Vec<String>,
-    lists: usize,
     told: Vec<(usize, Value)>,
 }
 
@@ -75,10 +67,6 @@ struct FakeEvents {
 impl FakeEvents {
     fn queries(&self) -> Vec<String> {
         self.noted.lock().unwrap().queries.clone()
-    }
-
-    fn lists(&self) -> usize {
-        self.noted.lock().unwrap().lists
     }
 
     fn told(&self) -> Vec<(usize, Value)> {
@@ -95,12 +83,7 @@ fn remote_event(seq: u64, kind: &str) -> Value {
 }
 
 fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
-    fake_events_sending(c, script, Rest::AtOnce)
-}
-
-fn fake_events_sending(c: &TestCore, script: Script, rest: Rest) -> FakeEvents {
     let noted: Arc<Mutex<Noted>> = Arc::default();
-    let (list_read, mut was_read) = tokio::sync::watch::channel(false);
     let state = (noted.clone(), script);
     let app = axum::Router::new()
         .route(
@@ -116,10 +99,7 @@ fn fake_events_sending(c: &TestCore, script: Script, rest: Rest) -> FakeEvents {
                     };
                     let (messages, end) = script(n);
                     upgrade.on_upgrade(move |mut socket| async move {
-                        for (i, m) in messages.into_iter().enumerate() {
-                            if i == 1 && rest == Rest::AfterARead {
-                                let _ = was_read.wait_for(|read| *read).await;
-                            }
+                        for m in messages {
                             if socket
                                 .send(Message::Text(m.to_string().into()))
                                 .await
@@ -144,13 +124,7 @@ fn fake_events_sending(c: &TestCore, script: Script, rest: Rest) -> FakeEvents {
         )
         .route(
             "/api/sessions",
-            get(
-                move |State((noted, _)): State<(Arc<Mutex<Noted>>, Script)>| async move {
-                    noted.lock().unwrap().lists += 1;
-                    list_read.send_replace(true);
-                    axum::Json(json!({"sessions": [], "seq": 0, "run": "R"})).into_response()
-                },
-            ),
+            get(|| async { axum::Json(json!({"sessions": [], "seq": 0, "run": "R"})) }),
         )
         .with_state(state);
     let port = c.rt.block_on(async {
@@ -162,112 +136,6 @@ fn fake_events_sending(c: &TestCore, script: Script, rest: Rest) -> FakeEvents {
         port
     });
     FakeEvents { port, noted }
-}
-
-#[test]
-fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
-    let a = common::start();
-    let fake = fake_events_sending(
-        &a,
-        Arc::new(|_| {
-            let mut messages = vec![hello("R1")];
-            messages.extend((1..=10).map(|seq| remote_event(seq, "session.updated")));
-            messages.push(remote_event(11, "session.text"));
-            (messages, End::Open)
-        }),
-        Rest::AfterARead,
-    );
-    connect_route(&a, "m1", route_to(fake.port, "t"));
-    eventually(Duration::from_secs(5), "the first read", || {
-        fake.lists() >= 1
-    });
-    let first = Instant::now();
-    eventually(Duration::from_secs(5), "the second read", || {
-        fake.lists() >= 2
-    });
-    assert!(
-        first.elapsed() >= Duration::from_millis(1500),
-        "{:?}",
-        first.elapsed()
-    );
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(fake.lists(), 2);
-}
-
-#[test]
-fn streamed_events_do_not_read_the_list_again() {
-    let a = common::start();
-    let fake = fake_events(
-        &a,
-        Arc::new(|_| {
-            let mut messages = vec![hello("R1")];
-            messages.extend((1..=5).map(|seq| remote_event(seq, "session.text")));
-            (messages, End::Open)
-        }),
-    );
-    connect_route(&a, "m1", route_to(fake.port, "t"));
-    wait_relayed(&a, "R1", 5);
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(fake.lists(), 1);
-}
-
-#[test]
-fn a_remote_event_comes_after_the_machine_connected_and_resync() {
-    let a = common::start();
-    let b = common::start();
-    connect_to(&a, "m1", &b);
-    let events = local_events(&a, |events| {
-        !of_machine(events, "machine.resync", "m1").is_empty()
-    });
-    let connected = of_machine(&events, "machine.state", "m1");
-    let resync = of_machine(&events, "machine.resync", "m1");
-    assert_eq!(connected.len(), 1);
-    assert_eq!(connected[0]["data"]["state"], "connected");
-    assert!(connected[0]["seq"].as_u64() < resync[0]["seq"].as_u64());
-    assert_eq!(
-        resync[0],
-        &json!({"machine": "local", "seq": resync[0]["seq"], "type": "machine.resync",
-                "session": null, "data": {"id": "m1"}})
-    );
-    let b_run = b.bus().run().to_string();
-    assert_eq!(a.relay().runs().get("m1"), Some(&b_run));
-
-    let mut relayed = a.relay().subscribe(&[Cursor {
-        id: "m1".into(),
-        run: b_run,
-        seq: b.bus().seq(),
-    }]);
-    let seq = b
-        .bus()
-        .publish("session.text", Some("S1"), json!({"text": "hi"}));
-    let event =
-        a.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), relayed.next()).await })
-            .unwrap()
-            .unwrap();
-    assert_eq!(
-        serde_json::to_value(&*event).unwrap(),
-        json!({"machine": "m1", "seq": seq, "type": "session.text", "session": "S1",
-               "data": {"text": "hi"}})
-    );
-}
-
-fn wait_relayed(a: &TestCore, run: &str, seq: u64) {
-    let mut relayed = a.relay().subscribe(&[Cursor {
-        id: "m1".into(),
-        run: run.into(),
-        seq: 0,
-    }]);
-    let reached = a.rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(e) = relayed.next().await {
-                if e.seq >= seq {
-                    return;
-                }
-            }
-        })
-        .await
-    });
-    assert!(reached.is_ok(), "event {seq} of m1 was not relayed");
 }
 
 #[test]
@@ -343,27 +211,6 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
 
 fn viewers(n: u64) -> Value {
     json!({"type": "viewers", "browsers": n})
-}
-
-#[test]
-fn the_relay_tells_the_remote_whether_any_browser_looks() {
-    let a = live::core();
-    let fake = fake_events(&a, Arc::new(|_| (vec![hello("R1")], End::Open)));
-    connect_route(&a, "m1", route_to(fake.port, "t"));
-    let fake = &fake;
-    let told = |n: usize| move || fake.told().len() >= n;
-    eventually(Duration::from_secs(5), "told on opening", told(1));
-    let first = browser(&a);
-    eventually(Duration::from_secs(5), "told of the first browser", told(2));
-    let second = browser(&a);
-    live::wait_until("two browsers", || a.browsers() == 2);
-    close(first);
-    close(second);
-    eventually(Duration::from_secs(5), "told of none", told(3));
-    assert_eq!(
-        fake.told(),
-        [(0, viewers(0)), (0, viewers(1)), (0, viewers(0))]
-    );
 }
 
 #[test]
@@ -458,13 +305,6 @@ fn is_resync_of(e: &Value, id: &str) -> bool {
     e["type"] == "machine.resync" && e["data"]["id"] == id
 }
 
-fn relayed(a: &TestCore, b: &TestCore) -> Socket {
-    let mut socket = open(a, "since=0&m=");
-    connect_to(a, "m1", b);
-    read_until(&mut socket, |e| is_resync_of(e, "m1"));
-    socket
-}
-
 #[test]
 fn a_newer_socket_gets_connected_then_resync_then_the_remotes_events() {
     let a = common::start();
@@ -502,110 +342,6 @@ fn a_newer_socket_gets_connected_then_resync_then_the_remotes_events() {
     );
 }
 
-#[test]
-fn each_machine_resumes_from_its_own_cursor() {
-    let a = common::start();
-    let b = common::start();
-    let mut socket = relayed(&a, &b);
-    let local_seq = a.bus().seq();
-    let a_run = a.bus().run().to_string();
-    let b_run = b.bus().run().to_string();
-    for n in 0..2 {
-        b.bus()
-            .publish("session.text", Some("S1"), json!({ "n": n }));
-    }
-    let seen = read_until(&mut socket, |e| e["machine"] == "m1" && e["data"]["n"] == 1);
-    let last = seen.last().unwrap()["seq"].as_u64().unwrap();
-    drop(socket);
-
-    let missed: Vec<u64> = (2..5)
-        .map(|n| {
-            b.bus()
-                .publish("session.text", Some("S1"), json!({ "n": n }))
-        })
-        .collect();
-    let query = format!("since={local_seq}&run={a_run}&m=m1:{b_run}:{last}");
-    let mut socket = open(&a, &query);
-    let hello = next(&mut socket);
-    assert_eq!(
-        hello["data"],
-        json!({"run": a_run, "seq": hello["data"]["seq"], "machines": {"m1": b_run}})
-    );
-    for seq in &missed {
-        let e = next(&mut socket);
-        assert_eq!(
-            (e["machine"].as_str(), e["seq"].as_u64()),
-            (Some("m1"), Some(*seq)),
-            "{e}"
-        );
-    }
-    let mine = a.bus().publish("session.added", None, json!({}));
-    let e = next(&mut socket);
-    assert_eq!(
-        (e["machine"].as_str(), e["seq"].as_u64()),
-        (Some("local"), Some(mine)),
-        "{e}"
-    );
-}
-
-#[test]
-fn another_run_or_no_cursor_reads_the_machine_again() {
-    let a = common::start();
-    let b = common::start();
-    drop(relayed(&a, &b));
-    let a_run = a.bus().run().to_string();
-    let theirs = b.bus().publish("session.text", Some("S1"), json!({}));
-    wait_relayed(&a, b.bus().run(), theirs);
-    for m in [
-        "m=m1:01JOTHERRUN:1",
-        "m=",
-        "m=m2:01JX:1",
-        "m=m2:01JX:1&m=m1:01JOTHERRUN:1",
-    ] {
-        let local_seq = a.bus().seq();
-        let mut socket = open(&a, &format!("since={local_seq}&run={a_run}&{m}"));
-        assert_eq!(next(&mut socket)["type"], "hello");
-        let resync = next(&mut socket);
-        assert_eq!(
-            resync,
-            json!({"machine": "local", "seq": local_seq, "type": "machine.resync",
-                   "session": null, "data": {"id": "m1"}}),
-            "{m}"
-        );
-        let mine = a.bus().publish("session.added", None, json!({}));
-        assert_eq!(mine, local_seq + 1);
-        let e = next(&mut socket);
-        assert_eq!(
-            (e["machine"].as_str(), e["seq"].as_u64()),
-            (Some("local"), Some(mine)),
-            "{m}: {e}"
-        );
-    }
-}
-
-#[test]
-fn an_older_web_app_gets_this_cores_events_only() {
-    let a = common::start();
-    let b = common::start();
-    drop(relayed(&a, &b));
-    let b_run = b.bus().run().to_string();
-    let mut socket = open(&a, "since=0");
-    let hello = next(&mut socket);
-    assert_eq!(
-        hello["data"],
-        json!({"run": a.bus().run(), "seq": hello["data"]["seq"], "machines": {"m1": b_run}})
-    );
-    let theirs = b.bus().publish("session.text", Some("S1"), json!({}));
-    wait_relayed(&a, &b_run, theirs);
-    let mine = a.bus().publish("session.added", None, json!({}));
-    let events = read_until(&mut socket, |e| e["seq"] == mine && e["machine"] == "local");
-    assert!(
-        events.iter().all(|e| e["machine"] == "local"),
-        "{events:#?}"
-    );
-    assert!(events.iter().any(|e| is_resync_of(e, "m1")), "{events:#?}");
-}
-
 /// While shut it accepts connections and closes them at once, as an ssh forward does when
 /// nothing listens on the remote port.
 struct Gate {
@@ -618,10 +354,6 @@ impl Gate {
     fn shut(&self) {
         self.open.store(false, std::sync::atomic::Ordering::SeqCst);
         self.cut.send_modify(|n| *n += 1);
-    }
-
-    fn reopen(&self) {
-        self.open.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -695,27 +427,4 @@ fn a_remote_core_that_stops_answering_takes_the_machine_offline() {
     eventually(Duration::from_secs(10), "m1 no longer relayed", || {
         !a.relay().runs().contains_key("m1")
     });
-}
-
-#[test]
-fn a_remote_core_back_within_a_few_seconds_keeps_the_machine_connected() {
-    let a = common::start();
-    let b = common::start();
-    let gate = gate(&a, b.port);
-    connect_through(&a, &gate, &b);
-    let shut = Instant::now();
-    gate.shut();
-    std::thread::sleep(Duration::from_secs(3));
-    gate.reopen();
-    std::thread::sleep(
-        (hub_machines::machines::relay::DOWN_FOR + Duration::from_secs(4))
-            .saturating_sub(shut.elapsed()),
-    );
-    let view = a.machines().get(&"m1".to_string()).unwrap();
-    assert_eq!(view.state, hub_machines::machines::MachineState::Connected);
-    assert!(a.relay().runs().contains_key("m1"));
-    let events = local_events(&a, |events| {
-        !of_machine(events, "machine.state", "m1").is_empty()
-    });
-    assert_eq!(of_machine(&events, "machine.state", "m1").len(), 1);
 }

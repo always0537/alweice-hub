@@ -31,7 +31,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   check-layers, check-tags, check-platform, check-kinds, check-cli-core,
                   check-versions, check-workflows, check-e2e-imports, web build and tests. Only
                   the tests the changes since HUB_TEST_BASE (default: the merge-base with origin/master)
-                  affect; --all or HUB_TEST_ALL=1 runs every test
+                  affect; --all or HUB_TEST_ALL=1 runs every test. HUB_TEST_OS_ONLY=1 keeps of
+                  the selected tests only those of hub-platform and those that run the built
+                  executable, unless everything is selected; clippy and the check-* steps stay
   changes [--github-output]
                   Print which tests the changes since HUB_TEST_BASE (default: the merge-base with
                   origin/master) select; --github-output also writes e2e= and real_os= to

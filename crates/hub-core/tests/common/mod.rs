@@ -22,13 +22,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use hub_base::testing::{
-    Client, JSON, Resp, START, Socket, asker, askpass_exe, bind, files_under, next, origin, raw,
+    Client, JSON, Resp, START, Socket, askpass_exe, bind, files_under, next, origin, raw,
     read_message, req, sign_in, try_connect,
 };
 use hub_core::agent_mcp::LaunchTicket;
 use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
+pub use hub_live::testing::asker;
 use hub_platform::pty::FakePtyHost;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -275,11 +276,6 @@ impl TestCore {
         self.serve_on(self.port);
     }
 
-    pub fn shutdown_sessions(&self) {
-        self.rt
-            .block_on(self.server.as_ref().unwrap().sessions().shutdown());
-    }
-
     pub fn agent_mcp(&self) -> Arc<hub_core::agent_mcp::AgentMcp> {
         self.server.as_ref().unwrap().agent_mcp()
     }
@@ -339,34 +335,8 @@ impl TestCore {
     }
 
     #[cfg(feature = "test-hooks")]
-    pub fn notify_stuck_for_test(&self, id: &str) {
-        let server = self.server.as_ref().unwrap();
-        self.rt.block_on(server.notify_stuck_for_test(id));
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub fn transfer_write(
-        &self,
-        m: &str,
-        id: &str,
-        dest: &str,
-        offset: u64,
-        len: u64,
-        body: Vec<u8>,
-    ) -> String {
-        let server = self.server.as_ref().unwrap();
-        self.rt
-            .block_on(server.transfer_write_for_test(m, id, dest, offset, len, body))
-    }
-
-    #[cfg(feature = "test-hooks")]
     pub fn transfer_parts_kept(&self) -> usize {
         self.server.as_ref().unwrap().transfer_parts_kept()
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub fn watched_dirs(&self) -> usize {
-        self.server.as_ref().unwrap().watched_dirs()
     }
 
     pub fn home(&self) -> PathBuf {

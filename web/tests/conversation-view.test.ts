@@ -857,6 +857,25 @@ describe('the resumed line (PRD-13)', () => {
     await unfold()
     expect(byTest('not-sent').exists()).toBe(true)
   })
+
+  it('sending takes the line, also a message that is refused', async () => {
+    await resumeS1()
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    answer('POST /api/sessions/S1/prompts', error(409, 'BUSY', 'Not now.'))
+    await byTest('chat-input').setValue('go')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(byTest('send-error').text()).toBe('Not now.')
+    expect(byTest('resumed-notice').exists()).toBe(false)
+  })
+
+  it('the end of the conversation takes the line', async () => {
+    await resumeS1()
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    await send(ev(21, 'updated', sessionOf('S1', { state: 'ended' })))
+    expect(byTest('ended').exists()).toBe(true)
+    expect(byTest('resumed-notice').exists()).toBe(false)
+  })
 })
 
 afterEach(() => {

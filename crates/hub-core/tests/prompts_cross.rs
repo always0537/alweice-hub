@@ -5,14 +5,12 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::machines::{browser, connect_route, connect_to, route_to};
-use common::remote::ok_remote;
-use common::{JSON, Resp, TestCore, sign_in};
+use common::machines::browser;
+use common::{Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const PROMPTS: &str = "/api/agents/prompts";
-const REMOTE_PROMPTS: &str = "/api/machines/m1/api/agents/prompts";
 const LIMIT: usize = 512 * 1024;
 
 fn core() -> (TestCore, String) {
@@ -170,94 +168,6 @@ fn what_cannot_be_read_is_said_of_it_alone() {
     assert_eq!(prompt(&c, &cookie, &good)["content"], "fine");
 }
 
-#[test]
-fn this_cores_token_never_reads_a_remote() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let bearer = ("Authorization", &*a.bearer());
-    for headers in [&[bearer][..], &[bearer, ("X-Alweice-Via", "browser")]] {
-        let r = a.req("GET", REMOTE_PROMPTS, headers, None);
-        assert_error(&r, 403, "BROWSER_ONLY");
-    }
-    assert_eq!(a.req("GET", REMOTE_PROMPTS, &[], None).status, 401);
-    assert!(remote.seen_at(PROMPTS).is_empty());
-    let r = browser(&a, &cookie, "GET", REMOTE_PROMPTS, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let seen = remote.seen_at(PROMPTS);
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].header("x-alweice-via"), Some("browser"));
-}
-
-#[test]
-fn a_browser_reads_another_cores_prompts() {
-    let (a, cookie) = core();
-    let (b, b_cookie) = core();
-    connect_to(&a, "m1", &b);
-    let (id, path) = claude(&b, &b_cookie, "theirs");
-    fs::write(&path, "over there").unwrap();
-    let r = browser(&a, &cookie, "GET", REMOTE_PROMPTS, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let all = r.json()["prompts"].clone();
-    assert_eq!(all.as_array().unwrap().len(), 1);
-    assert_eq!(
-        (&all[0]["id"], &all[0]["content"]),
-        (&json!(id), &json!("over there"))
-    );
-    assert_eq!(prompts(&a, &cookie), Vec::<Value>::new());
-}
-
-/// The body is only announced: closing on unread bytes could lose the answer.
-fn put_declared(c: &TestCore, cookie: &str, url: &str, len: usize) -> Resp {
-    let len = len.to_string();
-    let headers = [("Cookie", cookie), JSON, ("Content-Length", &*len)];
-    c.req("PUT", url, &headers, None)
-}
-
-#[test]
-fn a_whole_prompt_goes_to_a_remote() {
-    const PROMPT: &str = "/api/agents/x/prompt";
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let url = |path: &str| format!("/api/machines/m1{path}");
-    let whole = "x".repeat(200 * 1024);
-    let r = browser(&a, &cookie, "PUT", &url(PROMPT), Some(&whole));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let seen = remote.seen_at(PROMPT);
-    assert_eq!(seen.len(), 1);
-    assert!(seen[0].body == whole);
-    assert_eq!(seen[0].header("x-alweice-via"), Some("browser"));
-
-    for (path, len) in [
-        (PROMPT, 1024 * 1024 + 1),
-        ("/api/agents/x", 65 * 1024),
-        ("/api/agents/x/prompts", 65 * 1024),
-    ] {
-        let r = put_declared(&a, &cookie, &url(path), len);
-        assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
-    }
-    let seen = remote.seen();
-    let agents = seen.iter().filter(|s| s.path.starts_with("/api/agents/x"));
-    assert_eq!(agents.count(), 1);
-}
-
-#[test]
-fn this_cores_token_never_writes_on_a_remote() {
-    let (a, _) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let url = "/api/machines/m1/api/agents/x/prompt";
-    let bearer = ("Authorization", &*a.bearer());
-    for headers in [
-        &[bearer, JSON][..],
-        &[bearer, JSON, ("X-Alweice-Via", "browser")],
-    ] {
-        assert_error(&a.req("PUT", url, headers, Some("{}")), 403, "BROWSER_ONLY");
-    }
-    assert!(remote.seen_at("/api/agents/x/prompt").is_empty());
-}
-
 fn put_url(id: &str) -> String {
     format!("/api/agents/{id}/prompt")
 }
@@ -267,17 +177,6 @@ fn put(c: &TestCore, cookie: &str, id: &str, base: Value, content: Value) -> Res
     browser(c, cookie, "PUT", &put_url(id), Some(&body))
 }
 
-fn assert_written(c: &TestCore, cookie: &str, r: &Resp, id: &str, path: &Path, want: Option<&str>) {
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.all("cache-control"), ["no-store"]);
-    let there = fs::read(path).ok();
-    assert_eq!(there.as_deref(), want.map(str::as_bytes));
-    let answer = r.json()["prompt"].clone();
-    assert_eq!(answer["content"], json!(want));
-    assert_eq!(answer["hash"], json!(want.map(|w| hash(w.as_bytes()))));
-    assert_eq!(answer, prompt(c, cookie, id));
-}
-
 fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -285,25 +184,6 @@ fn names_in(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-#[test]
-fn a_browser_writes_another_cores_prompt() {
-    let (a, cookie) = core();
-    let (b, b_cookie) = core();
-    connect_to(&a, "m1", &b);
-    let (id, path) = claude(&b, &b_cookie, "work");
-    let (_, here) = claude(&a, &cookie, "work");
-    fs::write(&path, "old").unwrap();
-    fs::write(&here, "old").unwrap();
-    let url = format!("/api/machines/m1{}", put_url(&id));
-    let big = "b".repeat(200 * 1024);
-    let body = json!({"base": hash(b"old"), "content": big}).to_string();
-    let r = browser(&a, &cookie, "PUT", &url, Some(&body));
-    assert_written(&b, &b_cookie, &r, &id, &path, Some(&big));
-    let r = browser(&a, &cookie, "PUT", &url, Some(&body));
-    assert_error(&r, 409, "CHANGED");
-    assert_eq!(fs::read(&here).unwrap(), b"old");
 }
 
 fn editor_save(path: &Path, old: &str, insert: &str) -> String {

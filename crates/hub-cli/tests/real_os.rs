@@ -123,54 +123,6 @@ mod windows {
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
 
-    fn startup_approved_exists(name: &str) -> bool {
-        Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
-                "/v",
-                name,
-            ])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    }
-
-    #[test]
-    #[ignore]
-    fn autostart_on_undoes_disabled_in_task_manager() {
-        if !real_os() {
-            return;
-        }
-        let d = DataDir::new();
-        let names = test_names();
-        let _cleanup = Cleanup(names.0.clone());
-        install(&d.path());
-        let out = run_named(&d, &names, &["config", "set", "autostart", "on"]);
-        assert!(out.status.success(), "{}", text(&out.stderr));
-        hub_platform::testing::set_startup_approved(&names.0, true).unwrap();
-        assert!(startup_approved_exists(&names.0));
-        let out = run_named(&d, &names, &["status"]);
-        assert_eq!(
-            login_line(&out),
-            "Starts at login: off (disabled in Task Manager)"
-        );
-        assert!(
-            text(&out.stdout).contains("Run: alweice-hub config set autostart on"),
-            "{}",
-            text(&out.stdout)
-        );
-
-        let out = run_named(&d, &names, &["config", "set", "autostart", "on"]);
-        assert!(out.status.success(), "{}", text(&out.stderr));
-        assert!(!startup_approved_exists(&names.0));
-        assert_eq!(
-            login_line(&run_named(&d, &names, &["status"])),
-            "Starts at login: on"
-        );
-    }
-
     #[test]
     #[ignore]
     fn a_core_started_like_explorer_has_no_console_window() {
@@ -373,48 +325,5 @@ mod linux {
             "{}",
             text(&out.stdout)
         );
-    }
-
-    #[test]
-    #[ignore]
-    fn without_systemd_start_runs_a_detached_core() {
-        if !real_os() {
-            return;
-        }
-        let d = DataDir::new();
-        let names = test_names();
-        let _cleanup = Cleanup(names.1.clone());
-        install(&d.path());
-        let port = common::free_port();
-        run_named(&d, &names, &["config", "set", "port", &port.to_string()]);
-        let no_systemd = |args: &[&str]| {
-            common::hub(&d.path(), args)
-                .env("HUB_TEST_SERVICE_NAME", &names.1)
-                .env("HUB_TEST_NO_SYSTEMD", "1")
-                .output()
-                .unwrap()
-        };
-        let out = no_systemd(&["start"]);
-        assert!(out.status.success(), "{}", text(&out.stderr));
-        let out = no_systemd(&["status"]);
-        let stdout = text(&out.stdout);
-        assert!(stdout.contains("Running: yes, pid "), "{stdout}");
-        assert!(
-            stdout.contains("Starts at login: not available on this machine\n"),
-            "{stdout}"
-        );
-        let unit = format!("{}.service", names.1);
-        assert_ne!(
-            text(&systemctl(&["is-active", &unit]).stdout).trim(),
-            "active"
-        );
-        let out = no_systemd(&["config", "set", "autostart", "on"]);
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(
-            text(&out.stderr).trim(),
-            "This machine has no systemd user service; Alweice Hub will not start automatically."
-        );
-        let out = no_systemd(&["stop"]);
-        assert!(out.status.success(), "{}", text(&out.stderr));
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use hub_base::tool::ToolDef;
+use hub_live::tool::ToolDef;
 use serde::Serialize;
 use serde_json::{Value, json};
 

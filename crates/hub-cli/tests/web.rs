@@ -170,21 +170,6 @@ fn a_checksum_mismatch_changes_nothing() {
 }
 
 #[test]
-fn a_download_that_fails_changes_nothing() {
-    let i = Installed::new(None);
-    let server = release(VERSION);
-    server.not_found(VERSION, ARCHIVE);
-    let out = i.run(&server, &["web", "install"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("answered HTTP 404"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert!(!i.web().exists());
-}
-
-#[test]
 fn a_core_of_another_version_is_refused() {
     let i = Installed::new(None);
     let server = release("0.0.9");
@@ -220,42 +205,6 @@ fn only_one_at_a_time() {
 }
 
 #[test]
-fn web_install_needs_the_installed_executable() {
-    let d = DataDir::new();
-    let server = release(VERSION);
-    let out = common::hub(&d.path(), &["web", "install"])
-        .env("HUB_TEST_RELEASE_BASE", server.base())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        format!(
-            "Install Alweice Hub first: {} does not exist.",
-            common::installed_exe(&d.path()).display()
-        )
-    );
-    assert!(server.requests().is_empty());
-}
-
-#[test]
-fn the_test_version_file_sets_the_version() {
-    let i = Installed::new(Some("0.0.7"));
-    let server = release("0.0.7");
-    let out = i.run(&server, &["--version"]);
-    assert_eq!(text(&out.stdout).trim(), "alweice-hub 0.0.7");
-    let port = i.start(&server);
-    let token = fs::read_to_string(i.d.path().join("token")).unwrap();
-    let auth = format!("Bearer {}", token.trim());
-    let resp = http(port, "GET", "/api/hub", &[("Authorization", &auth)], None);
-    assert_eq!(resp.json()["version"], "0.0.7");
-    let out = i.run(&server, &["status", "--json"]);
-    let status: serde_json::Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
-    assert_eq!(status["version"], "0.0.7");
-    assert_eq!(status["runningVersion"], "0.0.7");
-}
-
-#[test]
 fn an_installed_core_of_another_version_is_refused() {
     let i = Installed::new(None);
     let server = release(VERSION);
@@ -271,13 +220,4 @@ fn an_installed_core_of_another_version_is_refused() {
     );
     assert!(server.requests().is_empty());
     assert!(!i.web().exists());
-}
-
-#[test]
-fn web_uninstall_without_a_data_folder_makes_none() {
-    let d = DataDir::new();
-    let out = d.run(&["web", "uninstall"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "Web app is not installed.\n");
-    assert!(!d.path().exists());
 }

@@ -25,7 +25,6 @@ const NONE: [&str; 0] = [];
 const TOOLS: [&str; 2] = ["jira_read", "jira_write"];
 const AWAY: &str = "The Hub that started this session is not connected.";
 const UNKNOWN: &str = "It is not known whether this was done. Check before trying again.";
-const SAID_NO: &str = "The user said no.";
 const TURNED_OFF: &str = "The user turned this tool off in Alweice Hub.";
 const NOT_CONNECTED: &str =
     "Jira is not connected. Ask the user to connect it in Alweice Hub, Settings, Services.";
@@ -324,45 +323,6 @@ fn a_list_not_taken_does_not_keep_a_session_from_starting() {
 }
 
 #[test]
-fn a_page_cannot_name_a_list() {
-    let (a, jira) = hub_with_jira(|_| {});
-    let fake = fake_b(&a, taken);
-    let origin = origin(&a.c);
-    let made_up = sha256("made up");
-    let headers = [
-        ("Cookie", a.cookie.as_str()),
-        ("Origin", origin.as_str()),
-        JSON,
-        (SERVICES, made_up.as_str()),
-    ];
-    let post = |rest: &str| {
-        let path = format!("/api/machines/b/api/{rest}");
-        let r = a.c.req("POST", &path, &headers, Some("{}"));
-        assert_eq!(r.status, 200, "{}", r.body);
-    };
-    post("sessions/S1/prompts");
-    post("sessions");
-    let asked = asked_for(&fake, 0);
-    let number = asked[1].0.strip_prefix("PUT /api/service-tools/").unwrap();
-    assert_ne!(number, made_up);
-    let expected = [
-        ("POST /api/sessions/S1/prompts".to_string(), None),
-        (format!("PUT /api/service-tools/{number}"), None),
-        ("POST /api/sessions".to_string(), Some(number.to_string())),
-    ];
-    assert_eq!(asked, expected);
-
-    let r = a.page("DELETE", "/api/services/jira/sign-in", "{}");
-    assert_eq!(r.status, 204, "{}", r.body);
-    post("sessions");
-    assert_eq!(
-        asked_for(&fake, 3),
-        [("POST /api/sessions".to_string(), None)]
-    );
-    assert!(jira.calls().is_empty());
-}
-
-#[test]
 fn off_for_an_agent_there() {
     let w = world();
     let other = other_claude(&w.b);
@@ -483,70 +443,11 @@ fn asked_there_and_done_here() {
     assert_eq!(w.jira.calls().len(), 1);
 }
 
-#[test]
-fn allowed_for_that_session_only() {
-    let w = world();
-    set(&w.a, "write", "ask");
-    let (x, y) = (w.start("long"), w.start("long"));
-    let call = Call::start(&w.b, &x, "jira_write");
-    w.answer(&x, &asked(&w.b, &x, 1), "allow_session");
-    assert_eq!(call.outcome(), done());
-    assert_eq!(Call::start(&w.b, &x, "jira_write").outcome(), done());
-    assert_eq!(w.jira.calls().len(), 2);
-
-    let call = Call::start(&w.b, &y, "jira_write");
-    w.answer(&y, &asked(&w.b, &y, 1), "deny");
-    assert_eq!(call.outcome(), err(SAID_NO));
-    let own = w.a.start("long");
-    let call = Call::start(&w.a, &own, "jira_write");
-    let question = asked(&w.a, &own, 1);
-    let body = json!({ "optionId": "deny" }).to_string();
-    let r = w.a.post(&own, &format!("requests/{question}"), &body);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(call.outcome(), err(SAID_NO));
-    assert_eq!(w.jira.calls().len(), 2);
-}
-
-#[test]
-fn said_again_is_done_once() {
-    let w = world();
-    let x = w.start("");
-    let held = w.jira.hold(Step::Call);
-    let call = Call::start(&w.b, &x, "jira_write");
-    held.reached();
-    w.disconnect();
-    w.connect();
-    w.b.tool(&x, "list_sessions", json!({})).unwrap();
-    held.release();
-    assert_eq!(call.outcome(), done());
-    assert_eq!(w.jira.calls().len(), 1);
-}
-
 const CHANGES: &str = "/api/service-changes";
 
 fn sign_out(hub: &Hub) {
     let r = hub.page("DELETE", "/api/services/jira/sign-in", "{}");
     assert_eq!(r.status, 204, "{}", r.body);
-}
-
-#[test]
-fn off_here_ends_the_question_there() {
-    let w = world();
-    set(&w.a, "write", "ask");
-    let x = w.start("long");
-    let turn_off: [(&dyn Fn(), &str); 2] = [
-        (&|| set(&w.a, "write", "off"), TURNED_OFF),
-        (&|| sign_out(&w.a), NOT_CONNECTED),
-    ];
-    for (turn_off, told) in turn_off {
-        set(&w.a, "write", "ask");
-        let call = Call::start(&w.b, &x, "jira_write");
-        asked(&w.b, &x, 1);
-        turn_off();
-        assert_eq!(call.outcome(), err(told));
-        assert_eq!(questions(&w.b, &x), []);
-    }
-    assert!(w.jira.calls().is_empty());
 }
 
 #[test]
@@ -709,31 +610,6 @@ fn taken_over_it_uses_the_new_owners() {
     assert_eq!(w.b.tool(&x, "jira_read", json!({})), err(NOT_CONNECTED));
     assert_eq!(jira.calls().len(), 1);
     assert!(w.jira.calls().is_empty());
-}
-
-#[test]
-fn taken_over_the_permission_is_gone() {
-    let w = world_with(|c| c.tool_wait = Some(Duration::from_millis(75_500)));
-    set(&w.a, "write", "ask");
-    let x = w.start("long");
-    let (c, jira) = other_owner(&w);
-    set(&c, "write", "ask");
-    let write = || Call::start(&w.b, &x, "jira_write").outcome();
-    let not_yet = |told: Result<String, String>| {
-        let told = told.unwrap();
-        assert!(told.starts_with("The user has not answered yet"), "{told}");
-    };
-    not_yet(write());
-    w.answer(&x, &asked(&w.b, &x, 1), "allow");
-    wait_until("the message", || {
-        let message = "[Alweice Hub] The user answered: allowed.";
-        let given = w.b.given(&x);
-        given.iter().any(|(_, text)| text.starts_with(message))
-    });
-    take_over(&c, &x);
-    not_yet(write());
-    asked(&w.b, &x, 1);
-    assert!(jira.calls().is_empty() && w.jira.calls().is_empty());
 }
 
 fn page(hub: &Hub) -> Socket {

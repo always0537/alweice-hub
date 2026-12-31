@@ -11,7 +11,7 @@ use axum::{Extension, Router};
 use hub_base::auth::Auth;
 use hub_base::bus::Subscription;
 use hub_base::error::ApiError;
-use hub_base::sign_in_watch::SignInWatch;
+use hub_live::sign_in_watch::SignInWatch;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
@@ -27,7 +27,7 @@ mod tests;
 pub const EVENTS_PATH: &str = "/api/events";
 
 pub use hub_base::hooks::PING_EVERY;
-pub use hub_base::sign_in_watch::{LOCKED, SIGNED_OUT};
+pub use hub_live::sign_in_watch::{LOCKED, SIGNED_OUT};
 
 pub const RELAY_GRACE: Duration = Duration::from_secs(5);
 

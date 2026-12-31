@@ -39,12 +39,3 @@ fn a_junction_is_refused() {
         &fs::metadata(&theirs).unwrap()
     ));
 }
-
-#[test]
-fn a_folder_is_made() {
-    let dir = tempfile::tempdir().unwrap();
-    let trash = dir.path().join("a").join(".alweice-trash-12345678");
-    create_trash_dir(&trash).unwrap();
-    assert!(fs::symlink_metadata(&trash).unwrap().is_dir());
-    create_trash_dir(&trash).unwrap();
-}

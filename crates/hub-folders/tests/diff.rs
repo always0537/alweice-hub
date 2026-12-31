@@ -3,7 +3,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::*;
 use serde_json::{Value, json};
@@ -16,55 +15,6 @@ fn shown(diff: &Value) -> (&str, Option<&str>) {
         "{diff}"
     );
     (diff["shown"].as_str().unwrap(), diff["status"].as_str())
-}
-
-fn commit_name(repo: &Path, name: &str, text: &str) {
-    let file = repo.join("text");
-    fs::write(&file, text).unwrap();
-    let blob = run(repo, &["hash-object", "-w", s(&file)]);
-    fs::remove_file(file).unwrap();
-    let entry = format!("100644,{blob},{name}");
-    run(repo, &["update-index", "--add", "--cacheinfo", &entry]);
-    run(repo, &["commit", "-q", "-m", "x"]);
-}
-
-#[test]
-fn the_rows() {
-    let w = world();
-    let repo = w.repo("r");
-    write(&repo, "a b.txt", "1\n2\n3\n4\n5\n6\n");
-    write(&repo, "old.txt", "1\n2\n3\n4\n5\n6");
-    commit_all(&repo);
-    run(&repo, &["checkout", "-q", "-b", "fix"]);
-    commit_file(&repo, "a b.txt", "1\ntwo\n3\n4\n5\n6\n");
-    write(&repo, "a b.txt", "1\ntwo\n3\n4\n5\n6\n7\n");
-    run(&repo, &["mv", "old.txt", "新.txt"]);
-    write(&repo, "新.txt", "1\n2\n3\n4\n5\nsix");
-
-    let committed = w.diff(&repo, "committed", "a b.txt", None);
-    let numbered = |kind: &str, text: &str, old: Value, new: Value| json!({ "kind": kind, "text": text, "old": old, "new": new });
-    assert_eq!(
-        committed,
-        json!({
-            "rows": [
-                { "kind": "gap", "text": "@@ -1,5 +1,5 @@" },
-                numbered("ctx", "1", json!(1), json!(1)),
-                numbered("del", "2", json!(2), Value::Null),
-                numbered("add", "two", Value::Null, json!(2)),
-                numbered("ctx", "3", json!(3), json!(3)),
-                numbered("ctx", "4", json!(4), json!(4)),
-                numbered("ctx", "5", json!(5), json!(5)),
-            ],
-            "shown": "text",
-            "status": "modified",
-        })
-    );
-    let uncommitted = w.diff(&repo, "uncommitted", "a b.txt", None);
-    assert_eq!(changed_rows(&uncommitted), ["add 7"]);
-    let renamed = w.diff(&repo, "uncommitted", "新.txt", Some("old.txt"));
-    assert_eq!(changed_rows(&renamed), ["del 6", "add six"]);
-    assert_eq!(renamed["rows"].as_array().unwrap().len(), 6);
-    assert_eq!(renamed["status"], "renamed");
 }
 
 #[test]
@@ -176,37 +126,6 @@ fn what_is_not_shown() {
     for path in ["same.txt", "never.txt", "done.txt"] {
         assert_eq!(shown(&uncommitted(path, None)), ("none", None), "{path}");
     }
-}
-
-#[test]
-fn paths_stay_inside() {
-    let w = world();
-    let repo = w.repo("r");
-    run(&repo, &["config", "core.protectNTFS", "false"]);
-    run(&repo, &["checkout", "-q", "-b", "fix"]);
-    for name in [":(top)x", "*", "x", "dir/y"] {
-        commit_name(&repo, name, &format!("{name}\n"));
-    }
-    let ask =
-        |group: &str, path: &str, from: &str| w.get(&diff_path(&repo, group, path, Some(from)));
-    for bad in ["../r/x", "a/../../x", "/x", "\\x", "C:\\x", "C:x", ""] {
-        let r = ask("committed", bad, "");
-        assert_eq!((r.status, &*r.code()), (400, "BAD_REQUEST"), "{bad:?}");
-    }
-    for bad in ["../r/x", "/x", "C:\\x"] {
-        let r = ask("committed", "x", bad);
-        assert_eq!((r.status, &*r.code()), (400, "BAD_REQUEST"), "{bad:?}");
-    }
-    for bad in ["both", ""] {
-        let r = ask(bad, "x", "");
-        assert_eq!((r.status, &*r.code()), (400, "BAD_REQUEST"), "{bad:?}");
-    }
-    for name in [":(top)x", "*"] {
-        let diff = w.diff(&repo, "committed", name, None);
-        assert_eq!(changed_rows(&diff), [format!("add {name}")]);
-    }
-    let folder = w.diff(&repo, "committed", "dir", None);
-    assert_eq!(shown(&folder), ("none", None));
 }
 
 #[test]

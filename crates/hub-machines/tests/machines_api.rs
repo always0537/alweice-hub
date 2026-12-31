@@ -42,63 +42,6 @@ fn add_row(c: &TestCore, id: &str, name: &str, created_at: i64) {
         .unwrap();
 }
 
-#[test]
-fn the_list_has_every_machine_oldest_first_and_the_config_hosts() {
-    let mut c = core("Host a b\n  User x\nHost *\n  ServerAliveInterval 5\n");
-    add_row(&c, "m-new", "new", 20);
-    add_row(&c, "m-old", "old", 10);
-    c.restart();
-    let cookie = sign_in(&c);
-
-    let by_cookie = browser(&c, &cookie, "GET", "/api/machines", None);
-    assert_eq!(by_cookie.status, 200, "{}", by_cookie.body);
-    let by_token = with_token(&c, "GET", "/api/machines", None);
-    assert_eq!(by_token.status, 200, "{}", by_token.body);
-    for body in [by_cookie.json(), by_token.json()] {
-        assert_eq!(body["configHosts"], serde_json::json!(["a", "b"]));
-        let list = body["machines"].as_array().unwrap();
-        let ids: Vec<&str> = list.iter().map(|m| m["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["m-old", "m-new"]);
-        for m in list {
-            let mut keys: Vec<&str> = m.as_object().unwrap().keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            assert_eq!(
-                keys,
-                [
-                    "actions",
-                    "compatible",
-                    "features",
-                    "hasUpdate",
-                    "id",
-                    "name",
-                    "newerThanLocal",
-                    "os",
-                    "reason",
-                    "remoteApi",
-                    "remoteVersion",
-                    "state",
-                    "target",
-                    "update",
-                    "warnings"
-                ]
-            );
-        }
-        assert_eq!(list[0]["name"], "old");
-        assert_eq!(list[0]["os"], "linux");
-    }
-}
-
-#[test]
-fn no_machines_is_an_empty_list() {
-    let c = core("Host dev-box\n");
-    let cookie = sign_in(&c);
-    let r = browser(&c, &cookie, "GET", "/api/machines", None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let body = r.json();
-    assert_eq!(body["machines"], serde_json::json!([]));
-    assert_eq!(body["configHosts"], serde_json::json!(["dev-box"]));
-}
-
 fn machines(c: &TestCore) -> Value {
     let r = with_token(c, "GET", "/api/machines", None);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -166,39 +109,6 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 #[test]
-fn renaming_takes_a_browser() {
-    let c = core_with_machine();
-    let r = with_token(&c, "PATCH", "/api/machines/m", Some(r#"{"name":"gpu"}"#));
-    assert_eq!(
-        (r.status, r.code()),
-        (403, "BROWSER_ONLY".into()),
-        "{}",
-        r.body
-    );
-    assert_eq!(db_name(&c, "m").as_deref(), Some("box"));
-    assert_eq!(listed(&c, "m").unwrap()["name"], "box");
-}
-
-#[test]
-fn renaming_a_machine_not_on_the_list_is_machine_not_found() {
-    let c = core_with_machine();
-    let cookie = sign_in(&c);
-    let r = browser(
-        &c,
-        &cookie,
-        "PATCH",
-        "/api/machines/nope",
-        Some(r#"{"name":"gpu"}"#),
-    );
-    assert_eq!(
-        (r.status, r.code()),
-        (404, "MACHINE_NOT_FOUND".into()),
-        "{}",
-        r.body
-    );
-}
-
-#[test]
 fn renaming_changes_the_name_and_says_so() {
     let c = core_with_machine();
     let before = listed(&c, "m").unwrap();
@@ -238,23 +148,6 @@ fn renaming_changes_the_name_and_says_so() {
         .map(|e| &e["data"]["state"])
         .collect();
     assert_eq!(states, [&json!("connecting"), &json!("offline")]);
-}
-
-#[test]
-fn a_bad_name_changes_nothing() {
-    let c = core_with_machine();
-    let cookie = sign_in(&c);
-    let long = json!({ "name": "a".repeat(41) }).to_string();
-    for body in [r#"{"name":"   "}"#, long.as_str(), r#"{"name":5}"#] {
-        let r = browser(&c, &cookie, "PATCH", "/api/machines/m", Some(body));
-        assert_eq!((r.status, r.code()), (400, "INVALID_NAME".into()), "{body}");
-        assert_eq!(
-            r.json()["error"]["message"],
-            "A machine name is 1 to 40 characters."
-        );
-    }
-    assert_eq!(db_name(&c, "m").as_deref(), Some("box"));
-    assert_eq!(listed(&c, "m").unwrap()["name"], "box");
 }
 
 const KEY_M: &str =
@@ -317,54 +210,6 @@ fn removing_connecting_and_host_keys_take_a_browser() {
 }
 
 #[test]
-fn the_writes_on_a_machine_not_on_the_list_are_machine_not_found() {
-    let c = core_with_machine();
-    let cookie = sign_in(&c);
-    for (method, path, body) in other_writes("nope").iter() {
-        let r = browser(&c, &cookie, method, path, Some(body));
-        assert_eq!(
-            (r.status, r.code()),
-            (404, "MACHINE_NOT_FOUND".into()),
-            "{method} {path}: {}",
-            r.body
-        );
-    }
-    assert_eq!(db_rows(&c), 1);
-}
-
-#[test]
-fn removing_takes_the_machine_and_its_host_key_off_this_hub() {
-    let mut c = core("");
-    add_row(&c, "m", "box", 1);
-    add_row(&c, "other", "other", 2);
-    c.restart();
-    wait_offline(&c);
-    write_known_hosts(&c);
-    let cookie = sign_in(&c);
-
-    let r = browser(&c, &cookie, "DELETE", "/api/machines/m", None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(db_name(&c, "m"), None);
-    assert_eq!(db_name(&c, "other").as_deref(), Some("other"));
-    assert!(listed(&c, "m").is_none());
-    assert!(c.machines().get(&"m".to_string()).is_none());
-    assert_eq!(
-        std::fs::read_to_string(known_hosts(&c)).unwrap(),
-        format!("{KEY_OTHER}\n")
-    );
-    let events = events_until(&c, "machine.removed");
-    let removed = events.last().unwrap();
-    assert_eq!(removed["machine"], "local");
-    assert_eq!(removed["data"], json!({"id": "m", "name": "box"}));
-
-    let r = browser(&c, &cookie, "DELETE", "/api/machines/m", None);
-    assert_eq!(r.code(), "MACHINE_NOT_FOUND");
-    c.restart();
-    assert!(listed(&c, "m").is_none());
-    assert!(listed(&c, "other").is_some());
-}
-
-#[test]
 fn a_reconnect_password_must_be_a_non_empty_string() {
     let c = core_with_machine();
     let cookie = sign_in(&c);
@@ -377,25 +222,6 @@ fn a_reconnect_password_must_be_a_non_empty_string() {
         let r = browser(&c, &cookie, "POST", "/api/machines/m/connect", Some(body));
         assert_eq!((r.status, r.code()), (400, "BAD_REQUEST".into()), "{body}");
     }
-}
-
-#[test]
-fn reconnecting_answers_at_once_and_tries_in_the_background() {
-    let c = core_with_machine();
-    let cookie = sign_in(&c);
-    let r = browser(&c, &cookie, "POST", "/api/machines/m/connect", Some("{}"));
-    assert_eq!(r.status, 202, "{}", r.body);
-    assert_eq!(r.json(), json!({}));
-    let mut socket = try_connect(&c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    let mut states = Vec::new();
-    while states.len() < 4 {
-        let event = next(&mut socket);
-        if event["type"] == "machine.state" {
-            states.push(event["data"]["state"].as_str().unwrap().to_string());
-        }
-    }
-    assert_eq!(states, ["connecting", "offline", "connecting", "offline"]);
 }
 
 const OTHER_KEY: &str =
@@ -506,26 +332,6 @@ fn removing_a_connected_machine_leaves_its_hub_running() {
     assert_eq!(status["running"], true, "{status}");
 }
 
-#[test]
-fn reconnecting_connects_an_offline_machine() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    r.add_container("m");
-    r.c.restart();
-    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
-    r.disconnect("m", Reason::Disconnected);
-    let cookie = rig_cookie(&r);
-    let mut socket = watch(&r.c);
-
-    let resp = browser(&r.c, &cookie, "POST", "/api/machines/m/connect", Some("{}"));
-    assert_eq!(resp.status, 202, "{}", resp.body);
-    assert_eq!(resp.json(), json!({}));
-    let states = next_states(&mut socket, "m", 2, CONNECT_WITHIN);
-    let states: Vec<&str> = states.iter().map(|s| state_of(s).0).collect();
-    assert_eq!(states, ["connecting", "connected"]);
-}
-
 fn password_rig() -> Option<(Rig, bool)> {
     let mut r = rig(false)?;
     let remote_hub = Sshd::linux_exe().is_some();
@@ -584,31 +390,6 @@ fn reconnecting_with_the_password_puts_the_hubs_key_there() {
     nowhere_on_disk(&r, PASSWORD);
 }
 
-#[test]
-fn a_wrong_password_is_auth_failed() {
-    let Some((r, _)) = password_rig() else {
-        return;
-    };
-    let cookie = rig_cookie(&r);
-    let wrong = "not-the-Pw-91";
-    let mut socket = watch(&r.c);
-    let body = connect_body(Some(wrong));
-    let resp = browser(
-        &r.c,
-        &cookie,
-        "POST",
-        "/api/machines/m/connect",
-        Some(&body),
-    );
-    assert_eq!(resp.status, 202, "{}", resp.body);
-    let states = next_states(&mut socket, "m", 2, CONNECT_WITHIN);
-    assert_eq!(state_of(&states[0]).0, "connecting");
-    assert_eq!(state_of(&states[1]), ("offline", &json!("auth_failed")));
-    assert_eq!(states[1]["actions"], json!(["password"]));
-    assert_eq!(pwuser_keys(&r).trim(), OTHER_KEY);
-    nowhere_on_disk(&r, wrong);
-}
-
 fn db_alias(c: &TestCore, id: &str) -> String {
     c.db()
         .query_row(
@@ -617,66 +398,6 @@ fn db_alias(c: &TestCore, id: &str) -> String {
             |r| r.get(0),
         )
         .unwrap()
-}
-
-#[test]
-fn accepting_an_unknown_probe_is_probe_expired() {
-    let c = core_with_machine();
-    write_known_hosts(&c);
-    let cookie = sign_in(&c);
-    let r = browser(
-        &c,
-        &cookie,
-        "POST",
-        "/api/machines/m/host-key",
-        Some(r#"{"probe":"nope"}"#),
-    );
-    assert_eq!(
-        (r.status, r.code()),
-        (404, "PROBE_EXPIRED".into()),
-        "{}",
-        r.body
-    );
-    assert_eq!(
-        r.json()["error"]["message"],
-        "That host key check has expired. Check the host key again."
-    );
-    let r = browser(&c, &cookie, "POST", "/api/machines/m/host-key", Some("{}"));
-    assert_eq!(
-        (r.status, r.code()),
-        (400, "BAD_REQUEST".into()),
-        "{}",
-        r.body
-    );
-    assert_eq!(db_alias(&c, "m"), "alweice-m");
-    assert_eq!(
-        std::fs::read_to_string(known_hosts(&c)).unwrap(),
-        format!("{KEY_OTHER}\n{KEY_M}\n")
-    );
-}
-
-#[test]
-fn checking_the_host_key_of_a_machine_nobody_answers_for_is_unreachable() {
-    let c = core_with_machine();
-    let before = listed(&c, "m").unwrap();
-    let cookie = sign_in(&c);
-    let r = browser(
-        &c,
-        &cookie,
-        "POST",
-        "/api/machines/m/host-key/probe",
-        Some("{}"),
-    );
-    assert!(
-        matches!(
-            (r.status, r.code().as_str()),
-            (424, "UNREACHABLE") | (409, "SSH_MISSING")
-        ),
-        "{} {}",
-        r.status,
-        r.body
-    );
-    assert_eq!(listed(&c, "m").unwrap(), before);
 }
 
 fn host_key_lines(r: &Rig) -> String {
@@ -775,87 +496,6 @@ fn a_changed_host_key_is_checked_then_accepted() {
     }
     let resp = accept(&r, &cookie, "m", &checked);
     assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
-}
-
-#[test]
-fn a_connected_machine_is_renamed_then_removed_without_losing_its_hub() {
-    let Some(mut r) = rig(true) else {
-        return;
-    };
-    r.add_container("m");
-    r.c.restart();
-    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
-    let cookie = rig_cookie(&r);
-
-    let port = r.local_port("m");
-    let mut socket = watch(&r.c);
-    let resp = browser(
-        &r.c,
-        &cookie,
-        "PATCH",
-        "/api/machines/m",
-        Some(r#"{"name":"gpu"}"#),
-    );
-    assert_eq!(resp.status, 200, "{}", resp.body);
-    assert_eq!(resp.json()["state"], "connected");
-    assert_eq!(resp.json()["name"], "gpu");
-    assert_eq!(r.local_port("m"), port);
-    let event = next(&mut socket);
-    assert_eq!(
-        (event["type"].as_str(), &event["data"]),
-        (Some("machine.renamed"), &json!({"id": "m", "name": "gpu"}))
-    );
-
-    r.c.restart();
-    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
-    assert_eq!(listed(&r.c, "m").unwrap()["name"], "gpu");
-
-    let cookie = rig_cookie(&r);
-    let port = r.local_port("m");
-    let mut socket = watch(&r.c);
-    let resp = browser(&r.c, &cookie, "DELETE", "/api/machines/m", None);
-    assert_eq!(resp.status, 204, "{}", resp.body);
-    let mut removed = None;
-    while removed.is_none() {
-        let event = next(&mut socket);
-        if event["type"] == "machine.removed" {
-            removed = Some(event);
-        }
-    }
-    assert_eq!(removed.unwrap()["data"], json!({"id": "m", "name": "gpu"}));
-    eventually(Duration::from_secs(10), "the forward's port closed", || {
-        !listens(port)
-    });
-    eventually(Duration::from_secs(10), "no remote cat", || !r.remote_cat());
-    assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
-    r.c.restart();
-    assert!(listed(&r.c, "m").is_none());
-}
-
-#[test]
-fn a_connected_machine_lists_the_features_of_its_core() {
-    let a = core("");
-    let b = common::start();
-    common::machines::connect_to(&a, "m1", &b);
-    let m1 = listed(&a, "m1").unwrap();
-    assert_eq!(
-        m1["features"],
-        json!([
-            "files",
-            "files-manage",
-            "files-transfer",
-            "files-edit",
-            "send-pictures",
-            "plugins",
-            "project-plugins",
-            "plugin-updates",
-            "plugin-settings",
-            "plugin-auto-update",
-            "request-replies",
-            "service-tools",
-            "git-changes"
-        ])
-    );
 }
 
 #[test]

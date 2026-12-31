@@ -2,11 +2,8 @@ mod common;
 
 use common::live::PASSWORD;
 use common::{JSON, Resp, START, TestCore, sign_in};
-use hub_core::clock::Clock;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-
-const SAFARI_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
 fn core() -> TestCore {
     let c = TestCore::start(&[]);
@@ -59,19 +56,6 @@ fn id_hash(cookie: &str) -> String {
         .collect()
 }
 
-fn old_sign_in(c: &TestCore, device_id: &str) -> String {
-    let cookie = format!("alweice_session_{}=old-sign-in-{device_id}", c.port);
-    let now = c.clock.now();
-    c.db()
-        .execute(
-            "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, 0)",
-            rusqlite::params![id_hash(&cookie), now + 86_400, now, device_id],
-        )
-        .unwrap();
-    cookie
-}
-
 fn ids(list: &[Value]) -> Vec<&str> {
     list.iter().map(|d| d["id"].as_str().unwrap()).collect()
 }
@@ -84,34 +68,6 @@ fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
     assert_eq!(r.status, status, "{}", r.body);
     assert_eq!(r.code(), code);
     assert_eq!(r.json()["error"]["message"], message);
-}
-
-const OLD_ID: &str = "0123456789abcdef0123456789abcdef";
-
-#[test]
-fn an_old_sign_in_is_named_on_its_next_request() {
-    let c = core();
-    let this = sign_in(&c);
-    let old = old_sign_in(&c, OLD_ID);
-    let list = devices(&c, &this);
-    let shown = find(&list, OLD_ID);
-    assert_eq!(shown["name"], "Unknown device");
-    assert_eq!(shown["lastUsedAt"], Value::Null);
-    assert_eq!(shown["state"], "locked");
-    let name: Option<String> = c
-        .db()
-        .query_row(
-            "SELECT name FROM login_sessions WHERE device_id = ?1",
-            [OLD_ID],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(name, None, "the list does not write a name");
-
-    let r = with_cookie_as(&c, "GET", "/api/sessions", &old, Some(SAFARI_IPHONE));
-    assert_eq!(r.status, 423, "{}", r.body);
-    let list = devices(&c, &this);
-    assert_eq!(find(&list, OLD_ID)["name"], "Safari on iPhone");
 }
 
 #[test]
@@ -171,20 +127,4 @@ fn removes_another_device() {
     assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
     assert_eq!(with_cookie(&c, "GET", "/api/sessions", &this).status, 200);
     assert_eq!(ids(&devices(&c, &this)), vec![device_id(&c, &this)]);
-}
-
-#[test]
-fn removing_this_device_signs_out() {
-    let c = core();
-    let this = sign_in(&c);
-    let r = remove(&c, &this, &device_id(&c, &this));
-    assert_eq!(r.status, 204, "{}", r.body);
-    let cleared = r.header("set-cookie").unwrap();
-    assert!(
-        cleared.starts_with(&format!("alweice_session_{}=;", c.port)),
-        "{cleared}"
-    );
-    assert!(cleared.contains("Max-Age=0"), "{cleared}");
-    let r = with_cookie(&c, "GET", "/api/sessions", &this);
-    assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
 }

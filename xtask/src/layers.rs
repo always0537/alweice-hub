@@ -53,6 +53,7 @@ const TABLE: &[Row] = &[
         &[],
     ),
     row("hub-base", &[], &[]),
+    row("hub-live", &["hub-base"], &[]),
     row("hub-files", &["hub-base"], &[]),
     row("hub-folders", &["hub-base"], &[]),
     row(
@@ -67,12 +68,22 @@ const TABLE: &[Row] = &[
     ),
     row(
         "hub-sessions",
-        &["hub-base", "hub-agent-base", "hub-files", "hub-folders"],
+        &[
+            "hub-base",
+            "hub-live",
+            "hub-agent-base",
+            "hub-files",
+            "hub-folders",
+        ],
         &["hub-agents", "hub-agent"],
     ),
-    row("hub-services", &["hub-base"], &[]),
-    row("hub-machines", &["hub-base"], &[]),
-    row("hub-terminals", &["hub-base", "hub-folders"], &[]),
+    row("hub-services", &["hub-base", "hub-live"], &[]),
+    row("hub-machines", &["hub-base", "hub-live"], &[]),
+    row(
+        "hub-terminals",
+        &["hub-base", "hub-live", "hub-folders"],
+        &[],
+    ),
     row(
         "hub-transfers",
         &["hub-base", "hub-machines", "hub-files"],
@@ -80,7 +91,7 @@ const TABLE: &[Row] = &[
     ),
     row(
         "hub-teams",
-        &["hub-base", "hub-machines", "hub-agent-base"],
+        &["hub-base", "hub-live", "hub-machines", "hub-agent-base"],
         &[],
     ),
     Row {

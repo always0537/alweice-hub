@@ -1,4 +1,4 @@
-use hub_base::tool::PROTOCOL_VERSIONS;
+use hub_live::tool::PROTOCOL_VERSIONS;
 use serde::Serialize;
 use serde_json::{Value, json};
 

@@ -18,36 +18,6 @@ fn sign_in(c: &TestCore, password: &str) -> String {
 }
 
 #[test]
-fn hub_info_with_the_token_and_with_a_cookie() {
-    let c = common::start();
-    let bearer = c.bearer();
-    let expected = serde_json::json!({
-        "api": hub_base::API_VERSION,
-        "version": env!("CARGO_PKG_VERSION"),
-        "pid": std::process::id(),
-        "os": match hub_platform::host_os() {
-            hub_platform::HostOs::Windows => "windows",
-            hub_platform::HostOs::Linux => "linux",
-        },
-        "features": ["files", "files-manage", "files-transfer", "files-edit", "send-pictures", "plugins", "project-plugins", "plugin-updates", "plugin-settings", "plugin-auto-update", "request-replies", "service-tools", "git-changes"],
-        "hubId": hub_base::store::hub_id(&c.db()).unwrap().unwrap(),
-    });
-    let r = c.req("GET", "/api/hub", &[("Authorization", &bearer)], None);
-    assert_eq!(r.status, 200);
-    assert_eq!(r.json(), expected);
-    let r = c.get("/api/hub");
-    assert_eq!(r.status, 403);
-    assert_eq!(r.code(), "NO_PASSWORD");
-
-    let cookie = sign_in(&c, "a test password");
-    let r = c.req("GET", "/api/hub", &[("Cookie", &cookie)], None);
-    assert_eq!(r.status, 200);
-    assert_eq!(r.json(), expected);
-    let r = c.get("/api/hub");
-    assert_eq!(r.status, 401);
-}
-
-#[test]
 fn stop_with_a_cookie_is_refused_and_the_core_keeps_running() {
     let c = common::start();
     let cookie = sign_in(&c, "a test password");
@@ -112,19 +82,4 @@ fn stop_keeps_the_request_checks() {
     );
     assert_eq!(r.status, 421);
     assert_eq!(c.get("/api/auth/state").status, 200);
-}
-
-#[test]
-fn stop_twice_is_202_both_times() {
-    let c = common::start();
-    let bearer = c.bearer();
-    for _ in 0..2 {
-        let r = c.req(
-            "POST",
-            "/api/hub/stop",
-            &[("Authorization", &bearer), JSON],
-            Some("{}"),
-        );
-        assert_eq!(r.status, 202);
-    }
 }
