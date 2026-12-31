@@ -22,6 +22,7 @@ use row::{Role, Row, last_commit, nodes_in};
 use verdict::is_blocked;
 
 const PULLS_AT_ONCE: usize = 4;
+const PAGES: usize = 7;
 
 const LOOKS_AGAIN: usize = 2;
 const BEFORE_LOOKING_AGAIN: Duration = Duration::from_secs(3);
@@ -82,26 +83,88 @@ fn me_in(reply: &ask::Reply) -> Result<String, HostError> {
     me.map(str::to_string).ok_or_else(|| reply.problem())
 }
 
-fn rows_in(reply: &ask::Reply) -> Result<Vec<Row>, HostError> {
-    let mut rows: Vec<Row> = Vec::new();
-    let mut nothing_was_read = true;
-    for (name, _, role) in SEARCHES {
-        let Some(found) = reply.part(&format!("/{name}")) else {
-            continue;
-        };
-        nothing_was_read = false;
-        for pull in nodes_in(found) {
-            let row = Row::read(pull, role)?;
-            match rows.iter_mut().find(|known| known.id == row.id) {
-                Some(known) => known.add(role),
-                None => rows.push(row),
-            }
+fn add_rows(
+    rows: &mut Vec<Row>,
+    reply: &ask::Reply,
+    name: &str,
+    role: Role,
+) -> Result<(), HostError> {
+    for pull in reply
+        .part(&format!("/{name}"))
+        .into_iter()
+        .flat_map(nodes_in)
+    {
+        let row = Row::read(pull, role)?;
+        match rows.iter_mut().find(|known| known.id == row.id) {
+            Some(known) => known.add(role),
+            None => rows.push(row),
         }
     }
-    if nothing_was_read {
+    Ok(())
+}
+
+fn next_page_in(reply: &ask::Reply, name: &str) -> Result<Option<Value>, HostError> {
+    let Some(page) = reply.part(&format!("/{name}/pageInfo")) else {
+        return Ok(None);
+    };
+    if page["hasNextPage"] != true {
+        return Ok(None);
+    }
+    let cursor = needed(page, "data.pageInfo", "/endCursor", Value::as_str)?;
+    Ok(Some(json!(cursor)))
+}
+
+fn first_pages() -> Value {
+    let mut variables = with_searches(json!({}), "");
+    for (name, _, _) in SEARCHES {
+        variables[format!("{name}IsRead")] = json!(false);
+    }
+    variables
+}
+
+fn next_pages_in(reply: &ask::Reply) -> Result<Option<Value>, HostError> {
+    let mut variables = first_pages();
+    let mut has_more = false;
+    for (name, _, _) in SEARCHES {
+        match next_page_in(reply, name)? {
+            Some(cursor) => {
+                variables[format!("{name}After")] = cursor;
+                has_more = true;
+            }
+            None => variables[format!("{name}IsRead")] = json!(true),
+        }
+    }
+    Ok(has_more.then_some(variables))
+}
+
+fn has_every_page_of(reply: &ask::Reply, asked: &Value) -> bool {
+    let mut names = SEARCHES.iter().map(|(name, _, _)| name);
+    names.all(|name| {
+        asked[format!("{name}IsRead")] == true || reply.part(&format!("/{name}")).is_some()
+    })
+}
+
+async fn listed_rows(at: &HostCtx) -> Result<(Vec<Row>, String), HostError> {
+    let mut reply = read(at, LIST, first_pages()).await?;
+    let has_found = |(name, _, _): &(&str, _, _)| reply.part(&format!("/{name}")).is_some();
+    if !SEARCHES.iter().any(has_found) {
         return Err(reply.problem());
     }
-    Ok(rows)
+    let me = me_in(&reply)?;
+    let mut rows = Vec::new();
+    for page in 1..=PAGES {
+        for (name, _, role) in SEARCHES {
+            add_rows(&mut rows, &reply, name, role)?;
+        }
+        let Some(next) = next_pages_in(&reply)?.filter(|_| page < PAGES) else {
+            break;
+        };
+        reply = read(at, LIST, next.clone()).await?;
+        if !has_every_page_of(&reply, &next) {
+            return Err(reply.problem());
+        }
+    }
+    Ok((rows, me))
 }
 
 fn role_in(reply: &ask::Reply, number: u64) -> Result<Option<Role>, HostError> {
@@ -149,6 +212,7 @@ async fn finished(at: &HostCtx, row: Row, me: &str) -> Result<Pull, HostError> {
 }
 
 async fn pulls_of(at: &HostCtx, mut rows: Vec<Row>, me: &str) -> Result<Vec<Pull>, HostError> {
+    rows.retain(Row::is_open);
     for _ in 0..LOOKS_AGAIN {
         if !rows.iter().any(Row::is_checking) {
             break;
@@ -159,6 +223,7 @@ async fn pulls_of(at: &HostCtx, mut rows: Vec<Row>, me: &str) -> Result<Vec<Pull
             .buffered(PULLS_AT_ONCE)
             .collect()
             .await;
+        rows.retain(Row::is_open);
     }
     stream::iter(rows)
         .map(|row| finished(at, row, me))
@@ -182,9 +247,8 @@ impl GitHost for GitHub {
     }
 
     async fn list(&self, at: &HostCtx, _before: &[Pull]) -> Result<Vec<Pull>, HostError> {
-        let reply = read(at, LIST, with_searches(json!({}), "")).await?;
-        let rows = rows_in(&reply)?;
-        pulls_of(at, rows, &me_in(&reply)?).await
+        let (rows, me) = listed_rows(at).await?;
+        pulls_of(at, rows, &me).await
     }
 
     async fn one(&self, at: &HostCtx, id: &PullId) -> Result<Option<Pull>, HostError> {

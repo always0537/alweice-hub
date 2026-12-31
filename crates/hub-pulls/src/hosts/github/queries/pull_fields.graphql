@@ -1,5 +1,6 @@
 
 fragment PullFields on PullRequest {
+  state
   number
   title
   url

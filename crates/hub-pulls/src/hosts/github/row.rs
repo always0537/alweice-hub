@@ -39,6 +39,10 @@ impl Row {
         self.role.is_reviewer |= role.is_reviewer;
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.answer["state"] == "OPEN"
+    }
+
     pub(super) fn is_checking(&self) -> bool {
         verdict(&self.answer, &[]).0 == Merge::Checking
     }

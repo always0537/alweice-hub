@@ -1,4 +1,5 @@
 use super::*;
+use crate::act::{Action, Outcome, Seen};
 
 fn how(method: Method, delete_branch: bool) -> MergeHow {
     MergeHow {
@@ -78,6 +79,31 @@ async fn merges() {
         fake.instead(operation, refused("Not this way."));
         assert_eq!(act(&at, &pull, operation).await, no());
     }
+}
+
+#[tokio::test]
+async fn merged_although_it_said_no() {
+    for operation in [MERGE, APPROVE] {
+        let (fake, at, pull) = read_once(|_| {}).await;
+        fake.instead(operation, refused("Something went wrong."));
+        fake.world().is_merged_by_changes = true;
+        assert_eq!(act(&at, &pull, operation).await, Err(HostError::Unknown));
+    }
+
+    let fake = Fake::asking_me(&[pull(1)]);
+    let rig = fake.rig();
+    rig.update().await;
+    fake.instead(MERGE, refused("Something went wrong."));
+    fake.world().is_merged_by_changes = true;
+    let seen = Seen {
+        head: Some(HEAD.to_string()),
+        updated_at: 0,
+    };
+    let merge = Action::Merge(how(Method::Squash, false));
+    let key = "github:acme/web-app:1";
+    let outcome = rig.pulls.act(key, seen, merge).await;
+    assert_eq!(outcome, Outcome::Done(Merged::default()));
+    assert!(rig.keys().is_empty());
 }
 
 #[tokio::test]

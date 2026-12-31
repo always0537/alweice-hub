@@ -4,7 +4,6 @@ query One($owner: String!, $repo: String!, $number: Int!, $mine: String!, $asked
   }
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      state
       ...PullFields
     }
   }

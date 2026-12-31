@@ -24,10 +24,13 @@ pub(super) struct World {
     pub(super) reviewed: Vec<u64>,
     pub(super) later_states: HashMap<u64, Vec<&'static str>>,
     pub(super) checks: Value,
+    pub(super) search_is_behind: bool,
+    pub(super) fails_after: Option<(&'static str, Answer)>,
     pub(super) pulls_into_branch: u64,
     pub(super) pulls_from_branch: Vec<&'static str>,
     pub(super) has_no_branch: bool,
     pub(super) pushed_before_changes: bool,
+    pub(super) is_merged_by_changes: bool,
     pub(super) is_silent_after_changes: bool,
     pub(super) instead: HashMap<&'static str, Answer>,
 }
@@ -45,7 +48,7 @@ pub(super) fn pull(number: u64) -> Value {
         "number": number,
         "title": format!("Change {number}"),
         "url": format!("https://github.com/acme/web-app/pull/{number}"),
-        "updatedAt": format!("2026-12-30T10:00:{number:02}Z"),
+        "updatedAt": format!("2026-12-30T10:{:02}:{:02}Z", number / 60, number % 60),
         "isDraft": false,
         "isCrossRepository": false,
         "headRefOid": HEAD,
@@ -98,6 +101,12 @@ pub(super) fn operation(asked: &Asked) -> &str {
     query.split([' ', '(']).nth(1).unwrap()
 }
 
+fn page_size(asked: &Asked) -> usize {
+    let query = asked.args["query"].as_str().unwrap();
+    let (_, size) = query.split_once("first: ").unwrap();
+    size.split(',').next().unwrap().parse().unwrap()
+}
+
 impl World {
     pub(super) fn change(&mut self, number: u64, field: &str, value: Value) {
         let mut pulls = self.pulls.iter_mut();
@@ -109,7 +118,9 @@ impl World {
         self.pulls.iter().find(|pull| pull["number"] == number)
     }
 
-    fn found(&self, variables: &Value) -> Value {
+    fn found(&self, asked: &Asked) -> Value {
+        let variables = &asked.args["variables"];
+        let size = page_size(asked);
         let lists = [
             ("mine", "author:@me", &self.mine),
             ("asked", "review-requested:@me", &self.asked),
@@ -117,15 +128,25 @@ impl World {
         ];
         let mut found = json!({ "viewer": { "login": "me" } });
         for (name, whose, numbers) in lists {
+            let is_read = &variables[format!("{name}IsRead")];
+            if operation(asked) == "List" && is_read.as_bool().unwrap() {
+                continue;
+            }
             let query = variables[name].as_str().unwrap();
             let start = format!("is:pr is:open {whose}");
             let repo = query.strip_prefix(&start).unwrap().strip_prefix(" repo:");
             let pulls = numbers.iter().filter_map(|number| self.pull(*number));
             let nodes = pulls.filter(|pull| {
                 let full_name = pull["repository"]["nameWithOwner"].as_str();
-                pull["state"] == "OPEN" && (repo.is_none() || repo == full_name)
+                (self.search_is_behind || pull["state"] == "OPEN")
+                    && (repo.is_none() || repo == full_name)
             });
-            found[name] = json!({ "nodes": nodes.collect::<Vec<_>>() });
+            let nodes: Vec<&Value> = nodes.collect();
+            let after = variables[format!("{name}After")].as_str();
+            let from = after.map_or(0, |after| after.parse().unwrap());
+            let to = nodes.len().min(from + size);
+            let more = json!({ "hasNextPage": to < nodes.len(), "endCursor": to.to_string() });
+            found[name] = json!({ "nodes": nodes[from..to], "pageInfo": more });
         }
         found
     }
@@ -142,6 +163,11 @@ impl World {
         if self.pushed_before_changes {
             for pull in &mut self.pulls {
                 pull["headRefOid"] = json!(PUSHED);
+            }
+        }
+        if self.is_merged_by_changes {
+            for pull in &mut self.pulls {
+                pull["state"] = json!("MERGED");
             }
         }
         if self.is_silent_after_changes {
@@ -188,8 +214,13 @@ impl World {
             return answer.clone();
         }
         let variables = &asked.args["variables"];
+        if let Some((cursor, answer)) = &self.fails_after
+            && variables["askedAfter"] == *cursor
+        {
+            return answer.clone();
+        }
         let data = match operation {
-            "List" => Some(self.found(variables)),
+            "List" => Some(self.found(asked)),
             "Merge" => Some(self.merge(&variables["input"])),
             "Approve" => Some(self.approve(&variables["input"])),
             "DeleteBranch" => Some(json!({ "deleteRef": { "clientMutationId": null } })),
@@ -209,7 +240,7 @@ impl World {
             return Ok(json!({ "data": data, "errors": [missing] }));
         };
         let mut data = match operation {
-            "One" => self.found(variables),
+            "One" => self.found(asked),
             _ => json!({}),
         };
         data["repository"] = json!({ "pullRequest": pull });

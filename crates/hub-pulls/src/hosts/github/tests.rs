@@ -96,8 +96,61 @@ async fn the_list() {
             "mine": "is:pr is:open author:@me",
             "asked": "is:pr is:open review-requested:@me",
             "reviewed": "is:pr is:open reviewed-by:@me",
+            "mineIsRead": false, "askedIsRead": false, "reviewedIsRead": false,
         })]
     );
+    assert_eq!(fake.operations(), ["List"]);
+}
+
+#[tokio::test]
+async fn the_list_has_pages() {
+    let pulls = |count: u64| (1..=count).map(pull).collect::<Vec<_>>();
+    let fake = Fake::asking_me(&pulls(10));
+    (fake.world().mine, fake.world().reviewed) = ((1..=10).collect(), (1..=10).collect());
+    assert_eq!(listed(&fake).await.len(), 10);
+    assert_eq!(fake.operations(), ["List"]);
+
+    let fake = Fake::asking_me(&pulls(40));
+    (fake.world().mine, fake.world().reviewed) = (vec![40], (1..=10).collect());
+    let list = listed(&fake).await;
+    assert_eq!(list.len(), 40);
+    let mine: Vec<_> = list.iter().filter(|pull| pull.mine).collect();
+    assert_eq!((mine.len(), mine[0].number), (1, 40));
+    assert!(!mine[0].can_approve);
+    let asked = fake.variables_of("List");
+    assert_eq!(asked.len(), 4);
+    for (asked, after) in asked[1..].iter().zip(["10", "20", "30"]) {
+        assert_eq!(asked["askedAfter"], after);
+        assert_eq!(asked["mineIsRead"], true);
+        assert_eq!(asked["reviewedIsRead"], true);
+        assert_eq!(asked["askedIsRead"], false);
+    }
+
+    let fake = Fake::asking_me(&pulls(71));
+    assert_eq!(listed(&fake).await.len(), 70);
+    assert_eq!(fake.operations().len(), 7);
+
+    let half = json!({ "viewer": { "login": "me" }, "asked": null });
+    let half = json!({ "data": half, "errors": [error("FORBIDDEN", "No.")] });
+    for failure in [Err(CallError::Unknown), refused("No."), Ok(half)] {
+        let fake = Fake::asking_me(&pulls(40));
+        let rig = fake.rig();
+        let before = rig.update().await["pulls"].take();
+        fake.world().fails_after = Some(("10", failure));
+        let list = rig.update().await;
+        assert_ne!(list["hosts"][0]["problem"], Value::Null);
+        assert_eq!(list["pulls"], before);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_search_may_be_behind() {
+    let fake = Fake::asking_me(&[1, 2].map(pull));
+    fake.world().search_is_behind = true;
+    fake.world().change(1, "state", json!("MERGED"));
+    fake.world().change(1, "mergeable", json!("UNKNOWN"));
+    let list = listed(&fake).await;
+    assert_eq!((list.len(), list[0].number), (1, 2));
     assert_eq!(fake.operations(), ["List"]);
 }
 
