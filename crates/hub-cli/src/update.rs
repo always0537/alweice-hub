@@ -299,13 +299,14 @@ fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<St
             ctx.service_managed(),
         )
     })
+    .map(|first| first.to_line())
 }
 
 fn start_with(
     ctx: &Ctx,
     wait: Duration,
     spawn: impl FnOnce(&[OsString]) -> io::Result<u32>,
-) -> Result<String, String> {
+) -> Result<UpdateResult, String> {
     let file = ctx.data_dir.join(update_result::FILE);
     remove_any(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let args: Vec<OsString> = vec![
@@ -326,7 +327,7 @@ fn start_with(
             Found::Ended(ended) => Some(ended),
         };
         if let Some(result) = shown {
-            return Ok(result.to_line());
+            return Ok(result);
         }
         if Instant::now() >= deadline {
             return Err(NOT_STARTED.to_string());
@@ -337,11 +338,11 @@ fn start_with(
 
 pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
     let ended = start_from_terminal(ctx, hub).and_then(|started| {
-        if !started {
+        let Some(started) = started else {
             return Ok(());
-        }
+        };
         println!("{UPDATING}");
-        wait_for_end(ctx)
+        wait_for_end(ctx, &started, SETTLE_WAIT)
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
@@ -352,30 +353,53 @@ pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
     }
 }
 
-fn start_from_terminal(ctx: &Ctx, hub: u32) -> Result<bool, String> {
-    let installed = check_installed(ctx)?;
-    let lock = web::lock(ctx)?;
-    if let Release::UpToDate { .. } = find_newer(ctx)? {
-        return Ok(false);
-    }
-    drop(lock);
-    start_with(ctx, BACKGROUND_WAIT, |args| {
-        terminal::spawn_outside(ctx, hub, &installed, args)
-    })?;
-    Ok(true)
+struct Started {
+    first: UpdateResult,
+    to: Version,
 }
 
-fn wait_for_end(ctx: &Ctx) -> Result<(), String> {
+fn start_from_terminal(ctx: &Ctx, hub: u32) -> Result<Option<Started>, String> {
+    let installed = check_installed(ctx)?;
+    let lock = web::lock(ctx)?;
+    let Release::Newer { latest, .. } = find_newer(ctx)? else {
+        return Ok(None);
+    };
+    drop(lock);
+    let first = start_with(ctx, BACKGROUND_WAIT, |args| {
+        terminal::spawn_outside(ctx, hub, &installed, args)
+    })?;
+    Ok(Some(Started { first, to: latest }))
+}
+
+fn still_runs(ctx: &Ctx, seen: &UpdateResult) -> bool {
+    match seen {
+        UpdateResult::Running { pid, started_at } => manage::same_process(ctx, *pid, *started_at),
+        _ => false,
+    }
+}
+
+fn is_installed(ctx: &Ctx, version: &Version) -> bool {
+    install::installed_version(&ctx.data_dir)
+        .as_deref()
+        .and_then(Version::parse)
+        .as_ref()
+        == Some(version)
+}
+
+fn wait_for_end(ctx: &Ctx, started: &Started, settle: Duration) -> Result<(), String> {
     let file = ctx.data_dir.join(update_result::FILE);
     loop {
         let result = update_result::judge(
-            || read_settled(&file, SETTLE_WAIT),
+            || read_settled(&file, settle),
             |pid, started_at| manage::same_process(ctx, pid, started_at),
         );
         match result {
             Some(UpdateResult::Running { .. }) => std::thread::sleep(BACKGROUND_POLL),
             Some(UpdateResult::Done { .. } | UpdateResult::UpToDate { .. }) => return Ok(()),
             Some(UpdateResult::Failed(failed)) => return Err(failed.message),
+            None if !still_runs(ctx, &started.first) && is_installed(ctx, &started.to) => {
+                return Ok(());
+            }
             None => return Err(update_result::ENDED_WITHOUT_RESULT.to_string()),
         }
     }

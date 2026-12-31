@@ -5,6 +5,7 @@ use hub_live::tool::ServiceSwitches;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
+use crate::app::OwnApp;
 use crate::secret::Secret;
 use crate::settings::{Allowed, Known, Setting, Switch};
 
@@ -63,19 +64,26 @@ pub(crate) fn forget_client(
     Ok(())
 }
 
-fn app(c: &Connection, service: &str) -> rusqlite::Result<Option<String>> {
+fn app(c: &Connection, service: &str) -> rusqlite::Result<Option<OwnApp>> {
     c.query_row(
-        "SELECT client_id FROM service_apps WHERE service = ?1",
+        "SELECT client_id, client_secret FROM service_apps WHERE service = ?1",
         [service],
-        |r| r.get(0),
+        |r| {
+            Ok(OwnApp {
+                client_id: r.get(0)?,
+                client_secret: r.get::<_, Option<String>>(1)?.map(Secret),
+            })
+        },
     )
     .optional()
 }
 
-pub(crate) fn save_app(c: &Connection, service: &str, client_id: &str) -> rusqlite::Result<()> {
+pub(crate) fn save_app(c: &Connection, service: &str, app: &OwnApp) -> rusqlite::Result<()> {
+    let client_secret = app.client_secret.as_ref().map(|secret| &secret.0);
     c.execute(
-        "INSERT OR REPLACE INTO service_apps (service, client_id) VALUES (?1, ?2)",
-        [service, client_id],
+        "INSERT OR REPLACE INTO service_apps (service, client_id, client_secret)
+         VALUES (?1, ?2, ?3)",
+        params![service, app.client_id, client_secret],
     )?;
     Ok(())
 }
@@ -101,7 +109,7 @@ pub(crate) fn known(c: &Connection, service: &str) -> rusqlite::Result<Known> {
     })?;
     Ok(Known {
         sign_in: sign_in(c, service)?,
-        app_client_id: app(c, service)?,
+        app: app(c, service)?,
         settings: settings.collect::<rusqlite::Result<_>>()?,
         allowed: allowed.collect::<rusqlite::Result<_>>()?,
         switches: switches(c, service)?,
