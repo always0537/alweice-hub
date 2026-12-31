@@ -20,6 +20,9 @@ use checks::{Verdict, checks_in};
 const PULLS_AT_ONCE: usize = 4;
 const PAGES: usize = 3;
 
+// The API refuses more for pull requests: 400 "Invalid pagelen".
+const LISTED_AT_ONCE: usize = 50;
+
 const ONE_PULL: &str = "getBitbucketRepoPullRequest";
 
 const ME: &str = "me";
@@ -50,16 +53,17 @@ async fn values_of(at: &HostCtx, tool: &str, args: Value) -> Result<Vec<Value>, 
         if page > 1 {
             args["page"] = json!(page);
         }
-        let mut data = at.call(tool, args).await.map_err(HostError::of_reading)?;
-        needed(&data, "data", "/values", Value::as_array)?;
-        if let Value::Array(page) = data["values"].take() {
-            values.extend(page);
-        }
+        let data = at.call(tool, args).await.map_err(HostError::of_reading)?;
+        values.extend_from_slice(values_in(&data)?);
         if data["next"].is_null() {
             break;
         }
     }
     Ok(values)
+}
+
+fn values_in(data: &Value) -> Result<&Vec<Value>, HostError> {
+    needed(data, "data", "/values", Value::as_array)
 }
 
 async fn my_id(at: &HostCtx) -> Result<String, HostError> {
@@ -77,12 +81,13 @@ async fn workspaces(at: &HostCtx) -> Result<Vec<String>, HostError> {
     let slugs = match at.memo.get(WORKSPACES) {
         Some(Value::Array(slugs)) => slugs,
         _ => {
-            let workspaces = values_of(at, "listBitbucketWorkspaces", json!({})).await?;
+            let answer = at.call("listBitbucketWorkspaces", json!({})).await;
+            let data = answer.map_err(HostError::of_reading)?;
             let slug = |workspace: &Value| {
                 let slug = needed(workspace, "data.values[]", "/slug", Value::as_str)?;
                 Ok(json!(slug))
             };
-            let slugs = workspaces.iter().map(slug);
+            let slugs = values_in(&data)?.iter().map(slug);
             let slugs = slugs.collect::<Result<Vec<_>, HostError>>()?;
             at.memo.set(WORKSPACES, json!(slugs));
             slugs
@@ -95,7 +100,7 @@ async fn workspaces(at: &HostCtx) -> Result<Vec<String>, HostError> {
 async fn rows_of(at: &HostCtx, workspace: &str, me: &str) -> Result<Vec<Row>, HostError> {
     let mut rows: Vec<Row> = Vec::new();
     for list in [List::ToReview, List::Mine] {
-        let args = json!({ "workspaceId": workspace, "pagelen": 100 });
+        let args = json!({ "workspaceId": workspace, "pagelen": LISTED_AT_ONCE });
         for value in values_of(at, list.tool(), args).await? {
             let row = Row::read(&value, me, list)?;
             match rows.iter_mut().find(|known| known.id == row.id) {

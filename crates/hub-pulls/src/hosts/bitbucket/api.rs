@@ -49,19 +49,24 @@ fn values_in(answer: &Value) -> Result<&Vec<Value>, Miss> {
     answer["values"].as_array().ok_or_else(unreadable)
 }
 
-pub(super) async fn newest(at: &HostCtx, id: &PullId) -> Result<Newest, Miss> {
+async fn pull(at: &HostCtx, id: &PullId, fields: &str) -> Result<Value, Miss> {
     let PullId { full_name, number } = id;
-    let fields = "source.commit.hash,destination.branch.name";
     let path = format!("/repositories/{full_name}/pullrequests/{number}?fields={fields}");
-    let answer = get(at, &path).await?;
-    let text = |pointer| answer.pointer(pointer).and_then(Value::as_str);
-    let is_hash =
-        |hash: &&str| !hash.is_empty() && hash.chars().all(|digit| digit.is_ascii_hexdigit());
+    get(at, &path).await
+}
+
+fn commit_of<'a>(pull: &'a Value, side: &str) -> Option<&'a str> {
+    let hash = pull[side]["commit"]["hash"].as_str()?;
+    let is_hash = !hash.is_empty() && hash.chars().all(|digit| digit.is_ascii_hexdigit());
+    is_hash.then_some(hash)
+}
+
+pub(super) async fn newest(at: &HostCtx, id: &PullId) -> Result<Newest, Miss> {
+    let pull = pull(at, id, "source.commit.hash,destination.branch.name").await?;
+    let target = pull["destination"]["branch"]["name"].as_str();
     Ok(Newest {
-        head: text("/source/commit/hash")
-            .filter(is_hash)
-            .map(str::to_string),
-        target: text("/destination/branch/name").map(str::to_string),
+        head: commit_of(&pull, "source").map(str::to_string),
+        target: target.map(str::to_string),
     })
 }
 
@@ -98,17 +103,23 @@ pub(super) fn build_of(states: &[String]) -> Option<Build> {
     }
 }
 
+async fn diffstat(at: &HostCtx, id: &PullId) -> Result<Value, Miss> {
+    let pull = pull(at, id, "source.commit.hash,destination.commit.hash").await?;
+    let source = commit_of(&pull, "source").ok_or_else(unreadable)?;
+    let target = commit_of(&pull, "destination").ok_or_else(unreadable)?;
+    let repo = &id.full_name;
+    let path = format!("/repositories/{repo}/diffstat/{source}..{target}?topic=true&pagelen=500");
+    get(at, &path).await
+}
+
 pub(super) async fn size(at: &HostCtx, id: &PullId) -> Result<Details, HostError> {
-    let PullId { full_name, number } = id;
-    let path = format!("/repositories/{full_name}/pullrequests/{number}/diffstat?pagelen=500");
-    let answer = get(at, &path).await;
-    let read = answer.and_then(|answer| {
+    let read = diffstat(at, id).await.and_then(|answer| {
         let files = values_in(&answer)?;
         let is_whole = answer["next"].is_null();
         let count = is_whole.then_some(files.len() as u64);
         let lines = |name: &str| {
-            let lines = files.iter().map(|file| file[name].as_u64());
-            lines.sum::<Option<u64>>().filter(|_| is_whole)
+            let lines = files.iter().map(|file| file[name].as_u64().unwrap_or(0));
+            is_whole.then(|| lines.sum())
         };
         Ok(Details {
             files: answer["size"].as_u64().or(count),

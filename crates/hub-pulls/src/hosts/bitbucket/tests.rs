@@ -88,7 +88,7 @@ async fn the_list() {
         (&mine["mine"], &mine["canApprove"]),
         (&json!(true), &json!(false))
     );
-    let args = json!({ "workspaceId": "acme", "pagelen": 100 });
+    let args = json!({ "workspaceId": "acme", "pagelen": 50 });
     assert_eq!(fake.asked(TO_REVIEW)[0].args, args);
 }
 
@@ -105,6 +105,15 @@ async fn at_most_three_pages_of_each_list() {
     };
     assert_eq!(pages(TO_REVIEW), [json!(null), json!(2), json!(3)]);
     assert_eq!(pages(MINE), [json!(null)]);
+}
+
+#[tokio::test]
+async fn as_many_as_the_host_gives_at_once() {
+    let rows: Vec<Value> = (1..=51).map(|number| row("acme/web-app", number)).collect();
+    let fake = Fake::with(&rows);
+    let list = fake.rig().update().await;
+    assert_eq!((problem(&list), keys(&list).len()), (&Value::Null, 51));
+    assert_eq!(fake.asked(TO_REVIEW).len(), 2);
 }
 
 #[tokio::test]
@@ -265,7 +274,7 @@ async fn several_reasons_come_in_order() {
         "minimum_approvals",
     ];
     let checks: Vec<Value> = checks.into_iter().map(blocking).collect();
-    fake.world().checks.insert(1, json!({ "values": checks }));
+    fake.world().checks.insert(1, json!(checks));
     fake.world().statuses = vec!["INPROGRESS"];
     let pull = rig.update().await["pulls"][0].take();
     assert_eq!(pull["merge"], "no");
@@ -373,9 +382,14 @@ async fn one_thing_is_missing() {
     fake.world().to_review[0]["updated_on"] = json!("2026-12-30T10:00:01+00:00");
     assert_eq!(rig.update().await["pulls"], before);
 
-    let unreadable = Ok(answer_with(json!({ "checks": "none" })));
-    fake.instead(CHECKS, unreadable);
-    assert_eq!(rig.update().await["pulls"], before);
+    for unreadable in [
+        json!([{ "blocking": false }]),
+        json!({ "checks": [{ "blocking": false }] }),
+        json!({ "values": [{ "type": "git_mergeability_check" }] }),
+    ] {
+        fake.instead(CHECKS, Ok(answer_with(unreadable)));
+        assert_eq!(rig.update().await["pulls"], before);
+    }
 }
 
 #[tokio::test]
@@ -575,8 +589,14 @@ async fn the_details() {
     let (fake, rig) = one_pull();
     assert_eq!(rig.pulls.details(KEY).await, None);
     rig.update().await;
-    let file = |added, removed| json!({ "lines_added": added, "lines_removed": removed });
-    fake.world().diffstat = json!({ "values": [file(100, 4), file(20, 30)], "size": 2 });
+    let file =
+        |added: Value, removed: Value| json!({ "lines_added": added, "lines_removed": removed });
+    let files = [
+        file(json!(100), json!(4)),
+        file(json!(20), json!(30)),
+        file(Value::Null, Value::Null),
+    ];
+    fake.world().diffstat = json!({ "values": files, "size": 3 });
     let asked = || fake.asked(SIZE).len();
     let held = fake.calls.hold_all(SIZE);
     let read = async {
@@ -591,13 +611,16 @@ async fn the_details() {
             removed,
         })
     };
-    let whole = details(Some(2), Some(120), Some(34));
+    let whole = details(Some(3), Some(120), Some(34));
     assert_eq!((one, two), (whole, whole));
     rig.update().await;
     assert_eq!(rig.pulls.details(KEY).await, whole);
     assert_eq!(asked(), 1);
+    let path =
+        "/repositories/acme/web-app/diffstat/5842fd26aaaa..0a1b2c3d4e5f?topic=true&pagelen=500";
+    assert_eq!(fake.asked(SIZE)[0].what, path);
     let json = serde_json::to_value(whole).unwrap();
-    assert_eq!(json, json!({ "files": 2, "added": 120, "removed": 34 }));
+    assert_eq!(json, json!({ "files": 3, "added": 120, "removed": 34 }));
 
     let push = |head: &str, minute: u8| {
         let mut world = fake.world();
@@ -609,8 +632,12 @@ async fn the_details() {
     fake.instead(SIZE, Err(CallError::Unknown));
     assert_eq!(rig.pulls.details(KEY).await, details(None, None, None));
     fake.as_usual(SIZE);
-    fake.world().diffstat =
-        json!({ "values": [file(1, 1)], "size": 900, "next": "https://api.bitbucket.org/x" });
+    fake.instead("destination.commit.hash", Ok(json!({ "source": null })));
+    assert_eq!(rig.pulls.details(KEY).await, details(None, None, None));
+    fake.as_usual("destination.commit.hash");
+    let next = "https://api.bitbucket.org/next";
+    let files = [file(json!(1), json!(1))];
+    fake.world().diffstat = json!({ "values": files, "size": 900, "next": next });
     assert_eq!(rig.pulls.details(KEY).await, details(Some(900), None, None));
     assert_eq!(asked(), 3);
     assert_eq!(rig.pulls.details("bitbucket:acme/web-app:9").await, None);

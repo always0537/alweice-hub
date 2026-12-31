@@ -3,9 +3,7 @@ use serde_json::Value;
 use crate::pull::{Build, Merge, Person, PersonStatus, Pull, Reason};
 
 pub(super) fn checks_in(data: &Value) -> Option<&Vec<Value>> {
-    let named = || data.get("values").and_then(Value::as_array);
-    let any = || data.as_object()?.values().find_map(Value::as_array);
-    let checks = data.as_array().or_else(named).or_else(any)?;
+    let checks = data["values"].as_array()?;
     let is_check = |check: &Value| check["blocking"].is_boolean();
     (checks.is_empty() || checks.iter().any(is_check)).then_some(checks)
 }

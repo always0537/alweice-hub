@@ -19,6 +19,9 @@ pub(super) const MERGE: &str = "mergeBitbucketRepoPullRequest";
 pub(super) const APPROVE: &str = "approveBitbucketRepoPullRequest";
 pub(super) const BRANCH: &str = "getBitbucketRepoBranch";
 
+const HEAD_COMMIT: &str = "5842fd26aaaa";
+const TARGET_COMMIT: &str = "0a1b2c3d4e5f";
+
 #[derive(Default)]
 pub(super) struct World {
     pub(super) workspaces: Vec<&'static str>,
@@ -45,10 +48,12 @@ pub(super) fn row(repo: &str, number: u64) -> Value {
     json!({
         "id": number,
         "title": format!("Change {number}"),
+        "state": "OPEN",
         "draft": false,
+        "created_on": "2026-12-29T09:00:00.123456+00:00",
         "updated_on": format!("2026-12-30T10:00:{number:02}.123456+00:00"),
-        "author": { "display_name": "Ann", "account_id": "ann" },
-        "reviewers": [{ "display_name": "Me", "account_id": "me" }],
+        "author": user("Ann", "ann"),
+        "reviewers": [user("Me", "me")],
         "participants": [participant("Me", "me", "REVIEWER", Value::Null)],
         "source": {},
         "destination": {},
@@ -58,9 +63,12 @@ pub(super) fn row(repo: &str, number: u64) -> Value {
     })
 }
 
+pub(super) fn user(name: &str, id: &str) -> Value {
+    json!({ "uuid": format!("{{{id}}}"), "account_id": id, "display_name": name })
+}
+
 pub(super) fn participant(name: &str, id: &str, role: &str, state: Value) -> Value {
-    let user = json!({ "display_name": name, "account_id": id });
-    json!({ "user": user, "role": role, "approved": state == "approved", "state": state })
+    json!({ "user": user(name, id), "role": role, "approved": state == "approved", "state": state })
 }
 
 pub(super) fn blocking(kind: &str) -> Value {
@@ -68,12 +76,32 @@ pub(super) fn blocking(kind: &str) -> Value {
 }
 
 fn passed() -> Value {
-    json!([{ "type": "current_user_permission_check", "blocking": false, "state": "PASSED" }])
+    let check = |kind: &str| json!({ "type": kind, "status": "PASSED", "blocking": false });
+    let mut state = check("pullrequest_state_check");
+    state["state"] = json!("OPEN");
+    json!([
+        state,
+        check("current_user_permission_check"),
+        check("git_mergeability_check")
+    ])
 }
 
 fn number_in(path: &str) -> u64 {
     let (_, rest) = path.split_once("/pullrequests/").unwrap();
     rest.split(['?', '/']).next().unwrap().parse().unwrap()
+}
+
+fn fields_of(pull: &Value, path: &str) -> Value {
+    let (_, fields) = path.split_once("?fields=").unwrap();
+    let mut answer = json!({});
+    for field in fields.split(',') {
+        let names: Vec<&str> = field.split('.').collect();
+        let [side, part, name] = names[..] else {
+            panic!("{field}");
+        };
+        answer[side][part][name] = pull[side][part][name].clone();
+    }
+    answer
 }
 
 fn page_in(path: &str) -> usize {
@@ -82,8 +110,8 @@ fn page_in(path: &str) -> usize {
 }
 
 impl World {
-    fn page(&self, values: &[Value], page: usize) -> Value {
-        let size = self.page_size.unwrap_or(100);
+    fn page(&self, values: &[Value], page: usize, asked: usize) -> Value {
+        let size = self.page_size.unwrap_or(asked);
         let from = values.len().min((page - 1) * size);
         let to = values.len().min(from + size);
         let mut answer = json!({ "values": values[from..to], "page": page, "pagelen": size });
@@ -93,7 +121,15 @@ impl World {
         answer
     }
 
-    fn rows_in(&self, rows: &[Value], asked: &Asked) -> Value {
+    fn rows_in(&self, rows: &[Value], asked: &Asked) -> Result<Value, CallError> {
+        let pagelen = asked.args["pagelen"].as_u64().unwrap() as usize;
+        if pagelen > 50 {
+            return Err(refusal(400, "Invalid pagelen"));
+        }
+        let page = asked
+            .args
+            .get("page")
+            .map_or(1, |page| page.as_u64().unwrap());
         let workspace = asked.args["workspaceId"].as_str().unwrap();
         let others = self.workspaces.iter().filter(|other| **other != workspace);
         let others: Vec<String> = others.map(|o| format!("//bitbucket.org/{o}/")).collect();
@@ -102,7 +138,7 @@ impl World {
             !others.iter().any(|other| url.contains(other))
         };
         let rows: Vec<Value> = rows.iter().filter(is_there).cloned().collect();
-        self.page(&rows, asked.args["page"].as_u64().unwrap_or(1) as usize)
+        Ok(self.page(&rows, page as usize, pagelen))
     }
 
     fn row(&self, number: u64) -> Option<&Value> {
@@ -143,13 +179,17 @@ impl World {
         Ok(answer_with(match what {
             "atlassianUserInfo" => json!({ "accountId": "me" }),
             "listBitbucketWorkspaces" => {
+                assert_eq!(asked.args, json!({}));
                 let slug = |slug: &&str| json!({ "uuid": "{1}", "slug": slug });
                 let values: Vec<Value> = self.workspaces.iter().map(slug).collect();
-                json!({ "values": values, "pagelen": 25, "size": values.len() })
+                self.page(&values, 1, 25)
             }
-            TO_REVIEW => self.rows_in(&self.to_review, asked),
-            MINE => self.rows_in(&self.mine, asked),
-            CHECKS => self.checks.get(&number()).cloned().unwrap_or(passed()),
+            TO_REVIEW => self.rows_in(&self.to_review, asked)?,
+            MINE => self.rows_in(&self.mine, asked)?,
+            CHECKS => {
+                let checks = self.checks.get(&number()).cloned().unwrap_or(passed());
+                json!({ "size": checks.as_array().unwrap().len(), "values": checks })
+            }
             ONE_PULL => {
                 let number = number();
                 let is_closed = self.closed.contains(&number);
@@ -173,19 +213,34 @@ impl World {
                 return self.once_done.get(what).cloned().unwrap_or(Ok(done));
             }
             BRANCH if self.keeps_branches => json!({ "name": asked.args["branchName"] }),
-            path if path.contains("/diffstat") => return Ok(self.diffstat.clone()),
+            path if path.contains("/pullrequests/") && path.contains("/diffstat") => {
+                let elsewhere = "It sent the Hub to another address.".to_string();
+                return Err(CallError::Unreachable(elsewhere));
+            }
+            path if path.contains("/diffstat/") => {
+                let query = format!("..{TARGET_COMMIT}?topic=true&pagelen=500");
+                if !path.ends_with(&query) {
+                    return Err(missing());
+                }
+                return Ok(self.diffstat.clone());
+            }
             path if path.contains("/statuses") => {
                 let status = |state: &&str| json!({ "state": state, "name": "ci" });
                 let statuses: Vec<Value> = self.statuses.iter().map(status).collect();
-                return Ok(self.page(&statuses, page_in(path)));
+                return Ok(self.page(&statuses, page_in(path), 100));
             }
             path if path.contains("/pullrequests/") => {
                 let head = self.heads.get(&number_in(path));
-                let head = head.cloned().unwrap_or(json!("5842fd26aaaa"));
-                return Ok(json!({
+                let head = head.cloned().unwrap_or(json!(HEAD_COMMIT));
+                let target = json!({
+                    "branch": { "name": "master" },
+                    "commit": { "hash": TARGET_COMMIT },
+                });
+                let pull = json!({
                     "source": { "commit": { "hash": head } },
-                    "destination": { "branch": { "name": "master" } },
-                }));
+                    "destination": target,
+                });
+                return Ok(fields_of(&pull, path));
             }
             _ => return Err(missing()),
         }))
