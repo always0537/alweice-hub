@@ -30,6 +30,12 @@ impl InstalledUpdater {
         hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check)
     }
 
+    fn check_at(&self, latest_url: Option<String>) {
+        if let Some(url) = update_check::address(self.check_is_on(), latest_url) {
+            update_check::check(&url, &self.data_dir, |msg| self.log_error(msg));
+        }
+    }
+
     fn log_error(&self, message: &str) {
         hub_core::log::Log::new(&self.data_dir).error(message);
     }
@@ -104,9 +110,7 @@ impl Updater for InstalledUpdater {
     }
 
     fn check(&self) {
-        if self.check_is_on() && hub_client::release::latest_url().is_some() {
-            update_check::check(&self.data_dir, |msg| self.log_error(msg));
-        }
+        self.check_at(release::latest_url());
     }
 
     fn is_newer(&self, a: &str, b: &str) -> bool {
@@ -355,9 +359,11 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
                 running.web_dir().display()
             );
         }
-        if running.update_check() && hub_client::release::latest_url().is_some() {
+        let latest_url = update_check::address(running.update_check(), release::latest_url());
+        if let Some(latest_url) = latest_url {
             let log_dir = data_dir.clone();
             update_check::spawn(
+                latest_url,
                 data_dir.clone(),
                 crate::version::check_delay().unwrap_or(update_check::DEFAULT_FIRST_DELAY),
                 move |msg| hub_core::log::Log::new(&log_dir).error(msg),

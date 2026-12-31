@@ -154,3 +154,53 @@ fn how_far_an_update_is() {
         assert_eq!(updater.result().unwrap().stage, stage);
     }
 }
+
+#[cfg(feature = "test-hooks")]
+mod checking {
+    use super::*;
+
+    use hub_client::testing::fake_release::FakeRelease;
+    use hub_core::config::{self, Config, Key};
+
+    fn set_update_check(updater: &InstalledUpdater, on: bool) {
+        let wanted = Config {
+            update_check: on,
+            ..Config::default()
+        };
+        config::set(&updater.data_dir, Key::UpdateCheck, &wanted).unwrap();
+    }
+
+    #[test]
+    fn update_check_off_does_not_check() {
+        let (_dir, updater) = updater();
+        let server = FakeRelease::start();
+        server.put_latest("0.4.0");
+        let file = updater.data_dir.join(update_check::UPDATE_FILE);
+
+        set_update_check(&updater, false);
+        updater.check_at(Some(server.latest_url()));
+        assert_eq!(server.requests(), Vec::<String>::new());
+        assert!(!file.exists());
+
+        set_update_check(&updater, true);
+        updater.check_at(Some(server.latest_url()));
+        assert_eq!(server.requests(), ["/latest.json"]);
+        assert_eq!(updater.latest().as_deref(), Some("0.4.0"));
+    }
+
+    #[test]
+    fn a_failed_check_keeps_update_json_and_logs() {
+        let (_dir, updater) = updater();
+        let server = FakeRelease::start();
+        let file = updater.data_dir.join(update_check::UPDATE_FILE);
+        let before = r#"{"latest":"0.3.5"}"#;
+        std::fs::write(&file, before).unwrap();
+
+        updater.check_at(Some(server.latest_url()));
+        assert_eq!(server.requests(), ["/latest.json"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(updater.latest().as_deref(), Some("0.3.5"));
+        let log = std::fs::read_to_string(paths::log_file(&updater.data_dir)).unwrap();
+        assert!(log.contains("Update check failed: "), "{log}");
+    }
+}

@@ -118,3 +118,11 @@ fn is_newer_cases() {
     assert!(!is_newer("v1", "0.1.0"));
     assert!(!is_newer("0.1.0", "v1"));
 }
+
+#[test]
+fn no_address_to_ask_when_the_check_is_off() {
+    let url = Some("https://a.example/latest.json".to_string());
+    assert_eq!(address(true, url.clone()), url);
+    assert_eq!(address(false, url), None);
+    assert_eq!(address(true, None), None);
+}

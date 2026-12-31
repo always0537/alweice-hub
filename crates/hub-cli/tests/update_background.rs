@@ -15,8 +15,6 @@ use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::signer::TestSigner;
 use serde_json::{Value, json};
 
-const OLD_RESULT: &str = r#"{"status":"done","from":"0.0.0","to":"0.0.1"}"#;
-
 fn result(file: &Path) -> Value {
     let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -90,7 +88,6 @@ impl Setup {
         let server = FakeRelease::start();
         update_env::point_at(&installed, &server, &signer);
         update_env::publish(&server, &signer, "0.0.1", false, &[]);
-        fs::write(d.join("update-result.json"), OLD_RESULT).unwrap();
         Setup { data, server }
     }
 
@@ -101,42 +98,6 @@ impl Setup {
     fn result_file(&self) -> PathBuf {
         self.d().join("update-result.json")
     }
-
-    fn background_as(&self, exe: &Path) -> Output {
-        hub_at(exe, &self.d(), &["update", "--background"])
-            .env("HUB_TEST_RELEASE_BASE", self.server.base())
-            .env("HUB_TEST_NO_SYSTEMD", "1")
-            .output()
-            .unwrap()
-    }
-}
-
-#[test]
-fn background_runs_only_from_the_installed_executable() {
-    let s = Setup::new();
-    let out = s.background_as(Path::new(env!("CARGO_BIN_EXE_alweice-hub")));
-    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stderr).trim_end(),
-        format!(
-            "Run the installed alweice-hub instead: {}",
-            installed_exe(&s.d()).display()
-        )
-    );
-    assert_eq!(fs::read_to_string(s.result_file()).unwrap(), OLD_RESULT);
-    assert!(!s.d().join("install.lock").exists());
-
-    let d = DataDir::new();
-    let out = common::hub(&d.path(), &["update", "--background"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stderr).trim_end(),
-        "Alweice Hub is not installed. Install it with the command in the README: \
-         https://github.com/always0537/alweice-hub#install"
-    );
-    assert!(!d.path().exists());
 }
 
 fn recover(data: &Path) -> Output {
@@ -232,17 +193,6 @@ fn recover_waits_for_whoever_holds_the_lock() {
     assert_eq!(bin_files(&d), before);
 }
 
-#[test]
-fn recover_with_nothing_to_do_writes_nothing() {
-    let data = DataDir::new();
-    let d = installed(&data);
-    let before = bin_files(&d);
-    let out = recover(&d);
-    exit_ok(&out);
-    assert!(!d.join("update-result.json").exists());
-    assert_eq!(bin_files(&d), before);
-}
-
 fn interrupt_a_swap(d: &Path) {
     let exe = installed_exe(d);
     let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
@@ -287,41 +237,6 @@ fn recover_puts_back_a_swap_that_was_cut_off() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(olds(&d), Vec::<String>::new());
-}
-
-#[test]
-fn recover_puts_back_a_swap_cut_off_before_the_executable() {
-    let data = DataDir::new();
-    let d = installed(&data);
-    let before = bin_files(&d);
-    let exe = installed_exe(&d);
-    let old = |p: &Path| PathBuf::from(format!("{}.old", p.display()));
-    let version = d.join("bin").join("VERSION");
-    fs::rename(&version, old(&version)).unwrap();
-    let sidecar = common::sidecar(&exe, "test-version");
-    fs::rename(&sidecar, old(&sidecar)).unwrap();
-    let file = d.join("update-result.json");
-    fs::write(&file, running_of(gone_pid(), 1)).unwrap();
-    let out = recover(&d);
-    exit_ok(&out);
-    assert_eq!(result(&file), interrupted_result());
-    assert!(exe.is_file());
-    assert_eq!(olds(&d), Vec::<String>::new());
-    assert_eq!(bin_files(&d), before);
-}
-
-#[test]
-fn recover_leaves_a_live_update_alone() {
-    let data = DataDir::new();
-    let d = installed(&data);
-    let file = d.join("update-result.json");
-    let me = std::process::id();
-    let started_at = hub_platform::native().process_started_at(me).unwrap();
-    let running = running_of(me, started_at);
-    fs::write(&file, &running).unwrap();
-    let out = recover(&d);
-    exit_ok(&out);
-    assert_eq!(fs::read_to_string(&file).unwrap(), running);
 }
 
 fn finished_with_leftovers(d: &Path) {

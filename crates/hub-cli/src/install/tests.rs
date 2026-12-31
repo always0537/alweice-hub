@@ -1,5 +1,6 @@
 use super::*;
 use crate::autostart::LoginState;
+use crate::update_result::{self, Found, UpdateResult};
 use hub_platform::FakePlatform;
 
 #[test]
@@ -440,4 +441,42 @@ fn update_mode_failures_say_update_failed() {
     }
     i.assert_is_the_old_version();
     assert!(i.p.state().spawned.is_empty());
+}
+
+#[test]
+fn a_rollback_that_failed_is_recorded() {
+    let i = Installed::new();
+    i.put_the_new_version_in();
+    fs::write(i.c.data_dir.join("config.json"), "not json").unwrap();
+    let mut install = install_of(&i.c, false);
+    install.update = true;
+    install.swapped = Some((Some("0.0.1".to_string()), true));
+    let undone = install.undo(failure("start", "boom"));
+    let file = i.c.data_dir.join(update_result::FILE);
+    let record = Record::that_goes_on(Some(&file));
+    let code = fail(
+        &i.c,
+        &record,
+        &undone.failed,
+        true,
+        undone.repair,
+        undone.kept,
+    );
+    assert_eq!(code, ExitCode::FAILURE);
+    let log = log_text(&i.c);
+    let failed = Failed {
+        step: Some("start".to_string()),
+        message: format!(
+            "Update failed at start: boom. Log: {log}\n\
+             Could not go back to 0.0.1; run the install command again to repair."
+        ),
+        log: Some(log),
+        kept: None,
+        rollback_failed: true,
+    };
+    assert_eq!(
+        update_result::read(&file),
+        Found::Ended(UpdateResult::Failed(failed))
+    );
+    assert!(i.c.data_dir.join(NO_RETURN_FILE).is_file());
 }
