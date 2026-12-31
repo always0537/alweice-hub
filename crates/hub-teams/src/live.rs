@@ -54,6 +54,7 @@ struct Kept {
     runs_since: u64,
     result_since: u64,
     turns_over: u64,
+    turns: u64,
 }
 
 fn last_no(session: &Session) -> i64 {
@@ -70,6 +71,7 @@ fn is_same_for_teams(one: &Session, other: &Session) -> bool {
 impl Kept {
     fn new(session: Session, now: u64) -> Kept {
         Kept {
+            turns: u64::from(session.turn_running),
             session,
             acted: None,
             ordered: None,
@@ -108,6 +110,7 @@ impl Kept {
             Change::OfTeams
         };
         self.note_what_happened(&session, now);
+        self.turns += u64::from(session.turn_running && !self.session.turn_running);
         self.session = session;
         self.look_at_marks();
         change
@@ -153,6 +156,7 @@ struct Side {
     seq: u64,
     quota_seq: u64,
     whole_since: Option<u64>,
+    was_read: bool,
     reading: Option<Reading>,
     sessions: BTreeMap<String, Kept>,
     removed: HashMap<String, u64>,
@@ -168,6 +172,8 @@ impl Side {
             is_online: self.is_online,
             is_working: kept.is_working(),
             is_new: kept.is_new,
+            was_read: self.was_read,
+            turns: kept.turns,
             is_told_to_stop: kept.ordered.is_some(),
         }
     }
@@ -355,6 +361,8 @@ pub struct Seen {
     pub is_working: bool,
     pub is_new: bool,
     pub is_told_to_stop: bool,
+    pub was_read: bool,
+    pub turns: u64,
 }
 
 struct BeingOpened {
@@ -480,6 +488,10 @@ impl LiveSessions {
                 return;
             }
         }
+    }
+
+    pub(crate) fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     pub fn team_changes(&self) -> watch::Receiver<u64> {
@@ -618,6 +630,7 @@ impl LiveSessions {
                 .collect();
             side.take_list(begun, list.sessions);
             side.whole_since = Some(begun);
+            side.was_read = true;
             for event in &reading.since {
                 side.apply(event);
             }

@@ -64,7 +64,9 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
         relay: deps.machines.relay(),
         waits: hooks.waits(),
     };
-    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs));
+    let machines = deps.machines.clone();
+    let tell = Arc::new(move |notice| machines.notify_on_behalf(notice));
+    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), tell);
     deps.machines.set_sight(state.sight());
     deps.machines.set_notice_gate(state.notice_gate());
     let router = if state.is_on() {

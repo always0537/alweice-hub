@@ -6,7 +6,7 @@ use hub_base::log::Log;
 use hub_live::tool::AgentTool;
 use hub_machines::messages::{Messages, Sight};
 use hub_machines::push::NoticeGate;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
@@ -15,7 +15,7 @@ use crate::check::{Check, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
-use crate::notices::{Notices, TeamGate};
+use crate::notices::{Notices, TeamGate, Tell};
 use crate::sight::TeamSight;
 use crate::tools;
 use crate::turns::Turns;
@@ -40,7 +40,13 @@ pub(crate) struct Inner {
 pub struct TeamsState(Arc<Inner>);
 
 impl TeamsState {
-    pub(crate) fn new(is_on: bool, env: &PartEnv, own: Hub, hubs: Arc<dyn Hubs>) -> TeamsState {
+    pub(crate) fn new(
+        is_on: bool,
+        env: &PartEnv,
+        own: Hub,
+        hubs: Arc<dyn Hubs>,
+        tell: Tell,
+    ) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
@@ -61,6 +67,12 @@ impl TeamsState {
             own: own.id.clone(),
             live: live.clone(),
             follower: follower.clone(),
+            acting: acting.clone(),
+            turns: turns.clone(),
+            tell,
+            log: env.log.clone(),
+            leads: Mutex::default(),
+            wake: Notify::new(),
         };
         TeamsState(Arc::new(Inner {
             is_on,
@@ -133,6 +145,7 @@ impl TeamsState {
             closing: inner.closing.clone(),
         };
         tokio::spawn(following.run(inbox));
+        tokio::spawn(inner.notices.clone().run(inner.closing.clone()));
         let check = Check {
             own: inner.own.clone(),
             live: inner.live.clone(),

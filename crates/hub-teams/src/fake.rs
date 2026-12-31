@@ -7,7 +7,7 @@ use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_machines::machines::relay::RemoteEvent;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 
 use crate::act::{
     ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
@@ -553,11 +553,17 @@ impl World {
             follower: self.follower.clone(),
             inbox: Mutex::default(),
             turns: changes.turns.clone(),
-            changes,
+            changes: changes.clone(),
             notices: Arc::new(Notices {
                 own: HUB_HERE.to_string(),
                 live: self.live.clone(),
                 follower: self.follower.clone(),
+                acting: self.acting.clone(),
+                turns: changes.turns.clone(),
+                tell: Arc::new(|_| {}),
+                log: Log::new(self.dir.path()),
+                leads: Mutex::default(),
+                wake: Notify::new(),
             }),
             bus: Arc::downgrade(&self.bus),
             log: Log::new(self.dir.path()),
@@ -582,6 +588,10 @@ impl World {
 
     pub(crate) fn change_here(&self, id: &str, fields: Value) {
         self.here.change(id, &fields);
+        let last = *self.here.seq.lock().unwrap();
+        while self.bus.seq() < last {
+            self.bus.publish("session.text", Some(id), json!({}));
+        }
         let seq = self.bus.publish("session.patch", Some(id), fields);
         *self.here.seq.lock().unwrap() = seq;
     }
