@@ -8,15 +8,16 @@ use std::time::Duration;
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use hub_base::auth::Auth;
-use hub_live::caller::Caller;
 use hub_base::error::ApiError;
+use hub_live::caller::Caller;
 use hub_live::sign_in_watch::{LOCKED, SIGNED_OUT, SignInWatch};
+use hub_live::socket::close;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -34,8 +35,6 @@ use crate::viewer::{Colors, ToSend};
 
 const SIGNED_OUT_LOG: &str = "Closed a terminal's socket: its sign-in is no longer valid.";
 const LOCKED_LOG: &str = "Closed a terminal's socket: its device is locked.";
-
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 const MAX_MESSAGE: usize = 64 * 1024;
 const MAX_INPUT: usize = 16 * 1024;
@@ -135,25 +134,6 @@ async fn serve(
         }
         code = used => code,
     }
-}
-
-async fn close(socket: &mut WebSocket, code: u16) {
-    let frame = CloseFrame {
-        code,
-        reason: "".into(),
-    };
-    let handshake = async {
-        if socket.send(Message::Close(Some(frame))).await.is_err() {
-            return;
-        }
-        // Dropped with the answer unread, the connection may be reset and lose the close frame.
-        while let Some(Ok(message)) = socket.recv().await {
-            if matches!(message, Message::Close(_)) {
-                return;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(CLOSE_WAIT, handshake).await;
 }
 
 struct Core {
