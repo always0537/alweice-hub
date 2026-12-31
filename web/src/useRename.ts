@@ -2,10 +2,21 @@ import { nextTick, onScopeDispose, ref, watch, type WatchStopHandle } from 'vue'
 import { ApiError, renameSession, Unreachable, type MachineId } from './api'
 import { sessionsOf } from './sessions'
 
+export interface Names {
+  now(id: string, m: MachineId): string | undefined
+  save(id: string, name: string, m: MachineId): Promise<string>
+}
+
+const sessionNames: Names = {
+  now: (id, m) => sessionsOf(m).sessions?.find((s) => s.id === id)?.title,
+  save: async (id, title, m) => (await renameSession(id, title, m)).title,
+}
+
 export function useRename(
   id: () => string,
   back: () => HTMLElement | null,
   machine: () => MachineId = () => 'local',
+  names: () => Names | undefined = () => undefined,
 ) {
   const editing = ref(false)
   const busy = ref(false)
@@ -51,12 +62,13 @@ export function useRename(
     const sid = id()
     const m = machine()
     const mine = ++round
-    const titleNow = () => sessionsOf(m).sessions?.find((s) => s.id === sid)?.title
+    const { now: nameNow, save: saveName } = names() ?? sessionNames
+    const titleNow = () => nameNow(sid, m)
     const sent = titleNow()
     busy.value = true
     let saved: string
     try {
-      saved = (await renameSession(sid, title, m)).title
+      saved = await saveName(sid, title, m)
     } catch (e) {
       if (mine !== round) return
       close()

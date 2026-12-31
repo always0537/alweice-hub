@@ -8,6 +8,8 @@ import { FakeXterm } from './fake-xterm'
 import {
   answer,
   aTerminal,
+  calls,
+  error,
   lastSocket,
   open,
   router,
@@ -29,6 +31,7 @@ const windowWidth = window.innerWidth
 const setWidth = (value: number) => {
   setScreenWidth(value)
   Object.defineProperty(window, 'innerWidth', { value, configurable: true })
+  window.dispatchEvent(new Event('resize'))
 }
 
 beforeEach(() => {
@@ -429,6 +432,113 @@ describe('selecting by touch', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await hold(50, 60)
     expect(xterm().selected).toBe('')
+  })
+})
+
+describe('the options of a terminal', () => {
+  const T1 = '/api/terminals/T1'
+  const asked = () =>
+    calls
+      .filter((c) => c.path.startsWith(T1) && c.method !== 'GET')
+      .map(({ method, path, body }) => [method, path, ...(body ? [JSON.parse(body)] : [])])
+  const updated = (over: Partial<Terminal>) => event('terminal.updated', aTerminal('T1', over))
+
+  async function pick(name: string) {
+    await tap('terminal-options')
+    await tap(name)
+    await settle()
+  }
+
+  async function rename(to: string) {
+    const input = byTest('rename-input')
+    await input.setValue(to)
+    await input.trigger('keydown', { key: 'Enter' })
+    await settle()
+    updated({ name: to })
+    await settle()
+  }
+
+  it.each([
+    ['on a phone, in the bar on top', 390, 'narrow-title'],
+    ['on a tablet, in the corner of the terminal', 1000, null],
+  ])('Rename %s', async (_, width, title) => {
+    setWidth(width)
+    await openTerminal()
+    answer(`PATCH ${T1}`, ok(aTerminal('T1', { name: 'build' })))
+    await pick('terminal-rename')
+    expect((byTest('rename-input').element as HTMLInputElement).value).toBe('Shell T1')
+    await rename('build')
+    expect(asked()).toEqual([['PATCH', T1, { name: 'build' }]])
+    expect(byTest('rename-input').exists()).toBe(false)
+    expect(byTest('terminal-corner').exists()).toBe(title === null)
+    if (title !== null) expect(byTest(title).text()).toBe('build')
+  })
+
+  it('a tap on the name renames too', async () => {
+    await openTerminal()
+    answer(`PATCH ${T1}`, ok(aTerminal('T1', { name: 'logs' })))
+    await tap('narrow-rename')
+    await rename('logs')
+    expect(byTest('narrow-title').text()).toBe('logs')
+  })
+
+  it('Pin and Unpin', async () => {
+    await openTerminal()
+    answer(`PATCH ${T1}`, ok(aTerminal('T1', { pinnedAt: 7 })), ok(aTerminal('T1')))
+    await pick('terminal-pin')
+    updated({ pinnedAt: 7 })
+    await tap('terminal-options')
+    expect(byTest('terminal-pin').text()).toBe('Unpin')
+    await tap('terminal-pin')
+    expect(asked()).toEqual([
+      ['PATCH', T1, { pinned: true }],
+      ['PATCH', T1, { pinned: false }],
+    ])
+  })
+
+  it('End ends an idle terminal at once', async () => {
+    await openTerminal()
+    answer(`DELETE ${T1}`, { status: 204 })
+    await pick('terminal-end')
+    expect(asked()).toEqual([['DELETE', T1]])
+    expect(byTest('terminal-tab').exists()).toBe(false)
+  })
+
+  it('End asks first when programs run in it', async () => {
+    await openTerminal()
+    const busy = { code: 'TERMINAL_BUSY', message: 'Busy.', programs: ['vim', 'npm'] }
+    answer(`DELETE ${T1}`, { status: 409, body: { error: busy } })
+    await pick('terminal-end')
+    const question = byTest('end-terminal')
+    expect(question.get('h2').text()).toBe('Shell T1 is still running')
+    expect(question.text()).toContain('Ending it also ends these programs:')
+    expect(question.findAll('li').map((li) => li.text())).toEqual(['vim', 'npm'])
+    await question.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click')
+    expect(byTest('end-terminal').exists()).toBe(false)
+    expect(byTest('terminal-tab').exists()).toBe(true)
+
+    await pick('terminal-end')
+    answer(`DELETE ${T1}?force=1`, error(503, 'MACHINE_OFFLINE', 'It is offline.'), { status: 204 })
+    await tap('end-terminal-yes')
+    expect(byTest('end-terminal-error').text()).toBe('It is offline.')
+    await tap('end-terminal-yes')
+    await settle()
+    expect(asked().at(-1)).toEqual(['DELETE', `${T1}?force=1`])
+    expect(byTest('terminal-tab').exists()).toBe(false)
+  })
+
+  it('End says why it cannot', async () => {
+    await openTerminal()
+    answer(`DELETE ${T1}`, error(503, 'MACHINE_OFFLINE', 'It is offline.'))
+    await pick('terminal-end')
+    expect(byTest('terminal-options-error').text()).toBe('It is offline.')
+    expect(byTest('terminal-tab').exists()).toBe(true)
+  })
+
+  it('are not there on a computer', async () => {
+    setTouchPrimary(false)
+    await openTerminal()
+    expect(byTest('terminal-options').exists()).toBe(false)
   })
 })
 

@@ -1,10 +1,11 @@
 import { reactive } from 'vue'
-import { ApiError, createTerminal, deleteTerminal, listTerminals } from './api'
+import { ApiError, changeTerminal, createTerminal, deleteTerminal, listTerminals } from './api'
 import type { MachineId, Terminal } from './api'
 import { clearDraft, draftsUnder } from './draft'
 import { type AgentEvent, onAgentEvent } from './events'
 import { machineOf } from './machines'
 import { isOwn, loadOwners } from './sessions'
+import type { Names } from './useRename'
 
 export { openTerminal } from './workspace/tabs'
 
@@ -30,6 +31,11 @@ export function terminalsOf(m: MachineId): TerminalList & { supported: boolean }
 
 export function terminalOf(m: MachineId, id: string): Terminal | null {
   return lists.get(m)?.terminals?.find((t) => t.id === id) ?? null
+}
+
+export const terminalNames: Names = {
+  now: (id, m) => terminalOf(m, id)?.name,
+  save: async (id, name, m) => (await changeTerminal(m, id, { name })).name,
 }
 
 export function isTerminalGone(m: MachineId, id: string): boolean {

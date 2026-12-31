@@ -10,7 +10,9 @@ import { useTypedCommand } from '../../terminal/typedCommand'
 import { texts } from '../../texts'
 import { showToast } from '../../toast'
 import { touchPrimary } from '../../touch'
+import { narrowScreen } from '../../workspace/layout'
 import PhoneControls from './PhoneControls.vue'
+import TerminalCorner from './TerminalCorner.vue'
 import TerminalNotice from './TerminalNotice.vue'
 import TerminalPanel from './TerminalPanel.vue'
 
@@ -150,6 +152,7 @@ watch(() => machineReady(machine), reconnectWhenReady)
         :view-only="viewOnly"
         :typed-elsewhere="onTouch && !isDirect"
       />
+      <TerminalCorner v-if="onTouch && !narrowScreen" :machine="machine" :id="id" />
       <TerminalNotice
         v-if="notice"
         :text="notice.text"

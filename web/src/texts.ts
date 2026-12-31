@@ -732,6 +732,10 @@ export const texts = {
     ArrowDown: 'Down',
     ArrowRight: 'Right',
   },
+  terminalOptions: 'Terminal options',
+  terminalStillRunning: (name: string) => `${name} is still running`,
+  endsPrograms: 'Ending it also ends these programs:',
+  endIt: 'End it',
   directTyping: 'Direct typing',
   cantReadClipboard:
     "This browser doesn't let the page read the clipboard. Touch and hold the text field, then choose Paste.",
