@@ -82,6 +82,8 @@ fn each_step_runs_its_command() {
 #[test]
 fn the_lock_tells_an_install() {
     let (_dir, updater) = updater();
+    updater.discard();
+    assert!(!updater.data_dir.join(install_lock::LOCK_FILE).exists());
     let ready = update::ready_dir(&updater.data_dir);
     std::fs::create_dir(&ready).unwrap();
     let held = install_lock::acquire(&updater.data_dir).unwrap();

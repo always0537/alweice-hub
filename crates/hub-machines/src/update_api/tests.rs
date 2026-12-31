@@ -347,9 +347,11 @@ async fn update_now() {
 #[tokio::test(start_paused = true)]
 async fn cancel_an_update() {
     let f = Fixture::waiting().await;
+    let before = f.updater.discards();
     assert_eq!(f.press(Button::Cancel, LOCAL).await, (202, json!({})));
     assert_eq!(f.local(), Some(UpdateResult::Canceled));
-    f.until("the clean-up", || f.updater.discards() == 1).await;
+    f.until("the clean-up", || f.updater.discards() > before)
+        .await;
     assert_eq!(f.sessions.went_on(), 1);
     f.sessions.stops("01A");
     assert_eq!(f.press(Button::Cancel, LOCAL).await, not_waiting());

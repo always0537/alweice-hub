@@ -126,10 +126,13 @@ impl Updater for InstalledUpdater {
     }
 
     fn discard(&self) {
+        let dir = update::ready_dir(&self.data_dir);
+        if !dir.exists() {
+            return;
+        }
         let Ok(_held) = install_lock::acquire(&self.data_dir) else {
             return;
         };
-        let dir = update::ready_dir(&self.data_dir);
         if let Err(e) = remove_any(&dir) {
             self.log_error(&format!("Couldn't remove {}: {e}", dir.display()));
         }

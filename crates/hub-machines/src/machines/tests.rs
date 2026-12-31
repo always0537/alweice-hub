@@ -2309,6 +2309,28 @@ async fn a_restarted_hub_follows_on() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_question_without_an_answer_is_asked_again() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.waiting().await;
+    let mut h = h.restarted().await;
+    let forward = h.connected("m1", "hub-m1").await;
+    h.expect_get("tok-1").await.send(no_answer()).unwrap();
+    h.settle().await;
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+    forward.end.send(SshError::Timeout).unwrap();
+    h.settle().await;
+
+    let forward = h.connected("m1", "hub-m1").await;
+    let unanswered = h.expect_get("tok-1").await;
+    forward.end.send(SshError::Timeout).unwrap();
+    h.settle().await;
+    let _forward = h.connected("m1", "hub-m1").await;
+    let _ = unanswered.send(no_answer());
+    h.poll_finds(done_there()).await;
+    assert_eq!(json!(h.machines.update_of(&m1())), done_there());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_update_that_is_gone_is_followed_no_more() {
     let mut h = harness(vec![row("m1", 1)]);
     let _forward = h.waiting().await;

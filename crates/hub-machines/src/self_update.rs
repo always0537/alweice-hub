@@ -335,19 +335,22 @@ impl SelfUpdate {
 
     pub(crate) async fn take_over(&self) {
         let mut run = self.run.lock().await;
-        if self.current().is_none()
-            && let Some(Progress { by, stage }) = self.inner.read().await
-        {
+        if self.current().is_none() {
+            let (by, stage) = match self.inner.read().await {
+                Some(Progress { by, stage }) => (by, Some(stage)),
+                None => (AskedBy::Command, None),
+            };
             match stage {
-                Stage::Preparing | Stage::PreparingCutOff | Stage::Ready { .. } => {
+                None => self.inner.discard().await,
+                Some(Stage::Preparing | Stage::PreparingCutOff | Stage::Ready { .. }) => {
                     self.inner.clear().await;
                     self.inner.discard().await;
                 }
-                Stage::Installing => {
+                Some(Stage::Installing) => {
                     self.inner.show_as(by, UpdateResult::INSTALLING);
                     *run = Some(tokio::spawn(self.inner.clone().follow_install()));
                 }
-                Stage::Ended(result) => {
+                Some(Stage::Ended(result)) => {
                     self.inner.clear().await;
                     self.inner.show_as(by, result);
                 }

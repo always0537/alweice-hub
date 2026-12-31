@@ -520,6 +520,10 @@ async fn a_wait_ends_with_its_hub() {
         assert_eq!(w.updater.asked(), [Asked::Discard]);
         w.no_more().await;
     }
+    let w = Waiting::new(&["01A"]);
+    w.update.take_over().await;
+    assert_eq!(w.update.current(), None);
+    assert_eq!(w.updater.asked(), [Asked::Discard]);
 }
 
 impl Waiting {

@@ -332,39 +332,11 @@ impl Machines {
     }
 
     async fn ask_lost_update(&self, id: &MachineId, generation: u64) {
-        let mut refreshed = false;
-        let result = loop {
-            let Some(reach) = self.inner.connected_reach(id) else {
-                return;
-            };
-            if reach.generation != generation {
-                return;
-            }
-            let answer = self
-                .inner
-                .remote
-                .get(
-                    reach.local_port,
-                    &reach.host,
-                    UPDATE_PATH,
-                    Some(&reach.token),
-                    REQUEST_TIMEOUT,
-                )
-                .await;
-            match answer {
-                Ok((200, body)) => match serde_json::from_slice::<Option<UpdateResult>>(&body) {
-                    Ok(Some(result)) => break result,
-                    Ok(None) => return self.follow_no_more(id, None).await,
-                    Err(_) => return,
-                },
-                Ok((status, body)) if token_refused(status, &body) && !refreshed => {
-                    refreshed = true;
-                    if !self.refresh_token(id).await {
-                        return;
-                    }
-                }
-                _ => return,
-            }
+        let Some(found) = self.result_there(id, generation).await else {
+            return self.ask_again_later(id, generation);
+        };
+        let Some(result) = found else {
+            return self.follow_no_more(id, None).await;
         };
         let running = result.is_followed();
         {
@@ -383,6 +355,51 @@ impl Machines {
             self.end_update(id, generation, ended).await;
         } else {
             self.follow_no_more(id, Some(&result)).await;
+        }
+    }
+
+    async fn result_there(&self, id: &MachineId, generation: u64) -> Option<Option<UpdateResult>> {
+        let mut refreshed = false;
+        loop {
+            let reach = self.inner.connected_reach(id)?;
+            if reach.generation != generation {
+                return None;
+            }
+            let answer = self
+                .inner
+                .remote
+                .get(
+                    reach.local_port,
+                    &reach.host,
+                    UPDATE_PATH,
+                    Some(&reach.token),
+                    REQUEST_TIMEOUT,
+                )
+                .await;
+            match answer {
+                Ok((200, body)) => return serde_json::from_slice(&body).ok(),
+                Ok((status, body)) if token_refused(status, &body) && !refreshed => {
+                    refreshed = true;
+                    if !self.refresh_token(id).await {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn ask_again_later(&self, id: &MachineId, generation: u64) {
+        let is_connected_anew = {
+            let mut table = self.inner.table();
+            let Some(entry) = table.entries.get_mut(id) else {
+                return;
+            };
+            entry.update_lost = entry.update.is_none();
+            entry.generation != generation
+        };
+        if is_connected_anew {
+            self.pick_up_lost_update(id);
         }
     }
 
