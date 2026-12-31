@@ -271,6 +271,7 @@ struct Live {
     clock: u64,
     machines: BTreeMap<String, Side>,
     named: HashMap<(String, String), u64>,
+    last_seen: HashMap<String, Session>,
 }
 
 impl Live {
@@ -284,10 +285,21 @@ impl Live {
                 named.map(|worker| (kept.session.id.clone(), worker.session.clone()))
             })
             .collect();
+        self.keep_last_seen(&names);
         self.named.retain(|name, _| names.contains(name));
         let now = self.tick();
         for name in names {
             self.named.entry(name).or_insert(now);
+        }
+    }
+
+    fn keep_last_seen(&mut self, names: &HashSet<(String, String)>) {
+        let named: HashSet<&String> = names.iter().map(|(_, named)| named).collect();
+        self.last_seen.retain(|id, _| named.contains(id));
+        for side in self.machines.values() {
+            let seen = side.sessions.iter().filter(|(id, _)| named.contains(id));
+            let seen = seen.map(|(id, kept)| (id.clone(), kept.session.clone()));
+            self.last_seen.extend(seen);
         }
     }
 
@@ -401,6 +413,10 @@ impl LiveSessions {
         let read = live.machines.get(&worker.machine)?.whole_since?;
         let name = (lead.session.clone(), worker.session.clone());
         live.named.get(&name).map(|named| read > *named)
+    }
+
+    pub(crate) fn last_seen(&self, session: &str) -> Option<Session> {
+        self.lock().last_seen.get(session).cloned()
     }
 
     pub(crate) fn seed(&self, machine: &str, list: Listing) {

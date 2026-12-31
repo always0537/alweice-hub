@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use axum::http::StatusCode;
 use hub_agent_base::session::MailFrom;
 use hub_base::error::ApiError;
+use hub_base::log::Log;
 use hub_machines::machines::datalink::LOCAL;
 use serde::Serialize;
 use tokio::sync::OwnedMutexGuard;
@@ -18,9 +19,11 @@ use crate::session::{Member, Team};
 use crate::sight::is_own;
 use crate::turns::Turns;
 
+mod gone;
 mod moving;
 mod whole;
 
+pub(crate) use gone::TeamDuties;
 use moving::Unfinished;
 
 #[cfg(test)]
@@ -40,6 +43,7 @@ pub(crate) struct TeamChanges {
     pub acting: Arc<Acting>,
     pub follower: Follower,
     pub turns: Arc<Turns>,
+    pub log: Log,
     pub unfinished: Mutex<HashMap<String, Unfinished>>,
 }
 

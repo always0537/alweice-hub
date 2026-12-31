@@ -24,7 +24,7 @@ use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
 
-use check::{Hub, NoDuties};
+use check::Hub;
 use hubs::OtherHubs;
 use sight::OpenGate;
 
@@ -58,7 +58,7 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
         relay: deps.machines.relay(),
         waits: hooks.waits(),
     };
-    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), Arc::new(NoDuties));
+    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs));
     deps.machines.set_sight(state.sight());
     deps.machines.set_notice_gate(Arc::new(OpenGate));
     let router = if state.is_on() {

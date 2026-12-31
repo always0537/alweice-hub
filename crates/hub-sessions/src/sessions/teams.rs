@@ -223,8 +223,8 @@ impl Sessions {
     }
 
     async fn remove_failed_worker(&self, id: &str) {
-        match self.delete(id).await {
-            Ok(()) | Err(SessionError::SessionNotFound) => {}
+        match self.delete_untold(id).await {
+            Ok(_) | Err(SessionError::SessionNotFound) => {}
             Err(e) => self.log.error(&format!(
                 "Couldn't remove worker {id}, which failed to start: {e}"
             )),

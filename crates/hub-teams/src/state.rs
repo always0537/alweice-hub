@@ -8,8 +8,8 @@ use tokio::sync::watch;
 
 use crate::act::TeamSessions;
 use crate::acting::Acting;
-use crate::changes::TeamChanges;
-use crate::check::{Check, Duties, Hub};
+use crate::changes::{TeamChanges, TeamDuties};
+use crate::check::{Check, Hub};
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
@@ -26,7 +26,6 @@ pub(crate) struct Inner {
     inbox: Mutex<Option<FollowerInbox>>,
     turns: Arc<Turns>,
     changes: Arc<TeamChanges>,
-    duties: Arc<dyn Duties>,
     bus: Weak<Bus>,
     log: Log,
     closing: watch::Receiver<bool>,
@@ -36,13 +35,7 @@ pub(crate) struct Inner {
 pub struct TeamsState(Arc<Inner>);
 
 impl TeamsState {
-    pub(crate) fn new(
-        is_on: bool,
-        env: &PartEnv,
-        own: Hub,
-        hubs: Arc<dyn Hubs>,
-        duties: Arc<dyn Duties>,
-    ) -> TeamsState {
+    pub(crate) fn new(is_on: bool, env: &PartEnv, own: Hub, hubs: Arc<dyn Hubs>) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
@@ -54,6 +47,7 @@ impl TeamsState {
             acting: acting.clone(),
             follower: follower.clone(),
             turns: turns.clone(),
+            log: env.log.clone(),
             unfinished: Mutex::default(),
         };
         TeamsState(Arc::new(Inner {
@@ -66,7 +60,6 @@ impl TeamsState {
             inbox: Mutex::new(Some(inbox)),
             turns,
             changes: Arc::new(changes),
-            duties,
             bus: Arc::downgrade(&env.bus),
             log: env.log.clone(),
             closing: env.closing.clone(),
@@ -124,7 +117,7 @@ impl TeamsState {
             acting: inner.acting.clone(),
             follower: inner.follower.clone(),
             turns: inner.turns.clone(),
-            duties: inner.duties.clone(),
+            duties: Arc::new(TeamDuties(inner.changes.clone())),
             log: inner.log.clone(),
             closing: inner.closing.clone(),
         };

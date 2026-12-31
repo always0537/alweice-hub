@@ -26,16 +26,6 @@ pub(crate) trait Duties: Send + Sync {
     fn worker_gone(&self, lead: &Place, worker: &Member);
 }
 
-pub(crate) struct NoDuties;
-
-impl Duties for NoDuties {
-    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
-
-    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
-
-    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hub {
     pub id: String,

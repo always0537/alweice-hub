@@ -1,0 +1,203 @@
+use std::time::Duration;
+
+use hub_agent_base::session::script::ScriptCall;
+use hub_agent_base::session::split_mail;
+use serde_json::{Value, json};
+use ulid::Ulid;
+
+use super::*;
+use crate::sessions::live_tests::{ev, live, prompts_sent, subscribe, turn_done, until};
+use crate::sessions::tests::{Fixture, S1, S2, START};
+use crate::sessions::{NewWorker, Subscription, Team, TeamMember};
+
+const POLL: Duration = Duration::from_millis(10);
+
+fn answering() -> Value {
+    let answers = json!([
+        ev("text", json!({"messageId": "m1", "delta": "All pass"})),
+        turn_done()
+    ]);
+    live(
+        json!({"agentSessionId": null}),
+        json!({ "prompts": [{ "steps": answers }] }),
+    )
+}
+
+fn member(id: &str) -> TeamMember {
+    TeamMember {
+        session: id.to_string(),
+        hub: "01HUB".to_string(),
+        title: "Ship".to_string(),
+        machine: "PC".to_string(),
+    }
+}
+
+async fn until_idle(sub: &mut Subscription, id: &str) {
+    until(sub, "session.turn_ended", |event| event["session"] == id).await;
+}
+
+async fn put_under(sessions: &Sessions, worker: &str, lead: &str) {
+    let lead_of = Some(member(lead));
+    sessions.set_lead(worker, lead_of).await.unwrap();
+    let team = Team {
+        hub: "01HUB".to_string(),
+        held: false,
+        elsewhere: Vec::new(),
+    };
+    let view = view_of(sessions, lead).await;
+    let was = view.team.map(|team| team.hub);
+    sessions.set_team(lead, Some(team), was).await.unwrap();
+}
+
+async fn view_of(sessions: &Sessions, id: &str) -> crate::sessions::SessionView {
+    let (all, _) = sessions.list().await.unwrap();
+    all.into_iter().find(|view| view.id == id).expect("listed")
+}
+
+fn removals_told(fx: &Fixture) -> Vec<Mail> {
+    let mails = prompts_sent(fx)
+        .into_iter()
+        .filter_map(|text| split_mail(&text));
+    let is_removal = |mail: &Mail| {
+        let report = mail.report.as_ref();
+        report.is_some_and(|report| {
+            report.state
+                == ReportState::Left {
+                    how: LeftHow::Removed,
+                }
+        })
+    };
+    mails.filter(is_removal).collect()
+}
+
+fn kept_for(fx: &Fixture, lead: &str) -> Vec<String> {
+    let conn = fx.conn();
+    let mut stmt = conn
+        .prepare("SELECT id FROM team_mail WHERE session = ?1")
+        .unwrap();
+    let ids = stmt.query_map([lead], |r| r.get(0)).unwrap();
+    ids.map(Result::unwrap).collect()
+}
+
+async fn poll_until(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..2_000 {
+        if holds() {
+            return;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    panic!("{what}");
+}
+
+#[tokio::test]
+async fn a_lead_here_is_told_once_of_the_worker_removed() {
+    let fx = Fixture::new();
+    fx.write_script(answering());
+    let sessions = fx.open().with_computer_name("OFFICE-PC".to_string());
+    let mut sub = subscribe(&sessions).await;
+    let lead = fx.create(&sessions, "lead").await;
+    until_idle(&mut sub, &lead).await;
+    let worker = fx.create(&sessions, "Fix tests").await;
+    until_idle(&mut sub, &worker).await;
+    put_under(&sessions, &worker, &lead).await;
+
+    sessions.delete(&worker).await.unwrap();
+    poll_until("the lead to be told", || !removals_told(&fx).is_empty()).await;
+    until_idle(&mut sub, &lead).await;
+    let told = removals_told(&fx);
+    assert_eq!(told.len(), 1);
+    let from = json!({"session": worker, "title": "Fix tests", "agent": "work",
+                      "machine": "OFFICE-PC"});
+    assert_eq!(json!(told[0].from), from);
+    assert_eq!(told[0].text, "All pass");
+    assert_eq!(view_of(&sessions, &lead).await.team, None);
+}
+
+#[tokio::test]
+async fn a_lead_that_ended_is_told_with_its_next_message() {
+    let fx = Fixture::new();
+    fx.add_row("01L", &fx.ok, S1, "lead", START);
+    fx.add_row("01W", &fx.ok, S2, "worker", START);
+    let sessions = fx.open();
+    put_under(&sessions, "01W", "01L").await;
+    sessions.delete("01W").await.unwrap();
+    poll_until("the mail to be kept", || {
+        kept_for(&fx, "01L") == ["01W:removed"]
+    })
+    .await;
+    let started = |call: &ScriptCall| matches!(call, ScriptCall::Start { .. });
+    assert!(!fx.driver.calls().iter().any(started));
+}
+
+#[tokio::test]
+async fn removing_the_agent_of_two_workers_tells_both_leads() {
+    let fx = Fixture::new();
+    let other = fx.add_agent(".claude-more", "more", true);
+    fx.add_row("01L", &fx.ok, "l1", "lead", START);
+    fx.add_row("01M", &fx.ok, "l2", "lead", START);
+    fx.add_row("01W", &other, "w1", "worker", START);
+    fx.add_row("01V", &other, "w2", "worker", START);
+    fx.add_row("01X", &other, "x1", "lead", START);
+    fx.add_row("01Y", &other, "x2", "worker of its own", START);
+    let sessions = fx.open();
+    put_under(&sessions, "01W", "01L").await;
+    put_under(&sessions, "01V", "01M").await;
+    put_under(&sessions, "01Y", "01X").await;
+    sessions.remove_agent(&other.id).await.unwrap();
+    poll_until("both to be told", || {
+        kept_for(&fx, "01L") == ["01W:removed"] && kept_for(&fx, "01M") == ["01V:removed"]
+    })
+    .await;
+    for lead in ["01L", "01M"] {
+        assert_eq!(view_of(&sessions, lead).await.team, None);
+    }
+    assert_eq!(kept_for(&fx, "01X"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_team_with_another_worker_stays() {
+    let fx = Fixture::new();
+    for (id, of_agent) in [("01L", S1), ("01W", S2), ("01V", "v")] {
+        fx.add_row(id, &fx.ok, of_agent, id, START);
+    }
+    let sessions = fx.open();
+    put_under(&sessions, "01W", "01L").await;
+    put_under(&sessions, "01V", "01L").await;
+    sessions.delete("01W").await.unwrap();
+    poll_until("the mail to be kept", || {
+        kept_for(&fx, "01L") == ["01W:removed"]
+    })
+    .await;
+    assert!(view_of(&sessions, "01L").await.team.is_some());
+}
+
+#[tokio::test]
+async fn a_worker_that_failed_to_start_never_left() {
+    let fx = Fixture::new();
+    fx.add_row("01L", &fx.ok, S1, "lead", START);
+    fx.add_row("01W", &fx.ok, S2, "worker", START);
+    fx.write_script(answering());
+    let sessions = fx.open();
+    put_under(&sessions, "01W", "01L").await;
+    let lead = MailFrom {
+        session: "01L".to_string(),
+        title: "Ship".to_string(),
+        agent: "work".to_string(),
+        machine: "PC".to_string(),
+    };
+    let worker = NewWorker {
+        agent_id: fx.ok.id.clone(),
+        cwd: fx.work_str(),
+        lead: member("01L"),
+        lead_agent: "work".to_string(),
+        opened_by: lead,
+        task: "Fix the tests".to_string(),
+        title: None,
+        model: Some("nope".to_string()),
+    };
+    let started = sessions.start_worker(Ulid::new(), worker, Caller::Here);
+    assert!(started.await.is_err());
+    sessions.delete("01W").await.unwrap();
+    poll_until("the mail to be kept", || !kept_for(&fx, "01L").is_empty()).await;
+    assert_eq!(kept_for(&fx, "01L"), ["01W:removed"]);
+}

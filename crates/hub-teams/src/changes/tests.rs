@@ -6,6 +6,7 @@ use crate::fake::{FakeHubs, FakeSide, HERE, HUB_HERE, HUB_THERE, THERE, World, w
 pub(super) struct Teams {
     pub world: World,
     pub changes: Arc<TeamChanges>,
+    _dir: tempfile::TempDir,
 }
 
 pub(super) fn own() -> Hub {
@@ -31,6 +32,7 @@ impl Teams {
             live.is_whole(HERE) && (live.is_whole(THERE) || !live.is_online(THERE))
         };
         world.wait("the lists", read).await;
+        let dir = tempfile::tempdir().unwrap();
         let changes = Arc::new(TeamChanges {
             own: own(),
             live: world.live.clone(),
@@ -38,9 +40,14 @@ impl Teams {
             acting: world.acting.clone(),
             follower: world.follower.clone(),
             turns: Arc::default(),
+            log: Log::new(dir.path()),
             unfinished: Mutex::default(),
         });
-        Teams { world, changes }
+        Teams {
+            world,
+            changes,
+            _dir: dir,
+        }
     }
 
     pub(super) fn seen(&self, place: &Place) -> Seen {

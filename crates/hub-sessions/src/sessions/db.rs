@@ -6,6 +6,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::SessionError;
+use super::leaving::{Leaving, leaving_leads_here};
 use super::recent;
 use super::rename::normalize;
 use super::team_mail::Unread;
@@ -111,10 +112,11 @@ pub(super) fn find(conn: &Connection, id: &str) -> Result<Option<Row>, SessionEr
         .map_err(internal)
 }
 
-pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError> {
+pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<Vec<Leaving>, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
+    let leaving = leaving_leads_here(&tx, &[id.to_string()])?;
     match tx
         .execute("DELETE FROM sessions WHERE id = ?1", [id])
         .map_err(internal)?
@@ -122,7 +124,8 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
         0 => Err(SessionError::SessionNotFound),
         _ => {
             teams::delete_rows(&tx, id)?;
-            tx.commit().map_err(internal)
+            tx.commit().map_err(internal)?;
+            Ok(leaving)
         }
     }
 }
@@ -139,10 +142,14 @@ pub(super) fn find_unmarked(conn: &Connection, id: &str) -> Result<Option<Row>, 
     .map_err(internal)
 }
 
-pub(super) fn delete_unmarked(conn: &mut Connection, id: &str) -> Result<bool, SessionError> {
+pub(super) fn delete_unmarked(
+    conn: &mut Connection,
+    id: &str,
+) -> Result<Option<Vec<Leaving>>, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
+    let leaving = leaving_leads_here(&tx, &[id.to_string()])?;
     let deleted = tx
         .execute(
             &format!("DELETE FROM sessions WHERE id = ?1 AND {UNMARKED}"),
@@ -154,25 +161,28 @@ pub(super) fn delete_unmarked(conn: &mut Connection, id: &str) -> Result<bool, S
         teams::delete_rows(&tx, id)?;
     }
     tx.commit().map_err(internal)?;
-    Ok(deleted)
+    Ok(deleted.then_some(leaving))
+}
+
+pub(super) fn sessions_of(conn: &Connection, agent_id: &str) -> Result<Vec<String>, SessionError> {
+    let mut stmt = conn
+        .prepare("SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY id")
+        .map_err(internal)?;
+    stmt.query_map([agent_id], |r| r.get(0))
+        .map_err(internal)?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(internal)
 }
 
 pub(super) fn remove_agent(
     conn: &mut Connection,
     agent_id: &str,
-) -> Result<Vec<String>, SessionError> {
+) -> Result<(Vec<String>, Vec<Leaving>), SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
-    let ids = {
-        let mut stmt = tx
-            .prepare("SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY id")
-            .map_err(internal)?;
-        stmt.query_map([agent_id], |r| r.get(0))
-            .map_err(internal)?
-            .collect::<rusqlite::Result<Vec<String>>>()
-            .map_err(internal)?
-    };
+    let ids = sessions_of(&tx, agent_id)?;
+    let leaving = leaving_leads_here(&tx, &ids)?;
     tx.execute(
         "DELETE FROM sessions WHERE agent_id = ?1",
         params![agent_id],
@@ -191,7 +201,7 @@ pub(super) fn remove_agent(
         other => internal(other),
     })?;
     tx.commit().map_err(internal)?;
-    Ok(ids)
+    Ok((ids, leaving))
 }
 
 pub(super) fn added(conn: &Connection, agent_id: &str) -> Result<HashSet<String>, SessionError> {
