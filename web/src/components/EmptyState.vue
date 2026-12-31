@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { sessionsState } from '../sessions'
+import { terminalsOf } from '../terminals'
 import { texts } from '../texts'
 import { openAgentSettings, openNewConversation } from '../ui'
 import Btn from './ui/Btn.vue'
@@ -9,7 +10,8 @@ import Icon from './ui/Icon.vue'
 const kind = computed(() => {
   if (sessionsState.hasAgents === false) return 'noAgents'
   if (sessionsState.sessions === null || sessionsState.hasAgents === null) return 'loading'
-  return sessionsState.sessions.length === 0 ? 'noConversations' : 'pick'
+  const terminals = terminalsOf('local').terminals ?? []
+  return sessionsState.sessions.length + terminals.length === 0 ? 'noConversations' : 'pick'
 })
 
 const shown = computed(() => {

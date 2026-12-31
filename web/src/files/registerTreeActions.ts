@@ -1,8 +1,11 @@
 import type { MachineId } from '../api'
 import ForeverConfirm from '../components/files/ForeverConfirm.vue'
 import SelectionBar from '../components/files/SelectionBar.vue'
+import { machineReady } from '../machines'
+import { terminalsOf } from '../terminals'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
+import { openNewConversation } from '../ui'
 import { copyText } from '../useCopy'
 import { downloadUrl } from './api'
 import { deleteItems } from './deleteItems'
@@ -109,6 +112,16 @@ registerRowAction({
   mutates: false,
   when: (row, ctx) => row.dir && filesManage(ctx.machine) === 'ok' && ctx.canPutInto(row),
   run: (rows, ctx) => startNewFolder(ctx.machine, rows[0]!.path, false, ctx.pane),
+})
+
+registerRowAction({
+  id: 'open-terminal',
+  label: () => texts.openTerminalHere,
+  order: 85,
+  mutates: false,
+  when: (row, { machine }) => row.dir && machineReady(machine) && terminalsOf(machine).supported,
+  run: (rows, { machine }) =>
+    openNewConversation({ cwd: rows[0]!.path, machine, terminal: true }),
 })
 
 registerRowAction({

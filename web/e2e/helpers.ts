@@ -153,7 +153,7 @@ export async function addAgent(page: Page, folder: string, name: string) {
 
 export async function openNewConversation(page: Page, opener = sidebarOf(page).getByTestId('new-session')) {
   await opener.click()
-  const dialog = page.getByRole('dialog', { name: 'New conversation' })
+  const dialog = page.getByRole('dialog', { name: 'New', exact: true })
   await expect(dialog).toBeVisible()
   return dialog
 }

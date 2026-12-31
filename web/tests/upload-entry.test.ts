@@ -129,6 +129,7 @@ describe('the folder menu (V1)', () => {
       'Upload here',
       'Upload folder',
       'New folder here',
+      'Open terminal here',
       'Set as root',
     ])
     await openMenu('/w/p/a.txt')

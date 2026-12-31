@@ -4,6 +4,7 @@ import type {
   MachineUpdateInfo,
   MachineView,
   Session,
+  Terminal,
   UpdateBatch,
   UpdateResult,
   UpdateWait,
@@ -121,6 +122,14 @@ export function conversationsText(m: MachineView | null, sessions: Session[]): s
   return n > 0 ? say(n) : null
 }
 
+export const busyTerminals = (terminals: Terminal[]): Terminal[] =>
+  terminals.filter((t) => t.state === 'running' && t.busy)
+
+export function terminalsText(terminals: Terminal[]): string | null {
+  const n = busyTerminals(terminals).length
+  return n > 0 ? texts.busyTerminals(n) : null
+}
+
 export interface ResultText {
   label: string
   detail: string | null
@@ -156,6 +165,7 @@ export function confirmText(
   plan: UpdatePlan,
   nameOf: (id: MachineId) => string,
   conversationsOf: (id: MachineId) => string | null,
+  terminalsOf: (id: MachineId) => string | null,
   paused: number,
 ): { localFirst: string | null; lines: string[]; transfers: string | null } {
   const behind = localHasUpdate(st) && plan.machines.length > 0
@@ -164,8 +174,7 @@ export function confirmText(
   const lines = ids.map((id) => {
     const parts = [texts.updateRestarts(id === 'local' ? texts.localMachine : nameOf(id))]
     if (id === 'local') parts.push(texts.localRestarts)
-    const conversations = conversationsOf(id)
-    if (conversations !== null) parts.push(conversations)
+    parts.push(...[conversationsOf(id), terminalsOf(id)].filter((text) => text !== null))
     return parts.join(' ')
   })
   const localFirst = behind && st.latest !== null ? texts.localFirst(st.latest) : null

@@ -7,6 +7,7 @@ import { closeDialog, openNewConversation, ui } from '../src/ui'
 import { closeRightPanel, openRightPanel } from '../src/workspace/layout'
 import {
   answer,
+  aTerminal,
   calls,
   error,
   later,
@@ -356,6 +357,43 @@ describe('while an update waits for conversations to stop', () => {
     expect(listOf(waiting)).toHaveLength(3)
     expect(button(waiting, 'update-now').text()).toBe('Update now')
     expect(button(waiting, 'update-wait-cancel').text()).toBe('Cancel')
+  })
+
+  describe('the terminals of that machine', () => {
+    const TERMINALS = 'GET /api/machines/a/api/terminals'
+    const waitingWith = async (sessions: StillWorking[], over: Partial<UpdateWait> = {}) => {
+      const update = waitFor(sessions, over)
+      await openMachines([machine('a', { features: ['terminals'], update })])
+    }
+    const busy = aTerminal('T1', { name: 'Dev server', busy: true })
+
+    it('that run a command are named below, as ones the update ends', async () => {
+      answer(TERMINALS, ok({ terminals: [busy, aTerminal('T2')] }))
+      await waitingWith([working('S1')])
+      const shown = find('update-waiting-terminals')
+      expect(shown.get('p').text()).toBe('Terminals')
+      expect(shown.findAll('li').map((li) => li.text())).toEqual(['Dev server'])
+      expect(shown.text()).toContain("The update ends these terminals; it doesn't wait for them.")
+    })
+
+    it.each<[string, unknown, Partial<UpdateWait>]>([
+      ['none runs a command', ok({ terminals: [aTerminal('T2')] }), {}],
+      ['they cannot be read', error(500, 'INTERNAL', 'x'), {}],
+      ['it waits for another machine', ok({ terminals: [busy] }), { for: 'b' }],
+    ])('are not mentioned when %s', async (_name, reply, over) => {
+      answer(TERMINALS, reply as ReturnType<typeof ok>)
+      await waitingWith([working('S1')], over)
+      expect(find('update-waiting').exists()).toBe(true)
+      expect(find('update-waiting-terminals').exists()).toBe(false)
+    })
+
+    it('do not hold the update once the conversations have stopped', async () => {
+      answer(TERMINALS, ok({ terminals: [busy] }))
+      await waitingWith([working('S1')])
+      await says('a', INSTALLING)
+      expect(find('update-waiting').exists()).toBe(false)
+      expect(machineRow('a').get('[data-test=machine-update-result]').text()).toBe('Updating…')
+    })
   })
 
   it('opens the conversation that is chosen, on its machine', async () => {

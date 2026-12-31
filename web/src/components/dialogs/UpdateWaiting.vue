@@ -11,15 +11,19 @@ import {
 import { machineOf } from '../../machines'
 import { session } from '../../session'
 import { refreshUpdatesSoon } from '../../sessions'
+import { terminalsOf } from '../../terminals'
 import { texts } from '../../texts'
 import { closeDialog } from '../../ui'
-import { type ResultText, updateErrorText } from '../../update'
+import { busyTerminals, type ResultText, updateErrorText } from '../../update'
 import { openSession } from '../../workspace/tabs'
 import Btn from '../ui/Btn.vue'
 
 const { machine, wait } = defineProps<{ machine: MachineId; wait: UpdateWait }>()
 
 const isHeld = computed(() => wait.for !== null)
+const terminals = computed(() =>
+  isHeld.value ? [] : busyTerminals(terminalsOf(machine).terminals ?? []),
+)
 const title = computed(() => {
   if (wait.for === null) return texts.waitingToStop(wait.sessions.length, wait.to)
   const name = machineOf(wait.for)?.name
@@ -103,5 +107,14 @@ function openIt(s: StillWorking) {
         </button>
       </li>
     </ul>
+    <div v-if="terminals.length > 0" class="px-1.5 text-[13px]" data-test="update-waiting-terminals">
+      <p class="font-medium">{{ texts.terminals }}</p>
+      <ul>
+        <li v-for="t in terminals" :key="t.id" class="truncate py-1" data-test="update-waiting-terminal">
+          {{ t.name }}
+        </li>
+      </ul>
+      <p class="text-xs text-muted">{{ texts.updateEndsTerminals }}</p>
+    </div>
   </div>
 </template>

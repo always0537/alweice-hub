@@ -119,7 +119,7 @@ test('folders, order, search and delete', async ({ page }) => {
 
   const subRow = sidebarOf(page).getByTestId('project').filter({ hasText: 'side-e2e' })
   await subRow.getByRole('button', { name: 'New conversation in side-e2e' }).click()
-  const dialog = page.getByRole('dialog', { name: 'New conversation' })
+  const dialog = page.getByRole('dialog', { name: 'New', exact: true })
   await expect(dialog.getByLabel('Working folder')).toHaveValue(sub)
   await expect(dialog.getByLabel('Working folder')).toHaveAttribute('readonly', '')
   await expect(dialog.getByLabel('Working folder')).not.toBeEditable()

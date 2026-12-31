@@ -5,10 +5,12 @@ import { transfers } from '../../files/transfers'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
 import { sessionsOf } from '../../sessions'
+import { terminalsOf } from '../../terminals'
 import { texts } from '../../texts'
 import {
   confirmText,
   conversationsText,
+  terminalsText,
   transfersPausedBy,
   updateErrorText,
   updatesLocal,
@@ -34,6 +36,7 @@ const text = computed(() =>
     plan,
     (id) => machineOf(id)?.name ?? id,
     (id) => conversationsText(machineOf(id), sessionsOf(id).sessions ?? []),
+    (id) => terminalsText(terminalsOf(id).terminals ?? []),
     transfersPausedBy(
       { local: updatesLocal(machinesState, plan), machines: plan.machines },
       transfers().value,
