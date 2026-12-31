@@ -80,7 +80,7 @@ impl Ship {
                 from,
                 text: "the task".to_string(),
             },
-            title: None,
+            title: Some("Helper".to_string()),
             model: None,
         };
         let teams = self.hub.c.teams();
@@ -90,6 +90,7 @@ impl Ship {
     }
 
     fn finish(&self, worker: &Value) {
+        let before = self.hub.given(&self.lead).len();
         let mail = TeamMail {
             id: format!("m-{}", id(worker)),
             mail: Mail::new(self.boss(), "wrap up".to_string()),
@@ -101,19 +102,16 @@ impl Ship {
         let mailing = teams.acting().mail(&at, mail);
         self.hub.c.rt.block_on(mailing).unwrap();
         wait_until("the report", || {
-            let worker = self.hub.listed(worker);
-            worker["report"]["no"] == 1 && worker["turnRunning"] == false
+            let report = &self.hub.listed(worker)["report"];
+            *report == json!({"no": 1, "read": 1})
         });
-        let sessions = self.hub.c.sessions();
-        let reading = sessions.read_report(id(worker), 1);
-        self.hub.c.rt.block_on(reading).unwrap();
+        self.hub.turn(&self.lead, false);
+        assert_eq!(self.hub.given(&self.lead).len(), before + 1);
     }
 
-    fn lead_takes_a_turn(&self) {
-        let before = self.hub.given(&self.lead).len();
+    fn the_user_tells_the_lead(&self) {
         let sent = self.hub.post(&self.lead, "prompts", r#"{"text": "go on"}"#);
         assert_eq!(sent.status, 202, "{}", sent.body);
-        assert_eq!(self.hub.given(&self.lead).len(), before + 1);
         self.hub.turn(&self.lead, false);
     }
 
@@ -132,15 +130,13 @@ impl Ship {
 fn a_team_is_done_once() {
     let ship = Ship::new();
     let workers = [(); 3].map(|()| ship.open_worker());
-    ship.lead_takes_a_turn();
+    ship.the_user_tells_the_lead();
     ship.nothing_was_pushed();
     for worker in &workers[..2] {
         ship.finish(worker);
-        ship.lead_takes_a_turn();
         ship.nothing_was_pushed();
     }
     ship.finish(&workers[2]);
-    ship.lead_takes_a_turn();
     ship.next_push_is_of(&ship.lead);
     ship.nothing_was_pushed();
 }
