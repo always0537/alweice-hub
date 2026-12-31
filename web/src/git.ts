@@ -74,12 +74,18 @@ export function gitProblem(m: MachineId, e: ApiError): string {
   }
 }
 
+const FETCH_TIMEOUT_MS = 90_000
+
 const quietly = (machine: MachineId) => ({ machine, quiet: true, apiErrors: true })
 
 export async function readChanges(m: MachineId, folder: string): Promise<Changes> {
   const path = `/api/git/changes?folder=${encodeURIComponent(folder)}`
   const res = await request('GET', path, undefined, SLOW_TIMEOUT_MS, quietly(m))
   return (await res.json()) as Changes
+}
+
+export async function fetchRemote(m: MachineId, folder: string): Promise<void> {
+  await request('POST', '/api/git/fetch', { folder }, FETCH_TIMEOUT_MS, quietly(m))
 }
 
 export async function readDiff(

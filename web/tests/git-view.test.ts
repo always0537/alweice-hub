@@ -3,7 +3,8 @@ import type { MachineView, Session, SessionFolder } from '../src/api'
 import type { ChangedFile, Changes } from '../src/git'
 import { pinMain, unpinMain } from '../src/files/pin'
 import { machinesState } from '../src/machines'
-import { session } from '../src/session'
+import { resetSession, session } from '../src/session'
+import { resetSessions } from '../src/sessions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { showRight } from '../src/workspace/rightView'
 import { activeTab, openDiff, openFile, openSession, setElsewhere } from '../src/workspace/tabs'
@@ -75,6 +76,11 @@ function served(list: Session[], machine: Partial<MachineView> = {}, there: Sess
   answer('GET /api/machines/m1/api/sessions', { status: 200, body: { sessions: there, seq: 0, run: 'A' } })
   answer('GET /api/machines/m1/api/agents', { status: 200, body: { agents: [] } })
   for (const s of there) answer(`GET /api/machines/m1/api/sessions/${s.id}/items`, 'pending')
+}
+
+const fetched = () => {
+  const last = calls.filter((c) => c.path === '/api/git/fetch').at(-1)
+  return (JSON.parse(last!.body!) as { folder: string }).folder
 }
 
 const APP = '/w/app'
@@ -466,8 +472,25 @@ describe('a conversation open in another window', () => {
     await settle()
     expect(activeTab.value).toBe(before)
     expect(text('git-branch')).toBe('two')
+    expect(fetched()).toBe('/w/two')
     openSession('local', 'S4')
     await settle()
     expect(text('git-branch')).toBe('three')
+    expect(fetched()).toBe('/w/three')
+  })
+
+  it('is not looked at any more after a reload', async () => {
+    await showing(given())
+    answer(ask('/w/two'), given({ branch: 'two' }))
+    setElsewhere((tab) => Promise.resolve(tab.kind === 'session' && tab.id === 'S2'))
+    openSession('local', 'S2')
+    showRight('git', { machine: 'local', id: 'S2' })
+    await settle()
+    wrapper.unmount()
+    resetSession()
+    resetSessions()
+    resetRightPanel()
+    await open('/sessions/S1')
+    expect(text('git-branch')).toBe('fix/login')
   })
 })

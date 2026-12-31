@@ -255,6 +255,13 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: NO_CHANGES }
   }
+  if (
+    reply === undefined &&
+    method === 'POST' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/git\/fetch$/.test(path)
+  ) {
+    reply = { status: 200, body: { problem: null } }
+  }
   if (reply === undefined && method === 'GET' && path === '/api/transfers') {
     reply = { status: 200, body: { transfers: [] } }
   }
