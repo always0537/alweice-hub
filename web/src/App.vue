@@ -42,6 +42,7 @@ import { trackGone } from './gone'
 import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
+import { resetPulls, startPulls } from './pulls'
 import { startRemoteClock } from './remoteClock'
 import { resetRestarts } from './restart'
 import { finishSignIn, resetServices } from './services'
@@ -106,6 +107,7 @@ watch(
   { immediate: true },
 )
 watch(sides, (now) => now?.fit(null), { flush: 'post' })
+startPulls()
 startRemoteClock()
 startRetarget()
 startPathLinks()
@@ -145,6 +147,7 @@ watch(
     resetNotifications()
     resetSignIns()
     resetServices()
+    resetPulls()
     resetRestarts()
   },
 )
