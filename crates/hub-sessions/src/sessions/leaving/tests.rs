@@ -309,3 +309,20 @@ async fn one_that_is_added_back_is_in_no_team() {
         assert_eq!((back.lead, back.team, back.report), (None, None, None));
     }
 }
+
+#[tokio::test]
+async fn a_report_the_agent_refuses_waits_for_the_next_message() {
+    let fx = Fixture::new();
+    fx.add_row("01W", &fx.ok, S2, "worker", START);
+    let refusing = json!({"prompts": [{"error": {"kind": "rejected", "message": "busy"}}]});
+    fx.write_script(live(json!({"agentSessionId": null}), refusing));
+    let sessions = fx.open();
+    let lead = fx.create(&sessions, "").await;
+    put_under(&sessions, "01W", &lead).await;
+    let mut sub = subscribe(&sessions).await;
+    sessions.delete("01W").await.unwrap();
+    let is_kept = |event: &Value| event["data"]["why"] == "later";
+    until(&mut sub, "session.team_mail", is_kept).await;
+    assert_eq!(removals_told(&fx).len(), 1);
+    assert_eq!(kept_for(&fx, &lead), ["01W:removed"]);
+}

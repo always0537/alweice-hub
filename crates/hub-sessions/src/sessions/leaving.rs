@@ -138,7 +138,7 @@ impl Sessions {
         let lead = leaving.lead.clone();
         let mail = leaving.mail(&self.computer_name, last);
         let cleared = self.clear_team_of(&lead).await;
-        let (told, _) = self.team_mail(&lead, mail, Caller::Here).await;
+        let told = self.tell_or_keep(&lead, mail).await;
         for e in [cleared.err(), told.err()].into_iter().flatten() {
             if e != SessionError::SessionNotFound {
                 self.log.error(&format!(
@@ -146,6 +146,21 @@ impl Sessions {
                 ));
             }
         }
+    }
+
+    async fn tell_or_keep(&self, lead: &str, mail: TeamMail) -> Result<(), SessionError> {
+        let for_later = TeamMail {
+            id: mail.id.clone(),
+            mail: mail.mail.clone(),
+            wake: false,
+            start: false,
+        };
+        let (told, _) = self.team_mail(lead, mail, Caller::Here).await;
+        if told.is_ok() {
+            return Ok(());
+        }
+        let (kept, _) = self.team_mail(lead, for_later, Caller::Here).await;
+        kept.map(|_| ())
     }
 
     pub(super) fn free_workers_of(&self, leads: Vec<String>) {
