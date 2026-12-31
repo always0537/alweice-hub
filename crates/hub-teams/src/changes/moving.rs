@@ -67,8 +67,7 @@ pub(super) fn report_mail(state: ReportState, from: MailFrom, last: Option<Repor
 }
 
 fn is_lead_of(lead: Option<&Seen>, worker: &Seen) -> bool {
-    let its_lead = worker.session.lead.as_ref().map(|lead| &lead.session);
-    its_lead == lead.map(|lead| &lead.session.id)
+    worker.session.led_by() == lead.map(|lead| &*lead.session.id)
 }
 
 impl TeamChanges {
@@ -236,7 +235,7 @@ impl TeamChanges {
         let everyone = self.everyone();
         let LeadChange { worker, action, .. } = &change;
         let id = &worker.session.id;
-        let about = self.mail_from(&everyone, worker);
+        let about = everyone.mail_from(worker);
         let mut notices = Vec::new();
         if let Some(from) = &change.from {
             let how = LeftHow::Moved;
@@ -257,7 +256,7 @@ impl TeamChanges {
             ));
             let from_lead = Mail {
                 kind: Some(MailKind::Lead),
-                ..Mail::new(self.mail_from(&everyone, to), NOW_A_WORKER)
+                ..Mail::new(everyone.mail_from(to), NOW_A_WORKER)
             };
             let letter = format!("{id}:{no}:lead:{action}");
             notices.push(Notice::new(worker, letter, from_lead, false));
@@ -266,15 +265,9 @@ impl TeamChanges {
     }
 
     fn as_member(&self, everyone: &Everyone, lead: &Seen) -> Result<Member, Failed> {
-        let hub = everyone.hubs.get(&lead.place.machine).ok_or_else(|| {
+        everyone.as_member(lead).ok_or_else(|| {
             let why = "Its machine is not on the list any more.";
             Failed::new(&lead.place, &lead.session.title, why)
-        })?;
-        Ok(Member {
-            session: lead.session.id.clone(),
-            hub: hub.id.clone(),
-            title: lead.session.title.clone(),
-            machine: hub.machine.clone(),
         })
     }
 

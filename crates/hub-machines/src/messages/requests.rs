@@ -21,7 +21,7 @@ use crate::MachinesState;
 use crate::relays::Relays;
 
 /// Every agent's own limit for a tool must be longer than this.
-pub(crate) const REQUEST_WAIT: Duration = Duration::from_secs(75);
+pub const REQUEST_WAIT: Duration = Duration::from_secs(75);
 
 pub(crate) const REQUESTS_PATH: &str = "/api/hub-requests";
 

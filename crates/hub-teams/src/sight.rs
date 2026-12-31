@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Weak;
 
 use async_trait::async_trait;
-use hub_agent_base::agent_mcp::LIST_AGENTS;
+use hub_agent_base::agent_mcp::{CREATE_WORKER, LIST_AGENTS};
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
@@ -19,16 +19,12 @@ mod tests;
 
 pub(crate) struct TeamSight(pub Weak<Inner>);
 
-fn lead_of(session: &Session) -> Option<&str> {
-    session.lead.as_ref().map(|lead| lead.session.as_str())
-}
-
 pub(crate) fn sees(by: Option<&Session>, other: &Session) -> bool {
-    let of_other = lead_of(other);
+    let of_other = other.led_by();
     let Some(by) = by else {
         return of_other.is_none();
     };
-    match lead_of(by) {
+    match by.led_by() {
         None => of_other.is_none_or(|lead| lead == by.id),
         Some(lead) => other.id == lead || of_other == Some(lead),
     }
@@ -45,14 +41,14 @@ pub(crate) fn is_own(seen: &Seen, launched: Option<&HashMap<String, String>>) ->
     launched.and_then(|launched| launched.get(&session.id)) == Some(owner)
 }
 
-struct Others {
-    names: HashMap<String, String>,
-    owners: HashMap<String, HashMap<String, String>>,
+pub(crate) struct Around {
+    pub names: HashMap<String, String>,
+    pub own: Vec<Seen>,
 }
 
-impl Others {
-    fn is_own(&self, seen: &Seen) -> bool {
-        is_own(seen, self.owners.get(&seen.place.machine))
+impl Around {
+    pub(crate) fn find(&self, session: &str) -> Option<&Seen> {
+        self.own.iter().find(|seen| seen.session.id == session)
     }
 
     fn in_sight(&self, seen: &Seen) -> Option<InSight> {
@@ -75,36 +71,41 @@ impl Others {
     }
 }
 
+impl Inner {
+    pub(crate) async fn around(&self) -> Result<Around, InboxError> {
+        self.follower.caught_up().await;
+        if !self.live.is_whole(LOCAL) {
+            let why = "the sessions of this machine could not be read";
+            return Err(InboxError::Internal(why.to_string()));
+        }
+        let mut names = HashMap::from([(LOCAL.to_string(), self.own.machine.clone())]);
+        let mut launched = HashMap::new();
+        for machine in self.hubs.machines() {
+            let on_machine = self.hubs.owners_on(&machine.id).await;
+            launched.insert(machine.id.clone(), on_machine);
+            names.insert(machine.id, machine.name);
+        }
+        let mut own = self.live.all();
+        own.retain(|seen| is_own(seen, launched.get(&seen.place.machine)));
+        Ok(Around { names, own })
+    }
+}
+
 #[async_trait]
 impl Sight for TeamSight {
     async fn seen_by(&self, session: &str) -> Result<Vec<InSight>, InboxError> {
         let teams = self.0.upgrade().ok_or(InboxError::ShuttingDown)?;
-        teams.follower.caught_up().await;
-        if !teams.live.is_whole(LOCAL) {
-            let why = "the sessions of this machine could not be read";
-            return Err(InboxError::Internal(why.to_string()));
-        }
-        let mut others = Others {
-            names: HashMap::from([(LOCAL.to_string(), teams.own.machine.clone())]),
-            owners: HashMap::new(),
-        };
-        for machine in teams.hubs.machines() {
-            let owners = teams.hubs.owners_on(&machine.id).await;
-            others.owners.insert(machine.id.clone(), owners);
-            others.names.insert(machine.id, machine.name);
-        }
-        let mut all = teams.live.all();
-        all.retain(|seen| others.is_own(seen));
-        let by = all.iter().find(|seen| seen.session.id == session);
-        let by = by.map(|seen| &seen.session);
-        let seen = all.iter().filter(|seen| sees(by, &seen.session));
-        Ok(seen.filter_map(|seen| others.in_sight(seen)).collect())
+        let around = teams.around().await?;
+        let by = around.find(session).map(|seen| &seen.session);
+        let seen = around.own.iter().filter(|seen| sees(by, &seen.session));
+        Ok(seen.filter_map(|seen| around.in_sight(seen)).collect())
     }
 
-    async fn call(&self, _session: &str, tool: &str, _args: &Value) -> Option<ToolOutcome> {
+    async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {
         let teams = self.0.upgrade().filter(|teams| teams.is_on)?;
         match tool {
             LIST_AGENTS => Some(teams.list_agents().await),
+            CREATE_WORKER => Some(teams.create_worker(session, args).await),
             _ => None,
         }
     }

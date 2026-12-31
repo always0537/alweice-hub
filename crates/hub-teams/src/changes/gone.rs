@@ -38,7 +38,11 @@ impl TeamChanges {
         if !self.is_named_and_gone(lead, worker) {
             return;
         }
-        let told = self.tell(lead, &self.of_the_removal(worker)).await;
+        let told = if self.was_undone(&worker.session) {
+            Ok(())
+        } else {
+            self.tell(lead, &self.of_the_removal(worker)).await
+        };
         let done = match told {
             Err(e) if !is_gone(&e) => Err(e),
             _ => self.take_out(lead, worker).await,
@@ -56,8 +60,7 @@ impl TeamChanges {
         let Some(seen) = self.live.get(worker) else {
             return;
         };
-        let its_lead = seen.session.lead.as_ref();
-        let still_names_it = its_lead.is_some_and(|its_lead| its_lead.session == lead.session);
+        let still_names_it = seen.session.led_by() == Some(&lead.session);
         if !still_names_it || self.is_seen(&lead.session) || !self.is_own(&seen).await {
             return;
         }

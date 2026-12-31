@@ -1,8 +1,7 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
-use hub_agent_base::session::MailFrom;
 use hub_base::error::ApiError;
 use hub_base::log::Log;
 use hub_machines::machines::datalink::LOCAL;
@@ -21,6 +20,7 @@ use crate::turns::Turns;
 
 mod gone;
 mod moving;
+mod opening;
 mod whole;
 
 pub(crate) use gone::TeamDuties;
@@ -46,6 +46,7 @@ pub(crate) struct TeamChanges {
     pub log: Log,
     pub unfinished: Mutex<HashMap<String, Unfinished>>,
     pub unsure: Mutex<Unsure>,
+    pub undone: Mutex<HashSet<String>>,
 }
 
 fn cant_change(why: impl Into<String>) -> ApiError {
@@ -78,6 +79,24 @@ where
     }
 }
 
+pub(crate) async fn write_team(
+    acting: &Acting,
+    lead: &Seen,
+    team: Option<Team>,
+) -> Result<(), ActError> {
+    let was = lead.session.team.as_ref().map(|team| team.hub.clone());
+    let now = team.as_ref().map(|team| team.hub.clone());
+    let write = |was: Option<String>| acting.set_team(&lead.place, team.clone(), was);
+    let mut written = write(was.clone()).await;
+    if written == Err(ActError::Unknown) {
+        written = match write(now).await {
+            Err(ActError::Refused { code, .. }) if code == TEAM_TAKEN => write(was).await,
+            told => told,
+        };
+    }
+    written.map(|_| ())
+}
+
 impl Failed {
     fn new(session: &Place, title: &str, message: impl Into<String>) -> Failed {
         Failed {
@@ -100,7 +119,7 @@ impl Failed {
 }
 
 impl TeamChanges {
-    fn everyone(&self) -> Everyone {
+    pub(crate) fn everyone(&self) -> Everyone {
         Everyone::now(&self.own, self.hubs.as_ref(), &self.live)
     }
 
@@ -203,22 +222,12 @@ impl TeamChanges {
         self.why_not_its_team(seen)
     }
 
-    fn why_not_its_team(&self, lead: &Seen) -> Option<String> {
+    pub(crate) fn why_not_its_team(&self, lead: &Seen) -> Option<String> {
         let team = lead.session.team.as_ref()?;
         (team.hub != self.own.id).then(|| {
             let title = &lead.session.title;
             format!("Another Hub runs the team of \"{title}\". Take it over first.")
         })
-    }
-
-    fn mail_from(&self, everyone: &Everyone, seen: &Seen) -> MailFrom {
-        let machine = everyone.hubs.get(&seen.place.machine);
-        MailFrom {
-            session: seen.session.id.clone(),
-            title: seen.session.title.clone(),
-            agent: seen.session.agent_name.clone(),
-            machine: machine.map(|hub| hub.machine.clone()).unwrap_or_default(),
-        }
     }
 
     async fn report_of(&self, session: &Place) -> Result<Report, ActError> {
@@ -231,20 +240,16 @@ impl TeamChanges {
     }
 
     async fn write_team(&self, lead: &Seen, team: Option<Team>) -> Result<(), ActError> {
-        let was = lead.session.team.as_ref().map(|team| team.hub.clone());
-        let now = team.as_ref().map(|team| team.hub.clone());
-        let write = |was: Option<String>| self.acting.set_team(&lead.place, team.clone(), was);
-        let mut written = write(was.clone()).await;
-        if written == Err(ActError::Unknown) {
-            written = match write(now).await {
-                Err(ActError::Refused { code, .. }) if code == TEAM_TAKEN => write(was).await,
-                told => told,
-            };
-        }
-        written.map(|_| ())
+        write_team(&self.acting, lead, team).await
     }
 
     async fn settle_team(&self, lead: &Place) -> Result<(), Failed> {
+        let title = self.live.get(lead).map(|seen| seen.session.title);
+        let settled = self.settle(lead).await;
+        settled.map_err(|e| Failed::of(lead, &title.unwrap_or_default(), e))
+    }
+
+    async fn settle(&self, lead: &Place) -> Result<(), ActError> {
         let Some(seen) = self.live.get(lead) else {
             return Ok(());
         };
@@ -255,26 +260,29 @@ impl TeamChanges {
         if team == seen.session.team {
             return Ok(());
         }
-        let written = self.write_team(&seen, team).await;
-        match written {
-            Err(e) if !is_gone(&e) => Err(Failed::of(lead, &seen.session.title, e)),
+        match self.write_team(&seen, team).await {
+            Err(e) if !is_gone(&e) => Err(e),
             _ => Ok(()),
+        }
+    }
+
+    fn new_team(&self) -> Team {
+        Team {
+            hub: self.own.id.clone(),
+            held: false,
+            elsewhere: Vec::new(),
         }
     }
 
     fn team_of(&self, lead: &Seen) -> Option<Team> {
         let everyone = self.everyone();
-        let mut team = lead.session.team.clone().unwrap_or_else(|| Team {
-            hub: self.own.id.clone(),
-            held: false,
-            elsewhere: Vec::new(),
-        });
+        let team = lead.session.team.clone();
+        let mut team = team.unwrap_or_else(|| self.new_team());
         let has_left = |worker: &Member| {
             everyone.seen.iter().any(|seen| {
-                let its_lead = seen.session.lead.as_ref();
                 seen.session.id == worker.session
                     && everyone.is_known(&self.live, seen)
-                    && its_lead.is_none_or(|its_lead| its_lead.session != lead.session.id)
+                    && seen.session.led_by() != Some(&lead.session.id)
             })
         };
         team.elsewhere.retain(|worker| !has_left(worker));

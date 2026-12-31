@@ -20,6 +20,7 @@ use hub_base::paths::MAX_TEXT;
 use hub_live::once::Once;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, SessionInbox};
 pub use remote::{Asker, Asking, Unasked};
+pub use requests::REQUEST_WAIT;
 use requests::{Answer, Requests, Unanswered};
 pub use sight::{InSight, Reach, Sight};
 pub use tool::{ListSessions, SendMessage};

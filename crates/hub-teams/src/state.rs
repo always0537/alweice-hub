@@ -52,6 +52,7 @@ impl TeamsState {
             log: env.log.clone(),
             unfinished: Mutex::default(),
             unsure: Mutex::default(),
+            undone: Mutex::default(),
         };
         TeamsState(Arc::new(Inner {
             is_on,

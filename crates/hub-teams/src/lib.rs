@@ -10,6 +10,7 @@ mod follow;
 mod hooks;
 mod hubs;
 pub mod live;
+mod open;
 mod remote;
 pub mod session;
 mod sight;

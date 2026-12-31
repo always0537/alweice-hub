@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use hub_agent_base::session::MailFrom;
 use hub_base::log::Log;
 use hub_machines::machines::datalink::LOCAL;
 use tokio::sync::watch;
 
 use crate::act::ActError;
 use crate::acting::{Acting, Place};
+use crate::changes::write_team;
 use crate::follow::Follower;
 use crate::hubs::Hubs;
 use crate::live::{LiveSessions, Seen};
@@ -101,10 +103,8 @@ impl Everyone {
     }
 
     pub(crate) fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
-        self.seen.iter().filter(|seen| {
-            let its_lead = seen.session.lead.as_ref();
-            its_lead.is_some_and(|its_lead| its_lead.session == lead.session)
-        })
+        let of_lead = |seen: &&Seen| seen.session.led_by() == Some(&*lead.session);
+        self.seen.iter().filter(of_lead)
     }
 
     pub(crate) fn machine_of(&self, hub: &str) -> Option<&str> {
@@ -118,16 +118,29 @@ impl Everyone {
         self.workers_of(lead)
             .filter(|worker| worker.place.machine != lead.machine)
             .filter(|worker| self.is_known(live, worker) && !is_named(&worker.session.id))
-            .filter_map(|worker| {
-                let hub = self.hubs.get(&worker.place.machine)?;
-                Some(Member {
-                    session: worker.session.id.clone(),
-                    hub: hub.id.clone(),
-                    title: worker.session.title.clone(),
-                    machine: hub.machine.clone(),
-                })
-            })
+            .filter(|worker| !live.is_being_opened(lead, &worker.place))
+            .filter_map(|worker| self.as_member(worker))
             .collect()
+    }
+
+    pub(crate) fn as_member(&self, seen: &Seen) -> Option<Member> {
+        let hub = self.hubs.get(&seen.place.machine)?;
+        Some(Member {
+            session: seen.session.id.clone(),
+            hub: hub.id.clone(),
+            title: seen.session.title.clone(),
+            machine: hub.machine.clone(),
+        })
+    }
+
+    pub(crate) fn mail_from(&self, seen: &Seen) -> MailFrom {
+        let machine = self.hubs.get(&seen.place.machine);
+        MailFrom {
+            session: seen.session.id.clone(),
+            title: seen.session.title.clone(),
+            agent: seen.session.agent_name.clone(),
+            machine: machine.map(|hub| hub.machine.clone()).unwrap_or_default(),
+        }
     }
 }
 
@@ -232,12 +245,11 @@ impl Check {
 
     async fn name_workers(&self, lead: &Place) {
         let _turn = self.turns.turn(&lead.session).await;
-        let Some(team) = self.with_unnamed(lead) else {
+        let Some((seen, team)) = self.live.get(lead).zip(self.with_unnamed(lead)) else {
             return;
         };
-        let was = Some(self.own.id.clone());
-        match self.acting.set_team(lead, Some(team), was).await {
-            Ok(_) | Err(ActError::Offline { .. } | ActError::Unknown) => {}
+        match write_team(&self.acting, &seen, Some(team)).await {
+            Ok(()) | Err(ActError::Offline { .. } | ActError::Unknown) => {}
             Err(ActError::Refused { code, .. }) if code == TEAM_TAKEN => {}
             Err(ActError::Refused { code, message }) => self.log.error(&format!(
                 "Couldn't add the workers on other machines to the team of session {}: {code}: \

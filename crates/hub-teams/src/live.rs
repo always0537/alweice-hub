@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -272,6 +272,7 @@ struct Live {
     machines: BTreeMap<String, Side>,
     named: HashMap<(String, String), u64>,
     last_seen: HashMap<String, Session>,
+    opening: Vec<BeingOpened>,
 }
 
 impl Live {
@@ -325,6 +326,59 @@ pub struct Seen {
     pub session: Session,
     pub is_online: bool,
     pub is_working: bool,
+}
+
+struct BeingOpened {
+    no: u64,
+    lead: String,
+    machine: String,
+    known: HashSet<String>,
+}
+
+pub(crate) struct Opening {
+    live: Arc<LiveSessions>,
+    no: u64,
+    lead: String,
+    pub machine: String,
+}
+
+impl Opening {
+    pub(crate) fn begin(live: &Arc<LiveSessions>, lead: &str, machine: &str) -> Opening {
+        let (lead, machine) = (lead.to_string(), machine.to_string());
+        let mut now = live.lock();
+        let no = now.tick();
+        let known = now.side(&machine).sessions.keys().cloned().collect();
+        now.opening.push(BeingOpened {
+            no,
+            lead: lead.clone(),
+            machine: machine.clone(),
+            known,
+        });
+        drop(now);
+        Opening {
+            live: live.clone(),
+            no,
+            lead,
+            machine,
+        }
+    }
+
+    pub(crate) fn done(self, worker: &str) {
+        let mut live = self.live.lock();
+        let of_same = |one: &&mut BeingOpened| one.lead == self.lead && one.machine == self.machine;
+        for other in live.opening.iter_mut().filter(of_same) {
+            other.known.insert(worker.to_string());
+        }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.live.change(|live| {
+            live.opening.retain(|one| one.no != self.no);
+            Change::OfTeams
+        });
+    }
 }
 
 #[derive(Default)]
@@ -414,6 +468,25 @@ impl LiveSessions {
         let read = live.machines.get(&named.machine)?.whole_since?;
         let name = (by.session.clone(), named.session.clone());
         live.named.get(&name).map(|since| read > *since)
+    }
+
+    pub(crate) fn is_being_opened(&self, lead: &Place, worker: &Place) -> bool {
+        let live = self.lock();
+        live.opening.iter().any(|one| {
+            one.lead == lead.session
+                && one.machine == worker.machine
+                && !one.known.contains(&worker.session)
+        })
+    }
+
+    pub(crate) fn now(&self) -> u64 {
+        self.lock().tick()
+    }
+
+    pub(crate) fn was_read_after(&self, machine: &str, moment: u64) -> bool {
+        let live = self.lock();
+        let side = live.machines.get(machine);
+        side.is_none_or(|side| side.whole_since.is_some_and(|read| read > moment))
     }
 
     pub(crate) fn last_seen(&self, session: &str) -> Option<Session> {

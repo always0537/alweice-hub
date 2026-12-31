@@ -44,19 +44,14 @@ fn listed(live: &LiveSessions, machine: &str, known: Agents) -> Vec<ListedAgent>
 
 impl Inner {
     pub(crate) async fn list_agents(&self) -> ToolOutcome {
-        let mut online = vec![(LOCAL.to_string(), self.own.machine.clone())];
-        let machines = self.hubs.machines().into_iter();
-        let machines = machines.filter(|machine| machine.is_online);
-        online.extend(machines.map(|machine| (machine.id, machine.name)));
-        let asked: Vec<_> = online
-            .into_iter()
-            .map(|(id, name)| {
-                let acting = self.acting.clone();
-                let on = id.clone();
-                let asked = tokio::spawn(async move { acting.agents(&on).await });
-                (id, name, asked)
-            })
-            .collect();
+        let mut asked = Vec::new();
+        for machine in self.machines() {
+            if machine.is_online {
+                let (acting, id) = (self.acting.clone(), machine.id.clone());
+                let agents = tokio::spawn(async move { acting.agents(&id).await });
+                asked.push((machine.id, machine.name, agents));
+            }
+        }
         let mut machines = Vec::new();
         for (id, machine, asked) in asked {
             match asked.await.unwrap_or(Err(ActError::Unknown)) {

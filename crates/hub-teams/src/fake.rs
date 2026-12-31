@@ -14,8 +14,8 @@ use crate::act::{
     TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
-use crate::changes::TeamChanges;
-use crate::check::Hub;
+use crate::changes::{TeamChanges, TeamDuties};
+use crate::check::{Check, Hub};
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
@@ -62,6 +62,7 @@ pub(crate) struct FakeSide {
     seq: Mutex<u64>,
     sessions: Mutex<Vec<Value>>,
     agents: Mutex<Value>,
+    opened: Mutex<Vec<(NewWorker, Value)>>,
     calls: Mutex<Vec<String>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
     failing: Mutex<Failing>,
@@ -77,6 +78,7 @@ impl FakeSide {
             seq: Mutex::default(),
             sessions: Mutex::default(),
             agents: Mutex::new(json!({"agents": [agent("A1", "Work")], "defaultAgentId": "A1"})),
+            opened: Mutex::default(),
             calls: Mutex::default(),
             mails: Mutex::default(),
             failing: Mutex::new(Box::new(|_| None)),
@@ -121,6 +123,11 @@ impl FakeSide {
         let own = sessions.iter().filter(|view| view["owner"] == "self");
         let id = |view: &Value| view["id"].as_str().unwrap().to_string();
         own.map(|view| (id(view), "self".to_string())).collect()
+    }
+
+    pub(crate) fn opened(&self) -> Vec<NewWorker> {
+        let opened = self.opened.lock().unwrap();
+        opened.iter().map(|(worker, _)| worker.clone()).collect()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -191,11 +198,24 @@ impl TeamSessions for FakeSide {
     }
 
     async fn create(&self, worker: NewWorker) -> Result<Session, ActError> {
-        let id = format!("W-{}", self.machine);
-        self.called(format!("create {id}")).await?;
-        let lead = json!(worker.lead.member);
-        let view = with(&id, json!({"title": worker.title, "lead": lead}));
-        self.sessions.lock().unwrap().push(view.clone());
+        let done = self.called(format!("create {}", worker.id)).await;
+        if let Err(ActError::Offline { .. } | ActError::Refused { .. }) = done {
+            return done.map(|()| Session::default());
+        }
+        let mut opened = self.opened.lock().unwrap();
+        let first = opened.iter().find(|(known, _)| known.id == worker.id);
+        let view = first.map(|(_, view)| view.clone()).unwrap_or_else(|| {
+            let id = match opened.len() {
+                0 => format!("W-{}", self.machine),
+                before => format!("W-{}-{before}", self.machine),
+            };
+            let lead = json!(worker.lead.member);
+            let view = with(&id, json!({"title": worker.title, "lead": lead}));
+            self.sessions.lock().unwrap().push(view.clone());
+            opened.push((worker, view.clone()));
+            view
+        });
+        done?;
         Session::read(&view).ok_or(ActError::Unknown)
     }
 
@@ -322,7 +342,8 @@ impl Hubs for FakeHubs {
     }
 
     fn run_of(&self, _machine: &str) -> Option<String> {
-        Some(self.there.run.lock().unwrap().clone())
+        let is_heard = self.machines.lock().unwrap()[0].is_online;
+        is_heard.then(|| self.there.run.lock().unwrap().clone())
     }
 
     async fn last_list(&self, machine: &str) -> Option<String> {
@@ -410,7 +431,23 @@ impl World {
             log: Log::new(self.dir.path()),
             unfinished: Mutex::default(),
             unsure: Mutex::default(),
+            undone: Mutex::default(),
         })
+    }
+
+    pub(crate) fn start_checking(&self, teams: &Inner) {
+        let check = Check {
+            own: teams.own.clone(),
+            live: teams.live.clone(),
+            hubs: teams.hubs.clone(),
+            acting: teams.acting.clone(),
+            follower: teams.follower.clone(),
+            turns: teams.turns.clone(),
+            duties: Arc::new(TeamDuties(teams.changes.clone())),
+            log: teams.log.clone(),
+            closing: teams.closing.clone(),
+        };
+        tokio::spawn(Arc::new(check).run());
     }
 
     pub(crate) fn teams(&self, is_on: bool) -> Arc<Inner> {
