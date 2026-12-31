@@ -44,7 +44,7 @@ import {
   type MachineEvent,
   type SessionEvent,
 } from './events'
-import { tellUpdated } from './localUpdate'
+import { tellUpdatedOnLoad } from './localUpdate'
 import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
@@ -230,8 +230,7 @@ async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
   noteMachineStates(true)
   if (!updatesRead) {
     updatesRead = true
-    const update = list.local?.update
-    if (update?.status === 'done') tellUpdated(update)
+    tellUpdatedOnLoad(list.local?.update ?? null)
   }
   await Promise.all(
     machines.map(async ({ id }) => {

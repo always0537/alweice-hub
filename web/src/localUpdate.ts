@@ -1,5 +1,5 @@
 import { nextTick, reactive, watch } from 'vue'
-import { ApiError, getHubInfo, listMachines, setQuietAll } from './api'
+import { ApiError, getHubInfo, listMachines, setQuietAll, type UpdateResult } from './api'
 import { machinesState, setUpdateInfo } from './machines'
 import { session } from './session'
 import { texts } from './texts'
@@ -23,7 +23,7 @@ let generation = 0
 
 const TOLD_KEY = 'alweice-hub-update-told'
 
-export function tellUpdated({ from, to }: { from: string | null; to: string }): void {
+function tellUpdated({ from, to }: { from: string | null; to: string }): void {
   const told = `${from ?? ''}>${to}`
   if (localStorage.getItem(TOLD_KEY) === told) return
   localStorage.setItem(TOLD_KEY, told)
@@ -36,12 +36,29 @@ const askPid = (): Promise<number | null> =>
     () => null,
   )
 
+export function tellUpdatedOnLoad(update: UpdateResult | null): void {
+  const isStillCompared = pidBefore !== null
+  if (update?.status === 'done' && !isStillCompared) tellUpdated(update)
+}
+
+async function reloadForNewCore(asked: Promise<number | null>, update: UpdateResult | null) {
+  const before = await asked
+  const now = await askPid()
+  if (localUpdateState.waiting) return
+  const isMissed = before === null && update?.status === 'done'
+  if (isMissed || (before !== null && now !== null && now !== before)) page.reload()
+  else if (update?.status === 'done') tellUpdated(update)
+}
+
 export function followLocalUpdate(): void {
   watch(
-    () => updateOf(machinesState, 'local'),
-    (update) => {
+    () => [machinesState.local !== null, updateOf(machinesState, 'local')] as const,
+    ([isKnown, update]) => {
+      if (!isKnown) return
       if (!isUnderway(update)) {
+        const asked = pidBefore
         pidBefore = null
+        if (asked !== null && !localUpdateState.waiting) void reloadForNewCore(asked, update)
         return
       }
       pidBefore ??= askPid()
@@ -104,6 +121,11 @@ async function poll(mine: number) {
     }
   }
   pollLater(mine)
+}
+
+export function resetLocalUpdate(): void {
+  pidBefore = null
+  stopWaiting()
 }
 
 export function stopWaiting(): void {

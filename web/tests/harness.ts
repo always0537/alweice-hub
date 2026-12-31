@@ -7,7 +7,7 @@ import { API_VERSION, type AuthState, type CommandSpec, type DeviceInfo, type Se
 import { resetConversationCache } from '../src/conversations'
 import { resetServices } from '../src/services'
 import { resetSession } from '../src/session'
-import { stopWaiting } from '../src/localUpdate'
+import { resetLocalUpdate } from '../src/localUpdate'
 import { resetLock } from '../src/lock'
 import { resetNotifications } from '../src/notifications'
 import { resetSessions } from '../src/sessions'
@@ -646,7 +646,7 @@ export function useFakeCore() {
     resetNotifications()
     resetSignIns()
     resetServices()
-    stopWaiting()
+    resetLocalUpdate()
     hideToast()
     closeDialog()
     setDrawer(false)

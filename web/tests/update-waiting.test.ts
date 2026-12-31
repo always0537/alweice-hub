@@ -2,6 +2,7 @@ import type { DOMWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Session, StillWorking, UpdateWait } from '../src/api'
 import { page } from '../src/localUpdate'
+import { lockState } from '../src/lock'
 import { closeDialog, openNewConversation, ui } from '../src/ui'
 import { closeRightPanel, openRightPanel } from '../src/workspace/layout'
 import {
@@ -210,6 +211,43 @@ describe('while the Hub installs an update', () => {
     expect(find('toast').text()).toContain('boom')
     await says('local', INSTALLING)
     expect(cover().exists()).toBe(true)
+  })
+
+  const updated = localHub({ update: { status: 'done', from: '0.8.0', to: '0.9.0' } })
+
+  it('loads the page again when it slept through the install', async () => {
+    const reload = onReload()
+    await openHub([], localHub({ update: waitFor([working('S1')]) }))
+    answer('GET /api/hub', hub(2))
+    answer('GET /api/machines', machineList([], updated))
+    await send('resync', {})
+    await settle()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('loads the page again when it was locked during the install, and leaves the news to it', async () => {
+    const reload = onReload()
+    await openHub([], localHub({ update: waitFor([working('S1')]) }))
+    lockState.locked = true
+    await settle()
+    answer('GET /api/hub', hub(2))
+    answer('GET /api/machines', machineList([], updated))
+    lockState.locked = false
+    await settle()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(find('toast').exists()).toBe(false)
+  })
+
+  it('stays as it is after a wait that ended on the same core', async () => {
+    const reload = onReload()
+    await openHub([])
+    await says('local', waitFor([working('S1')]))
+    const asked = () => calls.filter((c) => c.path === '/api/hub').length
+    const before = asked()
+    await says('local', { status: 'canceled' })
+    await vi.waitFor(() => expect(asked()).toBe(before + 1))
+    await settle()
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('says once that this computer was updated, also when loaded before the end', async () => {
