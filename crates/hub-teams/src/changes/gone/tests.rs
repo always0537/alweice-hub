@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -191,4 +193,87 @@ async fn one_that_has_another_lead_by_now_keeps_it() {
     teams.changes.free(&here("W"), &named("M")).await;
     teams.changes.free(&here("W"), &named("L")).await;
     assert_eq!(teams.changing_calls(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_that_comes_back_lets_go_of_a_worker_that_left_meanwhile() {
+    let ask = json!([{"requestId": "q1", "to": "lead", "by": null, "note": null,
+                      "request": {"requestId": "q1", "kind": "permission", "title": "ls",
+                                  "body": null, "options": []},
+                      "outcome": null}]);
+    let more = json!({"report": {"no": 4, "read": 3}, "asks": ask});
+    for (named_there, left_there) in [
+        (vec!["W"], None),
+        (vec!["W", "U"], Some(vec!["U".to_string()])),
+    ] {
+        let mut leaves = worker("W", "L", more.clone());
+        leaves["lead"]["hub"] = json!(crate::fake::HUB_THERE);
+        let mut stays = worker("U", "L", json!({}));
+        stays["lead"]["hub"] = json!(crate::fake::HUB_THERE);
+        let mut its_lead = lead("L", &named_there);
+        for member in its_lead["team"]["elsewhere"].as_array_mut().unwrap() {
+            member["hub"] = json!(crate::fake::HUB_HERE);
+        }
+        let here_now: Vec<Value> = match left_there {
+            Some(_) => vec![leaves, stays],
+            None => vec![leaves],
+        };
+        let teams = Teams::new(&here_now, &[its_lead]).await;
+        teams.world.take_off_the_list().await;
+        let moved = teams.changes.move_session(&here("W"), None).await.unwrap();
+        assert_eq!(moved, []);
+
+        let _closing = checked(&teams);
+        teams.world.connect();
+        let expected = left_there.clone();
+        let is_settled = |live: &crate::live::LiveSessions| {
+            live.get(&there("L")).is_some_and(|seen| {
+                let team = seen.session.team;
+                let named = team.map(|team| team.elsewhere.into_iter().map(|w| w.session));
+                named.map(Iterator::collect::<Vec<_>>) == expected
+            })
+        };
+        teams.world.wait("W to be taken out", is_settled).await;
+        teams.world.follower.caught_up().await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(teams.told(), []);
+        assert_eq!(teams.lead_of(&here("W")), None);
+        let of_the_lead = |call: &String| call.starts_with("set_team L");
+        let calls = teams.world.there.calls();
+        assert_eq!(
+            calls.iter().filter(|call| of_the_lead(call)).count(),
+            1,
+            "{calls:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_waits_for_a_lead_off_the_list_goes_to_the_new_one() {
+    let request = json!({"requestId": "q1", "kind": "permission", "title": "ls", "body": null,
+                         "options": []});
+    let ask = json!([{"requestId": "q1", "to": "lead", "by": null, "note": null,
+                      "request": request, "outcome": null}]);
+    let mut waits = worker("W", "L", json!({"state": "waiting", "asks": ask}));
+    waits["lead"]["hub"] = json!(crate::fake::HUB_THERE);
+    let teams = Teams::new(&[waits, view("M")], &[lead("L", &[])]).await;
+    let _closing = checked(&teams);
+    teams.world.take_off_the_list().await;
+    let to = here("M");
+    let moved = teams.changes.move_session(&here("W"), Some(&to)).await;
+    assert_eq!(moved.unwrap(), []);
+    let mut told = Vec::new();
+    let is_asked = |told: &[(String, TeamMail)]| {
+        told.iter()
+            .any(|(to, sent)| to == "M" && json!(sent.mail.report)["state"] == "asks")
+    };
+    for _ in 0..100 {
+        told.extend(teams.told());
+        if is_asked(&told) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(is_asked(&told), "{told:?}");
+    assert!(told.iter().all(|(to, _)| to != "L"), "{told:?}");
 }

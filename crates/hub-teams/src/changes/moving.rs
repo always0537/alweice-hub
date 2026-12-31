@@ -125,7 +125,9 @@ impl TeamChanges {
         };
         let everyone = self.everyone();
         let mut away = self.not_seen(&everyone, moved.session.team.as_ref());
-        if let (Some(lead), None) = (&moved.session.lead, &moving.from) {
+        if let (Some(lead), None) = (&moved.session.lead, &moving.from)
+            && everyone.machine_of(&lead.hub).is_some()
+        {
             away.extend(self.why_out_of_reach(&everyone, lead));
         }
         if let Some(why) = away.pop() {
@@ -299,6 +301,9 @@ impl TeamChanges {
     }
 
     fn still_holds(&self, notice: &Notice) -> bool {
+        if !self.is_on_the_list(&notice.to.machine) {
+            return false;
+        }
         let mail = &notice.mail.mail;
         if mail.kind != Some(MailKind::Lead) {
             return true;

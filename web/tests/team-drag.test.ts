@@ -32,10 +32,10 @@ const SESSIONS = [
   sessionOf('N1', { title: 'Look at the logs' }),
 ]
 
-async function openSidebar(features = ['session-teams']) {
+async function openSidebar(features = ['session-teams'], sessions = SESSIONS) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/hub', ok({ api: 1, version: '0.9.0', pid: 1, features, hubId: 'H1' }))
-  answer('GET /api/sessions', ok({ sessions: SESSIONS, seq: 0, run: 'R' }))
+  answer('GET /api/sessions', ok({ sessions, seq: 0, run: 'R' }))
   answer('POST /api/teams/move', ok({ failed: [] }))
   await open('/')
   lastSocket().serverOpen()
@@ -116,6 +116,19 @@ describe('dragging a conversation', () => {
     await dragTo('W1', () => byTest('drop-out-of-team').element)
     expect(moves()).toEqual([['W1', null]])
     expect(byTest('drop-out-of-team').exists()).toBe(false)
+  })
+
+  it('works for a worker whose lead is not listed, with nothing more said', async () => {
+    const lost = sessionOf('W3', { title: 'Left alone', ...under('L9') })
+    await openSidebar(['session-teams'], [...SESSIONS, lost])
+    await dragTo('W3', () => byTest('drop-out-of-team').element)
+    await dragTo('W3', () => cardOf('L1').element)
+    expect(moves()).toEqual([
+      ['W3', null],
+      ['W3', 'L1'],
+    ])
+    expect(byTest('team-task').exists()).toBe(false)
+    expect(byTest('toast').exists()).toBe(false)
   })
 
   it('onto itself, its own lead or an empty place changes nothing (V7)', async () => {

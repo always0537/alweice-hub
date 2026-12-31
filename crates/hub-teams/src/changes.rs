@@ -125,10 +125,12 @@ impl TeamChanges {
         Everyone::now(&self.own, self.hubs.as_ref(), &self.live)
     }
 
+    fn is_on_the_list(&self, machine: &str) -> bool {
+        machine == LOCAL || self.hubs.machines().iter().any(|on| on.id == machine)
+    }
+
     fn find(&self, place: &Place) -> Result<Seen, ApiError> {
-        let machines = self.hubs.machines();
-        let is_known = |id: &str| id == LOCAL || machines.iter().any(|machine| machine.id == id);
-        if !is_known(&place.machine) {
+        if !self.is_on_the_list(&place.machine) {
             return Err(ApiError::machine_not_found());
         }
         self.live.get(place).ok_or_else(|| {
@@ -277,21 +279,8 @@ impl TeamChanges {
     }
 
     fn team_of(&self, lead: &Seen) -> Option<Team> {
-        let everyone = self.everyone();
         let team = lead.session.team.clone();
-        let mut team = team.unwrap_or_else(|| self.new_team());
-        let has_left = |worker: &Member| {
-            everyone.seen.iter().any(|seen| {
-                seen.session.id == worker.session
-                    && everyone.is_known(&self.live, seen)
-                    && seen.session.led_by() != Some(&lead.session.id)
-            })
-        };
-        team.elsewhere.retain(|worker| !has_left(worker));
-        let unnamed = everyone.unnamed(&self.live, &lead.place, &team);
-        team.elsewhere.extend(unnamed);
-        let has_workers =
-            !team.elsewhere.is_empty() || everyone.workers_of(&lead.place).next().is_some();
-        has_workers.then_some(team)
+        let team = team.unwrap_or_else(|| self.new_team());
+        self.everyone().named_right(&self.live, &lead.place, team)
     }
 }

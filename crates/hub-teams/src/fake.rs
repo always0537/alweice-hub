@@ -416,7 +416,8 @@ impl Hubs for FakeHubs {
     }
 
     fn run_of(&self, _machine: &str) -> Option<String> {
-        let is_heard = self.machines.lock().unwrap()[0].is_online;
+        let machines = self.machines.lock().unwrap();
+        let is_heard = machines.first().is_some_and(|machine| machine.is_online);
         is_heard.then(|| self.there.run.lock().unwrap().clone())
     }
 
@@ -618,6 +619,14 @@ impl World {
     pub(crate) fn disconnect(&self) {
         self.hubs.set_machine(false);
         self.say_state("offline");
+    }
+
+    pub(crate) async fn take_off_the_list(&self) {
+        self.hubs.machines.lock().unwrap().clear();
+        self.bus
+            .publish("machine.removed", None, json!({"id": THERE}));
+        let is_gone = |live: &LiveSessions| !live.machines().contains(&THERE.to_string());
+        self.wait("the machine to be forgotten", is_gone).await;
     }
 
     fn say_state(&self, state: &str) {

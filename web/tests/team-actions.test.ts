@@ -146,6 +146,15 @@ describe('the menu', () => {
     expect(await itemsOf('L2', [theirs])).toEqual(['move-to-team', 'end-team'])
   })
 
+  it('takes a worker out of the team of a lead that is not listed', async () => {
+    answer('POST /api/teams/move', DONE)
+    await openAt('W9', [OTHER, sessionOf('W9', under('L9'))])
+    await press('more')
+    await press('remove-from-team')
+    expect(sent('/api/teams/move')).toEqual([{ session: local('W9'), to: null }])
+    expect(isThere('team-task')).toBe(false)
+  })
+
   it('has none of them on a Hub without teams', async () => {
     await openAt('L1', TEAM, [])
     await press('more')
