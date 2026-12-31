@@ -66,3 +66,17 @@ async fn a_reply_is_text_and_comes_alone() {
         assert_eq!(answer.json()["error"]["message"], message);
     }
 }
+
+#[tokio::test]
+async fn a_recent_folder_has_its_path_and_number() {
+    let alone = Alone::start().await;
+    let id = alone.add_agent("claude", None, "work").id;
+    let sql = "INSERT INTO recent_folders (agent_id, folder_key, path, used)
+               VALUES (?1, 'a', '/a', 1), (?1, 'b', '/b', 3)";
+    alone.conn().execute(sql, [&id]).unwrap();
+    let path = RECENT_FOLDERS_PATH.replace("{id}", &id);
+    let answer = alone.ask("GET", &path, "").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let folders = json!([{"path": "/b", "used": 3}, {"path": "/a", "used": 1}]);
+    assert_eq!(answer.json(), json!({ "folders": folders }));
+}
