@@ -25,6 +25,7 @@ import {
   machineList,
   ok,
   openHub,
+  sayHello,
   send,
 } from './update-helpers'
 
@@ -223,6 +224,15 @@ describe('while the Hub installs an update', () => {
     answer('GET /api/hub', hub(2))
     answer('GET /api/machines', machineList([], updated))
     await send('resync', {})
+    await settle()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('loads the page again for a finished update when the core cannot be compared', async () => {
+    const reload = onReload()
+    await openHub([], localHub({ update: waitFor([working('S1')]) }))
+    answer('GET /api/hub', 'network-error')
+    await says('local', { status: 'done', from: '0.8.0', to: '0.9.0' })
     await settle()
     expect(reload).toHaveBeenCalledOnce()
   })
@@ -567,6 +577,35 @@ describe('an update asked for outside the Machines page', () => {
     await says('a', waitFor([working('S1')]))
     await settle()
     expect(seesMachines()).toBe(true)
+  })
+
+  it('opens after the lock, when the wait began while the page was locked', async () => {
+    await openHub([machine('a', OLD)])
+    await updateFromSidebar('a')
+    await says('a', PREPARING)
+    lockState.locked = true
+    await settle()
+    const waits = machine('a', { ...OLD, update: waitFor([working('S1')]) })
+    answer('GET /api/machines', machineList([waits]))
+    lockState.locked = false
+    await settle()
+    expect(seesMachines()).toBe(true)
+  })
+
+  it('opens nothing after the lock for an update that ended meanwhile', async () => {
+    await openHub([machine('a', OLD)])
+    await updateFromSidebar('a')
+    await says('a', PREPARING)
+    lockState.locked = true
+    await settle()
+    answer('GET /api/machines', machineList([machine('a', OLD)]))
+    lockState.locked = false
+    await settle()
+    await sayHello([machine('a', OLD)])
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(railRow('a').find('[data-test=rail-machine-waiting]').exists()).toBe(true)
+    expect(ui.dialog).toBe('none')
   })
 
   it('stays closed after an update asked for on the Machines page', async () => {

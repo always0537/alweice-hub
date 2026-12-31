@@ -54,8 +54,9 @@ async function reloadOrTell(asked: Promise<number | null>, update: UpdateResult 
   const before = await asked
   const now = await askPid()
   if (localUpdateState.waiting) return
-  const isMissed = before === null && update?.status === 'done'
-  if (isMissed || (before !== null && now !== null && now !== before)) page.reload()
+  const canCompare = before !== null && now !== null
+  const isNewCore = canCompare ? now !== before : update?.status === 'done'
+  if (isNewCore) page.reload()
   else if (update?.status !== 'canceled') tellResult(update)
 }
 

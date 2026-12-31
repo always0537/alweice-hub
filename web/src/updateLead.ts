@@ -30,6 +30,8 @@ export async function updateAndLead(plan: UpdatePlan): ReturnType<typeof startUp
 }
 
 function forgetEnded() {
+  const isKnown = machinesState.local !== null
+  if (!isKnown) return
   for (const batch of batches.value) {
     for (const [id, asked] of batch) {
       const update = updateOf(machinesState, id)
