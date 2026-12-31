@@ -11,6 +11,7 @@ import {
 } from '../api'
 import { machineOf } from '../machines'
 import { texts } from '../texts'
+import type { DiffGroup } from '../workspace/tabs'
 
 export type Lock = 'hub' | 'trash' | 'root'
 
@@ -201,14 +202,21 @@ export async function putViewText(token: string, text: string): Promise<void> {
   await request('PUT', path, text, TIMEOUT_MS, { quiet: true, apiErrors: true, raw: true })
 }
 
-export async function encodeFileLink(m: MachineId, path: string): Promise<string> {
-  const res = await request('POST', '/api/files/link', { machine: m, path })
+export type LinkedDiff = { root: string; group: DiffGroup; from: string | null }
+export type FileLink = { machine: MachineId; path: string; diff?: LinkedDiff }
+
+export async function encodeFileLink(
+  m: MachineId,
+  path: string,
+  diff?: LinkedDiff,
+): Promise<string> {
+  const res = await request('POST', '/api/files/link', { machine: m, path, diff })
   return ((await res.json()) as { code: string }).code
 }
 
-export async function resolveFileLink(code: string): Promise<{ machine: MachineId; path: string }> {
+export async function resolveFileLink(code: string): Promise<FileLink> {
   const res = await request('POST', '/api/files/link/resolve', { code })
-  return (await res.json()) as { machine: MachineId; path: string }
+  return (await res.json()) as FileLink
 }
 
 export function filesSupport(m: MachineId): FilesSupport {

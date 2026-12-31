@@ -17,8 +17,8 @@ import {
 } from '../../workspace/tabDrag'
 import {
   closeTab,
-  openFile,
-  openSession,
+  fullPathOf,
+  openTab,
   type PartView,
   tabKey,
   tabLabel,
@@ -27,6 +27,7 @@ import {
 } from '../../workspace/tabs'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import GroupIcon from './GroupIcon.vue'
 import StuckDot from './StuckDot.vue'
 import TabList from './TabList.vue'
 
@@ -55,11 +56,6 @@ onBeforeUnmount(() => resizer.disconnect())
 function kindOfTab(t: Tab & { kind: 'session' }): string {
   const s = sessionsOf(t.machine).sessions?.find((x) => x.id === t.id)
   return s ? kindOf(s.agentId, t.machine) : ''
-}
-
-function go(t: Tab) {
-  if (t.kind === 'session') openSession(t.machine, t.id)
-  else openFile(t.machine, t.path)
 }
 
 watch(currentKey, () => {
@@ -144,10 +140,10 @@ function onKey(t: Tab, e: KeyboardEvent) {
           draggable="true"
           class="flex h-full max-w-[240px] min-w-0 items-center gap-1.5 pr-1 pl-3 text-[12.5px] hover:text-fg"
           :aria-current="currentKey === tabKey(t) ? 'page' : undefined"
-          :data-tip="t.kind === 'file' ? t.path : undefined"
+          :data-tip="t.kind === 'session' ? undefined : fullPathOf(t)"
           :data-key="tabKey(t)"
           data-test="tab"
-          @click="go(t)"
+          @click="openTab(t)"
           @mousedown.middle.prevent
           @auxclick.middle.prevent="close(t, $event)"
           @keydown="onKey(t, $event)"
@@ -155,6 +151,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
           @dragend="endTabDrag"
         >
           <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
+          <GroupIcon v-else-if="t.kind === 'diff'" :group="t.group" />
           <Icon v-else name="file" :size="14" />
           <span class="min-w-0 truncate" data-test="tab-title">{{ tabLabel(t).title }}</span>
           <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />

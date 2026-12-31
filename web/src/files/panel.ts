@@ -230,7 +230,7 @@ function followTab(tab: Tab | null): void {
     else enterOwner(tab.machine, tab.id)
     return
   }
-  if (tab === null) panelState.revealed = null
+  if (tab?.kind !== 'file') panelState.revealed = null
   if (panelState.owner === null) {
     const list = tabs.value
     const near = first && tab ? nearestSession(list, list.indexOf(tab)) : null
