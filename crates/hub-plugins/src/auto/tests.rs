@@ -1,6 +1,6 @@
 use super::*;
 use crate::alone::{Alone, Knobs, MARKET, update, url_of};
-use crate::testing::{SKILL, offering, own, row, sh, states, write};
+use crate::testing::{MCP, SKILL, offering, own, row, sh, states, write};
 
 fn is_the_hubs(alone: &Alone, name: &str) -> bool {
     let tasks = alone.inner().lock().unfinished_tasks();
@@ -524,7 +524,6 @@ async fn tries_the_agents_when_the_store_stays() {
 
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 const HOUR: i64 = 60 * 60;
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
 fn turn_auto_on(knobs: &mut Knobs) {
     knobs.auto = true;
@@ -607,12 +606,12 @@ async fn installing_again_turns_it_on() {
 
 #[tokio::test]
 async fn moving_one_to_the_hub_turns_it_on() {
-    let (alone, id) = Alone::with_two_offered(&KINDS, turn_auto_on).await;
+    let (alone, _) = Alone::with_two_offered(&KINDS, turn_auto_on).await;
     let off = "INSERT INTO plugin_auto (plugin, is_on) VALUES ('JIRA', 0)";
     alone.db(|c| c.execute(off, [])).await;
     let theirs = own("jira", Some("qa"), "1.0.0", true);
     alone.fake.put("claude", theirs);
-    assert_eq!(alone.move_in(&id, "jira", &["claude"]).await, None);
+    assert_eq!(alone.move_in(&["claude"]).await, None);
     assert_eq!(field(&alone, "jira", "autoUpdate").await, true);
     alone.plugins.shutdown().await;
 }
@@ -622,8 +621,8 @@ async fn all_have(alone: &Alone, version: &str) {
     let listed = alone.list().await;
     for name in ["jira", "wiki"] {
         assert_eq!(alone.in_store(name), version);
-        assert_eq!(alone.copy("codex", name), Some((true, true)));
-        assert_eq!(alone.copy("agy", name), Some((true, true)));
+        assert_eq!(alone.copy_of(name, "codex"), Some((true, true)));
+        assert_eq!(alone.copy_of(name, "agy"), Some((true, true)));
         assert_eq!(states(&listed, name), ["on", "on", "on"]);
         let row = row(&listed, name);
         assert_eq!(row["update"], Value::Null);
@@ -672,30 +671,22 @@ async fn what_was_off_stays_off() {
     let (alone, id) = by_itself().await;
     assert_eq!(alone.switch("jira", "claude", false).await, None);
     assert_eq!(alone.switch("jira", "codex", false).await, None);
-    let in_project = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
-                      VALUES ('claude', 'p', 'jira', 1), ('codex', 'p', 'jira', 1),
-                             ('agy', 'p', 'jira', 0)";
-    alone.db(|c| c.execute(in_project, [])).await;
-    let in_projects = async || {
-        let sql = "SELECT group_concat(kind || project_key || plugin || is_on, ' ')
-                   FROM (SELECT * FROM project_switches ORDER BY kind)";
-        alone
-            .db(|c| c.query_row(sql, [], |r| r.get::<_, String>(0)))
-            .await
-    };
-    let before = in_projects().await;
+    for (kind, on) in [("claude", true), ("codex", true), ("agy", false)] {
+        alone.switch_in_project(kind, "p", "jira", on).await;
+    }
+    let before = alone.switched_in_projects().await;
     alone.commit_two("2", &[("wiki/.mcp.json", MCP)]);
     alone.fake.cannot_use("codex", "odd");
     alone.refresh_and_rest(&id).await;
     assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["2", "2"]);
     let listed = alone.list().await;
     assert_eq!(states(&listed, "jira"), ["on", "off", "off"]);
-    assert_eq!(alone.copy("codex", "jira"), Some((true, false)));
-    assert_eq!(in_projects().await, before);
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    assert_eq!(alone.switched_in_projects().await, before);
 
     assert_eq!(states(&listed, "wiki"), ["on", "on", "cant_use"]);
-    assert_eq!(alone.copy("codex", "wiki"), Some((true, false)));
-    assert_eq!(alone.copy("agy", "wiki"), Some((true, true)));
+    assert_eq!(alone.copy_of("wiki", "codex"), Some((true, false)));
+    assert_eq!(alone.copy_of("wiki", "agy"), Some((true, true)));
     alone.plugins.shutdown().await;
 }
 
@@ -721,7 +712,7 @@ async fn one_that_is_going_is_left_alone() {
     let (alone, id) = by_itself().await;
     alone.fake.fail("codex", "remove", "codex said no");
     assert!(alone.uninstall("jira").await.is_some());
-    alone.leave("codex", "jira", true, None).await;
+    alone.leave_failed("jira", "codex", true, None).await;
     let before = alone.fake.calls().len();
     alone.commit_two("2", &[]);
     alone.refresh_and_rest(&id).await;
@@ -746,7 +737,7 @@ async fn nothing_goes_on_by_itself_when_off() {
         let update = field(&alone, name, "update").await;
         assert_eq!(update["version"], "2.0.0");
     }
-    assert_eq!(alone.update("wiki").await, None);
+    assert_eq!(alone.update_of("wiki").await, None);
     assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
     alone.plugins.shutdown().await;
 }
@@ -757,16 +748,16 @@ async fn is_tried_in_an_hour(alone: &Alone, method: &str) {
         let is_try = |call: &String| call.starts_with("codex install_copy ");
         calls.filter(is_try).count()
     };
-    let (before, left) = (calls(), alone.left().await);
+    let (before, left) = (calls(), alone.left_by_plugin().await);
     alone.clock.advance(HOUR - 1);
     for _ in 0..3 {
         alone.look_and_rest().await;
     }
     assert_eq!(calls(), before);
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     alone.fake.mend("codex", method);
     alone.later(1).await;
-    assert_eq!(alone.left().await, [""; 0]);
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
 }
 
 const CODEX_LEFT: [&str; 2] = ["codex jira on - no", "codex wiki on - no"];
@@ -777,17 +768,17 @@ async fn an_agent_that_failed_is_tried_again() {
     alone.commit_two("2", &[]);
     alone.fake.fail("codex", "install_copy", "no");
     alone.refresh_and_rest(&id).await;
-    assert_eq!(alone.left().await, CODEX_LEFT);
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT);
     let pending = async |name: &str| field(&alone, name, "agents").await[2]["pending"].clone();
     for name in ["jira", "wiki"] {
         assert_eq!(alone.in_store(name), "2");
-        assert_eq!(alone.copy("codex", name), Some((false, true)));
-        assert_eq!(alone.copy("agy", name), Some((true, true)));
+        assert_eq!(alone.copy_of(name, "codex"), Some((false, true)));
+        assert_eq!(alone.copy_of(name, "agy"), Some((true, true)));
         assert_eq!(pending(name).await["error"], "no");
     }
     is_tried_in_an_hour(&alone, "install_copy").await;
     for name in ["jira", "wiki"] {
-        assert_eq!(alone.copy("codex", name), Some((true, true)));
+        assert_eq!(alone.copy_of(name, "codex"), Some((true, true)));
         assert_eq!(pending(name).await, Value::Null);
     }
 
@@ -797,10 +788,10 @@ async fn an_agent_that_failed_is_tried_again() {
         alone.fake.take("codex", name);
     }
     alone.look_and_rest().await;
-    assert_eq!(alone.left().await, CODEX_LEFT);
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT);
     assert!(alone.switch("jira", "codex", false).await.is_some());
     let left = ["codex jira off - no", "codex wiki on - no"];
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     alone.clock.advance(HOUR - 1);
     let before = alone.count("codex install_copy jira");
     for _ in 0..3 {
@@ -809,9 +800,9 @@ async fn an_agent_that_failed_is_tried_again() {
     assert_eq!(alone.count("codex install_copy jira"), before);
     alone.fake.mend("codex", "install_copy");
     alone.later(1).await;
-    assert_eq!(alone.left().await, left[1..]);
-    assert_eq!(alone.copy("codex", "jira"), Some((true, false)));
-    assert_eq!(alone.copy("codex", "wiki"), None);
+    assert_eq!(alone.left_by_plugin().await, left[1..]);
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    assert_eq!(alone.copy_of("wiki", "codex"), None);
     alone.plugins.shutdown().await;
 }
 
@@ -821,29 +812,29 @@ async fn a_move_waits_for_its_user() {
     for name in ["jira", "wiki"] {
         let theirs = own(name, Some("qa"), "0.5.0", true);
         alone.fake.put("codex", theirs);
-        alone.leave("codex", name, true, Some("qa")).await;
+        alone.leave_failed(name, "codex", true, Some("qa")).await;
     }
     alone.commit_two("2", &[("wiki/hooks/hooks.json", "{}")]);
     alone.refresh_and_rest(&id).await;
     assert_eq!(alone.in_store("jira"), "2");
     let moves = ["codex jira on qa no", "codex wiki on qa no"];
-    assert_eq!(alone.left().await, moves);
-    assert_eq!(alone.copy("agy", "jira"), Some((true, true)));
-    assert_eq!(alone.copy("codex", "jira"), Some((false, true)));
+    assert_eq!(alone.left_by_plugin().await, moves);
+    assert_eq!(alone.copy("agy"), Some((true, true)));
+    assert_eq!(alone.copy("codex"), Some((false, true)));
     alone.commit_two("3", &[]);
     alone.later(HOUR).await;
     assert_eq!(alone.in_store("jira"), "3");
-    assert_eq!(alone.left().await, moves);
+    assert_eq!(alone.left_by_plugin().await, moves);
     let has_own = |name: &str| {
         let plugins = alone.fake.plugins("codex");
         plugins.iter().any(|p| p.name == name && !p.ours)
     };
     assert!(has_own("jira") && has_own("wiki"));
 
-    assert_eq!(alone.settle("jira", "codex").await, None);
-    assert_eq!(alone.left().await, moves[1..]);
+    assert_eq!(alone.settle("codex").await, None);
+    assert_eq!(alone.left_by_plugin().await, moves[1..]);
     assert!(!has_own("jira"));
-    assert_eq!(alone.copy("codex", "jira"), Some((true, true)));
+    assert_eq!(alone.copy("codex"), Some((true, true)));
     alone.plugins.shutdown().await;
 }
 
@@ -858,10 +849,10 @@ async fn an_agent_that_cannot_be_read_is_tried_again() {
     alone.commit_two("2", &[]);
     alone.refresh_and_rest(&id).await;
     assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["2", "2"]);
-    assert_eq!(alone.left().await, CODEX_LEFT[..1]);
-    assert_eq!(alone.copy("codex", "jira"), Some((false, true)));
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT[..1]);
+    assert_eq!(alone.copy("codex"), Some((false, true)));
     is_tried_in_an_hour(&alone, "list").await;
-    assert_eq!(alone.copy("codex", "jira"), Some((true, true)));
+    assert_eq!(alone.copy("codex"), Some((true, true)));
     alone.plugins.shutdown().await;
 }
 
@@ -872,9 +863,9 @@ async fn tries_again_with_every_marketplace_off() {
     alone.commit_two("2", &[]);
     alone.fake.fail("codex", "install_copy", "no");
     alone.refresh_and_rest(&id).await;
-    assert_eq!(alone.left().await, CODEX_LEFT);
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT);
     is_tried_in_an_hour(&alone, "install_copy").await;
-    assert_eq!(alone.copy("codex", "jira"), Some((true, true)));
+    assert_eq!(alone.copy("codex"), Some((true, true)));
     alone.plugins.shutdown().await;
 }
 
@@ -886,7 +877,7 @@ async fn one_in_use_is_tried_again() {
     let skill = "plugins/jira/skills/a/SKILL.md";
     let open = std::fs::File::open(alone.inner().store().join(skill)).unwrap();
     alone.commit_two("2", &[]);
-    let copies = || KINDS.map(|kind| alone.copy(kind, "jira"));
+    let copies = || KINDS.map(|kind| alone.copy(kind));
     let before = copies();
     alone.refresh_and_rest(&id).await;
     let error = json!({
@@ -898,7 +889,7 @@ async fn one_in_use_is_tried_again() {
     assert_eq!(field(&alone, "wiki", "autoError").await, Value::Null);
     assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
     assert_eq!(copies(), before);
-    assert_eq!(alone.left().await, [""; 0]);
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
 
     drop(open);
     alone.later(HOUR).await;
@@ -948,7 +939,7 @@ async fn says_why_it_was_not_replaced() {
     assert_eq!(field(&alone, "far", "autoError").await, it_is_gone());
     assert_eq!(alone.in_store("far"), "1");
 
-    assert_eq!(alone.update("far").await, None);
+    assert_eq!(alone.update_of("far").await, None);
     assert_eq!(alone.in_store("far"), "2");
     assert_eq!(field(&alone, "far", "autoError").await, Value::Null);
 
@@ -972,25 +963,27 @@ async fn an_agent_is_tried_again_while_the_newer_one_fails() {
     commit_far(&alone, "2");
     alone.refresh_and_rest(&id).await;
     assert_eq!(alone.in_store("far"), "2");
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
 
     alone.fake.mend("codex", "install_copy");
     let before = settled();
     commit_far(&alone, "3");
     alone.refresh_and_rest(&id).await;
     assert_eq!(alone.in_store("far"), "3");
-    assert_eq!(alone.left().await, [""; 0]);
-    assert_eq!(alone.copy("codex", "far"), Some((true, true)));
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
+    assert_eq!(alone.copy_of("far", "codex"), Some((true, true)));
     assert_eq!(settled(), before);
 
     alone.fake.fail("codex", "install_copy", "no");
     commit_far(&alone, "4");
     alone.refresh_and_rest(&id).await;
     assert_eq!(alone.in_store("far"), "4");
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     let theirs = own("far", Some("more"), "0.5.0", true);
     alone.fake.put("claude", theirs);
-    alone.leave("claude", "far", true, Some("more")).await;
+    alone
+        .leave_failed("far", "claude", true, Some("more"))
+        .await;
     alone.set_auto("far", false).await;
     commit_far(&alone, "5");
     alone.refresh_and_rest(&id).await;
@@ -999,10 +992,10 @@ async fn an_agent_is_tried_again_while_the_newer_one_fails() {
     alone.fake.mend("codex", "install_copy");
     alone.set_auto("far", true).await;
     alone.quiet().await;
-    assert_eq!(alone.left().await, ["claude far on more no"]);
+    assert_eq!(alone.left_by_plugin().await, ["claude far on more no"]);
     assert_eq!(field(&alone, "far", "autoError").await, it_is_gone());
     assert_eq!(alone.in_store("far"), "4");
-    assert_eq!(alone.copy("codex", "far"), Some((true, true)));
+    assert_eq!(alone.copy_of("far", "codex"), Some((true, true)));
     assert_eq!(settled(), before + 1);
     alone.plugins.shutdown().await;
 }

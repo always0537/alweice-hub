@@ -1,18 +1,10 @@
-use serde_json::{Value, json};
-
-use super::*;
-use crate::alone::{Alone, url_of};
-use crate::testing::{MCP, SKILL, found, offering, own, row, states, versioned};
 use std::fs;
 
 use serde_json::{Value, json};
 
 use super::*;
 use crate::alone::{Alone, OFFERED, url_of};
-use crate::testing::{CANNOT, SKILL, found, offering, own, states};
-
-const KINDS: [&str; 3] = ["claude", "codex", "agy"];
-const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
+use crate::testing::{CANNOT, MCP, SKILL, found, offering, own, row, states, versioned};
 
 #[tokio::test]
 async fn installed_outside_the_hub() {
@@ -62,6 +54,7 @@ async fn installed_outside_the_hub() {
 }
 
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
 
 async fn moves(alone: &Alone, agent: &str) -> Vec<Value> {
     let answer = alone.outside(agent).await;
@@ -128,6 +121,111 @@ async fn says_what_can_be_moved() {
     assert_eq!(update["version"], "1.14.0");
     let there = movable(&id, "jira", json!("1.13.0"), &[]);
     assert_eq!(moves(&alone, "a").await, [there]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn says_why_nothing_can_be_moved() {
+    let alone = Alone::with_ids(&["claude", "agy"]).await;
+    alone.fake.have_one_per_name("agy");
+    let names = ["extra", "taken", "nobody", "left"];
+    let files = [
+        ("extra/skills/a/SKILL.md", SKILL),
+        ("taken/skills/a/SKILL.md", SKILL),
+        ("nobody/skills/a/SKILL.md", SKILL),
+        ("left/skills/a/SKILL.md", SKILL),
+        ("extra/agents/x.md", "x"),
+    ];
+    alone.add("qa", &offering("qa", &names), &files).await;
+    alone.put_in_store("01ANOTHER", "taken", &[("skills/a/SKILL.md", SKILL)]);
+    for name in ["extra", "taken"] {
+        alone
+            .fake
+            .put("claude", own(name, Some("qa"), "1.0.0", true));
+        alone.fake.put("agy", own(name, None, "1.0.0", true));
+    }
+    alone.fake.put("claude", found("left", true, true));
+    let why = moves(&alone, "a").await;
+    assert_eq!(why, ["extras", "leftover", "same_name"]);
+    assert_eq!(moves(&alone, "b").await, ["extras", "same_name"]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_say_where_it_came_from() {
+    let alone = Alone::with_ids(&["agy"]).await;
+    alone.fake.have_one_per_name("agy");
+    let one = alone.add_jira("one").await;
+    alone.add_jira("two").await;
+    alone.fake.put("agy", own("jira", None, "1.0.0", true));
+    let listed = alone.list().await;
+    let mut rows = listed["plugins"].as_array().unwrap().iter();
+    let of_one = rows.find(|row| row["marketplace"] == one.as_str());
+    let version = of_one.unwrap()["version"].clone();
+    let there = movable(&one, "jira", version, &[]);
+    let there = with(there, json!({ "unknownSource": true }));
+    assert_eq!(moves(&alone, "a").await, [there]);
+
+    alone.fake.take("agy", "jira");
+    alone.fake.put("agy", own("Jira", None, "1.0.0", true));
+    assert_eq!(moves(&alone, "a").await, ["unknown_source"]);
+    alone.plugins.shutdown().await;
+}
+
+async fn one_agent() -> (Alone, String) {
+    let alone = Alone::with_ids(&["claude"]).await;
+    let files = [("jira/skills/a/SKILL.md", SKILL), ("jira/.mcp.json", MCP)];
+    let id = alone.add("qa", &offering("qa", &["jira"]), &files).await;
+    (alone, id)
+}
+
+#[tokio::test]
+async fn why_an_agent_is_not_moved() {
+    let (alone, _) = one_agent().await;
+    let fake = &alone.fake;
+    let other_hub = Found {
+        from_other_hub: true,
+        ..own("jira", Some("alweice-hub-zq81"), "1.0.0", true)
+    };
+    fake.put("claude", other_hub.clone());
+    assert_eq!(moves(&alone, "a").await, ["other_hub"]);
+    fake.cannot_use("claude", "odd");
+    assert_eq!(moves(&alone, "a").await, ["other_hub"]);
+    fake.take("claude", "jira");
+    fake.put("claude", own("jira", Some("qa"), "1.0.0", true));
+    assert_eq!(moves(&alone, "a").await, ["cant_use"]);
+    fake.put("claude", other_hub);
+    assert_eq!(moves(&alone, "a").await, ["other_hub", "cant_use"]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn several_copies_in_one_agent() {
+    let (alone, market) = one_agent().await;
+    let fake = &alone.fake;
+    fake.save_data("claude", "jira", "elsewhere");
+    fake.put("claude", own("jira", Some("elsewhere"), "0.9.0", true));
+    fake.put("claude", own("jira", Some("another"), "0.8.0", true));
+    let blocked = [json!("no_marketplace"), json!("no_marketplace")];
+    assert_eq!(moves(&alone, "a").await, blocked);
+
+    fake.put("claude", own("jira", Some("qa"), "1.0.0", false));
+    let shown = moves(&alone, "a").await;
+    assert_eq!(shown[..2], blocked);
+    let there = movable(&market, "jira", shown[2]["version"].clone(), &[]);
+    let there = with(there, json!({ "stays": "another" }));
+    assert_eq!(shown[2], there);
+
+    fake.save_data("claude", "jira", "qa");
+    alone.put_in_store(&market, "jira", &[("skills/a/SKILL.md", SKILL)]);
+    fake.put("claude", found("jira", true, true));
+    let shown = moves(&alone, "a").await;
+    let version = &shown[2]["version"];
+    let fields = json!({ "savedData": true, "alsoHub": true, "version": version });
+    assert_eq!(shown[2], with(there, fields));
+    alone.plugins.shutdown().await;
+}
+
 async fn theirs(alone: &Alone, agent: &str) -> Vec<Value> {
     let listed = alone.outside(agent).await;
     assert_eq!(listed["error"], Value::Null);
@@ -224,8 +322,7 @@ async fn why_a_copy_cannot_be_moved() {
     let of_agy = ["jira: other_hub", "Wiki: unknown_source"];
     assert_eq!(blocked(&alone, "agy").await, of_agy);
 
-    let mcp = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
-    alone.git.commit(&url_of("qa"), &[("wiki/.mcp.json", mcp)]);
+    alone.git.commit(&url_of("qa"), &[("wiki/.mcp.json", MCP)]);
     assert_eq!(alone.refresh(&id).await, None);
     for (kind, from) in [("claude", Some("qa")), ("agy", None)] {
         fake.reset(kind);
@@ -238,29 +335,6 @@ async fn why_a_copy_cannot_be_moved() {
 }
 
 #[tokio::test]
-async fn says_why_nothing_can_be_moved() {
-    let alone = Alone::with_ids(&["claude", "agy"]).await;
-    alone.fake.have_one_per_name("agy");
-    let names = ["extra", "taken", "nobody", "left"];
-    let files = [
-        ("extra/skills/a/SKILL.md", SKILL),
-        ("taken/skills/a/SKILL.md", SKILL),
-        ("nobody/skills/a/SKILL.md", SKILL),
-        ("left/skills/a/SKILL.md", SKILL),
-        ("extra/agents/x.md", "x"),
-    ];
-    alone.add("qa", &offering("qa", &names), &files).await;
-    alone.put_in_store("01ANOTHER", "taken", &[("skills/a/SKILL.md", SKILL)]);
-    for name in ["extra", "taken"] {
-        alone
-            .fake
-            .put("claude", own(name, Some("qa"), "1.0.0", true));
-        alone.fake.put("agy", own(name, None, "1.0.0", true));
-    }
-    alone.fake.put("claude", found("left", true, true));
-    let why = moves(&alone, "a").await;
-    assert_eq!(why, ["extras", "leftover", "same_name"]);
-    assert_eq!(moves(&alone, "b").await, ["extras", "same_name"]);
 async fn a_copy_that_can_be_moved() {
     let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
     let fake = &alone.fake;
@@ -294,11 +368,11 @@ async fn a_copy_that_can_be_moved() {
 
     let take = async |to_move: &Value, agent: &str| {
         let [from, plugin] = ["marketplace", "plugin"].map(|key| to_move[key].as_str().unwrap());
-        assert_eq!(alone.move_in(from, plugin, &[agent]).await, None);
+        assert_eq!(alone.move_of(from, plugin, &[agent]).await, None);
     };
     take(to_move[2], "claude").await;
-    assert_eq!(alone.has("claude"), ["jira off"]);
-    assert!(alone.has("codex").is_empty());
+    assert_eq!(alone.hubs_copies("claude"), ["jira off"]);
+    assert!(alone.hubs_copies("codex").is_empty());
 
     let rows = theirs(&alone, "codex").await;
     let there = &rows[0]["move"];
@@ -325,55 +399,11 @@ async fn a_copy_that_can_be_moved() {
     assert_eq!(rows[1]["move"]["unknownSource"], true);
     assert_eq!(rows[1]["marketplace"], Value::Null);
     take(&rows[1]["move"], "agy").await;
-    assert_eq!(alone.has("agy"), ["with-agents on"]);
+    assert_eq!(alone.hubs_copies("agy"), ["with-agents on"]);
     alone.plugins.shutdown().await;
 }
 
 #[tokio::test]
-async fn an_agent_that_does_not_say_where_it_came_from() {
-    let alone = Alone::with_ids(&["agy"]).await;
-    alone.fake.have_one_per_name("agy");
-    let one = alone.add_jira("one").await;
-    alone.add_jira("two").await;
-    alone.fake.put("agy", own("jira", None, "1.0.0", true));
-    let listed = alone.list().await;
-    let mut rows = listed["plugins"].as_array().unwrap().iter();
-    let of_one = rows.find(|row| row["marketplace"] == one.as_str());
-    let version = of_one.unwrap()["version"].clone();
-    let there = movable(&one, "jira", version, &[]);
-    let there = with(there, json!({ "unknownSource": true }));
-    assert_eq!(moves(&alone, "a").await, [there]);
-
-    alone.fake.take("agy", "jira");
-    alone.fake.put("agy", own("Jira", None, "1.0.0", true));
-    assert_eq!(moves(&alone, "a").await, ["unknown_source"]);
-    alone.plugins.shutdown().await;
-}
-
-async fn one_agent() -> (Alone, String) {
-    let alone = Alone::with_ids(&["claude"]).await;
-    let files = [("jira/skills/a/SKILL.md", SKILL), ("jira/.mcp.json", MCP)];
-    let id = alone.add("qa", &offering("qa", &["jira"]), &files).await;
-    (alone, id)
-}
-
-#[tokio::test]
-async fn why_an_agent_is_not_moved() {
-    let (alone, _) = one_agent().await;
-    let fake = &alone.fake;
-    let other_hub = Found {
-        from_other_hub: true,
-        ..own("jira", Some("alweice-hub-zq81"), "1.0.0", true)
-    };
-    fake.put("claude", other_hub.clone());
-    assert_eq!(moves(&alone, "a").await, ["other_hub"]);
-    fake.cannot_use("claude", "odd");
-    assert_eq!(moves(&alone, "a").await, ["other_hub"]);
-    fake.take("claude", "jira");
-    fake.put("claude", own("jira", Some("qa"), "1.0.0", true));
-    assert_eq!(moves(&alone, "a").await, ["cant_use"]);
-    fake.put("claude", other_hub);
-    assert_eq!(moves(&alone, "a").await, ["other_hub", "cant_use"]);
 async fn asks_one_agent() {
     let (alone, _) = Alone::with_two_offered(&KINDS, |_| {}).await;
     let fake = &alone.fake;
@@ -415,31 +445,6 @@ async fn an_agent_that_cannot_be_read() {
 }
 
 #[tokio::test]
-async fn several_copies_in_one_agent() {
-    let (alone, market) = one_agent().await;
-    let fake = &alone.fake;
-    fake.save_data("claude", "jira", "elsewhere");
-    fake.put("claude", own("jira", Some("elsewhere"), "0.9.0", true));
-    fake.put("claude", own("jira", Some("another"), "0.8.0", true));
-    let blocked = [json!("no_marketplace"), json!("no_marketplace")];
-    assert_eq!(moves(&alone, "a").await, blocked);
-
-    fake.put("claude", own("jira", Some("qa"), "1.0.0", false));
-    let shown = moves(&alone, "a").await;
-    assert_eq!(shown[..2], blocked);
-    let there = movable(&market, "jira", shown[2]["version"].clone(), &[]);
-    let there = with(there, json!({ "stays": "another" }));
-    assert_eq!(shown[2], there);
-
-    fake.save_data("claude", "jira", "qa");
-    alone.put_in_store(&market, "jira", &[("skills/a/SKILL.md", SKILL)]);
-    fake.put("claude", found("jira", true, true));
-    let shown = moves(&alone, "a").await;
-    let version = &shown[2]["version"];
-    let fields = json!({ "savedData": true, "alsoHub": true, "version": version });
-    assert_eq!(shown[2], with(there, fields));
-    alone.plugins.shutdown().await;
-}
 async fn reading_an_agent_keeps_and_puts_back() {
     let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
     alone.put_in_store(&id, "jira", &SKILLS);
@@ -455,7 +460,7 @@ async fn reading_an_agent_keeps_and_puts_back() {
     alone.change_in_agent("claude", "jira", Some(false));
     theirs(&alone, "claude").await;
     alone.quiet().await;
-    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("claude"), ["jira on"]);
     assert!(alone.set().await.contains(&"claude jira on".to_string()));
     alone.plugins.shutdown().await;
 }
@@ -491,8 +496,8 @@ async fn a_copy_of_one_that_is_not_offered_any_more() {
             let to_move = &rows[0]["move"];
             assert_eq!(to_move["marketplace"], id.as_str(), "{}", rows[0]);
             assert_eq!(to_move["others"], json!([]));
-            assert_eq!(alone.move_in(&id, "jira", &[kind]).await, None);
-            assert_eq!(alone.has(kind), ["jira on"]);
+            assert_eq!(alone.move_in(&[kind]).await, None);
+            assert_eq!(alone.hubs_copies(kind), ["jira on"]);
             assert!(theirs(&alone, kind).await.is_empty());
         }
         alone.plugins.shutdown().await;

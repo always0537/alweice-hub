@@ -22,7 +22,8 @@ use crate::service::{
     EVENT, Inner, KEEP, LIMIT, Plugins, Refused, SETTLE_LIMIT, SYNC, Settings, Task,
 };
 use crate::testing::{
-    FakeGit, FakePlugins, SKILL, file_url, found, names_in, offering, put_in_store, write,
+    FakeGit, FakePlugins, SKILL, file_url, found, names_in, offering, put_in_store, versioned,
+    write,
 };
 use crate::{Hooks, settings, store};
 
@@ -103,9 +104,14 @@ impl Alone {
 
     pub async fn start_three(kinds: &[&str; 3], configure: impl FnOnce(&mut Knobs)) -> Alone {
         let alone = Alone::start_with(kinds, configure).await;
-        alone.fake.turn_on_copies(kinds[1]);
-        alone.fake.have_one_per_name(kinds[2]);
+        alone.make_unlike(kinds);
         alone
+    }
+
+    pub fn make_unlike(&self, kinds: &[&str; 3]) {
+        let [_, turning_on, by_name] = kinds;
+        self.fake.turn_on_copies(turning_on);
+        self.fake.have_one_per_name(by_name);
     }
 
     pub async fn with_two_offered(
@@ -252,16 +258,20 @@ impl Alone {
     }
 
     pub fn commit_two(&self, version: &str, more: &[(&str, &str)]) {
-        let manifest = json!({ "version": format!("{version}.0.0") }).to_string();
+        self.commit_version_of(&TWO, version, more);
+    }
+
+    pub fn commit_version_of(&self, plugins: &[&str], version: &str, more: &[(&str, &str)]) {
+        let manifest = versioned(&format!("{version}.0.0"));
         let skill = format!("{SKILL}{version}");
-        let files = TWO.map(|name| {
+        let of_it = |name: &&str| {
             [
                 (format!("{name}/.claude-plugin/plugin.json"), &*manifest),
                 (format!("{name}/skills/a/SKILL.md"), &*skill),
             ]
-        });
-        let files = files.as_flattened().iter();
-        let files = files.map(|(path, text)| (&**path, *text));
+        };
+        let files: Vec<(String, &str)> = plugins.iter().flat_map(of_it).collect();
+        let files = files.iter().map(|(path, text)| (&**path, *text));
         let files: Vec<(&str, &str)> = files.chain(more.iter().copied()).collect();
         self.git.commit(&url_of("qa"), &files);
     }
@@ -316,20 +326,20 @@ impl Alone {
         self.ended(self.plugins.uninstall(plugin.into())).await
     }
 
-    pub async fn update(&self, plugin: &str) -> Option<Value> {
+    pub async fn update_of(&self, plugin: &str) -> Option<Value> {
         self.ended(self.plugins.update(plugin.into())).await
     }
 
-    pub async fn settle(&self, plugin: &str, agent: &str) -> Option<Value> {
-        let asked = self.plugins.settle(plugin.into(), agent.into());
-        self.ended(asked).await
-    }
-
-    pub async fn move_in(&self, marketplace: &str, plugin: &str, agents: &[&str]) -> Option<Value> {
+    pub async fn begin_move_of(&self, marketplace: &str, plugin: &str, agents: &[&str]) -> String {
         let agents = agents.iter().map(|id| id.to_string()).collect();
         let (from, plugin) = (marketplace.to_string(), plugin.to_string());
         let asked = self.plugins.move_to_hub(from, plugin, agents, None);
-        self.ended(asked).await
+        self.begin(asked).await
+    }
+
+    pub async fn move_of(&self, marketplace: &str, plugin: &str, agents: &[&str]) -> Option<Value> {
+        let job = self.begin_move_of(marketplace, plugin, agents).await;
+        self.end_of(&job).await
     }
 
     pub async fn set_auto(&self, plugin: &str, on: bool) {
@@ -385,7 +395,7 @@ impl Alone {
         self.db(|c| pending::all(c)).await
     }
 
-    pub async fn left(&self) -> Vec<String> {
+    pub async fn left_by_plugin(&self) -> Vec<String> {
         let mut left = self.pending().await;
         left.sort_by(|a, b| a.plugin.cmp(&b.plugin));
         let text = |row: Pending| {
@@ -401,16 +411,11 @@ impl Alone {
         left.into_iter().map(text).collect()
     }
 
-    pub async fn leave(&self, agent: &str, plugin: &str, is_on: bool, own: Option<&str>) {
-        let row = Pending {
-            agent: agent.into(),
-            plugin: plugin.into(),
-            is_on,
-            own: own.map(str::to_string),
-            had_ours: true,
-            error: Some("no".into()),
-        };
-        self.db(move |c| pending::add(c, &row)).await;
+    pub async fn leave_failed(&self, plugin: &str, agent: &str, is_on: bool, own: Option<&str>) {
+        self.leave_of(plugin, agent, is_on, own, true).await;
+        let (agent, plugin) = (agent.to_string(), plugin.to_string());
+        self.db(move |c| pending::set_error(c, &agent, &plugin, "no"))
+            .await;
     }
 
     pub async fn set(&self) -> Vec<String> {
@@ -451,19 +456,12 @@ impl Alone {
         }
     }
 
-    pub fn has(&self, kind: &str) -> Vec<String> {
+    pub fn hubs_copies(&self, kind: &str) -> Vec<String> {
         let mut plugins = self.fake.plugins(kind);
         plugins.retain(|p| p.ours);
         plugins.sort_by(|a, b| a.name.cmp(&b.name));
         let text = |p: Found| format!("{} {}", p.name, on(p.enabled));
         plugins.into_iter().map(text).collect()
-    }
-
-    pub fn copy(&self, kind: &str, plugin: &str) -> Option<(bool, bool)> {
-        let packed = Marker::read(&self.inner().store().join("plugins").join(plugin));
-        let plugins = self.fake.plugins(kind);
-        let own = plugins.iter().find(|p| p.name == plugin && p.ours)?;
-        Some((own.packed == packed, own.enabled))
     }
 
     pub fn marker(&self, plugin: &str) -> Marker {

@@ -86,9 +86,9 @@ async fn the_first_start_keeps_everything_as_it_is() {
     assert_eq!(alone.set().await, set);
     assert_eq!(alone.changes_in_agents(), [""; 0]);
     assert!(alone.jobs().is_empty());
-    assert_eq!(alone.has("claude"), ["jira on"]);
-    assert_eq!(alone.has("codex"), ["jira off"]);
-    assert!(alone.has("agy").is_empty());
+    assert_eq!(alone.hubs_copies("claude"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("codex"), ["jira off"]);
+    assert!(alone.hubs_copies("agy").is_empty());
     alone.plugins.shutdown().await;
 }
 
@@ -99,7 +99,7 @@ async fn what_is_not_written_down() {
     alone.put_in_store(&id, "wiki", &SKILLS);
     let held = alone.fake.hold("claude", "install_copy");
     alone.put("claude", "wiki", true);
-    alone.leave("claude", "wiki", false, None).await;
+    alone.leave_failed("wiki", "claude", false, None).await;
     alone.fake.fail("codex", "list", "codex cannot be read");
     alone.put("codex", "jira", true);
     alone.fake.put("agy", own("Jira", None, "1.0.0", true));
@@ -109,7 +109,7 @@ async fn what_is_not_written_down() {
     held.add_permits(9);
     alone.quiet().await;
     assert_eq!(alone.set().await, ["agy wiki off", "claude jira off"]);
-    assert_eq!(alone.has("claude"), ["jira off", "wiki on"]);
+    assert_eq!(alone.hubs_copies("claude"), ["jira off", "wiki on"]);
     alone.plugins.shutdown().await;
 }
 
@@ -128,19 +128,19 @@ async fn a_change_that_worked_is_kept() {
     assert_eq!(alone.switch("jira", "agy", false).await, None);
     assert_eq!(alone.set().await, ["agy jira off", "claude jira off"]);
 
-    alone.leave("claude", "jira", true, None).await;
+    alone.leave_failed("jira", "claude", true, None).await;
     alone.fake.fail("claude", "set_on", "claude said no");
-    assert!(alone.settle("jira", "claude").await.is_some());
+    assert!(alone.settle("claude").await.is_some());
     assert_eq!(alone.set().await, ["agy jira off", "claude jira off"]);
     alone.fake.mend("claude", "set_on");
-    assert_eq!(alone.settle("jira", "claude").await, None);
+    assert_eq!(alone.settle("claude").await, None);
     assert_eq!(alone.set().await, ["agy jira off", "claude jira on"]);
 
     let theirs = |on| own("wiki", Some("qa"), "1.0.0", on);
     alone.fake.put("claude", theirs(false));
     alone.fake.put("codex", theirs(true));
     alone.fake.fail("codex", "install_copy", "codex said no");
-    let moved = alone.move_in(&id, "wiki", &["claude", "codex"]).await;
+    let moved = alone.move_of(&id, "wiki", &["claude", "codex"]).await;
     assert!(moved.is_some());
     let set = [
         "agy jira off",
@@ -192,16 +192,16 @@ async fn an_update_goes_by_the_setting() {
         let files = [("jira/skills/a/SKILL.md", &*skill)];
         alone.git.commit(&url_of("qa"), &files);
         alone.refresh_and_rest(&id).await;
-        assert_eq!(alone.update("jira").await, None);
+        assert_eq!(alone.update().await, None);
         for kind in KINDS {
-            assert_eq!(alone.has(kind), wanted(kind), "{kind} {on}");
+            assert_eq!(alone.hubs_copies(kind), wanted(kind), "{kind} {on}");
         }
         assert_eq!(alone.set().await, set);
 
         upset();
         for kind in KINDS {
-            assert_eq!(alone.settle("jira", kind).await, None);
-            assert_eq!(alone.has(kind), wanted(kind), "{kind} {on}");
+            assert_eq!(alone.settle(kind).await, None);
+            assert_eq!(alone.hubs_copies(kind), wanted(kind), "{kind} {on}");
         }
         assert_eq!(alone.set().await, set);
     }

@@ -11,7 +11,7 @@ use hub_base::log::Log;
 use super::*;
 use crate::alone::{Alone as Hub, url_of};
 use crate::service::{KEEP, LIMIT, SETTLE_LIMIT, SYNC, Settings};
-use crate::testing::{SKILL, file_url, names_in, offering, row, sh, states, write};
+use crate::testing::{SKILL, file_url, names_in, newer, offering, row, sh, states, write};
 use crate::{Hooks, address, store};
 
 const START: i64 = 1_800_000_000;
@@ -389,10 +389,6 @@ fn downloads(hub: &Hub, name: &str) -> usize {
 
 fn asks(hub: &Hub, name: &str) -> usize {
     hub.git.asks(&url_of(name))
-}
-
-fn newer(version: Value) -> Value {
-    json!({ "version": version, "blocked": null, "extras": [], "addsMcpServers": 0 })
 }
 
 fn checking(marketplace: &str) -> Value {

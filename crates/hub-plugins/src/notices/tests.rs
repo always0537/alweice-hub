@@ -5,7 +5,7 @@ use crate::alone::{Alone, url_of};
 use crate::auto::Behind;
 use crate::marketplaces::set_auto_update;
 use crate::store;
-use crate::testing::{SKILL, offering, row, states};
+use crate::testing::{MCP, SKILL, offering, row, states};
 
 async fn look(alone: &Alone) {
     auto::look(alone.inner(), &mut alone.inner().lock(), Found::default());
@@ -370,7 +370,6 @@ fn what_is_forgotten_when() {
 
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 const HOUR: i64 = 60 * 60;
-const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 
 struct Told(UnboundedReceiver<Value>);
 
@@ -477,7 +476,7 @@ async fn all_keep_copies(alone: &Alone) {
     alone.fake.keep_copies("claude");
     alone.look_and_rest().await;
     for name in ["jira", "wiki"] {
-        assert_eq!(alone.copy("claude", name), Some((true, true)));
+        assert_eq!(alone.copy_of(name, "claude"), Some((true, true)));
     }
 }
 
@@ -534,15 +533,15 @@ async fn told_once_an_agent_has_it() {
     alone.refresh_and_rest(&id).await;
     assert_eq!(told.next(), both_updated("2.0.0"));
     let of_codex = ["codex jira on - no", "codex wiki on - no"];
-    assert_eq!(alone.left().await, of_codex);
+    assert_eq!(alone.left_by_plugin().await, of_codex);
     alone.fake.mend("codex", "install_copy");
     alone.later(HOUR).await;
-    assert_eq!(alone.left().await, [""; 0]);
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
 
     all_fail(&alone);
     alone.commit_two("3", &[]);
     alone.refresh_and_rest(&id).await;
-    assert_eq!(alone.left().await, ALL_LEFT);
+    assert_eq!(alone.left_by_plugin().await, ALL_LEFT);
     told.is_all();
     alone.fake.mend("claude", "install_copy");
     alone.later(HOUR).await;
@@ -550,7 +549,7 @@ async fn told_once_an_agent_has_it() {
     alone.fake.mend("codex", "install_copy");
     alone.fake.mend("agy", "install_copy");
     alone.later(HOUR).await;
-    assert_eq!(alone.left().await, [""; 0]);
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
 
     all_fail(&alone);
     alone.fake.cannot_use("codex", "odd");
@@ -558,11 +557,11 @@ async fn told_once_an_agent_has_it() {
     alone.refresh_and_rest(&id).await;
     let mut left = ALL_LEFT;
     left[5] = "codex wiki off - no";
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     alone.commit_two("5", &[]);
     alone.refresh_and_rest(&id).await;
     assert_eq!(alone.in_store("wiki"), "5");
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     told.is_all();
     alone.fake.mend("claude", "install_copy");
     alone.later(HOUR).await;
@@ -580,7 +579,7 @@ async fn the_users_own_update_is_not_told() {
     alone.refresh_and_rest(&id).await;
     assert_eq!(told.next(), all_updated(&[("wiki", "2.0.0", &[])]));
     owe_for(&alone, "jira", alone.marker("jira").content, &[]).await;
-    assert_eq!(alone.update("jira").await, None);
+    assert_eq!(alone.update().await, None);
     assert_eq!(alone.in_store("jira"), "2");
     assert_eq!(owed_for(&alone, "jira").await, None);
     alone.refresh_and_rest(&id).await;
@@ -650,7 +649,7 @@ async fn one_that_was_not_replaced_is_not_told() {
     all_fail(&alone);
     alone.later(HOUR).await;
     assert_eq!(alone.in_store("jira"), "2");
-    assert_eq!(alone.left().await, ALL_LEFT[..3]);
+    assert_eq!(alone.left_by_plugin().await, ALL_LEFT[..3]);
     let owed = owed_for(&alone, "jira").await;
     assert!(owed.is_some());
     let open = std::fs::File::open(&skill).unwrap();
@@ -726,7 +725,7 @@ async fn one_that_is_off_or_gone_does_not_count() {
     alone.commit_two("2", &[]);
     alone.refresh_and_rest(&id).await;
     let left = ["claude jira on - no", "claude wiki on - no"];
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     let tries = alone.count("claude install_copy wiki");
     alone.later(HOUR).await;
     assert!(alone.count("claude install_copy wiki") > tries);
@@ -734,7 +733,7 @@ async fn one_that_is_off_or_gone_does_not_count() {
     for name in ["jira", "wiki"] {
         assert!(owed_for(&alone, name).await.is_some(), "{name}");
     }
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     alone.fake.mend("claude", "install_copy");
     alone.later(HOUR).await;
     assert_eq!(told.next(), both_updated("2.0.0"));
@@ -750,7 +749,7 @@ async fn trying_it_oneself_does_not_start_over() {
     alone.refresh_and_rest(&id).await;
     assert_eq!(told.next(), both_updated("2.0.0"));
     let left = ["codex jira on - no", "codex wiki on - no"];
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     let since = plugin_fails(&alone, "wiki").await;
     assert!(since.is_some());
     alone.later(24 * HOUR).await;

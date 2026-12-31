@@ -301,7 +301,7 @@ async fn a_press_is_not_undone() {
     assert_eq!(alone.end_of(&pressed).await, None);
     look().await;
     alone.quiet().await;
-    assert_eq!(alone.has("claude"), ["jira off"]);
+    assert_eq!(alone.hubs_copies("claude"), ["jira off"]);
     assert!(alone.set().await.contains(&"claude jira off".to_string()));
 
     let held = alone.fake.hold("claude", "set_on");
@@ -313,7 +313,7 @@ async fn a_press_is_not_undone() {
     assert_eq!(alone.end_of(&pressed).await, None);
     look().await;
     alone.quiet().await;
-    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("claude"), ["jira on"]);
     assert!(alone.set().await.contains(&"claude jira on".to_string()));
     alone.plugins.shutdown().await;
 }

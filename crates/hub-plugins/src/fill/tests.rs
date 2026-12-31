@@ -374,9 +374,9 @@ async fn a_start_puts_it_back() {
     alone.restart().await;
     alone.quiet().await;
     for kind in ["claude", "codex"] {
-        assert_eq!(alone.has(kind), ["jira on", "wiki off"], "{kind}");
+        assert_eq!(alone.hubs_copies(kind), ["jira on", "wiki off"], "{kind}");
     }
-    assert_eq!(alone.has("agy"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("agy"), ["jira on"]);
     assert_eq!(alone.set().await, set);
     assert!(alone.jobs().is_empty());
     alone.plugins.shutdown().await;
@@ -391,7 +391,8 @@ async fn it_is_put_back_while_the_hub_runs() {
     alone.change_in_agent("claude", "jira", Some(false));
     alone.change_in_agent("codex", "jira", Some(true));
     alone.time_passes(alone.knobs.sync).await;
-    let is_back = || alone.has("claude") == ["jira on"] && alone.has("codex") == ["jira off"];
+    let is_back =
+        || alone.hubs_copies("claude") == ["jira on"] && alone.hubs_copies("codex") == ["jira off"];
     alone.until("both", is_back).await;
     assert_eq!(alone.set().await, set);
     alone.plugins.shutdown().await;
@@ -411,9 +412,9 @@ async fn one_that_was_removed_comes_back() {
     let set = alone.set().await;
     alone.check_and_rest().await;
     for kind in ["claude", "codex"] {
-        assert_eq!(alone.has(kind), ["jira on", "wiki off"], "{kind}");
+        assert_eq!(alone.hubs_copies(kind), ["jira on", "wiki off"], "{kind}");
     }
-    assert_eq!(alone.has("agy"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("agy"), ["jira on"]);
     assert_eq!(alone.set().await, set);
     alone.plugins.shutdown().await;
 }
@@ -431,8 +432,8 @@ async fn an_old_copy_is_replaced() {
     alone.put_setting("claude", "wiki", false).await;
     alone.put("claude", "wiki", false);
     alone.check_and_rest().await;
-    assert_eq!(alone.has("codex"), ["jira off", "wiki on"]);
-    assert_eq!(alone.has("agy"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("codex"), ["jira off", "wiki on"]);
+    assert_eq!(alone.hubs_copies("agy"), ["jira on"]);
     for kind in ["codex", "agy"] {
         for copy in alone.fake.plugins(kind) {
             let packed = Some(alone.marker(&copy.name));
@@ -488,20 +489,20 @@ async fn one_that_cannot_be_put_back_waits() {
     alone.change_in_agent("claude", "jira", Some(false));
     alone.look_and_rest().await;
     let left = ["claude jira on - claude said no"];
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     let before = alone.count("claude set_on jira true");
     assert!(before > 0);
     for _ in 0..4 {
         alone.look_and_rest().await;
     }
     assert_eq!(alone.count("claude set_on jira true"), before);
-    assert_eq!(alone.left().await, left);
+    assert_eq!(alone.left_by_plugin().await, left);
     assert!(alone.set().await.contains(&"claude jira on".to_string()));
 
     alone.fake.mend("claude", "set_on");
-    assert_eq!(alone.settle("jira", "claude").await, None);
-    assert_eq!(alone.has("claude"), ["jira on"]);
-    assert_eq!(alone.left().await, [""; 0]);
+    assert_eq!(alone.settle("claude").await, None);
+    assert_eq!(alone.hubs_copies("claude"), ["jira on"]);
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
     alone.plugins.shutdown().await;
 }
 
@@ -527,7 +528,7 @@ async fn asks_only_when_something_changed() {
     alone.change_in_agent("claude", "jira", Some(false));
     alone.fake.set_stamp("claude", stamp("22"));
     alone.look_and_rest().await;
-    assert_eq!(alone.has("claude"), ["jira on"]);
+    assert_eq!(alone.hubs_copies("claude"), ["jira on"]);
     alone.fake.fail("codex", "list", "codex cannot be read");
     alone.fake.set_stamp("codex", stamp("333"));
     let [_, codex, _] = asked();

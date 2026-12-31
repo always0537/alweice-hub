@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::alone::{Alone, url_of};
-use crate::testing::{MCP, SKILL, failures, found, offering, row, states};
+use crate::testing::{MCP, SKILL, failures, found, newer, offering, row, states, versioned};
 
 #[tokio::test]
 async fn the_state_in_each_agent() {
@@ -350,6 +350,9 @@ async fn says_what_is_left() {
     alone.settled().await;
     assert!(alone.jobs().is_empty());
     assert_eq!(alone.shown_as_left().await, none);
+    alone.plugins.shutdown().await;
+}
+
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
 
 async fn undone(alone: &Alone, plugin: &str) -> Vec<String> {
@@ -393,7 +396,7 @@ async fn the_state_by_the_setting() {
     assert_eq!(undone(&alone, "jira").await, ["off", "on", "on"]);
     assert_eq!(undone(&alone, "wiki").await, ["unknown"; 3]);
 
-    alone.leave("codex", "jira", false, None).await;
+    alone.leave_failed("jira", "codex", false, None).await;
     assert_eq!(undone(&alone, "jira").await, ["off", "on", "off: \"no\""]);
     let untried = "UPDATE plugin_pending SET error = NULL";
     alone.db(|c| c.execute(untried, [])).await;
@@ -457,16 +460,8 @@ async fn the_list_says_what_is_being_removed() {
 
 const MANIFEST: &str = ".claude-plugin/plugin.json";
 
-fn manifest(version: &str) -> String {
-    json!({ "version": version }).to_string()
-}
-
 fn at(name: &str, rel: &str) -> String {
     format!("{name}/{rel}")
-}
-
-fn newer(version: Value) -> Value {
-    json!({ "version": version, "blocked": null, "extras": [], "addsMcpServers": 0 })
 }
 
 async fn with_installed(names: &[&str], more: &[(&str, &str)]) -> (Alone, String) {
@@ -488,7 +483,7 @@ async fn with_installed(names: &[&str], more: &[(&str, &str)]) -> (Alone, String
 async fn says_there_is_a_newer_one() {
     let names = ["raised", "same", "none"];
     let [raised, same] = ["raised", "same"].map(|name| at(name, MANIFEST));
-    let versions = ["1.12.1", "2.0.0", "1.13.0"].map(manifest);
+    let versions = ["1.12.1", "2.0.0", "1.13.0"].map(versioned);
     let more = [(&*raised, &*versions[0]), (&*same, &*versions[1])];
     let (alone, id) = with_installed(&names, &more).await;
     let listed = alone.list().await;
@@ -520,7 +515,7 @@ async fn says_there_is_a_newer_one() {
 async fn says_nothing_without_a_newer_one() {
     let alone = Alone::start_with(&["claude"], |_| {}).await;
     let names = ["kept", "bare", "away", "taken", "gone"];
-    let first = manifest("1.0.0");
+    let first = versioned("1.0.0");
     let files = names.map(|name| at(name, "skills/a/SKILL.md"));
     let mut files: Vec<(&str, &str)> = files.iter().map(|path| (&**path, SKILL)).collect();
     files.push(("kept/.claude-plugin/plugin.json", &first));
@@ -557,7 +552,7 @@ async fn a_newer_one_that_cannot_be_installed() {
     offered["plugins"][1]["userConfig"] = json!({ "token": {} });
     offered["plugins"][3]["source"] = json!({ "source": "npm", "package": "x" });
     offered["plugins"][5]["skills"] = json!("./more");
-    let version = manifest("3.0.0");
+    let version = versioned("3.0.0");
     let files = [
         ("hooked/hooks/hooks.json", "{}"),
         ("emptied/README.md", "x"),

@@ -4,7 +4,7 @@ use hub_agent_base::plugins::MARKER_FILE;
 use serde_json::{Value, json};
 
 use crate::alone::{Alone, url_of};
-use crate::testing::{SKILL, offering, row, write};
+use crate::testing::{SKILL, newer, offering, row, write};
 
 #[tokio::test]
 async fn a_commit_is_looked_into_once() {
@@ -40,10 +40,6 @@ async fn with_installed(names: [&str; 2], more: &[(&str, &str)]) -> (Alone, Stri
 async fn updates(alone: &Alone, names: [&str; 2]) -> [Value; 2] {
     let listed = alone.list().await;
     names.map(|name| row(&listed, name)["update"].clone())
-}
-
-fn newer(version: Value) -> Value {
-    json!({ "version": version, "blocked": null, "extras": [], "addsMcpServers": 0 })
 }
 
 const NOTHING: [Value; 2] = [Value::Null, Value::Null];
