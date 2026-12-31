@@ -32,12 +32,14 @@ import {
   updateAllBlocked,
   updateAllPlan,
   updateOf,
+  waitOf,
   type UpdatePlan,
 } from '../../update'
 import Btn from '../ui/Btn.vue'
 import AddMachine from './AddMachine.vue'
 import MachineProgress from './MachineProgress.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
+import UpdateWaiting from './UpdateWaiting.vue'
 
 watch(
   () => ui.section === 'machines',
@@ -302,6 +304,7 @@ const localCanUpdate = computed(
 const localResult = computed(() =>
   resultText(machinesState, null, updateOf(machinesState, 'local')),
 )
+const localWait = computed(() => waitOf(machinesState, 'local'))
 const localBlocked = computed(() => localUpdateBlocked(machinesState))
 const remoteBlocked = computed(() => remoteUpdateBlocked(machinesState))
 
@@ -427,6 +430,7 @@ const input =
               }}</span>
             </p>
           </div>
+          <UpdateWaiting v-if="localWait" machine="local" :wait="localWait" />
           <div v-if="localCanUpdate" class="flex flex-wrap items-center gap-1.5">
             <Btn
               size="sm"
@@ -518,6 +522,11 @@ const input =
               }}</span>
             </p>
           </div>
+          <UpdateWaiting
+            v-if="waitOf(machinesState, m.id)"
+            :machine="m.id"
+            :wait="waitOf(machinesState, m.id)!"
+          />
           <p
             v-for="(text, i) in m.warnings.map(texts.machineWarning).filter((t) => t !== null)"
             :key="i"

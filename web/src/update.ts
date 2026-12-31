@@ -6,6 +6,7 @@ import type {
   Session,
   UpdateBatch,
   UpdateResult,
+  UpdateWait,
 } from './api'
 import type { Transfer } from './files/transfers'
 import { texts } from './texts'
@@ -29,6 +30,11 @@ export const infoOf = (st: UpdateView, id: MachineId): MachineUpdateInfo =>
 
 export const updateOf = (st: UpdateView, id: MachineId): UpdateResult | null =>
   id === 'local' ? (st.local?.update ?? null) : infoOf(st, id).update
+
+export function waitOf(st: UpdateView, id: MachineId): UpdateWait | null {
+  const update = updateOf(st, id)
+  return update?.status === 'waiting' ? update : null
+}
 
 export const isInstalling = (u: UpdateResult | null): boolean =>
   u?.status === 'running' && u.phase !== 'preparing'

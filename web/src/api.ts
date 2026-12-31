@@ -1134,6 +1134,14 @@ export async function startUpdate(body: {
   return (await res.json()) as { local: boolean; machines: MachineId[] }
 }
 
+export async function updateNow(machine: MachineId): Promise<void> {
+  await request('POST', '/api/update/now', { machine }, SLOW_TIMEOUT_MS)
+}
+
+export async function cancelUpdate(machine: MachineId): Promise<void> {
+  await request('POST', '/api/update/cancel', { machine }, SLOW_TIMEOUT_MS)
+}
+
 export async function checkForUpdate(): Promise<void> {
   await request('POST', '/api/update/check', undefined, SLOW_TIMEOUT_MS, { quiet: true })
 }

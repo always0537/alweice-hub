@@ -466,6 +466,11 @@ export const texts = {
   machineUpdatingComposer: 'This machine is updating.',
   updateFailed: 'Update failed',
   updateCanceled: 'Update canceled',
+  waitingToStop: (n: number, version: string) =>
+    `Waiting for ${counted(n, 'conversation', 'conversations')} to stop before updating to ${version}`,
+  waitingForMachine: (name: string) => `Waiting for ${name} to finish updating`,
+  updateNow: 'Update now',
+  backgroundTasks: (n: number) => counted(n, 'background task', 'background tasks'),
   localUpdateFailed: "Couldn't update this computer",
   upToDate: 'Already up to date',
   upToDateStillIncompatible:

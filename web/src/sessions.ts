@@ -369,7 +369,7 @@ const MACHINE_STATE_KEYS = [
 const REFRESH_UPDATES_MS = 1000
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
-function refreshUpdatesSoon() {
+export function refreshUpdatesSoon(): void {
   if (refreshTimer !== undefined) return
   const mine = generation
   refreshTimer = setTimeout(() => {
