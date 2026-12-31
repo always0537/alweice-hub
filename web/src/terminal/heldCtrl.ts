@@ -9,8 +9,11 @@ export function controlOf(typed: string): string | null {
   return String.fromCharCode(typed.toUpperCase().charCodeAt(0) & 0x1f)
 }
 
-const addedTo = (before: string, now: string) =>
-  now.startsWith(before) ? now.slice(before.length) : now
+function addedTo(before: string, now: string): string {
+  const isShortened = before.startsWith(now)
+  if (isShortened) return ''
+  return now.startsWith(before) ? now.slice(before.length) : now
+}
 
 function stop(e: Event): void {
   e.preventDefault()

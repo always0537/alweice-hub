@@ -292,6 +292,26 @@ describe('the keys a phone lacks', () => {
     expect(typedText()).toBe('ec')
   })
 
+  it('Ctrl does not take what Backspace leaves of a composed word', async () => {
+    await openTerminal()
+    const el = field().element
+    const composeTo = (data: string) => {
+      const options = { data, inputType: 'insertCompositionText', bubbles: true }
+      el.dispatchEvent(new InputEvent('beforeinput', options))
+      el.value = data
+      el.dispatchEvent(new InputEvent('input', options))
+    }
+    compose('start', '')
+    composeTo('d')
+    composeTo('df')
+    await tap('key-ctrl')
+    composeTo('d')
+    await flushPromises()
+    expect(inputs()).toEqual([])
+    expect(typedText()).toBe('d')
+    expect(isPressed('key-ctrl')).toBe(true)
+  })
+
   it('Paste gives the terminal what the clipboard has, or says why it cannot', async () => {
     await openTerminal()
     const readText = vi.fn(() => Promise.resolve('ls -l'))
