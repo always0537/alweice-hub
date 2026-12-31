@@ -29,6 +29,7 @@ pub(crate) fn session_push(
         session,
         title,
         kind,
+        ..
     } = notice;
     let Some(machine) = machine else {
         let body = payload::notice(*kind, session, title);
@@ -37,6 +38,24 @@ pub(crate) fn session_push(
     let machine = machines.iter().find(|m| m.id == *machine)?;
     let body = payload::remote_notice(*kind, session, title, &machine.id, &machine.name);
     Some((body, payload::remote_topic(&machine.id, session)))
+}
+
+fn event_data(notice: &Notice, title: &str) -> Value {
+    let mut data = json!({
+        "kind": notice.kind.as_str(),
+        "title": title,
+        "owner": notice.owner,
+    });
+    if notice.by_user {
+        data["byUser"] = json!(true);
+    }
+    if notice.again {
+        data["again"] = json!(true);
+    }
+    if let Some(until) = notice.quota_until {
+        data["quotaUntil"] = json!(until);
+    }
+    data
 }
 
 struct OwnNotices {
@@ -175,12 +194,11 @@ async fn run(
                 String::new()
             }
         };
-        let data = json!({
-            "kind": notice.kind.as_str(),
-            "title": title,
-            "owner": notice.owner,
-        });
-        bus.publish("session.notice", Some(&notice.session), data);
+        bus.publish(
+            "session.notice",
+            Some(&notice.session),
+            event_data(&notice, &title),
+        );
         drop((notes, bus));
         if notice.own {
             let notice = SessionNotice {
@@ -188,6 +206,9 @@ async fn run(
                 session: notice.session,
                 title,
                 kind: notice.kind,
+                by_user: notice.by_user,
+                again: notice.again,
+                quota_until: notice.quota_until,
             };
             own.send(notice).await;
         }

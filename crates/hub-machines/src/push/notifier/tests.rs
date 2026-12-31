@@ -28,6 +28,9 @@ fn notice(machine: &str) -> SessionNotice {
         session: "S".to_string(),
         kind: NoticeKind::Done,
         title: "Fix login bug".to_string(),
+        by_user: false,
+        again: false,
+        quota_until: None,
     }
 }
 
@@ -206,6 +209,9 @@ mod on_behalf {
             session: session.to_string(),
             title: format!("lead {session}"),
             kind: NoticeKind::NeedsYou,
+            by_user: false,
+            again: false,
+            quota_until: None,
         }
     }
 
@@ -238,6 +244,9 @@ mod on_behalf {
             kind: NoticeKind::Done,
             owner: None,
             own,
+            by_user: false,
+            again: false,
+            quota_until: None,
         };
         f.notices.send(local("SHUT", true)).unwrap();
         f.notices.send(local("ELSEWHERE", false)).unwrap();

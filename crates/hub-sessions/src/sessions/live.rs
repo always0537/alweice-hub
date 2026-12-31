@@ -44,6 +44,12 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// Below the 5 seconds systemd gives the service to stop (`TimeoutStopSec`).
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(4);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QuotaStop {
+    pub reason: &'static str,
+    pub until: i64,
+}
+
 #[derive(Default)]
 pub(super) struct Live {
     pub entries: HashMap<String, Entry>,
@@ -219,7 +225,7 @@ impl Sessions {
 
     /// Ends the CLI, not only its turn: work in its background would go on, and start turns when it
     /// is done.
-    pub(crate) fn stop_work(&self, agent_id: &str, reason: &'static str) -> usize {
+    pub(crate) fn stop_work(&self, agent_id: &str, stop: QuotaStop) -> usize {
         let mut stopped = 0;
         let mut live = self.live();
         for entry in live.entries.values_mut() {
@@ -230,9 +236,7 @@ impl Sessions {
             {
                 handle.begin_to_end();
                 let grace = SHUTDOWN_GRACE;
-                let _ = handle
-                    .commands
-                    .send(Command::StopForQuota { reason, grace });
+                let _ = handle.commands.send(Command::StopForQuota { stop, grace });
                 stopped += 1;
             }
         }

@@ -139,11 +139,11 @@ impl Sight for TeamSight {
     }
 }
 
-pub(crate) struct OpenGate;
+pub(crate) struct NotAgain;
 
 #[async_trait]
-impl NoticeGate for OpenGate {
-    async fn lets_through(&self, _notice: &SessionNotice) -> bool {
-        true
+impl NoticeGate for NotAgain {
+    async fn lets_through(&self, notice: &SessionNotice) -> bool {
+        !notice.again
     }
 }

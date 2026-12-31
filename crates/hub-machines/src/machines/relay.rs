@@ -650,10 +650,14 @@ fn remote_notice(event: &RemoteEvent) -> Result<SessionNotice, String> {
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let is_so = |field: &str| data.get(field) == Some(&Value::Bool(true));
     Ok(SessionNotice {
         machine: Some(event.machine.clone()),
         session: session.clone(),
         kind,
         title: title.to_string(),
+        by_user: is_so("byUser"),
+        again: is_so("again"),
+        quota_until: data.get("quotaUntil").and_then(Value::as_i64),
     })
 }

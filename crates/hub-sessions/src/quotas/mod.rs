@@ -13,7 +13,7 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use self::pause::{Pause, pause_at};
-use crate::sessions::Sessions;
+use crate::sessions::{QuotaStop, Sessions};
 use hub_base::clock::Clock;
 use hub_base::log::Log;
 
@@ -273,11 +273,15 @@ impl Quotas {
             }
         }
         for (id, pause) in paused {
-            let stopped = sessions.stop_work(&id, stop_reason(pause));
+            let stop = QuotaStop {
+                reason: stop_reason(pause),
+                until: pause.until,
+            };
+            let stopped = sessions.stop_work(&id, stop);
             if stopped > 0 {
                 self.log.info(&format!(
                     "Stopped {stopped} sessions of agent {id}: {}",
-                    stop_reason(pause)
+                    stop.reason
                 ));
             }
         }

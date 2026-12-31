@@ -32,7 +32,7 @@ use hub_machines::MachinesState;
 
 use check::Hub;
 use hubs::OtherHubs;
-use sight::OpenGate;
+use sight::NotAgain;
 
 pub use hooks::Hooks;
 pub use remote::Waits;
@@ -66,7 +66,7 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
     };
     let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs));
     deps.machines.set_sight(state.sight());
-    deps.machines.set_notice_gate(Arc::new(OpenGate));
+    deps.machines.set_notice_gate(Arc::new(NotAgain));
     let router = if state.is_on() {
         api::routes().with_state(state.clone())
     } else {

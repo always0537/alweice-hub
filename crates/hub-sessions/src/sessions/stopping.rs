@@ -194,9 +194,9 @@ impl Sessions {
         });
     }
 
-    pub(super) async fn result_to_see(&self, id: &str) {
+    pub(super) async fn result_to_see(&self, id: &str, by_user: bool) {
         if !self.is_waited_for(id) {
-            self.attention_done(id).await;
+            self.attention_done(id, by_user).await;
         }
     }
 

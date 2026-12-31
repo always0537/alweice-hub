@@ -1,15 +1,18 @@
 use std::time::Duration;
 
-use hub_agent_base::session::Answer;
+use hub_agent_base::session::{Answer, Mail, MailFrom};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use ulid::Ulid;
 
 use crate::sessions::live::tests::{
     background, bg_item, delay, ev, exited, live, on_prompt, request, subscribe, turn_done, until,
     until_ended, until_kind,
 };
 use crate::sessions::tests::{Fixture, S1, START};
-use crate::sessions::{Attention, Notice, NoticeKind, Sessions, Subscription};
+use crate::sessions::{
+    Attention, Caller, NewWorker, Notice, NoticeKind, Sessions, Subscription, TeamMember,
+};
 
 const WAIT: Duration = Duration::from_secs(600);
 
@@ -38,6 +41,23 @@ fn notice(id: &str, kind: NoticeKind) -> Notice {
         session: id.to_string(),
         kind,
         owner: Some("self".to_string()),
+        by_user: true,
+        again: false,
+        quota_until: None,
+    }
+}
+
+fn by_the_agent(id: &str, kind: NoticeKind) -> Notice {
+    Notice {
+        by_user: false,
+        ..notice(id, kind)
+    }
+}
+
+fn done_again(id: &str) -> Notice {
+    Notice {
+        again: true,
+        ..notice(id, NoticeKind::Done)
     }
 }
 
@@ -74,7 +94,7 @@ async fn a_done_turn_tells_done() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn done_again_unseen_is_quiet() {
+async fn done_again_unseen_says_again() {
     let fx = Fixture::new();
     fx.write_script(script(on_prompt(json!([turn_done()]))));
     let (sessions, mut rx) = open(&fx);
@@ -88,7 +108,7 @@ async fn done_again_unseen_is_quiet() {
         attention_patch(&mut sub, &id).await,
         json!({"attention": "done"})
     );
-    separator(&fx, &sessions, &mut rx).await;
+    assert_eq!(next(&mut rx).await, done_again(&id));
 
     until_kind(&mut sub, "session.updated").await;
     sessions.mark_seen(&id).await.unwrap();
@@ -111,7 +131,7 @@ async fn failed_every_time() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn done_after_failed_is_quiet() {
+async fn done_after_failed_says_again() {
     let fx = Fixture::new();
     let rules = json!({"prompts": [
         {"match": "fails", "steps": [error_end()]},
@@ -129,7 +149,7 @@ async fn done_after_failed_is_quiet() {
         attention_patch(&mut sub, &id).await,
         json!({"attention": "failed"})
     );
-    separator(&fx, &sessions, &mut rx).await;
+    assert_eq!(next(&mut rx).await, done_again(&id));
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
 }
 
@@ -153,7 +173,7 @@ async fn a_reply_between_turns_tells_done() {
     attention_patch(&mut sub, &id).await;
 
     sessions.prompt(&id, "two", &[]).await.unwrap();
-    assert_eq!(next(&mut rx).await, notice(&id, NoticeKind::Done));
+    assert_eq!(next(&mut rx).await, by_the_agent(&id, NoticeKind::Done));
     assert_eq!(
         attention_patch(&mut sub, &id).await,
         json!({"attention": "done"})
@@ -390,10 +410,120 @@ async fn other_notices_stay() {
     assert_eq!(next(&mut rx).await, notice(&asks, NoticeKind::Done));
     sessions.mark_seen(&asks).await.unwrap();
     sessions.go_on().await;
-    assert_eq!(next(&mut rx).await, notice(&asks, NoticeKind::Done));
+    assert_eq!(next(&mut rx).await, by_the_agent(&asks, NoticeKind::Done));
     sessions.end(&asks).await.unwrap();
 
     let long = ask_a_new_one_to_stop(&fx, &sessions, "long").await;
     sessions.go_on().await;
     assert_eq!(next(&mut rx).await, notice(&long, NoticeKind::Done));
+}
+
+fn mail(text: &str) -> Mail {
+    let from = MailFrom {
+        session: "01LEAD".to_string(),
+        title: "Ship v1".to_string(),
+        agent: "Boss".to_string(),
+        machine: "OFFICE-PC".to_string(),
+    };
+    Mail::new(from, text.to_string())
+}
+
+fn a_worker(fx: &Fixture) -> NewWorker {
+    NewWorker {
+        agent_id: fx.ok.id.clone(),
+        cwd: fx.work_str(),
+        lead: TeamMember {
+            session: "01LEAD".to_string(),
+            hub: "01HUB".to_string(),
+            title: "Ship v1".to_string(),
+            machine: "OFFICE-PC".to_string(),
+        },
+        lead_agent: "Boss".to_string(),
+        opened_by: mail("").from,
+        task: "the task".to_string(),
+        title: None,
+        model: None,
+    }
+}
+
+async fn done_by_user(rx: &mut UnboundedReceiver<Notice>) -> bool {
+    let notice = next(rx).await;
+    assert_eq!(notice.kind, NoticeKind::Done);
+    notice.by_user
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_with_the_users_words_says_so() {
+    let fx = Fixture::new();
+    let rules = json!({
+        "prompts": [
+            {"match": "open letter", "steps": []},
+            {"match": "letter", "steps": [turn_done()]},
+            {"steps": [turn_done(), delay(1_000), ev("turn_started", json!({})), turn_done()]},
+        ],
+        "addPrompts": [{"steps": [turn_done()]}],
+    });
+    fx.write_script(script(rules));
+    let (sessions, mut rx) = open(&fx);
+
+    let id = fx.create(&sessions, "the first").await;
+    assert!(done_by_user(&mut rx).await);
+    assert!(!done_by_user(&mut rx).await, "the agent went on by itself");
+
+    sessions.prompt(&id, "a message", &[]).await.unwrap();
+    assert!(done_by_user(&mut rx).await);
+    assert!(!done_by_user(&mut rx).await);
+
+    sessions.prompt_mail(&id, mail("letter")).await.unwrap();
+    assert!(!done_by_user(&mut rx).await);
+    let open_letter = mail("open letter");
+    sessions.prompt_mail(&id, open_letter).await.unwrap();
+    sessions.prompt(&id, "meanwhile", &[]).await.unwrap();
+    assert!(done_by_user(&mut rx).await);
+
+    let caller = Caller::Here;
+    let worker = sessions.start_worker(Ulid::new(), a_worker(&fx), caller);
+    worker.await.unwrap();
+    assert!(!done_by_user(&mut rx).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn words_read_in_the_next_turn_are_of_that_turn() {
+    let fx = Fixture::new();
+    let mut rules = on_prompt(json!([delay(100), turn_done()]));
+    rules["addPrompts"] = json!([{"read": "turn", "turnDelayMs": 1000}]);
+    fx.write_script(script(rules));
+    let (sessions, mut rx) = open(&fx);
+    let id = fx.create(&sessions, "").await;
+    sessions.prompt_mail(&id, mail("a letter")).await.unwrap();
+    sessions.prompt(&id, "later", &[]).await.unwrap();
+    assert!(!done_by_user(&mut rx).await);
+    assert!(done_by_user(&mut rx).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_from_the_card_is_the_users_words_and_an_answer_is_not() {
+    let fx = Fixture::new();
+    let rules = json!({
+        "prompts": [{"steps": [request("q1")]}],
+        "answers": [{"steps": [turn_done()]}],
+        "addPrompts": [{"steps": [turn_done()]}],
+    });
+    fx.write_script(script(rules));
+    let (sessions, mut rx) = open(&fx);
+    let id = fx.create(&sessions, "").await;
+    let asks = by_the_agent(&id, NoticeKind::NeedsYou);
+    let allow = Answer::Option {
+        option_id: "allow".to_string(),
+    };
+
+    sessions.prompt_mail(&id, mail("a letter")).await.unwrap();
+    assert_eq!(next(&mut rx).await, asks);
+    sessions.answer(&id, "g1-q1", allow).await.unwrap();
+    assert!(!done_by_user(&mut rx).await);
+
+    sessions.prompt_mail(&id, mail("a letter")).await.unwrap();
+    assert_eq!(next(&mut rx).await, asks);
+    sessions.reply(&id, "g1-q1", "Not that one").await.unwrap();
+    assert!(done_by_user(&mut rx).await);
 }
