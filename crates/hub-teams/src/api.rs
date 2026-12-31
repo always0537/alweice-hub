@@ -18,9 +18,14 @@ use crate::changes::{Failed, TeamChanges};
 use crate::state::TeamsState;
 
 const MOVE_PATH: &str = "/api/teams/move";
+const END_PATH: &str = "/api/teams/end";
+const REMOVE_PATH: &str = "/api/teams/remove";
 
 pub(crate) fn routes() -> Router<TeamsState> {
-    Router::new().route(MOVE_PATH, post(move_session))
+    Router::new()
+        .route(MOVE_PATH, post(move_session))
+        .route(END_PATH, post(end_team))
+        .route(REMOVE_PATH, post(remove_team))
 }
 
 type Body = Result<Bytes, BytesRejection>;
@@ -75,4 +80,44 @@ async fn move_session(
         changes.move_session(&session, to.as_ref()).await
     };
     state.finish(change).await
+}
+
+fn lead_from_browser(
+    auth: Option<&Auth>,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Place, ApiError> {
+    allow_browser(auth, headers)?;
+    place(&object(body)?, "lead")
+}
+
+async fn end_team(
+    State(state): State<TeamsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    match lead_from_browser(auth.as_deref(), &headers, body) {
+        Ok(lead) => {
+            let end = |changes: Arc<TeamChanges>| async move { changes.end_team(&lead).await };
+            state.finish(end).await
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn remove_team(
+    State(state): State<TeamsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    match lead_from_browser(auth.as_deref(), &headers, body) {
+        Ok(lead) => {
+            let remove =
+                |changes: Arc<TeamChanges>| async move { changes.remove_team(&lead).await };
+            state.finish(remove).await
+        }
+        Err(e) => e.into_response(),
+    }
 }

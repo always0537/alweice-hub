@@ -19,6 +19,7 @@ use crate::sight::is_own;
 use crate::turns::Turns;
 
 mod moving;
+mod whole;
 
 use moving::Unfinished;
 
@@ -242,6 +243,9 @@ impl TeamChanges {
         let Some(seen) = self.live.get(lead) else {
             return Ok(());
         };
+        if self.why_not_its_team(&seen).is_some() {
+            return Ok(());
+        }
         let team = self.team_of(&seen);
         if team == seen.session.team {
             return Ok(());

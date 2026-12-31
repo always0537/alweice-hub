@@ -8,7 +8,7 @@ use common::messages::{Hub, hub_with, id};
 use common::{JSON, origin};
 use serde_json::{Value, json};
 
-const BY_BROWSER: [&str; 1] = ["/api/teams/move"];
+const BY_BROWSER: [&str; 3] = ["/api/teams/move", "/api/teams/end", "/api/teams/remove"];
 
 fn with_teams() -> Hub {
     hub_with(|c| c.teams = Some(true))
