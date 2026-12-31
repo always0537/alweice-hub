@@ -98,15 +98,16 @@ impl Inner {
     }
 
     fn following(&self, id: &str, generation: u64) -> bool {
-        self.table().entries.get(id).is_some_and(|e| {
-            e.generation == generation && e.update.as_ref() == Some(&UpdateResult::Running)
-        })
+        self.table()
+            .entries
+            .get(id)
+            .is_some_and(|e| e.generation == generation && e.is_followed())
     }
 
     fn reach(&self, id: &str, generation: u64) -> Option<Reach> {
         let table = self.table();
         let entry = table.entries.get(id)?;
-        if entry.generation != generation || entry.update.as_ref() != Some(&UpdateResult::Running) {
+        if entry.generation != generation || !entry.is_followed() {
             return None;
         }
         Reach::of(entry)
@@ -132,7 +133,7 @@ impl Inner {
         entry.generation == generation
             && entry.state == MachineState::Connected
             && entry.link.is_some()
-            && entry.update != Some(UpdateResult::Running)
+            && !entry.is_installing()
     }
 }
 
@@ -141,14 +142,14 @@ impl Machines {
         let generation = {
             let mut table = self.inner.table();
             let entry = table.entries.get_mut(id).ok_or(UpdateRefused::NotFound)?;
-            if entry.update == Some(UpdateResult::Running) {
+            if entry.is_followed() {
                 return Err(UpdateRefused::Running);
             }
             if entry.state != MachineState::Connected || entry.link.is_none() {
                 return Err(UpdateRefused::Offline);
             }
-            entry.update = Some(UpdateResult::Running);
-            self.inner.emit_update(id, &UpdateResult::Running);
+            entry.update = Some(UpdateResult::INSTALLING);
+            self.inner.emit_update(id, &UpdateResult::INSTALLING);
             entry.generation
         };
         let machines = self.clone();
@@ -170,7 +171,15 @@ impl Machines {
             .table()
             .entries
             .get(id)
-            .is_some_and(|e| e.update == Some(UpdateResult::Running))
+            .is_some_and(Entry::is_installing)
+    }
+
+    pub fn is_followed(&self, id: &MachineId) -> bool {
+        self.inner
+            .table()
+            .entries
+            .get(id)
+            .is_some_and(Entry::is_followed)
     }
 
     async fn follow_update(&self, id: &MachineId, generation: u64) {
@@ -233,7 +242,7 @@ impl Machines {
                 _ => return,
             }
         };
-        let running = result == UpdateResult::Running;
+        let running = result.is_followed();
         {
             let mut table = self.inner.table();
             let Some(entry) = table.entries.get_mut(id) else {
@@ -258,7 +267,7 @@ impl Machines {
                 let mut table = self.inner.table();
                 if let Some(entry) = table.entries.get_mut(id)
                     && entry.generation == generation
-                    && entry.update == Some(UpdateResult::Running)
+                    && entry.is_followed()
                 {
                     entry.update = Some(result.clone());
                     self.inner.emit_update(id, &result);
@@ -344,7 +353,7 @@ impl Machines {
             match answer {
                 Ok((200, body)) => {
                     let running = serde_json::from_slice::<Option<UpdateResult>>(&body)
-                        .is_ok_and(|r| r == Some(UpdateResult::Running));
+                        .is_ok_and(|r| r.is_some_and(|r| r.is_followed()));
                     return Some(running);
                 }
                 Ok((status, body)) if token_refused(status, &body) => {
@@ -377,7 +386,8 @@ impl Machines {
             }
             let answered = match answer {
                 Ok((200, body)) => match serde_json::from_slice::<Option<UpdateResult>>(&body) {
-                    Ok(Some(UpdateResult::Running)) | Err(_) => true,
+                    Ok(Some(running)) if running.is_followed() => true,
+                    Err(_) => true,
                     Ok(Some(result)) => return Some(Ended::Answered(result)),
                     Ok(None) => {
                         return Some(Ended::Plain(UpdateResult::failed(ENDED_WITHOUT_RESULT)));
@@ -418,10 +428,9 @@ impl Machines {
             return None;
         }
         let text = out.stdout.trim().trim_start_matches('\u{feff}');
-        match serde_json::from_str::<UpdateResult>(text).ok()? {
-            UpdateResult::Running => None,
-            result => Some(result),
-        }
+        serde_json::from_str::<UpdateResult>(text)
+            .ok()
+            .filter(|result| !result.is_followed())
     }
 
     async fn after_update(&self, id: &MachineId, generation: u64, result: UpdateResult) {
@@ -437,7 +446,7 @@ impl Machines {
                 let Some(entry) = table.entries.get_mut(id) else {
                     return;
                 };
-                if entry.generation != generation || entry.update != Some(UpdateResult::Running) {
+                if entry.generation != generation || !entry.is_followed() {
                     return;
                 }
                 if let (Some(token), Some(link)) = (reread.token, entry.link.as_mut()) {
@@ -513,7 +522,7 @@ impl Machines {
             let Some(entry) = table.entries.get_mut(id) else {
                 return;
             };
-            if entry.generation != generation || entry.update != Some(UpdateResult::Running) {
+            if entry.generation != generation || !entry.is_followed() {
                 return;
             }
             entry.update = Some(result.clone());

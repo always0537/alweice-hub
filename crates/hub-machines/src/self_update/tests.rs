@@ -112,7 +112,7 @@ fn self_update(fake: &Arc<Fake>) -> SelfUpdate {
 async fn ended(update: &SelfUpdate) -> Option<UpdateResult> {
     let mut rx = update.subscribe();
     tokio::time::timeout(Duration::from_secs(60), async {
-        rx.wait_for(|s| !matches!(s, Some(UpdateResult::Running)))
+        rx.wait_for(|s| !matches!(s, Some(UpdateResult::INSTALLING)))
             .await
             .unwrap()
             .clone()
@@ -125,9 +125,9 @@ async fn ended(update: &SelfUpdate) -> Option<UpdateResult> {
 fn an_update_in_two_steps_looks_like_one_that_runs() {
     let ready = Stage::Ready { to: "0.9.0".into() };
     for (stage, shown) in [
-        (Stage::Preparing, UpdateResult::Running),
-        (ready, UpdateResult::Running),
-        (Stage::Installing, UpdateResult::Running),
+        (Stage::Preparing, UpdateResult::PREPARING),
+        (ready, UpdateResult::PREPARING),
+        (Stage::Installing, UpdateResult::INSTALLING),
         (Stage::Ended(done()), done()),
     ] {
         let by = AskedBy::Web;
@@ -137,10 +137,10 @@ fn an_update_in_two_steps_looks_like_one_that_runs() {
 
 #[tokio::test(start_paused = true)]
 async fn begin_starts_once_and_says_running_the_second_time() {
-    let fake = Fake::new(vec![Some(UpdateResult::Running)]);
+    let fake = Fake::new(vec![Some(UpdateResult::INSTALLING)]);
     let update = self_update(&fake);
     assert_eq!(update.begin().await, Begin::Started);
-    assert_eq!(update.current(), Some(UpdateResult::Running));
+    assert_eq!(update.current(), Some(UpdateResult::INSTALLING));
     assert_eq!(update.begin().await, Begin::Running);
     assert_eq!(fake.starts(), 1);
 }
@@ -168,8 +168,8 @@ async fn a_failed_start_says_why_and_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn the_file_is_read_every_second_until_it_holds_a_result() {
     let fake = Fake::new(vec![
-        Some(UpdateResult::Running),
-        Some(UpdateResult::Running),
+        Some(UpdateResult::INSTALLING),
+        Some(UpdateResult::INSTALLING),
         Some(done()),
     ]);
     let update = self_update(&fake);
@@ -201,7 +201,12 @@ async fn a_file_missing_twice_is_an_update_without_a_result() {
 
 #[tokio::test(start_paused = true)]
 async fn a_file_missing_once_is_read_again() {
-    let fake = Fake::new(vec![None, Some(UpdateResult::Running), None, Some(done())]);
+    let fake = Fake::new(vec![
+        None,
+        Some(UpdateResult::INSTALLING),
+        None,
+        Some(done()),
+    ]);
     let update = self_update(&fake);
     update.begin().await;
     assert_eq!(ended(&update).await, Some(done()));
@@ -225,10 +230,10 @@ async fn the_takeover_follows_an_update_still_running() {
         kept: Some("0.8.0".into()),
         rollback_failed: false,
     };
-    let fake = Fake::new(vec![Some(UpdateResult::Running), Some(failed.clone())]);
+    let fake = Fake::new(vec![Some(UpdateResult::INSTALLING), Some(failed.clone())]);
     let update = self_update(&fake);
     update.take_over().await;
-    assert_eq!(update.current(), Some(UpdateResult::Running));
+    assert_eq!(update.current(), Some(UpdateResult::INSTALLING));
     assert_eq!(fake.clears(), 0);
     assert_eq!(ended(&update).await, Some(failed));
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -248,26 +253,26 @@ async fn the_takeover_without_a_file_keeps_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn a_result_is_kept_until_the_next_begin() {
-    let fake = Fake::new(vec![Some(done()), Some(UpdateResult::Running)]);
+    let fake = Fake::new(vec![Some(done()), Some(UpdateResult::INSTALLING)]);
     let update = self_update(&fake);
     update.take_over().await;
     assert_eq!(update.current(), Some(done()));
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(update.current(), Some(done()));
     assert_eq!(update.begin().await, Begin::Started);
-    assert_eq!(update.current(), Some(UpdateResult::Running));
+    assert_eq!(update.current(), Some(UpdateResult::INSTALLING));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_subscriber_sees_running_then_the_result() {
-    let fake = Fake::new(vec![Some(UpdateResult::Running), Some(done())]);
+    let fake = Fake::new(vec![Some(UpdateResult::INSTALLING), Some(done())]);
     let update = self_update(&fake);
     let mut rx = update.subscribe();
     let watcher = tokio::spawn(async move {
         let mut seen = Vec::new();
         while rx.changed().await.is_ok() {
             let state = rx.borrow_and_update().clone();
-            let last = !matches!(state, Some(UpdateResult::Running));
+            let last = !matches!(state, Some(UpdateResult::INSTALLING));
             seen.push(state);
             if last {
                 break;
@@ -280,7 +285,7 @@ async fn a_subscriber_sees_running_then_the_result() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(seen, vec![Some(UpdateResult::Running), Some(done())]);
+    assert_eq!(seen, vec![Some(UpdateResult::INSTALLING), Some(done())]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -305,7 +310,7 @@ async fn taken_over_waits_for_the_first_read_whatever_it_found() {
 
 #[tokio::test(start_paused = true)]
 async fn the_takeover_after_a_begin_leaves_the_update_alone() {
-    let fake = Fake::new(vec![Some(UpdateResult::Running)]);
+    let fake = Fake::new(vec![Some(UpdateResult::INSTALLING)]);
     let update = self_update(&fake);
     update.begin().await;
     update.take_over().await;
@@ -313,10 +318,45 @@ async fn the_takeover_after_a_begin_leaves_the_update_alone() {
     assert_eq!(fake.reads().len(), 2);
 }
 
+fn working(id: &str) -> StillWorking {
+    StillWorking {
+        id: id.to_string(),
+        title: "Fix login".to_string(),
+        agent: "Work".to_string(),
+        needs_you: true,
+        turn: true,
+        background: 0,
+    }
+}
+
+fn wait(held_by: Option<&str>, sessions: &[&str]) -> UpdateResult {
+    UpdateResult::Waiting(Wait {
+        to: "0.9.0".to_string(),
+        held_by: held_by.map(str::to_string),
+        sessions: sessions.iter().map(|id| working(id)).collect(),
+    })
+}
+
 #[test]
-fn the_result_is_written_as_the_file_has_it_without_pid_and_start() {
+fn every_state_as_json() {
     let cases = [
-        (UpdateResult::Running, r#"{"status":"running"}"#),
+        (
+            UpdateResult::PREPARING,
+            r#"{"status":"running","phase":"preparing"}"#,
+        ),
+        (
+            wait(None, &["01A"]),
+            r#"{"status":"waiting","to":"0.9.0","for":null,"sessions":[{"id":"01A","title":"Fix login","agent":"Work","needsYou":true,"turn":true,"background":0}]}"#,
+        ),
+        (
+            wait(Some("01J"), &[]),
+            r#"{"status":"waiting","to":"0.9.0","for":"01J","sessions":[]}"#,
+        ),
+        (
+            UpdateResult::INSTALLING,
+            r#"{"status":"running","phase":"installing"}"#,
+        ),
+        (UpdateResult::Canceled, r#"{"status":"canceled"}"#),
         (
             UpdateResult::Done {
                 from: None,
@@ -339,11 +379,13 @@ fn the_result_is_written_as_the_file_has_it_without_pid_and_start() {
         assert_eq!(serde_json::to_string(&result).unwrap(), json);
         assert_eq!(serde_json::from_str::<UpdateResult>(json).unwrap(), result);
     }
+    let of_an_older_hub = serde_json::from_str::<UpdateResult>(r#"{"status":"running"}"#);
+    assert_eq!(of_an_older_hub.unwrap(), UpdateResult::INSTALLING);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_begin_right_after_a_result_waits_for_its_file_to_go() {
-    let fake = Fake::new(vec![Some(UpdateResult::Running), Some(done())]);
+    let fake = Fake::new(vec![Some(UpdateResult::INSTALLING), Some(done())]);
     let update = self_update(&fake);
     update.begin().await;
     assert_eq!(ended(&update).await, Some(done()));

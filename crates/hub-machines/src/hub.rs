@@ -99,7 +99,7 @@ async fn update(State(state): State<MachinesState>, req: Request) -> Response {
     // Read the body first, for the reason `stop` gives.
     let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
     match state.self_update.begin().await {
-        Begin::Started => (StatusCode::ACCEPTED, Json(UpdateResult::Running)).into_response(),
+        Begin::Started => (StatusCode::ACCEPTED, Json(UpdateResult::INSTALLING)).into_response(),
         Begin::Running => errors::update_running(ALREADY_UPDATING).into_response(),
         Begin::Busy(message) => errors::update_running(message).into_response(),
         Begin::Other(message) => errors::update_start_failed(message).into_response(),

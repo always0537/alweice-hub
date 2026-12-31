@@ -320,6 +320,16 @@ impl Entry {
         }
     }
 
+    fn is_followed(&self) -> bool {
+        self.update.as_ref().is_some_and(UpdateResult::is_followed)
+    }
+
+    fn is_installing(&self) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(UpdateResult::is_installing)
+    }
+
     fn go_offline(&mut self, reason: Reason) -> Option<Link> {
         self.state = MachineState::Offline;
         self.reason = Some(reason);
@@ -330,7 +340,7 @@ impl Entry {
     }
 
     fn forget_running_update(&mut self) {
-        if self.update == Some(UpdateResult::Running) {
+        if self.is_followed() {
             self.update = None;
             self.update_lost = true;
         }
@@ -731,10 +741,7 @@ impl Machines {
         let found = {
             let table = self.inner.table();
             table.entries.get(id).and_then(|e| match &e.link {
-                Some(link)
-                    if e.state == MachineState::Connected
-                        && e.update != Some(UpdateResult::Running) =>
-                {
+                Some(link) if e.state == MachineState::Connected && !e.is_followed() => {
                     Some((e.generation, link.local_port, link.host.clone()))
                 }
                 _ => None,
@@ -765,7 +772,7 @@ impl Machines {
             };
             if entry.generation != generation
                 || entry.state != MachineState::Connected
-                || entry.update == Some(UpdateResult::Running)
+                || entry.is_followed()
             {
                 return true;
             }

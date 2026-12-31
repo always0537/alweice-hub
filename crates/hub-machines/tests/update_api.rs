@@ -65,7 +65,7 @@ fn plan_file(c: &TestCore) -> PathBuf {
 
 fn remote() -> TestCore {
     let b = core();
-    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    b.updater.set_results(vec![Some(UpdateResult::INSTALLING)]);
     b
 }
 
@@ -185,7 +185,10 @@ fn remote_machines_update_together() {
     assert_eq!(batch["local"], false);
     assert_eq!(batch["machines"], json!(["m1", "m2"]));
     assert_eq!(batch["started"], true);
-    assert_eq!(machine(&list, "m1")["update"], json!({"status": "running"}));
+    assert_eq!(
+        machine(&list, "m1")["update"],
+        json!({"status": "running", "phase": "installing"})
+    );
 }
 
 fn plan(c: &TestCore) -> Option<Value> {
@@ -198,7 +201,8 @@ fn batch_id(c: &TestCore) -> String {
 }
 
 fn behind(h: &Hubs) {
-    h.a.updater.set_results(vec![Some(UpdateResult::Running)]);
+    h.a.updater
+        .set_results(vec![Some(UpdateResult::INSTALLING)]);
     h.a.updater.set_latest(Some("9.9.9"));
 }
 
@@ -225,7 +229,8 @@ fn settle() {
 #[test]
 fn this_hub_alone_updates_whatever_latest_says() {
     let h = hubs();
-    h.a.updater.set_results(vec![Some(UpdateResult::Running)]);
+    h.a.updater
+        .set_results(vec![Some(UpdateResult::INSTALLING)]);
     let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":[]}"#);
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({"local": true, "machines": []}));
@@ -249,7 +254,10 @@ fn up_to_date_here_goes_on_with_the_remote_machines() {
     let list = machines(&h.a);
     assert_eq!(list["local"]["update"], json!(up_to_date()));
     assert_eq!(list["batch"]["started"], true);
-    assert_eq!(machine(&list, "m1")["update"], json!({"status": "running"}));
+    assert_eq!(
+        machine(&list, "m1")["update"],
+        json!({"status": "running", "phase": "installing"})
+    );
 }
 
 #[test]
@@ -306,7 +314,8 @@ fn an_update_here_that_cannot_start_leaves_no_batch() {
 #[test]
 fn nothing_else_while_this_hub_updates() {
     let h = hubs();
-    h.a.updater.set_results(vec![Some(UpdateResult::Running)]);
+    h.a.updater
+        .set_results(vec![Some(UpdateResult::INSTALLING)]);
     assert_eq!(post(&h.a, &h.cookie, r#"{"local":true}"#).status, 202);
     let r = post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#);
     assert_error(&r, 409, "UPDATE_RUNNING");
@@ -333,7 +342,8 @@ fn this_hub_waits_for_the_remote_updates() {
 #[test]
 fn this_hubs_update_is_said_as_machine_update() {
     let h = hubs();
-    h.a.updater.set_results(vec![Some(UpdateResult::Running)]);
+    h.a.updater
+        .set_results(vec![Some(UpdateResult::INSTALLING)]);
     let mut socket = try_connect(&h.a, "since=0", &[("Authorization", &h.a.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
     assert_eq!(post(&h.a, &h.cookie, r#"{"local":true}"#).status, 202);
@@ -349,7 +359,7 @@ fn this_hubs_update_is_said_as_machine_update() {
     assert_eq!(
         seen,
         [
-            json!({"id": "local", "status": "running"}),
+            json!({"id": "local", "status": "running", "phase": "installing"}),
             json!({"id": "local", "status": "up_to_date", "version": "9.9.9"})
         ]
     );
@@ -468,7 +478,7 @@ fn after_this_hub_restarted_failed_the_plan_is_dropped() {
 
 #[test]
 fn after_this_hub_restarted_the_batch_waits_for_the_update_still_running() {
-    let r = restarted(vec![Some(UpdateResult::Running)]);
+    let r = restarted(vec![Some(UpdateResult::INSTALLING)]);
     r.hold.notify_one();
     settle();
     assert_eq!(r.b.updater.starts(), 0);

@@ -23,7 +23,7 @@ fn ended(port: u16, bearer: &str, limit: Duration) -> Value {
         );
         assert_eq!(r.status, 200, "{}", r.body);
         let state = r.json();
-        if state != json!({"status":"running"}) {
+        if state["status"] != "running" {
             return state;
         }
         assert!(Instant::now() < deadline, "still running after {limit:?}");

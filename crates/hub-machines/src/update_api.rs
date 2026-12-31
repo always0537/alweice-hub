@@ -160,8 +160,10 @@ pub(crate) fn follow_local(state: MachinesState) {
 async fn local_ended(state: &MachinesState, result: &UpdateResult) {
     let carry_on = match result {
         UpdateResult::UpToDate { .. } => true,
-        UpdateResult::Failed { .. } => false,
-        UpdateResult::Running | UpdateResult::Done { .. } => return,
+        UpdateResult::Failed { .. } | UpdateResult::Canceled => false,
+        UpdateResult::Running { .. } | UpdateResult::Waiting(_) | UpdateResult::Done { .. } => {
+            return;
+        }
     };
     let _gate = state.updates.gate.lock().await;
     if state.self_update.current().as_ref() != Some(result) {
@@ -364,11 +366,11 @@ async fn update(
             let is_newer = |a: &str, b: &str| state.self_update.updater().is_newer(a, b);
             local_has_update(state.base_hooks.version(), latest.as_deref(), &is_newer)
         });
-    if state.self_update.current() == Some(UpdateResult::Running)
+    if state.self_update.is_followed()
         || wanted
             .machines
             .iter()
-            .any(|id| state.machines.is_updating(id))
+            .any(|id| state.machines.is_followed(id))
         || (local
             && state
                 .machines
@@ -480,7 +482,7 @@ async fn carry_on_plan(state: &MachinesState, plan: Plan) {
     let mut changes = state.self_update.subscribe();
     let result = loop {
         match state.self_update.current() {
-            Some(UpdateResult::Running) => {
+            Some(running) if running.is_followed() => {
                 if changes.changed().await.is_err() {
                     return;
                 }

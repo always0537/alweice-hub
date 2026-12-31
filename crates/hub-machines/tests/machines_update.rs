@@ -103,7 +103,7 @@ fn a_remote_update_is_not_forwarded() {
 #[test]
 fn reconnecting_removing_or_redeploying_waits_for_the_update() {
     let (a, b) = pair();
-    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    b.updater.set_results(vec![Some(UpdateResult::INSTALLING)]);
     let cookie = signed_in(&a);
     update(&a);
     eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
@@ -151,7 +151,7 @@ fn next_of_m1(socket: &mut common::Socket, kind: &str, wanted: impl Fn(&Value) -
 #[test]
 fn an_update_still_running_when_connected_again_is_followed_to_its_end() {
     let (a, b) = pair();
-    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    b.updater.set_results(vec![Some(UpdateResult::INSTALLING)]);
     update(&a);
     eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
     let machines = a.machines();
@@ -163,7 +163,10 @@ fn an_update_still_running_when_connected_again_is_followed_to_its_end() {
     let offline = |d: &Value| d["state"] == "offline";
     next_of_m1(&mut socket, "machine.state", offline);
     let running = next_of_m1(&mut socket, "machine.update", |_| true);
-    assert_eq!(running, json!({"id": "m1", "status": "running"}));
+    assert_eq!(
+        running,
+        json!({"id": "m1", "status": "running", "phase": "installing"})
+    );
     assert!(a.machines().is_updating(&m1()));
     let done = UpdateResult::Done {
         from: Some("0.0.1".into()),
@@ -440,7 +443,7 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     let deadline = Instant::now() + UPDATE_WITHIN;
     let result = loop {
         match r.c.machines().update_of(&m1()) {
-            Some(UpdateResult::Running) | None => {}
+            Some(UpdateResult::INSTALLING) | None => {}
             Some(result) => break result,
         }
         assert!(

@@ -154,3 +154,6 @@ impl MachinesState {
         self.machines.shutdown().await;
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

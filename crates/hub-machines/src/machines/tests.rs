@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::http::StatusCode;
 use base64::Engine;
 use hub_base::API_VERSION;
 use hub_base::Db;
@@ -50,7 +51,7 @@ fn only_a_running_update_forgotten_with_the_connection_is_lost() {
     entry.go_offline(Reason::Disconnected);
     assert_eq!(entry.update, Some(UpdateResult::failed("boom")));
     assert!(!entry.update_lost);
-    entry.update = Some(UpdateResult::Running);
+    entry.update = Some(UpdateResult::INSTALLING);
     entry.go_offline(Reason::Disconnected);
     assert_eq!(entry.update, None);
     assert!(entry.update_lost);
@@ -423,8 +424,8 @@ pub(crate) struct Harness {
     pub(crate) machines: Machines,
     pub(super) calls: mpsc::UnboundedReceiver<Call>,
     pub(super) events: Arc<Mutex<Vec<(String, Value)>>>,
-    db: Db,
-    _dir: tempfile::TempDir,
+    pub(crate) db: Db,
+    pub(crate) dir: tempfile::TempDir,
 }
 
 pub(crate) fn row(id: &str, created_at: i64) -> MachineRow {
@@ -553,7 +554,7 @@ fn harness_of(
         calls,
         events,
         db,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -708,7 +709,7 @@ impl Harness {
     }
 
     pub(super) fn log_text(&self) -> String {
-        std::fs::read_to_string(self._dir.path().join("logs").join("core.log")).unwrap_or_default()
+        std::fs::read_to_string(self.dir.path().join("logs").join("core.log")).unwrap_or_default()
     }
 
     pub(super) fn no_more_calls(&mut self) {
@@ -1428,7 +1429,8 @@ async fn connect_for_test_can_make_it_incompatible() {
 }
 
 use super::update::{LOST, NO_ANSWER_FOR, POLL_EVERY, QUIET_FOR, READ_FILE_EVERY};
-use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
+use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult, Wait};
+use crate::state::tests::state_with;
 
 const UPDATE: &str = "/api/hub/update";
 
@@ -1512,6 +1514,11 @@ impl Harness {
         }
     }
 
+    fn put_update(&self, update: UpdateResult) {
+        let mut table = self.machines.inner.table();
+        table.entries.get_mut(&m1()).unwrap().update = Some(update);
+    }
+
     pub(super) async fn updating(&mut self) -> ForwardControl {
         let forward = self.connected("m1", "hub-m1").await;
         self.machines.update(&m1()).unwrap();
@@ -1538,12 +1545,12 @@ async fn an_update_is_asked_for_every_two_seconds_until_it_ends() {
     h.forget_events();
     h.machines.update(&m1()).unwrap();
     assert!(h.machines.is_updating(&m1()));
-    assert_eq!(h.machines.update_of(&m1()), Some(UpdateResult::Running));
+    assert_eq!(h.machines.update_of(&m1()), Some(UpdateResult::INSTALLING));
     assert_eq!(
         h.kinds(),
         vec![(
             "machine.update".to_string(),
-            json!({"id": "m1", "status": "running"})
+            json!({"id": "m1", "status": "running", "phase": "installing"})
         )]
     );
     h.expect_post("tok-1")
@@ -1946,6 +1953,33 @@ async fn a_post_without_an_answer_is_followed_once_the_remote_says_it_runs() {
         h.kinds(),
         vec![("machine.update".to_string(), update_of_m1(failed(LOST)))]
     );
+}
+
+fn a_wait() -> UpdateResult {
+    UpdateResult::Waiting(Wait {
+        to: "0.9.0".to_string(),
+        held_by: None,
+        sessions: Vec::new(),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_an_install_locks_the_machine() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.connected("m1", "hub-m1").await;
+    let state = state_with(&h, Arc::default()).await;
+    for (update, locked) in [
+        (UpdateResult::PREPARING, false),
+        (a_wait(), false),
+        (UpdateResult::INSTALLING, true),
+    ] {
+        h.put_update(update.clone());
+        assert_eq!(h.machines.is_updating(&m1()), locked, "{update:?}");
+        assert!(h.machines.is_followed(&m1()), "{update:?}");
+        assert_eq!(h.machines.update(&m1()), Err(UpdateRefused::Running));
+        let refused = api::updating(&state, &m1()).map(|r| r.status());
+        assert_eq!(refused, locked.then_some(StatusCode::CONFLICT));
+    }
 }
 
 #[tokio::test(start_paused = true)]

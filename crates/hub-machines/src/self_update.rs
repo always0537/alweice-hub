@@ -1,8 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use hub_live::still_working::StillWorking;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
+
+use crate::machines::MachineId;
 
 pub trait Updater: Send + Sync {
     fn latest(&self) -> Option<String>;
@@ -44,7 +47,8 @@ impl From<UpdateResult> for Progress {
         Progress {
             by: AskedBy::Command,
             stage: match result {
-                UpdateResult::Running => Stage::Installing,
+                UpdateResult::PREPARING => Stage::Preparing,
+                UpdateResult::INSTALLING => Stage::Installing,
                 ended => Stage::Ended(ended),
             },
         }
@@ -54,7 +58,8 @@ impl From<UpdateResult> for Progress {
 impl Progress {
     fn shown(self) -> UpdateResult {
         match self.stage {
-            Stage::Preparing | Stage::Ready { .. } | Stage::Installing => UpdateResult::Running,
+            Stage::Preparing | Stage::Ready { .. } => UpdateResult::PREPARING,
+            Stage::Installing => UpdateResult::INSTALLING,
             Stage::Ended(result) => result,
         }
     }
@@ -74,10 +79,31 @@ pub enum StartFailure {
     Other(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Preparing,
+    #[default]
+    Installing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub to: String,
+    #[serde(rename = "for")]
+    pub held_by: Option<MachineId>,
+    pub sessions: Vec<StillWorking>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum UpdateResult {
-    Running,
+    Running {
+        #[serde(default)]
+        phase: Phase,
+    },
+    Waiting(Wait),
+    Canceled,
     Done {
         from: Option<String>,
         to: String,
@@ -96,6 +122,24 @@ pub enum UpdateResult {
 }
 
 impl UpdateResult {
+    pub const PREPARING: UpdateResult = UpdateResult::Running {
+        phase: Phase::Preparing,
+    };
+    pub const INSTALLING: UpdateResult = UpdateResult::Running {
+        phase: Phase::Installing,
+    };
+
+    pub fn is_followed(&self) -> bool {
+        matches!(
+            self,
+            UpdateResult::Running { .. } | UpdateResult::Waiting(_)
+        )
+    }
+
+    pub fn is_installing(&self) -> bool {
+        *self == UpdateResult::INSTALLING
+    }
+
     pub fn failed(message: impl Into<String>) -> UpdateResult {
         UpdateResult::Failed {
             step: None,
@@ -152,13 +196,17 @@ impl SelfUpdate {
         self.inner.state.borrow().clone()
     }
 
+    pub(crate) fn is_followed(&self) -> bool {
+        self.current().is_some_and(|update| update.is_followed())
+    }
+
     pub(crate) fn subscribe(&self) -> watch::Receiver<Option<UpdateResult>> {
         self.inner.state.subscribe()
     }
 
     pub(crate) async fn begin(&self) -> Begin {
         let _gate = self.inner.gate.lock().await;
-        if matches!(self.current(), Some(UpdateResult::Running)) {
+        if self.is_followed() {
             return Begin::Running;
         }
         let updater = self.inner.updater.clone();
@@ -167,7 +215,9 @@ impl SelfUpdate {
             .unwrap_or_else(|e| Err(StartFailure::Other(e.to_string())));
         match started {
             Ok(()) => {
-                self.inner.state.send_replace(Some(UpdateResult::Running));
+                self.inner
+                    .state
+                    .send_replace(Some(UpdateResult::INSTALLING));
                 tokio::spawn(self.inner.clone().poll());
                 Begin::Started
             }
@@ -181,8 +231,10 @@ impl SelfUpdate {
         if self.current().is_none() {
             match self.inner.read().await {
                 None => {}
-                Some(UpdateResult::Running) => {
-                    self.inner.state.send_replace(Some(UpdateResult::Running));
+                Some(running) if running.is_followed() => {
+                    self.inner
+                        .state
+                        .send_replace(Some(UpdateResult::INSTALLING));
                     tokio::spawn(self.inner.clone().poll());
                 }
                 Some(ended) => self.inner.end(ended).await,
@@ -218,7 +270,7 @@ impl Inner {
         loop {
             tokio::time::sleep(POLL).await;
             match self.read().await {
-                Some(UpdateResult::Running) => missing = false,
+                Some(running) if running.is_followed() => missing = false,
                 None if !missing => missing = true,
                 None => {
                     self.state
