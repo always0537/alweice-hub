@@ -513,6 +513,7 @@ export interface Session {
   state: SessionState
   owner: string | null
   turnRunning: boolean
+  returning: boolean
   background?: BackgroundItem[]
   exitReason: string | null
   resumable: { ok: boolean; reason: string | null }

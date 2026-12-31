@@ -674,6 +674,7 @@ export const texts = {
   permissionMode: 'Permission mode',
   settingRejected: (why: string) => `The agent didn't accept this setting: ${why}`,
   resumeConversation: 'Resume conversation',
+  returning: 'Resuming…',
   resumingConversation: (agentName: string) =>
     `Resuming… reading the conversation and starting ${agentName}`,
   connectionLost: 'Lost the connection to Alweice Hub. Reconnecting…',

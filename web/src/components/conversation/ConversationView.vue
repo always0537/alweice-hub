@@ -91,6 +91,7 @@ import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
+import ReturningBar from './ReturningBar.vue'
 import TakeOverBar from './TakeOverBar.vue'
 import { backToBlock, topBlock, type TopBlock } from './place'
 import { isScrolledUp, pictureScrollKey } from './scroll'
@@ -120,7 +121,10 @@ provide(
   conversationPathsKey,
   computed(() => ({ machine: machine.value, cwd: current.value?.cwd ?? null })),
 )
-const live = computed(() => current.value !== null && current.value.state !== 'ended')
+const returning = computed(() => current.value?.returning === true)
+const live = computed(
+  () => current.value !== null && current.value.state !== 'ended' && !returning.value,
+)
 const own = computed(() => (current.value ? isOwn(current.value, machine.value) : null))
 const talks = computed(() => live.value && own.value === true)
 const viewOnly = computed(() => live.value && !talks.value)
@@ -719,7 +723,12 @@ const notResumable = computed(() => {
 
 const resumeError = computed(() => (view.value?.unavailable ? '' : resumeOf.value.error))
 const hasBelow = computed(
-  () => view.value !== null || readOnly.value || resuming.value || resumeError.value !== '',
+  () =>
+    view.value !== null ||
+    readOnly.value ||
+    returning.value ||
+    resuming.value ||
+    resumeError.value !== '',
 )
 
 function resume() {
@@ -734,6 +743,7 @@ watch(
     ui.dialog === 'none' &&
     ui.inputFocus === shownKey.value &&
     view.value !== null &&
+    !returning.value &&
     (talks.value || elsewhere.value || (!live.value && resumable.value && !resuming.value)),
   (isReady) => {
     if (!isReady) return
@@ -1193,7 +1203,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :send-now-error="
                   sendNowError?.queueId === q.queueId ? sendNowError.message : undefined
                 "
-                :view-only="viewOnly"
+                :view-only="viewOnly || returning"
                 @cancel="cancel(q)"
                 @send-now="pressSendNow(q.queueId)"
                 @focus-send-now="onSendNowFocus(q.queueId, $event)"
@@ -1271,8 +1281,15 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :view-only="viewOnly"
         />
         <TaskDock v-if="view !== null && live" :key="shownKey" />
+        <ReturningBar
+          v-if="returning"
+          :session="current"
+          :ending="ending"
+          :end-error="endError"
+          @end="end"
+        />
         <Composer
-          v-if="view !== null && talks"
+          v-else-if="view !== null && talks"
           ref="composer"
           v-model="text"
           :turn-running="turnRunning"

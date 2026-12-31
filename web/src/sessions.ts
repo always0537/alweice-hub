@@ -535,6 +535,7 @@ function filled(s: Session): Session {
   return {
     ...s,
     turnRunning: typeof s.turnRunning === 'boolean' ? s.turnRunning : false,
+    returning: s.returning === true,
     background: Array.isArray(s.background) ? s.background : [],
     attention: s.attention ?? null,
     pinnedAt: s.pinnedAt ?? null,
@@ -572,6 +573,7 @@ const PATCHABLE: Record<Exclude<keyof Session, 'id'>, true> = {
   state: true,
   owner: true,
   turnRunning: true,
+  returning: true,
   background: true,
   exitReason: true,
   resumable: true,
@@ -643,14 +645,14 @@ export async function replaceStarted(
   const before = newest()
   const s = await ask()
   await loadOwners()
-  if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
+  if (metas.get(m) === meta && newest() === before) replaceSession(filled(s), m)
 }
 
 export function replaceSessionFrom(s: Session, seq: number, m: MachineId = 'local'): void {
   if (!lists.has(m)) return
   const meta = metaOf(m)
   if ((meta.changedAt.get(s.id) ?? meta.listSeq) > seq) return
-  replaceSession(s, m)
+  replaceSession(filled(s), m)
 }
 
 export function addSession(s: Session, m: MachineId = 'local'): void {
