@@ -1,3 +1,4 @@
+use hub_live::tool::ToolOutcome;
 use serde_json::{Value, json};
 
 use super::*;
@@ -10,13 +11,13 @@ const REMINDER: &str = "W:0:reminder:g1-q1";
 const ASKED_THE_USER: &str = "ask_user W g1-q1 \"hub\" null";
 const DONE: MailState = MailState::Over { end: MailEnd::Done };
 
-fn request(id: &str) -> Value {
+pub(crate) fn request(id: &str) -> Value {
     json!({"requestId": id, "kind": "permission", "title": "git push", "body": "origin",
            "options": [{"id": "a", "label": "Allow", "role": "once"},
                        {"id": "s", "label": "Always", "role": "always"}]})
 }
 
-fn ask(id: &str, to: &str, by: Option<&str>) -> Value {
+pub(crate) fn ask(id: &str, to: &str, by: Option<&str>) -> Value {
     json!({"requestId": id, "to": to, "by": by, "note": null,
            "request": request(id), "outcome": null})
 }
@@ -102,6 +103,25 @@ async fn a_lead_that_leaves_a_request_is_reminded_once_then_the_user_is_asked() 
     world.next("X:0:asks:g1-q2").await;
     assert_eq!(world.handed(ASKS).len(), 1);
     assert_eq!(world.handed(REMINDER).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_that_has_answered_is_not_reminded() {
+    let world = World::known(&[lead(json!({})), worker("W"), worker("X")], &[]).await;
+    let teams = world.teams(true);
+    world.start_checking(&teams);
+    world.change_here("W", waits_for_the_lead());
+    world.next(ASKS).await;
+    let args = json!({"worker": "W", "request": "g1-q1", "decision": "allow"});
+    let told = teams.answer_worker("L", &args).await;
+    assert!(matches!(told, ToolOutcome::Ok(_)), "{told:?}");
+    world.say_moved(ASKS, over("done"));
+    world.after_another_request().await;
+    assert_eq!(world.handed(REMINDER), []);
+    assert_eq!(world.times(ASKED_THE_USER), 0);
+
+    world.change_here("W", asks(&[ask("g1-q2", "lead", None)]));
+    world.next("W:0:asks:g1-q2").await;
 }
 
 #[tokio::test(start_paused = true)]

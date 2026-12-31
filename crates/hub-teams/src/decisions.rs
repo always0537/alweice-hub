@@ -18,7 +18,7 @@ mod table;
 use table::{Do, Handed, Letter, what_to_do};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const ALREADY_ANSWERED: &str = "ALREADY_ANSWERED";
 
@@ -188,6 +188,13 @@ impl Decisions {
                     });
                 }
             }
+        }
+    }
+
+    pub(crate) fn lead_decided(&self, worker: &Place, request: &str) {
+        let key = (worker.clone(), request.to_string());
+        if let Some(case) = self.cases().get(&key) {
+            case.known.send_modify(|known| known.is_decided = true);
         }
     }
 

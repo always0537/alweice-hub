@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Weak;
 
 use async_trait::async_trait;
-use hub_agent_base::agent_mcp::{CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER};
+use hub_agent_base::agent_mcp::{
+    ANSWER_WORKER, CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER,
+};
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
@@ -133,6 +135,7 @@ impl Sight for TeamSight {
             CREATE_WORKER => Some(teams.create_worker(session, args).await),
             STOP_WORKER => Some(teams.order(session, Order::Stop, args).await),
             END_WORKER => Some(teams.order(session, Order::End, args).await),
+            ANSWER_WORKER => Some(teams.answer_worker(session, args).await),
             _ => None,
         }
     }

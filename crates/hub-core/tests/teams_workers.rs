@@ -3,30 +3,15 @@
 mod common;
 
 use common::live::wait_until;
-use common::messages::{Hub, hub_with, id};
+use common::messages::{Hub, hub_with_teams, id, open_worker};
 use common::sign_in;
 use serde_json::{Value, json};
 
 const REPORT: &str = "[Alweice Hub] This is a report about one of your workers";
 
-fn open_worker(hub: &Hub, lead: &Value, args: Value) -> Value {
-    let told = hub.tool(lead, "create_worker", args).unwrap();
-    let opened: Value = serde_json::from_str(told.lines().next().unwrap()).unwrap();
-    hub.listed(&json!({ "id": opened["session"] }))
-}
-
 fn reports_given(hub: &Hub, lead: &Value) -> Vec<String> {
     let given = hub.given(lead).into_iter().map(|(_, text)| text);
     given.filter(|text| text.contains(REPORT)).collect()
-}
-
-fn hub_with_teams() -> (Hub, Value) {
-    let hub = hub_with(|c| c.teams = Some(true));
-    let default = json!({ "id": hub.agent }).to_string();
-    let set = hub.page("PUT", "/api/agents/default", &default);
-    assert_eq!(set.status, 200);
-    let lead = hub.start("");
-    (hub, lead)
 }
 
 #[test]

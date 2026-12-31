@@ -348,9 +348,11 @@ impl TeamSessions for FakeSide {
         &self,
         session: &str,
         request: &str,
-        _answer: LeadAnswer,
+        answer: LeadAnswer,
     ) -> Result<(), ActError> {
-        self.called(format!("answer {session} {request}")).await
+        let answer = json!(answer);
+        self.called(format!("answer {session} {request} {answer}"))
+            .await
     }
 
     async fn take_over(&self, session: &str) -> Result<Session, ActError> {
