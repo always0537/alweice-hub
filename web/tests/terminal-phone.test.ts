@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Terminal } from '../src/api'
 import { loadDraft, saveDraft } from '../src/draft'
 import { lockState } from '../src/lock'
+import { toastState } from '../src/toast'
 import { FakeXterm } from './fake-xterm'
 import {
   answer,
@@ -177,6 +178,153 @@ describe('the text field', () => {
     expect(byTest('phone-controls').exists()).toBe(false)
     xterm().focus()
     expect(xterm().isFocused).toBe(true)
+  })
+})
+
+const tap = async (name: string) => {
+  const button = byTest(name)
+  const press = new Event('pointerdown', { bubbles: true, cancelable: true })
+  button.element.dispatchEvent(press)
+  await button.trigger('click')
+  await flushPromises()
+  return press.defaultPrevented
+}
+const isPressed = (name: string) => byTest(name).attributes('aria-pressed') === 'true'
+
+function typeInto(el: HTMLTextAreaElement, data: string): void {
+  const options = { data, inputType: 'insertText', bubbles: true, cancelable: true }
+  if (!el.dispatchEvent(new InputEvent('beforeinput', options))) return
+  el.value += data
+  el.dispatchEvent(new InputEvent('input', options))
+}
+
+describe('the keys a phone lacks', () => {
+  it('send what they are, and leave the text field and its focus alone', async () => {
+    await openTerminal()
+    await field().setValue('half')
+    field().element.focus()
+    const sentBy = {
+      'key-Escape': '\x1b',
+      'key-Tab': '\t',
+      'key-ctrl-c': '\x03',
+      'key-ArrowLeft': '\x1b[D',
+      'key-ArrowUp': '\x1b[A',
+      'key-ArrowDown': '\x1b[B',
+      'key-ArrowRight': '\x1b[C',
+    }
+    for (const name of Object.keys(sentBy)) expect(await tap(name)).toBe(true)
+    expect(inputs()).toEqual(Object.values(sentBy))
+    expect(typedText()).toBe('half')
+    expect(document.activeElement).toBe(field().element)
+  })
+
+  it('cannot be used while the terminal cannot be typed in, and Ctrl is let go', async () => {
+    await openTerminal()
+    await tap('key-ctrl')
+    socket().serverClose(1001)
+    await settle()
+    const buttons = wrapper.findAll('[data-test=phone-controls] button')
+    expect(buttons).toHaveLength(11)
+    expect(buttons.filter((b) => b.attributes('disabled') === undefined)).toEqual([])
+    expect(isPressed('key-ctrl')).toBe(false)
+    typeInto(field().element, 'c')
+    expect(typedText()).toBe('c')
+  })
+
+  it.each([
+    ['c', '\x03'],
+    ['C', '\x03'],
+    ['[', '\x1b'],
+    ['\\', '\x1c'],
+    ['@', '\x00'],
+    ['?', '\x7f'],
+  ])('Ctrl and then %s sends a control character instead of it, once', async (key, control) => {
+    await openTerminal()
+    await tap('key-ctrl')
+    expect(isPressed('key-ctrl')).toBe(true)
+    typeInto(field().element, key)
+    await flushPromises()
+    expect(inputs()).toEqual([control])
+    expect(typedText()).toBe('')
+    expect(isPressed('key-ctrl')).toBe(false)
+    typeInto(field().element, key)
+    expect(typedText()).toBe(key)
+    expect(inputs()).toHaveLength(1)
+  })
+
+  it('Ctrl again lets it go, and so does a character that has no control character', async () => {
+    await openTerminal()
+    await tap('key-ctrl')
+    await tap('key-ctrl')
+    typeInto(field().element, 'c')
+    await tap('key-ctrl')
+    typeInto(field().element, '你')
+    await flushPromises()
+    expect(isPressed('key-ctrl')).toBe(false)
+    expect(typedText()).toBe('c你')
+    expect(inputs()).toEqual([])
+  })
+
+  it("Ctrl works with Android's keyboard, which composes and cannot be stopped", async () => {
+    await openTerminal()
+    const el = field().element
+    await field().setValue('ec')
+    await tap('key-ctrl')
+    compose('start', 'ec')
+    compose('update', 'ech')
+    const data = { data: 'ech', inputType: 'insertCompositionText', bubbles: true }
+    el.dispatchEvent(new InputEvent('beforeinput', data))
+    el.value = 'ech'
+    el.dispatchEvent(new InputEvent('input', data))
+    await flushPromises()
+    expect(inputs()).toEqual(['\b'])
+    expect(el.value).toBe('ec')
+    expect(typedText()).toBe('ec')
+  })
+
+  it('Paste gives the terminal what the clipboard has, or says why it cannot', async () => {
+    await openTerminal()
+    const readText = vi.fn(() => Promise.resolve('ls -l'))
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { readText } } }))
+    await field().setValue('half')
+    expect(readText).not.toHaveBeenCalled()
+    await tap('key-paste')
+    expect(inputs()).toEqual(['ls -l'])
+    expect(typedText()).toBe('half')
+
+    readText.mockRejectedValueOnce(new Error('no'))
+    await tap('key-paste')
+    expect(toastState.text).toBe(
+      "This browser doesn't let the page read the clipboard. Touch and hold the text field, then choose Paste.",
+    )
+    expect(inputs()).toHaveLength(1)
+  })
+})
+
+describe('direct typing', () => {
+  it('sends each key at once, and gives the text field back as it was', async () => {
+    await openTerminal()
+    await field().setValue('half')
+    await tap('direct-typing')
+    expect(isPressed('direct-typing')).toBe(true)
+    expect(field().isVisible()).toBe(false)
+    expect(document.activeElement).toBe(xterm().field)
+
+    typeInto(xterm().field, 'v')
+    await tap('key-ctrl')
+    typeInto(xterm().field, 'w')
+    await tap('key-ctrl')
+    const onKeyboard = new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true })
+    xterm().field.dispatchEvent(onKeyboard)
+    expect(onKeyboard.defaultPrevented).toBe(true)
+    expect(inputs()).toEqual(['v', '\x17', '\x03'])
+    expect(Object.values(localStorage).join()).not.toContain('v')
+
+    await tap('direct-typing')
+    expect(field().isVisible()).toBe(true)
+    expect(typedText()).toBe('half')
+    expect(document.activeElement).toBe(field().element)
+    expect(xterm().field.disabled).toBe(true)
   })
 })
 

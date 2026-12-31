@@ -1,14 +1,56 @@
 <script setup lang="ts">
-import { useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { finishComposition, isLatin } from '../../terminal/composing'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import type { Key } from './TerminalPanel.vue'
 
-defineProps<{ canType: boolean }>()
+const { canType, isDirect, isCtrlHeld } = defineProps<{
+  canType: boolean
+  isDirect: boolean
+  isCtrlHeld: boolean
+}>()
 const text = defineModel<string>({ required: true })
-const emit = defineEmits<{ send: [] }>()
+const emit = defineEmits<{
+  send: []
+  press: [key: Key]
+  interrupt: []
+  holdCtrl: []
+  paste: []
+  switchTyping: []
+}>()
+
+interface KeyButton {
+  test: string
+  label: string
+  shown: string
+  isPressed?: boolean
+  act(): void
+}
+
+const keyOf = (key: Key, shown: string = texts.terminalKeys[key]): KeyButton => ({
+  test: `key-${key}`,
+  label: texts.terminalKeys[key],
+  shown,
+  act: () => emit('press', key),
+})
+
+const { ctrl, ctrlC } = texts.terminalKeys
+const keys = computed<KeyButton[]>(() => [
+  keyOf('Escape'),
+  keyOf('Tab'),
+  { test: 'key-ctrl', label: ctrl, shown: ctrl, isPressed: isCtrlHeld, act: () => emit('holdCtrl') },
+  { test: 'key-ctrl-c', label: ctrlC, shown: ctrlC, act: () => emit('interrupt') },
+  { test: 'key-paste', label: texts.paste, shown: texts.paste, act: () => emit('paste') },
+  keyOf('ArrowLeft', '←'),
+  keyOf('ArrowUp', '↑'),
+  keyOf('ArrowDown', '↓'),
+  keyOf('ArrowRight', '→'),
+])
 
 const field = useTemplateRef<HTMLTextAreaElement>('field')
+defineExpose({ focus: () => field.value?.focus({ preventScroll: true }) })
+
 let composed: string | null = null
 let isSendWaiting = false
 
@@ -32,11 +74,44 @@ function onComposed(e: CompositionEvent): void {
   isSendWaiting = false
   if (isSending) onSend()
 }
+
+const keyLook =
+  'inline-grid h-10 min-w-0 place-items-center rounded-lg border text-[13px] font-medium transition-colors duration-100 disabled:opacity-40'
+const lookOf = (isPressed = false) => [
+  keyLook,
+  isPressed ? 'border-accent bg-accent text-accent-ink' : 'border-line bg-surface text-fg',
+]
 </script>
 
 <template>
   <div class="flex shrink-0 flex-col gap-1.5 border-t border-line bg-bg p-1.5" data-test="phone-controls">
-    <div class="flex items-end gap-1.5">
+    <div class="grid grid-cols-5 gap-1.5" @pointerdown.prevent @mousedown.prevent>
+      <button
+        v-for="key in keys"
+        :key="key.test"
+        type="button"
+        :class="lookOf(key.isPressed)"
+        :disabled="!canType"
+        :aria-label="key.label"
+        :aria-pressed="key.isPressed"
+        :data-test="key.test"
+        @click="key.act"
+      >
+        {{ key.shown }}
+      </button>
+      <button
+        type="button"
+        :class="lookOf(isDirect)"
+        :disabled="!canType"
+        :aria-label="texts.directTyping"
+        :aria-pressed="isDirect"
+        data-test="direct-typing"
+        @click="emit('switchTyping')"
+      >
+        <Icon name="keyboard" />
+      </button>
+    </div>
+    <div v-show="!isDirect" class="flex items-end gap-1.5">
       <textarea
         ref="field"
         :value="text"

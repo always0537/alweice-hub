@@ -38,6 +38,7 @@ export const iconPaths = {
   menu: '<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
   send: '<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>',
+  keyboard: '<rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4.2 6.8h.01M6.7 6.8h.01M9.3 6.8h.01M11.8 6.8h.01M5 9.8h6"/>',
   terminal: '<path d="M3 4.5l3 3-3 3M8 11h5"/>',
   files: '<path d="M5 2h4l3 3v7H5z"/><path d="M3 5v9h7"/>',
   sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/>',

@@ -295,6 +295,10 @@
   .xterm .xterm-scrollable-element > .scrollbar > .slider.active {
     background: var(--scrollbar-thumb-hover);
   }
+  /* iOS zooms in on a field with smaller characters when it gets the focus. */
+  .xterm .xterm-helper-textarea {
+    font-size: 16px;
+  }
   .terminal-wide .xterm {
     width: max-content;
     min-width: 100%;

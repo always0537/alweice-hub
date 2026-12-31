@@ -135,6 +135,12 @@ describe('the keys and the clipboard', () => {
     return { isTaken: e.defaultPrevented, isHeardOutside: heard.mock.calls.length > 0 }
   }
 
+  it("the keyboard of a phone doesn't change what is typed", () => {
+    const { attributes } = host.querySelector('textarea')!
+    const valueOf = (name: string) => attributes.getNamedItem(name)?.value
+    expect(['autocapitalize', 'autocorrect', 'spellcheck'].map(valueOf)).toEqual(['off', 'off', 'false'])
+  })
+
   it('Ctrl+C copies what is selected, and goes to the shell when nothing is', () => {
     press('c')
     expect(typed).toEqual(['\x03'])

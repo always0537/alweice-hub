@@ -4,9 +4,11 @@ import { ApiError, connectMachine, type MachineId, restartTerminal, takeOverTerm
 import { machineOf, machineReady } from '../../machines'
 import { isOwnTerminal, readTerminals, replaceLaunched, terminalOf } from '../../terminals'
 import { asTyped } from '../../terminal/clipboard'
+import { useHeldCtrl } from '../../terminal/heldCtrl'
 import { useKeyboardCover } from '../../terminal/keyboardCover'
 import { useTypedCommand } from '../../terminal/typedCommand'
 import { texts } from '../../texts'
+import { showToast } from '../../toast'
 import { touchPrimary } from '../../touch'
 import PhoneControls from './PhoneControls.vue'
 import TerminalNotice from './TerminalNotice.vue'
@@ -16,6 +18,7 @@ const { machine, id } = defineProps<{ machine: MachineId; id: string }>()
 
 const onTouch = touchPrimary()
 const box = useTemplateRef<HTMLElement>('box')
+const controls = useTemplateRef<InstanceType<typeof PhoneControls>>('controls')
 const panel = useTemplateRef<InstanceType<typeof TerminalPanel>>('panel')
 const terminal = computed(() => terminalOf(machine, id))
 const isOwn = computed(() => terminal.value !== null && isOwnTerminal(terminal.value, machine))
@@ -60,6 +63,30 @@ function sendTyped(): void {
   if (!canType.value) return
   panel.value!.send(`${asTyped(typed.value)}\r`)
   clearTyped()
+}
+
+const send = (data: string) => panel.value?.send(data)
+const { isHeld: isCtrlHeld, toggle: holdCtrl } = useHeldCtrl(box, send)
+watch(canType, () => (isCtrlHeld.value = false))
+
+const isDirect = ref(false)
+
+async function switchTyping(): Promise<void> {
+  isDirect.value = !isDirect.value
+  await nextTick()
+  if (isDirect.value) panel.value?.focus()
+  else controls.value?.focus()
+}
+
+async function paste(): Promise<void> {
+  let text: string
+  try {
+    text = await navigator.clipboard.readText()
+  } catch {
+    showToast(texts.cantReadClipboard)
+    return
+  }
+  await panel.value?.paste(text)
 }
 
 const isBusy = ref(false)
@@ -121,7 +148,7 @@ watch(() => machineReady(machine), reconnectWhenReady)
         :machine="machine"
         :id="id"
         :view-only="viewOnly"
-        :typed-elsewhere="onTouch"
+        :typed-elsewhere="onTouch && !isDirect"
       />
       <TerminalNotice
         v-if="notice"
@@ -133,6 +160,19 @@ watch(() => machineReady(machine), reconnectWhenReady)
         @act="notice.action && act(notice.action)"
       />
     </div>
-    <PhoneControls v-if="onTouch" v-model="typed" :can-type="canType" @send="sendTyped" />
+    <PhoneControls
+      v-if="onTouch"
+      ref="controls"
+      v-model="typed"
+      :can-type="canType"
+      :is-direct="isDirect"
+      :is-ctrl-held="isCtrlHeld"
+      @send="sendTyped"
+      @press="panel?.press($event)"
+      @interrupt="send('\x03')"
+      @hold-ctrl="holdCtrl"
+      @paste="paste"
+      @switch-typing="switchTyping"
+    />
   </div>
 </template>

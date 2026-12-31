@@ -16,7 +16,11 @@ export class FakeXterm implements Xterm {
   selected = ''
   private written: (() => void)[] = []
 
-  constructor(readonly on: XtermEvents) {
+  readonly field = document.createElement('textarea')
+
+  constructor(host: HTMLElement, readonly on: XtermEvents) {
+    host.append(this.field)
+    this.field.addEventListener('input', () => on.data(this.field.value, false))
     FakeXterm.last = this
   }
 
@@ -47,6 +51,7 @@ export class FakeXterm implements Xterm {
   }
   setFocusable(isFocusable: boolean) {
     this.isFocusable = isFocusable
+    this.field.disabled = !isFocusable
   }
   hasApplicationCursorKeys = () => this.applicationCursorKeys
   hasBracketedPaste = () => this.bracketedPaste
@@ -56,10 +61,12 @@ export class FakeXterm implements Xterm {
   }
   focus() {
     this.isFocused = this.isFocusable
+    this.field.focus()
   }
   dispose() {
     this.isDisposed = true
   }
 }
 
-export const openXterm = (_: HTMLElement, on: XtermEvents) => Promise.resolve(new FakeXterm(on))
+export const openXterm = (host: HTMLElement, on: XtermEvents) =>
+  Promise.resolve(new FakeXterm(host, on))
