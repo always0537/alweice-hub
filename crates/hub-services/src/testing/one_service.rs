@@ -144,6 +144,14 @@ impl OneService {
         wait_until_listed(&self.slot());
     }
 
+    pub(crate) fn sign_in_to(&self, id: &str, fake: &FakeService) {
+        let slot = self.services().slot(id).unwrap();
+        let url = self.connect_to(&slot, ORIGIN).unwrap();
+        let code = Returned::Code(Secret(fake.authorize(&url)));
+        self.come_back_with(&url, None, code).unwrap();
+        wait_until_listed(&slot);
+    }
+
     pub(crate) fn sign_out(&self) {
         let (services, slot) = (self.services(), self.slot());
         self.core.rt.block_on(services.sign_out(&slot)).unwrap();

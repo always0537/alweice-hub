@@ -1,12 +1,15 @@
+use std::time::Duration;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hub_base::testing::wait_until;
 use serde_json::json;
 
 use super::*;
+use crate::Hooks;
 use crate::service::Service;
 use crate::status::ServiceState;
-use crate::testing::one_service::{BROWSER, ORIGIN, OneService, app_with_secret, query};
+use crate::testing::one_service::{BROWSER, ORIGIN, OneService, app_with_secret, query, reached};
 use crate::testing::{FakeService, Part, Reply, Seen, Step, state_of};
 
 fn ended_grant(has_endpoint: bool) -> (FakeService, Seen) {
@@ -428,4 +431,38 @@ fn a_sign_in_follows_no_redirect() {
         one.log().contains(line)
     });
     assert_eq!(one.fake.elsewhere(), 0);
+}
+
+#[test]
+fn a_callback_that_takes_too_long() {
+    let one = OneService::jira();
+    let limit = Duration::from_secs(1);
+    let hooks = Hooks {
+        callback_limit: Some(limit),
+        ..Hooks::default()
+    };
+    one.in_paused_time(hooks, async |services| {
+        let bus = services.0.bus.upgrade().unwrap();
+        let slot = services.0.slots[0].clone();
+        let browser = BROWSER.to_string();
+        let url = services.connect(&slot, ORIGIN, browser).await.unwrap();
+        let held = one.fake.hold(Step::Exchange);
+        let code = Returned::Code(Secret(one.fake.authorize(&url)));
+        let (_, pending) = services.returned(&state_of(&url), BROWSER).unwrap();
+        let finish = {
+            let (services, slot) = (services.clone(), slot.clone());
+            async move { services.finish(&slot, pending, None, code).await }
+        };
+        let finish = tokio::spawn(finish);
+        let held = reached(held).await;
+        tokio::time::advance(limit).await;
+        assert_eq!(finish.await.unwrap(), Err(SignInError::Slow));
+        assert_eq!((slot.sign_in(), bus.seq()), (None, 0));
+        let mut changed = services.changed();
+        held.release();
+        changed.changed().await.unwrap();
+        assert!(slot.sign_in().unwrap().access_token.is_some());
+    });
+    let newest = one.fake.newest_refresh_token();
+    assert_eq!(one.kept_refresh_token(), Some(newest));
 }
