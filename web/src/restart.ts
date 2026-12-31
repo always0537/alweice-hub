@@ -167,7 +167,7 @@ type Step = Promise<string>
 
 async function resume(m: MachineId, id: string): Step {
   const mine = generation
-  while (!(await startResume(m, id))) {
+  while (!(await startResume(m, id, { staysInPlace: true }))) {
     if (mine !== generation) return ''
     if (isReady(m)) {
       if (resumeUnanswered(m, id) && isLive(m, id)) break

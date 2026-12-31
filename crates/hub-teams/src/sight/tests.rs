@@ -66,7 +66,7 @@ async fn a_team_of_another_hub_is_run_elsewhere_with_its_workers() {
         of("W3", "THEIRS"),
     ];
     let world = World::known(&here, &[]).await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     let sight = TeamSight(std::sync::Arc::downgrade(&teams));
     for (by, expected) in [("OURS", vec!["ENDED"]), ("W2", vec!["W2", "W3"])] {
         let seen = sight.seen_by(by).await.unwrap().into_iter();

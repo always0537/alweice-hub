@@ -53,6 +53,7 @@ import { clearPromptDrafts } from './promptDrafts'
 import { clearRequestDrafts } from './requestDrafts'
 import { resetResumes } from './resume'
 import { session } from './session'
+import { resetTeamTasks } from './teamTasks'
 import { showToast } from './toast'
 import { texts } from './texts'
 import { isRunning } from './update'
@@ -245,10 +246,12 @@ function forgetMachine(m: MachineId) {
 async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
   const quotaSeqs = new Map<MachineId, number>()
   void getHubInfo().then(
-    ({ version, os }) => {
+    ({ version, os, features, hubId }) => {
       if (mine !== generation) return
       machinesState.localVersion = version
       machinesState.localOs = os ?? null
+      machinesState.localFeatures = features ?? []
+      machinesState.hubId = hubId ?? null
     },
     () => {},
   )
@@ -342,6 +345,7 @@ export function resetSessions(): void {
   resetMachines()
   resetConversationCache()
   resetResumes()
+  resetTeamTasks()
   clearPendingPictures()
   clearPendingFiles()
   clearRequestDrafts()
@@ -681,6 +685,13 @@ export async function replaceStarted(
   if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
 }
 
+export async function replaceStartedTeam<T>(m: MachineId, ask: () => Promise<T>): Promise<T> {
+  const answered = await ask()
+  await loadOwners()
+  if (lists.has(m)) await loadList(m)
+  return answered
+}
+
 export function replaceSessionFrom(s: Session, seq: number, m: MachineId = 'local'): void {
   if (!lists.has(m)) return
   const meta = metaOf(m)
@@ -787,6 +798,10 @@ export function startSeenReporter(): void {
       shownRef.value = []
     })
   }
+}
+
+export function isAtWork(s: Session): boolean {
+  return s.state === 'running' && (s.turnRunning || (s.background ?? []).length > 0)
 }
 
 export function titleOf(s: Session): string {

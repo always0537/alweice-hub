@@ -23,7 +23,6 @@ use crate::tools;
 use crate::turns::Turns;
 
 pub(crate) struct Inner {
-    pub is_on: bool,
     pub own: Hub,
     pub acting: Arc<Acting>,
     pub hubs: Arc<dyn Hubs>,
@@ -44,13 +43,7 @@ pub(crate) struct Inner {
 pub struct TeamsState(Arc<Inner>);
 
 impl TeamsState {
-    pub(crate) fn new(
-        is_on: bool,
-        env: &PartEnv,
-        own: Hub,
-        hubs: Arc<dyn Hubs>,
-        tell: Tell,
-    ) -> TeamsState {
+    pub(crate) fn new(env: &PartEnv, own: Hub, hubs: Arc<dyn Hubs>, tell: Tell) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
@@ -69,7 +62,6 @@ impl TeamsState {
         });
         let decisions = Decisions::new(changes.clone(), env.closing.clone());
         let notices = Notices {
-            is_on,
             own: own.id.clone(),
             live: live.clone(),
             follower: follower.clone(),
@@ -81,7 +73,6 @@ impl TeamsState {
             wake: Notify::new(),
         };
         TeamsState(Arc::new(Inner {
-            is_on,
             own,
             acting,
             hubs,
@@ -97,10 +88,6 @@ impl TeamsState {
             log: env.log.clone(),
             closing: env.closing.clone(),
         }))
-    }
-
-    pub fn is_on(&self) -> bool {
-        self.0.is_on
     }
 
     pub fn acting(&self) -> &Acting {
@@ -120,7 +107,7 @@ impl TeamsState {
     }
 
     pub fn tools(&self, messages: &Arc<Messages>) -> Vec<Arc<dyn AgentTool>> {
-        tools::given(self.0.is_on, &Arc::downgrade(messages))
+        tools::given(&Arc::downgrade(messages))
     }
 
     pub(crate) fn sight(&self) -> Arc<dyn Sight> {
@@ -142,12 +129,7 @@ impl TeamsState {
             return;
         };
         inner.acting.set_here(here.clone());
-        let duties = duties(
-            inner.is_on,
-            &inner.changes,
-            &inner.decisions,
-            &inner.closing,
-        );
+        let duties = duties(&inner.changes, &inner.decisions, &inner.closing);
         let following = Following {
             live: inner.live.clone(),
             here,

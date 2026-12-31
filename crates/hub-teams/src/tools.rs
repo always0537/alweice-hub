@@ -25,14 +25,9 @@ struct TeamTool {
     messages: Weak<Messages>,
 }
 
-pub(crate) fn given(is_on: bool, messages: &Weak<Messages>) -> Vec<Arc<dyn AgentTool>> {
-    let mut given: Vec<Arc<dyn AgentTool>> = Vec::new();
-    if is_on {
-        for tool in all(messages) {
-            given.push(Arc::new(tool));
-        }
-    }
-    given
+pub(crate) fn given(messages: &Weak<Messages>) -> Vec<Arc<dyn AgentTool>> {
+    let given = all(messages).into_iter();
+    given.map(|tool| Arc::new(tool) as _).collect()
 }
 
 fn all(messages: &Weak<Messages>) -> [TeamTool; 6] {

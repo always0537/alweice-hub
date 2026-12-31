@@ -43,7 +43,7 @@ pub(crate) async fn until(what: &str, holds: impl Fn() -> bool) {
 impl World {
     pub(crate) async fn reporting(here: &[Value], there: &[Value]) -> World {
         let world = World::known(here, there).await;
-        world.start_checking(&world.teams(true));
+        world.start_checking(&world.teams());
         world
     }
 

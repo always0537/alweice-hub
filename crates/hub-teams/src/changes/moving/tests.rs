@@ -185,15 +185,12 @@ async fn one_that_is_there_already_is_left_alone() {
 
 #[tokio::test(start_paused = true)]
 async fn nothing_moves_when_one_of_them_cannot() {
-    let away = json!({"session": "GONE", "hub": "01OTHER", "title": "Ship",
-                      "machine": "laptop"});
     let theirs = json!({"hub": HUB_THERE, "held": false, "elsewhere": []});
     let here_now = [
         lead("L", &["V"]),
         view("S"),
         with("TAKEN", json!({"owner": "another"})),
         with("RUN", json!({ "team": theirs })),
-        with("LOST", json!({ "lead": away })),
     ];
     let there_now = [
         worker("V", "L", json!({"title": "Fix tests"})),
@@ -209,8 +206,6 @@ async fn nothing_moves_when_one_of_them_cannot() {
     assert_eq!(teams.refuses(&there("T"), Some(&place)).await, taken);
     let theirs = refused("Another Hub runs the team of \"RUN\". Take it over first.");
     assert_eq!(teams.refuses(&place, Some(&here("RUN"))).await, theirs);
-    let lost = refused("\"Ship\" is on laptop, which this Hub doesn't know.");
-    assert_eq!(teams.refuses(&here("LOST"), None).await, lost);
 
     teams.world.disconnect();
     let away = |live: &LiveSessions| !live.is_online(THERE);
@@ -411,4 +406,61 @@ async fn one_that_moved_out_again_is_not_told_that_it_has_a_lead() {
         what(&teams.told()),
         ["L: W joined, woken", "L: W left, woken"]
     );
+}
+
+fn led_from_there(id: &str) -> serde_json::Value {
+    let mut worker = worker(id, "V", json!({"turnRunning": true}));
+    worker["lead"]["hub"] = json!(HUB_THERE);
+    worker["lead"]["machine"] = json!("dev-box");
+    worker
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_leaves_a_lead_whose_machine_is_off_the_list() {
+    let here_now = [led_from_there("OUT"), led_from_there("ON"), view("M")];
+    let there_now = [lead("V", &["OUT", "ON"])];
+    let teams = Teams::new(&here_now, &there_now).await;
+    teams.world.take_off_the_list().await;
+
+    assert_eq!(teams.moves(&here("OUT"), None).await, []);
+    assert_eq!(teams.lead_of(&here("OUT")), None);
+    assert_eq!(teams.told(), []);
+    assert_eq!(teams.moves(&here("ON"), Some(&here("M"))).await, []);
+    assert_eq!(teams.lead_of(&here("ON")).as_deref(), Some("M"));
+    assert_eq!(what(&teams.told()), ["M: ON joined, woken", "ON: M leads"]);
+
+    assert_eq!(teams.world.there.calls(), Vec::<String>::new());
+    let disturbs = |call: &String| call.starts_with("stop") || call.starts_with("end");
+    assert!(!teams.changing_calls().iter().any(disturbs));
+    assert!(teams.seen(&here("OUT")).session.turn_running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_stays_with_a_lead_whose_machine_is_only_offline() {
+    let teams = Teams::with(|side, _, _| side.hold(&[led_from_there("W"), view("M")])).await;
+    let offline = (409, "\"V\" is on dev-box, which is offline.".to_string());
+    for to in [None, Some(&here("M"))] {
+        assert_eq!(teams.refuses(&here("W"), to).await, offline);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_off_the_list_does_not_get_what_it_could_not_be_told_before() {
+    let here_now = [led_from_there("W"), view("M")];
+    let teams = Teams::new(&here_now, &[lead("V", &["W"])]).await;
+    teams.world.there.fail(fails_once("mail V", refusal()));
+    assert_eq!(teams.moves(&here("W"), None).await.len(), 1);
+    teams.world.take_off_the_list().await;
+    assert_eq!(teams.moves(&here("W"), Some(&here("M"))).await, []);
+    assert_eq!(what(&teams.told()), ["M: W joined, woken", "W: M leads"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_with_a_worker_off_the_list_stays_where_it_is() {
+    let there_now = [worker("V", "L", json!({}))];
+    let teams = Teams::new(&[lead("L", &["V"]), view("S")], &there_now).await;
+    teams.world.take_off_the_list().await;
+    let unknown = "\"V\" is on dev-box, which this Hub doesn't know.".to_string();
+    let refused = teams.refuses(&here("L"), Some(&here("S"))).await;
+    assert_eq!(refused, (409, unknown));
 }

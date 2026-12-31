@@ -44,7 +44,7 @@ async fn world(request: Value) -> World {
 }
 
 async fn answer(world: &World, by: &str, args: Value) -> Result<String, String> {
-    let teams = world.teams(true);
+    let teams = world.teams();
     let sight = TeamSight(Arc::downgrade(&teams));
     let mut given = json!({"worker": "W", "request": "g1-q1"});
     for (key, value) in args.as_object().unwrap() {

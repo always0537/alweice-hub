@@ -45,7 +45,7 @@ pub enum AgentCommand {
         #[arg(long)]
         yes: bool,
         /// Also remove the workers its leads have from other agents
-        #[arg(long, hide = true)]
+        #[arg(long)]
         with_workers: bool,
     },
 }

@@ -4,7 +4,7 @@ mod common;
 
 use common::live::wait_until;
 use common::machines::with_token;
-use common::messages::{Hub, hub_with, id};
+use common::messages::{Hub, hub, id};
 use common::{JSON, origin};
 use serde_json::{Value, json};
 
@@ -15,10 +15,6 @@ const BY_BROWSER: [&str; 4] = [
     "/api/teams/take-over",
 ];
 const BY_TOKEN_TOO: &str = "/api/teams/remove-agent";
-
-fn with_teams() -> Hub {
-    hub_with(|c| c.teams = Some(true))
-}
 
 fn place(session: &Value) -> Value {
     json!({"machine": "local", "id": id(session)})
@@ -32,7 +28,7 @@ fn told(hub: &Hub, session: &Value, state: &str) -> usize {
 
 #[test]
 fn a_session_moves_in_and_out() {
-    let hub = with_teams();
+    let hub = hub();
     let (lead, worker) = (hub.start(""), hub.start("long"));
     hub.turn(&worker, true);
     let starts = hub.starts();
@@ -57,7 +53,7 @@ fn a_session_moves_in_and_out() {
 
 #[test]
 fn who_may_change_teams() {
-    let hub = with_teams();
+    let hub = hub();
     let page_origin = origin(&hub.c);
     let bearer = hub.c.bearer();
     for path in BY_BROWSER {
@@ -81,11 +77,5 @@ fn who_may_change_teams() {
     for path in BY_BROWSER.into_iter().chain([BY_TOKEN_TOO]) {
         let r = hub.page("POST", path, "{}");
         assert_eq!((r.status, r.code().as_str()), (423, "LOCKED"), "{path}");
-    }
-
-    let off = common::messages::hub();
-    for path in BY_BROWSER.into_iter().chain([BY_TOKEN_TOO]) {
-        let r = off.page("POST", path, "{}");
-        assert_eq!((r.status, r.code().as_str()), (404, "NOT_FOUND"), "{path}");
     }
 }

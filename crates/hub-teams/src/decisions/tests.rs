@@ -136,7 +136,7 @@ async fn a_lead_that_leaves_a_request_is_reminded_once_then_the_user_is_asked() 
 #[tokio::test(start_paused = true)]
 async fn a_lead_that_has_answered_is_not_reminded() {
     let world = World::known(&[lead(json!({})), worker("W"), worker("X")], &[]).await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     world.start_checking(&teams);
     world.change_here("W", waits_for_the_lead());
     world.next(ASKS).await;
@@ -239,7 +239,7 @@ async fn a_hub_that_starts_again_goes_on_where_the_lead_is() {
         (vec![(ASKS, DONE), (REMINDER, DONE)], ASKED_THE_USER),
     ] {
         let world = there(&state);
-        world.start_checking(&world.teams(true));
+        world.start_checking(&world.teams());
         let last = match last {
             ASKED_THE_USER => last.to_string(),
             id => format!("mail L {id}"),
@@ -256,7 +256,7 @@ async fn a_hub_that_starts_again_goes_on_where_the_lead_is() {
 #[tokio::test(start_paused = true)]
 async fn how_far_the_lead_is_is_asked_again_after_its_machine_was_away() {
     let world = there(&[]);
-    world.start_checking(&world.teams(true));
+    world.start_checking(&world.teams());
     let asked = format!("mail L {ASKS}");
     until("the request", || world.times(&asked) == 1).await;
     world.disconnect();
@@ -401,7 +401,7 @@ async fn an_answer_missed_while_the_machine_was_away_is_told_once() {
 #[tokio::test(start_paused = true)]
 async fn an_outcome_waits_for_the_leads_machine() {
     let world = there(&[]);
-    world.start_checking(&world.teams(true));
+    world.start_checking(&world.teams());
     until("the request", || !world.there.mails().is_empty()).await;
     let offline = ActError::Offline {
         machine: "dev-box".to_string(),
@@ -424,7 +424,7 @@ async fn an_outcome_waits_for_the_leads_machine() {
 #[tokio::test(start_paused = true)]
 async fn a_lead_can_still_answer_what_the_user_is_asked() {
     let world = World::known(&[lead(json!({})), worker("W"), worker("X")], &[]).await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     world.start_checking(&teams);
     world.change_here("W", waits_for_the_lead());
     world.next(ASKS).await;
@@ -451,7 +451,7 @@ async fn an_answer_missed_on_the_machine_of_both_is_told_unless_the_lead_never_h
         (kept, 0),
     ] {
         let world = there(&[(ASKS, state)]);
-        world.start_checking(&world.teams(true));
+        world.start_checking(&world.teams());
         until("the request", || !world.there.mails().is_empty()).await;
         if state == kept {
             until("the user", || world.times(ASKED_THE_USER) == 1).await;
@@ -501,7 +501,7 @@ async fn a_hub_whose_team_was_taken_over_stops_with_its_requests() {
         world
             .there
             .fail(move |call| (call == failing).then_some(ActError::Unknown));
-        world.start_checking(&world.teams(true));
+        world.start_checking(&world.teams());
         if step == answered {
             until("the request", || world.times(&asked) == 1).await;
             let closing = closed("answered", Some("Allow"), None);
@@ -543,7 +543,7 @@ impl World {
         ];
         let world = World::known(&[], &there).await;
         world.there.tell_hubs_apart();
-        world.start_checking(&world.teams(true));
+        world.start_checking(&world.teams());
         world
     }
 
@@ -604,7 +604,7 @@ async fn an_outcome_waits_until_the_lead_came_over() {
 #[tokio::test(start_paused = true)]
 async fn a_lead_is_not_done_while_the_user_is_asked_for_its_worker() {
     let world = World::known(&[lead(json!({})), worker("W")], &[]).await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     world.start_checking(&teams);
     world.change_here("W", waits_for_the_lead());
     world.next(ASKS).await;

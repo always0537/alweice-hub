@@ -17,7 +17,7 @@ async fn the_agents_of_every_machine_that_is_online_are_listed() {
     world
         .wait("the quota", |live| live.paused(HERE, "A3").is_some())
         .await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     let sight = TeamSight(std::sync::Arc::downgrade(&teams));
     let list = async || match sight.call("L", "list_agents", &json!({})).await {
         Some(ToolOutcome::Ok(list)) => serde_json::from_str::<Value>(&list).unwrap(),
@@ -34,12 +34,4 @@ async fn the_agents_of_every_machine_that_is_online_are_listed() {
     assert_eq!(list().await, json!({"machines": [here, there]}));
     world.hubs.set_machine(false);
     assert_eq!(list().await, json!({"machines": [here]}));
-}
-
-#[tokio::test(start_paused = true)]
-async fn without_teams_the_tool_is_not_known() {
-    let world = World::known(&[view("L")], &[]).await;
-    let teams = world.teams(false);
-    let sight = TeamSight(std::sync::Arc::downgrade(&teams));
-    assert_eq!(sight.call("L", "list_agents", &json!({})).await, None);
 }

@@ -703,6 +703,13 @@ export const texts = {
   startedElsewhere: 'This conversation was started by another Hub.',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
+  couldntTakeOverOne: (title: string, why: string) => `Couldn't take over "${title}": ${why}`,
+  cantReachTeam: (members: readonly { title: string; machine: string }[]) =>
+    [
+      "Can't take over the team. This Hub can't reach:",
+      ...members.map((m) => `${m.title || 'New conversation'} · ${m.machine}`),
+      'Connect that machine, or move the conversation out of the team on its own Hub.',
+    ].join('\n'),
   agentWorking: 'Working…',
   compacting: 'Compacting conversation…',
   compacted: (trigger: 'manual' | 'auto') => `Conversation compacted · ${trigger}`,
@@ -1107,6 +1114,33 @@ export const texts = {
   sortBy: 'Sort by',
   sortByName: { added: 'Added', lastSent: 'Last sent' },
   viewOptions: 'View options',
+  moveToTeam: 'Move to team…',
+  moveToTeamTitle: 'Move to team',
+  removeFromTeam: 'Remove from team',
+  endTeam: 'End team',
+  move: 'Move',
+  teamsToJoin: 'Teams to move it to',
+  noOtherLead: 'No other conversation to move it to.',
+  moveTeamConfirm: (title: string, workers: number, to: string) =>
+    `Move ${workers + 1} conversations to the team of "${to}"? "${title}" and its ${
+      workers === 1 ? 'worker both' : `${workers} workers all`
+    } become workers there.`,
+  couldntMove: (title: string, why: string) => `Couldn't move "${title}": ${why}`,
+  couldntEnd: (title: string, why: string) => `Couldn't end "${title}": ${why}`,
+  couldntRemove: (title: string, why: string) => `Couldn't remove "${title}": ${why}`,
+  leadHasWorkers: (title: string, workers: number, working: number) =>
+    `"${title}" has ${counted(workers, 'worker', 'workers')}${
+      working > 0 ? `, ${working} still working` : ''
+    }.`,
+  removeOnlyLead: 'Remove only this conversation',
+  workersStay: 'Its workers stay, each on its own.',
+  removeWholeTeam: 'Remove the whole team',
+  agentLeadsOthers: 'Some of its conversations lead workers of other agents.',
+  keepWorkers: 'Keep those workers',
+  removeWorkersToo: 'Remove those workers too',
+  stillMoving: (title: string) =>
+    `"${title}" is still being moved. Wait until that is done, then move it again.`,
+  tryAgainForRest: 'Try again to finish the rest.',
   teamSummary: (count: number, working: number) =>
     working > 0 ? `${count} sessions · ${working} working` : `${count} sessions`,
   usagePanel: 'Usage',

@@ -19,6 +19,8 @@ pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
 pub const UPDATE_PATH: &str = "/api/hub/update";
 
+pub const SESSION_TEAMS: &str = "session-teams";
+
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",
@@ -33,6 +35,7 @@ pub const FEATURES: &[&str] = &[
     "request-replies",
     crate::service_tools::FEATURE,
     "git-changes",
+    SESSION_TEAMS,
 ];
 
 pub(crate) fn routes() -> Router<MachinesState> {

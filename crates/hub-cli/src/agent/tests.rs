@@ -222,7 +222,7 @@ fn the_workers_of_its_leads_go_only_when_asked_for() {
     let mut remove = Cli::command();
     let remove = remove.find_subcommand_mut("remove").unwrap();
     let help = remove.render_long_help().to_string();
-    assert!(!help.contains("with-workers"), "{help}");
+    assert!(help.contains("--with-workers"), "{help}");
 }
 
 #[test]

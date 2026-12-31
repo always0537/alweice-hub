@@ -416,7 +416,8 @@ impl Hubs for FakeHubs {
     }
 
     fn run_of(&self, _machine: &str) -> Option<String> {
-        let is_heard = self.machines.lock().unwrap()[0].is_online;
+        let machines = self.machines.lock().unwrap();
+        let is_heard = machines.first().is_some_and(|machine| machine.is_online);
         is_heard.then(|| self.there.run.lock().unwrap().clone())
     }
 
@@ -558,12 +559,7 @@ impl World {
     }
 
     pub(crate) fn start_checking(&self, teams: &Inner) {
-        let duties = duties(
-            teams.is_on,
-            &teams.changes,
-            &teams.decisions,
-            &teams.closing,
-        );
+        let duties = duties(&teams.changes, &teams.decisions, &teams.closing);
         let _ = self.duties.0.set(duties.clone());
         let check = Check {
             own: teams.own.clone(),
@@ -579,16 +575,15 @@ impl World {
         tokio::spawn(Arc::new(check).run());
     }
 
-    pub(crate) fn teams(&self, is_on: bool) -> Arc<Inner> {
-        self.teams_of(own(), is_on)
+    pub(crate) fn teams(&self) -> Arc<Inner> {
+        self.teams_of(own())
     }
 
-    pub(crate) fn teams_of(&self, own: Hub, is_on: bool) -> Arc<Inner> {
+    pub(crate) fn teams_of(&self, own: Hub) -> Arc<Inner> {
         let changes = self.changes_of(own.clone());
         let decisions = Decisions::new(changes.clone(), self.closing.subscribe());
         let told = self.notices.clone();
         Arc::new(Inner {
-            is_on,
             own: own.clone(),
             acting: self.acting.clone(),
             hubs: self.hubs.clone(),
@@ -599,7 +594,6 @@ impl World {
             changes: changes.clone(),
             decisions,
             notices: Arc::new(Notices {
-                is_on,
                 own: own.id,
                 live: self.live.clone(),
                 follower: self.follower.clone(),
@@ -625,6 +619,14 @@ impl World {
     pub(crate) fn disconnect(&self) {
         self.hubs.set_machine(false);
         self.say_state("offline");
+    }
+
+    pub(crate) async fn take_off_the_list(&self) {
+        self.hubs.machines.lock().unwrap().clear();
+        self.bus
+            .publish("machine.removed", None, json!({"id": THERE}));
+        let is_gone = |live: &LiveSessions| !live.machines().contains(&THERE.to_string());
+        self.wait("the machine to be forgotten", is_gone).await;
     }
 
     fn say_state(&self, state: &str) {

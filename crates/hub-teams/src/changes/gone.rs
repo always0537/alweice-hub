@@ -7,7 +7,7 @@ use super::moving::report_mail;
 use super::{TeamChanges, is_gone};
 use crate::act::{ActError, MailStatus, RequestClosed, TeamMail};
 use crate::acting::Place;
-use crate::check::{Duties, NoDuties};
+use crate::check::Duties;
 use crate::decisions::Decisions;
 use crate::live::Seen;
 use crate::reports::Reports;
@@ -24,14 +24,10 @@ struct TeamDuties {
 }
 
 pub(crate) fn duties(
-    is_on: bool,
     changes: &Arc<TeamChanges>,
     decisions: &Decisions,
     closing: &watch::Receiver<bool>,
 ) -> Arc<dyn Duties> {
-    if !is_on {
-        return Arc::new(NoDuties);
-    }
     Arc::new(TeamDuties {
         changes: changes.clone(),
         reports: Reports::new(changes.clone(), closing.clone()),

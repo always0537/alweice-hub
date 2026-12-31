@@ -114,16 +114,11 @@ struct Ship {
 
 impl Ship {
     fn new(world: World) -> Ship {
-        Ship::switched(true, world)
-    }
-
-    fn switched(is_on: bool, world: World) -> Ship {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = unbounded_channel();
-        let teams = world.teams(true);
+        let teams = world.teams();
         let changes = teams.changes.clone();
         let notices = Arc::new(Notices {
-            is_on,
             own: HUB_HERE.to_string(),
             live: world.live.clone(),
             follower: world.follower.clone(),
@@ -552,14 +547,6 @@ async fn a_session_without_a_team_tells_each_limit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_hub_without_teams_does_not_say_it_was_a_limit() {
-    let world = World::with(|here, _, _| here.hold(&[with("S", json!({}))]));
-    let ship = Ship::switched(false, world);
-    let told = ship.notices.decide(at_the_limit("S")).await;
-    assert_eq!(told, Some(notice("S", Failed)));
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_turn_whose_notice_will_not_come_does_not_keep_the_held_one() {
     let ended = json!({"reason": "done"});
     let away = there(done_let_go());
@@ -617,7 +604,6 @@ async fn after_the_last_worker(leaves: Leaves) -> Ship {
             let team = ship.world.live.get(&Place::new(HERE, "L"));
             let team = team.unwrap().session.team.unwrap();
             let duties = duties(
-                true,
                 &ship.changes,
                 &ship.teams.decisions,
                 &ship.closing.subscribe(),
@@ -1064,7 +1050,6 @@ impl OneHub {
         let changes = ship.world.changes_of(own);
         let (tell, told) = unbounded_channel();
         let notices = Arc::new(Notices {
-            is_on: true,
             own: id.to_string(),
             live: ship.world.live.clone(),
             follower: ship.world.follower.clone(),

@@ -34,22 +34,6 @@ pub(crate) trait Duties: Send + Sync {
     fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool);
 }
 
-pub(crate) struct NoDuties;
-
-impl Duties for NoDuties {
-    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
-
-    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
-
-    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
-
-    fn lead_gone(&self, _worker: &Place, _lead: &Member) {}
-
-    fn mail_moved(&self, _lead: &Place, _status: &MailStatus) {}
-
-    fn request_closed(&self, _worker: &Place, _closed: &RequestClosed, _is_new: bool) {}
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hub {
     pub id: String,
@@ -60,7 +44,7 @@ pub(crate) struct Hub {
 pub(crate) struct Needs {
     pub unread: Vec<(Place, Place)>,
     pub asks: Vec<(Place, Place, Vec<Ask>)>,
-    pub unnamed: Vec<Place>,
+    pub misnamed: Vec<Place>,
     pub gone: Vec<(Place, Member)>,
     pub leadless: Vec<(Place, Member)>,
     pub to_read: HashSet<String>,
@@ -143,6 +127,34 @@ impl Everyone {
             .collect()
     }
 
+    fn has_left(&self, live: &LiveSessions, lead: &Place, worker: &Member) -> bool {
+        self.seen.iter().any(|seen| {
+            seen.session.id == worker.session
+                && self.is_known(live, seen)
+                && seen.session.led_by() != Some(&lead.session)
+        })
+    }
+
+    fn is_misnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> bool {
+        let mut named = team.elsewhere.iter();
+        !self.unnamed(live, lead, team).is_empty()
+            || named.any(|worker| self.has_left(live, lead, worker))
+    }
+
+    pub(crate) fn named_right(
+        &self,
+        live: &LiveSessions,
+        lead: &Place,
+        mut team: Team,
+    ) -> Option<Team> {
+        team.elsewhere
+            .retain(|worker| !self.has_left(live, lead, worker));
+        let unnamed = self.unnamed(live, lead, &team);
+        team.elsewhere.extend(unnamed);
+        let has_workers = !team.elsewhere.is_empty() || self.workers_of(lead).next().is_some();
+        has_workers.then_some(team)
+    }
+
     pub(crate) fn as_member(&self, seen: &Seen) -> Option<Member> {
         let hub = self.hubs.get(&seen.place.machine)?;
         Some(Member {
@@ -186,8 +198,8 @@ impl Check {
                     needs.asks.push((lead.clone(), place.clone(), asks));
                 }
             }
-            if !everyone.unnamed(&self.live, lead, team).is_empty() {
-                needs.unnamed.push(lead.clone());
+            if everyone.is_misnamed(&self.live, lead, team) {
+                needs.misnamed.push(lead.clone());
             }
             self.look_for(&everyone, lead, team, &mut needs);
         }
@@ -257,39 +269,33 @@ impl Check {
         for machine in &needs.to_read {
             self.follower.read_again(machine);
         }
-        for lead in needs.unnamed {
+        for lead in needs.misnamed {
             let this = self.clone();
-            tokio::spawn(async move { this.name_workers(&lead).await });
+            tokio::spawn(async move { this.name_right(&lead).await });
         }
     }
 
-    async fn name_workers(&self, lead: &Place) {
+    async fn name_right(&self, lead: &Place) {
         let _turn = self.turns.turn(&lead.session).await;
-        let Some((seen, team)) = self.live.get(lead).zip(self.with_unnamed(lead)) else {
+        let everyone = self.everyone();
+        let mut teams = everyone.teams_of(&self.own);
+        let team = teams.find(|(place, _)| *place == lead);
+        let Some((seen, (_, team))) = self.live.get(lead).zip(team) else {
             return;
         };
-        match write_team(&self.acting, &seen, Some(team)).await {
+        if !everyone.is_misnamed(&self.live, lead, team) {
+            return;
+        }
+        let team = everyone.named_right(&self.live, lead, team.clone());
+        match write_team(&self.acting, &seen, team).await {
             Ok(()) | Err(ActError::Offline { .. } | ActError::Unknown) => {}
             Err(ActError::Refused { code, .. }) if code == TEAM_TAKEN => {}
             Err(ActError::Refused { code, message }) => self.log.error(&format!(
-                "Couldn't add the workers on other machines to the team of session {}: {code}: \
-                 {message}",
+                "Couldn't correct the workers on other machines in the team of session {}: \
+                 {code}: {message}",
                 lead.session
             )),
         }
-    }
-
-    fn with_unnamed(&self, lead: &Place) -> Option<Team> {
-        let everyone = self.everyone();
-        let mut teams = everyone.teams_of(&self.own);
-        let (_, team) = teams.find(|(place, _)| *place == lead)?;
-        let unnamed = everyone.unnamed(&self.live, lead, team);
-        if unnamed.is_empty() {
-            return None;
-        }
-        let mut team = team.clone();
-        team.elsewhere.extend(unnamed);
-        Some(team)
     }
 
     pub(crate) async fn run(self: Arc<Self>) {

@@ -24,7 +24,7 @@ async fn world() -> World {
 }
 
 async fn call(world: &World, by: &str, tool: &str, args: Value) -> Result<String, String> {
-    let teams = world.teams(true);
+    let teams = world.teams();
     let sight = TeamSight(Arc::downgrade(&teams));
     match sight.call(by, tool, &args).await {
         Some(ToolOutcome::Ok(text)) => Ok(text),

@@ -4,7 +4,7 @@ mod common;
 
 use common::live::{turn_done, wait_until, work_text};
 use common::machines::hub_id;
-use common::messages::{Hub, hub_with, id};
+use common::messages::{Hub, hub, id};
 use common::push::{PushService, kind_and_session, turned_on};
 use hub_agent::session::{Mail, MailFrom};
 use hub_core::push_testing::TestBrowser;
@@ -24,7 +24,7 @@ struct Ship {
 
 impl Ship {
     fn new() -> Ship {
-        let hub = hub_with(|c| c.teams = Some(true));
+        let hub = hub();
         let prompts = json!([
             {"match": "the task", "steps": []},
             {"steps": [turn_done()]},

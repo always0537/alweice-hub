@@ -20,7 +20,7 @@ async fn world(ask: Value) -> World {
 }
 
 async fn pass_on(world: &World, by: &str, note: Value) -> Result<String, String> {
-    let teams = world.teams(true);
+    let teams = world.teams();
     let sight = TeamSight(Arc::downgrade(&teams));
     let args = json!({"worker": "W", "request": "g1-q1", "note": note});
     match sight.call(by, "ask_user", &args).await {
@@ -125,7 +125,7 @@ async fn away(is_cut_off_first: bool) -> (World, Arc<Inner>) {
             offline
         })
     });
-    let teams = world.teams(true);
+    let teams = world.teams();
     (world, teams)
 }
 
@@ -212,7 +212,7 @@ async fn the_lead_of_a_team_another_hub_runs_decides_nothing() {
     let mut taken = lead(json!({}));
     taken["team"] = run_by("01HUX")["team"].clone();
     let world = World::known(&[taken, asking(waiting())], &[]).await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     let sight = TeamSight(Arc::downgrade(&teams));
     let args = json!({"worker": "W", "request": "g1-q1", "decision": "allow"});
     for tool in ["answer_worker", "ask_user"] {
@@ -237,7 +237,7 @@ fn done(again: bool) -> SessionNotice {
 #[tokio::test(start_paused = true)]
 async fn the_notice_of_a_request_goes_out_and_leaves_a_held_done_held() {
     let world = world(waiting()).await;
-    let teams = world.teams(true);
+    let teams = world.teams();
     let gate = &teams.notices;
     assert_eq!(gate.decide(done(false)).await, None);
     assert_eq!(call(&teams).await, Ok(ASKED.to_string()));
