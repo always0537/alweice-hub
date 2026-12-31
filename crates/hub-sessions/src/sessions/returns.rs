@@ -75,6 +75,7 @@ pub(super) struct Returning {
     pub from_version: String,
     pub unfinished: Unfinished,
     pub settings: Settings,
+    pub unsaid: bool,
     pub unread: Vec<Queued>,
     pub sent_since: Vec<Queued>,
     pub over: watch::Sender<()>,
@@ -144,6 +145,7 @@ impl Entry {
             from_version: from_version.to_string(),
             unfinished: Unfinished::default(),
             settings: Settings::default(),
+            unsaid: false,
             unread: Vec::new(),
             sent_since: Vec::new(),
             over: watch::Sender::default(),
@@ -152,6 +154,7 @@ impl Entry {
             Entry::Running(handle) if !handle.ending => Some(Returning {
                 unfinished: handle.unfinished(),
                 settings: handle.settings_to_keep(),
+                unsaid: handle.unsaid,
                 unread: handle.unread.clone(),
                 ..nothing_done_yet(&handle.owner)
             }),
@@ -434,7 +437,11 @@ impl Sessions {
             .await?
             .ok_or(SessionError::SessionNotFound)?;
         let facts = self.facts_to_start(&row).await?;
-        self.start_again(guard, row, facts).await
+        if self.is_unsaid(id) {
+            return self.start_over(guard, row, facts).await;
+        }
+        let resume = Some(row.agent_session_id.clone());
+        self.start_again(guard, row, facts, resume).await
     }
 
     pub(super) async fn cancel_return(&self, id: &str) -> bool {
@@ -509,6 +516,11 @@ impl Sessions {
             returning.sent_since.push(queued);
         }
         Ok(Some(queue_id))
+    }
+
+    pub(super) fn is_unsaid(&self, id: &str) -> bool {
+        let live = self.live();
+        live.returning.get(id).is_some_and(|one| one.unsaid)
     }
 
     pub(super) fn queued_for_return(&self, id: &str) -> Option<(u64, Vec<Queued>)> {

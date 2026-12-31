@@ -35,6 +35,7 @@ pub(super) struct Row {
     written_at: i64,
     unfinished: Unfinished,
     settings: Settings,
+    unsaid: bool,
     unread: String,
     launch: Option<String>,
     tools: Option<String>,
@@ -109,6 +110,7 @@ impl Row {
             written_at,
             unfinished: returning.unfinished,
             settings: returning.settings.clone(),
+            unsaid: returning.unsaid,
             unread: unread_of(returning),
             launch: returning
                 .owner
@@ -161,8 +163,8 @@ fn write_unless_given_up(
         tx.execute(
             "INSERT OR REPLACE INTO session_returns
                 (session_id, event, from_version, written_at, go_on, schedules, unanswered,
-                 unread, mode, model, effort, launch, tools)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+                 unread, mode, model, effort, launch, tools, unsaid)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
              WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
             params![
                 row.session_id,
@@ -178,6 +180,7 @@ fn write_unless_given_up(
                 row.settings.effort,
                 row.launch,
                 row.tools,
+                row.unsaid,
             ],
         )?;
     }
@@ -203,7 +206,7 @@ pub(super) fn take(conn: &mut Connection, now: i64, wanted: bool) -> rusqlite::R
     let taken = {
         let mut stmt = tx.prepare(
             "SELECT r.session_id, s.agent_id, r.event, r.from_version, r.go_on, r.schedules,
-                    r.unanswered, r.unread, r.mode, r.model, r.effort, r.launch, r.tools
+                    r.unanswered, r.unread, r.mode, r.model, r.effort, r.launch, r.tools, r.unsaid
              FROM session_returns r JOIN sessions s ON s.id = r.session_id
              ORDER BY s.updated_at DESC, s.id DESC",
         )?;
@@ -247,6 +250,7 @@ fn taken_of(r: &rusqlite::Row) -> rusqlite::Result<Option<Taken>> {
                 model: r.get(9)?,
                 effort: r.get(10)?,
             },
+            unsaid: r.get(13)?,
             unread: numbered
                 .filter_map(|(number, unread)| unread.into_queued(number))
                 .collect(),

@@ -278,6 +278,7 @@ pub(super) struct Actor {
     id: String,
     agent_id: String,
     live: Box<dyn LiveSession>,
+    was_told: bool,
     started_at: Instant,
     commands: mpsc::UnboundedReceiver<Command>,
     _ended: watch::Sender<()>,
@@ -342,6 +343,7 @@ impl Actor {
         id: String,
         agent_id: String,
         live: Box<dyn LiveSession>,
+        is_new: bool,
         started_at: Instant,
         launch: Option<LaunchTicket>,
         commands: mpsc::UnboundedReceiver<Command>,
@@ -353,6 +355,7 @@ impl Actor {
             id,
             agent_id,
             live,
+            was_told: !is_new,
             started_at,
             commands,
             _ended: ended,
@@ -757,6 +760,7 @@ impl Actor {
             return;
         };
         handle.settings = self.settings();
+        handle.unsaid = self.is_unsaid();
         let mut unread: Vec<&Queued> = self
             .unread
             .iter()
@@ -1443,11 +1447,15 @@ impl Actor {
     }
 
     /// `history` is not enough when empty: an agent that cannot read its record gives that too.
-    fn is_empty(&self) -> bool {
-        self.history.is_none()
+    fn is_unsaid(&self) -> bool {
+        !self.was_told
+            && self.history.is_none()
             && !self.turn_running
-            && self.waiting().is_empty()
             && self.folder.items().is_empty()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.is_unsaid() && self.waiting().is_empty()
     }
 
     async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
@@ -1854,8 +1862,20 @@ impl Actor {
         self.show_work();
     }
 
+    fn may_be_given(&mut self) -> bool {
+        let mut live = self.sessions.live();
+        if live.shutting_down {
+            return false;
+        }
+        self.was_told = true;
+        if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
+            handle.unsaid = false;
+        }
+        true
+    }
+
     fn stopped_first(&mut self, queued: &Queued) -> Option<Result<(), SessionError>> {
-        if !self.is_stopping() {
+        if self.may_be_given() {
             return None;
         }
         self.handing = None;
