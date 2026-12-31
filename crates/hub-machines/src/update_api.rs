@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hub_base::API_VERSION;
 use hub_base::auth::Auth;
-use hub_base::body::object;
+use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
 use hub_base::log::Log;
@@ -26,13 +26,15 @@ use tokio::time::Instant;
 use crate::MachinesState;
 use crate::errors;
 use crate::machines::{MachineId, MachineState, MachineView, UpdateRefused, update_data};
-use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, UpdateResult};
+use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, Button, NotWaiting, UpdateResult};
 
 #[cfg(test)]
 mod tests;
 
 pub const UPDATE_PATH: &str = "/api/update";
 pub const CHECK_PATH: &str = "/api/update/check";
+pub const NOW_PATH: &str = "/api/update/now";
+pub const CANCEL_PATH: &str = "/api/update/cancel";
 
 pub const NOT_CONNECTED: &str = "This machine was not connected after the local update.";
 
@@ -40,6 +42,8 @@ pub(crate) fn routes() -> Router<MachinesState> {
     Router::new()
         .route(UPDATE_PATH, post(update))
         .route(CHECK_PATH, post(check))
+        .route(NOW_PATH, post(now))
+        .route(CANCEL_PATH, post(cancel))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -334,6 +338,66 @@ async fn check(State(state): State<MachinesState>, auth: Option<Extension<Auth>>
     match tokio::task::spawn_blocking(move || updater.check()).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.internal("check for a new version", e).into_response(),
+    }
+}
+
+async fn now(
+    State(state): State<MachinesState>,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    press(&state, auth, body, Button::Now).await
+}
+
+async fn cancel(
+    State(state): State<MachinesState>,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    press(&state, auth, body, Button::Cancel).await
+}
+
+async fn press(
+    state: &MachinesState,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+    button: Button,
+) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let machine = match object(body).and_then(machine_field) {
+        Ok(machine) => machine,
+        Err(e) => return e.into_response(),
+    };
+    pressed(if machine == LOCAL {
+        press_local(state, button)
+    } else {
+        press_remote(state, &machine)
+    })
+}
+
+fn machine_field(body: Map<String, Value>) -> Result<MachineId, ApiError> {
+    string_field(&body, "machine").map(str::to_string)
+}
+
+pub(crate) fn press_local(state: &MachinesState, button: Button) -> Result<(), ApiError> {
+    let result = state.self_update.press(button);
+    result.map_err(|NotWaiting| errors::not_waiting())
+}
+
+fn press_remote(state: &MachinesState, id: &MachineId) -> Result<(), ApiError> {
+    match state.machines.get(id) {
+        None => Err(ApiError::machine_not_found()),
+        Some(view) if view.state != MachineState::Connected => Err(ApiError::machine_offline()),
+        Some(_) => Err(errors::not_waiting()),
+    }
+}
+
+pub(crate) fn pressed(result: Result<(), ApiError>) -> Response {
+    match result {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

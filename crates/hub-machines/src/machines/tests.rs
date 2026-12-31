@@ -208,7 +208,7 @@ fn route_debug_hides_the_token() {
     assert!(!format!("{route:?}").contains("secret-token"));
 }
 
-pub(super) enum Call {
+pub(crate) enum Call {
     Exec {
         cmd: String,
         reply: oneshot::Sender<Result<Output, SshError>>,
@@ -365,17 +365,17 @@ impl Forward for FakeForward {
     }
 }
 
-pub(super) struct ForwardControl {
-    pub(super) end: oneshot::Sender<SshError>,
-    pub(super) closed: watch::Receiver<bool>,
+pub(crate) struct ForwardControl {
+    pub(crate) end: oneshot::Sender<SshError>,
+    pub(crate) closed: watch::Receiver<bool>,
 }
 
 impl ForwardControl {
-    pub(super) fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         *self.closed.borrow()
     }
 
-    pub(super) async fn wait_closed(&mut self) {
+    pub(crate) async fn wait_closed(&mut self) {
         tokio::time::timeout(Duration::from_secs(5), self.closed.wait_for(|c| *c))
             .await
             .expect("the forward was closed")
@@ -383,7 +383,7 @@ impl ForwardControl {
     }
 }
 
-pub(super) fn fake_forward(port: u16) -> (Box<dyn Forward>, ForwardControl) {
+pub(crate) fn fake_forward(port: u16) -> (Box<dyn Forward>, ForwardControl) {
     let (end_tx, end_rx) = oneshot::channel();
     let (closed_tx, closed_rx) = watch::channel(false);
     (
@@ -399,7 +399,7 @@ pub(super) fn fake_forward(port: u16) -> (Box<dyn Forward>, ForwardControl) {
     )
 }
 
-pub(super) fn ok(stdout: &str) -> Result<Output, SshError> {
+pub(crate) fn ok(stdout: &str) -> Result<Output, SshError> {
     Ok(Output {
         code: 0,
         stdout: stdout.into(),
@@ -407,13 +407,13 @@ pub(super) fn ok(stdout: &str) -> Result<Output, SshError> {
     })
 }
 
-pub(super) fn status_json(hub_id: Option<&str>, linger: Value, bound: bool) -> String {
+pub(crate) fn status_json(hub_id: Option<&str>, linger: Value, bound: bool) -> String {
     json!({"version": "0.8.0", "api": API_VERSION, "running": hub_id.is_some(), "port": 7800,
            "linger": linger, "hubId": hub_id, "boundToSession": bound})
     .to_string()
 }
 
-pub(super) fn hub_json(api: u32) -> Answer {
+pub(crate) fn hub_json(api: u32) -> Answer {
     (
         200,
         Bytes::from(json!({"api": api, "version": "0.8.0", "pid": 1}).to_string()),
@@ -422,8 +422,8 @@ pub(super) fn hub_json(api: u32) -> Answer {
 
 pub(crate) struct Harness {
     pub(crate) machines: Machines,
-    pub(super) calls: mpsc::UnboundedReceiver<Call>,
-    pub(super) events: Arc<Mutex<Vec<(String, Value)>>>,
+    pub(crate) calls: mpsc::UnboundedReceiver<Call>,
+    pub(crate) events: Arc<Mutex<Vec<(String, Value)>>>,
     pub(crate) db: Db,
     pub(crate) dir: tempfile::TempDir,
 }
@@ -496,7 +496,7 @@ impl Updater for OneRelease {
     }
 }
 
-pub(super) fn harness_with_data_links(rows: Vec<MachineRow>) -> Harness {
+pub(crate) fn harness_with_data_links(rows: Vec<MachineRow>) -> Harness {
     harness_of(rows, true, None)
 }
 
@@ -555,14 +555,14 @@ fn harness_of(
 }
 
 impl Harness {
-    pub(super) async fn next(&mut self) -> Call {
+    pub(crate) async fn next(&mut self) -> Call {
         tokio::time::timeout(Duration::from_secs(60), self.calls.recv())
             .await
             .expect("a call to the remote")
             .expect("the machines are there")
     }
 
-    pub(super) async fn up_to_forward(&mut self, local_port: u16) -> ForwardControl {
+    pub(crate) async fn up_to_forward(&mut self, local_port: u16) -> ForwardControl {
         match self.next().await {
             Call::Exec { cmd, reply } => {
                 assert!(cmd.contains("status --json"), "{cmd}");
@@ -587,7 +587,7 @@ impl Harness {
         }
     }
 
-    pub(super) async fn after_forward(&mut self, status: &str, token: &str, api: u32) {
+    pub(crate) async fn after_forward(&mut self, status: &str, token: &str, api: u32) {
         match self.next().await {
             Call::Get {
                 path,
@@ -621,7 +621,7 @@ impl Harness {
         }
     }
 
-    pub(super) async fn answer_exec(&mut self, want: &str, answer: Result<Output, SshError>) {
+    pub(crate) async fn answer_exec(&mut self, want: &str, answer: Result<Output, SshError>) {
         match self.next().await {
             Call::Exec { cmd, reply } => {
                 assert!(cmd.contains(want), "{cmd} lacks {want}");
@@ -631,7 +631,7 @@ impl Harness {
         }
     }
 
-    pub(super) async fn connected(&mut self, id: &str, hub_id: &str) -> ForwardControl {
+    pub(crate) async fn connected(&mut self, id: &str, hub_id: &str) -> ForwardControl {
         let machines = self.machines.clone();
         let id_owned = id.to_string();
         let task = tokio::spawn(async move { machines.connect(&id_owned).await });
@@ -647,7 +647,7 @@ impl Harness {
         control
     }
 
-    pub(super) fn view(&self, id: &str) -> MachineView {
+    pub(crate) fn view(&self, id: &str) -> MachineView {
         self.machines
             .list()
             .into_iter()
@@ -655,7 +655,7 @@ impl Harness {
             .expect("on the list")
     }
 
-    pub(super) fn states(&self) -> Vec<(String, Option<String>)> {
+    pub(crate) fn states(&self) -> Vec<(String, Option<String>)> {
         self.events
             .lock()
             .unwrap()
@@ -670,7 +670,7 @@ impl Harness {
             .collect()
     }
 
-    pub(super) async fn data_forward(&mut self, local_port: u16) -> ForwardControl {
+    pub(crate) async fn data_forward(&mut self, local_port: u16) -> ForwardControl {
         match self.next().await {
             Call::Forward { port, cmd, reply } => {
                 assert_eq!(port, 7800);
@@ -683,7 +683,7 @@ impl Harness {
         }
     }
 
-    pub(super) async fn connected_with_data(
+    pub(crate) async fn connected_with_data(
         &mut self,
         id: &str,
         hub_id: &str,
@@ -704,11 +704,11 @@ impl Harness {
         (control, data)
     }
 
-    pub(super) fn log_text(&self) -> String {
+    pub(crate) fn log_text(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("logs").join("core.log")).unwrap_or_default()
     }
 
-    pub(super) fn no_more_calls(&mut self) {
+    pub(crate) fn no_more_calls(&mut self) {
         assert!(
             self.calls.try_recv().is_err(),
             "the remote was called again"
@@ -730,7 +730,7 @@ impl Harness {
     }
 }
 
-pub(super) fn state(s: &str, reason: Option<&str>) -> (String, Option<String>) {
+pub(crate) fn state(s: &str, reason: Option<&str>) -> (String, Option<String>) {
     (s.to_string(), reason.map(str::to_string))
 }
 
@@ -1465,7 +1465,7 @@ impl Harness {
         self.events.lock().unwrap().clear();
     }
 
-    pub(super) async fn next_within(&mut self, within: Duration) -> Option<Call> {
+    pub(crate) async fn next_within(&mut self, within: Duration) -> Option<Call> {
         tokio::time::timeout(within, self.calls.recv())
             .await
             .ok()
@@ -1515,7 +1515,7 @@ impl Harness {
         table.entries.get_mut(&m1()).unwrap().update = Some(update);
     }
 
-    pub(super) async fn updating(&mut self) -> ForwardControl {
+    pub(crate) async fn updating(&mut self) -> ForwardControl {
         let forward = self.connected("m1", "hub-m1").await;
         self.machines.update(&m1()).unwrap();
         self.expect_post("tok-1")

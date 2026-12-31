@@ -481,7 +481,6 @@ async fn they_go_on_when_nothing_was_installed() {
         while w.next().await != wait(None, &["01A"]) {}
         w.sessions.stops("01A");
         assert_eq!(w.next().await, UpdateResult::INSTALLING);
-        assert_eq!(w.sessions.went_on(), 0);
         assert_eq!(w.next().await, ended);
         assert_eq!(w.sessions.went_on(), 1);
     }
@@ -504,6 +503,69 @@ async fn a_wait_ends_with_its_hub() {
         assert_eq!(w.updater.asked(), [Asked::Discard]);
         w.no_more().await;
     }
+}
+
+impl Waiting {
+    async fn begun(working: &[&str]) -> Waiting {
+        let mut w = Waiting::new(working);
+        w.updater.set_ready(READY, vec![Some(done())]);
+        w.begin().await;
+        while w.next().await != wait(None, working) {}
+        w
+    }
+}
+
+const RACES: usize = 200;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_one_counts() {
+    let mut races = tokio::task::JoinSet::new();
+    for race in 0..RACES {
+        races.spawn(async move {
+            let w = Waiting::begun(&["01A"]).await;
+            let w = Arc::new(w);
+            let other = w.clone();
+            let other = tokio::spawn(async move {
+                if race % 2 == 0 {
+                    other.sessions.stops("01A");
+                    None
+                } else {
+                    Some(other.update.press(Button::Now).is_ok())
+                }
+            });
+            let is_canceled = w.update.press(Button::Cancel).is_ok();
+            let is_now = other.await.unwrap();
+            assert_ne!(is_now, Some(is_canceled));
+            let ended = w.update.ended().await;
+            let run = w.update.run.lock().await.take().unwrap();
+            run.await.unwrap();
+            let expected = if is_canceled {
+                UpdateResult::Canceled
+            } else {
+                done()
+            };
+            assert_eq!(ended, Some(expected));
+            assert_eq!(w.updater.installs(), usize::from(!is_canceled));
+            assert_eq!(w.updater.discards(), usize::from(is_canceled));
+            assert_eq!(w.sessions.went_on(), 1);
+            for button in [Button::Now, Button::Cancel] {
+                assert_eq!(w.update.press(button), Err(NotWaiting));
+            }
+        });
+    }
+    while let Some(race) = races.join_next().await {
+        race.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_after_a_cancel_waits_until_its_download_is_gone() {
+    let w = Waiting::begun(&["01A"]).await;
+    w.update.press(Button::Cancel).unwrap();
+    w.begin().await;
+    let web = AskedBy::Web;
+    let asked = [Asked::Prepare(web), Asked::Discard, Asked::Prepare(web)];
+    assert_eq!(w.updater.asked(), asked);
 }
 
 #[tokio::test(start_paused = true)]

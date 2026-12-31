@@ -15,11 +15,14 @@ use tokio::sync::watch;
 
 use crate::MachinesState;
 use crate::errors;
-use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, UpdateResult};
+use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, Button, UpdateResult};
+use crate::update_api;
 
 pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
 pub const UPDATE_PATH: &str = "/api/hub/update";
+pub const UPDATE_NOW_PATH: &str = "/api/hub/update/now";
+pub const UPDATE_CANCEL_PATH: &str = "/api/hub/update/cancel";
 
 pub const FEATURES: &[&str] = &[
     "files",
@@ -42,6 +45,8 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .route(HUB_PATH, get(info))
         .route(STOP_PATH, post(stop))
         .route(UPDATE_PATH, post(update).get(update_state))
+        .route(UPDATE_NOW_PATH, post(update_now))
+        .route(UPDATE_CANCEL_PATH, post(cancel_update))
 }
 
 async fn info(State(state): State<MachinesState>) -> Json<serde_json::Value> {
@@ -104,6 +109,23 @@ async fn update(State(state): State<MachinesState>, req: Request) -> Response {
         Begin::Busy(message) => errors::update_running(message).into_response(),
         Begin::Other(message) => errors::update_start_failed(message).into_response(),
     }
+}
+
+async fn update_now(State(state): State<MachinesState>, req: Request) -> Response {
+    press(&state, req, Button::Now).await
+}
+
+async fn cancel_update(State(state): State<MachinesState>, req: Request) -> Response {
+    press(&state, req, Button::Cancel).await
+}
+
+async fn press(state: &MachinesState, req: Request, button: Button) -> Response {
+    if !with_token(&req) {
+        return ApiError::token_required().into_response();
+    }
+    // Read the body first, for the reason `stop` gives.
+    let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
+    update_api::pressed(update_api::press_local(state, button))
 }
 
 async fn update_state(State(state): State<MachinesState>, req: Request) -> Response {

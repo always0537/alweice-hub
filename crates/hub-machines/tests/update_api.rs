@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::machines::{browser, connect_to, eventually, free_port, with_token};
-use common::{Resp, TestCore, live, next, sign_in, try_connect};
+use common::{JSON, Resp, TestCore, live, next, sign_in, try_connect};
 use hub_machines::machines::MachineState;
 use hub_machines::self_update::{StartFailure, UpdateResult};
 use serde_json::{Value, json};
@@ -139,6 +139,28 @@ fn the_token_cannot_update() {
     assert_error(&r, 403, "BROWSER_ONLY");
     assert_eq!(h.a.updater.prepares(), 0);
     assert!(!plan_file(&h.a).exists());
+}
+
+#[test]
+fn only_an_unlocked_browser_may_say_now_or_cancel() {
+    let h = hubs();
+    let body = Some(r#"{"machine":"local"}"#);
+    for path in ["/api/update/now", "/api/update/cancel"] {
+        let r = with_token(&h.a, "POST", path, body);
+        assert_error(&r, 403, "BROWSER_ONLY");
+        assert_eq!(h.a.req("POST", path, &[JSON], body).status, 401);
+        let r = browser(&h.a, &h.cookie, "POST", path, body);
+        assert_error(&r, 409, "NOT_WAITING");
+        let forwarded = format!("/api/machines/m1{path}");
+        let r = browser(&h.a, &h.cookie, "POST", &forwarded, body);
+        assert_error(&r, 404, "NOT_FORWARDED");
+    }
+    let r = browser(&h.a, &h.cookie, "POST", "/api/lock", Some("{}"));
+    assert_eq!(r.status, 204, "{}", r.body);
+    for path in ["/api/update/now", "/api/update/cancel"] {
+        let r = browser(&h.a, &h.cookie, "POST", path, body);
+        assert_error(&r, 423, "LOCKED");
+    }
 }
 
 #[test]

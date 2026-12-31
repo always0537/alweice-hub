@@ -1,4 +1,9 @@
+use std::sync::Arc;
+
 use super::*;
+use crate::machines::tests::{Harness, harness, m1, row};
+use crate::state::tests::state_with;
+use crate::testing::{FakeSessions, FakeUpdater};
 
 fn is_newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
@@ -193,4 +198,140 @@ fn only_the_batch_of_the_plan_that_ended_has_started() {
     let none = Updates::new(None);
     none.plan_ended("01JBATCH");
     assert_eq!(none.batch(), None);
+}
+
+const TO: &str = "9.9.9";
+
+struct Fixture {
+    h: Harness,
+    updater: Arc<FakeUpdater>,
+    sessions: Arc<FakeSessions>,
+    state: MachinesState,
+}
+
+fn cookie() -> Option<Extension<Auth>> {
+    let id_hash = "a".to_string();
+    Some(Extension(Auth::Cookie { id_hash }))
+}
+
+async fn answer_of(response: Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    let body = serde_json::from_slice(&body.unwrap()).unwrap();
+    (status, body)
+}
+
+fn refused(status: u16, code: &str, message: &str) -> (u16, Value) {
+    let body = json!({"error": {"code": code, "message": message}});
+    (status, body)
+}
+
+fn not_waiting() -> (u16, Value) {
+    refused(409, "NOT_WAITING", "This update isn't waiting.")
+}
+
+impl Fixture {
+    async fn new() -> Fixture {
+        let h = harness(vec![row("m1", 1), row("m2", 2)]);
+        let updater: Arc<FakeUpdater> = Arc::default();
+        let sessions: Arc<FakeSessions> = Arc::default();
+        let state = state_with(&h, updater.clone()).await;
+        state.set_sessions_for_update(sessions.clone());
+        state.follow();
+        state.self_update.taken_over().await;
+        Fixture {
+            h,
+            updater,
+            sessions,
+            state,
+        }
+    }
+
+    async fn post(&self, body: Value) -> (u16, Value) {
+        let body = Ok(Bytes::from(body.to_string()));
+        answer_of(update(State(self.state.clone()), cookie(), body).await).await
+    }
+
+    async fn press(&self, button: Button, machine: &str) -> (u16, Value) {
+        let body = Ok(Bytes::from(json!({ "machine": machine }).to_string()));
+        answer_of(press(&self.state, cookie(), body, button).await).await
+    }
+
+    fn local(&self) -> Option<UpdateResult> {
+        self.state.self_update.current()
+    }
+
+    async fn until(&self, what: &str, is_so: impl Fn() -> bool) {
+        let all = tokio::time::timeout(Duration::from_secs(60), async {
+            while !is_so() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        all.await
+            .unwrap_or_else(|_| panic!("{what}: {:?}", self.local()));
+    }
+
+    async fn until_it_waits(&self) {
+        let waits = || matches!(self.local(), Some(UpdateResult::Waiting(_)));
+        self.until("it waits", waits).await;
+    }
+
+    async fn waiting() -> Fixture {
+        let f = Fixture::new().await;
+        f.sessions.set_working(&["01A"]);
+        f.updater
+            .set_ready(TO, vec![Some(UpdateResult::INSTALLING)]);
+        let (status, body) = f.post(json!({"local": true})).await;
+        assert_eq!(status, 202, "{body}");
+        f.until_it_waits().await;
+        f
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn update_now() {
+    let f = Fixture::waiting().await;
+    assert_eq!(f.press(Button::Now, LOCAL).await, (202, json!({})));
+    assert_eq!(f.local(), Some(UpdateResult::INSTALLING));
+    f.until("the install", || f.updater.installs() == 1).await;
+    assert_eq!(f.sessions.went_on(), 0);
+    assert_eq!(f.press(Button::Now, LOCAL).await, not_waiting());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_an_update() {
+    let f = Fixture::waiting().await;
+    assert_eq!(f.press(Button::Cancel, LOCAL).await, (202, json!({})));
+    assert_eq!(f.local(), Some(UpdateResult::Canceled));
+    f.until("the clean-up", || f.updater.discards() == 1).await;
+    assert_eq!(f.sessions.went_on(), 1);
+    f.sessions.stops("01A");
+    assert_eq!(f.press(Button::Cancel, LOCAL).await, not_waiting());
+    assert_eq!(f.updater.installs(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn there_must_be_a_wait() {
+    let mut f = Fixture::new().await;
+    let _forward = f.h.connected("m1", "hub-m1").await;
+    let offline = "This machine is offline. Reconnect it first.";
+    let unknown = ApiError::machine_not_found();
+    for button in [Button::Now, Button::Cancel] {
+        assert_eq!(f.press(button, LOCAL).await, not_waiting());
+        assert_eq!(f.press(button, &m1()).await, not_waiting());
+        let answer = f.press(button, "m2").await;
+        assert_eq!(answer, refused(503, "MACHINE_OFFLINE", offline));
+        let answer = f.press(button, "nope").await;
+        assert_eq!(answer, refused(404, unknown.code, &unknown.message));
+    }
+    f.updater.set_results(vec![Some(UpdateResult::PREPARING)]);
+    assert_eq!(f.post(json!({"local": true})).await.0, 202);
+    for stage in [UpdateResult::PREPARING, UpdateResult::INSTALLING] {
+        f.updater.set_results(vec![Some(stage.clone())]);
+        f.until("the stage", || f.local().as_ref() == Some(&stage))
+            .await;
+        for button in [Button::Now, Button::Cancel] {
+            assert_eq!(f.press(button, LOCAL).await, not_waiting(), "{stage:?}");
+        }
+    }
 }

@@ -158,6 +158,21 @@ pub enum Begin {
     Other(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Button {
+    Now,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NotWaiting;
+
+enum Next {
+    Install,
+    Cancel,
+    Wait,
+}
+
 pub const ENDED_WITHOUT_RESULT: &str = "The update ended without a result.";
 
 pub const ALREADY_UPDATING: &str = "An update is already running. Wait for it to finish.";
@@ -258,6 +273,21 @@ impl SelfUpdate {
         }
     }
 
+    pub(crate) fn press(&self, button: Button) -> Result<(), NotWaiting> {
+        let mut result = Err(NotWaiting);
+        self.inner.change(|state| {
+            if state.hub_stops || !matches!(state.update, Some(UpdateResult::Waiting(_))) {
+                return None;
+            }
+            result = Ok(());
+            Some(match button {
+                Button::Now => UpdateResult::INSTALLING,
+                Button::Cancel => UpdateResult::Canceled,
+            })
+        });
+        result
+    }
+
     pub(crate) async fn take_over(&self) {
         let mut run = self.run.lock().await;
         if self.current().is_none() {
@@ -348,7 +378,11 @@ impl Inner {
         self.clear().await;
         if let Some(sessions) = self.sessions.get() {
             sessions.ask_to_stop().await;
-            self.wait_for(&**sessions, &to).await;
+            let is_canceled = !self.may_install(&**sessions, &to).await;
+            if is_canceled {
+                self.go_on().await;
+                return self.discard().await;
+            }
         } else {
             self.show(UpdateResult::INSTALLING);
         }
@@ -358,37 +392,47 @@ impl Inner {
         self.show(result);
     }
 
-    async fn wait_for(&self, sessions: &dyn SessionsForUpdate, to: &str) {
+    async fn may_install(&self, sessions: &dyn SessionsForUpdate, to: &str) -> bool {
         let mut waiting = sessions.waiting();
+        let mut state = self.state.subscribe();
         loop {
             let wait = Wait {
                 to: to.to_string(),
                 held_by: None,
                 sessions: waiting.borrow_and_update().clone(),
             };
-            if self.installs_or_waits(wait) {
-                return;
+            match self.decide(wait) {
+                Next::Install => return true,
+                Next::Cancel => return false,
+                Next::Wait => {}
             }
-            if waiting.changed().await.is_err() {
-                std::future::pending::<()>().await;
+            tokio::select! {
+                Ok(()) = waiting.changed() => {}
+                Ok(()) = state.changed() => {}
+                else => return false,
             }
         }
     }
 
-    fn installs_or_waits(&self, wait: Wait) -> bool {
-        let mut installs = false;
-        self.change(|state| {
-            if state.hub_stops {
-                return None;
+    fn decide(&self, wait: Wait) -> Next {
+        let mut next = Next::Wait;
+        self.change(|state| match &state.update {
+            _ if state.hub_stops => None,
+            Some(UpdateResult::INSTALLING) => {
+                next = Next::Install;
+                None
             }
-            installs = wait.sessions.is_empty();
-            Some(if installs {
-                UpdateResult::INSTALLING
-            } else {
-                UpdateResult::Waiting(wait)
-            })
+            Some(UpdateResult::Canceled) => {
+                next = Next::Cancel;
+                None
+            }
+            _ if wait.sessions.is_empty() => {
+                next = Next::Install;
+                Some(UpdateResult::INSTALLING)
+            }
+            _ => Some(UpdateResult::Waiting(wait)),
         });
-        installs
+        next
     }
 
     async fn install(&self, to: String, by: AskedBy) -> UpdateResult {
