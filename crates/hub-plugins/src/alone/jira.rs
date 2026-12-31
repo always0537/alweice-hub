@@ -5,7 +5,7 @@ use hub_agent::adapters;
 use hub_agent_base::plugins::{Found, Marker};
 use serde_json::Value;
 
-use super::{Alone, url_of};
+use super::Alone;
 use crate::pending::{self, Pending};
 use crate::testing::{
     Files, SKILL, failures, files_of, names_in, offering, own, read_files, row, versioned, write,
@@ -26,9 +26,7 @@ impl Alone {
 
     async fn unlike_each_other(kinds: [&str; 3]) -> Alone {
         let alone = Alone::with_ids(&kinds).await;
-        let [_, turning_on, by_name] = kinds;
-        alone.fake.turn_on_copies(turning_on);
-        alone.fake.have_one_per_name(by_name);
+        alone.make_unlike(&kinds);
         alone
     }
 
@@ -56,14 +54,7 @@ impl Alone {
     }
 
     fn commit_version(&self, version: usize, more: &[(&str, &str)]) {
-        let manifest = versioned(&format!("{version}.0.0"));
-        let skill = format!("{SKILL}{version}");
-        let mut files = vec![
-            ("jira/.claude-plugin/plugin.json", &*manifest),
-            ("jira/skills/a/SKILL.md", &*skill),
-        ];
-        files.extend(more);
-        self.git.commit(&url_of("qa"), &files);
+        self.commit_version_of(&["jira"], &version.to_string(), more);
     }
 
     pub async fn offer_version(&self, version: usize, more: &[(&str, &str)]) {
@@ -90,12 +81,8 @@ impl Alone {
     }
 
     pub async fn begin_move(&self, agents: &[&str]) -> String {
-        let agents = agents.iter().map(|id| id.to_string()).collect();
         let market = self.market().await;
-        let asked = self
-            .plugins
-            .move_to_hub(market, "jira".into(), agents, None);
-        self.begin(asked).await
+        self.begin_move_of(&market, "jira", agents).await
     }
 
     pub async fn move_in(&self, agents: &[&str]) -> Option<Value> {
@@ -114,7 +101,7 @@ impl Alone {
     }
 
     pub async fn update(&self) -> Option<Value> {
-        self.ended(self.plugins.update("jira".into())).await
+        self.update_of("jira").await
     }
 
     pub async fn go_on(&mut self) {
@@ -195,9 +182,13 @@ impl Alone {
     }
 
     pub fn copy(&self, kind: &str) -> Option<(bool, bool)> {
+        self.copy_of("jira", kind)
+    }
+
+    pub fn copy_of(&self, plugin: &str, kind: &str) -> Option<(bool, bool)> {
         let plugins = self.fake.plugins(kind);
-        let ours = plugins.iter().find(|p| p.name == "jira" && p.ours)?;
-        Some((ours.packed == Some(self.marker("jira")), ours.enabled))
+        let ours = plugins.iter().find(|p| p.name == plugin && p.ours)?;
+        Some((ours.packed == Some(self.marker(plugin)), ours.enabled))
     }
 
     pub fn folders(&self) -> PathBuf {

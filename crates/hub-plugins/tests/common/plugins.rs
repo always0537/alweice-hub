@@ -6,7 +6,6 @@ use hub_platform::testing::write_fake_cli;
 use hub_plugins::service::PluginDrivers;
 pub use hub_plugins::testing::*;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::live::PASSWORD;
 use super::{Socket, TestCore, next, sign_in};
@@ -128,10 +127,6 @@ impl NotedGit {
         self.count(&[" clone ", " fetch "], name)
     }
 
-    pub fn asks(&self, name: &str) -> usize {
-        self.count(&[" ls-remote "], name)
-    }
-
     fn count(&self, commands: &[&str], name: &str) -> usize {
         let is_one = |run: &&String| {
             commands.iter().any(|command| run.contains(command))
@@ -147,10 +142,6 @@ impl NotedGit {
     pub fn hold_only(&self, text: &str) {
         let _ = fs::remove_file(self.dir.join("go"));
         fs::write(self.dir.join("hold"), format!("{text}\n")).unwrap();
-    }
-
-    pub fn let_new_ones_run(&self) {
-        fs::remove_file(self.dir.join("hold")).unwrap();
     }
 
     pub fn go(&self) {
@@ -197,10 +188,7 @@ pub fn core() -> (TestCore, String) {
 }
 
 pub fn core_with(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
-    signed_in(super::start(), configure)
-}
-
-fn signed_in(mut c: TestCore, configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
+    let mut c = super::start();
     c.set_password(PASSWORD);
     configure(&mut c);
     c.restart();
@@ -281,27 +269,8 @@ pub fn core_with_agents_and(
     kinds: &[&str],
     configure: impl FnOnce(&mut TestCore),
 ) -> (TestCore, String, FakePlugins, Vec<String>) {
-    with_agents(super::start(), kinds, configure)
-}
-
-pub fn core_with_agents_and_notices(
-    kinds: &[&str],
-    configure: impl FnOnce(&mut TestCore),
-) -> (
-    (TestCore, String, FakePlugins, Vec<String>),
-    UnboundedReceiver<Value>,
-) {
-    let (c, told) = super::start_with_notices();
-    (with_agents(c, kinds, configure), told)
-}
-
-fn with_agents(
-    c: TestCore,
-    kinds: &[&str],
-    configure: impl FnOnce(&mut TestCore),
-) -> (TestCore, String, FakePlugins, Vec<String>) {
     let fake = FakePlugins::default();
-    let (c, cookie) = signed_in(c, |c| {
+    let (c, cookie) = core_with(|c| {
         c.hooks_mut().drivers = Some(fake.drivers());
         configure(c);
     });
@@ -313,26 +282,4 @@ fn with_agents(
     };
     let ids = kinds.iter().zip('A'..).map(add).collect();
     (c, cookie, fake, ids)
-}
-
-pub fn offer_what_cannot(c: &TestCore, cookie: &str) {
-    let plugins = CANNOT.map(|(name, ..)| match name {
-        "needs-settings" => json!({ "name": name, "source": format!("./{name}"),
-                                    "userConfig": { "token": {} } }),
-        "needs-others" => json!({ "name": name, "source": format!("./{name}"),
-                                  "dependencies": ["other"] }),
-        "npm" => json!({ "name": name, "source": { "source": "npm", "package": "x" } }),
-        _ => json!({ "name": name, "source": format!("./{name}") }),
-    });
-    let files = CANNOT.iter().flat_map(|(name, files, _)| {
-        files
-            .iter()
-            .map(move |(path, text)| (format!("{name}/{path}"), *text))
-    });
-    let files: Vec<(String, &str)> = files.collect();
-    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
-    let offered = json!({ "name": "more", "plugins": plugins });
-    add(c, cookie, &Repo::market(c, "more", &offered, &files).url());
-    let skill = [("skills/a/SKILL.md", SKILL)];
-    install(c, "01ANOTHER", "taken", &skill);
 }

@@ -252,3 +252,7 @@ pub fn failures(failed: Option<Value>) -> Value {
         .map(|f| json!([f["agent"], f["message"]]))
         .collect()
 }
+
+pub fn newer(version: Value) -> Value {
+    json!({ "version": version, "blocked": null, "extras": [], "addsMcpServers": 0 })
+}
