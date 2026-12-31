@@ -6,6 +6,7 @@ pub mod payload;
 mod plugins;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
+pub(crate) mod updates;
 mod vapid;
 
 use std::collections::HashSet;

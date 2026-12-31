@@ -4,11 +4,49 @@ use std::path::Path;
 use hub_agent_base::registry::{self, Record};
 use hub_agent_base::session::BackgroundItem;
 use hub_agent_base::{AgentEnv, Kinds, Status};
+use hub_live::caller::Owner;
 
 use hub_folders::{FolderView, Folders};
 
-use super::db::Row;
+use super::db::{self, Row};
+use super::returns::ReturnNote;
 use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
+
+pub(super) struct Now {
+    pub state: SessionState,
+    pub turn_running: bool,
+    pub background: Vec<BackgroundItem>,
+    pub exit_reason: Option<String>,
+    pub owner: Option<String>,
+    pub returning: bool,
+    pub return_notes: Vec<ReturnNote>,
+}
+
+impl Now {
+    pub fn started_by(owner: &Owner) -> Now {
+        Now {
+            state: SessionState::Running,
+            turn_running: false,
+            background: Vec::new(),
+            exit_reason: None,
+            owner: Some(owner.label()),
+            returning: false,
+            return_notes: Vec::new(),
+        }
+    }
+
+    pub fn ended(exit_reason: Option<String>) -> Now {
+        Now {
+            state: SessionState::Ended,
+            turn_running: false,
+            background: Vec::new(),
+            exit_reason,
+            owner: None,
+            returning: false,
+            return_notes: Vec::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Facts {
@@ -99,12 +137,9 @@ impl Sessions {
         Ok(rows
             .iter()
             .zip(&facts)
-            .map(|(row, facts)| {
-                let (state, turn_running, background, exit_reason, owner) = self.state_of(&row.id);
-                SessionView {
-                    asks: self.asks_of(&row.id),
-                    ..row.view(state, turn_running, background, exit_reason, owner, facts)
-                }
+            .map(|(row, facts)| SessionView {
+                asks: self.asks_of(&row.id),
+                ..row.view(self.state_of(&row.id), facts)
             })
             .collect())
     }
@@ -117,6 +152,30 @@ impl Sessions {
         Ok(facts.remove(0))
     }
 
+    pub(super) async fn ended_view(
+        &self,
+        id: &str,
+        exit_reason: Option<String>,
+    ) -> Option<SessionView> {
+        let key = id.to_string();
+        let row = match self.with_db(move |conn| db::find(conn, &key)).await {
+            Ok(row) => row?,
+            Err(e) => {
+                self.log
+                    .error(&format!("Couldn't read ended session {id}: {e}"));
+                return None;
+            }
+        };
+        match self.facts_of(&row).await {
+            Ok(facts) => Some(row.view(Now::ended(exit_reason), &facts)),
+            Err(e) => {
+                self.log
+                    .error(&format!("Couldn't describe ended session {id}: {e}"));
+                None
+            }
+        }
+    }
+
     pub(super) async fn view(&self, row: Row) -> Result<SessionView, SessionError> {
         let mut views = self.views(vec![row]).await?;
         Ok(views.remove(0))
@@ -124,15 +183,7 @@ impl Sessions {
 }
 
 impl Row {
-    pub fn view(
-        &self,
-        state: SessionState,
-        turn_running: bool,
-        background: Vec<BackgroundItem>,
-        exit_reason: Option<String>,
-        owner: Option<String>,
-        facts: &Facts,
-    ) -> SessionView {
+    pub fn view(&self, now: Now, facts: &Facts) -> SessionView {
         SessionView {
             id: self.id.clone(),
             agent_id: self.agent_id.clone(),
@@ -142,17 +193,19 @@ impl Row {
             cwd: self.cwd.clone(),
             title: self.title.clone(),
             updated_at: self.updated_at,
-            state,
-            turn_running,
-            background,
-            exit_reason,
+            state: now.state,
+            turn_running: now.turn_running,
+            background: now.background,
+            exit_reason: now.exit_reason,
             resumable: facts.resumable(&self.cwd),
             agent_status: facts.status,
             agent_hint: facts.hint.clone(),
             attention: self.attention.as_deref().and_then(Attention::from_db),
             pinned_at: self.pinned_at,
             last_sent_at: self.last_sent_at,
-            owner,
+            owner: now.owner,
+            returning: now.returning,
+            return_notes: now.return_notes,
             folder: facts.folder.clone(),
             lead: self.lead.clone(),
             team: self.team.clone(),

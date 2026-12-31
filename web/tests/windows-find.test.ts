@@ -84,11 +84,7 @@ describe('between windows', () => {
     await arrive()
   }
   async function pick(w: Win, tab: Tab, line?: number) {
-    await w.go(() =>
-      tab.kind === 'file'
-        ? w.openFile(tab.machine, tab.path, line)
-        : (tab.kind === 'session' ? w.openSession : w.openTerminal)(tab.machine, tab.id),
-    )
+    await w.go(() => w.openTab(tab, line))
     await arrive()
   }
   const partsOf = (w: Win) =>

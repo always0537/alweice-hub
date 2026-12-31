@@ -15,6 +15,7 @@ import {
   rightPanel,
   rightPanelShown,
 } from '../src/workspace/layout'
+import { addRightView, showRight } from '../src/workspace/rightView'
 import { texts } from '../src/texts'
 import {
   answer,
@@ -697,6 +698,37 @@ describe('`?transfers` (V8)', () => {
     expect(rightPanelShown.value).toBe(true)
     expect(document.activeElement).toBe(focused)
     expect('transfers' in router.currentRoute.value.query).toBe(false)
+  })
+})
+
+describe('behind another view of the side panel', () => {
+  it('stays scrolled as it was', async () => {
+    const remove = addRightView({
+      id: 'git',
+      icon: 'branch',
+      label: 'Other',
+      count: () => 0,
+      countLabel: () => '',
+      shown: () => true,
+      component: { render: () => null },
+    })
+    await panelWith(...Array.from({ length: 60 }, (_, i) => transfer(`T${i}`)))
+    await openList()
+    const list = wrapper.get('[data-test=transfers-list]').element
+    const scrollTo = async (top: number) => {
+      list.scrollTop = top
+      list.dispatchEvent(new Event('scroll'))
+      await settle()
+    }
+    await scrollTo(1680)
+    showRight('git')
+    await settle()
+    await scrollTo(0)
+    showRight('files')
+    await settle()
+    expect(wrapper.get('[data-test=transfers-list]').element).toBe(list)
+    expect(list.scrollTop).toBe(1680)
+    remove()
   })
 })
 

@@ -39,9 +39,11 @@ import './files/registerUploadActions'
 import './files/registerPasteActions'
 import './files/registerTransferActions'
 import { trackGone } from './gone'
-import { localUpdateState } from './localUpdate'
+import { followLocalUpdate, localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
+import { resetPulls, startPulls } from './pulls'
+import { startRemoteClock } from './remoteClock'
 import { resetRestarts } from './restart'
 import { finishSignIn, resetServices } from './services'
 import { session } from './session'
@@ -49,10 +51,13 @@ import { watchSignIn } from './sessions'
 import { resetSignIns } from './signIns'
 import { loadState } from './state'
 import { texts } from './texts'
+import { leadToWaits } from './updateLead'
 import { closeDialog, openSettings, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
 import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
+import './workspace/registerRightViews'
+import { isDrawerFor } from './workspace/rightView'
 import { startSides } from './workspace/sides'
 import {
   activeTab,
@@ -103,6 +108,8 @@ watch(
   { immediate: true },
 )
 watch(sides, (now) => now?.fit(null), { flush: 'post' })
+startPulls()
+startRemoteClock()
 startRetarget()
 startPathLinks()
 
@@ -112,11 +119,14 @@ watch(
   () => {
     const fromRight = ui.rightDrawer
     setDrawer(false)
+    if (isDrawerFor(activeTab.value)) return
     setRightDrawer(false)
     if (fromRight) focusContent()
   },
 )
 watchSignIn()
+followLocalUpdate()
+leadToWaits()
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
@@ -140,6 +150,7 @@ watch(
     resetNotifications()
     resetSignIns()
     resetServices()
+    resetPulls()
     resetRestarts()
   },
 )

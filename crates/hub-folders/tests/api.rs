@@ -73,14 +73,3 @@ fn only_followed_folders() {
     let r = browser(&w.core, &w.cookie, "POST", FETCH, Some("{}"));
     assert_error(&r, 400, "BAD_REQUEST", "\"folder\" must be a string.");
 }
-
-#[test]
-fn the_root_is_found_through_a_folder_in_it() {
-    let w = world();
-    let repo = w.at("r");
-    init(&repo);
-    write(&repo, "sub/a.txt", "1\n");
-    w.follow(&repo.join("sub"));
-    let diff = w.diff(&repo, "uncommitted", "sub/a.txt", None);
-    assert_eq!(changed_rows(&diff), ["add 1"]);
-}

@@ -80,10 +80,10 @@ function servedFile(path: string, text = 'x') {
 }
 
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
-const ids = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
+const ids = () => tabs.value.map((t) => ('path' in t ? t.path : t.id))
 const currentId = () => {
   const t = activeTab.value
-  return t === null ? null : t.kind === 'file' ? t.path : t.id
+  return t === null ? null : 'path' in t ? t.path : t.id
 }
 const path = () => router.currentRoute.value.path
 const card = (id: string) => wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
@@ -295,7 +295,7 @@ describe('asked before closing', () => {
     const asked: string[] = []
     const answers: ((may: boolean) => void)[] = []
     setCloseGuard((t) => {
-      asked.push(t.kind === 'file' ? t.path : t.id)
+      asked.push('path' in t ? t.path : t.id)
       return new Promise((resolve) => answers.push(resolve))
     })
     return { asked, answer: (may: boolean) => answers.shift()!(may) }

@@ -8,9 +8,12 @@ use axum::response::{IntoResponse, Response};
 use hub_agent::quota::mask;
 use hub_agent::session::{self, PluginSwitches};
 use hub_base::log::Log;
+use hub_live::still_working::StillWorking;
 use hub_live::tool::{Approved, Asker, Called, Decision, GivenService, Place, ToolDef, ToolSource};
+use hub_machines::self_update::SessionsForUpdate;
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
-use hub_services::Services;
+use hub_pulls::CallError;
+use hub_services::{ServiceError, Services};
 use hub_sessions::LaunchPlugins;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -324,6 +327,42 @@ impl ServiceCalls for ServicesForMachines {
     }
 }
 
+pub(crate) struct ServicesForPulls(pub Services);
+
+fn call_error(error: ServiceError) -> CallError {
+    match error {
+        ServiceError::NotConnected | ServiceError::SignInAgain => CallError::NotConnected,
+        ServiceError::Unreachable(reason) => CallError::Unreachable(reason.to_string()),
+        ServiceError::Refused { status, said } => CallError::Refused { status, said },
+        ServiceError::Unknown => CallError::Unknown,
+    }
+}
+
+#[async_trait]
+impl hub_pulls::ServiceCalls for ServicesForPulls {
+    fn sign_in(&self, service: &str) -> Option<u64> {
+        self.0.sign_in_number(service)
+    }
+
+    async fn call(&self, service: &str, tool: &str, args: Value) -> Result<Value, CallError> {
+        let result = self.0.call(service, tool, args).await.map_err(call_error)?;
+        Ok(json!({ "content": result.content, "isError": result.is_error }))
+    }
+
+    async fn send(
+        &self,
+        service: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, CallError> {
+        self.0.send(service, path, body).await.map_err(call_error)
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        self.0.changed()
+    }
+}
+
 struct NotesOfSessions {
     sessions: Weak<Sessions>,
     stopping: watch::Receiver<bool>,
@@ -381,6 +420,30 @@ fn push_notice(notice: sessions::Notice) -> push::Notice {
             sessions::NoticeKind::Failed => push::NoticeKind::Failed,
         },
         owner: notice.owner,
+    }
+}
+
+pub(crate) struct SessionsToStop(pub Weak<Sessions>);
+
+#[async_trait]
+impl SessionsForUpdate for SessionsToStop {
+    async fn ask_to_stop(&self) {
+        if let Some(sessions) = self.0.upgrade() {
+            sessions.ask_to_stop().await;
+        }
+    }
+
+    fn waiting(&self) -> watch::Receiver<Vec<StillWorking>> {
+        match self.0.upgrade() {
+            Some(sessions) => sessions.waiting(),
+            None => watch::channel(Vec::new()).1,
+        }
+    }
+
+    async fn go_on(&self) {
+        if let Some(sessions) = self.0.upgrade() {
+            sessions.go_on().await;
+        }
     }
 }
 

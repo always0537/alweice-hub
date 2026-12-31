@@ -180,6 +180,21 @@ pub(crate) struct ListQuery {
     limit: Option<String>,
 }
 
+fn asked_page(query: &ListQuery) -> Result<(u64, u64), ApiError> {
+    let offset = super::count_param(query.offset.as_deref(), 0)?;
+    let limit = super::count_param(query.limit.as_deref(), DEFAULT_LIMIT)?;
+    Ok((offset, limit.min(MAX_LIMIT)))
+}
+
+fn page_of(entries: &[Entry], offset: u64, limit: u64) -> &[Entry] {
+    let total = entries.len();
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    let end = start
+        .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+        .min(total);
+    &entries[start..end]
+}
+
 pub(crate) async fn list(
     State(state): State<FilesState>,
     auth: Option<Extension<Auth>>,
@@ -192,11 +207,7 @@ pub(crate) async fn list(
     let Ok(Query(query)) = query else {
         return ApiError::bad_request("Bad query.").into_response();
     };
-    let page = super::count_param(query.offset.as_deref(), 0).and_then(|offset| {
-        let limit = super::count_param(query.limit.as_deref(), DEFAULT_LIMIT)?;
-        Ok((offset, limit.min(MAX_LIMIT)))
-    });
-    let (offset, limit) = match page {
+    let (offset, limit) = match asked_page(&query) {
         Ok(page) => page,
         Err(e) => return e.into_response(),
     };
@@ -217,11 +228,7 @@ pub(crate) async fn list(
     let answer = tokio::task::spawn_blocking(move || {
         let listing = list_entries(&path)?;
         let total = listing.entries.len();
-        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
-        let end = start
-            .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
-            .min(total);
-        let page = &listing.entries[start..end];
+        let page = page_of(&listing.entries, offset, limit);
         let names: Vec<&str> = page.iter().map(|e| e.name.as_str()).collect();
         let locks = protected.item_locks_in(&path, &names);
         let entries: Vec<Listed> = page
@@ -268,3 +275,6 @@ pub(crate) async fn list(
     }))
     .into_response()
 }
+
+#[cfg(test)]
+mod tests;

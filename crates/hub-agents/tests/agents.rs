@@ -7,7 +7,7 @@ use std::path::Path;
 
 use common::quota::write_email;
 use common::{JSON, Resp, TestCore, files_under};
-use hub_platform::testing::{write_failing_cli, write_fake_cli};
+use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "pw-Kq7!zR2w";
@@ -45,23 +45,6 @@ fn added(c: &TestCore, kind: &str, dir: Option<&str>, name: &str) -> Value {
     r.json()
 }
 
-fn names(c: &TestCore) -> Vec<String> {
-    let r = get(c, "/api/agents");
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["name"].as_str().unwrap().to_string())
-        .collect()
-}
-
-fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
-    assert_eq!(r.status, status, "{}", r.body);
-    assert_eq!(r.code(), code, "{}", r.body);
-    assert_eq!(r.json()["error"]["message"], message, "{}", r.body);
-}
-
 fn path_text(p: &Path) -> String {
     p.display().to_string()
 }
@@ -91,97 +74,6 @@ fn add_then_list() {
     assert_eq!(agents, [b, a]);
 }
 
-#[test]
-fn a_default_folder_need_not_exist() {
-    let c = common::start();
-    c.set_password(PASSWORD);
-    for (kind, folder) in [
-        ("claude", ".claude"),
-        ("agy", ".gemini"),
-        ("codex", ".codex"),
-    ] {
-        write_failing_cli(&c.bin(), kind, "Error: not signed in", 1).unwrap();
-        let a = added(&c, kind, None, kind);
-        assert_eq!(a["status"], "not_signed_in", "{kind}");
-        assert_eq!(a["isDefaultDir"], true, "{kind}");
-        let folder = c.home().join(folder);
-        assert_eq!(a["dirPath"], path_text(&folder));
-        assert!(!folder.exists(), "{kind}");
-    }
-}
-
-#[test]
-fn agents_survive_a_restart() {
-    let mut c = core();
-    added(&c, "claude", None, "work");
-    added(&c, "claude", Some("~/.claude-person"), "person");
-    c.restart();
-    assert_eq!(names(&c), ["person", "work"]);
-}
-
-#[test]
-fn without_a_home_folder_only_the_agent_routes_fail() {
-    let mut c = core();
-    c.no_home = true;
-    c.restart();
-    for path in ["/api/agents", "/api/agents/scan", "/api/agents/x/account"] {
-        let r = get(&c, path);
-        assert_eq!(r.status, 500, "{path}");
-        assert_eq!(r.code(), "INTERNAL");
-    }
-    assert_eq!(add(&c, "claude", None, "x").status, 500);
-    assert_eq!(get(&c, "/api/agent-kinds").status, 200);
-    assert_eq!(c.get("/api/auth/state").status, 200);
-    let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap();
-    assert!(log.contains("Cannot find the home folder."), "{log}");
-}
-
-fn default_id(c: &TestCore) -> Value {
-    let r = get(c, "/api/agents");
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["defaultAgentId"].clone()
-}
-
-#[test]
-fn default_agent_is_set_cleared_and_survives_a_restart() {
-    let mut c = core();
-    let a = added(&c, "claude", None, "work");
-    let b = added(&c, "claude", Some("~/.claude-person"), "person");
-    assert_eq!(default_id(&c), Value::Null);
-
-    let set = |c: &TestCore, id: &Value| {
-        send(
-            c,
-            "PUT",
-            "/api/agents/default",
-            &json!({ "id": id }).to_string(),
-        )
-    };
-    let r = set(&c, &a["id"]);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "defaultAgentId": a["id"] }));
-    assert_eq!(default_id(&c), a["id"]);
-    assert_eq!(set(&c, &b["id"]).status, 200);
-    assert_eq!(default_id(&c), b["id"]);
-    c.restart();
-    assert_eq!(default_id(&c), b["id"]);
-
-    assert_eq!(set(&c, &Value::Null).status, 200);
-    assert_eq!(default_id(&c), Value::Null);
-
-    assert_error(
-        &set(&c, &json!("nope")),
-        404,
-        "NOT_FOUND",
-        "Agent not found.",
-    );
-    assert_eq!(default_id(&c), Value::Null);
-    for body in ["{}", r#"{"id": 3}"#, "[]", "x"] {
-        let r = send(&c, "PUT", "/api/agents/default", body);
-        assert_eq!(r.status, 400, "{body}: {}", r.body);
-    }
-}
-
 fn account_of(c: &TestCore, agent: &Value) -> Resp {
     get(
         c,
@@ -199,27 +91,6 @@ fn two_accounts(c: &TestCore) -> (Value, Value) {
         added(c, "claude", None, "work"),
         added(c, "claude", Some("~/.claude-person"), "person"),
     )
-}
-
-#[test]
-fn account_email_is_read_on_each_request() {
-    let c = core();
-    let state = c.home().join(".claude.json");
-    write_email(&state, "a@example.com");
-    let a = added(&c, "claude", None, "work");
-    assert_eq!(
-        account_of(&c, &a).json(),
-        json!({ "email": "a@example.com" })
-    );
-    write_email(&state, "c@example.com");
-    assert_eq!(
-        account_of(&c, &a).json(),
-        json!({ "email": "c@example.com" })
-    );
-    fs::write(&state, r#"{"numStartups":3}"#).unwrap();
-    let r = account_of(&c, &a);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({ "email": null }));
 }
 
 #[test]

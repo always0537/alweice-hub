@@ -17,6 +17,7 @@ fn all() -> Vec<PathRule> {
     rules.extend(hub_agents::rules());
     rules.extend(hub_plugins::rules());
     rules.extend(hub_services::rules());
+    rules.extend(hub_pulls::rules());
     rules.extend(hub_sessions::rules());
     rules.extend(hub_machines::rules());
     rules.extend(hub_teams::rules());

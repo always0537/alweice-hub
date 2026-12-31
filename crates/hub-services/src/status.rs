@@ -114,3 +114,6 @@ impl Slot {
         status
     }
 }
+
+#[cfg(test)]
+mod tests;

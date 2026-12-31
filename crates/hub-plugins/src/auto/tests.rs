@@ -1,6 +1,6 @@
 use super::*;
-use crate::alone::{Alone, MARKET, update};
-use crate::testing::{SKILL, own, sh, write};
+use crate::alone::{Alone, Knobs, MARKET, update, url_of};
+use crate::testing::{MCP, SKILL, offering, own, row, sh, states, write};
 
 fn is_the_hubs(alone: &Alone, name: &str) -> bool {
     let tasks = alone.inner().lock().unfinished_tasks();
@@ -520,4 +520,482 @@ async fn tries_the_agents_when_the_store_stays() {
     assert_eq!(of_jira(looked(&alone).await), [""; 0]);
     assert!(!is_behind());
     plugins.shutdown().await;
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+const HOUR: i64 = 60 * 60;
+
+fn turn_auto_on(knobs: &mut Knobs) {
+    knobs.auto = true;
+}
+
+async fn by_itself() -> (Alone, String) {
+    Alone::with_two_installed(&KINDS, turn_auto_on).await
+}
+
+async fn field(alone: &Alone, plugin: &str, key: &str) -> Value {
+    row(&alone.list().await, plugin)[key].clone()
+}
+
+async fn switches(alone: &Alone) -> [Value; 3] {
+    let listed = alone.list().await;
+    let of_plugin = |name| row(&listed, name)["autoUpdate"].clone();
+    let of_marketplace = listed["marketplaces"][0]["autoUpdate"].clone();
+    [of_marketplace, of_plugin("jira"), of_plugin("wiki")]
+}
+
+async fn count_switches(alone: &Alone) -> i64 {
+    let sql = "SELECT count(*) FROM plugin_auto";
+    alone.db(|c| c.query_row(sql, [], |r| r.get(0))).await
+}
+
+#[tokio::test]
+async fn switches_stay_as_they_are_set() {
+    let (mut alone, one) = by_itself().await;
+    alone.add("two", &offering("two", &[]), &[]).await;
+    let of_two = async |alone: &Alone| alone.list().await["marketplaces"][1]["autoUpdate"].clone();
+    assert_eq!(switches(&alone).await, [true, true, true]);
+    assert_eq!(of_two(&alone).await, true);
+
+    alone.set_marketplace_auto(&one, false).await;
+    alone.set_auto("JIRA", false).await;
+    for _ in 0..2 {
+        assert_eq!(switches(&alone).await, [false, false, true]);
+        assert_eq!(of_two(&alone).await, true);
+        alone.restart().await;
+    }
+
+    alone.set_marketplace_auto(&one, true).await;
+    alone.set_auto("jira", true).await;
+    assert_eq!(switches(&alone).await, [true, true, true]);
+    assert_eq!(of_two(&alone).await, true);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_same_switch_again_does_nothing() {
+    let (alone, id) = by_itself().await;
+    let changed = [json!({ "done": true })];
+    for on in [false, true] {
+        alone.quiet().await;
+        alone.take_events();
+        alone.set_marketplace_auto(&id, on).await;
+        alone.set_marketplace_auto(&id, on).await;
+        alone.quiet().await;
+        assert_eq!(alone.take_events(), changed, "the marketplace {on}");
+        alone.set_auto("jira", on).await;
+        alone.set_auto("jira", on).await;
+        alone.quiet().await;
+        assert_eq!(alone.take_events(), changed, "the plugin {on}");
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn installing_again_turns_it_on() {
+    let (alone, id) = by_itself().await;
+    alone.set_auto("jira", false).await;
+    assert_eq!(count_switches(&alone).await, 1);
+    assert_eq!(alone.uninstall("jira").await, None);
+    assert_eq!(count_switches(&alone).await, 0);
+    assert_eq!(field(&alone, "jira", "autoUpdate").await, Value::Null);
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(field(&alone, "jira", "autoUpdate").await, true);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn moving_one_to_the_hub_turns_it_on() {
+    let (alone, _) = Alone::with_two_offered(&KINDS, turn_auto_on).await;
+    let off = "INSERT INTO plugin_auto (plugin, is_on) VALUES ('JIRA', 0)";
+    alone.db(|c| c.execute(off, [])).await;
+    let theirs = own("jira", Some("qa"), "1.0.0", true);
+    alone.fake.put("claude", theirs);
+    assert_eq!(alone.move_in(&["claude"]).await, None);
+    assert_eq!(field(&alone, "jira", "autoUpdate").await, true);
+    alone.plugins.shutdown().await;
+}
+
+async fn all_have(alone: &Alone, version: &str) {
+    alone.quiet().await;
+    let listed = alone.list().await;
+    for name in ["jira", "wiki"] {
+        assert_eq!(alone.in_store(name), version);
+        assert_eq!(alone.copy_of(name, "codex"), Some((true, true)));
+        assert_eq!(alone.copy_of(name, "agy"), Some((true, true)));
+        assert_eq!(states(&listed, name), ["on", "on", "on"]);
+        let row = row(&listed, name);
+        assert_eq!(row["update"], Value::Null);
+        assert_eq!(row["version"], format!("{version}.0.0"));
+    }
+    assert!(alone.jobs().is_empty());
+}
+
+#[tokio::test]
+async fn a_newer_one_is_taken_by_itself() {
+    let (alone, id) = by_itself().await;
+    alone.commit_two("2", &[]);
+    let held = alone.fake.hold("codex", "install_copy");
+    assert_eq!(alone.refresh(&id).await, None);
+    alone.held_at("codex", "install_copy").await;
+    assert_eq!(alone.kinds_of_jobs(), ["update jira", "update wiki"]);
+    held.add_permits(99);
+    all_have(&alone, "2").await;
+
+    alone.commit_two("3", &[]);
+    alone.later(HOUR).await;
+    all_have(&alone, "3").await;
+
+    alone.set_marketplace_auto(&id, false).await;
+    alone.commit_two("4", &[]);
+    assert_eq!(alone.refresh(&id).await, None);
+    all_have(&alone, "4").await;
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn turning_it_on_updates_at_once() {
+    let (alone, id) = by_itself().await;
+    alone.set_auto("jira", false).await;
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
+    alone.set_auto("jira", true).await;
+    alone.quiet().await;
+    assert_eq!(alone.in_store("jira"), "2");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn what_was_off_stays_off() {
+    let (alone, id) = by_itself().await;
+    assert_eq!(alone.switch("jira", "claude", false).await, None);
+    assert_eq!(alone.switch("jira", "codex", false).await, None);
+    for (kind, on) in [("claude", true), ("codex", true), ("agy", false)] {
+        alone.switch_in_project(kind, "p", "jira", on).await;
+    }
+    let before = alone.switched_in_projects().await;
+    alone.commit_two("2", &[("wiki/.mcp.json", MCP)]);
+    alone.fake.cannot_use("codex", "odd");
+    alone.refresh_and_rest(&id).await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["2", "2"]);
+    let listed = alone.list().await;
+    assert_eq!(states(&listed, "jira"), ["on", "off", "off"]);
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    assert_eq!(alone.switched_in_projects().await, before);
+
+    assert_eq!(states(&listed, "wiki"), ["on", "on", "cant_use"]);
+    assert_eq!(alone.copy_of("wiki", "codex"), Some((true, false)));
+    assert_eq!(alone.copy_of("wiki", "agy"), Some((true, true)));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn more_servers_are_fine_and_hooks_are_not() {
+    let (alone, id) = by_itself().await;
+    let before = alone.fake.calls().len();
+    let more = [("wiki/.mcp.json", MCP), ("jira/hooks/hooks.json", "{}")];
+    alone.commit_two("2", &more);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
+    assert_eq!(field(&alone, "wiki", "mcpServers").await, 1);
+    let update = field(&alone, "jira", "update").await;
+    assert_eq!(update["blocked"], "extras");
+    assert!(alone.jobs().is_empty());
+    let calls = alone.fake.calls().split_off(before);
+    assert!(!calls.iter().any(|call| call.contains("jira")), "{calls:?}");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_that_is_going_is_left_alone() {
+    let (alone, id) = by_itself().await;
+    alone.fake.fail("codex", "remove", "codex said no");
+    assert!(alone.uninstall("jira").await.is_some());
+    alone.leave_failed("jira", "codex", true, None).await;
+    let before = alone.fake.calls().len();
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
+    assert_eq!(alone.kinds_of_jobs(), ["remove jira"]);
+    let calls = alone.fake.calls().split_off(before);
+    assert!(!calls.iter().any(|call| call.contains("jira")), "{calls:?}");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn nothing_goes_on_by_itself_when_off() {
+    let (alone, id) = Alone::with_two_installed(&KINDS, |_| {}).await;
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    alone.later(HOUR).await;
+    for _ in 0..3 {
+        alone.look_and_rest().await;
+    }
+    for name in ["jira", "wiki"] {
+        assert_eq!(alone.in_store(name), "1");
+        let update = field(&alone, name, "update").await;
+        assert_eq!(update["version"], "2.0.0");
+    }
+    assert_eq!(alone.update_of("wiki").await, None);
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
+    alone.plugins.shutdown().await;
+}
+
+async fn is_tried_in_an_hour(alone: &Alone, method: &str) {
+    let calls = || {
+        let calls = alone.fake.calls().into_iter();
+        let is_try = |call: &String| call.starts_with("codex install_copy ");
+        calls.filter(is_try).count()
+    };
+    let (before, left) = (calls(), alone.left_by_plugin().await);
+    alone.clock.advance(HOUR - 1);
+    for _ in 0..3 {
+        alone.look_and_rest().await;
+    }
+    assert_eq!(calls(), before);
+    assert_eq!(alone.left_by_plugin().await, left);
+    alone.fake.mend("codex", method);
+    alone.later(1).await;
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
+}
+
+const CODEX_LEFT: [&str; 2] = ["codex jira on - no", "codex wiki on - no"];
+
+#[tokio::test]
+async fn an_agent_that_failed_is_tried_again() {
+    let (alone, id) = by_itself().await;
+    alone.commit_two("2", &[]);
+    alone.fake.fail("codex", "install_copy", "no");
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT);
+    let pending = async |name: &str| field(&alone, name, "agents").await[2]["pending"].clone();
+    for name in ["jira", "wiki"] {
+        assert_eq!(alone.in_store(name), "2");
+        assert_eq!(alone.copy_of(name, "codex"), Some((false, true)));
+        assert_eq!(alone.copy_of(name, "agy"), Some((true, true)));
+        assert_eq!(pending(name).await["error"], "no");
+    }
+    is_tried_in_an_hour(&alone, "install_copy").await;
+    for name in ["jira", "wiki"] {
+        assert_eq!(alone.copy_of(name, "codex"), Some((true, true)));
+        assert_eq!(pending(name).await, Value::Null);
+    }
+
+    alone.set_auto("wiki", false).await;
+    alone.fake.fail("codex", "install_copy", "no");
+    for name in ["jira", "wiki"] {
+        alone.fake.take("codex", name);
+    }
+    alone.look_and_rest().await;
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT);
+    assert!(alone.switch("jira", "codex", false).await.is_some());
+    let left = ["codex jira off - no", "codex wiki on - no"];
+    assert_eq!(alone.left_by_plugin().await, left);
+    alone.clock.advance(HOUR - 1);
+    let before = alone.count("codex install_copy jira");
+    for _ in 0..3 {
+        alone.look_and_rest().await;
+    }
+    assert_eq!(alone.count("codex install_copy jira"), before);
+    alone.fake.mend("codex", "install_copy");
+    alone.later(1).await;
+    assert_eq!(alone.left_by_plugin().await, left[1..]);
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    assert_eq!(alone.copy_of("wiki", "codex"), None);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_move_waits_for_its_user() {
+    let (alone, id) = by_itself().await;
+    for name in ["jira", "wiki"] {
+        let theirs = own(name, Some("qa"), "0.5.0", true);
+        alone.fake.put("codex", theirs);
+        alone.leave_failed(name, "codex", true, Some("qa")).await;
+    }
+    alone.commit_two("2", &[("wiki/hooks/hooks.json", "{}")]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.in_store("jira"), "2");
+    let moves = ["codex jira on qa no", "codex wiki on qa no"];
+    assert_eq!(alone.left_by_plugin().await, moves);
+    assert_eq!(alone.copy("agy"), Some((true, true)));
+    assert_eq!(alone.copy("codex"), Some((false, true)));
+    alone.commit_two("3", &[]);
+    alone.later(HOUR).await;
+    assert_eq!(alone.in_store("jira"), "3");
+    assert_eq!(alone.left_by_plugin().await, moves);
+    let has_own = |name: &str| {
+        let plugins = alone.fake.plugins("codex");
+        plugins.iter().any(|p| p.name == name && !p.ours)
+    };
+    assert!(has_own("jira") && has_own("wiki"));
+
+    assert_eq!(alone.settle("codex").await, None);
+    assert_eq!(alone.left_by_plugin().await, moves[1..]);
+    assert!(!has_own("jira"));
+    assert_eq!(alone.copy("codex"), Some((true, true)));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_read_is_tried_again() {
+    let (alone, id) = by_itself().await;
+    alone.fake.fail("claude", "list", "no");
+    alone.fake.fail("codex", "list", "no");
+    alone.look_and_rest().await;
+    let forget = "DELETE FROM plugin_settings WHERE plugin = 'wiki'";
+    assert_eq!(alone.db(|c| c.execute(forget, [])).await, 3);
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["2", "2"]);
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT[..1]);
+    assert_eq!(alone.copy("codex"), Some((false, true)));
+    is_tried_in_an_hour(&alone, "list").await;
+    assert_eq!(alone.copy("codex"), Some((true, true)));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn tries_again_with_every_marketplace_off() {
+    let (alone, id) = by_itself().await;
+    alone.set_marketplace_auto(&id, false).await;
+    alone.commit_two("2", &[]);
+    alone.fake.fail("codex", "install_copy", "no");
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.left_by_plugin().await, CODEX_LEFT);
+    is_tried_in_an_hour(&alone, "install_copy").await;
+    assert_eq!(alone.copy("codex"), Some((true, true)));
+    alone.plugins.shutdown().await;
+}
+
+/// Only Windows keeps a folder with an open file in it from being moved.
+#[cfg(windows)]
+#[tokio::test]
+async fn one_in_use_is_tried_again() {
+    let (alone, id) = by_itself().await;
+    let skill = "plugins/jira/skills/a/SKILL.md";
+    let open = std::fs::File::open(alone.inner().store().join(skill)).unwrap();
+    alone.commit_two("2", &[]);
+    let copies = || KINDS.map(|kind| alone.copy(kind));
+    let before = copies();
+    alone.refresh_and_rest(&id).await;
+    let error = json!({
+        "code": "IN_USE",
+        "message": "Some of its files are in use. End the conversations that use it, \
+                    then try again.",
+    });
+    assert_eq!(field(&alone, "jira", "autoError").await, error);
+    assert_eq!(field(&alone, "wiki", "autoError").await, Value::Null);
+    assert_eq!([alone.in_store("jira"), alone.in_store("wiki")], ["1", "2"]);
+    assert_eq!(copies(), before);
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
+
+    drop(open);
+    alone.later(HOUR).await;
+    assert_eq!(alone.in_store("jira"), "2");
+    assert_eq!(field(&alone, "jira", "autoError").await, Value::Null);
+    alone.plugins.shutdown().await;
+}
+
+fn commit_far(alone: &Alone, version: &str) {
+    let skill = format!("{SKILL}{version}");
+    let files = [("skills/a/SKILL.md", &*skill)];
+    alone.git.commit(&url_of("far"), &files);
+}
+
+async fn with_far() -> (Alone, String) {
+    let alone = Alone::start_three(&KINDS, turn_auto_on).await;
+    commit_far(&alone, "1");
+    let mut offered = offering("more", &["far"]);
+    offered["plugins"][0]["source"] = json!({ "source": "url", "url": url_of("far") });
+    let id = alone.add("more", &offered, &[]).await;
+    assert_eq!(alone.take(&id, "far").await, None);
+    (alone, id)
+}
+
+async fn fail_to_update(alone: &Alone, id: &str, version: &str) {
+    alone.set_auto("far", false).await;
+    assert_eq!(field(alone, "far", "autoError").await, Value::Null);
+    commit_far(alone, version);
+    alone.refresh_and_rest(id).await;
+    assert!(!field(alone, "far", "update").await.is_null());
+    alone.git.fail(&url_of("far"), "it is gone");
+    alone.set_auto("far", true).await;
+    alone.quiet().await;
+    assert_eq!(field(alone, "far", "autoError").await, it_is_gone());
+    alone.git.mend(&url_of("far"));
+}
+
+fn it_is_gone() -> Value {
+    json!({ "code": "DOWNLOAD_FAILED", "message": "it is gone" })
+}
+
+#[tokio::test]
+async fn says_why_it_was_not_replaced() {
+    let (mut alone, id) = with_far().await;
+    fail_to_update(&alone, &id, "2").await;
+    alone.restart().await;
+    assert_eq!(field(&alone, "far", "autoError").await, it_is_gone());
+    assert_eq!(alone.in_store("far"), "1");
+
+    assert_eq!(alone.update_of("far").await, None);
+    assert_eq!(alone.in_store("far"), "2");
+    assert_eq!(field(&alone, "far", "autoError").await, Value::Null);
+
+    fail_to_update(&alone, &id, "3").await;
+    alone.set_auto("far", false).await;
+    assert_eq!(field(&alone, "far", "autoError").await, Value::Null);
+
+    fail_to_update(&alone, &id, "4").await;
+    assert_eq!(alone.uninstall("far").await, None);
+    assert_eq!(field(&alone, "far", "installed").await, false);
+    assert_eq!(field(&alone, "far", "autoError").await, Value::Null);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agent_is_tried_again_while_the_newer_one_fails() {
+    let (alone, id) = with_far().await;
+    let settled = || alone.log().matches(" settle done").count();
+    let left = ["codex far on - no"];
+    alone.fake.fail("codex", "install_copy", "no");
+    commit_far(&alone, "2");
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.in_store("far"), "2");
+    assert_eq!(alone.left_by_plugin().await, left);
+
+    alone.fake.mend("codex", "install_copy");
+    let before = settled();
+    commit_far(&alone, "3");
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.in_store("far"), "3");
+    assert_eq!(alone.left_by_plugin().await, [""; 0]);
+    assert_eq!(alone.copy_of("far", "codex"), Some((true, true)));
+    assert_eq!(settled(), before);
+
+    alone.fake.fail("codex", "install_copy", "no");
+    commit_far(&alone, "4");
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.in_store("far"), "4");
+    assert_eq!(alone.left_by_plugin().await, left);
+    let theirs = own("far", Some("more"), "0.5.0", true);
+    alone.fake.put("claude", theirs);
+    alone
+        .leave_failed("far", "claude", true, Some("more"))
+        .await;
+    alone.set_auto("far", false).await;
+    commit_far(&alone, "5");
+    alone.refresh_and_rest(&id).await;
+    assert!(!field(&alone, "far", "update").await.is_null());
+    alone.git.fail(&url_of("far"), "it is gone");
+    alone.fake.mend("codex", "install_copy");
+    alone.set_auto("far", true).await;
+    alone.quiet().await;
+    assert_eq!(alone.left_by_plugin().await, ["claude far on more no"]);
+    assert_eq!(field(&alone, "far", "autoError").await, it_is_gone());
+    assert_eq!(alone.in_store("far"), "4");
+    assert_eq!(alone.copy_of("far", "codex"), Some((true, true)));
+    assert_eq!(settled(), before + 1);
+    alone.plugins.shutdown().await;
 }

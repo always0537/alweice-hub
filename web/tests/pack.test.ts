@@ -59,7 +59,7 @@ afterEach(() => {
 const session = (id: string): Tab => ({ kind: 'session', machine: 'local', id })
 const file = (path: string): Tab => ({ kind: 'file', machine: 'local', path })
 const keyOf = (id: string) => tabKey(id.startsWith('/') ? file(id) : session(id))
-const nameOf = (t: Tab | null) => (t === null ? null : t.kind === 'file' ? t.path : t.id)
+const nameOf = (t: Tab | null) => (t === null ? null : 'path' in t ? t.path : t.id)
 const shown = () =>
   parts.value.map((p) => {
     const names = p.tabs.map((t) => (t === p.active ? `${nameOf(t)}*` : nameOf(t))).join(' ')

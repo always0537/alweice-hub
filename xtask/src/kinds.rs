@@ -19,6 +19,11 @@ fn kind_names(workspace: &Workspace) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+fn host_names() -> Vec<String> {
+    let hosts = hub_pulls::hosts::ALL.iter();
+    hosts.map(|host| host.id().to_string()).collect()
+}
+
 const QUOTES: &[char] = &['"', '\'', '`'];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,14 +151,22 @@ const KINDS_ALLOWED: &[&str] = &[
     "crates/hub-agent-agy/src/",
 ];
 
-pub fn kind_check_covers(path: &str) -> bool {
+const MARKETPLACE_FORMAT_WITH_A_SOURCE_CALLED_GITHUB: &str = "crates/hub-plugins/src/market.rs";
+
+const HOSTS_ALLOWED: &[&str] = &[
+    "crates/hub-pulls/src/hosts/",
+    "crates/hub-services/src/service.rs",
+    MARKETPLACE_FORMAT_WITH_A_SOURCE_CALLED_GITHUB,
+];
+
+pub fn name_check_covers(allowed: &[&str], path: &str) -> bool {
     let name = file_name(path);
     if path.starts_with("crates/") {
         let in_src = path.split('/').nth(2) == Some("src");
         in_src
             && path.ends_with(".rs")
             && name != "tests.rs"
-            && !KINDS_ALLOWED.iter().any(|folder| path.starts_with(folder))
+            && !allowed.iter().any(|folder| path.starts_with(folder))
     } else if path.starts_with("web/src/") {
         (path.ends_with(".ts") || path.ends_with(".vue")) && !path.ends_with(".test.ts")
     } else {
@@ -219,23 +232,29 @@ pub fn run_kinds() -> bool {
     };
     let mut dirs = crates;
     dirs.push(root.join("web").join("src"));
-    let result = files(&root, &dirs).and_then(|all| {
-        let covered: Vec<String> = all.into_iter().filter(|p| kind_check_covers(p)).collect();
-        scan(&root, &covered, |path, content| {
-            literals_of(&names, path, content)
-        })
-    });
-    match result {
-        Ok(found) => report(
-            "check-kinds",
-            &found,
-            &format!("only {} may name an agent kind", KINDS_ALLOWED.join(", ")),
-        ),
+    let all = match files(&root, &dirs) {
+        Ok(all) => all,
         Err(e) => {
             eprintln!("check-kinds: cannot read {e}");
-            false
+            return false;
         }
-    }
+    };
+    let check = |what: &str, names: &[String], allowed: &[&str]| {
+        let covered = all.iter().filter(|p| name_check_covers(allowed, p));
+        let covered: Vec<String> = covered.cloned().collect();
+        let advice = format!("only {} may name {what}", allowed.join(", "));
+        match scan(&root, &covered, |path, content| {
+            literals_of(names, path, content)
+        }) {
+            Ok(found) => report(&format!("check-kinds, {what}"), &found, &advice),
+            Err(e) => {
+                eprintln!("check-kinds: cannot read {e}");
+                false
+            }
+        }
+    };
+    let kinds = check("an agent kind", &names, KINDS_ALLOWED);
+    check("a git host", &host_names(), HOSTS_ALLOWED) && kinds
 }
 
 pub fn run_cli_core() -> bool {
@@ -275,6 +294,10 @@ mod tests {
         Workspace::parse(&metadata.to_string(), "/repo").unwrap()
     }
 
+    fn kind_check_covers(path: &str) -> bool {
+        name_check_covers(KINDS_ALLOWED, path)
+    }
+
     fn kind_literals(path: &str, content: &str) -> Vec<Found> {
         literals_of(&["claude", "agy"].map(String::from), path, content)
     }
@@ -295,6 +318,65 @@ mod tests {
     fn no_kinds_at_all_is_a_problem() {
         let problem = kind_names(&workspace_of(&["hub-agent", "hub-agent-base"]));
         assert_eq!(problem.unwrap_err(), "no crate is named hub-agent-<kind>");
+    }
+
+    #[test]
+    fn a_git_host_is_named_only_by_itself() {
+        let found = |path: &str, line: &str| {
+            name_check_covers(HOSTS_ALLOWED, path)
+                && !literals_of(&host_names(), path, line).is_empty()
+        };
+        for (path, line, is_found) in [
+            (
+                "crates/hub-pulls/src/pulls.rs",
+                r#"if id == "bitbucket" {"#,
+                true,
+            ),
+            (
+                "crates/hub-pulls/src/board.rs",
+                r#"if id == "github" {"#,
+                true,
+            ),
+            (
+                "crates/hub-plugins/src/market.rs",
+                r#""github" => read(source),"#,
+                false,
+            ),
+            (
+                "crates/hub-services/src/client.rs",
+                r#"if id == "bitbucket" {"#,
+                true,
+            ),
+            (
+                "web/src/PullList.vue",
+                "v-if=\"pull.host === 'bitbucket'\"",
+                true,
+            ),
+            (
+                "crates/hub-pulls/src/hosts/bitbucket/mod.rs",
+                r#""bitbucket""#,
+                false,
+            ),
+            (
+                "crates/hub-services/src/service.rs",
+                r#""bitbucket""#,
+                false,
+            ),
+            (
+                "crates/hub-pulls/src/board/tests.rs",
+                r#""bitbucket""#,
+                false,
+            ),
+            ("crates/hub-pulls/tests/api.rs", r#""bitbucket""#, false),
+            ("web/tests/pulls.test.ts", "'bitbucket'", false),
+            (
+                "web/src/texts.ts",
+                "'Your Bitbucket sign-in has ended.'",
+                false,
+            ),
+        ] {
+            assert_eq!(found(path, line), is_found, "{path}: {line}");
+        }
     }
 
     #[test]

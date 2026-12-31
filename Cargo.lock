@@ -1124,6 +1124,7 @@ dependencies = [
  "hub-platform",
  "rusqlite",
  "serde_json",
+ "tempfile",
  "tokio",
  "workspace-hack",
 ]
@@ -1210,6 +1211,7 @@ dependencies = [
  "hub-machines",
  "hub-platform",
  "hub-plugins",
+ "hub-pulls",
  "hub-services",
  "hub-sessions",
  "hub-teams",
@@ -1368,6 +1370,21 @@ dependencies = [
  "time",
  "tokio",
  "ulid",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-pulls"
+version = "0.21.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "hub-base",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
  "workspace-hack",
 ]
 
@@ -3416,6 +3433,8 @@ dependencies = [
  "subtle",
  "syn 2.0.119",
  "syn 3.0.10",
+ "time",
+ "time-macros",
  "tokio",
  "tokio-util",
  "toml_datetime",
@@ -3436,6 +3455,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "hub-client",
+ "hub-pulls",
  "roxmltree",
  "serde_json",
  "sha2",

@@ -3,8 +3,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use hub_agent_base::plugins::Marker;
 use hub_base::testing::{Client, Resp, Socket, browser, eventually, next, try_connect, with_token};
 use serde_json::{Value, json};
+
+use super::fake_plugins::{Files, some_files};
+use crate::inspect::inspect;
+use crate::market::{Entry, Source};
+use crate::package;
 
 pub fn git() -> PathBuf {
     hub_platform::find_executable("git", std::env::var_os("PATH").as_deref())
@@ -185,4 +191,68 @@ pub const CANNOT: [(&str, More, &str); 7] = [
 pub fn as_git_says(dir: &Path, which: &str) -> PathBuf {
     let said = sh(dir, &["rev-parse", "--path-format=absolute", which]);
     hub_platform::normalize_dir(&said, Path::new("/")).unwrap()
+}
+
+pub fn offering(name: &str, plugins: &[&str]) -> Value {
+    let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
+    let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
+    json!({ "name": name, "plugins": plugins })
+}
+
+pub fn put_in_store(
+    packed: &Path,
+    store: &Path,
+    market: &str,
+    marketplace: &str,
+    name: &str,
+    files: &[(&str, &str)],
+) {
+    let dir = packed.join(name);
+    for (rel, text) in files {
+        write(&dir, rel, text);
+    }
+    let entry = Entry {
+        name: name.to_string(),
+        description: None,
+        version: None,
+        source: Source::Path(String::new()),
+        overrides: Default::default(),
+    };
+    let found = inspect(&dir, &entry).unwrap();
+    let marker = Marker {
+        plugin: name.to_string(),
+        marketplace: marketplace.to_string(),
+        marketplace_name: "qa".to_string(),
+        commit: "2de00883bd2be8b8578b46ab09baf2c8731376de".to_string(),
+        packed_at: "2026-12-25T00:00:00Z".to_string(),
+        hub: "01JHUB".to_string(),
+        content: None,
+    };
+    package::package(&dir, &entry, &found, store, market, &marker).unwrap();
+}
+
+pub const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+
+pub fn versioned(version: &str) -> String {
+    json!({ "version": version }).to_string()
+}
+
+pub fn files_of(version: &str, skill: &str) -> Files {
+    let mut files = some_files();
+    files.insert("plugin.json".into(), versioned(version));
+    files.insert("skills/a/SKILL.md".into(), skill.into());
+    files
+}
+
+pub fn failures(failed: Option<Value>) -> Value {
+    let failed = failed.unwrap();
+    assert_eq!(failed["error"]["code"], "AGENTS_FAILED", "{failed}");
+    let failures = failed["failures"].as_array().unwrap().iter();
+    failures
+        .map(|f| json!([f["agent"], f["message"]]))
+        .collect()
+}
+
+pub fn newer(version: Value) -> Value {
+    json!({ "version": version, "blocked": null, "extras": [], "addsMcpServers": 0 })
 }

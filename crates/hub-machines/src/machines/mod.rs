@@ -8,16 +8,18 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use hub_base::Db;
+use hub_base::clock::Clock;
 use hub_base::log::Log;
 use hub_ssh::{Pinned, Secret, Ssh, SshError, parse_target};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::launches::Launches;
+use crate::push::updates::UpdateEnded;
 
 pub(crate) mod add;
 pub(crate) mod api;
@@ -37,7 +39,7 @@ mod update;
 use remote::RemoteKind;
 pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
 pub use update::UpdateRefused;
-pub(crate) use update::update_data;
+pub(crate) use update::{NotPressed, update_data};
 
 use crate::self_update::{Release, UpdateResult, Updater};
 
@@ -321,6 +323,16 @@ impl Entry {
         }
     }
 
+    fn is_followed(&self) -> bool {
+        self.update.as_ref().is_some_and(UpdateResult::is_followed)
+    }
+
+    fn is_installing(&self) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(UpdateResult::is_installing)
+    }
+
     fn go_offline(&mut self, reason: Reason) -> Option<Link> {
         self.state = MachineState::Offline;
         self.reason = Some(reason);
@@ -331,7 +343,7 @@ impl Entry {
     }
 
     fn forget_running_update(&mut self) {
-        if self.update == Some(UpdateResult::Running) {
+        if self.is_followed() {
             self.update = None;
             self.update_lost = true;
         }
@@ -370,6 +382,12 @@ struct Table {
 }
 
 impl Table {
+    fn in_order(&self) -> Vec<&Entry> {
+        let mut entries: Vec<&Entry> = self.entries.values().collect();
+        entries.sort_by(|a, b| (a.row.created_at, &a.row.id).cmp(&(b.row.created_at, &b.row.id)));
+        entries
+    }
+
     fn next_generation(&mut self) -> u64 {
         self.generation += 1;
         self.generation
@@ -394,6 +412,9 @@ struct Inner {
     releases: Option<Arc<dyn Updater>>,
     launches: Launches,
     first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
+    changes: watch::Sender<()>,
+    clock: Arc<dyn Clock>,
+    update_ended: UpdateEnded,
 }
 
 impl Inner {
@@ -403,6 +424,7 @@ impl Inner {
 
     fn emit(&self, entry: &Entry) {
         (self.publish)("machine.state", state_data(entry.view()));
+        self.changes.send_replace(());
     }
 
     fn is_current(&self, id: &str, generation: u64) -> bool {
@@ -492,6 +514,9 @@ pub(crate) struct Setup {
     pub http: HttpClient,
     pub db: Db,
     pub log: Log,
+    pub clock: Arc<dyn Clock>,
+    pub followed: Vec<MachineId>,
+    pub update_ended: UpdateEnded,
     pub publish: Publish,
     pub start_wait: Duration,
     pub data_links: bool,
@@ -523,13 +548,23 @@ pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
     .await
 }
 
+pub(crate) async fn load_followed(db: &Db) -> Result<Vec<MachineId>, String> {
+    db.call(|conn| {
+        let mut stmt = conn.prepare("SELECT machine_id FROM machine_updates")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    })
+    .await
+}
+
 impl Machines {
     pub(crate) fn new(rows: Vec<MachineRow>, setup: Setup) -> Machines {
+        let entry_of = |row: MachineRow| Entry {
+            update_lost: setup.followed.contains(&row.id),
+            ..Entry::new(row)
+        };
+        let entries = rows.into_iter().map(|row| (row.id.clone(), entry_of(row)));
         let table = Table {
-            entries: rows
-                .into_iter()
-                .map(|row| (row.id.clone(), Entry::new(row)))
-                .collect(),
+            entries: entries.collect(),
             ..Table::default()
         };
         Machines {
@@ -546,6 +581,9 @@ impl Machines {
                 data_links: setup.data_links,
                 releases: setup.releases,
                 first_tries: Mutex::default(),
+                changes: watch::Sender::default(),
+                clock: setup.clock,
+                update_ended: setup.update_ended,
             }),
         }
     }
@@ -572,9 +610,18 @@ impl Machines {
 
     pub fn list(&self) -> Vec<MachineView> {
         let table = self.inner.table();
-        let mut entries: Vec<&Entry> = table.entries.values().collect();
-        entries.sort_by(|a, b| (a.row.created_at, &a.row.id).cmp(&(b.row.created_at, &b.row.id)));
-        entries.into_iter().map(Entry::view).collect()
+        table.in_order().into_iter().map(Entry::view).collect()
+    }
+
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.inner.changes.subscribe()
+    }
+
+    pub(crate) fn one_that_installs(&self) -> Option<MachineId> {
+        let table = self.inner.table();
+        let mut entries = table.in_order().into_iter();
+        let entry = entries.find(|entry| entry.is_installing())?;
+        Some(entry.row.id.clone())
     }
 
     pub fn get(&self, id: &MachineId) -> Option<MachineView> {
@@ -732,10 +779,7 @@ impl Machines {
         let found = {
             let table = self.inner.table();
             table.entries.get(id).and_then(|e| match &e.link {
-                Some(link)
-                    if e.state == MachineState::Connected
-                        && e.update != Some(UpdateResult::Running) =>
-                {
+                Some(link) if e.state == MachineState::Connected && !e.is_followed() => {
                     Some((e.generation, link.local_port, link.host.clone()))
                 }
                 _ => None,
@@ -766,7 +810,7 @@ impl Machines {
             };
             if entry.generation != generation
                 || entry.state != MachineState::Connected
-                || entry.update == Some(UpdateResult::Running)
+                || entry.is_followed()
             {
                 return true;
             }
@@ -871,6 +915,7 @@ impl Machines {
 
     pub fn remove(&self, id: &MachineId) {
         let removed = self.inner.table().entries.remove(id);
+        self.inner.changes.send_replace(());
         if let Some(Entry {
             link: Some(link), ..
         }) = removed

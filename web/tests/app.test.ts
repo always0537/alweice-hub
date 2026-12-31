@@ -135,8 +135,8 @@ describe('signed in', () => {
     answer('POST /api/auth/logout', { status: 204 })
     await open('/')
     await signOut()
-    const post = calls.find((c) => c.method === 'POST')!
-    expect(post.path).toBe('/api/auth/logout')
+    const post = calls.find((c) => c.path === '/api/auth/logout')!
+    expect(post.method).toBe('POST')
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(router.currentRoute.value.path).toBe('/login')
     expect(wrapper.find('form').exists()).toBe(true)

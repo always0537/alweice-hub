@@ -73,7 +73,7 @@ const sent = () =>
     .filter((c) => c.method !== 'GET' && /^\/api\/sessions/.test(c.path))
     .map((c) => `${c.method} ${c.path}`)
 const st = () => restartState('local', 'S1')
-const shown = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
+const shown = () => tabs.value.map((t) => ('path' in t ? t.path : t.id))
 const listedIds = () => sessionsOf('local').sessions!.map((s) => s.id)
 const input = () => wrapper.get<HTMLTextAreaElement>('[data-test=chat-input]')
 async function openDialog() {
@@ -602,6 +602,7 @@ describe('when it cannot', () => {
     ['question', { state: 'waiting', turnRunning: true }, { turnRunning: true }],
     ['working', { turnRunning: true }, { queued: [{ queueId: 'p1', text: 'x' }] }],
     ['working', {}, { items: [item, compaction] }],
+    ['working', { returning: true }, {}],
     ['queued', { background: [task] as never }, { queued: [{ queueId: 'p1', text: 'x', deferred: true }] }],
     ['background', { background: [task] as never }, {}],
     ['unsaid', { lastSentAt: null }, { items: [] }],
@@ -615,6 +616,21 @@ describe('when it cannot', () => {
     if (why === null) return
     await restartSession('local', 'S1')
     expect(sent()).toEqual([])
+  })
+
+  it('waits in the dialog for a conversation on its way back', async () => {
+    await shows({ ...S1, returning: true })
+    await openDialog()
+    const button = () => wrapper.get('[data-test=restart-conversation]')
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test=restart-why]').text()).toBe(
+      'Wait until the agent has finished.',
+    )
+    await button().trigger('click')
+    expect(sent()).toEqual([])
+    await now({ returning: false })
+    expect(button().attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test=restart-why]').exists()).toBe(false)
   })
 
   it('what is in it is not read yet', async () => {

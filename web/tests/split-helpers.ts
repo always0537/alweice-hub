@@ -118,13 +118,17 @@ export async function start(root: Box, current: PartId = 'a1', path = '/sessions
   await load(path)
 }
 
-export function serveItems(id: string, items: Item[]): void {
+export function serveItems(
+  id: string,
+  items: Item[],
+  session = sessionOf(id, { state: 'running' }),
+): void {
   answer(`GET /api/sessions/${id}/items`, {
     status: 200,
     body: {
       items,
       unavailable: false,
-      session: sessionOf(id, { state: 'running' }),
+      session,
       pending: [],
       queued: [],
       turnRunning: false,
@@ -173,7 +177,7 @@ export const closerOf = (tab: Tab) => all('tab-close', buttonOf(tab).parentEleme
 
 export const names = () =>
   Object.fromEntries(
-    parts.value.map((p) => [p.id, p.tabs.map((t) => (t.kind === 'file' ? t.path : t.id))]),
+    parts.value.map((p) => [p.id, p.tabs.map((t) => ('path' in t ? t.path : t.id))]),
   )
 export const places = () => Object.fromEntries(rectsOf(layout.value.root, size).parts)
 export const partIds = () => partsIn(layout.value.root).map((p) => p.id)

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use hub_base::stop::{NO_RETURN_FILE, StopReason};
 use hub_client::install_lock::{self, LockError};
 use hub_client::version::Version;
 use hub_core::config::{self as core_config, Config, Key};
@@ -338,13 +339,28 @@ pub(crate) fn recover(ctx: &Ctx) -> Result<Recovered, Failure> {
     }
     stop(ctx, "recover")?;
     // Without a backup or the marker the database stays: older versions made no backups.
-    restore_db(data_dir).map_err(|e| failure("recover", e.to_string()))?;
-    restore_olds(data_dir).map_err(|e| failure("recover", e.to_string()))?;
-    Ok(Recovered::PutBack)
+    match restore_db(data_dir).and_then(|()| restore_olds(data_dir)) {
+        Ok(()) => Ok(Recovered::PutBack),
+        Err(e) => {
+            leave_the_sessions_ended(data_dir);
+            Err(failure("recover", e.to_string()))
+        }
+    }
+}
+
+pub(crate) fn leave_the_sessions_ended(data_dir: &Path) {
+    let file = data_dir.join(NO_RETURN_FILE);
+    if let Err(e) = fs::write(&file, "") {
+        eprintln!("{}: {e}", file.display());
+    }
+}
+
+fn stop_core(ctx: &Ctx) -> StopResult {
+    manage::stop_core(ctx, Some(StopReason::Update))
 }
 
 fn stop(ctx: &Ctx, step: &'static str) -> Result<bool, Failure> {
-    match manage::stop_core(ctx) {
+    match stop_core(ctx) {
         StopResult::NotRunning | StopResult::Stale => Ok(false),
         StopResult::Stopped => Ok(true),
         StopResult::OldCore => Err(failure(
@@ -644,7 +660,7 @@ impl<'a, 'b> Install<'a, 'b> {
         let ctx = self.ctx;
         let p = ctx.platform;
         if self.fresh && self.started {
-            let _ = manage::stop_core(ctx);
+            let _ = stop_core(ctx);
         }
         if let Some(before) = self.login_before.take() {
             let _ = match (ctx.mechanism(), before) {
@@ -667,18 +683,21 @@ impl<'a, 'b> Install<'a, 'b> {
         if self.fresh {
             if self.db_backed_up {
                 // systemd may have started a failed core again.
-                let _ = manage::stop_core(ctx);
+                let _ = stop_core(ctx);
                 let _ = restore_db(&ctx.data_dir);
             }
             let _ = remove_any(&self.bin());
         } else if let Some((old_version, was_running)) = self.swapped.take() {
-            let _ = manage::stop_core(ctx);
+            let _ = stop_core(ctx);
             let db_restored = !self.db_backed_up || restore_db(&ctx.data_dir).is_ok();
             let bin_restored = restore_olds(&ctx.data_dir).is_ok();
             let restarted = (bin_restored && db_restored && (was_running || self.started))
                 .then(|| manage::start_core(ctx).is_ok());
             let (back, line) =
                 rollback_outcome(bin_restored, db_restored, restarted, old_version.as_deref());
+            if !back {
+                leave_the_sessions_ended(&ctx.data_dir);
+            }
             if back && let Some(v) = old_version {
                 failed.reason = format!("{}. Kept {v}.", failed.reason.trim_end_matches('.'));
                 kept = Some(v);
@@ -784,7 +803,7 @@ pub fn run(
     web_archive: Option<PathBuf>,
     result_file: Option<PathBuf>,
 ) -> ExitCode {
-    let record = Record::new(result_file.as_deref());
+    let record = Record::that_goes_on(result_file.as_deref());
     if let Some(message) = hub_platform::os_too_old_message() {
         return fail(
             ctx,

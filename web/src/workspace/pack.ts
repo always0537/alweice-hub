@@ -109,17 +109,17 @@ interface Parts {
   forget(): void
 }
 
-function partsOf(tab: Tab): Parts {
-  if (tab.kind === 'file') return fileParts(tab)
-  return tab.kind === 'session' ? conversationParts(tab) : nothingToPack
-}
-
-const nothingToPack: Parts = {
+const nothingMore: Parts = {
   gone: Promise.resolve(),
   pack: () => ({}),
   moved() {},
   keep() {},
   forget() {},
+}
+
+function partsOf(tab: Tab): Parts {
+  if (tab.kind === 'file') return fileParts(tab)
+  return tab.kind === 'session' ? conversationParts(tab) : nothingMore
 }
 
 function conversationParts({ id, machine }: Tab & { kind: 'session' }): Parts {
@@ -223,9 +223,8 @@ export function unpackTab(sent: TabPack, to: Target | null): void {
   const { tab } = pack
   if (!isIn(tabs.value, tab)) {
     if (tab.kind === 'file') unpackFile(tab, pack)
-    else if (tab.kind === 'session' && pack.conversation) {
+    else if (tab.kind === 'session' && pack.conversation)
       rememberUi(tab.id, tab.machine, pack.conversation)
-    }
   }
   insertTab(tab, to)
 }

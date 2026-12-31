@@ -1,4 +1,5 @@
 import type { Item } from '../../api'
+import { shownText } from '../../mail'
 import { md } from '../../markdown'
 import { fileNameOf, splitFiles } from '../../messageFiles'
 import { todoChangeText, type TodoChange } from './todos'
@@ -34,7 +35,7 @@ function answerText(item: object, text: string): string {
 export function segmentsOf(item: Item, change: TodoChange | null): string[] {
   switch (item.type) {
     case 'user': {
-      if (item.mail) return [item.text]
+      if (item.mail) return [shownText(item)]
       const { typed, paths } = splitFiles(item.text)
       return [...paths.map(fileNameOf), typed]
     }

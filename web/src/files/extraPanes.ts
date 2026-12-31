@@ -7,10 +7,10 @@ import {
   clampWidth,
   filesRoom,
   narrowScreen,
-  openRightPanel,
   RIGHT_PANEL_WIDTH,
   rightPanel,
 } from '../workspace/layout'
+import { showRight } from '../workspace/rightView'
 import { forgetLoaded } from './keptScroll'
 import { machineGone } from './panel'
 import { allPanes, MAIN, type PaneId, panes } from './panes'
@@ -86,7 +86,7 @@ export function addPane(at?: { machine: MachineId; path: string }): PaneId {
     { id, location: { machine, root, expanded: [] }, scrollTop: 0, moves: 0 },
   ]
   closeTransfers()
-  openRightPanel()
+  showRight('files')
   void showPane(id)
   return id
 }
@@ -116,7 +116,7 @@ export function openFolderLink(m: MachineId, path: string): void {
   }
   closeTransfers()
   closeTrash(there.id)
-  openRightPanel()
+  showRight('files')
   void showPane(there.id)
   flash(there.id)
 }

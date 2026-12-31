@@ -32,6 +32,10 @@ uses = ["hub-cli"]
 uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
+[returns]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform", "hub-sessions"]
+runs_the_executable = "runs the built alweice-hub"
+
 [scripts]
 uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
@@ -41,7 +45,7 @@ uses = ["hub-cli", "hub-client", "hub-core", "hub-platform"]
 runs_the_executable = "runs the built alweice-hub"
 
 [serve_update]
-uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform"]
+uses = ["hub-cli", "hub-client", "hub-core", "hub-machines", "hub-platform", "hub-sessions"]
 runs_the_executable = "runs the built alweice-hub"
 
 [terminal]

@@ -48,11 +48,7 @@ async fn run(
     let Ok(Query(query)) = query else {
         return Err(ApiError::bad_request("Bad query."));
     };
-    let limit = match query.editing.as_deref() {
-        None => MAX_OPEN,
-        Some("1") => MAX_EDITED,
-        Some(_) => return Err(ApiError::bad_request("\"editing\" can only be 1.")),
-    };
+    let limit = limit_for(query.editing.as_deref())?;
     if let Some(name) = &query.encoding {
         check_encoding(name)?;
     }
@@ -60,22 +56,34 @@ async fn run(
         return Err(state.internal("read a file to edit", hub_platform::NO_HOME_MESSAGE));
     };
     let path = normalize_path(query.path.as_deref().unwrap_or(""), home)?;
-    let (file, meta) = open_regular(&path).await.map_err(FileError::into_api)?;
-    if meta.len() > limit {
-        return Err(too_big());
-    }
-    let opened = Opened {
-        file: file.into_std().await,
-        meta,
-        path,
-        limit,
-        protected: protected(state).await?,
-    };
+    let opened = open(state, path, limit).await?;
     tokio::task::spawn_blocking(move || {
         answer(opened, query.encoding.as_deref(), query.known.as_deref())
     })
     .await
     .map_err(|e| state.internal("read a file to edit", e))?
+}
+
+fn limit_for(editing: Option<&str>) -> Result<u64, ApiError> {
+    match editing {
+        None => Ok(MAX_OPEN),
+        Some("1") => Ok(MAX_EDITED),
+        Some(_) => Err(ApiError::bad_request("\"editing\" can only be 1.")),
+    }
+}
+
+async fn open(state: &FilesState, path: PathBuf, limit: u64) -> Result<Opened, ApiError> {
+    let (file, meta) = open_regular(&path).await.map_err(FileError::into_api)?;
+    if meta.len() > limit {
+        return Err(too_big());
+    }
+    Ok(Opened {
+        file: file.into_std().await,
+        meta,
+        path,
+        limit,
+        protected: protected(state).await?,
+    })
 }
 
 struct Opened {
@@ -144,3 +152,6 @@ fn is_writable(path: &Path) -> bool {
         Err(e) => hub_platform::is_file_in_use(&e),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -14,6 +14,7 @@ import { registerServiceWorker, registration, startSwBridge } from '../src/swBri
 import { ui } from '../src/ui'
 import type { Me } from '../src/windows/me'
 import { closeRightPanel, rightPanelShown } from '../src/workspace/layout'
+import { showRight } from '../src/workspace/rightView'
 import {
   activeTab,
   moveTab,
@@ -834,6 +835,18 @@ describe('the transfers list (PRD-39)', () => {
 
     transfersView.open = false
     expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+  })
+
+  it('does not show the list while the side panel stops at another view', async () => {
+    const { sw } = await bridge()
+    const ask = () => sw.send({ type: 'alweice-viewing-transfers?' })
+    sw.send({ type: 'alweice-open-transfers' })
+    showRight('git')
+    expect(rightPanelShown.value).toBe(true)
+    expect(transfersView.open).toBe(true)
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: false })
+    sw.send({ type: 'alweice-open-transfers' })
+    expect(ask()).toHaveBeenCalledExactlyOnceWith({ viewing: true })
   })
 
   it('ignores them from anyone else; the conversation messages work as before', async () => {

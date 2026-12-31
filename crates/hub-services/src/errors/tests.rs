@@ -35,6 +35,34 @@ fn the_browser_is_told() {
 }
 
 #[test]
+fn the_browser_is_told_of_its_own_app() {
+    for (error, status, message) in [
+        (
+            SignInError::NoClientIdAndSecret,
+            409,
+            "Enter the Client ID and the client secret first.",
+        ),
+        (
+            SignInError::WrongClientIdOrSecret,
+            424,
+            "Jira does not accept this Client ID and client secret.",
+        ),
+        (
+            SignInError::AnotherAddress,
+            424,
+            "Jira did not accept the sign-in: The answer came from another address. Try signing \
+             in again.",
+        ),
+    ] {
+        let told = error.answer("Jira");
+        assert_eq!(
+            (told.status.as_u16(), told.message.as_str()),
+            (status, message)
+        );
+    }
+}
+
+#[test]
 fn the_agent_is_told() {
     for (error, message) in [
         (
@@ -51,7 +79,17 @@ fn the_agent_is_told() {
             "Could not reach Jira: It answered with error 503.",
         ),
         (
-            ServiceError::Refused("No such tool".to_string()),
+            ServiceError::Refused {
+                status: None,
+                said: "No such tool".to_string(),
+            },
+            "Jira refused: No such tool.",
+        ),
+        (
+            ServiceError::Refused {
+                status: Some(403),
+                said: "No such tool.".to_string(),
+            },
             "Jira refused: No such tool.",
         ),
         (

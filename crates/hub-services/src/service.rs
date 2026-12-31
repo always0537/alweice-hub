@@ -10,10 +10,14 @@ pub struct Service {
     pub name: String,
     pub about: String,
     pub url: String,
+    pub api: Option<String>,
     pub tool_prefix: Option<String>,
     pub sign_in_hint: Option<String>,
     pub app_hint: Option<String>,
+    #[serde(default)]
+    pub app_secret: bool,
     pub revoke_url: Option<String>,
+    pub revoke_grant_url: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     pub sites: Option<Lookup>,
@@ -39,7 +43,7 @@ pub struct Lookup {
 }
 
 pub(crate) fn offered() -> Vec<Service> {
-    vec![jira(), bitbucket(), slack()]
+    vec![jira(), bitbucket(), slack(), github()]
 }
 
 pub(crate) fn jira() -> Service {
@@ -48,10 +52,13 @@ pub(crate) fn jira() -> Service {
         name: "Jira".to_string(),
         about: "Read and change Jira issues".to_string(),
         url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
+        api: None,
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: None,
+        app_secret: false,
         revoke_url: None,
+        revoke_grant_url: None,
         scopes: [
             "offline_access",
             "read:me",
@@ -86,6 +93,7 @@ pub(crate) fn bitbucket() -> Service {
         name: "Bitbucket".to_string(),
         about: "Read, review and merge pull requests".to_string(),
         url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
+        api: Some("https://api.bitbucket.org/2.0".to_string()),
         tool_prefix: Some("bb".to_string()),
         sign_in_hint: Some(
             "On the sign-in page, choose only your Bitbucket workspace. \
@@ -93,7 +101,9 @@ pub(crate) fn bitbucket() -> Service {
                 .to_string(),
         ),
         app_hint: None,
+        app_secret: false,
         revoke_url: None,
+        revoke_grant_url: None,
         scopes: [
             "offline_access",
             "read:me",
@@ -119,6 +129,7 @@ pub(crate) fn slack() -> Service {
         name: "Slack".to_string(),
         about: "Search, read and send messages".to_string(),
         url: "https://mcp.slack.com/mcp".to_string(),
+        api: None,
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: Some(
@@ -126,7 +137,9 @@ pub(crate) fn slack() -> Service {
              The app needs PKCE and MCP turned on."
                 .to_string(),
         ),
+        app_secret: false,
         revoke_url: Some("https://slack.com/api/auth.revoke".to_string()),
+        revoke_grant_url: None,
         scopes: [
             "search:read.public",
             "search:read.private",
@@ -166,6 +179,35 @@ pub(crate) fn slack() -> Service {
             tool: "slack_read_user_profile".to_string(),
             args: Map::from_iter([("response_format".to_string(), Value::from("concise"))]),
             show: "/result".to_string(),
+            keep: BTreeMap::new(),
+        }),
+    }
+}
+
+pub(crate) fn github() -> Service {
+    Service {
+        id: "github".to_string(),
+        name: "GitHub".to_string(),
+        about: "Read and change repositories, issues and pull requests".to_string(),
+        url: "https://api.githubcopilot.com/mcp/x/all".to_string(),
+        api: Some("https://api.github.com".to_string()),
+        tool_prefix: None,
+        sign_in_hint: None,
+        app_hint: Some(
+            "In your GitHub App's settings: add the address of this Hub followed by \
+             /services/callback as a Callback URL, copy the Client ID, and generate a client \
+             secret. Install the app on each account whose repositories the agents may use."
+                .to_string(),
+        ),
+        app_secret: true,
+        revoke_url: None,
+        revoke_grant_url: Some("https://api.github.com/applications/{clientId}/grant".to_string()),
+        scopes: vec!["offline_access".to_string()],
+        sites: None,
+        account: Some(Lookup {
+            tool: "get_me".to_string(),
+            args: Map::new(),
+            show: "/login".to_string(),
             keep: BTreeMap::new(),
         }),
     }

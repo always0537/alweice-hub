@@ -76,7 +76,7 @@ To get notifications on a phone or computer, see [docs/notifications.md](docs/no
 alweice-hub status          # version, running or not, port, login start, web app, new version
 alweice-hub start
 alweice-hub stop
-alweice-hub restart
+alweice-hub restart         # open conversations come back by themselves
 alweice-hub config list
 alweice-hub config set autostart off   # do not start at login (on to start again)
 alweice-hub config set port 7900       # then: alweice-hub restart
@@ -143,8 +143,8 @@ built into the installed version, then the SHA-256 of each file, and only then i
 A core that was running is restarted on the new version and has to answer within 30
 seconds; a core that was not running is not started. Your settings stay as they are. If a
 step fails, the installed version and its database are put back, and a core that was
-running keeps running. Run it with the installed `alweice-hub` (the one on PATH); an
-executable built from source refuses.
+running keeps running. Either way, open conversations come back by themselves. Run it with
+the installed `alweice-hub` (the one on PATH); an executable built from source refuses.
 
 The install command checks the SHA-256 only, not the signature. If the signing key is ever
 lost or leaked, a release with a new key comes out; `update` refuses it and says to run the

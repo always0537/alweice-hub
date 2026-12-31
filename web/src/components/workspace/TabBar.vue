@@ -15,11 +15,12 @@ import {
   startTabDrag,
   tabMenu,
 } from '../../workspace/tabDrag'
+import { sidePanelCount, sidePanelName } from '../../workspace/rightView'
 import {
   closeTab,
-  openFile,
-  openSession,
-  openTerminal,
+  fullPathOf,
+  isListed,
+  openTab,
   type PartView,
   tabKey,
   tabLabel,
@@ -28,6 +29,8 @@ import {
 } from '../../workspace/tabs'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import CountBadge from './CountBadge.vue'
+import GroupIcon from './GroupIcon.vue'
 import StuckDot from './StuckDot.vue'
 import TabList from './TabList.vue'
 
@@ -56,12 +59,6 @@ onBeforeUnmount(() => resizer.disconnect())
 function kindOfTab(t: Tab & { kind: 'session' }): string {
   const s = sessionsOf(t.machine).sessions?.find((x) => x.id === t.id)
   return s ? kindOf(s.agentId, t.machine) : ''
-}
-
-function go(t: Tab) {
-  if (t.kind === 'session') openSession(t.machine, t.id)
-  else if (t.kind === 'terminal') openTerminal(t.machine, t.id)
-  else openFile(t.machine, t.path)
 }
 
 watch(currentKey, () => {
@@ -146,10 +143,10 @@ function onKey(t: Tab, e: KeyboardEvent) {
           draggable="true"
           class="flex h-full max-w-[240px] min-w-0 items-center gap-1.5 pr-1 pl-3 text-[12.5px] hover:text-fg"
           :aria-current="currentKey === tabKey(t) ? 'page' : undefined"
-          :data-tip="t.kind === 'file' ? t.path : undefined"
+          :data-tip="isListed(t) ? undefined : fullPathOf(t)"
           :data-key="tabKey(t)"
           data-test="tab"
-          @click="go(t)"
+          @click="openTab(t)"
           @mousedown.middle.prevent
           @auxclick.middle.prevent="close(t, $event)"
           @keydown="onKey(t, $event)"
@@ -157,6 +154,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
           @dragend="endTabDrag"
         >
           <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
+          <GroupIcon v-else-if="t.kind === 'diff'" :group="t.group" />
           <Icon v-else :name="t.kind" :size="14" />
           <span class="min-w-0 truncate" data-test="tab-title">{{ tabLabel(t).title }}</span>
           <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
@@ -181,15 +179,16 @@ function onKey(t: Tab, e: KeyboardEvent) {
       <button
         v-if="files"
         type="button"
-        class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
+        class="relative inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg"
         :class="rightPanel.open ? 'bg-sunken text-fg' : ''"
-        :aria-label="texts.files"
-        :data-tip="texts.files"
+        :aria-label="sidePanelName"
+        :data-tip="sidePanelName"
         :aria-pressed="rightPanel.open"
         data-test="files-button"
         @click="toggleRightPanel()"
       >
-        <Icon name="files" />
+        <Icon name="rightPanel" />
+        <CountBadge :count="sidePanelCount" />
       </button>
     </div>
   </div>

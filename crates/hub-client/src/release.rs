@@ -435,6 +435,27 @@ pub fn download_verified_from(
     Ok(())
 }
 
+pub fn verify_folder(
+    dir: &Path,
+    key: Option<[u8; 32]>,
+    version: &Version,
+    required: &[&str],
+) -> Result<(), ReleaseError> {
+    let sums = verified_sums(dir, key, version)?;
+    for name in required {
+        verify(&dir.join(name), name, &sums)?;
+    }
+    for entry in fs::read_dir(dir).map_err(io_error(dir))? {
+        let name = entry.map_err(io_error(dir))?.file_name();
+        let name = name.to_string_lossy();
+        let checked = [SUMS_FILE, SIG_FILE].contains(&&*name) || required.contains(&&*name);
+        if !checked {
+            verify(&dir.join(&*name), &name, &sums)?;
+        }
+    }
+    Ok(())
+}
+
 fn verified_sums(
     dir: &Path,
     key: Option<[u8; 32]>,
@@ -597,3 +618,6 @@ fn write_entries(
     }
     Ok(())
 }
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod tests;

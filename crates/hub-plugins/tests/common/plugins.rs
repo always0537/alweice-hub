@@ -2,15 +2,10 @@ use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
-use hub_agent::plugins::Marker;
 use hub_platform::testing::write_fake_cli;
-use hub_plugins::inspect::inspect;
-use hub_plugins::market::{Entry, Source};
-use hub_plugins::package;
 use hub_plugins::service::PluginDrivers;
 pub use hub_plugins::testing::*;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::live::PASSWORD;
 use super::{Socket, TestCore, next, sign_in};
@@ -132,10 +127,6 @@ impl NotedGit {
         self.count(&[" clone ", " fetch "], name)
     }
 
-    pub fn asks(&self, name: &str) -> usize {
-        self.count(&[" ls-remote "], name)
-    }
-
     fn count(&self, commands: &[&str], name: &str) -> usize {
         let is_one = |run: &&String| {
             commands.iter().any(|command| run.contains(command))
@@ -153,10 +144,6 @@ impl NotedGit {
         fs::write(self.dir.join("hold"), format!("{text}\n")).unwrap();
     }
 
-    pub fn let_new_ones_run(&self) {
-        fs::remove_file(self.dir.join("hold")).unwrap();
-    }
-
     pub fn go(&self) {
         fs::write(self.dir.join("go"), "").unwrap();
     }
@@ -167,28 +154,15 @@ pub fn store(c: &TestCore) -> PathBuf {
 }
 
 pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str)]) {
-    let dir = c.dir.path().join("packed").join(name);
-    for (rel, text) in files {
-        write(&dir, rel, text);
-    }
-    let entry = Entry {
-        name: name.to_string(),
-        description: None,
-        version: None,
-        source: Source::Path(String::new()),
-        overrides: Default::default(),
-    };
-    let found = inspect(&dir, &entry).unwrap();
-    let marker = Marker {
-        plugin: name.to_string(),
-        marketplace: marketplace.to_string(),
-        marketplace_name: "qa".to_string(),
-        commit: "2de00883bd2be8b8578b46ab09baf2c8731376de".to_string(),
-        packed_at: "2026-12-25T00:00:00Z".to_string(),
-        hub: "01JHUB".to_string(),
-        content: None,
-    };
-    package::package(&dir, &entry, &found, &store(c), "alweice-hub-test", &marker).unwrap();
+    let packed = c.dir.path().join("packed");
+    put_in_store(
+        &packed,
+        &store(c),
+        "alweice-hub-test",
+        marketplace,
+        name,
+        files,
+    );
 }
 
 #[derive(Clone, Default)]
@@ -214,10 +188,7 @@ pub fn core() -> (TestCore, String) {
 }
 
 pub fn core_with(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
-    signed_in(super::start(), configure)
-}
-
-fn signed_in(mut c: TestCore, configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
+    let mut c = super::start();
     c.set_password(PASSWORD);
     configure(&mut c);
     c.restart();
@@ -298,27 +269,8 @@ pub fn core_with_agents_and(
     kinds: &[&str],
     configure: impl FnOnce(&mut TestCore),
 ) -> (TestCore, String, FakePlugins, Vec<String>) {
-    with_agents(super::start(), kinds, configure)
-}
-
-pub fn core_with_agents_and_notices(
-    kinds: &[&str],
-    configure: impl FnOnce(&mut TestCore),
-) -> (
-    (TestCore, String, FakePlugins, Vec<String>),
-    UnboundedReceiver<Value>,
-) {
-    let (c, told) = super::start_with_notices();
-    (with_agents(c, kinds, configure), told)
-}
-
-fn with_agents(
-    c: TestCore,
-    kinds: &[&str],
-    configure: impl FnOnce(&mut TestCore),
-) -> (TestCore, String, FakePlugins, Vec<String>) {
     let fake = FakePlugins::default();
-    let (c, cookie) = signed_in(c, |c| {
+    let (c, cookie) = core_with(|c| {
         c.hooks_mut().drivers = Some(fake.drivers());
         configure(c);
     });
@@ -330,26 +282,4 @@ fn with_agents(
     };
     let ids = kinds.iter().zip('A'..).map(add).collect();
     (c, cookie, fake, ids)
-}
-
-pub fn offer_what_cannot(c: &TestCore, cookie: &str) {
-    let plugins = CANNOT.map(|(name, ..)| match name {
-        "needs-settings" => json!({ "name": name, "source": format!("./{name}"),
-                                    "userConfig": { "token": {} } }),
-        "needs-others" => json!({ "name": name, "source": format!("./{name}"),
-                                  "dependencies": ["other"] }),
-        "npm" => json!({ "name": name, "source": { "source": "npm", "package": "x" } }),
-        _ => json!({ "name": name, "source": format!("./{name}") }),
-    });
-    let files = CANNOT.iter().flat_map(|(name, files, _)| {
-        files
-            .iter()
-            .map(move |(path, text)| (format!("{name}/{path}"), *text))
-    });
-    let files: Vec<(String, &str)> = files.collect();
-    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
-    let offered = json!({ "name": "more", "plugins": plugins });
-    add(c, cookie, &Repo::market(c, "more", &offered, &files).url());
-    let skill = [("skills/a/SKILL.md", SKILL)];
-    install(c, "01ANOTHER", "taken", &skill);
 }

@@ -53,6 +53,7 @@ pub(crate) enum Trigger {
     New,
     SignIn,
     Busy,
+    Return,
 }
 
 impl Trigger {
@@ -65,6 +66,7 @@ impl Trigger {
             Trigger::New => "new",
             Trigger::SignIn => "sign_in",
             Trigger::Busy => "busy",
+            Trigger::Return => "return",
         }
     }
 }
@@ -87,6 +89,8 @@ pub struct ReadStart {
 
 #[cfg(feature = "test-hooks")]
 pub type ReadStarts = Arc<Mutex<Vec<ReadStart>>>;
+
+const READ_WAIT: Duration = Duration::from_secs(30);
 
 const LONGEST_WAIT: u64 = 365 * 24 * 60 * 60;
 
@@ -141,9 +145,25 @@ struct Entry {
 }
 
 impl Entry {
-    fn update_pause(&mut self, now: i64) {
+    fn update_pause(&mut self, until_read: Option<&PausedUntilRead>, now: i64) {
         let quota = self.view.quota.as_ref();
-        self.view.paused = quota.and_then(|quota| pause_at(quota, self.allowed_until, now));
+        let read = || quota.and_then(|quota| pause_at(quota, self.allowed_until, now));
+        self.view.paused = until_read.and_then(|paused| paused.at(now)).or_else(read);
+    }
+}
+
+struct PausedUntilRead {
+    until: i64,
+    asked: bool,
+    tried: watch::Sender<bool>,
+}
+
+impl PausedUntilRead {
+    fn at(&self, now: i64) -> Option<Pause> {
+        (self.until > now).then_some(Pause {
+            until: self.until,
+            spending: false,
+        })
     }
 }
 
@@ -152,6 +172,15 @@ struct State {
     entries: BTreeMap<String, Entry>,
     reads: u64,
     account_changes: HashMap<String, Instant>,
+    until_read: HashMap<String, PausedUntilRead>,
+}
+
+impl State {
+    fn could_not_read(&self, agent_id: &str) {
+        if let Some(paused) = self.until_read.get(agent_id) {
+            paused.tried.send_replace(true);
+        }
+    }
 }
 
 pub(crate) struct Quotas {
@@ -241,20 +270,78 @@ impl Quotas {
 
     pub(crate) fn paused(&self, agent_id: &str) -> Option<Pause> {
         let state = self.lock();
+        let now = self.clock.now();
+        if let Some(paused) = state.until_read.get(agent_id).and_then(|one| one.at(now)) {
+            return Some(paused);
+        }
         let paused = state.entries.get(agent_id)?.view.paused;
-        paused.filter(|pause| pause.until > self.clock.now())
+        paused.filter(|pause| pause.until > now)
+    }
+
+    pub(crate) fn extra_until(&self, agent_id: &str) -> Option<i64> {
+        if let Some(paused) = self.paused(agent_id) {
+            return Some(paused.until);
+        }
+        self.lock().entries.get(agent_id)?.allowed_until
+    }
+
+    pub(crate) fn pause_until_read(&self, sessions: &Sessions, agent_id: &str, until: i64) {
+        let now = self.clock.now();
+        if until <= now {
+            return;
+        }
+        let mut state = self.lock();
+        let State {
+            entries,
+            until_read,
+            ..
+        } = &mut *state;
+        let paused = until_read
+            .entry(agent_id.to_string())
+            .or_insert_with(|| PausedUntilRead {
+                until,
+                asked: false,
+                tried: watch::Sender::new(false),
+            });
+        paused.until = paused.until.max(until);
+        if let Some(entry) = entries.get_mut(agent_id) {
+            entry.update_pause(Some(paused), now);
+            publish(sessions, &entry.view);
+        }
+    }
+
+    pub(crate) async fn read_before_going_on(&self, agent_id: &str) {
+        let mut tried = {
+            let mut state = self.lock();
+            let now = self.clock.now();
+            let paused = state.until_read.get_mut(agent_id);
+            let Some(paused) = paused.filter(|paused| paused.at(now).is_some()) else {
+                return;
+            };
+            if !std::mem::replace(&mut paused.asked, true) {
+                self.read_now(agent_id, Trigger::Return);
+            }
+            paused.tried.subscribe()
+        };
+        let _ = tokio::time::timeout(READ_WAIT, tried.wait_for(|tried| *tried)).await;
     }
 
     pub(crate) fn allow_extra(&self, sessions: &Sessions, agent_id: &str) -> bool {
         let mut state = self.lock();
-        let Some(entry) = state.entries.get_mut(agent_id) else {
+        let State {
+            entries,
+            until_read,
+            ..
+        } = &mut *state;
+        let Some(entry) = entries.get_mut(agent_id) else {
             return false;
         };
         let Some(pause) = entry.view.paused else {
             return false;
         };
         entry.allowed_until = Some(pause.until);
-        entry.update_pause(self.clock.now());
+        until_read.remove(agent_id);
+        entry.update_pause(None, self.clock.now());
         publish(sessions, &entry.view);
         true
     }
@@ -262,14 +349,22 @@ impl Quotas {
     fn enforce(&self, sessions: &Sessions) {
         let now = self.clock.now();
         let mut paused = Vec::new();
-        for (id, entry) in &mut self.lock().entries {
-            let before = entry.view.paused;
-            entry.update_pause(now);
-            if entry.view.paused != before {
-                publish(sessions, &entry.view);
-            }
-            if let Some(pause) = entry.view.paused {
-                paused.push((id.clone(), pause));
+        {
+            let mut state = self.lock();
+            let State {
+                entries,
+                until_read,
+                ..
+            } = &mut *state;
+            for (id, entry) in entries {
+                let before = entry.view.paused;
+                entry.update_pause(until_read.get(id), now);
+                if entry.view.paused != before {
+                    publish(sessions, &entry.view);
+                }
+                if let Some(pause) = entry.view.paused {
+                    paused.push((id.clone(), pause));
+                }
             }
         }
         for (id, pause) in paused {
@@ -300,7 +395,6 @@ impl Quotas {
         self.send(Message::SessionsChanged);
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn read_now(&self, agent_id: &str, trigger: Trigger) {
         self.send(Message::Read {
             agent_id: agent_id.to_string(),
@@ -363,6 +457,7 @@ impl Quotas {
         {
             let mut state = self.lock();
             state.account_changes.insert(agent_id.to_string(), at);
+            state.until_read.remove(agent_id);
             let Some(entry) = state.entries.get_mut(agent_id) else {
                 return;
             };
@@ -442,6 +537,7 @@ impl Quotas {
                 return Vec::new();
             }
         };
+        let now = self.clock.now();
         let mut state = self.lock();
         let ids: HashSet<&str> = agents.iter().map(|a| a.id.as_str()).collect();
         state.entries.retain(|id, _| ids.contains(id.as_str()));
@@ -456,7 +552,7 @@ impl Quotas {
             let Some(reader) = kind.quota() else {
                 continue;
             };
-            let entry = Entry {
+            let mut entry = Entry {
                 view: AgentQuotaView {
                     agent_id: agent.id.clone(),
                     quota: None,
@@ -475,6 +571,10 @@ impl Quotas {
                 hold: None,
                 allowed_until: None,
             };
+            entry.update_pause(state.until_read.get(&agent.id), now);
+            if entry.view.paused.is_some() {
+                publish(sessions, &entry.view);
+            }
             new.push(agent.id.clone());
             state.entries.insert(agent.id, entry);
         }
@@ -501,7 +601,12 @@ impl Quotas {
         {
             return;
         }
-        let Some(entry) = state.entries.get_mut(agent_id) else {
+        let State {
+            entries,
+            until_read,
+            ..
+        } = &mut *state;
+        let Some(entry) = entries.get_mut(agent_id) else {
             return;
         };
         let before = entry.view.clone();
@@ -515,7 +620,7 @@ impl Quotas {
         entry.last_at = Some(now);
         entry.view.updated_at = Some(self.clock.now());
         entry.view.error = None;
-        entry.update_pause(self.clock.now());
+        entry.update_pause(until_read.get(agent_id), self.clock.now());
         if entry.view != before {
             publish(sessions, &entry.view);
         }
@@ -541,6 +646,7 @@ impl Quotas {
         let mut state = self.lock();
         let number = state.reads + 1;
         let Some(entry) = state.entries.get_mut(agent_id) else {
+            state.could_not_read(agent_id);
             return;
         };
         if entry.reading.is_some() {
@@ -549,6 +655,7 @@ impl Quotas {
         }
         if let Some(held) = entry.hold {
             if self.sign_in_time(entry.reader) == held {
+                state.could_not_read(agent_id);
                 return;
             }
             entry.hold = None;
@@ -613,6 +720,8 @@ impl Quotas {
                 return;
             };
             entry.reading = None;
+            let again = entry.again.take();
+            let is_read = result.as_ref().is_some_and(|done| done.result.is_ok());
             match result {
                 Some(result) => self.take_result(sessions, entry, &read, result),
                 None => self.log.error(&format!(
@@ -620,7 +729,12 @@ impl Quotas {
                     read.agent_id
                 )),
             }
-            entry.again.take()
+            if is_read {
+                state.until_read.remove(&read.agent_id);
+            } else if again.is_none() {
+                state.could_not_read(&read.agent_id);
+            }
+            again
         };
         if let Some(trigger) = again {
             self.start_read(&read.agent_id, trigger, reads);
@@ -650,7 +764,7 @@ impl Quotas {
                 entry.view.quota = Some(merged);
                 entry.view.updated_at = Some(self.clock.now());
                 entry.view.error = None;
-                entry.update_pause(self.clock.now());
+                entry.update_pause(None, self.clock.now());
                 "ok".to_string()
             }
             Err(QuotaError::NotSignedIn) => {

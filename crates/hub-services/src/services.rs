@@ -53,7 +53,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Slot {
-    fn new(service: Service, known: Known) -> Slot {
+    pub(crate) fn new(service: Service, known: Known) -> Slot {
         Slot {
             service,
             attempt: Mutex::default(),

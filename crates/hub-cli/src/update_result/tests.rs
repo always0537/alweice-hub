@@ -1,9 +1,10 @@
 use super::*;
+use crate::update::Record;
 
 fn written(result: &UpdateResult) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    write(&path, result).unwrap();
+    write(&path, By::Command, result).unwrap();
     let names: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -22,7 +23,8 @@ fn writes_each_shape() {
     assert_eq!(
         written(&UpdateResult::Running {
             pid: 4321,
-            started_at: 1_765_700_000_123
+            started_at: 1_765_700_000_123,
+            preparing: false,
         }),
         json!({"status":"running","pid":4321,"startedAt":1_765_700_000_123_u64})
     );
@@ -70,17 +72,83 @@ fn writes_each_shape() {
 #[test]
 fn status_comes_first() {
     assert_eq!(
-        UpdateResult::Failed(Failed::plain("Unreadable update result.")).to_line(),
+        UpdateResult::Failed(Failed::plain("Unreadable update result.")).to_line(By::Command),
         r#"{"status":"failed","step":null,"message":"Unreadable update result.","log":null,"kept":null,"rollbackFailed":false}"#
     );
     assert_eq!(
         UpdateResult::Running {
             pid: 7,
-            started_at: 8
+            started_at: 8,
+            preparing: false,
         }
-        .to_line(),
+        .to_line(By::Command),
         r#"{"status":"running","pid":7,"startedAt":8}"#
     );
+}
+
+const PREPARING_OF_THE_WEB: &str =
+    r#"{"status":"running","pid":7,"startedAt":8,"phase":"preparing","by":"web"}"#;
+
+#[test]
+fn the_steps_of_an_update_have_their_own_shapes() {
+    let preparing = UpdateResult::Running {
+        pid: 7,
+        started_at: 8,
+        preparing: true,
+    };
+    assert_eq!(preparing.to_line(By::Web), PREPARING_OF_THE_WEB);
+    let ready = UpdateResult::Ready {
+        to: "0.22.0".into(),
+    };
+    assert_eq!(
+        ready.to_line(By::Web),
+        r#"{"status":"ready","to":"0.22.0","by":"web"}"#
+    );
+    assert_eq!(
+        judged(vec![Found::Ended(ready.clone())], false).0,
+        Some(ready)
+    );
+}
+
+#[test]
+fn who_asked_is_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let done = UpdateResult::Done {
+        from: None,
+        to: "0.2.0".into(),
+    };
+    for by in [By::Web, By::Hub, By::Command] {
+        write(&path, by, &done).unwrap();
+        assert_eq!(read_with_by(&path), (by, Found::Ended(done.clone())));
+    }
+    std::fs::write(&path, r#"{"status":"done","from":null,"to":"0.2.0"}"#).unwrap();
+    assert_eq!(read_with_by(&path).0, By::Command);
+    std::fs::write(&path, PREPARING_OF_THE_WEB).unwrap();
+    let preparing = Found::Running {
+        pid: 7,
+        started_at: 8,
+        preparing: true,
+    };
+    assert_eq!(read_with_by(&path), (By::Web, preparing));
+}
+
+#[test]
+fn an_install_that_fails_keeps_who_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    for by in [By::Web, By::Hub, By::Command] {
+        let running = UpdateResult::Running {
+            pid: 7,
+            started_at: 8,
+            preparing: false,
+        };
+        write(&path, by, &running).unwrap();
+        let of_the_install = Record::that_goes_on(Some(&path));
+        let _ = of_the_install.fail(&["boom".to_string()], Failed::plain);
+        let failed = Found::Ended(UpdateResult::Failed(Failed::plain("boom")));
+        assert_eq!(read_with_by(&path), (by, failed));
+    }
 }
 
 #[test]
@@ -89,16 +157,18 @@ fn a_write_replaces_the_file() {
     let path = dir.path().join(FILE);
     write(
         &path,
+        By::Command,
         &UpdateResult::Running {
             pid: 1,
             started_at: 2,
+            preparing: false,
         },
     )
     .unwrap();
     let done = UpdateResult::UpToDate {
         version: "1.0.0".into(),
     };
-    write(&path, &done).unwrap();
+    write(&path, By::Command, &done).unwrap();
     assert_eq!(read(&path), Found::Ended(done));
 }
 
@@ -109,9 +179,11 @@ fn a_write_into_a_missing_folder_fails_and_leaves_nothing() {
     assert!(
         write(
             &path,
+            By::Command,
             &UpdateResult::Running {
                 pid: 1,
-                started_at: 2
+                started_at: 2,
+                preparing: false,
             }
         )
         .is_err()
@@ -149,7 +221,8 @@ fn reads_each_kind() {
         read(&path),
         Found::Running {
             pid: 4321,
-            started_at: 1_765_700_000_123
+            started_at: 1_765_700_000_123,
+            preparing: false,
         }
     );
     std::fs::write(&path, r#"{"status":"done","from":null,"to":"0.9.0"}"#).unwrap();
@@ -195,7 +268,7 @@ fn reads_back_what_it_writes() {
         },
         UpdateResult::Failed(Failed::plain("x")),
     ] {
-        write(&path, &result).unwrap();
+        write(&path, By::Command, &result).unwrap();
         assert_eq!(read(&path), Found::Ended(result));
     }
 }
@@ -217,6 +290,7 @@ fn running() -> Found {
     Found::Running {
         pid: 4321,
         started_at: 1_765_700_000_123,
+        preparing: false,
     }
 }
 
@@ -240,7 +314,8 @@ fn judge_cases() {
         (
             Some(UpdateResult::Running {
                 pid: 4321,
-                started_at: 1_765_700_000_123
+                started_at: 1_765_700_000_123,
+                preparing: false,
             }),
             1
         )
@@ -266,6 +341,7 @@ fn a_new_live_update_on_the_second_read_is_running() {
         Found::Running {
             pid: 99,
             started_at: 5,
+            preparing: false,
         },
     ]
     .into_iter();
@@ -274,7 +350,8 @@ fn a_new_live_update_on_the_second_read_is_running() {
         result,
         Some(UpdateResult::Running {
             pid: 99,
-            started_at: 5
+            started_at: 5,
+            preparing: false,
         })
     );
 }

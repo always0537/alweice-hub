@@ -18,6 +18,7 @@ pub(crate) use hub_base::Db;
 use hub_base::bus::Bus;
 pub use hub_base::paths::BODY_LIMIT;
 use hub_base::paths::PathRules;
+use hub_base::stop::{StopReason, StopRequest};
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
@@ -31,8 +32,9 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{
-    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines, SessionMails,
-    ToolsOfServices, changes_of_both, notices_for_push,
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines,
+    ServicesForPulls, SessionMails, SessionsToStop, ToolsOfServices, changes_of_both,
+    notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -61,6 +63,7 @@ use crate::transfers::TransfersState;
 use crate::web::WebFiles;
 #[cfg(feature = "test-hooks")]
 pub use hub_sessions::quotas::{ReadStart, ReadStarts};
+use hub_sessions::sessions::Installing;
 
 /// Windows allows about 5 s after the console window is closed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -112,6 +115,7 @@ pub struct TestHooks {
     pub files: hub_files::Hooks,
     pub folders: hub_folders::Hooks,
     pub plugins: hub_plugins::Hooks,
+    pub pulls: hub_pulls::Hooks,
     pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
     pub machines: hub_machines::Hooks,
@@ -175,7 +179,7 @@ pub struct RunningServer {
     addr: SocketAddr,
     web_found: bool,
     stop: Option<oneshot::Sender<()>>,
-    stop_requested: watch::Receiver<bool>,
+    stop_requested: watch::Receiver<Option<StopRequest>>,
     closing: watch::Sender<bool>,
     #[cfg(feature = "test-hooks")]
     files: FilesState,
@@ -192,6 +196,7 @@ pub struct RunningServer {
     stop_folders: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_pulls: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_teams: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_terminals: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
@@ -206,10 +211,11 @@ impl RunningServer {
         self.web_found
     }
 
-    pub fn stop_requested(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn stop_requested(&self) -> impl Future<Output = Option<StopReason>> + Send + 'static {
         let mut rx = self.stop_requested.clone();
         async move {
-            let _ = rx.wait_for(|requested| *requested).await;
+            let asked = rx.wait_for(Option::is_some).await.ok()?;
+            asked.as_ref()?.reason
         }
     }
 
@@ -311,6 +317,7 @@ impl RunningServer {
     }
 
     pub async fn stop(mut self) -> io::Result<()> {
+        self.machines.hub_stops();
         let stop_transfers = self.stop_transfers.into_inner();
         let stop_transfers = stop_transfers.unwrap_or_else(|p| p.into_inner());
         stop_transfers().await;
@@ -333,7 +340,9 @@ impl RunningServer {
         let stop_teams = stop_teams.unwrap_or_else(|p| p.into_inner());
         let stop_terminals = self.stop_terminals.into_inner();
         let stop_terminals = stop_terminals.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), (), (), (), (), ()) = tokio::join!(
+        let stop_pulls = self.stop_pulls.into_inner();
+        let stop_pulls = stop_pulls.unwrap_or_else(|p| p.into_inner());
+        let (served, (), (), (), (), (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             stop_machines(),
             stop_sessions(),
@@ -341,6 +350,7 @@ impl RunningServer {
             stop_plugins(),
             // A sign-in cut off while it is renewed would be lost.
             stop_services(),
+            stop_pulls(),
             stop_teams(),
             stop_terminals()
         );
@@ -355,6 +365,11 @@ impl RunningServer {
     }
 }
 
+fn installing_by(updater: &Arc<dyn Updater>) -> Installing {
+    let updater = updater.clone();
+    Arc::new(move || updater.installing())
+}
+
 pub async fn serve(
     listener: TcpListener,
     conn: Connection,
@@ -363,7 +378,7 @@ pub async fn serve(
     let addr = listener.local_addr()?;
     let web = WebFiles::new(&config.web_dir);
     let web_found = web.found();
-    let (stop_tx, stop_requested) = watch::channel(false);
+    let (stop_tx, stop_requested) = watch::channel(None);
     let stop_tx = Arc::new(stop_tx);
     let (closing, closing_rx) = watch::channel(false);
     let log = Log::new(&config.data_dir);
@@ -450,6 +465,7 @@ pub async fn serve(
             ],
             browsers,
             notices: Some(notices_tx),
+            installing: installing_by(&config.updater),
         },
         config.hooks.sessions.clone(),
     )
@@ -467,6 +483,10 @@ pub async fn serve(
     .map_err(io::Error::other)?;
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
+    let to_stop = SessionsToStop(Arc::downgrade(&sessions));
+    machines_part
+        .state
+        .set_sessions_for_update(Arc::new(to_stop));
     teams.state.start(Arc::new(SessionsHere {
         sessions: Arc::downgrade(&sessions),
         agents: agent_parts.clone(),
@@ -515,6 +535,15 @@ pub async fn serve(
         .set_service_calls(Arc::new(ServicesForMachines(
             services.state.services.clone(),
         )));
+    let pulls = hub_pulls::assemble(
+        &env,
+        hub_pulls::Deps {
+            calls: Arc::new(ServicesForPulls(services.state.services.clone())),
+        },
+        config.hooks.pulls.clone(),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let transfers_part = hub_transfers::assemble(
         &env,
         hub_transfers::Deps {
@@ -565,6 +594,7 @@ pub async fn serve(
         .merge(folders.router)
         .merge(plugins.router)
         .merge(services.router)
+        .merge(pulls.router)
         .merge(teams.router)
         .merge(terminals.router)
         .merge(transfers_part.router);
@@ -580,6 +610,7 @@ pub async fn serve(
     state.machines_part.connect();
     state.transfers.start_up().await;
     state.machines_part.follow();
+    sessions.bring_back();
     Ok(RunningServer {
         addr,
         web_found,
@@ -601,6 +632,7 @@ pub async fn serve(
         stop_folders: Mutex::new(folders.stop),
         stop_plugins: Mutex::new(plugins.stop),
         stop_services: Mutex::new(services.stop),
+        stop_pulls: Mutex::new(pulls.stop),
         stop_teams: Mutex::new(teams.stop),
         stop_terminals: Mutex::new(terminals.stop),
         task,

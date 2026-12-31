@@ -24,6 +24,8 @@ mod hooks;
 mod patch;
 pub mod probe;
 mod reader;
+#[cfg(test)]
+mod rig;
 mod state;
 mod status;
 #[cfg(test)]

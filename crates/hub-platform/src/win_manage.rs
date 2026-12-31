@@ -1027,4 +1027,30 @@ mod tests {
         }
         assert!(!is_alive(pid));
     }
+
+    #[test]
+    fn the_windows_build_is_known() {
+        assert!(crate::windows_build().is_some_and(|b| b > 0));
+    }
+
+    #[test]
+    fn nothing_starts_beside_a_process_that_is_gone() {
+        let children_of = |parent: u32| {
+            let all = crate::win_pty::all_processes().unwrap();
+            all.values().filter(|(of, _)| *of == parent).count()
+        };
+        let cmd = crate::win::system_cmd().unwrap();
+        let mut gone = std::process::Command::new(&cmd)
+            .args(["/d", "/c", "exit"])
+            .spawn()
+            .unwrap();
+        gone.wait().unwrap();
+        let ping = cmd.with_file_name("PING.EXE");
+        let args = ["-n", "118", "127.0.0.1"].map(OsString::from);
+        let before = children_of(gone.id());
+        crate::native()
+            .spawn_beside(gone.id(), &ping, &args, &std::env::temp_dir(), &[])
+            .unwrap_err();
+        assert_eq!(children_of(gone.id()), before);
+    }
 }

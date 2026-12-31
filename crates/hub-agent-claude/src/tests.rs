@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use hub_agent_base::adapters::project_files::Edited;
 use hub_agent_base::adapters::testing::{
-    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, NOT_TEAM_CALLS, assert_team_card, hub_stops,
-    hub_updated, mail_prompt, only_users, picture_id, picture_line, read_mid_turn, team_calls,
-    team_prompts, user_items,
+    AFTER_BUSY_MAIL, BUSY_MAIL, IDLE_MAIL, NOT_TEAM_CALLS, assert_team_card,
+    hub_restarted_unanswered, hub_stops, hub_updated, mail_prompt, only_users, picture_id,
+    picture_line, questions_without_an_answer, read_mid_turn, team_calls, team_prompts, user_items,
 };
 use hub_agent_base::plugins::ProjectProblem;
 use hub_agent_base::session::{
@@ -2751,6 +2751,14 @@ fn history_shows_what_the_hub_says() {
             read_mid_turn(after),
         ]
     );
+}
+
+#[test]
+fn a_question_cut_off_reads_back() {
+    let items = transcript_items(&fixture("question_cut_2.1.358_2026-12-31.jsonl"));
+    assert_eq!(questions_without_an_answer(&items), 2);
+    let users = only_users(items);
+    assert_eq!(users.last(), Some(&hub_restarted_unanswered()));
 }
 
 #[test]

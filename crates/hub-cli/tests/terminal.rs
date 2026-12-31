@@ -300,6 +300,14 @@ fn update_result(e: &Env) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))
 }
 
+fn running_version(e: &Env) -> Value {
+    let not_being_replaced = Path::new(env!("CARGO_BIN_EXE_alweice-hub"));
+    let out = e.run(not_being_replaced, &["status", "--json"]);
+    assert!(out.status.success(), "{}", shown(&out));
+    let status: Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+    status["runningVersion"].clone()
+}
+
 fn last_lines(path: &Path, count: usize) -> String {
     let text = match fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -361,10 +369,13 @@ fn an_update_from_the_terminal_is_done() {
             assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
             assert_eq!(text(&out.stdout), format!("{UPDATING}\n"));
         }
-        wait_until("the update", || {
+        wait_until("the new Hub", || {
             let status = update_result(&e).map(|result| result["status"].clone());
             assert_ne!(status, Ok(json!("failed")), "the update failed");
-            status == Ok(json!("done"))
+            running_version(&e) == "0.0.2"
+        });
+        wait_until("the end of the update", || {
+            hub_client::install_lock::acquire(&e.data()).is_ok()
         });
         assert_eq!(e.status()["runningVersion"], "0.0.2");
         assert_eq!(e.installed_version(), "0.0.2");

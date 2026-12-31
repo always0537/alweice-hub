@@ -13,6 +13,9 @@ pub mod release;
 pub mod testing;
 pub mod version;
 
+#[cfg(test)]
+mod tests;
+
 pub const API_VERSION: u32 = 2;
 
 pub const CORE_FILE: &str = "core.json";
@@ -228,8 +231,8 @@ impl Client {
         Self::parse(&answer.json)
     }
 
-    pub fn stop(&self) -> Result<(), ClientError> {
-        let body = json!({});
+    pub fn stop(&self, reason: Option<&str>) -> Result<(), ClientError> {
+        let body = reason.map_or_else(|| json!({}), |reason| json!({ "reason": reason }));
         self.send(
             Method::Post,
             "/api/hub/stop",

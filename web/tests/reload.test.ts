@@ -139,7 +139,7 @@ describe('restarts the conversation', () => {
     await settle()
     openSession('local', 'S1')
     await settle()
-    const ids = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
+    const ids = () => tabs.value.map((t) => ('path' in t ? t.path : t.id))
     expect(ids()).toEqual(['S1', 'S2'])
     answer('POST /api/sessions', ok(S3, 201))
     answer('DELETE /api/sessions/S1', { status: 204 })

@@ -47,6 +47,10 @@ pub(crate) const HOME_VAR: &str = "USERPROFILE";
 
 pub(crate) const PATH_STYLE: Style = Style::Windows;
 
+pub(crate) fn same_variable(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 const HIDDEN: u32 = 0x2;
 
 pub(crate) fn has_hidden_attribute(meta: &fs::Metadata) -> bool {
@@ -1377,5 +1381,86 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink_dir()
+    }
+
+    #[test]
+    fn copies_a_link_to_a_file_or_makes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file.txt");
+        fs::write(&file, b"text").unwrap();
+        let link = dir.path().join("link");
+        if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
+            println!("skipped: this user cannot make a symbolic link here ({e})");
+            return;
+        }
+        let copy = dir.path().join("copy");
+        match crate::copy_link(&link, &copy) {
+            Ok(()) => {
+                assert!(fs::symlink_metadata(&copy).unwrap().is_symlink());
+                assert_eq!(fs::read_link(&copy).unwrap(), fs::read_link(&link).unwrap());
+                assert_eq!(fs::read(&copy).unwrap(), b"text");
+            }
+            Err(_) => assert!(fs::symlink_metadata(&copy).is_err()),
+        }
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert!(names.len() <= 3);
+    }
+
+    #[test]
+    fn windows_reads_the_hidden_attribute() {
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = dir.path().join("hidden.txt");
+        let plain = dir.path().join(".plain");
+        fs::write(&hidden, b"x").unwrap();
+        fs::write(&plain, b"x").unwrap();
+        let status = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(&hidden)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(crate::has_hidden_attribute(
+            &fs::symlink_metadata(&hidden).unwrap()
+        ));
+        assert!(!crate::has_hidden_attribute(
+            &fs::symlink_metadata(&plain).unwrap()
+        ));
+    }
+
+    #[test]
+    fn a_junction_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = dir.path().join("theirs");
+        fs::create_dir(&theirs).unwrap();
+        let trash = dir.path().join(".alweice-trash-12345678");
+        let status = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&trash)
+            .arg(&theirs)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(crate::create_trash_dir(&trash).is_err());
+        assert!(!crate::has_hidden_attribute(
+            &fs::metadata(&theirs).unwrap()
+        ));
+    }
+
+    #[test]
+    fn windows_roots_start_with_a_drive_letter() {
+        let dir = tempfile::tempdir().unwrap();
+        let volume = crate::volume_of(dir.path()).unwrap();
+        let root = volume.root.to_string_lossy();
+        assert!(!root.starts_with(r"\\?\"), "{root}");
+        let mut chars = root.chars();
+        assert!(
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic()),
+            "{root}"
+        );
+        assert_eq!(chars.next(), Some(':'), "{root}");
+        assert_eq!(volume.id, root.to_lowercase());
     }
 }

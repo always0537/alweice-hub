@@ -146,7 +146,10 @@ export function fitLastList(
 export function focusContent(): void {
   void nextTick(() => {
     const content = document.querySelector<HTMLElement>('[data-current] [data-part-content]')
-    if (!content?.contains(document.activeElement)) content?.focus()
+    const focused = document.activeElement
+    if (focused !== content && content?.contains(focused)) return
+    const inner = content?.querySelector<HTMLElement>('[data-content-focus]')
+    ;(inner ?? content)?.focus()
   })
 }
 

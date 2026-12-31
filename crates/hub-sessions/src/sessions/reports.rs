@@ -86,6 +86,15 @@ fn count(
     Ok(())
 }
 
+fn is_running(conn: &Connection, id: &str) -> Result<bool, SessionError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workers WHERE session = ?1 AND running = 1)",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(internal)
+}
+
 fn find(conn: &Connection, id: &str) -> Result<Option<ReportView>, SessionError> {
     conn.query_row(
         "SELECT no, read, state, reason, background, user_said FROM workers WHERE session = ?1",
@@ -183,13 +192,15 @@ fn last_reply(items: Vec<Item>) -> Option<String> {
 
 impl Sessions {
     pub(crate) async fn count_cut_off_workers(&self) {
+        let returning: Vec<String> = self.live().returning.keys().cloned().collect();
+        let returning = json!(returning).to_string();
         let counted = self
-            .with_db(|conn| {
+            .with_db(move |conn| {
                 conn.execute(
                     "UPDATE workers SET no = no + 1, state = ?1, reason = NULL, background = 0,
                          running = 0
-                     WHERE running = 1",
-                    [StoppedAs::Ended.state()],
+                     WHERE running = 1 AND session NOT IN (SELECT value FROM json_each(?2))",
+                    [StoppedAs::Ended.state(), &returning],
                 )
                 .map_err(internal)
             })
@@ -224,6 +235,23 @@ impl Sessions {
         is_read: bool,
     ) {
         let write = move |conn: &Connection, id: &str| count(conn, id, &stopped, now, is_read);
+        self.write_stop(id, write).await;
+    }
+
+    pub(super) async fn worker_did_not_come_back(&self, id: &str, is_read: bool) {
+        let write = move |conn: &Connection, id: &str| {
+            if is_running(conn, id)? {
+                count(conn, id, &StoppedAs::Ended, Now::default(), is_read)?;
+            }
+            Ok(())
+        };
+        self.write_stop(id, write).await;
+    }
+
+    async fn write_stop<F>(&self, id: &str, write: F)
+    where
+        F: FnOnce(&Connection, &str) -> Result<(), SessionError> + Send + 'static,
+    {
         if let Err(e) = self.write_report(id, write).await {
             self.log
                 .error(&format!("Couldn't count a stop of worker {id}: {e}"));
@@ -272,7 +300,7 @@ impl Sessions {
             })
             .await?;
         let report = found.unwrap_or_else(|| ReportView {
-            background: count_of(&self.state_of(id).2),
+            background: count_of(&self.state_of(id).background),
             ..ReportView::default()
         });
         Ok(ReportView {

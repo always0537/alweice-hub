@@ -10,16 +10,16 @@ use hub_client::version::Version;
 
 use crate::autostart::Ctx;
 use crate::install::Recovered;
-use crate::update_result::{self, Failed, Found, UpdateResult};
+use crate::terminal::{self, Around, Outside};
+use crate::update_result::{self, By, Failed, Found, UpdateResult};
 use crate::web::{self, ARCHIVE, remove_any, rename_retry};
-use crate::{install, manage, paths, terminal, version};
+use crate::{install, manage, paths, version};
 
 const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the command in the \
                              README: https://github.com/always0537/alweice-hub#install";
 const VERSION_MISSING: &str = "bin/VERSION is missing; run the install command again.";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
 const NOT_STARTED: &str = "The update did not start.";
-const UPDATING: &str = "Updating in the background. This terminal ends when Alweice Hub restarts.";
 
 const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
 const BACKGROUND_POLL: Duration = Duration::from_millis(100);
@@ -28,6 +28,54 @@ const SETTLE_WAIT: Duration = Duration::from_secs(5);
 fn update_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("update")
 }
+
+pub fn ready_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("update-ready")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Step {
+    #[default]
+    Whole,
+    Prepare,
+    Install(Version),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Order {
+    pub step: Step,
+    pub by: By,
+}
+
+impl Order {
+    pub fn args(self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = match self.step {
+            Step::Whole => Vec::new(),
+            Step::Prepare => vec!["--prepare".into()],
+            Step::Install(version) => vec!["--prepared".into(), version.to_string().into()],
+        };
+        if let Some(by) = self.by.word() {
+            args.extend(["--by".into(), by.into()]);
+        }
+        args
+    }
+}
+
+pub fn parse_version(text: &str) -> Result<Version, String> {
+    Version::parse(text).ok_or_else(|| "expected <major>.<minor>.<patch>".to_string())
+}
+
+type Download<'a> = &'a dyn Fn(&Version, &[&str], &[&str], &Path) -> Result<(), ReleaseError>;
+
+struct Releases<'a> {
+    latest: &'a dyn Fn() -> Result<Version, ReleaseError>,
+    download: Download<'a>,
+}
+
+const PUBLISHED: Releases = Releases {
+    latest: &release::latest_version,
+    download: &release::download_verified,
+};
 
 struct Failure {
     step: &'static str,
@@ -81,20 +129,27 @@ fn failure_lines(ctx: &Ctx, f: &Failure) -> Vec<String> {
 
 pub(crate) struct Record<'a> {
     path: Option<&'a Path>,
+    by: By,
     warned: Cell<bool>,
 }
 
 impl<'a> Record<'a> {
-    pub(crate) fn new(path: Option<&'a Path>) -> Record<'a> {
+    fn new(path: Option<&'a Path>, by: By) -> Record<'a> {
         Record {
             path,
+            by,
             warned: Cell::new(false),
         }
     }
 
+    pub(crate) fn that_goes_on(path: Option<&'a Path>) -> Record<'a> {
+        let by = path.map(|path| update_result::read_with_by(path).0);
+        Record::new(path, by.unwrap_or_default())
+    }
+
     pub(crate) fn write(&self, result: &UpdateResult) {
         if let Some(path) = self.path
-            && let Err(e) = update_result::write(path, result)
+            && let Err(e) = update_result::write(path, self.by, result)
             && !self.warned.replace(true)
         {
             eprintln!("Could not write {}: {e}", path.display());
@@ -128,14 +183,18 @@ pub(crate) fn log_text(ctx: &Ctx) -> String {
     paths::log_file(&ctx.data_dir).display().to_string()
 }
 
-fn running(ctx: &Ctx) -> UpdateResult {
+fn running(ctx: &Ctx, preparing: bool) -> UpdateResult {
     let pid = std::process::id();
     let started_at = ctx.platform.process_started_at(pid).unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     });
-    UpdateResult::Running { pid, started_at }
+    UpdateResult::Running {
+        pid,
+        started_at,
+        preparing,
+    }
 }
 
 const INSTALL_FAILED: &str = "The new version's install step failed.";
@@ -147,13 +206,13 @@ fn after_install(code: Option<i32>, current: &Found, from: &str, to: &str) -> Op
             to: to.to_string(),
         });
     }
-    match current {
-        Found::Ended(_) => None,
-        _ => Some(UpdateResult::Failed(Failed {
-            step: Some("install".to_string()),
-            ..Failed::plain(INSTALL_FAILED)
-        })),
+    if current.tells_how_an_install_ended() {
+        return None;
     }
+    Some(UpdateResult::Failed(Failed {
+        step: Some("install".to_string()),
+        ..Failed::plain(INSTALL_FAILED)
+    }))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -183,17 +242,20 @@ enum Release {
     Newer { current: Version, latest: Version },
 }
 
-fn find_newer(ctx: &Ctx) -> Result<Release, String> {
-    let latest = release::latest_version().map_err(|e| {
+fn current_version(ctx: &Ctx) -> Result<Version, String> {
+    let installed = install::installed_version(&ctx.data_dir);
+    let version = installed.as_deref().and_then(Version::parse);
+    version.ok_or_else(|| VERSION_MISSING.to_string())
+}
+
+fn find_newer(ctx: &Ctx, releases: &Releases) -> Result<Release, String> {
+    let latest = (releases.latest)().map_err(|e| {
         format!(
             "Could not check for a new version: {}",
             e.to_string().trim_end_matches('.')
         )
     })?;
-    let current = install::installed_version(&ctx.data_dir)
-        .as_deref()
-        .and_then(Version::parse)
-        .ok_or(VERSION_MISSING)?;
+    let current = current_version(ctx)?;
     if latest > current {
         return Ok(Release::Newer { current, latest });
     }
@@ -205,50 +267,111 @@ fn find_newer(ctx: &Ctx) -> Result<Release, String> {
     Ok(Release::UpToDate { version: current })
 }
 
-pub fn run(ctx: &Ctx, result_file: Option<&Path>) -> ExitCode {
-    let record = Record::new(result_file);
-    record.write(&running(ctx));
-
+pub fn run(ctx: &Ctx, result_file: Option<&Path>, order: Order) -> ExitCode {
+    let record = Record::new(result_file, order.by);
+    record.write(&running(ctx, order.step == Step::Prepare));
     if let Err(line) = check_installed(ctx) {
         return record.fail_plain(line);
     }
+    match order.step {
+        Step::Whole => update(ctx, &record),
+        Step::Prepare => prepare(ctx, &record, &PUBLISHED),
+        Step::Install(version) => install_prepared(ctx, &record, version),
+    }
+}
 
+fn update(ctx: &Ctx, record: &Record) -> ExitCode {
     let _lock = match web::lock(ctx) {
         Ok(lock) => lock,
         Err(message) => return record.fail_plain(message),
     };
-
-    let (current, latest) = match find_newer(ctx) {
+    let (current, latest) = match find_newer(ctx, &PUBLISHED) {
         Ok(Release::Newer { current, latest }) => (current, latest),
-        Ok(Release::UpToDate { version }) => {
-            record.write(&UpdateResult::UpToDate {
-                version: version.to_string(),
-            });
-            return ExitCode::SUCCESS;
-        }
+        Ok(Release::UpToDate { version }) => return up_to_date(record, version),
         Err(line) => return record.fail_plain(line),
     };
-
-    let Some(asset) = hub_platform::release_asset_name() else {
-        return record.fail_step(
-            ctx,
-            &Failure::new("download", "no release for this platform".to_string()),
-        );
-    };
     let dir = update_dir(&ctx.data_dir);
-    let result = download_and_install(ctx, &latest, asset, &dir, result_file);
-    let _ = remove_any(&dir);
-    if matches!(&result, Ok(Some(0))) {
+    let installed = Wanted::now(ctx, "download").and_then(|wanted| {
+        download(&wanted, &latest, &dir, &PUBLISHED)?;
+        install_from(&wanted, &dir, record.path)
+    });
+    finish(ctx, record, &dir, installed, current, latest)
+}
+
+fn prepare(ctx: &Ctx, record: &Record, releases: &Releases) -> ExitCode {
+    let lock = match web::lock(ctx) {
+        Ok(lock) => lock,
+        Err(message) => return record.fail_plain(message),
+    };
+    let dir = ready_dir(&ctx.data_dir);
+    if let Err(e) = remove_any(&dir) {
+        return record.fail_step(ctx, &Failure::io("download", &dir)(e));
+    }
+    let latest = match find_newer(ctx, releases) {
+        Ok(Release::Newer { latest, .. }) => latest,
+        Ok(Release::UpToDate { version }) => return up_to_date(record, version),
+        Err(line) => return record.fail_plain(line),
+    };
+    let downloaded =
+        Wanted::now(ctx, "download").and_then(|wanted| download(&wanted, &latest, &dir, releases));
+    if let Err(f) = downloaded {
+        let _ = remove_any(&dir);
+        return record.fail_step(ctx, &f);
+    }
+    drop(lock);
+    record.write(&UpdateResult::Ready {
+        to: latest.to_string(),
+    });
+    ExitCode::SUCCESS
+}
+
+fn install_prepared(ctx: &Ctx, record: &Record, version: Version) -> ExitCode {
+    let _lock = match web::lock(ctx) {
+        Ok(lock) => lock,
+        Err(message) => return record.fail_plain(message),
+    };
+    let dir = ready_dir(&ctx.data_dir);
+    let current = match current_version(ctx) {
+        Ok(current) => current,
+        Err(line) => {
+            let _ = remove_any(&dir);
+            return record.fail_plain(line);
+        }
+    };
+    let installed = Wanted::now(ctx, "verify").and_then(|wanted| {
+        verify_again(&wanted, &version, &dir, release::update_public_key())?;
+        install_from(&wanted, &dir, record.path)
+    });
+    finish(ctx, record, &dir, installed, current, version)
+}
+
+fn up_to_date(record: &Record, version: Version) -> ExitCode {
+    record.write(&UpdateResult::UpToDate {
+        version: version.to_string(),
+    });
+    ExitCode::SUCCESS
+}
+
+fn finish(
+    ctx: &Ctx,
+    record: &Record,
+    dir: &Path,
+    installed: Result<Option<i32>, Failure>,
+    current: Version,
+    new: Version,
+) -> ExitCode {
+    let _ = remove_any(dir);
+    if matches!(&installed, Ok(Some(0))) {
         delete_old_after_exit(ctx);
     }
-    match result {
+    match installed {
         Ok(code) => {
-            if let Some(path) = result_file
+            if let Some(path) = record.path
                 && let Some(ended) = after_install(
                     code,
                     &update_result::read(path),
                     &current.to_string(),
-                    &latest.to_string(),
+                    &new.to_string(),
                 )
             {
                 record.write(&ended);
@@ -260,7 +383,7 @@ pub fn run(ctx: &Ctx, result_file: Option<&Path>) -> ExitCode {
     }
 }
 
-pub fn background(ctx: &Ctx) -> ExitCode {
+pub fn background(ctx: &Ctx, order: Order) -> ExitCode {
     let installed = match check_installed(ctx) {
         Ok(installed) => installed,
         Err(line) => {
@@ -275,7 +398,7 @@ pub fn background(ctx: &Ctx) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match start_in_background(ctx, &installed, BACKGROUND_WAIT) {
+    match start_in_background(ctx, &installed, order, BACKGROUND_WAIT) {
         Ok(line) => {
             println!("{line}");
             ExitCode::SUCCESS
@@ -289,8 +412,13 @@ pub fn background(ctx: &Ctx) -> ExitCode {
 
 /// systemd ends every process in the core's user service when it stops, so the update runs
 /// outside it.
-fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<String, String> {
-    start_with(ctx, wait, |args| {
+fn start_in_background(
+    ctx: &Ctx,
+    installed: &Path,
+    order: Order,
+    wait: Duration,
+) -> Result<String, String> {
+    start_with(ctx, order, wait, |args| {
         ctx.platform.spawn_outside_service(
             installed,
             args,
@@ -299,20 +427,23 @@ fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<St
             ctx.service_managed(),
         )
     })
+    .map(|first| first.to_line(order.by))
 }
 
 fn start_with(
     ctx: &Ctx,
+    order: Order,
     wait: Duration,
     spawn: impl FnOnce(&[OsString]) -> io::Result<u32>,
-) -> Result<String, String> {
+) -> Result<UpdateResult, String> {
     let file = ctx.data_dir.join(update_result::FILE);
     remove_any(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let args: Vec<OsString> = vec![
+    let mut args: Vec<OsString> = vec![
         "update".into(),
         "--result-file".into(),
         file.clone().into_os_string(),
     ];
+    args.extend(order.args());
     spawn(&args).map_err(|e| e.to_string())?;
     // systemd-run without a user manager starts, then fails and writes nothing.
     let deadline = Instant::now() + wait;
@@ -322,11 +453,19 @@ fn start_with(
             Found::Unreadable => Some(UpdateResult::Failed(Failed::plain(
                 update_result::UNREADABLE,
             ))),
-            Found::Running { pid, started_at } => Some(UpdateResult::Running { pid, started_at }),
+            Found::Running {
+                pid,
+                started_at,
+                preparing,
+            } => Some(UpdateResult::Running {
+                pid,
+                started_at,
+                preparing,
+            }),
             Found::Ended(ended) => Some(ended),
         };
         if let Some(result) = shown {
-            return Ok(result.to_line());
+            return Ok(result);
         }
         if Instant::now() >= deadline {
             return Err(NOT_STARTED.to_string());
@@ -335,13 +474,15 @@ fn start_with(
     }
 }
 
-pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
-    let ended = start_from_terminal(ctx, hub).and_then(|started| {
-        if !started {
+pub fn run_outside(ctx: &Ctx, around: Around) -> ExitCode {
+    let started = check_installed(ctx)
+        .and_then(|installed| start_outside(ctx, around.hub, &installed, &PUBLISHED));
+    let ended = started.and_then(|started| {
+        let Some(started) = started else {
             return Ok(());
-        }
-        println!("{UPDATING}");
-        wait_for_end(ctx)
+        };
+        println!("{}", Outside::Update.notice(around.place));
+        wait_for_end(ctx, &started, SETTLE_WAIT)
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
@@ -352,31 +493,62 @@ pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
     }
 }
 
-fn start_from_terminal(ctx: &Ctx, hub: u32) -> Result<bool, String> {
-    let installed = check_installed(ctx)?;
-    let lock = web::lock(ctx)?;
-    if let Release::UpToDate { .. } = find_newer(ctx)? {
-        return Ok(false);
-    }
-    drop(lock);
-    start_with(ctx, BACKGROUND_WAIT, |args| {
-        terminal::spawn_outside(ctx, hub, &installed, args)
-    })?;
-    Ok(true)
+struct Started {
+    first: UpdateResult,
+    to: Version,
 }
 
-fn wait_for_end(ctx: &Ctx) -> Result<(), String> {
+fn start_outside(
+    ctx: &Ctx,
+    hub: u32,
+    installed: &Path,
+    releases: &Releases,
+) -> Result<Option<Started>, String> {
+    let lock = web::lock(ctx)?;
+    let Release::Newer { latest, .. } = find_newer(ctx, releases)? else {
+        return Ok(None);
+    };
+    drop(lock);
+    let first = start_with(ctx, Order::default(), BACKGROUND_WAIT, |args| {
+        terminal::spawn_outside(ctx, hub, installed, args)
+    })?;
+    Ok(Some(Started { first, to: latest }))
+}
+
+fn still_runs(ctx: &Ctx, seen: &UpdateResult) -> bool {
+    match seen {
+        UpdateResult::Running {
+            pid, started_at, ..
+        } => manage::same_process(ctx, *pid, *started_at),
+        _ => false,
+    }
+}
+
+fn is_installed(ctx: &Ctx, version: &Version) -> bool {
+    install::installed_version(&ctx.data_dir)
+        .as_deref()
+        .and_then(Version::parse)
+        .as_ref()
+        == Some(version)
+}
+
+fn wait_for_end(ctx: &Ctx, started: &Started, settle: Duration) -> Result<(), String> {
     let file = ctx.data_dir.join(update_result::FILE);
     loop {
         let result = update_result::judge(
-            || read_settled(&file, SETTLE_WAIT),
+            || read_settled(&file, settle),
             |pid, started_at| manage::same_process(ctx, pid, started_at),
         );
         match result {
             Some(UpdateResult::Running { .. }) => std::thread::sleep(BACKGROUND_POLL),
             Some(UpdateResult::Done { .. } | UpdateResult::UpToDate { .. }) => return Ok(()),
             Some(UpdateResult::Failed(failed)) => return Err(failed.message),
-            None => return Err(update_result::ENDED_WITHOUT_RESULT.to_string()),
+            None if !still_runs(ctx, &started.first) && is_installed(ctx, &started.to) => {
+                return Ok(());
+            }
+            Some(UpdateResult::Ready { .. }) | None => {
+                return Err(update_result::ENDED_WITHOUT_RESULT.to_string());
+            }
         }
     }
 }
@@ -446,6 +618,10 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
         eprintln!("{line}");
         return ExitCode::FAILURE;
     }
+    recover_installed(ctx)
+}
+
+fn recover_installed(ctx: &Ctx) -> ExitCode {
     let _lock = match hub_client::install_lock::acquire(&ctx.data_dir) {
         Ok(lock) => lock,
         Err(hub_client::install_lock::LockError::Busy) => return ExitCode::SUCCESS,
@@ -457,9 +633,14 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
     let file = ctx.data_dir.join(update_result::FILE);
     let found = update_result::read(&file);
     let interrupted = match found {
-        Found::Running { pid, started_at } => {
+        Found::Running {
+            pid, started_at, ..
+        } => {
             if manage::same_process(ctx, pid, started_at) {
                 return ExitCode::SUCCESS;
+            }
+            if found.is_preparing() {
+                return clear_download(ctx, &file);
             }
             true
         }
@@ -473,8 +654,9 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
     let old = old_version(data_dir);
     let outcome = put_back(ctx, leftovers).map_err(|()| {
         eprintln!("{}", repair_line(old.as_deref()));
+        install::leave_the_sessions_ended(data_dir);
     });
-    let ended = matches!(found, Found::Ended(_));
+    let ended = found.tells_how_an_install_ended();
     let (result, ok) = recovered_result(
         outcome,
         ended,
@@ -482,13 +664,24 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
         old.as_deref(),
     );
     if let Some(result) = result {
-        Record::new(Some(&file)).write(&result);
+        Record::that_goes_on(Some(&file)).write(&result);
     }
     if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn clear_download(ctx: &Ctx, result_file: &Path) -> ExitCode {
+    let dir = ready_dir(&ctx.data_dir);
+    for left in [&dir, result_file] {
+        if let Err(e) = remove_any(left) {
+            eprintln!("{}: {e}", left.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn moved_aside(exe: &Path) -> PathBuf {
@@ -547,29 +740,61 @@ fn delete_after_exit(ctx: &Ctx, file: PathBuf) {
     let _ = p.spawn_detached(&copy, &args, &cwd, &[]);
 }
 
-fn download_and_install(
-    ctx: &Ctx,
+struct Wanted {
+    asset: &'static str,
+    web: bool,
+}
+
+impl Wanted {
+    fn now(ctx: &Ctx, step: &'static str) -> Result<Wanted, Failure> {
+        let asset = hub_platform::release_asset_name()
+            .ok_or_else(|| Failure::new(step, "no release for this platform".to_string()))?;
+        let web = paths::installed_web_dir(&ctx.data_dir).exists();
+        Ok(Wanted { asset, web })
+    }
+
+    fn names(&self) -> Vec<&'static str> {
+        let mut names = vec![self.asset];
+        names.extend(self.web.then_some(ARCHIVE));
+        names
+    }
+}
+
+fn download(
+    wanted: &Wanted,
     version: &Version,
-    asset: &str,
     dir: &Path,
-    result_file: Option<&Path>,
-) -> Result<Option<i32>, Failure> {
+    releases: &Releases,
+) -> Result<(), Failure> {
     remove_any(dir).map_err(Failure::io("download", dir))?;
     std::fs::create_dir_all(dir).map_err(Failure::io("download", dir))?;
-
-    let web = paths::installed_web_dir(&ctx.data_dir).exists();
-    let mut required = vec![asset];
-    if web {
-        required.push(ARCHIVE);
-    }
-    let optional: Vec<String> = version::sidecar_names(Path::new(asset))
+    let optional: Vec<String> = version::sidecar_names(Path::new(wanted.asset))
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let optional: Vec<&str> = optional.iter().map(String::as_str).collect();
-    release::download_verified(version, &required, &optional, dir)?;
+    (releases.download)(version, &wanted.names(), &optional, dir)?;
+    Ok(())
+}
 
-    let downloaded = dir.join(asset);
+fn verify_again(
+    wanted: &Wanted,
+    version: &Version,
+    dir: &Path,
+    key: Option<[u8; 32]>,
+) -> Result<(), Failure> {
+    release::verify_folder(dir, key, version, &wanted.names()).map_err(|e| Failure {
+        step: "verify",
+        ..Failure::from(e)
+    })
+}
+
+fn install_from(
+    wanted: &Wanted,
+    dir: &Path,
+    result_file: Option<&Path>,
+) -> Result<Option<i32>, Failure> {
+    let downloaded = dir.join(wanted.asset);
     let exe = paths::exe_in(dir);
     for (from, to) in version::sidecar_names(&downloaded)
         .into_iter()
@@ -585,7 +810,7 @@ fn download_and_install(
     // An older `update` and a newer `install` share only these options.
     let mut cmd = Command::new(&exe);
     cmd.args(["install", "--update"]);
-    if web {
+    if wanted.web {
         cmd.arg("--web-archive").arg(dir.join(ARCHIVE));
     }
     if let Some(path) = result_file {

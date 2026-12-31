@@ -78,7 +78,7 @@ const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', mach
 const file = (path: string, machine = 'local', line?: number): Tab =>
   line === undefined ? { kind: 'file', machine, path } : { kind: 'file', machine, path, line }
 const key = (id: string) => tabKey(session(id))
-const nameOf = (t: Tab | null) => (t === null ? null : t.kind === 'file' ? t.path : t.id)
+const nameOf = (t: Tab | null) => (t === null ? null : 'path' in t ? t.path : t.id)
 const shown = () =>
   parts.value.map((p) => {
     const names = p.tabs.map((t) => (t === p.active ? `${nameOf(t)}*` : nameOf(t))).join(' ')
@@ -677,6 +677,39 @@ describe('kept in this browser (V24)', () => {
     await reload('/', change)
     expect(shown()).toEqual(['[S1 S2 S3*]'])
     expect(address()).toBe('/sessions/S3')
+  })
+
+  it('a diff is kept, and one that cannot be read counts for nothing with the rest', async () => {
+    const diff: Tab & { kind: 'diff' } = {
+      kind: 'diff',
+      machine: 'local',
+      root: '/w/app',
+      path: 'src/new.ts',
+      from: 'src/old.ts',
+      group: 'committed',
+    }
+    const { machine, path, root, group, from } = diff
+    const link = { machine, path, diff: { root, group, from } }
+    answer(LINK, code('c1'))
+    answer('POST /api/files/link/resolve', { status: 200, body: link })
+    await opened('S1')
+    insertTab(diff, null)
+    await settle()
+    const before = own()
+    await reload(address())
+    expect(parts.value[0]!.tabs).toEqual([session('S1'), diff])
+    expect(activeTab.value).toEqual(diff)
+
+    for (const broken of [{ root: 1 }, { path: null }, { group: 'staged' }, { from: 5 }]) {
+      wrapper.unmount()
+      sessionStorage.setItem(TABS_KEY, JSON.stringify(before))
+      localStorage.removeItem(TABS_LAST_KEY)
+      await reload('/', (o) => {
+        Object.assign(o.layout.root.tabs[1], broken)
+        return o
+      })
+      expect(shown(), JSON.stringify(broken)).toEqual(['[]'])
+    }
   })
 
   it('what was kept before there were parts is one part', async () => {

@@ -107,7 +107,7 @@ const tabOf = (t: Tab) => {
   if (!found) throw new Error(`no tab ${tabKey(t)}`)
   return found
 }
-const ids = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
+const ids = () => tabs.value.map((t) => ('path' in t ? t.path : t.id))
 const path = () => router.currentRoute.value.path
 const titleOf = (t: Tab) => tabOf(t).get('[data-test=tab-title]').text()
 const detailOf = (t: Tab) => {
@@ -288,13 +288,13 @@ describe('the files panel on a wide screen', () => {
     await open('/')
     expect(panel().exists()).toBe(false)
     expect(cols()).toBe('280px minmax(0,1fr)')
-    expect(files().attributes('aria-label')).toBe('Files')
-    expect(files().attributes('data-tip')).toBe('Files')
+    expect(files().attributes('aria-label')).toBe('Side panel')
+    expect(files().attributes('data-tip')).toBe('Side panel')
     expect(files().attributes('aria-pressed')).toBe('false')
 
     await files().trigger('click')
     expect(files().attributes('aria-pressed')).toBe('true')
-    expect(panel().attributes('aria-label')).toBe('Files')
+    expect(panel().attributes('aria-label')).toBe('Side panel')
     expect(panel().find('[data-test=file-panel]').exists()).toBe(true)
     expect(cols()).toBe('280px minmax(0,1fr) 280px')
 
@@ -465,7 +465,7 @@ describe('the files panel on a narrow screen', () => {
     expect(panel().exists()).toBe(false)
     setDrawer(true)
     const files = wrapper.get('[data-test=narrow-files]')
-    expect(files.attributes('aria-label')).toBe('Files')
+    expect(files.attributes('aria-label')).toBe('Side panel')
     await files.trigger('click')
     expect(ui.rightDrawer).toBe(true)
     expect(ui.drawer).toBe(false)
@@ -509,5 +509,21 @@ describe('the files panel on a narrow screen', () => {
     await router.push('/sessions/S1')
     await settle()
     expect(ui.rightDrawer).toBe(false)
+  })
+})
+
+describe('the buttons of the side panel', () => {
+  it('have an icon of their own, not the one of Files', async () => {
+    setWidth(1600)
+    signedInWith([])
+    answerFilePanel()
+    await open('/')
+    const iconOf = (selector: string) => wrapper.get(selector).getComponent(Icon).props('name')
+    for (const test of ['files-button', 'narrow-files']) {
+      expect(iconOf(`[data-test=${test}]`)).toBe('rightPanel')
+      expect(wrapper.get(`[data-test=${test}]`).attributes('aria-label')).toBe('Side panel')
+    }
+    await wrapper.get('[data-test=files-button]').trigger('click')
+    expect(iconOf('[data-test=right-view][data-view=files]')).toBe('files')
   })
 })

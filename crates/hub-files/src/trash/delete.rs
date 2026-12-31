@@ -86,3 +86,6 @@ fn delete_forever(protected: &Protected, path: &Path) -> Result<(), ItemError> {
     fs::symlink_metadata(path).map_err(|e| ItemError::from_io(&e))?;
     remove_item(path).map_err(|e| ItemError::from_io(&e))
 }
+
+#[cfg(test)]
+mod tests;

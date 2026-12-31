@@ -135,12 +135,16 @@ impl Services {
         let metadata = self.metadata(slot, deadline).await;
         let metadata = metadata.map_err(not_renewed)?;
         let client_id = sign_in.client_id;
-        let fields = [
+        let client_secret = slot.app_secret();
+        let mut fields = vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", &refresh.0),
             ("client_id", &client_id),
             ("resource", &metadata.resource),
         ];
+        if let Some(secret) = &client_secret {
+            fields.push(("client_secret", &secret.0));
+        }
         let oauth = self.oauth(slot);
         let tokens = match oauth.tokens("renew", &metadata, &fields, deadline).await {
             Ok(tokens) => tokens,
@@ -235,9 +239,12 @@ impl Services {
 
 fn not_renewed(error: SignInError) -> ServiceError {
     ServiceError::Unreachable(match error {
-        SignInError::Refused(why) => return ServiceError::Refused(why),
+        SignInError::Refused(said) => return ServiceError::Refused { status: None, said },
         SignInError::Unreachable(reason) => reason,
         SignInError::Unsupported => Reason::Garbled,
         _ => Reason::Failed,
     })
 }
+
+#[cfg(test)]
+mod tests;

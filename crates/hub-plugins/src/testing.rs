@@ -1,3 +1,4 @@
+mod fake_git;
 mod fake_plugins;
 mod helpers;
 
@@ -12,8 +13,9 @@ use hub_base::store::Migration;
 use hub_folders::Folders;
 use tokio::sync::mpsc;
 
-use crate::{Deps, Hooks, PlaceError, PluginsState, SessionPlaces};
+use crate::{Deps, PlaceError, PluginsState, SessionPlaces};
 
+pub use fake_git::FakeGit;
 pub use fake_plugins::{FakePlugins, Files, found, own, read_files, some_files};
 pub use helpers::*;
 
@@ -31,7 +33,7 @@ impl Deps {
     pub fn for_test(env: &PartEnv) -> Deps {
         let config = &env.config;
         let bus = env.bus.clone();
-        let git = Hooks::default().git();
+        let git = hub_folders::probe::git_to_run(None);
         let folders = Folders::new(env.db.clone(), git, move |id, folder| {
             bus.publish(
                 "session.patch",
@@ -62,7 +64,7 @@ impl PluginsState {
     }
 }
 
-struct NoSessions;
+pub(crate) struct NoSessions;
 
 #[async_trait]
 impl SessionPlaces for NoSessions {

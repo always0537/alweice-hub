@@ -1,6 +1,9 @@
+#[cfg(feature = "test-hooks")]
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::git::{Git, GitProgram};
 use crate::service::{KEEP, LIMIT, PluginDrivers, SETTLE_LIMIT, SYNC};
 
 #[cfg(test)]
@@ -72,11 +75,12 @@ impl Hooks {
         None
     }
 
-    pub fn git(&self) -> Option<PathBuf> {
+    pub fn git(&self) -> Option<Arc<dyn Git>> {
         #[cfg(feature = "test-hooks")]
         let given = self.git.as_deref();
         #[cfg(not(feature = "test-hooks"))]
         let given = None;
-        hub_folders::probe::git_to_run(given)
+        let program = hub_folders::probe::git_to_run(given)?;
+        Some(Arc::new(GitProgram(program)))
     }
 }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use hub_base::stop::StopReason;
 use hub_client::{Client, CoreFile, HubInfo, Timeouts, read_core_file};
 use serde_json::json;
 
@@ -223,7 +224,7 @@ pub enum StopResult {
     Failed(u32),
 }
 
-pub fn stop_core(ctx: &Ctx) -> StopResult {
+pub fn stop_core(ctx: &Ctx, reason: Option<StopReason>) -> StopResult {
     let core = match recorded(ctx) {
         Recorded::NotRunning => return StopResult::NotRunning,
         Recorded::Stale => {
@@ -238,7 +239,7 @@ pub fn stop_core(ctx: &Ctx) -> StopResult {
     let pid = core.pid;
 
     let asked = Client::connect_any_version(&ctx.data_dir, TIMEOUTS)
-        .and_then(|c| c.stop())
+        .and_then(|c| c.stop(reason.map(StopReason::as_str)))
         .is_ok();
     if asked && wait_until_gone(ctx, pid, started_at, STOP_WAIT) {
         return StopResult::Stopped;
@@ -275,7 +276,11 @@ pub fn may_terminate(ctx: &Ctx, core: &CoreFile, started_at: u64) -> bool {
 }
 
 pub fn stop(ctx: &Ctx) -> ExitCode {
-    match stop_core(ctx) {
+    stop_for(ctx, None)
+}
+
+fn stop_for(ctx: &Ctx, reason: Option<StopReason>) -> ExitCode {
+    match stop_core(ctx, reason) {
         StopResult::NotRunning => {
             println!("Alweice Hub is not running.");
             ExitCode::SUCCESS
@@ -305,7 +310,7 @@ pub fn stop(ctx: &Ctx) -> ExitCode {
 }
 
 pub fn restart(ctx: &Ctx) -> ExitCode {
-    if stop(ctx) != ExitCode::SUCCESS {
+    if stop_for(ctx, Some(StopReason::Restart)) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
     }
     start(ctx)

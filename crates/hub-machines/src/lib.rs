@@ -35,7 +35,7 @@ use machines::relay::Relay;
 use messages::Messages;
 use push::Push;
 use relays::Relays;
-use self_update::{SelfUpdate, Updater};
+use self_update::Updater;
 use service_tools::ServiceTools;
 use update_api::Updates;
 
@@ -61,8 +61,16 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0025_started.sql"),
     },
     Migration {
-        number: 38,
-        sql: include_str!("../migrations/0038_terminals.sql"),
+        number: 40,
+        sql: include_str!("../migrations/0040_service_lists.sql"),
+    },
+    Migration {
+        number: 41,
+        sql: include_str!("../migrations/0041_machine_updates.sql"),
+    },
+    Migration {
+        number: 42,
+        sql: include_str!("../migrations/0042_terminals.sql"),
     },
 ];
 
@@ -83,6 +91,7 @@ pub async fn assemble(
     let hub_id = env.db.call(|conn| hub_id(conn)).await?;
     let relays = Relays::new(deps.browsers.clone(), hooks.relay_grace());
     let services = Arc::new(ServiceTools::new(env.log.clone()));
+    services.take_back(&env.db).await;
     let messages = Arc::new(Messages::new(
         env.log.clone(),
         relays.clone(),
@@ -97,6 +106,7 @@ pub async fn assemble(
     ));
     let machines = {
         let rows = machines::load(&env.db).await?;
+        let followed = machines::load_followed(&env.db).await?;
         let ssh = hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());
         let bus = Arc::downgrade(&env.bus);
         let http = machines::http_client();
@@ -111,6 +121,9 @@ pub async fn assemble(
                 http,
                 db: env.db.clone(),
                 log: env.log.clone(),
+                clock: env.clock.clone(),
+                followed,
+                update_ended: push::updates::told_by(push.clone()),
                 publish: Arc::new(move |kind: &str, data: serde_json::Value| {
                     if let Some(bus) = bus.upgrade() {
                         bus.publish(kind, None, data);
@@ -133,6 +146,13 @@ pub async fn assemble(
         env.hooks.events_capacity().unwrap_or(bus::DEFAULT_CAPACITY),
     );
     let plan = update_api::read_plan(&config.data_dir, &env.log);
+    let updates = Arc::new(Updates::new(plan.clone()));
+    let self_update = update_api::self_update(
+        deps.updater,
+        machines.clone(),
+        updates.clone(),
+        &config.data_dir,
+    );
     let datalinks = DataLinks::new((*machines).clone(), env.hooks.version().to_string());
     let state = MachinesState {
         hub_id: hub_id.ok_or("This Hub has no id.")?,
@@ -162,8 +182,8 @@ pub async fn assemble(
         relay,
         probes: Arc::new(Probes::new(env.clock.clone())),
         add_jobs: Arc::default(),
-        self_update: Arc::new(SelfUpdate::new(deps.updater)),
-        updates: Arc::new(Updates::new(plan.clone())),
+        self_update,
+        updates,
         plan,
     };
     let mut sockets = state.sockets.subscribe();

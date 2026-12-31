@@ -60,7 +60,7 @@ pub enum ServiceError {
     NotConnected,
     SignInAgain,
     Unreachable(Reason),
-    Refused(String),
+    Refused { status: Option<u16>, said: String },
     Unknown,
 }
 
@@ -76,7 +76,7 @@ impl ServiceError {
                  Settings, Services."
             ),
             ServiceError::Unreachable(reason) => format!("Could not reach {name}: {reason}"),
-            ServiceError::Refused(why) => format!("{name} refused: {}", sentence(why)),
+            ServiceError::Refused { said, .. } => format!("{name} refused: {}", sentence(said)),
             ServiceError::Unknown => {
                 "It is not known whether this was done. Check before trying again.".to_string()
             }
@@ -96,6 +96,11 @@ pub(crate) fn over() -> ApiError {
     )
 }
 
+fn not_accepted(name: &str, why: &str) -> String {
+    let why = sentence(why);
+    format!("{name} did not accept the sign-in: {why} Try signing in again.")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignInError {
     NoOrigin,
@@ -104,9 +109,12 @@ pub(crate) enum SignInError {
     Refused(String),
     Forgotten,
     NoClientId,
+    NoClientIdAndSecret,
     UnknownClientId,
+    WrongClientIdOrSecret,
     Slow,
     Cancelled,
+    AnotherAddress,
     Database(String),
 }
 
@@ -133,7 +141,13 @@ impl SignInError {
                 "{name} no longer knows this Hub. Try signing in again."
             )),
             SignInError::NoClientId => conflict("Enter the Client ID first."),
+            SignInError::NoClientIdAndSecret => {
+                conflict("Enter the Client ID and the client secret first.")
+            }
             SignInError::UnknownClientId => failed(format!("{name} does not know this Client ID.")),
+            SignInError::WrongClientIdOrSecret => failed(format!(
+                "{name} does not accept this Client ID and client secret."
+            )),
             SignInError::Slow => failed(format!(
                 "{name} is slow to answer. Wait a minute. If you are still not signed in, try \
                  again."
@@ -144,10 +158,10 @@ impl SignInError {
                 "You did not finish signing in. Try again when you are ready.",
             ),
             SignInError::Database(_) => ApiError::internal(),
-            SignInError::Refused(why) => failed(format!(
-                "{name} did not accept the sign-in: {} Try signing in again.",
-                sentence(why)
-            )),
+            SignInError::Refused(why) => failed(not_accepted(name, why)),
+            SignInError::AnotherAddress => {
+                failed(not_accepted(name, "The answer came from another address"))
+            }
         }
     }
 }

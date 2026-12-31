@@ -89,6 +89,8 @@ export const texts = {
   serviceSites: (sites: string[]) => `Access to ${sites.join(', ')}`,
   connectService: 'Connect',
   clientId: 'Client ID',
+  clientSecret: 'Client secret',
+  clientSecretSaved: 'Saved',
   disconnectService: 'Disconnect',
   signInAgain: 'Sign in again',
   signingInToService: 'Signing in…',
@@ -463,6 +465,13 @@ export const texts = {
   machineUpdating: 'Updating…',
   machineUpdatingComposer: 'This machine is updating.',
   updateFailed: 'Update failed',
+  updateCanceled: 'Update canceled',
+  waitingToStop: (n: number, version: string) =>
+    `Waiting for ${counted(n, 'conversation', 'conversations')} to stop before updating to ${version}`,
+  waitingForMachine: (name: string) => `Waiting for ${name} to finish updating`,
+  waitingToUpdate: 'Waiting to update',
+  updateNow: 'Update now',
+  backgroundTasks: (n: number) => counted(n, 'background task', 'background tasks'),
   localUpdateFailed: "Couldn't update this computer",
   upToDate: 'Already up to date',
   upToDateStillIncompatible:
@@ -479,6 +488,10 @@ export const texts = {
   updateRestarts: (name: string) => `Alweice Hub on ${name} restarts.`,
   localRestarts: 'This page loses its connection until Alweice Hub on this computer is back.',
   localFirst: (v: string) => `This computer is updated to ${v} first.`,
+  workingConversations: (n: number) =>
+    n === 1
+      ? '1 conversation is working. The Hub asks it to stop first, and it continues after the update.'
+      : `${n} conversations are working. The Hub asks them to stop first, and they continue after the update.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
   transfersPause: (n: number) =>
@@ -487,11 +500,12 @@ export const texts = {
       : `${n} transfers will pause and continue after the update.`,
   localUpdating: 'Updating this computer… The page reloads when Alweice Hub is back.',
   batchRunning: 'Updating…',
-  batchSummary: (done: number, upToDate: number, failed: string[]) =>
+  batchSummary: (done: number, upToDate: number, failed: string[], canceled: string[]) =>
     [
       done > 0 ? `Updated ${done}.` : '',
       upToDate > 0 ? `Already up to date: ${upToDate}.` : '',
       failed.length > 0 ? `Failed: ${failed.join(', ')}.` : '',
+      canceled.length > 0 ? `Canceled: ${canceled.join(', ')}.` : '',
     ]
       .filter((part) => part !== '')
       .join(' '),
@@ -579,6 +593,13 @@ export const texts = {
   interrupted: 'Interrupted.',
   turnError: (message: string) => `This turn failed: ${message}`,
   resumedNotice: 'Resumed this conversation.',
+  modeNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the mode back to ${name}: ${why} Set the mode you want, then send a message to go on.`,
+  modelNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the model back to ${name}: ${why}`,
+  effortNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the effort back to ${name}: ${why}`,
+  notAskedToGoOn: (why: string) => `Resumed, but not asked to go on: ${why}`,
   removeLiveSessionConfirm: (title: string, agentName: string) =>
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
   removeSessionConfirm: (title: string, agentName: string) =>
@@ -605,6 +626,15 @@ export const texts = {
 
   untitledConversation: 'New conversation',
   mailFrom: (title: string, agent: string, machine: string) => `From ${title} (${agent}, ${machine})`,
+  mailFromHub: (machine: string) =>
+    machine === '' ? 'From Alweice Hub' : `From Alweice Hub (${machine})`,
+  hubAsksToStop: 'Asked to stop at a safe point: Alweice Hub is about to restart.',
+  hubUpdated: (version: string) => `Alweice Hub was updated to ${version}.`,
+  hubRestarted: 'Alweice Hub restarted.',
+  hubNotUpdated: 'Alweice Hub was not updated.',
+  hubAskedToGoOn: 'Asked to go on.',
+  hubAskedToCheckSchedules: 'Asked to check its schedules.',
+  hubMessage: 'A message from Alweice Hub.',
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {
@@ -674,6 +704,7 @@ export const texts = {
   permissionMode: 'Permission mode',
   settingRejected: (why: string) => `The agent didn't accept this setting: ${why}`,
   resumeConversation: 'Resume conversation',
+  returning: 'Resuming…',
   resumingConversation: (agentName: string) =>
     `Resuming… reading the conversation and starting ${agentName}`,
   connectionLost: 'Lost the connection to Alweice Hub. Reconnecting…',
@@ -710,6 +741,8 @@ export const texts = {
   resizeSidebar: 'Drag to resize, double-click to reset',
   resizeParts: 'Drag to resize',
   files: 'Files',
+  sidePanel: 'Side panel',
+  nameWithDetails: (name: string, details: string[]) => [name, ...details].join(', '),
   allTabs: 'All tabs',
   moveToNewWindow: 'Move to new window',
   moveToMainWindow: 'Move to main window',
@@ -719,6 +752,68 @@ export const texts = {
     `Your browser blocked ${n} ${n === 1 ? 'window' : 'windows'}. Allow pop-ups for this site, then reload.`,
   tabCount: (n: number) => `${n} tabs`,
   linkGone: 'This link no longer works.',
+  diffStatus: { modified: 'Modified', added: 'Added', deleted: 'Deleted', renamed: 'Renamed' },
+  renamedFrom: (path: string) => `from ${path}`,
+  diffNotShown: {
+    binary: "This file can't be shown.",
+    tooLarge: 'This file is too large to show.',
+    noLines: 'No lines changed.',
+  },
+  noDiff: {
+    uncommitted: 'No uncommitted changes in this file.',
+    committed: 'No committed changes in this file.',
+  },
+  pulls: 'Pull requests',
+  mergePull: 'Merge',
+  approvePull: 'Approve',
+  mergeMethod: 'Merge method',
+  mergeMethods: { squash: 'Squash', merge: 'Merge commit', rebase: 'Rebase' },
+  deleteBranch: 'Delete branch',
+  branchNotDeleted: (why: string) => `Merged, but the branch was not deleted: ${why}`,
+  newCommits: 'This PR has new commits. Check it again.',
+  pullNumberAndTime: (number: number, when: string) => ` #${number} · ${when}`,
+  pullReason: {
+    draft: 'Draft',
+    noPermission: 'No permission to merge',
+    conflicts: 'Conflicts',
+    changesRequested: 'Changes requested',
+    buildFailed: 'Build failed',
+    buildRunning: 'Build running',
+    needsApproval: 'Needs approval',
+    openTasks: 'Open tasks',
+  },
+  pullBehind: (target: string | null) => `Behind ${target ?? 'the target branch'}`,
+  cantMergeYet: "Can't merge yet",
+  pullChecking: 'Checking…',
+  pullBuild: { running: 'Build running', failed: 'Build failed', passed: 'Build passed' },
+  pullBy: (author: string) => `By ${author}`,
+  pullFiles: (n: number) => counted(n, 'file', 'files'),
+  openWebsite: 'Open website',
+  pullsToDealWith: (n: number) =>
+    counted(n, 'pull request you can deal with', 'pull requests you can deal with'),
+  reviewerStatus: {
+    approved: 'Approved',
+    changes: 'Changes requested',
+    waiting: 'No answer yet',
+  },
+  moreReviewers: (n: number) => counted(n, 'more reviewer', 'more reviewers'),
+  cantReadHost: (host: string, why: string) => `Can't read ${host}: ${why}`,
+  noPulls: 'No open pull requests',
+  git: 'Git',
+  gitChanges: 'Git changes',
+  branch: 'Branch',
+  toPush: 'To push',
+  toPull: 'To pull',
+  noChanges: 'No changes',
+  remoteNotChecked: (why: string) => `Couldn't check the remote: ${why}`,
+  moreFiles: (n: number) => `+${n} more`,
+  moreFilesNotListed: 'More files are not listed.',
+  noConversationForGit: 'Open a conversation to see its git changes.',
+  folderNotInGit: 'This folder is not in git.',
+  folderNotFollowed: 'No conversation uses this folder now.',
+  gitOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to see its git changes.`,
+  diffGroup: { uncommitted: 'Not committed', committed: 'Committed' },
   fileEmpty: 'This file is empty.',
   noPreview: 'No preview for this file.',
   fileGone: 'This file is no longer here.',
@@ -1052,6 +1147,8 @@ export const texts = {
   pushTransferOffline: (machine: string) => ` · ${machine} is offline`,
   pushTransferNeeds: (machine: string, version: string) => ` · ${machine} needs Hub ${version}`,
   pushTransferUpdating: (machine: string) => ` · ${machine} is updating`,
+  pushHubUpdated: (version: string) => `Alweice Hub was updated to ${version}`,
+  pushHubNotUpdated: "Couldn't update Alweice Hub",
   pushPlugins: {
     updated: 'Plugins updated',
     plugin: (name: string, version: string | null, off: string[]) =>

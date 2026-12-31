@@ -12,6 +12,7 @@ import { sessionPath, terminalPath } from '../paths'
 import { partsIn, type Rect } from '../workspace/parts'
 import {
   fileLinkState,
+  isListed,
   type Layout,
   onFileAddress,
   type Tab,
@@ -56,7 +57,7 @@ function closedLast(): string | null {
 const tabsOf = (record: WindowRecord): Tab[] => partsIn(record.layout.root).flatMap((p) => p.tabs)
 
 function pathOf(tab: Tab): string | null {
-  if (tab.kind === 'file') return null
+  if (!isListed(tab)) return null
   return (tab.kind === 'session' ? sessionPath : terminalPath)(tab.machine, tab.id)
 }
 

@@ -23,6 +23,13 @@ struct Permit {
     sign_in: u64,
     access: Secret,
     ends_soon: bool,
+    renewable: bool,
+}
+
+impl Permit {
+    fn bearer(&self) -> String {
+        format!("Bearer {}", self.access.0)
+    }
 }
 
 enum Outcome {
@@ -30,7 +37,7 @@ enum Outcome {
     TooLarge,
     SignIn,
     /// `404`: the service forgot the connection, or so it seems; with what it says.
-    Expired(String),
+    NotFound(String),
     Error(ServiceError),
 }
 
@@ -44,6 +51,11 @@ fn unreachable(reason: Reason) -> ServiceError {
     ServiceError::Unreachable(reason)
 }
 
+fn refused(status: u16, said: String) -> ServiceError {
+    let status = Some(status);
+    ServiceError::Refused { status, said }
+}
+
 impl Effect {
     fn unclear(self, reason: Reason) -> ServiceError {
         match self {
@@ -52,32 +64,56 @@ impl Effect {
         }
     }
 
-    fn outcome(self, answer: Result<Answer, Failure>, id: Option<u64>) -> Outcome {
+    fn good_body(self, answer: Result<Answer, Failure>) -> Result<Vec<u8>, Outcome> {
         let answer = match answer {
             Ok(answer) => answer,
-            Err(failure) if failure.sent => return Outcome::Error(self.unclear(failure.reason)),
-            Err(failure) => return Outcome::Error(unreachable(failure.reason)),
+            Err(failure) if failure.sent => {
+                return Err(Outcome::Error(self.unclear(failure.reason)));
+            }
+            Err(failure) => return Err(Outcome::Error(unreachable(failure.reason))),
         };
-        match answer.status {
-            200..=299 => {}
-            401 => return Outcome::SignIn,
-            404 => return Outcome::Expired(explanation(&answer)),
-            400..=499 => return Outcome::Error(ServiceError::Refused(explanation(&answer))),
+        Err(match answer.status {
+            200..=299 if answer.too_large => Outcome::TooLarge,
+            200..=299 => return Ok(answer.body),
+            401 => Outcome::SignIn,
+            404 => Outcome::NotFound(explanation(&answer)),
+            status @ 400..=499 => Outcome::Error(refused(status, explanation(&answer))),
             // These two say that the same request has to be made elsewhere: nothing was done.
-            307 | 308 => return Outcome::Error(unreachable(Reason::Redirect)),
-            300..=399 => return Outcome::Error(self.unclear(Reason::Redirect)),
-            status => return Outcome::Error(self.unclear(Reason::Status(status))),
-        }
-        if answer.too_large {
-            return Outcome::TooLarge;
-        }
+            307 | 308 => Outcome::Error(unreachable(Reason::Redirect)),
+            300..=399 => Outcome::Error(self.unclear(Reason::Redirect)),
+            status => Outcome::Error(self.unclear(Reason::Status(status))),
+        })
+    }
+
+    fn mcp_outcome(self, answer: Result<Answer, Failure>, id: Option<u64>) -> Outcome {
+        let body = match self.good_body(answer) {
+            Ok(body) => body,
+            Err(outcome) => return outcome,
+        };
         let Some(id) = id else {
             return Outcome::Result(Value::Null);
         };
-        match mcp::read(&answer.body, id) {
+        match mcp::read(&body, id) {
             Some(Message::Result(result)) => Outcome::Result(result),
-            Some(Message::Error(why)) => Outcome::Error(ServiceError::Refused(why)),
+            Some(Message::Error(said)) => {
+                let status = None;
+                Outcome::Error(ServiceError::Refused { status, said })
+            }
             None => Outcome::Error(self.unclear(Reason::Garbled)),
+        }
+    }
+
+    fn api_outcome(self, answer: Result<Answer, Failure>) -> Outcome {
+        let body = match self.good_body(answer) {
+            Ok(body) => body,
+            Err(outcome) => return outcome,
+        };
+        if body.trim_ascii().is_empty() {
+            return Outcome::Result(Value::Null);
+        }
+        match serde_json::from_slice(&body) {
+            Ok(value) => Outcome::Result(value),
+            Err(_) => Outcome::Error(self.unclear(Reason::Garbled)),
         }
     }
 }
@@ -109,6 +145,49 @@ impl Services {
         {
             Some(result) => McpResult::read(result).ok_or(ServiceError::Unknown),
             None => Ok(McpResult::too_large()),
+        }
+    }
+
+    pub async fn send(
+        &self,
+        service: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ServiceError> {
+        let slot = self.slot(service).ok_or(ServiceError::NotConnected)?;
+        let Some(api) = &slot.service.api else {
+            let said = "The Hub knows no API of it.".to_string();
+            return Err(ServiceError::Refused { status: None, said });
+        };
+        let url = format!("{api}{path}");
+        let effect = match body {
+            Some(_) => Effect::Possible,
+            None => Effect::None,
+        };
+        let deadline = Instant::now() + self.0.limits.call;
+        let mut renewed = false;
+        loop {
+            let permit = self.permit(&slot)?;
+            if permit.ends_soon && !renewed {
+                renewed = true;
+                self.renew(&slot, &permit.access, deadline).await?;
+                continue;
+            }
+            let request = to_api(&url, body.as_ref(), &permit);
+            let error = match effect.api_outcome(request.send(deadline).await) {
+                Outcome::Result(result) => return Ok(result),
+                Outcome::SignIn if permit.renewable && !renewed => {
+                    renewed = true;
+                    self.renew(&slot, &permit.access, deadline).await?;
+                    continue;
+                }
+                Outcome::SignIn => refused(401, "error 401".to_string()),
+                Outcome::NotFound(said) => refused(404, said),
+                Outcome::TooLarge => effect.unclear(Reason::Garbled),
+                Outcome::Error(e) => e,
+            };
+            self.note(&slot, "api", &error);
+            return Err(error);
         }
     }
 
@@ -181,18 +260,18 @@ impl Services {
             let id = slot.next_number();
             let body = mcp::request(id, method, params.clone());
             let request = post(slot, body, &permit, Some(&connection)).answers(id);
-            match effect.outcome(request.send(deadline).await, Some(id)) {
+            match effect.mcp_outcome(request.send(deadline).await, Some(id)) {
                 Outcome::Result(result) => return Ok(Some(result)),
                 Outcome::TooLarge => return Ok(None),
                 Outcome::SignIn => {
                     self.refused_sign_in(slot, &permit.access, &mut renewed, deadline)
                         .await?;
                 }
-                Outcome::Expired(_) if !reconnected => {
+                Outcome::NotFound(_) if !reconnected => {
                     reconnected = true;
                     self.disconnected(slot, &connection, deadline).await?;
                 }
-                Outcome::Expired(why) => return Err(ServiceError::Refused(why)),
+                Outcome::NotFound(said) => return Err(refused(404, said)),
                 Outcome::Error(e) => {
                     self.note(slot, method, &e);
                     return Err(e);
@@ -205,11 +284,16 @@ impl Services {
     fn note(&self, slot: &Slot, step: &str, error: &ServiceError) {
         let what = match error {
             ServiceError::Unreachable(reason) => reason.to_string(),
-            ServiceError::Refused(_) => "refused".to_string(),
+            ServiceError::Refused { .. } => "refused".to_string(),
             other => format!("{other:?}"),
         };
         let id = &slot.service.id;
         self.0.log.info(&format!("service {id}: {step}: {what}"));
+    }
+
+    pub fn sign_in_number(&self, service: &str) -> Option<u64> {
+        let slot = self.slot(service)?;
+        self.permit(&slot).ok().map(|permit| permit.sign_in)
     }
 
     fn permit(&self, slot: &Slot) -> Result<Permit, ServiceError> {
@@ -220,6 +304,7 @@ impl Services {
         Ok(Permit {
             sign_in: sign_in.number,
             ends_soon: sign_in.ends_soon(self.0.clock.now()),
+            renewable: sign_in.refresh_token.is_some(),
             access: sign_in.access_token.ok_or(ServiceError::SignInAgain)?,
         })
     }
@@ -275,11 +360,11 @@ impl Services {
         answer: Result<Answer, Failure>,
         id: Option<u64>,
     ) -> Result<Option<Value>, ServiceError> {
-        let e = match Effect::None.outcome(answer, id) {
+        let e = match Effect::None.mcp_outcome(answer, id) {
             Outcome::Result(result) => return Ok(Some(result)),
             Outcome::SignIn => return Ok(None),
             Outcome::TooLarge => unreachable(Reason::Garbled),
-            Outcome::Expired(why) => ServiceError::Refused(why),
+            Outcome::NotFound(said) => refused(404, said),
             Outcome::Error(e) => e,
         };
         self.note(slot, step, &e);
@@ -299,10 +384,17 @@ impl Services {
     }
 }
 
+fn to_api(url: &str, body: Option<&Value>, permit: &Permit) -> Request {
+    let request = match body {
+        Some(body) => Request::post(url, "application/json", body.to_string().into_bytes()),
+        None => Request::get(url),
+    };
+    request.header("Authorization", permit.bearer())
+}
+
 fn post(slot: &Slot, body: Vec<u8>, permit: &Permit, connection: Option<&Connection>) -> Request {
-    let bearer = format!("Bearer {}", permit.access.0);
-    let mut request =
-        Request::post(&slot.service.url, "application/json", body).header("Authorization", bearer);
+    let mut request = Request::post(&slot.service.url, "application/json", body)
+        .header("Authorization", permit.bearer());
     if let Some(connection) = connection {
         request = request.header("MCP-Protocol-Version", connection.version.to_string());
         if let Some(session) = &connection.session {
@@ -311,3 +403,6 @@ fn post(slot: &Slot, body: Vec<u8>, permit: &Permit, connection: Option<&Connect
     }
     request
 }
+
+#[cfg(test)]
+mod tests;

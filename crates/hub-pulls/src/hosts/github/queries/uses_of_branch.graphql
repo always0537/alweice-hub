@@ -1,0 +1,15 @@
+query UsesOfBranch($owner: String!, $repo: String!, $branch: String!, $ref: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(states: OPEN, baseRefName: $branch, first: 1) {
+      totalCount
+    }
+    ref(qualifiedName: $ref) {
+      id
+      associatedPullRequests(states: OPEN, first: 2) {
+        nodes {
+          id
+        }
+      }
+    }
+  }
+}

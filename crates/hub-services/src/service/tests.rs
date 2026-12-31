@@ -35,6 +35,7 @@ fn bitbucket_reads_from_json() {
         "name": "Bitbucket",
         "about": "Read, review and merge pull requests",
         "url": "https://mcp.atlassian.com/v2/mcp?tools=all",
+        "api": "https://api.bitbucket.org/2.0",
         "toolPrefix": "bb",
         "signInHint": "On the sign-in page, choose only your Bitbucket workspace. Atlassian refuses the sign-in when a Jira site is chosen too.",
         "scopes": [
@@ -78,6 +79,24 @@ fn slack_reads_from_json() {
 }
 
 #[test]
+fn github_reads_from_json() {
+    let read: Service = serde_json::from_value(json!({
+        "id": "github",
+        "name": "GitHub",
+        "about": "Read and change repositories, issues and pull requests",
+        "url": "https://api.githubcopilot.com/mcp/x/all",
+        "api": "https://api.github.com",
+        "appHint": "In your GitHub App's settings: add the address of this Hub followed by /services/callback as a Callback URL, copy the Client ID, and generate a client secret. Install the app on each account whose repositories the agents may use.",
+        "appSecret": true,
+        "revokeGrantUrl": "https://api.github.com/applications/{clientId}/grant",
+        "scopes": ["offline_access"],
+        "account": { "tool": "get_me", "show": "/login" }
+    }))
+    .unwrap();
+    assert_eq!(read, github());
+}
+
+#[test]
 fn a_service_may_lack_most_fields() {
     let read: Service = serde_json::from_value(json!({
         "id": "x", "name": "X", "about": "Y", "url": "https://x.example/mcp", "appHint": "There."
@@ -87,6 +106,7 @@ fn a_service_may_lack_most_fields() {
         (read.app_hint.as_deref(), read.revoke_url),
         (Some("There."), None)
     );
+    assert!(!read.app_secret && read.revoke_grant_url.is_none());
     assert!(read.scopes.is_empty() && read.sites.is_none() && read.account.is_none());
-    assert!(read.tool_prefix.is_none() && read.sign_in_hint.is_none());
+    assert!(read.api.is_none() && read.tool_prefix.is_none() && read.sign_in_hint.is_none());
 }
