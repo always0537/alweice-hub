@@ -24,6 +24,8 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 pub const UPDATE_NOW_PATH: &str = "/api/hub/update/now";
 pub const UPDATE_CANCEL_PATH: &str = "/api/hub/update/cancel";
 
+pub const GENTLE_UPDATE: &str = "gentle-update";
+
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",
@@ -38,6 +40,7 @@ pub const FEATURES: &[&str] = &[
     "request-replies",
     crate::service_tools::FEATURE,
     "git-changes",
+    GENTLE_UPDATE,
 ];
 
 pub(crate) fn routes() -> Router<MachinesState> {

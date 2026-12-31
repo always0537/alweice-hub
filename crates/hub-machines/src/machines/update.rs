@@ -9,8 +9,8 @@ use super::{
     Entry, Inner, MachineId, MachineRow, MachineState, Machines, OpenError, Reason, pinned_of,
     rules, ssh_failed,
 };
-use crate::hub::UPDATE_PATH;
-use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
+use crate::hub::{GENTLE_UPDATE, UPDATE_CANCEL_PATH, UPDATE_NOW_PATH, UPDATE_PATH};
+use crate::self_update::{Button, ENDED_WITHOUT_RESULT, UpdateResult};
 
 pub const POLL_EVERY: Duration = Duration::from_secs(2);
 pub const QUIET_FOR: Duration = Duration::from_secs(30);
@@ -29,6 +29,15 @@ pub enum UpdateRefused {
     Running,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotPressed {
+    NotFound,
+    Offline,
+    NotWaiting,
+    Updating(String),
+    NoAnswer,
+}
+
 pub(crate) fn update_data(id: &str, result: &UpdateResult) -> Value {
     let mut data = Map::new();
     data.insert("id".to_string(), Value::String(id.to_string()));
@@ -45,9 +54,20 @@ fn token_refused(status: u16, body: &[u8]) -> bool {
                 .is_ok_and(|v| v["error"]["code"] == "NO_PASSWORD"))
 }
 
-fn error_message(body: &[u8]) -> Option<String> {
+fn error_text(body: &[u8], field: &str) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
-    value["error"]["message"].as_str().map(str::to_string)
+    value["error"][field].as_str().map(str::to_string)
+}
+
+fn error_message(body: &[u8]) -> Option<String> {
+    error_text(body, "message")
+}
+
+fn refused_by_the_remote(body: &[u8]) -> NotPressed {
+    match (error_text(body, "code"), error_message(body)) {
+        (Some(code), Some(message)) if code == "UPDATE_RUNNING" => NotPressed::Updating(message),
+        _ => NotPressed::NotWaiting,
+    }
 }
 
 pub(super) struct Reach {
@@ -78,9 +98,10 @@ impl Reach {
 }
 
 enum Ended {
-    Answered(UpdateResult),
+    Answered(Option<UpdateResult>),
     Plain(UpdateResult),
     FromFile(UpdateResult),
+    Silent,
 }
 
 pub(super) struct Reread {
@@ -102,6 +123,36 @@ impl Inner {
             .entries
             .get(id)
             .is_some_and(|e| e.generation == generation && e.is_followed())
+    }
+
+    fn is_installing(&self, id: &str) -> bool {
+        let table = self.table();
+        table.entries.get(id).is_some_and(Entry::is_installing)
+    }
+
+    fn show_update(&self, id: &str, generation: u64, update: UpdateResult) {
+        let mut table = self.table();
+        if let Some(entry) = table.entries.get_mut(id)
+            && entry.generation == generation
+            && entry.is_followed()
+            && entry.update.as_ref() != Some(&update)
+        {
+            self.emit_update(id, &update);
+            entry.update = Some(update);
+        }
+    }
+
+    fn reach_to_press(&self, id: &str) -> Result<Reach, NotPressed> {
+        let table = self.table();
+        let entry = table.entries.get(id).ok_or(NotPressed::NotFound)?;
+        if entry.state != MachineState::Connected {
+            return Err(NotPressed::Offline);
+        }
+        let reach = Reach::of(entry).ok_or(NotPressed::Offline)?;
+        match entry.update {
+            Some(UpdateResult::Waiting(_)) => Ok(reach),
+            _ => Err(NotPressed::NotWaiting),
+        }
     }
 
     fn reach(&self, id: &str, generation: u64) -> Option<Reach> {
@@ -148,14 +199,59 @@ impl Machines {
             if entry.state != MachineState::Connected || entry.link.is_none() {
                 return Err(UpdateRefused::Offline);
             }
-            entry.update = Some(UpdateResult::INSTALLING);
-            self.inner.emit_update(id, &UpdateResult::INSTALLING);
+            let first = if entry.features.iter().any(|f| f == GENTLE_UPDATE) {
+                UpdateResult::PREPARING
+            } else {
+                UpdateResult::INSTALLING
+            };
+            self.inner.emit_update(id, &first);
+            entry.update = Some(first);
             entry.generation
         };
         let machines = self.clone();
         let id = id.clone();
         tokio::spawn(async move { machines.follow_update(&id, generation).await });
         Ok(())
+    }
+
+    pub(crate) async fn press(&self, id: &MachineId, button: Button) -> Result<(), NotPressed> {
+        let path = match button {
+            Button::Now => UPDATE_NOW_PATH,
+            Button::Cancel => UPDATE_CANCEL_PATH,
+        };
+        let mut refreshed = false;
+        loop {
+            let reach = self.inner.reach_to_press(id)?;
+            let answer = self
+                .inner
+                .remote
+                .post(
+                    reach.local_port,
+                    &reach.host,
+                    path,
+                    Some(&reach.token),
+                    REQUEST_TIMEOUT,
+                )
+                .await;
+            let detail = match answer {
+                Ok((202, _)) => return Ok(()),
+                Ok((409, body)) => return Err(refused_by_the_remote(&body)),
+                Ok((status, body)) if token_refused(status, &body) && !refreshed => {
+                    refreshed = true;
+                    if self.refresh_token(id).await {
+                        continue;
+                    }
+                    format!("answered {status}, and its token could not be read again")
+                }
+                Ok((status, _)) => format!("answered {status}"),
+                Err(e) => e,
+            };
+            self.inner.log.info(&format!(
+                "Machine {} may not have got POST {path}: {detail}",
+                reach.row.name
+            ));
+            return Err(NotPressed::NoAnswer);
+        }
     }
 
     pub fn update_of(&self, id: &MachineId) -> Option<UpdateResult> {
@@ -275,9 +371,13 @@ impl Machines {
             }
             Some(Ended::Answered(result)) => self.after_update(id, generation, result).await,
             Some(Ended::FromFile(result)) => {
-                self.end_offline(id, generation, result, Reason::StartFailed, None)
+                self.end_offline(id, generation, Some(result), Reason::StartFailed, None)
                     .await;
             }
+            Some(Ended::Silent) if self.inner.following(id, generation) => {
+                self.take_offline(id, Reason::Disconnected, None).await;
+            }
+            Some(Ended::Silent) => {}
         }
     }
 
@@ -386,12 +486,18 @@ impl Machines {
             }
             let answered = match answer {
                 Ok((200, body)) => match serde_json::from_slice::<Option<UpdateResult>>(&body) {
-                    Ok(Some(running)) if running.is_followed() => true,
+                    Ok(Some(running)) if running.is_followed() => {
+                        self.inner.show_update(id, generation, running);
+                        true
+                    }
                     Err(_) => true,
-                    Ok(Some(result)) => return Some(Ended::Answered(result)),
-                    Ok(None) => {
+                    Ok(Some(UpdateResult::Canceled)) => {
+                        return Some(Ended::Plain(UpdateResult::Canceled));
+                    }
+                    Ok(None) if self.inner.is_installing(id) => {
                         return Some(Ended::Plain(UpdateResult::failed(ENDED_WITHOUT_RESULT)));
                     }
+                    Ok(result) => return Some(Ended::Answered(result)),
                 },
                 Ok((status, body)) if token_refused(status, &body) => {
                     self.refresh_token(id).await;
@@ -404,6 +510,9 @@ impl Machines {
             if answered {
                 read_file_at = now + QUIET_FOR;
             } else if now >= read_file_at {
+                if !self.inner.is_installing(id) {
+                    return Some(Ended::Silent);
+                }
                 read_file_at = now + READ_FILE_EVERY;
                 let read = self.read_result_file(&reach).await;
                 if !self.inner.following(id, generation) {
@@ -433,7 +542,7 @@ impl Machines {
             .filter(|result| !result.is_followed())
     }
 
-    async fn after_update(&self, id: &MachineId, generation: u64, result: UpdateResult) {
+    async fn after_update(&self, id: &MachineId, generation: u64, result: Option<UpdateResult>) {
         let Some(reach) = self.inner.reach(id, generation) else {
             return;
         };
@@ -459,9 +568,11 @@ impl Machines {
                 entry.remote_version = Some(reread.version);
                 entry.remote_api = Some(reread.api);
                 entry.features = reread.features;
-                entry.update = Some(result.clone());
+                entry.update.clone_from(&result);
                 self.inner.emit(entry);
-                self.inner.emit_update(id, &result);
+                if let Some(result) = result {
+                    self.inner.emit_update(id, &result);
+                }
             }
             Err(OpenError::Abandoned) => {}
             Err(
@@ -513,7 +624,7 @@ impl Machines {
         &self,
         id: &MachineId,
         generation: u64,
-        result: UpdateResult,
+        result: Option<UpdateResult>,
         reason: Reason,
         held: Option<String>,
     ) {
@@ -525,9 +636,11 @@ impl Machines {
             if entry.generation != generation || !entry.is_followed() {
                 return;
             }
-            entry.update = Some(result.clone());
+            entry.update.clone_from(&result);
         }
         self.take_offline(id, reason, held).await;
-        self.inner.emit_update(id, &result);
+        if let Some(result) = result {
+            self.inner.emit_update(id, &result);
+        }
     }
 }

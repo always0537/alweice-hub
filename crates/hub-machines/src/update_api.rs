@@ -25,7 +25,9 @@ use tokio::time::Instant;
 
 use crate::MachinesState;
 use crate::errors;
-use crate::machines::{MachineId, MachineState, MachineView, UpdateRefused, update_data};
+use crate::machines::{
+    MachineId, MachineState, MachineView, NotPressed, UpdateRefused, update_data,
+};
 use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, Button, NotWaiting, UpdateResult};
 
 #[cfg(test)]
@@ -373,7 +375,7 @@ async fn press(
     pressed(if machine == LOCAL {
         press_local(state, button)
     } else {
-        press_remote(state, &machine)
+        press_remote(state, &machine, button).await
     })
 }
 
@@ -386,12 +388,19 @@ pub(crate) fn press_local(state: &MachinesState, button: Button) -> Result<(), A
     result.map_err(|NotWaiting| errors::not_waiting())
 }
 
-fn press_remote(state: &MachinesState, id: &MachineId) -> Result<(), ApiError> {
-    match state.machines.get(id) {
-        None => Err(ApiError::machine_not_found()),
-        Some(view) if view.state != MachineState::Connected => Err(ApiError::machine_offline()),
-        Some(_) => Err(errors::not_waiting()),
-    }
+async fn press_remote(
+    state: &MachinesState,
+    id: &MachineId,
+    button: Button,
+) -> Result<(), ApiError> {
+    let pressed = state.machines.press(id, button).await;
+    pressed.map_err(|e| match e {
+        NotPressed::NotFound => ApiError::machine_not_found(),
+        NotPressed::Offline => ApiError::machine_offline(),
+        NotPressed::NotWaiting => errors::not_waiting(),
+        NotPressed::Updating(message) => errors::update_running(message),
+        NotPressed::NoAnswer => errors::machine_unreachable(),
+    })
 }
 
 pub(crate) fn pressed(result: Result<(), ApiError>) -> Response {

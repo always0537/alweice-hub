@@ -1425,7 +1425,7 @@ async fn connect_for_test_can_make_it_incompatible() {
 }
 
 use super::update::{LOST, NO_ANSWER_FOR, POLL_EVERY, QUIET_FOR, READ_FILE_EVERY};
-use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult, Wait};
+use crate::self_update::{Button, ENDED_WITHOUT_RESULT, UpdateResult, Wait};
 use crate::state::tests::state_with;
 
 const UPDATE: &str = "/api/hub/update";
@@ -1473,6 +1473,14 @@ impl Harness {
     }
 
     async fn expect_post(&mut self, token: &str) -> oneshot::Sender<Result<Answer, String>> {
+        self.expect_post_to(UPDATE, token).await
+    }
+
+    async fn expect_post_to(
+        &mut self,
+        wanted: &str,
+        token: &str,
+    ) -> oneshot::Sender<Result<Answer, String>> {
         match self.next().await {
             Call::Post {
                 port,
@@ -1483,7 +1491,7 @@ impl Harness {
             } => {
                 assert_eq!(
                     (port, host.as_str(), path.as_str(), t.as_deref()),
-                    (4100, "127.0.0.1:7800", UPDATE, Some(token))
+                    (4100, "127.0.0.1:7800", wanted, Some(token))
                 );
                 reply
             }
@@ -1526,7 +1534,40 @@ impl Harness {
         forward
     }
 
-    async fn settle(&mut self) {
+    pub(crate) async fn poll_finds(&mut self, update: Value) {
+        let get = self.expect_get("tok-1").await;
+        get.send(answer(200, update)).unwrap();
+        self.settle().await;
+    }
+
+    pub(crate) async fn waiting(&mut self) -> ForwardControl {
+        let forward = self.connected("m1", "hub-m1").await;
+        self.can_wait("m1");
+        self.machines.update(&m1()).unwrap();
+        let preparing = Some(UpdateResult::PREPARING);
+        assert_eq!(self.machines.update_of(&m1()), preparing);
+        let accepted = answer(202, json!({"status": "running", "phase": "preparing"}));
+        let post = self.expect_post("tok-1").await;
+        post.send(accepted).unwrap();
+        self.poll_finds(json!(a_wait())).await;
+        assert_eq!(self.machines.update_of(&m1()), Some(a_wait()));
+        self.forget_events();
+        forward
+    }
+
+    pub(crate) fn can_wait(&self, id: &str) {
+        let mut table = self.machines.inner.table();
+        let entry = table.entries.get_mut(id).unwrap();
+        entry.features = vec!["gentle-update".to_string()];
+    }
+
+    async fn read_again(&mut self, token: &str) {
+        let status = status_json(Some("hub-m1"), json!(true), false);
+        self.after_forward(&status, token, API_VERSION).await;
+        self.settle().await;
+    }
+
+    pub(crate) async fn settle(&mut self) {
         tokio::time::sleep(Duration::from_millis(1)).await;
         for _ in 0..100 {
             tokio::task::yield_now().await;
@@ -1976,6 +2017,178 @@ async fn only_an_install_locks_the_machine() {
         let refused = api::updating(&state, &m1()).map(|r| r.status());
         assert_eq!(refused, locked.then_some(StatusCode::CONFLICT));
     }
+}
+
+fn done_there() -> Value {
+    json!({"status": "done", "from": "0.8.0", "to": "0.9.0"})
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_outlives_a_lost_relay() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.waiting().await;
+    for update in [UpdateResult::PREPARING, a_wait()] {
+        h.put_update(update.clone());
+        h.machines
+            .inner
+            .table()
+            .entries
+            .get_mut("m1")
+            .unwrap()
+            .remote_version = None;
+        assert!(h.machines.check_answers(&m1()).await);
+        h.no_more_calls();
+        h.machines.reread_after_restart(&m1());
+        h.read_again("tok-1").await;
+        let view = h.view("m1");
+        assert_eq!(view.state, MachineState::Connected);
+        assert_eq!(view.remote_version.as_deref(), Some("0.8.0"));
+        assert_eq!(h.machines.update_of(&m1()), Some(update));
+    }
+    h.poll_finds(json!(UpdateResult::INSTALLING)).await;
+    assert!(h.machines.is_updating(&m1()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn now_and_cancel_reach_the_remote() {
+    let running = "An update is already running. Wait for it to finish.";
+    let updating = NotPressed::Updating(running.to_string());
+    for (button, path) in [
+        (Button::Now, "/api/hub/update/now"),
+        (Button::Cancel, "/api/hub/update/cancel"),
+    ] {
+        let mut h = harness(vec![row("m1", 1)]);
+        let _forward = h.waiting().await;
+        let press = |h: &Harness| {
+            let machines = h.machines.clone();
+            tokio::spawn(async move { machines.press(&m1(), button).await })
+        };
+        for (answered, expected) in [
+            (answer(202, json!({})), Ok(())),
+            (
+                answer(409, error_body("NOT_WAITING", "This update isn't waiting.")),
+                Err(NotPressed::NotWaiting),
+            ),
+            (
+                answer(409, error_body("UPDATE_RUNNING", running)),
+                Err(updating.clone()),
+            ),
+            (no_answer(), Err(NotPressed::NoAnswer)),
+            (answer(500, json!({})), Err(NotPressed::NoAnswer)),
+        ] {
+            let pressed = press(&h);
+            let post = h.expect_post_to(path, "tok-1").await;
+            post.send(answered).unwrap();
+            assert_eq!(pressed.await.unwrap(), expected);
+            h.no_more_calls();
+        }
+        let pressed = press(&h);
+        let post = h.expect_post_to(path, "tok-1").await;
+        post.send(answer(401, json!({}))).unwrap();
+        h.answer_exec(".alweice-hub/token", ok("tok-1\n")).await;
+        let post = h.expect_post_to(path, "tok-1").await;
+        post.send(answer(202, json!({}))).unwrap();
+        assert_eq!(pressed.await.unwrap(), Ok(()));
+
+        h.poll_finds(json!(UpdateResult::INSTALLING)).await;
+        assert_eq!(press(&h).await.unwrap(), Err(NotPressed::NotWaiting));
+        h.no_more_calls();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_goes_on_without_the_hub() {
+    for found in [
+        done_there(),
+        json!(a_wait()),
+        json!(UpdateResult::INSTALLING),
+    ] {
+        let mut h = harness(vec![row("m1", 1)]);
+        let forward = h.waiting().await;
+        forward.end.send(SshError::Timeout).unwrap();
+        h.settle().await;
+        assert_eq!(h.view("m1").state, MachineState::Offline);
+        assert_eq!(h.machines.update_of(&m1()), None);
+
+        let _forward = h.connected("m1", "hub-m1").await;
+        h.poll_finds(found.clone()).await;
+        assert_eq!(json!(h.machines.update_of(&m1())), found);
+        let events = h.kinds();
+        let told = ("machine.update".to_string(), update_of_m1(found.clone()));
+        assert_eq!(events.last(), Some(&told));
+        if found["status"] == "waiting" {
+            let machines = h.machines.clone();
+            let pressed = tokio::spawn(async move { machines.press(&m1(), Button::Now).await });
+            let post = h.expect_post_to("/api/hub/update/now", "tok-1").await;
+            post.send(answer(202, json!({}))).unwrap();
+            assert_eq!(pressed.await.unwrap(), Ok(()));
+        }
+        if found["status"] != "done" {
+            h.poll_finds(done_there()).await;
+            h.read_again("tok-1").await;
+            assert_eq!(json!(h.machines.update_of(&m1())), done_there());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_canceled_wait_ends_without_reading_the_machine_again() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.waiting().await;
+    h.poll_finds(json!(UpdateResult::Canceled)).await;
+    let canceled = json!({"id": "m1", "status": "canceled"});
+    assert_eq!(h.kinds(), [("machine.update".to_string(), canceled)]);
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_from_a_terminal_there_is_no_failure() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.waiting().await;
+    h.poll_finds(Value::Null).await;
+    h.read_again("tok-2").await;
+    assert_eq!(h.machines.update_of(&m1()), None);
+    let events = h.kinds();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].0, "machine.state");
+    assert_eq!(events[0].1["state"], "connected");
+    assert_eq!(events[0].1["remoteVersion"], "0.8.0");
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_machine_waits_no_more() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let mut forward = h.waiting().await;
+    let started = tokio::time::Instant::now();
+    let limit = Duration::from_secs(60);
+    let seen = silent_remote(&mut h, started, limit, |_| no_answer(), |_| (ok(""), false)).await;
+    assert_eq!(execs(&seen), Vec::<u64>::new());
+    let last = seen.last().unwrap().0;
+    assert!(
+        last > QUIET_FOR - POLL_EVERY && last <= QUIET_FOR + POLL_EVERY,
+        "{last:?}"
+    );
+    forward.wait_closed().await;
+    assert_eq!(h.machines.update_of(&m1()), None);
+    let offline = state("offline", Some("disconnected"));
+    assert_eq!(h.states(), [offline]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_remote_updates_as_before() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.updating().await;
+    assert_eq!(h.machines.update_of(&m1()), Some(UpdateResult::INSTALLING));
+    h.poll_finds(json!({"status": "running"})).await;
+    for button in [Button::Now, Button::Cancel] {
+        let pressed = h.machines.press(&m1(), button).await;
+        assert_eq!(pressed, Err(NotPressed::NotWaiting));
+    }
+    assert!(h.kinds().is_empty());
+    h.poll_finds(done_there()).await;
+    h.read_again("tok-1").await;
+    assert_eq!(json!(h.machines.update_of(&m1())), done_there());
 }
 
 #[tokio::test(start_paused = true)]

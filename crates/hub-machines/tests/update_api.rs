@@ -209,7 +209,7 @@ fn remote_machines_update_together() {
     assert_eq!(batch["started"], true);
     assert_eq!(
         machine(&list, "m1")["update"],
-        json!({"status": "running", "phase": "installing"})
+        json!({"status": "running", "phase": "preparing"})
     );
 }
 
@@ -278,7 +278,7 @@ fn up_to_date_here_goes_on_with_the_remote_machines() {
     assert_eq!(list["batch"]["started"], true);
     assert_eq!(
         machine(&list, "m1")["update"],
-        json!({"status": "running", "phase": "installing"})
+        json!({"status": "running", "phase": "preparing"})
     );
 }
 
@@ -349,8 +349,8 @@ fn nothing_else_while_this_hub_updates() {
 fn this_hub_waits_for_the_remote_updates() {
     let h = hubs();
     assert_eq!(post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#).status, 202);
-    eventually(WITHIN, "B was asked to update", || {
-        h.b.updater.prepares() == 1
+    eventually(WITHIN, "B installs", || {
+        h.a.machines().is_updating(&"m1".to_string())
     });
     let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":[]}"#);
     assert_error(&r, 409, "UPDATE_RUNNING");
