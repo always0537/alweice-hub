@@ -343,7 +343,7 @@ impl LiveSessions {
         let changed = {
             let mut live = self.lock();
             let changed = change(&mut live);
-            if changed == Change::OfTeams {
+            if changed >= Change::Something {
                 live.note_names();
             }
             changed

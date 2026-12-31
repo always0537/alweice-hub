@@ -93,11 +93,15 @@ impl TeamChanges {
         let machines = self.hubs.machines();
         let machine = machines.iter().find(|machine| machine.id == id);
         let machine = machine.ok_or_else(ApiError::machine_not_found)?;
-        if self.live.is_online(id) {
-            Ok(())
-        } else {
-            Err(cant_change(format!("{} is offline.", machine.name)))
+        let name = &machine.name;
+        if !self.live.is_online(id) {
+            return Err(cant_change(format!("{name} is offline.")));
         }
+        if !self.live.is_whole(id) {
+            let why = format!("The sessions on {name} are still being read. Try again.");
+            return Err(cant_change(why));
+        }
+        Ok(())
     }
 
     fn leads_of_others(&self, is_of_agent: impl Fn(&Seen) -> bool) -> Vec<Seen> {

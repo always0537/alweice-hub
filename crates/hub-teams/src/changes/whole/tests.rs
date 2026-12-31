@@ -243,3 +243,16 @@ async fn agents_that_cannot_be_removed() {
     let gone_already = teams.changes.remove_agent("local", "A9").await;
     assert_eq!(gone_already.unwrap(), []);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_stays_until_the_sessions_of_its_machine_are_known() {
+    let teams = Teams::new(&[], &[view("T")]).await;
+    teams.world.live.not_whole("m1");
+    let refused = teams.changes.remove_agent("m1", "A1").await.unwrap_err();
+    let why = "The sessions on dev-box are still being read. Try again.";
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        ("CANT_CHANGE_TEAM", why)
+    );
+    assert_eq!(teams.changing_calls(), Vec::<String>::new());
+}

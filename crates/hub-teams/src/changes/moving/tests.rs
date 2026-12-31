@@ -364,3 +364,51 @@ async fn teams_moving_into_each_other_do_not_wait_forever() {
         None
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_move_that_was_done_though_its_answer_was_lost_is_told_of() {
+    let there_now = [worker("V", "L", json!({}))];
+    let here_now = [lead("L", &["V"]), view("M"), view("S")];
+    let teams = Teams::new(&here_now, &there_now).await;
+    let (v, m) = (there("V"), here("M"));
+    let lost = |call: &str| call.starts_with("set_lead").then_some(ActError::Unknown);
+    teams.world.there.fail(lost);
+    let failed = teams.moves(&v, Some(&m)).await;
+    assert_eq!((failed.len(), teams.told().len()), (1, 0));
+
+    teams.world.disconnect();
+    let away = |live: &LiveSessions| !live.is_online(THERE);
+    teams.world.wait("the machine to go", away).await;
+    assert_eq!(teams.moves(&here("S"), None).await, []);
+    teams.world.connect();
+    let is_back = |live: &LiveSessions| live.is_whole(THERE);
+    teams.world.wait("the machine to be back", is_back).await;
+
+    teams.world.there.fail(|_| None);
+    let now_led = worker("V", "M", json!({}));
+    teams
+        .world
+        .change_there("V", json!({ "lead": now_led["lead"] }));
+    let has_moved = |seen: &Seen| seen.session.lead.as_ref().is_some_and(|l| l.session == "M");
+    teams.world.wait_for(THERE, "V", has_moved).await;
+    assert_eq!(teams.moves(&v, Some(&m)).await, []);
+    let expected = ["L: V left, woken", "M: V joined, woken", "V: M leads"];
+    assert_eq!(what(&teams.told()), expected);
+    assert_eq!(teams.team_of(&here("L")), None);
+    assert_eq!(teams.team_of(&m), Some(vec!["V".to_string()]));
+    assert_eq!(teams.moves(&v, Some(&m)).await, []);
+    assert_eq!(teams.told(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_that_moved_out_again_is_not_told_that_it_has_a_lead() {
+    let teams = Teams::new(&[view("L"), view("W")], &[]).await;
+    teams.world.here.fail(fails_once("mail W", refusal()));
+    let failed = teams.moves(&here("W"), Some(&here("L"))).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(teams.moves(&here("W"), None).await, []);
+    assert_eq!(
+        what(&teams.told()),
+        ["L: W joined, woken", "L: W left, woken"]
+    );
+}

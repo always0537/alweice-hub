@@ -75,7 +75,7 @@ fn removals_told(fx: &Fixture) -> Vec<Mail> {
 fn kept_for(fx: &Fixture, lead: &str) -> Vec<String> {
     let conn = fx.conn();
     let mut stmt = conn
-        .prepare("SELECT id FROM team_mail WHERE session = ?1")
+        .prepare("SELECT id FROM team_mail WHERE session = ?1 ORDER BY seq")
         .unwrap();
     let ids = stmt.query_map([lead], |r| r.get(0)).unwrap();
     ids.map(Result::unwrap).collect()
@@ -325,4 +325,40 @@ async fn a_report_the_agent_refuses_waits_for_the_next_message() {
     until(&mut sub, "session.team_mail", is_kept).await;
     assert_eq!(removals_told(&fx).len(), 1);
     assert_eq!(kept_for(&fx, &lead), ["01W:removed"]);
+}
+
+#[tokio::test]
+async fn who_led_it_is_forgotten_once_it_has_left() {
+    let fx = Fixture::new();
+    for (id, of_agent) in [("01L", S1), ("01W", S2), ("01M", "m")] {
+        fx.add_row(id, &fx.ok, of_agent, id, START);
+    }
+    let sessions = fx.open();
+    let from_lead = |id: &str| {
+        let from = MailFrom {
+            session: "01L".to_string(),
+            title: "Ship".to_string(),
+            agent: "work".to_string(),
+            machine: "PC".to_string(),
+        };
+        TeamMail {
+            id: id.to_string(),
+            mail: Mail {
+                kind: Some(MailKind::Lead),
+                ..Mail::new(from, "hi")
+            },
+            wake: false,
+            start: false,
+        }
+    };
+    put_under(&sessions, "01W", "01L").await;
+    for id in ["01W:1:lead:A", "01MAIL"] {
+        let (kept, _) = sessions.team_mail("01W", from_lead(id), Caller::Here).await;
+        kept.unwrap();
+    }
+    put_under(&sessions, "01W", "01L").await;
+    assert_eq!(kept_for(&fx, "01W"), ["01W:1:lead:A", "01MAIL"]);
+    let left = sessions.set_lead("01W", None).await.unwrap();
+    assert_eq!(kept_for(&fx, "01W"), ["01MAIL"]);
+    assert_eq!(left.unread["01L"], 1);
 }

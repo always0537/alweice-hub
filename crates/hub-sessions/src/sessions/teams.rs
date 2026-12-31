@@ -55,12 +55,27 @@ pub(super) type MarksHeld<'a> = MutexGuard<'a, ()>;
 type StartedWorker = Result<(SessionView, Option<Launch>), SessionError>;
 pub(super) type WorkersStarted = Once<Ulid, StartedWorker>;
 
+fn forget_who_led(
+    conn: &Connection,
+    id: &str,
+    lead: Option<&TeamMember>,
+) -> Result<(), SessionError> {
+    conn.execute(
+        "DELETE FROM team_mail WHERE session = ?1 AND id GLOB ?1 || ':*:lead:*'
+             AND sender IS NOT ?2",
+        params![id, lead.map(|lead| &lead.session)],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
 pub(super) fn set_lead(
     conn: &Connection,
     id: &str,
     lead: Option<&TeamMember>,
     now: Now,
 ) -> Result<(), SessionError> {
+    forget_who_led(conn, id, lead)?;
     let Some(lead) = lead else {
         conn.execute(
             "UPDATE sessions SET last_report_no = w.no + 1
@@ -275,10 +290,13 @@ impl Sessions {
                 "pinnedAt": row.pinned_at,
             })
         };
-        self.write_row(held, id, patch, move |conn, id| {
-            set_lead(conn, id, lead.as_ref(), now)
-        })
-        .await
+        let write = move |conn: &Connection, id: &str| set_lead(conn, id, lead.as_ref(), now);
+        let (before, row, ()) = self.write_row(held, id, patch, write).await?;
+        if before.unread != row.unread {
+            let unread = json!({ "unread": row.unread });
+            self.publish("session.patch", Some(id), unread);
+        }
+        Ok((before, row, ()))
     }
 
     pub async fn set_team(

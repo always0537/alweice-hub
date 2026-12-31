@@ -48,14 +48,14 @@ async fn until_only_u_is_named(teams: &Teams) {
     teams.world.wait("V to be taken out", only_u).await;
 }
 
-fn assert_told_once(teams: &Teams) {
+fn assert_told_once(teams: &Teams, title: &str) {
     let told = teams.told();
     let [(to, sent)] = &told[..] else {
         panic!("{told:?}");
     };
     assert_eq!((to.as_str(), sent.id.as_str()), ("L", "V:removed"));
     assert!(sent.wake && !sent.start);
-    let from = json!({"session": "V", "title": "Fix tests", "agent": "Tester",
+    let from = json!({"session": "V", "title": title, "agent": "Tester",
                       "machine": "dev-box"});
     assert_eq!(json!(sent.mail.from), from);
     let report = json!({"state": "left", "how": "removed"});
@@ -66,13 +66,18 @@ fn assert_told_once(teams: &Teams) {
 async fn the_lead_is_told_of_a_worker_removed_on_another_machine() {
     let teams = a_team().await;
     let _closing = checked(&teams);
+    teams
+        .world
+        .change_there("V", json!({"title": "Fix all tests"}));
+    let is_renamed = |seen: &Seen| seen.session.title == "Fix all tests";
+    teams.world.wait_for(THERE, "V", is_renamed).await;
     let side = &teams.world.there;
     side.hold(&elsewhere()[1..]);
     let seq = side.change("V", &json!({}));
     let hubs = &teams.world.hubs;
     hubs.say(seq, "session.removed", "V", json!({}));
     until_only_u_is_named(&teams).await;
-    assert_told_once(&teams);
+    assert_told_once(&teams, "Fix all tests");
 }
 
 #[tokio::test(start_paused = true)]
@@ -87,7 +92,7 @@ async fn one_removed_while_its_machine_was_away_is_told_of_later() {
     assert!(teams.told().is_empty());
     teams.world.connect();
     until_only_u_is_named(&teams).await;
-    assert_told_once(&teams);
+    assert_told_once(&teams, "Fix tests");
 }
 
 #[tokio::test(start_paused = true)]

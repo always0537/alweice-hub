@@ -32,6 +32,17 @@ pub(crate) struct Unfinished {
     notices: Vec<Notice>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct LeadChange {
+    worker: Seen,
+    from: Option<Seen>,
+    to: Option<Seen>,
+    wakes_the_lead_before: bool,
+    action: Ulid,
+}
+
+pub(crate) type Unsure = HashMap<String, (LeadChange, Report)>;
+
 struct Moving {
     sessions: Vec<Seen>,
     from: Option<Seen>,
@@ -71,6 +82,7 @@ impl TeamChanges {
         let moving = self.moving(session, to)?;
         self.check_move(&moving).await?;
         let mut unfinished = self.take_unfinished(&session.session);
+        self.look_at_unsure(&mut unfinished);
         let mut failed = self.change_leads(&moving, &mut unfinished).await;
         unfinished.leads.extend(to.cloned());
         failed.extend(self.settle_teams(&mut unfinished).await);
@@ -135,8 +147,13 @@ impl TeamChanges {
         unfinished.leads.extend(from);
 
         let its_workers = workers.iter().map(|worker| {
-            let to = moving.to.as_ref();
-            self.change_lead(worker, Some(moved), to, false, action)
+            self.change_lead(LeadChange {
+                worker: worker.clone(),
+                from: Some(moved.clone()),
+                to: moving.to.clone(),
+                wakes_the_lead_before: false,
+                action,
+            })
         });
         let mut failed = Vec::new();
         for changed in join_all(its_workers).await {
@@ -151,45 +168,87 @@ impl TeamChanges {
             failed.push(Failed::new(&moved.place, title, why));
             return failed;
         }
-        let (from, to) = (moving.from.as_ref(), moving.to.as_ref());
-        match self.change_lead(moved, from, to, true, action).await {
+        let change = LeadChange {
+            worker: moved.clone(),
+            from: moving.from.clone(),
+            to: moving.to.clone(),
+            wakes_the_lead_before: true,
+            action,
+        };
+        match self.change_lead(change).await {
             Ok(notices) => unfinished.notices.extend(notices),
             Err(e) => failed.push(e),
         }
         failed
     }
 
-    async fn change_lead(
-        &self,
-        worker: &Seen,
-        from: Option<&Seen>,
-        to: Option<&Seen>,
-        wakes_the_lead_before: bool,
-        action: Ulid,
-    ) -> Result<Vec<Notice>, Failed> {
+    async fn change_lead(&self, change: LeadChange) -> Result<Vec<Notice>, Failed> {
         let everyone = self.everyone();
-        let place = &worker.place;
-        let id = &worker.session.id;
-        let failed = |e| Failed::of(place, &worker.session.title, e);
+        let (place, title) = (&change.worker.place, &change.worker.session.title);
+        let failed = |e| Failed::of(place, title, e);
         let last = self.report_of(place).await.map_err(failed)?;
+        let to = change.to.as_ref();
         let lead = to.map(|to| self.as_member(&everyone, to)).transpose()?;
         let set = again_if_lost(|| self.acting.set_lead(place, lead.clone()));
-        let now = set.await.map_err(failed)?;
+        match set.await {
+            Ok(now) => {
+                self.unsure().remove(&place.session);
+                let no = now.report.map_or(0, |report| report.no);
+                Ok(self.notices_of(change, last, no))
+            }
+            Err(e) => {
+                let failed = failed(e);
+                let id = place.session.clone();
+                self.unsure().insert(id, (change, last));
+                Err(failed)
+            }
+        }
+    }
 
-        let mut notices = Vec::new();
+    fn unsure(&self) -> MutexGuard<'_, Unsure> {
+        self.unsure.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn look_at_unsure(&self, unfinished: &mut Unfinished) {
+        let everyone = self.everyone();
+        let unsure = std::mem::take(&mut *self.unsure());
+        for (id, (change, last)) in unsure {
+            let mut seen = everyone.seen.iter();
+            let Some(now) = seen.find(|seen| seen.place == change.worker.place) else {
+                continue;
+            };
+            if !everyone.is_known(&self.live, now) {
+                self.unsure().insert(id, (change, last));
+            } else if is_lead_of(change.to.as_ref(), now) {
+                let leads = change.from.iter().chain(&change.to);
+                unfinished
+                    .leads
+                    .extend(leads.map(|lead| lead.place.clone()));
+                unfinished.leads.insert(change.worker.place.clone());
+                let no = now.session.report.map_or(0, |report| report.no);
+                let notices = self.notices_of(change, last, no);
+                unfinished.notices.extend(notices);
+            }
+        }
+    }
+
+    fn notices_of(&self, change: LeadChange, last: Report, no: i64) -> Vec<Notice> {
+        let everyone = self.everyone();
+        let LeadChange { worker, action, .. } = &change;
+        let id = &worker.session.id;
         let about = self.mail_from(&everyone, worker);
-        if let Some(from) = from {
+        let mut notices = Vec::new();
+        if let Some(from) = &change.from {
             let how = LeftHow::Moved;
             let state = ReportState::Left { how };
             notices.push(Notice::new(
                 from,
                 format!("{id}:{}:left:{action}", last.no),
                 report_mail(state, about.clone(), Some(last.clone())),
-                wakes_the_lead_before,
+                change.wakes_the_lead_before,
             ));
         }
-        if let Some(to) = to {
-            let no = now.report.map_or(0, |report| report.no);
+        if let Some(to) = &change.to {
             notices.push(Notice::new(
                 to,
                 format!("{id}:{no}:joined:{action}"),
@@ -203,7 +262,7 @@ impl TeamChanges {
             let letter = format!("{id}:{no}:lead:{action}");
             notices.push(Notice::new(worker, letter, from_lead, false));
         }
-        Ok(notices)
+        notices
     }
 
     fn as_member(&self, everyone: &Everyone, lead: &Seen) -> Result<Member, Failed> {
@@ -232,7 +291,9 @@ impl TeamChanges {
 
     async fn give_notices(&self, unfinished: &mut Unfinished) -> Vec<Failed> {
         let mut to_each: BTreeMap<Place, Vec<Notice>> = BTreeMap::new();
-        for notice in std::mem::take(&mut unfinished.notices) {
+        let mut notices = std::mem::take(&mut unfinished.notices);
+        notices.retain(|notice| self.still_holds(notice));
+        for notice in notices {
             to_each.entry(notice.to.clone()).or_default().push(notice);
         }
         let given = to_each.into_values().map(|notices| self.give(notices));
@@ -242,6 +303,15 @@ impl TeamChanges {
             failed.extend(e);
         }
         failed
+    }
+
+    fn still_holds(&self, notice: &Notice) -> bool {
+        let mail = &notice.mail.mail;
+        if mail.kind != Some(MailKind::Lead) {
+            return true;
+        }
+        let lead = self.live.get(&notice.to).and_then(|seen| seen.session.lead);
+        lead.is_some_and(|lead| lead.session == mail.from.session)
     }
 
     async fn give(&self, notices: Vec<Notice>) -> (Vec<Notice>, Option<Failed>) {

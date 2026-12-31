@@ -24,7 +24,7 @@ mod moving;
 mod whole;
 
 pub(crate) use gone::TeamDuties;
-use moving::Unfinished;
+use moving::{Unfinished, Unsure};
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +45,7 @@ pub(crate) struct TeamChanges {
     pub turns: Arc<Turns>,
     pub log: Log,
     pub unfinished: Mutex<HashMap<String, Unfinished>>,
+    pub unsure: Mutex<Unsure>,
 }
 
 fn cant_change(why: impl Into<String>) -> ApiError {

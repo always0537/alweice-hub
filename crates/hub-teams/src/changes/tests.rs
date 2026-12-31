@@ -42,6 +42,7 @@ impl Teams {
             turns: Arc::default(),
             log: Log::new(dir.path()),
             unfinished: Mutex::default(),
+            unsure: Mutex::default(),
         });
         Teams {
             world,
