@@ -64,6 +64,13 @@ pub trait SessionsForUpdate: Send + Sync {
     async fn go_on(&self);
 }
 
+#[async_trait]
+pub(crate) trait AroundTheInstall: Send + Sync {
+    fn held_by(&self) -> Option<MachineId>;
+    fn changes(&self) -> watch::Receiver<()>;
+    async fn before(&self) -> Result<(), String>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Release {
     Hashes(Vec<String>),
@@ -165,7 +172,10 @@ pub(crate) enum Button {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NotWaiting;
+pub(crate) enum NotPressed {
+    NotWaiting,
+    Held,
+}
 
 enum Next {
     Install,
@@ -188,11 +198,13 @@ pub struct SelfUpdate {
 #[derive(Debug, Clone)]
 struct State {
     update: Option<UpdateResult>,
+    waits_for_no_session: bool,
     hub_stops: bool,
 }
 
 struct Inner {
     updater: Arc<dyn Updater>,
+    around: Arc<dyn AroundTheInstall>,
     sessions: OnceLock<Arc<dyn SessionsForUpdate>>,
     state: watch::Sender<State>,
     changes: broadcast::Sender<UpdateResult>,
@@ -200,14 +212,16 @@ struct Inner {
 }
 
 impl SelfUpdate {
-    pub fn new(updater: Arc<dyn Updater>) -> SelfUpdate {
+    pub(crate) fn new(updater: Arc<dyn Updater>, around: Arc<dyn AroundTheInstall>) -> SelfUpdate {
         let state = State {
             update: None,
+            waits_for_no_session: false,
             hub_stops: false,
         };
         SelfUpdate {
             inner: Arc::new(Inner {
                 updater,
+                around,
                 sessions: OnceLock::new(),
                 state: watch::channel(state).0,
                 changes: broadcast::channel(CHANGES_KEPT).0,
@@ -264,7 +278,10 @@ impl SelfUpdate {
         }
         match self.inner.start(move |updater| updater.prepare(by)).await {
             Ok(()) => {
-                self.inner.show(UpdateResult::PREPARING);
+                self.inner.change(|state| {
+                    state.waits_for_no_session = false;
+                    Some(UpdateResult::PREPARING)
+                });
                 *run = Some(tokio::spawn(self.inner.clone().update(by)));
                 Begin::Started
             }
@@ -273,19 +290,38 @@ impl SelfUpdate {
         }
     }
 
-    pub(crate) fn press(&self, button: Button) -> Result<(), NotWaiting> {
-        let mut result = Err(NotWaiting);
+    pub(crate) fn press(&self, button: Button) -> Result<(), NotPressed> {
+        let held_by = self.inner.around.held_by();
+        let mut result = Err(NotPressed::NotWaiting);
         self.inner.change(|state| {
-            if state.hub_stops || !matches!(state.update, Some(UpdateResult::Waiting(_))) {
+            let Some(UpdateResult::Waiting(wait)) = &state.update else {
+                return None;
+            };
+            if state.hub_stops {
+                return None;
+            }
+            if button == Button::Now && wait.held_by.is_some() {
+                result = Err(NotPressed::Held);
                 return None;
             }
             result = Ok(());
-            Some(match button {
-                Button::Now => UpdateResult::INSTALLING,
-                Button::Cancel => UpdateResult::Canceled,
-            })
+            if button == Button::Cancel {
+                return Some(UpdateResult::Canceled);
+            }
+            let wait = Wait {
+                held_by,
+                ..wait.clone()
+            };
+            state.waits_for_no_session = true;
+            Some(state.installs_or_waits(wait))
         });
         result
+    }
+
+    pub(crate) fn before_it_installs<T>(&self, join: impl FnOnce() -> T) -> Option<T> {
+        let state = self.inner.state.borrow();
+        let update = state.update.as_ref()?;
+        (update.is_followed() && !update.is_installing()).then(join)
     }
 
     pub(crate) async fn take_over(&self) {
@@ -310,6 +346,19 @@ impl SelfUpdate {
     pub(crate) async fn taken_over(&self) {
         let mut rx = self.inner.taken_over.subscribe();
         let _ = rx.wait_for(|done| *done).await;
+    }
+}
+
+impl State {
+    fn installs_or_waits(&self, wait: Wait) -> UpdateResult {
+        let is_ready = self.waits_for_no_session || wait.sessions.is_empty();
+        match wait.held_by {
+            None if is_ready => UpdateResult::INSTALLING,
+            held_by => UpdateResult::Waiting(Wait {
+                held_by: held_by.filter(|_| is_ready),
+                ..wait
+            }),
+        }
     }
 }
 
@@ -345,7 +394,7 @@ impl Inner {
         let _ = self.blocking(|updater| updater.discard()).await;
     }
 
-    fn change(&self, next: impl FnOnce(&State) -> Option<UpdateResult>) {
+    fn change(&self, next: impl FnOnce(&mut State) -> Option<UpdateResult>) {
         self.state.send_if_modified(|state| {
             let next = next(state).filter(|next| state.update.as_ref() != Some(next));
             let Some(next) = next else {
@@ -378,13 +427,11 @@ impl Inner {
         self.clear().await;
         if let Some(sessions) = self.sessions.get() {
             sessions.ask_to_stop().await;
-            let is_canceled = !self.may_install(&**sessions, &to).await;
-            if is_canceled {
-                self.go_on().await;
-                return self.discard().await;
-            }
-        } else {
-            self.show(UpdateResult::INSTALLING);
+        }
+        let is_canceled = !self.may_install(&to).await;
+        if is_canceled {
+            self.go_on().await;
+            return self.discard().await;
         }
         let result = self.install(to, by).await;
         self.clear().await;
@@ -392,13 +439,16 @@ impl Inner {
         self.show(result);
     }
 
-    async fn may_install(&self, sessions: &dyn SessionsForUpdate, to: &str) -> bool {
-        let mut waiting = sessions.waiting();
+    async fn may_install(&self, to: &str) -> bool {
+        let (_none, nobody) = watch::channel(Vec::new());
+        let sessions = self.sessions.get();
+        let mut waiting = sessions.map_or(nobody, |sessions| sessions.waiting());
+        let mut around = self.around.changes();
         let mut state = self.state.subscribe();
         loop {
             let wait = Wait {
                 to: to.to_string(),
-                held_by: None,
+                held_by: self.around.held_by(),
                 sessions: waiting.borrow_and_update().clone(),
             };
             match self.decide(wait) {
@@ -408,6 +458,7 @@ impl Inner {
             }
             tokio::select! {
                 Ok(()) = waiting.changed() => {}
+                Ok(()) = around.changed() => {}
                 Ok(()) = state.changed() => {}
                 else => return false,
             }
@@ -416,30 +467,42 @@ impl Inner {
 
     fn decide(&self, wait: Wait) -> Next {
         let mut next = Next::Wait;
-        self.change(|state| match &state.update {
-            _ if state.hub_stops => None,
-            Some(UpdateResult::INSTALLING) => {
-                next = Next::Install;
-                None
+        self.change(|state| {
+            if state.hub_stops {
+                return None;
             }
-            Some(UpdateResult::Canceled) => {
-                next = Next::Cancel;
-                None
-            }
-            _ if wait.sessions.is_empty() => {
-                next = Next::Install;
-                Some(UpdateResult::INSTALLING)
-            }
-            _ => Some(UpdateResult::Waiting(wait)),
+            let update = match &state.update {
+                Some(decided @ (UpdateResult::INSTALLING | UpdateResult::Canceled)) => {
+                    decided.clone()
+                }
+                _ => state.installs_or_waits(wait),
+            };
+            next = match update {
+                UpdateResult::INSTALLING => Next::Install,
+                UpdateResult::Canceled => Next::Cancel,
+                _ => Next::Wait,
+            };
+            Some(update)
         });
         next
     }
 
     async fn install(&self, to: String, by: AskedBy) -> UpdateResult {
-        match self.start(move |updater| updater.install(&to, by)).await {
+        match self.start_install(to, by).await {
             Ok(()) => self.install_ended().await,
-            Err(StartFailure::Busy(m) | StartFailure::Other(m)) => UpdateResult::failed(m),
+            Err(why) => {
+                self.discard().await;
+                UpdateResult::failed(why)
+            }
         }
+    }
+
+    async fn start_install(&self, to: String, by: AskedBy) -> Result<(), String> {
+        self.around.before().await?;
+        let started = self.start(move |updater| updater.install(&to, by)).await;
+        started.map_err(|e| match e {
+            StartFailure::Busy(why) | StartFailure::Other(why) => why,
+        })
     }
 
     async fn go_on(&self) {

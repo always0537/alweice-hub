@@ -12,6 +12,7 @@ use crate::Deps;
 use crate::hooks::Hooks;
 use crate::machines::tests::Harness;
 use crate::testing::FakeUpdater;
+use crate::update_api;
 
 fn env(h: &Harness) -> PartEnv {
     let data_dir = h.dir.path().to_path_buf();
@@ -29,13 +30,15 @@ fn env(h: &Harness) -> PartEnv {
     let log = Log::new(&data_dir);
     let hooks = BaseHooks::default();
     let auth = AuthState::new(0, config.clone(), h.db.clone(), log.clone(), hooks.clone());
+    let (never_closes, closing) = watch::channel(false);
+    std::mem::forget(never_closes);
     PartEnv {
         config,
         db: h.db.clone(),
         clock,
         log,
         bus: Arc::new(Bus::new()),
-        closing: watch::channel(false).1,
+        closing,
         stop_requested: Arc::new(watch::channel(None).0),
         auth,
         hooks,
@@ -45,12 +48,16 @@ fn env(h: &Harness) -> PartEnv {
 pub(crate) async fn state_with(h: &Harness, updater: Arc<FakeUpdater>) -> MachinesState {
     let env = env(h);
     let deps = Deps {
-        updater,
+        updater: updater.clone(),
         ..Deps::for_test(&env)
     };
     let part = crate::assemble(&env, deps, Hooks::default()).await.unwrap();
+    let machines = Arc::new(h.machines.clone());
+    let updates = part.state.updates.clone();
+    let self_update = update_api::self_update(updater, machines.clone(), updates, h.dir.path());
     MachinesState {
-        machines: Arc::new(h.machines.clone()),
+        machines,
+        self_update,
         ..part.state
     }
 }

@@ -13,7 +13,7 @@ use hub_ssh::{Pinned, Secret, Ssh, SshError, parse_target};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -379,6 +379,12 @@ struct Table {
 }
 
 impl Table {
+    fn in_order(&self) -> Vec<&Entry> {
+        let mut entries: Vec<&Entry> = self.entries.values().collect();
+        entries.sort_by(|a, b| (a.row.created_at, &a.row.id).cmp(&(b.row.created_at, &b.row.id)));
+        entries
+    }
+
     fn next_generation(&mut self) -> u64 {
         self.generation += 1;
         self.generation
@@ -403,6 +409,7 @@ struct Inner {
     releases: Option<Arc<dyn Updater>>,
     launches: Launches,
     first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
+    changes: watch::Sender<()>,
 }
 
 impl Inner {
@@ -412,6 +419,7 @@ impl Inner {
 
     fn emit(&self, entry: &Entry) {
         (self.publish)("machine.state", state_data(entry.view()));
+        self.changes.send_replace(());
     }
 
     fn is_current(&self, id: &str, generation: u64) -> bool {
@@ -555,6 +563,7 @@ impl Machines {
                 data_links: setup.data_links,
                 releases: setup.releases,
                 first_tries: Mutex::default(),
+                changes: watch::Sender::default(),
             }),
         }
     }
@@ -581,9 +590,18 @@ impl Machines {
 
     pub fn list(&self) -> Vec<MachineView> {
         let table = self.inner.table();
-        let mut entries: Vec<&Entry> = table.entries.values().collect();
-        entries.sort_by(|a, b| (a.row.created_at, &a.row.id).cmp(&(b.row.created_at, &b.row.id)));
-        entries.into_iter().map(Entry::view).collect()
+        table.in_order().into_iter().map(Entry::view).collect()
+    }
+
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.inner.changes.subscribe()
+    }
+
+    pub(crate) fn one_that_installs(&self) -> Option<MachineId> {
+        let table = self.inner.table();
+        let mut entries = table.in_order().into_iter();
+        let entry = entries.find(|entry| entry.is_installing())?;
+        Some(entry.row.id.clone())
     }
 
     pub fn get(&self, id: &MachineId) -> Option<MachineView> {
@@ -877,6 +895,7 @@ impl Machines {
 
     pub fn remove(&self, id: &MachineId) {
         let removed = self.inner.table().entries.remove(id);
+        self.inner.changes.send_replace(());
         if let Some(Entry {
             link: Some(link), ..
         }) = removed

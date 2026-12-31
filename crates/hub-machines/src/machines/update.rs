@@ -114,8 +114,9 @@ pub(super) struct Reread {
 }
 
 impl Inner {
-    fn emit_update(&self, id: &str, result: &UpdateResult) {
+    pub(super) fn emit_update(&self, id: &str, result: &UpdateResult) {
         (self.publish)("machine.update", update_data(id, result));
+        self.changes.send_replace(());
     }
 
     fn following(&self, id: &str, generation: u64) -> bool {
@@ -212,6 +213,25 @@ impl Machines {
         let id = id.clone();
         tokio::spawn(async move { machines.follow_update(&id, generation).await });
         Ok(())
+    }
+
+    pub(crate) fn update_canceled(&self, id: &MachineId) {
+        let mut table = self.inner.table();
+        if let Some(entry) = table.entries.get_mut(id)
+            && !entry.is_followed()
+        {
+            entry.update = Some(UpdateResult::Canceled);
+            self.inner.emit_update(id, &UpdateResult::Canceled);
+        }
+    }
+
+    pub(crate) fn forget_result(&self, id: &MachineId) {
+        let mut table = self.inner.table();
+        if let Some(entry) = table.entries.get_mut(id)
+            && !entry.is_followed()
+        {
+            entry.update = None;
+        }
     }
 
     pub(crate) async fn press(&self, id: &MachineId, button: Button) -> Result<(), NotPressed> {

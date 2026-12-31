@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -21,14 +22,18 @@ use hub_base::log::Log;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::MachinesState;
 use crate::errors;
 use crate::machines::{
-    MachineId, MachineState, MachineView, NotPressed, UpdateRefused, update_data,
+    MachineId, MachineState, MachineView, Machines, NotPressed, UpdateRefused, update_data,
 };
-use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, Button, NotWaiting, UpdateResult};
+use crate::self_update::{
+    self, ALREADY_UPDATING, AroundTheInstall, AskedBy, Begin, Button, SelfUpdate, UpdateResult,
+    Updater,
+};
 
 #[cfg(test)]
 mod tests;
@@ -101,6 +106,39 @@ impl Updates {
         self.state().batch.clone()
     }
 
+    fn wait_with(&self, batch: Batch) {
+        let mut kept = self.state();
+        kept.waiting = Some(Waiting {
+            plan: Plan {
+                batch: batch.id.clone(),
+                machines: batch.machines.clone(),
+            },
+            after_restart: false,
+        });
+        kept.batch = Some(batch);
+    }
+
+    fn join(&self, machines: &[MachineId]) {
+        let plan = self.plan().unwrap_or_else(|| Plan {
+            batch: ulid::Ulid::new().to_string(),
+            machines: Vec::new(),
+        });
+        let new = machines.iter().filter(|id| !plan.machines.contains(id));
+        let machines = plan.machines.iter().chain(new).cloned().collect();
+        self.wait_with(Batch {
+            id: plan.batch,
+            local: true,
+            machines,
+            started: false,
+        });
+    }
+
+    fn plan(&self) -> Option<Plan> {
+        let kept = self.state();
+        let waiting = kept.waiting.as_ref()?;
+        (!waiting.after_restart).then(|| waiting.plan.clone())
+    }
+
     pub(crate) fn plan_ended(&self, id: &str) {
         if let Some(batch) = self.state().batch.as_mut().filter(|b| b.id == id) {
             batch.started = true;
@@ -142,6 +180,47 @@ async fn remove_plan(state: &MachinesState) {
     }
 }
 
+struct RestOfTheBatch {
+    machines: Arc<Machines>,
+    updates: Arc<Updates>,
+    data_dir: PathBuf,
+}
+
+#[async_trait]
+impl AroundTheInstall for RestOfTheBatch {
+    fn held_by(&self) -> Option<MachineId> {
+        self.machines.one_that_installs()
+    }
+
+    fn changes(&self) -> watch::Receiver<()> {
+        self.machines.changes()
+    }
+
+    async fn before(&self) -> Result<(), String> {
+        let _gate = self.updates.gate.lock().await;
+        let Some(plan) = self.updates.plan() else {
+            return Ok(());
+        };
+        let written = write_plan(&self.data_dir, &plan).await;
+        written.map_err(|e| format!("Couldn't write {PLAN_FILE}: {e}"))
+    }
+}
+
+pub(crate) fn self_update(
+    updater: Arc<dyn Updater>,
+    machines: Arc<Machines>,
+    updates: Arc<Updates>,
+    data_dir: &Path,
+) -> Arc<SelfUpdate> {
+    let data_dir = data_dir.to_path_buf();
+    let around = RestOfTheBatch {
+        machines,
+        updates,
+        data_dir,
+    };
+    Arc::new(SelfUpdate::new(updater, Arc::new(around)))
+}
+
 const LOCAL: &str = "local";
 
 pub(crate) fn follow_local(state: MachinesState) {
@@ -160,23 +239,29 @@ pub(crate) fn follow_local(state: MachinesState) {
             state
                 .machines
                 .publish("machine.update", update_data(LOCAL, &result));
-            local_ended(&state, &result).await;
+            if !result.is_followed() {
+                local_ended(&state, &result).await;
+            }
         }
     });
 }
 
 async fn local_ended(state: &MachinesState, result: &UpdateResult) {
-    let carry_on = match result {
-        UpdateResult::UpToDate { .. } => true,
-        UpdateResult::Failed { .. } | UpdateResult::Canceled => false,
-        UpdateResult::Running { .. } | UpdateResult::Waiting(_) | UpdateResult::Done { .. } => {
-            return;
-        }
-    };
     let _gate = state.updates.gate.lock().await;
-    if state.self_update.current().as_ref() != Some(result) {
-        return;
+    if state.self_update.current().as_ref() == Some(result) {
+        end_the_wait_of_the_batch(state).await;
     }
+}
+
+async fn end_the_wait_of_the_batch(state: &MachinesState) {
+    let ended = match state.self_update.current() {
+        Some(
+            ended @ (UpdateResult::UpToDate { .. }
+            | UpdateResult::Failed { .. }
+            | UpdateResult::Canceled),
+        ) => ended,
+        _ => return,
+    };
     let taken = state
         .updates
         .state()
@@ -186,8 +271,10 @@ async fn local_ended(state: &MachinesState, result: &UpdateResult) {
         return;
     };
     remove_plan(state).await;
-    if carry_on {
-        start_remotes(state, &plan.machines);
+    match ended {
+        UpdateResult::UpToDate { .. } => start_remotes(state, &plan.machines),
+        UpdateResult::Canceled => cancel_remotes(state, &plan.machines),
+        _ => {}
     }
     state.updates.plan_ended(&plan.batch);
 }
@@ -305,8 +392,16 @@ fn machines_not_strings() -> ApiError {
     ApiError::bad_request("\"machines\" must be a list of machine ids.")
 }
 
+fn cancel_remotes(state: &MachinesState, ids: &[MachineId]) {
+    for id in ids {
+        state.updates.state().not_started.remove(id);
+        state.machines.update_canceled(id);
+    }
+}
+
 fn not_started(state: &MachinesState, id: &MachineId, message: &str) {
     let result = UpdateResult::failed(message);
+    state.machines.forget_result(id);
     state
         .updates
         .state()
@@ -385,7 +480,10 @@ fn machine_field(body: Map<String, Value>) -> Result<MachineId, ApiError> {
 
 pub(crate) fn press_local(state: &MachinesState, button: Button) -> Result<(), ApiError> {
     let result = state.self_update.press(button);
-    result.map_err(|NotWaiting| errors::not_waiting())
+    result.map_err(|e| match e {
+        self_update::NotPressed::NotWaiting => errors::not_waiting(),
+        self_update::NotPressed::Held => errors::update_running(ALREADY_UPDATING),
+    })
 }
 
 async fn press_remote(
@@ -435,24 +533,28 @@ async fn update(
             Some(_) => {}
         }
     }
-    let local = wanted.local
-        || (!wanted.machines.is_empty() && {
-            let latest = latest(&state).await;
-            let is_newer = |a: &str, b: &str| state.self_update.updater().is_newer(a, b);
-            local_has_update(state.base_hooks.version(), latest.as_deref(), &is_newer)
-        });
-    if state.self_update.is_followed()
-        || wanted
-            .machines
-            .iter()
-            .any(|id| state.machines.is_followed(id))
-        || (local
-            && state
-                .machines
-                .list()
-                .iter()
-                .any(|m| state.machines.is_updating(&m.id)))
+    let is_older = !wanted.machines.is_empty() && {
+        let latest = latest(&state).await;
+        let is_newer = |a: &str, b: &str| state.self_update.updater().is_newer(a, b);
+        local_has_update(state.base_hooks.version(), latest.as_deref(), &is_newer)
+    };
+    let local = wanted.local || is_older;
+    if wanted
+        .machines
+        .iter()
+        .any(|id| state.machines.is_followed(id))
     {
+        return errors::update_running(ALREADY_UPDATING).into_response();
+    }
+    if is_older && !wanted.local && join_the_batch(&state, &wanted.machines) {
+        return accepted(true, &wanted.machines);
+    }
+    let is_blocked = match state.self_update.current() {
+        Some(update) if update.is_installing() => true,
+        Some(update) if update.is_followed() => local,
+        _ => local && state.machines.one_that_installs().is_some(),
+    };
+    if is_blocked {
         return errors::update_running(ALREADY_UPDATING).into_response();
     }
     let batch = Batch {
@@ -465,53 +567,35 @@ async fn update(
         return start_local(&state, batch).await;
     }
     start_remotes(&state, &batch.machines);
-    let answer = json!({ "local": batch.local, "machines": batch.machines });
+    let answer = accepted(batch.local, &batch.machines);
     state.updates.state().batch = Some(batch);
+    answer
+}
+
+fn accepted(local: bool, machines: &[MachineId]) -> Response {
+    let answer = json!({ "local": local, "machines": machines });
     (StatusCode::ACCEPTED, Json(answer)).into_response()
 }
 
+fn join_the_batch(state: &MachinesState, machines: &[MachineId]) -> bool {
+    let joined = state
+        .self_update
+        .before_it_installs(|| state.updates.join(machines));
+    joined.is_some()
+}
+
 async fn start_local(state: &MachinesState, batch: Batch) -> Response {
-    let plan = Plan {
-        batch: batch.id.clone(),
-        machines: batch.machines.clone(),
-    };
-    if let Err(e) = write_plan(&state.config.data_dir, &plan).await {
-        return state
-            .internal(&format!("write {PLAN_FILE}"), e)
-            .into_response();
-    }
-    let refused = match state.self_update.begin(AskedBy::Web).await {
+    end_the_wait_of_the_batch(state).await;
+    match state.self_update.begin(AskedBy::Web).await {
         Begin::Started => {
-            let mut kept = state.updates.state();
-            kept.waiting = Some(Waiting {
-                plan,
-                after_restart: false,
-            });
-            kept.batch = Some(batch.clone());
-            let answer = json!({ "local": true, "machines": batch.machines });
-            return (StatusCode::ACCEPTED, Json(answer)).into_response();
+            let answer = accepted(true, &batch.machines);
+            state.updates.wait_with(batch);
+            answer
         }
-        Begin::Running => errors::update_running(ALREADY_UPDATING),
-        Begin::Busy(message) => errors::update_running(message),
-        Begin::Other(message) => errors::update_start_failed(message),
-    };
-    let waiting = state
-        .updates
-        .state()
-        .waiting
-        .as_ref()
-        .map(|w| w.plan.clone());
-    match waiting {
-        Some(waiting) => {
-            if let Err(e) = write_plan(&state.config.data_dir, &waiting).await {
-                state
-                    .log
-                    .error(&format!("Couldn't write {PLAN_FILE} again: {e}"));
-            }
-        }
-        None => remove_plan(state).await,
+        Begin::Running => errors::update_running(ALREADY_UPDATING).into_response(),
+        Begin::Busy(message) => errors::update_running(message).into_response(),
+        Begin::Other(message) => errors::update_start_failed(message).into_response(),
     }
-    refused.into_response()
 }
 
 const SETTLE_WITHIN: Duration = Duration::from_secs(300);

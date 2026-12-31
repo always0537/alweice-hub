@@ -1519,8 +1519,19 @@ impl Harness {
     }
 
     fn put_update(&self, update: UpdateResult) {
+        self.put_update_of("m1", update);
+    }
+
+    pub(crate) fn put_update_of(&self, id: &str, update: UpdateResult) {
         let mut table = self.machines.inner.table();
-        table.entries.get_mut(&m1()).unwrap().update = Some(update);
+        let entry = table.entries.get_mut(id).unwrap();
+        self.machines.inner.emit_update(id, &update);
+        entry.update = Some(update);
+    }
+
+    pub(crate) async fn expect_update_post(&mut self) {
+        let post = self.expect_post("tok-1").await;
+        post.send(answer(202, json!({}))).unwrap();
     }
 
     pub(crate) async fn updating(&mut self) -> ForwardControl {
@@ -1992,7 +2003,7 @@ async fn a_post_without_an_answer_is_followed_once_the_remote_says_it_runs() {
     );
 }
 
-fn a_wait() -> UpdateResult {
+pub(crate) fn a_wait() -> UpdateResult {
     UpdateResult::Waiting(Wait {
         to: "0.9.0".to_string(),
         held_by: None,

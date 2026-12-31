@@ -252,11 +252,12 @@ fn settle() {
 fn this_hub_alone_updates_whatever_latest_says() {
     let h = hubs();
     h.a.updater
-        .set_results(vec![Some(UpdateResult::INSTALLING)]);
+        .set_ready("9.9.9", vec![Some(UpdateResult::INSTALLING)]);
     let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":[]}"#);
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({"local": true, "machines": []}));
     assert_eq!(h.a.updater.prepares(), 1);
+    eventually(WITHIN, "the install", || h.a.updater.installs() == 1);
     assert_eq!(
         plan(&h.a),
         Some(json!({"batch": batch_id(&h.a), "machines": []}))
@@ -339,6 +340,9 @@ fn nothing_else_while_this_hub_updates() {
     h.a.updater
         .set_results(vec![Some(UpdateResult::INSTALLING)]);
     assert_eq!(post(&h.a, &h.cookie, r#"{"local":true}"#).status, 202);
+    eventually(WITHIN, "this Hub installs", || {
+        machines(&h.a)["local"]["update"]["phase"] == "installing"
+    });
     let r = post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#);
     assert_error(&r, 409, "UPDATE_RUNNING");
     settle();

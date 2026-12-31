@@ -96,6 +96,23 @@ impl Updater for Fake {
     }
 }
 
+struct Alone;
+
+#[async_trait]
+impl AroundTheInstall for Alone {
+    fn held_by(&self) -> Option<MachineId> {
+        None
+    }
+
+    fn changes(&self) -> watch::Receiver<()> {
+        watch::channel(()).1
+    }
+
+    async fn before(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 fn done() -> UpdateResult {
     UpdateResult::Done {
         from: Some("0.8.0".into()),
@@ -104,7 +121,7 @@ fn done() -> UpdateResult {
 }
 
 fn self_update(fake: &Arc<Fake>) -> SelfUpdate {
-    SelfUpdate::new(fake.clone())
+    SelfUpdate::new(fake.clone(), Arc::new(Alone))
 }
 
 async fn ended(update: &SelfUpdate) -> Option<UpdateResult> {
@@ -355,7 +372,7 @@ impl Waiting {
         let updater: Arc<FakeUpdater> = Arc::default();
         let sessions: Arc<FakeSessions> = Arc::default();
         sessions.set_working(working);
-        let update = SelfUpdate::new(updater.clone());
+        let update = SelfUpdate::new(updater.clone(), Arc::new(Alone));
         update.set_sessions(sessions.clone());
         let changes = update.changes();
         Waiting {
@@ -549,7 +566,7 @@ async fn the_first_one_counts() {
             assert_eq!(w.updater.discards(), usize::from(is_canceled));
             assert_eq!(w.sessions.went_on(), 1);
             for button in [Button::Now, Button::Cancel] {
-                assert_eq!(w.update.press(button), Err(NotWaiting));
+                assert_eq!(w.update.press(button), Err(NotPressed::NotWaiting));
             }
         });
     }

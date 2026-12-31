@@ -35,7 +35,7 @@ use machines::relay::Relay;
 use messages::Messages;
 use push::Push;
 use relays::Relays;
-use self_update::{SelfUpdate, Updater};
+use self_update::Updater;
 use service_tools::ServiceTools;
 use update_api::Updates;
 
@@ -134,6 +134,13 @@ pub async fn assemble(
         env.hooks.events_capacity().unwrap_or(bus::DEFAULT_CAPACITY),
     );
     let plan = update_api::read_plan(&config.data_dir, &env.log);
+    let updates = Arc::new(Updates::new(plan.clone()));
+    let self_update = update_api::self_update(
+        deps.updater,
+        machines.clone(),
+        updates.clone(),
+        &config.data_dir,
+    );
     let datalinks = DataLinks::new((*machines).clone(), env.hooks.version().to_string());
     let state = MachinesState {
         hub_id: hub_id.ok_or("This Hub has no id.")?,
@@ -163,8 +170,8 @@ pub async fn assemble(
         relay,
         probes: Arc::new(Probes::new(env.clock.clone())),
         add_jobs: Arc::default(),
-        self_update: Arc::new(SelfUpdate::new(deps.updater)),
-        updates: Arc::new(Updates::new(plan.clone())),
+        self_update,
+        updates,
         plan,
     };
     let mut sockets = state.sockets.subscribe();
