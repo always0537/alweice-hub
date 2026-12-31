@@ -13,6 +13,9 @@ pub mod release;
 pub mod testing;
 pub mod version;
 
+#[cfg(test)]
+mod tests;
+
 pub const API_VERSION: u32 = 2;
 
 pub const CORE_FILE: &str = "core.json";

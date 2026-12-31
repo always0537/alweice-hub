@@ -11,7 +11,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use super::address::Address;
 use super::checks;
-use super::git;
+use super::git::Git;
 use super::list::Checked;
 use super::market::{MarketError, Marketplace, Rev, read_marketplace};
 use super::package;
@@ -195,7 +195,7 @@ fn download_failed(message: String) -> Failure {
     Failure::new("DOWNLOAD_FAILED", &message)
 }
 
-fn git_of(inner: &Inner) -> Result<&Path, Failure> {
+fn git_of(inner: &Inner) -> Result<&dyn Git, Failure> {
     let git = inner.settings.git.as_deref();
     git.ok_or_else(|| download_failed(GIT_NOT_FOUND.to_string()))
 }
@@ -206,7 +206,7 @@ pub(super) async fn newest(
     rev: Option<&Rev>,
     work: &Path,
 ) -> Result<Option<String>, Failure> {
-    let asked = git::newest(git_of(inner)?, url, rev, work).await;
+    let asked = git_of(inner)?.newest(url, rev, work).await;
     asked.map_err(download_failed)
 }
 
@@ -217,7 +217,7 @@ pub(super) async fn download(
     dir: &Path,
     work: &Path,
 ) -> Result<String, Failure> {
-    let done = git::download(git_of(inner)?, url, rev, dir, work).await;
+    let done = git_of(inner)?.download(url, rev, dir, work).await;
     done.map_err(download_failed)
 }
 

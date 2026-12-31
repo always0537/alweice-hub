@@ -10,6 +10,7 @@ pub struct Service {
     pub name: String,
     pub about: String,
     pub url: String,
+    pub api: Option<String>,
     pub tool_prefix: Option<String>,
     pub sign_in_hint: Option<String>,
     pub app_hint: Option<String>,
@@ -51,6 +52,7 @@ pub(crate) fn jira() -> Service {
         name: "Jira".to_string(),
         about: "Read and change Jira issues".to_string(),
         url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
+        api: None,
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: None,
@@ -91,6 +93,7 @@ pub(crate) fn bitbucket() -> Service {
         name: "Bitbucket".to_string(),
         about: "Read, review and merge pull requests".to_string(),
         url: "https://mcp.atlassian.com/v2/mcp?tools=all".to_string(),
+        api: Some("https://api.bitbucket.org/2.0".to_string()),
         tool_prefix: Some("bb".to_string()),
         sign_in_hint: Some(
             "On the sign-in page, choose only your Bitbucket workspace. \
@@ -126,6 +129,7 @@ pub(crate) fn slack() -> Service {
         name: "Slack".to_string(),
         about: "Search, read and send messages".to_string(),
         url: "https://mcp.slack.com/mcp".to_string(),
+        api: None,
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: Some(
@@ -186,6 +190,7 @@ pub(crate) fn github() -> Service {
         name: "GitHub".to_string(),
         about: "Read and change repositories, issues and pull requests".to_string(),
         url: "https://api.githubcopilot.com/mcp/x/all".to_string(),
+        api: Some("https://api.github.com".to_string()),
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: Some(

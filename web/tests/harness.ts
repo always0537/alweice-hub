@@ -16,6 +16,7 @@ import { resetDrafts } from '../src/files/edit/drafts'
 import { resetEdits } from '../src/files/edit/edits'
 import { resetTransfers } from '../src/files/transfers'
 import { clearPromptDrafts } from '../src/promptDrafts'
+import { resetPulls } from '../src/pulls'
 import { resetPrompts } from '../src/prompts'
 import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer, type SettingsSection } from '../src/ui'
@@ -201,6 +202,18 @@ export const error = (status: number, code: string, message: string) => ({
   body: { error: { code, message } },
 })
 
+const NO_CHANGES = {
+  root: '/w',
+  branch: 'main',
+  head: '5842fd2',
+  target: 'main',
+  ahead: 0,
+  behind: 0,
+  fetchProblem: null,
+  uncommitted: { files: [], more: 0 },
+  committed: { files: [], more: 0 },
+}
+
 export function fakeFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const method = init.method ?? 'GET'
   calls.push({
@@ -235,6 +248,20 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === undefined && /^(\/api\/machines\/[^/]+)?\/api\/files\/roots$/.test(path)) {
     if (method === 'GET') reply = { status: 200, body: { folders: [] } }
     if (method === 'POST') reply = { status: 204 }
+  }
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/git\/changes\?/.test(path)
+  ) {
+    reply = { status: 200, body: NO_CHANGES }
+  }
+  if (
+    reply === undefined &&
+    method === 'POST' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/git\/fetch$/.test(path)
+  ) {
+    reply = { status: 200, body: { problem: null } }
   }
   if (reply === undefined && method === 'GET' && path === '/api/transfers') {
     reply = { status: 200, body: { transfers: [] } }
@@ -274,6 +301,12 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
     reply = { status: 200, body: { services: [] } }
   }
   if (reply === undefined && method === 'POST' && path === '/api/services/refresh') {
+    reply = { status: 202, body: {} }
+  }
+  if (reply === undefined && method === 'GET' && path === '/api/pulls') {
+    reply = { status: 200, body: { updating: false, hosts: [], pulls: [] } }
+  }
+  if (reply === undefined && method === 'POST' && path === '/api/pulls/refresh') {
     reply = { status: 202, body: {} }
   }
   if (reply === undefined && method === 'GET' && path === '/api/plugins/hub') {
@@ -644,6 +677,7 @@ export function useFakeCore() {
     resetNotifications()
     resetSignIns()
     resetServices()
+    resetPulls()
     stopWaiting()
     hideToast()
     closeDialog()

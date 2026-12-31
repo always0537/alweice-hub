@@ -6,14 +6,18 @@ import { texts } from '../../texts'
 import { setDrawer, setRightDrawer } from '../../ui'
 import { useRename } from '../../useRename'
 import { narrowScreen } from '../../workspace/layout'
-import { activeTab, tabKey, tabs } from '../../workspace/tabs'
+import { sidePanelCount, sidePanelName } from '../../workspace/rightView'
+import { activeTab, fullPathOf, tabKey, tabs } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import RenameField from '../ui/RenameField.vue'
 import StatusMark from '../ui/StatusMark.vue'
+import CountBadge from './CountBadge.vue'
+import GroupIcon from './GroupIcon.vue'
 import TabList from './TabList.vue'
 
 const sessionTab = computed(() => (activeTab.value?.kind === 'session' ? activeTab.value : null))
-const fileTab = computed(() => (activeTab.value?.kind === 'file' ? activeTab.value : null))
+const fileTab = computed(() => (activeTab.value?.kind === 'session' ? null : activeTab.value))
+const diffTab = computed(() => (activeTab.value?.kind === 'diff' ? activeTab.value : null))
 const current = computed(() => {
   const t = sessionTab.value
   return t === null ? null : (sessionsOf(t.machine).sessions?.find((s) => s.id === t.id) ?? null)
@@ -81,24 +85,29 @@ const btn =
         </button>
       </h1>
     </template>
-    <h1
-      v-else-if="fileTab"
-      class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg"
-      data-test="narrow-title"
-    >
-      {{ baseName(fileTab.machine, fileTab.path) }}
-    </h1>
+    <template v-else-if="fileTab">
+      <GroupIcon v-if="diffTab" :group="diffTab.group" />
+      <h1
+        class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg"
+        :data-tip="diffTab ? fullPathOf(diffTab) : undefined"
+        data-test="narrow-title"
+      >
+        {{ baseName(fileTab.machine, fileTab.path) }}
+      </h1>
+    </template>
     <span v-else class="flex-1" />
     <TabList v-if="tabs.length > 0" variant="count" :tabs="tabs" :active="activeTab" />
     <button
       type="button"
+      class="relative"
       :class="btn"
-      :aria-label="texts.files"
-      :data-tip="texts.files"
+      :aria-label="sidePanelName"
+      :data-tip="sidePanelName"
       data-test="narrow-files"
       @click="setRightDrawer(true)"
     >
-      <Icon name="files" />
+      <Icon name="rightPanel" />
+      <CountBadge :count="sidePanelCount" />
     </button>
   </header>
   <p

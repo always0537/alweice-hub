@@ -32,8 +32,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{
-    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines, SessionMails,
-    ToolsOfServices, changes_of_both, notices_for_push,
+    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines,
+    ServicesForPulls, SessionMails, ToolsOfServices, changes_of_both, notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -113,6 +113,7 @@ pub struct TestHooks {
     pub files: hub_files::Hooks,
     pub folders: hub_folders::Hooks,
     pub plugins: hub_plugins::Hooks,
+    pub pulls: hub_pulls::Hooks,
     pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
     pub machines: hub_machines::Hooks,
@@ -194,6 +195,7 @@ pub struct RunningServer {
     stop_folders: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_plugins: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_pulls: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_teams: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_terminals: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
@@ -335,7 +337,9 @@ impl RunningServer {
         let stop_teams = stop_teams.unwrap_or_else(|p| p.into_inner());
         let stop_terminals = self.stop_terminals.into_inner();
         let stop_terminals = stop_terminals.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), (), (), (), (), ()) = tokio::join!(
+        let stop_pulls = self.stop_pulls.into_inner();
+        let stop_pulls = stop_pulls.unwrap_or_else(|p| p.into_inner());
+        let (served, (), (), (), (), (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             stop_machines(),
             stop_sessions(),
@@ -343,6 +347,7 @@ impl RunningServer {
             stop_plugins(),
             // A sign-in cut off while it is renewed would be lost.
             stop_services(),
+            stop_pulls(),
             stop_teams(),
             stop_terminals()
         );
@@ -519,6 +524,15 @@ pub async fn serve(
         .set_service_calls(Arc::new(ServicesForMachines(
             services.state.services.clone(),
         )));
+    let pulls = hub_pulls::assemble(
+        &env,
+        hub_pulls::Deps {
+            calls: Arc::new(ServicesForPulls(services.state.services.clone())),
+        },
+        config.hooks.pulls.clone(),
+    )
+    .await
+    .map_err(io::Error::other)?;
     let transfers_part = hub_transfers::assemble(
         &env,
         hub_transfers::Deps {
@@ -570,6 +584,7 @@ pub async fn serve(
         .merge(folders.router)
         .merge(plugins.router)
         .merge(services.router)
+        .merge(pulls.router)
         .merge(teams.router)
         .merge(terminals.router)
         .merge(transfers_part.router);
@@ -606,6 +621,7 @@ pub async fn serve(
         stop_folders: Mutex::new(folders.stop),
         stop_plugins: Mutex::new(plugins.stop),
         stop_services: Mutex::new(services.stop),
+        stop_pulls: Mutex::new(pulls.stop),
         stop_teams: Mutex::new(teams.stop),
         stop_terminals: Mutex::new(terminals.stop),
         task,

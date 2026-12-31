@@ -597,3 +597,6 @@ fn write_entries(
     }
     Ok(())
 }
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod tests;

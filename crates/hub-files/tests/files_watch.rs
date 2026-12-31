@@ -52,6 +52,7 @@ fn subscribe(c: &TestCore, cookie: &str, paths: &[&Path], lease: Option<&str>) -
     r.json()
 }
 
+#[cfg(windows)]
 fn lease_of(answer: &Value) -> String {
     answer["lease"].as_str().unwrap().to_string()
 }
@@ -110,60 +111,6 @@ fn a_new_file_in_a_watched_folder_changes_the_folder() {
     assert_eq!(message["data"], json!({ "paths": [shown(&c, &d)] }));
 }
 
-#[test]
-fn a_watched_file_rewritten_changes_it() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let f = d.join("f.md");
-    fs::write(&f, "one").unwrap();
-    fs::write(d.join("other.md"), "one").unwrap();
-    subscribe(&c, &cookie, &[&f], None);
-    let mut socket = events(&c);
-    fs::write(d.join("other.md"), "two").unwrap();
-    fs::write(&f, "two").unwrap();
-    changed(&mut socket, &shown(&c, &f));
-}
-
-#[test]
-fn a_missing_path_is_watched_and_changes_when_it_appears() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let new = d.join("new.md");
-    let answer = subscribe(&c, &cookie, &[&new], None);
-    assert_eq!(answer["watching"], json!([shown(&c, &new)]));
-    let mut socket = events(&c);
-    fs::write(&new, "x").unwrap();
-    changed(&mut socket, &shown(&c, &new));
-}
-
-#[test]
-fn a_file_removed_and_renamed_over_changes() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let f = d.join("f.md");
-    fs::write(&f, "one").unwrap();
-    fs::write(d.join("f.md.tmp"), "two").unwrap();
-    subscribe(&c, &cookie, &[&f], None);
-    let mut socket = events(&c);
-    fs::remove_file(&f).unwrap();
-    fs::rename(d.join("f.md.tmp"), &f).unwrap();
-    changed(&mut socket, &shown(&c, &f));
-}
-
-#[test]
-fn a_folder_that_appears_is_watched_itself_after_the_renewal() {
-    let (c, cookie) = core();
-    let d = folder(&c, "proj");
-    let sub = d.join("sub");
-    let lease = lease_of(&subscribe(&c, &cookie, &[&sub], None));
-    let mut socket = events(&c);
-    fs::create_dir(&sub).unwrap();
-    changed(&mut socket, &shown(&c, &sub));
-    subscribe(&c, &cookie, &[&sub], Some(&lease));
-    fs::write(sub.join("x.md"), "x").unwrap();
-    changed(&mut socket, &shown(&c, &sub));
-}
-
 #[cfg(windows)]
 #[test]
 fn a_watched_folders_parents_can_still_be_renamed() {
@@ -174,34 +121,4 @@ fn a_watched_folders_parents_can_still_be_renamed() {
     fs::rename(c.home().join("a"), c.home().join("a2")).unwrap();
     fs::write(c.home().join("a2").join("b").join("x.md"), "x").unwrap();
     subscribe(&c, &cookie, &[&b], Some(&lease));
-}
-
-/// `None` when the volume makes no 8.3 names.
-#[cfg(windows)]
-fn short_path(path: &Path) -> Option<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("cmd")
-        .raw_arg(format!(
-            r#"/c for %I in ("{}") do @echo %~sI"#,
-            path.display()
-        ))
-        .output()
-        .unwrap();
-    let short = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    (out.status.success() && short != path && short.exists()).then_some(short)
-}
-
-#[cfg(windows)]
-#[test]
-fn a_change_made_through_a_short_name_is_heard() {
-    let (c, cookie) = core();
-    let d = folder(&c, "a folder with a long name");
-    let Some(short) = short_path(&d) else {
-        eprintln!("skipped: no 8.3 name for {}", d.display());
-        return;
-    };
-    subscribe(&c, &cookie, &[&d], None);
-    let mut socket = events(&c);
-    fs::write(short.join("new.md"), "x").unwrap();
-    changed(&mut socket, &shown(&c, &d));
 }

@@ -10,7 +10,7 @@ import { session } from './session'
 import { isShown, reloadSessions, sessionsOf, shownSessions } from './sessions'
 import { openPlugins } from './ui'
 import { me } from './windows/me'
-import { openRightPanel, rightPanelShown } from './workspace/layout'
+import { isViewShown, showRight } from './workspace/rightView'
 import { closeGoneSession, tabKey, tabs } from './workspace/tabs'
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
@@ -52,13 +52,13 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
         viewing:
           document.visibilityState === 'visible' &&
           transfersView.open &&
-          rightPanelShown.value &&
+          isViewShown('files') &&
           !lockState.locked,
       })
       return
     }
     if (data.type === 'alweice-open-transfers') {
-      openRightPanel()
+      showRight('files')
       openTransfers()
       return
     }

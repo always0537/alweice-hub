@@ -3,6 +3,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item, Session, ToolDiff } from '../src/api'
 import ChangedFiles from '../src/components/conversation/ChangedFiles.vue'
 import DiffView from '../src/components/conversation/DiffView.vue'
+import { diffRows } from '../src/components/conversation/tools'
 import type { ChangedFile } from '../src/components/conversation/turns'
 import { sessionsState } from '../src/sessions'
 import { answer, lastSocket, open, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
@@ -24,7 +25,7 @@ afterEach(() => {
   for (const w of mounted.splice(0)) w.unmount()
 })
 
-const diffView = (diff: ToolDiff) => track(mount(DiffView, { props: { diff } }))
+const diffView = (diff: ToolDiff) => track(mount(DiffView, { props: { rows: diffRows(diff) } }))
 
 const rowsOf = (w: { findAll: VueWrapper['findAll'] }) =>
   w.findAll('[data-row]').map((r) => [r.attributes('data-row'), r.text()])

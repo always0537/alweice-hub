@@ -36,6 +36,11 @@ fn unreachable<T>(reason: Reason) -> Result<T, ServiceError> {
     Err(ServiceError::Unreachable(reason))
 }
 
+fn refused<T>(status: Option<u16>, said: &str) -> Result<T, ServiceError> {
+    let said = said.to_string();
+    Err(ServiceError::Refused { status, said })
+}
+
 #[test]
 fn the_whole_list() {
     let (core, fake) = signed_in(Hooks::default());
@@ -135,15 +140,15 @@ fn an_answer_that_is_too_large() {
 #[test]
 fn what_a_service_refuses() {
     let (core, fake) = signed_in(Hooks::default());
-    let refused = |why: &str| Err(ServiceError::Refused(why.to_string()));
-    for (reply, why) in [
-        (Reply::RpcError("No such tool".to_string()), "No such tool"),
-        (Reply::Status(403), "error 403"),
-        (Reply::Status(422), "error 422"),
+    let no_such_tool = Reply::RpcError("No such tool".to_string());
+    for (reply, status, why) in [
+        (no_such_tool, None, "No such tool"),
+        (Reply::Status(403), Some(403), "error 403"),
+        (Reply::Status(422), Some(422), "error 422"),
     ] {
         let before = fake.calls().len();
         fake.answer_next(Step::Call, reply);
-        assert_eq!(call(&core, "x", json!({})), refused(why));
+        assert_eq!(call(&core, "x", json!({})), refused(status, why));
         assert_eq!(fake.calls().len(), before + 1);
     }
 }
@@ -214,8 +219,7 @@ fn an_expired_connection_starts_again() {
 
     fake.answer_next(Step::Call, Reply::Status(404));
     fake.answer_next(Step::Call, Reply::Status(404));
-    let refused = Err(ServiceError::Refused("error 404".to_string()));
-    assert_eq!(call(&core, "x", json!({})), refused);
+    assert_eq!(call(&core, "x", json!({})), refused(Some(404), "error 404"));
     assert_eq!(fake.calls().len(), 5);
 }
 
@@ -293,8 +297,8 @@ fn an_error_in_an_event_stream_goes_by_its_status() {
         assert_eq!(fake.calls().len(), calls + 2);
 
         fake.answer_next(Step::Call, stream(403, open));
-        let refused = ServiceError::Refused("error 403".to_string());
-        assert_eq!(call(&core, "x", json!({})), Err(refused), "open {open}");
+        let answer = call(&core, "x", json!({}));
+        assert_eq!(answer, refused(Some(403), "error 403"), "open {open}");
         fake.answer_next(Step::Call, stream(503, open));
         let answer = call(&core, "x", json!({}));
         assert_eq!(answer, Err(ServiceError::Unknown), "open {open}");

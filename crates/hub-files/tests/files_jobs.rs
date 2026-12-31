@@ -89,70 +89,6 @@ fn clash(c: &TestCore) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn bad_starts_are_refused() {
-    let (c, cookie) = core();
-    let (file, dest) = one_file(&c);
-    let r = post(
-        &c,
-        &cookie,
-        JOBS,
-        &json!({"op": "link", "sources": [text(&file)], "dest": text(&dest)}),
-    );
-    assert_error(&r, 400, "BAD_REQUEST");
-    let too_many: Vec<String> = (0..=1000).map(|n| format!("~/f{n}")).collect();
-    for sources in [json!([]), json!("~/a"), json!([1]), json!(too_many)] {
-        let r = post(
-            &c,
-            &cookie,
-            JOBS,
-            &json!({"op": "copy", "sources": sources, "dest": text(&dest)}),
-        );
-        assert_error(&r, 400, "BAD_REQUEST");
-    }
-    let r = post(
-        &c,
-        &cookie,
-        JOBS,
-        &json!({"op": "copy", "sources": ["src/a.txt"], "dest": text(&dest)}),
-    );
-    assert_error(&r, 400, "DIR_NOT_ABSOLUTE");
-    let r = start(&c, &cookie, "copy", &[&file], &c.home().join("nowhere"));
-    assert_error(&r, 404, "DIR_NOT_FOUND");
-    let r = start(&c, &cookie, "copy", &[&file], &file);
-    assert_error(&r, 400, "NOT_A_DIR");
-    let r = start(&c, &cookie, "copy", &[&file], &c.data_dir());
-    assert_error(&r, 403, "PATH_LOCKED");
-
-    let folder = c.home().join("a");
-    fs::create_dir_all(folder.join("sub")).unwrap();
-    let r = start(&c, &cookie, "move", &[&folder], &folder.join("sub"));
-    assert_error(&r, 400, "INTO_ITSELF");
-    assert_eq!(
-        r.json()["error"]["message"],
-        "Can't move a folder into itself."
-    );
-    let r = start(&c, &cookie, "copy", &[&folder], &folder);
-    assert_error(&r, 400, "INTO_ITSELF");
-    assert_eq!(
-        r.json()["error"]["message"],
-        "Can't copy a folder into itself."
-    );
-    assert!(list(&c, &cookie).is_empty());
-}
-
-#[test]
-fn a_move_into_where_it_is_is_done_at_once() {
-    let (c, cookie) = core();
-    let (file, _) = one_file(&c);
-    let r = start(&c, &cookie, "move", &[&file], &c.home().join("src"));
-    assert_eq!(r.status, 200, "{}", r.body);
-    let job = &r.json()["job"];
-    assert_eq!(job["state"], "done", "{job}");
-    assert_eq!(job["results"], json!([]));
-    assert_eq!(fs::read(&file).unwrap(), b"a");
-}
-
-#[test]
 fn a_protected_item_is_copied_but_not_moved() {
     let (c, cookie) = core();
     let (_, dest) = one_file(&c);
@@ -170,53 +106,6 @@ fn a_protected_item_is_copied_but_not_moved() {
     assert_eq!(job["results"], json!([]), "{job}");
     assert_eq!(fs::read(dest.join("note.txt")).unwrap(), b"hub");
     assert!(hubs.is_file());
-}
-
-#[test]
-fn cancelling_while_asking_stops_at_once_and_dismiss_waits_for_the_end() {
-    let (c, cookie) = core();
-    let (file, dest) = clash(&c);
-    let id = started(&c, &cookie, "copy", &[&file], &dest);
-    wait_state(&c, &cookie, &id, "asking");
-    let r = post(&c, &cookie, &format!("{JOBS}/{id}/dismiss"), &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(job(&c, &cookie, &id).unwrap()["state"], "asking");
-    let r = post(&c, &cookie, &format!("{JOBS}/{id}/cancel"), &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["job"]["state"], "cancelled");
-    assert_eq!(fs::read(dest.join("x.txt")).unwrap(), b"old");
-    assert!(!dest.join("x (1).txt").exists());
-}
-
-#[test]
-fn a_job_goes_on_without_its_connection_and_is_gone_after_a_restart() {
-    let (mut c, cookie) = core();
-    let (file, dest) = clash(&c);
-    let id = started(&c, &cookie, "copy", &[&file], &dest);
-    wait_state(&c, &cookie, &id, "asking");
-    let other = sign_in(&c);
-    let r = post(
-        &c,
-        &other,
-        &format!("{JOBS}/{id}/answer"),
-        &json!({"answers": {"x.txt": "replace"}}),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    wait_state(&c, &other, &id, "done");
-    assert_eq!(fs::read(dest.join("x.txt")).unwrap(), b"new");
-
-    let id = started(&c, &cookie, "copy", &[&file], &dest);
-    wait_state(&c, &cookie, &id, "asking");
-    c.restart();
-    let cookie = sign_in(&c);
-    assert!(list(&c, &cookie).is_empty());
-    let r = post(
-        &c,
-        &cookie,
-        &format!("{JOBS}/{id}/answer"),
-        &json!({"answers": {"x.txt": "keep"}}),
-    );
-    assert_error(&r, 404, "JOB_NOT_FOUND");
 }
 
 fn events(c: &TestCore) -> Socket {

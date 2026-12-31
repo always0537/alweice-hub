@@ -26,6 +26,7 @@ import {
 import type { MachineId } from '../../api'
 import ConversationView from '../conversation/ConversationView.vue'
 import EmptyState from '../EmptyState.vue'
+import DiffTab from '../files/DiffTab.vue'
 import FileTab from '../files/FileTab.vue'
 
 const props = defineProps<{ part: PartView; current: boolean }>()
@@ -50,6 +51,7 @@ watchPostEffect(() => release(key.value))
 onUnmounted(() => release(null))
 
 const file = computed(() => (tab.value?.kind === 'file' ? tab.value : null))
+const diff = computed(() => (tab.value?.kind === 'diff' ? tab.value : null))
 const conversation = computed(() => (tab.value?.kind === 'session' ? tab.value : null))
 
 const machineGone = (m: MachineId) => machinesState.loaded && !machinesState.order.includes(m)
@@ -78,6 +80,7 @@ function addressState(): 'loading' | 'empty' | 'link-gone' | 'address' {
 const content = computed(() => {
   if (waits.value) return 'waits'
   if (file.value) return 'file'
+  if (diff.value) return 'diff'
   if (props.current && (waitingElsewhere.value || steppingOver.value)) return 'loading'
   if (conversation.value) return conversationState(conversation.value.machine, conversation.value.id)
   return props.current ? addressState() : 'empty'
@@ -98,7 +101,7 @@ const saysGone = computed(() => props.current && conversationGone.value)
       data-test="content"
     >
       <p
-        v-if="saysGone && (content === 'conversation' || content === 'file')"
+        v-if="saysGone && ['conversation', 'file', 'diff'].includes(content)"
         role="status"
         class="shrink-0 px-6 pt-6 text-center text-[13.5px] text-muted"
         data-test="conversation-gone"
@@ -118,6 +121,7 @@ const saysGone = computed(() => props.current && conversationGone.value)
         :path="file.path"
         :line="file.line"
       />
+      <DiffTab v-else-if="diff && content === 'diff'" :key="JSON.stringify(diff)" :tab="diff" />
       <div v-else class="min-h-0 flex-1 overflow-y-auto">
         <p
           v-if="saysGone && content === 'empty'"

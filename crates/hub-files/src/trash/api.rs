@@ -409,3 +409,6 @@ pub(crate) fn remove_in_background(trash: &Trash, paths: Vec<PathBuf>) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,8 +5,8 @@ import { sessionsOf, kindOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
   closeTab,
-  openFile,
-  openSession,
+  fullPathOf,
+  openTab,
   tabKey,
   tabLabel,
   type Tab,
@@ -14,6 +14,7 @@ import {
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import GroupIcon from './GroupIcon.vue'
 import StuckDot from './StuckDot.vue'
 
 const { variant, tabs, active } = defineProps<{
@@ -59,8 +60,7 @@ function kindOfTab(t: Tab & { kind: 'session' }): string {
 
 function pick(t: Tab) {
   hide(false)
-  if (t.kind === 'session') openSession(t.machine, t.id)
-  else openFile(t.machine, t.path)
+  openTab(t)
 }
 </script>
 
@@ -110,12 +110,14 @@ function pick(t: Tab) {
         class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-hover"
         :class="currentKey === tabKey(t) ? 'bg-sunken' : ''"
         :aria-current="currentKey === tabKey(t) ? 'page' : undefined"
+        :data-tip="t.kind === 'diff' ? fullPathOf(t) : undefined"
         data-test="tab-list-item"
         @click="pick(t)"
         @mousedown.middle.prevent
         @auxclick.middle.prevent="closeTab(tabKey(t))"
       >
         <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
+        <GroupIcon v-else-if="t.kind === 'diff'" :group="t.group" />
         <Icon v-else name="file" :size="14" />
         <span class="min-w-0 truncate">{{ tabLabel(t).title }}</span>
         <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />

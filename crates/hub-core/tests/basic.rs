@@ -14,6 +14,7 @@ const PARTS: &[(&str, &str)] = &[
     ("agents", "/api/agents"),
     ("plugins", "/api/plugins/jobs"),
     ("services", "/api/services"),
+    ("pulls", "/api/pulls"),
     ("sessions", "/api/sessions"),
     ("machines", "/api/machines"),
     ("transfers", "/api/transfers"),

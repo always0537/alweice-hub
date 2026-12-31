@@ -1,6 +1,5 @@
 #![allow(dead_code, unused_imports)]
 
-pub mod hub;
 pub mod plugins;
 
 pub use hub_base::testing::*;
@@ -14,8 +13,6 @@ use hub_agents::{AgentChanges, ChangeError};
 use hub_base::Part;
 use hub_base::paths::PathRules;
 use hub_plugins::{Hooks, PluginsState};
-use serde_json::Value;
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 pub mod live {
     pub use hub_base::testing::{PASSWORD, wait_until};
@@ -43,15 +40,6 @@ impl AgentChanges for PluginsChanges {
 }
 
 pub fn start() -> TestCore {
-    start_telling(mpsc::unbounded_channel().0)
-}
-
-pub fn start_with_notices() -> (TestCore, UnboundedReceiver<Value>) {
-    let (notices, told) = mpsc::unbounded_channel();
-    (start_telling(notices), told)
-}
-
-fn start_telling(notices: UnboundedSender<Value>) -> TestCore {
     let migrations = [
         hub_plugins::testing::migrations(),
         hub_agents::MIGRATIONS.to_vec(),
@@ -60,8 +48,8 @@ fn start_telling(notices: UnboundedSender<Value>) -> TestCore {
         PathRules::new([hub_plugins::rules(), hub_agents::rules()].concat()),
         migrations.concat(),
         Hooks::default(),
-        move |env, hooks| {
-            let (env, notices) = (env.clone(), notices.clone());
+        |env, hooks| {
+            let env = env.clone();
             Box::pin(async move {
                 let hooks = Hooks {
                     sync: hooks.sync.or(Some(Duration::from_secs(60 * 60))),
@@ -70,7 +58,6 @@ fn start_telling(notices: UnboundedSender<Value>) -> TestCore {
                 };
                 let deps = hub_plugins::Deps {
                     kinds: Kinds::new(adapters::ALL),
-                    notices,
                     ..hub_plugins::Deps::for_test(&env)
                 };
                 let plugins = hub_plugins::assemble(&env, deps, hooks).await?;

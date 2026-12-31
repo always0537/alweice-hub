@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use hub_agent_base::quota::mask;
 use hub_base::ids::new_hex_id;
 use hub_folders::probe::{ask_nothing, plain_env, ssh_is_set, why};
@@ -21,6 +22,54 @@ const ALLOW_FILE: bool = cfg!(any(test, feature = "test-hooks"));
 
 /// What git says of `HEAD` in a repository without commits, which it does download.
 const NO_HEAD: &str = "ambiguous argument 'HEAD'";
+
+#[async_trait]
+pub trait Git: Send + Sync {
+    async fn newest(
+        &self,
+        url: &str,
+        rev: Option<&Rev>,
+        work: &Path,
+    ) -> Result<Option<String>, String>;
+
+    async fn download(
+        &self,
+        url: &str,
+        rev: Option<&Rev>,
+        dir: &Path,
+        work: &Path,
+    ) -> Result<String, String>;
+
+    fn program(&self) -> &Path;
+}
+
+pub struct GitProgram(pub PathBuf);
+
+#[async_trait]
+impl Git for GitProgram {
+    async fn newest(
+        &self,
+        url: &str,
+        rev: Option<&Rev>,
+        work: &Path,
+    ) -> Result<Option<String>, String> {
+        newest(&self.0, url, rev, work).await
+    }
+
+    async fn download(
+        &self,
+        url: &str,
+        rev: Option<&Rev>,
+        dir: &Path,
+        work: &Path,
+    ) -> Result<String, String> {
+        download(&self.0, url, rev, dir, work).await
+    }
+
+    fn program(&self) -> &Path {
+        &self.0
+    }
+}
 
 pub async fn download(
     git: &Path,
