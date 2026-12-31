@@ -7,6 +7,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use hub_agent_base::quota::{BoxFuture, QuotaReader};
+use hub_agent_base::registry;
 use hub_agent_base::session::{AgentCtx, SessionDriver, UNSUPPORTED};
 use hub_agent_base::sign_in::{SignInError, SignInIo};
 use hub_agent_base::{AgentEnv, AgentKind, Kinds, Status};
@@ -301,4 +302,18 @@ async fn an_agent_is_added_and_renamed_while_another_connection_writes() {
     let (status, agent) = read(while_writing(&data_dir, renamed).await).await;
     assert_eq!((status, &agent["name"]), (200, &json!("Home")), "{agent}");
     assert_eq!(list(&state).await["agents"][0]["name"], "Home");
+}
+
+#[tokio::test]
+async fn removing_the_default_agent_leaves_no_default() {
+    let machine = Machine::new();
+    let state = machine.start().await;
+    let id = added(&state, None, "work").await;
+    let answer = set_default(&state, json!({ "id": id })).await;
+    assert_eq!(answer, (200, json!({ "defaultAgentId": id })));
+    let gone = id.as_str().unwrap().to_string();
+    let removed = state.with_db("remove", move |c| registry::remove(c, &gone));
+    removed.await.unwrap();
+    let listed = list(&state).await;
+    assert_eq!(listed, json!({ "agents": [], "defaultAgentId": null }));
 }

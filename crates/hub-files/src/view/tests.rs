@@ -301,3 +301,272 @@ async fn a_text_is_read_up_to_its_limit() {
     let stopped = Err(io::ErrorKind::TimedOut.into());
     assert_eq!(read(vec![Ok("abc"), stopped]).await, Err("FAILED"));
 }
+
+mod asked {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use axum::http::HeaderMap;
+    use axum::response::{IntoResponse, Response};
+    use hub_base::auth::{LOGOUT_PATH, set_password};
+    use hub_base::lock::LOCK_PATH;
+    use hub_base::testing::{App, JSON, PASSWORD, Resp};
+    use serde_json::json;
+
+    use super::super::{EXPIRED, PathStyle, RENEW_PATH, TEXT_PATH, TOKEN_PATH, view_url};
+    use crate::RemoteFiles;
+    use crate::rig::{Rig, text};
+
+    async fn signed_in(rig: &Rig) -> (App, String) {
+        set_password(&mut rig.db(), PASSWORD).unwrap();
+        let app = rig.app();
+        let cookie = app.sign_in().await;
+        (app, cookie)
+    }
+
+    async fn post(app: &App, auth: &[(&str, &str)], path: &str, body: serde_json::Value) -> Resp {
+        let headers = [auth, &[JSON]].concat();
+        app.req("POST", path, &headers, body.to_string()).await
+    }
+
+    async fn preview_on(app: &App, cookie: &str, machine: &str, path: &str) -> (String, String) {
+        let body = json!({ "machine": machine, "path": path });
+        let r = post(app, &[("Cookie", cookie)], TOKEN_PATH, body).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let part = |name: &str| r.json()[name].as_str().unwrap().to_string();
+        (part("token"), part("url"))
+    }
+
+    async fn preview(app: &App, cookie: &str, path: &Path) -> (String, String) {
+        preview_on(app, cookie, "local", &text(path)).await
+    }
+
+    async fn end_by(app: &App, cookie: &str, route: &str) {
+        let r = app.as_browser("POST", route, cookie).await;
+        assert_eq!(r.status, 204, "{route}: {}", r.body);
+    }
+
+    async fn put_text(app: &App, auth: &[(&str, &str)], token: &str, text: &[u8]) -> Resp {
+        let upload = [
+            ("X-Alweice-Upload", "1"),
+            ("Content-Type", "application/octet-stream"),
+        ];
+        let headers = [auth, &upload].concat();
+        let path = format!("{TEXT_PATH}?token={token}");
+        app.req("PUT", &path, &headers, text.to_vec()).await
+    }
+
+    async fn hand_in(app: &App, cookie: &str, token: &str, text: &[u8]) {
+        let r = put_text(app, &[("Cookie", cookie)], token, text).await;
+        assert_eq!(r.status, 204, "{}", r.body);
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+    }
+
+    async fn assert_shows(app: &App, url: &str, text: &str) {
+        let r = app.get(url).await;
+        assert_eq!((r.status, r.body.as_str()), (200, text), "{url}");
+    }
+
+    #[track_caller]
+    fn assert_refused(r: &Resp, status: u16, code: &str) {
+        assert_eq!(r.status, status, "{}", r.body);
+        assert_eq!(r.code(), code);
+    }
+
+    #[track_caller]
+    fn assert_expired(app: &App, r: &Resp) {
+        assert_eq!((r.status, r.body.as_str()), (403, EXPIRED));
+        let kind = r.header("content-type");
+        assert_eq!(kind, Some("text/plain; charset=utf-8"));
+        let host = format!("127.0.0.1:{}", app.port);
+        let policy = format!(
+            "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; \
+             default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
+             frame-ancestors http://{host} https://{host}"
+        );
+        assert_eq!(r.all("content-security-policy"), [policy]);
+        assert_eq!(r.all("cache-control"), ["no-store"]);
+        assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(r.header("access-control-allow-origin"), None);
+    }
+
+    #[tokio::test]
+    async fn a_token_is_for_a_browser_only() {
+        let rig = Rig::new();
+        let (app, _) = signed_in(&rig).await;
+        let bearer = app.bearer();
+        let token = ("Authorization", bearer.as_str());
+        let bodies = [
+            (
+                TOKEN_PATH,
+                json!({ "machine": "local", "path": rig.at("a.html") }),
+            ),
+            (RENEW_PATH, json!({ "token": "0".repeat(32) })),
+        ];
+        for (path, body) in bodies {
+            for auth in [&[token][..], &[token, ("X-Alweice-Via", "browser")]] {
+                let r = post(&app, auth, path, body.clone()).await;
+                assert_refused(&r, 403, "BROWSER_ONLY");
+            }
+            let r = post(&app, &[], path, body).await;
+            assert_refused(&r, 401, "UNAUTHORIZED");
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeRemote {
+        asked: Mutex<Vec<(String, String, HeaderMap)>>,
+    }
+
+    #[async_trait]
+    impl RemoteFiles for FakeRemote {
+        fn style_of(&self, _machine: &str) -> Result<PathStyle, Response> {
+            Ok(PathStyle::Linux)
+        }
+
+        async fn get(&self, machine: &str, rest: &str, extra: HeaderMap) -> Response {
+            let asked = (machine.to_string(), rest.to_string(), extra);
+            self.asked.lock().unwrap().push(asked);
+            "from there".into_response()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remote_path_goes_into_the_address_as_it_is() {
+        let remote = Arc::new(FakeRemote::default());
+        let rig = Rig::with_remote(remote.clone());
+        let (app, cookie) = signed_in(&rig).await;
+        let (token, url) = preview_on(&app, &cookie, "m1", "/home/wc/a b/../x.html").await;
+        assert_eq!(url, format!("/files-view/{token}/home/wc/a%20b/../x.html"));
+        assert!(remote.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_remote_is_asked_for_its_raw_file_as_a_browsers_read() {
+        let remote = Arc::new(FakeRemote::default());
+        let rig = Rig::with_remote(remote.clone());
+        let (app, cookie) = signed_in(&rig).await;
+        let (_, url) = preview_on(&app, &cookie, "m1", "/home/wc/a b/報告#1?.html").await;
+        let r = app
+            .req("GET", &url, &[("Cookie", &cookie)], Vec::new())
+            .await;
+        assert_eq!((r.status, r.body.as_str()), (200, "from there"));
+
+        let asked = remote.asked.lock().unwrap();
+        let [(machine, rest, extra)] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(machine, "m1");
+        let path = "%2Fhome%2Fwc%2Fa%20b%2F%E5%A0%B1%E5%91%8A%231%3F%2Ehtml";
+        assert_eq!(*rest, format!("files/raw?path={path}"));
+        let headers: Vec<_> = extra
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes()))
+            .collect();
+        assert_eq!(headers, [("x-alweice-via", &b"browser"[..])]);
+    }
+
+    #[tokio::test]
+    async fn relative_links_reach_any_file_of_the_machine() {
+        let rig = Rig::new();
+        let (app, cookie) = signed_in(&rig).await;
+        let page = rig.file("report/index.html", b"<p>");
+        rig.file("report/style.css", b"p{}");
+        rig.file("assets/logo.png", b"\x89PNG");
+        let notes = rig.file("other/notes.txt", b"notes");
+        let (token, url) = preview(&app, &cookie, &page).await;
+        let dir = url.rsplit_once('/').unwrap().0;
+        let up = dir.rsplit_once('/').unwrap().0;
+        let other = view_url(&token, &rig.normalized(&notes), PathStyle::here());
+        for (url, kind, bytes) in [
+            (format!("{dir}/style.css"), "text/css", &b"p{}"[..]),
+            (format!("{up}/assets/logo.png"), "image/png", b"\x89PNG"),
+            (other, "text/plain", b"notes"),
+        ] {
+            let r = app.get(&url).await;
+            assert_eq!(r.status, 200, "{url}: {}", r.body);
+            assert_eq!(r.header("content-type"), Some(kind), "{url}");
+            assert_eq!(r.bytes, bytes, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cookie_neither_helps_nor_hinders() {
+        let rig = Rig::new();
+        let (app, cookie) = signed_in(&rig).await;
+        let other = app.sign_in().await;
+        let (_, url) = preview(&app, &cookie, &rig.file("a.html", b"a")).await;
+        let read = |cookie| app.as_browser("GET", &url, cookie);
+        for cookie in [&cookie, &other] {
+            let r = read(cookie).await;
+            assert_eq!((r.status, r.body.as_str()), (200, "a"));
+        }
+        end_by(&app, &cookie, LOCK_PATH).await;
+        assert_expired(&app, &read(&other).await);
+    }
+
+    #[tokio::test]
+    async fn the_last_text_counts() {
+        let rig = Rig::new();
+        let (app, cookie) = signed_in(&rig).await;
+        let file = rig.file("a.html", b"disk");
+        let (token, url) = preview(&app, &cookie, &file).await;
+        for text in ["one", "two", ""] {
+            hand_in(&app, &cookie, &token, text.as_bytes()).await;
+            assert_shows(&app, &url, text).await;
+        }
+        let (_, again) = preview(&app, &cookie, &file).await;
+        assert_shows(&app, &again, "disk").await;
+    }
+
+    #[tokio::test]
+    async fn text_is_taken_from_a_browser_only() {
+        let rig = Rig::new();
+        let (app, cookie) = signed_in(&rig).await;
+        let (token, url) = preview(&app, &cookie, &rig.file("a.html", b"disk")).await;
+        let bearer = app.bearer();
+        let bearer = ("Authorization", bearer.as_str());
+        for auth in [&[bearer][..], &[bearer, ("X-Alweice-Via", "browser")]] {
+            let r = put_text(&app, auth, &token, b"new").await;
+            assert_refused(&r, 403, "BROWSER_ONLY");
+        }
+        let r = put_text(&app, &[], &token, b"new").await;
+        assert_refused(&r, 401, "UNAUTHORIZED");
+        assert_shows(&app, &url, "disk").await;
+
+        end_by(&app, &cookie, LOCK_PATH).await;
+        let r = put_text(&app, &[("Cookie", &cookie)], &token, b"new").await;
+        assert_refused(&r, 423, "LOCKED");
+    }
+
+    #[tokio::test]
+    async fn text_must_be_utf8() {
+        let rig = Rig::new();
+        let (app, cookie) = signed_in(&rig).await;
+        let (token, url) = preview(&app, &cookie, &rig.at("a.html")).await;
+        hand_in(&app, &cookie, &token, b"kept").await;
+        let big5 = b"\xb3\xf8";
+        let r = put_text(&app, &[("Cookie", &cookie)], &token, big5).await;
+        assert_refused(&r, 400, "BAD_REQUEST");
+        assert_shows(&app, &url, "kept").await;
+    }
+
+    #[tokio::test]
+    async fn a_renewed_token_keeps_its_text() {
+        for route in [LOCK_PATH, LOGOUT_PATH] {
+            let rig = Rig::new();
+            let (app, cookie) = signed_in(&rig).await;
+            let (token, url) = preview(&app, &cookie, &rig.at("a.html")).await;
+            hand_in(&app, &cookie, &token, b"new").await;
+            rig.clock.advance(100);
+            let body = json!({ "token": token });
+            let r = post(&app, &[("Cookie", &cookie)], RENEW_PATH, body).await;
+            assert_eq!(r.status, 204, "{}", r.body);
+            rig.clock.advance(100);
+            assert_shows(&app, &url, "new").await;
+            end_by(&app, &cookie, route).await;
+            assert_expired(&app, &app.get(&url).await);
+        }
+    }
+}
