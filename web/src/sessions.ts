@@ -53,6 +53,7 @@ import { clearPromptDrafts } from './promptDrafts'
 import { clearRequestDrafts } from './requestDrafts'
 import { resetResumes } from './resume'
 import { session } from './session'
+import { followMachine, forgetTerminals, readTerminals, resetTerminals } from './terminals'
 import { showToast } from './toast'
 import { texts } from './texts'
 import { loadQuotas, noteMachineStates, resetUsage } from './usage'
@@ -137,7 +138,7 @@ function forgetOwners() {
   owners.value = null
 }
 
-export function isOwn(s: Session, m: MachineId): boolean | null {
+export function isOwn(s: Pick<Session, 'owner'>, m: MachineId): boolean | null {
   if (m === 'local') return s.owner === 'self'
   if (owners.value === null) return null
   return s.owner !== null && owners.value.has(s.owner)
@@ -192,6 +193,12 @@ async function loadList(m: MachineId): Promise<boolean> {
   return listed
 }
 
+async function loadMachine(m: MachineId): Promise<boolean> {
+  const listed = await loadList(m)
+  if (listed) void readTerminals(m)
+  return listed
+}
+
 function setMachines(machines: MachineView[]) {
   machinesState.list = machines
   machinesState.order = ['local', ...machines.map((x) => x.id)]
@@ -205,6 +212,7 @@ function forgetMachine(m: MachineId) {
   lists.delete(m)
   metas.delete(m)
   tabSeqs.delete(m)
+  forgetTerminals(m)
 }
 
 async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
@@ -241,7 +249,7 @@ async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
   }
   await Promise.all(
     machines.map(async ({ id }) => {
-      const [, seq] = await Promise.all([loadList(id), machineReady(id) ? loadQuotas(id) : null])
+      const [, seq] = await Promise.all([loadMachine(id), machineReady(id) ? loadQuotas(id) : null])
       if (seq !== null) quotaSeqs.set(id, seq)
     }),
   )
@@ -251,7 +259,7 @@ async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
 export async function startSessions(): Promise<void> {
   const mine = ++generation
   const [listed, quotaSeqs, quotaSeq] = await Promise.all([
-    loadList('local'),
+    loadMachine('local'),
     loadMachines(mine),
     loadQuotas(),
   ])
@@ -313,6 +321,7 @@ export function resetSessions(): void {
   resetCommands()
   resetUsage()
   resetWatches()
+  resetTerminals()
 }
 
 function onListEvent(e: SessionEvent) {
@@ -426,6 +435,7 @@ function onMachine(e: MachineEvent) {
       if (next.state === 'offline') st.offline = true
       else if (next.state === 'connected') st.offline = false
       st.incompatible = next.compatible === false
+      followMachine(e.id, st.offline)
       noteMachineStates(false)
       return
     }
@@ -439,7 +449,7 @@ function onMachine(e: MachineEvent) {
           setMachines(list.machines)
           setUpdateInfo(list)
           noteMachineStates(false)
-          void loadList(added)
+          void loadMachine(added)
         },
         () => {},
       )
@@ -490,7 +500,7 @@ onResync(() => {
 onMachineEvent(onMachine)
 onMachineResync((m) => {
   if (!eventsStarted || !machinesState.order.includes(m)) return
-  void loadList(m)
+  void loadMachine(m)
 })
 onAgentEvent((e) => {
   if (e.type !== 'agent.account' || !eventsStarted) return

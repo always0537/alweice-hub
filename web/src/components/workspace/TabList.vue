@@ -7,6 +7,7 @@ import {
   closeTab,
   openFile,
   openSession,
+  openTerminal,
   tabKey,
   tabLabel,
   type Tab,
@@ -60,6 +61,7 @@ function kindOfTab(t: Tab & { kind: 'session' }): string {
 function pick(t: Tab) {
   hide(false)
   if (t.kind === 'session') openSession(t.machine, t.id)
+  else if (t.kind === 'terminal') openTerminal(t.machine, t.id)
   else openFile(t.machine, t.path)
 }
 </script>
@@ -116,7 +118,7 @@ function pick(t: Tab) {
         @auxclick.middle.prevent="closeTab(tabKey(t))"
       >
         <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
-        <Icon v-else name="file" :size="14" />
+        <Icon v-else :name="t.kind" :size="14" />
         <span class="min-w-0 truncate">{{ tabLabel(t).title }}</span>
         <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
         <span v-if="tabLabel(t).detail" class="min-w-0 shrink-0 truncate text-faint" data-test="tab-detail">

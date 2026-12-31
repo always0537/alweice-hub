@@ -59,7 +59,7 @@ const posts = () =>
   calls
     .filter((c) => c.method === 'POST' && c.path.startsWith('/api/sessions/'))
     .map((c) => [c.path.slice('/api/sessions/'.length), JSON.parse(c.body!)])
-const shown = () => tabs.value.map((t) => (t.kind === 'session' ? t.id : t.path))
+const shown = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
 const active = () => (activeTab.value?.kind === 'session' ? activeTab.value.id : null)
 const importBody = { agentId: 'A1', agentSessionId: 'old', cwd: '/w', session: 'S1' }
 const listed = () => sessionsOf('local').sessions!.map((s) => s.id)

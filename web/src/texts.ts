@@ -680,6 +680,18 @@ export const texts = {
   readingConversation: (agentName: string) => `Reading the conversation from ${agentName}…`,
   conversationEnded: 'This conversation has ended.',
   startedElsewhere: 'This conversation was started by another Hub.',
+  terminal: 'Terminal',
+  terminalReconnecting: 'Reconnecting…',
+  terminalOffline: (machine: string) =>
+    `${machine} is offline. Your command may still be running there.`,
+  terminalEnded: {
+    exit: 'This shell has ended.',
+    'hub-stopped': 'This terminal ended when Alweice Hub restarted.',
+  },
+  startNewShell: 'Start a new shell',
+  terminalElsewhere: 'This terminal is used from another Hub.',
+  pasteLines: (n: number) => (n === 1 ? 'Paste 1 line?' : `Paste ${n} lines?`),
+  pasteLinesRun: 'This shell runs each line as soon as it is pasted.',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
   agentWorking: 'Working…',

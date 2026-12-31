@@ -24,10 +24,11 @@ import { baseName, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
 import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
-import { sessionPath } from '../paths'
-import { onConversation, selectedMachine, selectedSessionId } from '../selected'
+import { sessionPath, terminalPath } from '../paths'
+import { selectedMachine, selectedSessionId, selectedTerminalId } from '../selected'
 import { session } from '../session'
 import { sessionsOf, titleOf } from '../sessions'
+import { terminalOf, terminalsOf } from '../terminals'
 import { texts } from '../texts'
 import { setRightDrawer, ui } from '../ui'
 import { focusContent, narrowScreen } from './layout'
@@ -58,8 +59,10 @@ export type { Layout, PartId, Side }
 
 export type Tab =
   | { kind: 'session'; machine: MachineId; id: string }
+  | { kind: 'terminal'; machine: MachineId; id: string }
   | { kind: 'file'; machine: MachineId; path: string; line?: number; mode?: 'edit' }
 type FileOf = Tab & { kind: 'file' }
+type ListedOf = Tab & { kind: 'session' | 'terminal' }
 
 export type FileMode = 'view' | 'edit'
 
@@ -151,11 +154,19 @@ function forgetCodes(): void {
   resolving = null
 }
 
-const sessionTab = (m: MachineId, id: string): Tab => ({ kind: 'session', machine: m, id })
+const sessionTab = (m: MachineId, id: string): ListedOf => ({ kind: 'session', machine: m, id })
+const terminalTab = (m: MachineId, id: string): ListedOf => ({ kind: 'terminal', machine: m, id })
 
-function onSession(route: RouteLocationNormalizedLoaded, m: MachineId, id: string): boolean {
-  return onConversation(route) && selectedMachine(route) === m && selectedSessionId(route) === id
+function listedTabAt(route: RouteLocationNormalizedLoaded): ListedOf | null {
+  const m = selectedMachine(route)
+  const session = selectedSessionId(route)
+  if (session !== null) return sessionTab(m, session)
+  const terminal = selectedTerminalId(route)
+  return terminal === null ? null : terminalTab(m, terminal)
 }
+
+const listOf = ({ kind, machine }: ListedOf): readonly { id: string }[] | null =>
+  kind === 'session' ? sessionsOf(machine).sessions : terminalsOf(machine).terminals
 
 export function shownSession(
   route: Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>,
@@ -195,7 +206,7 @@ function machineGone(m: MachineId): boolean {
 function gone(t: Tab): boolean {
   if (machineGone(t.machine)) return true
   if (t.kind === 'file') return false
-  const listed = sessionsOf(t.machine).sessions
+  const listed = listOf(t)
   return listed !== null && !listed.some((s) => s.id === t.id)
 }
 
@@ -224,6 +235,7 @@ function currentAddress(): string | null {
   const t = activeTab.value
   if (t === null) return '/'
   if (t.kind === 'session') return sessionPath(t.machine, t.id)
+  if (t.kind === 'terminal') return terminalPath(t.machine, t.id)
   const code = codeOfTab.get(tabKey(t))
   if (code === undefined) return null
   const path =
@@ -491,6 +503,12 @@ export function openSession(m: MachineId, id: string): void {
   open(sessionTab(m, id))
 }
 
+export function openTerminal(m: MachineId, id: string): void {
+  if (!router) return
+  if (ui.rightDrawer) setRightDrawer(false)
+  open(terminalTab(m, id))
+}
+
 export async function replaceSessionTab(
   m: MachineId,
   fromId: string,
@@ -658,6 +676,9 @@ export function tabLabel(tab: Tab): { title: string; detail: string | null } {
     const s = sessionsOf(tab.machine).sessions?.find((x) => x.id === tab.id)
     return { title: s ? titleOf(s) : texts.loading, detail: null }
   }
+  if (tab.kind === 'terminal') {
+    return { title: terminalOf(tab.machine, tab.id)?.name ?? texts.loading, detail: null }
+  }
   const title = baseName(tab.machine, tab.path)
   const detail: string[] = []
   const key = tabKey(tab)
@@ -671,9 +692,14 @@ export function tabLabel(tab: Tab): { title: string; detail: string | null } {
 }
 
 export function closeGoneSession(r: Router, m: MachineId, id: string, notice: boolean): void {
+  closeGone(r, sessionTab(m, id), notice)
+}
+
+function closeGone(r: Router, tab: ListedOf, notice: boolean): void {
   if (r === router && r.currentRoute.value.fullPath !== lastRoute?.fullPath) sync(r)
-  drop([tabKey(sessionTab(m, id))], notice)
-  if (!away.value || !onSession(r.currentRoute.value, m, id)) return
+  drop([tabKey(tab)], notice)
+  const here = listedTabAt(r.currentRoute.value)
+  if (!away.value || here === null || !isSame(here, tab)) return
   decided()
   void follow('replace', { notice })
 }
@@ -779,7 +805,7 @@ function goToSaved(r: Router): void {
 
 function presence(t: Tab): string {
   if (gone(t)) return 'gone'
-  return t.kind === 'session' && sessionsOf(t.machine).sessions === null ? 'unknown' : 'there'
+  return t.kind !== 'file' && listOf(t) === null ? 'unknown' : 'there'
 }
 
 function isStripped(from: RouteLocationNormalizedLoaded, to: RouteLocationNormalizedLoaded): boolean {
@@ -816,16 +842,16 @@ function sync(r: Router): void {
   if (signedOut()) return
   const fromNotice = route.query.from === 'notification'
   const m = selectedMachine(route)
-  const id = selectedSessionId(route)
-  const here = id === null ? null : sessionTab(m, id)
+  const here = listedTabAt(route)
   const isHere = (t: Tab) => here !== null && tabKey(t) === tabKey(here)
   const back = lockState.returnedFromLock
+  const saysGone = back && here?.kind === 'session'
   const goneTabs = tabs.value.filter((t) => gone(t) && !(fromNotice && isHere(t)))
   const hereGone = goneTabs.some(isHere)
-  drop(goneTabs.map(tabKey), back && hereGone)
-  if (hereGone) closeGoneSession(r, m, id!, back)
-  if (back && (sessionsOf(m).sessions !== null || machineGone(m))) {
-    if (here !== null && !fromNotice && gone(here)) closeGoneSession(r, m, id!, true)
+  drop(goneTabs.map(tabKey), saysGone && hereGone)
+  if (hereGone) closeGone(r, here!, saysGone)
+  if (back && (listOf(here ?? sessionTab(m, '')) !== null || machineGone(m))) {
+    if (here !== null && !fromNotice && gone(here)) closeGone(r, here, saysGone)
     lockState.returnedFromLock = false
   }
   if (undecided) settle(r, route)
@@ -837,12 +863,11 @@ function settle(r: Router, route: RouteLocationNormalizedLoaded): void {
     if (file) reach(r, file)
     return
   }
-  const id = selectedSessionId(route)
-  if (id === null) {
+  const tab = listedTabAt(route)
+  if (tab === null) {
     undecided = false
     return
   }
-  const tab = sessionTab(selectedMachine(route), id)
   if (!gone(tab)) {
     reach(r, tab)
     return
@@ -1063,8 +1088,7 @@ export function startTabs(r: Router): void {
   watch(
     () => {
       const route = r.currentRoute.value
-      const m = selectedMachine(route)
-      const id = selectedSessionId(route)
+      const here = listedTabAt(route)
       return [
         route.fullPath,
         signedOut(),
@@ -1072,8 +1096,8 @@ export function startTabs(r: Router): void {
         lockState.returnedFromLock,
         machinesState.loaded,
         machinesState.order.join('\u0000'),
-        sessionsOf(m).sessions === null,
-        id === null ? '' : presence(sessionTab(m, id)),
+        sessionsOf(selectedMachine(route)).sessions === null,
+        here === null ? '' : presence(here),
         ...tabs.value.map((t) => `${tabKey(t)}=${presence(t)}`),
       ].join('\u0001')
     },

@@ -145,45 +145,50 @@ function connect() {
   ws.onclose = (e: CloseEvent) => {
     if (socket !== ws) return
     socket = null
-    if (e.code === SIGNED_OUT) {
-      stopEvents()
-      session.signedIn = false
-      session.signedOutNotice = 'signedOut'
-      return
-    }
-    if (e.code === LOCKED) {
-      stopEvents()
-      lockedByCore()
-      return
-    }
-    if (!running) return
+    if (endedByCode(e.code) || !running) return
     if (connected) eventsState.reconnecting = true
     if (greeted) retry = setTimeout(connect, RECONNECT_MS)
     else void checkThenReconnect()
   }
 }
 
-/** The browser says only 1006 of a connection that was refused: the auth state tells why. */
 async function checkThenReconnect() {
   const mine = epoch
+  const isWaiting = () => running && mine === epoch
+  await endedBySignIn(isWaiting)
+  if (isWaiting()) retry = setTimeout(connect, RECONNECT_MS)
+}
+
+function signedOut() {
+  stopEvents()
+  session.signedIn = false
+  session.signedOutNotice = 'signedOut'
+}
+
+function locked() {
+  stopEvents()
+  lockedByCore()
+}
+
+export function endedByCode(code: number): boolean {
+  if (code === SIGNED_OUT) signedOut()
+  else if (code === LOCKED) locked()
+  else return false
+  return true
+}
+
+/** The browser says only 1006 of a connection that was refused: the auth state tells why. */
+export async function endedBySignIn(isWaiting: () => boolean): Promise<boolean> {
   let state: AuthState | null = null
   try {
     state = await getAuthState({ quiet: true })
   } catch {
   }
-  if (!running || mine !== epoch) return
-  if (state && !state.signedIn) {
-    stopEvents()
-    session.signedIn = false
-    session.signedOutNotice = 'signedOut'
-    return
-  }
-  if (state?.locked) {
-    stopEvents()
-    lockedByCore()
-    return
-  }
-  retry = setTimeout(connect, RECONNECT_MS)
+  if (!isWaiting() || state === null) return false
+  if (!state.signedIn) signedOut()
+  else if (state.locked) locked()
+  else return false
+  return true
 }
 
 function machinesQuery(): string {

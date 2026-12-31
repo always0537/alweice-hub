@@ -1,0 +1,108 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { ApiError, connectMachine, type MachineId, restartTerminal, takeOverTerminal } from '../../api'
+import { machineOf, machineReady } from '../../machines'
+import { isOwnTerminal, readTerminals, replaceLaunched, terminalOf } from '../../terminals'
+import { texts } from '../../texts'
+import { touchPrimary } from '../../touch'
+import TerminalNotice from './TerminalNotice.vue'
+import TerminalPanel from './TerminalPanel.vue'
+
+const { machine, id } = defineProps<{ machine: MachineId; id: string }>()
+
+const panel = useTemplateRef<InstanceType<typeof TerminalPanel>>('panel')
+const terminal = computed(() => terminalOf(machine, id))
+const isOwn = computed(() => terminal.value !== null && isOwnTerminal(terminal.value, machine))
+const endReason = computed(() =>
+  terminal.value?.state === 'ended' ? (terminal.value.endReason ?? 'exit') : panel.value?.ended,
+)
+
+interface Notice {
+  kind: 'offline' | 'reconnecting' | 'ended' | 'elsewhere'
+  text: string
+  action?: { label: string; run(): Promise<void>; saysWhy(reason: string): string }
+}
+
+const asItIs = (reason: string) => reason
+
+const notice = computed<Notice | null>(() => {
+  if (panel.value?.link === 'offline') {
+    const action = { label: texts.reconnect, run: reconnect, saysWhy: asItIs }
+    const name = machineOf(machine)?.name ?? machine
+    return { kind: 'offline', text: texts.terminalOffline(name), action }
+  }
+  if (panel.value?.link === 'reconnecting') {
+    return { kind: 'reconnecting', text: texts.terminalReconnecting }
+  }
+  if (endReason.value) {
+    const action = { label: texts.startNewShell, run: startAgain, saysWhy: asItIs }
+    return { kind: 'ended', text: texts.terminalEnded[endReason.value], action }
+  }
+  if (isOwn.value === false && terminal.value) {
+    const action = { label: texts.takeOver, run: takeOver, saysWhy: texts.couldntTakeOver }
+    return { kind: 'elsewhere', text: texts.terminalElsewhere, action }
+  }
+  return null
+})
+const viewOnly = computed(() => notice.value !== null || isOwn.value !== true)
+
+const isBusy = ref(false)
+const error = ref('')
+watch(
+  () => notice.value?.kind,
+  () => (error.value = ''),
+)
+
+const LIST_IS_OLD = ['TERMINAL_NOT_FOUND', 'TERMINAL_RUNNING', 'TERMINAL_ENDED']
+
+async function act({ run, saysWhy }: NonNullable<Notice['action']>): Promise<void> {
+  if (isBusy.value) return
+  isBusy.value = true
+  error.value = ''
+  try {
+    await run()
+    await nextTick()
+    if (!touchPrimary()) panel.value?.focus()
+  } catch (e) {
+    if (!(e instanceof ApiError)) return
+    if (LIST_IS_OLD.includes(e.code)) await readTerminals(machine)
+    else error.value = saysWhy(e.message)
+  } finally {
+    isBusy.value = false
+  }
+}
+
+function startAgain(): Promise<void> {
+  return replaceLaunched(machine, id, () => restartTerminal(machine, id))
+}
+
+function takeOver(): Promise<void> {
+  return replaceLaunched(machine, id, () => takeOverTerminal(machine, id))
+}
+
+function reconnectWhenReady(): void {
+  if (machineReady(machine) && panel.value?.link === 'offline') panel.value.reconnect()
+}
+
+async function reconnect(): Promise<void> {
+  await connectMachine(machine)
+  reconnectWhenReady()
+}
+
+watch(() => machineReady(machine), reconnectWhenReady)
+</script>
+
+<template>
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col" data-test="terminal-tab">
+    <TerminalPanel ref="panel" :machine="machine" :id="id" :view-only="viewOnly" />
+    <TerminalNotice
+      v-if="notice"
+      :text="notice.text"
+      :action="notice.action?.label"
+      :busy="isBusy"
+      :error="error"
+      :data-kind="notice.kind"
+      @act="notice.action && act(notice.action)"
+    />
+  </div>
+</template>

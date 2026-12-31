@@ -73,7 +73,7 @@ const sent = () =>
     .filter((c) => c.method !== 'GET' && /^\/api\/sessions/.test(c.path))
     .map((c) => `${c.method} ${c.path}`)
 const st = () => restartState('local', 'S1')
-const shown = () => tabs.value.map((t) => (t.kind === 'session' ? t.id : t.path))
+const shown = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
 const listedIds = () => sessionsOf('local').sessions!.map((s) => s.id)
 const input = () => wrapper.get<HTMLTextAreaElement>('[data-test=chat-input]')
 async function openDialog() {

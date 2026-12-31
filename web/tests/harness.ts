@@ -3,7 +3,14 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
-import { API_VERSION, type AuthState, type CommandSpec, type DeviceInfo, type Session } from '../src/api'
+import {
+  API_VERSION,
+  type AuthState,
+  type CommandSpec,
+  type DeviceInfo,
+  type Session,
+  type Terminal,
+} from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetServices } from '../src/services'
 import { resetSession } from '../src/session'
@@ -267,6 +274,13 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { variables: [], agents: [] } }
   }
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/terminals$/.test(path)
+  ) {
+    reply = { status: 200, body: { terminals: [] } }
+  }
   if (reply === undefined && method === 'POST' && path === '/api/update/check') {
     reply = { status: 204 }
   }
@@ -315,12 +329,18 @@ export class FakeWebSocket {
   readyState = FakeWebSocket.CONNECTING
   closedWith: number | null = null
   onopen: ((e: Event) => void) | null = null
-  onmessage: ((e: { data: string }) => void) | null = null
+  onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null
   onclose: ((e: { code: number }) => void) | null = null
   onerror: ((e: Event) => void) | null = null
 
+  bufferedAmount = 0
+  readonly isOfTerminal: boolean
+  readonly sent: Record<string, unknown>[] = []
+
   constructor(readonly url: string) {
-    sockets.push(this)
+    this.isOfTerminal = /\/terminals\/[^/]+\/socket$/.test(url)
+    if (this.isOfTerminal) terminalSockets.push(this)
+    else sockets.push(this)
   }
 
   close(code = 1000) {
@@ -328,8 +348,9 @@ export class FakeWebSocket {
     this.readyState = FakeWebSocket.CLOSED
   }
 
-  send() {
-    throw new Error('the app sends nothing over /api/events')
+  send(text: string) {
+    if (!this.isOfTerminal) throw new Error('the app sends nothing over /api/events')
+    this.sent.push(JSON.parse(text) as Record<string, unknown>)
   }
 
   serverOpen() {
@@ -339,6 +360,10 @@ export class FakeWebSocket {
 
   serverSend(message: unknown) {
     this.onmessage?.({ data: JSON.stringify(message) })
+  }
+
+  serverSendBytes(bytes: Uint8Array) {
+    this.onmessage?.({ data: bytes.slice().buffer })
   }
 
   serverClose(code = 1006) {
@@ -448,6 +473,7 @@ export class FakeXhr {
 }
 
 export let sockets: FakeWebSocket[] = []
+export let terminalSockets: FakeWebSocket[] = []
 export const lastSocket = () => {
   const s = sockets.at(-1)
   if (!s) throw new Error('no WebSocket was opened')
@@ -567,6 +593,25 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
   }
 }
 
+export const aTerminal = (id: string, over: Partial<Terminal> = {}): Terminal => {
+  const cwd = over.cwd ?? '/w'
+  return {
+    id,
+    name: `Shell ${id}`,
+    shell: 'bash',
+    cwd,
+    folder: sessionOf(id, { cwd }).folder,
+    state: 'running',
+    busy: false,
+    endReason: null,
+    owner: (over.state ?? 'running') === 'ended' ? null : 'self',
+    createdAt: 1765000000,
+    lastTypedAt: null,
+    pinnedAt: null,
+    ...over,
+  }
+}
+
 export const COMPACT: CommandSpec = {
   name: 'compact',
   args: '[instructions]',
@@ -637,6 +682,7 @@ export function useFakeCore() {
     calls = []
     keepTimers()
     sockets = []
+    terminalSockets = []
     replies = {}
     resetSession()
     resetSessions()

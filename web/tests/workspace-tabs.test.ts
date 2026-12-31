@@ -12,6 +12,8 @@ import {
   fileModeOf,
   moveTab,
   openFile,
+  openTerminal,
+  parts,
   setCloseGuard,
   setFileMode,
   TABS_KEY,
@@ -23,6 +25,7 @@ import {
 import { serveEdit } from './file-tab-helpers'
 import {
   answer,
+  aTerminal,
   calls,
   error,
   lastSocket,
@@ -36,6 +39,8 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
+
+vi.mock('../src/terminal/xterm', async () => await import('./fake-xterm'))
 
 useFakeCore()
 
@@ -75,10 +80,10 @@ function servedFile(path: string, text = 'x') {
 }
 
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
-const ids = () => tabs.value.map((t) => (t.kind === 'session' ? t.id : t.path))
+const ids = () => tabs.value.map((t) => (t.kind === 'file' ? t.path : t.id))
 const currentId = () => {
   const t = activeTab.value
-  return t === null ? null : t.kind === 'session' ? t.id : t.path
+  return t === null ? null : t.kind === 'file' ? t.path : t.id
 }
 const path = () => router.currentRoute.value.path
 const card = (id: string) => wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
@@ -103,6 +108,94 @@ async function threeOpen(...more: string[]) {
   for (const id of ['S1', 'S2', 'S3']) await go(`/sessions/${id}`)
   expect(ids()).toEqual(['S1', 'S2', 'S3'])
 }
+
+describe('a terminal', () => {
+  const terminal = (id: string, machine = 'local'): Tab => ({ kind: 'terminal', machine, id })
+  const remote: MachineView = {
+    id: 'a',
+    name: 'box',
+    target: 'wc@box',
+    os: 'linux',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.21.0',
+    remoteApi: 1,
+    features: ['terminals'],
+  }
+  const listOf = (...list: string[]) => ({
+    status: 200,
+    body: { terminals: list.map((id) => aTerminal(id)) },
+  })
+  const say = async (type: string, data: unknown) => {
+    lastSocket().serverSend({ machine: 'local', seq: 50, type, session: null, data })
+    await settle()
+  }
+
+  async function openAt(address: string) {
+    signedInWith([sessionOf('S1')])
+    answer('GET /api/terminals', listOf('T1', 'T2'))
+    answer('GET /api/machines', { status: 200, body: { machines: [remote], configHosts: [] } })
+    const none = { sessions: [], seq: 0, run: 'A' }
+    answer('GET /api/machines/a/api/sessions', { status: 200, body: none })
+    answer('GET /api/machines/a/api/agents', { status: 200, body: { agents: [] } })
+    answer('GET /api/machines/a/api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
+    answer('GET /api/machines/a/api/terminals', listOf('T1'))
+    await open(address)
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello)
+  }
+
+  it('opens by its address or picked, here and on another machine, and Back goes back', async () => {
+    await openAt('/terminals/T1')
+    expect(activeTab.value).toEqual(terminal('T1'))
+    openTerminal('a', 'T1')
+    await settle()
+    expect(path()).toBe('/m/a/terminals/T1')
+    await go('/sessions/S1')
+    expect(tabs.value).toEqual([terminal('T1'), terminal('T1', 'a'), session('S1')])
+
+    router.back()
+    await settle()
+    expect(activeTab.value).toEqual(terminal('T1', 'a'))
+    await vi.waitFor(() => expect(wrapper.find('[data-test=terminal-tab]').exists()).toBe(true))
+  })
+
+  it('splits, and is where it was when the page is loaded again', async () => {
+    await openAt('/terminals/T1')
+    openTerminal('local', 'T2')
+    await settle()
+    moveTab(tabKey(terminal('T2')), { part: currentPart.value, side: 'right' })
+    await settle()
+    await vi.waitFor(() => expect(wrapper.findAll('[data-test=terminal-tab]')).toHaveLength(2))
+    const before = parts.value
+
+    wrapper.unmount()
+    resetSessions()
+    resetSession()
+    await open('/terminals/T2')
+    expect(parts.value.map((p) => p.tabs)).toEqual(before.map((p) => p.tabs))
+    expect(activeTab.value).toEqual(terminal('T2'))
+  })
+
+  it('closes its tab when it is removed, or its machine is', async () => {
+    await openAt('/terminals/T1')
+    openTerminal('a', 'T1')
+    await settle()
+    await go('/terminals/T2')
+    await say('terminal.removed', { id: 'T2' })
+    expect(tabs.value).toEqual([terminal('T1'), terminal('T1', 'a')])
+    expect(gone().exists()).toBe(false)
+    await say('machine.removed', { id: 'a' })
+    expect(tabs.value).toEqual([terminal('T1')])
+    expect(path()).toBe('/terminals/T1')
+
+    await go('/terminals/T9')
+    expect(tabs.value).toEqual([terminal('T1')])
+  })
+})
 
 describe('opening and switching', () => {
   it('a conversation picked in the sidebar opens as a tab, or goes to its tab', async () => {
@@ -202,7 +295,7 @@ describe('asked before closing', () => {
     const asked: string[] = []
     const answers: ((may: boolean) => void)[] = []
     setCloseGuard((t) => {
-      asked.push(t.kind === 'session' ? t.id : t.path)
+      asked.push(t.kind === 'file' ? t.path : t.id)
       return new Promise((resolve) => answers.push(resolve))
     })
     return { asked, answer: (may: boolean) => answers.shift()!(may) }

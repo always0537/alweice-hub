@@ -11,6 +11,7 @@ import {
   isSame,
   openFile,
   openSession,
+  openTerminal,
   setElsewhere,
   setSkipInHistory,
   type Tab,
@@ -38,6 +39,7 @@ const tabsIn = ({ layout }: WindowRecord): Tab[] => partsIn(layout.root).flatMap
 
 function goTo(tab: Tab, line?: number): void {
   if (tab.kind === 'session') openSession(tab.machine, tab.id)
+  else if (tab.kind === 'terminal') openTerminal(tab.machine, tab.id)
   else openFile(tab.machine, tab.path, line)
 }
 
