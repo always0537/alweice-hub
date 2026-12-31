@@ -64,6 +64,7 @@ fn in_sight(id: &str, updated_at: i64) -> InSight {
         is_worker: false,
         is_lead: false,
         unread: 0,
+        is_run_elsewhere: false,
     }
 }
 
@@ -186,5 +187,39 @@ async fn a_message_in_a_team_is_answered_in_its_own_words() {
         };
         let sent = fixture.messages.call("S", SEND_MESSAGE, args, UNKNOWN);
         assert_eq!(sent.await, told);
+    }
+}
+
+#[tokio::test]
+async fn a_message_does_not_start_a_session_whose_team_another_hub_runs() {
+    let refused = "Not delivered: That session's team is run by another Hub.";
+    for handed in [None, Some(Handed::Delivered)] {
+        for on in [None, Some("m1".to_string())] {
+            let in_team_elsewhere = |id: &str, reach: Reach| InSight {
+                reach,
+                on: on.clone(),
+                is_run_elsewhere: true,
+                ..in_sight(id, 1)
+            };
+            let seen = vec![
+                in_sight("S", 2),
+                in_team_elsewhere("ENDED", Reach::Ended),
+                in_team_elsewhere("RUNS", Reach::Running),
+                InSight {
+                    reach: Reach::Ended,
+                    ..in_sight("OURS", 1)
+                },
+            ];
+            let fixture = Fixture::seeing(seen, handed.clone());
+            let send = async |to: &str| {
+                let args = json!({"session": to, "text": "hi"});
+                let messages = &fixture.messages;
+                messages.call("S", SEND_MESSAGE, args, UNKNOWN).await
+            };
+            assert_eq!(send("ENDED").await, ToolOutcome::Err(refused.to_string()));
+            for to in ["RUNS", "OURS"] {
+                assert!(matches!(send(to).await, ToolOutcome::Ok(_)), "{to}");
+            }
+        }
     }
 }

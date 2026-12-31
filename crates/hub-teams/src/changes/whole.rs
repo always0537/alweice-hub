@@ -19,7 +19,7 @@ const AGENT_NOT_FOUND: &str = "NOT_FOUND";
 
 const LEAD_ENDS_WITHIN: Duration = Duration::from_secs(15);
 
-fn has_ended(seen: &Seen) -> bool {
+pub(super) fn has_ended(seen: &Seen) -> bool {
     seen.session.state == SessionState::Ended
 }
 
@@ -97,11 +97,15 @@ impl TeamChanges {
         if !self.live.is_online(id) {
             return Err(cant_change(format!("{name} is offline.")));
         }
-        if !self.live.is_whole(id) {
-            let why = format!("The sessions on {name} are still being read. Try again.");
-            return Err(cant_change(why));
+        self.check_read(id, name)
+    }
+
+    pub(super) fn check_read(&self, machine: &str, name: &str) -> Result<(), ApiError> {
+        if self.live.is_whole(machine) {
+            return Ok(());
         }
-        Ok(())
+        let why = format!("The sessions on {name} are still being read. Try again.");
+        Err(cant_change(why))
     }
 
     fn leads_of_others(&self, is_of_agent: impl Fn(&Seen) -> bool) -> Vec<Seen> {

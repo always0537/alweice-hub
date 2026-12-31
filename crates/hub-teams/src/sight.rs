@@ -16,8 +16,11 @@ use crate::order::Order;
 use crate::session::Session;
 use crate::state::Inner;
 
+mod run_elsewhere;
 #[cfg(test)]
 mod tests;
+
+use run_elsewhere::RunElsewhere;
 
 pub(crate) struct TeamSight(pub Weak<Inner>);
 
@@ -46,6 +49,7 @@ pub(crate) fn is_own(seen: &Seen, launched: Option<&HashMap<String, String>>) ->
 pub(crate) struct Around {
     pub names: HashMap<String, String>,
     pub own: Vec<Seen>,
+    run_elsewhere: RunElsewhere,
 }
 
 impl Around {
@@ -75,6 +79,7 @@ impl Around {
             is_worker: in_team == Some(InTeam::Worker),
             is_lead: in_team == Some(InTeam::Lead),
             unread: unread.copied().unwrap_or_default(),
+            is_run_elsewhere: self.run_elsewhere.has(session),
         })
     }
 }
@@ -94,8 +99,13 @@ impl Inner {
             names.insert(machine.id, machine.name);
         }
         let mut own = self.live.all();
+        let run_elsewhere = RunElsewhere::among(&own, &self.own.id);
         own.retain(|seen| is_own(seen, launched.get(&seen.place.machine)));
-        Ok(Around { names, own })
+        Ok(Around {
+            names,
+            own,
+            run_elsewhere,
+        })
     }
 }
 

@@ -15,6 +15,8 @@ use crate::session::SessionState;
 #[cfg(test)]
 mod tests;
 
+const STARTED_ELSEWHERE: &str = "STARTED_ELSEWHERE";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     ToHand,
@@ -92,7 +94,7 @@ fn state_of(report: &act::Report) -> Option<ReportState> {
     }
 }
 
-fn is_due(live: &LiveSessions, lead: &Place, worker: &Place) -> bool {
+fn is_unread(live: &LiveSessions, lead: &Place, worker: &Place) -> bool {
     live.get(worker).is_some_and(|seen| {
         let last = seen.session.report;
         seen.session.led_by() == Some(&*lead.session)
@@ -125,6 +127,15 @@ impl Reports {
 
     fn acting(&self) -> &Acting {
         &self.0.changes.acting
+    }
+
+    fn runs_team_of(&self, lead: &Place) -> bool {
+        let lead = self.live().get(lead);
+        lead.is_none_or(|lead| self.0.changes.why_not_its_team(&lead).is_none())
+    }
+
+    fn is_due(&self, lead: &Place, worker: &Place) -> bool {
+        self.runs_team_of(lead) && is_unread(self.live(), lead, worker)
     }
 
     fn hands(&self) -> MutexGuard<'_, HashMap<String, Hand>> {
@@ -181,7 +192,7 @@ impl Reports {
                     let Some(hand) = hands.get_mut(id) else {
                         return;
                     };
-                    if !is_due(self.live(), &hand.lead, &hand.worker) {
+                    if !self.is_due(&hand.lead, &hand.worker) {
                         hands.remove(id);
                         return;
                     }
@@ -195,6 +206,9 @@ impl Reports {
     }
 
     async fn mark(&self, lead: &Place, worker: &Place, no: i64) -> Next {
+        if !self.runs_team_of(lead) {
+            return Next::Done;
+        }
         match self.acting().read(worker, no).await {
             Ok(()) => {
                 self.move_on(worker, no, Stage::ToHand);
@@ -206,7 +220,7 @@ impl Reports {
 
     async fn hand(&self, lead: &Place, worker: &Place) -> Next {
         let live = self.live();
-        if !is_due(live, lead, worker) {
+        if !self.is_due(lead, worker) {
             return Next::Done;
         }
         let (Some(to), Some(about)) = (live.get(lead), live.get(worker)) else {
@@ -220,7 +234,7 @@ impl Reports {
         let Some(state) = state_of(&report).filter(|_| report.read < report.no) else {
             return Next::Done;
         };
-        if !is_due(live, lead, worker) {
+        if !self.is_due(lead, worker) {
             return Next::Done;
         }
         let no = report.no;
@@ -284,6 +298,10 @@ impl Reports {
         match why {
             ActError::Unknown => Next::TryAgain,
             ActError::Offline { .. } => Next::Done,
+            ActError::Refused { code, .. } if code == STARTED_ELSEWHERE => {
+                self.move_on(worker, no, Stage::ToHand);
+                Next::Done
+            }
             ActError::Refused { code, message } => {
                 self.0.changes.log.error(&format!(
                     "Couldn't {doing} of worker {}: {code}: {message}",

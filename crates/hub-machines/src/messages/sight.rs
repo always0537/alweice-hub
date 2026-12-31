@@ -25,6 +25,7 @@ pub struct InSight {
     pub is_worker: bool,
     pub is_lead: bool,
     pub unread: i64,
+    pub is_run_elsewhere: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

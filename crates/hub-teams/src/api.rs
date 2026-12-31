@@ -21,6 +21,7 @@ const MOVE_PATH: &str = "/api/teams/move";
 const END_PATH: &str = "/api/teams/end";
 const REMOVE_PATH: &str = "/api/teams/remove";
 const REMOVE_AGENT_PATH: &str = "/api/teams/remove-agent";
+const TAKE_OVER_PATH: &str = "/api/teams/take-over";
 
 pub(crate) fn routes() -> Router<TeamsState> {
     Router::new()
@@ -28,6 +29,7 @@ pub(crate) fn routes() -> Router<TeamsState> {
         .route(END_PATH, post(end_team))
         .route(REMOVE_PATH, post(remove_team))
         .route(REMOVE_AGENT_PATH, post(remove_agent))
+        .route(TAKE_OVER_PATH, post(take_over))
 }
 
 type Body = Result<Bytes, BytesRejection>;
@@ -50,16 +52,29 @@ fn place_or_null(body: &Map<String, Value>, key: &str) -> Result<Option<Place>, 
 }
 
 impl TeamsState {
-    async fn finish<F>(&self, change: impl FnOnce(Arc<TeamChanges>) -> F) -> Response
+    async fn finish<F, E>(&self, change: impl FnOnce(Arc<TeamChanges>) -> F) -> Response
     where
-        F: Future<Output = Result<Vec<Failed>, ApiError>> + Send + 'static,
+        F: Future<Output = Result<Vec<Failed>, E>> + Send + 'static,
+        E: From<ApiError> + IntoResponse + Send + 'static,
     {
         let changing = tokio::spawn(change(self.changes()));
         let changed = changing.await;
-        let changed = changed.unwrap_or_else(|e| Err(internal(self.log(), "change a team", e)));
+        let changed =
+            changed.unwrap_or_else(|e| Err(internal(self.log(), "change a team", e).into()));
         match changed {
             Ok(failed) => Json(json!({ "failed": failed })).into_response(),
             Err(e) => e.into_response(),
+        }
+    }
+}
+
+fn is_true(body: &Map<String, Value>, key: &str) -> Result<bool, ApiError> {
+    match body.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(is_true)) => Ok(*is_true),
+        Some(_) => {
+            let shape = format!("\"{key}\" must be true or false.");
+            Err(ApiError::bad_request(shape))
         }
     }
 }
@@ -136,4 +151,25 @@ async fn remove_agent(State(state): State<TeamsState>, body: Body) -> Response {
     let remove =
         |changes: Arc<TeamChanges>| async move { changes.remove_agent(&machine, &agent).await };
     state.finish(remove).await
+}
+
+async fn take_over(
+    State(state): State<TeamsState>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let asked = allow_browser(auth.as_deref(), &headers).and_then(|()| {
+        let body = object(body)?;
+        Ok((place(&body, "session")?, is_true(&body, "resume")?))
+    });
+    match asked {
+        Ok((session, resumes)) => {
+            let take = |changes: Arc<TeamChanges>| async move {
+                changes.take_over(&session, resumes).await
+            };
+            state.finish(take).await
+        }
+        Err(e) => e.into_response(),
+    }
 }

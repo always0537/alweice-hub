@@ -40,6 +40,7 @@ const SEND_MESSAGE: &str = "send_message";
 const DELIVERED: &str = "Delivered to the session.";
 const DELIVERED_IN_TEAM: &str = "Delivered. list_sessions shows \"unread\" until it has read it.";
 const MACHINE_OFFLINE: &str = "the session's machine is offline.";
+const TEAM_RUN_ELSEWHERE: &str = "That session's team is run by another Hub.";
 const UNKNOWN: &str =
     "It is not known whether the message was delivered. Do not send it again without checking.";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
@@ -76,6 +77,8 @@ struct Listed {
     updated_at: i64,
     #[serde(skip)]
     on: Option<MachineId>,
+    #[serde(skip)]
+    is_run_elsewhere: bool,
 }
 
 fn is_none(count: &i64) -> bool {
@@ -217,6 +220,7 @@ impl Messages {
                 unread: s.unread,
                 updated_at: s.updated_at,
                 on: s.on,
+                is_run_elsewhere: s.is_run_elsewhere,
             })
             .collect();
         all.sort_by(|a, b| (b.updated_at, &b.id).cmp(&(a.updated_at, &a.id)));
@@ -259,6 +263,9 @@ impl Messages {
         };
         if there.state == OFFLINE {
             return Ok(not_delivered(MACHINE_OFFLINE));
+        }
+        if there.state == ENDED && there.is_run_elsewhere {
+            return Ok(not_delivered(TEAM_RUN_ELSEWHERE));
         }
         let on = there.on.clone();
         let from = listed
