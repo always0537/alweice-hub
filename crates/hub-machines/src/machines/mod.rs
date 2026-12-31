@@ -29,6 +29,7 @@ pub(crate) mod probes;
 pub mod relay;
 mod remote;
 mod rules;
+mod socket;
 #[cfg(feature = "test-hooks")]
 mod testing;
 mod update;

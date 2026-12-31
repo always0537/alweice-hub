@@ -18,8 +18,8 @@ testing = ["test-hooks", "hub-base/testing"]
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"
-# Reading the relay's WebSocket to each remote hub.
-futures-util = { version = "0.3.34", default-features = false }
+# The WebSockets to each remote hub.
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 http-body-util = "0.1.5"
 hub-base.workspace = true
 hub-http.workspace = true
@@ -35,7 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.3"
 tokio = { workspace = true, features = ["fs"] }
-# The relay's WebSocket client to each remote hub's events (ADR-33-2); the version axum uses.
+# The WebSocket client to each remote hub's events and terminals (ADR-33-2); the version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 tokio-util = "0.7.20"
 ulid = "1.2.1"

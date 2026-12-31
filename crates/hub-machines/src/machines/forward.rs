@@ -2,9 +2,10 @@
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, Request, State};
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Json, Router};
@@ -17,6 +18,7 @@ use hub_base::paths::{BODY_LIMIT, Forward, MESSAGE_BODY_LIMIT, PathRules};
 use hub_live::caller::{LAUNCH_HEADER, SERVICES_HEADER};
 use serde_json::{Value, json};
 
+use super::socket::{self, Asked};
 use super::{HttpClient, MachineId, Machines, Reason, Route};
 use crate::MachinesState;
 use crate::errors;
@@ -41,6 +43,19 @@ pub fn is_browser_only(rules: &PathRules, rest: &str) -> bool {
 
 fn is_streamed(rules: &PathRules, rest: &str) -> bool {
     rules.is_upload(&format!("/api/{rest}"), true)
+}
+
+fn takes_a_socket(rules: &PathRules, req: &Request, rest: &str, raw: &str) -> bool {
+    req.method() == Method::GET
+        && req.headers().contains_key(header::UPGRADE)
+        && [rest, raw]
+            .iter()
+            .all(|rest| rules.is_socket(&format!("/api/{rest}")))
+}
+
+fn path_on_remote(raw: &str, uri: &Uri) -> String {
+    let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    format!("/api/{raw}{query}")
 }
 
 fn session_of(rest: &str) -> Option<&str> {
@@ -196,6 +211,9 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         }
         extra.insert(VIA_HEADER, HeaderValue::from_static(VIA_BROWSER));
     }
+    if takes_a_socket(rules, &req, &rest, &raw) {
+        return pass_on_socket(state, id, &raw, req).await;
+    }
     if state.machines.get(&id).is_none() {
         return ApiError::machine_not_found().into_response();
     }
@@ -216,12 +234,7 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         Ok(body) => body,
         Err(_) => return ApiError::payload_too_large().into_response(),
     };
-    let query = parts
-        .uri
-        .query()
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    let path = format!("/api/{raw}{query}");
+    let path = path_on_remote(&raw, &parts.uri);
     let launching = launching(&parts.method, &rest);
     let (machines, services) = (state.machines.clone(), state.services.clone());
     let sending = async move {
@@ -271,6 +284,21 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         Ok(resp) => resp,
         Err(e) => state.internal("pass on a session start", e).into_response(),
     }
+}
+
+async fn pass_on_socket(state: &MachinesState, id: MachineId, raw: &str, req: Request) -> Response {
+    let (mut parts, _) = req.into_parts();
+    let auth = parts.extensions.get::<Auth>().cloned().map(Extension);
+    let id_hash = match lock::browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(refused) => return refused,
+    };
+    let asked = Asked {
+        machine: id,
+        path: path_on_remote(raw, &parts.uri),
+    };
+    let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, state).await;
+    socket::open(state, asked, id_hash, upgrade)
 }
 
 pub async fn forward_get(
@@ -471,11 +499,7 @@ async fn send_upload(
     extra: HeaderMap,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    let query = parts
-        .uri
-        .query()
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
+    let path = path_on_remote(rest, &parts.uri);
     let data = idle_limited(
         body.into_data_stream(),
         state.base_hooks.upload_idle(),
@@ -483,7 +507,7 @@ async fn send_upload(
     );
     let Ok(mut out) = axum::http::Request::builder()
         .method(Method::PUT)
-        .uri(format!("{}/api/{rest}{query}", to.base))
+        .uri(format!("{}{path}", to.base))
         .body(Body::from_stream(data))
     else {
         return ApiError::not_found().into_response();

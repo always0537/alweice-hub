@@ -177,3 +177,36 @@ fn only_the_remotes_sign_in_answers_are_auth_errors() {
     ));
     assert!(!is_auth_error(StatusCode::NOT_FOUND, b""));
 }
+
+#[test]
+fn only_marked_paths_are_sockets() {
+    let rules = PathRules::new(vec![hub_base::paths::PathRule {
+        socket: true,
+        ..hub_base::paths::PathRule::new(hub_base::paths::PathMatch::Segments(&[
+            "api", "things", "*", "socket",
+        ]))
+    }]);
+    let request = |method: Method, upgrades: bool| {
+        let mut request = Request::new(Body::empty());
+        *request.method_mut() = method;
+        if upgrades {
+            let websocket = HeaderValue::from_static("websocket");
+            request.headers_mut().insert(header::UPGRADE, websocket);
+        }
+        request
+    };
+    let marked = "things/t1/socket";
+    let upgrade = request(Method::GET, true);
+    assert!(takes_a_socket(&rules, &upgrade, marked, marked));
+    for (rest, raw) in [
+        ("things/t1", "things/t1"),
+        ("others/t1/socket", "others/t1/socket"),
+        ("things/t1/socket", "things/t1%2Fsocket"),
+        ("things/a/b/socket", "things/a%2Fb/socket"),
+    ] {
+        assert!(!takes_a_socket(&rules, &upgrade, rest, raw), "{raw}");
+    }
+    for other in [request(Method::GET, false), request(Method::POST, true)] {
+        assert!(!takes_a_socket(&rules, &other, marked, marked));
+    }
+}

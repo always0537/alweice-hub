@@ -2,20 +2,18 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::HeaderMap;
 use hub_base::bus::Bus;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use super::cache::{self, Coalesced};
-use super::forward::is_auth_error;
+use super::forward::Target;
+use super::socket::{self, NotOpened, RemoteSocket};
 use super::{MachineId, MachineState, Machines, Reason, Route};
 use crate::events::EVENTS_PATH;
 use crate::launches::Launches;
@@ -30,8 +28,6 @@ mod tests;
 pub const BUFFER: usize = 10_000;
 
 pub const RECONNECT_AFTER: Duration = Duration::from_secs(1);
-
-const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const DOWN_FOR: Duration = Duration::from_secs(8);
 
@@ -364,22 +360,23 @@ impl Relay {
                 return;
             };
             let (since, run) = locked(&self.inner.buffers).cursor(&id);
-            match open(&base, &host, &token, since, run.as_deref()).await {
+            let to = Target { base, host, token };
+            match open(&to, since, run.as_deref()).await {
                 Ok(socket) => {
                     refreshed = false;
                     outage.clear();
                     self.read(&id, socket, &mut period, &list).await;
                 }
-                Err(OpenError::Refused) if !refreshed && machines.refresh_token(&id).await => {
+                Err(NotOpened::Refused) if !refreshed && machines.refresh_token(&id).await => {
                     refreshed = true;
                     continue;
                 }
-                Err(OpenError::Refused) => {
+                Err(NotOpened::Refused) => {
                     let (machines, id) = (machines.clone(), id.clone());
                     tokio::spawn(async move { machines.disconnect(&id, Reason::HubMissing).await });
                     return;
                 }
-                Err(OpenError::Failed) => {
+                Err(NotOpened::NotFound | NotOpened::Offline | NotOpened::Failed) => {
                     if outage.failed(Instant::now()) {
                         if !machines.check_answers(&id).await {
                             return;
@@ -395,7 +392,7 @@ impl Relay {
     async fn read(
         &self,
         id: &str,
-        mut socket: WebSocketStream<TcpStream>,
+        mut socket: RemoteSocket,
         period: &mut Period,
         list: &Coalesced,
     ) {
@@ -523,56 +520,10 @@ impl Relay {
     }
 }
 
-enum OpenError {
-    Refused,
-    Failed,
-}
-
-async fn open(
-    base: &str,
-    host: &str,
-    token: &str,
-    since: u64,
-    run: Option<&str>,
-) -> Result<WebSocketStream<TcpStream>, OpenError> {
-    let addr = base.strip_prefix("http://").ok_or(OpenError::Failed)?;
-    let mut url = format!("ws://{addr}{EVENTS_PATH}?since={since}");
-    if let Some(run) = run {
-        url.push_str(&format!("&run={run}"));
-    }
-    url.push_str("&relay=1");
-    let mut request = url.into_client_request().map_err(|_| OpenError::Failed)?;
-    let headers = request.headers_mut();
-    headers.insert(
-        header::HOST,
-        HeaderValue::from_str(host).map_err(|_| OpenError::Failed)?,
-    );
-    headers.insert(
-        header::AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| OpenError::Failed)?,
-    );
-    let opening = async {
-        let stream = TcpStream::connect(addr)
-            .await
-            .map_err(|_| OpenError::Failed)?;
-        match tokio_tungstenite::client_async(request, stream).await {
-            Ok((socket, _)) => Ok(socket),
-            Err(tungstenite::Error::Http(resp)) => {
-                let status =
-                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-                let body = resp.body().as_deref().unwrap_or_default();
-                Err(if is_auth_error(status, body) {
-                    OpenError::Refused
-                } else {
-                    OpenError::Failed
-                })
-            }
-            Err(_) => Err(OpenError::Failed),
-        }
-    };
-    tokio::time::timeout(OPEN_TIMEOUT, opening)
-        .await
-        .unwrap_or(Err(OpenError::Failed))
+async fn open(to: &Target, since: u64, run: Option<&str>) -> Result<RemoteSocket, NotOpened> {
+    let run = run.map(|run| format!("&run={run}")).unwrap_or_default();
+    let path = format!("{EVENTS_PATH}?since={since}{run}&relay=1");
+    socket::connect(to, &path, HeaderMap::new(), None).await
 }
 
 fn viewers(browsers: usize) -> Message {

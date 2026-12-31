@@ -288,6 +288,10 @@ impl TestCore {
         self.server.as_ref().unwrap().teams()
     }
 
+    pub fn terminals(&self) -> Arc<hub_terminals::Terminals> {
+        self.server.as_ref().unwrap().terminals()
+    }
+
     pub fn relay(&self) -> hub_core::machines::relay::Relay {
         self.server.as_ref().unwrap().relay()
     }

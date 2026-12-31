@@ -1,10 +1,8 @@
 #![allow(dead_code, unused_imports)]
 
-mod viewer;
-
 pub use hub_base::testing::*;
 pub use hub_platform::pty::{FakePty, FakePtyHost, Program, ShellInfo};
-pub use viewer::{Got, Page, Viewer};
+pub use hub_terminals::testing::{Got, Page, Viewer};
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};

@@ -1,3 +1,7 @@
+mod viewer;
+
+pub use viewer::{Got, Page, Viewer};
+
 use std::sync::Arc;
 
 use hub_base::PartEnv;
