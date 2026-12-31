@@ -48,8 +48,7 @@ fn what_a_shell_asks_the_screen_is_answered() {
     let shell = c.shell(0);
     shell.print(b"secret\x1b[6n");
     wait_until("the answer", || shell.written() == b"\x1b[1;7R");
-    let screen = c.terminals().screen(id(&terminal)).unwrap();
-    let shown = String::from_utf8(screen.lock().unwrap().snapshot()).unwrap();
+    let shown = c.shown(&terminal);
     assert!(shown.contains("secret"), "{shown:?}");
     assert!(!c.log().contains("secret"), "{}", c.log());
 }
@@ -62,11 +61,7 @@ fn a_shell_that_takes_no_input_still_shows_its_output() {
     shell.hold_writes(true);
     shell.print(b"\x1b[6n");
     shell.print(b"later");
-    let screen = c.terminals().screen(id(&terminal)).unwrap();
-    wait_until("the output", || {
-        let shown = screen.lock().unwrap().snapshot();
-        String::from_utf8(shown).unwrap().contains("later")
-    });
+    wait_until("the output", || c.shown(&terminal).contains("later"));
     assert_eq!(shell.written(), b"");
 }
 

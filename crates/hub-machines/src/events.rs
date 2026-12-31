@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Query, State};
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
@@ -12,6 +12,7 @@ use hub_base::auth::Auth;
 use hub_base::bus::Subscription;
 use hub_base::error::ApiError;
 use hub_live::sign_in_watch::SignInWatch;
+use hub_live::socket::close;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
@@ -40,8 +41,6 @@ pub const LOCKED_LOG: &str = "Closed an event socket: its device is locked.";
 pub const SEND_FAILED_LOG: &str = "An event socket broke: sending to it failed.";
 pub const RELAY_PONG_TIMEOUT_LOG: &str =
     "Closed an event socket: the Hub relaying it stopped answering pings.";
-
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn routes() -> Router<MachinesState> {
     Router::new().route(EVENTS_PATH, get(events))
@@ -303,24 +302,4 @@ async fn said(relay: &mut Option<RelayGuard>) -> String {
 
 async fn server_stops(closing: &mut watch::Receiver<bool>) {
     let _ = closing.wait_for(|closing| *closing).await;
-}
-
-/// A socket dropped with the client's answer unread may be reset, and a reset can lose the close
-/// frame before the client reads it: so read until the client answers.
-async fn close(socket: &mut WebSocket, code: u16) {
-    let frame = CloseFrame {
-        code,
-        reason: "".into(),
-    };
-    let handshake = async {
-        if socket.send(Message::Close(Some(frame))).await.is_err() {
-            return;
-        }
-        while let Some(Ok(message)) = socket.recv().await {
-            if matches!(message, Message::Close(_)) {
-                return;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(CLOSE_WAIT, handshake).await;
 }
