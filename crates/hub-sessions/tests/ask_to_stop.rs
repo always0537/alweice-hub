@@ -108,7 +108,7 @@ fn who_still_works() {
         stays(&queued, "queued", false, true, 0),
     ];
     let want: Vec<Value> = rows.iter().map(|row| row[0].clone()).collect();
-    assert_eq!(waiting(&c), json!(want));
+    wait_for_list(&c, &json!(want));
 }
 
 #[test]
@@ -231,6 +231,18 @@ fn waited_ids(c: &TestCore) -> Vec<String> {
 
 fn wait_for_ids(c: &TestCore, want: &[&str]) {
     wait_until("the sessions waited for", || waited_ids(c) == want);
+}
+
+fn wait_for_list(c: &TestCore, want: &Value) {
+    let mut seen = Value::Null;
+    wait_until("the list of who still works", || {
+        let now = waiting(c);
+        if now != seen {
+            eprintln!("still working: {now:#}");
+            seen = now;
+        }
+        seen == *want
+    });
 }
 
 fn changes(c: &TestCore) -> Arc<Mutex<Vec<Value>>> {

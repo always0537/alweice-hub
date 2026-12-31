@@ -465,6 +465,13 @@ export const texts = {
   machineUpdating: 'Updating…',
   machineUpdatingComposer: 'This machine is updating.',
   updateFailed: 'Update failed',
+  updateCanceled: 'Update canceled',
+  waitingToStop: (n: number, version: string) =>
+    `Waiting for ${counted(n, 'conversation', 'conversations')} to stop before updating to ${version}`,
+  waitingForMachine: (name: string) => `Waiting for ${name} to finish updating`,
+  waitingToUpdate: 'Waiting to update',
+  updateNow: 'Update now',
+  backgroundTasks: (n: number) => counted(n, 'background task', 'background tasks'),
   localUpdateFailed: "Couldn't update this computer",
   upToDate: 'Already up to date',
   upToDateStillIncompatible:
@@ -481,6 +488,10 @@ export const texts = {
   updateRestarts: (name: string) => `Alweice Hub on ${name} restarts.`,
   localRestarts: 'This page loses its connection until Alweice Hub on this computer is back.',
   localFirst: (v: string) => `This computer is updated to ${v} first.`,
+  workingConversations: (n: number) =>
+    n === 1
+      ? '1 conversation is working. The Hub asks it to stop first, and it continues after the update.'
+      : `${n} conversations are working. The Hub asks them to stop first, and they continue after the update.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
   transfersPause: (n: number) =>
@@ -489,11 +500,12 @@ export const texts = {
       : `${n} transfers will pause and continue after the update.`,
   localUpdating: 'Updating this computer… The page reloads when Alweice Hub is back.',
   batchRunning: 'Updating…',
-  batchSummary: (done: number, upToDate: number, failed: string[]) =>
+  batchSummary: (done: number, upToDate: number, failed: string[], canceled: string[]) =>
     [
       done > 0 ? `Updated ${done}.` : '',
       upToDate > 0 ? `Already up to date: ${upToDate}.` : '',
       failed.length > 0 ? `Failed: ${failed.join(', ')}.` : '',
+      canceled.length > 0 ? `Canceled: ${canceled.join(', ')}.` : '',
     ]
       .filter((part) => part !== '')
       .join(' '),
@@ -1059,6 +1071,8 @@ export const texts = {
   pushTransferOffline: (machine: string) => ` · ${machine} is offline`,
   pushTransferNeeds: (machine: string, version: string) => ` · ${machine} needs Hub ${version}`,
   pushTransferUpdating: (machine: string) => ` · ${machine} is updating`,
+  pushHubUpdated: (version: string) => `Alweice Hub was updated to ${version}`,
+  pushHubNotUpdated: "Couldn't update Alweice Hub",
   pushPlugins: {
     updated: 'Plugins updated',
     plugin: (name: string, version: string | null, off: string[]) =>

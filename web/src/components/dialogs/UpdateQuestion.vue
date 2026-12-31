@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
-import { ApiError, getHubInfo, startUpdate } from '../../api'
+import { ApiError, startUpdate } from '../../api'
 import { transfers } from '../../files/transfers'
-import { waitForLocalUpdate } from '../../localUpdate'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
 import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
   confirmText,
-  runningCount,
+  conversationsText,
   transfersPausedBy,
   updateErrorText,
   updatesLocal,
@@ -18,9 +17,14 @@ import {
 } from '../../update'
 import Btn from '../ui/Btn.vue'
 
-const { plan, titled = false } = defineProps<{
+const {
+  plan,
+  titled = false,
+  start = startUpdate,
+} = defineProps<{
   plan: UpdatePlan
   titled?: boolean
+  start?: typeof startUpdate
 }>()
 const emit = defineEmits<{ cancel: []; done: [] }>()
 
@@ -29,7 +33,7 @@ const text = computed(() =>
     machinesState,
     plan,
     (id) => machineOf(id)?.name ?? id,
-    (id) => runningCount(sessionsOf(id).sessions),
+    (id) => conversationsText(machineOf(id), sessionsOf(id).sessions ?? []),
     transfersPausedBy(
       { local: updatesLocal(machinesState, plan), machines: plan.machines },
       transfers().value,
@@ -48,10 +52,8 @@ async function confirm() {
   busy.value = true
   error.value = null
   try {
-    const { pid } = await getHubInfo()
-    const started = await startUpdate(plan)
+    await start(plan)
     emit('done')
-    if (started.local) void waitForLocalUpdate(pid)
   } catch (e) {
     if (session.signedIn && e instanceof ApiError) error.value = updateErrorText(e.code, e.message)
   } finally {

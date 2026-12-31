@@ -1062,8 +1062,26 @@ export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): P
   return (await res.json()) as HubInfo
 }
 
+export interface StillWorking {
+  id: string
+  title: string
+  agent: string
+  needsYou: boolean
+  turn: boolean
+  background: number
+}
+
+export interface UpdateWait {
+  status: 'waiting'
+  to: string
+  for: MachineId | null
+  sessions: StillWorking[]
+}
+
 export type UpdateResult =
-  | { status: 'running' }
+  | { status: 'running'; phase?: 'preparing' | 'installing' }
+  | UpdateWait
+  | { status: 'canceled' }
   | { status: 'done'; from: string | null; to: string }
   | { status: 'up_to_date'; version: string }
   | {
@@ -1114,6 +1132,14 @@ export async function startUpdate(body: {
 }): Promise<{ local: boolean; machines: MachineId[] }> {
   const res = await request('POST', '/api/update', body)
   return (await res.json()) as { local: boolean; machines: MachineId[] }
+}
+
+export async function updateNow(machine: MachineId): Promise<void> {
+  await request('POST', '/api/update/now', { machine }, SLOW_TIMEOUT_MS)
+}
+
+export async function cancelUpdate(machine: MachineId): Promise<void> {
+  await request('POST', '/api/update/cancel', { machine }, SLOW_TIMEOUT_MS)
 }
 
 export async function checkForUpdate(): Promise<void> {

@@ -58,7 +58,6 @@ export function resetMachines(): void {
 
 export function setUpdateInfo(list: MachineList): void {
   machinesState.latest = list.latest ?? null
-  machinesState.local = list.local ?? null
   machinesState.batch = list.batch ?? null
   machinesState.updates = Object.fromEntries(
     list.machines.map((m) => [
@@ -70,4 +69,5 @@ export function setUpdateInfo(list: MachineList): void {
       },
     ]),
   )
+  machinesState.local = list.local ?? null
 }

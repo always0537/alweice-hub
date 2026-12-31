@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onMounted, useTemplateRef } from 'vue'
+import { useCountedModal } from '../../modals'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 
 defineProps<{ title: string }>()
 const emit = defineEmits<{ close: [] }>()
 
+useCountedModal()
 const dialogEl = useTemplateRef<HTMLDialogElement>('dialog')
 onMounted(() => dialogEl.value?.showModal())
 </script>
