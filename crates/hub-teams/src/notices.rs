@@ -10,6 +10,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::act::ActError;
 use crate::acting::{Acting, Place};
+use crate::changes::write_team;
 use crate::check::TEAM_TAKEN;
 use crate::follow::Follower;
 use crate::live::{LiveSessions, Seen, TurnEnd};
@@ -75,14 +76,13 @@ fn goes_on(worker: &Seen) -> bool {
     let asks = || session.asks.iter().any(|ask| ask.outcome.is_none());
     session.state != SessionState::Ended
         && !worker.is_told_to_stop
-        && (worker.is_new || session.turn_running || asks())
+        && (worker.is_new || worker.is_about_to_run || session.turn_running || asks())
 }
 
 fn workers_of<'a>(everyone: &'a [Seen], lead: &'a str) -> impl Iterator<Item = &'a Seen> {
-    everyone.iter().filter(move |seen| {
-        let its_lead = seen.session.lead.as_ref();
-        its_lead.is_some_and(|its_lead| its_lead.session == lead)
-    })
+    everyone
+        .iter()
+        .filter(move |seen| seen.session.led_by() == Some(lead))
 }
 
 fn place_of(notice: &SessionNotice) -> Place {
@@ -256,8 +256,10 @@ impl Notices {
     }
 
     fn is_followed(&self, seen: &Seen, leads: &HashMap<String, LeadNotices>) -> bool {
-        let has_team = seen.session.team.is_some() || seen.lost_hold.is_some();
-        !self.is_of_another_hub(seen) && (has_team || leads.contains_key(&seen.session.id))
+        let id = &seen.session.id;
+        let has_team =
+            seen.session.team.is_some() || seen.lost_hold.is_some() || self.live.is_opening_for(id);
+        !self.is_of_another_hub(seen) && (has_team || leads.contains_key(id))
     }
 
     fn rule_on(
@@ -279,7 +281,9 @@ impl Notices {
         if !self.is_followed(of, leads) {
             return rule(notice, ALONE);
         }
-        let team_goes_on = of.session.team.is_some() && workers_of(everyone, id).any(goes_on);
+        let has_team = of.session.team.is_some();
+        let team_goes_on =
+            self.live.is_opening_for(id) || (has_team && workers_of(everyone, id).any(goes_on));
         let is_changing = self.turns.is_taken(id);
         let lead = leads.entry(id.clone()).or_default();
         let ruling = lead.rule(notice, of, team_goes_on, is_changing);
@@ -345,6 +349,8 @@ impl Notices {
             && lead.is_held(seen)
             && session.state == SessionState::Running
             && !session.turn_running
+            && !seen.is_about_to_run
+            && !self.live.is_opening_for(&session.id)
             && seen.is_online
             && self.live.is_whole(&seen.place.machine)
             && !lead.will_hear_of(seen.last_end)
@@ -358,11 +364,7 @@ impl Notices {
             (self.tell)(notice);
         }
         let written = match self.team_to_write(place) {
-            Some(team) => {
-                let was = Some(self.own.clone());
-                let written = self.acting.set_team(place, Some(team), was).await;
-                written.map(|_| ())
-            }
+            Some((lead, team)) => write_team(&self.acting, &lead, Some(team)).await,
             None => Ok(()),
         };
         if let Some(lead) = self.leads().get_mut(&place.session) {
@@ -399,18 +401,17 @@ impl Notices {
         })
     }
 
-    fn team_to_write(&self, place: &Place) -> Option<Team> {
+    fn team_to_write(&self, place: &Place) -> Option<(Seen, Team)> {
         let leads = self.leads();
         let seen = self.live.get(place)?;
         if self.is_of_another_hub(&seen) {
             return None;
         }
-        let team = seen.session.team?;
+        let team = seen.session.team.clone()?;
         let lead = leads.get(&place.session)?;
-        lead.is_unwritten(&team).then_some(Team {
-            held: !team.held,
-            ..team
-        })
+        let held = !team.held;
+        lead.is_unwritten(&team)
+            .then_some((seen, Team { held, ..team }))
     }
 }
 

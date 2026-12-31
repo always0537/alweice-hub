@@ -1,12 +1,17 @@
+use hub_live::tool::ToolOutcome;
 use hub_machines::push::{NoticeKind, SessionNotice};
 use serde_json::{Value, json};
+use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::JoinHandle;
 
 use super::*;
+use crate::act::ActError;
 use crate::changes::{TeamChanges, duties};
 use crate::fake::{HERE, HUB_HERE, HUB_THERE, THERE, WITHIN, World, with};
 use crate::live::LiveSessions;
 use crate::session::Session;
+use crate::state::Inner;
 
 use NoticeKind::{Done, Failed, NeedsYou};
 
@@ -99,6 +104,7 @@ struct Ship {
     world: World,
     notices: Arc<Notices>,
     changes: Arc<TeamChanges>,
+    teams: Arc<Inner>,
     told: UnboundedReceiver<SessionNotice>,
     dir: tempfile::TempDir,
     closing: watch::Sender<bool>,
@@ -112,7 +118,8 @@ impl Ship {
     fn switched(is_on: bool, world: World) -> Ship {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = unbounded_channel();
-        let changes = world.changes();
+        let teams = world.teams(true);
+        let changes = teams.changes.clone();
         let notices = Arc::new(Notices {
             is_on,
             own: HUB_HERE.to_string(),
@@ -129,6 +136,7 @@ impl Ship {
             world,
             notices,
             changes,
+            teams,
             told,
             dir,
             closing: watch::Sender::new(false),
@@ -779,4 +787,191 @@ async fn a_done_during_a_change_of_the_team_waits_and_one_told_before_does_not()
         drop(changing);
         assert_eq!(ship.let_go(), told_later);
     }
+}
+
+impl Ship {
+    async fn soon(&self) {
+        for _ in 0..30 {
+            self.world.follower.caught_up().await;
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn called(&self, what: &str) {
+        let waiting = async {
+            while !self.has_called(what) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let waited = tokio::time::timeout(WITHIN, waiting).await;
+        assert!(waited.is_ok(), "{what}: {:?}", self.world.here.calls());
+    }
+
+    fn has_called(&self, what: &str) -> bool {
+        let calls = self.world.here.calls();
+        calls.iter().any(|call| call.starts_with(what))
+    }
+
+    async fn end_turn(&self, own: SessionNotice) -> bool {
+        let ended = json!({"reason": "done"});
+        self.world.say_here("session.turn_ended", "L", ended);
+        let sent = self.sends(own).await;
+        self.turn("L", false).await;
+        sent
+    }
+
+    async fn tells_once(&mut self) {
+        let told = self.next().await;
+        assert_eq!(told, done_let_go());
+        assert!(self.sends(told).await);
+        self.soon().await;
+        assert!(self.told.is_empty());
+    }
+}
+
+fn reported() -> Value {
+    json!({"turnRunning": false, "report": {"no": 2, "read": 1},
+           "told": {"state": "done", "background": 0, "reply": null, "userSaid": []}})
+}
+
+async fn with_a_report_handed_over() -> Ship {
+    let ship = Ship::read(&[lead(true), worker("W", busy())], &[]).await;
+    ship.start();
+    ship.world.start_checking(&ship.teams);
+    ship.world.change_here("W", reported());
+    ship.called("mail L W:2:report").await;
+    ship
+}
+
+fn say_read(ship: &Ship) {
+    let read = json!({"id": "W:2:report", "state": "read"});
+    ship.world.say_here("session.team_mail", "L", read);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_marked_before_the_turn_of_the_lead_is_over_tells_once() {
+    let ship = with_a_report_handed_over().await;
+    say_read(&ship);
+    ship.called("read W 2").await;
+    ship.soon().await;
+    assert!(!ship.goes_on());
+    assert!(ship.told.is_empty(), "the lead is about to act on it");
+    ship.turn("L", true).await;
+    ship.soon().await;
+    assert!(ship.end_turn(done_let_go()).await);
+    ship.held(false).await;
+    ship.soon().await;
+    assert!(ship.told.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_marked_after_the_turn_of_the_lead_is_over_tells_once() {
+    let mut ship = with_a_report_handed_over().await;
+    let lost = |call: &str| call.starts_with("read").then_some(ActError::Unknown);
+    ship.world.here.fail(lost);
+    say_read(&ship);
+    ship.called("read W 2").await;
+    ship.turn("L", true).await;
+    assert!(!ship.end_turn(done_let_go()).await);
+    ship.soon().await;
+    assert!(ship.told.is_empty());
+    ship.world.here.fail(|_| None);
+    ship.tells_once().await;
+}
+
+fn opening_one(ship: &Ship) -> JoinHandle<ToolOutcome> {
+    let teams = ship.teams.clone();
+    tokio::spawn(async move { teams.create_worker("L", &json!({"task": "the task"})).await })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_is_being_opened_holds_the_done() {
+    let mut ship = Ship::read(&[with("L", json!({}))], &[]).await;
+    ship.start();
+    let gate = ship.world.here.hold_the_calls();
+    let opening = opening_one(&ship);
+    ship.called("create").await;
+    assert!(!ship.sends(notice("L", Done)).await, "before it is listed");
+    let added = worker("W-local", json!({}));
+    ship.world.say_here("session.added", "W-local", added);
+    ship.soon().await;
+    assert!(ship.told.is_empty(), "listed, but not begun");
+    gate.add_permits(1000);
+    let ToolOutcome::Ok(_) = opening.await.unwrap() else {
+        panic!("it did not open");
+    };
+    ship.held(true).await;
+    ship.soon().await;
+    assert!(ship.told.is_empty(), "opened, but not begun");
+
+    ship.world.change_here("W-local", busy());
+    ship.world.change_here("W-local", quiet());
+    ship.turn("W-local", false).await;
+    ship.tells_once().await;
+    ship.held(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_did_not_open_lets_the_done_go() {
+    let mut ship = Ship::read(&[with("L", json!({}))], &[]).await;
+    ship.start();
+    let gate = ship.world.here.hold_the_calls();
+    let refused = |call: &str| {
+        let refused = ActError::refused("AGENT_ERROR", "No.");
+        call.starts_with("create").then_some(refused)
+    };
+    ship.world.here.fail(refused);
+    let opening = opening_one(&ship);
+    ship.called("create").await;
+    assert!(!ship.sends(notice("L", Done)).await);
+    ship.soon().await;
+    assert!(ship.told.is_empty());
+    gate.add_permits(1000);
+    let ToolOutcome::Err(_) = opening.await.unwrap() else {
+        panic!("it opened");
+    };
+    ship.tells_once().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_done_while_the_team_is_written_is_told_once_it_is() {
+    for by_the_check in [true, false] {
+        let mut ship = Ship::read(&[lead(false)], &[worker("V", quiet())]).await;
+        ship.start();
+        let gate = ship.world.here.hold_the_calls();
+        if by_the_check {
+            ship.world.start_checking(&ship.teams);
+        } else {
+            let changes = ship.changes.clone();
+            let (of, worker) = (Place::new(HERE, "L"), Place::new(THERE, "V"));
+            tokio::spawn(async move { changes.take_in(&of, &worker).await });
+        }
+        ship.called("set_team").await;
+        assert!(!ship.sends(notice("L", Done)).await);
+        ship.soon().await;
+        assert!(ship.told.is_empty());
+        gate.add_permits(1000);
+        ship.tells_once().await;
+        ship.held(false).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_mail_read_just_now_keeps_the_held_done() {
+    for is_new in [false, true] {
+        let ship = Ship::read(&[], &[lead(true), worker("W", quiet())]).await;
+        let read = json!({"id": "W:2:report", "state": "read"});
+        let hubs = &ship.world.hubs;
+        hubs.relay(is_new, 9, "session.team_mail", "L", read);
+        ship.world.follower.caught_up().await;
+        assert_eq!(ship.let_go().is_empty(), is_new);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_just_read_its_mail_goes_on() {
+    let ship = Ship::read(&[lead(false), worker("W", quiet())], &[]).await;
+    let read = json!({"id": "01MAIL", "state": "read"});
+    ship.world.say_here("session.team_mail", "W", read);
+    assert!(!ship.sends(notice("L", Done)).await);
 }

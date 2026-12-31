@@ -58,6 +58,7 @@ struct Kept {
     turns_over: u64,
     last_end: Option<TurnEnd>,
     lost_hold: Option<String>,
+    is_about_to_run: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,7 @@ impl Kept {
             turns_over: 0,
             last_end: None,
             lost_hold: None,
+            is_about_to_run: false,
         }
     }
 
@@ -137,6 +139,9 @@ impl Kept {
         let has_begun = session.turn_running || last_no(session) > 0;
         if has_begun || session.state == SessionState::Ended {
             self.is_new = false;
+        }
+        if session.turn_running || session.state == SessionState::Ended {
+            self.is_about_to_run = false;
         }
         let Some(ordered) = &mut self.ordered else {
             return;
@@ -191,6 +196,7 @@ impl Side {
             was_read: self.was_read,
             last_end: kept.last_end,
             lost_hold: kept.lost_hold.clone(),
+            is_about_to_run: kept.is_about_to_run,
             is_told_to_stop: kept.ordered.is_some(),
         }
     }
@@ -206,9 +212,7 @@ impl Side {
             return Change::Nothing;
         };
         if event.kind == TURN_ENDED {
-            if event.is_new {
-                self.note_turn_end(id, event);
-            }
+            self.note_turn_end(id, event);
             return Change::Nothing;
         }
         let was_acted_on = self
@@ -257,7 +261,8 @@ impl Side {
         let Some(kept) = self.sessions.get_mut(id) else {
             return;
         };
-        if kept.last_end.is_none_or(|end| end.seq < event.seq) {
+        kept.is_about_to_run = false;
+        if event.is_new && kept.last_end.is_none_or(|end| end.seq < event.seq) {
             kept.last_end = Some(TurnEnd {
                 seq: event.seq,
                 is_told: event.data["reason"] != "interrupted",
@@ -418,6 +423,7 @@ pub struct Seen {
     pub was_read: bool,
     pub last_end: Option<TurnEnd>,
     pub lost_hold: Option<String>,
+    pub is_about_to_run: bool,
 }
 
 struct BeingOpened {
@@ -593,6 +599,21 @@ impl LiveSessions {
         })
     }
 
+    pub(crate) fn is_opening_for(&self, lead: &str) -> bool {
+        self.lock().opening.iter().any(|one| one.lead == lead)
+    }
+
+    pub(crate) fn mail_was_read(&self, by: &Place) {
+        self.change(|live| {
+            let Some(kept) = live.kept(by) else {
+                return Change::Nothing;
+            };
+            let session = &kept.session;
+            kept.is_about_to_run = session.state != SessionState::Ended && !session.turn_running;
+            Change::Something
+        });
+    }
+
     pub(crate) fn now(&self) -> u64 {
         self.lock().tick()
     }
@@ -640,6 +661,7 @@ impl LiveSessions {
         side.reading = None;
         for kept in side.sessions.values_mut() {
             kept.last_end = None;
+            kept.is_about_to_run = false;
         }
     }
 
