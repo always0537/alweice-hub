@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { setPinned, type MachineId, type Session } from '../../api'
+import { canDragConversations, startConversationDrag } from '../../conversationDrag'
 import { kindOf, sessionRoute, titleOf, type SessionStatus } from '../../sessions'
+import { hasTeams } from '../../teams'
 import { texts } from '../../texts'
 import AgentLogo from '../ui/AgentLogo.vue'
 import BackgroundCount from './BackgroundCount.vue'
@@ -27,6 +29,8 @@ const {
   machineName?: string | null
 }>()
 const emit = defineEmits<{ delete: [] }>()
+
+const draggable = computed(() => (hasTeams() ? canDragConversations() : undefined))
 
 const isInGit = computed(() => ['main', 'worktree'].includes(session.folder.kind))
 
@@ -58,7 +62,9 @@ const canPin = computed(() => session.lead === null)
     :pinned="canPin && session.pinnedAt !== null"
     :save-pin="(pinned) => setPinned(session.id, pinned, machine)"
     :close-label="texts.deleteConversation(title)"
+    :draggable="draggable"
     @open="openSession(machine, session.id)"
+    @drag="startConversationDrag($event, { machine, id: session.id })"
     @close="emit('delete')"
   >
     <template #line>

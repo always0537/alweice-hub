@@ -15,7 +15,7 @@ use crate::sessions::live::tests::{
     delay, ev, exited, live, ready_now, subscribe, turn_done, until, until_ended, until_kind,
 };
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
-use crate::sessions::{Sessions, Subscription};
+use crate::sessions::{NoticeKind, Sessions, Subscription};
 
 fn settings(
     fx: &Fixture,
@@ -746,6 +746,33 @@ async fn an_old_process_brings_no_quota() {
     sessions.resume(&id, None).await.unwrap();
     run_turn(&sessions, &id).await;
     assert_eq!(used(&ok), Some(700));
+}
+
+#[tokio::test]
+async fn a_stop_for_the_quota_says_until_when() {
+    let fx = Fixture::new();
+    let until = START + 3600;
+    let filling = ev(
+        "quota",
+        json!({"windows": [{"id": "5h", "label": "5h", "usedBp": 9600, "resetsAt": until}],
+               "extra": {"available": true, "spendingUntil": null}}),
+    );
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        json!({"prompts": [
+            {"match": "fails", "steps": [exited(json!("exit code 1: boom"))]},
+            {"steps": [filling]},
+        ]}),
+    ));
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let double = Double::new(Err(QuotaError::Stale));
+    let (sessions, _browsers) = start(fx.open().with_notices(tx), &fx, &double);
+    for (text, expected) in [("fails", None), ("fill", Some(until))] {
+        let id = fx.create(&sessions, text).await;
+        let notice = notices.recv().await.unwrap();
+        assert_eq!((notice.session, notice.kind), (id, NoticeKind::Failed));
+        assert_eq!((notice.by_user, notice.quota_until), (true, expected));
+    }
 }
 
 #[tokio::test]

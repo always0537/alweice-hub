@@ -2,6 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { MachineId, Session } from '../../api'
+import {
+  canDragOut,
+  dragOutOfSidebar,
+  dragOverNoTeam,
+  dragOverSidebar,
+  dropOnNoTeam,
+  isOverNoTeam,
+} from '../../conversationDrag'
 import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { machineOf, machinesState, machineUnusable } from '../../machines'
@@ -178,6 +186,8 @@ const footBtn =
     :aria-label="texts.conversations"
     class="relative flex min-h-0 flex-col border-r border-rail-line bg-rail text-rail-fg"
     data-test="sidebar"
+    @dragover="dragOverSidebar"
+    @dragleave="dragOutOfSidebar"
   >
     <div class="flex h-12 shrink-0 items-center gap-1 px-4">
       <img
@@ -212,7 +222,21 @@ const footBtn =
     </div>
 
     <div class="flex flex-col gap-0.5 px-2.5 pb-2">
-      <div class="mb-1 flex items-center gap-1">
+      <div class="relative mb-1 flex items-center gap-1">
+        <div
+          v-if="canDragOut"
+          class="absolute inset-0 z-10 grid place-items-center rounded-lg border border-dashed text-[13px]"
+          :class="
+            isOverNoTeam
+              ? 'border-accent bg-accent text-accent-ink'
+              : 'border-accent bg-rail text-rail-fg'
+          "
+          data-test="drop-out-of-team"
+          @dragover="dragOverNoTeam"
+          @drop="dropOnNoTeam"
+        >
+          {{ texts.removeFromTeam }}
+        </div>
         <div class="relative flex min-w-0 flex-1 items-center">
           <Icon
             name="search"

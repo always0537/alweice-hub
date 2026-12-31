@@ -21,7 +21,7 @@ use crate::MachinesState;
 use crate::relays::Relays;
 
 /// Every agent's own limit for a tool must be longer than this.
-pub(crate) const REQUEST_WAIT: Duration = Duration::from_secs(75);
+pub const REQUEST_WAIT: Duration = Duration::from_secs(75);
 
 pub(crate) const REQUESTS_PATH: &str = "/api/hub-requests";
 
@@ -169,7 +169,7 @@ impl Requests {
         self.lock().get(&id).map(|one| one.session.clone())
     }
 
-    fn take(&self, id: Ulid) -> Option<Value> {
+    pub(super) fn take(&self, id: Ulid) -> Option<Value> {
         let mut open = self.lock();
         let one = open.get_mut(&id)?;
         one.taken = true;

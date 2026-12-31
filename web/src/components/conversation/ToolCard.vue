@@ -8,6 +8,7 @@ import { touchPrimary } from '../../touch'
 import CopyBtn from '../ui/CopyBtn.vue'
 import Icon from '../ui/Icon.vue'
 import DiffView from './DiffView.vue'
+import { toolTarget } from './team'
 import { todoChangeText, todoState, todoStateKey } from './todos'
 import { codePre, diffRows, stripAnsi, toolIcon, toolVerb } from './tools'
 
@@ -18,8 +19,8 @@ const props = defineProps<{
 }>()
 
 const kind = computed(() => props.tool.kind ?? null)
-const target = computed(() => props.tool.target ?? null)
-const verb = computed(() => toolVerb(kind.value))
+const target = computed(() => toolTarget(props.tool))
+const verb = computed(() => toolVerb(props.tool))
 const icon = computed(() => toolIcon(kind.value))
 
 const todos = inject(
@@ -100,7 +101,7 @@ const buttons = useOpenButtons(
             >{{ change }}</span
           >
           <template v-else-if="verb !== null">
-            <span class="shrink-0 text-faint transition-colors duration-100 group-hover/tool:text-fg">{{ verb }}</span>{{ ' ' }}<span v-if="target" class="min-w-0 truncate font-mono text-[13px] text-fg-2" :data-tip="target" data-test="tool-target" data-find>{{ target }}</span>
+            <span class="shrink-0 text-faint transition-colors duration-100 group-hover/tool:text-fg">{{ verb }}</span>{{ ' ' }}<span v-if="target" class="min-w-0 truncate text-fg-2" :class="kind === 'team' ? '' : 'font-mono text-[13px]'" :data-tip="target" data-test="tool-target" data-find>{{ target }}</span>
           </template>
           <span v-else class="min-w-0 truncate text-fg-2" :data-tip="tool.title" data-find>{{ tool.title }}</span>
         </span>

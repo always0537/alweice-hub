@@ -2,6 +2,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::db::{self, Marks};
+use super::notices::Why;
 use super::{NoticeKind, SessionError, SessionView, Sessions};
 
 #[derive(Debug, Clone, Copy)]
@@ -54,35 +55,41 @@ impl Sessions {
             .await
     }
 
-    async fn actor_mark<F>(&self, id: &str, mark: Mark, write: F) -> bool
+    async fn actor_mark<T, F>(&self, id: &str, mark: Mark, write: F) -> T
     where
-        F: FnOnce(&mut Connection) -> Result<(Option<Marks>, bool), SessionError> + Send + 'static,
+        T: Default + Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<(Option<Marks>, T), SessionError> + Send + 'static,
     {
         match self.write_mark_and(id, mark, write).await {
-            Ok(notify) => notify,
+            Ok(other) => other,
             Err(e) => {
                 self.log.error(&format!("Couldn't mark session {id}: {e}"));
-                false
+                T::default()
             }
         }
     }
 
-    pub(super) async fn attention_done(&self, id: &str) {
+    pub(super) async fn attention_done(&self, id: &str, by_user: bool) {
         let key = id.to_string();
-        let notify = self
+        let again = self
             .actor_mark(id, Mark::Attention, move |conn| {
                 Ok(match db::mark_done(conn, &key)? {
-                    Some((before, marks)) => (Some(marks), before.is_none()),
-                    None => (None, false),
+                    Some((before, marks)) => (Some(marks), Some(before.is_some())),
+                    None => (None, None),
                 })
             })
             .await;
-        if notify {
-            self.notify(id, NoticeKind::Done);
+        if let Some(again) = again {
+            let why = Why {
+                by_user,
+                again,
+                ..Why::default()
+            };
+            self.notify(id, NoticeKind::Done, why);
         }
     }
 
-    pub(super) async fn attention_failed(&self, id: &str) {
+    pub(super) async fn attention_failed(&self, id: &str, why: Why) {
         let key = id.to_string();
         let notify = self
             .actor_mark(id, Mark::Attention, move |conn| {
@@ -92,14 +99,14 @@ impl Sessions {
             })
             .await;
         if notify {
-            self.notify(id, NoticeKind::Failed);
+            self.notify(id, NoticeKind::Failed, why);
         }
     }
 
     pub(super) async fn sent(&self, id: &str) {
         let (key, now) = (id.to_string(), self.clock.now());
         self.actor_mark(id, Mark::LastSentAt, move |conn| {
-            Ok((db::note_sent(conn, &key, now)?, false))
+            Ok((db::note_sent(conn, &key, now)?, ()))
         })
         .await;
     }

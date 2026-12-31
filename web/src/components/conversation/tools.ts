@@ -1,5 +1,5 @@
 import { diffLines } from 'diff'
-import type { ToolDiff, ToolKind } from '../../api'
+import type { Item, ToolDiff, ToolItem, ToolKind } from '../../api'
 import { texts } from '../../texts'
 import type { IconName } from '../ui/icons'
 
@@ -15,14 +15,20 @@ const icons: Partial<Record<ToolKind, IconName>> = {
   web_search: 'globe',
   todos: 'list',
   think: 'info',
+  team: 'layers',
 }
 
 export function toolIcon(kind: ToolKind | null): IconName {
   return (kind && icons[kind]) || 'bolt'
 }
 
-export function toolVerb(kind: ToolKind | null): string | null {
+export const isAskUser = (item: Item): boolean =>
+  item.type === 'tool' && item.kind === 'team' && item.target === 'ask_user'
+
+export function toolVerb(tool: ToolItem): string | null {
+  const kind = tool.kind ?? null
   if (kind === null) return null
+  if (kind === 'team') return texts.teamVerb[tool.target ?? ''] ?? texts.toolVerb.team
   return texts.toolVerb[kind] ?? texts.toolVerb.other
 }
 

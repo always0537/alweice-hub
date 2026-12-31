@@ -333,6 +333,7 @@ describe('texts', () => {
       agent: 'Delegate',
       todos: 'Check to-dos',
       picture: 'Show picture',
+      team: 'Use team tool',
       other: 'Use tool',
     })
 

@@ -82,7 +82,7 @@ defineExpose({ focus: () => resumeEl.value?.focus() })
       class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px]"
       data-test="resume-error"
     >
-      <span class="min-w-0 break-words text-error" role="alert">{{ props.resumeError }}</span>
+      <span class="min-w-0 break-words whitespace-pre-line text-error" role="alert">{{ props.resumeError }}</span>
       <Btn
         size="sm"
         :disabled="!props.resumable"

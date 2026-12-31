@@ -99,6 +99,31 @@ async fn one_cancelled_by_its_lead_is_read() {
 }
 
 #[tokio::test]
+async fn one_removed_before_it_came_back_did_not_end_by_itself() {
+    let fx = Fixture::new();
+    fx.write_script(of_new_ones(different_work()));
+    let sessions = fx.open();
+    let id = worker(&fx, &sessions).await;
+    let of_agent = worker(&fx, &sessions).await;
+    let last = |id: &str| {
+        let (no, ..) = report(&fx, id);
+        (no + 1, no + 1, Some("ended".to_string()), false)
+    };
+    let ended = [&id, &of_agent].map(|id| last(id));
+    sessions.shutdown(UPDATE).await;
+    let sessions = started_again(&fx).await;
+    let conn = fx.conn();
+    let of = "SELECT agent_id FROM sessions WHERE id = ?1";
+    let agent: String = conn.query_row(of, [&of_agent], |r| r.get(0)).unwrap();
+    let stays = "CREATE TRIGGER stays BEFORE DELETE ON sessions
+                 BEGIN SELECT RAISE(ABORT, 'it stays'); END";
+    conn.execute_batch(stays).unwrap();
+    assert!(sessions.delete(&id).await.is_err());
+    assert!(sessions.remove_agent(&agent).await.is_err());
+    assert_eq!([&id, &of_agent].map(|id| report(&fx, id)), ended);
+}
+
+#[tokio::test]
 async fn kept_mail_comes_once() {
     let fx = one_to_return(json!({"unread": [{"text": "typed"}]}));
     let sessions = started(&fx).await;
@@ -119,4 +144,22 @@ async fn kept_mail_comes_once() {
     }
     assert!(told[0].ends_with("typed"));
     assert_eq!(told[1], "later");
+}
+
+#[tokio::test]
+async fn what_the_user_sent_is_still_theirs_after_coming_back() {
+    let prompts = json!({"prompts": [{"steps": [turn_done()]}]});
+    for (unread, is_users) in [
+        (json!({"text": "typed"}), true),
+        (json!({"text": "a mail", "mail": letter("a mail")}), false),
+    ] {
+        let fx = one_to_return(json!({"unread": [unread]}));
+        remember(&fx, of_new_ones(prompts.clone()), &[]);
+        let (notices, mut given) = unbounded_channel();
+        let sessions = fx.open().with_notices(notices);
+        sessions.expect_returns(&fx.data).await;
+        sessions.bring_back();
+        let notice = tokio::time::timeout(Duration::from_secs(60), given.recv());
+        assert_eq!(notice.await.unwrap().unwrap().by_user, is_users);
+    }
 }

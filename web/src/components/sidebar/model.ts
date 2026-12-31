@@ -1,6 +1,13 @@
 import type { MachineId, Session, SessionFolder, Terminal } from '../../api'
 import { baseName, parentName } from '../../paths'
-import { STATUS_ORDER, statusOf, titleOf, type GroupStatus, type SessionStatus } from '../../sessions'
+import {
+  isAtWork,
+  STATUS_ORDER,
+  statusOf,
+  titleOf,
+  type GroupStatus,
+  type SessionStatus,
+} from '../../sessions'
 import { texts } from '../../texts'
 
 export type GroupBy = 'project' | 'status'
@@ -142,7 +149,7 @@ function projectName(s: Listed): string {
   return s.folder.repo?.name ?? baseName(s.cwd)
 }
 
-function whereOf(s: Listed): string {
+export function whereOf(s: Listed): string {
   const f = s.folder
   if (!inGit(f)) return baseName(s.cwd)
   const path = f.subpath !== null ? `${projectName(s)}/${f.subpath}` : projectName(s)
@@ -201,10 +208,6 @@ function groupOfTeam(lead: Card, workers: Card[]): GroupStatus {
   return lead.group
 }
 
-function hasWork(s: Session): boolean {
-  return s.state === 'running' && (s.turnRunning || (s.background ?? []).length > 0)
-}
-
 function cardOf(machine: MachineId, session: Session, shown: boolean): Card {
   const status = statusOf(session, shown)
   return {
@@ -254,30 +257,33 @@ function withTeam(lead: Card, workers: Card[], ctx: Pick<Context, 'collapsed' | 
       foldable: true,
       collapsed,
       count: all.length,
-      working: all.filter((c) => hasWork(c.session)).length,
+      working: all.filter((c) => isAtWork(c.session)).length,
     },
   }
 }
 
-const anyHas = (q: string, words: string[]) => words.some((x) => x.toLowerCase().includes(q))
+function anyHas(query: string, words: string[]): boolean {
+  const q = query.trim().toLowerCase()
+  return words.some((x) => x.toLowerCase().includes(q))
+}
 
-function matches(card: Card, q: string): boolean {
-  const s = card.session
-  return anyHas(q, [titleOf(s), s.cwd, s.agentName, s.folder.branch ?? ''])
+export function matches(s: Session, query: string): boolean {
+  return anyHas(query, [titleOf(s), s.cwd, s.agentName, s.folder.branch ?? ''])
 }
 
 function foundTerminals(cards: TerminalCard[], filter: Filter): TerminalCard[] {
-  const q = filter.query.trim().toLowerCase()
-  return cards.filter(({ terminal: t }) => anyHas(q, [t.name, t.cwd, t.folder.branch ?? '']))
+  return cards.filter(({ terminal: t }) =>
+    anyHas(filter.query, [t.name, t.cwd, t.folder.branch ?? '']),
+  )
 }
 
 function found(cards: Card[], filter: Filter): Card[] {
-  const q = filter.query.trim().toLowerCase()
-  if (!q) return cards
+  const q = filter.query
+  if (!q.trim()) return cards
   return cards.flatMap((card) => {
-    if (card.team === null) return matches(card, q) ? [card] : []
-    const workers = card.team.workers.filter((w) => matches(w, q))
-    if (workers.length === 0 && !matches(card, q)) return []
+    if (card.team === null) return matches(card.session, q) ? [card] : []
+    const workers = card.team.workers.filter((w) => matches(w.session, q))
+    if (workers.length === 0 && !matches(card.session, q)) return []
     const team = { ...card.team, workers, foldable: false, collapsed: false }
     return [{ ...card, light: card.status, team }]
   })

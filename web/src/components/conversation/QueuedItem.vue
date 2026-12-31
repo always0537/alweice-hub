@@ -5,7 +5,9 @@ import { shownText } from '../../mail'
 import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
+import MailNote from './MailNote.vue'
 import MailSource from './MailSource.vue'
+import { showsMailText } from './mail'
 import SentFiles from './SentFiles.vue'
 import SentPictures from './SentPictures.vue'
 
@@ -13,6 +15,7 @@ const props = defineProps<{
   text: string
   pictures?: string[]
   mail?: Mail
+  notes?: Mail[]
   spec: CommandSpec | null
   agentName: string
   deferred?: boolean
@@ -43,11 +46,17 @@ const shown = computed(() => {
   const args = (props.text.startsWith(head) ? props.text.slice(head.length) : '').trim()
   return args === '' ? spec.label : texts.queuedCommand(spec.label, args)
 })
+const showsText = computed(() => {
+  if (shown.value !== '') return true
+  if (props.pictures?.length || own.value.paths.length) return false
+  return !props.mail || showsMailText(props.mail, props.text)
+})
 const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.noun) : ''))
 </script>
 
 <template>
   <li data-item="queued" data-test="item" class="flex min-w-0 flex-col">
+    <MailNote v-for="(note, i) in notes" :key="i" :mail="note" queued />
     <div
       class="my-1 flex max-w-[80%] flex-col gap-1 part-narrow:max-w-[92%]"
       :class="mail ? 'items-start self-start' : 'items-end self-end'"
@@ -56,7 +65,7 @@ const cancelLabel = computed(() => (props.spec ? texts.cancelQueued(props.spec.n
       <MailSource v-if="mail" :mail="mail" />
       <SentPictures v-if="pictures?.length" :ids="pictures" />
       <SentFiles v-if="own.paths.length > 0" :paths="own.paths" />
-      <div v-if="shown !== '' || !(pictures?.length || own.paths.length)" class="flex min-w-0 items-center gap-1.5">
+      <div v-if="showsText" class="flex min-w-0 items-center gap-1.5">
         <!-- No whitespace around the text: pre-wrap would show it -->
         <p
           class="min-w-0 rounded-xl border border-dashed border-line-strong bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg-2"

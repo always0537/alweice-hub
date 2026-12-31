@@ -5,7 +5,7 @@ use std::sync::Arc;
 use hub_live::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use serde_json::{Value, json};
 
-use super::{LIST_SESSIONS, Messages, SEND_MESSAGE};
+use super::{LIST_SESSIONS, Messages, NO_ANSWER, SEND_MESSAGE, UNKNOWN};
 
 const NOTHING: ToolPrep = ToolPrep {
     extra_dirs: Vec::new(),
@@ -39,7 +39,9 @@ impl AgentTool for ListSessions {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
-        self.0.call(&ctx.session, LIST_SESSIONS, args).await
+        self.0
+            .call(&ctx.session, LIST_SESSIONS, args, NO_ANSWER)
+            .await
     }
 }
 
@@ -73,6 +75,6 @@ impl AgentTool for SendMessage {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
-        self.0.call(&ctx.session, SEND_MESSAGE, args).await
+        self.0.call(&ctx.session, SEND_MESSAGE, args, UNKNOWN).await
     }
 }

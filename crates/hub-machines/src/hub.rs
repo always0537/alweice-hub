@@ -26,6 +26,7 @@ pub const UPDATE_CANCEL_PATH: &str = "/api/hub/update/cancel";
 
 pub const GENTLE_UPDATE: &str = "gentle-update";
 
+pub const SESSION_TEAMS: &str = "session-teams";
 pub(crate) const TERMINALS: &str = "terminals";
 
 pub const FEATURES: &[&str] = &[
@@ -42,6 +43,7 @@ pub const FEATURES: &[&str] = &[
     "request-replies",
     crate::service_tools::FEATURE,
     "git-changes",
+    SESSION_TEAMS,
     GENTLE_UPDATE,
     TERMINALS,
 ];

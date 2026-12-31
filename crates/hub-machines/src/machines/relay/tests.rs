@@ -14,6 +14,7 @@ fn event(id: &str, seq: u64) -> RemoteEvent {
         kind: "session.text".to_string(),
         session: Some("S1".to_string()),
         data: json!({"n": seq}),
+        is_new: true,
     }
 }
 
@@ -203,6 +204,7 @@ fn notice_event(session: Option<&str>, data: Value) -> RemoteEvent {
         kind: NOTICE.to_string(),
         session: session.map(str::to_string),
         data,
+        is_new: true,
     }
 }
 
@@ -216,11 +218,29 @@ fn a_well_formed_notice_is_taken() {
             session: "S".to_string(),
             kind: NoticeKind::NeedsYou,
             title: "Fix it".to_string(),
+            by_user: false,
+            again: false,
+            quota_until: None,
+            for_worker: false,
         })
     );
     for (word, kind) in [("done", NoticeKind::Done), ("failed", NoticeKind::Failed)] {
         let event = notice_event(Some("S"), json!({"kind": word, "title": ""}));
         assert_eq!(remote_notice(&event).unwrap().kind, kind);
+    }
+}
+
+#[test]
+fn a_notice_says_more_when_its_hub_does() {
+    let taken = |data: Value| {
+        let notice = remote_notice(&notice_event(Some("S"), data)).unwrap();
+        (notice.by_user, notice.again, notice.quota_until)
+    };
+    let whole = json!({"kind": "failed", "byUser": true, "again": true, "quotaUntil": 9000});
+    assert_eq!(taken(whole), (true, true, Some(9000)));
+    let odd = json!({"kind": "failed", "byUser": 1, "again": "yes", "quotaUntil": "9000"});
+    for data in [json!({"kind": "failed"}), odd] {
+        assert_eq!(taken(data), (false, false, None));
     }
 }
 

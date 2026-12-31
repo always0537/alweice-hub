@@ -154,6 +154,19 @@ impl AgentsState {
         .await
     }
 
+    pub async fn listed(&self) -> Result<Value, Response> {
+        let env = self.agent_env()?;
+        let (records, default_id) = self
+            .with_db("list agents", |c| {
+                let records = registry::records(c)?;
+                let default_id = default_agent(c, &records)?;
+                Ok((records, default_id))
+            })
+            .await?;
+        let agents = self.show(env, records).await?;
+        Ok(json!({ "agents": agents, "defaultAgentId": default_id }))
+    }
+
     pub async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
         let kinds = self.kinds.clone();
         self.off_db("check agents", move || {
@@ -203,21 +216,7 @@ fn default_agent(
 }
 
 async fn list(State(state): State<AgentsState>) -> Response {
-    either(
-        async {
-            let env = state.agent_env()?;
-            let (records, default_id) = state
-                .with_db("list agents", |c| {
-                    let records = registry::records(c)?;
-                    let default_id = default_agent(c, &records)?;
-                    Ok((records, default_id))
-                })
-                .await?;
-            let agents = state.show(env, records).await?;
-            Ok(Json(json!({ "agents": agents, "defaultAgentId": default_id })).into_response())
-        }
-        .await,
-    )
+    either(state.listed().await.map(|list| Json(list).into_response()))
 }
 
 async fn set_default(

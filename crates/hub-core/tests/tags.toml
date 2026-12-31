@@ -134,6 +134,21 @@ uses = ["hub-agents", "hub-machines", "hub-sessions"]
 [teams_base]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 
+[teams_decisions]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
+[teams_moves]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
+[teams_notices]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
+[teams_take_over]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
+[teams_workers]
+uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
+
 [terminals_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-terminals"]
 

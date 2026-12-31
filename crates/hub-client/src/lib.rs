@@ -156,6 +156,18 @@ pub struct ScanResult {
     pub candidates: Vec<Candidate>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkersOfItsLeads {
+    Keep,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NotRemoved {
+    pub title: String,
+    pub message: String,
+}
+
 pub fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
@@ -351,9 +363,24 @@ impl Client {
         Self::parse(&answer.json["sessions"])
     }
 
-    pub fn remove_agent(&self, id: &str) -> Result<(), ClientError> {
-        let path = format!("/api/agents/{id}");
-        self.send(Method::Delete, &path, None, self.timeouts.remove)
-            .map(|_| ())
+    pub fn remove_agent(
+        &self,
+        id: &str,
+        workers: WorkersOfItsLeads,
+    ) -> Result<Vec<NotRemoved>, ClientError> {
+        let total = self.timeouts.remove;
+        match workers {
+            WorkersOfItsLeads::Keep => {
+                let path = format!("/api/agents/{id}");
+                self.send(Method::Delete, &path, None, total)?;
+                Ok(Vec::new())
+            }
+            WorkersOfItsLeads::Remove => {
+                let body = json!({ "machine": "local", "agent": id });
+                let path = "/api/teams/remove-agent";
+                let answer = self.send(Method::Post, path, Some(&body), total)?;
+                Self::parse(&answer.json["failed"])
+            }
+        }
     }
 }

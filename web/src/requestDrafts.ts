@@ -11,6 +11,7 @@ export interface QuestionDraft {
 export interface RequestDraft {
   questions: Record<string, QuestionDraft>
   reply: string
+  sending: boolean
 }
 
 const drafts = new Map<string, Map<string, RequestDraft>>()
@@ -21,7 +22,7 @@ export const takesReplies = (m: MachineId): boolean =>
 export function requestDraft(conversation: string, requestId: string): RequestDraft {
   const mine = drafts.get(conversation) ?? new Map<string, RequestDraft>()
   drafts.set(conversation, mine)
-  const draft = mine.get(requestId) ?? reactive<RequestDraft>({ questions: {}, reply: '' })
+  const draft = mine.get(requestId) ?? reactive<RequestDraft>({ questions: {}, reply: '', sending: false })
   mine.set(requestId, draft)
   return draft
 }

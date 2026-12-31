@@ -22,6 +22,8 @@ export const machinesState = reactive({
   jobs: {} as Record<string, MachineJob>,
   localVersion: null as string | null,
   localOs: null as 'linux' | 'windows' | null,
+  localFeatures: [] as string[],
+  hubId: null as string | null,
   latest: null as string | null,
   local: null as LocalHub | null,
   batch: null as UpdateBatch | null,
@@ -50,6 +52,8 @@ export function resetMachines(): void {
   machinesState.jobs = {}
   machinesState.localVersion = null
   machinesState.localOs = null
+  machinesState.localFeatures = []
+  machinesState.hubId = null
   machinesState.latest = null
   machinesState.local = null
   machinesState.batch = null

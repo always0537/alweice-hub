@@ -160,6 +160,21 @@ impl Hub {
     }
 }
 
+pub fn hub_with_teams() -> (Hub, Value) {
+    let hub = hub();
+    let default = json!({ "id": hub.agent }).to_string();
+    let set = hub.page("PUT", "/api/agents/default", &default);
+    assert_eq!(set.status, 200);
+    let lead = hub.start("");
+    (hub, lead)
+}
+
+pub fn open_worker(hub: &Hub, lead: &Value, args: Value) -> Value {
+    let told = hub.tool(lead, "create_worker", args).unwrap();
+    let opened: Value = serde_json::from_str(told.lines().next().unwrap()).unwrap();
+    hub.listed(&json!({ "id": opened["session"] }))
+}
+
 pub fn id(session: &Value) -> &str {
     session["id"].as_str().unwrap()
 }

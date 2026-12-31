@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use hub_agent_base::session::MailFrom;
 use hub_base::log::Log;
 use hub_machines::machines::datalink::LOCAL;
 use tokio::sync::watch;
 
-use crate::act::ActError;
+use crate::act::{ActError, MailStatus, RequestClosed};
 use crate::acting::{Acting, Place};
+use crate::changes::write_team;
 use crate::follow::Follower;
 use crate::hubs::Hubs;
 use crate::live::{LiveSessions, Seen};
@@ -16,7 +18,7 @@ use crate::turns::Turns;
 #[cfg(test)]
 mod tests;
 
-const TEAM_TAKEN: &str = "TEAM_TAKEN";
+pub(crate) const TEAM_TAKEN: &str = "TEAM_TAKEN";
 
 pub(crate) trait Duties: Send + Sync {
     fn result_unread(&self, lead: &Place, worker: &Place);
@@ -24,16 +26,12 @@ pub(crate) trait Duties: Send + Sync {
     fn asks_the_lead(&self, lead: &Place, worker: &Place, asks: &[Ask]);
 
     fn worker_gone(&self, lead: &Place, worker: &Member);
-}
 
-pub(crate) struct NoDuties;
+    fn lead_gone(&self, worker: &Place, lead: &Member);
 
-impl Duties for NoDuties {
-    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
+    fn mail_moved(&self, lead: &Place, status: &MailStatus);
 
-    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
-
-    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +44,9 @@ pub(crate) struct Hub {
 pub(crate) struct Needs {
     pub unread: Vec<(Place, Place)>,
     pub asks: Vec<(Place, Place, Vec<Ask>)>,
-    pub unnamed: Vec<Place>,
+    pub misnamed: Vec<Place>,
     pub gone: Vec<(Place, Member)>,
+    pub leadless: Vec<(Place, Member)>,
     pub to_read: HashSet<String>,
 }
 
@@ -63,9 +62,15 @@ pub(crate) struct Check {
     pub closing: watch::Receiver<bool>,
 }
 
-struct Everyone {
-    seen: Vec<Seen>,
-    hubs: HashMap<String, Hub>,
+enum Missing {
+    No,
+    OnceRead(String),
+    Surely,
+}
+
+pub(crate) struct Everyone {
+    pub seen: Vec<Seen>,
+    pub hubs: HashMap<String, Hub>,
 }
 
 fn unanswered(asks: &[Ask]) -> Vec<Ask> {
@@ -75,7 +80,21 @@ fn unanswered(asks: &[Ask]) -> Vec<Ask> {
 }
 
 impl Everyone {
-    fn is_known(&self, live: &LiveSessions, seen: &Seen) -> bool {
+    pub(crate) fn now(own: &Hub, hubs: &dyn Hubs, live: &LiveSessions) -> Everyone {
+        let mut known = HashMap::from([(LOCAL.to_string(), own.clone())]);
+        for machine in hubs.machines() {
+            if let Some(id) = machine.hub {
+                let name = machine.name;
+                known.insert(machine.id, Hub { id, machine: name });
+            }
+        }
+        Everyone {
+            seen: live.all(),
+            hubs: known,
+        }
+    }
+
+    pub(crate) fn is_known(&self, live: &LiveSessions, seen: &Seen) -> bool {
         seen.is_online && live.is_whole(&seen.place.machine)
     }
 
@@ -87,50 +106,79 @@ impl Everyone {
         teams.filter(|(_, team)| team.hub == own.id)
     }
 
-    fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
-        self.seen.iter().filter(|seen| {
-            let its_lead = seen.session.lead.as_ref();
-            its_lead.is_some_and(|its_lead| its_lead.session == lead.session)
-        })
+    pub(crate) fn workers_of<'a>(&'a self, lead: &'a Place) -> impl Iterator<Item = &'a Seen> {
+        let of_lead = |seen: &&Seen| seen.session.led_by() == Some(&*lead.session);
+        self.seen.iter().filter(of_lead)
     }
 
-    fn machine_of(&self, hub: &str) -> Option<&str> {
+    pub(crate) fn machine_of(&self, hub: &str) -> Option<&str> {
         let mut hubs = self.hubs.iter();
         let (machine, _) = hubs.find(|(_, known)| known.id == hub)?;
         Some(machine)
     }
 
-    fn unnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> Vec<Member> {
+    pub(crate) fn unnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> Vec<Member> {
         let is_named = |id: &str| team.elsewhere.iter().any(|worker| worker.session == id);
         self.workers_of(lead)
             .filter(|worker| worker.place.machine != lead.machine)
             .filter(|worker| self.is_known(live, worker) && !is_named(&worker.session.id))
-            .filter_map(|worker| {
-                let hub = self.hubs.get(&worker.place.machine)?;
-                Some(Member {
-                    session: worker.session.id.clone(),
-                    hub: hub.id.clone(),
-                    title: worker.session.title.clone(),
-                    machine: hub.machine.clone(),
-                })
-            })
+            .filter(|worker| !live.is_being_opened(lead, &worker.place))
+            .filter_map(|worker| self.as_member(worker))
             .collect()
+    }
+
+    fn has_left(&self, live: &LiveSessions, lead: &Place, worker: &Member) -> bool {
+        self.seen.iter().any(|seen| {
+            seen.session.id == worker.session
+                && self.is_known(live, seen)
+                && seen.session.led_by() != Some(&lead.session)
+        })
+    }
+
+    fn is_misnamed(&self, live: &LiveSessions, lead: &Place, team: &Team) -> bool {
+        let mut named = team.elsewhere.iter();
+        !self.unnamed(live, lead, team).is_empty()
+            || named.any(|worker| self.has_left(live, lead, worker))
+    }
+
+    pub(crate) fn named_right(
+        &self,
+        live: &LiveSessions,
+        lead: &Place,
+        mut team: Team,
+    ) -> Option<Team> {
+        team.elsewhere
+            .retain(|worker| !self.has_left(live, lead, worker));
+        let unnamed = self.unnamed(live, lead, &team);
+        team.elsewhere.extend(unnamed);
+        let has_workers = !team.elsewhere.is_empty() || self.workers_of(lead).next().is_some();
+        has_workers.then_some(team)
+    }
+
+    pub(crate) fn as_member(&self, seen: &Seen) -> Option<Member> {
+        let hub = self.hubs.get(&seen.place.machine)?;
+        Some(Member {
+            session: seen.session.id.clone(),
+            hub: hub.id.clone(),
+            title: seen.session.title.clone(),
+            machine: hub.machine.clone(),
+        })
+    }
+
+    pub(crate) fn mail_from(&self, seen: &Seen) -> MailFrom {
+        let machine = self.hubs.get(&seen.place.machine);
+        MailFrom {
+            session: seen.session.id.clone(),
+            title: seen.session.title.clone(),
+            agent: seen.session.agent_name.clone(),
+            machine: machine.map(|hub| hub.machine.clone()).unwrap_or_default(),
+        }
     }
 }
 
 impl Check {
     fn everyone(&self) -> Everyone {
-        let mut hubs = HashMap::from([(LOCAL.to_string(), self.own.clone())]);
-        for machine in self.hubs.machines() {
-            if let Some(id) = machine.hub {
-                let name = machine.name;
-                hubs.insert(machine.id, Hub { id, machine: name });
-            }
-        }
-        Everyone {
-            seen: self.live.all(),
-            hubs,
-        }
+        Everyone::now(&self.own, self.hubs.as_ref(), &self.live)
     }
 
     pub(crate) fn needs(&self) -> Needs {
@@ -150,30 +198,57 @@ impl Check {
                     needs.asks.push((lead.clone(), place.clone(), asks));
                 }
             }
-            if !everyone.unnamed(&self.live, lead, team).is_empty() {
-                needs.unnamed.push(lead.clone());
+            if everyone.is_misnamed(&self.live, lead, team) {
+                needs.misnamed.push(lead.clone());
             }
             self.look_for(&everyone, lead, team, &mut needs);
         }
+        self.look_for_leads(&everyone, &mut needs);
         needs
     }
 
     fn look_for(&self, everyone: &Everyone, lead: &Place, team: &Team, needs: &mut Needs) {
         for worker in &team.elsewhere {
-            let Some(machine) = everyone.machine_of(&worker.hub) else {
+            match self.is_missing(everyone, lead, worker) {
+                Missing::Surely => needs.gone.push((lead.clone(), worker.clone())),
+                Missing::OnceRead(machine) => {
+                    needs.to_read.insert(machine);
+                }
+                Missing::No => {}
+            }
+        }
+    }
+
+    fn look_for_leads(&self, everyone: &Everyone, needs: &mut Needs) {
+        for worker in &everyone.seen {
+            let Some(lead) = &worker.session.lead else {
                 continue;
             };
-            let place = Place::new(machine, &worker.session);
-            if !self.live.is_online(machine) || self.live.get(&place).is_some() {
+            if !everyone.is_known(&self.live, worker) {
                 continue;
             }
-            match self.live.was_read_since_named(lead, &place) {
-                Some(true) => needs.gone.push((lead.clone(), worker.clone())),
-                Some(false) => {
-                    needs.to_read.insert(machine.to_string());
+            match self.is_missing(everyone, &worker.place, lead) {
+                Missing::Surely => needs.leadless.push((worker.place.clone(), lead.clone())),
+                Missing::OnceRead(machine) => {
+                    needs.to_read.insert(machine);
                 }
-                None => {}
+                Missing::No => {}
             }
+        }
+    }
+
+    fn is_missing(&self, everyone: &Everyone, by: &Place, named: &Member) -> Missing {
+        let Some(machine) = everyone.machine_of(&named.hub) else {
+            return Missing::No;
+        };
+        let place = Place::new(machine, &named.session);
+        if !self.live.is_online(machine) || self.live.get(&place).is_some() {
+            return Missing::No;
+        }
+        match self.live.was_read_since_named(by, &place) {
+            Some(true) => Missing::Surely,
+            Some(false) => Missing::OnceRead(machine.to_string()),
+            None => Missing::No,
         }
     }
 
@@ -188,43 +263,39 @@ impl Check {
         for (lead, worker) in &needs.gone {
             self.duties.worker_gone(lead, worker);
         }
+        for (worker, lead) in &needs.leadless {
+            self.duties.lead_gone(worker, lead);
+        }
         for machine in &needs.to_read {
             self.follower.read_again(machine);
         }
-        for lead in needs.unnamed {
+        for lead in needs.misnamed {
             let this = self.clone();
-            tokio::spawn(async move { this.name_workers(&lead).await });
+            tokio::spawn(async move { this.name_right(&lead).await });
         }
     }
 
-    async fn name_workers(&self, lead: &Place) {
+    async fn name_right(&self, lead: &Place) {
         let _turn = self.turns.turn(&lead.session).await;
-        let Some(team) = self.with_unnamed(lead) else {
+        let everyone = self.everyone();
+        let mut teams = everyone.teams_of(&self.own);
+        let team = teams.find(|(place, _)| *place == lead);
+        let Some((seen, (_, team))) = self.live.get(lead).zip(team) else {
             return;
         };
-        let was = Some(self.own.id.clone());
-        match self.acting.set_team(lead, Some(team), was).await {
-            Ok(_) | Err(ActError::Offline { .. } | ActError::Unknown) => {}
+        if !everyone.is_misnamed(&self.live, lead, team) {
+            return;
+        }
+        let team = everyone.named_right(&self.live, lead, team.clone());
+        match write_team(&self.acting, &seen, team).await {
+            Ok(()) | Err(ActError::Offline { .. } | ActError::Unknown) => {}
             Err(ActError::Refused { code, .. }) if code == TEAM_TAKEN => {}
             Err(ActError::Refused { code, message }) => self.log.error(&format!(
-                "Couldn't add the workers on other machines to the team of session {}: {code}: \
-                 {message}",
+                "Couldn't correct the workers on other machines in the team of session {}: \
+                 {code}: {message}",
                 lead.session
             )),
         }
-    }
-
-    fn with_unnamed(&self, lead: &Place) -> Option<Team> {
-        let everyone = self.everyone();
-        let mut teams = everyone.teams_of(&self.own);
-        let (_, team) = teams.find(|(place, _)| *place == lead)?;
-        let unnamed = everyone.unnamed(&self.live, lead, team);
-        if unnamed.is_empty() {
-            return None;
-        }
-        let mut team = team.clone();
-        team.elsewhere.extend(unnamed);
-        Some(team)
     }
 
     pub(crate) async fn run(self: Arc<Self>) {

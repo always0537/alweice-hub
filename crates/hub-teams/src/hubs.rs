@@ -7,7 +7,7 @@ use hub_machines::machines::{MachineState, Machines};
 use hub_machines::messages::Asker;
 
 use crate::act::TeamSessions;
-use crate::remote::{RemoteSessions, Waits};
+use crate::remote::{FEATURE, RemoteSessions, Waits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Machine {
@@ -15,6 +15,7 @@ pub(crate) struct Machine {
     pub name: String,
     pub hub: Option<String>,
     pub is_online: bool,
+    pub has_teams: bool,
 }
 
 #[async_trait]
@@ -62,6 +63,7 @@ impl Hubs for OtherHubs {
                     .row(&machine.id)
                     .and_then(|row| row.remote_hub_id),
                 is_online: machine.state == MachineState::Connected && machine.compatible,
+                has_teams: machine.features.iter().any(|feature| feature == FEATURE),
                 id: machine.id,
                 name: machine.name,
             })

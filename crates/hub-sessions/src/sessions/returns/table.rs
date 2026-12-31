@@ -78,6 +78,7 @@ impl Unread {
             Some(command) => Some(command.build()?),
             None => None,
         };
+        let by_user = self.mail.is_none() && command.is_none();
         Some(Queued {
             queue_id: format!("p{number}"),
             text: self.text,
@@ -88,6 +89,7 @@ impl Unread {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            by_user,
         })
     }
 }

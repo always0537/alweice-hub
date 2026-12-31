@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
-use crate::agents::{AgentChanges, ChangeError};
+use crate::agents::{AgentChanges, AgentsState, ChangeError};
 use crate::error::ApiError;
 use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
@@ -83,6 +83,10 @@ impl AgentParts {
 
     fn state(&self) -> Option<Arc<AppState>> {
         self.0.get()?.upgrade()
+    }
+
+    pub(crate) fn agents(&self) -> Option<AgentsState> {
+        Some(self.state()?.agents.clone())
     }
 }
 
@@ -420,6 +424,9 @@ fn push_notice(notice: sessions::Notice) -> push::Notice {
             sessions::NoticeKind::Failed => push::NoticeKind::Failed,
         },
         owner: notice.owner,
+        by_user: notice.by_user,
+        again: notice.again,
+        quota_until: notice.quota_until,
     }
 }
 

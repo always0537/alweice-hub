@@ -6,36 +6,34 @@ use sha2::{Digest, Sha256};
 use super::NoticeKind;
 use crate::self_update::UpdateResult;
 
-fn body(kind: &str, session: Option<&str>, title: &str) -> Vec<u8> {
+fn fields(kind: &str, session: Option<&str>, title: &str) -> Value {
     json!({ "v": 1, "kind": kind, "session": session, "title": title })
-        .to_string()
-        .into_bytes()
 }
 
 pub(crate) fn test() -> Vec<u8> {
-    body("test", None, "")
+    fields("test", None, "").to_string().into_bytes()
 }
 
-pub(crate) fn notice(kind: NoticeKind, session: &str, title: &str) -> Vec<u8> {
-    body(kind.as_str(), Some(session), title)
+pub(crate) struct Machine<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
 }
 
-pub(crate) fn remote_notice(
+pub(crate) fn notice(
     kind: NoticeKind,
     session: &str,
     title: &str,
-    machine: &str,
-    name: &str,
+    machine: Option<Machine>,
+    is_for_quota: bool,
 ) -> Vec<u8> {
-    json!({
-        "v": 1,
-        "kind": kind.as_str(),
-        "session": session,
-        "title": title,
-        "machine": { "id": machine, "name": name },
-    })
-    .to_string()
-    .into_bytes()
+    let mut body = fields(kind.as_str(), Some(session), title);
+    if let Some(Machine { id, name }) = machine {
+        body["machine"] = json!({ "id": id, "name": name });
+    }
+    if is_for_quota {
+        body["reason"] = json!("quota");
+    }
+    body.to_string().into_bytes()
 }
 
 pub fn transfer_notice(

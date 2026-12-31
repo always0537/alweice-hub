@@ -20,6 +20,7 @@ const {
   savePin,
   names = undefined,
   closeError = '',
+  draggable = undefined,
 } = defineProps<{
   kind: 'session' | 'terminal'
   id: string
@@ -41,8 +42,9 @@ const {
   closeLabel: string
   closing?: boolean
   closeError?: string
+  draggable?: boolean
 }>()
-const emit = defineEmits<{ open: []; close: [] }>()
+const emit = defineEmits<{ open: []; close: []; drag: [DragEvent] }>()
 defineSlots<{ line(): unknown; corner?(): unknown; default?(): unknown }>()
 
 function open(e: MouseEvent) {
@@ -105,7 +107,9 @@ const onHover =
       :data-state="state"
       :data-status="status"
       :data-test="kind"
+      :draggable="draggable"
       @click.capture="open"
+      @dragstart="emit('drag', $event)"
     >
       <span class="flex w-full items-center gap-2">
         <StatusMark :status="status" />

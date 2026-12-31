@@ -28,6 +28,7 @@ fn event(seq: u64, kind: &str, session: &str, data: Value) -> Event {
         kind: kind.to_string(),
         session: Some(session.to_string()),
         data,
+        is_new: true,
     }
 }
 
@@ -229,6 +230,25 @@ fn a_report_that_was_read_stays_read() {
     assert_eq!(read(&live), (3, 3));
     live.hear(event(7, "session.patch", "W", report(4, 2)));
     assert_eq!(read(&live), (4, 3));
+}
+
+#[test]
+fn a_result_is_from_before_when_the_lead_came_back_after_it() {
+    let report = |no| json!({"report": {"no": no, "read": 0}});
+    let live = Fixture::holding(5, &[view("L"), with("W", report(1))]);
+    let is_from_before = |live: &Fixture, no| live.0.is_from_before(&at("L"), &at("W"), no);
+    assert!(!is_from_before(&live, 1));
+    live.hear(event(6, "session.state", "L", json!({"state": "ended"})));
+    live.hear(event(7, "session.patch", "W", report(2)));
+    assert!(!is_from_before(&live, 2));
+    live.hear(state(8, "L", false));
+    assert!(is_from_before(&live, 2));
+    assert!(!is_from_before(&live, 3));
+    live.hear(state(9, "L", true));
+    live.read(10, &[view("L"), with("W", report(2))]);
+    assert!(is_from_before(&live, 2));
+    live.hear(event(11, "session.patch", "W", report(3)));
+    assert!(!is_from_before(&live, 3));
 }
 
 #[test]
