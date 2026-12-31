@@ -1,4 +1,5 @@
 import { type Component, computed, nextTick, type Ref, ref, shallowRef, watch } from 'vue'
+import type { MachineId } from '../api'
 import type { IconName } from '../components/ui/icons'
 import { texts } from '../texts'
 import { detached } from '../windows/me'
@@ -17,10 +18,21 @@ export interface RightView {
   component: Component
 }
 
+export interface ConversationRef {
+  machine: MachineId
+  id: string
+}
+
 const STORAGE_KEY = 'alweice-hub-right-view'
 
 const current = ref<RightViewId>('files')
 export const rightView: Readonly<Ref<RightViewId>> = current
+
+const asked = shallowRef<ConversationRef | null>(null)
+export const askedConversation: Readonly<Ref<ConversationRef | null>> = asked
+export function forgetAsked(): void {
+  asked.value = null
+}
 
 const registered = shallowRef<RightView[]>([])
 
@@ -73,8 +85,9 @@ function stopAt(view: RightViewId): void {
   }
 }
 
-export function showRight(view: RightViewId): void {
+export function showRight(view: RightViewId, session?: ConversationRef): void {
   if (detached.value) return
+  if (session) asked.value = session
   stopAt(view)
   openRightPanel()
 }

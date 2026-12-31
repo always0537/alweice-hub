@@ -335,6 +335,17 @@ describe('split and moved, between windows', () => {
     expect(other.activeTab.value).toEqual(tab)
     expect(other.tabs.value).toHaveLength(2)
   })
+
+  it('open in another window that cannot come to the front, its file renamed since', async () => {
+    const main = await inWindow('main', [S('S1')])
+    const other = await inWindow(OTHER, [tab, S('S2')])
+    const renamed = { path: PATH, from: 'src/older.ts' }
+    vi.stubGlobal('open', () => null)
+    await main.go(() => main.openDiff('local', ROOT, renamed, tab.group))
+    await settled()
+    expect(other.tabs.value).toEqual([S('S2')])
+    expect(main.tabs.value).toEqual([S('S1'), { ...tab, from: 'src/older.ts' }])
+  })
 })
 
 const base = (m: string) => (m === 'local' ? '' : `/api/machines/${m}`)

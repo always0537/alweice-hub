@@ -41,7 +41,8 @@ async function bringHere(id: string, tab: Tab, line?: number): Promise<boolean> 
   const there = record && tabsIn(record).find((t) => isSame(t, tab))
   if (!there || !(await isOpen(id))) return false
   if (!(await askFor({ from: id, key: tabKey(there) }))) return false
-  if (line !== undefined) openTab(tab, line)
+  const wasRenamed = there.kind === 'diff' && tab.kind === 'diff' && there.from !== tab.from
+  if (line !== undefined || wasRenamed) openTab(tab, line)
   return true
 }
 

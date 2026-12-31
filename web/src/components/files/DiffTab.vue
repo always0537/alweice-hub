@@ -1,72 +1,28 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
-import { ApiError, reasonOf } from '../../api'
-import { type Diff, gitSupport, readDiff } from '../../git'
-import { machineOf, machinesState } from '../../machines'
+import { computed } from 'vue'
+import { gitBarred, readDiff } from '../../git'
+import { machinesState } from '../../machines'
 import { texts } from '../../texts'
-import { usePolling } from '../../usePolling'
+import { useGitReading } from '../../useGitReading'
 import { fullPathOf, type Tab } from '../../workspace/tabs'
 import { codeText } from '../conversation/tools'
 import DiffView from '../conversation/DiffView.vue'
 
 const { tab } = defineProps<{ tab: Tab & { kind: 'diff' } }>()
 
-const EVERY_MS = 3000
-
 const path = computed(() => fullPathOf(tab))
-const machineName = computed(() => machineOf(tab.machine)?.name ?? tab.machine)
 
-const support = computed(() => gitSupport(tab.machine))
-const found = computed(() => tab.machine === 'local' || machinesState.loaded)
 const barred = computed(() => {
-  if (!found.value || support.value === 'ok') return null
-  if (support.value === 'offline') return texts.filesOffline(machineName.value)
-  if (support.value === 'incompatible') return texts.machineIncompatibleComposer
-  const version = machineOf(tab.machine)?.remoteVersion ?? texts.versionUnknown
-  return texts.gitOutdated(machineName.value, version)
+  const isFound = tab.machine === 'local' || machinesState.loaded
+  return isFound ? gitBarred(tab.machine) : null
 })
 
-type Answer = { diff: Diff } | { problem: string }
-const answer = shallowRef<Answer | null>(null)
-
-function show(next: Answer): void {
-  if (JSON.stringify(next) !== JSON.stringify(answer.value)) answer.value = next
-}
-
-function problemOf(e: ApiError): string {
-  switch (e.code) {
-    case 'FOLDER_NOT_FOLLOWED':
-      return texts.folderNotFollowed
-    case 'FOLDER_NOT_FOUND':
-      return texts.folderNotFound
-    case 'GIT_UNREADABLE':
-      return texts.cantReadGitWhy(e.message)
-    case 'MACHINE_OFFLINE':
-    case 'MACHINE_UNREACHABLE':
-      return texts.filesOffline(machineName.value)
-    case 'MACHINE_INCOMPATIBLE':
-      return texts.machineIncompatibleComposer
-    default:
-      return reasonOf(e)
-  }
-}
-
-async function read(): Promise<void> {
-  if (support.value !== 'ok') return
-  const { root, group, path, from } = tab
-  try {
-    show({ diff: await readDiff(tab.machine, { root, group, path, from }) })
-  } catch (e) {
-    const isFromHub = e instanceof ApiError && e.status !== 0
-    if (isFromHub) show({ problem: problemOf(e) })
-  }
-}
-
-const readNow = usePolling(read, EVERY_MS)
-watch(support, readNow)
-
+const answer = useGitReading(
+  () => tab.machine,
+  () => readDiff(tab.machine, tab),
+)
 const diff = computed(() =>
-  barred.value === null && answer.value && 'diff' in answer.value ? answer.value.diff : null,
+  barred.value === null && answer.value && 'found' in answer.value ? answer.value.found : null,
 )
 const rows = computed(
   () => diff.value?.rows.map(({ kind, text }) => ({ kind, line: text })) ?? [],
