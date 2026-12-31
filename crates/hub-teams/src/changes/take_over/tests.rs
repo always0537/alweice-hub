@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -234,7 +235,8 @@ async fn a_session_in_no_team_is_only_taken_over() {
 
 #[tokio::test(start_paused = true)]
 async fn of_two_hubs_at_once_one_takes_the_team() {
-    let teams = a_team(json!({})).await;
+    let there_now = [the_lead(&[]), a_worker("W", json!({}))];
+    let teams = known(&[], &there_now).await;
     let other = teams.world.changes_of(Hub {
         id: "01HUX".to_string(),
         machine: "LAPTOP".to_string(),
@@ -247,16 +249,22 @@ async fn of_two_hubs_at_once_one_takes_the_team() {
         gate.add_permits(100);
     };
     let lead = there("L");
-    let (one, two, ()) = tokio::join!(
-        teams.changes.take_over(&lead),
-        other.take_over(&lead),
-        let_both_write,
-    );
+    let both = async {
+        tokio::join!(
+            teams.changes.take_over(&lead),
+            other.take_over(&lead),
+            let_both_write,
+        )
+    };
+    let done = tokio::time::timeout(WITHIN, both).await;
+    let (one, two, ()) = done.expect("both to write");
     let (won, lost): (Vec<_>, Vec<_>) = [one, two].into_iter().partition(Result::is_ok);
     assert_eq!(won, [Ok(Vec::new())]);
-    let lost = lost.into_iter().next().unwrap().unwrap_err();
+    let Err(NotTaken::Refused(lost)) = &lost[0] else {
+        panic!("{lost:?}");
+    };
     assert_eq!((lost.status.as_u16(), lost.code), (409, "TEAM_TAKEN"));
-    assert_eq!(teams.taken(), ["take_over L", "take_over V", "take_over W"]);
+    assert_eq!(teams.taken(), ["take_over L", "take_over W"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -293,8 +301,141 @@ async fn the_rest_is_left_to_a_hub_that_takes_the_team_meanwhile() {
         teams.world.change_there("L", json!({ "team": team }));
         gate.add_permits(100);
     };
-    let (failed, ()) = tokio::join!(teams.take(there("L")), lose_it);
+    let both = async { tokio::join!(teams.take(there("L")), lose_it) };
+    let done = tokio::time::timeout(WITHIN, both).await;
+    let (failed, ()) = done.expect("the lead to be taken");
     let told: Vec<_> = failed.iter().map(|failed| &failed.message).collect();
     assert_eq!(told, [TAKEN, TAKEN]);
     assert_eq!(teams.taken(), ["take_over L"]);
+}
+
+async fn answer(refused: NotTaken) -> (u16, Value) {
+    let r = refused.into_response();
+    let status = r.status().as_u16();
+    let body = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+    (status, serde_json::from_slice(&body.unwrap()).unwrap())
+}
+
+impl Teams {
+    async fn refused(&self, place: Place) -> (u16, Value) {
+        let refused = self.changes.take_over(&place).await.unwrap_err();
+        assert_eq!(self.changing_calls(), Vec::<String>::new());
+        answer(refused).await
+    }
+
+    async fn go_offline(&self) {
+        self.world.disconnect();
+        let away = |live: &crate::live::LiveSessions| !live.is_online(THERE);
+        self.world.wait("the machine to go", away).await;
+    }
+}
+
+fn unreachable(id: &str, machine: Value, name: &str) -> (u16, Value) {
+    let message = format!("Can't take over: \"{id}\" is on {name}, which this Hub can't reach.");
+    let away = json!({"session": {"machine": machine, "id": id}, "title": id, "machine": name});
+    let error = json!({"code": "TEAM_UNREACHABLE", "message": message});
+    (409, json!({"error": error, "unreachable": [away]}))
+}
+
+fn on_a_machine_not_known(id: &str) -> Value {
+    named(id, "01HUQ", "old-box")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_on_a_machine_not_known_keeps_the_team_where_it_is() {
+    let there_now = [
+        the_lead(&[on_a_machine_not_known("Q")]),
+        a_worker("W", json!({"report": {"no": 4, "read": 3}})),
+    ];
+    let teams = known(&[], &there_now).await;
+    let expected = unreachable("Q", Value::Null, "old-box");
+    for asked in ["L", "W"] {
+        assert_eq!(teams.refused(there(asked)).await, expected);
+    }
+    assert_eq!(teams.run_by(), HUB_BEFORE);
+    assert_eq!(
+        teams.needs_of(hub_before()).unread,
+        [(there("L"), there("W"))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_worker_on_a_machine_that_is_offline_keeps_it_too() {
+    let v = named("V", HUB_THERE, "dev-box");
+    let lead_here = json!({"lead": named("L", HUB_HERE, "OFFICE-PC")});
+    let mut ended_v = a_worker("V", ended());
+    ended_v["lead"] = lead_here["lead"].clone();
+    let here_now = [the_lead(&[v]), a_worker("W", lead_here)];
+    let teams = known(&here_now, &[ended_v]).await;
+    teams.go_offline().await;
+    let expected = unreachable("V", json!(THERE), "dev-box");
+    for asked in [here("L"), here("W"), there("V")] {
+        assert_eq!(teams.refused(asked).await, expected);
+    }
+
+    teams
+        .world
+        .change_here("L", json!({"team": the_lead(&[])["team"]}));
+    teams.world.follower.caught_up().await;
+    assert_eq!(teams.take(here("L")).await, []);
+    assert_eq!(teams.taken(), ["take_over L", "take_over W"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_member_out_of_reach_is_named() {
+    let v = named("V", HUB_THERE, "dev-box");
+    let the_lead = the_lead(&[v, on_a_machine_not_known("Q")]);
+    let teams = known(&[the_lead], &[]).await;
+    teams.go_offline().await;
+    let (_, body) = teams.refused(here("L")).await;
+    let message = "Can't take over: \"V\" is on dev-box and \"Q\" is on old-box, \
+                   which this Hub can't reach.";
+    assert_eq!(body["error"]["message"], message);
+    assert_eq!(body["unreachable"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_out_of_reach_is_named_as_its_worker_knew_it() {
+    let mut worker_here = a_worker("V", json!({}));
+    let lead_there = the_lead(&[on_a_machine_not_known("Q")]);
+    let teams = known(&[worker_here.clone()], &[lead_there]).await;
+    teams.go_offline().await;
+    let expected = unreachable("L", json!(THERE), "dev-box");
+    assert_eq!(teams.refused(here("V")).await, expected);
+    assert_eq!(teams.refused(there("L")).await, expected);
+
+    worker_here["lead"] = on_a_machine_not_known("L");
+    let teams = known(&[worker_here], &[]).await;
+    let expected = unreachable("L", Value::Null, "old-box");
+    assert_eq!(teams.refused(here("V")).await, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_moved_out_can_be_out_of_reach() {
+    let there_now = [
+        the_lead(&[on_a_machine_not_known("Q")]),
+        a_worker("W", json!({})),
+    ];
+    let teams = known(&[], &there_now).await;
+    let team = the_lead(&[])["team"].take();
+    teams.world.change_there("L", json!({ "team": team }));
+    teams.world.follower.caught_up().await;
+    assert_eq!(teams.take(there("W")).await, []);
+    assert_eq!(teams.run_by(), HUB_HERE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_whose_lead_is_gone_is_taken_over_alone() {
+    let teams = known(&[], &[a_worker("W", json!({}))]).await;
+    assert_eq!(teams.take(there("W")).await, []);
+    assert_eq!(teams.changing_calls(), ["take_over W"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_taken_while_the_sessions_are_still_read() {
+    let teams = a_team(json!({})).await;
+    teams.world.live.not_whole(THERE);
+    let (status, body) = teams.refused(here("V")).await;
+    let why = "The sessions on dev-box are still being read. Try again.";
+    assert_eq!((status, &body["error"]["message"]), (409, &json!(why)));
 }

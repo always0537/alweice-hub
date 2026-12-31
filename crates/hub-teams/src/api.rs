@@ -52,13 +52,15 @@ fn place_or_null(body: &Map<String, Value>, key: &str) -> Result<Option<Place>, 
 }
 
 impl TeamsState {
-    async fn finish<F>(&self, change: impl FnOnce(Arc<TeamChanges>) -> F) -> Response
+    async fn finish<F, E>(&self, change: impl FnOnce(Arc<TeamChanges>) -> F) -> Response
     where
-        F: Future<Output = Result<Vec<Failed>, ApiError>> + Send + 'static,
+        F: Future<Output = Result<Vec<Failed>, E>> + Send + 'static,
+        E: From<ApiError> + IntoResponse + Send + 'static,
     {
         let changing = tokio::spawn(change(self.changes()));
         let changed = changing.await;
-        let changed = changed.unwrap_or_else(|e| Err(internal(self.log(), "change a team", e)));
+        let changed =
+            changed.unwrap_or_else(|e| Err(internal(self.log(), "change a team", e).into()));
         match changed {
             Ok(failed) => Json(json!({ "failed": failed })).into_response(),
             Err(e) => e.into_response(),

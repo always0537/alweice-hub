@@ -5,21 +5,15 @@ use super::whole::has_ended;
 use super::{Failed, TeamChanges, again_if_lost, is_gone};
 use crate::act::ActError;
 use crate::acting::Place;
-use crate::check::{Everyone, TEAM_TAKEN};
+use crate::check::TEAM_TAKEN;
 use crate::live::Seen;
 use crate::open::TAKEN;
 
+mod members;
 #[cfg(test)]
 mod tests;
 
-fn lead_of(everyone: &Everyone, asked: &Seen) -> Option<Seen> {
-    let Some(lead) = &asked.session.lead else {
-        let has_workers = everyone.workers_of(&asked.place).next().is_some();
-        return (asked.session.team.is_some() || has_workers).then(|| asked.clone());
-    };
-    let mut seen = everyone.seen.iter();
-    seen.find(|seen| seen.session.id == lead.session).cloned()
-}
+use members::{NotTaken, WholeTeam};
 
 fn ended_meanwhile(e: &ActError) -> bool {
     matches!(e, ActError::Refused { code, .. } if code == "SESSION_ENDED")
@@ -30,21 +24,18 @@ fn failed(seen: &Seen, e: ActError) -> Failed {
 }
 
 impl TeamChanges {
-    pub(crate) async fn take_over(&self, session: &Place) -> Result<Vec<Failed>, ApiError> {
+    pub(crate) async fn take_over(&self, session: &Place) -> Result<Vec<Failed>, NotTaken> {
         self.follower.caught_up().await;
         let _turns = self.turns_of(|| self.leads_in(session, None)).await;
         let asked = self.find(session)?;
-        let everyone = self.everyone();
-        let Some(lead) = lead_of(&everyone, &asked) else {
+        let Some(WholeTeam { lead, workers }) = self.its_team(&asked)? else {
             let taken = self.take(&asked).await;
             return Ok(taken.err().map(|e| failed(&asked, e)).into_iter().collect());
         };
-        let workers = everyone.workers_of(&lead.place).cloned();
-        let members: Vec<Seen> = [lead.clone()].into_iter().chain(workers).collect();
         match self.run_team(&lead).await {
-            Ok(()) => Ok(self.take_members(&lead, &members).await),
+            Ok(()) => Ok(self.take_members(&lead, &workers).await),
             Err(ActError::Refused { code, message }) if code == TEAM_TAKEN => {
-                Err(ApiError::new(StatusCode::CONFLICT, TEAM_TAKEN, message))
+                Err(ApiError::new(StatusCode::CONFLICT, TEAM_TAKEN, message).into())
             }
             Err(e) => Ok(vec![failed(&lead, e)]),
         }
@@ -57,9 +48,10 @@ impl TeamChanges {
         self.write_team(lead, Some(team)).await
     }
 
-    async fn take_members(&self, lead: &Seen, members: &[Seen]) -> Vec<Failed> {
+    async fn take_members(&self, lead: &Seen, workers: &[Seen]) -> Vec<Failed> {
         let mut not_taken = Vec::new();
-        for member in members.iter().filter(|member| !has_ended(member)) {
+        let members = [lead].into_iter().chain(workers);
+        for member in members.filter(|member| !has_ended(member)) {
             let taken = if self.lost_team(&lead.place) {
                 Err(ActError::refused(TEAM_TAKEN, TAKEN))
             } else {
