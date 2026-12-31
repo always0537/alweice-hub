@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -9,12 +9,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{post, put};
-use hub_base::auth::sha256_hex;
 use hub_base::body::{object, whole};
 use hub_base::error::ApiError;
 use hub_base::log::Log;
+use hub_base::store::BUSY_TIMEOUT;
+use hub_base::{Db, auth};
 use hub_live::caller::Caller;
 use hub_live::tool::{Approved, Called, Decision, GivenService, Place};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -27,6 +29,8 @@ pub(crate) const LISTS_PATH: &str = "/api/service-tools";
 pub(crate) const CHANGES_PATH: &str = "/api/service-changes";
 
 const KEPT: usize = 32;
+
+const WRITE_LIMIT: Duration = Duration::from_secs(1);
 
 const SEND_WAIT: Duration = Duration::from_secs(15);
 
@@ -41,6 +45,41 @@ pub(crate) fn routes() -> Router<MachinesState> {
 #[derive(Serialize, Deserialize)]
 struct List {
     services: Vec<GivenService>,
+}
+
+fn write_lists(
+    conn: &mut Connection,
+    lists: &[(String, String)],
+    deadline: Instant,
+) -> rusqlite::Result<()> {
+    conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
+    let written = replace_lists(conn, lists);
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    written
+}
+
+fn replace_lists(conn: &mut Connection, lists: &[(String, String)]) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("DELETE FROM service_lists", [])?;
+    for (number, body) in lists {
+        tx.execute(
+            "INSERT INTO service_lists (sha256, body) VALUES (?1, ?2)",
+            params![number, body],
+        )?;
+    }
+    tx.commit()
+}
+
+fn take_lists(conn: &mut Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let lists = {
+        let mut stmt = tx.prepare("SELECT sha256, body FROM service_lists ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.execute("DELETE FROM service_lists", [])?;
+    tx.commit()?;
+    Ok(lists)
 }
 
 #[async_trait::async_trait]
@@ -99,7 +138,7 @@ impl ServiceTools {
             return None;
         }
         let list = serde_json::to_string(&List { services }).ok()?;
-        let number = sha256_hex(&list);
+        let number = auth::sha256_hex(&list);
         let path = format!("{LISTS_PATH}/{number}");
         match sent(machines, machine, Method::PUT, &path, list).await {
             Ok(()) => HeaderValue::from_str(&number).ok(),
@@ -165,6 +204,49 @@ impl ServiceTools {
         lists.push_back((number, Arc::new(services)));
     }
 
+    pub(crate) async fn keep_over_the_stop(&self, db: &Db) {
+        let deadline = Instant::now() + WRITE_LIMIT;
+        let lists = self.lists_as_text();
+        let write = db.call(move |conn| write_lists(conn, &lists, deadline));
+        let why = match tokio::time::timeout_at(deadline.into(), write).await {
+            Ok(Ok(())) => return,
+            Ok(Err(why)) => why,
+            Err(_) => "the database was busy".to_string(),
+        };
+        self.log.error(&format!(
+            "The sessions of other Hubs will come back without the services' tools: {why}"
+        ));
+    }
+
+    fn lists_as_text(&self) -> Vec<(String, String)> {
+        let lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        lists
+            .iter()
+            .filter_map(|(number, services)| {
+                let services = services.to_vec();
+                let body = serde_json::to_string(&List { services }).ok()?;
+                Some((number.clone(), body))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn take_back(&self, db: &Db) {
+        let lists = match db.call(take_lists).await {
+            Ok(lists) => lists,
+            Err(e) => {
+                self.log.error(&format!(
+                    "Couldn't read the lists of the services' tools from before the stop: {e}"
+                ));
+                return;
+            }
+        };
+        for (number, body) in lists {
+            if let Ok(list) = serde_json::from_str::<List>(&body) {
+                self.keep(number, list.services);
+            }
+        }
+    }
+
     pub fn list(&self, number: &str) -> Option<Arc<Vec<GivenService>>> {
         let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         let at = lists.iter().position(|(known, _)| known == number)?;
@@ -204,7 +286,7 @@ async fn give(
     let services = whole(body).and_then(|body| {
         let bad = || ApiError::bad_request("The body must be the list its path names.");
         let text = str::from_utf8(&body).map_err(|_| bad())?;
-        if sha256_hex(text) != number {
+        if auth::sha256_hex(text) != number {
             return Err(bad());
         }
         let list: List = serde_json::from_str(text).map_err(|_| bad())?;

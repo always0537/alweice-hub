@@ -24,7 +24,6 @@ const RETURN_WITHIN_SECS: i64 = 10 * 60;
 
 pub(super) struct Taken {
     pub id: String,
-    pub agent_id: String,
     pub returning: Returning,
 }
 
@@ -35,6 +34,8 @@ pub(super) struct Row {
     written_at: i64,
     unfinished: Unfinished,
     settings: Settings,
+    unsaid: bool,
+    extra: Option<i64>,
     unread: String,
     launch: Option<String>,
     tools: Option<String>,
@@ -109,6 +110,8 @@ impl Row {
             written_at,
             unfinished: returning.unfinished,
             settings: returning.settings.clone(),
+            unsaid: returning.unsaid,
+            extra: returning.extra,
             unread: unread_of(returning),
             launch: returning
                 .owner
@@ -161,8 +164,9 @@ fn write_unless_given_up(
         tx.execute(
             "INSERT OR REPLACE INTO session_returns
                 (session_id, event, from_version, written_at, go_on, schedules, unanswered,
-                 unread, mode, model, effort, launch, tools)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+                 unread, mode, model, effort, launch, tools, unsaid,
+                 extra)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
              WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
             params![
                 row.session_id,
@@ -178,6 +182,8 @@ fn write_unless_given_up(
                 row.settings.effort,
                 row.launch,
                 row.tools,
+                row.unsaid,
+                row.extra,
             ],
         )?;
     }
@@ -203,7 +209,8 @@ pub(super) fn take(conn: &mut Connection, now: i64, wanted: bool) -> rusqlite::R
     let taken = {
         let mut stmt = tx.prepare(
             "SELECT r.session_id, s.agent_id, r.event, r.from_version, r.go_on, r.schedules,
-                    r.unanswered, r.unread, r.mode, r.model, r.effort, r.launch, r.tools
+                    r.unanswered, r.unread, r.mode, r.model, r.effort, r.launch, r.tools, r.unsaid,
+                    r.extra
              FROM session_returns r JOIN sessions s ON s.id = r.session_id
              ORDER BY s.updated_at DESC, s.id DESC",
         )?;
@@ -232,8 +239,8 @@ fn taken_of(r: &rusqlite::Row) -> rusqlite::Result<Option<Taken>> {
     let numbered = (1..).zip(unread);
     Ok(Some(Taken {
         id: r.get(0)?,
-        agent_id: r.get(1)?,
         returning: Returning {
+            agent_id: r.get(1)?,
             owner,
             event,
             from_version: r.get(3)?,
@@ -247,6 +254,8 @@ fn taken_of(r: &rusqlite::Row) -> rusqlite::Result<Option<Taken>> {
                 model: r.get(9)?,
                 effort: r.get(10)?,
             },
+            unsaid: r.get(13)?,
+            extra: r.get(14)?,
             unread: numbered
                 .filter_map(|(number, unread)| unread.into_queued(number))
                 .collect(),
@@ -254,6 +263,36 @@ fn taken_of(r: &rusqlite::Row) -> rusqlite::Result<Option<Taken>> {
             over: watch::Sender::default(),
         },
     }))
+}
+
+pub(super) fn hold(conn: &Connection, row: &Row) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO session_returns
+            (session_id, event, from_version, written_at, taken, stage, go_on, schedules,
+             unanswered, unread, mode, model, effort, launch, tools, unsaid, extra)
+         SELECT ?1, ?2, ?3, ?4, 1, 'held', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?1)
+         ON CONFLICT (session_id) DO UPDATE SET stage = 'held', unread = excluded.unread
+         WHERE taken = 1",
+        params![
+            row.session_id,
+            row.event.as_str(),
+            row.from_version,
+            row.written_at,
+            row.unfinished.go_on,
+            row.unfinished.schedules,
+            row.unfinished.unanswered,
+            row.unread,
+            row.settings.mode,
+            row.settings.model,
+            row.settings.effort,
+            row.launch,
+            row.tools,
+            row.unsaid,
+            row.extra,
+        ],
+    )
+    .map(|_| ())
 }
 
 pub(super) fn forget(conn: &Connection, id: &str) -> rusqlite::Result<usize> {

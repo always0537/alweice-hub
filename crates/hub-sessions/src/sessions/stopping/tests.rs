@@ -7,9 +7,11 @@ use tokio::time::Instant;
 
 use super::STOPPED_AFTER;
 use crate::sessions::live::tests::{
-    background, bg_item, delay, ev, live, on_prompt, subscribe, turn_done, until_kind,
+    background, bg_item, delay, ev, live, on_prompt, request, subscribe, sync, turn_done,
+    until_kind,
 };
-use crate::sessions::tests::Fixture;
+use crate::sessions::tests::{Fixture, lead_of};
+use crate::sessions::{HandedBy, SessionState};
 
 const LONG: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_secs(4);
@@ -58,4 +60,39 @@ async fn a_short_pause_is_no_stop() {
     assert!(again - only_the_shell >= LONG + PAUSE);
     assert_eq!(next_change(&mut waiting).await, []);
     assert!(again.elapsed() >= LONG + PAUSE + STOPPED_AFTER);
+}
+
+#[tokio::test]
+async fn a_worker_that_waits_for_its_lead() {
+    let fx = Fixture::new();
+    let asks = on_prompt(json!([request("q1")]));
+    fx.write_script(live(json!({"agentSessionId": null}), asks));
+    let sessions = fx.open();
+    let lead = fx.create(&sessions, "ask").await;
+    let worker = fx.create(&sessions, "ask").await;
+    sessions
+        .set_lead(&worker, Some(lead_of(&lead)))
+        .await
+        .unwrap();
+    for id in [&lead, &worker] {
+        while sessions.state_of(id).state != SessionState::Waiting {
+            tokio::task::yield_now().await;
+        }
+    }
+    sessions.ask_to_stop().await;
+    let waiting = sessions.waiting();
+    let of = |id: &str| {
+        let waiting = waiting.borrow();
+        let one = waiting.iter().find(|one| one.id == id).unwrap();
+        (one.needs_you, one.turn)
+    };
+    assert_eq!(of(&worker), (false, true));
+    assert!(of(&lead).0);
+
+    let request_id = sessions.asks_of(&worker)[0].request_id.clone();
+    let to_user = sessions.hand_to_user(&worker, &request_id, HandedBy::Lead, None);
+    to_user.await.unwrap();
+    sync(&sessions, &worker).await;
+    assert!(of(&worker).0);
+    assert_eq!(waiting.borrow().len(), 2);
 }

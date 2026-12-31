@@ -86,6 +86,7 @@ pub(super) struct Handle {
     pub compacting: bool,
     pub has_unread: bool,
     pub unread: Vec<Queued>,
+    pub unsaid: bool,
     pub settings: Settings,
     pub return_notes: Vec<ReturnNote>,
     pub not_told_yet: Option<(Unfinished, Settings)>,
@@ -104,6 +105,7 @@ impl Handle {
 
 pub(super) struct Started {
     pub live: Box<dyn LiveSession>,
+    pub is_new: bool,
     /// A moment just before the start: the CLI may have read its account at any time after it.
     pub at: Instant,
     pub switches: BTreeMap<String, bool>,
@@ -265,6 +267,19 @@ impl Sessions {
         stopped
     }
 
+    pub(crate) fn allow_extra(&self, agent_id: &str) {
+        if !self.quotas.allow_extra(self, agent_id) {
+            return;
+        }
+        for entry in self.live().entries.values() {
+            if let Entry::Running(handle) = entry
+                && handle.agent_id == agent_id
+            {
+                let _ = handle.commands.send(Command::ExtraAllowed);
+            }
+        }
+    }
+
     pub(super) fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
         match self.quotas.paused(agent_id) {
             Some(_) => Err(SessionError::QuotaPaused),
@@ -363,6 +378,7 @@ impl Sessions {
             dir: dir.map(Path::new),
         };
         let mut stopping = self.stopping.subscribe();
+        let is_new = spec.resume.is_none();
         let at = Instant::now();
         let start = async {
             let plugins = self.plugins_for(agent_id, &spec.cwd).await?;
@@ -376,6 +392,7 @@ impl Sessions {
             let live = driver.start(ctx, spec).await?;
             Ok::<_, DriverError>(Started {
                 live,
+                is_new,
                 at,
                 switches: switches.unwrap_or_default(),
             })
@@ -444,6 +461,7 @@ impl Sessions {
                     compacting: false,
                     has_unread: false,
                     unread: Vec::new(),
+                    unsaid: started.is_new,
                     settings: Settings::default(),
                     return_notes: Vec::new(),
                     not_told_yet: None,
@@ -470,6 +488,7 @@ impl Sessions {
             id,
             agent_id.to_string(),
             started.live,
+            started.is_new,
             started.at,
             launch,
             receiver,
@@ -907,7 +926,7 @@ impl Sessions {
     }
 
     async fn end_as(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
-        if self.cancel_return(id).await {
+        if self.cancel_return(id, by_lead).await {
             return Ok(());
         }
         if self.settle(id).await.is_some() && self.begin_end_as(id, END_GRACE, by_lead).is_some() {
@@ -946,7 +965,7 @@ impl Sessions {
 
     pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
-        self.cancel_return(id).await;
+        self.cancel_return(id, false).await;
         self.end_and_wait(id).await;
         let key = id.to_string();
         self.with_db(move |conn| db::delete(conn, &key)).await?;
@@ -1141,7 +1160,8 @@ impl Sessions {
             {
                 return Err(SessionError::SessionNotFound);
             }
-            let again = self.start_again(&guard, row, facts).await?;
+            let resume = Some(row.agent_session_id.clone());
+            let again = self.start_again(&guard, row, facts, resume).await?;
             return Ok((self.run_again(guard, again), new_launch));
         }
     }
@@ -1164,6 +1184,7 @@ impl Sessions {
         guard: &StartGuard<'_>,
         row: db::Row,
         facts: Facts,
+        resume: Option<String>,
     ) -> Result<StartedAgain, SessionError> {
         let env = self.env()?;
         let cwd = PathBuf::from(&row.cwd);
@@ -1172,7 +1193,7 @@ impl Sessions {
             .await;
         let spec = StartSpec {
             cwd,
-            resume: Some(row.agent_session_id.clone()),
+            resume,
             agent_mcp: agent_mcp_spec(launch.as_ref()),
             plugins: None,
             variables: Variables::default(),
@@ -1190,6 +1211,27 @@ impl Sessions {
             started,
             launch,
         })
+    }
+
+    pub(super) async fn start_over(
+        &self,
+        guard: &StartGuard<'_>,
+        row: db::Row,
+        facts: Facts,
+    ) -> Result<StartedAgain, SessionError> {
+        let id = row.id.clone();
+        let mut again = self.start_again(guard, row, facts, None).await?;
+        let agent_session_id = again.started.live.agent_session_id().to_string();
+        let noted = self
+            .with_db(move |conn| db::set_agent_session(conn, &id, &agent_session_id))
+            .await;
+        match noted {
+            Ok(row) => Ok(StartedAgain { row, ..again }),
+            Err(e) => {
+                again.started.live.kill();
+                Err(e)
+            }
+        }
     }
 
     pub(super) fn run_again(&self, guard: StartGuard<'_>, again: StartedAgain) -> SessionView {

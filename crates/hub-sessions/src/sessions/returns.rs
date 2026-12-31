@@ -15,6 +15,8 @@ use tokio::time::Instant;
 
 use super::actor::{number_of, shown};
 use super::live::{EndedBy, EndedInfo, Entry, Handle, Live, StartGuard, StartedAgain};
+use crate::quotas::Quotas;
+
 use super::{Queued, SessionError, SessionState, Sessions, db};
 
 mod table;
@@ -36,12 +38,27 @@ pub(super) struct Settings {
     pub effort: Option<String>,
 }
 
+impl Settings {
+    pub(super) fn follow(&mut self, before: &Settings, now: &Settings) {
+        for (wanted, before, now) in [
+            (&mut self.mode, &before.mode, &now.mode),
+            (&mut self.model, &before.model, &now.model),
+            (&mut self.effort, &before.effort, &now.effort),
+        ] {
+            if before != now {
+                wanted.clone_from(now);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReturnNoteKind {
     Mode,
     Model,
     Effort,
+    Quota,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,6 +69,14 @@ pub struct ReturnNote {
 }
 
 impl ReturnNote {
+    pub(super) fn of_the_quota() -> ReturnNote {
+        ReturnNote {
+            kind: ReturnNoteKind::Quota,
+            name: String::new(),
+            why: SessionError::QuotaPaused.to_string(),
+        }
+    }
+
     pub(super) fn why(error: &SessionError) -> String {
         match error {
             SessionError::UnknownMode
@@ -70,11 +95,14 @@ pub(super) struct Unfinished {
 }
 
 pub(super) struct Returning {
+    pub agent_id: String,
     pub owner: Owner,
     pub event: StopReason,
     pub from_version: String,
     pub unfinished: Unfinished,
     pub settings: Settings,
+    pub unsaid: bool,
+    pub extra: Option<i64>,
     pub unread: Vec<Queued>,
     pub sent_since: Vec<Queued>,
     pub over: watch::Sender<()>,
@@ -121,6 +149,14 @@ impl Handle {
         before.unwrap_or(&self.settings).clone()
     }
 
+    pub(super) fn has_to_be_told(&mut self) {
+        let unfinished = Unfinished {
+            go_on: true,
+            ..self.unfinished()
+        };
+        self.not_told_yet = Some((unfinished, self.settings_to_keep()));
+    }
+
     fn unfinished(&self) -> Unfinished {
         if let Some((unfinished, _)) = self.not_told_yet {
             return unfinished;
@@ -138,12 +174,15 @@ impl Handle {
 
 impl Entry {
     fn to_return(&self, event: StopReason, from_version: &str) -> Option<Returning> {
-        let nothing_done_yet = |owner: &Owner| Returning {
+        let nothing_done_yet = |agent_id: &str, owner: &Owner| Returning {
+            agent_id: agent_id.to_string(),
             owner: owner.clone(),
             event,
             from_version: from_version.to_string(),
             unfinished: Unfinished::default(),
             settings: Settings::default(),
+            unsaid: false,
+            extra: None,
             unread: Vec::new(),
             sent_since: Vec::new(),
             over: watch::Sender::default(),
@@ -152,21 +191,23 @@ impl Entry {
             Entry::Running(handle) if !handle.ending => Some(Returning {
                 unfinished: handle.unfinished(),
                 settings: handle.settings_to_keep(),
+                unsaid: handle.unsaid,
                 unread: handle.unread.clone(),
-                ..nothing_done_yet(&handle.owner)
+                ..nothing_done_yet(&handle.agent_id, &handle.owner)
             }),
             Entry::Starting {
+                agent_id,
                 owner,
                 in_list: true,
                 ..
-            } => Some(nothing_done_yet(owner)),
+            } => Some(nothing_done_yet(agent_id, owner)),
             Entry::Running(_) | Entry::Starting { .. } => None,
         }
     }
 }
 
 impl Live {
-    fn keep_the_open_ones(&mut self, event: StopReason, version: &str) {
+    fn keep_the_open_ones(&mut self, event: StopReason, version: &str, quotas: &Quotas) {
         self.drop_the_parked();
         let entries = &self.entries;
         self.returning.retain(
@@ -181,6 +222,9 @@ impl Live {
             {
                 self.returning.insert(id.clone(), returning);
             }
+        }
+        for returning in self.returning.values_mut() {
+            returning.extra = quotas.extra_until(&returning.agent_id);
         }
     }
 
@@ -207,7 +251,7 @@ impl Sessions {
         live.shutting_down = true;
         live.stopped_by = Some(limit);
         match reason {
-            Some(reason) => live.keep_the_open_ones(reason, &self.version),
+            Some(reason) => live.keep_the_open_ones(reason, &self.version, &self.quotas),
             None => {
                 live.drop_the_parked();
                 live.returning.clear();
@@ -337,12 +381,11 @@ impl Sessions {
     }
 
     fn expect(&self, taken: Taken) {
-        let Taken {
-            id,
-            agent_id,
-            returning,
-        } = taken;
-        let owner = returning.owner.clone();
+        let Taken { id, returning } = taken;
+        let (agent_id, owner) = (returning.agent_id.clone(), returning.owner.clone());
+        if let Some(until) = returning.extra {
+            self.quotas.pause_until_read(self, &agent_id, until);
+        }
         {
             let mut live = self.live();
             let last = returning.unread.last();
@@ -399,6 +442,14 @@ impl Sessions {
     }
 
     async fn bring_one_back(&self, id: &str) {
+        let agent_id = self
+            .live()
+            .returning
+            .get(id)
+            .map(|one| one.agent_id.clone());
+        if let Some(agent_id) = agent_id {
+            self.quotas.read_before_going_on(&agent_id).await;
+        }
         let Some(guard) = self.unpark(id) else {
             return;
         };
@@ -417,8 +468,10 @@ impl Sessions {
             Err(e) => {
                 self.log
                     .error(&format!("Session {id} did not come back: {e}"));
-                self.end_return(id, guard, EndedBy::Agent, Some(e.to_string()))
-                    .await;
+                let reason = Some(e.to_string());
+                if self.end_return(id, guard, EndedBy::Agent, reason).await {
+                    self.worker_did_not_come_back(id, false).await;
+                }
             }
         }
     }
@@ -434,14 +487,20 @@ impl Sessions {
             .await?
             .ok_or(SessionError::SessionNotFound)?;
         let facts = self.facts_to_start(&row).await?;
-        self.start_again(guard, row, facts).await
+        if self.is_unsaid(id) {
+            return self.start_over(guard, row, facts).await;
+        }
+        let resume = Some(row.agent_session_id.clone());
+        self.start_again(guard, row, facts, resume).await
     }
 
-    pub(super) async fn cancel_return(&self, id: &str) -> bool {
+    pub(super) async fn cancel_return(&self, id: &str, by_lead: bool) -> bool {
         let Some(guard) = self.unpark(id) else {
             return false;
         };
-        self.end_return(id, guard, EndedBy::User, None).await;
+        if self.end_return(id, guard, EndedBy::User, None).await {
+            self.worker_did_not_come_back(id, by_lead).await;
+        }
         true
     }
 
@@ -456,7 +515,7 @@ impl Sessions {
             .collect()
         };
         for id in of_the_agent {
-            self.cancel_return(&id).await;
+            self.cancel_return(&id, false).await;
         }
     }
 
@@ -511,6 +570,11 @@ impl Sessions {
         Ok(Some(queue_id))
     }
 
+    pub(super) fn is_unsaid(&self, id: &str) -> bool {
+        let live = self.live();
+        live.returning.get(id).is_some_and(|one| one.unsaid)
+    }
+
     pub(super) fn queued_for_return(&self, id: &str) -> Option<(u64, Vec<Queued>)> {
         let live = self.live();
         let returning = live.returning.get(id)?;
@@ -523,13 +587,13 @@ impl Sessions {
         guard: StartGuard<'_>,
         by: EndedBy,
         exit_reason: Option<String>,
-    ) {
+    ) -> bool {
         let view = self.ended_view(id, exit_reason.clone()).await;
         {
             let mut live = self.live();
             if live.shutting_down {
                 drop(live);
-                return;
+                return false;
             }
             guard.give_up(&mut live);
             let returning = live.returning.remove(id);
@@ -548,6 +612,28 @@ impl Sessions {
             }
         }
         self.forget_return(id).await;
+        true
+    }
+
+    pub(super) async fn note_held(&self, id: &str) {
+        let now = self.clock.now();
+        let row = {
+            let live = self.live();
+            let entry = live.entries.get(id);
+            let held = entry.and_then(|entry| entry.to_return(StopReason::Update, &self.version));
+            held.map(|mut held| {
+                held.extra = self.quotas.extra_until(&held.agent_id);
+                Row::new(id, now, &held)
+            })
+        };
+        let Some(row) = row else {
+            return;
+        };
+        if let Err(e) = self.db.call(move |conn| table::hold(conn, &row)).await {
+            self.log.error(&format!(
+                "Couldn't note that session {id} waits for its quota: {e}"
+            ));
+        }
     }
 
     pub(super) async fn forget_return(&self, id: &str) {

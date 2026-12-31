@@ -63,19 +63,23 @@ fn with_token(req: &Request) -> bool {
     matches!(req.extensions().get::<Auth>(), Some(Auth::Bearer))
 }
 
-async fn stop(State(state): State<MachinesState>, req: Request) -> Response {
+pub(crate) async fn stop(State(state): State<MachinesState>, req: Request) -> Response {
     if !with_token(&req) {
         return ApiError::token_required().into_response();
     }
     // Read the body first: on Windows closing a socket that still holds unread bytes sends a
     // reset, which can make the client lose the 202 already sent.
     let body = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
-    ask_to_stop(&state.stop_requested, &body.unwrap_or_default());
+    let reason = reason_of(&body.unwrap_or_default());
+    let is_first = state.stop_requested.borrow().is_none();
+    if is_first && reason.is_some() {
+        state.services.keep_over_the_stop(&state.db).await;
+    }
+    ask_to_stop(&state.stop_requested, reason);
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
 
-fn ask_to_stop(stop_requested: &watch::Sender<Option<StopRequest>>, body: &[u8]) {
-    let reason = reason_of(body);
+fn ask_to_stop(stop_requested: &watch::Sender<Option<StopRequest>>, reason: Option<StopReason>) {
     stop_requested.send_if_modified(|asked| {
         let first = asked.is_none();
         asked.get_or_insert(StopRequest { reason });

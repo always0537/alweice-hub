@@ -159,13 +159,13 @@ pub async fn assemble(
         #[cfg(feature = "test-hooks")]
         read_starts: hooks.quota_starts.clone(),
     });
-    sessions.count_cut_off_workers().await;
     sessions.forget_requests_cut_off().await;
     sessions
         .start_folders(hooks.folders_poll())
         .await
         .map_err(|e| e.to_string())?;
     sessions.expect_returns(data_dir).await;
+    sessions.count_cut_off_workers().await;
     let sign_ins = {
         let weak = Arc::downgrade(&sessions);
         SignIns::new(

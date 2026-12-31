@@ -194,6 +194,15 @@ impl Fixture {
     }
 }
 
+pub(crate) fn lead_of(session: &str) -> TeamMember {
+    TeamMember {
+        session: session.to_string(),
+        hub: "a hub".to_string(),
+        title: "Release".to_string(),
+        machine: "OFFICE-PC".to_string(),
+    }
+}
+
 fn ids(views: &[SessionView]) -> Vec<&str> {
     views.iter().map(|v| v.id.as_str()).collect()
 }

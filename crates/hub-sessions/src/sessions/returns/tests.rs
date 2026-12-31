@@ -1,19 +1,23 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hub_agent_base::session::script::ScriptCall;
 use hub_agent_base::session::{Answer, HubCommand, Mail, MailFrom, split_mail};
+use hub_base::log::Log;
 use hub_base::stop::StopReason;
 use hub_base::store::BUSY_TIMEOUT;
+use hub_live::tool::{Approved, Asker, Called, Decision, ToolDef, ToolSource};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{NO_RETURN_FILE, Returning, Settings, Unfinished, table};
+use crate::agent_mcp::AgentMcp;
 use crate::sessions::live::tests::{
     background, live, ready_now, request, subscribe, sync, turn_done, until,
 };
@@ -21,6 +25,9 @@ use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{
     Caller, Launch, MailState, SessionError, SessionState, SessionView, Sessions, TeamMail,
 };
+
+mod quota;
+mod workers;
 
 const S4: &str = "44444444-4444-4444-4444-444444444444";
 const S5: &str = "55555555-5555-5555-5555-555555555555";
@@ -128,10 +135,11 @@ fn add_return(fx: &Fixture, id: &str, changes: Value) {
         .execute(
             "INSERT INTO session_returns
                 (session_id, event, from_version, written_at, taken, stage, go_on, schedules,
-                 unanswered, unread, mode, model, effort, launch, tools)
+                 unanswered, unread, mode, model, effort, launch, tools, unsaid, extra)
              SELECT ?1, r ->> 'event', r ->> 'fromVersion', r ->> 'writtenAt', r ->> 'taken',
                 r ->> 'stage', r ->> 'goOn', r ->> 'schedules', r ->> 'unanswered', r -> 'unread',
-                r ->> 'mode', r ->> 'model', r ->> 'effort', r ->> 'launch', r ->> 'tools'
+                r ->> 'mode', r ->> 'model', r ->> 'effort', r ->> 'launch', r ->> 'tools',
+                r ->> 'unsaid', r ->> 'extra'
              FROM (SELECT ?2 AS r)",
             params![id, row.to_string()],
         )
@@ -900,6 +908,7 @@ async fn unread_ones_come_after_a_restart() {
 #[test]
 fn who_is_told_what() {
     let returning = |event, from: &str, [go_on, schedules, unanswered]: [bool; 3]| Returning {
+        agent_id: String::new(),
         owner: hub_live::caller::Owner::Here,
         event,
         from_version: from.to_string(),
@@ -909,6 +918,8 @@ fn who_is_told_what() {
             unanswered,
         },
         settings: Settings::default(),
+        unsaid: false,
+        extra: None,
         unread: Vec::new(),
         sent_since: Vec::new(),
         over: tokio::sync::watch::Sender::default(),
@@ -1158,4 +1169,183 @@ async fn a_locked_database_holds_up_neither_the_stop_nor_the_sessions() {
     assert_eq!(rows(&fx)[&id]["unread"], left);
     let log = fx.log_text();
     assert!(log.contains("may get a message again"), "{log}");
+}
+
+fn with_a_plan_mode(rest: Value) -> Value {
+    let modes =
+        json!({"modes": [{"id": "default", "name": "Ask"}, {"id": "plan", "name": "Plan"}]});
+    with(of_new_ones(rest), "start", modes)
+}
+
+async fn view_of(sessions: &Sessions, id: &str) -> SessionView {
+    let (all, _) = sessions.list().await.unwrap();
+    all.into_iter().find(|view| view.id == id).unwrap()
+}
+
+fn starts(fx: &Fixture) -> Vec<Value> {
+    let calls = calls(fx).into_iter();
+    let starts = calls.filter(|call| call["call"] == "start");
+    starts.map(|start| start["resume"].clone()).collect()
+}
+
+async fn after_an_update(fx: &Fixture, sessions: Sessions) -> Sessions {
+    sessions.shutdown(UPDATE).await;
+    brought_back(fx).await
+}
+
+#[tokio::test]
+async fn one_nothing_was_said_in_starts_over() {
+    let fx = Fixture::new();
+    fx.write_script(with_a_plan_mode(different_work()));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    sync(&sessions, &id).await;
+    sessions.rename(&id, "My plan").await.unwrap();
+    sessions.set_pinned(&id, true).await.unwrap();
+    sessions.set_mode(&id, "plan").await.unwrap();
+    sync(&sessions, &id).await;
+    let before = view_of(&sessions, &id).await;
+    sessions.shutdown(UPDATE).await;
+    assert_eq!(
+        rows(&fx)[&id],
+        row(json!({"unsaid": 1, "mode": "plan", "fromVersion": ""}))
+    );
+
+    let sessions = started(&fx).await;
+    let opened = sessions.items(&id).await.unwrap();
+    assert!(opened.session.returning);
+    assert_eq!((opened.items, opened.unavailable), (Vec::new(), false));
+    let mut sub = subscribe(&sessions).await;
+    sessions.bring_back();
+    wait("the rows to go", || rows(&fx).is_empty()).await;
+
+    assert_eq!(starts(&fx), [Value::Null, Value::Null]);
+    let (all, _) = sessions.list().await.unwrap();
+    assert_eq!(all.len(), 1);
+    let now = &all[0];
+    assert_eq!(now.id, id);
+    assert_ne!(now.agent_session_id, before.agent_session_id);
+    assert_eq!(
+        (&now.title, now.pinned_at),
+        (&before.title, before.pinned_at)
+    );
+    assert_eq!(
+        (now.title.as_str(), now.pinned_at),
+        ("My plan", Some(START))
+    );
+    let events = ready_now(&mut sub).await;
+    let updated = events.iter().find(|e| e["type"] == "session.updated");
+    assert_eq!(
+        updated.unwrap()["data"]["agentSessionId"],
+        now.agent_session_id.as_str()
+    );
+    let opened = sessions.items(&id).await.unwrap();
+    assert_eq!(opened.mode.as_deref(), Some("plan"));
+    assert_eq!(calls(&fx).iter().find_map(said_in), None);
+}
+
+#[tokio::test]
+async fn it_can_start_over_again() {
+    let fx = Fixture::new();
+    fx.write_script(of_new_ones(different_work()));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "").await;
+    let first = agent_session(&fx, &id);
+    let sessions = after_an_update(&fx, sessions).await;
+    let second = agent_session(&fx, &id);
+    let sessions = after_an_update(&fx, sessions).await;
+    let third = agent_session(&fx, &id);
+    assert!(first != second && second != third && first != third);
+    assert_eq!(starts(&fx), [Value::Null, Value::Null, Value::Null]);
+
+    sessions.prompt(&id, "hello", &[]).await.unwrap();
+    stops(&sessions, &id).await;
+    remember(&fx, of_new_ones(different_work()), &[]);
+    after_an_update(&fx, sessions).await;
+    assert_eq!(starts(&fx).last().unwrap(), third.as_str());
+    assert_eq!(agent_session(&fx, &id), third);
+}
+
+#[tokio::test]
+async fn a_message_sent_before_it_started_over_is_not_lost() {
+    let fx = one_to_return(json!({"unsaid": 1}));
+    let boom = json!({"error": {"kind": "history_missing"}});
+    remember(&fx, of_new_ones(different_work()), &[(S1, boom)]);
+    let sessions = started(&fx).await;
+    sessions.prompt("01A", "hello", &[]).await.unwrap();
+    sessions.shutdown(RESTART).await;
+    let kept = &rows(&fx)["01A"];
+    assert_eq!(
+        (&kept["unsaid"], &kept["unread"]),
+        (&json!(1), &json!([{"text": "hello"}]))
+    );
+    brought_back(&fx).await;
+    let said: Vec<String> = calls(&fx).iter().filter_map(said_in).collect();
+    assert_eq!(said, ["hello"]);
+}
+
+#[tokio::test]
+async fn one_that_cannot_start_over() {
+    let fx = one_to_return(json!({"unsaid": 1}));
+    let boom = json!({"error": {"kind": "spawn", "message": "boom"}});
+    remember(&fx, with(of_new_ones(json!({})), "start", boom), &[]);
+    let sessions = brought_back(&fx).await;
+    let view = view_of(&sessions, "01A").await;
+    assert_eq!(view.state, SessionState::Ended);
+    assert_eq!(
+        view.exit_reason.as_deref(),
+        Some("Couldn't start the CLI: boom")
+    );
+    assert_eq!(agent_session(&fx, "01A"), S1);
+}
+
+struct ToolsOfAList {
+    asked: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ToolSource for ToolsOfAList {
+    async fn tools(&self, _asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
+        self.asked.lock().unwrap().push(from.map(str::to_string));
+        let find = ToolDef {
+            service: "Tracker".to_string(),
+            name: "tracker_find".to_string(),
+            title: None,
+            description: "Finds issues.".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+        };
+        from.map(|_| find).into_iter().collect()
+    }
+
+    async fn call(&self, _: &Asker, _: &str, _: Value, _: Option<Approved>) -> Called {
+        unreachable!("nothing here calls a tool")
+    }
+
+    async fn decide(&self, _: &Asker, _: &str) -> Decision {
+        unreachable!("nothing here asks")
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        watch::channel(0).1
+    }
+}
+
+#[tokio::test]
+async fn it_asks_for_the_tools_it_had() {
+    let fx = one_to_return(json!({"launch": "a launch", "tools": "a list"}));
+    let source = Arc::new(ToolsOfAList {
+        asked: Mutex::default(),
+    });
+    let log = Log::new(&fx.data);
+    let agent_mcp = AgentMcp::new(fx.data.clone(), 7801, NOW.to_string(), log, Vec::new());
+    agent_mcp.set_source(source.clone());
+    let sessions = fx.open().with_agent_mcp(Arc::new(agent_mcp));
+    sessions.expect_returns(&fx.data).await;
+    sessions.bring_back();
+    wait("the rows to go", || rows(&fx).is_empty()).await;
+    assert_eq!(*source.asked.lock().unwrap(), [Some("a list".to_string())]);
+    let calls = calls(&fx);
+    let start = calls.iter().find(|call| call["resume"] == S1).unwrap();
+    assert_eq!(start["agentMcp"]["autoAllow"], json!(["tracker_find"]));
 }

@@ -202,6 +202,29 @@ pub struct ItemsView {
     pub can_send_now: bool,
 }
 
+impl ItemsView {
+    fn of_record(items: Vec<Item>, unavailable: bool, session: SessionView, seq: u64) -> ItemsView {
+        ItemsView {
+            items,
+            unavailable,
+            session,
+            pending: Vec::new(),
+            queued: Vec::new(),
+            turn_running: false,
+            seq,
+            model: None,
+            mode: None,
+            models: None,
+            modes: None,
+            efforts: None,
+            effort: None,
+            usage: None,
+            sending_now: false,
+            can_send_now: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingView {
@@ -810,7 +833,11 @@ impl Sessions {
 
     async fn recorded_items(&self, id: &str) -> Result<ItemsView, SessionError> {
         while let Some((seq, queued)) = self.queued_for_return(id) {
-            let view = self.items_in_record(id, seq).await?;
+            let view = if self.is_unsaid(id) {
+                self.no_items(id, seq).await?
+            } else {
+                self.items_in_record(id, seq).await?
+            };
             if self.live().is_returning(id) {
                 return Ok(ItemsView { queued, ..view });
             }
@@ -855,6 +882,20 @@ impl Sessions {
         self.ended_items(env, row, seq).await
     }
 
+    async fn no_items(&self, id: &str, seq: u64) -> Result<ItemsView, SessionError> {
+        let key = id.to_string();
+        let row = self
+            .with_db(move |conn| db::find(conn, &key))
+            .await?
+            .ok_or(SessionError::SessionNotFound)?;
+        Ok(ItemsView::of_record(
+            Vec::new(),
+            false,
+            self.view(row).await?,
+            seq,
+        ))
+    }
+
     fn not_sent(&self, id: &str) -> Vec<Item> {
         let live = self.live();
         let ended = live.ended.get(id).into_iter();
@@ -877,23 +918,8 @@ impl Sessions {
         row: db::Row,
         seq: u64,
     ) -> Result<ItemsView, SessionError> {
-        let ended = |items: Vec<Item>, unavailable: bool, session: SessionView| ItemsView {
-            items,
-            unavailable,
-            session,
-            pending: Vec::new(),
-            queued: Vec::new(),
-            turn_running: false,
-            seq,
-            model: None,
-            mode: None,
-            models: None,
-            modes: None,
-            efforts: None,
-            effort: None,
-            usage: None,
-            sending_now: false,
-            can_send_now: false,
+        let ended = |items: Vec<Item>, unavailable: bool, session: SessionView| {
+            ItemsView::of_record(items, unavailable, session, seq)
         };
         let Some(driver) = self.driver(&row.kind) else {
             return Ok(ended(Vec::new(), true, self.view(row).await?));
