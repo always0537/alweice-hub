@@ -1,7 +1,7 @@
 use hub_base::clock::ManualClock;
 
 use super::*;
-use crate::alone::{Alone, MARKET, update};
+use crate::alone::{Alone, MARKET, address_of, offering, update, url_of};
 use crate::store;
 use crate::testing::{own, write};
 
@@ -182,5 +182,101 @@ async fn a_start_cleans_up() {
     let left = |folder: &Path| fs::read_dir(folder).map_or(0, Iterator::count);
     assert_eq!([left(&kept), left(&work), left(&markets)], [2, 0, 1]);
     assert!(markets.join(MARKET).is_dir());
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn jobs_run_one_at_a_time() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let (missing, two) = (url_of("none"), url_of("two"));
+    alone.publish("two", &offering("two", &[]));
+    let held = alone.git.hold(&missing);
+    let add = |url: &str| alone.begin(alone.plugins.add(address_of(url)));
+    let states = || -> Vec<(String, String)> {
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let jobs = alone.jobs();
+        jobs.iter()
+            .map(|job| (text(&job["id"]), text(&job["state"])))
+            .collect()
+    };
+    let first = add(&missing).await;
+    assert_eq!(add(&missing).await, first);
+    let second = add(&two).await;
+    assert_eq!(add(&format!("{two}/")).await, second);
+    assert_ne!(first, second);
+    assert_eq!(
+        states(),
+        [
+            (first.clone(), "running".to_string()),
+            (second.clone(), "waiting".to_string())
+        ]
+    );
+    assert_eq!(alone.job(&second).unwrap()["step"], Value::Null);
+    alone.downloading(&missing).await;
+    assert_eq!(alone.git.downloads(&two), 0);
+    held.add_permits(1);
+    assert_eq!(alone.end_of(&second).await, None);
+    assert_eq!(states(), [(first, "failed".to_string())]);
+    let marketplaces = alone.list().await["marketplaces"].clone();
+    assert_eq!(marketplaces.as_array().unwrap().len(), 1);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_job_that_times_out_lets_the_next_one_run() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let [one, two] = ["one", "two"].map(|name| {
+        alone.publish(name, &offering(name, &[]));
+        url_of(name)
+    });
+    alone.git.hold(&one);
+    let first = alone.begin(alone.plugins.add(address_of(&one))).await;
+    let second = alone.begin(alone.plugins.add(address_of(&two))).await;
+    alone.downloading(&one).await;
+    alone.time_passes(LIMIT).await;
+    let failed = alone.end_of(&first).await.unwrap();
+    assert_eq!(failed["error"]["code"], "TIMED_OUT");
+    assert_eq!(alone.end_of(&second).await, None);
+    let listed = alone.list().await;
+    assert_eq!(listed["marketplaces"][0]["name"], "two");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn events_name_nothing() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let (repo, missing) = (url_of("repo-Zq81"), url_of("none-Yt52"));
+    alone.publish("repo-Zq81", &offering("market-Jm27", &[]));
+    let held = alone.git.hold(&repo);
+    let first = alone.begin(alone.plugins.add(address_of(&repo))).await;
+    let second = alone.begin(alone.plugins.add(address_of(&missing))).await;
+    held.add_permits(1);
+    assert_eq!(alone.end_of(&first).await, None);
+    let failed = alone.end_of(&second).await.unwrap();
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Yt52"), "{message}");
+    let (no, yes) = (json!({ "done": false }), json!({ "done": true }));
+    let told = alone.take_events();
+    assert_eq!(told, [&no, &no, &yes, &no, &yes].map(Value::clone));
+    let log = alone.log();
+    assert!(log.contains(&second), "{log}");
+    for name in ["Zq81", "Yt52"] {
+        assert!(!log.contains(name), "{name} in {log}");
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failure_is_kept_for_a_while() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let missing = || alone.plugins.add(address_of(&url_of("none")));
+    let first = alone.ended(missing()).await.unwrap();
+    let again = alone.ended(missing()).await.unwrap();
+    assert_ne!(again["id"], first["id"]);
+    assert_eq!(alone.jobs(), std::slice::from_ref(&again));
+    alone.time_passes(KEEP / 2).await;
+    assert_eq!(alone.jobs(), [again]);
+    alone.time_passes(KEEP / 2).await;
+    assert!(alone.jobs().is_empty());
     alone.plugins.shutdown().await;
 }

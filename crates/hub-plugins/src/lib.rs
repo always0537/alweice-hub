@@ -46,6 +46,7 @@ mod updates;
 use std::sync::Arc;
 
 use hub_agent_base::{AgentEnv, Kinds};
+use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_base::paths::PathMatch::{Exact, Prefix};
 use hub_base::paths::{Forward, PathRule};
@@ -56,7 +57,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 use projects::ProjectPlugins;
-use service::{Plugins, Settings};
+use service::{Plugins, Publish, Settings};
 
 pub use hooks::Hooks;
 pub use places::{PlaceError, SessionPlaces};
@@ -121,12 +122,20 @@ pub struct PluginsState {
     log: Log,
 }
 
+fn publish_on(bus: &Arc<Bus>) -> Publish {
+    let bus = Arc::downgrade(bus);
+    Arc::new(move |kind, data| {
+        if let Some(bus) = bus.upgrade() {
+            bus.publish(kind, None, data);
+        }
+    })
+}
+
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
     hooks: Hooks,
 ) -> Result<Part<PluginsState>, String> {
-    let bus = Arc::downgrade(&env.bus);
     let plugins = Plugins::start(Settings {
         data_dir: env.config.data_dir.clone(),
         agent_env: deps.agent_env,
@@ -141,11 +150,7 @@ pub async fn assemble(
         sync: hooks.sync(),
         keep: hooks.job_keep(),
         auto: hooks.auto_updates(),
-        publish: Arc::new(move |kind: &str, data: Value| {
-            if let Some(bus) = bus.upgrade() {
-                bus.publish(kind, None, data);
-            }
-        }),
+        publish: publish_on(&env.bus),
         notices: deps.notices,
     })
     .await?;
@@ -163,3 +168,6 @@ pub async fn assemble(
         stop: Box::new(move || Box::pin(async move { plugins.shutdown().await })),
     })
 }
+
+#[cfg(test)]
+mod tests;

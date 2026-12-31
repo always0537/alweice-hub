@@ -52,6 +52,7 @@ impl Alone {
     pub async fn start(kinds: &[&str]) -> Alone {
         let alone = Alone::start_with(kinds, |knobs| {
             knobs.git = Hooks::default().git();
+            knobs.sync = SYNC;
             knobs.auto = true;
         });
         let alone = alone.await;
@@ -67,7 +68,7 @@ impl Alone {
             git: Some(Arc::new(git.clone())),
             limit: LIMIT,
             settle_limit: SETTLE_LIMIT,
-            sync: SYNC,
+            sync: Duration::from_secs(60 * 60),
             keep: KEEP,
             auto: false,
         };
@@ -238,6 +239,35 @@ impl Alone {
         self.end_of(&job).await
     }
 
+    pub async fn add_jira(&self, name: &str) -> String {
+        let files = [("jira/skills/a/SKILL.md", SKILL)];
+        self.add(name, &offering(name, &["jira"]), &files).await
+    }
+
+    pub async fn take(&self, marketplace: &str, plugin: &str) -> Option<Value> {
+        let asked = self.plugins.install(marketplace.into(), plugin.into());
+        self.ended(asked).await
+    }
+
+    pub async fn switch(&self, plugin: &str, agent: &str, on: bool) -> Option<Value> {
+        let asked = self.plugins.switch(plugin.into(), agent.into(), on);
+        self.ended(asked).await
+    }
+
+    pub async fn uninstall(&self, plugin: &str) -> Option<Value> {
+        self.ended(self.plugins.uninstall(plugin.into())).await
+    }
+
+    pub async fn held_at(&self, kind: &str, method: &str) {
+        let has_waited = || self.fake.has_waited(kind, method);
+        self.until("the agent to be asked", has_waited).await;
+    }
+
+    pub async fn downloading(&self, url: &str) {
+        let has_waited = || self.git.has_waited(url);
+        self.until("the download", has_waited).await;
+    }
+
     pub fn progress(&self) -> Value {
         json!(self.plugins.progress())
     }
@@ -286,6 +316,10 @@ impl Alone {
         };
         let (store, market) = (self.inner().store(), &self.inner().market);
         package::package(&dir, &entry, &found, &store, market, &marker).unwrap();
+    }
+
+    pub fn marker(&self, plugin: &str) -> Marker {
+        Marker::read(&self.inner().store().join("plugins").join(plugin)).unwrap()
     }
 
     pub fn stored(&self) -> Vec<String> {

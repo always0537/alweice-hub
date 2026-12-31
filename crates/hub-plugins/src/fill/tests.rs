@@ -11,8 +11,10 @@ use hub_platform::testing::write_fake_cli;
 use serde_json::json;
 
 use super::*;
+use crate::alone::Alone;
 use crate::service::{KEEP, LIMIT, PluginDrivers, SETTLE_LIMIT, SYNC, Settings};
 use crate::store;
+use crate::testing::states;
 
 fn put_in_store(inner: &Inner, plugin: &str) {
     let dir = inner.store().join("plugins").join(plugin);
@@ -80,4 +82,28 @@ async fn nobody_is_asked_without_a_plugin_or_an_agent() {
     assert!(unlike(inner, Look::All).await.unwrap().is_empty());
     assert!(asked.load(Ordering::SeqCst) > 0);
     plugins.shutdown().await;
+}
+
+async fn filled(alone: &Alone) {
+    let is_done = || {
+        let held = alone.inner().lock();
+        !held.fill.is_looking && held.unfinished_tasks().is_empty()
+    };
+    alone.until("the agents to be left alone", is_done).await;
+}
+
+#[tokio::test]
+async fn a_new_agent_starts_off() {
+    let alone = Alone::start_with(&["claude"], |_| {}).await;
+    let id = alone.add_jira("qa").await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    alone.add_agent("codex").await;
+    alone.plugins.fill();
+    filled(&alone).await;
+    let last = "codex set_on jira false";
+    assert_eq!(alone.changes().last().map(String::as_str), Some(last));
+    assert_eq!(states(&alone.list().await, "jira"), ["on", "off"]);
+    assert_eq!(alone.switch("jira", "codex", true).await, None);
+    assert_eq!(states(&alone.list().await, "jira"), ["on", "on"]);
+    alone.plugins.shutdown().await;
 }

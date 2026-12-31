@@ -64,7 +64,7 @@ impl PluginsState {
     }
 }
 
-struct NoSessions;
+pub(crate) struct NoSessions;
 
 #[async_trait]
 impl SessionPlaces for NoSessions {
