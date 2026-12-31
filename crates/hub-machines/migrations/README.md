@@ -9,3 +9,4 @@ Only this crate reads and writes these tables.
 | 14 | `0014_machines.sql` | creates `machines` | the machines |
 | 24 | `0024_machine_trusted_build.sql` | changes `machines` | the program the user chose to connect to |
 | 25 | `0025_started.sql` | creates `started` | the launches of this Hub's sessions on the machines |
+| 38 | `0038_terminals.sql` | changes `started`, `machines` | whether a launch is of a session or a terminal, and the last list of a machine's terminals |

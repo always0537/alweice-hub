@@ -13,6 +13,7 @@ use common::install_env::{Env, real_os, run_timed};
 use common::update_env::{self, asset};
 use common::{DataDir, free_port, hub, read_core_json, text};
 use hub_client::testing::signer::TestSigner;
+use serde_json::{Value, json};
 
 const TERMINAL_OF: &str = "ALWEICE_HUB_TERMINAL";
 const RESTARTING: &str = "Restarting. This terminal ends now.";
@@ -293,6 +294,52 @@ fn installed_with_releases() -> Env {
     e
 }
 
+fn update_result(e: &Env) -> Result<Value, String> {
+    let text = fs::read_to_string(e.data().join("update-result.json"));
+    let text = text.map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))
+}
+
+fn last_lines(path: &Path, count: usize) -> String {
+    let text = match fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => return e.to_string(),
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
+}
+
+struct ToldOnFailure<'a> {
+    e: &'a Env,
+    terminal_ends: bool,
+}
+
+impl ToldOnFailure<'_> {
+    fn found(&self) -> String {
+        let result = update_result(self.e);
+        let pid = result.as_ref().ok().and_then(|r| r["pid"].as_u64());
+        let process = match pid.and_then(|pid| u32::try_from(pid).ok()) {
+            Some(pid) if hub_platform::native().is_alive(pid) => format!("{pid} is alive"),
+            Some(pid) => format!("{pid} is gone"),
+            None => "no pid in the result".to_string(),
+        };
+        format!(
+            "terminal closed first: {}\nupdate-result.json: {}\nprocess: {process}\ncore.log ends with:\n{}",
+            self.terminal_ends,
+            result.map_or_else(|why| why, |result| result.to_string()),
+            last_lines(&self.e.data().join("logs").join("core.log"), 40),
+        )
+    }
+}
+
+impl Drop for ToldOnFailure<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", self.found());
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn an_update_from_the_terminal_is_done() {
@@ -301,6 +348,10 @@ fn an_update_from_the_terminal_is_done() {
     }
     for terminal_ends in [false, true] {
         let e = installed_with_releases();
+        let _told = ToldOnFailure {
+            e: &e,
+            terminal_ends,
+        };
         update_env::publish(&e.server, &signer(), "0.0.2", false, &[]);
         let cmd = in_terminal_of(&e, &e.exe(), &["update"]);
         if terminal_ends {
@@ -311,8 +362,9 @@ fn an_update_from_the_terminal_is_done() {
             assert_eq!(text(&out.stdout), format!("{UPDATING}\n"));
         }
         wait_until("the update", || {
-            fs::read_to_string(e.data().join("update-result.json"))
-                .is_ok_and(|result| result.contains(r#""status":"done""#))
+            let status = update_result(&e).map(|result| result["status"].clone());
+            assert_ne!(status, Ok(json!("failed")), "the update failed");
+            status == Ok(json!("done"))
         });
         assert_eq!(e.status()["runningVersion"], "0.0.2");
         assert_eq!(e.installed_version(), "0.0.2");

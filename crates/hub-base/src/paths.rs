@@ -2,6 +2,9 @@ use std::sync::Arc;
 
 use axum::http::HeaderValue;
 
+#[cfg(test)]
+mod tests;
+
 pub const BODY_LIMIT: usize = 64 * 1024;
 
 pub const MAX_TEXT: usize = 64 * 1024;
@@ -68,6 +71,7 @@ pub struct PathRule {
     pub policy: Option<fn(&str) -> HeaderValue>,
     pub upload: Upload,
     pub forward: Forward,
+    pub socket: bool,
 }
 
 impl PathRule {
@@ -78,6 +82,7 @@ impl PathRule {
             policy: None,
             upload: Upload::No,
             forward: Forward::Allowed,
+            socket: false,
         }
     }
 }
@@ -129,6 +134,10 @@ impl PathRules {
             .map(|rule| rule.forward)
             .max()
             .unwrap_or(Forward::Allowed)
+    }
+
+    pub fn is_socket(&self, path: &str) -> bool {
+        self.of(path).any(|rule| rule.socket)
     }
 }
 

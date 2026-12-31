@@ -20,7 +20,12 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 const LAUNCH: &str = "x-alweice-launch";
-const NOT_FOR_TEAMS: [&str; 3] = ["/api/sessions", "/api/quotas", "/api/events"];
+const NOT_FOR_TEAMS: [&str; 4] = [
+    "/api/sessions",
+    "/api/terminals",
+    "/api/quotas",
+    "/api/events",
+];
 
 fn act<T>(hub: &Hub, doing: impl AsyncFnOnce(&Acting) -> T) -> T {
     let teams = hub.c.teams();

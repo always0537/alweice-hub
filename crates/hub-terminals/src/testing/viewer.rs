@@ -4,7 +4,7 @@ use hub_base::testing::{Client, Socket, origin, read_message, try_connect_at};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::path_of;
+use crate::api::TERMINALS_PATH;
 
 const ACK_EVERY: usize = 64 * 1024;
 const LIMIT: Duration = Duration::from_secs(20);
@@ -36,16 +36,20 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn open(c: &Client, terminal: &Value, headers: &[(&str, &str)]) -> Viewer {
-        let mut viewer = Viewer::connect(c, terminal, headers);
+        let id = terminal["id"].as_str().unwrap();
+        Viewer::open_at(c, &format!("{TERMINALS_PATH}/{id}/socket"), headers)
+    }
+
+    pub fn open_at(c: &Client, path: &str, headers: &[(&str, &str)]) -> Viewer {
+        let mut viewer = Viewer::connect(c, path, headers);
         viewer.wait_for_beat(1);
         viewer
     }
 
-    pub fn connect(c: &Client, terminal: &Value, headers: &[(&str, &str)]) -> Viewer {
-        let path = format!("{}/socket", path_of(terminal));
+    pub fn connect(c: &Client, path: &str, headers: &[(&str, &str)]) -> Viewer {
         let origin = origin(c);
         let headers = [headers, &[("Origin", origin.as_str())]].concat();
-        let socket = try_connect_at(c, &path, &headers).unwrap();
+        let socket = try_connect_at(c, path, &headers).unwrap();
         Viewer { socket, beat: 0 }
     }
 
@@ -101,7 +105,7 @@ impl Viewer {
         }));
     }
 
-    pub fn next(&mut self) -> Got {
+    pub fn next_got(&mut self) -> Got {
         let deadline = Instant::now() + LIMIT;
         loop {
             assert!(Instant::now() < deadline, "only beats came");
@@ -122,7 +126,7 @@ impl Viewer {
     }
 
     pub fn said(&mut self) -> Value {
-        match self.next() {
+        match self.next_got() {
             Got::Said(said) => said,
             got => panic!("unexpected {got:?}"),
         }
@@ -136,7 +140,7 @@ impl Viewer {
 
     pub fn page_start(&mut self) -> Page {
         let start = loop {
-            match self.next() {
+            match self.next_got() {
                 Got::Said(said) => break said,
                 Got::Output(_) => {}
                 Got::Closed(code) => panic!("closed with {code}"),
@@ -161,7 +165,7 @@ impl Viewer {
                 self.ack(unacked);
                 unacked = 0;
             }
-            match self.next() {
+            match self.next_got() {
                 Got::Output(piece) => {
                     assert!(piece.len() <= 64 * 1024);
                     unacked += piece.len();
@@ -181,7 +185,7 @@ impl Viewer {
     pub fn output(&mut self, length: usize) -> Vec<u8> {
         let mut all = Vec::new();
         while all.len() < length {
-            match self.next() {
+            match self.next_got() {
                 Got::Output(output) => all.extend(output),
                 got => panic!("unexpected {got:?}"),
             }
@@ -197,7 +201,7 @@ impl Viewer {
     pub fn closed(&mut self) -> (u16, Vec<u8>) {
         let mut before = Vec::new();
         loop {
-            match self.next() {
+            match self.next_got() {
                 Got::Closed(code) => {
                     while read_message(&mut self.socket).is_ok() {}
                     return (code, before);

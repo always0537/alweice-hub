@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::MachinesState;
+use crate::launches::Kind;
 use crate::machines::forward::ask_machine;
 use crate::machines::{MachineId, MachineView, Machines, Route};
 
@@ -136,7 +137,13 @@ impl ServiceTools {
 
     async fn tell(&self, machines: &Machines, machine: &MachineView) {
         let is_up = matches!(machines.route(&machine.id), Route::Up { .. });
-        if !is_up || machines.launches().of_machine(&machine.id).await.is_empty() {
+        if !is_up
+            || machines
+                .launches()
+                .of_machine(&machine.id, Kind::Session)
+                .await
+                .is_empty()
+        {
             return;
         }
         let body = "{}".to_string();
