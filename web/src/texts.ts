@@ -712,6 +712,8 @@ export const texts = {
   conversationEnded: 'This conversation has ended.',
   startedElsewhere: 'This conversation was started by another Hub.',
   terminal: 'Terminal',
+  terminals: 'Terminals',
+  endTerminal: (name: string) => `End ${name}`,
   terminalReconnecting: 'Reconnecting…',
   terminalOffline: (machine: string) =>
     `${machine} is offline. Your command may still be running there.`,

@@ -3,17 +3,18 @@ import { computed } from 'vue'
 import type { MachineId } from '../../api'
 import { machineUnusable } from '../../machines'
 import { texts } from '../../texts'
+import type { ListedTab } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
+import CardList from './CardList.vue'
 import GroupRow from './GroupRow.vue'
 import type { Card, GroupBy, Project, StatusGroup, Tree } from './model'
-import TeamCards from './TeamCards.vue'
 
 const { tree, groupBy, machine } = defineProps<{
   tree: Tree
   groupBy: GroupBy
   machine: MachineId
-  selected: { machine: MachineId; id: string } | null
+  selected: ListedTab | null
   now: number
 }>()
 const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
@@ -21,14 +22,6 @@ const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
 const unusable = computed(() => machineUnusable(machine))
 const projects = computed(() => (groupBy === 'project' ? (tree.groups as Project[]) : []))
 const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as StatusGroup[]) : []))
-
-function projectTip(p: Project): string {
-  if (p.single) return p.single.tip
-  const first = p.workspaces[0]?.cards[0]?.session
-  return first ? (first.folder.repo?.root ?? first.cwd) : ''
-}
-
-const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5'
 </script>
 
 <template>
@@ -46,18 +39,16 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
         <Icon name="pinFilled" :size="14" class="shrink-0 text-rail-faint" />
       </template>
     </GroupRow>
-    <ul v-if="!tree.pinned.collapsed" :class="list" data-test="card-list">
-      <TeamCards
-        v-for="c in tree.pinned.cards"
-        :key="c.session.id"
-        :card="c"
-        :listed-on="machine"
-        :selected="selected"
-        :now="now"
-        @toggle="(key) => emit('toggle', key)"
-        @delete="(card) => emit('delete', card)"
-      />
-    </ul>
+    <CardList
+      v-if="!tree.pinned.collapsed"
+      :cards="tree.pinned.cards"
+      :terminals="tree.pinned.terminals"
+      :machine="machine"
+      :selected="selected"
+      :now="now"
+      @toggle="(key) => emit('toggle', key)"
+      @delete="(card) => emit('delete', card)"
+    />
   </section>
 
   <section v-for="p in projects" :key="p.key" class="mt-1.5" data-test="project">
@@ -65,7 +56,7 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
       kind="project"
       :label="p.title"
       :hint="p.hint"
-      :tip="projectTip(p)"
+      :tip="p.tip"
       :workspace="p.single"
       :collapsed="p.collapsed"
       :count="p.count"
@@ -75,18 +66,16 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
       @toggle="emit('toggle', p.key)"
     />
     <template v-if="!p.collapsed">
-      <ul v-if="p.single" :class="list" data-test="card-list">
-        <TeamCards
-          v-for="c in p.single.cards"
-          :key="c.session.id"
-          :card="c"
-          :listed-on="machine"
-          :selected="selected"
-          :now="now"
-          @toggle="(key) => emit('toggle', key)"
-          @delete="(card) => emit('delete', card)"
-        />
-      </ul>
+      <CardList
+        v-if="p.single"
+        :cards="p.single.cards"
+        :terminals="p.single.terminals"
+        :machine="machine"
+        :selected="selected"
+        :now="now"
+        @toggle="(key) => emit('toggle', key)"
+        @delete="(card) => emit('delete', card)"
+      />
       <div
         v-for="ws in p.workspaces"
         :key="ws.key"
@@ -105,18 +94,16 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
           :unusable="unusable"
           @toggle="emit('toggle', ws.key)"
         />
-        <ul v-if="!ws.collapsed" :class="list" data-test="card-list">
-          <TeamCards
-            v-for="c in ws.cards"
-            :key="c.session.id"
-            :card="c"
-            :listed-on="machine"
-            :selected="selected"
-            :now="now"
-            @toggle="(key) => emit('toggle', key)"
-            @delete="(card) => emit('delete', card)"
-          />
-        </ul>
+        <CardList
+          v-if="!ws.collapsed"
+          :cards="ws.cards"
+          :terminals="ws.terminals"
+          :machine="machine"
+          :selected="selected"
+          :now="now"
+          @toggle="(key) => emit('toggle', key)"
+          @delete="(card) => emit('delete', card)"
+        />
       </div>
     </template>
   </section>
@@ -139,17 +126,40 @@ const list = 'ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2
     >
       <template #icon><StatusMark :status="g.status" aria-hidden="true" /></template>
     </GroupRow>
-    <ul v-if="!g.collapsed" :class="list" data-test="card-list">
-      <TeamCards
-        v-for="c in g.cards"
-        :key="c.session.id"
-        :card="c"
-        :listed-on="machine"
-        :selected="selected"
-        :now="now"
-        @toggle="(key) => emit('toggle', key)"
-        @delete="(card) => emit('delete', card)"
-      />
-    </ul>
+    <CardList
+      v-if="!g.collapsed"
+      :cards="g.cards"
+      :terminals="[]"
+      :machine="machine"
+      :selected="selected"
+      :now="now"
+      @toggle="(key) => emit('toggle', key)"
+      @delete="(card) => emit('delete', card)"
+    />
+  </section>
+
+  <section v-if="tree.terminalGroup" class="mt-1.5" data-test="terminal-group">
+    <GroupRow
+      kind="terminal-group"
+      :label="texts.terminals"
+      :workspace="null"
+      :collapsed="tree.terminalGroup.collapsed"
+      :count="tree.terminalGroup.count"
+      :worst="null"
+      @toggle="emit('toggle', tree.terminalGroup.key)"
+    >
+      <template #icon>
+        <Icon name="terminal" :size="14" class="shrink-0 text-rail-faint" />
+      </template>
+    </GroupRow>
+    <CardList
+      v-if="!tree.terminalGroup.collapsed"
+      :cards="[]"
+      :terminals="tree.terminalGroup.terminals"
+      undivided
+      :machine="machine"
+      :selected="selected"
+      :now="now"
+    />
   </section>
 </template>

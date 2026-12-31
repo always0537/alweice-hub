@@ -24,6 +24,9 @@ const readings = new Map<MachineId, Reading>()
 const isSupported = (m: MachineId): boolean =>
   m === 'local' || (machineOf(m)?.features?.includes('terminals') ?? false)
 
+const mayHaveTerminals = (m: MachineId): boolean =>
+  isSupported(m) || machineOf(m)?.state === 'offline'
+
 export function terminalsOf(m: MachineId): TerminalList & { supported: boolean } {
   const { terminals = null, offline = false } = lists.get(m) ?? {}
   return { terminals, offline, supported: isSupported(m) }
@@ -32,6 +35,9 @@ export function terminalsOf(m: MachineId): TerminalList & { supported: boolean }
 export function terminalOf(m: MachineId, id: string): Terminal | null {
   return lists.get(m)?.terminals?.find((t) => t.id === id) ?? null
 }
+
+export const knownTerminals = (m: MachineId): Terminal[] | null =>
+  mayHaveTerminals(m) ? terminalsOf(m).terminals : []
 
 export const terminalNames: Names = {
   now: (id, m) => terminalOf(m, id)?.name,
@@ -56,7 +62,7 @@ export function isOwnTerminal(t: Terminal, m: MachineId): boolean | null {
 }
 
 export async function readTerminals(m: MachineId): Promise<void> {
-  if (!isSupported(m)) {
+  if (!mayHaveTerminals(m)) {
     forgetTerminals(m)
     return
   }

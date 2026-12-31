@@ -6,6 +6,7 @@ import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { machineOf, machinesState, machineUnusable } from '../../machines'
 import { sessionsOf, sessionsState, shownSessions } from '../../sessions'
+import { knownTerminals } from '../../terminals'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
 import { openNewConversation, openSettings } from '../../ui'
@@ -21,7 +22,7 @@ import { usePrefs } from './prefs'
 import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
 import ViewOptions from './ViewOptions.vue'
-import { shownSession } from '../../workspace/tabs'
+import { shownListedTab } from '../../workspace/tabs'
 
 const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ collapse: [] }>()
@@ -29,7 +30,7 @@ const emit = defineEmits<{ collapse: [] }>()
 const route = useRoute()
 const theme = useTheme()
 
-const selected = computed(() => shownSession(route))
+const selected = computed(() => shownListedTab(route))
 
 const now = useNow(30_000)
 
@@ -48,6 +49,7 @@ const machines = computed(() =>
     prefs.value,
     { query: query.value },
     machinePrefs.collapsed.value,
+    knownTerminals,
   ),
 )
 const tree = computed(() => machines.value[0]!.tree)
@@ -64,7 +66,7 @@ const EMPTY: Record<Empty, { test: string; text: string }> = {
 
 function emptyOf(m: MachineId): Empty | null {
   const st = sessionsOf(m)
-  if ((st.sessions?.length ?? 0) > 0) return null
+  if ((st.sessions?.length ?? 0) > 0 || (knownTerminals(m)?.length ?? 0) > 0) return null
   if (m === 'local') {
     if (st.hasAgents === false) return 'noAgents'
     return st.sessions === null || st.hasAgents === null ? 'loading' : 'none'
@@ -79,7 +81,7 @@ watch(
     const lists = machinesState.order.map((m) => ({
       machine: m,
       sessions: sessionsOf(m).sessions,
-      terminals: [],
+      terminals: knownTerminals(m),
     }))
     const present = keysStillThere(prefs.value.collapsed, lists, machinesState.loaded)
     return [...present].sort().join('\n')
@@ -97,7 +99,7 @@ watch(
   { immediate: true },
 )
 const selectedPlace = computed(() =>
-  selected.value === null ? null : placeOf(machines.value, { kind: 'session', ...selected.value }),
+  selected.value === null ? null : placeOf(machines.value, selected.value),
 )
 function openGroups({ machine, groups }: Place) {
   expand(groups)
@@ -248,7 +250,7 @@ const footBtn =
           {{ EMPTY[emptyOf('local')!].text }}
         </p>
         <div
-          v-else-if="filtering && tree.pinned === null && tree.groups.length === 0"
+          v-else-if="filtering && machines[0]!.count === 0"
           class="px-3 py-6 text-center text-[13px] text-rail-muted"
           data-test="no-matching"
         >

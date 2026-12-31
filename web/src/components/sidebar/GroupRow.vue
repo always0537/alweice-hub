@@ -17,7 +17,7 @@ const {
   machine = 'local',
   unusable = false,
 } = defineProps<{
-  kind: 'project' | 'workspace' | 'status-group' | 'pinned'
+  kind: 'project' | 'workspace' | 'status-group' | 'terminal-group' | 'pinned'
   label: string
   hint?: string | null
   tip?: string
@@ -36,6 +36,7 @@ const LABEL_TESTS = {
   project: 'project-name',
   workspace: 'workspace-label',
   'status-group': 'status-group-label',
+  'terminal-group': 'terminal-group-label',
   pinned: 'pinned-label',
 } as const
 const labelTest = computed(() => LABEL_TESTS[kind])

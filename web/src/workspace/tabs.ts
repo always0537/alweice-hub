@@ -72,7 +72,7 @@ export type Tab =
       group: DiffGroup
     }
 type FileOf = Tab & { kind: 'file' }
-type ListedOf = Tab & { kind: 'session' | 'terminal' }
+export type ListedTab = Tab & { kind: 'session' | 'terminal' }
 type CodedTab = Tab & { kind: 'file' | 'diff' }
 
 export type FileMode = 'view' | 'edit'
@@ -177,10 +177,12 @@ function forgetCodes(): void {
   resolving = null
 }
 
-const sessionTab = (m: MachineId, id: string): ListedOf => ({ kind: 'session', machine: m, id })
-const terminalTab = (m: MachineId, id: string): ListedOf => ({ kind: 'terminal', machine: m, id })
+const sessionTab = (m: MachineId, id: string): ListedTab => ({ kind: 'session', machine: m, id })
+const terminalTab = (m: MachineId, id: string): ListedTab => ({ kind: 'terminal', machine: m, id })
 
-function listedTabAt(route: RouteLocationNormalizedLoaded): ListedOf | null {
+type Address = Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>
+
+function listedTabAt(route: Address): ListedTab | null {
   const m = selectedMachine(route)
   const session = selectedSessionId(route)
   if (session !== null) return sessionTab(m, session)
@@ -188,22 +190,24 @@ function listedTabAt(route: RouteLocationNormalizedLoaded): ListedOf | null {
   return terminal === null ? null : terminalTab(m, terminal)
 }
 
-export const isListed = (tab: Tab): tab is ListedOf =>
+export const isListed = (tab: Tab): tab is ListedTab =>
   tab.kind === 'session' || tab.kind === 'terminal'
 
-const listOf = ({ kind, machine }: ListedOf): readonly { id: string }[] | null =>
+const listOf = ({ kind, machine }: ListedTab): readonly { id: string }[] | null =>
   kind === 'session' ? sessionsOf(machine).sessions : terminalsOf(machine).terminals
 
-export function shownSession(
-  route: Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>,
-): { machine: MachineId; id: string } | null {
-  const id = selectedSessionId(route)
-  if (id === null) return null
-  const machine = selectedMachine(route)
+export function shownListedTab(route: Address): ListedTab | null {
+  const listed = listedTabAt(route)
+  if (listed === null) return null
   const tab = activeTab.value
-  const other = tab !== null && tabKey(tab) !== tabKey(sessionTab(machine, id))
+  const other = tab !== null && tabKey(tab) !== tabKey(listed)
   const notHere = other || waiting.value || taken.value || stepping.value
-  return notHere && router !== null ? null : { machine, id }
+  return notHere && router !== null ? null : listed
+}
+
+export function shownSession(route: Address): { machine: MachineId; id: string } | null {
+  const shown = shownListedTab(route)
+  return shown?.kind === 'session' ? { machine: shown.machine, id: shown.id } : null
 }
 
 export const partsInView: ComputedRef<PartView[]> = computed(() =>
@@ -754,7 +758,7 @@ export function closeGoneSession(r: Router, m: MachineId, id: string, notice: bo
   closeGone(r, sessionTab(m, id), notice)
 }
 
-function closeGone(r: Router, tab: ListedOf, notice: boolean): void {
+function closeGone(r: Router, tab: ListedTab, notice: boolean): void {
   if (r === router && r.currentRoute.value.fullPath !== lastRoute?.fullPath) sync(r)
   drop([tabKey(tab)], notice)
   const here = listedTabAt(r.currentRoute.value)

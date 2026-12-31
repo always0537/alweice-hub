@@ -120,6 +120,12 @@ describe('the lists of terminals', () => {
     expect(idsOf('a')).toEqual(['T2'])
   })
 
+  it('of a machine that was offline since the Hub started are the ones kept', async () => {
+    answer(REMOTE, ok({ terminals: [aTerminal('T1')], offline: true }))
+    await signedIn([machine({ state: 'offline', features: [] })])
+    expect(idsOf('a')).toEqual(['T1'])
+  })
+
   it('are not asked of a machine without terminals, until it has them', async () => {
     await signedIn([machine({ features: [] })])
     expect(terminalsOf('a')).toEqual({ terminals: null, offline: false, supported: false })
