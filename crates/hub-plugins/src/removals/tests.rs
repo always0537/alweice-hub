@@ -284,3 +284,33 @@ async fn a_removed_plugin_does_not_come_back() {
     assert!(alone.stored().is_empty());
     alone.plugins.shutdown().await;
 }
+
+#[tokio::test]
+async fn removing_a_plugin_forgets_its_settings() {
+    let alone = Alone::with_ids(&["claude", "codex"]).await;
+    let files = [
+        ("jira/skills/a/SKILL.md", SKILL),
+        ("jenkins/skills/a/SKILL.md", SKILL),
+    ];
+    let offered = offering("qa", &["jira", "jenkins"]);
+    let id = alone.add("qa", &offered, &files).await;
+    for name in ["jira", "jenkins"] {
+        assert_eq!(alone.take(&id, name).await, None, "{name}");
+    }
+    alone.switch_in_project("claude", "one", "jira", true).await;
+    for name in ["JIRA", "jenkins"] {
+        alone.switch_in_project("codex", "two", name, false).await;
+    }
+    let before = alone.switched_in_projects().await;
+    assert_eq!(before.len(), 3);
+
+    alone.fake.fail("codex", "remove", "codex said no");
+    assert!(alone.uninstall("jira").await.is_some());
+    assert_eq!(alone.switched_in_projects().await, before);
+
+    alone.fake.mend("codex", "remove");
+    assert_eq!(alone.uninstall("jira").await, None);
+    let left = ["codex two jenkins 0"];
+    assert_eq!(alone.switched_in_projects().await, left);
+    alone.plugins.shutdown().await;
+}
