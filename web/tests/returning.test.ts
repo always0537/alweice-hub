@@ -357,6 +357,16 @@ describe('what the Hub could not set back', () => {
       expect(lineThen.at(-1)).toBe(true)
     })
 
+    it('who comes back to where they had scrolled up is not moved', async () => {
+      await openOn('local', [notes(MODE), back('S2')])
+      const { lineThen } = scrolledTo(100)
+      await go('S2')
+      lineThen.length = 0
+      await go('S1')
+      expect(lines()).toEqual([MODE_LINE])
+      expect(lineThen).toEqual([])
+    })
+
     it('scrolled up stays there', async () => {
       await openOn('local', [back()])
       const { scroller, lineThen } = scrolledTo(100)
