@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
-use hub_base::clock::Clock;
 use serde_json::{Value, json};
 
 const DELETE: &str = "/api/files/delete";
@@ -92,62 +91,6 @@ fn assert_trash_event(socket: &mut Socket) {
     let event = trash_event(socket);
     assert_eq!(event["session"], Value::Null, "{event}");
     assert_eq!(event["data"], json!({}), "{event}");
-}
-
-#[cfg(windows)]
-#[test]
-fn a_file_another_program_holds_is_in_use() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let (c, cookie) = core();
-    let file = c.home().join("open.txt");
-    fs::write(&file, b"x").unwrap();
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(&file)
-        .unwrap();
-    let r = delete(&c, &cookie, &[&file], false);
-    drop(held);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json()["items"][0]["error"]["code"],
-        "IN_USE",
-        "{}",
-        r.body
-    );
-    assert!(file.is_file());
-    assert_eq!(rows(&c), 0);
-}
-
-#[test]
-fn forever_deletes_without_the_trash() {
-    let (c, cookie) = core();
-    let file = c.home().join("a.txt");
-    let dir = c.home().join("dir");
-    fs::write(&file, b"a").unwrap();
-    fs::create_dir_all(dir.join("sub")).unwrap();
-    fs::write(dir.join("sub").join("b.txt"), b"b").unwrap();
-    let r = delete(&c, &cookie, &[&file, &dir], true);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        json!({"items": [
-            {"path": normalized(&c, &file)},
-            {"path": normalized(&c, &dir)},
-        ]})
-    );
-    assert!(fs::symlink_metadata(&file).is_err());
-    assert!(fs::symlink_metadata(&dir).is_err());
-    assert_eq!(rows(&c), 0);
-    assert!(!trash_files(&c).exists() || fs::read_dir(trash_files(&c)).unwrap().next().is_none());
-
-    let hubs = c.data_dir().join("hub.db");
-    let gone = c.home().join("gone");
-    let r = delete(&c, &cookie, &[&hubs, &gone], true);
-    let items = r.json()["items"].clone();
-    assert_eq!(items[0]["error"]["code"], "PATH_LOCKED");
-    assert_eq!(items[1]["error"]["code"], "ITEM_GONE");
-    assert!(hubs.is_file());
 }
 
 #[cfg(unix)]
@@ -244,13 +187,6 @@ fn list(c: &TestCore, cookie: &str) -> Vec<Value> {
     r.json()["items"].as_array().unwrap().clone()
 }
 
-fn listed_ids(c: &TestCore, cookie: &str) -> Vec<String> {
-    list(c, cookie)
-        .iter()
-        .map(|i| i["id"].as_str().unwrap().to_string())
-        .collect()
-}
-
 fn restore(c: &TestCore, cookie: &str, body: &Value) -> Value {
     let r = post(c, cookie, RESTORE, body);
     assert_eq!(r.status, 200, "{}", r.body);
@@ -271,69 +207,6 @@ fn eventually(what: &str, check: impl FnMut() -> bool) {
 }
 
 #[test]
-fn the_list_is_newest_first() {
-    let (c, cookie) = core();
-    let first = c.home().join("first.txt");
-    let second = c.home().join("second");
-    fs::write(&first, b"12345").unwrap();
-    fs::create_dir(&second).unwrap();
-    let a = trash(&c, &cookie, &first);
-    c.clock.advance(10);
-    let b = trash(&c, &cookie, &second);
-    let items = list(&c, &cookie);
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["id"], b);
-    assert_eq!(items[1]["id"], a);
-    let at = c.clock.now() * 1000;
-    assert_eq!(items[0]["name"], "second");
-    assert_eq!(items[0]["original"], normalized(&c, &second));
-    assert_eq!(items[0]["kind"], "dir");
-    assert_eq!(items[0]["at"], at);
-    assert_eq!(items[0]["reason"], "deleted");
-    assert_eq!(items[1]["kind"], "file");
-    assert_eq!(items[1]["at"], at - 10_000);
-    for item in &items {
-        assert!(item["size"].is_null() || item["size"].is_u64(), "{item}");
-    }
-    eventually("the size is counted", || {
-        list(&c, &cookie)
-            .iter()
-            .any(|i| i["id"] == a && i["size"] == 5)
-    });
-
-    let id = ulid::Ulid::from_parts((c.clock.now() * 1000 + 1) as u64, 7).to_string();
-    let root = c.data_dir().join("trash");
-    fs::write(root.join("files").join(&id), b"old").unwrap();
-    c.db()
-        .execute(
-            "INSERT INTO trash_items (id, root, original, name, kind, size, at, reason)
-             VALUES (?1, ?2, ?3, 'old.txt', 'file', 3, ?4, 'replaced')",
-            rusqlite::params![
-                id,
-                root.to_string_lossy(),
-                c.home().join("old.txt").to_string_lossy(),
-                c.clock.now() * 1000 + 1
-            ],
-        )
-        .unwrap();
-    let items = list(&c, &cookie);
-    assert_eq!(items[0]["id"], id);
-    assert_eq!(items[0]["reason"], "replaced");
-}
-
-#[test]
-fn the_list_leaves_out_what_is_30_days_old() {
-    let (c, cookie) = core();
-    let file = c.home().join("old.txt");
-    fs::write(&file, b"x").unwrap();
-    trash(&c, &cookie, &file);
-    c.clock.advance(30 * 86_400 + 1);
-    let cookie = sign_in(&c);
-    assert!(list(&c, &cookie).is_empty());
-    assert_eq!(rows(&c), 1);
-}
-
-#[test]
 fn restoring_puts_an_item_back() {
     let (c, cookie) = core();
     let docs = c.home().join("docs");
@@ -351,22 +224,6 @@ fn restoring_puts_an_item_back() {
     assert!(list(&c, &cookie).is_empty());
     assert!(!in_trash(&c, &id).exists());
     assert_trash_event(&mut socket);
-}
-
-#[test]
-fn restoring_makes_the_folders_again() {
-    let (c, cookie) = core();
-    let a = c.home().join("a");
-    fs::create_dir_all(a.join("b")).unwrap();
-    let file = a.join("b").join("c.txt");
-    fs::write(&file, b"c").unwrap();
-    let id = trash(&c, &cookie, &file);
-    let r = delete(&c, &cookie, &[&a], true);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert!(!a.exists());
-    let body = restore(&c, &cookie, &json!({ "ids": [id] }));
-    assert_eq!(body["items"][0]["path"], normalized(&c, &file));
-    assert_eq!(fs::read(&file).unwrap(), b"c");
 }
 
 fn project(c: &TestCore, cookie: &str, dir: &str) -> (String, PathBuf) {
@@ -423,68 +280,4 @@ fn folders_merge_and_a_skip_leaves_part_in_the_trash() {
     assert_eq!(fs::read(proj.join("a.txt")).unwrap(), b"new");
     assert!(list(&c, &cookie).is_empty());
     assert!(!in_trash(&c, &id).exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn an_item_that_cannot_go_back_stays() {
-    use std::os::unix::fs::PermissionsExt;
-    let (c, cookie) = core();
-    let p = c.home().join("p");
-    fs::create_dir_all(p.join("q")).unwrap();
-    let file = p.join("q").join("x.txt");
-    fs::write(&file, b"x").unwrap();
-    let id = trash(&c, &cookie, &file);
-    fs::remove_dir(p.join("q")).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o555)).unwrap();
-    let body = restore(&c, &cookie, &json!({ "ids": [id] }));
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(
-        body["items"][0]["error"]["code"], "PERMISSION_DENIED",
-        "{body}"
-    );
-    assert_eq!(listed_ids(&c, &cookie), vec![id.clone()]);
-    assert!(in_trash(&c, &id).is_file());
-}
-
-#[test]
-fn deleting_from_the_trash_and_emptying_it() {
-    let (c, cookie) = core();
-    let mut ids = Vec::new();
-    for name in ["a.txt", "b.txt", "c"] {
-        let p = c.home().join(name);
-        if name == "c" {
-            fs::create_dir_all(p.join("in")).unwrap();
-            fs::write(p.join("in").join("f"), b"f").unwrap();
-        } else {
-            fs::write(&p, b"x").unwrap();
-        }
-        ids.push(trash(&c, &cookie, &p));
-    }
-    let mut socket = events(&c);
-    let r = post(
-        &c,
-        &cookie,
-        "/api/files/trash/delete",
-        &json!({"ids": [ids[0], "01JF0000000000000000000000"]}),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({}));
-    assert!(!listed_ids(&c, &cookie).contains(&ids[0]));
-    assert_trash_event(&mut socket);
-    eventually("the item is deleted", || !in_trash(&c, &ids[0]).exists());
-    assert_error(
-        &post(&c, &cookie, "/api/files/trash/delete", &json!({"ids": "x"})),
-        400,
-        "BAD_REQUEST",
-    );
-
-    let r = post(&c, &cookie, "/api/files/trash/empty", &json!({}));
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({}));
-    assert!(list(&c, &cookie).is_empty());
-    assert_eq!(rows(&c), 0);
-    eventually("the items are deleted", || {
-        ids.iter().all(|id| !in_trash(&c, id).exists())
-    });
 }

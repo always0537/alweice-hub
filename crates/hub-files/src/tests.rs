@@ -198,3 +198,36 @@ fn a_nul_byte_near_the_start_makes_a_file_binary() {
     late.push(0);
     assert_eq!(sniff(&late, true).0, FileKind::Text);
 }
+
+#[cfg(unix)]
+pub(crate) fn is_root(folder: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(folder).unwrap().uid() == 0
+}
+
+#[cfg(unix)]
+pub(crate) fn mkfifo(path: &std::path::Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+pub(crate) fn set_read_only(path: &std::path::Path, read_only: bool) {
+    #[cfg(unix)]
+    hub_platform::set_unix_mode(path, if read_only { 0o444 } else { 0o644 }).unwrap();
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn held(path: &std::path::Path, share: u32) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::File::options()
+        .read(true)
+        .share_mode(share)
+        .open(path)
+        .unwrap()
+}

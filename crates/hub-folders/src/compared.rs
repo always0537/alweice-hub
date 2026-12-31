@@ -183,3 +183,6 @@ impl Compared {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

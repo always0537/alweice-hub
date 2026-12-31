@@ -72,3 +72,6 @@ fn create(protected: &Protected, dir: &Path, name: &str) -> Result<PathBuf, ApiE
         Err(e) => Err(ItemError::from_io(&e).into_api()),
     }
 }
+
+#[cfg(test)]
+mod tests;

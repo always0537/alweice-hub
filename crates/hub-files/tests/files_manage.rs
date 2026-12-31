@@ -64,22 +64,6 @@ fn names_in(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn mkdir_makes_a_folder() {
-    let (c, cookie) = core();
-    let proj = c.home().join("proj");
-    fs::create_dir_all(&proj).unwrap();
-    let r = mkdir(&c, &cookie, &proj, "notes");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        json!({"path": normalized(&c, &proj.join("notes"))})
-    );
-    assert!(proj.join("notes").is_dir());
-    assert_eq!(mkdir(&c, &cookie, &c.home(), "top").status, 200);
-    assert_eq!(mkdir(&c, &cookie, c.dir.path(), "beside").status, 200);
-}
-
-#[test]
 fn mkdir_errors() {
     let (c, cookie) = core();
     let proj = c.home().join("proj");
@@ -165,89 +149,6 @@ fn rename_renames_files_and_folders() {
     assert_eq!(names_in(&proj), ["final.md", "new"]);
 }
 
-#[cfg(unix)]
-#[test]
-fn rename_renames_a_link_not_its_target() {
-    let (c, cookie) = core();
-    let proj = c.home().join("proj");
-    fs::create_dir_all(proj.join("target")).unwrap();
-    std::os::unix::fs::symlink(proj.join("target"), proj.join("link")).unwrap();
-    let r = rename(&c, &cookie, &proj.join("link"), "renamed");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert!(
-        fs::symlink_metadata(proj.join("renamed"))
-            .unwrap()
-            .is_symlink()
-    );
-    assert_eq!(names_in(&proj), ["renamed", "target"]);
-}
-
-#[test]
-fn rename_errors() {
-    let (c, cookie) = core();
-    let proj = c.home().join("proj");
-    fs::create_dir_all(&proj).unwrap();
-    fs::write(proj.join("a.txt"), b"a").unwrap();
-    fs::write(proj.join("b.txt"), b"b").unwrap();
-
-    assert_error(
-        &rename(&c, &cookie, &proj.join("a.txt"), "b.txt"),
-        409,
-        "NAME_TAKEN",
-    );
-    assert_eq!(fs::read(proj.join("a.txt")).unwrap(), b"a");
-    assert_eq!(fs::read(proj.join("b.txt")).unwrap(), b"b");
-
-    assert_error(
-        &rename(&c, &cookie, &proj.join("a.txt"), ""),
-        400,
-        "NAME_EMPTY",
-    );
-    let r = rename(&c, &cookie, &proj.join("a.txt"), "x/y");
-    assert_error(&r, 400, "NAME_INVALID");
-    assert!(
-        r.json()["error"]["message"].as_str().unwrap().contains('/'),
-        "{}",
-        r.body
-    );
-    assert_error(
-        &rename(&c, &cookie, &proj.join("gone.txt"), "x"),
-        404,
-        "ITEM_GONE",
-    );
-
-    let r = rename(&c, &cookie, &c.home(), "elsewhere");
-    assert_error(&r, 403, "PATH_LOCKED");
-    assert_eq!(
-        r.json()["error"]["message"],
-        "Drives and your home folder can't be changed."
-    );
-    let db = fs::read_dir(c.data_dir())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.is_file())
-        .unwrap();
-    let r = rename(&c, &cookie, &db, "moved");
-    assert_error(&r, 403, "PATH_LOCKED");
-    assert_eq!(r.json()["error"]["message"], "Hub needs this folder.");
-    assert!(db.exists());
-    assert_error(&rename(&c, &cookie, c.dir.path(), "x"), 403, "PATH_LOCKED");
-    assert_eq!(names_in(&proj), ["a.txt", "b.txt"]);
-}
-
-#[cfg(windows)]
-#[test]
-fn rename_changes_only_the_case() {
-    let (c, cookie) = core();
-    let proj = c.home().join("proj");
-    fs::create_dir_all(&proj).unwrap();
-    fs::write(proj.join("readme.md"), b"text").unwrap();
-    let r = rename(&c, &cookie, &proj.join("readme.md"), "README.md");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(names_in(&proj), ["README.md"]);
-    assert_eq!(fs::read(proj.join("README.md")).unwrap(), b"text");
-}
-
 fn changes(c: &TestCore) -> [(&'static str, Value); 2] {
     let home = c.home();
     [
@@ -279,19 +180,6 @@ fn changes_take_a_browser() {
         assert_error(&r, 403, "BROWSER_ONLY");
         let r = c.req("POST", &path, &[JSON], Some(&body));
         assert_eq!(r.status, 401, "{route}: {}", r.body);
-    }
-    assert_eq!(names_in(&c.home()), ["a.txt"]);
-}
-
-#[test]
-fn a_locked_browser_changes_nothing() {
-    let (c, cookie) = core();
-    fs::write(c.home().join("a.txt"), b"a").unwrap();
-    let r = c.req("POST", "/api/lock", &[("Cookie", &cookie), JSON], None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    for (route, body) in changes(&c) {
-        let r = post(&c, &cookie, &format!("/api/files/{route}"), &body);
-        assert_error(&r, 423, "LOCKED");
     }
     assert_eq!(names_in(&c.home()), ["a.txt"]);
 }

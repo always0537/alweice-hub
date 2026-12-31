@@ -985,3 +985,19 @@ async fn a_copy_leaves_the_roots() {
     assert!(s.exists("d/p/sub/f"));
     s.assert_roots(&["x/p/gone", "x/p/sub", "x/p"]);
 }
+
+#[tokio::test]
+async fn cancelling_while_asking_stops_at_once_and_dismiss_waits_for_the_end() {
+    let s = setup();
+    s.write("src/x.txt", b"new");
+    s.write("dest/x.txt", b"old");
+    let id = s.start(Op::Copy, &["src/x.txt"], "dest").id;
+    wait_for(&s, &id, |state| state == JobState::Asking).await;
+    assert_eq!(s.jobs.dismiss(&id), Ok(()));
+    assert_eq!(s.jobs.get(&id).unwrap().state, JobState::Asking);
+    assert_eq!(s.jobs.cancel(&id).unwrap().state, JobState::Cancelled);
+    assert_eq!(s.read("dest/x.txt"), b"old");
+    assert!(!s.exists("dest/x (1).txt"));
+    assert_eq!(s.jobs.dismiss(&id), Ok(()));
+    assert!(s.jobs.get(&id).is_none());
+}

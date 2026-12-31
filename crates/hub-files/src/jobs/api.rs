@@ -227,3 +227,6 @@ pub(crate) async fn dismiss(
         }),
     )
 }
+
+#[cfg(test)]
+mod tests;

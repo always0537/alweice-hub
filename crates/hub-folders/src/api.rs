@@ -115,3 +115,6 @@ async fn fetch(
     must_exist(&cwd).await?;
     Ok(Json(json!({ "problem": state.fetch(&cwd).await? })))
 }
+
+#[cfg(test)]
+mod tests;

@@ -151,3 +151,109 @@ async fn a_throttled_upload_waits_after_each_chunk() {
     assert_eq!(got.len(), 3);
     assert_eq!(start.elapsed(), Duration::from_secs(3));
 }
+
+mod placing {
+    use super::*;
+    use crate::rig::{Rig, browser, query, text, upload_headers};
+
+    async fn put(
+        rig: &Rig,
+        path: &Path,
+        more: &[(&str, &str)],
+        content: &'static [u8],
+    ) -> Result<Value, ApiError> {
+        let path = text(path);
+        let query = query(&[&[("path", path.as_str())], more].concat());
+        let (auth, headers) = (browser(), upload_headers(content.len()));
+        run_upload(&rig.state, auth.as_deref(), &headers, query, content.into()).await
+    }
+
+    fn assert_skipped(put: Result<Value, ApiError>) {
+        let e = put.unwrap_err();
+        assert_eq!((e.status.as_u16(), e.code), (409, "SKIPPED_NEW_CONFLICT"));
+    }
+
+    #[tokio::test]
+    async fn an_upload_makes_its_folders() {
+        let rig = Rig::new();
+        let path = rig.at("new/a/b/c.txt");
+        put(&rig, &path, &[("conflict", "fail")], b"c")
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"c");
+
+        let empty = rig.at("new/empty");
+        for _ in 0..2 {
+            let made = put(&rig, &empty, &[("conflict", "fail"), ("dir", "1")], b"").await;
+            assert_eq!(made, Ok(json!({"path": rig.normalized(&empty)})));
+            assert!(empty.is_dir());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_meeting_a_file_is_kept_beside_it() {
+        let rig = Rig::new();
+        let shots = rig.file("d/shots", b"a file");
+        let path = shots.join("a.png");
+        assert_skipped(put(&rig, &path, &[("conflict", "fail")], b"png").await);
+
+        let kept = shots.with_file_name("shots (1)");
+        let told = json!({
+            "path": rig.normalized(&kept.join("a.png")),
+            "dirRenamed": {"from": rig.normalized(&shots), "to": rig.normalized(&kept)},
+        });
+        let placed = put(&rig, &path, &[("conflict", "keep")], b"png").await;
+        assert_eq!(placed, Ok(told));
+        assert_eq!(fs::read(&shots).unwrap(), b"a file");
+        assert_eq!(fs::read(kept.join("a.png")).unwrap(), b"png");
+    }
+
+    #[tokio::test]
+    async fn a_folder_replaces_the_file_it_meets() {
+        let rig = Rig::new();
+        let path = rig.file("d/shots", b"a file").join("a.png");
+        let placed = put(&rig, &path, &[("conflict", "replace")], b"png").await;
+        assert_eq!(placed, Ok(json!({"path": rig.normalized(&path)})));
+        assert_eq!(fs::read(&path).unwrap(), b"png");
+        let trashed: Vec<(String, String)> = rig
+            .db()
+            .prepare("SELECT id, reason FROM trash_items")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(trashed.len(), 1, "{trashed:?}");
+        assert_eq!(trashed[0].1, "replaced");
+        assert_eq!(fs::read(rig.in_trash(&trashed[0].0)).unwrap(), b"a file");
+    }
+
+    #[tokio::test]
+    async fn an_empty_folder_meeting_a_file() {
+        let rig = Rig::new();
+        let e = rig.file("e", b"a file");
+        let asked = |conflict| [("conflict", conflict), ("dir", "1")];
+        assert_skipped(put(&rig, &e, &asked("fail"), b"").await);
+        let kept = e.with_file_name("e (1)");
+        let to = rig.normalized(&kept);
+        let told = json!({"path": to, "dirRenamed": {"from": rig.normalized(&e), "to": to}});
+        assert_eq!(put(&rig, &e, &asked("keep"), b"").await, Ok(told));
+        assert!(kept.is_dir() && e.is_file());
+        put(&rig, &e, &asked("replace"), b"").await.unwrap();
+        assert!(e.is_dir());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_plan_renames_a_reserved_folder_name() {
+        let rig = Rig::new();
+        let protected = protected(&rig.state).await.unwrap();
+        let items = [PlanItem {
+            rel: "CON/x.txt".into(),
+            is_dir: false,
+        }];
+        let plan = check_plan(&protected, &rig.folder("dest"), &items).unwrap();
+        let expected = json!([{"rel": "CON/x.txt", "target": "CON_/x.txt", "renamed": true}]);
+        assert_eq!(plan["items"], expected);
+    }
+}
