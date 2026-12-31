@@ -181,6 +181,12 @@ pub enum MailState {
     Kept { why: KeptWhy },
 }
 
+impl MailState {
+    pub(crate) fn is_last(self) -> bool {
+        !matches!(self, MailState::Waiting | MailState::Read)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MailStatus {
     pub id: String,

@@ -8,6 +8,7 @@ use super::{TeamChanges, is_gone};
 use crate::act::{ActError, MailStatus, TeamMail};
 use crate::acting::Place;
 use crate::check::{Duties, NoDuties};
+use crate::decisions::Decisions;
 use crate::live::Seen;
 use crate::reports::Reports;
 use crate::session::{Ask, Member};
@@ -19,11 +20,13 @@ mod tests;
 struct TeamDuties {
     changes: Arc<TeamChanges>,
     reports: Reports,
+    decisions: Decisions,
 }
 
 pub(crate) fn duties(
     is_on: bool,
     changes: &Arc<TeamChanges>,
+    decisions: &Decisions,
     closing: &watch::Receiver<bool>,
 ) -> Arc<dyn Duties> {
     if !is_on {
@@ -32,6 +35,7 @@ pub(crate) fn duties(
     Arc::new(TeamDuties {
         changes: changes.clone(),
         reports: Reports::new(changes.clone(), closing.clone()),
+        decisions: decisions.clone(),
     })
 }
 
@@ -40,7 +44,9 @@ impl Duties for TeamDuties {
         self.reports.result_unread(lead, worker);
     }
 
-    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
+    fn asks_the_lead(&self, lead: &Place, worker: &Place, asks: &[Ask]) {
+        self.decisions.asks_the_lead(lead, worker, asks);
+    }
 
     fn worker_gone(&self, lead: &Place, worker: &Member) {
         let (changes, lead, worker) = (self.changes.clone(), lead.clone(), worker.clone());
@@ -54,6 +60,7 @@ impl Duties for TeamDuties {
 
     fn mail_moved(&self, lead: &Place, status: &MailStatus) {
         self.reports.mail_moved(lead, status);
+        self.decisions.mail_moved(lead, status);
     }
 }
 

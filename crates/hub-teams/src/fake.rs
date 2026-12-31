@@ -16,6 +16,7 @@ use crate::act::{
 use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
 use crate::check::{Check, Duties, Hub};
+use crate::decisions::Decisions;
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
@@ -66,6 +67,7 @@ pub(crate) struct FakeSide {
     opened: Mutex<Vec<(NewWorker, Value)>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
     mail_state: Mutex<MailState>,
+    mail_states: Mutex<HashMap<String, MailState>>,
     calls: Mutex<Vec<String>>,
     failing: Mutex<Failing>,
     lists: watch::Sender<usize>,
@@ -84,6 +86,7 @@ impl FakeSide {
             opened: Mutex::default(),
             mails: Mutex::default(),
             mail_state: Mutex::new(MailState::Waiting),
+            mail_states: Mutex::default(),
             calls: Mutex::default(),
             failing: Mutex::new(Box::new(|_| None)),
             lists: watch::Sender::new(0),
@@ -137,6 +140,11 @@ impl FakeSide {
 
     pub(crate) fn answer_mail_with(&self, state: MailState) {
         *self.mail_state.lock().unwrap() = state;
+    }
+
+    pub(crate) fn mail_is(&self, id: &str, state: MailState) {
+        let mut states = self.mail_states.lock().unwrap();
+        states.insert(id.to_string(), state);
     }
 
     pub(crate) fn mails(&self) -> Vec<(String, TeamMail)> {
@@ -308,7 +316,8 @@ impl TeamSessions for FakeSide {
     async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
         self.called(format!("mail {session} {}", mail.id)).await?;
         self.may_talk(session)?;
-        let state = *self.mail_state.lock().unwrap();
+        let known = self.mail_states.lock().unwrap().get(&mail.id).copied();
+        let state = known.unwrap_or(*self.mail_state.lock().unwrap());
         let id = mail.id.clone();
         let mut mails = self.mails.lock().unwrap();
         mails.push((session.to_string(), mail));
@@ -327,10 +336,12 @@ impl TeamSessions for FakeSide {
         &self,
         session: &str,
         request: &str,
-        _by: HandedBy,
-        _note: Option<String>,
+        by: HandedBy,
+        note: Option<String>,
     ) -> Result<(), ActError> {
-        self.called(format!("ask_user {session} {request}")).await
+        let (by, note) = (json!(by), json!(note));
+        self.called(format!("ask_user {session} {request} {by} {note}"))
+            .await
     }
 
     async fn answer(
@@ -522,7 +533,12 @@ impl World {
     }
 
     pub(crate) fn start_checking(&self, teams: &Inner) {
-        let duties = duties(teams.is_on, &teams.changes, &teams.closing);
+        let duties = duties(
+            teams.is_on,
+            &teams.changes,
+            &teams.decisions,
+            &teams.closing,
+        );
         let _ = self.duties.0.set(duties.clone());
         let check = Check {
             own: teams.own.clone(),
@@ -544,6 +560,7 @@ impl World {
 
     pub(crate) fn teams_of(&self, own: Hub, is_on: bool) -> Arc<Inner> {
         let changes = self.changes_of(own.clone());
+        let decisions = Decisions::new(changes.clone(), self.closing.subscribe());
         Arc::new(Inner {
             is_on,
             own: own.clone(),
@@ -554,6 +571,7 @@ impl World {
             inbox: Mutex::default(),
             turns: changes.turns.clone(),
             changes: changes.clone(),
+            decisions,
             notices: Arc::new(Notices {
                 is_on,
                 own: own.id,

@@ -4,9 +4,11 @@ mod agents;
 mod api;
 mod changes;
 mod check;
+mod decisions;
 #[cfg(test)]
 mod fake;
 mod follow;
+mod handing;
 mod hooks;
 mod hubs;
 mod letters;

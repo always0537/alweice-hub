@@ -4,6 +4,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::changes::tests::{Teams, here, lead, there, worker};
 use crate::check::Check;
+use crate::decisions::Decisions;
 use crate::fake::{THERE, view};
 
 fn checked(teams: &Teams) -> watch::Sender<bool> {
@@ -13,6 +14,7 @@ fn checked(teams: &Teams) -> watch::Sender<bool> {
 fn checked_while(is_on: bool, teams: &Teams) -> watch::Sender<bool> {
     let changes = teams.changes.clone();
     let (closing, closing_rx) = watch::channel(false);
+    let decisions = Decisions::new(changes.clone(), closing_rx.clone());
     let check = Check {
         own: changes.own.clone(),
         live: changes.live.clone(),
@@ -21,7 +23,7 @@ fn checked_while(is_on: bool, teams: &Teams) -> watch::Sender<bool> {
         follower: changes.follower.clone(),
         turns: changes.turns.clone(),
         log: changes.log.clone(),
-        duties: duties(is_on, &changes, &closing_rx),
+        duties: duties(is_on, &changes, &decisions, &closing_rx),
         closing: closing_rx,
     };
     tokio::spawn(Arc::new(check).run());

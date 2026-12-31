@@ -1,0 +1,248 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::act::{KeptWhy, MailEnd, MailState};
+use crate::fake::{HERE, THERE, World, with};
+use crate::reports::tests::{lead, until, worker};
+
+const ASKS: &str = "W:0:asks:g1-q1";
+const REMINDER: &str = "W:0:reminder:g1-q1";
+const ASKED_THE_USER: &str = "ask_user W g1-q1 \"hub\" null";
+const DONE: MailState = MailState::Over { end: MailEnd::Done };
+
+fn request(id: &str) -> Value {
+    json!({"requestId": id, "kind": "permission", "title": "git push", "body": "origin",
+           "options": [{"id": "a", "label": "Allow", "role": "once"},
+                       {"id": "s", "label": "Always", "role": "always"}]})
+}
+
+fn ask(id: &str, to: &str, by: Option<&str>) -> Value {
+    json!({"requestId": id, "to": to, "by": by, "note": null,
+           "request": request(id), "outcome": null})
+}
+
+fn asks(all: &[Value]) -> Value {
+    json!({ "asks": all })
+}
+
+fn waits_for_the_lead() -> Value {
+    asks(&[ask("g1-q1", "lead", None)])
+}
+
+fn asking(id: &str) -> Value {
+    let mut worker = worker(id);
+    worker["asks"] = json!([ask("g1-q1", "lead", None)]);
+    worker
+}
+
+impl World {
+    async fn asked(here: &[Value]) -> World {
+        let world = World::reporting(here, &[]).await;
+        world.change_here("W", waits_for_the_lead());
+        world.next(ASKS).await;
+        world
+    }
+
+    fn times(&self, call: &str) -> usize {
+        let calls = [self.here.calls(), self.there.calls()].concat();
+        calls.into_iter().filter(|made| made == call).count()
+    }
+
+    async fn until_the_user_is_asked(&self) {
+        until("the user", || self.times(ASKED_THE_USER) > 0).await;
+        assert_eq!(self.times(ASKED_THE_USER), 1);
+        self.change_here("W", asks(&[ask("g1-q1", "user", Some("hub"))]));
+    }
+
+    async fn after_another_request(&self) {
+        self.change_here("X", waits_for_the_lead());
+        self.next("X:0:asks:g1-q1").await;
+    }
+}
+
+fn over(end: &str) -> Value {
+    json!({ "state": "over", "end": end })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_goes_to_the_lead_whether_it_works_or_not() {
+    for turn_running in [false, true] {
+        let lead = lead(json!({ "turnRunning": turn_running }));
+        let world = World::reporting(&[lead, worker("W")], &[]).await;
+        let failed_before = json!({"told": {"reason": "quota", "userSaid": ["Skip it"]}});
+        world.here.change("W", &failed_before);
+        world.change_here("W", waits_for_the_lead());
+        let sent = world.next(ASKS).await;
+        assert_eq!((sent.wake, sent.start), (true, false));
+        let report = json!({"state": "asks", "request": request("g1-q1"), "background": 2,
+                            "userSaid": ["Skip it"]});
+        assert_eq!(json!(sent.mail.report), report);
+        assert_eq!(sent.mail.from.session, "W");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_that_leaves_a_request_is_reminded_once_then_the_user_is_asked() {
+    let world = World::asked(&[lead(json!({})), worker("W"), worker("X")]).await;
+    world.say_moved(ASKS, json!({"state": "read"}));
+    world.after_another_request().await;
+    assert_eq!(world.handed(REMINDER), []);
+
+    world.say_moved(ASKS, over("done"));
+    let sent = world.next(REMINDER).await;
+    assert!(sent.wake);
+    let report = json!(sent.mail.report);
+    assert_eq!(report["state"], "reminder");
+    assert_eq!(report["request"], request("g1-q1"));
+    assert_eq!(world.times(ASKED_THE_USER), 0);
+
+    world.say_moved(REMINDER, over("done"));
+    world.until_the_user_is_asked().await;
+    world.change_here("X", asks(&[ask("g1-q2", "lead", None)]));
+    world.next("X:0:asks:g1-q2").await;
+    assert_eq!(world.handed(ASKS).len(), 1);
+    assert_eq!(world.handed(REMINDER).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_that_cannot_decide_is_not_reminded() {
+    let moved = [
+        over("failed"),
+        over("stopped"),
+        json!({"state": "dropped"}),
+        json!({"state": "kept", "why": "quota"}),
+    ];
+    for state in moved {
+        let world = World::asked(&[lead(json!({})), worker("W")]).await;
+        world.say_moved(ASKS, json!({"state": "read"}));
+        world.say_moved(ASKS, state);
+        world.until_the_user_is_asked().await;
+        assert_eq!(world.handed(REMINDER), []);
+    }
+    let world = World::asked(&[lead(json!({})), worker("W")]).await;
+    world.say_moved(ASKS, json!({"state": "read"}));
+    world
+        .lead_is(json!({"state": "ended", "owner": null}))
+        .await;
+    world.until_the_user_is_asked().await;
+    assert_eq!(world.handed(REMINDER), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_out_of_reach_or_ended_leaves_the_request_to_the_user_at_once() {
+    let offline = ActError::Offline {
+        machine: "dev-box".to_string(),
+    };
+    let refused = ActError::refused("AGENT_REJECTED", "No.");
+    for error in [offline, refused] {
+        let world = World::reporting(&[lead(json!({})), worker("W")], &[]).await;
+        let is_mail = |call: &str| call.starts_with("mail");
+        world
+            .here
+            .fail(move |call| is_mail(call).then(|| error.clone()));
+        world.change_here("W", waits_for_the_lead());
+        world.until_the_user_is_asked().await;
+    }
+
+    let ended = lead(json!({"state": "ended", "owner": null}));
+    let world = World::reporting(&[ended, asking("W")], &[]).await;
+    world.until_the_user_is_asked().await;
+    assert_eq!(world.here.calls(), [ASKED_THE_USER]);
+
+    let world = World::reporting(&[lead(json!({})), worker("W")], &[]).await;
+    let why = KeptWhy::Quota;
+    world.here.answer_mail_with(MailState::Kept { why });
+    world.change_here("W", waits_for_the_lead());
+    world.until_the_user_is_asked().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_is_cut_off_is_sent_again_with_its_id() {
+    let world = World::reporting(&[lead(json!({})), worker("W")], &[]).await;
+    let mut cut_off = Vec::new();
+    world.here.fail(move |call| {
+        let is_first = !cut_off.contains(&call.to_string());
+        cut_off.push(call.to_string());
+        is_first.then_some(ActError::Unknown)
+    });
+    world.change_here("W", waits_for_the_lead());
+    world.next(ASKS).await;
+    assert_eq!(world.times(&format!("mail L {ASKS}")), 2);
+    world.say_moved(ASKS, over("failed"));
+    until("the user", || world.times(ASKED_THE_USER) == 2).await;
+}
+
+fn there(state: &[(&str, MailState)]) -> World {
+    World::with(|_, side, hubs| {
+        side.hold(&[lead(json!({})), asking("W")]);
+        for (id, state) in state {
+            side.mail_is(id, *state);
+        }
+        hubs.set_machine(true);
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_that_starts_again_goes_on_where_the_lead_is() {
+    let read = MailState::Read;
+    for (state, last) in [
+        (vec![(ASKS, read)], ASKS),
+        (vec![(ASKS, DONE), (REMINDER, read)], REMINDER),
+        (vec![(ASKS, DONE), (REMINDER, DONE)], ASKED_THE_USER),
+    ] {
+        let world = there(&state);
+        world.start_checking(&world.teams(true));
+        let last = match last {
+            ASKED_THE_USER => last.to_string(),
+            id => format!("mail L {id}"),
+        };
+        until(&last, || world.times(&last) == 1).await;
+        world.disconnect();
+        let is_away = |live: &LiveSessions| !live.is_online(THERE);
+        world.wait("the machine to go", is_away).await;
+        assert!(world.there.calls().last() == Some(&last));
+        assert!(world.times(&format!("mail L {REMINDER}")) <= 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn how_far_the_lead_is_is_asked_again_after_its_machine_was_away() {
+    let world = there(&[]);
+    world.start_checking(&world.teams(true));
+    let asked = format!("mail L {ASKS}");
+    until("the request", || world.times(&asked) == 1).await;
+    world.disconnect();
+    let is_away = |live: &LiveSessions| !live.is_online(THERE);
+    world.wait("the machine to go", is_away).await;
+    world.there.mail_is(ASKS, DONE);
+    world.connect();
+    let reminded = format!("mail L {REMINDER}");
+    until("the reminder", || world.times(&reminded) == 1).await;
+    assert_eq!(world.times(&asked), 2);
+}
+
+fn led_by(lead: &str) -> Value {
+    let lead = json!({"session": lead, "hub": crate::fake::HUB_HERE, "title": lead,
+                      "machine": "OFFICE-PC"});
+    json!({"lead": lead, "report": {"no": 1, "read": 1}, "asks": [ask("g1-q1", "lead", None)]})
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_changes_its_lead_asks_the_new_one() {
+    let mut other = with("M", json!({}));
+    other["team"] = lead(json!({}))["team"].clone();
+    let world = World::reporting(&[lead(json!({})), other, worker("W")], &[]).await;
+    let gate = world.here.hold_the_calls();
+    world.change_here("W", waits_for_the_lead());
+    let is_read = |call: &String| call == "report W";
+    until("the read", || world.here.calls().iter().any(is_read)).await;
+    world.change_here("W", led_by("M"));
+    let has_moved = |seen: &crate::live::Seen| seen.session.led_by() == Some("M");
+    world.wait_for(HERE, "W", has_moved).await;
+    gate.add_permits(100);
+    until("the new lead", || !world.here.mails().is_empty()).await;
+    let mails = world.here.mails();
+    let to = |(to, mail): &(String, crate::act::TeamMail)| (to.clone(), mail.id.clone());
+    let sent: Vec<_> = mails.iter().map(to).collect();
+    assert_eq!(sent, [("M".to_string(), "W:1:asks:g1-q1".to_string())]);
+}

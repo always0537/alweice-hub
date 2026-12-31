@@ -181,6 +181,7 @@ struct Side {
     quota_seq: u64,
     whole_since: Option<u64>,
     was_read: bool,
+    times_lost: u64,
     reading: Option<Reading>,
     sessions: BTreeMap<String, Kept>,
     removed: HashMap<String, u64>,
@@ -562,6 +563,10 @@ impl LiveSessions {
         self.team_changes.subscribe()
     }
 
+    pub(crate) fn look_again(&self) {
+        self.team_changes.send_modify(|times| *times += 1);
+    }
+
     pub(crate) fn is_whole(&self, machine: &str) -> bool {
         let live = self.lock();
         let side = live.machines.get(machine);
@@ -570,6 +575,18 @@ impl LiveSessions {
 
     pub(crate) fn last_read(&self, machine: &str) -> Option<u64> {
         self.lock().machines.get(machine)?.whole_since
+    }
+
+    pub(crate) fn times_lost(&self, machine: &str) -> u64 {
+        let live = self.lock();
+        let side = live.machines.get(machine);
+        side.map_or(0, |side| side.times_lost)
+    }
+
+    pub(crate) fn run_of(&self, machine: &str) -> String {
+        let live = self.lock();
+        let side = live.machines.get(machine);
+        side.map(|side| side.run.clone()).unwrap_or_default()
     }
 
     pub(crate) fn turns_over(&self, session: &Place) -> Option<u64> {
@@ -661,6 +678,7 @@ impl LiveSessions {
         let mut live = self.lock();
         let side = live.side(machine);
         side.whole_since = None;
+        side.times_lost += 1;
         side.reading = None;
         for kept in side.sessions.values_mut() {
             kept.last_end = None;
