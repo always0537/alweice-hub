@@ -68,3 +68,18 @@ pub(super) async fn read(at: &HostCtx, query: &str, variables: Value) -> Result<
     let reply = post(at, query, variables).await;
     reply.map_err(HostError::of_reading)
 }
+
+pub(super) async fn change(
+    at: &HostCtx,
+    mutation: &str,
+    name: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    let reply = post(at, mutation, json!({ "input": input })).await;
+    let reply = reply.map_err(HostError::of_changing)?;
+    match (reply.part(&format!("/{name}")), &reply.said) {
+        (Some(done), _) => Ok(done.clone()),
+        (None, Some(said)) => Err(HostError::Refused(said.clone())),
+        (None, None) => Err(HostError::Unknown),
+    }
+}

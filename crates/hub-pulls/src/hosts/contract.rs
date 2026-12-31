@@ -113,8 +113,6 @@ async fn every_host() {
     for host in ALL.iter().copied() {
         reads(host).await;
         fails_to_read(host).await;
-        if host.id() != "github" {
-            changes(host).await;
-        }
+        changes(host).await;
     }
 }

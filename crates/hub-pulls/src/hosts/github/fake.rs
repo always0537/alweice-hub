@@ -24,6 +24,10 @@ pub(super) struct World {
     pub(super) reviewed: Vec<u64>,
     pub(super) later_states: HashMap<u64, Vec<&'static str>>,
     pub(super) checks: Value,
+    pub(super) pulls_into_branch: u64,
+    pub(super) has_no_branch: bool,
+    pub(super) pushed_before_changes: bool,
+    pub(super) is_silent_after_changes: bool,
     pub(super) instead: HashMap<&'static str, Answer>,
 }
 
@@ -134,15 +138,62 @@ impl World {
         }
     }
 
+    fn meanwhile(&mut self) {
+        if self.pushed_before_changes {
+            for pull in &mut self.pulls {
+                pull["headRefOid"] = json!(PUSHED);
+            }
+        }
+        if self.is_silent_after_changes {
+            self.instead.insert("Newest", Err(CallError::Unknown));
+        }
+    }
+
+    fn merge(&mut self, input: &Value) -> Value {
+        let number = self.number_of(&input["pullRequestId"]);
+        self.change(number, "state", json!("MERGED"));
+        json!({ "mergePullRequest": { "pullRequest": self.pull(number) } })
+    }
+
+    fn approve(&mut self, input: &Value) -> Value {
+        let number = self.number_of(&input["pullRequestId"]);
+        let reviews = json!({ "nodes": [review("me", "APPROVED")] });
+        self.change(number, "latestOpinionatedReviews", reviews);
+        let review = json!({ "state": "APPROVED" });
+        json!({ "addPullRequestReview": { "pullRequestReview": review } })
+    }
+
+    fn number_of(&self, id: &Value) -> u64 {
+        let pull = self.pulls.iter().find(|pull| pull["id"] == *id);
+        pull.unwrap()["number"].as_u64().unwrap()
+    }
+
+    fn repository(&self) -> Value {
+        let branch = (!self.has_no_branch).then(|| json!({ "id": "REF" }));
+        let into_branch = json!({ "totalCount": self.pulls_into_branch });
+        json!({ "repository": { "ref": branch, "pullRequests": into_branch } })
+    }
+
     fn answer(&mut self, asked: &Asked) -> Answer {
         assert_eq!(asked.what, "/graphql");
         let operation = operation(asked);
+        if ["Merge", "Approve"].contains(&operation) {
+            self.meanwhile();
+        }
         if let Some(answer) = self.instead.get(operation) {
             return answer.clone();
         }
         let variables = &asked.args["variables"];
-        if operation == "List" {
-            return Ok(json!({ "data": self.found(variables) }));
+        let data = match operation {
+            "List" => Some(self.found(variables)),
+            "Merge" => Some(self.merge(&variables["input"])),
+            "Approve" => Some(self.approve(&variables["input"])),
+            "DeleteBranch" => Some(json!({ "deleteRef": { "clientMutationId": null } })),
+            "IntoBranch" | "Branch" => Some(self.repository()),
+            _ => None,
+        };
+        if let Some(data) = data {
+            return Ok(json!({ "data": data }));
         }
         let number = variables["number"].as_u64().unwrap();
         if operation == "Again" {
@@ -249,9 +300,19 @@ impl Stage for Fake {
         self.instead("List", Err(CallError::Unknown));
     }
 
-    fn keep_branches(&self) {}
+    fn keep_branches(&self) {
+        self.instead("DeleteBranch", refused("GitHub kept it."));
+    }
 
-    fn refuse_changes(&self, _said: &str) {}
+    fn refuse_changes(&self, said: &str) {
+        for change in ["Merge", "Approve"] {
+            self.instead(change, refused(said));
+        }
+    }
 
-    fn lose_answers_to_changes(&self) {}
+    fn lose_answers_to_changes(&self) {
+        for change in ["Merge", "Approve"] {
+            self.instead(change, Err(CallError::Unknown));
+        }
+    }
 }

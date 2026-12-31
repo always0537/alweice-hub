@@ -184,6 +184,22 @@ async fn other_changes_of_the_services_do_nothing() {
 }
 
 #[tokio::test]
+async fn signing_out_of_one_keeps_the_other() {
+    let calls = FakeCalls::default();
+    for (service, number) in [("one", 1), ("two", 2)] {
+        calls.set_sign_in(service, Some(1));
+        calls.answer(service, LIST, listed(&[(number, 10)]));
+    }
+    let rig = Rig::new(&[&ONE, &TWO], calls);
+    let of_two = rig.update().await["hosts"][1].take();
+    rig.calls.set_sign_in("one", None);
+    until("one list to go", || rig.keys().len() == 1).await;
+    assert_eq!(rig.keys(), ["two:acme/web-app:2"]);
+    assert_eq!(rig.list()["hosts"], json!([of_two]));
+    assert_eq!(rig.calls.asked().len(), 2);
+}
+
+#[tokio::test]
 async fn asked_too_often() {
     let rig = signed_in_to_one();
     rig.update().await;

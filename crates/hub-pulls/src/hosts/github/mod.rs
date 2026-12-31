@@ -1,4 +1,5 @@
 mod ask;
+mod changes;
 #[cfg(test)]
 pub(crate) mod fake;
 mod row;
@@ -58,9 +59,15 @@ const SEARCHES: [(&str, &str, Role); 3] = [
 
 pub struct GitHub;
 
-fn place_of(id: &PullId) -> Value {
+fn repo_of(id: &PullId) -> Value {
     let (owner, repo) = id.full_name.split_once('/').unwrap_or_default();
-    json!({ "owner": owner, "repo": repo, "number": id.number })
+    json!({ "owner": owner, "repo": repo })
+}
+
+fn place_of(id: &PullId) -> Value {
+    let mut place = repo_of(id);
+    place["number"] = json!(id.number);
+    place
 }
 
 fn with_searches(mut variables: Value, scope: &str) -> Value {
@@ -212,12 +219,18 @@ impl GitHost for GitHub {
         })
     }
 
-    async fn merge(&self, _: &HostCtx, _: &Pull, _: MergeHow) -> Result<Merged, HostError> {
-        Err(HostError::Refused("Not yet.".to_string()))
+    async fn merge(&self, at: &HostCtx, pull: &Pull, how: MergeHow) -> Result<Merged, HostError> {
+        let merged = changes::merge(at, pull, how.method).await?;
+        let branch_problem = if how.delete_branch && pull.can_delete_branch {
+            changes::delete_branch(at, &pull.id, &merged).await
+        } else {
+            None
+        };
+        Ok(Merged { branch_problem })
     }
 
-    async fn approve(&self, _: &HostCtx, _: &Pull) -> Result<(), HostError> {
-        Err(HostError::Refused("Not yet.".to_string()))
+    async fn approve(&self, at: &HostCtx, pull: &Pull) -> Result<(), HostError> {
+        changes::approve(at, pull).await
     }
 }
 
