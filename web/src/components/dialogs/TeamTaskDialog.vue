@@ -84,7 +84,7 @@ const send = () => void run(task)
         {{ texts.move }}
       </Btn>
       <Btn
-        v-else
+        v-else-if="task.canTryAgain"
         ref="again"
         variant="primary"
         :class="waitingButton"

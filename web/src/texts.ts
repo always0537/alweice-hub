@@ -1138,6 +1138,8 @@ export const texts = {
   agentLeadsOthers: 'Some of its conversations lead workers of other agents.',
   keepWorkers: 'Keep those workers',
   removeWorkersToo: 'Remove those workers too',
+  stillMoving: (title: string) =>
+    `"${title}" is still being moved. Wait until that is done, then move it again.`,
   tryAgainForRest: 'Try again to finish the rest.',
   teamSummary: (count: number, working: number) =>
     working > 0 ? `${count} sessions · ${working} working` : `${count} sessions`,

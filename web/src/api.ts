@@ -96,6 +96,7 @@ async function errorBody(res: Response): Promise<ApiError | null> {
 export const TIMEOUT_MS = 10_000
 export const SLOW_TIMEOUT_MS = 40_000
 export const LONG_TIMEOUT_MS = 60_000
+export const TEAM_TIMEOUT_MS = 180_000
 
 function machineUnreachable(status: number): ApiError {
   return new ApiError(status, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
@@ -997,7 +998,7 @@ export interface TeamFailure {
 }
 
 async function changeTeam(change: string, body: unknown): Promise<TeamFailure[]> {
-  const res = await request('POST', `/api/teams/${change}`, body, LONG_TIMEOUT_MS)
+  const res = await request('POST', `/api/teams/${change}`, body, TEAM_TIMEOUT_MS)
   return ((await res.json()) as { failed: TeamFailure[] }).failed
 }
 

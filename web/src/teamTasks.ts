@@ -9,7 +9,7 @@ import {
   type SessionPlace,
   type TeamFailure,
 } from './api'
-import { replaceStartedTeam } from './sessions'
+import { replaceStartedTeam, titleOf } from './sessions'
 import { hasWorkers, isSamePlace, sessionAt } from './teams'
 import { texts } from './texts'
 
@@ -21,18 +21,17 @@ export interface TeamTask {
   step: 'choose' | 'confirm' | 'failed'
   isGoing: boolean
   refusal: string
+  canTryAgain: boolean
   failed: TeamFailure[]
 }
 
 export const teamTasks = reactive({ asked: [] as TeamTask[] })
 let going: TeamTask[] = []
-let waiting: TeamTask[] = []
 let lastId = 0
 
 export function resetTeamTasks(): void {
   teamTasks.asked = []
   going = []
-  waiting = []
 }
 
 function newTask(kind: TeamTask['kind'], session: SessionPlace): TeamTask {
@@ -44,6 +43,7 @@ function newTask(kind: TeamTask['kind'], session: SessionPlace): TeamTask {
     step: 'choose',
     isGoing: false,
     refusal: '',
+    canTryAgain: true,
     failed: [],
   })
 }
@@ -75,29 +75,25 @@ function stopGoing(task: TeamTask): boolean {
   return wasGoing
 }
 
-const isOfSame = (a: TeamTask) => (b: TeamTask) =>
+const isOfSame = (a: TeamTask, b: TeamTask) =>
   a.kind === b.kind && isSamePlace(a.session, b.session)
 
 const hasSameTarget = (a: TeamTask, b: TeamTask) =>
   a.to === null || b.to === null ? a.to === b.to : isSamePlace(a.to, b.to)
 
-export async function run(task: TeamTask): Promise<void> {
-  const last = [...waiting, ...going].find(isOfSame(task))
-  if (last && hasSameTarget(last, task)) return
-  task.isGoing = true
-  if (last) {
-    waiting = [...waiting.filter((other) => !isOfSame(task)(other)), task]
-    return
-  }
-  going.push(task)
-  await finish(task)
-  const next = waiting.find(isOfSame(task))
-  if (!next) return
-  waiting = waiting.filter((other) => other !== next)
-  await run(next)
+function refuse(task: TeamTask): void {
+  const moved = sessionAt(task.session)
+  task.refusal = texts.stillMoving(moved ? titleOf(moved) : texts.untitledConversation)
+  task.canTryAgain = false
+  show(task, 'failed')
 }
 
-async function finish(task: TeamTask): Promise<void> {
+export async function run(task: TeamTask): Promise<void> {
+  if (going.includes(task)) return
+  const before = going.find((other) => isOfSame(other, task))
+  if (before) return hasSameTarget(before, task) ? closeTask(task) : refuse(task)
+  going.push(task)
+  task.isGoing = true
   let failed: TeamFailure[] = []
   let refusal = ''
   try {
@@ -108,8 +104,7 @@ async function finish(task: TeamTask): Promise<void> {
     else return void stopGoing(task)
   }
   if (!stopGoing(task)) return
-  const isReplaced = waiting.some(isOfSame(task))
-  if (isReplaced || (failed.length === 0 && refusal === '')) return closeTask(task)
+  if (failed.length === 0 && refusal === '') return closeTask(task)
   Object.assign(task, { failed, refusal })
   show(task, 'failed')
 }
