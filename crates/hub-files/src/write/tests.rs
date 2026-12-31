@@ -9,6 +9,8 @@ use hub_base::log::Log;
 use super::{Ctx, Target, Turns, hash, remove, write};
 use crate::manage::Os;
 use crate::manage::protect::Protected;
+use crate::rig;
+use crate::tests::set_read_only;
 
 #[tokio::test(start_paused = true)]
 async fn a_file_has_one_turn_at_a_time_and_is_forgotten_after() {
@@ -107,13 +109,8 @@ fn a_link_stays_a_link() {
     let ctx = ctx_in(dir.path());
     let (path, link) = (dir.path().join("a.md"), dir.path().join("link.md"));
     fs::write(&path, "old").unwrap();
-    match hub_platform::make_link(&path.to_string_lossy(), &link) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::Unsupported => {
-            eprintln!("skipped: cannot make links here: {e}");
-            return;
-        }
-        Err(e) => panic!("{e}"),
+    if !rig::link(&path, &link) {
+        return;
     }
     let is_link = || fs::symlink_metadata(&link).unwrap().is_symlink();
     let target = Target::of(&link).unwrap();
@@ -124,18 +121,6 @@ fn a_link_stays_a_link() {
     remove(&ctx, &target, &hash(b"new")).unwrap();
     assert!(!path.exists());
     assert!(is_link());
-}
-
-fn set_read_only(path: &Path, read_only: bool) {
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(if read_only { 0o444 } else { 0o644 });
-    }
-    #[cfg(windows)]
-    permissions.set_readonly(read_only);
-    fs::set_permissions(path, permissions).unwrap();
 }
 
 #[test]

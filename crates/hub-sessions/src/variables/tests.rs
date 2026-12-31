@@ -32,9 +32,7 @@ pub(super) fn agent(alone: &Alone, kind: &str, name: &str) -> (String, PathBuf) 
 }
 
 pub(super) fn store(alone: &Alone, name: &str, agent: Option<&str>, value: &str) {
-    let sql = "INSERT INTO agent_variables (name, agent_id, value) VALUES (?1, ?2, ?3)
-               ON CONFLICT (name, ifnull(agent_id, '')) DO UPDATE SET value = excluded.value";
-    alone.conn().execute(sql, (name, agent, value)).unwrap();
+    put(&alone.conn(), name, agent, value);
 }
 
 fn variables_in(path: &Path) -> BTreeMap<String, String> {
