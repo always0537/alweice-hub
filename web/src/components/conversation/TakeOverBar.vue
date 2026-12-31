@@ -47,7 +47,7 @@ defineExpose({ focus: () => (button.value?.$el as HTMLElement | undefined)?.focu
     </div>
     <p
       v-if="props.takeOverError"
-      class="text-[13px] break-words text-error"
+      class="text-[13px] break-words whitespace-pre-line text-error"
       role="alert"
       data-test="take-over-error"
     >

@@ -28,6 +28,10 @@ fn notice(machine: &str) -> SessionNotice {
         session: "S".to_string(),
         kind: NoticeKind::Done,
         title: "Fix login bug".to_string(),
+        by_user: false,
+        again: false,
+        quota_until: None,
+        for_worker: false,
     }
 }
 
@@ -47,6 +51,27 @@ fn a_remote_notice_takes_the_machines_name_on_the_list() {
     assert_eq!(pushed.1, payload::remote_topic("m1", "S"));
     let pushed = session_push(&notice("m1"), &[machine("m1", "gpu")]).unwrap();
     assert_eq!(body(&pushed)["machine"]["name"], "gpu");
+}
+
+#[test]
+fn a_notice_of_a_usage_limit_says_only_that() {
+    let list = [machine("m1", "dev-box")];
+    let mut here = SessionNotice {
+        machine: None,
+        kind: NoticeKind::Failed,
+        by_user: true,
+        ..notice("m1")
+    };
+    let mut there = notice("m1");
+    there.kind = NoticeKind::Failed;
+    for notice in [&mut here, &mut there] {
+        let plain = body(&session_push(notice, &list).unwrap());
+        assert_eq!(plain.get("reason"), None);
+        notice.quota_until = Some(9000);
+        let mut expected = plain;
+        expected["reason"] = json!("quota");
+        assert_eq!(body(&session_push(notice, &list).unwrap()), expected);
+    }
 }
 
 #[test]
@@ -125,9 +150,13 @@ mod on_behalf {
 
     #[async_trait]
     impl NoticeGate for Gate {
-        async fn lets_through(&self, notice: &SessionNotice) -> bool {
+        async fn decide(&self, notice: SessionNotice) -> Option<SessionNotice> {
             self.asked.lock().unwrap().push(notice.clone());
-            notice.session != self.shut_for
+            match notice.session.as_str() {
+                session if session == self.shut_for => None,
+                "WORKER" => Some(needs_you(None, "LEAD")),
+                _ => Some(notice),
+            }
         }
     }
 
@@ -206,6 +235,10 @@ mod on_behalf {
             session: session.to_string(),
             title: format!("lead {session}"),
             kind: NoticeKind::NeedsYou,
+            by_user: false,
+            again: false,
+            quota_until: None,
+            for_worker: false,
         }
     }
 
@@ -238,6 +271,9 @@ mod on_behalf {
             kind: NoticeKind::Done,
             owner: None,
             own,
+            by_user: false,
+            again: false,
+            quota_until: None,
         };
         f.notices.send(local("SHUT", true)).unwrap();
         f.notices.send(local("ELSEWHERE", false)).unwrap();
@@ -253,5 +289,18 @@ mod on_behalf {
         let asked = gate.asked.lock().unwrap();
         assert!(asked.iter().all(|notice| notice.session != "ELSEWHERE"));
         assert_eq!(asked.len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_notice_goes_out_as_the_session_the_gate_names() {
+        let f = Fixture::new(Arc::default()).await;
+        let from_there = FromRemote::Session(needs_you(Some(m1()), "WORKER"));
+        f.remote.send(from_there).unwrap();
+        let got = f.service.got.recv_timeout(WAIT).unwrap();
+        let expected = json!({"v": 1, "kind": "needs_you", "session": "LEAD",
+                              "title": "lead LEAD"});
+        assert_eq!(got.payload(&f.browser), expected);
+        let topic = payload::topic("LEAD");
+        assert_eq!(got.header("Topic"), Some(topic.as_str()));
     }
 }

@@ -10,6 +10,8 @@ export function machinePath(m: MachineId, path: string): string {
 
 export const API_VERSION = 2
 
+const TEAM_UNREACHABLE = 'TEAM_UNREACHABLE'
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -18,6 +20,22 @@ export class ApiError extends Error {
     readonly detail?: string,
   ) {
     super(message)
+  }
+}
+
+export interface UnreachableMember {
+  session: { machine: MachineId | null; id: string }
+  title: string
+  machine: string
+}
+
+export class TeamUnreachable extends ApiError {
+  constructor(
+    status: number,
+    message: string,
+    readonly members: UnreachableMember[],
+  ) {
+    super(status, TEAM_UNREACHABLE, message)
   }
 }
 
@@ -61,6 +79,9 @@ export function onStartedElsewhere(handler: (m: MachineId) => void): void {
 function apiErrorIn(status: number, body: any): ApiError | null {
   const { code, message, detail } = body?.error ?? {}
   if (typeof code !== 'string' || typeof message !== 'string') return null
+  if (code === TEAM_UNREACHABLE && Array.isArray(body.unreachable)) {
+    return new TeamUnreachable(status, message, body.unreachable)
+  }
   return new ApiError(status, code, message, typeof detail === 'string' ? detail : undefined)
 }
 
@@ -75,6 +96,7 @@ async function errorBody(res: Response): Promise<ApiError | null> {
 export const TIMEOUT_MS = 10_000
 export const SLOW_TIMEOUT_MS = 40_000
 export const LONG_TIMEOUT_MS = 60_000
+export const TEAM_TIMEOUT_MS = 180_000
 
 function machineUnreachable(status: number): ApiError {
   return new ApiError(status, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
@@ -598,6 +620,7 @@ export type ToolKind =
   | 'agent'
   | 'todos'
   | 'picture'
+  | 'team'
   | 'other'
 
 export interface ToolDiff {
@@ -636,24 +659,54 @@ export interface HubNews {
   idle?: boolean
 }
 
+export interface MailPeer {
+  session: string
+  title: string
+  agent: string
+  machine: string
+}
+
+export type ReportState =
+  | { state: 'done' | 'failed' | 'stopped' | 'ended' | 'joined' }
+  | { state: 'asks' | 'reminder'; request: Request }
+  | { state: 'left'; how: 'moved' | 'removed' }
+  | { state: 'answered'; requestId: string; label?: string; by?: 'user' | 'lead' }
+
+export type Report = ReportState & {
+  reason?: string
+  background?: number
+  userSaid?: string[]
+}
+
 export interface Mail {
-  kind?: string
+  kind?: 'lead' | 'task' | 'report' | 'hub'
   hub?: HubNews
-  from: {
-    session: string
-    title: string
-    agent: string
-    machine: string
-  }
+  from: MailPeer
+  lead?: MailPeer
+  report?: Report
   text: string
 }
 
 export type Item =
-  | { type: 'user'; text: string; sent?: boolean; midTurn?: boolean; pictures?: string[]; mail?: Mail }
+  | {
+      type: 'user'
+      text: string
+      sent?: boolean
+      midTurn?: boolean
+      pictures?: string[]
+      mail?: Mail
+      notes?: Mail[]
+    }
   | { type: 'assistant'; text: string; messageId?: string }
   | { type: 'thinking'; text: string; messageId?: string }
   | ToolItem
-  | { type: 'request'; kind: RequestKind; title: string; label: string | null }
+  | {
+      type: 'request'
+      kind: RequestKind
+      title: string
+      label: string | null
+      by?: 'user' | 'lead'
+    }
   | { type: 'notice'; text: string }
   | { type: 'compaction'; trigger: 'manual' | 'auto'; state?: 'pending' | 'failed' }
 
@@ -696,6 +749,7 @@ export interface QueuedPrompt {
   deferred?: boolean
   pictures?: string[]
   mail?: Mail
+  notes?: Mail[]
 }
 
 export interface CommandSpec {
@@ -949,6 +1003,35 @@ export async function takeOver(id: string, m: MachineId = 'local'): Promise<Sess
   return (await res.json()) as Session
 }
 
+export interface SessionPlace {
+  machine: MachineId
+  id: string
+}
+
+export interface TeamFailure {
+  session: SessionPlace
+  title: string
+  message: string
+}
+
+async function changeTeam(change: string, body: unknown): Promise<TeamFailure[]> {
+  const res = await request('POST', `/api/teams/${change}`, body, TEAM_TIMEOUT_MS)
+  return ((await res.json()) as { failed: TeamFailure[] }).failed
+}
+
+export const moveSession = (session: SessionPlace, to: SessionPlace | null) =>
+  changeTeam('move', { session, to })
+
+export const endTeam = (lead: SessionPlace) => changeTeam('end', { lead })
+
+export const removeTeam = (lead: SessionPlace) => changeTeam('remove', { lead })
+
+export const removeAgentAndWorkers = (machine: MachineId, agent: string) =>
+  changeTeam('remove-agent', { machine, agent })
+
+export const takeOverTeam = (session: SessionPlace, resume: boolean) =>
+  changeTeam('take-over', resume ? { session, resume } : { session })
+
 export async function listExisting(
   agentId: string,
   cwd: string,
@@ -1055,6 +1138,7 @@ export interface HubInfo {
   pid: number
   os?: 'linux' | 'windows'
   features?: string[]
+  hubId?: string
 }
 
 export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): Promise<HubInfo> {

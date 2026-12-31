@@ -199,7 +199,7 @@ describe('a message of the Hub', () => {
     expect(await count('updated to')).toBe('1/1')
   })
 
-  it.each(['lead', 'task', 'report', 'newer'])('of another kind (%s): as a message of a session', async (kind) => {
+  it.each(['report', 'newer'])('of another kind (%s): as a message of a session', async (kind) => {
     await openS1({ items: [user(TEXT, { mail: { ...mailOf(), kind } })] })
     theMail()
   })

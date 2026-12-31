@@ -93,6 +93,13 @@ type SessionKind = keyof typeof texts.pushKind
 const isSessionKind = (kind: unknown): kind is SessionKind =>
   typeof kind === 'string' && Object.hasOwn(texts.pushKind, kind)
 
+type FailedFor = keyof typeof texts.pushFailedFor
+const isFailedFor = (reason: unknown): reason is FailedFor =>
+  typeof reason === 'string' && Object.hasOwn(texts.pushFailedFor, reason)
+
+const kindText = (kind: SessionKind, reason: unknown): string =>
+  kind === 'failed' && isFailedFor(reason) ? texts.pushFailedFor[reason] : texts.pushKind[kind]
+
 type TransferEvent = keyof typeof texts.pushTransfer
 const isTransferEvent = (event: unknown): event is TransferEvent =>
   typeof event === 'string' && Object.hasOwn(texts.pushTransfer, event)
@@ -311,7 +318,7 @@ export function noticeFor(data: unknown): Notice {
     typeof title === 'string' &&
     machine !== undefined
   ) {
-    const kind = texts.pushKind[push.kind]
+    const kind = kindText(push.kind, push.reason)
     const m: MachineId = machine?.id ?? 'local'
     return {
       title: title || texts.untitledConversation,

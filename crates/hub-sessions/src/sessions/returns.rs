@@ -499,11 +499,16 @@ impl Sessions {
     }
 
     pub(super) async fn cancel_return(&self, id: &str, by_lead: bool) -> bool {
+        let agent_id = {
+            let live = self.live();
+            live.returning.get(id).map(|one| one.agent_id.clone())
+        };
         let Some(guard) = self.unpark(id) else {
             return false;
         };
+        let is_read = by_lead || self.is_leaving(id, &agent_id.unwrap_or_default());
         if self.end_return(id, guard, EndedBy::User, None).await {
-            self.worker_did_not_come_back(id, by_lead).await;
+            self.worker_did_not_come_back(id, is_read).await;
         }
         true
     }
@@ -566,6 +571,7 @@ impl Sessions {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            by_user: true,
         };
         self.publish("session.prompt_queued", Some(id), shown(&queued));
         if let Some(returning) = live.returning.get_mut(id) {

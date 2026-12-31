@@ -13,7 +13,7 @@ use common::machines::{connect_route, route_to};
 use common::{JSON, TestCore, wait_until};
 use hub_base::auth::sha256_hex;
 use hub_live::tool::{Approved, Called, Decision, GivenService, Place, ToolOutcome};
-use hub_machines::messages::{InSight, InboxError, Reach, Sight};
+use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Sight};
 use hub_machines::service_tools::ServiceCalls;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -267,7 +267,15 @@ impl Sight for FakeSight {
             reach: Reach::Running,
             on: Some("m1".to_string()),
             machine_name: "box-m1".to_string(),
+            is_worker: false,
+            is_lead: false,
+            unread: 0,
+            is_run_elsewhere: false,
         }])
+    }
+
+    async fn send(&self, _to: &str, _mail: &Mail) -> Option<Handed> {
+        None
     }
 
     async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {

@@ -7,7 +7,8 @@ use hub_base::log::Log;
 use hub_sessions::sessions::{self, Caller, SessionError, SessionView, Sessions};
 use hub_sessions::sessions_api::session_name;
 use hub_teams::act::{
-    ActError, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail,
+    TeamSessions,
 };
 use hub_teams::session::{HandedBy, Member, Session, Team};
 use serde::Serialize;
@@ -110,6 +111,14 @@ impl TeamSessions for SessionsHere {
     async fn quotas(&self) -> Result<Quotas, ActError> {
         let (seq, quotas) = self.sessions()?.quota_views();
         Quotas::read(&json!({ "seq": seq, "quotas": quotas })).ok_or(ActError::Unknown)
+    }
+
+    async fn agents(&self) -> Result<Agents, ActError> {
+        let agents = self.agents.agents();
+        let agents = agents.ok_or_else(|| self.error(SessionError::ShuttingDown))?;
+        let list = agents.listed().await;
+        let list = list.map_err(|_| refused(ApiError::internal()))?;
+        serde_json::from_value(list).map_err(|e| refused(internal(&self.log, "list agents", e)))
     }
 
     async fn create(&self, worker: NewWorker) -> Result<Session, ActError> {

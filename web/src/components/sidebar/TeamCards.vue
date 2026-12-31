@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MachineId } from '../../api'
+import { dragOverTeam, dropOnTeam, isOverTeamOf } from '../../conversationDrag'
 import { machineOf, machineUnusable } from '../../machines'
+import { placeOf } from '../../teams'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import type { Card } from './model'
@@ -21,6 +23,11 @@ const isSelected = computed(
 const otherMachine = computed(() =>
   card.machine === listedOn ? null : (machineOf(card.machine)?.name ?? texts.localMachine),
 )
+
+const isDropTarget = computed(() => isOverTeamOf(placeOf(card)))
+const dropMark = computed(() =>
+  isDropTarget.value ? 'rounded-lg bg-accent-tint outline-2 outline-accent' : '',
+)
 </script>
 
 <template>
@@ -34,7 +41,11 @@ const otherMachine = computed(() =>
     :now="now"
     :dimmed="machineUnusable(card.machine)"
     :machine-name="otherMachine"
+    :class="dropMark"
+    :data-drop="isDropTarget || undefined"
     @delete="emit('delete', card)"
+    @dragover="dragOverTeam($event, card)"
+    @drop="dropOnTeam($event, card)"
   >
     <button
       v-if="card.team"
@@ -57,7 +68,12 @@ const otherMachine = computed(() =>
       }}</span>
     </button>
   </SessionCard>
-  <li v-if="card.team && card.team.workers.length > 0 && !card.team.collapsed">
+  <li
+    v-if="card.team && card.team.workers.length > 0 && !card.team.collapsed"
+    :class="dropMark"
+    @dragover="dragOverTeam($event, card)"
+    @drop="dropOnTeam($event, card)"
+  >
     <ul
       class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pl-2.5"
       data-test="team-workers"

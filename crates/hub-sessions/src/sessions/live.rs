@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use super::actor::asks::{Ask, HandedBy};
 use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
+use super::leaving::Leaving;
 use super::returns::{Parked, ReturnNote, Returning, Settings, Unfinished};
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
@@ -47,6 +48,12 @@ const KILL_BEFORE_LIMIT: Duration = Duration::from_millis(500);
 
 /// Below the 5 seconds systemd gives the service to stop (`TimeoutStopSec`).
 const SHUTDOWN_LIMIT: Duration = Duration::from_millis(3900);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QuotaStop {
+    pub reason: &'static str,
+    pub until: i64,
+}
 
 #[derive(Default)]
 pub(super) struct Live {
@@ -255,7 +262,7 @@ impl Sessions {
 
     /// Ends the CLI, not only its turn: work in its background would go on, and start turns when it
     /// is done.
-    pub(crate) fn stop_work(&self, agent_id: &str, reason: &'static str) -> usize {
+    pub(crate) fn stop_work(&self, agent_id: &str, stop: QuotaStop) -> usize {
         let mut stopped = 0;
         let mut live = self.live();
         for entry in live.entries.values_mut() {
@@ -266,9 +273,7 @@ impl Sessions {
             {
                 handle.begin_to_end();
                 let grace = SHUTDOWN_GRACE;
-                let _ = handle
-                    .commands
-                    .send(Command::StopForQuota { reason, grace });
+                let _ = handle.commands.send(Command::StopForQuota { stop, grace });
                 stopped += 1;
             }
         }
@@ -973,17 +978,33 @@ impl Sessions {
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
+        let last = self.last_reports(vec![id.to_string()]).await;
+        let leaving = self.delete_untold(id).await?;
+        self.tell_leads(leaving, last);
+        self.free_workers_of(vec![id.to_string()]);
+        Ok(())
+    }
+
+    pub(super) fn is_leaving(&self, id: &str, agent_id: &str) -> bool {
+        let live = self.live();
+        live.deleting.contains_key(id) || live.removing.contains_key(agent_id)
+    }
+
+    pub(super) async fn delete_untold(&self, id: &str) -> Result<Vec<Leaving>, SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
         self.cancel_return(id, false).await;
         self.end_and_wait(id).await;
         let key = id.to_string();
-        self.with_db(move |conn| db::delete(conn, &key)).await?;
+        let leaving = self.with_db(move |conn| db::delete(conn, &key)).await?;
         self.gone(id);
-        Ok(())
+        Ok(leaving)
     }
 
     pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
         let _removing = Mark::new(self, agent_id, |live| &mut live.removing);
+        let key = agent_id.to_string();
+        let all = self.with_db(move |conn| db::sessions_of(conn, &key));
+        let last = self.last_reports(all.await?).await;
         self.cancel_returns_of(agent_id).await;
         loop {
             let ids: Vec<String> = self
@@ -1011,12 +1032,14 @@ impl Sessions {
             }
         }
         let key = agent_id.to_string();
-        let removed = self
+        let (removed, leaving) = self
             .with_db(move |conn| db::remove_agent(conn, &key))
             .await?;
         for id in &removed {
             self.gone(id);
         }
+        self.tell_leads(leaving, last);
+        self.free_workers_of(removed);
         Ok(())
     }
 
@@ -1104,12 +1127,13 @@ impl Sessions {
             return Ok(());
         }
         wait_ended(handle).await;
+        let last = self.last_reports(vec![id.to_string()]).await;
         let key = id.to_string();
-        if self
-            .with_db(move |conn| db::delete_unmarked(conn, &key))
-            .await?
-        {
+        let deleted = self.with_db(move |conn| db::delete_unmarked(conn, &key));
+        if let Some(leaving) = deleted.await? {
             self.gone(id);
+            self.tell_leads(leaving, last);
+            self.free_workers_of(vec![id.to_string()]);
         }
         Ok(())
     }
@@ -1130,8 +1154,7 @@ impl Sessions {
                 .await?
                 .ok_or(SessionError::SessionNotFound)?;
             {
-                let live = self.live();
-                if live.deleting.contains_key(id) || live.removing.contains_key(&row.agent_id) {
+                if self.is_leaving(id, &row.agent_id) {
                     return Err(SessionError::SessionNotFound);
                 }
             }

@@ -56,7 +56,8 @@ fn assert_notice(c: &TestCore, notice: &Value, kind: &str, id: &str) {
         notice,
         &json!({"machine": "local", "seq": notice["seq"], "type": "session.notice",
                 "session": id,
-                "data": {"kind": kind, "title": title(c, id), "owner": owner(c, id)}})
+                "data": {"kind": kind, "title": title(c, id), "owner": owner(c, id),
+                         "byUser": true}})
     );
 }
 

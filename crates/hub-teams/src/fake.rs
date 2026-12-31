@@ -1,27 +1,42 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use hub_base::bus::Bus;
+use hub_base::log::Log;
 use hub_machines::machines::relay::RemoteEvent;
+use hub_machines::push::SessionNotice;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 
 use crate::act::{
-    ActError, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
+    RequestClosed, TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
+use crate::changes::{TeamChanges, duties};
+use crate::check::{Check, Duties, Hub};
+use crate::decisions::Decisions;
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
-use crate::session::{HandedBy, Member, Session, Team};
+use crate::notices::Notices;
+use crate::session::{Ask, HandedBy, Member, Session, Team};
+use crate::state::Inner;
 
 pub(crate) const HERE: &str = "local";
 pub(crate) const THERE: &str = "m1";
 pub(crate) const HUB_HERE: &str = "01HUB";
 pub(crate) const HUB_THERE: &str = "01HUC";
 pub(crate) const WITHIN: Duration = Duration::from_secs(20);
+
+pub(crate) fn own() -> Hub {
+    Hub {
+        id: HUB_HERE.to_string(),
+        machine: "OFFICE-PC".to_string(),
+    }
+}
 
 pub(crate) fn view(id: &str) -> Value {
     json!({"id": id, "agentId": "A1", "agentName": "Work", "title": id, "cwd": "/srv",
@@ -37,6 +52,11 @@ pub(crate) fn with(id: &str, fields: Value) -> Value {
     view
 }
 
+pub(crate) fn agent(id: &str, name: &str) -> Value {
+    json!({"id": id, "name": name, "kindName": "Codex CLI", "status": "ok",
+           "hint": null, "isDefaultDir": true, "dirPath": "/home/me/.codex"})
+}
+
 type Failing = Box<dyn FnMut(&str) -> Option<ActError> + Send>;
 
 pub(crate) struct FakeSide {
@@ -44,10 +64,16 @@ pub(crate) struct FakeSide {
     run: Mutex<String>,
     seq: Mutex<u64>,
     sessions: Mutex<Vec<Value>>,
+    agents: Mutex<Value>,
+    opened: Mutex<Vec<(NewWorker, Value)>>,
+    mails: Mutex<Vec<(String, TeamMail)>>,
+    mail_state: Mutex<MailState>,
+    mail_states: Mutex<HashMap<String, MailState>>,
     calls: Mutex<Vec<String>>,
     failing: Mutex<Failing>,
     lists: watch::Sender<usize>,
     gate: Mutex<Option<Arc<Semaphore>>>,
+    tells_hubs_apart: Mutex<bool>,
 }
 
 impl FakeSide {
@@ -57,15 +83,25 @@ impl FakeSide {
             run: Mutex::new("r1".to_string()),
             seq: Mutex::default(),
             sessions: Mutex::default(),
+            agents: Mutex::new(json!({"agents": [agent("A1", "Work")], "defaultAgentId": "A1"})),
+            opened: Mutex::default(),
+            mails: Mutex::default(),
+            mail_state: Mutex::new(MailState::Waiting),
+            mail_states: Mutex::default(),
             calls: Mutex::default(),
             failing: Mutex::new(Box::new(|_| None)),
             lists: watch::Sender::new(0),
             gate: Mutex::default(),
+            tells_hubs_apart: Mutex::default(),
         })
     }
 
     pub(crate) fn hold(&self, views: &[Value]) {
         *self.sessions.lock().unwrap() = views.to_vec();
+    }
+
+    pub(crate) fn have_agents(&self, agents: &[Value], default: Option<&str>) {
+        *self.agents.lock().unwrap() = json!({"agents": agents, "defaultAgentId": default});
     }
 
     pub(crate) fn runs_as(&self, run: &str) {
@@ -85,6 +121,35 @@ impl FakeSide {
 
     pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    pub(crate) fn take_mails(&self) -> Vec<(String, TeamMail)> {
+        std::mem::take(&mut self.mails.lock().unwrap())
+    }
+
+    fn launched(&self) -> HashMap<String, String> {
+        let sessions = self.sessions.lock().unwrap();
+        let own = sessions.iter().filter(|view| view["owner"] == "self");
+        let id = |view: &Value| view["id"].as_str().unwrap().to_string();
+        own.map(|view| (id(view), "self".to_string())).collect()
+    }
+
+    pub(crate) fn opened(&self) -> Vec<NewWorker> {
+        let opened = self.opened.lock().unwrap();
+        opened.iter().map(|(worker, _)| worker.clone()).collect()
+    }
+
+    pub(crate) fn answer_mail_with(&self, state: MailState) {
+        *self.mail_state.lock().unwrap() = state;
+    }
+
+    pub(crate) fn mail_is(&self, id: &str, state: MailState) {
+        let mut states = self.mail_states.lock().unwrap();
+        states.insert(id.to_string(), state);
+    }
+
+    pub(crate) fn mails(&self) -> Vec<(String, TeamMail)> {
+        self.mails.lock().unwrap().clone()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -116,11 +181,38 @@ impl FakeSide {
 
     async fn changed(&self, what: &str, id: &str, fields: Value) -> Result<Session, ActError> {
         self.called(format!("{what} {id} {fields}")).await?;
-        self.change(id, &fields);
+        self.now(id, &fields)
+    }
+
+    fn now(&self, id: &str, fields: &Value) -> Result<Session, ActError> {
+        self.change(id, fields);
         let sessions = self.sessions.lock().unwrap();
         let view = sessions.iter().find(|view| view["id"] == id);
         view.and_then(Session::read)
             .ok_or_else(|| ActError::refused("SESSION_NOT_FOUND", "Session not found."))
+    }
+
+    pub(crate) fn tell_hubs_apart(&self) {
+        *self.tells_hubs_apart.lock().unwrap() = true;
+    }
+
+    fn knows_hubs(&self) -> bool {
+        *self.tells_hubs_apart.lock().unwrap()
+    }
+
+    fn may_talk(&self, session: &str) -> Result<(), ActError> {
+        let owner = self.field(session, "owner");
+        if self.knows_hubs() && !owner.is_null() && owner != "self" {
+            let elsewhere = "This session was started by another Hub.";
+            return Err(ActError::refused("STARTED_ELSEWHERE", elsewhere));
+        }
+        Ok(())
+    }
+
+    fn field(&self, id: &str, key: &str) -> Value {
+        let sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter().find(|view| view["id"] == id);
+        view.map(|view| view[key].clone()).unwrap_or_default()
     }
 }
 
@@ -149,12 +241,30 @@ impl TeamSessions for FakeSide {
         Ok(Quotas::default())
     }
 
+    async fn agents(&self) -> Result<Agents, ActError> {
+        let agents = self.agents.lock().unwrap().clone();
+        serde_json::from_value(agents).map_err(|_| ActError::Unknown)
+    }
+
     async fn create(&self, worker: NewWorker) -> Result<Session, ActError> {
-        let id = format!("W-{}", self.machine);
-        self.called(format!("create {id}")).await?;
-        let lead = json!(worker.lead.member);
-        let view = with(&id, json!({"title": worker.title, "lead": lead}));
-        self.sessions.lock().unwrap().push(view.clone());
+        let done = self.called(format!("create {}", worker.id)).await;
+        if let Err(ActError::Offline { .. } | ActError::Refused { .. }) = done {
+            return done.map(|()| Session::default());
+        }
+        let mut opened = self.opened.lock().unwrap();
+        let first = opened.iter().find(|(known, _)| known.id == worker.id);
+        let view = first.map(|(_, view)| view.clone()).unwrap_or_else(|| {
+            let id = match opened.len() {
+                0 => format!("W-{}", self.machine),
+                before => format!("W-{}-{before}", self.machine),
+            };
+            let lead = json!(worker.lead.member);
+            let view = with(&id, json!({"title": worker.title, "lead": lead}));
+            self.sessions.lock().unwrap().push(view.clone());
+            opened.push((worker, view.clone()));
+            view
+        });
+        done?;
         Session::read(&view).ok_or(ActError::Unknown)
     }
 
@@ -167,23 +277,52 @@ impl TeamSessions for FakeSide {
         &self,
         session: &str,
         team: Option<Team>,
-        _was: Option<String>,
+        was: Option<String>,
     ) -> Result<Session, ActError> {
-        self.changed("set_team", session, json!({ "team": team }))
-            .await
+        let fields = json!({ "team": team });
+        self.called(format!("set_team {session} {fields}")).await?;
+        if self.knows_hubs() && self.field(session, "team")["hub"].as_str() != was.as_deref() {
+            let taken = "Another Hub runs this team now.";
+            return Err(ActError::refused("TEAM_TAKEN", taken));
+        }
+        self.now(session, &fields)
     }
 
-    async fn report(&self, _session: &str) -> Result<Report, ActError> {
-        Err(ActError::Unknown)
+    async fn report(&self, session: &str) -> Result<Report, ActError> {
+        self.called(format!("report {session}")).await?;
+        self.may_talk(session)?;
+        let sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter().find(|view| view["id"] == session);
+        let mut report = json!({"no": 0, "read": 0, "state": null, "reason": null,
+                                "background": 2, "reply": format!("{session} is on it"),
+                                "userSaid": ["Hurry"]});
+        for part in ["report", "told"] {
+            let part = view.map(|view| view[part].clone()).unwrap_or_default();
+            for (key, value) in part.as_object().into_iter().flatten() {
+                report[key] = value.clone();
+            }
+        }
+        serde_json::from_value(report).map_err(|_| ActError::Unknown)
     }
 
     async fn read(&self, session: &str, no: i64) -> Result<(), ActError> {
-        self.called(format!("read {session} {no}")).await
+        self.called(format!("read {session} {no}")).await?;
+        self.may_talk(session)?;
+        let mut sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter_mut().find(|view| view["id"] == session);
+        view.unwrap()["report"]["read"] = json!(no);
+        Ok(())
     }
 
     async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
         self.called(format!("mail {session} {}", mail.id)).await?;
-        Err(ActError::Unknown)
+        self.may_talk(session)?;
+        let known = self.mail_states.lock().unwrap().get(&mail.id).copied();
+        let state = known.unwrap_or(*self.mail_state.lock().unwrap());
+        let id = mail.id.clone();
+        let mut mails = self.mails.lock().unwrap();
+        mails.push((session.to_string(), mail));
+        Ok(MailStatus { id, state })
     }
 
     async fn stop(&self, session: &str) -> Result<(), ActError> {
@@ -198,27 +337,40 @@ impl TeamSessions for FakeSide {
         &self,
         session: &str,
         request: &str,
-        _by: HandedBy,
-        _note: Option<String>,
+        by: HandedBy,
+        note: Option<String>,
     ) -> Result<(), ActError> {
-        self.called(format!("ask_user {session} {request}")).await
+        let (by, note) = (json!(by), json!(note));
+        self.called(format!("ask_user {session} {request} {by} {note}"))
+            .await?;
+        self.may_talk(session)
     }
 
     async fn answer(
         &self,
         session: &str,
         request: &str,
-        _answer: LeadAnswer,
+        answer: LeadAnswer,
     ) -> Result<(), ActError> {
-        self.called(format!("answer {session} {request}")).await
+        let answer = json!(answer);
+        self.called(format!("answer {session} {request} {answer}"))
+            .await
     }
 
     async fn take_over(&self, session: &str) -> Result<Session, ActError> {
-        self.changed("take_over", session, json!({})).await
+        self.called(format!("take_over {session}")).await?;
+        if self.field(session, "state") == "ended" {
+            return Err(ActError::refused(
+                "SESSION_ENDED",
+                "This session has ended.",
+            ));
+        }
+        self.now(session, &json!({"owner": "self"}))
     }
 
     async fn resume(&self, session: &str) -> Result<Session, ActError> {
-        self.changed("resume", session, json!({})).await
+        self.called(format!("resume {session}")).await?;
+        self.now(session, &json!({"state": "running", "owner": "self"}))
     }
 
     async fn remove(&self, session: &str) -> Result<(), ActError> {
@@ -264,7 +416,9 @@ impl Hubs for FakeHubs {
     }
 
     fn run_of(&self, _machine: &str) -> Option<String> {
-        Some(self.there.run.lock().unwrap().clone())
+        let machines = self.machines.lock().unwrap();
+        let is_heard = machines.first().is_some_and(|machine| machine.is_online);
+        is_heard.then(|| self.there.run.lock().unwrap().clone())
     }
 
     async fn last_list(&self, machine: &str) -> Option<String> {
@@ -272,7 +426,45 @@ impl Hubs for FakeHubs {
     }
 
     async fn owners_on(&self, _machine: &str) -> HashMap<String, String> {
-        HashMap::new()
+        self.there.launched()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Given(OnceLock<Arc<dyn Duties>>);
+
+impl Duties for Given {
+    fn result_unread(&self, _lead: &Place, _worker: &Place) {}
+
+    fn asks_the_lead(&self, _lead: &Place, _worker: &Place, _asks: &[Ask]) {}
+
+    fn worker_gone(&self, _lead: &Place, _worker: &Member) {}
+
+    fn lead_gone(&self, _worker: &Place, _lead: &Member) {}
+
+    fn mail_moved(&self, lead: &Place, status: &MailStatus) {
+        if let Some(duties) = self.0.get() {
+            duties.mail_moved(lead, status);
+        }
+    }
+
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool) {
+        if let Some(duties) = self.0.get() {
+            duties.request_closed(worker, closed, is_new);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FakeNotices(Mutex<Vec<SessionNotice>>);
+
+impl FakeNotices {
+    fn tell(&self, notice: SessionNotice) {
+        self.0.lock().unwrap().push(notice);
+    }
+
+    pub(crate) fn sent(&self) -> Vec<SessionNotice> {
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -286,7 +478,10 @@ pub(crate) struct World {
     pub live: Arc<LiveSessions>,
     pub acting: Arc<Acting>,
     pub follower: Follower,
-    _closing: watch::Sender<bool>,
+    pub notices: Arc<FakeNotices>,
+    duties: Arc<Given>,
+    closing: watch::Sender<bool>,
+    dir: tempfile::TempDir,
 }
 
 impl World {
@@ -307,12 +502,14 @@ impl World {
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
         acting.set_here(here.clone());
         let (closing, closing_rx) = watch::channel(false);
+        let duties = Arc::new(Given::default());
         let following = Following {
             live: live.clone(),
             here: here.clone(),
             hubs: hubs.clone(),
             bus: Arc::downgrade(&bus),
             follower: follower.clone(),
+            duties: duties.clone(),
             closing: closing_rx,
         };
         tokio::spawn(following.run(inbox));
@@ -324,8 +521,94 @@ impl World {
             live,
             acting,
             follower,
-            _closing: closing,
+            notices: Arc::default(),
+            duties,
+            closing,
+            dir: tempfile::tempdir().unwrap(),
         }
+    }
+
+    pub(crate) async fn known(here: &[Value], there: &[Value]) -> World {
+        let world = World::with(|side, other, hubs| {
+            side.hold(here);
+            other.hold(there);
+            hubs.set_machine(true);
+        });
+        let read = |live: &LiveSessions| live.is_whole(HERE) && live.is_whole(THERE);
+        world.wait("both lists", read).await;
+        world
+    }
+
+    pub(crate) fn changes(&self) -> Arc<TeamChanges> {
+        self.changes_of(own())
+    }
+
+    pub(crate) fn changes_of(&self, own: Hub) -> Arc<TeamChanges> {
+        Arc::new(TeamChanges {
+            own,
+            live: self.live.clone(),
+            hubs: self.hubs.clone(),
+            acting: self.acting.clone(),
+            follower: self.follower.clone(),
+            turns: Arc::default(),
+            log: Log::new(self.dir.path()),
+            unfinished: Mutex::default(),
+            unsure: Mutex::default(),
+            undone: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn start_checking(&self, teams: &Inner) {
+        let duties = duties(&teams.changes, &teams.decisions, &teams.closing);
+        let _ = self.duties.0.set(duties.clone());
+        let check = Check {
+            own: teams.own.clone(),
+            live: teams.live.clone(),
+            hubs: teams.hubs.clone(),
+            acting: teams.acting.clone(),
+            follower: teams.follower.clone(),
+            turns: teams.turns.clone(),
+            duties,
+            log: teams.log.clone(),
+            closing: teams.closing.clone(),
+        };
+        tokio::spawn(Arc::new(check).run());
+    }
+
+    pub(crate) fn teams(&self) -> Arc<Inner> {
+        self.teams_of(own())
+    }
+
+    pub(crate) fn teams_of(&self, own: Hub) -> Arc<Inner> {
+        let changes = self.changes_of(own.clone());
+        let decisions = Decisions::new(changes.clone(), self.closing.subscribe());
+        let told = self.notices.clone();
+        Arc::new(Inner {
+            own: own.clone(),
+            acting: self.acting.clone(),
+            hubs: self.hubs.clone(),
+            live: self.live.clone(),
+            follower: self.follower.clone(),
+            inbox: Mutex::default(),
+            turns: changes.turns.clone(),
+            changes: changes.clone(),
+            decisions,
+            notices: Arc::new(Notices {
+                own: own.id,
+                live: self.live.clone(),
+                follower: self.follower.clone(),
+                acting: self.acting.clone(),
+                turns: changes.turns.clone(),
+                tell: Arc::new(move |notice| told.tell(notice)),
+                log: Log::new(self.dir.path()),
+                leads: Mutex::default(),
+                wake: Notify::new(),
+            }),
+            passing: Mutex::default(),
+            bus: Arc::downgrade(&self.bus),
+            log: Log::new(self.dir.path()),
+            closing: self.closing.subscribe(),
+        })
     }
 
     pub(crate) fn connect(&self) {
@@ -338,6 +621,14 @@ impl World {
         self.say_state("offline");
     }
 
+    pub(crate) async fn take_off_the_list(&self) {
+        self.hubs.machines.lock().unwrap().clear();
+        self.bus
+            .publish("machine.removed", None, json!({"id": THERE}));
+        let is_gone = |live: &LiveSessions| !live.machines().contains(&THERE.to_string());
+        self.wait("the machine to be forgotten", is_gone).await;
+    }
+
     fn say_state(&self, state: &str) {
         let data = json!({"id": THERE, "state": state, "compatible": true});
         self.bus.publish("machine.state", None, data);
@@ -345,7 +636,15 @@ impl World {
 
     pub(crate) fn change_here(&self, id: &str, fields: Value) {
         self.here.change(id, &fields);
-        let seq = self.bus.publish("session.patch", Some(id), fields);
+        self.say_here("session.patch", id, fields);
+    }
+
+    pub(crate) fn say_here(&self, kind: &str, id: &str, data: Value) {
+        let last = *self.here.seq.lock().unwrap();
+        while self.bus.seq() < last {
+            self.bus.publish("session.text", Some(id), json!({}));
+        }
+        let seq = self.bus.publish(kind, Some(id), data);
         *self.here.seq.lock().unwrap() = seq;
     }
 
@@ -378,6 +677,7 @@ impl FakeHubs {
             name: "dev-box".to_string(),
             hub: Some(HUB_THERE.to_string()),
             is_online,
+            has_teams: true,
         }];
     }
 
@@ -388,12 +688,17 @@ impl FakeHubs {
     }
 
     pub(crate) fn say(&self, seq: u64, kind: &str, id: &str, data: Value) {
+        self.relay(true, seq, kind, id, data);
+    }
+
+    pub(crate) fn relay(&self, is_new: bool, seq: u64, kind: &str, id: &str, data: Value) {
         let _ = self.events.send(Arc::new(RemoteEvent {
             machine: THERE.to_string(),
             seq,
             kind: kind.to_string(),
             session: Some(id.to_string()),
             data,
+            is_new,
         }));
     }
 }

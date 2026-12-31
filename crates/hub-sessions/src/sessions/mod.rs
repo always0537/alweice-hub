@@ -27,6 +27,7 @@ use hub_folders::{FolderView, Folders, Follower};
 mod actor;
 mod bus;
 mod db;
+mod leaving;
 mod live;
 mod mail;
 mod marks;
@@ -46,6 +47,7 @@ pub use actor::lead_answers::LeadAnswer;
 pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
+pub(crate) use live::QuotaStop;
 pub use mail::Delivered;
 pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
@@ -157,6 +159,8 @@ pub struct Queued {
     pub note_ids: Vec<String>,
     #[serde(skip)]
     pub of_team: Option<actor::team_mail::OfTeam>,
+    #[serde(skip)]
+    pub by_user: bool,
 }
 
 impl Queued {

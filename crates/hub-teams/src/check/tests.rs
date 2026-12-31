@@ -48,6 +48,21 @@ impl Duties for Noted {
     fn worker_gone(&self, lead: &Place, worker: &Member) {
         self.note(format!("{} gone from {}", worker.session, lead.session));
     }
+
+    fn lead_gone(&self, worker: &Place, lead: &Member) {
+        self.note(format!("{} lost {}", worker.session, lead.session));
+    }
+
+    fn mail_moved(&self, lead: &Place, status: &MailStatus) {
+        self.note(format!("{} moved for {}", status.id, lead.session));
+    }
+
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, _is_new: bool) {
+        self.note(format!(
+            "{} of {} closed",
+            closed.request_id, worker.session
+        ));
+    }
 }
 
 struct Teams {
@@ -87,14 +102,7 @@ impl Teams {
     }
 
     async fn read(here: &[Value], there: &[Value]) -> Teams {
-        let world = World::with(|side, other, hubs| {
-            side.hold(here);
-            other.hold(there);
-            hubs.set_machine(true);
-        });
-        let read = |live: &LiveSessions| live.is_whole(HERE) && live.is_whole(THERE);
-        world.wait("both lists", read).await;
-        Teams::new(world)
+        Teams::new(World::known(here, there).await)
     }
 
     async fn named(&self, workers: &[&str]) {
@@ -224,7 +232,7 @@ async fn a_worker_on_another_machine_is_added_to_the_names() {
         .world
         .wait_for(THERE, "U", |seen| seen.session.title == "renamed")
         .await;
-    assert_eq!(teams.check.needs().unnamed, []);
+    assert_eq!(teams.check.needs().misnamed, []);
 }
 
 #[tokio::test(start_paused = true)]
@@ -248,7 +256,7 @@ async fn a_team_another_hub_took_is_not_tried_again() {
         let taken = ActError::refused("TEAM_TAKEN", "Another Hub runs this team now.");
         call.starts_with("set_team").then_some(taken)
     });
-    teams.check.name_workers(&Place::new(HERE, "L")).await;
+    teams.check.name_right(&Place::new(HERE, "L")).await;
     assert_eq!(teams.world.here.calls().len(), 1);
 }
 
@@ -298,4 +306,17 @@ async fn a_list_kept_from_before_does_not_make_a_worker_gone() {
     world.wait_for(HERE, "L", |_| true).await;
     let teams = Teams::new(world);
     assert_eq!(teams.check.needs(), Needs::default());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_kept_from_before_does_not_take_a_worker_out() {
+    let world = World::with(|here, _, hubs| {
+        here.hold(&[lead_with(HUB_HERE, &[member("V")])]);
+        hubs.remember(THERE, &[view("V")]);
+    });
+    let is_kept =
+        |live: &LiveSessions| live.is_whole(HERE) && live.get(&Place::new(THERE, "V")).is_some();
+    world.wait("the kept list", is_kept).await;
+    let teams = Teams::new(world);
+    assert_eq!(teams.check.needs().misnamed, []);
 }

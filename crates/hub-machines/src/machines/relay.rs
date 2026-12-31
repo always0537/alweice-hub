@@ -61,6 +61,8 @@ pub struct RemoteEvent {
     pub kind: String,
     pub session: Option<String>,
     pub data: Value,
+    #[serde(skip)]
+    pub is_new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,8 +485,9 @@ impl Relay {
                     kind: kind.to_string(),
                     session: event["session"].as_str().map(str::to_string),
                     data: event.get("data").cloned().unwrap_or(Value::Null),
+                    is_new: period.cut.is_new(seq),
                 };
-                if period.cut.is_new(seq) {
+                if relayed.is_new {
                     match kind {
                         NOTICE => self.notify(&relayed).await,
                         PLUGINS_NOTICE => self.give(FromRemote::Plugins {
@@ -650,10 +653,15 @@ fn remote_notice(event: &RemoteEvent) -> Result<SessionNotice, String> {
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let is_so = |field: &str| data.get(field) == Some(&Value::Bool(true));
     Ok(SessionNotice {
         machine: Some(event.machine.clone()),
         session: session.clone(),
         kind,
         title: title.to_string(),
+        by_user: is_so("byUser"),
+        again: is_so("again"),
+        quota_until: data.get("quotaUntil").and_then(Value::as_i64),
+        for_worker: false,
     })
 }

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::fake::{view, with};
+use crate::fake::{HUB_HERE, World, view, with};
 
 fn session(view: Value) -> Session {
     Session::read(&view).unwrap()
@@ -45,4 +45,33 @@ fn a_worker_sees_its_lead_and_the_workers_of_the_same_team() {
 #[test]
 fn a_session_not_known_sees_only_leads() {
     assert_eq!(seen_by("NOBODY"), ["ALONE", "LEAD", "OTHER"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_team_of_another_hub_is_run_elsewhere_with_its_workers() {
+    let led = |id: &str, hub: &str, owner: Value| {
+        let team = json!({"hub": hub, "held": false, "elsewhere": []});
+        with(id, json!({ "team": team, "owner": owner }))
+    };
+    let of = |id: &str, lead: &str| {
+        let lead = json!({"session": lead, "hub": HUB_HERE, "title": "Ship", "machine": "PC"});
+        with(id, json!({ "lead": lead }))
+    };
+    let here = [
+        led("OURS", HUB_HERE, json!("self")),
+        led("ENDED", "01HUA", Value::Null),
+        led("THEIRS", "01HUA", json!("the hub before")),
+        of("W1", "OURS"),
+        of("W2", "THEIRS"),
+        of("W3", "THEIRS"),
+    ];
+    let world = World::known(&here, &[]).await;
+    let teams = world.teams();
+    let sight = TeamSight(std::sync::Arc::downgrade(&teams));
+    for (by, expected) in [("OURS", vec!["ENDED"]), ("W2", vec!["W2", "W3"])] {
+        let seen = sight.seen_by(by).await.unwrap().into_iter();
+        let elsewhere = seen.filter(|seen| seen.is_run_elsewhere);
+        let ids: Vec<String> = elsewhere.map(|seen| seen.id).collect();
+        assert_eq!(ids, expected);
+    }
 }

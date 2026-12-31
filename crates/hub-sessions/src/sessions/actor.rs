@@ -17,7 +17,8 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry, Live};
+use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry, Live, QuotaStop};
+use super::notices::Why;
 use super::reports::{FOR_QUOTA, StoppedAs, count_of};
 use super::returns::{ReturnNote, ReturnNoteKind, Settings};
 use super::team_mail::{KeptWhy, MailEnd};
@@ -93,7 +94,7 @@ pub(super) enum Command {
         grace: Duration,
     },
     StopForQuota {
-        reason: &'static str,
+        stop: QuotaStop,
         grace: Duration,
     },
     EndIfEmpty {
@@ -330,7 +331,8 @@ pub(super) struct Actor {
     usage: Option<Usage>,
     state: SessionState,
     ended_by: EndedBy,
-    stopped_for_quota: Option<&'static str>,
+    stopped_for_quota: Option<QuotaStop>,
+    user_spoke: bool,
     is_worker: bool,
     stopping: bool,
     stop_is_leads: bool,
@@ -408,6 +410,7 @@ impl Actor {
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
             stopped_for_quota: None,
+            user_spoke: false,
             is_worker: false,
             stopping: false,
             stop_is_leads: false,
@@ -891,8 +894,24 @@ impl Actor {
         }
         self.publish_state();
         if state == SessionState::Waiting && !self.is_worker {
-            self.sessions.notify(&self.id, NoticeKind::NeedsYou);
+            self.needs_you();
         }
+    }
+
+    fn why_failed(&self) -> Why {
+        Why {
+            by_user: self.user_spoke,
+            quota_until: self.stopped_for_quota.map(|stop| stop.until),
+            ..Why::default()
+        }
+    }
+
+    fn needs_you(&self) {
+        let why = Why {
+            by_user: self.user_spoke,
+            ..Why::default()
+        };
+        self.sessions.notify(&self.id, NoticeKind::NeedsYou, why);
     }
 
     fn forward(&self, event: &SessionEvent) {
@@ -984,10 +1003,18 @@ impl Actor {
                     TurnEnd::Interrupted => MailEnd::Stopped,
                 });
                 match end {
-                    TurnEnd::Done => self.sessions.result_to_see(&self.id).await,
-                    TurnEnd::Error { .. } => self.sessions.attention_failed(&self.id).await,
+                    TurnEnd::Done => {
+                        let by_user = self.user_spoke;
+                        self.sessions.result_to_see(&self.id, by_user).await;
+                    }
+                    TurnEnd::Error { .. } => {
+                        self.sessions
+                            .attention_failed(&self.id, self.why_failed())
+                            .await;
+                    }
                     TurnEnd::Interrupted => {}
                 }
+                self.user_spoke = false;
                 self.count_stop(match end {
                     TurnEnd::Done => StoppedAs::Done,
                     TurnEnd::Error { message } => StoppedAs::Failed(message.clone()),
@@ -1043,7 +1070,7 @@ impl Actor {
             // A reply the agent sent between turns.
             SessionEvent::ReplyArrived {} => {
                 self.stopped_at = None;
-                self.sessions.result_to_see(&self.id).await;
+                self.sessions.result_to_see(&self.id, false).await;
                 self.count_stop(StoppedAs::Done).await;
                 self.touch().await;
             }
@@ -1204,10 +1231,10 @@ impl Actor {
                 self.end_is_leads = by_lead;
                 self.end(grace).await;
             }
-            Command::StopForQuota { reason, grace } => {
+            Command::StopForQuota { stop, grace } => {
                 self.end(grace).await;
                 self.ended_by = EndedBy::Agent;
-                self.stopped_for_quota = Some(reason);
+                self.stopped_for_quota = Some(stop);
             }
             Command::EndIfEmpty { reply } => {
                 let empty = self.is_empty();
@@ -1341,8 +1368,9 @@ impl Actor {
             (None, Some(reason)) => StoppedAs::Failed(reason.to_string()),
             (None, None) => StoppedAs::Ended,
         };
+        let is_read = self.end_is_leads || self.sessions.is_leaving(&self.id, &self.agent_id);
         self.sessions
-            .worker_stopped(&self.id, stopped, Now::default(), self.end_is_leads)
+            .worker_stopped(&self.id, stopped, Now::default(), is_read)
             .await;
     }
 
@@ -1884,6 +1912,7 @@ impl Actor {
             given: mut prompt,
             of_team,
         } = message;
+        let by_user = matches!(sender, Sender::User);
         let mail = match sender {
             Sender::User | Sender::Hub => None,
             Sender::Session(mail) => Some(*mail),
@@ -1894,6 +1923,7 @@ impl Actor {
             notes,
             note_ids,
             of_team,
+            by_user,
             ..self.numbered(text, pictures, mail)
         };
         let queue_id = queued.queue_id.clone();
@@ -1916,6 +1946,7 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            by_user: false,
         }
     }
 
@@ -2028,6 +2059,7 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            by_user: false,
         };
         if self.turn_running || !self.unread.is_empty() || !self.queue.is_empty() {
             self.queue.push_back(queued);
@@ -2143,6 +2175,7 @@ impl Actor {
             data["midTurn"] = json!(true);
         }
         self.publish("session.user_message", data);
+        self.user_spoke |= queued.by_user;
         if queued.mail.is_none() {
             self.sessions.sent(&self.id).await;
         }
@@ -2247,6 +2280,7 @@ impl Actor {
         left.sort_by_key(|queued| number_of(&queued.queue_id));
         let why = self.sessions.why_ended(&self.agent_id);
         for queued in left {
+            self.user_spoke |= queued.by_user;
             let mail = Carried::by(&queued);
             if !self.comes_back(&queued) {
                 self.drop_queued(queued, None);
@@ -2264,13 +2298,18 @@ impl Actor {
         self.later.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
-            EndedBy::Agent => self.stopped_for_quota.map(str::to_string).or(reason),
+            EndedBy::Agent => self
+                .stopped_for_quota
+                .map(|stop| stop.reason.to_string())
+                .or(reason),
             EndedBy::User => None,
         };
         let was_returning = self.sessions.live().is_returning(&self.id);
         if self.ready && !was_returning && self.ended_by == EndedBy::Agent && exit_reason.is_some()
         {
-            self.sessions.attention_failed(&self.id).await;
+            self.sessions
+                .attention_failed(&self.id, self.why_failed())
+                .await;
         }
         if kept {
             let mut live = self.sessions.live();

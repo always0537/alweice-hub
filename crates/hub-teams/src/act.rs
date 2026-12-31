@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use async_trait::async_trait;
-use hub_agent_base::session::{Mail, MailFrom};
+use hub_agent_base::session::{AnsweredBy, Mail, MailFrom, RequestOutcome};
 use hub_base::body;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
@@ -21,6 +22,16 @@ impl ActError {
         ActError::Refused {
             code: code.into(),
             message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ActError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ActError::Offline { machine } => write!(f, "{machine} is offline."),
+            ActError::Refused { message, .. } => f.write_str(message),
+            ActError::Unknown => f.write_str("The machine did not answer."),
         }
     }
 }
@@ -75,6 +86,22 @@ impl Quotas {
             seq: list["seq"].as_u64().unwrap_or_default(),
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub kind_name: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Agents {
+    pub agents: Vec<Agent>,
+    pub default_agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,11 +181,26 @@ pub enum MailState {
     Kept { why: KeptWhy },
 }
 
+impl MailState {
+    pub(crate) fn is_last(self) -> bool {
+        !matches!(self, MailState::Waiting | MailState::Read)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MailStatus {
     pub id: String,
     #[serde(flatten)]
     pub state: MailState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RequestClosed {
+    pub request_id: String,
+    pub outcome: RequestOutcome,
+    pub label: Option<String>,
+    pub by: Option<AnsweredBy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -173,6 +215,8 @@ pub trait TeamSessions: Send + Sync {
     async fn list(&self) -> Result<Listing, ActError>;
 
     async fn quotas(&self) -> Result<Quotas, ActError>;
+
+    async fn agents(&self) -> Result<Agents, ActError>;
 
     async fn create(&self, worker: NewWorker) -> Result<Session, ActError>;
 

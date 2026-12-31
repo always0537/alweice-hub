@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Actor, Asker, Open};
+use crate::sessions::SessionError;
 use crate::sessions::live::Entry;
-use crate::sessions::{NoticeKind, SessionError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,7 +78,7 @@ impl Actor {
             asks.push(ask);
             self.set_asks(asks);
             if is_users {
-                self.sessions.notify(&self.id, NoticeKind::NeedsYou);
+                self.needs_you();
             }
         }
         self.open.push(open);
@@ -124,7 +124,7 @@ impl Actor {
             .any(|ask| ask.to == WaitsFor::Lead && ask.outcome.is_none());
         self.set_asks(Vec::new());
         if now_the_users {
-            self.sessions.notify(&self.id, NoticeKind::NeedsYou);
+            self.needs_you();
         }
     }
 
@@ -155,7 +155,7 @@ impl Actor {
         ask.note = note;
         self.set_asks(asks);
         if by == HandedBy::Hub {
-            self.sessions.notify(&self.id, NoticeKind::NeedsYou);
+            self.needs_you();
         }
         Ok(())
     }

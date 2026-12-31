@@ -22,6 +22,7 @@ use hub_base::stop::{StopReason, StopRequest};
 pub use hub_base::web::CSP;
 use hub_base::web::layers;
 use hub_base::{BaseHooks, PartEnv};
+use hub_live::tool::AgentTool;
 use hub_machines::MachinesState;
 use hub_platform::pty::PtyHost;
 use hub_teams::TeamsState;
@@ -133,6 +134,7 @@ pub struct AppState {
     pub(crate) auth: AuthState,
     pub(crate) env: PartEnv,
     pub(crate) rules: PathRules,
+    pub(crate) agents: agents::AgentsState,
     pub(crate) sessions: Arc<Sessions>,
     pub(crate) passkey_challenges: Challenges,
     pub(crate) machines_part: MachinesState,
@@ -453,16 +455,18 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
+    let mut tools: Vec<Arc<dyn AgentTool>> = vec![
+        Arc::new(ListSessions(messages.clone())),
+        Arc::new(SendMessage(messages.clone())),
+    ];
+    tools.extend(teams.state.tools(&messages));
     let sessions_part = hub_sessions::assemble(
         &env,
         hub_sessions::Deps {
             kinds: kinds.clone(),
             agent_env: config.agent_env(),
             files: files.state.clone(),
-            tools: vec![
-                Arc::new(ListSessions(messages.clone())),
-                Arc::new(SendMessage(messages.clone())),
-            ],
+            tools,
             browsers,
             notices: Some(notices_tx),
             installing: installing_by(&config.updater),
@@ -570,6 +574,7 @@ pub async fn serve(
         port: addr.port(),
         log,
         db,
+        agents: agents.state,
         sessions: sessions.clone(),
         machines_part: machines_part.state.clone(),
         web,

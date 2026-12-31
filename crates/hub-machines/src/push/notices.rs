@@ -32,6 +32,9 @@ pub struct Notice {
     pub kind: NoticeKind,
     pub owner: Option<String>,
     pub own: bool,
+    pub by_user: bool,
+    pub again: bool,
+    pub quota_until: Option<i64>,
 }
 
 #[async_trait]
@@ -47,9 +50,13 @@ pub struct SessionNotice {
     pub session: String,
     pub title: String,
     pub kind: NoticeKind,
+    pub by_user: bool,
+    pub again: bool,
+    pub quota_until: Option<i64>,
+    pub for_worker: bool,
 }
 
 #[async_trait]
 pub trait NoticeGate: Send + Sync {
-    async fn lets_through(&self, notice: &SessionNotice) -> bool;
+    async fn decide(&self, notice: SessionNotice) -> Option<SessionNotice>;
 }

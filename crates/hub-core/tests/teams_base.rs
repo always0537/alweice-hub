@@ -300,8 +300,10 @@ fn a_session_on_another_machine_is_acted_on_the_same_way() {
     there.every_one();
 }
 
-fn team_features() -> Vec<&'static str> {
-    [hub_core::hub::FEATURES, &["session-teams"]].concat()
+fn features_before_teams() -> Vec<&'static str> {
+    let mut features = hub_core::hub::FEATURES.to_vec();
+    features.retain(|feature| *feature != "session-teams");
+    features
 }
 
 fn connect_fake(a: &Hub, fake: &FakeRemote, features: &[&str]) {
@@ -338,7 +340,7 @@ fn each_request_shows_the_launch_the_machine_gave_last() {
             answer
         }),
     );
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     act(&a, async |acting| {
         acting.create("b", new_worker(&a, "hi")).await.unwrap();
         acting.stop(&s1()).await.unwrap();
@@ -385,12 +387,12 @@ fn a_machine_out_of_reach_is_sent_nothing() {
     }
     let nowhere = route_to(common::machines::free_port(), "token");
     let machines = a.c.machines();
-    let features = team_features();
-    let connecting = machines.connect_with_for_test(test_row("b"), nowhere, &features);
+    let features = hub_core::hub::FEATURES;
+    let connecting = machines.connect_with_for_test(test_row("b"), nowhere, features);
     a.c.rt.block_on(connecting);
     assert_eq!(act(&a, async |acting| acting.stop(&s1()).await), offline);
 
-    connect_fake(&a, &fake, hub_core::hub::FEATURES);
+    connect_fake(&a, &fake, &features_before_teams());
     let old = refused("UPDATE_NEEDED", "Update Alweice Hub on box-b first.");
     let created = act(&a, async |acting| {
         acting.create("b", new_worker(&a, "hi")).await
@@ -405,7 +407,7 @@ fn a_machine_out_of_reach_is_sent_nothing() {
 fn a_text_that_is_too_long_is_not_sent() {
     let a = hub();
     let fake = fake_remote(&a.c, Arc::new(|_, _| Answer::json(200, "{}")));
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     let long = "a".repeat(64 * 1024 + 1);
     let too_long = refused("BAD_REQUEST", "A text can be at most 64 KB.");
     let sent = act(&a, async |acting| {
@@ -432,7 +434,7 @@ fn what_the_machine_answers_is_told() {
             _ => Answer::cut_off(),
         }),
     );
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     let told = || act(&a, async |acting| acting.stop(&s1()).await);
     assert_eq!(told(), Err(refused("SESSION_ENDED", "It has ended.")));
     let odd = "The session's machine answered 500 Internal Server Error.";
@@ -462,7 +464,7 @@ fn the_launch_of_an_answer_that_came_too_late_is_kept() {
             answer
         }),
     );
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     let resumed = act(&a, async |acting| acting.resume(&s1()).await);
     assert_eq!(resumed, Err(ActError::Unknown));
     fake.let_one_go();
@@ -496,7 +498,7 @@ fn losing_the_first_answer(b: &Hub, lost: &'static str) -> common::remote::Respo
 fn a_worker_asked_for_twice_is_opened_once() {
     let (a, b) = (hub(), hub());
     let fake = fake_remote(&a.c, losing_the_first_answer(&b, "/team-sessions"));
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     let worker = new_worker(&b, "hi");
     let ask = || {
         let worker = worker.clone();
@@ -515,7 +517,7 @@ fn a_worker_asked_for_twice_is_opened_once() {
 fn a_mail_handed_in_twice_is_given_once() {
     let (a, b) = (hub(), hub());
     let fake = fake_remote(&a.c, losing_the_first_answer(&b, "/team/mail"));
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     let worker = new_worker(&b, "hi");
     let worker = act(&a, async |acting| acting.create("b", worker).await).unwrap();
     let at = Place::new("b", &worker.id);
@@ -635,7 +637,7 @@ fn each_session_lists_only_who_it_can_see() {
         assert_eq!(hub.send(from, to, "hi").unwrap_err(), no_such);
         assert_eq!(given(there, to), before);
     }
-    let delivered = "Delivered to the session.";
+    let delivered = "Delivered. list_sessions shows \"unread\" until it has read it.";
     assert_eq!(a.send(&near, &far, "hi").unwrap(), delivered);
     assert_eq!(b.send(&far, &ming, "hi").unwrap(), delivered);
 }
@@ -720,7 +722,7 @@ fn slow_machine(waits: Waits) -> (Hub, FakeRemote) {
         |seen| !NOT_FOR_TEAMS.contains(&seen.path.as_str()),
         Arc::new(|_, _| Answer::json(200, r#"{"id":"S1","state":"waiting"}"#)),
     );
-    connect_fake(&a, &fake, &team_features());
+    connect_fake(&a, &fake, hub_core::hub::FEATURES);
     (a, fake)
 }
 

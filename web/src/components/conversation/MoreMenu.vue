@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { useId, useTemplateRef } from 'vue'
-import type { Session } from '../../api'
+import type { Session, SessionPlace } from '../../api'
+import { askWhereToMove, endTeamOf, leaveTeam } from '../../teamTasks'
+import { hasTeams, hasWorkers } from '../../teams'
 import { texts } from '../../texts'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 import Btn from '../ui/Btn.vue'
 import CopyBtn from '../ui/CopyBtn.vue'
 import Icon from '../ui/Icon.vue'
+import { useMachine } from './machine'
 
 const props = defineProps<{
   session: Session
@@ -39,6 +42,13 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   placeFor,
 )
 const onKey = (e: KeyboardEvent) => void onEscape(e)
+
+const machine = useMachine()
+
+function closeThen(act: (at: SessionPlace) => void) {
+  hide(true)
+  act({ machine: machine.value, id: props.session.id })
+}
 </script>
 
 <template>
@@ -84,6 +94,27 @@ const onKey = (e: KeyboardEvent) => void onEscape(e)
     <p class="font-mono text-[12px] break-all text-fg-2" data-test="session-cwd">
       {{ props.session.cwd }}
     </p>
+    <div v-if="hasTeams()" class="flex flex-wrap gap-1.5 border-t border-line pt-2.5">
+      <Btn size="sm" data-test="move-to-team" @click="closeThen(askWhereToMove)">
+        {{ texts.moveToTeam }}
+      </Btn>
+      <Btn
+        v-if="props.session.lead"
+        size="sm"
+        data-test="remove-from-team"
+        @click="closeThen(leaveTeam)"
+      >
+        {{ texts.removeFromTeam }}
+      </Btn>
+      <Btn
+        v-else-if="hasWorkers(props.session)"
+        size="sm"
+        data-test="end-team"
+        @click="closeThen(endTeamOf)"
+      >
+        {{ texts.endTeam }}
+      </Btn>
+    </div>
     <div v-if="props.canEnd" class="flex flex-col items-start gap-1.5 border-t border-line pt-2.5">
       <Btn size="sm" :disabled="props.ending" data-test="end-session" @click="emit('end')">
         {{ texts.end }}

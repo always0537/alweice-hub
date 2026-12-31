@@ -1,5 +1,5 @@
 import type { Item, ToolItem, ToolKind } from '../../api'
-import { diffRows } from './tools'
+import { diffRows, isAskUser } from './tools'
 
 export interface LayoutInput {
   items: Item[]
@@ -105,7 +105,7 @@ const isStart = (item: Item): boolean =>
   item.type === 'user' && item.sent !== false && !item.midTurn
 const hidden = (item: Item): boolean => item.type === 'compaction' && item.state !== undefined
 export const isPicture = (item: Item): boolean => item.type === 'tool' && item.kind === 'picture'
-const isGroupable = (item: Item): boolean => item.type === 'tool' && !isPicture(item)
+const isGroupable = (item: Item): boolean => item.type === 'tool' && !isPicture(item) && !isAskUser(item)
 const inGroup = (item: Item): boolean =>
   isGroupable(item) || item.type === 'request' || item.type === 'thinking'
 

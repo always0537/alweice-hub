@@ -29,14 +29,39 @@ pub(crate) fn session_push(
         session,
         title,
         kind,
+        quota_until,
+        ..
     } = notice;
+    let is_for_quota = quota_until.is_some();
     let Some(machine) = machine else {
-        let body = payload::notice(*kind, session, title);
+        let body = payload::notice(*kind, session, title, None, is_for_quota);
         return Some((body, payload::topic(session)));
     };
     let machine = machines.iter().find(|m| m.id == *machine)?;
-    let body = payload::remote_notice(*kind, session, title, &machine.id, &machine.name);
+    let named = payload::Machine {
+        id: &machine.id,
+        name: &machine.name,
+    };
+    let body = payload::notice(*kind, session, title, Some(named), is_for_quota);
     Some((body, payload::remote_topic(&machine.id, session)))
+}
+
+fn event_data(notice: &Notice, title: &str) -> Value {
+    let mut data = json!({
+        "kind": notice.kind.as_str(),
+        "title": title,
+        "owner": notice.owner,
+    });
+    if notice.by_user {
+        data["byUser"] = json!(true);
+    }
+    if notice.again {
+        data["again"] = json!(true);
+    }
+    if let Some(until) = notice.quota_until {
+        data["quotaUntil"] = json!(until);
+    }
+    data
 }
 
 struct OwnNotices {
@@ -47,11 +72,13 @@ struct OwnNotices {
 
 impl OwnNotices {
     async fn send(&self, notice: SessionNotice) {
-        if let Some(gate) = &self.gate
-            && !gate.lets_through(&notice).await
-        {
+        let notice = match &self.gate {
+            Some(gate) => gate.decide(notice).await,
+            None => Some(notice),
+        };
+        let Some(notice) = notice else {
             return;
-        }
+        };
         if let Some((body, topic)) = session_push(&notice, &self.machines.list()) {
             send(&self.push, body, topic).await;
         }
@@ -175,12 +202,11 @@ async fn run(
                 String::new()
             }
         };
-        let data = json!({
-            "kind": notice.kind.as_str(),
-            "title": title,
-            "owner": notice.owner,
-        });
-        bus.publish("session.notice", Some(&notice.session), data);
+        bus.publish(
+            "session.notice",
+            Some(&notice.session),
+            event_data(&notice, &title),
+        );
         drop((notes, bus));
         if notice.own {
             let notice = SessionNotice {
@@ -188,6 +214,10 @@ async fn run(
                 session: notice.session,
                 title,
                 kind: notice.kind,
+                by_user: notice.by_user,
+                again: notice.again,
+                quota_until: notice.quota_until,
+                for_worker: false,
             };
             own.send(notice).await;
         }

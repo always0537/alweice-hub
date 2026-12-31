@@ -60,6 +60,5 @@ pub fn connect_hub_with(a: &TestCore, id: &str, b: &TestCore, features: &[&str])
 }
 
 pub fn connect_hub(a: &TestCore, id: &str, b: &TestCore) {
-    let features = [hub_core::hub::FEATURES, &["session-teams"]].concat();
-    connect_hub_with(a, id, b, &features);
+    connect_hub_with(a, id, b, hub_core::hub::FEATURES);
 }
