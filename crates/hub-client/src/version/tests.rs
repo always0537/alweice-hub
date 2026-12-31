@@ -1,4 +1,4 @@
-use hub_client::version::Version;
+use crate::version::Version;
 
 #[test]
 fn parses_and_prints_versions() {

@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 
-use hub_client::install_lock::{self, BUSY, LOCK_FILE, LockError};
+use crate::install_lock::{self, BUSY, LOCK_FILE, LockError};
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
@@ -69,7 +69,11 @@ fn lock_is_free_after_the_holder_is_killed() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["helper_hold_lock", "--exact", "--nocapture"])
+        .args([
+            "install_lock::tests::helper_hold_lock",
+            "--exact",
+            "--nocapture",
+        ])
         .env(HELPER_ENV, format!("hold-lock:{}", dir.path().display()))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

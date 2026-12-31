@@ -1,13 +1,13 @@
 use std::fs;
 use std::path::Path;
 
-use hub_client::release::{
+use crate::release::{
     ReleaseError, SIG_FILE, SUMS_FILE, SignatureError, download_verified_from, executable_hashes,
     release_sums_from,
 };
-use hub_client::testing::fake_release::FakeRelease;
-use hub_client::testing::signer::TestSigner;
-use hub_client::version::Version;
+use crate::testing::fake_release::FakeRelease;
+use crate::testing::signer::TestSigner;
+use crate::version::Version;
 use sha2::{Digest, Sha256};
 const VERSION: &str = "0.4.0";
 
