@@ -9,7 +9,9 @@ use super::*;
 use crate::Hooks;
 use crate::service::Service;
 use crate::status::ServiceState;
-use crate::testing::one_service::{BROWSER, ORIGIN, OneService, app_with_secret, query, reached};
+use crate::testing::one_service::{
+    BROWSER, ORIGIN, OneService, app_with_secret, is_over, query, reached,
+};
 use crate::testing::{FakeService, Part, Reply, Seen, Step, state_of};
 
 fn ended_grant(has_endpoint: bool) -> (FakeService, Seen) {
@@ -456,6 +458,7 @@ fn a_callback_that_takes_too_long() {
         let finish = tokio::spawn(finish);
         let held = reached(held).await;
         tokio::time::advance(limit).await;
+        assert!(is_over(&finish).await);
         assert_eq!(finish.await.unwrap(), Err(SignInError::Slow));
         assert_eq!((slot.sign_in(), bus.seq()), (None, 0));
         let mut changed = services.changed();

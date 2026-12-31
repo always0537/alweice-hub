@@ -224,10 +224,6 @@ impl FakeService {
         }
     }
 
-    pub fn port(&self) -> u16 {
-        self.ports[0]
-    }
-
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.shared.state)
     }

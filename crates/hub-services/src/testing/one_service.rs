@@ -3,7 +3,7 @@ use std::sync::{Arc, mpsc};
 use hub_base::testing::{PartCore, part_env, wait_until};
 use hub_base::{BaseHooks, Db};
 use serde_json::{Value, json};
-use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::task::{JoinHandle, spawn_blocking, yield_now};
 
 use super::{FakeService, Held, Reply, Step, start, state_of};
 use crate::app::{EnteredApp, OwnApp};
@@ -244,6 +244,13 @@ pub(crate) async fn reached(held: Held) -> Held {
         held
     };
     spawn_blocking(wait).await.unwrap()
+}
+
+pub(crate) async fn is_over<T>(task: &JoinHandle<T>) -> bool {
+    for _ in 0..100 {
+        yield_now().await;
+    }
+    task.is_finished()
 }
 
 fn wait_until_listed(slot: &Slot) {

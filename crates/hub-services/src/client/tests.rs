@@ -4,7 +4,7 @@ use hub_base::paths::PathRules;
 use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in, wait_until};
 
 use super::*;
-use crate::testing::one_service::{OneService, reached};
+use crate::testing::one_service::{OneService, is_over, reached};
 use crate::testing::{FakeService, Reply, Step, migrations, tool};
 use crate::{Deps, Hooks, Service, ServiceState, ServicesState, assemble, rules};
 
@@ -347,6 +347,7 @@ fn an_answer_that_never_comes() {
             let call = tokio::spawn(call);
             let _held = reached(held).await;
             tokio::time::advance(limit).await;
+            assert!(is_over(&call).await, "{step:?}");
             assert_eq!(call.await.unwrap(), Err(expected), "{step:?}");
         });
         let more = usize::from(step == Step::Call);
@@ -430,7 +431,6 @@ fn one_limit_for_everything() {
         let limit = services.0.limits.call;
         let steps = [Step::Renew, Step::Initialize, Step::Call];
         let [renew, initialize, never] = steps.map(|step| one.fake.hold(step));
-        let started = Instant::now();
         let call = async move { services.call("jira", "x", json!({})).await };
         let call = tokio::spawn(call);
         for held in [renew, initialize] {
@@ -441,10 +441,10 @@ fn one_limit_for_everything() {
         let _never = reached(never).await;
         let second = Duration::from_secs(1);
         tokio::time::advance(limit / 2 - second).await;
-        assert!(!call.is_finished());
+        assert!(!is_over(&call).await);
         tokio::time::advance(second).await;
+        assert!(is_over(&call).await);
         assert_eq!(call.await.unwrap(), Err(ServiceError::Unknown));
-        assert_eq!(started.elapsed(), limit);
     });
     assert_eq!(one.fake.calls().len(), calls + 1);
 }
