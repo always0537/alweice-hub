@@ -539,18 +539,19 @@ async fn a_removal_that_took_too_long() {
     let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
     assert_eq!(alone.take(&id, "jira").await, None);
     let before = alone.changes().len();
-    alone.fake.hold("codex", "remove");
+    alone.fake.hold("claude", "remove");
     let removing = alone.begin(alone.plugins.uninstall("jira".into())).await;
-    alone.held_at("codex", "remove").await;
+    alone.held_at("claude", "remove").await;
     alone.time_passes(LIMIT).await;
     let failed = alone.end_of(&removing).await.unwrap();
     assert_eq!(failed["error"]["code"], "TIMED_OUT");
     alone.quiet().await;
     assert_eq!(marked(&alone).await, ["jira: This took too long."]);
     look_often(&alone).await;
-    assert!(alone.has("claude").is_empty());
+    assert!(alone.has("agy").is_empty());
+    assert_eq!(alone.has("claude"), ["jira on"]);
     assert_eq!(alone.has("codex"), ["jira on"]);
-    assert_eq!(alone.changes()[before..], REMOVALS);
+    assert_eq!(alone.changes()[before..], REMOVALS[..2]);
     alone.plugins.shutdown().await;
 }
 

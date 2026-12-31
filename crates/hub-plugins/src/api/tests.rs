@@ -1,13 +1,10 @@
 use axum::body::to_bytes;
-use axum::http::{HeaderValue, Method};
-use hub_base::auth::{VIA_BROWSER, VIA_HEADER};
-use hub_base::lock::allowed_while_locked;
 use hub_folders::Folders;
 
 use super::*;
 use crate::alone::Alone;
 use crate::projects::ProjectPlugins;
-use crate::testing::{NoSessions, offering, row};
+use crate::testing::NoSessions;
 
 fn state_of(alone: &Alone) -> PluginsState {
     let settings = &alone.inner().settings;
