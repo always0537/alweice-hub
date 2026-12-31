@@ -112,6 +112,10 @@ fn classifies_each_kind_of_path() {
             (none(), Vitest::None, false, false, false),
         ),
         ("CLAUDE.md", (none(), Vitest::None, false, false, false)),
+        (
+            "README.md",
+            (crates(&["xtask"]), Vitest::None, false, false, false),
+        ),
     ] {
         assert_eq!(parts(selected(&[path])), expected, "{path}");
     }
@@ -128,7 +132,6 @@ fn classifies_each_kind_of_path() {
         ".config/nextest.toml",
         ".github/workflows/ci.yml",
         "xtask/src/ci.rs",
-        "README.md",
         "scripts/install.sh.in",
         ".gitignore",
         "crates/not-a-package/x.rs",
@@ -257,7 +260,7 @@ fn reasons_lines() {
                 "Cargo.lock",
                 "docs/proxy.md",
             ],
-            "testing everything: changed .github/workflows/ci.yml (shared settings) and 3 more",
+            "testing everything: changed .github/workflows/ci.yml (shared settings) and 2 more",
         ),
         (&[], "no changes since HEAD^1"),
     ] {

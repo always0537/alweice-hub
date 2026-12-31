@@ -8,9 +8,11 @@ import CopyBtn from '../src/components/ui/CopyBtn.vue'
 import Icon from '../src/components/ui/Icon.vue'
 import Modal from '../src/components/ui/Modal.vue'
 import Select from '../src/components/ui/Select.vue'
+import ServiceLogo from '../src/components/ui/ServiceLogo.vue'
 import Tooltip from '../src/components/ui/Tooltip.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { iconPaths } from '../src/components/ui/icons'
+import { serviceLogos } from '../src/components/ui/serviceLogos'
 import { closeDialog, openProjectPlugins, ui } from '../src/ui'
 
 /** The DOM serializes `<path/>` as `<path></path>`. */
@@ -281,6 +283,19 @@ describe('AgentLogo', () => {
     const path = track(mount(AgentLogo, { props: { kind: 'codex' } })).get('path')
     expect(path.attributes('fill')).toBe('currentColor')
     expect(path.classes()).toContain('text-fg')
+  })
+})
+
+describe('ServiceLogo', () => {
+  it('shows the mark of a service, and nothing for one without a mark', () => {
+    for (const service of ['jira', 'bitbucket', 'slack', 'github']) {
+      const w = track(mount(ServiceLogo, { props: { service } }))
+      expect(w.findAll('path').map((p) => p.attributes('d'))).toEqual(
+        serviceLogos[service]!.map(({ path }) => path),
+      )
+    }
+    for (const service of ['other-service', 'constructor'])
+      expect(track(mount(ServiceLogo, { props: { service } })).find('svg').exists()).toBe(false)
   })
 })
 

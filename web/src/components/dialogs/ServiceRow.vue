@@ -53,13 +53,33 @@ const clientId = computed({
   get: () => typedClientId.value ?? app.value?.clientId ?? '',
   set: (typed) => (typedClientId.value = typed),
 })
-const lacksClientId = computed(() => app.value !== null && clientId.value.trim() === '')
+const typedSecret = ref('')
+const needsSecret = computed(() => typeof app.value?.hasSecret === 'boolean')
+const isSecretSaved = computed(
+  () => app.value?.hasSecret === true && clientId.value.trim() === app.value.clientId,
+)
+const lacksSecret = computed(
+  () => needsSecret.value && !isSecretSaved.value && typedSecret.value.trim() === '',
+)
+const lacksApp = computed(
+  () => app.value !== null && (clientId.value.trim() === '' || lacksSecret.value),
+)
 const clientIdInput = useId()
-const clientIdHint = useId()
+const secretInput = useId()
+const appHint = useId()
 
 function press() {
   if (isConnected.value) void disconnectService(service.id)
-  else void connectService(service.id, app.value ? clientId.value.trim() : undefined)
+  else if (app.value) connectWithApp()
+  else void connectService(service.id)
+}
+
+function connectWithApp() {
+  const sent = typedSecret.value
+  const entered = { clientId: clientId.value.trim(), clientSecret: sent.trim() || undefined }
+  void connectService(service.id, entered, () => {
+    if (typedSecret.value === sent) typedSecret.value = ''
+  })
 }
 
 const turn = (agent: string, on: boolean) =>
@@ -101,7 +121,7 @@ const groups = computed(() => [
       <div class="col-start-2 row-start-1 flex justify-end @min-[640px]:-col-end-1 @min-[640px]:col-start-auto">
         <Btn
           size="sm"
-          :disabled="isSigningIn || lacksClientId || servicesState.busy.has(service.id)"
+          :disabled="isSigningIn || lacksApp || servicesState.busy.has(service.id)"
           data-test="service-button"
           @click="press"
         >
@@ -117,14 +137,29 @@ const groups = computed(() => [
         :id="clientIdInput"
         v-model="clientId"
         class="h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none"
-        :aria-describedby="clientIdHint"
+        :aria-describedby="appHint"
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
         data-test="service-client-id"
       />
+      <template v-if="needsSecret">
+        <label :for="secretInput" class="text-[13px] font-medium text-fg-2">
+          {{ texts.clientSecret }}
+        </label>
+        <input
+          :id="secretInput"
+          v-model="typedSecret"
+          type="password"
+          class="h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none"
+          :aria-describedby="appHint"
+          :placeholder="isSecretSaved ? texts.clientSecretSaved : undefined"
+          autocomplete="new-password"
+          data-test="service-client-secret"
+        />
+      </template>
       <p
-        :id="clientIdHint"
+        :id="appHint"
         class="text-xs break-words text-muted"
         data-test="service-app-hint"
       >

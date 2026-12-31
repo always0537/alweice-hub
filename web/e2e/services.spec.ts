@@ -144,6 +144,7 @@ async function expectToFit(page: Page) {
     .getByRole('button')
     .or(content.getByRole('switch'))
     .or(content.getByRole('textbox'))
+    .or(content.getByLabel('Client secret'))
   for (const control of await controls.all()) {
     const { x, width } = (await control.boundingBox())!
     expect(x).toBeGreaterThanOrEqual(0)
@@ -227,6 +228,7 @@ test('sign in to a service, and out of it', async ({ page }) => {
     await expect(card.getByTestId('service-sign-in-hint')).toBeVisible()
     const ownApp = page.getByTestId('service-own-app')
     await expect(ownApp.getByRole('textbox', { name: 'Client ID' })).toBeVisible()
+    await expect(ownApp.getByLabel('Client secret')).toBeVisible()
     await expect(ownApp.getByTestId('service-app-hint')).toBeVisible()
     await expectToFit(page)
 

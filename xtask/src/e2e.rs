@@ -109,6 +109,7 @@ fn fake_machine(root: &Path, services_port: u16) -> std::io::Result<FakeMachine>
         "name": "Own app",
         "about": "A service of the tests that needs an app of the user's own",
         "appHint": "In the settings of an_app_with_a_name_so_long_that_it_does_not_fit_on_a_phone_in_one_line: Credentials.",
+        "appSecret": true,
         "url": format!("http://127.0.0.1:{services_port}/mcp"),
     }]);
     std::fs::write(&services, fake.to_string())?;

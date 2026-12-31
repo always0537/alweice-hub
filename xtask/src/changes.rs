@@ -397,10 +397,7 @@ fn classify<'a>(path: &'a str, workspace: &'a Workspace) -> Class<'a> {
         Class::Xtask { e2e: files.e2e }
     } else if SHARED_FILES.contains(&path) || SHARED_FOLDERS.iter().any(|f| path.starts_with(f)) {
         Class::Shared
-    } else if path.starts_with("docs/")
-        || path.starts_with("prd/")
-        || (path.ends_with(".md") && path != "README.md")
-    {
+    } else if path.starts_with("docs/") || path.starts_with("prd/") || path.ends_with(".md") {
         Class::Docs
     } else {
         Class::Unclassified
@@ -419,6 +416,7 @@ enum Reader {
 }
 
 const READ_ELSEWHERE: &[(&str, Reader)] = &[
+    ("README.md", Reader::Crate("xtask")),
     (
         "crates/hub-sessions/src/pictures/frame.js",
         Reader::Vitest("tests/picture-frame.test.ts"),

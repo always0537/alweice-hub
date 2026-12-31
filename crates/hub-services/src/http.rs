@@ -10,6 +10,7 @@ use std::time::{self, Duration};
 
 use hub_http::ureq::config::Config;
 use hub_http::ureq::http::{Response, StatusCode, Uri, header};
+use hub_http::ureq::typestate::WithBody;
 use hub_http::ureq::{self, Body, RequestBuilder, SendBody, Timeout};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
@@ -27,8 +28,23 @@ const EXPLANATION_WAIT: Duration = Duration::from_secs(2);
 pub(crate) struct Request {
     url: String,
     headers: Vec<(&'static str, String)>,
-    body: Option<Vec<u8>>,
+    method: Method,
     id: Option<u64>,
+}
+
+enum Method {
+    Get,
+    Post(Vec<u8>),
+    Delete(Vec<u8>),
+}
+
+impl Method {
+    fn body(&self) -> &[u8] {
+        match self {
+            Method::Get => &[],
+            Method::Post(body) | Method::Delete(body) => body,
+        }
+    }
 }
 
 pub(crate) struct Answer {
@@ -62,12 +78,20 @@ impl Request {
         Request {
             url: url.to_string(),
             headers: vec![("Accept", "application/json".to_string())],
-            body: None,
+            method: Method::Get,
             id: None,
         }
     }
 
     pub(crate) fn post(url: &str, content_type: &str, body: Vec<u8>) -> Request {
+        Request::with_body(url, content_type, Method::Post(body))
+    }
+
+    pub(crate) fn delete(url: &str, content_type: &str, body: Vec<u8>) -> Request {
+        Request::with_body(url, content_type, Method::Delete(body))
+    }
+
+    fn with_body(url: &str, content_type: &str, method: Method) -> Request {
         let accept = "application/json, text/event-stream";
         Request {
             url: url.to_string(),
@@ -75,7 +99,7 @@ impl Request {
                 ("Accept", accept.to_string()),
                 ("Content-Type", content_type.to_string()),
             ],
-            body: Some(body),
+            method,
             id: None,
         }
     }
@@ -118,16 +142,19 @@ impl Request {
             .map_err(|_| Failure::before(Reason::Proxy))?;
         let proxy = Config::proxy(agent.config()).map(|p| format!("{}:{}", p.host(), p.port()));
         let mut body = Watched {
-            body: self.body.as_deref().unwrap_or_default(),
+            body: self.method.body(),
             read: false,
         };
-        let response = match &self.body {
-            None => self.prepare(agent.get(&self.url), connect).call(),
-            Some(bytes) => self
-                .prepare(agent.post(&self.url), connect)
+        let mut send = |request: RequestBuilder<WithBody>| {
+            self.prepare(request, connect)
                 // The body does not tell its length by itself.
-                .header("Content-Length", bytes.len())
-                .send(SendBody::from_reader(&mut body)),
+                .header("Content-Length", self.method.body().len())
+                .send(SendBody::from_reader(&mut body))
+        };
+        let response = match self.method {
+            Method::Get => self.prepare(agent.get(&self.url), connect).call(),
+            Method::Post(_) => send(agent.post(&self.url)),
+            Method::Delete(_) => send(agent.delete(&self.url).force_send_body()),
         };
         let sent = body.read;
         let response = response.map_err(|e| {
