@@ -121,6 +121,7 @@ function onData(data: string, isFromWheel: boolean): void {
 
 function send(data: string): void {
   if (!canType.value) return
+  xterm!.showWithLinesBelow(0)
   claimSize()
   socket.value!.input(data, true)
 }

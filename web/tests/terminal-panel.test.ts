@@ -327,6 +327,13 @@ describe('pasting', () => {
   }
   const pasted = () => inputs().map((m) => m.data)
 
+  it('shows the end of the output again to one who scrolled up', async () => {
+    await open()
+    xterm().below = 12
+    await paste('ls')
+    expect(xterm().below).toBe(0)
+  })
+
   it('one line goes at once, by one way only', async () => {
     await open()
     const heard = vi.fn()
