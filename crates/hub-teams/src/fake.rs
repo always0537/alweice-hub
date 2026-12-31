@@ -447,9 +447,9 @@ impl Duties for Given {
         }
     }
 
-    fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool) {
         if let Some(duties) = self.0.get() {
-            duties.request_closed(worker, closed);
+            duties.request_closed(worker, closed, is_new);
         }
     }
 }

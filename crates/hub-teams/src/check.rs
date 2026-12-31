@@ -31,7 +31,7 @@ pub(crate) trait Duties: Send + Sync {
 
     fn mail_moved(&self, lead: &Place, status: &MailStatus);
 
-    fn request_closed(&self, worker: &Place, closed: &RequestClosed);
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool);
 }
 
 pub(crate) struct NoDuties;
@@ -47,7 +47,7 @@ impl Duties for NoDuties {
 
     fn mail_moved(&self, _lead: &Place, _status: &MailStatus) {}
 
-    fn request_closed(&self, _worker: &Place, _closed: &RequestClosed) {}
+    fn request_closed(&self, _worker: &Place, _closed: &RequestClosed, _is_new: bool) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

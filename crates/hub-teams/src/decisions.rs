@@ -236,7 +236,7 @@ impl Decisions {
         });
     }
 
-    pub(crate) fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
+    pub(crate) fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool) {
         let Some(seen) = self.live().get(worker) else {
             return;
         };
@@ -252,6 +252,7 @@ impl Decisions {
                 known.closed = Some(Closed(Outcome::heard(closed, by)));
             });
         } else if let (Some(ask), Some(lead)) = (ask, self.own_lead_of(&seen))
+            && is_new
             && !self.live().is_being_opened(&lead, worker)
         {
             let known = Known {

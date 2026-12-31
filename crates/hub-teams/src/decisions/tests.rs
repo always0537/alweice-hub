@@ -561,8 +561,10 @@ impl World {
 async fn a_hub_that_took_a_team_over_waits_until_its_members_came_too() {
     let world = World::just_taken(json!({})).await;
     until("an early try", || world.times("report W") > 0).await;
-    world.come_over("W");
+    tokio::time::sleep(RESEND_AFTER * 3).await;
     let asked = format!("mail L {ASKS}");
+    assert_eq!(world.times(&asked), 0);
+    world.come_over("W");
     until("a try", || world.times(&asked) > 0).await;
     tokio::time::sleep(RESEND_AFTER * 3).await;
     assert_eq!(world.told_there(), Vec::<String>::new());
@@ -623,4 +625,21 @@ async fn a_lead_is_not_done_while_the_user_is_asked_for_its_worker() {
     assert_eq!(teams.notices.decide(done(false)).await, None);
     world.change_here("W", asks(&[]));
     assert_eq!(teams.notices.decide(done(true)).await, Some(done(true)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_event_only_ends_a_request_this_hub_has_handed_over() {
+    let outcome = json!({"label": "Allow", "by": "user"});
+    let mut told_before = worker("V");
+    told_before["asks"] = passed_on(outcome.clone())["asks"].clone();
+    let here = [lead(json!({})), worker("X")];
+    let world = World::reporting(&here, &[told_before, asking("W")]).await;
+    world.next(ASKS).await;
+    let answered = || closed("answered", Some("Allow"), None);
+    let kind = "session.request_closed";
+    world.hubs.relay(false, 1, kind, "V", answered());
+    world.hubs.relay(false, 2, kind, "W", answered());
+    assert_eq!(world.outcome().await, (true, told(Some("Allow"))));
+    world.after_another_request().await;
+    assert_eq!(world.handed("V:0:answered:g1-q1"), []);
 }

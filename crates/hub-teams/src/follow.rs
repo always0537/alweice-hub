@@ -240,7 +240,8 @@ impl Task {
         let closed = RequestClosed::deserialize(&event.data);
         if let (Some(session), Ok(closed)) = (&event.session, closed) {
             let worker = Place::new(machine, session);
-            self.following.duties.request_closed(&worker, &closed);
+            let duties = &self.following.duties;
+            duties.request_closed(&worker, &closed, event.is_new);
         }
     }
 

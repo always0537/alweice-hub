@@ -57,7 +57,7 @@ impl Duties for Noted {
         self.note(format!("{} moved for {}", status.id, lead.session));
     }
 
-    fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, _is_new: bool) {
         self.note(format!(
             "{} of {} closed",
             closed.request_id, worker.session

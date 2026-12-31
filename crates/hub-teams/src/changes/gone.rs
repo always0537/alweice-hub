@@ -63,8 +63,8 @@ impl Duties for TeamDuties {
         self.decisions.mail_moved(lead, status);
     }
 
-    fn request_closed(&self, worker: &Place, closed: &RequestClosed) {
-        self.decisions.request_closed(worker, closed);
+    fn request_closed(&self, worker: &Place, closed: &RequestClosed, is_new: bool) {
+        self.decisions.request_closed(worker, closed, is_new);
     }
 }
 
