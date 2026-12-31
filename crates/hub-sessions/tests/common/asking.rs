@@ -40,10 +40,6 @@ impl ToolSource for AskingSource {
     }
 }
 
-pub fn asking_core(script: Value) -> TestCore {
-    asking(super::start(), script)
-}
-
 pub fn asking(c: TestCore, script: Value) -> TestCore {
     let c = prepared(c, |c| {
         c.hooks_mut().tool_wait = Some(Duration::from_secs(1));

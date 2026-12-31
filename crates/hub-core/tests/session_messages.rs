@@ -2,10 +2,9 @@
 
 mod common;
 
-use common::live::{self, ev, items, turn_done, wait_until};
-use common::messages::{Hub, code, hub, id, launch_of};
-use common::quota::{cli, entry, until};
-use common::{JSON, Resp};
+use common::live::{ev, turn_done, wait_until};
+use common::messages::{Hub, hub, id};
+use common::quota::entry;
 use hub_agent::session::{Mail, MailFrom};
 use hub_core::clock::Clock;
 use hub_core::sessions::SessionError;
@@ -25,13 +24,6 @@ fn mail(text: &str) -> Mail {
     )
 }
 
-fn shown(text: &str) -> Value {
-    json!({
-        "from": {"session": "01MB", "title": "修登入", "agent": "Codex", "machine": "OFFICE-PC"},
-        "text": text,
-    })
-}
-
 impl Hub {
     fn deliver(&self, session: &Value, text: &str) -> Result<(), SessionError> {
         let sessions = self.c.sessions();
@@ -40,89 +32,6 @@ impl Hub {
             .rt
             .block_on(async { sessions.deliver(&id, mail(text)).await })
     }
-
-    fn user_items(&self, session: &Value) -> Vec<Value> {
-        let items = items(&self.c, id(session));
-        let items = items["items"].as_array().unwrap().iter();
-        items.filter(|i| i["type"] == "user").cloned().collect()
-    }
-}
-
-#[test]
-fn an_ended_session_is_started_for_the_mail() {
-    let hub = hub();
-    let session = hub.start("");
-    hub.end(&session);
-    hub.script(json!({}), json!({}), &[&session]);
-    let starts = hub.starts();
-    hub.deliver(&session, TEXT).unwrap();
-    assert_eq!(hub.starts(), starts + 1);
-    assert_eq!(
-        hub.given(&session),
-        [("prompt".to_string(), mail(TEXT).to_prompt())]
-    );
-    let now = hub.listed(&session);
-    assert_eq!(
-        (&now["state"], &now["owner"]),
-        (&json!("running"), &json!("self"))
-    );
-}
-
-#[test]
-fn a_start_that_fails_loses_the_mail() {
-    let hub = hub();
-    let session = hub.start("");
-    hub.end(&session);
-    let error = json!({"error": {"kind": "protocol", "message": "boom"}});
-    hub.script(error, json!({}), &[&session]);
-    let failed = hub.deliver(&session, TEXT).unwrap_err();
-    assert_eq!(failed.code(), "AGENT_START_FAILED");
-    assert_eq!(failed.to_string(), "Unexpected reply from the CLI: boom");
-
-    hub.script(json!({}), json!({}), &[&session]);
-    assert_eq!(hub.post(&session, "resume", "{}").status, 200);
-    assert_eq!(
-        hub.post(&session, "prompts", r#"{"text":"hi"}"#).status,
-        202
-    );
-    assert_eq!(
-        hub.given(&session),
-        [("prompt".to_string(), "hi".to_string())]
-    );
-    assert_eq!(
-        hub.user_items(&session),
-        [json!({"type": "user", "text": "hi"})]
-    );
-}
-
-#[test]
-fn nothing_reaches_a_session_that_is_not_there_or_a_blank_mail() {
-    let hub = hub();
-    let gone = json!({"id": "01NOPE"});
-    assert_eq!(hub.deliver(&gone, TEXT), Err(SessionError::SessionNotFound));
-    let session = hub.start("");
-    hub.end(&session);
-    let starts = hub.starts();
-    assert_eq!(hub.deliver(&session, " \n"), Err(SessionError::EmptyPrompt));
-    assert_eq!(hub.starts(), starts);
-}
-
-#[test]
-fn an_agent_that_ends_right_then_did_not_get_the_mail() {
-    let hub = hub();
-    let session = hub.start("long");
-    hub.turn(&session, true);
-    let exited = json!({"error": {"kind": "exited"}});
-    let rest = json!({"prompts": [exited], "addPrompts": [exited]});
-    hub.script(json!({}), rest, &[]);
-    assert_eq!(hub.deliver(&session, TEXT), Err(SessionError::SessionEnded));
-    let not_sent = json!({"type": "user", "text": TEXT, "sent": false, "mail": shown(TEXT)});
-    assert_eq!(hub.user_items(&session)[1], not_sent);
-
-    let idle = hub.start("");
-    assert_eq!(hub.deliver(&idle, TEXT), Err(SessionError::SessionEnded));
-    assert_eq!(hub.user_items(&idle), [not_sent]);
-    assert_eq!(items(&hub.c, id(&idle))["queued"], json!([]));
 }
 
 #[test]
@@ -156,108 +65,7 @@ fn work_held_back_takes_no_mail_and_does_not_start() {
     assert_eq!(hub.listed(&ended)["state"], "ended");
 }
 
-#[test]
-fn a_mail_is_told_from_what_the_user_typed_everywhere() {
-    let hub = hub();
-    let session = hub.start("");
-    let mut socket = cli(&hub.c);
-    let mut event = |kind: &str| {
-        let events = until(&mut socket, |e| e["type"] == kind);
-        events.last().unwrap()["data"].clone()
-    };
-    let long = format!("long\n{TEXT}");
-    hub.deliver(&session, &long).unwrap();
-    let sent = json!({"queueId": "p1", "text": long, "mail": shown(&long)});
-    assert_eq!(event("session.prompt_queued"), sent);
-    assert_eq!(event("session.user_message"), sent);
-
-    let rest = json!({"addPrompts": [{"read": "never"}]});
-    hub.script(json!({}), rest, &[]);
-    hub.deliver(&session, TEXT).unwrap();
-    let queued = json!({"queueId": "p2", "text": TEXT, "mail": shown(TEXT)});
-    assert_eq!(event("session.prompt_queued"), queued);
-    assert_eq!(items(&hub.c, id(&session))["queued"], json!([queued]));
-
-    assert_eq!(hub.post(&session, "interrupt", "{}").status, 202);
-    assert_eq!(event("session.prompt_dropped"), json!({"queueId": "p2"}));
-    assert_eq!(
-        hub.user_items(&session),
-        [
-            json!({"type": "user", "text": long, "mail": shown(&long)}),
-            json!({"type": "user", "text": TEXT, "sent": false, "mail": shown(TEXT)}),
-        ]
-    );
-}
-
-#[test]
-fn a_mail_is_not_the_last_thing_the_user_sent() {
-    let hub = hub();
-    let session = hub.start("");
-    hub.deliver(&session, TEXT).unwrap();
-    assert_eq!(hub.user_items(&session).len(), 1);
-    assert_eq!(hub.listed(&session)["lastSentAt"], Value::Null);
-
-    let path = format!("/api/sessions/{}/prompts", id(&session));
-    assert_eq!(hub.page("POST", &path, r#"{"text":"hi"}"#).status, 202);
-    let sent = hub.listed(&session)["lastSentAt"].clone();
-    assert_eq!(sent, hub.c.clock.now());
-    hub.c.clock.advance(60);
-    hub.turn(&session, false);
-    hub.deliver(&session, TEXT).unwrap();
-    assert_eq!(hub.user_items(&session).len(), 3);
-    assert_eq!(hub.listed(&session)["lastSentAt"], sent);
-}
-
 const DELIVERED: &str = "Delivered to the session.";
-const AWAY: &str = "The Hub that started this session is not connected.";
-
-impl Hub {
-    fn start_elsewhere(&self) -> Value {
-        live::create(&self.c, &self.agent, "")
-    }
-}
-
-#[test]
-fn an_agent_sees_the_sessions_it_can_send_to() {
-    let hub = hub();
-    let ended = hub.start("ended");
-    hub.turn(&ended, false);
-    hub.end(&ended);
-    hub.c.clock.advance(60);
-    let ended_elsewhere = hub.start_elsewhere();
-    hub.end(&ended_elsewhere);
-    let elsewhere = hub.start_elsewhere();
-    hub.c.clock.advance(60);
-    let me = hub.start("");
-    let asking = hub.start("long \"quoted\"");
-    hub.turn(&asking, true);
-
-    let text = hub.tool(&me, "list_sessions", json!({})).unwrap();
-    let entry = |session: &Value, title: &str, state: &str, you: bool| {
-        let folder = json!(session["cwd"]);
-        format!(
-            r#"{{"id":"{}","title":{},"agent":"Work","machine":"TEST-PC","folder":{folder},"state":"{state}","you":{you}}}"#,
-            id(session),
-            json!(title),
-        )
-    };
-    let mut newest = [
-        (id(&me), entry(&me, "", "running", true)),
-        (
-            id(&asking),
-            entry(&asking, "long \"quoted\"", "running", false),
-        ),
-    ];
-    newest.sort();
-    let [(_, second), (_, first)] = newest;
-    let third = entry(&ended_elsewhere, "", "ended", false);
-    let last = entry(&ended, "ended", "ended", false);
-    assert!(!text.contains(id(&elsewhere)));
-    assert_eq!(
-        text,
-        format!(r#"{{"sessions":[{first},{second},{third},{last}]}}"#)
-    );
-}
 
 #[test]
 fn an_agent_sends_a_message_under_its_own_name() {
@@ -282,134 +90,4 @@ fn an_agent_sends_a_message_under_its_own_name() {
     assert_eq!(hub.send(&from, &to, "again").unwrap(), DELIVERED);
     assert_eq!(hub.given(&to).len(), 2);
     assert_eq!(hub.listed(&to)["owner"], "self");
-}
-
-#[test]
-fn a_message_may_have_64_kb() {
-    let hub = hub();
-    let me = hub.start("");
-    let to = hub.start("");
-    // Each takes six bytes in the JSON of the request.
-    let most = "\u{1}".repeat(64 * 1024);
-    assert_eq!(hub.send(&me, &to, &most).unwrap(), DELIVERED);
-    assert!(hub.given(&to)[0].1.ends_with(&most));
-    let more = format!("{}字", "a".repeat(64 * 1024 - 2));
-    assert_eq!(
-        hub.send(&me, &to, &more).unwrap_err(),
-        "Not delivered: the message is too long (64 KB at most)."
-    );
-    assert_eq!(hub.given(&to).len(), 1);
-}
-
-#[test]
-fn the_tools_need_the_hub_that_owns_the_session() {
-    let hub = hub();
-    let elsewhere = hub.start_elsewhere();
-    let to = hub.start("");
-    let list = hub.tool(&elsewhere, "list_sessions", json!({}));
-    assert_eq!(list.unwrap_err(), AWAY);
-    assert_eq!(
-        hub.send(&elsewhere, &to, "hi").unwrap_err(),
-        "Not delivered: the Hub that started this session is not connected."
-    );
-    assert_eq!(hub.given(&to), []);
-}
-
-const LAUNCH: &str = "x-alweice-launch";
-
-fn mail_body(mail_id: &str, text: &str) -> String {
-    json!({"id": mail_id, "from": shown(text)["from"], "text": text}).to_string()
-}
-
-fn new_id() -> String {
-    ulid::Ulid::new().to_string()
-}
-
-impl Hub {
-    fn hand_in(&self, session: &Value, launch: Option<&str>, body: &str) -> Resp {
-        let path = format!("/api/sessions/{}/mail", id(session));
-        let bearer = self.c.bearer();
-        let mut headers = vec![("Authorization", bearer.as_str()), JSON];
-        headers.extend(launch.map(|launch| (LAUNCH, launch)));
-        self.c.req("POST", &path, &headers, Some(body))
-    }
-}
-
-#[test]
-fn another_hub_gets_the_launch_of_a_session_started_for_its_mail() {
-    let hub = hub();
-    let session = hub.start("");
-    hub.end(&session);
-    hub.script(json!({}), json!({}), &[&session]);
-    let r = hub.hand_in(&session, None, &mail_body(&new_id(), TEXT));
-    assert_eq!((r.status, r.body.as_str()), (200, "{}"));
-    assert_eq!(hub.given(&session).len(), 1);
-    let value = r.header(LAUNCH).unwrap();
-    assert!(value.starts_with(&format!("{}:", id(&session))), "{value}");
-    let launch = launch_of(&r).unwrap();
-    let r = hub.hand_in(&session, Some(&launch), &mail_body(&new_id(), "more"));
-    assert_eq!(r.status, 200, "{}", r.body);
-
-    hub.end(&session);
-    let refused = json!({"prompts": [{"error": {"kind": "rejected", "message": "too busy"}}]});
-    hub.script(json!({}), refused, &[&session]);
-    let r = hub.hand_in(&session, None, &mail_body(&new_id(), TEXT));
-    assert_eq!(code(&r), (424, "AGENT_REJECTED".to_string()));
-    let launch = launch_of(&r).expect("a launch");
-    hub.script(json!({}), json!({}), &[]);
-    let r = hub.hand_in(&session, Some(&launch), &mail_body(&new_id(), TEXT));
-    assert_eq!(r.status, 200, "{}", r.body);
-}
-
-#[test]
-fn a_mail_that_may_not_be_handed_in_changes_nothing() {
-    let hub = hub();
-    let own = hub.start("");
-    let (elsewhere, _) = hub.start_launched();
-    let body = mail_body(&new_id(), TEXT);
-    let r = hub.post(&own, "mail", &body);
-    assert_eq!(code(&r), (403, "TOKEN_REQUIRED".to_string()));
-
-    let wrong = "0".repeat(64);
-    for (session, launch) in [
-        (&own, None),
-        (&own, Some(wrong.as_str())),
-        (&elsewhere, None),
-        (&elsewhere, Some(&wrong)),
-    ] {
-        let r = hub.hand_in(session, launch, &mail_body(&new_id(), TEXT));
-        assert_eq!(code(&r), (409, "STARTED_ELSEWHERE".to_string()));
-        assert_eq!(r.header(LAUNCH), None);
-    }
-    let gone = json!({"id": "01NOPE"});
-    let r = hub.hand_in(&gone, None, &body);
-    assert_eq!(code(&r), (404, "SESSION_NOT_FOUND".to_string()));
-
-    let from = shown(TEXT)["from"].clone();
-    let long = "a".repeat(64 * 1024 + 1);
-    for bad in [
-        "not json".to_string(),
-        "[]".to_string(),
-        json!({"from": from, "text": "hi"}).to_string(),
-        json!({"id": "x", "from": from, "text": "hi"}).to_string(),
-        json!({"id": new_id(), "text": "hi"}).to_string(),
-        json!({"id": new_id(), "from": {"title": "t"}, "text": "hi"}).to_string(),
-        json!({"id": new_id(), "from": from}).to_string(),
-        mail_body(&new_id(), " "),
-        mail_body(&new_id(), &long),
-    ] {
-        let r = hub.hand_in(&own, None, &bad);
-        assert_eq!(code(&r), (400, "BAD_REQUEST".to_string()), "{bad:.80}");
-    }
-    assert_eq!(hub.given(&own), []);
-    assert_eq!(hub.given(&elsewhere), []);
-
-    hub.end(&own);
-    let error = json!({"error": {"kind": "protocol", "message": "boom"}});
-    hub.script(error, json!({}), &[&own]);
-    let r = hub.hand_in(&own, None, &mail_body(&new_id(), TEXT));
-    let resumed = hub.post(&own, "resume", "{}");
-    assert_eq!(code(&r), (424, "AGENT_START_FAILED".to_string()));
-    assert_eq!((r.status, &r.body), (resumed.status, &resumed.body));
-    assert_eq!(r.header(LAUNCH), None);
 }

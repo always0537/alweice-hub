@@ -52,3 +52,6 @@ impl Sessions {
         self.may_talk(id, &caller).await
     }
 }
+
+#[cfg(test)]
+mod tests;
