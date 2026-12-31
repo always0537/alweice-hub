@@ -273,6 +273,16 @@ mod linux {
     #[test]
     #[ignore]
     fn a_restart_leaves_the_service() {
+        a_restart_in_the_service("ALWEICE_HUB_TERMINAL");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_restart_from_a_conversation_leaves_the_service() {
+        a_restart_in_the_service("ALWEICE_HUB_SESSION");
+    }
+
+    fn a_restart_in_the_service(variable: &str) {
         const INSIDE_THE_SERVICE: &str =
             r#"exec > "$2" 2>&1; echo 0 > "$1" && cat /proc/self/cgroup && exec "$3" restart"#;
         if !real_os() {
@@ -301,10 +311,7 @@ mod linux {
         let out = Command::new("systemd-run")
             .args(["--user", "--collect", "--quiet"])
             .arg(format!("--setenv=HUB_DATA_DIR={}", d.path().display()))
-            .arg(format!(
-                "--setenv=ALWEICE_HUB_TERMINAL={}",
-                d.path().display()
-            ))
+            .arg(format!("--setenv={variable}={}", d.path().display()))
             .arg(format!("--setenv=HUB_TEST_SERVICE_NAME={}", names.1))
             .args(["sh", "-c", INSIDE_THE_SERVICE, "sh", &members])
             .args([&printed, &exe])

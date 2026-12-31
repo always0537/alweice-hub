@@ -52,7 +52,7 @@ pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
-pub use returns::{Installing, NO_RETURN_FILE, ReturnNote, ReturnNoteKind};
+pub use returns::{Installing, ReturnNote, ReturnNoteKind};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -473,7 +473,7 @@ pub struct Sessions {
     agent_mcp: Option<Arc<AgentMcp>>,
     launch_plugins: Arc<OnceLock<Arc<dyn LaunchPlugins>>>,
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
-    attachments: PathBuf,
+    data_dir: PathBuf,
     taken_over: Arc<tokio::sync::watch::Sender<u64>>,
     tool_wait: Option<Duration>,
     write_backs: Arc<Mutex<rename::WriteBacks>>,
@@ -497,7 +497,7 @@ impl Sessions {
         env: Option<AgentEnv>,
         driver_override: Option<Arc<dyn SessionDriver>>,
         git: Option<PathBuf>,
-        attachments: PathBuf,
+        data_dir: PathBuf,
         kinds: Kinds,
         bus: Arc<Bus>,
     ) -> Sessions {
@@ -532,7 +532,7 @@ impl Sessions {
             agent_mcp: None,
             launch_plugins: Arc::default(),
             notices: None,
-            attachments,
+            data_dir,
             taken_over: Arc::default(),
             tool_wait: None,
             write_backs: Arc::default(),

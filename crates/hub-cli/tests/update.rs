@@ -299,6 +299,7 @@ fn a_rollback_that_failed_is_recorded() {
         "{why}"
     );
     assert!(!message.contains("Kept"), "{why}");
+    assert!(e.data().join("no-return").is_file(), "{why}");
 }
 
 #[test]

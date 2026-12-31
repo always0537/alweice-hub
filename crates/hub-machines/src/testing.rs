@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use crate::Deps;
 
 pub use rig::MachinesCore;
-pub use updater::FakeUpdater;
+pub use updater::{Asked, FakeUpdater};
 
 pub fn migrations() -> Vec<Migration> {
     [hub_base::store::MIGRATIONS, crate::MIGRATIONS].concat()

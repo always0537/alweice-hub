@@ -5402,7 +5402,9 @@ async fn an_agent_starts_with_its_variables_of_that_moment() {
         .iter()
         .map(|spec| {
             let all = spec.variables.0.iter();
-            all.map(|(n, v)| (n.as_str(), v.as_str())).collect()
+            all.map(|(n, v)| (n.as_str(), v.as_str()))
+                .filter(|(name, _)| *name != "ALWEICE_HUB_SESSION")
+                .collect()
         })
         .collect();
     assert_eq!(
@@ -5414,6 +5416,29 @@ async fn an_agent_starts_with_its_variables_of_that_moment() {
         ]
     );
     assert_eq!(starts[2].resume.as_deref(), Some(S1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_agent_knows_its_hub() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let (sessions, driver) = noting(&fx);
+    for name in ["ALWEICE_HUB_SESSION", "alweice_hub_session"] {
+        fx.conn()
+            .execute(
+                "INSERT INTO agent_variables (name, agent_id, value) VALUES (?1, NULL, 'mine')",
+                [name],
+            )
+            .unwrap();
+    }
+    fx.create(&sessions, "").await;
+
+    let starts = driver.starts.lock().unwrap();
+    let mut given = starts[0].variables.0.clone();
+    let folder = given.remove("ALWEICE_HUB_SESSION");
+    assert_eq!(folder.as_deref(), fx.data.to_str());
+    let is_another = given.contains_key("alweice_hub_session");
+    assert_eq!(is_another, !cfg!(windows));
 }
 
 #[tokio::test(start_paused = true)]

@@ -47,6 +47,10 @@ pub(crate) const HOME_VAR: &str = "USERPROFILE";
 
 pub(crate) const PATH_STYLE: Style = Style::Windows;
 
+pub(crate) fn same_variable(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 const HIDDEN: u32 = 0x2;
 
 pub(crate) fn has_hidden_attribute(meta: &fs::Metadata) -> bool {

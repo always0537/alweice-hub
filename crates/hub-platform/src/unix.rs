@@ -14,6 +14,10 @@ pub(crate) const HOME_VAR: &str = "HOME";
 
 pub(crate) const PATH_STYLE: Style = Style::Unix;
 
+pub(crate) fn same_variable(a: &str, b: &str) -> bool {
+    a == b
+}
+
 pub(crate) fn has_hidden_attribute(_meta: &fs::Metadata) -> bool {
     false
 }

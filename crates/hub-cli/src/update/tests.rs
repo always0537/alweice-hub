@@ -15,6 +15,7 @@ fn a_successful_install_is_done() {
     let running = Found::Running {
         pid: 1,
         started_at: 2,
+        preparing: false,
     };
     assert_eq!(
         after_install(Some(0), &running, "0.0.1", "0.0.2"),
@@ -30,6 +31,7 @@ fn a_failed_install_that_left_running_gets_a_failure() {
     let running = Found::Running {
         pid: 1,
         started_at: 2,
+        preparing: false,
     };
     for code in [Some(1), Some(101), None] {
         assert_eq!(
@@ -102,7 +104,7 @@ mod background {
             let file = ctx.data_dir.join(update_result::FILE);
 
             let started = Instant::now();
-            let result = start_in_background(&ctx, &installed, SHORT);
+            let result = start_in_background(&ctx, &installed, Order::default(), SHORT);
             assert_eq!(result, Err("The update did not start.".to_string()));
             assert!(started.elapsed() >= SHORT);
             assert!(!file.exists(), "the old result is deleted, none written");
@@ -130,13 +132,14 @@ mod background {
         let (_dir, ctx) = ctx(&p);
         let installed = paths::installed_exe(&ctx.data_dir);
         let started = Instant::now();
-        let result = start_in_background(&ctx, &installed, Duration::from_secs(10));
+        let result =
+            start_in_background(&ctx, &installed, Order::default(), Duration::from_secs(10));
         assert!(started.elapsed() < Duration::from_secs(5));
         let message = result.unwrap_err();
         assert!(message.contains("systemd-run"), "{message}");
     }
 
-    fn write_when_started(p: &FakePlatform, file: PathBuf, text: &'static str) {
+    pub fn write_when_started(p: &FakePlatform, file: PathBuf, text: &'static str) {
         let p = p.clone();
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -159,7 +162,7 @@ mod background {
         );
         let installed = paths::installed_exe(&ctx.data_dir);
         assert_eq!(
-            start_in_background(&ctx, &installed, Duration::from_secs(10)),
+            start_in_background(&ctx, &installed, Order::default(), Duration::from_secs(10)),
             Ok(r#"{"status":"running","pid":4321,"startedAt":1765700000123}"#.to_string())
         );
     }
@@ -172,9 +175,237 @@ mod background {
         write_when_started(&p, file, "not json");
         let installed = paths::installed_exe(&ctx.data_dir);
         assert_eq!(
-            start_in_background(&ctx, &installed, Duration::from_secs(10)),
+            start_in_background(&ctx, &installed, Order::default(), Duration::from_secs(10)),
             Ok(r#"{"status":"failed","step":null,"message":"Unreadable update result.","log":null,"kept":null,"rollbackFailed":false}"#.to_string())
         );
+    }
+}
+
+#[test]
+fn a_ready_download_does_not_say_how_the_install_ended() {
+    let ready = Found::Ended(UpdateResult::Ready {
+        to: "0.0.2".to_string(),
+    });
+    assert_eq!(
+        after_install(Some(1), &ready, "0.0.1", "0.0.2"),
+        Some(install_failed())
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+mod prepared {
+    use super::*;
+
+    use hub_client::install_lock;
+    use hub_client::testing::fake_release::FakeRelease;
+    use hub_client::testing::release::publish;
+    use hub_client::testing::signer::TestSigner;
+    use hub_platform::FakePlatform;
+
+    use crate::autostart;
+
+    const EXE: &[u8] = b"the new version";
+
+    struct Hub {
+        _dir: tempfile::TempDir,
+        p: FakePlatform,
+        data: PathBuf,
+        server: FakeRelease,
+        signer: TestSigner,
+    }
+
+    fn asset() -> &'static str {
+        hub_platform::release_asset_name().unwrap()
+    }
+
+    impl Hub {
+        fn new(published: &str) -> Hub {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let bin = paths::bin_dir(&data);
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("VERSION"), "0.0.1\n").unwrap();
+            let (server, signer) = (FakeRelease::start(), TestSigner::from_seed([1; 32]));
+            publish(&server, &signer, published, asset(), EXE, false, &[]);
+            let p = FakePlatform::new(dir.path());
+            Hub {
+                _dir: dir,
+                p,
+                data,
+                server,
+                signer,
+            }
+        }
+
+        fn with<T>(&self, run: impl FnOnce(&Ctx, &Record, &Releases) -> T) -> T {
+            let ctx = Ctx {
+                platform: &self.p,
+                data_dir: self.data.clone(),
+                names: autostart::names(),
+                no_systemd: false,
+            };
+            let file = self.data.join(update_result::FILE);
+            let (url, base) = (self.server.latest_url(), self.server.base());
+            let key = Some(self.signer.public_key());
+            let releases = Releases {
+                latest: &|| release::latest_version_from(&url, release::LATEST_TIMEOUTS),
+                download: &|version, required, optional, dir| {
+                    release::download_verified_from(&base, key, version, required, optional, dir)
+                },
+            };
+            run(&ctx, &Record::new(Some(&file), By::Web), &releases)
+        }
+
+        fn prepare(&self) -> UpdateResult {
+            let _ = self.with(prepare);
+            let (by, found) = update_result::read_with_by(&self.data.join(update_result::FILE));
+            assert_eq!(by, By::Web);
+            let Found::Ended(result) = found else {
+                panic!("{found:?}");
+            };
+            result
+        }
+
+        fn ready(&self) -> PathBuf {
+            ready_dir(&self.data)
+        }
+    }
+
+    fn failed_at(result: &UpdateResult) -> (Option<&str>, &str) {
+        let UpdateResult::Failed(failed) = result else {
+            panic!("{result:?}");
+        };
+        (failed.step.as_deref(), &failed.message)
+    }
+
+    fn is_ready() -> UpdateResult {
+        UpdateResult::Ready {
+            to: "0.0.2".to_string(),
+        }
+    }
+
+    #[test]
+    fn preparing_that_ends_early() {
+        let nothing_new = Hub::new("0.0.1");
+        let version = "0.0.1".to_string();
+        assert_eq!(nothing_new.prepare(), UpdateResult::UpToDate { version });
+        assert!(!nothing_new.ready().exists());
+
+        let no_download = Hub::new("0.0.2");
+        no_download.server.not_found("0.0.2", asset());
+        let result = no_download.prepare();
+        let (step, message) = failed_at(&result);
+        assert_eq!(step, Some("download"));
+        let start = "Update failed at download: Download failed: ";
+        assert!(message.starts_with(start), "{message}");
+        assert!(!no_download.ready().exists());
+
+        let mut others = Hub::new("0.0.2");
+        others.signer = TestSigner::from_seed([2; 32]);
+        let result = others.prepare();
+        let (step, message) = failed_at(&result);
+        assert_eq!(step, Some("verify"));
+        let start = "Update failed at verify: The signature in SHA256SUMS.sig does not match";
+        assert!(message.starts_with(start), "{message}");
+        assert_eq!(message.lines().last(), Some(KEY_HINT));
+        assert!(!others.ready().exists());
+    }
+
+    #[test]
+    fn preparing_starts_clean() {
+        let hub = Hub::new("0.0.2");
+        std::fs::create_dir_all(hub.ready()).unwrap();
+        let left = hub.ready().join("left-over");
+        std::fs::write(&left, "x").unwrap();
+        assert_eq!(hub.prepare(), is_ready());
+        assert!(!left.exists());
+        assert_eq!(std::fs::read(hub.ready().join(asset())).unwrap(), EXE);
+
+        publish(&hub.server, &hub.signer, "0.0.1", asset(), EXE, false, &[]);
+        let version = "0.0.1".to_string();
+        assert_eq!(hub.prepare(), UpdateResult::UpToDate { version });
+        assert!(!hub.ready().exists());
+    }
+
+    #[test]
+    fn a_command_and_a_prepared_update_stay_apart() {
+        let hub = Hub::new("0.0.2");
+        let of_a_command = update_dir(&hub.data);
+        std::fs::create_dir_all(&of_a_command).unwrap();
+        std::fs::write(of_a_command.join("half"), "x").unwrap();
+        assert_eq!(hub.prepare(), is_ready());
+        assert!(of_a_command.join("half").exists());
+
+        hub.with(|ctx, _, releases| {
+            let wanted = Wanted::now(ctx, "download").ok().unwrap();
+            let new = Version::parse("0.0.2").unwrap();
+            let done = download(&wanted, &new, &of_a_command, releases);
+            assert!(done.is_ok());
+        });
+        assert!(!of_a_command.join("half").exists());
+        assert!(hub.ready().join(asset()).exists());
+
+        let of_the_command = install_lock::acquire(&hub.data).unwrap();
+        assert_eq!(failed_at(&hub.prepare()), (None, install_lock::BUSY));
+        drop(of_the_command);
+        assert!(hub.ready().join(asset()).exists());
+        assert!(of_a_command.join(asset()).exists());
+    }
+
+    #[test]
+    fn only_a_newer_version_is_installed_outside() {
+        for (published, starts) in [("0.0.1", false), ("0.0.2", true)] {
+            let hub = Hub::new(published);
+            if starts {
+                let file = hub.data.join(update_result::FILE);
+                let running = r#"{"status":"running","pid":1,"startedAt":2}"#;
+                super::background::write_when_started(&hub.p, file, running);
+            }
+            let installed = paths::installed_exe(&hub.data);
+            let started = hub.with(|ctx, _, releases| start_outside(ctx, 77, &installed, releases));
+            assert_eq!(started, Ok(starts));
+            let spawned = hub.p.state().spawned.clone();
+            assert_eq!(spawned.len(), usize::from(starts));
+            for spawned in spawned {
+                assert_eq!(spawned.beside, Some(77));
+                let removed = ["ALWEICE_HUB_TERMINAL", "ALWEICE_HUB_SESSION"];
+                assert_eq!(spawned.env_remove, removed);
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_prepared_is_not_trusted() {
+        type Change = fn(&Hub);
+        let changes: [(&str, Change); 3] = [
+            ("changed", |hub| {
+                std::fs::write(hub.ready().join(asset()), "another").unwrap();
+            }),
+            ("gone", |hub| {
+                std::fs::remove_file(hub.ready().join(asset())).unwrap();
+            }),
+            ("all gone", |hub| {
+                std::fs::remove_dir_all(hub.ready()).unwrap();
+            }),
+        ];
+        let again = |hub: &Hub, version: &str| {
+            let key = Some(hub.signer.public_key());
+            let version = Version::parse(version).unwrap();
+            hub.with(|ctx, _, _| {
+                let wanted = Wanted::now(ctx, "verify").ok().unwrap();
+                verify_again(&wanted, &version, &hub.ready(), key).map_err(|f| f.step)
+            })
+        };
+        let untouched = Hub::new("0.0.2");
+        assert_eq!(untouched.prepare(), is_ready());
+        assert_eq!(again(&untouched, "0.0.2"), Ok(()));
+        assert_eq!(again(&untouched, "0.0.3"), Err("verify"));
+        for (name, change) in changes {
+            let hub = Hub::new("0.0.2");
+            assert_eq!(hub.prepare(), is_ready());
+            change(&hub);
+            assert_eq!(again(&hub, "0.0.2"), Err("verify"), "{name}");
+        }
     }
 }
 
@@ -268,7 +499,7 @@ mod settled {
             let (file, done) = (file.clone(), done.clone());
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
-                update_result::write(&file, &done).unwrap();
+                update_result::write(&file, By::Command, &done).unwrap();
             })
         };
         let found = read_settled(&file, Duration::from_secs(10));

@@ -13,7 +13,8 @@ use crate::autostart::Ctx;
 use crate::manage::{self, Recorded};
 use crate::paths;
 
-const FOLDER_VARIABLE: &str = "ALWEICE_HUB_TERMINAL";
+const TERMINAL_VARIABLE: &str = "ALWEICE_HUB_TERMINAL";
+const SESSION_VARIABLE: &str = "ALWEICE_HUB_SESSION";
 const POLL: Duration = Duration::from_millis(100);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const FAILED: u8 = 1;
@@ -23,30 +24,84 @@ const CODE_END: &str = ".code";
 const LEFT_BEHIND: Duration = Duration::from_hours(24);
 
 const RESTART: &str = "restart";
-pub const RESTARTING: &str = "Restarting. This terminal ends now.";
-pub const INSTALLING: &str = "Installing. This terminal ends when Alweice Hub restarts.";
-pub const UNINSTALLING: &str = "This page closes when Alweice Hub is removed.";
 
-fn is_terminal_of(folder: Option<&OsStr>, data_dir: &Path) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Conversation,
+    Terminal,
+}
+
+impl Place {
+    fn name(self) -> &'static str {
+        match self {
+            Place::Conversation => "conversation",
+            Place::Terminal => "terminal",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Around {
+    pub hub: u32,
+    pub place: Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outside {
+    Restart,
+    Update,
+    Install,
+    Uninstall,
+}
+
+impl Outside {
+    pub fn notice(self, place: Place) -> String {
+        let place = place.name();
+        match self {
+            Outside::Restart => format!("Restarting. This {place} ends now."),
+            Outside::Update => {
+                format!("Updating in the background. This {place} ends when Alweice Hub restarts.")
+            }
+            Outside::Install => {
+                format!("Installing. This {place} ends when Alweice Hub restarts.")
+            }
+            Outside::Uninstall => "This page closes when Alweice Hub is removed.".to_string(),
+        }
+    }
+}
+
+fn place_in(variable: impl Fn(&str) -> Option<OsString>, data_dir: &Path) -> Option<Place> {
+    let places = [
+        (SESSION_VARIABLE, Place::Conversation),
+        (TERMINAL_VARIABLE, Place::Terminal),
+    ];
+    places
+        .into_iter()
+        .find(|(name, _)| names_folder(variable(name).as_deref(), data_dir))
+        .map(|(_, place)| place)
+}
+
+fn names_folder(folder: Option<&OsStr>, data_dir: &Path) -> bool {
     folder.map(Path::new).is_some_and(|folder| {
         folder.is_absolute()
             && paths::tidy(folder).is_ok_and(|folder| dir_key(&folder) == dir_key(data_dir))
     })
 }
 
-pub fn hub_around(ctx: &Ctx) -> Option<u32> {
-    if !is_terminal_of(std::env::var_os(FOLDER_VARIABLE).as_deref(), &ctx.data_dir) {
-        return None;
-    }
+pub fn hub_around(ctx: &Ctx) -> Option<Around> {
+    let place = place_in(|name| std::env::var_os(name), &ctx.data_dir)?;
     match manage::recorded(ctx) {
-        Recorded::Core(core) => Some(core.pid),
+        Recorded::Core(core) => Some(Around {
+            hub: core.pid,
+            place,
+        }),
         Recorded::NotRunning | Recorded::Stale => None,
     }
 }
 
 pub fn spawn_outside(ctx: &Ctx, hub: u32, exe: &Path, args: &[OsString]) -> io::Result<u32> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-    let removed = [FOLDER_VARIABLE];
+    let removed = [TERMINAL_VARIABLE, SESSION_VARIABLE];
     if ctx.service_managed() {
         ctx.platform
             .spawn_outside_service(exe, args, &cwd, &removed, true)
@@ -55,17 +110,21 @@ pub fn spawn_outside(ctx: &Ctx, hub: u32, exe: &Path, args: &[OsString]) -> io::
     }
 }
 
-pub fn outside(ctx: &Ctx, notice: &str, run: impl FnOnce(&Ctx) -> ExitCode) -> ExitCode {
-    let Some(hub) = hub_around(ctx) else {
+pub fn outside(
+    ctx: &Ctx,
+    outside: Option<Outside>,
+    run: impl FnOnce(&Ctx) -> ExitCode,
+) -> ExitCode {
+    let Some((outside, around)) = outside.zip(hub_around(ctx)) else {
         return run(ctx);
     };
-    match start_apart(ctx, hub) {
+    match start_apart(ctx, around.hub) {
         Ok((pid, report)) => {
-            println!("{notice}");
+            println!("{}", outside.notice(around.place));
             follow(ctx, pid, &report)
         }
         Err(e) => {
-            eprintln!("Could not start outside this terminal: {e}");
+            eprintln!("Could not start outside this {}: {e}", around.place.name());
             ExitCode::FAILURE
         }
     }
@@ -208,7 +267,8 @@ fn run_into(output: &Path, args: &[OsString]) -> io::Result<u8> {
     let status = std::env::current_exe().and_then(|exe| {
         Command::new(exe)
             .args(args)
-            .env_remove(FOLDER_VARIABLE)
+            .env_remove(TERMINAL_VARIABLE)
+            .env_remove(SESSION_VARIABLE)
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)

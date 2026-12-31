@@ -211,6 +211,10 @@ pub fn normalize_dir(raw: &str, home: &Path) -> Result<PathBuf, NotAbsolute> {
     paths::normalize(raw, &home.to_string_lossy(), os::PATH_STYLE).map(PathBuf::from)
 }
 
+pub fn same_variable(a: &str, b: &str) -> bool {
+    os::same_variable(a, b)
+}
+
 pub fn dir_key(normalized: &Path) -> String {
     paths::key(&normalized.to_string_lossy(), os::PATH_STYLE)
 }

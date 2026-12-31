@@ -114,7 +114,7 @@ impl Fixture {
             env,
             Some(driver),
             None,
-            self.data.join("attachments"),
+            self.data.clone(),
             Kinds::new(adapters::ALL),
             Arc::new(super::Bus::new()),
         )
@@ -128,7 +128,7 @@ impl Fixture {
             Some(self.env()),
             Some(self.driver.clone()),
             Some(git),
-            self.data.join("attachments"),
+            self.data.clone(),
             Kinds::new(adapters::ALL),
             Arc::new(super::Bus::new()),
         );
