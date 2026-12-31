@@ -13,6 +13,7 @@ use tar::{EntryType, Header};
 
 mod download;
 mod latest;
+mod prepared;
 mod signature;
 
 const HASH_A: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"; // "a"

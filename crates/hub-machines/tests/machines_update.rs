@@ -3,6 +3,7 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::machines::{
@@ -12,8 +13,10 @@ use common::{TestCore, live, next, req, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::release;
 use hub_client::testing::signer::TestSigner;
-use hub_machines::machines::{MachineState, Reason, Route};
+use hub_machines::machines::{MachineState, Route};
 use hub_machines::self_update::UpdateResult;
+use hub_machines::testing::FakeSessions;
+use hub_machines::testing::sessions::working;
 use hub_ssh::testing::{Account, Sshd};
 use serde_json::{Value, json};
 
@@ -97,16 +100,16 @@ fn a_remote_update_is_not_forwarded() {
             );
         }
     }
-    assert_eq!(b.updater.starts(), 0);
+    assert_eq!(b.updater.prepares(), 0);
 }
 
 #[test]
 fn reconnecting_removing_or_redeploying_waits_for_the_update() {
     let (a, b) = pair();
-    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    b.updater.set_results(vec![Some(UpdateResult::INSTALLING)]);
     let cookie = signed_in(&a);
     update(&a);
-    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
+    eventually(WITHIN, "B installs", || a.machines().is_updating(&m1()));
     let refused = [
         ("POST", "/api/machines/m1/connect"),
         ("DELETE", "/api/machines/m1"),
@@ -149,32 +152,40 @@ fn next_of_m1(socket: &mut common::Socket, kind: &str, wanted: impl Fn(&Value) -
 }
 
 #[test]
-fn an_update_still_running_when_connected_again_is_followed_to_its_end() {
+fn a_remote_waits_for_its_agents() {
     let (a, b) = pair();
-    b.updater.set_results(vec![Some(UpdateResult::Running)]);
-    update(&a);
-    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
-    let machines = a.machines();
-    a.rt.block_on(machines.disconnect(&m1(), Reason::Disconnected));
-    assert_eq!(a.machines().update_of(&m1()), None);
+    let agents: Arc<FakeSessions> = Arc::default();
+    agents.set_working(&["01A", "01B"]);
+    b.state().set_sessions_for_update(agents.clone());
+    b.updater
+        .set_ready("0.0.2", vec![Some(UpdateResult::INSTALLING)]);
     let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
-    connect_to(&a, "m1", &b);
-    let offline = |d: &Value| d["state"] == "offline";
-    next_of_m1(&mut socket, "machine.state", offline);
-    let running = next_of_m1(&mut socket, "machine.update", |_| true);
-    assert_eq!(running, json!({"id": "m1", "status": "running"}));
-    assert!(a.machines().is_updating(&m1()));
+    let wait = |ids: &[&str]| {
+        let sessions: Vec<_> = ids.iter().map(|id| working(id)).collect();
+        json!({"id": "m1", "status": "waiting", "to": "0.0.2", "for": null, "sessions": sessions})
+    };
+    let mut next_update = || next_of_m1(&mut socket, "machine.update", |_| true);
+
+    update(&a);
+    let preparing = json!({"id": "m1", "status": "running", "phase": "preparing"});
+    assert_eq!(next_update(), preparing);
+    assert_eq!(next_update(), wait(&["01A", "01B"]));
+    agents.stops("01A");
+    assert_eq!(next_update(), wait(&["01B"]));
+    assert!(!a.machines().is_updating(&m1()));
+    agents.stops("01B");
+    let installing = json!({"id": "m1", "status": "running", "phase": "installing"});
+    assert_eq!(next_update(), installing);
     let done = UpdateResult::Done {
         from: Some("0.0.1".into()),
         to: "0.0.2".into(),
     };
     b.updater.set_results(vec![Some(done.clone())]);
-    let state = next_of_m1(&mut socket, "machine.state", |d| d["state"] == "connected");
-    assert_eq!(state["remoteVersion"], "0.0.2");
-    let ended = next_of_m1(&mut socket, "machine.update", |_| true);
-    assert_eq!(ended["status"], "done");
+    assert_eq!(next_update()["status"], "done");
     assert_eq!(a.machines().update_of(&m1()), Some(done));
+    let view = a.machines().get(&m1()).unwrap();
+    assert_eq!(view.remote_version.as_deref(), Some("0.0.2"));
 }
 
 #[test]
@@ -303,7 +314,7 @@ impl OldRemote {
             c.machines().update(&m1()).unwrap();
         }
         let deadline = Instant::now() + UPDATE_WITHIN;
-        while c.machines().is_updating(&m1()) {
+        while c.machines().is_followed(&m1()) {
             assert!(
                 Instant::now() < deadline,
                 "no result within {UPDATE_WITHIN:?}\n{}",
@@ -435,13 +446,15 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
         );
         !String::from_utf8_lossy(&out.stdout).contains("\"running\"")
     });
-    r.connect("m1");
-    r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+    eventually(UPDATE_WITHIN, "the machine is connected again", || {
+        r.connect("m1");
+        r.view("m1").state == MachineState::Connected
+    });
     let deadline = Instant::now() + UPDATE_WITHIN;
     let result = loop {
         match r.c.machines().update_of(&m1()) {
-            Some(UpdateResult::Running) | None => {}
-            Some(result) => break result,
+            Some(result) if !result.is_followed() => break result,
+            _ => {}
         }
         assert!(
             Instant::now() < deadline,
@@ -488,6 +501,7 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     }
     let ended = updates.pop().unwrap();
     assert_ne!(ended, json!("running"));
+    updates.dedup();
     assert!(
         updates == [json!("running"), json!("connected")]
             || updates == [json!("running"), json!("connected"), json!("running")],

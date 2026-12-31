@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { texts } from '../../texts'
 import type { UpdatePlan } from '../../update'
+import { updateAndLead } from '../../updateLead'
 import Modal from '../ui/Modal.vue'
 import UpdateQuestion from './UpdateQuestion.vue'
 
@@ -10,6 +11,6 @@ const emit = defineEmits<{ close: [] }>()
 
 <template>
   <Modal :title="texts.updateConfirmTitle" @close="emit('close')">
-    <UpdateQuestion :plan="plan" @cancel="emit('close')" @done="emit('close')" />
+    <UpdateQuestion :plan="plan" :start="updateAndLead" @cancel="emit('close')" @done="emit('close')" />
   </Modal>
 </template>

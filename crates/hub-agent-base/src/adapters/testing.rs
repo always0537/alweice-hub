@@ -196,19 +196,34 @@ pub fn team_prompts() -> Vec<(String, Item)> {
 }
 
 pub fn hub_stops() -> Item {
-    hub_item(HubEvent::Stop, false)
+    hub_item(HubEvent::Stop, false, false)
+}
+
+pub fn hub_restarted_unanswered() -> Item {
+    hub_item(HubEvent::Restarted, false, true)
+}
+
+pub fn questions_without_an_answer(items: &[Item]) -> usize {
+    let asked = items.iter().filter_map(|item| match item {
+        Item::Tool { ok, .. } => Some(*ok),
+        Item::Request { .. } => Some(None),
+        _ => None,
+    });
+    asked
+        .inspect(|ok| assert_eq!(*ok, Some(false), "still open: {items:?}"))
+        .count()
 }
 
 pub fn hub_updated() -> Item {
     let version = "0.22.0".to_string();
-    hub_item(HubEvent::Updated { version }, true)
+    hub_item(HubEvent::Updated { version }, true, true)
 }
 
-fn hub_item(event: HubEvent, ends_what_was_open: bool) -> Item {
+fn hub_item(event: HubEvent, schedules: bool, unanswered: bool) -> Item {
     let news = HubNews {
         event,
-        schedules: ends_what_was_open,
-        unanswered: ends_what_was_open,
+        schedules,
+        unanswered,
         idle: false,
     };
     let mail = Some(Mail::from_hub("", news));

@@ -104,7 +104,7 @@ export function restartBlock(m: MachineId, id: string): RestartBlock | null {
   if (!s || !view || view.unavailable) return 'loading'
   if (s.state === 'waiting' || view.pending.length > 0) return 'question'
   const isCompacting = view.items.some((i) => i.type === 'compaction' && i.state === 'pending')
-  if (s.turnRunning || view.turnRunning || isCompacting) return 'working'
+  if (s.returning || s.turnRunning || view.turnRunning || isCompacting) return 'working'
   if (view.queued.length > 0) return 'queued'
   if ((s.background ?? []).length > 0) return 'background'
   if (view.items.length === 0 && s.lastSentAt === null && !isEmpty(m, id)) return 'unsaid'

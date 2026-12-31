@@ -1,7 +1,11 @@
 use super::*;
 use crate::autostart::Ctx;
 use hub_platform::FakePlatform;
+use std::io::{Read, Write};
 use std::path::Path;
+use std::thread::JoinHandle;
+
+use crate::{install, uninstall};
 
 fn ctx(p: &FakePlatform, dir: &Path) -> Ctx<'static> {
     let p: &'static FakePlatform = Box::leak(Box::new(p.clone()));
@@ -193,10 +197,10 @@ fn stop_without_core_json_or_with_a_dead_pid_is_not_running() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());
     let c = ctx(&p, dir.path());
-    assert_eq!(stop_core(&c), StopResult::NotRunning);
+    assert_eq!(stop_core(&c, None), StopResult::NotRunning);
     write_core_json(dir.path(), 77, Some(5));
     p.state().alive = Some(Default::default());
-    assert_eq!(stop_core(&c), StopResult::NotRunning);
+    assert_eq!(stop_core(&c, None), StopResult::NotRunning);
 }
 
 #[test]
@@ -205,7 +209,7 @@ fn stop_refuses_an_old_core_json() {
     let p = FakePlatform::new(dir.path());
     let c = ctx(&p, dir.path());
     write_core_json(dir.path(), 77, None);
-    assert_eq!(stop_core(&c), StopResult::OldCore);
+    assert_eq!(stop_core(&c, None), StopResult::OldCore);
     assert!(p.state().terminated.is_empty());
 }
 
@@ -216,10 +220,10 @@ fn a_reused_pid_is_not_ours_and_is_left_alone() {
     let c = ctx(&p, dir.path());
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT + 5_000));
     assert_eq!(recorded(&c), Recorded::Stale);
-    assert_eq!(stop_core(&c), StopResult::Stale);
+    assert_eq!(stop_core(&c, None), StopResult::Stale);
     assert!(p.state().terminated.is_empty());
     assert!(!dir.path().join("core.json").exists());
-    assert_eq!(stop_core(&c), StopResult::NotRunning);
+    assert_eq!(stop_core(&c, None), StopResult::NotRunning);
 }
 
 #[test]
@@ -235,7 +239,7 @@ fn a_reused_pid_is_left_alone_while_its_port_answers() {
         "startedAt": hub_platform::FAKE_STARTED_AT + 5_000,
     });
     std::fs::write(dir.path().join("core.json"), core.to_string()).unwrap();
-    assert_eq!(stop_core(&c), StopResult::Failed(77));
+    assert_eq!(stop_core(&c, None), StopResult::Failed(77));
     assert!(p.state().terminated.is_empty());
     assert!(dir.path().join("core.json").exists());
 }
@@ -268,7 +272,7 @@ fn a_stuck_core_is_ended_after_the_checks() {
     p.state().user_services = false;
     let c = ctx(&p, dir.path());
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT));
-    assert_eq!(stop_core(&c), StopResult::Stopped);
+    assert_eq!(stop_core(&c, None), StopResult::Stopped);
     assert_eq!(p.state().terminated, vec![77]);
 }
 
@@ -282,7 +286,85 @@ fn a_service_managed_core_is_stopped_through_systemd() {
         .units
         .insert(c.names.service.clone(), "x".to_string());
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT));
-    assert_eq!(stop_core(&c), StopResult::Failed(77));
+    assert_eq!(stop_core(&c, None), StopResult::Failed(77));
     assert_eq!(p.state().stopped_units, vec![c.names.service.clone()]);
     assert!(p.state().terminated.is_empty());
+}
+
+fn core_that_stops(p: &FakePlatform, data_dir: &Path) -> JoinHandle<String> {
+    p.state().alive = Some([77].into());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::create_dir_all(data_dir).unwrap();
+    let core = serde_json::json!({
+        "pid": 77, "port": port, "startedAt": hub_platform::FAKE_STARTED_AT,
+    });
+    std::fs::write(data_dir.join("core.json"), core.to_string()).unwrap();
+    std::fs::write(data_dir.join("token"), "tok").unwrap();
+    let p = p.clone();
+    std::thread::spawn(move || {
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let Some(body) = body_of_a_stop(&mut stream) else {
+                continue;
+            };
+            p.state().alive = Some(Default::default());
+            let answer =
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            stream.write_all(answer.as_bytes()).unwrap();
+            return body;
+        }
+    })
+}
+
+fn body_of_a_stop(stream: &mut std::net::TcpStream) -> Option<String> {
+    let mut seen = Vec::new();
+    let mut part = [0; 1024];
+    loop {
+        let n = stream.read(&mut part).ok().filter(|n| *n > 0)?;
+        seen.extend_from_slice(&part[..n]);
+        let text = String::from_utf8_lossy(&seen);
+        if let Some((head, body)) = text.split_once("\r\n\r\n")
+            && body.ends_with('}')
+        {
+            assert!(head.starts_with("POST /api/hub/stop "), "{head}");
+            return Some(body.to_string());
+        }
+    }
+}
+
+fn leave_half_an_update(data_dir: &Path) {
+    let bin = paths::bin_dir(data_dir);
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("VERSION.old"), "0.0.1").unwrap();
+}
+
+#[test]
+fn each_command_says_why_it_stops() {
+    type Run = fn(&Ctx) -> ExitCode;
+    let commands: [(&str, Run, &str); 4] = [
+        ("stop", stop, "{}"),
+        ("uninstall", |c| uninstall::run(c, false), "{}"),
+        ("restart", restart, r#"{"reason":"restart"}"#),
+        (
+            "install",
+            |c| {
+                leave_half_an_update(&c.data_dir);
+                install::recover(c).unwrap();
+                ExitCode::SUCCESS
+            },
+            r#"{"reason":"update"}"#,
+        ),
+    ];
+    for (name, run, said) in commands {
+        let dir = tempfile::tempdir().unwrap();
+        let p = FakePlatform::new(dir.path());
+        let c = ctx(&p, &dir.path().join("data"));
+        let told = core_that_stops(&p, &c.data_dir);
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = serde_json::json!({"port": taken.local_addr().unwrap().port()});
+        std::fs::write(c.data_dir.join("config.json"), config.to_string()).unwrap();
+        let _ = run(&c);
+        assert_eq!(told.join().unwrap(), said, "{name}");
+    }
 }

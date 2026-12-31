@@ -98,7 +98,7 @@ fn steps(ctx: &Ctx, purge: bool) -> Result<(), Failure> {
         Err(LockError::Busy) => return Err(Failure("lock", install_lock::BUSY.to_string())),
         Err(e) => return Err(Failure("lock", e.to_string())),
     };
-    match manage::stop_core(ctx) {
+    match manage::stop_core(ctx, None) {
         StopResult::NotRunning | StopResult::Stale | StopResult::Stopped => {}
         StopResult::OldCore => {
             return Err(Failure(

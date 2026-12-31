@@ -72,7 +72,8 @@ import {
 import { keepRequestDrafts } from '../../requestDrafts'
 import { restartBlock, restartSession, restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
-import { isRunning } from '../../update'
+import { returnLines } from '../../returnNotes'
+import { machineInstalling } from '../../update'
 import { session } from '../../session'
 import { isOwn, removeSessions, replaceStarted, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
@@ -91,6 +92,7 @@ import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
+import ReturningBar from './ReturningBar.vue'
 import TakeOverBar from './TakeOverBar.vue'
 import { backToBlock, topBlock, type TopBlock } from './place'
 import { isScrolledUp, pictureScrollKey } from './scroll'
@@ -120,7 +122,10 @@ provide(
   conversationPathsKey,
   computed(() => ({ machine: machine.value, cwd: current.value?.cwd ?? null })),
 )
-const live = computed(() => current.value !== null && current.value.state !== 'ended')
+const returning = computed(() => current.value?.returning === true)
+const live = computed(
+  () => current.value !== null && current.value.state !== 'ended' && !returning.value,
+)
 const own = computed(() => (current.value ? isOwn(current.value, machine.value) : null))
 const talks = computed(() => live.value && own.value === true)
 const viewOnly = computed(() => live.value && !talks.value)
@@ -135,7 +140,7 @@ const machineIncompatible = computed(
     (sessionsOf(machine.value).incompatible || machineOf(machine.value)?.compatible === false),
 )
 const machineUpdating = computed(
-  () => machine.value !== 'local' && isRunning(machinesState.updates[machine.value]?.update),
+  () => machine.value !== 'local' && machineInstalling(machinesState, machine.value),
 )
 const readOnly = computed(
   () => machineOffline.value || machineIncompatible.value || machineUpdating.value,
@@ -719,7 +724,12 @@ const notResumable = computed(() => {
 
 const resumeError = computed(() => (view.value?.unavailable ? '' : resumeOf.value.error))
 const hasBelow = computed(
-  () => view.value !== null || readOnly.value || resuming.value || resumeError.value !== '',
+  () =>
+    view.value !== null ||
+    readOnly.value ||
+    returning.value ||
+    resuming.value ||
+    resumeError.value !== '',
 )
 
 function resume() {
@@ -734,6 +744,7 @@ watch(
     ui.dialog === 'none' &&
     ui.inputFocus === shownKey.value &&
     view.value !== null &&
+    !returning.value &&
     (talks.value || elsewhere.value || (!live.value && resumable.value && !resuming.value)),
   (isReady) => {
     if (!isReady) return
@@ -794,7 +805,12 @@ watch(
     if (now) resumedNotice.value = null
   },
 )
-const showResumed = computed(() => live.value && resumedNotice.value?.id === shownKey.value)
+const noticeLines = computed(() => {
+  if (!live.value) return []
+  const lines = returnLines(current.value?.returnNotes ?? [])
+  if (lines.length > 0) return lines
+  return resumedNotice.value?.id === shownKey.value ? [texts.resumedNotice] : []
+})
 
 const root = useTemplateRef<HTMLElement>('root')
 
@@ -886,10 +902,10 @@ watch(
   { deep: true, flush: 'post' },
 )
 watch(
-  [showResumed, sendNowError],
-  ([resumed, failed]) => {
-    const now = resumed || failed !== null
-    if (now && !scrolledUp.value) toBottom()
+  [() => noticeLines.value.join('\n'), sendNowError],
+  ([lines, failed]) => {
+    const now = lines !== '' || failed !== null
+    if (now && placedDone && !scrolledUp.value) toBottom()
   },
   { flush: 'post' },
 )
@@ -1087,6 +1103,21 @@ watch(readOnly, (now) => {
     openEntry(id.value, machine.value)
   }
 })
+function isFocusInUse(): boolean {
+  const at = document.activeElement
+  return at !== null && at !== document.body && !at.matches('a, button')
+}
+
+watch(
+  () => [shownKey.value, returning.value] as const,
+  ([key, now], [oldKey, before]) => {
+    const isBack = key === oldKey && before && !now
+    if (!isBack || !isFocusInUse()) return
+    focusDraft = false
+    if (ui.inputFocus === key) ui.inputFocus = null
+  },
+)
+
 function focusDraftWhenShown() {
   if (!focusDraft || view.value === null || !talks.value) return
   if (!composer.value) return
@@ -1158,7 +1189,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
             {{ texts.conversationUnavailable }}
           </p>
           <template v-else>
-            <p v-if="empty && !showResumed" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
+            <p v-if="empty && noticeLines.length === 0" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
               <template v-for="block in visible" :key="block.key">
                 <TurnBlock
@@ -1193,16 +1224,17 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 :send-now-error="
                   sendNowError?.queueId === q.queueId ? sendNowError.message : undefined
                 "
-                :view-only="viewOnly"
+                :view-only="viewOnly || returning"
                 @cancel="cancel(q)"
                 @send-now="pressSendNow(q.queueId)"
                 @focus-send-now="onSendNowFocus(q.queueId, $event)"
               />
               <li
-                v-if="showResumed"
-                class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
+                v-for="(line, i) in noticeLines"
+                :key="`notice-${i}`"
+                class="max-w-full self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
                 data-test="resumed-notice"
-              >{{ texts.resumedNotice }}</li>
+              >{{ line }}</li>
             </ol>
             <div
               v-if="turnRunning"
@@ -1271,8 +1303,15 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :view-only="viewOnly"
         />
         <TaskDock v-if="view !== null && live" :key="shownKey" />
+        <ReturningBar
+          v-if="returning"
+          :session="current"
+          :ending="ending"
+          :end-error="endError"
+          @end="end"
+        />
         <Composer
-          v-if="view !== null && talks"
+          v-else-if="view !== null && talks"
           ref="composer"
           v-model="text"
           :turn-running="turnRunning"

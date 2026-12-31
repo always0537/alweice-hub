@@ -39,7 +39,7 @@ import './files/registerUploadActions'
 import './files/registerPasteActions'
 import './files/registerTransferActions'
 import { trackGone } from './gone'
-import { localUpdateState } from './localUpdate'
+import { followLocalUpdate, localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { resetPulls, startPulls } from './pulls'
@@ -51,6 +51,7 @@ import { watchSignIn } from './sessions'
 import { resetSignIns } from './signIns'
 import { loadState } from './state'
 import { texts } from './texts'
+import { leadToWaits } from './updateLead'
 import { closeDialog, openSettings, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
 import { reopenWindows } from './windows/restore'
@@ -124,6 +125,8 @@ watch(
   },
 )
 watchSignIn()
+followLocalUpdate()
+leadToWaits()
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {

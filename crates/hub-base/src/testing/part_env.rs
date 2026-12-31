@@ -35,7 +35,7 @@ pub fn part_env(
         log,
         bus: Arc::new(Bus::new()),
         closing: watch::channel(false).1,
-        stop_requested: Arc::new(watch::channel(false).0),
+        stop_requested: Arc::new(watch::channel(None).0),
         hooks,
     };
     (env, clock)

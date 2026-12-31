@@ -12,6 +12,7 @@ pub mod lock;
 pub mod log;
 mod part;
 pub mod paths;
+pub mod stop;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

@@ -513,6 +513,8 @@ export interface Session {
   state: SessionState
   owner: string | null
   turnRunning: boolean
+  returning: boolean
+  returnNotes: ReturnNote[]
   background?: BackgroundItem[]
   exitReason: string | null
   resumable: { ok: boolean; reason: string | null }
@@ -527,6 +529,12 @@ export interface Session {
   report: Reports | null
   unread: Record<string, number>
   asks: Ask[]
+}
+
+export interface ReturnNote {
+  kind: string
+  name: string
+  why: string
 }
 
 export interface TeamMember {
@@ -620,7 +628,17 @@ export interface ToolItem {
   picture?: { id: string | null; path: string; title: string | null }
 }
 
+export interface HubNews {
+  event: string
+  version?: string
+  schedules: boolean
+  unanswered: boolean
+  idle?: boolean
+}
+
 export interface Mail {
+  kind?: string
+  hub?: HubNews
   from: {
     session: string
     title: string
@@ -1044,8 +1062,26 @@ export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): P
   return (await res.json()) as HubInfo
 }
 
+export interface StillWorking {
+  id: string
+  title: string
+  agent: string
+  needsYou: boolean
+  turn: boolean
+  background: number
+}
+
+export interface UpdateWait {
+  status: 'waiting'
+  to: string
+  for: MachineId | null
+  sessions: StillWorking[]
+}
+
 export type UpdateResult =
-  | { status: 'running' }
+  | { status: 'running'; phase?: 'preparing' | 'installing' }
+  | UpdateWait
+  | { status: 'canceled' }
   | { status: 'done'; from: string | null; to: string }
   | { status: 'up_to_date'; version: string }
   | {
@@ -1096,6 +1132,14 @@ export async function startUpdate(body: {
 }): Promise<{ local: boolean; machines: MachineId[] }> {
   const res = await request('POST', '/api/update', body)
   return (await res.json()) as { local: boolean; machines: MachineId[] }
+}
+
+export async function updateNow(machine: MachineId): Promise<void> {
+  await request('POST', '/api/update/now', { machine }, SLOW_TIMEOUT_MS)
+}
+
+export async function cancelUpdate(machine: MachineId): Promise<void> {
+  await request('POST', '/api/update/cancel', { machine }, SLOW_TIMEOUT_MS)
 }
 
 export async function checkForUpdate(): Promise<void> {

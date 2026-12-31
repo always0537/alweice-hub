@@ -34,6 +34,7 @@ fn stop_with_a_cookie_is_refused_and_the_core_keeps_running() {
         "This action is only available from the command line."
     );
     assert_eq!(c.get("/api/auth/state").status, 200);
+    assert_eq!(c.stop_requested(), None);
 }
 
 #[test]

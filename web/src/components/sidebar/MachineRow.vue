@@ -9,8 +9,9 @@ import {
   canUpdate,
   canUpdateLocalFor,
   localUpdateBlocked,
-  machineUpdating,
+  machineInstalling,
   remoteUpdateBlocked,
+  waitOf,
   type UpdatePlan,
 } from '../../update'
 import UpdateConfirm from '../dialogs/UpdateConfirm.vue'
@@ -29,7 +30,8 @@ const emit = defineEmits<{ toggle: [] }>()
 const name = computed(() => view?.name ?? texts.localMachine)
 const offline = computed(() => view?.state === 'offline')
 const incompatible = computed(() => view !== null && !view.compatible)
-const updating = computed(() => view !== null && machineUpdating(machinesState, view.id))
+const updating = computed(() => view !== null && machineInstalling(machinesState, view.id))
+const isWaiting = computed(() => waitOf(machinesState, machine) !== null)
 const canUpdateIt = computed(
   () => view !== null && incompatible.value && canUpdate(machinesState, view),
 )
@@ -102,7 +104,7 @@ const smallBtn =
         <Icon name="server" :size="14" class="shrink-0 text-rail-faint" />
         <span class="min-w-0 truncate" data-test="rail-machine-name">{{ name }}</span>
         <span
-          v-if="view"
+          v-if="view && !isWaiting"
           class="shrink-0 text-[11.5px] font-normal"
           :class="view.state === 'offline' ? 'text-error' : 'text-rail-faint'"
           :data-state="view.state"
@@ -118,6 +120,15 @@ const smallBtn =
           >
           <StatusMark v-if="worst" :status="worst" data-test="rail-machine-worst" />
         </template>
+      </button>
+      <button
+        v-if="isWaiting"
+        type="button"
+        class="h-6 shrink-0 rounded-md px-1.5 text-[11.5px] font-medium text-rail-fg underline underline-offset-2 hover:bg-rail-raise"
+        data-test="rail-machine-waiting"
+        @click="openMachines({ machine })"
+      >
+        {{ texts.waitingToUpdate }}
       </button>
       <button
         v-if="view"

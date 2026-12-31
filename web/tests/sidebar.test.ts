@@ -1589,6 +1589,34 @@ describe('machine title row (PRD-33)', () => {
     expect(rowText('rail-machine-new').attributes('disabled')).toBeUndefined()
   })
 
+  it('a machine that waits to update says so, and leads to its row', async () => {
+    const waits = { status: 'waiting', to: '0.9.0', for: null, sessions: [] }
+    await withMachines([withUpdates(machine('a'))], {}, {}, updateFields)
+    for (const id of ['a', 'local']) {
+      const collapsed = await mountRow(id)
+      const state = () => rowText('rail-machine-state')
+      const before = state().exists() ? state().text() : null
+      expect(rowText('rail-machine-waiting').exists()).toBe(false)
+
+      machineEvent('machine.update', id, waits)
+      await flushPromises()
+      expect(rowText('rail-machine-waiting').text()).toBe('Waiting to update')
+      expect(state().exists()).toBe(false)
+      if (id === 'a') expect(rowText('rail-machine-new').attributes('disabled')).toBeUndefined()
+      await rowText('rail-machine-waiting').trigger('click')
+      expect([ui.dialog, ui.section]).toEqual(['settings', 'machines'])
+      expect(ui.machinesOpts).toEqual({ machine: id })
+      expect(collapsed.value).toBe(false)
+
+      machineEvent('machine.update', id, { status: 'canceled' })
+      await flushPromises()
+      expect(rowText('rail-machine-waiting').exists()).toBe(false)
+      expect(state().exists() ? state().text() : null).toBe(before)
+      closeDialog()
+      w.unmount()
+    }
+  })
+
   it('a version that does not match offers the update beside it (V20)', async () => {
     answer('POST /api/update', { status: 202, body: { local: false, machines: ['a'] } })
     await withMachines(

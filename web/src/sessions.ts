@@ -44,6 +44,7 @@ import {
   type MachineEvent,
   type SessionEvent,
 } from './events'
+import { tellUpdatedOnLoad } from './localUpdate'
 import { lockState } from './lock'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
@@ -53,8 +54,8 @@ import { clearPromptDrafts } from './promptDrafts'
 import { clearRequestDrafts } from './requestDrafts'
 import { resetResumes } from './resume'
 import { session } from './session'
-import { showToast } from './toast'
 import { texts } from './texts'
+import { isUnderway } from './update'
 import { loadQuotas, noteMachineStates, resetUsage } from './usage'
 import { shownInParts } from './workspace/tabs'
 
@@ -114,7 +115,6 @@ function stateOf(m: MachineId): SessionsState {
 let generation = 0
 let eventsStarted = false
 let updatesRead = false
-const UPDATE_TOLD_KEY = 'alweice-hub-update-told'
 const tabSeqs = new Map<MachineId, Map<string, number>>()
 
 const owners = shallowRef<ReadonlySet<string> | null>(null)
@@ -230,14 +230,7 @@ async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
   noteMachineStates(true)
   if (!updatesRead) {
     updatesRead = true
-    const update = list.local?.update
-    if (update?.status === 'done') {
-      const told = `${update.from ?? ''}>${update.to}`
-      if (localStorage.getItem(UPDATE_TOLD_KEY) !== told) {
-        localStorage.setItem(UPDATE_TOLD_KEY, told)
-        showToast(texts.localUpdatedToast(update.to))
-      }
-    }
+    tellUpdatedOnLoad(list.local?.update ?? null)
   }
   await Promise.all(
     machines.map(async ({ id }) => {
@@ -375,7 +368,7 @@ const MACHINE_STATE_KEYS = [
 const REFRESH_UPDATES_MS = 1000
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
-function refreshUpdatesSoon() {
+export function refreshUpdatesSoon(): void {
   if (refreshTimer !== undefined) return
   const mine = generation
   refreshTimer = setTimeout(() => {
@@ -477,7 +470,7 @@ function onMachine(e: MachineEvent) {
         const known = machinesState.updates[e.id] ?? { hasUpdate: false, newerThanLocal: false }
         machinesState.updates = { ...machinesState.updates, [e.id]: { ...known, update } }
       }
-      if (update.status !== 'running') refreshUpdatesSoon()
+      if (!isUnderway(update)) refreshUpdatesSoon()
       return
     }
   }
@@ -535,6 +528,8 @@ function filled(s: Session): Session {
   return {
     ...s,
     turnRunning: typeof s.turnRunning === 'boolean' ? s.turnRunning : false,
+    returning: s.returning === true,
+    returnNotes: s.returnNotes ?? [],
     background: Array.isArray(s.background) ? s.background : [],
     attention: s.attention ?? null,
     pinnedAt: s.pinnedAt ?? null,
@@ -572,6 +567,8 @@ const PATCHABLE: Record<Exclude<keyof Session, 'id'>, true> = {
   state: true,
   owner: true,
   turnRunning: true,
+  returning: true,
+  returnNotes: true,
   background: true,
   exitReason: true,
   resumable: true,
@@ -643,14 +640,14 @@ export async function replaceStarted(
   const before = newest()
   const s = await ask()
   await loadOwners()
-  if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
+  if (metas.get(m) === meta && newest() === before) replaceSession(filled(s), m)
 }
 
 export function replaceSessionFrom(s: Session, seq: number, m: MachineId = 'local'): void {
   if (!lists.has(m)) return
   const meta = metaOf(m)
   if ((meta.changedAt.get(s.id) ?? meta.listSeq) > seq) return
-  replaceSession(s, m)
+  replaceSession(filled(s), m)
 }
 
 export function addSession(s: Session, m: MachineId = 'local'): void {

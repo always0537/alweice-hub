@@ -2,16 +2,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 
+use hub_client::install_lock::{self, LockError};
 use hub_client::release::{self, ReleaseError, Sha256Sums};
 use hub_client::version::Version;
 use hub_core::clock::SystemClock;
-use hub_core::self_update::{Release, StartFailure, UpdateResult, Updater};
+use hub_core::self_update::{
+    AskedBy, Progress, Release, Stage, StartFailure, UpdateResult, Updater,
+};
 use hub_core::server::TestHooks;
 use hub_core::startup::{self, ServeOptions, StartError};
 use hub_platform::Platform;
 
 use crate::autostart::Ctx;
-use crate::update_result::{self, NotStarted};
+use crate::update::{self, Order, Step};
+use crate::update_result::{self, By, NotStarted};
+use crate::web::remove_any;
 use crate::{manage, paths, update_check};
 
 struct InstalledUpdater {
@@ -24,34 +29,24 @@ impl InstalledUpdater {
     fn check_is_on(&self) -> bool {
         hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check)
     }
-}
 
-const RELEASE_SUMS_DIR: &str = "release-sums";
-
-impl Updater for InstalledUpdater {
-    fn latest(&self) -> Option<String> {
-        update_check::known_latest(self.check_is_on(), &self.data_dir)
+    fn log_error(&self, message: &str) {
+        hub_core::log::Log::new(&self.data_dir).error(message);
     }
 
-    fn check(&self) {
-        if self.check_is_on() && hub_client::release::latest_url().is_some() {
-            update_check::check(&self.data_dir, |msg| {
-                hub_core::log::Log::new(&self.data_dir).error(msg)
-            });
-        }
-    }
-
-    fn is_newer(&self, a: &str, b: &str) -> bool {
-        update_check::is_newer(a, b)
-    }
-
-    fn start(&self) -> Result<(), StartFailure> {
+    fn background_command(&self, order: Order) -> Command {
         // A core started by systemd only has `--data-dir`; `update` would take the default folder.
-        let output = Command::new(paths::installed_exe(&self.data_dir))
-            .arg("update")
-            .arg("--background")
+        let mut cmd = Command::new(paths::installed_exe(&self.data_dir));
+        cmd.args(["update", "--background"])
+            .args(order.args())
             .env("HUB_DATA_DIR", &self.data_dir)
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    fn run_in_background(&self, order: Order) -> Result<(), StartFailure> {
+        let output = self
+            .background_command(order)
             .output()
             .map_err(|e| StartFailure::Other(e.to_string()))?;
         update_result::background_ended(
@@ -63,26 +58,117 @@ impl Updater for InstalledUpdater {
             NotStarted::Other(m) => StartFailure::Other(m),
         })
     }
+}
 
-    fn result(&self) -> Option<UpdateResult> {
+fn by_of(asked_by: AskedBy) -> By {
+    match asked_by {
+        AskedBy::Web => By::Web,
+        AskedBy::Hub => By::Hub,
+        AskedBy::Command => By::Command,
+    }
+}
+
+fn asked_by(by: By) -> AskedBy {
+    match by {
+        By::Web => AskedBy::Web,
+        By::Hub => AskedBy::Hub,
+        By::Command => AskedBy::Command,
+    }
+}
+
+fn stage_of(found: update_result::UpdateResult) -> Stage {
+    use update_result::UpdateResult as Written;
+    Stage::Ended(match found {
+        Written::Running {
+            preparing: true, ..
+        } => return Stage::Preparing,
+        Written::Running { .. } => return Stage::Installing,
+        Written::Ready { to } => return Stage::Ready { to },
+        Written::Done { from, to } => UpdateResult::Done { from, to },
+        Written::UpToDate { version } => UpdateResult::UpToDate { version },
+        Written::Failed(f) => UpdateResult::Failed {
+            step: f.step,
+            message: f.message,
+            log: f.log,
+            kept: f.kept,
+            rollback_failed: f.rollback_failed,
+        },
+    })
+}
+
+const RELEASE_SUMS_DIR: &str = "release-sums";
+
+impl Updater for InstalledUpdater {
+    fn latest(&self) -> Option<String> {
+        update_check::known_latest(self.check_is_on(), &self.data_dir)
+    }
+
+    fn check(&self) {
+        if self.check_is_on() && hub_client::release::latest_url().is_some() {
+            update_check::check(&self.data_dir, |msg| self.log_error(msg));
+        }
+    }
+
+    fn is_newer(&self, a: &str, b: &str) -> bool {
+        update_check::is_newer(a, b)
+    }
+
+    fn prepare(&self, by: AskedBy) -> Result<(), StartFailure> {
+        let (step, by) = (Step::Prepare, by_of(by));
+        self.run_in_background(Order { step, by })
+    }
+
+    fn install(&self, to: &str, by: AskedBy) -> Result<(), StartFailure> {
+        let version = update::parse_version(to)
+            .map_err(|e| StartFailure::Other(format!("{to} is not a version: {e}")))?;
+        let (step, by) = (Step::Install(version), by_of(by));
+        self.run_in_background(Order { step, by })
+    }
+
+    fn discard(&self) {
+        let dir = update::ready_dir(&self.data_dir);
+        if !dir.exists() {
+            return;
+        }
+        let Ok(_held) = install_lock::acquire(&self.data_dir) else {
+            return;
+        };
+        if let Err(e) = remove_any(&dir) {
+            self.log_error(&format!("Couldn't remove {}: {e}", dir.display()));
+        }
+    }
+
+    fn installing(&self) -> bool {
+        match install_lock::acquire(&self.data_dir) {
+            Ok(_) => false,
+            Err(LockError::Busy) => true,
+            Err(e) => {
+                self.log_error(&format!("Couldn't tell whether an install runs: {e}"));
+                false
+            }
+        }
+    }
+
+    fn result(&self) -> Option<Progress> {
         let file = self.data_dir.join(update_result::FILE);
         let ctx = Ctx::new(&*self.platform, self.data_dir.clone());
+        let mut by = By::default();
+        let mut was_preparing = false;
         let found = update_result::judge(
-            || update_result::read(&file),
+            || {
+                let (asked_by, found) = update_result::read_with_by(&file);
+                by = asked_by;
+                was_preparing = found.is_preparing();
+                found
+            },
             |pid, started_at| manage::same_process(&ctx, pid, started_at),
         )?;
-        Some(match found {
-            update_result::UpdateResult::Running { .. } => UpdateResult::Running,
-            update_result::UpdateResult::Done { from, to } => UpdateResult::Done { from, to },
-            update_result::UpdateResult::UpToDate { version } => UpdateResult::UpToDate { version },
-            update_result::UpdateResult::Failed(f) => UpdateResult::Failed {
-                step: f.step,
-                message: f.message,
-                log: f.log,
-                kept: f.kept,
-                rollback_failed: f.rollback_failed,
-            },
-        })
+        let stage = match stage_of(found) {
+            Stage::Ended(_) if was_preparing => Stage::PreparingCutOff,
+            stage => stage,
+        };
+        let by = asked_by(by);
+        Some(Progress { by, stage })
     }
 
     fn clear(&self) {

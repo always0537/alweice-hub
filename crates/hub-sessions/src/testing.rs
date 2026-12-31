@@ -1,6 +1,8 @@
 pub mod live;
 pub mod quota;
 
+use std::sync::Arc;
+
 use hub_agent_base::{AgentEnv, Kinds};
 use hub_base::PartEnv;
 use hub_base::store::Migration;
@@ -43,6 +45,7 @@ impl Deps {
             tools: Vec::new(),
             browsers,
             notices: None,
+            installing: Arc::new(|| false),
         }
     }
 }

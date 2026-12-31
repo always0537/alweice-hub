@@ -176,3 +176,21 @@ fn a_failed_update_keeps_the_path_and_login_start() {
         assert_eq!(autostart::state(&c), LoginState::On);
     }
 }
+
+#[test]
+fn only_a_way_back_that_fails_leaves_the_sessions_ended() {
+    for (config, goes_back) in [("not json", false), ("{}", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let p = FakePlatform::new(dir.path());
+        let c = ctx(&p, dir.path());
+        fs::create_dir_all(paths::bin_dir(&c.data_dir)).unwrap();
+        let mut install = installing(&c, false);
+        fs::write(c.data_dir.join("config.json"), config).unwrap();
+        let was_running = !goes_back;
+        install.swapped = Some((Some("0.0.1".to_string()), was_running));
+
+        let undone = install.undo(failure("start", "boom"));
+        assert_eq!(undone.repair.is_none(), goes_back);
+        assert_eq!(c.data_dir.join(NO_RETURN_FILE).exists(), !goes_back);
+    }
+}
