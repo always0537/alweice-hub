@@ -217,14 +217,14 @@ pub(crate) fn mtime_of(path: &Path) -> i64 {
     crate::millis(fs::symlink_metadata(path).unwrap().modified())
 }
 
-pub(crate) async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+pub(crate) async fn eventually(mut check: impl FnMut() -> bool) {
     for _ in 0..1000 {
         if check() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("never happened: {what}");
+    panic!("never happened");
 }
 
 /// `false` where Windows does not let this user make one.

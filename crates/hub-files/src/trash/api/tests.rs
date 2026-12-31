@@ -57,7 +57,7 @@ async fn the_list_is_newest_first() {
             .query_row(sql, [&a], |r| r.get::<_, Option<i64>>(0));
         read.unwrap()
     };
-    eventually("the size is counted", || size() == Some(5)).await;
+    eventually(|| size() == Some(5)).await;
     assert_eq!(listed(&rig).await[1]["size"], 5);
 }
 
@@ -133,7 +133,7 @@ async fn deleting_from_the_trash() {
     assert_eq!(done, Ok(json!({})));
     assert_eq!(rig.trashed_items(), 2);
     assert!(listed(&rig).await.iter().all(|item| item["id"] != ids[0]));
-    eventually("the item is deleted", || !rig.in_trash(&ids[0]).exists()).await;
+    eventually(|| !rig.in_trash(&ids[0]).exists()).await;
     assert!(rig.in_trash(&ids[1]).exists() && rig.in_trash(&ids[2]).exists());
 
     let mut told = rig.state.bus.subscribe(before, None);
@@ -158,5 +158,5 @@ async fn emptying_the_trash() {
     assert!(listed(&rig).await.is_empty());
     assert_eq!(rig.trashed_items(), 0);
     let left = || ids.iter().any(|id| rig.in_trash(id).exists());
-    eventually("the items are deleted", || !left()).await;
+    eventually(|| !left()).await;
 }

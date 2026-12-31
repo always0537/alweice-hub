@@ -667,7 +667,7 @@ mod of_the_state {
             put_part(state, browser(), headers, query, stalled_after(bytes(5000))).await
         });
         let written = || fs::metadata(&part).is_ok_and(|m| m.len() == 5000);
-        eventually("the writer wrote", written).await;
+        eventually(written).await;
         let limit = Duration::from_secs(5);
         let parts = json!([{"id": ID, "dest": text(&dest)}]);
         let discarding = tokio::time::timeout(limit, discarded(&rig, parts)).await;

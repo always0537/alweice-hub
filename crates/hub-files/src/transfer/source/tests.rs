@@ -247,7 +247,7 @@ mod of_the_state {
             rig.db().query_row(sql, [], row).unwrap()
         };
         let counted = (id.clone(), Some(1));
-        eventually("the size is counted", || trashed() == counted).await;
+        eventually(|| trashed() == counted).await;
         assert_eq!(rig.trashed_items(), 1);
     }
 

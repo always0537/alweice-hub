@@ -82,7 +82,7 @@ async fn asking(rig: &Rig) -> String {
     let id = Answer::of(answer).await.json()["job"]["id"].clone();
     let id = id.as_str().unwrap().to_string();
     let state = || rig.state.files.jobs.get(&id).unwrap().state;
-    eventually("the job asks", || state() == JobState::Asking).await;
+    eventually(|| state() == JobState::Asking).await;
     id
 }
 
@@ -108,7 +108,7 @@ async fn a_job_goes_on_without_the_browser_that_started_it() {
     let id = asking(&rig).await;
     assert_eq!(answered(&rig, &id, "replace").await.status, 200);
     let state = || rig.state.files.jobs.get(&id).unwrap().state;
-    eventually("the job is done", || state() == JobState::Done).await;
+    eventually(|| state() == JobState::Done).await;
     assert_eq!(std::fs::read(rig.at("dest/x.txt")).unwrap(), b"new");
 }
 
