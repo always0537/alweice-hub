@@ -48,6 +48,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 35,
         sql: include_str!("../migrations/0035_service_apps.sql"),
     },
+    Migration {
+        number: 38,
+        sql: include_str!("../migrations/0038_service_app_secret.sql"),
+    },
 ];
 
 pub fn rules() -> Vec<PathRule> {

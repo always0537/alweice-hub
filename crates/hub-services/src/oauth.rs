@@ -1,5 +1,5 @@
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hub_base::log::Log;
 use hub_http::ureq::http::Uri;
 use serde_json::{Value, json};
@@ -24,6 +24,14 @@ pub(crate) struct Metadata {
     pub(crate) token_endpoint: String,
     registration_endpoint: Option<String>,
     revocation_endpoint: Option<String>,
+    issuer: Option<String>,
+    names_issuer: bool,
+}
+
+impl Metadata {
+    pub(crate) fn may_come_from(&self, issuer: Option<&str>) -> bool {
+        !self.names_issuer || issuer.is_none() || issuer == self.issuer.as_deref()
+    }
 }
 
 #[derive(Debug)]
@@ -104,22 +112,44 @@ impl OAuth<'_> {
         tokens(&answer.map_err(NoTokens::Other)?)
     }
 
-    pub(crate) async fn revoke(&self, metadata: &Metadata, old: &SignIn, deadline: Instant) {
-        if let Some((url, fields)) = self.revocation(metadata, old) {
-            let request = Request::post(url, FORM, fields.into_bytes());
+    pub(crate) async fn revoke(
+        &self,
+        metadata: &Metadata,
+        old: &SignIn,
+        client_secret: Option<&Secret>,
+        deadline: Instant,
+    ) {
+        if let Some(request) = self.revocation(metadata, old, client_secret) {
             let _ = self.ask("revoke", request, deadline).await;
         }
     }
 
-    fn revocation<'a>(&'a self, metadata: &'a Metadata, old: &SignIn) -> Option<(&'a str, String)> {
+    fn revocation(
+        &self,
+        metadata: &Metadata,
+        old: &SignIn,
+        client_secret: Option<&Secret>,
+    ) -> Option<Request> {
+        let post = |url: &str, fields: &[(&str, &str)]| {
+            Request::post(url, FORM, form(fields).into_bytes())
+        };
         let access = old.access_token.as_ref();
         if let Some(endpoint) = &metadata.revocation_endpoint {
             let token = old.refresh_token.as_ref().or(access)?;
-            let fields = form(&[("client_id", &old.client_id), ("token", &token.0)]);
-            return Some((endpoint, fields));
+            let fields = [("client_id", old.client_id.as_str()), ("token", &token.0)];
+            return Some(post(endpoint, &fields));
+        }
+        let access = &access?.0;
+        if let Some(url) = &self.service.revoke_grant_url {
+            return Some(grant_revocation(
+                url,
+                &old.client_id,
+                client_secret?,
+                access,
+            ));
         }
         let url = self.service.revoke_url.as_deref()?;
-        Some((url, form(&[("token", &access?.0)])))
+        Some(post(url, &[("token", access)]))
     }
 
     async fn read(&self, step: &str, url: &str, by: Instant) -> Result<Answer, SignInError> {
@@ -155,6 +185,14 @@ impl OAuth<'_> {
     }
 }
 
+fn grant_revocation(url: &str, client_id: &str, secret: &Secret, access: &str) -> Request {
+    let url = url.replace("{clientId}", &encoded(client_id));
+    let client = STANDARD.encode(format!("{client_id}:{}", secret.0));
+    let body = json!({ "access_token": access }).to_string();
+    Request::delete(&url, JSON, body.into_bytes())
+        .header("Authorization", format!("Basic {client}"))
+}
+
 const GARBLED: SignInError = SignInError::Unreachable(Reason::Garbled);
 
 fn parsed(answer: &Answer) -> Result<Value, SignInError> {
@@ -184,10 +222,10 @@ fn tokens(answer: &Answer) -> Result<Tokens, NoTokens> {
         });
     }
     match body["error"].as_str() {
-        Some("invalid_grant" | "invalid_refresh_token") => {
+        Some("invalid_grant" | "invalid_refresh_token" | "bad_refresh_token") => {
             Err(NoTokens::Grant(explanation(answer)))
         }
-        Some("invalid_client") => Err(NoTokens::Client),
+        Some("invalid_client" | "incorrect_client_credentials") => Err(NoTokens::Client),
         None if answer.status < 400 => Err(NoTokens::Other(GARBLED)),
         _ => Err(NoTokens::Other(refused(answer))),
     }
@@ -255,6 +293,8 @@ fn metadata(resource: &Value, server: &Value) -> Result<Metadata, SignInError> {
         token_endpoint: endpoint("token_endpoint")?,
         registration_endpoint: text(&server["registration_endpoint"]),
         revocation_endpoint: endpoint("revocation_endpoint").ok(),
+        issuer: text(&server["issuer"]),
+        names_issuer: server["authorization_response_iss_parameter_supported"] == true,
     })
 }
 
