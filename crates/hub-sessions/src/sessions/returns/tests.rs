@@ -1319,8 +1319,9 @@ async fn one_that_cannot_start_over() {
     assert_eq!(agent_session(&fx, "01A"), S1);
 }
 
-struct ToolsOfAList {
-    asked: Mutex<Vec<Option<String>>>,
+#[derive(Default)]
+pub(in crate::sessions) struct ToolsOfAList {
+    pub(in crate::sessions) asked: Mutex<Vec<Option<String>>>,
 }
 
 #[async_trait::async_trait]
