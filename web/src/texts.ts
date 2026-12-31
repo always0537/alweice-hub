@@ -579,6 +579,13 @@ export const texts = {
   interrupted: 'Interrupted.',
   turnError: (message: string) => `This turn failed: ${message}`,
   resumedNotice: 'Resumed this conversation.',
+  modeNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the mode back to ${name}: ${why} Set the mode you want, then send a message to go on.`,
+  modelNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the model back to ${name}: ${why}`,
+  effortNotSetBack: (name: string, why: string) =>
+    `Resumed, but couldn't set the effort back to ${name}: ${why}`,
+  notAskedToGoOn: (why: string) => `Resumed, but not asked to go on: ${why}`,
   removeLiveSessionConfirm: (title: string, agentName: string) =>
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can bring it back later with /resume.`,
   removeSessionConfirm: (title: string, agentName: string) =>
@@ -605,6 +612,15 @@ export const texts = {
 
   untitledConversation: 'New conversation',
   mailFrom: (title: string, agent: string, machine: string) => `From ${title} (${agent}, ${machine})`,
+  mailFromHub: (machine: string) =>
+    machine === '' ? 'From Alweice Hub' : `From Alweice Hub (${machine})`,
+  hubAsksToStop: 'Asked to stop at a safe point: Alweice Hub is about to restart.',
+  hubUpdated: (version: string) => `Alweice Hub was updated to ${version}.`,
+  hubRestarted: 'Alweice Hub restarted.',
+  hubNotUpdated: 'Alweice Hub was not updated.',
+  hubAskedToGoOn: 'Asked to go on.',
+  hubAskedToCheckSchedules: 'Asked to check its schedules.',
+  hubMessage: 'A message from Alweice Hub.',
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {
@@ -674,6 +690,7 @@ export const texts = {
   permissionMode: 'Permission mode',
   settingRejected: (why: string) => `The agent didn't accept this setting: ${why}`,
   resumeConversation: 'Resume conversation',
+  returning: 'Resuming…',
   resumingConversation: (agentName: string) =>
     `Resuming… reading the conversation and starting ${agentName}`,
   connectionLost: 'Lost the connection to Alweice Hub. Reconnecting…',
