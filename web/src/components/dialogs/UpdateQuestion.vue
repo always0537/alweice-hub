@@ -17,9 +17,14 @@ import {
 } from '../../update'
 import Btn from '../ui/Btn.vue'
 
-const { plan, titled = false } = defineProps<{
+const {
+  plan,
+  titled = false,
+  start = startUpdate,
+} = defineProps<{
   plan: UpdatePlan
   titled?: boolean
+  start?: typeof startUpdate
 }>()
 const emit = defineEmits<{ cancel: []; done: [] }>()
 
@@ -47,7 +52,7 @@ async function confirm() {
   busy.value = true
   error.value = null
   try {
-    await startUpdate(plan)
+    await start(plan)
     emit('done')
   } catch (e) {
     if (session.signedIn && e instanceof ApiError) error.value = updateErrorText(e.code, e.message)

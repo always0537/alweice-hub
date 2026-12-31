@@ -2,7 +2,8 @@ import type { DOMWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Session, StillWorking, UpdateWait } from '../src/api'
 import { page } from '../src/localUpdate'
-import { ui } from '../src/ui'
+import { closeDialog, openNewConversation, ui } from '../src/ui'
+import { closeRightPanel, openRightPanel } from '../src/workspace/layout'
 import {
   answer,
   calls,
@@ -30,6 +31,8 @@ useFakeCore()
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
+  closeRightPanel()
 })
 
 const find = (test: string) => wrapper.find(`[data-test=${test}]`)
@@ -69,6 +72,17 @@ async function passRefresh() {
 async function passPoll() {
   await vi.advanceTimersByTimeAsync(2000)
   await flush()
+}
+
+const AGENT = {
+  id: 'A1',
+  name: 'Work',
+  kind: 'claude',
+  kindName: 'Claude Code',
+  configDir: '/c',
+  isDefault: true,
+  status: 'ok',
+  hint: null,
 }
 
 const REMOTE = '/api/machines/a/api'
@@ -394,5 +408,194 @@ describe('while an update waits for conversations to stop', () => {
     await says('a', { status: 'canceled' })
     expect(machineRow('a').find('[data-test=update-waiting]').exists()).toBe(false)
     expect(listOf(localWaiting())).toHaveLength(3)
+  })
+})
+
+describe('an update asked for outside the Machines page', () => {
+  const OLD = { compatible: false, remoteApi: 0, remoteVersion: '0.3.0' }
+  const NEW = { compatible: false, remoteApi: 2, remoteVersion: '1.0.0' }
+  const seesMachines = () => ui.dialog === 'settings' && ui.section === 'machines'
+
+  async function confirm(started: { local: boolean; machines: string[] }) {
+    answer('POST /api/update', { status: 202, body: started })
+    await wrapper.get('[data-test=update-confirm]').trigger('click')
+    await settle()
+  }
+  async function updateFromSidebar(
+    id: string,
+    which = 'rail-machine-update',
+    started = { local: false, machines: [id] },
+  ) {
+    await railRow(id).get(`[data-test=${which}]`).trigger('click')
+    await confirm(started)
+  }
+  const scrolledTo = () => {
+    const seen: string[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      seen.push((this as HTMLElement).dataset.id ?? '')
+    })
+    return seen
+  }
+
+  it('from the sidebar: opens Machines at that machine once it waits', async () => {
+    await openHub([machine('a', OLD), machine('b')])
+    const seen = scrolledTo()
+    await updateFromSidebar('a')
+    await says('a', PREPARING)
+    expect(ui.dialog).toBe('none')
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(seesMachines()).toBe(true)
+    expect(seen).toContain('a')
+    expect(machineRow('a').findAll('[data-test=update-waiting-session]')).toHaveLength(1)
+  })
+
+  it('from the sidebar: at this computer when that one goes first', async () => {
+    await openHub([machine('a', NEW)], localHub({ hasUpdate: true }))
+    const seen = scrolledTo()
+    await updateFromSidebar('a', 'rail-machine-update-local', { local: true, machines: [] })
+    await says('local', waitFor([working('S1')]))
+    await settle()
+    expect(seesMachines()).toBe(true)
+    expect(seen).toContain('local')
+    expect(localRow().find('[data-test=update-waiting]').exists()).toBe(true)
+  })
+
+  it('from the file panel: opens Machines at that machine once it waits', async () => {
+    const session = sessionOf('S1')
+    answer(
+      `GET ${REMOTE}/sessions/S1/items`,
+      ok({ session, seq: 1, items: [], pending: [], queued: [] }),
+    )
+    await openHub([machine('a', OLD)], {}, { a: [session] }, '/m/a/sessions/S1')
+    openRightPanel()
+    await settle()
+    const seen = scrolledTo()
+    await wrapper.get('[data-test=panel-update]').trigger('click')
+    await confirm({ local: false, machines: ['a'] })
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(seesMachines()).toBe(true)
+    expect(seen).toContain('a')
+  })
+
+  it.each([
+    ['nothing to wait for', INSTALLING],
+    ['a failed download', failedResult('no network')],
+  ])('opens nothing with %s, nor for a later update it did not ask for', async (_name, next) => {
+    await openHub([machine('a', OLD)])
+    await updateFromSidebar('a')
+    await says('a', PREPARING)
+    await says('a', next)
+    await says('a', { status: 'done', from: '0.8.0', to: '0.9.0' })
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('none')
+  })
+
+  it('forgets an update that ended before the answer to the press', async () => {
+    await openHub([machine('a', OLD)])
+    const answered = later()
+    answer('POST /api/update', answered.reply)
+    await railRow('a').get('[data-test=rail-machine-update]').trigger('click')
+    await wrapper.get('[data-test=update-confirm]').trigger('click')
+    await says('a', PREPARING)
+    await says('a', failedResult('no network'))
+    answered.give({ status: 202, body: { local: false, machines: ['a'] } })
+    await settle()
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('none')
+  })
+
+  it('opens for the machine that waits after a failed update before it', async () => {
+    await openHub([machine('a', { ...OLD, update: failedResult('no network') })])
+    await updateFromSidebar('a')
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(seesMachines()).toBe(true)
+  })
+
+  it('stays closed after an update asked for on the Machines page', async () => {
+    await openHub([machine('a', OLD)])
+    await openSection('machines')
+    await machineRow('a').get('[data-test=machine-update]').trigger('click')
+    await confirm({ local: false, machines: ['a'] })
+    await wrapper.get('[role=dialog] header button').trigger('click')
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('none')
+  })
+
+  it('stays closed in a window that did not ask', async () => {
+    await openHub([machine('a', OLD)])
+    await says('a', PREPARING)
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('none')
+    expect(railRow('a').get('[data-test=rail-machine-waiting]').text()).toBe('Waiting to update')
+  })
+
+  it('opens once for each update', async () => {
+    await openHub([machine('a', OLD)])
+    await updateFromSidebar('a')
+    await says('a', waitFor([working('S1'), working('S2')]))
+    await settle()
+    expect(seesMachines()).toBe(true)
+    closeDialog()
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('none')
+
+    await says('a', { status: 'canceled' })
+    await updateFromSidebar('a')
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(seesMachines()).toBe(true)
+  })
+
+  async function openNewConversationForm() {
+    const folder = '/w/typed'
+    answer('GET /api/agents', ok({ agents: [AGENT] }))
+    await openHub([machine('a', OLD)])
+    await updateFromSidebar('a')
+    openNewConversation({ cwd: '/w' })
+    await settle()
+    const field = wrapper.get('[data-test=new-conversation-form] input:not([type=radio])')
+    await field.setValue(folder)
+    return () => (field.element.isConnected ? (field.element as HTMLInputElement).value : null)
+  }
+
+  it('leaves an open dialog alone, and opens once that is closed', async () => {
+    const typed = await openNewConversationForm()
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('newConversation')
+    expect(typed()).toBe('/w/typed')
+    closeDialog()
+    await settle()
+    expect(seesMachines()).toBe(true)
+  })
+
+  it('opens nothing when the wait ended before that dialog closed', async () => {
+    const typed = await openNewConversationForm()
+    await says('a', waitFor([working('S1')]))
+    await says('a', INSTALLING)
+    expect(typed()).toBe('/w/typed')
+    closeDialog()
+    await settle()
+    expect(ui.dialog).toBe('none')
+  })
+
+  it('leaves a dialog that is not one of the main ones alone as well', async () => {
+    await openHub([machine('a', OLD), machine('b', OLD)])
+    await updateFromSidebar('a')
+    await railRow('b').get('[data-test=rail-machine-update]').trigger('click')
+    await says('a', waitFor([working('S1')]))
+    await settle()
+    expect(ui.dialog).toBe('none')
+    await wrapper.get('[data-test=update-cancel]').trigger('click')
+    await settle()
+    expect(seesMachines()).toBe(true)
   })
 })

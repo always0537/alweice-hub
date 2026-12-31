@@ -469,6 +469,7 @@ export const texts = {
   waitingToStop: (n: number, version: string) =>
     `Waiting for ${counted(n, 'conversation', 'conversations')} to stop before updating to ${version}`,
   waitingForMachine: (name: string) => `Waiting for ${name} to finish updating`,
+  waitingToUpdate: 'Waiting to update',
   updateNow: 'Update now',
   backgroundTasks: (n: number) => counted(n, 'background task', 'background tasks'),
   localUpdateFailed: "Couldn't update this computer",
@@ -499,11 +500,12 @@ export const texts = {
       : `${n} transfers will pause and continue after the update.`,
   localUpdating: 'Updating this computer… The page reloads when Alweice Hub is back.',
   batchRunning: 'Updating…',
-  batchSummary: (done: number, upToDate: number, failed: string[]) =>
+  batchSummary: (done: number, upToDate: number, failed: string[], canceled: string[]) =>
     [
       done > 0 ? `Updated ${done}.` : '',
       upToDate > 0 ? `Already up to date: ${upToDate}.` : '',
       failed.length > 0 ? `Failed: ${failed.join(', ')}.` : '',
+      canceled.length > 0 ? `Canceled: ${canceled.join(', ')}.` : '',
     ]
       .filter((part) => part !== '')
       .join(' '),

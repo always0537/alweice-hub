@@ -44,6 +44,11 @@ export const isUnderway = (u: UpdateResult | null): boolean =>
 
 export const localHasUpdate = (st: UpdateView): boolean => st.local?.hasUpdate === true
 
+const isLocalUnderway = (st: UpdateView): boolean => isUnderway(updateOf(st, 'local'))
+
+export const canUpdateLocal = (st: UpdateView): boolean =>
+  localHasUpdate(st) && !isLocalUnderway(st)
+
 export const machineInstalling = (st: UpdateView, m: MachineId): boolean =>
   isInstalling(updateOf(st, m))
 
@@ -64,13 +69,16 @@ export function canUpdate(st: UpdateView, m: MachineView): boolean {
   return (m.compatible && info.hasUpdate) || olderApi(st, m)
 }
 
-export function canUpdateLocalFor(st: UpdateView, m: MachineView): boolean {
+export function isNewerThanLocal(st: UpdateView, m: MachineView): boolean {
   if (m.state !== 'connected') return false
   return (m.compatible && infoOf(st, m.id).newerThanLocal) || newerApi(st, m)
 }
 
+export const canUpdateLocalFor = (st: UpdateView, m: MachineView): boolean =>
+  isNewerThanLocal(st, m) && !isLocalUnderway(st)
+
 export function updateAllPlan(st: UpdateView, machines: MachineView[]): UpdatePlan | null {
-  const local = localHasUpdate(st)
+  const local = canUpdateLocal(st)
   const others = machines
     .filter((m) => {
       const info = infoOf(st, m.id)
@@ -213,11 +221,14 @@ export function batchText(
   }
   if (results.length === 0) return null
   const count = (status: string) => results.filter(({ update }) => update?.status === status)
+  const namesOf = (status: string) =>
+    count(status).map(({ id }) => (id === 'local' ? texts.localMachine : nameOf(id)))
   return {
     label: texts.batchSummary(
       count('done').length,
       count('up_to_date').length,
-      count('failed').map(({ id }) => (id === 'local' ? texts.localMachine : nameOf(id))),
+      namesOf('failed'),
+      namesOf('canceled'),
     ),
     detail: null,
   }

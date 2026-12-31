@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
 import { keyboardHeight } from '../../files/edit/editor'
+import { useCountedModal } from '../../modals'
 import { texts } from '../../texts'
 import Icon from './Icon.vue'
 
@@ -20,6 +21,7 @@ const {
 const emit = defineEmits<{ close: [] }>()
 defineSlots<{ default(): unknown; footer?(): unknown }>()
 
+useCountedModal()
 const titleId = useId()
 const dialogEl = useTemplateRef<HTMLDialogElement>('dialog')
 const closeEl = useTemplateRef<HTMLButtonElement>('close')

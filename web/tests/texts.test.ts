@@ -662,11 +662,21 @@ describe('updating the Hubs (PRD-35)', () => {
       'Updating this computer… The page reloads when Alweice Hub is back.',
     )
     expect(texts.batchRunning).toBe('Updating…')
-    expect(texts.batchSummary(2, 1, ['gpu', 'box'])).toBe(
+    expect(texts.batchSummary(2, 1, ['gpu', 'box'], [])).toBe(
       'Updated 2. Already up to date: 1. Failed: gpu, box.',
     )
-    expect(texts.batchSummary(2, 0, [])).toBe('Updated 2.')
-    expect(texts.batchSummary(0, 1, ['gpu'])).toBe('Already up to date: 1. Failed: gpu.')
+    expect(texts.batchSummary(2, 0, [], [])).toBe('Updated 2.')
+    expect(texts.batchSummary(0, 1, ['gpu'], [])).toBe('Already up to date: 1. Failed: gpu.')
+    expect(texts.batchSummary(1, 0, [], ['gpu', 'box'])).toBe('Updated 1. Canceled: gpu, box.')
+  })
+
+  it('the words of a gentle update (PRD-78)', () => {
+    expect(texts.updateNow).toBe('Update now')
+    expect(texts.waitingForMachine('gpu')).toBe('Waiting for gpu to finish updating')
+    expect(texts.waitingToUpdate).toBe('Waiting to update')
+    expect(texts.workingConversations(2)).toBe(
+      '2 conversations are working. The Hub asks them to stop first, and they continue after the update.',
+    )
   })
 })
 

@@ -346,6 +346,25 @@ describe('asking before an update (PRD35-S5)', () => {
     expect(posts()).toEqual([{ local: true, machines: ['a'] }])
   })
 
+  it.each<[string, UpdateResult]>([
+    ['prepares', { status: 'running', phase: 'preparing' }],
+    ['waits', { status: 'waiting', to: '0.9.0', for: null, sessions: [] }],
+  ])('leaves what already %s out of Update all', async (_name, update) => {
+    await openDialog(
+      [machine('a', { hasUpdate: true, update }), machine('b', { hasUpdate: true })],
+      localHub({ hasUpdate: true, update }),
+    )
+    answer('POST /api/update', { status: 202, body: { local: true, machines: ['b'] } })
+    const all = () => wrapper.find('[data-test=machine-update-all]')
+    expect(all().attributes('disabled')).toBeUndefined()
+    await all().trigger('click')
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+    expect(posts()).toEqual([{ local: false, machines: ['b'] }])
+    await send('machine.update', { id: 'b', ...update })
+    expect(all().exists()).toBe(false)
+  })
+
   it('has no Update all when nothing has a newer version (V13)', async () => {
     await openDialog([machine('a'), machine('b', { compatible: false, remoteApi: 2 })])
     expect(wrapper.find('[data-test=machine-update-all]').exists()).toBe(false)
@@ -485,6 +504,23 @@ describe('a batch summary (PRD35-S5)', () => {
     expect(batchText()).toBe('Updating…')
     await send('machine.update', { id: 'c', ...failedResult('boom') })
     expect(batchText()).toBe('Updated 1. Already up to date: 1. Failed: box-c.')
+  })
+
+  it('is not over while one of them still waits, and names those canceled', async () => {
+    const batch = { id: 'B1', local: true, machines: ['a', 'b'], started: true }
+    const canceled = { status: 'canceled' } as const
+    const done = { status: 'done', from: '0.8.0', to: '0.9.0' } as const
+    const waits: UpdateResult = { status: 'waiting', to: '0.9.0', for: null, sessions: [] }
+    const machines = (b: UpdateResult) => [
+      machine('a', { name: 'gpu', update: canceled }),
+      machine('b', { update: b }),
+    ]
+    const rest = { batch, ...localHub({ update: canceled }) }
+    await openDialog(machines(waits), rest)
+    expect(batchText()).toBe('Updating…')
+    answer('GET /api/machines', machineList(machines(done), rest))
+    await send('machine.update', { id: 'b', ...done })
+    expect(batchText()).toBe('Updated 1. Canceled: This computer, gpu.')
   })
 
   it('counts a machine not started yet as still to come (V15b)', async () => {
