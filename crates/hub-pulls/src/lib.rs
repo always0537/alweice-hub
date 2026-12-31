@@ -6,6 +6,8 @@ mod hooks;
 pub mod hosts;
 mod pull;
 mod pulls;
+#[cfg(test)]
+mod rig;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -44,7 +46,7 @@ pub struct PullsState {
 }
 
 pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<PullsState>, String> {
-    let pulls = Pulls::start(env, deps.calls, hooks.hosts());
+    let pulls = Pulls::start(deps.calls, env.clock.clone(), &env.bus, hooks.hosts());
     let state = PullsState {
         pulls: pulls.clone(),
     };
@@ -54,3 +56,6 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Pu
         stop: Box::new(move || Box::pin(async move { pulls.stop().await })),
     })
 }
+
+#[cfg(test)]
+mod tests;

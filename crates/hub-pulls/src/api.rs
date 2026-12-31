@@ -48,3 +48,6 @@ fn read_max_age(body: Result<Bytes, BytesRejection>) -> Result<i64, ApiError> {
         max_age.ok_or_else(|| ApiError::bad_request("\"maxAge\" must be a number of seconds."))?;
     Ok(i64::try_from(max_age).unwrap_or(i64::MAX))
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use hub_base::PartEnv;
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
 use serde_json::json;
@@ -25,8 +24,9 @@ struct Inner {
 
 impl Pulls {
     pub(crate) fn start(
-        env: &PartEnv,
         calls: Arc<dyn ServiceCalls>,
+        clock: Arc<dyn Clock>,
+        bus: &Arc<Bus>,
         hosts: Vec<&'static dyn GitHost>,
     ) -> Pulls {
         let changed = calls.changed();
@@ -34,8 +34,8 @@ impl Pulls {
         let pulls = Pulls(Arc::new(Inner {
             board: Mutex::new(board),
             calls,
-            clock: env.clock.clone(),
-            bus: Arc::downgrade(&env.bus),
+            clock,
+            bus: Arc::downgrade(bus),
             tasks: Mutex::default(),
         }));
         pulls.spawn(pulls.clone().follow_sign_ins(changed));
@@ -103,3 +103,6 @@ impl Pulls {
         tasks.spawn(task);
     }
 }
+
+#[cfg(test)]
+mod tests;

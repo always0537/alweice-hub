@@ -403,3 +403,6 @@ fn post(slot: &Slot, body: Vec<u8>, permit: &Permit, connection: Option<&Connect
     }
     request
 }
+
+#[cfg(test)]
+mod tests;
