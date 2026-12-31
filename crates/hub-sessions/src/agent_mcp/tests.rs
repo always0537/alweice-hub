@@ -380,6 +380,7 @@ fn tools_are_listed_and_called() {
 }
 
 struct FakeSource {
+    tools: Mutex<Vec<ToolDef>>,
     answer: Mutex<ToolOutcome>,
     calls: Mutex<Vec<(String, String, Value)>>,
 }
@@ -407,7 +408,7 @@ fn given_tools() -> Vec<ToolDef> {
 impl ToolSource for FakeSource {
     async fn tools(&self, asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
         assert_eq!((asker.session.as_str(), from), ("S1", None));
-        given_tools()
+        self.tools.lock().unwrap().clone()
     }
 
     async fn call(
@@ -434,6 +435,7 @@ impl ToolSource for FakeSource {
 
 fn with_source(s: &Setup, tools: Vec<Arc<dyn AgentTool>>) -> (AgentMcp, Arc<FakeSource>) {
     let source = Arc::new(FakeSource {
+        tools: Mutex::new(given_tools()),
         answer: Mutex::new(ToolOutcome::Ok("done".to_string())),
         calls: Mutex::default(),
     });
@@ -523,4 +525,39 @@ fn the_tools_of_a_source_need_no_other() {
     std::fs::write(s.data.join(GUIDES_DIR), "in the way").unwrap();
     let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
     assert!(ticket.tools.is_empty() && ticket.auto_allow.is_empty());
+}
+
+#[test]
+fn a_session_keeps_the_tools_of_its_start() {
+    let s = setup();
+    let (m, source) = with_source(&s, Vec::new());
+    let start = || block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ask = |ticket: &LaunchTicket, method: &str, params: Value| {
+        let body = request(method, params);
+        let answer = m.answer(Some(&ticket.key), &body);
+        block_on(answer).1.unwrap()["result"].take()
+    };
+    let listed = |ticket: &LaunchTicket| {
+        let list = ask(ticket, "tools/list", json!({}));
+        let tools = list["tools"].as_array().unwrap().iter();
+        let names = tools.map(|tool| tool["name"].as_str().unwrap().to_string());
+        names.collect::<Vec<_>>()
+    };
+    let call = |ticket: &LaunchTicket| {
+        let result = ask(ticket, "tools/call", json!({"name": "jira_full"}));
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    };
+
+    source.tools.lock().unwrap().pop();
+    let first = start();
+    *source.tools.lock().unwrap() = given_tools();
+    assert_eq!(listed(&first), ["jira_plain"]);
+    assert_eq!(call(&first), "Unknown tool: jira_full");
+    assert!(source.calls.lock().unwrap().is_empty());
+
+    let again = start();
+    assert_eq!(listed(&again), ["jira_plain", "jira_full"]);
+    assert_eq!(call(&again), "done");
+    let calls = source.calls.lock().unwrap();
+    assert_eq!((calls.len(), calls[0].0.as_str()), (1, "S1"));
 }

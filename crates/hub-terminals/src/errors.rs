@@ -78,3 +78,6 @@ fn with_programs(status: StatusCode, code: &str, message: &str, programs: &[Stri
     let error = json!({ "code": code, "message": message, "programs": programs });
     (status, Json(json!({ "error": error }))).into_response()
 }
+
+#[cfg(test)]
+mod tests;

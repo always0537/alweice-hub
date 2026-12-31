@@ -146,3 +146,20 @@ async fn a_busy_database_does_not_hold_up_the_stop() {
         "{log}"
     );
 }
+
+#[test]
+fn a_session_of_another_hub_gets_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::new(dir.path());
+    let tools = ServiceTools::new(log.clone());
+    let logged = || std::fs::read_to_string(log.path()).unwrap_or_default();
+    tools.keep("one".to_string(), a_service());
+    assert_eq!(*tools.given("s1", None), []);
+    assert_eq!(*tools.given("s1", Some("one")), a_service());
+    assert_eq!(logged(), "");
+
+    assert_eq!(*tools.given("s1", Some("two")), []);
+    let line = "Session s1 starts without the tools of the services: the list two the Hub that \
+                starts it gave is not known";
+    assert_eq!(logged().matches(line).count(), 1);
+}

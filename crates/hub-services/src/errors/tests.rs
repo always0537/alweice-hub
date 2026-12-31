@@ -100,3 +100,49 @@ fn the_agent_is_told() {
         assert_eq!(error.message("Jira"), message);
     }
 }
+
+#[test]
+fn the_browser_is_told_why_a_sign_in_failed() {
+    for (error, status, code, message) in [
+        (
+            SignInError::Unsupported,
+            409,
+            "SERVICE_UNSUPPORTED",
+            "This Hub can't sign in to Jira. Check for a newer Alweice Hub.",
+        ),
+        (
+            SignInError::Cancelled,
+            409,
+            "SIGN_IN_CANCELLED",
+            "You did not finish signing in. Try again when you are ready.",
+        ),
+        (
+            SignInError::Forgotten,
+            424,
+            "SERVICE_FAILED",
+            "Jira no longer knows this Hub. Try signing in again.",
+        ),
+        (
+            SignInError::Slow,
+            424,
+            "SERVICE_FAILED",
+            "Jira is slow to answer. Wait a minute. If you are still not signed in, try again.",
+        ),
+        (
+            SignInError::NoClientId,
+            409,
+            "CONFLICT",
+            "Enter the Client ID first.",
+        ),
+        (
+            SignInError::UnknownClientId,
+            424,
+            "SERVICE_FAILED",
+            "Jira does not know this Client ID.",
+        ),
+    ] {
+        let told = error.answer("Jira");
+        assert_eq!((told.status.as_u16(), told.code), (status, code));
+        assert_eq!(told.message, message);
+    }
+}

@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use hub_agent::quota::mask;
 use hub_agent::session::{self, PluginSwitches};
 use hub_base::log::Log;
+use hub_folders::Folders;
 use hub_live::still_working::StillWorking;
 use hub_live::tool::{Approved, Asker, Called, Decision, GivenService, Place, ToolDef, ToolSource};
 use hub_machines::self_update::SessionsForUpdate;
@@ -190,21 +191,10 @@ pub(crate) fn changes_of_both(
 const HERE: &str = "local";
 
 impl ToolsOfServices {
-    async fn given(&self, asker: &Asker, number: &str) -> Vec<ToolDef> {
-        let Some(services) = self.elsewhere.list(number) else {
-            self.log.error(&format!(
-                "Session {} starts without the tools of the services: the list {number} the Hub \
-                 that starts it gave is not known",
-                asker.session
-            ));
-            return Vec::new();
-        };
+    async fn given(&self, asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
+        let services = self.elsewhere.given(&asker.session, from);
         let by_project = services.iter().any(|s| !s.switches.projects.is_empty());
-        let place = if by_project {
-            self.place(asker).await
-        } else {
-            without_project(asker)
-        };
+        let place = self.places().at_start(asker, by_project).await;
         let on = services.iter().filter(|s| s.switches.is_on(&place));
         on.flat_map(|service| service.tools.clone()).collect()
     }
@@ -214,7 +204,30 @@ impl ToolsOfServices {
         sessions.is_some_and(|sessions| sessions.is_owner(session, &Caller::Here))
     }
 
-    async fn place(&self, asker: &Asker) -> Place {
+    fn places(&self) -> Places<'_> {
+        let sessions = self.sessions.upgrade();
+        Places {
+            folders: sessions.map(|sessions| sessions.folders().clone()),
+            log: &self.log,
+        }
+    }
+}
+
+struct Places<'a> {
+    folders: Option<Arc<Folders>>,
+    log: &'a Log,
+}
+
+impl Places<'_> {
+    async fn at_start(&self, asker: &Asker, by_project: bool) -> Place {
+        if by_project {
+            self.of(asker).await
+        } else {
+            without_project(asker)
+        }
+    }
+
+    async fn of(&self, asker: &Asker) -> Place {
         Place {
             project: self.project_of(&asker.cwd).await,
             ..without_project(asker)
@@ -222,8 +235,7 @@ impl ToolsOfServices {
     }
 
     async fn project_of(&self, cwd: &Path) -> Option<String> {
-        let folders = self.sessions.upgrade()?.folders().clone();
-        match folders.project_of(cwd).await {
+        match self.folders.as_ref()?.project_of(cwd).await {
             Ok(project) => Some(project.key),
             Err(why) => {
                 self.log.error(&format!(
@@ -249,16 +261,10 @@ fn without_project(asker: &Asker) -> Place {
 impl ToolSource for ToolsOfServices {
     async fn tools(&self, asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
         if !self.is_own(&asker.session) {
-            return match from {
-                Some(number) => self.given(asker, number).await,
-                None => Vec::new(),
-            };
+            return self.given(asker, from).await;
         }
-        let place = if self.services.has_project_switches(HERE) {
-            self.place(asker).await
-        } else {
-            without_project(asker)
-        };
+        let by_project = self.services.has_project_switches(HERE);
+        let place = self.places().at_start(asker, by_project).await;
         self.services.tools(HERE, &place)
     }
 
@@ -270,7 +276,7 @@ impl ToolSource for ToolsOfServices {
         approved: Option<Approved>,
     ) -> Called {
         let session = &asker.session;
-        let place = self.place(asker).await;
+        let place = self.places().of(asker).await;
         if !self.is_own(session) {
             let owner = &self.messages;
             return owner
@@ -285,7 +291,7 @@ impl ToolSource for ToolsOfServices {
 
     async fn decide(&self, asker: &Asker, tool: &str) -> Decision {
         let session = &asker.session;
-        let place = self.place(asker).await;
+        let place = self.places().of(asker).await;
         if self.is_own(session) {
             self.services.decide(HERE, session, &place, tool)
         } else {
@@ -521,3 +527,6 @@ fn inbox_error(err: SessionError) -> InboxError {
         },
     }
 }
+
+#[cfg(test)]
+mod tests;

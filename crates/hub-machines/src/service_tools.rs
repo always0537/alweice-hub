@@ -254,7 +254,20 @@ impl ServiceTools {
         }
     }
 
-    pub fn list(&self, number: &str) -> Option<Arc<Vec<GivenService>>> {
+    pub fn given(&self, session: &str, from: Option<&str>) -> Arc<Vec<GivenService>> {
+        let Some(number) = from else {
+            return Arc::default();
+        };
+        self.list(number).unwrap_or_else(|| {
+            self.log.error(&format!(
+                "Session {session} starts without the tools of the services: the list {number} \
+                 the Hub that starts it gave is not known"
+            ));
+            Arc::default()
+        })
+    }
+
+    fn list(&self, number: &str) -> Option<Arc<Vec<GivenService>>> {
         let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         let at = lists.iter().position(|(known, _)| known == number)?;
         let used = lists.remove(at)?;

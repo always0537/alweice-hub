@@ -133,3 +133,64 @@ fn a_wrong_client_secret() {
     one.sign_in();
     assert!(lock(&one.slot().known).is_connected());
 }
+
+#[test]
+fn which_client_ids_are_valid() {
+    let longest = "a".repeat(200);
+    for (text, client_id) in [("12.34", "12.34"), (" \t56.78\n", "56.78")] {
+        assert_eq!(valid_client_id(text).unwrap(), client_id);
+    }
+    assert_eq!(valid_client_id(&longest).unwrap(), longest);
+    let too_long = "a".repeat(201);
+    for text in [
+        "",
+        " \n",
+        &too_long,
+        "12 34",
+        "12\t34",
+        "12.34中文",
+        "12\u{7f}34",
+    ] {
+        let refused = valid_client_id(text).unwrap_err();
+        assert_eq!(refused.status.as_u16(), 400, "{text}");
+        assert_eq!(
+            refused.message,
+            "The Client ID must be 1 to 200 letters, digits or symbols, without spaces."
+        );
+    }
+}
+
+#[test]
+fn the_client_id_is_kept() {
+    let mut one = OneService::with_own_app();
+    assert_eq!((one.kept_app(), one.told()), (None, 0));
+    for (at, client_id) in ["12.34", "56.78"].into_iter().enumerate() {
+        one.enter(client_id, None).unwrap();
+        assert_eq!(one.kept_app(), Some(app(client_id, None)));
+        assert_eq!(one.told(), at as u64 + 1);
+    }
+    one.core.restart();
+    assert_eq!(one.kept_app(), Some(app("56.78", None)));
+}
+
+#[test]
+fn the_client_id_stays_while_connected() {
+    let one = OneService::with_own_app();
+    one.enter("56.78", None).unwrap();
+    one.sign_in_and_list();
+    let before = one.told();
+    assert_eq!(one.enter("12.34", None), Err(NotSet::Connected));
+    assert_eq!(one.kept_app(), Some(app("56.78", None)));
+    assert_eq!(one.told(), before);
+
+    one.end_sign_in();
+    one.enter("12.34", None).unwrap();
+    assert_eq!(one.kept_app(), Some(app("12.34", None)));
+}
+
+#[test]
+fn connect_needs_the_client_id() {
+    let one = OneService::with_own_app();
+    assert_eq!(one.connect(), Err(SignInError::NoClientId));
+    assert!(one.fake.seen(Step::Probe).is_empty());
+}
