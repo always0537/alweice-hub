@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, type EffectScope, effectScope, h, ref } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
-import type { Agent, BackgroundItem, MachineView, Session, SessionFolder } from '../src/api'
+import type {
+  Agent,
+  BackgroundItem,
+  MachineView,
+  Session,
+  SessionFolder,
+  Terminal,
+} from '../src/api'
 import MachineRow from '../src/components/sidebar/MachineRow.vue'
 import MachineSection from '../src/components/sidebar/MachineSection.vue'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
@@ -19,6 +26,7 @@ import {
   startSessions,
   type SessionStatus,
 } from '../src/sessions'
+import { readTerminals } from '../src/terminals'
 import { texts } from '../src/texts'
 import { useTheme } from '../src/theme'
 import { closeDialog, setDrawer, setRightDrawer, ui } from '../src/ui'
@@ -27,6 +35,7 @@ import { isViewShown, showRight } from '../src/workspace/rightView'
 import { activeTab, openDiff, startTabs } from '../src/workspace/tabs'
 import {
   answer,
+  aTerminal,
   calls,
   error,
   lastSocket,
@@ -88,7 +97,14 @@ function followAddress() {
   tabsScope.run(() => startTabs(router))
 }
 
-async function mountSidebar(path: string, sessions: Session[] | null, agents: Agent[] = AGENTS) {
+async function mountSidebar(
+  path: string,
+  sessions: Session[] | null,
+  agents: Agent[] = AGENTS,
+  terminals: Terminal[] = [],
+) {
+  answer('GET /api/terminals', { status: 200, body: { terminals } })
+  await readTerminals('local')
   sessionsState.sessions = sessions
   sessionsState.agents = agents
   sessionsState.hasAgents = agents.length > 0
@@ -2112,6 +2128,230 @@ describe('the git button of a card', () => {
       await appRouter.push('/sessions/S2')
       await settleApp()
       expect(ui.rightDrawer).toBe(false)
+    })
+  })
+})
+
+describe('terminal cards', () => {
+  const APP = inRepo('/r/app', '/r/app', 'main')
+  const terminalIn = (id: string, folder: SessionFolder, over: Partial<Terminal> = {}) =>
+    aTerminal(id, { cwd: folder.key, folder, ...over })
+  const mountTerminals = (terminals: Terminal[], sessions: Session[] = [], path = '/') =>
+    mountSidebar(path, sessions, AGENTS, terminals)
+  const terminalLink = (id: string) => w.get(`[href="/terminals/${id}"]`)
+  const inCard = (id: string, test: string) =>
+    w
+      .findAll('li')
+      .find((li) => li.find(`[href="/terminals/${id}"]`).exists())!
+      .find(`[data-test=${test}]`)
+  const groupByStatus = (collapsed: string[] = []) =>
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ groupBy: 'status', sortBy: 'added', collapsed }),
+    )
+  const listed = () =>
+    w
+      .findAll('[data-test=session], [data-test=terminals-line], [data-test=terminal]')
+      .map((n) => n.attributes('href') ?? n.text())
+  const T1 = 'PATCH /api/terminals/T1'
+  const bodies = () => calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body!))
+
+  it('are below the conversations and a line, and say Terminal', async () => {
+    await mountTerminals([terminalIn('T1', APP)], [sessionIn('S1', APP), sessionIn('S2', plain('/n'))])
+    expect(listed()).toEqual(['/sessions/S2', '/sessions/S1', 'Terminals', '/terminals/T1'])
+    expect(inCard('T1', 'terminal-title').text()).toBe('Shell T1')
+    expect(inCard('T1', 'terminal-where').text()).toBe('Terminal')
+    expect(w.find('[data-test=terminal-group]').exists()).toBe(false)
+  })
+
+  it('say their project and branch among the pinned and by status', async () => {
+    groupByStatus()
+    await mountTerminals([terminalIn('T1', APP), terminalIn('T2', APP, { pinnedAt: 5 })])
+    for (const id of ['T1', 'T2']) expect(inCard(id, 'terminal-where').text()).toBe('app · main')
+    expect(w.get('[data-test=pinned]').find('[href="/terminals/T2"]').exists()).toBe(true)
+    const group = w.get('[data-test=terminal-group]')
+    expect(group.get('[data-test=terminal-group-label]').text()).toBe('Terminals')
+    expect(group.find('[href="/terminals/T1"]').exists()).toBe(true)
+    expect(group.find('[data-test=terminals-line]').exists()).toBe(false)
+  })
+
+  it('show how the shell is and when it was last typed in', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    await mountTerminals([
+      terminalIn('T1', APP, { busy: true, createdAt: now - 1200, lastTypedAt: now - 180 }),
+      terminalIn('T2', APP, { createdAt: now - 1200 }),
+      terminalIn('T3', APP, { state: 'ended' }),
+    ])
+    const lights = ['T1', 'T2', 'T3'].map((id) => inCard(id, 'terminal').get('.mark').attributes('aria-label'))
+    expect(lights).toEqual(['Working', 'Idle', 'Ended'])
+    expect(inCard('T1', 'terminal-time').text()).toBe('3m ago')
+    expect(inCard('T2', 'terminal-time').text()).toBe('20m ago')
+    expect(terminalLink('T1').find('[data-test=background-count]').exists()).toBe(false)
+  })
+
+  it('open their tab, and leave other clicks to the browser', async () => {
+    await mountTerminals([terminalIn('T1', APP)], [sessionIn('S1', APP)])
+    const ctrl = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })
+    let leftToBrowser = false
+    w.element.addEventListener('click', (e: Event) => {
+      leftToBrowser = !e.defaultPrevented
+      e.preventDefault()
+    })
+    terminalLink('T1').element.dispatchEvent(ctrl)
+    await settle()
+    expect(leftToBrowser).toBe(true)
+    expect(activeTab.value).toBeNull()
+
+    await terminalLink('T1').trigger('click')
+    await settle()
+    expect(activeTab.value).toMatchObject({ kind: 'terminal', id: 'T1' })
+    expect(router.currentRoute.value.path).toBe('/terminals/T1')
+    expect(terminalLink('T1').attributes('aria-current')).toBe('page')
+    expect(cardOf('S1').attributes('aria-current')).toBeUndefined()
+  })
+
+  it('unfold their group when they are opened', async () => {
+    groupByStatus(['terminals'])
+    await mountTerminals([terminalIn('T1', APP)])
+    expect(listed()).toEqual([])
+    await router.push('/terminals/T1')
+    await settle()
+    expect(listed()).toEqual(['/terminals/T1'])
+    expect(saved()).toEqual([])
+  })
+
+  it('are renamed and pinned', async () => {
+    await mountTerminals([terminalIn('T1', APP)])
+    answer(T1, { status: 200, body: terminalIn('T1', APP, { name: 'Dev server' }) })
+    await inCard('T1', 'rename-terminal').trigger('click')
+    const field = inCard('T1', 'rename-input')
+    expect((field.element as HTMLInputElement).value).toBe('Shell T1')
+    await field.setValue('Dev server')
+    await field.trigger('keydown', { key: 'Enter' })
+    await settle()
+    await inCard('T1', 'pin-terminal').trigger('click')
+    await settle()
+    expect(bodies()).toEqual([{ name: 'Dev server' }, { pinned: true }])
+
+    answer(T1, error(404, 'TERMINAL_NOT_FOUND', 'That terminal no longer exists.'))
+    await inCard('T1', 'pin-terminal').trigger('click')
+    await settle()
+    expect(inCard('T1', 'pin-error').text()).toBe('That terminal no longer exists.')
+  })
+
+  it('alone in a list, there is no word about missing conversations', async () => {
+    await mountTerminals([terminalIn('T1', APP)])
+    expect(w.find('[data-test=sidebar-no-sessions]').exists()).toBe(false)
+    await byTest('search').setValue('nothing')
+    expect(w.find('[data-test=no-matching]').exists()).toBe(true)
+    await byTest('search').setValue('shell t1')
+    expect(listed()).toEqual(['Terminals', '/terminals/T1'])
+  })
+
+  it('stay, and stay folded, while their machine connects again', async () => {
+    const terminals = [terminalIn('T1', plain('/only'))]
+    const folded = ['m:a:pj:/only']
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ groupBy: 'project', sortBy: 'added', collapsed: folded }),
+    )
+    answer('GET /api/machines/a/api/terminals', { status: 200, body: { terminals, offline: true } })
+    await withMachines([machine('a', { state: 'offline', reason: 'unreachable', features: [] })])
+    router = makeRouter(createMemoryHistory())
+    await router.push('/')
+    w = mount(Sidebar, { props: { width: 280 }, global: { plugins: [router] } })
+    await settle()
+    for (const state of ['connecting', 'offline'] as const) {
+      machineEvent('machine.state', 'a', { state })
+      await settle()
+      expect(projectNames(), state).toEqual(['only'])
+      expect(saved(), state).toEqual(folded)
+    }
+  })
+
+  describe('ended with ×', () => {
+    const END = 'DELETE /api/terminals/T1'
+    const FORCE = `${END}?force=1`
+    const busy = (...programs: string[]) => ({
+      status: 409,
+      body: { error: { code: 'TERMINAL_BUSY', message: 'Busy.', programs } },
+    })
+    const question = () => w.find('[data-test=end-terminal]')
+    const pressEnd = async () => {
+      await inCard('T1', 'delete-terminal').trigger('click')
+      await settle()
+    }
+    const pressYes = async () => {
+      await byTest('end-terminal-yes').trigger('click')
+      await settle()
+    }
+    const deletes = () =>
+      calls.filter((c) => c.method === 'DELETE').map((c) => `${c.method} ${c.path}`)
+    const askFirst = async () => {
+      await mountTerminals([terminalIn('T1', APP, { busy: true })])
+      answer(END, busy('node.exe', 'vim', 'node.exe', 'node.exe'))
+      await pressEnd()
+    }
+
+    it.each([
+      ['nothing runs in it', { status: 204 }],
+      ['it was gone', error(404, 'TERMINAL_NOT_FOUND', 'That terminal no longer exists.')],
+    ])('goes at once when %s', async (_name, reply) => {
+      await mountTerminals([terminalIn('T1', APP)])
+      expect(inCard('T1', 'delete-terminal').attributes('data-tip')).toBe('End Shell T1')
+      answer(END, reply)
+      await pressEnd()
+      expect(listed()).toEqual([])
+      expect(question().exists()).toBe(false)
+      expect(deletes()).toEqual([END])
+    })
+
+    it('asks when programs run in it, and Cancel leaves them', async () => {
+      await askFirst()
+      expect(question().get('h2').text()).toBe('Shell T1 is still running')
+      expect(question().findAll('li').map((li) => li.text())).toEqual(['node.exe × 3', 'vim'])
+      const cancel = question().findAll('button').find((b) => b.text() === 'Cancel')!
+      await cancel.trigger('click')
+      expect(question().exists()).toBe(false)
+      expect(listed()).toEqual(['Terminals', '/terminals/T1'])
+      expect(deletes()).toEqual([END])
+    })
+
+    it('ends the programs once told to, or says there why it cannot', async () => {
+      await askFirst()
+      answer(FORCE, error(500, 'TERMINAL_END_FAILED', "Couldn't end: vim."), { status: 204 })
+      await pressYes()
+      expect(byTest('end-terminal-error').text()).toBe("Couldn't end: vim.")
+      expect(listed()).toEqual(['Terminals', '/terminals/T1'])
+      await pressYes()
+      expect(question().exists()).toBe(false)
+      expect(listed()).toEqual([])
+      expect(deletes()).toEqual([END, FORCE, FORCE])
+    })
+
+    it('stops asking when the terminal goes meanwhile', async () => {
+      await askFirst()
+      answer('GET /api/terminals', { status: 200, body: { terminals: [] } })
+      await readTerminals('local')
+      await settle()
+      expect(question().exists()).toBe(false)
+    })
+
+    it('stays, greyed, on a machine that is offline and says why', async () => {
+      const terminals = [terminalIn('T1', APP)]
+      answer('GET /api/machines/a/api/terminals', { status: 200, body: { terminals, offline: true } })
+      await withMachines([machine('a', { state: 'offline', reason: 'unreachable' })])
+      router = makeRouter(createMemoryHistory())
+      await router.push('/')
+      w = mount(Sidebar, { props: { width: 280 }, global: { plugins: [router] } })
+      await settle()
+      const card = () => w.findAll('li').find((li) => li.find('[data-test=terminal]').exists())!
+      expect(card().attributes('data-offline')).toBeDefined()
+      const offline = error(503, 'MACHINE_OFFLINE', 'box-a is offline.')
+      answer('DELETE /api/machines/a/api/terminals/T1', offline)
+      await card().get('[data-test=delete-terminal]').trigger('click')
+      await settle()
+      expect(card().get('[data-test=close-error]').text()).toBe('box-a is offline.')
     })
   })
 })

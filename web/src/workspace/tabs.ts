@@ -24,10 +24,11 @@ import { baseName, joinPath, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
 import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
-import { sessionPath } from '../paths'
-import { onConversation, selectedMachine, selectedSessionId } from '../selected'
+import { sessionPath, terminalPath } from '../paths'
+import { selectedMachine, selectedSessionId, selectedTerminalId } from '../selected'
 import { session } from '../session'
 import { sessionsOf, titleOf } from '../sessions'
+import { terminalOf, terminalsOf } from '../terminals'
 import { texts } from '../texts'
 import { setRightDrawer, ui } from '../ui'
 import { focusContent, narrowScreen } from './layout'
@@ -60,6 +61,7 @@ export type DiffGroup = 'uncommitted' | 'committed'
 
 export type Tab =
   | { kind: 'session'; machine: MachineId; id: string }
+  | { kind: 'terminal'; machine: MachineId; id: string }
   | { kind: 'file'; machine: MachineId; path: string; line?: number; mode?: 'edit' }
   | {
       kind: 'diff'
@@ -70,6 +72,7 @@ export type Tab =
       group: DiffGroup
     }
 type FileOf = Tab & { kind: 'file' }
+export type ListedTab = Tab & { kind: 'session' | 'terminal' }
 type CodedTab = Tab & { kind: 'file' | 'diff' }
 
 export type FileMode = 'view' | 'edit'
@@ -174,22 +177,37 @@ function forgetCodes(): void {
   resolving = null
 }
 
-const sessionTab = (m: MachineId, id: string): Tab => ({ kind: 'session', machine: m, id })
+const sessionTab = (m: MachineId, id: string): ListedTab => ({ kind: 'session', machine: m, id })
+const terminalTab = (m: MachineId, id: string): ListedTab => ({ kind: 'terminal', machine: m, id })
 
-function onSession(route: RouteLocationNormalizedLoaded, m: MachineId, id: string): boolean {
-  return onConversation(route) && selectedMachine(route) === m && selectedSessionId(route) === id
+type Address = Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>
+
+function listedTabAt(route: Address): ListedTab | null {
+  const m = selectedMachine(route)
+  const session = selectedSessionId(route)
+  if (session !== null) return sessionTab(m, session)
+  const terminal = selectedTerminalId(route)
+  return terminal === null ? null : terminalTab(m, terminal)
 }
 
-export function shownSession(
-  route: Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>,
-): { machine: MachineId; id: string } | null {
-  const id = selectedSessionId(route)
-  if (id === null) return null
-  const machine = selectedMachine(route)
+export const isListed = (tab: Tab): tab is ListedTab =>
+  tab.kind === 'session' || tab.kind === 'terminal'
+
+const listOf = ({ kind, machine }: ListedTab): readonly { id: string }[] | null =>
+  kind === 'session' ? sessionsOf(machine).sessions : terminalsOf(machine).terminals
+
+export function shownListedTab(route: Address): ListedTab | null {
+  const listed = listedTabAt(route)
+  if (listed === null) return null
   const tab = activeTab.value
-  const other = tab !== null && tabKey(tab) !== tabKey(sessionTab(machine, id))
+  const other = tab !== null && tabKey(tab) !== tabKey(listed)
   const notHere = other || waiting.value || taken.value || stepping.value
-  return notHere && router !== null ? null : { machine, id }
+  return notHere && router !== null ? null : listed
+}
+
+export function shownSession(route: Address): { machine: MachineId; id: string } | null {
+  const shown = shownListedTab(route)
+  return shown?.kind === 'session' ? { machine: shown.machine, id: shown.id } : null
 }
 
 export const partsInView: ComputedRef<PartView[]> = computed(() =>
@@ -217,8 +235,8 @@ function machineGone(m: MachineId): boolean {
 
 function gone(t: Tab): boolean {
   if (machineGone(t.machine)) return true
-  if (t.kind !== 'session') return false
-  const listed = sessionsOf(t.machine).sessions
+  if (!isListed(t)) return false
+  const listed = listOf(t)
   return listed !== null && !listed.some((s) => s.id === t.id)
 }
 
@@ -247,6 +265,7 @@ function currentAddress(): string | null {
   const t = activeTab.value
   if (t === null) return '/'
   if (t.kind === 'session') return sessionPath(t.machine, t.id)
+  if (t.kind === 'terminal') return terminalPath(t.machine, t.id)
   const code = codeOfTab.get(codeKey(t))
   if (code === undefined) return null
   const path =
@@ -362,7 +381,7 @@ async function follow(
   const r = router
   if (r === null) return
   const tab = activeTab.value
-  if (tab !== null && tab.kind !== 'session' && currentAddress() === null) {
+  if (tab !== null && !isListed(tab) && currentAddress() === null) {
     leaving = back
     const answer = await learnCode(tab)
     if (mine !== turn) return
@@ -449,7 +468,7 @@ function partFor(from: PartId | undefined): PartBox {
 }
 
 function backFrom(tab: Tab): Back | undefined {
-  if (tab.kind === 'session') return undefined
+  if (isListed(tab)) return undefined
   const text = activeTab.value
   if (text === null || isSame(text, tab) || !hasText(text)) {
     return leaving && { ...leaving, picked: [...leaving.picked, tab] }
@@ -492,7 +511,7 @@ function open(tab: Tab, from?: PartId): void {
     const down = session.phase === 'unreachable' || hub.down
     if (
       !down ||
-      shown.kind === 'session' ||
+      isListed(shown) ||
       codeOfTab.has(codeKey(shown)) ||
       !hasText(text) ||
       isSame(text!, shown)
@@ -518,6 +537,12 @@ export function openSession(m: MachineId, id: string): void {
   if (!router) return
   if (ui.rightDrawer) setRightDrawer(false)
   open(sessionTab(m, id))
+}
+
+export function openTerminal(m: MachineId, id: string): void {
+  if (!router) return
+  if (ui.rightDrawer) setRightDrawer(false)
+  open(terminalTab(m, id))
 }
 
 export async function replaceSessionTab(
@@ -578,6 +603,7 @@ export function openDiff(
 
 export function openTab(tab: Tab, line?: number): void {
   if (tab.kind === 'session') openSession(tab.machine, tab.id)
+  else if (tab.kind === 'terminal') openTerminal(tab.machine, tab.id)
   else if (tab.kind === 'file') openFile(tab.machine, tab.path, line)
   else openDiff(tab.machine, tab.root, tab, tab.group)
 }
@@ -708,13 +734,16 @@ export function tabLabel(tab: Tab): { title: string; detail: string | null } {
     const s = sessionsOf(tab.machine).sessions?.find((x) => x.id === tab.id)
     return { title: s ? titleOf(s) : texts.loading, detail: null }
   }
+  if (tab.kind === 'terminal') {
+    return { title: terminalOf(tab.machine, tab.id)?.name ?? texts.loading, detail: null }
+  }
   const title = baseName(tab.machine, tab.path)
   const detail: string[] = []
   const full = fullPathOf(tab)
   const key = pathKey(tab.machine, full)
   const twin = tabs.value.some(
     (t) =>
-      t.kind !== 'session' &&
+      !isListed(t) &&
       t.kind === tab.kind &&
       pathKey(t.machine, fullPathOf(t)) !== key &&
       baseName(t.machine, t.path) === title,
@@ -726,9 +755,14 @@ export function tabLabel(tab: Tab): { title: string; detail: string | null } {
 }
 
 export function closeGoneSession(r: Router, m: MachineId, id: string, notice: boolean): void {
+  closeGone(r, sessionTab(m, id), notice)
+}
+
+function closeGone(r: Router, tab: ListedTab, notice: boolean): void {
   if (r === router && r.currentRoute.value.fullPath !== lastRoute?.fullPath) sync(r)
-  drop([tabKey(sessionTab(m, id))], notice)
-  if (!away.value || !onSession(r.currentRoute.value, m, id)) return
+  drop([tabKey(tab)], notice)
+  const here = listedTabAt(r.currentRoute.value)
+  if (!away.value || here === null || !isSame(here, tab)) return
   decided()
   void follow('replace', { notice })
 }
@@ -834,7 +868,7 @@ function goToSaved(r: Router): void {
 
 function presence(t: Tab): string {
   if (gone(t)) return 'gone'
-  return t.kind === 'session' && sessionsOf(t.machine).sessions === null ? 'unknown' : 'there'
+  return isListed(t) && listOf(t) === null ? 'unknown' : 'there'
 }
 
 function isStripped(from: RouteLocationNormalizedLoaded, to: RouteLocationNormalizedLoaded): boolean {
@@ -871,16 +905,16 @@ function sync(r: Router): void {
   if (signedOut()) return
   const fromNotice = route.query.from === 'notification'
   const m = selectedMachine(route)
-  const id = selectedSessionId(route)
-  const here = id === null ? null : sessionTab(m, id)
+  const here = listedTabAt(route)
   const isHere = (t: Tab) => here !== null && tabKey(t) === tabKey(here)
   const back = lockState.returnedFromLock
+  const saysGone = back && here?.kind === 'session'
   const goneTabs = tabs.value.filter((t) => gone(t) && !(fromNotice && isHere(t)))
   const hereGone = goneTabs.some(isHere)
-  drop(goneTabs.map(tabKey), back && hereGone)
-  if (hereGone) closeGoneSession(r, m, id!, back)
-  if (back && (sessionsOf(m).sessions !== null || machineGone(m))) {
-    if (here !== null && !fromNotice && gone(here)) closeGoneSession(r, m, id!, true)
+  drop(goneTabs.map(tabKey), saysGone && hereGone)
+  if (hereGone) closeGone(r, here!, saysGone)
+  if (back && (listOf(here ?? sessionTab(m, '')) !== null || machineGone(m))) {
+    if (here !== null && !fromNotice && gone(here)) closeGone(r, here, saysGone)
     lockState.returnedFromLock = false
   }
   if (undecided) settle(r, route)
@@ -892,12 +926,11 @@ function settle(r: Router, route: RouteLocationNormalizedLoaded): void {
     if (tab) reach(r, tab)
     return
   }
-  const id = selectedSessionId(route)
-  if (id === null) {
+  const tab = listedTabAt(route)
+  if (tab === null) {
     undecided = false
     return
   }
-  const tab = sessionTab(selectedMachine(route), id)
   if (!gone(tab)) {
     reach(r, tab)
     return
@@ -1122,8 +1155,7 @@ export function startTabs(r: Router): void {
   watch(
     () => {
       const route = r.currentRoute.value
-      const m = selectedMachine(route)
-      const id = selectedSessionId(route)
+      const here = listedTabAt(route)
       return [
         route.fullPath,
         signedOut(),
@@ -1131,8 +1163,8 @@ export function startTabs(r: Router): void {
         lockState.returnedFromLock,
         machinesState.loaded,
         machinesState.order.join('\u0000'),
-        sessionsOf(m).sessions === null,
-        id === null ? '' : presence(sessionTab(m, id)),
+        sessionsOf(selectedMachine(route)).sessions === null,
+        here === null ? '' : presence(here),
         ...tabs.value.map((t) => `${tabKey(t)}=${presence(t)}`),
       ].join('\u0001')
     },

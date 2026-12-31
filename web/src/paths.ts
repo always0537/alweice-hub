@@ -5,6 +5,11 @@ export function sessionPath(m: MachineId, id: string): string {
   return m === 'local' ? path : `/m/${encodeURIComponent(m)}${path}`
 }
 
+export function terminalPath(m: MachineId, id: string): string {
+  const path = `/terminals/${encodeURIComponent(id)}`
+  return m === 'local' ? path : `/m/${encodeURIComponent(m)}${path}`
+}
+
 export function noticeTag(m: MachineId, id: string): string {
   return m === 'local' ? `session-${id}` : `session-${m}:${id}`
 }

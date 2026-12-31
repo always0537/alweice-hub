@@ -3,6 +3,7 @@ import {
   startUpdate,
   type BackgroundKind,
   type Session,
+  type Terminal,
   type UpdateResult,
 } from '../src/api'
 import { page } from '../src/localUpdate'
@@ -14,6 +15,7 @@ import { ui } from '../src/ui'
 import { canUpdate, localHasUpdate } from '../src/update'
 import {
   answer,
+  aTerminal,
   calls,
   error,
   lastSocket,
@@ -286,6 +288,28 @@ describe('asking before an update (PRD35-S5)', () => {
     await openDialog([machine('a', { hasUpdate: true, features: GENTLE })], {}, { a: sessions })
     await row('a').get('[data-test=machine-update]').trigger('click')
     expect(lines()).toEqual([line])
+  })
+
+  it('says for each Hub how many terminals running a command it ends', async () => {
+    const has = (path: string, ...terminals: Terminal[]) =>
+      answer(`GET ${path}/api/terminals`, ok({ terminals }))
+    const busy = (id: string) => aTerminal(id, { busy: true })
+    has('', busy('T1'), aTerminal('T2'))
+    has('/api/machines/a', busy('T3'), busy('T4'), aTerminal('T5', { state: 'ended', busy: true }))
+    has('/api/machines/b', aTerminal('T6'))
+    const terminals = { hasUpdate: true, features: [...GENTLE, 'terminals'] }
+    await openDialog(
+      [machine('a', terminals), machine('b', terminals)],
+      localHub({ hasUpdate: true }),
+      { a: [working('S1')] },
+    )
+    await wrapper.get('[data-test=machine-update-all]').trigger('click')
+    await settle()
+    expect(lines()).toEqual([
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back. 1 terminal is running a command; the update ends it.',
+      `Alweice Hub on box-a restarts. ${one} 2 terminals are running commands; the update ends them.`,
+      'Alweice Hub on box-b restarts.',
+    ])
   })
 
   it('counts for each Hub by itself when it updates all', async () => {

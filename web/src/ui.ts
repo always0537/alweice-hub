@@ -23,12 +23,17 @@ export interface MachinesOpts {
   action?: 'password' | 'redeploy' | 'accept_host_key' | 'trust_build' | 'add'
 }
 
+export interface NewPreset {
+  cwd?: string
+  terminal?: boolean
+}
+
 export const ui = reactive({
   drawer: false,
   rightDrawer: false,
   dialog: 'none' as UiDialog,
   section: 'thisDevice' as SettingsSection,
-  preset: null as { cwd: string } | null,
+  preset: null as NewPreset | null,
   machine: 'local' as MachineId,
   session: null as string | null,
   query: '',
@@ -50,11 +55,14 @@ export function openAgentSettings(m: MachineId = 'local'): void {
   ui.machine = m
 }
 
-export function openNewConversation(preset?: { cwd?: string; machine?: MachineId }): void {
+export function openNewConversation({
+  machine = 'local',
+  ...preset
+}: NewPreset & { machine?: MachineId } = {}): void {
   ui.drawer = false
   ui.dialog = 'newConversation'
-  ui.preset = preset?.cwd === undefined ? null : { cwd: preset.cwd }
-  ui.machine = preset?.machine ?? 'local'
+  ui.preset = preset.cwd === undefined && !preset.terminal ? null : preset
+  ui.machine = machine
 }
 
 export function openPasskeyPrompt(): void {

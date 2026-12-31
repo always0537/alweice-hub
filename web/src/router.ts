@@ -38,6 +38,8 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
       },
       { path: '/sessions/:id', component: Nothing },
       { path: '/m/:machine/sessions/:id', component: Nothing },
+      { path: '/terminals/:id', component: Nothing },
+      { path: '/m/:machine/terminals/:id', component: Nothing },
       { path: '/files/:code', component: Nothing },
       { path: '/m/:machine/files/:code', component: Nothing },
       { path: '/:rest(.*)*', redirect: '/' },

@@ -19,6 +19,7 @@ import { sidePanelCount, sidePanelName } from '../../workspace/rightView'
 import {
   closeTab,
   fullPathOf,
+  isListed,
   openTab,
   type PartView,
   tabKey,
@@ -142,7 +143,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
           draggable="true"
           class="flex h-full max-w-[240px] min-w-0 items-center gap-1.5 pr-1 pl-3 text-[12.5px] hover:text-fg"
           :aria-current="currentKey === tabKey(t) ? 'page' : undefined"
-          :data-tip="t.kind === 'session' ? undefined : fullPathOf(t)"
+          :data-tip="isListed(t) ? undefined : fullPathOf(t)"
           :data-key="tabKey(t)"
           data-test="tab"
           @click="openTab(t)"
@@ -154,7 +155,7 @@ function onKey(t: Tab, e: KeyboardEvent) {
         >
           <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
           <GroupIcon v-else-if="t.kind === 'diff'" :group="t.group" />
-          <Icon v-else name="file" :size="14" />
+          <Icon v-else :name="t.kind" :size="14" />
           <span class="min-w-0 truncate" data-test="tab-title">{{ tabLabel(t).title }}</span>
           <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
           <span v-if="tabLabel(t).detail" class="shrink-0 text-faint" data-test="tab-detail">

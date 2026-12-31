@@ -68,6 +68,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 41,
         sql: include_str!("../migrations/0041_machine_updates.sql"),
     },
+    Migration {
+        number: 42,
+        sql: include_str!("../migrations/0042_terminals.sql"),
+    },
 ];
 
 pub struct Deps {

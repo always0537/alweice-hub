@@ -17,20 +17,26 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::Deps;
 use crate::db::{self, EndReason, LastUsed, Record};
+use crate::display::{Display, FIRST_SIZE, Size};
 use crate::errors::TerminalError;
+use crate::hooks::Hooks;
+use crate::input::Input;
 use crate::output;
-use crate::screen::Screen;
+use crate::viewer::Viewer;
 
-const FIRST_COLS: u16 = 80;
-const FIRST_ROWS: u16 = 24;
-const HISTORY_LINES: usize = 10_000;
+#[cfg(test)]
+mod tests;
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 
 const FOLDER_VARIABLE: &str = "ALWEICE_HUB_TERMINAL";
+
+pub(crate) const REMOVED: u16 = 4404;
+const CONNECT_AGAIN: u16 = 4410;
 
 const PATCH: &str = "terminal.patch";
 
@@ -45,6 +51,10 @@ fn names(ptys: &[Arc<dyn Pty>]) -> io::Result<Vec<String>> {
         names.extend(pty.programs()?.into_iter().map(|program| program.name));
     }
     Ok(names)
+}
+
+fn is_due(last: Option<Instant>, every: Duration) -> bool {
+    last.is_none_or(|last| last.elapsed() >= every)
 }
 
 pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -68,7 +78,11 @@ pub(crate) struct TerminalView {
     pinned_at: Option<i64>,
 }
 
-pub type SharedScreen = Arc<Mutex<Screen>>;
+pub(crate) struct Watched {
+    pub(crate) terminal: Arc<Terminal>,
+    pub(crate) display: Arc<Display>,
+    pub(crate) viewer: Arc<Viewer>,
+}
 
 type Launched = (TerminalView, Option<Launch>);
 
@@ -88,7 +102,9 @@ struct State {
     record: Record,
     run: Option<Run>,
     left: Vec<Arc<dyn Pty>>,
-    screen: Option<SharedScreen>,
+    display: Arc<Display>,
+    typing_told: Option<Instant>,
+    typing_kept: Option<Instant>,
     is_removed: bool,
 }
 
@@ -97,7 +113,7 @@ enum Sign {
     LostSight(String),
 }
 
-struct Terminal {
+pub(crate) struct Terminal {
     id: String,
     shell: String,
     cwd: PathBuf,
@@ -108,6 +124,7 @@ struct Terminal {
 
 impl Terminal {
     fn new(record: Record) -> Arc<Terminal> {
+        let display = Arc::new(Display::without_screen(record.end_reason));
         Arc::new(Terminal {
             id: record.id.clone(),
             shell: record.shell.clone(),
@@ -118,7 +135,9 @@ impl Terminal {
                 record,
                 run: None,
                 left: Vec::new(),
-                screen: None,
+                display,
+                typing_told: None,
+                typing_kept: None,
                 is_removed: false,
             }),
         })
@@ -186,12 +205,17 @@ pub struct Terminals {
     pty: Arc<dyn PtyHost>,
     home: PathBuf,
     data_dir: PathBuf,
+    hooks: Hooks,
     list: Mutex<BTreeMap<String, Arc<Terminal>>>,
     stopping: RwLock<bool>,
 }
 
 impl Terminals {
-    pub(crate) async fn load(env: &PartEnv, deps: Deps) -> Result<Arc<Terminals>, String> {
+    pub(crate) async fn load(
+        env: &PartEnv,
+        deps: Deps,
+        hooks: Hooks,
+    ) -> Result<Arc<Terminals>, String> {
         let records = env.db.call(|conn| {
             db::end_all_running(conn)?;
             db::list(conn)
@@ -213,13 +237,61 @@ impl Terminals {
             pty: deps.pty,
             home: env.config.home.clone().unwrap_or_default(),
             data_dir: env.config.data_dir.clone(),
+            hooks,
             list: Mutex::new(list),
             stopping: RwLock::new(false),
         }))
     }
 
-    pub fn screen(&self, id: &str) -> Option<SharedScreen> {
-        self.find(id).ok()?.state().screen.clone()
+    pub(crate) fn watch(&self, id: &str, caller: &Caller) -> Result<Watched, TerminalError> {
+        let terminal = self.find(id)?;
+        let state = terminal.state_if_there()?;
+        let is_owner = state.run.as_ref().is_some_and(|run| run.owner.is(caller));
+        let display = state.display.clone();
+        let viewer = display.join(is_owner);
+        drop(state);
+        Ok(Watched {
+            terminal,
+            display,
+            viewer,
+        })
+    }
+
+    pub(crate) fn resize(&self, watched: &Watched, size: Size, claim: bool) {
+        if let Err(e) = watched.display.sized(&watched.viewer, size, claim) {
+            let id = &watched.terminal.id;
+            self.log
+                .error(&format!("Couldn't resize terminal {id}: {e}"));
+        }
+    }
+
+    pub(crate) fn note_typing(&self, terminal: &Terminal) {
+        let is_to_keep = {
+            let mut state = terminal.state();
+            if state.run.is_none() {
+                return;
+            }
+            let now = self.clock.now();
+            state.record.last_typed_at = Some(now);
+            if is_due(state.typing_told, self.hooks.typed_told_every()) {
+                state.typing_told = Some(Instant::now());
+                let data = json!({ "id": terminal.id, "lastTypedAt": now });
+                self.bus.publish(PATCH, None, data);
+            }
+            let is_to_keep = is_due(state.typing_kept, self.hooks.typed_kept_every());
+            if is_to_keep {
+                state.typing_kept = Some(Instant::now());
+            }
+            is_to_keep
+        };
+        if is_to_keep {
+            let save = |conn: &mut Connection| db::save(conn, &terminal.state().record);
+            if let Err(e) = self.db.call_blocking(save) {
+                let id = &terminal.id;
+                self.log
+                    .error(&format!("Couldn't keep the use of terminal {id}: {e}"));
+            }
+        }
     }
 
     pub(crate) fn log(&self) -> &Log {
@@ -347,7 +419,7 @@ impl Terminals {
         save: fn(&mut Connection, &Record) -> rusqlite::Result<()>,
     ) -> Result<(), TerminalError> {
         let id = &terminal.id;
-        let (pty, screen) = self.open(terminal).map_err(|e| {
+        let (pty, display) = self.open(terminal).map_err(|e| {
             self.log
                 .error(&format!("Couldn't start terminal {id}: {e}"));
             TerminalError::StartFailed(e.to_string())
@@ -364,7 +436,8 @@ impl Terminals {
             record.end_reason = None;
             save(conn, &record)?;
             state.record = record;
-            state.screen = Some(screen);
+            let old = std::mem::replace(&mut state.display, display);
+            old.send_everyone_away(CONNECT_AGAIN);
             state.run = Some(run);
             Ok(())
         });
@@ -381,7 +454,7 @@ impl Terminals {
     fn open(
         self: &Arc<Self>,
         terminal: &Arc<Terminal>,
-    ) -> io::Result<(Arc<dyn Pty>, SharedScreen)> {
+    ) -> io::Result<(Arc<dyn Pty>, Arc<Display>)> {
         let env: [(&str, &OsStr); 1] = [(FOLDER_VARIABLE, self.data_dir.as_os_str())];
         let Opened {
             pty,
@@ -390,21 +463,26 @@ impl Terminals {
         } = self.pty.open(&Open {
             shell: &terminal.shell,
             cwd: &terminal.cwd,
-            cols: FIRST_COLS,
-            rows: FIRST_ROWS,
+            cols: FIRST_SIZE.cols,
+            rows: FIRST_SIZE.rows,
             env: &env,
         })?;
-        let screen = Screen::new(FIRST_COLS, FIRST_ROWS, HISTORY_LINES);
-        let screen = Arc::new(Mutex::new(screen));
-        let shown = screen.clone();
         let on_lost = self.on_sign(terminal, &pty);
-        let followed = output::follow(reader, writer, shown, |why| on_lost(Sign::LostSight(why)))
-            .and_then(|()| self.wait_for_exit(terminal, &pty));
-        if let Err(e) = followed {
-            self.end(terminal, &*pty);
-            return Err(e);
+        let followed = Input::to(writer).and_then(|input| {
+            let display = Arc::new(Display::of(pty.clone(), input));
+            output::follow(reader, display.clone(), |why| {
+                on_lost(Sign::LostSight(why));
+            })?;
+            self.wait_for_exit(terminal, &pty)?;
+            Ok(display)
+        });
+        match followed {
+            Ok(display) => Ok((pty, display)),
+            Err(e) => {
+                self.end(terminal, &*pty);
+                Err(e)
+            }
         }
-        Ok((pty, screen))
     }
 
     fn on_sign(
@@ -464,6 +542,7 @@ impl Terminals {
         {
             let mut state = terminal.state();
             state.run = None;
+            state.display.end(reason, left.is_none());
             state.left.extend(left);
             state.record.end_reason = Some(reason);
         }
@@ -495,6 +574,7 @@ impl Terminals {
             state.is_removed = true;
             state.run = None;
             state.left.clear();
+            state.display.send_everyone_away(REMOVED);
             Ok(())
         });
         removed.map_err(TerminalError::Internal)?;
@@ -590,6 +670,7 @@ impl Terminals {
                 return Ok((self.view(&terminal), launch));
             }
             run.owner = new_owner(caller);
+            state.display.send_everyone_away(CONNECT_AGAIN);
         }
         Ok(self.launched("terminal.updated", &terminal))
     }
@@ -644,7 +725,18 @@ impl Terminals {
             for terminal in &terminals {
                 ends.spawn(|| self.end_for_stop(terminal));
             }
-            if let Err(e) = self.db.call_blocking(|conn| db::end_all_running(conn)) {
+            let save = |conn: &mut Connection| {
+                let tx = conn.transaction()?;
+                for terminal in &terminals {
+                    let state = terminal.state();
+                    if state.run.is_some() {
+                        db::save(&tx, &state.record)?;
+                    }
+                }
+                db::end_all_running(&tx)?;
+                tx.commit()
+            };
+            if let Err(e) = self.db.call_blocking(save) {
                 self.log
                     .error(&format!("Couldn't keep the end of the terminals: {e}"));
             }

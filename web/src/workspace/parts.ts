@@ -28,8 +28,8 @@ export const PART_MIN = { width: 320, height: 200 }
 const DIVIDER = 8
 
 export function tabKey(tab: Tab): string {
-  if (tab.kind === 'session') return `session\u0000${tab.machine}\u0000${tab.id}`
   if (tab.kind === 'file') return `file\u0000${tab.machine}\u0000${tab.path}`
+  if (tab.kind !== 'diff') return `${tab.kind}\u0000${tab.machine}\u0000${tab.id}`
   return ['diff', tab.machine, tab.root, tab.path, tab.group].join('\u0000')
 }
 
@@ -290,7 +290,9 @@ function asDiff(machine: string, t: Record<string, unknown>): Tab | null {
 export function asTab(x: unknown): Tab | null {
   const t = fieldsOf(x)
   if (t === null || !isText(t.machine)) return null
-  if (t.kind === 'session' && isText(t.id)) return { kind: 'session', machine: t.machine, id: t.id }
+  if ((t.kind === 'session' || t.kind === 'terminal') && isText(t.id)) {
+    return { kind: t.kind, machine: t.machine, id: t.id }
+  }
   if (t.kind === 'diff') return asDiff(t.machine, t)
   if (t.kind !== 'file' || !isText(t.path)) return null
   const tab: Tab = { kind: 'file', machine: t.machine, path: t.path }

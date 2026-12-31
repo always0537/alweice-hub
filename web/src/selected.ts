@@ -10,6 +10,10 @@ export function selectedSessionId(route: RouteLike): string | null {
   return onConversation(route) ? String(route.params.id) : null
 }
 
+export function selectedTerminalId(route: RouteLike): string | null {
+  return /^(\/m\/[^/]+)?\/terminals\//.test(route.path) ? String(route.params.id) : null
+}
+
 export function selectedMachine(route: RouteLike): MachineId {
   return route.path.startsWith('/m/') && typeof route.params.machine === 'string'
     ? route.params.machine

@@ -494,6 +494,11 @@ export const texts = {
       : `${n} conversations are working. The Hub asks them to stop first, and they continue after the update.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
+  busyTerminals: (n: number) =>
+    n === 1
+      ? '1 terminal is running a command; the update ends it.'
+      : `${n} terminals are running commands; the update ends them.`,
+  updateEndsTerminals: "The update ends these terminals; it doesn't wait for them.",
   transfersPause: (n: number) =>
     n === 1
       ? '1 transfer will pause and continue after the update.'
@@ -608,7 +613,9 @@ export const texts = {
   starting: 'Starting…',
   noAvailableAgents: 'No available agents.',
 
-  fieldAgent: 'Agent',
+  newDialog: 'New',
+  fieldAgentOrTerminal: 'Agent or terminal',
+  fieldShell: 'Shell',
   fieldWorkingFolder: 'Working folder',
   workingFolderPlaceholder: 'Absolute path',
   recentFolders: 'Recent folders',
@@ -694,7 +701,7 @@ export const texts = {
   },
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
-  startConversation: 'Start conversation',
+  start: 'Start',
   lookingForEarlier: 'Looking for earlier conversations…',
   noEarlier: (agentName: string, folder: string) =>
     `No earlier conversations for ${agentName} in ${folder}.`,
@@ -730,6 +737,43 @@ export const texts = {
   readingConversation: (agentName: string) => `Reading the conversation from ${agentName}…`,
   conversationEnded: 'This conversation has ended.',
   startedElsewhere: 'This conversation was started by another Hub.',
+  terminal: 'Terminal',
+  terminals: 'Terminals',
+  endTerminal: (name: string) => `End ${name}`,
+  terminalReconnecting: 'Reconnecting…',
+  terminalOffline: (machine: string) =>
+    `${machine} is offline. Your command may still be running there.`,
+  terminalEnded: {
+    exit: 'This shell has ended.',
+    'hub-stopped': 'This terminal ended when Alweice Hub restarted.',
+  },
+  terminalsOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to use terminals there.`,
+  cantReadShells: "Couldn't read the shells of this machine.",
+  openTerminalHere: 'Open terminal here',
+  startNewShell: 'Start a new shell',
+  terminalElsewhere: 'This terminal is used from another Hub.',
+  typeACommand: 'Type a command',
+  terminalKeys: {
+    Escape: 'Esc',
+    Tab: 'Tab',
+    ctrl: 'Ctrl',
+    ctrlC: 'Ctrl+C',
+    ArrowLeft: 'Left',
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowRight: 'Right',
+  },
+  terminalOptions: 'Terminal options',
+  terminalStillRunning: (name: string) => `${name} is still running`,
+  endsPrograms: 'Ending it also ends these programs:',
+  programTimes: (program: string, n: number) => `${program} × ${n}`,
+  endIt: 'End it',
+  directTyping: 'Direct typing',
+  cantReadClipboard:
+    "This browser doesn't let the page read the clipboard. Touch and hold the text field, then choose Paste.",
+  pasteLines: (n: number) => (n === 1 ? 'Paste 1 line?' : `Paste ${n} lines?`),
+  pasteLinesRun: 'This shell runs each line as soon as it is pasted.',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
   couldntTakeOverOne: (title: string, why: string) => `Couldn't take over "${title}": ${why}`,

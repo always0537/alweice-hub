@@ -27,6 +27,7 @@ pub const UPDATE_CANCEL_PATH: &str = "/api/hub/update/cancel";
 pub const GENTLE_UPDATE: &str = "gentle-update";
 
 pub const SESSION_TEAMS: &str = "session-teams";
+pub(crate) const TERMINALS: &str = "terminals";
 
 pub const FEATURES: &[&str] = &[
     "files",
@@ -44,6 +45,7 @@ pub const FEATURES: &[&str] = &[
     "git-changes",
     SESSION_TEAMS,
     GENTLE_UPDATE,
+    TERMINALS,
 ];
 
 pub(crate) fn routes() -> Router<MachinesState> {

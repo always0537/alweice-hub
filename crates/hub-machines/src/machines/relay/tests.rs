@@ -2,6 +2,7 @@ use hub_base::auth::sha256_hex;
 use serde_json::json;
 
 use super::*;
+use crate::launches::Kind;
 use crate::launches::tests::launches;
 use crate::push::NoticeKind;
 use crate::push::SessionNotice;
@@ -278,7 +279,9 @@ fn an_unknown_kind_or_odd_data_is_dropped_and_logged_without_the_title() {
 #[tokio::test]
 async fn only_a_notice_of_this_hubs_session_is_taken() {
     let (_dir, launches, _) = launches();
-    launches.keep(&"m1".to_string(), "S:ours").await;
+    launches
+        .keep(&"m1".to_string(), Kind::Session, "S:ours")
+        .await;
     let ours = sha256_hex("ours");
     let from = |machine: &str, session: &str, owner: Value| {
         let data = json!({"kind": "done", "title": "x", "owner": owner});

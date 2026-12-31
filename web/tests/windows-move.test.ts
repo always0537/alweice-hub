@@ -105,6 +105,16 @@ describe('to a new window', () => {
     expect(closed(one)).toBe(false)
   })
 
+  it('a terminal goes like a conversation', async () => {
+    const T1: Tab = { kind: 'terminal', machine: 'local', id: 'T1' }
+    const main = await openMain()
+    await show(main, S(1), T1)
+    const one = await moveOut(main, T1)
+    expect(partsOf(one)).toEqual(['T1*'])
+    expect(one.router.currentRoute.value.path).toBe('/terminals/T1')
+    expect(partsOf(main)).toEqual(['S1*'])
+  })
+
   it('a part left empty goes (V7)', async () => {
     const main = await openMain()
     await show(main, S(1))

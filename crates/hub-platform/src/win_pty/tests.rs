@@ -1,3 +1,5 @@
+use std::sync::Weak;
+
 use super::*;
 
 fn running(pid: u32, parent: u32, started: Option<u64>, window: bool) -> Running {
@@ -116,4 +118,29 @@ fn only_a_window_executable_is_a_window_program() {
     std::fs::write(&short, "MZ").unwrap();
     assert!(!is_window_program(&short));
     assert!(!is_window_program(&dir.path().join("missing.exe")));
+}
+
+struct LooksAtItsLock {
+    lock: Weak<Mutex<Option<LooksAtItsLock>>>,
+    was_free: Arc<AtomicBool>,
+}
+
+impl Drop for LooksAtItsLock {
+    fn drop(&mut self) {
+        let is_free = self.lock.upgrade().is_some_and(|l| l.try_lock().is_ok());
+        self.was_free.store(is_free, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_resize_does_not_wait_for_a_console_that_closes() {
+    let was_free = Arc::<AtomicBool>::default();
+    let held = Arc::new(Mutex::new(None));
+    *held.lock().unwrap() = Some(LooksAtItsLock {
+        lock: Arc::downgrade(&held),
+        was_free: was_free.clone(),
+    });
+    drop_unlocked(&held);
+    assert!(was_free.load(Ordering::SeqCst));
+    assert!(held.lock().unwrap().is_none());
 }
