@@ -164,3 +164,6 @@ async fn take_over(
     let taken = ask(&state, move |terminals| terminals.take_over(&id, &caller));
     Ok(launched(StatusCode::OK, taken.await?))
 }
+
+#[cfg(test)]
+mod tests;

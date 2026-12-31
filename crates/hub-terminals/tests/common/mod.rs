@@ -71,11 +71,6 @@ impl<F: Fn(Opened) -> Opened + Send + Sync> PtyHost for Changed<F> {
 }
 
 impl TestCore {
-    pub fn restart(&mut self) {
-        self.core.restart();
-        self.cookie = sign_in(&self.core);
-    }
-
     pub fn events(&self) -> Vec<Value> {
         let mut socket = try_connect(self, "since=0", &[("Cookie", &self.cookie)]).unwrap();
         let count = next(&mut socket)["data"]["seq"].as_u64().unwrap();

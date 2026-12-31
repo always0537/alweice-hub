@@ -36,3 +36,6 @@ async fn look_until_closing(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
