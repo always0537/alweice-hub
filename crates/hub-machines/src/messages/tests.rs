@@ -8,16 +8,18 @@ use super::*;
 const MAY_BE_DONE: &str = "It may have been done.";
 const WAIT: Duration = Duration::from_secs(75);
 
-struct OwnedElsewhere;
+struct FakeInbox {
+    owner: Option<String>,
+}
 
 #[async_trait]
-impl SessionInbox for OwnedElsewhere {
+impl SessionInbox for FakeInbox {
     async fn owner_elsewhere(&self, _id: &str) -> Option<String> {
-        Some("owner".to_string())
+        self.owner.clone()
     }
 
     async fn deliver(&self, _id: &str, _mail: Mail) -> Result<(), InboxError> {
-        Err(InboxError::StartedElsewhere)
+        Ok(())
     }
 
     async fn deliver_as(&self, _id: &str, _mail: Mail, _caller: Caller) -> Delivered {
@@ -29,6 +31,42 @@ impl SessionInbox for OwnedElsewhere {
     }
 }
 
+struct FakeSight {
+    seen: Vec<InSight>,
+    handed: Option<Handed>,
+}
+
+#[async_trait]
+impl Sight for FakeSight {
+    async fn seen_by(&self, _session: &str) -> Result<Vec<InSight>, InboxError> {
+        Ok(self.seen.clone())
+    }
+
+    async fn send(&self, _to: &str, _mail: &Mail) -> Option<Handed> {
+        self.handed.clone()
+    }
+
+    async fn call(&self, _session: &str, _tool: &str, _args: &Value) -> Option<ToolOutcome> {
+        None
+    }
+}
+
+fn in_sight(id: &str, updated_at: i64) -> InSight {
+    InSight {
+        id: id.to_string(),
+        title: "T".to_string(),
+        agent_name: "Work".to_string(),
+        cwd: "/srv".to_string(),
+        updated_at,
+        reach: Reach::Running,
+        on: None,
+        machine_name: "PC".to_string(),
+        is_worker: false,
+        is_lead: false,
+        unread: 0,
+    }
+}
+
 struct Fixture {
     messages: Arc<Messages>,
     relays: Relays,
@@ -37,12 +75,23 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
+        Fixture::owned_by(Some("owner".to_string()))
+    }
+
+    fn seeing(seen: Vec<InSight>, handed: Option<Handed>) -> Fixture {
+        let fixture = Fixture::owned_by(None);
+        let sight = FakeSight { seen, handed };
+        fixture.messages.set_sight(Arc::new(sight));
+        fixture
+    }
+
+    fn owned_by(owner: Option<String>) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let log = Log::new(dir.path());
         let relays = Relays::new(watch::channel(0).0, Duration::ZERO);
         let services = Arc::new(ServiceTools::new(log.clone()));
         let messages = Messages::new(log, relays.clone(), services, MAIL_WAIT, WAIT);
-        messages.set_inbox(Arc::new(OwnedElsewhere));
+        messages.set_inbox(Arc::new(FakeInbox { owner }));
         Fixture {
             messages: Arc::new(messages),
             relays,
@@ -90,4 +139,52 @@ async fn a_tool_nobody_took_was_not_done() {
         assert_eq!(fixture.call(tool, false).await, NO_ANSWER);
     }
     assert_eq!(fixture.call(SEND_MESSAGE, false).await, SEND_OWNER_AWAY);
+}
+
+#[tokio::test]
+async fn only_a_team_adds_fields_to_the_list() {
+    let worker = InSight {
+        is_worker: true,
+        unread: 1,
+        ..in_sight("W", 2)
+    };
+    let lead = InSight {
+        is_lead: true,
+        ..in_sight("L", 1)
+    };
+    let fixture = Fixture::seeing(vec![in_sight("S", 3), worker, lead], None);
+    let listed = fixture.messages.call("S", LIST_SESSIONS, json!({}), "");
+    let rest = r#""title":"T","agent":"Work","machine":"PC","folder":"/srv","state":"running""#;
+    let list = format!(
+        r#"{{"sessions":[{{"id":"S",{rest},"you":true}},{{"id":"W",{rest},"you":false,"worker":true,"unread":1}},{{"id":"L",{rest},"you":false,"lead":true}}]}}"#
+    );
+    assert_eq!(listed.await, ToolOutcome::Ok(list));
+}
+
+#[tokio::test]
+async fn a_message_in_a_team_is_answered_in_its_own_words() {
+    let read = "Delivered. list_sessions shows \"unread\" until it has read it.";
+    let refused = Handed::Refused("The plan is almost used up.".to_string());
+    for (handed, told) in [
+        (None, Ok("Delivered to the session.")),
+        (Some(Handed::Delivered), Ok(read)),
+        (
+            Some(refused),
+            Err("Not delivered: The plan is almost used up."),
+        ),
+        (
+            Some(Handed::Offline),
+            Err("Not delivered: the session's machine is offline."),
+        ),
+        (Some(Handed::Unknown), Err(UNKNOWN)),
+    ] {
+        let fixture = Fixture::seeing(vec![in_sight("S", 2), in_sight("W", 1)], handed);
+        let args = json!({"session": "W", "text": "hi"});
+        let told = match told {
+            Ok(text) => ToolOutcome::Ok(text.to_string()),
+            Err(text) => ToolOutcome::Err(text.to_string()),
+        };
+        let sent = fixture.messages.call("S", SEND_MESSAGE, args, UNKNOWN);
+        assert_eq!(sent.await, told);
+    }
 }

@@ -50,7 +50,7 @@ fn all(messages: &Weak<Messages>) -> [TeamTool; 4] {
         },
         TeamTool {
             name: CREATE_WORKER,
-            description: "Open a new Alweice Hub session as a worker of your team and give it a task. It works on its own, in its own conversation: put everything it needs to know into the task. Each time it stops, the Hub sends you a report with its last reply by itself, so do not wait for it or check on it. Give it more work with send_message, stop its turn with stop_worker, end it with end_worker. When you are a worker yourself, the new one works for your lead, which also gets the reports.",
+            description: "Open a new Alweice Hub session as a worker of your team and give it a task. It works on its own, in its own conversation: put everything it needs to know into the task. Each time it stops, the Hub sends you a report with its last reply by itself, so do not wait for it or check on it. Give it more work with send_message, stop its turn with stop_worker, end it with end_worker. list_sessions marks your workers with \"worker\": true. When you are a worker yourself, the new one works for your lead, which also gets the reports.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

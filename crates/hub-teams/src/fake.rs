@@ -63,8 +63,9 @@ pub(crate) struct FakeSide {
     sessions: Mutex<Vec<Value>>,
     agents: Mutex<Value>,
     opened: Mutex<Vec<(NewWorker, Value)>>,
-    calls: Mutex<Vec<String>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
+    mail_state: Mutex<MailState>,
+    calls: Mutex<Vec<String>>,
     failing: Mutex<Failing>,
     lists: watch::Sender<usize>,
     gate: Mutex<Option<Arc<Semaphore>>>,
@@ -79,8 +80,9 @@ impl FakeSide {
             sessions: Mutex::default(),
             agents: Mutex::new(json!({"agents": [agent("A1", "Work")], "defaultAgentId": "A1"})),
             opened: Mutex::default(),
-            calls: Mutex::default(),
             mails: Mutex::default(),
+            mail_state: Mutex::new(MailState::Waiting),
+            calls: Mutex::default(),
             failing: Mutex::new(Box::new(|_| None)),
             lists: watch::Sender::new(0),
             gate: Mutex::default(),
@@ -128,6 +130,10 @@ impl FakeSide {
     pub(crate) fn opened(&self) -> Vec<NewWorker> {
         let opened = self.opened.lock().unwrap();
         opened.iter().map(|(worker, _)| worker.clone()).collect()
+    }
+
+    pub(crate) fn mails(&self) -> Vec<(String, TeamMail)> {
+        self.mails.lock().unwrap().clone()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -256,12 +262,11 @@ impl TeamSessions for FakeSide {
 
     async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
         self.called(format!("mail {session} {}", mail.id)).await?;
-        let status = MailStatus {
-            id: mail.id.clone(),
-            state: MailState::Waiting,
-        };
-        self.mails.lock().unwrap().push((session.to_string(), mail));
-        Ok(status)
+        let state = *self.mail_state.lock().unwrap();
+        let id = mail.id.clone();
+        let mut mails = self.mails.lock().unwrap();
+        mails.push((session.to_string(), mail));
+        Ok(MailStatus { id, state })
     }
 
     async fn stop(&self, session: &str) -> Result<(), ActError> {

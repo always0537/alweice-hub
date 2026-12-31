@@ -6,10 +6,11 @@ use hub_agent_base::agent_mcp::{CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WOR
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
-use hub_machines::messages::{InSight, InboxError, Reach, Sight};
+use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Sight};
 use hub_machines::push::{NoticeGate, SessionNotice};
 use serde_json::Value;
 
+use crate::letters::{InTeam, in_team};
 use crate::live::Seen;
 use crate::order::Order;
 use crate::session::Session;
@@ -52,9 +53,12 @@ impl Around {
         self.own.iter().find(|seen| seen.session.id == session)
     }
 
-    fn in_sight(&self, seen: &Seen) -> Option<InSight> {
+    fn in_sight(&self, seen: &Seen, by: Option<&Session>) -> Option<InSight> {
         let (machine, session) = (&seen.place.machine, &seen.session);
         let machine_name = self.names.get(machine)?.clone();
+        let by = by.and_then(|by| Some((&by.id, in_team(by, session)?)));
+        let unread = by.and_then(|(by, _)| session.unread.get(by));
+        let in_team = by.map(|(_, in_team)| in_team);
         Some(InSight {
             id: session.id.clone(),
             title: session.title.clone(),
@@ -68,6 +72,9 @@ impl Around {
             },
             on: (machine != LOCAL).then(|| machine.clone()),
             machine_name,
+            is_worker: in_team == Some(InTeam::Worker),
+            is_lead: in_team == Some(InTeam::Lead),
+            unread: unread.copied().unwrap_or_default(),
         })
     }
 }
@@ -99,7 +106,15 @@ impl Sight for TeamSight {
         let around = teams.around().await?;
         let by = around.find(session).map(|seen| &seen.session);
         let seen = around.own.iter().filter(|seen| sees(by, &seen.session));
-        Ok(seen.filter_map(|seen| around.in_sight(seen)).collect())
+        let shown_to = by.filter(|_| teams.is_on);
+        Ok(seen
+            .filter_map(|seen| around.in_sight(seen, shown_to))
+            .collect())
+    }
+
+    async fn send(&self, to: &str, mail: &Mail) -> Option<Handed> {
+        let teams = self.0.upgrade().filter(|teams| teams.is_on)?;
+        teams.send(to, mail).await
     }
 
     async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {

@@ -9,6 +9,7 @@ mod fake;
 mod follow;
 mod hooks;
 mod hubs;
+mod letters;
 pub mod live;
 mod open;
 mod order;
