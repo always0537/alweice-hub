@@ -108,16 +108,20 @@ fn people_of(pull: &Value, me: &str) -> Vec<Person> {
         status,
         me: name == me,
     };
+    let asked = || nodes_in(&pull["reviewRequests"]).map(|request| &request["requestedReviewer"]);
+    let is_asked_again = |review: &Value| {
+        let login = &review["author"]["login"];
+        asked().any(|asked| asked["login"] == *login)
+    };
     let mut people: Vec<Person> = Vec::new();
     for review in nodes_in(&pull["latestOpinionatedReviews"]) {
         let status = match review["state"].as_str() {
-            Some("APPROVED") => PersonStatus::Approved,
+            Some("APPROVED") if !is_asked_again(review) => PersonStatus::Approved,
             Some("CHANGES_REQUESTED") => PersonStatus::Changes,
             _ => continue,
         };
         people.extend(login_in(review).map(|login| person(login, status)));
     }
-    let asked = || nodes_in(&pull["reviewRequests"]).map(|request| &request["requestedReviewer"]);
     let commented = nodes_in(&pull["latestReviews"]).filter_map(login_in);
     let asked_people = asked().filter_map(|asked| asked["login"].as_str());
     for login in commented.chain(asked_people) {

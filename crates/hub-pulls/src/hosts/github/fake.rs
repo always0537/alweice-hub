@@ -159,6 +159,7 @@ impl World {
         let number = self.number_of(&input["pullRequestId"]);
         let reviews = json!({ "nodes": [review("me", "APPROVED")] });
         self.change(number, "latestOpinionatedReviews", reviews);
+        self.change(number, "reviewRequests", json!({ "nodes": [] }));
         let review = json!({ "state": "APPROVED" });
         json!({ "addPullRequestReview": { "pullRequestReview": review } })
     }

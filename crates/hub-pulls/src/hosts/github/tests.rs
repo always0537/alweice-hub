@@ -108,6 +108,7 @@ async fn the_people() {
         review("cy", "CHANGES_REQUESTED"),
         review("di", "DISMISSED"),
         review("passer-by", "APPROVED"),
+        review("me", "APPROVED"),
     ];
     let latest = [
         review("bo", "COMMENTED"),
@@ -117,7 +118,12 @@ async fn the_people() {
         json!({ "state": "COMMENTED", "author": null }),
     ];
     let hidden_team = json!({ "requestedReviewer": null });
-    let asked = [asked_person("me"), asked_team("Core"), hidden_team];
+    let asked = [
+        asked_person("me"),
+        asked_person("cy"),
+        asked_team("Core"),
+        hidden_team,
+    ];
     let pull = listed_with(&[
         ("latestOpinionatedReviews", nodes(&opinions)),
         ("latestReviews", nodes(&latest)),
@@ -138,6 +144,7 @@ async fn the_people() {
             ("Core", waiting),
         ]
     );
+    assert!(pull.can_approve);
     let me: Vec<_> = pull.people.iter().filter(|person| person.me).collect();
     assert_eq!((me.len(), &*me[0].name), (1, "me"));
 
@@ -396,19 +403,21 @@ async fn what_goes_wrong() {
         assert_eq!(listed_with(&[("url", json!(url))]).await.url, None, "{url}");
     }
 
-    let fake = Fake::asking_me(&[pull(1)]);
-    let rig = fake.rig();
-    rig.update().await;
-    let limited = json!({ "errors": [error("RATE_LIMITED", "API rate limit exceeded")] });
-    fake.instead("List", Ok(limited));
-    let told = "It was asked too often. The Hub tries again in 5 minutes.";
-    let list = rig.update().await;
-    assert_eq!(list["hosts"][0]["problem"], told);
-    assert_eq!(keys(&list).len(), 1);
-    fake.as_usual("List");
-    rig.clock.advance(5 * 60 - 1);
-    assert_eq!(rig.update().await["hosts"][0]["problem"], told);
-    assert_eq!(fake.operations().len(), 2);
-    rig.clock.advance(1);
-    assert_eq!(rig.update().await["hosts"][0]["problem"], Value::Null);
+    for kind in ["RATE_LIMITED", "RATE_LIMIT"] {
+        let fake = Fake::asking_me(&[pull(1)]);
+        let rig = fake.rig();
+        rig.update().await;
+        let limited = json!({ "errors": [error(kind, "API rate limit exceeded")] });
+        fake.instead("List", Ok(limited));
+        let told = "It was asked too often. The Hub tries again in 5 minutes.";
+        let list = rig.update().await;
+        assert_eq!(list["hosts"][0]["problem"], told);
+        assert_eq!(keys(&list).len(), 1);
+        fake.as_usual("List");
+        rig.clock.advance(5 * 60 - 1);
+        assert_eq!(rig.update().await["hosts"][0]["problem"], told);
+        assert_eq!(fake.operations().len(), 2);
+        rig.clock.advance(1);
+        assert_eq!(rig.update().await["hosts"][0]["problem"], Value::Null);
+    }
 }

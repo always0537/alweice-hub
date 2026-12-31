@@ -50,7 +50,7 @@ async fn post(at: &HostCtx, query: &str, variables: Value) -> Result<Reply, Call
     let mut answer = at.send(PATH, Some(body)).await?;
     let errors = answer["errors"].as_array().cloned().unwrap_or_default();
     let has_type = |wanted: &str| errors.iter().any(|error| error["type"] == wanted);
-    if has_type("RATE_LIMITED") {
+    if has_type("RATE_LIMITED") || has_type("RATE_LIMIT") {
         let until = at.now().saturating_add(PAUSE_SECS);
         at.memo.set(PAUSED_UNTIL, json!(until));
         return Err(too_often());
