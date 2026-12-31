@@ -11,7 +11,6 @@ base64 = "0.22.1"
 # these features; the release build (cargo build -p hub-cli) does not resolve them.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pkcs8", "pem"] }
 flate2 = "1.1.11"
-hub-agent.workspace = true
 hub-client.workspace = true
 roxmltree = "0.21.3"
 serde_json.workspace = true

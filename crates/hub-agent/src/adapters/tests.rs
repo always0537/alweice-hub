@@ -1,3 +1,4 @@
+use std::any::type_name;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -40,6 +41,25 @@ fn kinds_are_listed_once_each() {
     assert_eq!(codex().executable(), "codex");
     let home = Path::new("/home/someone");
     assert_eq!(codex().default_dir(home), home.join(".codex"));
+}
+
+fn kind_and_crate<T: AgentKind>(adapter: &T) -> (&'static str, &'static str) {
+    let crate_name = type_name::<T>().split("::").next().unwrap();
+    (adapter.kind(), crate_name)
+}
+
+#[test]
+fn each_kind_is_named_after_its_crate() {
+    let adapters = [
+        kind_and_crate(&hub_agent_claude::Claude),
+        kind_and_crate(&hub_agent_agy::Agy),
+        kind_and_crate(&hub_agent_codex::Codex),
+    ];
+    for (kind, crate_name) in adapters {
+        assert_eq!(crate_name, format!("hub_agent_{kind}"));
+    }
+    let listed: Vec<&str> = ALL.iter().map(|k| k.kind()).collect();
+    assert_eq!(adapters.map(|(kind, _)| kind).as_slice(), listed);
 }
 
 #[test]
