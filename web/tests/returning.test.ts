@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, ReturnNote, Session } from '../src/api'
+import { saveDraft } from '../src/draft'
 import { resetSessions, sessionsState } from '../src/sessions'
 import { ui } from '../src/ui'
 import {
@@ -165,6 +166,33 @@ describe('a conversation the Hub is bringing back', () => {
     expect(ui.inputFocus).toBe('local/S1')
     await send('updated', back())
     expect(document.activeElement).toBe(byTest('chat-input').element)
+  })
+
+  describe('a draft, or a dialog that closed, asks for the focus meanwhile', () => {
+    const asks: [string, () => void][] = [
+      ['a draft', () => saveDraft('local/S1', 'half a thou')],
+      ['a dialog', () => (ui.inputFocus = 'local/S1')],
+    ]
+
+    it.each(asks)('%s: the field takes it once it is back', async (_, ask) => {
+      ask()
+      await openOn('local', [returning()])
+      await send('updated', back())
+      expect(document.activeElement).toBe(byTest('chat-input').element)
+    })
+
+    it.each(asks)('%s: not from another field the user types in', async (_, ask) => {
+      ask()
+      await openOn('local', [returning()])
+      const init = { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }
+      window.dispatchEvent(new KeyboardEvent('keydown', init))
+      await settle()
+      const find = byTest('find-input').element
+      expect(document.activeElement).toBe(find)
+      await send('updated', back())
+      expect(below()).toEqual(['chat-input'])
+      expect(document.activeElement).toBe(find)
+    })
   })
 
   it('not back: ended, with the reason and Resume', async () => {

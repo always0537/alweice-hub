@@ -1103,6 +1103,21 @@ watch(readOnly, (now) => {
     openEntry(id.value, machine.value)
   }
 })
+function isFocusInUse(): boolean {
+  const at = document.activeElement
+  return at !== null && at !== document.body && !at.matches('a, button')
+}
+
+watch(
+  () => [shownKey.value, returning.value] as const,
+  ([key, now], [oldKey, before]) => {
+    const isBack = key === oldKey && before && !now
+    if (!isBack || !isFocusInUse()) return
+    focusDraft = false
+    if (ui.inputFocus === key) ui.inputFocus = null
+  },
+)
+
 function focusDraftWhenShown() {
   if (!focusDraft || view.value === null || !talks.value) return
   if (!composer.value) return
