@@ -29,7 +29,6 @@ export interface TerminalSocket {
 const REMOVED = 4404
 const OFFLINE = 4409
 const CONNECT_AGAIN = 4410
-/** What the browser says when the connection ended without a code. */
 const WITHOUT_CODE = [1005, 1006]
 
 const RETRY_MS = [1000, 2000, 4000, 5000]

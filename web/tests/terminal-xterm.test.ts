@@ -1,7 +1,7 @@
 import { Terminal } from '@xterm/xterm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openLink } from '../src/terminal/links'
-import { answerNothing } from '../src/terminal/quiet'
+import { leaveAnswersToHub } from '../src/terminal/quiet'
 import { constructedStyles } from '../src/terminal/styles'
 import { openXterm, type Xterm } from '../src/terminal/xterm'
 import './harness'
@@ -25,7 +25,7 @@ const COLORS_ASKED = {
 
 async function answersTo(asked: string, isQuiet: boolean): Promise<string[]> {
   const terminal = new Terminal({ allowProposedApi: true })
-  if (isQuiet) answerNothing(terminal)
+  if (isQuiet) leaveAnswersToHub(terminal)
   const sent: string[] = []
   terminal.onData((data) => sent.push(data))
   await new Promise<void>((done) => terminal.write(asked, done))
@@ -47,7 +47,7 @@ describe('what a program asks of the terminal', () => {
       reached.push(data)
       return true
     })
-    answerNothing(terminal)
+    leaveAnswersToHub(terminal)
     const set = asked.replace('?', '#ff0000')
     await new Promise<void>((done) => terminal.write(asked + set, done))
     expect(reached).toHaveLength(1)

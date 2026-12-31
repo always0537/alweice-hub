@@ -1,11 +1,11 @@
 const MAX_BYTES = 16 * 1024
-/** The Hub closes a connection with a message over 64 KiB, and a control character takes 6 there. */
-const MAX_JSON_BYTES = 60 * 1024
+const MAX_HUB_MESSAGE_BYTES = 64 * 1024
+const OTHER_FIELDS_BYTES = 4 * 1024
+const MAX_JSON_BYTES = MAX_HUB_MESSAGE_BYTES - OTHER_FIELDS_BYTES
 
-const REPORT = /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|M[^]{3})$/
+const FOCUS_OR_MOUSE_REPORT = /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|M[^]{3})$/
 
-/** What xterm.js sends by itself: that it has the focus or not, and what the mouse does. */
-export const isReport = (data: string): boolean => REPORT.test(data)
+export const isFocusOrMouseReport = (data: string): boolean => FOCUS_OR_MOUSE_REPORT.test(data)
 
 const isLoneSurrogate = (code: number) => code >= 0xd800 && code <= 0xdfff
 
@@ -16,7 +16,8 @@ function bytesOf(code: number): number {
 }
 
 function jsonBytesOf(char: string, code: number): number {
-  if (code < 0x20) return 6
+  const isControl = code < 0x20
+  if (isControl) return '\\u0000'.length
   return char === '"' || char === '\\' ? 2 : bytesOf(code)
 }
 

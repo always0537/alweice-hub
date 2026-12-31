@@ -64,7 +64,7 @@ async function open({ mine = true, machine = 'local' } = {}) {
   screen(mine)
   await nextTick()
   socket().sent.length = 0
-  xterm().done.length = 0
+  xterm().actionsAndByteCounts.length = 0
 }
 
 describe('connecting', () => {
@@ -119,9 +119,9 @@ describe('a screen', () => {
     socket().serverSendBytes(new Uint8Array(2))
     socket().serverSend({ type: 'screen-end' })
     socket().serverSendBytes(new Uint8Array(3))
-    expect(xterm().done).toEqual([1])
+    expect(xterm().actionsAndByteCounts).toEqual([1])
     xterm().catchUp()
-    expect(xterm().done).toEqual([1, 'start 120x40', 2, 'below 0', 3])
+    expect(xterm().actionsAndByteCounts).toEqual([1, 'start 120x40', 2, 'below 0', 3])
   })
 
   it('sends nothing of xterm.js itself while it is written, but what the user types', async () => {
@@ -143,7 +143,7 @@ describe('a screen', () => {
     await open()
     xterm().below = 12
     screen()
-    expect(xterm().done.at(-1)).toBe('below 12')
+    expect(xterm().actionsAndByteCounts.at(-1)).toBe('below 12')
   })
 
   it('is acknowledged as it is written, 64 KiB at a time', async () => {
@@ -241,7 +241,7 @@ describe('the size', () => {
     const scrolls = () => page.get('.scroll-thin').classes('overflow-auto')
     expect(scrolls()).toBe(true)
     socket().serverSend({ type: 'screen', cols: 200, rows: 50, mine: false })
-    expect(xterm().done).toEqual(['start 200x50'])
+    expect(xterm().actionsAndByteCounts).toEqual(['start 200x50'])
     socket().serverSend({ type: 'screen-end' })
     screen(true)
     await nextTick()

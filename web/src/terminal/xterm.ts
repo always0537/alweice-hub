@@ -1,7 +1,7 @@
 import type { ITheme } from '@xterm/xterm'
 import { type TerminalColors, terminalColors } from './colors'
 import { openLink } from './links'
-import { answerNothing } from './quiet'
+import { leaveAnswersToHub } from './quiet'
 import { constructedStyles } from './styles'
 
 export interface Size {
@@ -84,7 +84,7 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
   terminal.loadAddon(new Unicode11Addon())
   terminal.loadAddon(new WebLinksAddon((_, address) => openLink(address)))
   terminal.unicode.activeVersion = '11'
-  answerNothing(terminal)
+  leaveAnswersToHub(terminal)
   terminal.parser.registerOscHandler(CLIPBOARD_CODE, (data) => {
     on.programCopies(data)
     return true

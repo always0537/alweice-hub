@@ -20,9 +20,9 @@ const RESIZED_MS = 100
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import type { MachineId, TerminalEndReason } from '../../api'
 import { readTerminals } from '../../terminals'
-import { asTyped, linesRunAtOnce, textToCopy, withoutPasteEnd } from '../../terminal/clipboard'
+import { asTyped, linesRunAtOnce, textOfAllowedCopy, withoutPasteEnd } from '../../terminal/clipboard'
 import { terminalColors } from '../../terminal/colors'
-import { isReport } from '../../terminal/input'
+import { isFocusOrMouseReport } from '../../terminal/input'
 import { type Playback, playInto, type ScreenStart } from '../../terminal/playback'
 import { type Link, openTerminalSocket, type TerminalSocket } from '../../terminal/socket'
 import { openXterm, type Size, type Xterm } from '../../terminal/xterm'
@@ -111,7 +111,7 @@ function sendColors(): void {
 }
 
 function onData(data: string, isFromWheel: boolean): void {
-  if (isReport(data)) {
+  if (isFocusOrMouseReport(data)) {
     if (!playback?.isDrawing()) socket.value?.input(data, false)
     return
   }
@@ -176,7 +176,7 @@ async function copySelection(): Promise<void> {
 
 function onProgramCopies(data: string): void {
   if (playback?.isDrawing() || !document.hasFocus()) return
-  const text = textToCopy(data)
+  const text = textOfAllowedCopy(data)
   if (text !== null) void copy(text)
 }
 

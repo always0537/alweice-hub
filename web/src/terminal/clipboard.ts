@@ -1,10 +1,10 @@
-const MAX_BYTES = 128 * 1024
-/** The second one starts with the one character that stands for `ESC[`. */
-const PASTE_ENDS = ['\x1b[201~', '\x9b201~']
+const MAX_COPIED_BYTES = 128 * 1024
+const CSI = '\x1b['
+const CSI_IN_ONE_CHARACTER = '\x9b'
+const PASTE_ENDS = [`${CSI}201~`, `${CSI_IN_ONE_CHARACTER}201~`]
 const LINE_END = /\r\n|\r|\n/
 
-/** What a program asks to copy with OSC 52, or null: it may not read, nor copy too much. */
-export function textToCopy(data: string): string | null {
+export function textOfAllowedCopy(data: string): string | null {
   const encoded = data.slice(data.indexOf(';') + 1)
   let decoded: string
   try {
@@ -12,7 +12,7 @@ export function textToCopy(data: string): string | null {
   } catch {
     return null
   }
-  if (decoded.length === 0 || decoded.length > MAX_BYTES) return null
+  if (decoded.length === 0 || decoded.length > MAX_COPIED_BYTES) return null
   return new TextDecoder().decode(Uint8Array.from(decoded, (char) => char.charCodeAt(0)))
 }
 

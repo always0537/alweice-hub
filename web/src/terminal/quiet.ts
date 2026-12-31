@@ -2,8 +2,7 @@ import type { Terminal } from '@xterm/xterm'
 
 const COLOR_CODES = [4, 10, 11, 12]
 
-/** The Hub answers what programs ask of the terminal; a second answer would show up as typed. */
-export function answerNothing({ parser }: Terminal): void {
+export function leaveAnswersToHub({ parser }: Terminal): void {
   const taken = () => true
   parser.registerCsiHandler({ final: 'c' }, taken)
   parser.registerCsiHandler({ prefix: '>', final: 'c' }, taken)
