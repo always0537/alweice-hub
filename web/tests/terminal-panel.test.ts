@@ -1,10 +1,25 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
+import type { MachineView, Terminal } from '../src/api'
 import TerminalPanel from '../src/components/terminal/TerminalPanel.vue'
+import TerminalTab from '../src/components/terminal/TerminalTab.vue'
+import { lockState } from '../src/lock'
+import { session } from '../src/session'
+import { startSessions } from '../src/sessions'
 import { useTheme } from '../src/theme'
 import { FakeXterm } from './fake-xterm'
-import { setTouchPrimary, terminalSockets, useFakeCore } from './harness'
+import {
+  answer,
+  aTerminal,
+  calls,
+  error,
+  lastSocket,
+  setTouchPrimary,
+  state,
+  terminalSockets,
+  useFakeCore,
+} from './harness'
 import { fakeResizes } from './resize-helpers'
 
 vi.mock('../src/terminal/xterm', async () => await import('./fake-xterm'))
@@ -31,7 +46,7 @@ const typed = (data: string, beat = 1) => ({ type: 'input', data, typed: true, b
 const size = (cols: number, rows: number, claim: boolean) => ({ type: 'size', cols, rows, claim })
 
 async function mounted(machine = 'local') {
-  page = mount(TerminalPanel, { props: { machine, id: 'T1' }, attachTo: document.body })
+  page = mount(TerminalPanel, { props: { machine, id: 'T1', viewOnly: false }, attachTo: document.body })
   await flushPromises()
 }
 
@@ -259,5 +274,285 @@ describe('the focus', () => {
     setTouchPrimary(true)
     await open()
     expect(xterm().isFocused).toBe(false)
+  })
+})
+
+const SECOND = 1000
+const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+async function pass(ms: number) {
+  vi.advanceTimersByTime(ms)
+  await flushPromises()
+}
+
+describe('a connection that is lost', () => {
+  beforeEach(() => answer('GET /api/auth/state', state(true, true)))
+
+  it('is given up after 6 seconds without a sound, and nothing typed then is sent later', async () => {
+    await open()
+    fakeTimers()
+    socket().serverSend({ type: 'beat', n: 2 })
+    const old = socket()
+    await pass(5.9 * SECOND)
+    expect(old.closedWith).toBeNull()
+    old.bufferedAmount = 65 * KIB
+    page.vm.send('waiting')
+    await pass(0.1 * SECOND)
+    expect(old.closedWith).not.toBeNull()
+    expect(page.vm.link).toBe('reconnecting')
+    expect(xterm().isReadOnly).toBe(true)
+    page.vm.send('lost')
+
+    await pass(SECOND)
+    expect(socket()).not.toBe(old)
+    socket().serverOpen()
+    socket().serverSend({ type: 'beat', n: 1 })
+    await pass(SECOND)
+    expect(page.vm.link).toBe('open')
+    expect([...old.sent, ...socket().sent].filter((m) => m.type === 'input')).toEqual([])
+  })
+
+  it('is not one whose beats wait behind much output', async () => {
+    await open()
+    fakeTimers()
+    socket().serverSend({ type: 'beat', n: 3 })
+    for (let i = 0; i < 5; i++) {
+      await pass(5 * SECOND)
+      socket().serverSendBytes(new Uint8Array(10))
+    }
+    page.vm.send('a')
+    expect(inputs()).toEqual([typed('a', 3)])
+  })
+
+  it('is made again after 1, 2 and 4 seconds, then every 5, and at once after a beat', async () => {
+    await open()
+    fakeTimers()
+    const waits: number[] = []
+    for (let i = 0; i < 6; i++) {
+      const before = terminalSockets.length
+      socket().serverClose(1001)
+      let waited = 0
+      for (; terminalSockets.length === before && waited < 10; waited++) await pass(SECOND)
+      waits.push(waited)
+    }
+    expect(waits).toEqual([1, 2, 4, 5, 5, 5])
+    expect(calls.filter((c) => c.path === '/api/auth/state')).toEqual([])
+    socket().serverOpen()
+    socket().serverSend({ type: 'beat', n: 1 })
+    socket().serverClose(1001)
+    const before = terminalSockets.length
+    await pass(SECOND)
+    expect(terminalSockets).toHaveLength(before + 1)
+  })
+
+  it('does what its code says', async () => {
+    session.signedIn = true
+    await open()
+    fakeTimers()
+    let count = terminalSockets.length
+    socket().serverClose(4410)
+    expect(terminalSockets).toHaveLength(++count)
+    expect(page.vm.link).toBe('connecting')
+
+    socket().serverClose(4409)
+    await pass(60 * SECOND)
+    expect(page.vm.link).toBe('offline')
+    expect(terminalSockets).toHaveLength(count)
+    page.vm.reconnect()
+    expect(terminalSockets).toHaveLength(++count)
+
+    socket().serverClose(4404)
+    await pass(0)
+    expect(calls.filter((c) => c.path === '/api/terminals')).toHaveLength(1)
+    await pass(SECOND)
+    expect(terminalSockets).toHaveLength(++count)
+
+    socket().serverClose(4423)
+    expect(lockState.locked).toBe(true)
+    await pass(60 * SECOND)
+    expect(terminalSockets).toHaveLength(count)
+  })
+
+  it.each([
+    ['4401', 4401],
+    ['no code, when the core says so', 1006],
+  ])('signs out with %s', async (_, code) => {
+    session.phase = 'ready'
+    session.signedIn = true
+    await open()
+    fakeTimers()
+    answer('GET /api/auth/state', state(true, false))
+    socket().serverClose(code)
+    await pass(60 * SECOND)
+    expect(session).toMatchObject({ signedIn: false, signedOutNotice: 'signedOut' })
+    expect(terminalSockets).toHaveLength(1)
+  })
+
+  it('is not made again once the tab is left', async () => {
+    await open()
+    fakeTimers()
+    socket().serverClose(1001)
+    page.unmount()
+    await pass(60 * SECOND)
+    expect(terminalSockets).toHaveLength(1)
+  })
+})
+
+describe('the notices', () => {
+  let tab: VueWrapper
+  afterEach(() => tab?.unmount())
+
+  const box: MachineView = {
+    id: 'a',
+    name: 'box',
+    target: 'wc@a',
+    os: 'linux',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.21.0',
+    remoteApi: 1,
+    features: ['terminals'],
+  }
+  const ok = (body: unknown) => ({ status: 200, body })
+  const event = (type: string, data: unknown, machine = 'local') =>
+    lastSocket().serverSend({ machine, seq: 90, type, session: null, data })
+  const notice = () => tab.find('[data-test=terminal-notice]')
+  const textOf = () => (notice().exists() ? notice().get('[role=status]').text() : null)
+  const press = async () => {
+    await notice().get('[data-test=terminal-notice-action]').trigger('click')
+    await flushPromises()
+  }
+  const errorOf = () => notice().get('[data-test=terminal-notice-error]').text()
+
+  async function connect() {
+    socket().serverOpen()
+    socket().serverSend({ type: 'beat', n: 1 })
+    screen()
+    await flushPromises()
+  }
+
+  async function openTab(over: Partial<Terminal> = {}, machine = 'local') {
+    session.phase = 'ready'
+    session.signedIn = true
+    const at = machine === 'local' ? '' : `/api/machines/${machine}`
+    answer('GET /api/machines', ok({ machines: [box], configHosts: [] }))
+    answer('GET /api/machines/a/api/sessions', ok({ sessions: [], seq: 0, run: 'A' }))
+    answer('GET /api/machines/a/api/agents', ok({ agents: [] }))
+    answer('GET /api/machines/a/api/quotas', ok({ seq: 0, quotas: [] }))
+    answer('GET /api/launches', ok({ owners: ['mine'] }))
+    answer(`GET ${at}/api/terminals`, ok({ terminals: [aTerminal('T1', over)] }))
+    await startSessions()
+    await flushPromises()
+    tab = mount(TerminalTab, { props: { machine, id: 'T1' }, attachTo: document.body })
+    await flushPromises()
+    await connect()
+  }
+
+  function cannotType() {
+    socket().sent.length = 0
+    tab.getComponent(TerminalPanel).vm.send('a')
+    expect(xterm().isReadOnly).toBe(true)
+    expect(inputs()).toEqual([])
+  }
+
+  it('there is none while the terminal can be used', async () => {
+    await openTab()
+    expect(notice().exists()).toBe(false)
+    expect(xterm().isReadOnly).toBe(false)
+  })
+
+  it('reconnecting, over the terminal', async () => {
+    await openTab()
+    socket().serverClose(1001)
+    await nextTick()
+    expect(textOf()).toBe('Reconnecting…')
+    expect(notice().find('button').exists()).toBe(false)
+    expect(notice().classes('absolute')).toBe(true)
+    cannotType()
+  })
+
+  it('offline: says why it cannot reconnect, and goes on once the machine is back', async () => {
+    await openTab({ owner: 'mine' }, 'a')
+    socket().serverClose(4409)
+    event('machine.state', { ...box, state: 'offline' })
+    await nextTick()
+    expect(textOf()).toBe('box is offline. Your command may still be running there.')
+    cannotType()
+    answer('POST /api/machines/a/connect', error(409, 'NO', 'No route.'))
+    await press()
+    expect(errorOf()).toBe('No route.')
+
+    const count = terminalSockets.length
+    event('machine.state', box)
+    await nextTick()
+    expect(terminalSockets).toHaveLength(count + 1)
+    await connect()
+    expect(notice().exists()).toBe(false)
+  })
+
+  it('offline, but the machine was never seen to go: Reconnect connects again', async () => {
+    await openTab({ owner: 'mine' }, 'a')
+    socket().serverClose(4409)
+    await nextTick()
+    answer('POST /api/machines/a/connect', { status: 202, body: {} })
+    const count = terminalSockets.length
+    await press()
+    expect(terminalSockets).toHaveLength(count + 1)
+  })
+
+  it('ended: a new shell is typed in without loading the page again', async () => {
+    await openTab()
+    socket().serverSend({ type: 'ended', reason: 'exit' })
+    event('terminal.updated', aTerminal('T1', { state: 'ended', endReason: 'exit' }))
+    await nextTick()
+    expect(textOf()).toBe('This shell has ended.')
+    cannotType()
+    answer('POST /api/terminals/T1/start', error(422, 'TERMINAL_START_FAILED', "Couldn't start."))
+    await press()
+    expect(errorOf()).toBe("Couldn't start.")
+
+    answer('POST /api/terminals/T1/start', ok(aTerminal('T1')))
+    await press()
+    socket().serverClose(4410)
+    await connect()
+    expect(notice().exists()).toBe(false)
+    tab.getComponent(TerminalPanel).vm.send('a')
+    expect(inputs()).toEqual([typed('a')])
+  })
+
+  it('ended with the Hub', async () => {
+    await openTab({ state: 'ended', endReason: 'hub-stopped' })
+    expect(textOf()).toBe('This terminal ended when Alweice Hub restarted.')
+    expect(notice().get('button').text()).toBe('Start a new shell')
+  })
+
+  it('another Hub: it is taken over, or says why not', async () => {
+    await openTab({ owner: 'theirs' }, 'a')
+    expect(textOf()).toBe('This terminal is used from another Hub.')
+    cannotType()
+    const takeOver = 'POST /api/machines/a/api/terminals/T1/take-over'
+    answer(takeOver, error(503, 'MACHINE_BUSY', 'It is busy.'))
+    await press()
+    expect(errorOf()).toBe("Couldn't take over: It is busy.")
+
+    answer(takeOver, ok(aTerminal('T1', { owner: 'mine' })))
+    await press()
+    socket().serverClose(4410)
+    await connect()
+    expect(notice().exists()).toBe(false)
+    expect(xterm().isReadOnly).toBe(false)
+  })
+
+  it('another Hub, but it has ended by now: the list is read again and says so', async () => {
+    await openTab({ owner: 'theirs' }, 'a')
+    const takeOver = 'POST /api/machines/a/api/terminals/T1/take-over'
+    answer(takeOver, error(409, 'TERMINAL_ENDED', 'This terminal has ended.'))
+    const ended = aTerminal('T1', { state: 'ended', endReason: 'exit' })
+    answer('GET /api/machines/a/api/terminals', ok({ terminals: [ended] }))
+    await press()
+    expect(textOf()).toBe('This shell has ended.')
   })
 })

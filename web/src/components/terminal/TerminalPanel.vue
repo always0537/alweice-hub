@@ -16,24 +16,28 @@ const RESIZED_MS = 100
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import type { MachineId } from '../../api'
+import type { MachineId, TerminalEndReason } from '../../api'
+import { readTerminals } from '../../terminals'
 import { terminalColors } from '../../terminal/colors'
 import { isReport } from '../../terminal/input'
 import { type Playback, playInto, type ScreenStart } from '../../terminal/playback'
-import { openTerminalSocket, type TerminalSocket } from '../../terminal/socket'
+import { type Link, openTerminalSocket, type TerminalSocket } from '../../terminal/socket'
 import { openXterm, type Size, type Xterm } from '../../terminal/xterm'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
 import { touchPrimary } from '../../touch'
 import { useInCurrentPart } from '../../workspace/partContext'
 
-const props = defineProps<{ machine: MachineId; id: string }>()
+const props = defineProps<{ machine: MachineId; id: string; viewOnly: boolean }>()
 
 const box = useTemplateRef<HTMLElement>('box')
 const scroller = useTemplateRef<HTMLElement>('scroller')
 const host = useTemplateRef<HTMLElement>('host')
 const socket = shallowRef<TerminalSocket | null>(null)
-const connected = computed(() => socket.value?.link.value === 'open')
+const link = computed<Link>(() => socket.value?.link.value ?? 'connecting')
+const connected = computed(() => link.value === 'open')
+const canType = computed(() => connected.value && !props.viewOnly)
+const ended = ref<TerminalEndReason | null>(null)
 const mine = ref(true)
 let xterm: Xterm | null = null
 let playback: Playback | null = null
@@ -61,7 +65,7 @@ function sendSize(claim: boolean): void {
 }
 
 function claimSize(): void {
-  if (connected.value) sendSize(true)
+  if (canType.value) sendSize(true)
 }
 
 function onOpened(): void {
@@ -71,6 +75,7 @@ function onOpened(): void {
     end: endScreen,
     written: (bytes) => socket.value?.ack(bytes),
   })
+  ended.value = null
   sentSize = null
   hasScreen = false
   sendSize(false)
@@ -109,7 +114,7 @@ function onData(data: string, isFromWheel: boolean): void {
 }
 
 function send(data: string): void {
-  if (!connected.value) return
+  if (!canType.value) return
   claimSize()
   socket.value!.input(data, true)
 }
@@ -141,7 +146,7 @@ const resizer = new ResizeObserver(() => {
   resized = setTimeout(() => sendSize(false), RESIZED_MS)
 })
 
-watch(connected, (is) => xterm?.setReadOnly(!is))
+watch(canType, (is) => xterm?.setReadOnly(!is))
 watch(useTheme(), () => {
   xterm?.setColors(terminalColors())
   sendColors()
@@ -159,6 +164,8 @@ onMounted(async () => {
     screen: (screen) => playback?.start(screen),
     output: (data) => playback?.output(data),
     screenEnd: () => playback?.end(),
+    ended: (reason) => (ended.value = reason),
+    removed: () => readTerminals(props.machine),
   })
   resizer.observe(box.value!)
   content = box.value!.closest('[data-part-content]')
@@ -176,7 +183,11 @@ onBeforeUnmount(() => {
   xterm?.dispose()
 })
 
-defineExpose<TerminalPanel>({ send, focus, press, connected })
+const reconnect = () => socket.value?.reconnect()
+
+defineExpose<
+  TerminalPanel & { link: Ref<Link>; ended: Ref<TerminalEndReason | null>; reconnect(): void }
+>({ send, focus, press, connected, link, ended, reconnect })
 </script>
 
 <template>

@@ -681,6 +681,15 @@ export const texts = {
   conversationEnded: 'This conversation has ended.',
   startedElsewhere: 'This conversation was started by another Hub.',
   terminal: 'Terminal',
+  terminalReconnecting: 'Reconnecting…',
+  terminalOffline: (machine: string) =>
+    `${machine} is offline. Your command may still be running there.`,
+  terminalEnded: {
+    exit: 'This shell has ended.',
+    'hub-stopped': 'This terminal ended when Alweice Hub restarted.',
+  },
+  startNewShell: 'Start a new shell',
+  terminalElsewhere: 'This terminal is used from another Hub.',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
   agentWorking: 'Working…',
