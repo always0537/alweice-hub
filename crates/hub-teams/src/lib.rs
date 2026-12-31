@@ -1,12 +1,15 @@
 pub mod act;
 pub mod acting;
 mod agents;
+mod answers;
 mod api;
 mod changes;
 mod check;
+mod decisions;
 #[cfg(test)]
 mod fake;
 mod follow;
+mod handing;
 mod hooks;
 mod hubs;
 mod letters;
@@ -14,6 +17,7 @@ pub mod live;
 mod notices;
 mod open;
 mod order;
+mod passing;
 mod remote;
 mod reports;
 pub mod session;

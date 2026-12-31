@@ -3,17 +3,17 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::act::{KeptWhy, MailEnd};
+use crate::act::{KeptWhy, MailEnd, TeamMail};
 use crate::fake::{HERE, HUB_HERE, THERE, WITHIN, World, with};
 use crate::live::Seen;
 
-fn lead(more: Value) -> Value {
+pub(crate) fn lead(more: Value) -> Value {
     let mut lead = with("L", more);
     lead["team"] = json!({"hub": HUB_HERE, "held": false, "elsewhere": []});
     lead
 }
 
-fn worker(id: &str) -> Value {
+pub(crate) fn worker(id: &str) -> Value {
     let lead = json!({"session": "L", "hub": HUB_HERE, "title": "Ship", "machine": "OFFICE-PC"});
     let report = json!({"no": 0, "read": 0});
     with(
@@ -30,7 +30,7 @@ fn finished(no: i64, told: Value) -> Value {
     json!({"report": {"no": no, "read": 0}, "told": all})
 }
 
-async fn until(what: &str, holds: impl Fn() -> bool) {
+pub(crate) async fn until(what: &str, holds: impl Fn() -> bool) {
     let waiting = async {
         while !holds() {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -41,13 +41,13 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
 }
 
 impl World {
-    async fn reporting(here: &[Value], there: &[Value]) -> World {
+    pub(crate) async fn reporting(here: &[Value], there: &[Value]) -> World {
         let world = World::known(here, there).await;
         world.start_checking(&world.teams(true));
         world
     }
 
-    fn handed(&self, id: &str) -> Vec<TeamMail> {
+    pub(crate) fn handed(&self, id: &str) -> Vec<TeamMail> {
         let mails = self.here.mails().into_iter();
         let mails = mails.map(|(to, mail)| {
             assert_eq!(to, "L");
@@ -56,12 +56,12 @@ impl World {
         mails.filter(|mail| mail.id == id).collect()
     }
 
-    async fn next(&self, id: &str) -> TeamMail {
+    pub(crate) async fn next(&self, id: &str) -> TeamMail {
         until(id, || !self.handed(id).is_empty()).await;
         self.handed(id).remove(0)
     }
 
-    fn say_moved(&self, id: &str, state: Value) {
+    pub(crate) fn say_moved(&self, id: &str, state: Value) {
         let mut status = state;
         status["id"] = json!(id);
         self.bus.publish("session.team_mail", Some("L"), status);
@@ -72,7 +72,7 @@ impl World {
         until(&call, || self.here.calls().contains(&call)).await;
     }
 
-    async fn lead_is(&self, state: Value) {
+    pub(crate) async fn lead_is(&self, state: Value) {
         let before = self.live.get(&Place::new(HERE, "L"));
         self.change_here("L", state);
         self.wait("the lead", |live| {

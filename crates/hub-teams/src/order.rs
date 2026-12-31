@@ -2,7 +2,7 @@ use hub_live::tool::ToolOutcome;
 use serde_json::Value;
 
 use crate::act::ActError;
-use crate::acting::Place;
+use crate::live::Seen;
 use crate::open::TAKEN;
 use crate::state::Inner;
 use crate::tools::MAY_BE_DONE;
@@ -22,12 +22,17 @@ pub(crate) enum Order {
     End,
 }
 
+pub(crate) struct Pair {
+    pub lead: Seen,
+    pub worker: Seen,
+}
+
 impl Inner {
     pub(crate) async fn order(&self, by: &str, order: Order, args: &Value) -> ToolOutcome {
-        let done = match self.worker_of(by, args).await {
-            Ok(worker) => match order {
-                Order::Stop => self.acting.stop(&worker).await.map(|()| STOPPED),
-                Order::End => self.acting.end(&worker).await.map(|()| ENDED),
+        let done = match self.lead_and_worker(by, args).await {
+            Ok(Pair { worker, .. }) => match order {
+                Order::Stop => self.acting.stop(&worker.place).await.map(|()| STOPPED),
+                Order::End => self.acting.end(&worker.place).await.map(|()| ENDED),
             },
             Err(why) => return ToolOutcome::Err(why),
         };
@@ -38,7 +43,7 @@ impl Inner {
         }
     }
 
-    pub(crate) async fn worker_of(&self, by: &str, args: &Value) -> Result<Place, String> {
+    pub(crate) async fn lead_and_worker(&self, by: &str, args: &Value) -> Result<Pair, String> {
         let Some(worker) = args["worker"].as_str() else {
             return Err("\"worker\" must be the id of one of your workers.".to_string());
         };
@@ -52,6 +57,9 @@ impl Inner {
         let worker = all.find(|seen| {
             seen.session.id == worker && seen.session.led_by() == Some(&lead.session.id)
         });
-        Ok(worker.ok_or(NOT_YOURS)?.place)
+        Ok(Pair {
+            lead: lead.clone(),
+            worker: worker.ok_or(NOT_YOURS)?,
+        })
     }
 }

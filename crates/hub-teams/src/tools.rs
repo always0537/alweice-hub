@@ -1,11 +1,14 @@
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
-use hub_agent_base::agent_mcp::{CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER};
+use hub_agent_base::agent_mcp::{
+    ANSWER_WORKER, ASK_USER, CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER,
+};
 use hub_live::tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use hub_machines::messages::{Messages, NO_ANSWER};
 use serde_json::{Value, json};
 
+use crate::answers::MAY_BE_DECIDED;
 use crate::open::MAY_BE_STARTING;
 
 #[cfg(test)]
@@ -32,7 +35,7 @@ pub(crate) fn given(is_on: bool, messages: &Weak<Messages>) -> Vec<Arc<dyn Agent
     given
 }
 
-fn all(messages: &Weak<Messages>) -> [TeamTool; 4] {
+fn all(messages: &Weak<Messages>) -> [TeamTool; 6] {
     let of_one_worker = json!({
         "type": "object",
         "properties": {
@@ -78,6 +81,42 @@ fn all(messages: &Weak<Messages>) -> [TeamTool; 4] {
             description: "End the session of one of your workers when you need nothing more from it. Its conversation stays in the list, and send_message starts it again. You get no report of it. Only a lead can do this, and only with its own workers.",
             input_schema: of_one_worker,
             if_unanswered: MAY_BE_DONE,
+            messages: messages.clone(),
+        },
+        TeamTool {
+            name: ANSWER_WORKER,
+            description: "Answer a request one of your workers waits for. The Hub sends you each request as a report with \"state\": \"asks\". For a permission or a plan, give \"decision\": with \"allow\" it happens this one time, with \"deny\" it does not, and the worker reads your reason and goes on. For a question, give \"answers\" with the options you pick; you cannot write an answer of your own, so if none fits, use \"decision\": \"deny\" and say in \"reason\" what you want instead. If the user has to decide, use ask_user. Only a lead can do this, and only with its own workers.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "worker": {"type": "string", "description": "The id of the worker, from the report"},
+                    "request": {"type": "string", "description": "The requestId of the request, from the report"},
+                    "decision": {"type": "string", "enum": ["allow", "deny"], "description": "Give this or \"answers\", not both"},
+                    "answers": {
+                        "type": "object",
+                        "additionalProperties": {"type": "array", "items": {"type": "string"}},
+                        "description": "For a question: the id of each question with the ids of the options you pick, like {\"0\":[\"1\"]}",
+                    },
+                    "reason": {"type": "string", "description": "With \"deny\": what the worker is told, at most 64 KB"},
+                },
+                "required": ["worker", "request"],
+            }),
+            if_unanswered: MAY_BE_DECIDED,
+            messages: messages.clone(),
+        },
+        TeamTool {
+            name: ASK_USER,
+            description: "Hand a request one of your workers waits for to the user, when it is not yours to decide. The user is notified and sees the request with your note, and the answer goes straight to the worker; you are told the outcome. You can still answer it yourself with answer_worker: the first answer counts. Only a lead can do this, and only with its own workers.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "worker": {"type": "string", "description": "The id of the worker, from the report"},
+                    "request": {"type": "string", "description": "The requestId of the request, from the report"},
+                    "note": {"type": "string", "description": "What the user should know to decide, at most 64 KB"},
+                },
+                "required": ["worker", "request"],
+            }),
+            if_unanswered: MAY_BE_DECIDED,
             messages: messages.clone(),
         },
     ]

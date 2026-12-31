@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hub_base::PartEnv;
@@ -9,9 +10,10 @@ use hub_machines::push::NoticeGate;
 use tokio::sync::{Notify, watch};
 
 use crate::act::TeamSessions;
-use crate::acting::Acting;
+use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
 use crate::check::{Check, Hub};
+use crate::decisions::Decisions;
 use crate::follow::{Follower, FollowerInbox, Following};
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
@@ -31,6 +33,8 @@ pub(crate) struct Inner {
     pub turns: Arc<Turns>,
     pub changes: Arc<TeamChanges>,
     pub notices: Arc<Notices>,
+    pub decisions: Decisions,
+    pub passing: Mutex<HashSet<(Place, String)>>,
     pub bus: Weak<Bus>,
     pub log: Log,
     pub closing: watch::Receiver<bool>,
@@ -51,7 +55,7 @@ impl TeamsState {
         let (follower, inbox) = Follower::new();
         let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
         let turns = Arc::<Turns>::default();
-        let changes = TeamChanges {
+        let changes = Arc::new(TeamChanges {
             own: own.clone(),
             live: live.clone(),
             hubs: hubs.clone(),
@@ -62,7 +66,8 @@ impl TeamsState {
             unfinished: Mutex::default(),
             unsure: Mutex::default(),
             undone: Mutex::default(),
-        };
+        });
+        let decisions = Decisions::new(changes.clone(), env.closing.clone());
         let notices = Notices {
             is_on,
             own: own.id.clone(),
@@ -84,8 +89,10 @@ impl TeamsState {
             follower,
             inbox: Mutex::new(Some(inbox)),
             turns,
-            changes: Arc::new(changes),
             notices: Arc::new(notices),
+            changes,
+            decisions,
+            passing: Mutex::default(),
             bus: Arc::downgrade(&env.bus),
             log: env.log.clone(),
             closing: env.closing.clone(),
@@ -135,7 +142,12 @@ impl TeamsState {
             return;
         };
         inner.acting.set_here(here.clone());
-        let duties = duties(inner.is_on, &inner.changes, &inner.closing);
+        let duties = duties(
+            inner.is_on,
+            &inner.changes,
+            &inner.decisions,
+            &inner.closing,
+        );
         let following = Following {
             live: inner.live.clone(),
             here,

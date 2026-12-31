@@ -53,6 +53,7 @@ pub struct SessionNotice {
     pub by_user: bool,
     pub again: bool,
     pub quota_until: Option<i64>,
+    pub for_worker: bool,
 }
 
 #[async_trait]

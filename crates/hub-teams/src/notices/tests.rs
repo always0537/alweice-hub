@@ -25,6 +25,7 @@ fn notice(id: &str, kind: NoticeKind) -> SessionNotice {
         by_user: false,
         again: false,
         quota_until: None,
+        for_worker: false,
     }
 }
 
@@ -615,7 +616,12 @@ async fn after_the_last_worker(leaves: Leaves) -> Ship {
             ship.world.live.removed(&Place::new(THERE, "W"));
             let team = ship.world.live.get(&Place::new(HERE, "L"));
             let team = team.unwrap().session.team.unwrap();
-            let duties = duties(true, &ship.changes, &ship.closing.subscribe());
+            let duties = duties(
+                true,
+                &ship.changes,
+                &ship.teams.decisions,
+                &ship.closing.subscribe(),
+            );
             duties.worker_gone(&Place::new(HERE, "L"), &team.elsewhere[0]);
         }
         Leaves::MovedOut => {

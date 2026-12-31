@@ -31,6 +31,7 @@ fn notice(machine: &str) -> SessionNotice {
         by_user: false,
         again: false,
         quota_until: None,
+        for_worker: false,
     }
 }
 
@@ -237,6 +238,7 @@ mod on_behalf {
             by_user: false,
             again: false,
             quota_until: None,
+            for_worker: false,
         }
     }
 

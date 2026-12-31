@@ -43,7 +43,7 @@ struct Order {
     model: Option<String>,
 }
 
-fn text_of(args: &Value, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn text_of(args: &Value, key: &str) -> Result<Option<String>, String> {
     let text = match &args[key] {
         Value::Null => return Ok(None),
         Value::String(text) => text,

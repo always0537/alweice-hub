@@ -13,7 +13,7 @@ use crate::state::Inner;
 #[cfg(test)]
 mod tests;
 
-const SEND_WAIT: Duration = TOOL_WAIT.saturating_sub(Duration::from_secs(10));
+pub(crate) const SEND_WAIT: Duration = TOOL_WAIT.saturating_sub(Duration::from_secs(10));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InTeam {

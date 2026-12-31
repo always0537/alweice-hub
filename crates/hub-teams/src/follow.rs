@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::unconstrained;
 
-use crate::act::{Listing, MailState, MailStatus, Quotas, TeamSessions};
+use crate::act::{Listing, MailState, MailStatus, Quotas, RequestClosed, TeamSessions};
 use crate::acting::Place;
 use crate::check::Duties;
 use crate::hubs::{Feed, Hubs};
@@ -21,6 +21,7 @@ mod tests;
 
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 const TEAM_MAIL: &str = "session.team_mail";
+const REQUEST_CLOSED: &str = "session.request_closed";
 const CATCH_UP_WITHIN: Duration = Duration::from_secs(5);
 
 enum Told {
@@ -199,6 +200,7 @@ impl Task {
             ("machine.resync", Some(id)) => self.on_other_run(id),
             ("machine.removed", Some(id)) => self.forget(id),
             (TEAM_MAIL, _) => self.on_mail_moved(LOCAL, &event_here(event)),
+            (REQUEST_CLOSED, _) => self.on_request_closed(LOCAL, &event_here(event)),
             (kind, _) if is_followed(kind) => self.live().event(LOCAL, &event_here(event)),
             _ => {}
         }
@@ -216,6 +218,8 @@ impl Task {
         };
         if event.kind == TEAM_MAIL {
             self.on_mail_moved(&event.machine, &event_there(&event));
+        } else if event.kind == REQUEST_CLOSED {
+            self.on_request_closed(&event.machine, &event_there(&event));
         } else if is_followed(&event.kind) {
             self.live().event(&event.machine, &event_there(&event));
         }
@@ -229,6 +233,15 @@ impl Task {
                 self.live().mail_was_read(&to);
             }
             self.following.duties.mail_moved(&to, &status);
+        }
+    }
+
+    fn on_request_closed(&self, machine: &str, event: &Event) {
+        let closed = RequestClosed::deserialize(&event.data);
+        if let (Some(session), Ok(closed)) = (&event.session, closed) {
+            let worker = Place::new(machine, session);
+            let duties = &self.following.duties;
+            duties.request_closed(&worker, &closed, event.is_new);
         }
     }
 

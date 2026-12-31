@@ -110,6 +110,10 @@ impl Session {
         self.lead.as_ref().map(|lead| lead.session.as_str())
     }
 
+    pub fn ask(&self, request: &str) -> Option<&Ask> {
+        self.asks.iter().find(|ask| ask.request_id == request)
+    }
+
     pub fn change(&mut self, fields: &Value) {
         let Some(fields) = fields.as_object() else {
             return;

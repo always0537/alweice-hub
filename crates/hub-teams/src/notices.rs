@@ -280,7 +280,7 @@ impl Notices {
             let has_lead = lead.is_some_and(|lead| lead.session.state != SessionState::Ended);
             return rule(notice, Standing::Worker { has_lead });
         }
-        if !self.is_followed(of, leads) {
+        if notice.for_worker || !self.is_followed(of, leads) {
             return rule(notice, ALONE);
         }
         let has_team = of.session.team.is_some();
@@ -409,6 +409,7 @@ impl Notices {
             by_user: false,
             again: true,
             quota_until: None,
+            for_worker: false,
         })
     }
 
