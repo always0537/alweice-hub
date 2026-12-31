@@ -222,3 +222,31 @@ fn only_marked_paths_are_sockets() {
         assert!(!takes_a_socket(&rules, &other, marked, marked));
     }
 }
+
+#[test]
+fn an_offline_machine_answers_its_last_list_of_terminals() {
+    let cache = |text: &str| Some(text.to_string());
+    let kept = r#"{"terminals":[{"id":"T1","name":"One"}],"later":1}"#;
+    let list = |cache, flag| offline_list(Kind::Terminal, cache, flag);
+    assert_eq!(
+        list(cache(kept), "offline"),
+        json!({"terminals": [{"id": "T1", "name": "One"}], "offline": true})
+    );
+    assert_eq!(
+        list(cache(kept), "incompatible"),
+        json!({"terminals": [{"id": "T1", "name": "One"}], "incompatible": true})
+    );
+    let none = json!({"terminals": [], "offline": true});
+    for broken in ["not json", "[]", r#"{"terminals":7}"#, r#"{"sessions":[]}"#] {
+        assert_eq!(list(cache(broken), "offline"), none, "{broken}");
+    }
+    assert_eq!(list(None, "offline"), none);
+}
+
+#[test]
+fn only_the_two_lists_are_answered_offline() {
+    assert_eq!(listed_at(&Method::GET, "sessions"), Some(Kind::Session));
+    assert_eq!(listed_at(&Method::GET, "terminals"), Some(Kind::Terminal));
+    assert_eq!(listed_at(&Method::POST, "terminals"), None);
+    assert_eq!(listed_at(&Method::GET, "terminals/options"), None);
+}

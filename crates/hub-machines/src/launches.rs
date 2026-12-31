@@ -51,7 +51,7 @@ impl Kind {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Kind::Session => "session",
             Kind::Terminal => "terminal",

@@ -19,6 +19,8 @@ pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
 pub const UPDATE_PATH: &str = "/api/hub/update";
 
+pub(crate) const TERMINALS: &str = "terminals";
+
 pub const FEATURES: &[&str] = &[
     "files",
     "files-manage",

@@ -346,7 +346,7 @@ impl Relay {
         let read_id = id.clone();
         let list = Coalesced::spawn(cache::EVERY, move || {
             let (machines, id) = (reader.clone(), read_id.clone());
-            async move { machines.read_session_list(&id).await }
+            async move { machines.read_lists(&id).await }
         });
         list.poke();
         let mut period = Period {

@@ -105,7 +105,7 @@ fn upgrade_request(to: &Target, addr: &str, path: &str, extra: HeaderMap) -> Opt
     Some(request)
 }
 
-fn for_a_browser(launch: Option<(HeaderName, HeaderValue)>) -> HeaderMap {
+pub(super) fn for_a_browser(launch: Option<(HeaderName, HeaderValue)>) -> HeaderMap {
     let via = HeaderValue::from_static(VIA_BROWSER);
     let mut headers = HeaderMap::from_iter([(HeaderName::from_static(VIA_HEADER), via)]);
     headers.extend(launch);

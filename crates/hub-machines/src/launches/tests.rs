@@ -245,3 +245,25 @@ fn the_path_tells_the_kind() {
         assert_eq!(Kind::of_path(path), Kind::Session, "{path}");
     }
 }
+
+#[tokio::test]
+async fn a_terminal_taken_over_there_is_forgotten() {
+    let (_dir, launches, said) = launches();
+    let m1 = "m1".to_string();
+    launches.keep(&m1, Kind::Session, "S:s").await;
+    for given in ["taken:a", "gone:b", "ours:c"] {
+        launches.keep(&m1, Kind::Terminal, given).await;
+    }
+    said.lock().unwrap().clear();
+
+    let before = launches.of_machine(&m1, Kind::Terminal).await;
+    let listed = owners(&[("taken", "another"), ("ours", "c")]);
+    launches.settle(&m1, Kind::Terminal, before, &listed).await;
+
+    let left = |id: &str, launch: &str| vec![(id.to_string(), launch.to_string())];
+    let terminals = launches.of_machine(&m1, Kind::Terminal).await;
+    assert_eq!(terminals, left("ours", "c"));
+    let sessions = launches.of_machine(&m1, Kind::Session).await;
+    assert_eq!(sessions, left("S", "s"));
+    assert_eq!(*said.lock().unwrap(), ["launches.changed"]);
+}

@@ -67,6 +67,14 @@ pub(super) fn started_of(rest: &str) -> Option<(Kind, &str)> {
     }
 }
 
+fn listed_at(method: &Method, rest: &str) -> Option<Kind> {
+    match rest {
+        "sessions" if method == Method::GET => Some(Kind::Session),
+        "terminals" if method == Method::GET => Some(Kind::Terminal),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launching {
     Start,
@@ -221,13 +229,21 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
     if state.machines.get(&id).is_none() {
         return ApiError::machine_not_found().into_response();
     }
-    let list = req.method() == Method::GET && rest == "sessions";
+    let list = listed_at(req.method(), &rest);
     let first = match state.machines.route(&id) {
         Route::Up { base, host, token } => Target { base, host, token },
-        Route::Offline if list => return cached_list(state, &id, "offline").await,
-        Route::Offline => return ApiError::machine_offline().into_response(),
-        Route::Incompatible if list => return cached_list(state, &id, "incompatible").await,
-        Route::Incompatible => return ApiError::machine_incompatible().into_response(),
+        Route::Offline => {
+            return match list {
+                Some(kind) => cached_list(state, &id, kind, "offline").await,
+                None => ApiError::machine_offline().into_response(),
+            };
+        }
+        Route::Incompatible => {
+            return match list {
+                Some(kind) => cached_list(state, &id, kind, "incompatible").await,
+                None => ApiError::machine_incompatible().into_response(),
+            };
+        }
     };
     if req.method() == Method::PUT && rest == raw && is_streamed(rules, &raw) {
         return send_upload(state, &id, first, &raw, req, extra).await;
@@ -576,16 +592,28 @@ async fn exchange(http: &HttpClient, req: axum::http::Request<Body>) -> Result<T
     Ok(Tried::Answer(answer, launch))
 }
 
-async fn cached_list(state: &MachinesState, id: &MachineId, flag: &str) -> Response {
-    let cache = state.machines.session_cache(id).await;
-    let sessions = cache
+async fn cached_list(
+    state: &MachinesState,
+    id: &MachineId,
+    kind: Kind,
+    flag: &'static str,
+) -> Response {
+    let cache = state.machines.cached_list(id, kind).await;
+    Json(offline_list(kind, cache, flag)).into_response()
+}
+
+fn offline_list(kind: Kind, cache: Option<String>, flag: &'static str) -> Value {
+    let (key, mut body) = match kind {
+        Kind::Session => ("sessions", json!({ "seq": 0, "run": "" })),
+        Kind::Terminal => ("terminals", json!({})),
+    };
+    let list = cache
         .and_then(|c| serde_json::from_str::<Value>(&c).ok())
-        .and_then(|mut v| match v.get_mut("sessions").map(Value::take) {
+        .and_then(|mut v| match v.get_mut(key).map(Value::take) {
             Some(list @ Value::Array(_)) => Some(list),
             _ => None,
-        })
-        .unwrap_or_else(|| json!([]));
-    let mut body = json!({ "sessions": sessions, "seq": 0, "run": "" });
+        });
+    body[key] = list.unwrap_or_else(|| json!([]));
     body[flag] = json!(true);
-    Json(body).into_response()
+    body
 }

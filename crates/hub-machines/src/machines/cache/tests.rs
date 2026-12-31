@@ -68,6 +68,9 @@ fn only_list_changes_read_the_list_again() {
         "session.removed",
         "session.updated",
         "session.state",
+        "terminal.added",
+        "terminal.updated",
+        "terminal.removed",
     ] {
         assert!(changes_the_list(kind, &Value::Null), "{kind}");
     }
@@ -75,6 +78,7 @@ fn only_list_changes_read_the_list_again() {
         "session.text",
         "session.tool",
         "session.turn",
+        "terminal.patch",
         "machine.state",
         "hello",
         "resync",
@@ -144,9 +148,37 @@ async fn a_launch_that_comes_while_the_list_is_read_stays() {
     h.after_forward(&status, "t", API_VERSION).await;
     task.await.unwrap();
 
-    machines.read_session_list(&m1()).await;
+    machines.read_lists(&m1()).await;
     let mut left = machines.launches().of_machine(&m1(), Kind::Session).await;
     left.sort();
     let new = |s: &str| (s.to_string(), "new".to_string());
     assert_eq!(left, [new("new"), new("resumed")]);
+}
+
+#[test]
+fn an_older_remote_is_not_asked_for_terminals() {
+    let features = |all: &[&str]| all.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+    assert_eq!(lists_of(&features(&["files"])), [Kind::Session]);
+    assert_eq!(lists_of(&[]), [Kind::Session]);
+    assert_eq!(
+        lists_of(&features(&["files", "terminals"])),
+        [Kind::Session, Kind::Terminal]
+    );
+}
+
+#[test]
+fn the_list_of_terminals_is_asked_for_as_a_browser_would() {
+    assert_eq!(headers_for(Kind::Terminal)["x-alweice-via"], "browser");
+    assert!(headers_for(Kind::Session).is_empty());
+}
+
+#[test]
+fn both_lists_name_the_owners() {
+    for key in ["sessions", "terminals"] {
+        let list = json!({key: [{"id": "a", "owner": "x"}, {"id": "b", "owner": null}]});
+        let Owners { listed } = serde_json::from_value(list).unwrap();
+        let owners: Vec<_> = listed.into_iter().map(|o| (o.id, o.owner)).collect();
+        let owned = ("a".to_string(), Some("x".to_string()));
+        assert_eq!(owners, [owned, ("b".to_string(), None)]);
+    }
 }
