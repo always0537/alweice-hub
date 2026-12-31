@@ -85,27 +85,32 @@ async fn the_branch() {
     let squash = |delete| how(Method::Squash, delete);
     let (fake, at, pull) = read_once(|_| {}).await;
     assert_eq!(GitHub.merge(&at, &pull, squash(true)).await, done(None));
-    let input = json!({ "input": { "refId": "REF_1" } });
+    let input = json!({ "input": { "refId": "REF" } });
     assert_eq!(fake.variables_of("DeleteBranch"), [input]);
-    let into = json!({ "owner": "acme", "repo": "web-app", "branch": "change-1" });
-    assert_eq!(fake.variables_of("IntoBranch"), [into]);
+    let uses = json!({
+        "owner": "acme", "repo": "web-app", "branch": "change-1", "ref": "refs/heads/change-1",
+    });
+    assert_eq!(fake.variables_of("UsesOfBranch"), [uses]);
 
     let nothing = |_: &Fake| {};
     let fork = |fake: &Fake| {
         let mut world = fake.world();
         world.change(1, "isCrossRepository", json!(true));
     };
-    let already_gone = |fake: &Fake| fake.world().change(1, "headRef", Value::Null);
+    let already_gone = |fake: &Fake| fake.world().has_no_branch = true;
     let others = |fake: &Fake| fake.world().pulls_into_branch = 1;
-    let not_told = |fake: &Fake| fake.instead("IntoBranch", refused("No."));
-    let silent = |fake: &Fake| fake.instead("IntoBranch", Err(CallError::Unknown));
+    let twins = |fake: &Fake| fake.world().pulls_from_branch = vec!["PR_1", "PR_2"];
+    let not_told = |fake: &Fake| fake.instead("UsesOfBranch", refused("No."));
+    let silent = |fake: &Fake| fake.instead("UsesOfBranch", Err(CallError::Unknown));
     let others_problem = Some("Other open pull requests merge into it.");
+    let twins_problem = Some("Other open pull requests come from it.");
     let not_checked = Some("Could not check whether other pull requests merge into it.");
-    let cases: [(Change, bool, Option<&str>); 6] = [
+    let cases: [(Change, bool, Option<&str>); 7] = [
         (&nothing, false, None),
         (&fork, true, None),
         (&already_gone, true, None),
         (&others, true, others_problem),
+        (&twins, true, twins_problem),
         (&not_told, true, not_checked),
         (&silent, true, not_checked),
     ];
@@ -116,14 +121,18 @@ async fn the_branch() {
         assert!(fake.variables_of("DeleteBranch").is_empty());
     }
 
-    for (has_no_branch, problem) in [(false, Some("It is protected.")), (true, None)] {
+    for (is_gone_by_then, problem) in [(false, Some("It is protected.")), (true, None)] {
         let (fake, at, pull) = read_once(|_| {}).await;
+        fake.world().pulls_from_branch = vec!["PR_1"];
         fake.instead("DeleteBranch", refused("It is protected."));
-        fake.world().has_no_branch = has_no_branch;
+        if is_gone_by_then {
+            let gone = json!({ "data": { "repository": { "ref": null } } });
+            fake.instead("Branch", Ok(gone));
+        }
         let merged = GitHub.merge(&at, &pull, squash(true)).await;
         assert_eq!(merged, done(problem));
-        let asked = fake.variables_of("Branch");
-        assert_eq!(asked[0]["branch"], "refs/heads/change-1");
+        let place = json!({ "owner": "acme", "repo": "web-app", "ref": "refs/heads/change-1" });
+        assert_eq!(fake.variables_of("Branch"), [place]);
     }
 }
 

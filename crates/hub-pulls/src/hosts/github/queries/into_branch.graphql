@@ -1,7 +1,0 @@
-query IntoBranch($owner: String!, $repo: String!, $branch: String!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequests(states: OPEN, baseRefName: $branch, first: 1) {
-      totalCount
-    }
-  }
-}

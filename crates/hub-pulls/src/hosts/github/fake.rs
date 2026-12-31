@@ -25,6 +25,7 @@ pub(super) struct World {
     pub(super) later_states: HashMap<u64, Vec<&'static str>>,
     pub(super) checks: Value,
     pub(super) pulls_into_branch: u64,
+    pub(super) pulls_from_branch: Vec<&'static str>,
     pub(super) has_no_branch: bool,
     pub(super) pushed_before_changes: bool,
     pub(super) is_silent_after_changes: bool,
@@ -49,7 +50,6 @@ pub(super) fn pull(number: u64) -> Value {
         "isCrossRepository": false,
         "headRefOid": HEAD,
         "headRefName": format!("change-{number}"),
-        "headRef": { "id": format!("REF_{number}") },
         "baseRefName": "main",
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN",
@@ -170,7 +170,10 @@ impl World {
     }
 
     fn repository(&self) -> Value {
-        let branch = (!self.has_no_branch).then(|| json!({ "id": "REF" }));
+        let from_branch = self.pulls_from_branch.iter().map(|id| json!({ "id": id }));
+        let from_branch = json!({ "nodes": from_branch.collect::<Vec<_>>() });
+        let branch = json!({ "id": "REF", "associatedPullRequests": from_branch });
+        let branch = (!self.has_no_branch).then_some(branch);
         let into_branch = json!({ "totalCount": self.pulls_into_branch });
         json!({ "repository": { "ref": branch, "pullRequests": into_branch } })
     }
@@ -190,7 +193,7 @@ impl World {
             "Merge" => Some(self.merge(&variables["input"])),
             "Approve" => Some(self.approve(&variables["input"])),
             "DeleteBranch" => Some(json!({ "deleteRef": { "clientMutationId": null } })),
-            "IntoBranch" | "Branch" => Some(self.repository()),
+            "UsesOfBranch" | "Branch" => Some(self.repository()),
             _ => None,
         };
         if let Some(data) = data {
