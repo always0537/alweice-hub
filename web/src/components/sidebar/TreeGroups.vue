@@ -8,7 +8,7 @@ import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import CardList from './CardList.vue'
 import GroupRow from './GroupRow.vue'
-import type { Card, GroupBy, Project, StatusGroup, Tree } from './model'
+import type { Card, GroupBy, Project, StatusGroup, StillRunning, Tree } from './model'
 
 const { tree, groupBy, machine } = defineProps<{
   tree: Tree
@@ -17,7 +17,11 @@ const { tree, groupBy, machine } = defineProps<{
   selected: ListedTab | null
   now: number
 }>()
-const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
+const emit = defineEmits<{
+  toggle: [key: string]
+  delete: [card: Card]
+  stillRunning: [terminal: StillRunning]
+}>()
 
 const unusable = computed(() => machineUnusable(machine))
 const projects = computed(() => (groupBy === 'project' ? (tree.groups as Project[]) : []))
@@ -48,6 +52,7 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
       :now="now"
       @toggle="(key) => emit('toggle', key)"
       @delete="(card) => emit('delete', card)"
+      @still-running="(terminal) => emit('stillRunning', terminal)"
     />
   </section>
 
@@ -75,6 +80,7 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
         :now="now"
         @toggle="(key) => emit('toggle', key)"
         @delete="(card) => emit('delete', card)"
+        @still-running="(terminal) => emit('stillRunning', terminal)"
       />
       <div
         v-for="ws in p.workspaces"
@@ -103,6 +109,7 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
           :now="now"
           @toggle="(key) => emit('toggle', key)"
           @delete="(card) => emit('delete', card)"
+          @still-running="(terminal) => emit('stillRunning', terminal)"
         />
       </div>
     </template>
@@ -160,6 +167,7 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
       :machine="machine"
       :selected="selected"
       :now="now"
+      @still-running="(terminal) => emit('stillRunning', terminal)"
     />
   </section>
 </template>

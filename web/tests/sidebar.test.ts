@@ -2247,4 +2247,90 @@ describe('terminal cards', () => {
     await byTest('search').setValue('shell t1')
     expect(listed()).toEqual(['Terminals', '/terminals/T1'])
   })
+
+  describe('ended with ×', () => {
+    const END = 'DELETE /api/terminals/T1'
+    const FORCE = `${END}?force=1`
+    const busy = (...programs: string[]) => ({
+      status: 409,
+      body: { error: { code: 'TERMINAL_BUSY', message: 'Busy.', programs } },
+    })
+    const question = () => w.find('[data-test=end-terminal]')
+    const pressEnd = async () => {
+      await inCard('T1', 'delete-terminal').trigger('click')
+      await settle()
+    }
+    const pressYes = async () => {
+      await byTest('end-terminal-yes').trigger('click')
+      await settle()
+    }
+    const deletes = () =>
+      calls.filter((c) => c.method === 'DELETE').map((c) => `${c.method} ${c.path}`)
+    const askFirst = async () => {
+      await mountTerminals([terminalIn('T1', APP, { busy: true })])
+      answer(END, busy('node.exe', 'vim', 'node.exe', 'node.exe'))
+      await pressEnd()
+    }
+
+    it.each([
+      ['nothing runs in it', { status: 204 }],
+      ['it was gone', error(404, 'TERMINAL_NOT_FOUND', 'That terminal no longer exists.')],
+    ])('goes at once when %s', async (_name, reply) => {
+      await mountTerminals([terminalIn('T1', APP)])
+      expect(inCard('T1', 'delete-terminal').attributes('data-tip')).toBe('End Shell T1')
+      answer(END, reply)
+      await pressEnd()
+      expect(listed()).toEqual([])
+      expect(question().exists()).toBe(false)
+      expect(deletes()).toEqual([END])
+    })
+
+    it('asks when programs run in it, and Cancel leaves them', async () => {
+      await askFirst()
+      expect(question().get('h2').text()).toBe('Shell T1 is still running')
+      expect(question().findAll('li').map((li) => li.text())).toEqual(['node.exe × 3', 'vim'])
+      const cancel = question().findAll('button').find((b) => b.text() === 'Cancel')!
+      await cancel.trigger('click')
+      expect(question().exists()).toBe(false)
+      expect(listed()).toEqual(['Terminals', '/terminals/T1'])
+      expect(deletes()).toEqual([END])
+    })
+
+    it('ends the programs once told to, or says there why it cannot', async () => {
+      await askFirst()
+      answer(FORCE, error(500, 'TERMINAL_END_FAILED', "Couldn't end: vim."), { status: 204 })
+      await pressYes()
+      expect(byTest('end-terminal-error').text()).toBe("Couldn't end: vim.")
+      expect(listed()).toEqual(['Terminals', '/terminals/T1'])
+      await pressYes()
+      expect(question().exists()).toBe(false)
+      expect(listed()).toEqual([])
+      expect(deletes()).toEqual([END, FORCE, FORCE])
+    })
+
+    it('stops asking when the terminal goes meanwhile', async () => {
+      await askFirst()
+      answer('GET /api/terminals', { status: 200, body: { terminals: [] } })
+      await readTerminals('local')
+      await settle()
+      expect(question().exists()).toBe(false)
+    })
+
+    it('stays, greyed, on a machine that is offline and says why', async () => {
+      const terminals = [terminalIn('T1', APP)]
+      answer('GET /api/machines/a/api/terminals', { status: 200, body: { terminals, offline: true } })
+      await withMachines([machine('a', { state: 'offline', reason: 'unreachable' })])
+      router = makeRouter(createMemoryHistory())
+      await router.push('/')
+      w = mount(Sidebar, { props: { width: 280 }, global: { plugins: [router] } })
+      await settle()
+      const card = () => w.findAll('li').find((li) => li.find('[data-test=terminal]').exists())!
+      expect(card().attributes('data-offline')).toBeDefined()
+      const offline = error(503, 'MACHINE_OFFLINE', 'box-a is offline.')
+      answer('DELETE /api/machines/a/api/terminals/T1', offline)
+      await card().get('[data-test=delete-terminal]').trigger('click')
+      await settle()
+      expect(card().get('[data-test=close-error]').text()).toBe('box-a is offline.')
+    })
+  })
 })

@@ -2,7 +2,7 @@
 import type { MachineId } from '../../api'
 import { texts } from '../../texts'
 import type { ListedTab } from '../../workspace/tabs'
-import type { Card, TerminalCard as TerminalCardData } from './model'
+import type { Card, StillRunning, TerminalCard as TerminalCardData } from './model'
 import TeamCards from './TeamCards.vue'
 import TerminalCard from './TerminalCard.vue'
 
@@ -14,7 +14,15 @@ defineProps<{
   selected: ListedTab | null
   now: number
 }>()
-const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
+const emit = defineEmits<{
+  toggle: [key: string]
+  delete: [card: Card]
+  stillRunning: [terminal: StillRunning]
+}>()
+
+function tellRunning({ machine, terminal: { id, name } }: TerminalCardData, programs: string[]) {
+  emit('stillRunning', { machine, id, name, programs })
+}
 </script>
 
 <template>
@@ -46,6 +54,7 @@ const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
       :card="t"
       :selected="selected"
       :now="now"
+      @still-running="(programs) => tellRunning(t, programs)"
     />
   </ul>
 </template>

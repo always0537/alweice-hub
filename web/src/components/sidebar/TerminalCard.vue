@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { changeTerminal } from '../../api'
+import { computed, ref } from 'vue'
+import { changeTerminal, reasonOf } from '../../api'
 import { machineUnusable } from '../../machines'
 import { terminalPath } from '../../paths'
-import { openTerminal, terminalNames } from '../../terminals'
+import { endTerminal, openTerminal, terminalNames } from '../../terminals'
 import { texts } from '../../texts'
 import type { ListedTab } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
@@ -15,6 +15,7 @@ const { card, selected } = defineProps<{
   selected: ListedTab | null
   now: number
 }>()
+const emit = defineEmits<{ stillRunning: [programs: string[]] }>()
 
 const terminal = computed(() => card.terminal)
 const isSelected = computed(
@@ -24,6 +25,22 @@ const isSelected = computed(
     selected.id === terminal.value.id,
 )
 const savePin = (pinned: boolean) => changeTerminal(card.machine, terminal.value.id, { pinned })
+
+const isEnding = ref(false)
+const endError = ref('')
+
+async function end() {
+  isEnding.value = true
+  endError.value = ''
+  try {
+    const ended = await endTerminal(card.machine, terminal.value.id, false)
+    if (ended !== 'ended') emit('stillRunning', ended.busy)
+  } catch (e) {
+    endError.value = reasonOf(e)
+  } finally {
+    isEnding.value = false
+  }
+}
 </script>
 
 <template>
@@ -46,7 +63,10 @@ const savePin = (pinned: boolean) => changeTerminal(card.machine, terminal.value
     :save-pin="savePin"
     :names="terminalNames"
     :close-label="texts.endTerminal(terminal.name)"
+    :closing="isEnding"
+    :close-error="endError"
     @open="openTerminal(card.machine, terminal.id)"
+    @close="end"
   >
     <template #line>
       <Icon name="terminal" :size="12" class="shrink-0 text-rail-faint" />

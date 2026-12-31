@@ -737,6 +737,7 @@ export const texts = {
   terminalOptions: 'Terminal options',
   terminalStillRunning: (name: string) => `${name} is still running`,
   endsPrograms: 'Ending it also ends these programs:',
+  programTimes: (program: string, n: number) => `${program} × ${n}`,
   endIt: 'End it',
   directTyping: 'Direct typing',
   cantReadClipboard:

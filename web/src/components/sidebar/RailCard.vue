@@ -19,6 +19,7 @@ const {
   pinned,
   savePin,
   names = undefined,
+  closeError = '',
 } = defineProps<{
   kind: 'session' | 'terminal'
   id: string
@@ -39,6 +40,7 @@ const {
   names?: Names
   closeLabel: string
   closing?: boolean
+  closeError?: string
 }>()
 const emit = defineEmits<{ open: []; close: [] }>()
 defineSlots<{ line(): unknown; corner?(): unknown; default?(): unknown }>()
@@ -188,6 +190,14 @@ const onHover =
       data-test="rename-error"
     >
       {{ renameError }}
+    </p>
+    <p
+      v-if="closeError"
+      class="px-2.5 pt-1 text-[11.5px] break-words text-error"
+      role="alert"
+      data-test="close-error"
+    >
+      {{ closeError }}
     </p>
     <slot />
   </li>

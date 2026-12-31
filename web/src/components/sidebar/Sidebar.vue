@@ -13,11 +13,12 @@ import { openNewConversation, openSettings } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
+import EndTerminal from '../terminal/EndTerminal.vue'
 import Icon from '../ui/Icon.vue'
 import DeleteConversation from './DeleteConversation.vue'
 import { useMachinePrefs } from './machinePrefs'
 import MachineSection from './MachineSection.vue'
-import { buildMachines, keysStillThere, placeOf, type Place } from './model'
+import { buildMachines, keysStillThere, placeOf, type Place, type StillRunning } from './model'
 import { usePrefs } from './prefs'
 import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
@@ -127,6 +128,8 @@ watch(
 )
 
 const deleting = ref<{ session: Session; machine: MachineId } | null>(null)
+
+const ending = ref<StillRunning | null>(null)
 
 const resizing = ref(false)
 
@@ -264,6 +267,7 @@ const footBtn =
           :now="now"
           @toggle="toggle"
           @delete="(card) => (deleting = card)"
+          @still-running="(terminal) => (ending = terminal)"
         />
       </template>
       <template v-else>
@@ -299,6 +303,7 @@ const footBtn =
             :now="now"
             @toggle="toggle"
             @delete="(card) => (deleting = card)"
+            @still-running="(terminal) => (ending = terminal)"
           />
         </MachineSection>
       </template>
@@ -354,5 +359,6 @@ const footBtn =
       :machine="deleting.machine"
       @close="deleting = null"
     />
+    <EndTerminal v-if="ending" v-bind="ending" @close="ending = null" />
   </aside>
 </template>

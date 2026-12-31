@@ -32,6 +32,12 @@ export interface TerminalCard {
   showWhere: boolean
   where: string
 }
+export interface StillRunning {
+  machine: MachineId
+  id: string
+  name: string
+  programs: string[]
+}
 export interface Team {
   key: string
   workers: Card[]
