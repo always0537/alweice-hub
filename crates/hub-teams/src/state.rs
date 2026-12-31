@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hub_base::PartEnv;
@@ -9,7 +10,7 @@ use hub_machines::push::NoticeGate;
 use tokio::sync::{Notify, watch};
 
 use crate::act::TeamSessions;
-use crate::acting::Acting;
+use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
 use crate::check::{Check, Hub};
 use crate::decisions::Decisions;
@@ -33,6 +34,7 @@ pub(crate) struct Inner {
     pub changes: Arc<TeamChanges>,
     pub notices: Arc<Notices>,
     pub decisions: Decisions,
+    pub passing: Mutex<HashSet<(Place, String)>>,
     pub bus: Weak<Bus>,
     pub log: Log,
     pub closing: watch::Receiver<bool>,
@@ -90,6 +92,7 @@ impl TeamsState {
             notices: Arc::new(notices),
             changes,
             decisions,
+            passing: Mutex::default(),
             bus: Arc::downgrade(&env.bus),
             log: env.log.clone(),
             closing: env.closing.clone(),

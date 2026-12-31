@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::decisions::tests::ask;
 use crate::fake::{THERE, World};
-use crate::reports::tests::{lead, worker};
+use crate::reports::tests::{lead, until, worker};
 use crate::sight::TeamSight;
 
 fn asking(ask: Value) -> Value {
@@ -91,7 +91,6 @@ async fn a_request_that_was_not_passed_on_sends_no_notice() {
     let long = json!("x".repeat(64 * 1024 + 1));
     for (by, note, error, why) in [
         ("L", Value::Null, answered, "Already answered."),
-        ("L", Value::Null, ActError::Unknown, MAY_BE_DECIDED),
         ("L", long, ActError::Unknown, too_long),
         ("W", Value::Null, ActError::Unknown, not_yours),
     ] {
@@ -102,15 +101,81 @@ async fn a_request_that_was_not_passed_on_sends_no_notice() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_lost_answer_is_asked_for_again() {
-    let world = world(waiting()).await;
-    let mut calls = 0;
-    world.here.fail(move |_| {
-        calls += 1;
-        (calls == 1).then_some(ActError::Unknown)
+async fn call(teams: &Arc<Inner>) -> Result<String, String> {
+    let args = json!({"worker": "W", "request": "g1-q1", "note": "Is that OK?"});
+    match teams.clone().ask_user("L", &args).await {
+        ToolOutcome::Ok(text) => Ok(text),
+        ToolOutcome::Err(text) => Err(text),
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn away(is_cut_off_first: bool) -> (World, Arc<Inner>) {
+    let there = [lead(json!({"title": "Ship"})), asking(waiting())];
+    let world = World::known(&[], &there).await;
+    let mut cut_off = is_cut_off_first;
+    world.there.fail(move |_| {
+        let offline = ActError::Offline {
+            machine: "dev-box".to_string(),
+        };
+        Some(if std::mem::take(&mut cut_off) {
+            ActError::Unknown
+        } else {
+            offline
+        })
     });
-    let told = pass_on(&world, "L", Value::Null).await;
-    assert_eq!(told, Ok(ASKED.to_string()));
-    assert_eq!(world.notices.sent().len(), 1);
+    let teams = world.teams(true);
+    (world, teams)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_user_is_notified_once_however_often_the_answer_is_lost() {
+    let (world, teams) = away(true).await;
+    assert_eq!(call(&teams).await, Err(KEEPS_TRYING.to_string()));
+    let passed = json!({"asks": [ask("g1-q1", "user", Some("lead"))]});
+    assert_eq!(call(&teams).await, Err(KEEPS_TRYING.to_string()));
+    assert_eq!(world.notices.sent(), []);
+    world.there.fail(|_| None);
+    world.change_there("W", passed);
+    until("the notice", || !world.notices.sent().is_empty()).await;
+    assert_eq!(call(&teams).await, Ok(ALREADY_ASKED.to_string()));
+    assert_eq!(world.notices.sent(), [notice(Some(THERE))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_never_sent_is_not_tried_again() {
+    let (world, teams) = away(false).await;
+    let offline = "dev-box is offline.";
+    assert_eq!(call(&teams).await, Err(offline.to_string()));
+    assert_eq!(world.there.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_of_another_run_is_not_passed_on() {
+    let (world, teams) = away(true).await;
+    assert_eq!(call(&teams).await, Err(KEEPS_TRYING.to_string()));
+    world.disconnect();
+    world
+        .wait("the machine to go", |live| !live.is_online(THERE))
+        .await;
+    world.there.runs_as("r2");
+    world.there.fail(|_| None);
+    let before = world.there.calls().len();
+    world.connect();
+    until("the end", || teams.passing().is_empty()).await;
+    assert_eq!(world.there.calls()[before..], Vec::<String>::new());
+    assert_eq!(world.notices.sent(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_hub_asked_meanwhile_gets_no_second_notice() {
+    let (world, teams) = away(true).await;
+    assert_eq!(call(&teams).await, Err(KEEPS_TRYING.to_string()));
+    let hubs = json!({"asks": [ask("g1-q1", "user", Some("hub"))]});
+    world.change_there("W", hubs);
+    let is_with_the_user = |seen: &Seen| seen.session.asks[0].to == WaitsFor::User;
+    world.wait_for(THERE, "W", is_with_the_user).await;
+    world.there.fail(|_| None);
+    until("the end", || teams.passing().is_empty()).await;
+    assert_eq!(world.notices.sent(), []);
 }

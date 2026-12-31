@@ -609,6 +609,7 @@ impl World {
                 leads: Mutex::default(),
                 wake: Notify::new(),
             }),
+            passing: Mutex::default(),
             bus: Arc::downgrade(&self.bus),
             log: Log::new(self.dir.path()),
             closing: self.closing.subscribe(),
