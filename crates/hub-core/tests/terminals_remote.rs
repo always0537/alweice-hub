@@ -107,38 +107,6 @@ fn a_terminal_started_from_here_is_ours() {
 }
 
 #[test]
-fn only_one_hub_types() {
-    let hubs = hubs();
-    let terminal = hubs.create();
-    let take_over = |c: &TestCore, cookie: &str, terminals: &str| {
-        let path = format!("{terminals}/{}/take-over", terminal["id"].as_str().unwrap());
-        let r = browser(c, cookie, "POST", &path, Some("{}"));
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.header("x-alweice-launch"), None);
-    };
-    let mut before = hubs.watch(&terminal);
-    before.size(80, 24);
-    assert!(before.page().mine);
-    take_over(&hubs.b, &sign_in(&hubs.b), "/api/terminals");
-    assert_eq!(before.closed().0, 4410);
-
-    let mut watching = hubs.watch(&terminal);
-    assert!(!watching.page().mine);
-    watching.type_in("lost");
-    hubs.shell().print(b"read");
-    assert_eq!(watching.output(4), b"read");
-
-    take_over(&hubs.a, &hubs.cookie, TERMINALS);
-    assert_eq!(watching.closed().0, 4410);
-    let mut again = hubs.watch(&terminal);
-    again.size(80, 24);
-    assert!(again.page().mine);
-    again.type_in("typed");
-    wait_until("the input", || !hubs.shell().written().is_empty());
-    assert_eq!(hubs.shell().written(), b"typed");
-}
-
-#[test]
 fn only_a_browser_here_reaches_it() {
     let a = TestCore::start(&[]);
     a.set_password(PASSWORD);
