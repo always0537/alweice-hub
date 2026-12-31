@@ -82,6 +82,8 @@ fn each_step_runs_its_command() {
 #[test]
 fn the_lock_tells_an_install() {
     let (_dir, updater) = updater();
+    updater.discard();
+    assert!(!updater.data_dir.join(install_lock::LOCK_FILE).exists());
     let ready = update::ready_dir(&updater.data_dir);
     std::fs::create_dir(&ready).unwrap();
     let held = install_lock::acquire(&updater.data_dir).unwrap();
@@ -135,5 +137,20 @@ fn how_far_an_update_is() {
     ] {
         std::fs::write(updater.data_dir.join(update_result::FILE), written).unwrap();
         assert_eq!(updater.result(), Some(Progress { by, stage }));
+    }
+    let of_a_dead_process =
+        |more: &str| format!(r#"{{"status":"running","pid":7,"startedAt":1{more}}}"#);
+    for (written, stage) in [
+        (
+            of_a_dead_process(r#","phase":"preparing""#),
+            Stage::PreparingCutOff,
+        ),
+        (
+            of_a_dead_process(""),
+            Stage::Ended(UpdateResult::failed(update_result::ENDED_WITHOUT_RESULT)),
+        ),
+    ] {
+        std::fs::write(updater.data_dir.join(update_result::FILE), written).unwrap();
+        assert_eq!(updater.result().unwrap().stage, stage);
     }
 }

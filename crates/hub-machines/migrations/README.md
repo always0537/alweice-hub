@@ -10,3 +10,4 @@ Only this crate reads and writes these tables.
 | 24 | `0024_machine_trusted_build.sql` | changes `machines` | the program the user chose to connect to |
 | 25 | `0025_started.sql` | creates `started` | the launches of this Hub's sessions on the machines |
 | 39 | `0039_service_lists.sql` | creates `service_lists` | the lists of the services' tools other Hubs gave this one, over a stop for an update or a restart; the next start reads them and deletes the rows |
+| 40 | `0040_machine_updates.sql` | creates `machine_updates` | the updates of other machines this Hub follows; after a restart it asks each of them once how it ended and deletes the row |

@@ -42,6 +42,14 @@ pub(crate) fn update_running(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "UPDATE_RUNNING", message)
 }
 
+pub(crate) fn not_waiting() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "NOT_WAITING",
+        "This update isn't waiting.",
+    )
+}
+
 pub(crate) fn update_start_failed(message: impl Into<String>) -> ApiError {
     ApiError::new(
         StatusCode::FAILED_DEPENDENCY,

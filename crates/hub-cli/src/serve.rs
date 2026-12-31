@@ -113,10 +113,6 @@ impl Updater for InstalledUpdater {
         update_check::is_newer(a, b)
     }
 
-    fn start(&self) -> Result<(), StartFailure> {
-        self.run_in_background(Order::default())
-    }
-
     fn prepare(&self, by: AskedBy) -> Result<(), StartFailure> {
         let (step, by) = (Step::Prepare, by_of(by));
         self.run_in_background(Order { step, by })
@@ -130,10 +126,13 @@ impl Updater for InstalledUpdater {
     }
 
     fn discard(&self) {
+        let dir = update::ready_dir(&self.data_dir);
+        if !dir.exists() {
+            return;
+        }
         let Ok(_held) = install_lock::acquire(&self.data_dir) else {
             return;
         };
-        let dir = update::ready_dir(&self.data_dir);
         if let Err(e) = remove_any(&dir) {
             self.log_error(&format!("Couldn't remove {}: {e}", dir.display()));
         }
@@ -154,15 +153,20 @@ impl Updater for InstalledUpdater {
         let file = self.data_dir.join(update_result::FILE);
         let ctx = Ctx::new(&*self.platform, self.data_dir.clone());
         let mut by = By::default();
+        let mut was_preparing = false;
         let found = update_result::judge(
             || {
                 let (asked_by, found) = update_result::read_with_by(&file);
                 by = asked_by;
+                was_preparing = found.is_preparing();
                 found
             },
             |pid, started_at| manage::same_process(&ctx, pid, started_at),
         )?;
-        let stage = stage_of(found);
+        let stage = match stage_of(found) {
+            Stage::Ended(_) if was_preparing => Stage::PreparingCutOff,
+            stage => stage,
+        };
         let by = asked_by(by);
         Some(Progress { by, stage })
     }

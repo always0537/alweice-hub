@@ -91,6 +91,16 @@ pub enum Found {
 }
 
 impl Found {
+    pub fn is_preparing(&self) -> bool {
+        matches!(
+            self,
+            Found::Running {
+                preparing: true,
+                ..
+            }
+        )
+    }
+
     pub fn tells_how_an_install_ended(&self) -> bool {
         matches!(self, Found::Ended(ended) if !matches!(ended, UpdateResult::Ready { .. }))
     }

@@ -516,6 +516,26 @@ async fn which_ones_come_back() {
 }
 
 #[tokio::test]
+async fn an_old_no_return_does_not_count() {
+    for (written_after_the_stop, comes_back) in [(false, true), (true, false)] {
+        let fx = Fixture::new();
+        fx.write_script(of_new_ones(different_work()));
+        let sessions = fx.open();
+        let id = fx.create(&sessions, "#turn").await;
+        let no_return = fx.data.join(NO_RETURN_FILE);
+        std::fs::write(&no_return, "").unwrap();
+        sessions.shutdown(UPDATE).await;
+        assert!(!no_return.exists());
+        if written_after_the_stop {
+            std::fs::write(&no_return, "").unwrap();
+        }
+        let sessions = started(&fx).await;
+        assert_eq!(sessions.state_of(&id).returning, comes_back);
+        assert!(!no_return.exists());
+    }
+}
+
+#[tokio::test]
 async fn the_first_list_has_them_with_their_owner() {
     let fx = one_to_return(json!({}));
     fx.add_row("01B", &fx.ok, S2, "Two", START);

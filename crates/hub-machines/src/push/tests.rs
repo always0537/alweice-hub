@@ -17,6 +17,7 @@ use super::testing::TestBrowser;
 use super::vapid::{SUBJECT, TOKEN_LIFETIME, audience};
 use super::{NewSubscription, Push, SaveError, Subscription, check_endpoint, payload};
 use crate::push::NoticeKind;
+use crate::self_update::UpdateResult;
 
 fn b64(text: &str) -> Vec<u8> {
     let text: String = text.split_whitespace().collect();
@@ -1002,5 +1003,167 @@ mod sending {
         );
         assert!(service.got_nothing());
         assert_logged(&f.log(), "ERROR", "secret-path", &["payload too large"]);
+    }
+}
+
+#[test]
+fn an_update_notice_is_cut_to_what_fits() {
+    let message = "\n\u{1}語".repeat(5000 / 3);
+    let name = "\u{1}".repeat(40);
+    let machine = Some(("01MB5K3NBAHF2Y2NVK0WDKR9MB", name.as_str()));
+    let body = payload::update_notice(machine, &UpdateResult::failed(message.clone())).unwrap();
+    assert!(body.len() <= MAX_PAYLOAD, "{}", body.len());
+    let first: String = message.chars().take(200).collect();
+    assert_eq!(parsed(&body)["message"], first);
+}
+
+#[cfg(feature = "test-hooks")]
+mod updates {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::machines::tests::{Harness, harness, m1, row};
+    use crate::self_update::{AskedBy, Begin, Progress, Stage};
+    use crate::state::tests::state_with;
+    use crate::testing::FakeUpdater;
+    use crate::testing::push::{Got, PushService, WAIT};
+
+    struct Told {
+        h: Harness,
+        service: PushService,
+        browser: TestBrowser,
+    }
+
+    impl Told {
+        async fn new() -> Told {
+            let h = harness(vec![row("m1", 1)]);
+            h.db.call(|conn| {
+                conn.execute(
+                    "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id)
+                     VALUES ('a', 1900000000, 0, 'd')",
+                    [],
+                )
+            })
+            .await
+            .unwrap();
+            let (service, browser) = (PushService::start(), TestBrowser::new());
+            let subscription = new_sub(&service.endpoint("phone"), &browser);
+            h.push.save("a", subscription).await.unwrap();
+            Told {
+                h,
+                service,
+                browser,
+            }
+        }
+
+        async fn next(&self) -> Got {
+            let limit = tokio::time::Instant::now() + WAIT;
+            loop {
+                match self.service.got.try_recv() {
+                    Ok(got) => return got,
+                    Err(_) if tokio::time::Instant::now() < limit => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+
+        async fn next_payload(&self) -> serde_json::Value {
+            self.next().await.payload(&self.browser)
+        }
+
+        fn nothing_more(&self) {
+            assert!(self.service.got.try_recv().is_err());
+        }
+    }
+
+    fn done() -> UpdateResult {
+        UpdateResult::Done {
+            from: Some("0.21.0".to_string()),
+            to: "0.22.0".to_string(),
+        }
+    }
+
+    fn up_to_date() -> UpdateResult {
+        UpdateResult::UpToDate {
+            version: "0.22.0".to_string(),
+        }
+    }
+
+    fn expected(machine: serde_json::Value, end: serde_json::Value) -> serde_json::Value {
+        let mut body = json!({"v": 1, "kind": "hub-update", "machine": machine});
+        for (key, value) in end.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_update_is_told() {
+        let told_done = json!({"status": "done", "version": "0.22.0"});
+        let told_failed = json!({"status": "failed", "message": "boom"});
+        let mut topics = HashSet::new();
+        for (by, ended, first) in [
+            (AskedBy::Web, done(), Some(&told_done)),
+            (
+                AskedBy::Web,
+                UpdateResult::failed("boom"),
+                Some(&told_failed),
+            ),
+            (AskedBy::Web, up_to_date(), None),
+            (AskedBy::Hub, done(), None),
+            (AskedBy::Command, UpdateResult::failed("boom"), None),
+        ] {
+            let t = Told::new().await;
+            let updater: Arc<FakeUpdater> = Arc::default();
+            let stage = Stage::Ended(ended);
+            updater.set_progress(vec![Some(Progress { by, stage })]);
+            let state = state_with(&t.h, updater.clone()).await;
+            state.follow();
+            state.self_update.taken_over().await;
+            if let Some(first) = first {
+                let got = t.next().await;
+                let expected = expected(json!(null), first.clone());
+                assert_eq!(got.payload(&t.browser), expected);
+                topics.insert(got.header("Topic").unwrap().to_string());
+            }
+
+            let without_a_stop = UpdateResult::failed("no network");
+            updater.set_results(vec![Some(without_a_stop)]);
+            let begun = state.self_update.begin(AskedBy::Web).await;
+            assert_eq!(begun, Begin::Started);
+            let why = json!({"status": "failed", "message": "no network"});
+            assert_eq!(t.next_payload().await, expected(json!(null), why));
+            t.nothing_more();
+        }
+        assert_eq!(topics.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_update_is_told_by_the_hub_that_asked() {
+        let machine = json!({"id": "m1", "name": row("m1", 1).name});
+        let told_done = json!({"status": "done", "version": "0.22.0"});
+        let told_failed = json!({"status": "failed", "message": "boom"});
+        for (ended, told) in [
+            (done(), Some(told_done)),
+            (UpdateResult::failed("boom"), Some(told_failed)),
+            (UpdateResult::Canceled, None),
+            (up_to_date(), None),
+        ] {
+            let mut t = Told::new().await;
+            let _forward = t.h.updating().await;
+            t.h.poll_finds(json!(ended)).await;
+            if ended != UpdateResult::Canceled {
+                t.h.read_again("tok-1").await;
+            }
+            if let Some(told) = told {
+                assert_eq!(t.next_payload().await, expected(machine.clone(), told));
+            }
+            let last = UpdateResult::failed("the last one");
+            t.h.machines.tell_how_it_ended(&m1(), &last);
+            assert_eq!(t.next_payload().await["message"], "the last one");
+            t.nothing_more();
+        }
     }
 }
