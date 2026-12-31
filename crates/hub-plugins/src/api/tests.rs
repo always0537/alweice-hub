@@ -152,3 +152,35 @@ async fn moves_that_are_refused() {
     assert!(alone.jobs().is_empty());
     alone.plugins.shutdown().await;
 }
+
+#[tokio::test]
+async fn updates_and_retries_that_are_refused() {
+    let alone = Alone::start_with(&[], |_| {}).await;
+    let why = "There is no update for this plugin.";
+    assert_says(&alone, Refused::NoUpdate, "NO_UPDATE", why).await;
+    let gone = Refused::Unavailable("It is gone.".into());
+    assert_says(&alone, gone, "UNAVAILABLE", "It is gone.").await;
+    let state = || State(state_of(&alone));
+    for sent in ["[]", "1", "{"] {
+        let name = Path("jira".to_string());
+        let answer = update(
+            state(),
+            signed_in(),
+            HeaderMap::new(),
+            name,
+            Ok(sent.into()),
+        );
+        assert_bad(answer.await, sent).await;
+    }
+    let agent = Path(("jira".to_string(), "a".to_string()));
+    let answer = settle(
+        state(),
+        signed_in(),
+        HeaderMap::new(),
+        agent,
+        Ok("[]".into()),
+    );
+    assert_bad(answer.await, "[]").await;
+    assert!(alone.jobs().is_empty());
+    alone.plugins.shutdown().await;
+}

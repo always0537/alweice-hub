@@ -5,7 +5,7 @@ use hub_agent::adapters;
 use hub_agent_base::plugins::{Found, Marker};
 use serde_json::Value;
 
-use super::Alone;
+use super::{Alone, url_of};
 use crate::pending::{self, Pending};
 use crate::testing::{
     Files, SKILL, failures, files_of, names_in, offering, own, read_files, row, versioned, write,
@@ -45,6 +45,30 @@ impl Alone {
             alone.fake.put(kind, own("jira", from, "1.0.0", *on));
         }
         alone
+    }
+
+    pub async fn with_installed(kinds: [&str; 3]) -> Alone {
+        let alone = Alone::unlike_each_other(kinds).await;
+        alone.commit_version(1, &[]);
+        let id = alone.add("qa", &offering("qa", &["jira"]), &[]).await;
+        assert_eq!(alone.take(&id, "jira").await, None);
+        alone
+    }
+
+    fn commit_version(&self, version: usize, more: &[(&str, &str)]) {
+        let manifest = versioned(&format!("{version}.0.0"));
+        let skill = format!("{SKILL}{version}");
+        let mut files = vec![
+            ("jira/.claude-plugin/plugin.json", &*manifest),
+            ("jira/skills/a/SKILL.md", &*skill),
+        ];
+        files.extend(more);
+        self.git.commit(&url_of("qa"), &files);
+    }
+
+    pub async fn offer_version(&self, version: usize, more: &[(&str, &str)]) {
+        self.commit_version(version, more);
+        assert_eq!(self.refresh(&self.market().await).await, None);
     }
 
     pub async fn market(&self) -> String {
@@ -168,6 +192,12 @@ impl Alone {
             format!("{whose} {} {}", p.version.unwrap_or_default(), p.enabled)
         };
         plugins.into_iter().map(text).collect()
+    }
+
+    pub fn copy(&self, kind: &str) -> Option<(bool, bool)> {
+        let plugins = self.fake.plugins(kind);
+        let ours = plugins.iter().find(|p| p.name == "jira" && p.ours)?;
+        Some((ours.packed == Some(self.marker("jira")), ours.enabled))
     }
 
     pub fn folders(&self) -> PathBuf {

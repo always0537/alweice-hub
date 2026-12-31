@@ -7,9 +7,10 @@ use tokio::task::JoinSet;
 
 use crate::alone::Alone;
 use crate::alone::jira::IDS;
+use crate::service::SETTLE_LIMIT;
 use crate::testing::{
-    Files, MCP, SKILL, failures, files_of, found, names_in, offering, own, some_files, versioned,
-    write,
+    Files, MCP, SKILL, failures, files_of, found, names_in, offering, own, some_files, states,
+    versioned, write,
 };
 
 #[tokio::test]
@@ -750,4 +751,245 @@ async fn every_way_a_move_goes_on() {
         });
     }
     all_of(tasks).await;
+}
+
+const CUTS: [&str; 3] = ["install_copy", "install_copy done", "set_on done"];
+
+fn is_done_the_second_time(cut: &str) -> bool {
+    cut == "install_copy done"
+}
+
+#[tokio::test]
+async fn an_update_goes_on_after_a_failure() {
+    for cut in CUTS {
+        let alone = Alone::with_installed(KINDS).await;
+        assert_eq!(alone.switch("jira", "b", false).await, None);
+        alone.offer_version(2, &[]).await;
+        alone.fake.fail_times("codex", cut, "no", 1);
+        assert_eq!(alone.update().await, None, "{cut}");
+        assert_eq!(alone.copy("codex"), Some((true, false)), "{cut}");
+        assert!(alone.pending().await.is_empty(), "{cut}");
+
+        alone.offer_version(3, &[]).await;
+        alone.fake.fail_times("codex", cut, "no", 2);
+        let failed = alone.update().await;
+        if is_done_the_second_time(cut) {
+            assert_eq!(failed, None);
+        } else {
+            failures(failed);
+            assert_eq!(alone.left().await, ["b jira false - true no"], "{cut}");
+            assert_eq!(alone.settle("b").await, None, "{cut}");
+        }
+        alone.fake.mend("codex", cut);
+        assert_eq!(alone.copy("codex"), Some((true, false)), "{cut}");
+        assert!(alone.pending().await.is_empty(), "{cut}");
+        alone.plugins.shutdown().await;
+    }
+}
+
+async fn takes_too_long(alone: &Alone, kind: &str, cut: &str) {
+    alone.held_at(kind, cut).await;
+    alone.fake.hold(kind, cut);
+    alone.time_passes(SETTLE_LIMIT).await;
+}
+
+#[tokio::test]
+async fn an_update_goes_on_after_it_took_too_long() {
+    for cut in CUTS {
+        let alone = Alone::with_installed(KINDS).await;
+        assert_eq!(alone.switch("jira", "b", false).await, None);
+        alone.offer_version(2, &[]).await;
+        alone.fake.hold("codex", cut);
+        let job = alone.begin(alone.plugins.update("jira".into())).await;
+        takes_too_long(&alone, "codex", cut).await;
+        if is_done_the_second_time(cut) {
+            assert_eq!(alone.end_of(&job).await, None);
+        } else {
+            takes_too_long(&alone, "codex", cut).await;
+            let failed = failures(alone.end_of(&job).await);
+            assert_eq!(failed[0][1], "This took too long.");
+            alone.fake.hold("codex", cut).add_permits(9);
+            assert_eq!(alone.settle("b").await, None, "{cut}");
+        }
+        assert_eq!(alone.copy("codex"), Some((true, false)), "{cut}");
+        assert!(alone.pending().await.is_empty(), "{cut}");
+        alone.plugins.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn each_agent_has_its_own_time() {
+    let alone = Alone::with_installed(KINDS).await;
+    assert_eq!(alone.switch("jira", "b", false).await, None);
+    alone.offer_version(2, &[]).await;
+    let limit = alone.knobs.limit;
+    assert!(SETTLE_LIMIT < limit && limit < 2 * SETTLE_LIMIT);
+    alone.fake.hold("codex", "install_copy");
+    let job = alone.begin(alone.plugins.update("jira".into())).await;
+    for _ in 0..2 {
+        takes_too_long(&alone, "codex", "install_copy").await;
+    }
+    let why = "This took too long.";
+    let failed = alone.end_of(&job).await;
+    assert_eq!(failures(failed), json!([["b", why]]));
+    assert_eq!(alone.copy("agy"), Some((true, true)));
+    let left = format!("b jira false - true {why}");
+    assert_eq!(alone.left().await, [left]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_goes_on_after_a_stop() {
+    for cut in CUTS {
+        let mut alone = Alone::with_installed(KINDS).await;
+        assert_eq!(alone.switch("jira", "b", false).await, None);
+        alone.offer_version(2, &[]).await;
+        let held = alone.fake.hold("codex", cut);
+        alone.begin(alone.plugins.update("jira".into())).await;
+        alone.held_at("codex", cut).await;
+        let there = match cut {
+            "install_copy" => (false, false),
+            "install_copy done" => (true, true),
+            _ => (true, false),
+        };
+        assert_eq!(alone.copy("codex"), Some(there), "{cut}");
+        assert_eq!(alone.pending().await.len(), 2, "{cut}");
+        alone.plugins.shutdown().await;
+        held.add_permits(9);
+        alone.restart().await;
+        alone.until("the job", || alone.jobs().is_empty()).await;
+        assert_eq!(alone.in_store("jira"), "2", "{cut}");
+        assert_eq!(alone.copy("codex"), Some((true, false)), "{cut}");
+        assert_eq!(alone.copy("agy"), Some((true, true)), "{cut}");
+        let shown = states(&alone.list().await, "jira");
+        assert_eq!(shown, ["on", "off", "on"], "{cut}");
+        assert!(alone.pending().await.is_empty(), "{cut}");
+        alone.plugins.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn tries_one_agent_again() {
+    let alone = Alone::with_installed(KINDS).await;
+    let (plugins, fake) = (&alone.plugins, &alone.fake);
+    assert_eq!(alone.switch("jira", "b", false).await, None);
+    alone.offer_version(2, &[]).await;
+    fake.fail_times("codex", "set_on", "no", 2);
+    failures(alone.update().await);
+    assert_eq!(alone.copy("codex"), Some((true, true)));
+
+    let held = fake.hold("codex", "set_on");
+    let settle = || alone.begin(plugins.settle("JIRA".into(), "b".into()));
+    let before = alone.changes().len();
+    let job = settle().await;
+    alone.held_at("codex", "set_on").await;
+    assert_eq!(
+        alone.jobs(),
+        [json!({
+            "id": job, "kind": "settle", "plugin": "jira", "marketplace": alone.market().await,
+            "agent": "b", "project": null, "url": null, "state": "running",
+            "step": "updating",
+            "error": null, "failures": [],
+        })]
+    );
+    assert_eq!(settle().await, job);
+    held.add_permits(9);
+    assert_eq!(alone.end_of(&job).await, None);
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    assert_eq!(alone.changes()[before..], ["codex set_on jira false"]);
+    assert!(alone.pending().await.is_empty());
+
+    for (version, on) in [(3, false), (4, true)] {
+        assert_eq!(alone.switch("jira", "b", on).await, None);
+        alone.offer_version(version, &[]).await;
+        fake.fail("codex", "list", "cannot read it");
+        failures(alone.update().await);
+        fake.mend("codex", "list");
+        assert_eq!(alone.copy("codex"), Some((false, on)));
+        assert!(alone.pending().await.is_empty());
+        assert_eq!(alone.settle("b").await, None);
+        assert_eq!(alone.copy("codex"), Some((true, on)));
+        assert!(alone.pending().await.is_empty());
+    }
+    assert_eq!(alone.switch("jira", "c", false).await, None);
+    alone.offer_version(5, &[]).await;
+    fake.fail("agy", "list", "cannot read it");
+    failures(alone.update().await);
+    fake.mend("agy", "list");
+    assert!(!alone.has_new_folder());
+    assert_eq!(alone.settle("c").await, None);
+    assert!(alone.has_new_folder());
+    assert_eq!(alone.copy("agy"), None);
+    plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_start_goes_on_with_what_was_left() {
+    let mut alone = Alone::with_installed(KINDS).await;
+    let calls = alone.fake.calls().len();
+    alone.restart().await;
+    let has_looked = || alone.fake.calls().len() >= calls + 3;
+    alone.until("the look", has_looked).await;
+    assert!(alone.jobs().is_empty());
+    assert_eq!(alone.fake.calls().len(), calls + 3);
+    let before = alone.changes().len();
+
+    alone.leave("b", false, None, true).await;
+    alone.leave("c", true, None, true).await;
+    let held = alone.fake.hold("codex", "list");
+    alone.fake.fail("agy", "set_on", "agy said no");
+    alone.restart().await;
+    let refresh = alone.plugins.refresh(alone.market().await);
+    let refreshing = alone.begin(refresh).await;
+    let shown = alone.jobs();
+    let first = shown[0]["id"].as_str().unwrap();
+    assert_eq!(
+        shown[0],
+        json!({
+            "id": first, "kind": "settle", "plugin": null, "marketplace": null,
+            "agent": null, "project": null, "url": null, "state": "running",
+            "step": "updating",
+            "error": null, "failures": [],
+        })
+    );
+    assert_eq!(shown[1]["id"], refreshing.as_str());
+    assert_eq!(shown[1]["state"], "waiting");
+    held.add_permits(9);
+    let failed = alone.end_of(first).await;
+    assert_eq!(failures(failed), json!([["c", "agy said no"]]));
+    assert_eq!(
+        alone.changes()[before..],
+        ["codex set_on jira false", "agy set_on jira true"]
+    );
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    assert_eq!(alone.left().await, ["c jira true - true agy said no"]);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_switch_goes_before_what_was_left() {
+    let alone = Alone::with_installed(KINDS).await;
+    for agent in ["b", "c"] {
+        assert_eq!(alone.switch("jira", agent, false).await, None);
+    }
+    alone.offer_version(2, &[]).await;
+    alone.fake.fail_times("codex", "install_copy", "no", 2);
+    alone.fake.fail_times("agy", "convert", "no", 2);
+    failures(alone.update().await);
+    assert_eq!(alone.pending().await.len(), 2);
+    for (agent, kind) in [("b", "codex"), ("c", "agy")] {
+        assert_eq!(alone.switch("jira", agent, true).await, None);
+        assert_eq!(alone.copy(kind), Some((true, true)), "{kind}");
+    }
+    assert!(alone.has_new_folder());
+    assert!(alone.pending().await.is_empty());
+
+    alone.offer_version(3, &[]).await;
+    alone.fake.fail_times("codex", "install_copy", "no", 4);
+    failures(alone.update().await);
+    failures(alone.switch("jira", "b", false).await);
+    assert_eq!(alone.left().await, ["b jira false - true no"]);
+    assert_eq!(alone.settle("b").await, None);
+    assert_eq!(alone.copy("codex"), Some((true, false)));
+    alone.plugins.shutdown().await;
 }

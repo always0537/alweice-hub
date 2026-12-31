@@ -1,12 +1,14 @@
 use std::fs;
 
 use hub_agent::adapters;
-use hub_agent_base::plugins::Found;
+use hub_agent_base::plugins::{Found, MARKER_FILE};
 use serde_json::json;
 
 use crate::alone::Alone;
 use crate::service::Refused;
-use crate::testing::{SKILL, failures, files_of, found, own, row, some_files};
+use crate::testing::{
+    SKILL, failures, files_of, found, names_in, offering, own, row, some_files, write,
+};
 
 const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];
 
@@ -237,4 +239,48 @@ async fn removing_calls_a_move_off() {
         assert_eq!(alone.has("claude"), has, "{failing}");
         alone.plugins.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn removing_a_plugin_forgets_what_was_left() {
+    let alone = Alone::with_ids(&["claude", "codex"]).await;
+    let files = [
+        ("jira/skills/a/SKILL.md", SKILL),
+        ("anc/skills/a/SKILL.md", SKILL),
+    ];
+    let offered = offering("qa", &["jira", "anc"]);
+    let id = alone.add("qa", &offered, &files).await;
+    alone.leave_of("Jira", "a", false, None, true).await;
+    alone.leave_of("anc", "a", false, None, true).await;
+    let other = ["a anc false - true -"];
+    assert_eq!(alone.take(&id, "jira").await, None);
+    assert_eq!(alone.left().await, other);
+
+    alone.leave_of("jira", "a", true, None, true).await;
+    alone.leave_of("JIRA", "b", false, None, true).await;
+    alone.fake.fail("codex", "remove", "codex said no");
+    assert!(alone.uninstall("jira").await.is_some());
+    assert_eq!(alone.left().await, other);
+    alone.fake.mend("codex", "remove");
+    assert_eq!(alone.uninstall("jira").await, None);
+    assert_eq!(alone.left().await, other);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_removed_plugin_does_not_come_back() {
+    let mut alone = Alone::with_installed(KINDS).await;
+    alone.offer_version(2, &[]).await;
+    let store = alone.inner().store();
+    let marker = store.join("plugins/jira").join(MARKER_FILE);
+    let marker = fs::read_to_string(marker).unwrap();
+    assert_eq!(alone.update().await, None);
+    write(&store, &format!(".old-jira/{MARKER_FILE}"), &marker);
+    write(&store, ".old-jira/skills/a/SKILL.md", SKILL);
+    assert_eq!(alone.uninstall("jira").await, None);
+    alone.restart().await;
+    assert_eq!(row(&alone.list().await, "jira")["installed"], false);
+    assert_eq!(names_in(&store), [".claude-plugin", "plugins"]);
+    assert!(alone.stored().is_empty());
+    alone.plugins.shutdown().await;
 }
