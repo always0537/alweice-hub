@@ -10,6 +10,7 @@ mod pulls;
 mod rig;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod text;
 
 use std::sync::Arc;
 

@@ -1,12 +1,17 @@
+pub mod bitbucket;
+#[cfg(test)]
+mod contract;
+
 use std::fmt;
 
 use async_trait::async_trait;
+use serde::Serialize;
 
 use crate::calls::CallError;
 use crate::ctx::HostCtx;
 use crate::pull::{Method, Pull, PullId};
 
-pub static ALL: &[&dyn GitHost] = &[];
+pub static ALL: &[&dyn GitHost] = &[&bitbucket::Bitbucket];
 
 #[async_trait]
 pub trait GitHost: Send + Sync {
@@ -20,13 +25,25 @@ pub trait GitHost: Send + Sync {
     async fn approve(&self, at: &HostCtx, pull: &Pull) -> Result<(), HostError>;
 }
 
+impl dyn GitHost {
+    pub(crate) async fn list_to_show(
+        &self,
+        at: &HostCtx,
+        before: &[Pull],
+    ) -> Result<Vec<Pull>, HostError> {
+        let pulls = self.list(at, before).await?.into_iter();
+        let shown = pulls.map(|pull| pull.fit_to_show(self.list_url_domain()));
+        Ok(shown.collect())
+    }
+}
+
 impl fmt::Debug for dyn GitHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.id())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Details {
     pub files: Option<u64>,
     pub added: Option<u64>,

@@ -19,6 +19,8 @@ pub struct Asked {
 
 pub struct Held(watch::Sender<bool>);
 
+type Responder = Arc<dyn Fn(&Asked) -> Result<Value, CallError> + Send + Sync>;
+
 impl Held {
     pub fn release(&self) {
         self.0.send_replace(true);
@@ -29,7 +31,9 @@ impl Held {
 struct State {
     sign_ins: HashMap<String, u64>,
     answers: HashMap<(String, String), Result<Value, CallError>>,
+    responder: Option<Responder>,
     holds: Vec<(String, watch::Receiver<bool>)>,
+    holds_of_all: Vec<(String, watch::Receiver<bool>)>,
     asked: Vec<Asked>,
 }
 
@@ -60,9 +64,7 @@ impl FakeCalls {
     }
 
     pub fn answer(&self, service: &str, tool: &str, data: Value) {
-        let text = json!({ "data": data }).to_string();
-        let result = json!({ "content": [{ "type": "text", "text": text }], "isError": false });
-        self.set_answer(service, tool, Ok(result));
+        self.set_answer(service, tool, Ok(answer_with(data)));
     }
 
     pub fn fail(&self, service: &str, what: &str, error: CallError) {
@@ -72,6 +74,19 @@ impl FakeCalls {
     fn set_answer(&self, service: &str, what: &str, answer: Result<Value, CallError>) {
         let key = (service.to_string(), what.to_string());
         self.state().answers.insert(key, answer);
+    }
+
+    pub fn respond(
+        &self,
+        responder: impl Fn(&Asked) -> Result<Value, CallError> + Send + Sync + 'static,
+    ) {
+        self.state().responder = Some(Arc::new(responder));
+    }
+
+    pub fn hold_all(&self, what: &str) -> Held {
+        let (sender, gate) = watch::channel(false);
+        self.state().holds_of_all.push((what.to_string(), gate));
+        Held(sender)
     }
 
     pub fn hold_next(&self, service: &str) -> Held {
@@ -85,27 +100,44 @@ impl FakeCalls {
     }
 
     async fn answered(&self, service: &str, what: &str, args: Value) -> Result<Value, CallError> {
-        let (answer, gate) = {
+        let asked = Asked {
+            service: service.to_string(),
+            what: what.to_string(),
+            args,
+        };
+        let (answer, responder, gate) = {
             let mut state = self.state();
-            state.asked.push(Asked {
-                service: service.to_string(),
-                what: what.to_string(),
-                args,
-            });
+            state.asked.push(asked.clone());
             let key = (service.to_string(), what.to_string());
             let held = state.holds.iter().position(|(held, _)| held == service);
-            let gate = held.map(|at| state.holds.remove(at).1);
-            (state.answers.get(&key).cloned(), gate)
+            let gate = held.map(|at| state.holds.remove(at).1).or_else(|| {
+                let mut holds = state.holds_of_all.iter();
+                let held = holds.find(|(held, _)| what.contains(held));
+                held.map(|(_, gate)| gate.clone())
+            });
+            let answer = state.answers.get(&key).cloned();
+            (answer, state.responder.clone(), gate)
         };
         if let Some(mut gate) = gate {
             let _ = gate.wait_for(|is_open| *is_open).await;
         }
-        answer.unwrap_or_else(|| {
-            Err(CallError::Refused {
-                status: Some(404),
-                said: format!("Nothing answers {what}."),
-            })
-        })
+        match (answer, responder) {
+            (Some(answer), _) => answer,
+            (None, Some(responder)) => responder(&asked),
+            (None, None) => Err(refusal(404, "Nothing answers.")),
+        }
+    }
+}
+
+pub fn answer_with(data: Value) -> Value {
+    let text = json!({ "data": data }).to_string();
+    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+}
+
+pub fn refusal(status: u16, said: &str) -> CallError {
+    CallError::Refused {
+        status: Some(status),
+        said: said.to_string(),
     }
 }
 

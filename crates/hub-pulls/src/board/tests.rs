@@ -14,7 +14,10 @@ fn memos(board: &Board) -> Vec<Memo> {
 
 fn follow(board: &mut Board, one: Option<u64>, two: Option<u64>) -> Vec<&'static str> {
     let updates = board.follow_sign_ins(signed_in(one, two), 1000);
-    updates.iter().map(|update| update.host.id()).collect()
+    updates
+        .iter()
+        .map(|update| update.visit.host.id())
+        .collect()
 }
 
 #[test]

@@ -1,12 +1,12 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hub_base::clock::Clock;
 use serde_json::Value;
 
 use crate::calls::{CallError, ServiceCalls};
-
-const SAID_CHARS: usize = 300;
+use crate::text::fit_to_show;
 
 #[derive(Debug, Clone, Default)]
 pub struct Memo(Arc<Mutex<HashMap<&'static str, Value>>>);
@@ -30,6 +30,7 @@ pub struct HostCtx {
     calls: Arc<dyn ServiceCalls>,
     clock: Arc<dyn Clock>,
     pub memo: Memo,
+    asked_too_often: AtomicBool,
 }
 
 impl HostCtx {
@@ -38,12 +39,14 @@ impl HostCtx {
         calls: Arc<dyn ServiceCalls>,
         clock: Arc<dyn Clock>,
         memo: Memo,
+        is_paused: bool,
     ) -> HostCtx {
         HostCtx {
             service,
             calls,
             clock,
             memo,
+            asked_too_often: AtomicBool::new(is_paused),
         }
     }
 
@@ -52,11 +55,37 @@ impl HostCtx {
     }
 
     pub async fn call(&self, tool: &str, args: Value) -> Result<Value, CallError> {
-        data_of(&self.calls.call(self.service, tool, args).await?)
+        let call = self.calls.call(self.service, tool, args);
+        self.unless_paused(async { data_of(&call.await?) }).await
     }
 
     pub async fn send(&self, path: &str, body: Option<Value>) -> Result<Value, CallError> {
-        self.calls.send(self.service, path, body).await
+        let send = self.calls.send(self.service, path, body);
+        self.unless_paused(send).await
+    }
+
+    pub(crate) fn was_asked_too_often(&self) -> bool {
+        self.asked_too_often.load(Ordering::SeqCst)
+    }
+
+    async fn unless_paused(
+        &self,
+        ask: impl Future<Output = Result<Value, CallError>>,
+    ) -> Result<Value, CallError> {
+        if self.was_asked_too_often() {
+            return Err(CallError::Refused {
+                status: Some(429),
+                said: String::new(),
+            });
+        }
+        let answer = ask.await;
+        if let Err(CallError::Refused {
+            status: Some(429), ..
+        }) = &answer
+        {
+            self.asked_too_often.store(true, Ordering::SeqCst);
+        }
+        answer
     }
 }
 
@@ -74,14 +103,8 @@ fn data_of(result: &Value) -> Result<Value, CallError> {
     }
     match answer.get_mut("data") {
         Some(data) => Ok(data.take()),
-        None => Err(CallError::Unknown),
+        None => Err(CallError::Unreachable("the answer has no data".to_string())),
     }
-}
-
-fn fit_to_show(text: &str) -> String {
-    let spaced = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let shown = spaced.chars().filter(|c| !c.is_control());
-    shown.take(SAID_CHARS).collect()
 }
 
 #[cfg(test)]

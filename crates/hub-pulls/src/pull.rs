@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::text::{fit_to_show, url_within};
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PullId {
     pub full_name: String,
@@ -40,6 +42,23 @@ pub struct Pull {
 impl Pull {
     pub fn key(&self) -> String {
         self.id.key(self.host)
+    }
+
+    pub(crate) fn fit_to_show(mut self, domain: &str) -> Pull {
+        for text in [&mut self.title, &mut self.author, &mut self.repo] {
+            *text = fit_to_show(text);
+        }
+        for text in [&mut self.said, &mut self.target].into_iter().flatten() {
+            *text = fit_to_show(text);
+        }
+        for person in &mut self.people {
+            person.name = fit_to_show(&person.name);
+        }
+        self.url = self.url.and_then(|url| url_within(&url, domain));
+        self.reasons.sort();
+        self.reasons.dedup();
+        self.people.sort_by_key(|person| person.status);
+        self
     }
 }
 
@@ -89,10 +108,10 @@ pub struct Person {
     pub me: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PersonStatus {
-    Approved,
     Changes,
+    Approved,
     Waiting,
 }

@@ -7,7 +7,11 @@ use hub_base::testing::{JSON, PASSWORD, PartCore, assert_error, browser, sign_in
 use hub_pulls::testing::{FakeCalls, ONE};
 use hub_pulls::{Deps, Hooks, PullsState};
 
-const ROUTES: [(&str, &str); 2] = [("GET", "/api/pulls"), ("POST", "/api/pulls/refresh")];
+const ROUTES: [(&str, &str); 3] = [
+    ("GET", "/api/pulls"),
+    ("POST", "/api/pulls/refresh"),
+    ("GET", "/api/pulls/details?key=one:acme/web-app:1"),
+];
 
 fn start(calls: &FakeCalls) -> PartCore<PullsState, Hooks> {
     let hooks = Hooks {

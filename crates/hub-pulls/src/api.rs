@@ -1,6 +1,6 @@
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::extract::rejection::BytesRejection;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -9,6 +9,7 @@ use hub_base::auth::Auth;
 use hub_base::body::object;
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::PullsState;
@@ -17,6 +18,7 @@ pub(crate) fn routes() -> Router<PullsState> {
     Router::new()
         .route("/api/pulls", get(list))
         .route("/api/pulls/refresh", post(refresh))
+        .route("/api/pulls/details", get(details))
 }
 
 async fn list(State(state): State<PullsState>, auth: Option<Extension<Auth>>) -> Response {
@@ -39,6 +41,33 @@ async fn refresh(
         Err(e) => return e.into_response(),
     }
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
+#[derive(Deserialize)]
+struct Which {
+    key: String,
+}
+
+fn gone() -> ApiError {
+    let message = "This PR is no longer open.";
+    ApiError::new(StatusCode::NOT_FOUND, "PULL_GONE", message)
+}
+
+async fn details(
+    State(state): State<PullsState>,
+    auth: Option<Extension<Auth>>,
+    which: Result<Query<Which>, QueryRejection>,
+) -> Response {
+    if let Err(refused) = browser_sign_in(auth) {
+        return refused;
+    }
+    let Ok(Query(which)) = which else {
+        return ApiError::bad_request("\"key\" is missing.").into_response();
+    };
+    match state.pulls.details(&which.key).await {
+        Some(details) => Json(details).into_response(),
+        None => gone().into_response(),
+    }
 }
 
 fn read_max_age(body: Result<Bytes, BytesRejection>) -> Result<i64, ApiError> {

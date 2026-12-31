@@ -11,15 +11,18 @@ testing = ["test-hooks", "hub-base/testing"]
 
 [dependencies]
 async-trait = "0.1.92"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
+futures-util = { version = "0.3.34", default-features = false }
 hub-base.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+time = { version = "0.3.55", features = ["parsing"] }
 tokio.workspace = true
 workspace-hack.workspace = true
 
 [dev-dependencies]
 hub-base = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.
 [lints.cargo]

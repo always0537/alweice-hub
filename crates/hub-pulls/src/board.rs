@@ -1,9 +1,12 @@
 use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::Serialize;
+use tokio::sync::OnceCell;
 
 use crate::ctx::Memo;
-use crate::hosts::{GitHost, HostError};
+use crate::hosts::{Details, GitHost, HostError};
 use crate::pull::Pull;
 
 const TOO_MANY_PAUSE_SECS: i64 = 5 * 60;
@@ -26,17 +29,50 @@ struct SignedIn {
     updating: bool,
     started_at: Option<i64>,
     paused_until: Option<i64>,
+    details: HashMap<String, DetailsOfCommit>,
+}
+
+struct DetailsOfCommit {
+    commit: (Option<String>, Option<i64>),
+    read: Arc<OnceCell<Details>>,
+}
+
+pub(crate) struct Visit {
+    pub(crate) host: &'static dyn GitHost,
+    pub(crate) sign_in: u64,
+    pub(crate) memo: Memo,
+    pub(crate) is_paused: bool,
+}
+
+pub(crate) struct Update {
+    pub(crate) visit: Visit,
+    pub(crate) before: Vec<Pull>,
+}
+
+pub(crate) struct DetailsWanted {
+    pub(crate) visit: Visit,
+    pub(crate) pull: Pull,
+    pub(crate) read: Arc<OnceCell<Details>>,
 }
 
 impl Column {
+    fn visit(&self, now: i64) -> Option<Visit> {
+        let signed_in = self.signed_in.as_ref()?;
+        Some(Visit {
+            host: self.host,
+            sign_in: signed_in.number,
+            memo: signed_in.memo.clone(),
+            is_paused: signed_in.is_paused(now),
+        })
+    }
+
     fn start(&mut self, now: i64) -> Option<Update> {
+        let visit = self.visit(now)?;
         let signed_in = self.signed_in.as_mut()?;
         signed_in.updating = true;
         signed_in.started_at = Some(now);
         Some(Update {
-            host: self.host,
-            sign_in: signed_in.number,
-            memo: signed_in.memo.clone(),
+            visit,
             before: signed_in.pulls.clone(),
         })
     }
@@ -53,22 +89,23 @@ impl SignedIn {
             updating: false,
             started_at: None,
             paused_until: None,
+            details: HashMap::new(),
         }
+    }
+
+    fn is_paused(&self, now: i64) -> bool {
+        self.paused_until.is_some_and(|until| now < until)
+    }
+
+    fn pause(&mut self, now: i64) {
+        self.paused_until = Some(now.saturating_add(TOO_MANY_PAUSE_SECS));
+        self.problem = Some(HostError::TooMany.problem());
     }
 
     fn may_start(&self, max_age: i64, now: i64) -> bool {
         let is_recent = |at: i64| (at..at.saturating_add(max_age)).contains(&now);
-        !self.updating
-            && self.paused_until.is_none_or(|until| now >= until)
-            && !self.started_at.is_some_and(is_recent)
+        !self.updating && !self.is_paused(now) && !self.started_at.is_some_and(is_recent)
     }
-}
-
-pub(crate) struct Update {
-    pub(crate) host: &'static dyn GitHost,
-    pub(crate) sign_in: u64,
-    pub(crate) memo: Memo,
-    pub(crate) before: Vec<Pull>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -151,29 +188,66 @@ impl Board {
         read: Result<Vec<Pull>, HostError>,
         now: i64,
     ) {
-        let mut columns = self.columns.iter_mut();
-        let column = columns.find(|column| column.host.id() == update.host.id());
-        let signed_in = column.and_then(|column| column.signed_in.as_mut());
-        let Some(signed_in) = signed_in.filter(|s| s.number == update.sign_in) else {
+        let Some(signed_in) = self.signed_in_as(&update.visit) else {
             return;
         };
         signed_in.updating = false;
-        if sign_in_now != Some(update.sign_in) {
+        if sign_in_now != Some(update.visit.sign_in) {
             return;
         }
         match read {
             Ok(pulls) => {
                 signed_in.pulls = pulls;
+                let pulls = signed_in.pulls.iter();
+                let keys: Vec<String> = pulls.map(Pull::key).collect();
+                signed_in.details.retain(|key, _| keys.contains(key));
                 signed_in.read_at = Some(now);
                 signed_in.problem = None;
             }
-            Err(error) => {
-                if error == HostError::TooMany {
-                    signed_in.paused_until = Some(now.saturating_add(TOO_MANY_PAUSE_SECS));
-                }
-                signed_in.problem = Some(error.problem());
-            }
+            Err(error) => signed_in.problem = Some(error.problem()),
         }
+    }
+
+    pub(crate) fn pause(&mut self, visit: &Visit, now: i64) {
+        if let Some(signed_in) = self.signed_in_as(visit) {
+            signed_in.pause(now);
+        }
+    }
+
+    fn signed_in_as(&mut self, visit: &Visit) -> Option<&mut SignedIn> {
+        let mut columns = self.columns.iter_mut();
+        let column = columns.find(|column| column.host.id() == visit.host.id())?;
+        let signed_in = column.signed_in.as_mut();
+        signed_in.filter(|signed_in| signed_in.number == visit.sign_in)
+    }
+
+    pub(crate) fn details_of(&mut self, key: &str, now: i64) -> Option<DetailsWanted> {
+        self.columns.iter_mut().find_map(|column| {
+            let visit = column.visit(now)?;
+            let signed_in = column.signed_in.as_mut()?;
+            let pull = signed_in
+                .pulls
+                .iter()
+                .find(|pull| pull.key() == key)?
+                .clone();
+            let head = pull.head.clone();
+            let updated_at = head.is_none().then_some(pull.updated_at);
+            let commit = (head, updated_at);
+            let known = signed_in.details.get(key);
+            let read = match known.filter(|known| known.commit == commit) {
+                Some(known) => known.read.clone(),
+                None => {
+                    let read = Arc::<OnceCell<Details>>::default();
+                    let details = DetailsOfCommit {
+                        commit,
+                        read: read.clone(),
+                    };
+                    signed_in.details.insert(key.to_string(), details);
+                    read
+                }
+            };
+            Some(DetailsWanted { visit, pull, read })
+        })
     }
 
     pub(crate) fn view(&self) -> View {

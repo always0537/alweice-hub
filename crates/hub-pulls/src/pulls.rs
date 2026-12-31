@@ -6,10 +6,10 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use crate::board::{Board, Update, View};
+use crate::board::{Board, Update, View, Visit};
 use crate::calls::ServiceCalls;
 use crate::ctx::HostCtx;
-use crate::hosts::GitHost;
+use crate::hosts::{Details, GitHost};
 
 #[derive(Clone)]
 pub(crate) struct Pulls(Arc<Inner>);
@@ -77,12 +77,43 @@ impl Pulls {
     }
 
     async fn update(self, update: Update) {
-        let Inner { calls, clock, .. } = &*self.0;
-        let id = update.host.id();
-        let at = HostCtx::new(id, calls.clone(), clock.clone(), update.memo.clone());
-        let read = update.host.list(&at, &update.before).await;
-        let now = clock.now();
-        self.change(|board| board.finish(&update, calls.sign_in(id), read, now));
+        let visit = &update.visit;
+        let at = self.ctx(visit);
+        let read = visit.host.list_to_show(&at, &update.before).await;
+        let now = self.0.clock.now();
+        self.change(|board| {
+            let sign_in = self.0.calls.sign_in(visit.host.id());
+            board.finish(&update, sign_in, read, now);
+            if at.was_asked_too_often() {
+                board.pause(visit, now);
+            }
+        });
+    }
+
+    pub(crate) async fn details(&self, key: &str) -> Option<Details> {
+        let now = self.0.clock.now();
+        let wanted = self.change(|board| board.details_of(key, now))?;
+        let (visit, pull) = (&wanted.visit, &wanted.pull);
+        let read = wanted.read.get_or_try_init(|| async {
+            let at = self.ctx(visit);
+            let details = visit.host.details(&at, pull).await;
+            self.leave(visit, &at);
+            details
+        });
+        Some(read.await.copied().unwrap_or_default())
+    }
+
+    fn ctx(&self, visit: &Visit) -> HostCtx {
+        let (calls, clock) = (self.0.calls.clone(), self.0.clock.clone());
+        let id = visit.host.id();
+        HostCtx::new(id, calls, clock, visit.memo.clone(), visit.is_paused)
+    }
+
+    fn leave(&self, visit: &Visit, at: &HostCtx) {
+        if at.was_asked_too_often() && !visit.is_paused {
+            let now = self.0.clock.now();
+            self.change(|board| board.pause(visit, now));
+        }
     }
 
     fn change<T>(&self, change: impl FnOnce(&mut Board) -> T) -> T {
