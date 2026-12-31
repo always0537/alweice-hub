@@ -12,6 +12,23 @@ fn parts_workspace() -> Workspace {
     Workspace::parse(PARTS_METADATA, "/repo").unwrap()
 }
 
+fn select(
+    changed: &[String],
+    workspace: &Workspace,
+    changed_tags: &ChangedTags,
+    base_label: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Selection {
+    super::select(
+        changed,
+        workspace,
+        changed_tags,
+        &ChangedSettings::new(),
+        base_label,
+        exists,
+    )
+}
+
 fn select_with(changed: &[&str], exists: impl Fn(&str) -> bool) -> Selection {
     let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
     select(
@@ -552,6 +569,86 @@ fn a_changed_tag_picks_its_row() {
     let before = parse("a.uses = ['x']\nb.uses = ['x']\nc.uses = ['x']");
     let now = parse("# moved\nb.uses = ['x', 'y']\na.uses = ['x']\nd.uses = ['x']");
     assert_eq!(Vec::from_iter(changed_tags(&before, &now)), ["b", "c", "d"]);
+}
+
+fn selected_with_settings(
+    changed: &[&str],
+    settings: &[(&str, Result<&[&str], &str>)],
+) -> Selection {
+    let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
+    let settings = settings
+        .iter()
+        .map(|(path, crates)| {
+            let crates = crates
+                .map(|names| names.iter().map(|name| name.to_string()).collect())
+                .map_err(String::from);
+            (path.to_string(), crates)
+        })
+        .collect();
+    super::select(
+        &changed,
+        &tagged_workspace(),
+        &ChangedTags::new(),
+        &settings,
+        "HEAD^1",
+        |_| true,
+    )
+}
+
+#[test]
+fn changed_settings_pick_like_a_change_to_their_crates() {
+    for name in ["hub-cli", "hub-core", "hub-plugins", "hub-http"] {
+        for path in ["Cargo.lock", "Cargo.toml"] {
+            let by_settings = selected_with_settings(&[path], &[(path, Ok(&[name]))]);
+            let by_source = selected_in_parts(&[&format!("crates/{name}/src/x.rs")]);
+            assert_eq!(
+                by_settings.reasons,
+                by_source.reasons.replace(&format!("crates/{name}"), path)
+            );
+            assert_eq!(parts(by_settings), parts(by_source), "{path}: {name}");
+        }
+    }
+    assert_eq!(
+        selected_with_settings(&["Cargo.toml"], &[("Cargo.toml", Ok(&[]))]).reasons,
+        "changed: Cargo.toml → no tests"
+    );
+}
+
+#[test]
+fn changed_settings_add_to_the_other_changes() {
+    let by_settings = selected_with_settings(
+        &[
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/hub-cli/tests/manifest.rs",
+        ],
+        &[
+            ("Cargo.lock", Ok(&["hub-cli"])),
+            ("Cargo.toml", Ok(&["hub-files"])),
+        ],
+    );
+    let by_source = selected_in_parts(&["crates/hub-cli/src/x.rs", "crates/hub-files/src/x.rs"]);
+    assert_eq!(parts(by_settings), parts(by_source));
+}
+
+#[test]
+fn settings_that_reach_every_crate_pick_everything() {
+    for (crates, why) in [
+        (
+            Ok(&["hub-cli", "workspace-hack"][..]),
+            "base crate workspace-hack",
+        ),
+        (
+            Err("cannot read: git show failed"),
+            "cannot read: git show failed",
+        ),
+        (Err("workspace.package"), "workspace.package"),
+    ] {
+        assert_eq!(
+            selected_with_settings(&["Cargo.lock"], &[("Cargo.lock", crates)]),
+            Selection::everything(&format!("changed Cargo.lock ({why})"))
+        );
+    }
 }
 
 #[test]

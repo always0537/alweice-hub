@@ -11,6 +11,10 @@ use crate::ci::cargo_command;
 use crate::repo_root;
 use crate::tags::{self, Tag, Tags};
 
+mod settings;
+
+use settings::ChangedSettings;
+
 #[derive(Debug, PartialEq)]
 pub struct Selection {
     pub rust: Rust,
@@ -62,6 +66,7 @@ struct Package {
     name: String,
     folder: String,
     uses: BTreeSet<String>,
+    declares: BTreeSet<String>,
     tests: Vec<String>,
     has_lib: bool,
     has_bin: bool,
@@ -92,7 +97,13 @@ impl Workspace {
             .iter()
             .map(|(at, package)| {
                 let manifest = string(package, "manifest_path", at)?;
-                let uses = array(package, "dependencies", at)?
+                let dependencies = array(package, "dependencies", at)?;
+                let declares = dependencies
+                    .iter()
+                    .filter_map(|d| d["rename"].as_str().or(d["name"].as_str()))
+                    .map(String::from)
+                    .collect();
+                let uses = dependencies
                     .iter()
                     .filter(|dependency| dependency["path"].is_string())
                     .filter_map(|dependency| dependency["name"].as_str())
@@ -106,6 +117,7 @@ impl Workspace {
                     folder: package_folder(manifest, root)
                         .ok_or_else(|| format!("{at}manifest_path is not in {root}: {manifest}"))?,
                     uses,
+                    declares,
                     tests,
                     has_lib: !target_names(package, "lib").is_empty(),
                     has_bin: !target_names(package, "bin").is_empty(),
@@ -187,6 +199,14 @@ impl Workspace {
         self.packages
             .iter()
             .find(|p| p.folder.strip_prefix("crates/") == Some(folder))
+    }
+
+    fn that_declare(&self, dependencies: &BTreeSet<String>) -> BTreeSet<String> {
+        self.packages
+            .iter()
+            .filter(|p| !p.declares.is_disjoint(dependencies))
+            .map(|p| p.name.clone())
+            .collect()
     }
 
     fn with_dependents(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
@@ -355,6 +375,7 @@ pub fn select(
     changed: &[String],
     workspace: &Workspace,
     changed_tags: &ChangedTags,
+    changed_settings: &ChangedSettings,
     base_label: &str,
     exists: impl Fn(&str) -> bool,
 ) -> Selection {
@@ -429,7 +450,22 @@ pub fn select(
             Class::Docs => {
                 scopes.insert("docs");
             }
-            Class::Shared => for_everything.push(format!("{path} (shared settings)")),
+            Class::Shared => match changed_settings.get(path) {
+                None => for_everything.push(format!("{path} (shared settings)")),
+                Some(Err(why)) => for_everything.push(format!("{path} ({why})")),
+                Some(Ok(crates)) => {
+                    scopes.insert(path);
+                    for name in crates {
+                        if BASE_CRATES.contains(&name.as_str()) {
+                            for_everything.push(format!("{path} (base crate {name})"));
+                        }
+                        if ASSEMBLY.contains(&name.as_str()) {
+                            assembly.insert(name.clone());
+                        }
+                        changed_crates.insert(name.clone());
+                    }
+                }
+            },
             Class::Unclassified => for_everything.push(format!("{path} (not classified)")),
         }
         for (start, reader) in READ_ELSEWHERE {
@@ -731,6 +767,7 @@ fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
         &changed,
         &workspace,
         &read_changed_tags(root, &rev, &changed)?,
+        &settings::read(root, &rev, &changed, &workspace),
         &label,
         |path| root.join(path).exists(),
     ))
