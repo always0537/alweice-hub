@@ -897,6 +897,7 @@ impl Sessions {
         let last = self.last_reports(vec![id.to_string()]).await;
         let leaving = self.delete_untold(id).await?;
         self.tell_leads(leaving, last);
+        self.free_workers_of(vec![id.to_string()]);
         Ok(())
     }
 
@@ -947,6 +948,7 @@ impl Sessions {
             self.gone(id);
         }
         self.tell_leads(leaving, last);
+        self.free_workers_of(removed);
         Ok(())
     }
 
@@ -1040,6 +1042,7 @@ impl Sessions {
         if let Some(leaving) = deleted.await? {
             self.gone(id);
             self.tell_leads(leaving, last);
+            self.free_workers_of(vec![id.to_string()]);
         }
         Ok(())
     }

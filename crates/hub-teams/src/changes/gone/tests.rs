@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::*;
-use crate::changes::tests::{Teams, here, lead, worker};
+use crate::changes::tests::{Teams, here, lead, there, worker};
 use crate::check::Check;
 use crate::fake::{THERE, view};
 
@@ -66,9 +66,9 @@ fn assert_told_once(teams: &Teams) {
 async fn the_lead_is_told_of_a_worker_removed_on_another_machine() {
     let teams = a_team().await;
     let _closing = checked(&teams);
-    let there = &teams.world.there;
-    there.hold(&elsewhere()[1..]);
-    let seq = there.change("V", &json!({}));
+    let side = &teams.world.there;
+    side.hold(&elsewhere()[1..]);
+    let seq = side.change("V", &json!({}));
     let hubs = &teams.world.hubs;
     hubs.say(seq, "session.removed", "V", json!({}));
     until_only_u_is_named(&teams).await;
@@ -113,4 +113,75 @@ async fn a_lead_that_could_not_be_told_keeps_the_name() {
     teams.world.here.fail(|_| None);
     teams.changes.let_go_of(&here("L"), &named("V")).await;
     assert_eq!(teams.team_of(&here("L")), None);
+}
+
+async fn until_free(teams: &Teams, place: Place) {
+    let is_free = |live: &crate::live::LiveSessions| {
+        live.get(&place)
+            .is_some_and(|seen| seen.session.lead.is_none())
+    };
+    teams.world.wait("the worker to be free", is_free).await;
+}
+
+fn led_by(id: &str, more: Value) -> Value {
+    let mut worker = worker(id, "M", more);
+    worker["lead"]["hub"] = json!("01HUC");
+    worker
+}
+
+#[tokio::test(start_paused = true)]
+async fn workers_whose_lead_was_removed_on_another_machine_become_leads() {
+    let ended = json!({"state": "ended", "owner": null});
+    let here_now = [
+        led_by("W", json!({"turnRunning": true})),
+        led_by("E", ended),
+    ];
+    let theirs = json!({"owner": "another"});
+    let there_now = [view("M"), led_by("V", json!({})), led_by("T", theirs)];
+    let teams = Teams::new(&here_now, &there_now).await;
+    let _closing = checked(&teams);
+    let side = &teams.world.there;
+    side.hold(&there_now[1..]);
+    let seq = side.change("M", &json!({}));
+    let hubs = &teams.world.hubs;
+    hubs.say(seq, "session.removed", "M", json!({}));
+    for place in [here("W"), here("E"), there("V")] {
+        until_free(&teams, place).await;
+    }
+    assert!(teams.seen(&here("W")).session.turn_running);
+    assert_eq!(teams.lead_of(&there("T")).as_deref(), Some("M"));
+    let calls = teams.changing_calls();
+    assert!(
+        calls.iter().all(|call| call.starts_with("set_lead")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lead_out_of_reach_keeps_its_workers() {
+    let teams = Teams::with(|side, _, _| side.hold(&[led_by("W", json!({}))])).await;
+    let _closing = checked(&teams);
+    let side = &teams.world.there;
+    side.hold(&[view("M")]);
+    teams.world.connect();
+    teams.world.wait_for(THERE, "M", |_| true).await;
+    teams.world.follower.caught_up().await;
+    assert_eq!(teams.lead_of(&here("W")).as_deref(), Some("M"));
+
+    side.hold(&[]);
+    teams.world.disconnect();
+    let away = |live: &crate::live::LiveSessions| !live.is_online(THERE);
+    teams.world.wait("the machine to go", away).await;
+    assert_eq!(teams.lead_of(&here("W")).as_deref(), Some("M"));
+    teams.world.connect();
+    until_free(&teams, here("W")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_that_has_another_lead_by_now_keeps_it() {
+    let here_now = [view("L"), worker("W", "L", json!({}))];
+    let teams = Teams::new(&here_now, &[]).await;
+    teams.changes.free(&here("W"), &named("M")).await;
+    teams.changes.free(&here("W"), &named("L")).await;
+    assert_eq!(teams.changing_calls(), Vec::<String>::new());
 }

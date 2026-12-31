@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::*;
-use crate::sessions::live_tests::{ev, live, prompts_sent, subscribe, turn_done, until};
+use crate::sessions::live_tests::{
+    delay, ev, live, prompts_sent, request, subscribe, turn_done, until,
+};
 use crate::sessions::tests::{Fixture, S1, S2, START};
-use crate::sessions::{NewWorker, Subscription, Team, TeamMember};
+use crate::sessions::{NewWorker, NoticeKind, SessionState, Subscription, Team, TeamMember};
 
 const POLL: Duration = Duration::from_millis(10);
 
@@ -200,4 +202,85 @@ async fn a_worker_that_failed_to_start_never_left() {
     sessions.delete("01W").await.unwrap();
     poll_until("the mail to be kept", || !kept_for(&fx, "01L").is_empty()).await;
     assert_eq!(kept_for(&fx, "01L"), ["01W:removed"]);
+}
+
+async fn no_longer_led(sessions: &Sessions, sub: &mut Subscription, workers: &[&str]) {
+    let mut left = workers.to_vec();
+    while !left.is_empty() {
+        let is_free = |event: &Value| event["data"].get("lead") == Some(&Value::Null);
+        let events = until(sub, "session.patch", is_free).await;
+        let id = events.last().unwrap()["session"].clone();
+        left.retain(|worker| id != *worker);
+    }
+    for id in workers {
+        let view = view_of(sessions, id).await;
+        assert_eq!((view.lead, view.report), (None, None), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn the_workers_of_a_removed_lead_go_on_without_it() {
+    let fx = Fixture::new();
+    fx.add_row("01L", &fx.ok, S1, "lead", START);
+    fx.add_row("01E", &fx.ok, S2, "ended", START);
+    fx.add_row("01M", &fx.ok, "m", "another lead", START);
+    fx.add_row("01O", &fx.ok, "o", "of another team", START);
+    let prompts = json!([
+        {"match": "ask", "steps": [request("r1"), delay(1_000_000)]},
+        {"steps": [delay(1_000_000)]},
+    ]);
+    let start = json!({"agentSessionId": null});
+    fx.write_script(live(start, json!({ "prompts": prompts })));
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let sessions = fx.open().with_notices(tx);
+    let mut sub = subscribe(&sessions).await;
+    let works = fx.create(&sessions, "work").await;
+    let asks = fx.create(&sessions, "ask").await;
+    until(&mut sub, "session.request", |event| {
+        event["session"] == asks
+    })
+    .await;
+    for worker in ["01E", &works, &asks] {
+        put_under(&sessions, worker, "01L").await;
+    }
+    put_under(&sessions, "01O", "01M").await;
+    assert_eq!(view_of(&sessions, &asks).await.asks.len(), 1);
+    let mut sub = subscribe(&sessions).await;
+    while notices.try_recv().is_ok() {}
+
+    sessions.delete("01L").await.unwrap();
+    no_longer_led(&sessions, &mut sub, &["01E", &works, &asks]).await;
+    assert!(view_of(&sessions, &works).await.turn_running);
+    let asking = view_of(&sessions, &asks).await;
+    assert_eq!((asking.state, asking.asks), (SessionState::Waiting, vec![]));
+    let notice = notices.recv().await.unwrap();
+    assert_eq!((notice.session, notice.kind), (asks, NoticeKind::NeedsYou));
+    let lead = view_of(&sessions, "01O").await.lead.unwrap();
+    assert_eq!(lead.session, "01M");
+}
+
+#[tokio::test]
+async fn a_worker_another_hub_runs_is_left_to_that_hub() {
+    let fx = Fixture::new();
+    let other = fx.add_agent(".claude-more", "more", true);
+    fx.add_row("01L", &other, "l", "lead", START);
+    fx.add_row("01A", &fx.ok, S1, "theirs", START);
+    fx.add_row("01B", &fx.ok, S2, "ours", START);
+    let mut script = answering();
+    script["history"] = json!({ S1: { "items": [] } });
+    fx.write_script(script);
+    let sessions = fx.open();
+    put_under(&sessions, "01A", "01L").await;
+    put_under(&sessions, "01B", "01L").await;
+    let another_hub = Caller::Elsewhere {
+        launch: None,
+        tools: None,
+    };
+    let resumed = sessions.resume_as("01A", None, another_hub).await;
+    resumed.unwrap();
+    let mut sub = subscribe(&sessions).await;
+    sessions.remove_agent(&other.id).await.unwrap();
+    no_longer_led(&sessions, &mut sub, &["01B"]).await;
+    let lead = view_of(&sessions, "01A").await.lead.unwrap();
+    assert_eq!(lead.session, "01L");
 }

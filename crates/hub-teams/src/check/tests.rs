@@ -48,6 +48,10 @@ impl Duties for Noted {
     fn worker_gone(&self, lead: &Place, worker: &Member) {
         self.note(format!("{} gone from {}", worker.session, lead.session));
     }
+
+    fn lead_gone(&self, worker: &Place, lead: &Member) {
+        self.note(format!("{} lost {}", worker.session, lead.session));
+    }
 }
 
 struct Teams {

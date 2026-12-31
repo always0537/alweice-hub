@@ -277,12 +277,13 @@ struct Live {
 impl Live {
     fn note_names(&mut self) {
         let sides = self.machines.values();
-        let leads = sides.flat_map(|side| side.sessions.values());
-        let names: HashSet<(String, String)> = leads
+        let sessions = sides.flat_map(|side| side.sessions.values());
+        let names: HashSet<(String, String)> = sessions
             .flat_map(|kept| {
                 let team = kept.session.team.iter();
                 let named = team.flat_map(|team| &team.elsewhere);
-                named.map(|worker| (kept.session.id.clone(), worker.session.clone()))
+                let named = named.chain(&kept.session.lead);
+                named.map(|named| (kept.session.id.clone(), named.session.clone()))
             })
             .collect();
         self.keep_last_seen(&names);
@@ -408,11 +409,11 @@ impl LiveSessions {
         side.is_some_and(|side| side.whole_since.is_some())
     }
 
-    pub(crate) fn was_read_since_named(&self, lead: &Place, worker: &Place) -> Option<bool> {
+    pub(crate) fn was_read_since_named(&self, by: &Place, named: &Place) -> Option<bool> {
         let live = self.lock();
-        let read = live.machines.get(&worker.machine)?.whole_since?;
-        let name = (lead.session.clone(), worker.session.clone());
-        live.named.get(&name).map(|named| read > *named)
+        let read = live.machines.get(&named.machine)?.whole_since?;
+        let name = (by.session.clone(), named.session.clone());
+        live.named.get(&name).map(|since| read > *since)
     }
 
     pub(crate) fn last_seen(&self, session: &str) -> Option<Session> {

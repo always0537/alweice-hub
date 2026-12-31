@@ -64,6 +64,19 @@ fn clear_empty_team(conn: &Connection, lead: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
+fn workers_of(conn: &Connection, leads: &[String]) -> Result<Vec<String>, SessionError> {
+    let mut stmt = conn
+        .prepare("SELECT session FROM workers WHERE lead = ?1 ORDER BY session")
+        .map_err(internal)?;
+    let mut workers = Vec::new();
+    for lead in leads {
+        let of_lead = stmt.query_map([lead], |r| r.get(0)).map_err(internal)?;
+        let of_lead = of_lead.collect::<rusqlite::Result<Vec<String>>>();
+        workers.extend(of_lead.map_err(internal)?);
+    }
+    Ok(workers)
+}
+
 impl Leaving {
     fn mail(self, machine: &str, last: ReportView) -> TeamMail {
         let id = format!("{}:removed", self.worker);
@@ -133,6 +146,30 @@ impl Sessions {
                 ));
             }
         }
+    }
+
+    pub(super) fn free_workers_of(&self, leads: Vec<String>) {
+        let sessions = self.clone();
+        tokio::spawn(async move {
+            let workers = sessions.with_db(move |conn| workers_of(conn, &leads));
+            let freed = match workers.await {
+                Ok(workers) => join_all(workers.iter().map(|id| sessions.free(id))).await,
+                Err(e) => vec![Err(e)],
+            };
+            for e in freed.into_iter().filter_map(Result::err) {
+                if e != SessionError::SessionNotFound {
+                    let what = "Couldn't free a worker whose lead was removed";
+                    sessions.log.error(&format!("{what}: {e}"));
+                }
+            }
+        });
+    }
+
+    async fn free(&self, worker: &str) -> Result<(), SessionError> {
+        if self.owner_elsewhere(worker).await.is_none() {
+            self.set_lead(worker, None).await?;
+        }
+        Ok(())
     }
 
     async fn clear_team_of(&self, lead: &str) -> Result<(), SessionError> {

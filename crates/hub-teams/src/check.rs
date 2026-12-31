@@ -24,6 +24,8 @@ pub(crate) trait Duties: Send + Sync {
     fn asks_the_lead(&self, lead: &Place, worker: &Place, asks: &[Ask]);
 
     fn worker_gone(&self, lead: &Place, worker: &Member);
+
+    fn lead_gone(&self, worker: &Place, lead: &Member);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +40,7 @@ pub(crate) struct Needs {
     pub asks: Vec<(Place, Place, Vec<Ask>)>,
     pub unnamed: Vec<Place>,
     pub gone: Vec<(Place, Member)>,
+    pub leadless: Vec<(Place, Member)>,
     pub to_read: HashSet<String>,
 }
 
@@ -51,6 +54,12 @@ pub(crate) struct Check {
     pub duties: Arc<dyn Duties>,
     pub log: Log,
     pub closing: watch::Receiver<bool>,
+}
+
+enum Missing {
+    No,
+    OnceRead(String),
+    Surely,
 }
 
 pub(crate) struct Everyone {
@@ -149,25 +158,52 @@ impl Check {
             }
             self.look_for(&everyone, lead, team, &mut needs);
         }
+        self.look_for_leads(&everyone, &mut needs);
         needs
     }
 
     fn look_for(&self, everyone: &Everyone, lead: &Place, team: &Team, needs: &mut Needs) {
         for worker in &team.elsewhere {
-            let Some(machine) = everyone.machine_of(&worker.hub) else {
+            match self.is_missing(everyone, lead, worker) {
+                Missing::Surely => needs.gone.push((lead.clone(), worker.clone())),
+                Missing::OnceRead(machine) => {
+                    needs.to_read.insert(machine);
+                }
+                Missing::No => {}
+            }
+        }
+    }
+
+    fn look_for_leads(&self, everyone: &Everyone, needs: &mut Needs) {
+        for worker in &everyone.seen {
+            let Some(lead) = &worker.session.lead else {
                 continue;
             };
-            let place = Place::new(machine, &worker.session);
-            if !self.live.is_online(machine) || self.live.get(&place).is_some() {
+            if !everyone.is_known(&self.live, worker) {
                 continue;
             }
-            match self.live.was_read_since_named(lead, &place) {
-                Some(true) => needs.gone.push((lead.clone(), worker.clone())),
-                Some(false) => {
-                    needs.to_read.insert(machine.to_string());
+            match self.is_missing(everyone, &worker.place, lead) {
+                Missing::Surely => needs.leadless.push((worker.place.clone(), lead.clone())),
+                Missing::OnceRead(machine) => {
+                    needs.to_read.insert(machine);
                 }
-                None => {}
+                Missing::No => {}
             }
+        }
+    }
+
+    fn is_missing(&self, everyone: &Everyone, by: &Place, named: &Member) -> Missing {
+        let Some(machine) = everyone.machine_of(&named.hub) else {
+            return Missing::No;
+        };
+        let place = Place::new(machine, &named.session);
+        if !self.live.is_online(machine) || self.live.get(&place).is_some() {
+            return Missing::No;
+        }
+        match self.live.was_read_since_named(by, &place) {
+            Some(true) => Missing::Surely,
+            Some(false) => Missing::OnceRead(machine.to_string()),
+            None => Missing::No,
         }
     }
 
@@ -181,6 +217,9 @@ impl Check {
         }
         for (lead, worker) in &needs.gone {
             self.duties.worker_gone(lead, worker);
+        }
+        for (worker, lead) in &needs.leadless {
+            self.duties.lead_gone(worker, lead);
         }
         for machine in &needs.to_read {
             self.follower.read_again(machine);
