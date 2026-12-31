@@ -24,8 +24,10 @@ const readings = new Map<MachineId, Reading>()
 const isSupported = (m: MachineId): boolean =>
   m === 'local' || (machineOf(m)?.features?.includes('terminals') ?? false)
 
-const mayHaveTerminals = (m: MachineId): boolean =>
-  isSupported(m) || machineOf(m)?.state === 'offline'
+function mayHaveTerminals(m: MachineId): boolean {
+  const areFeaturesKnown = machineOf(m)?.state === 'connected'
+  return isSupported(m) || !areFeaturesKnown
+}
 
 export function terminalsOf(m: MachineId): TerminalList & { supported: boolean } {
   const { terminals = null, offline = false } = lists.get(m) ?? {}

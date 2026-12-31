@@ -2248,6 +2248,27 @@ describe('terminal cards', () => {
     expect(listed()).toEqual(['Terminals', '/terminals/T1'])
   })
 
+  it('stay, and stay folded, while their machine connects again', async () => {
+    const terminals = [terminalIn('T1', plain('/only'))]
+    const folded = ['m:a:pj:/only']
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ groupBy: 'project', sortBy: 'added', collapsed: folded }),
+    )
+    answer('GET /api/machines/a/api/terminals', { status: 200, body: { terminals, offline: true } })
+    await withMachines([machine('a', { state: 'offline', reason: 'unreachable', features: [] })])
+    router = makeRouter(createMemoryHistory())
+    await router.push('/')
+    w = mount(Sidebar, { props: { width: 280 }, global: { plugins: [router] } })
+    await settle()
+    for (const state of ['connecting', 'offline'] as const) {
+      machineEvent('machine.state', 'a', { state })
+      await settle()
+      expect(projectNames(), state).toEqual(['only'])
+      expect(saved(), state).toEqual(folded)
+    }
+  })
+
   describe('ended with ×', () => {
     const END = 'DELETE /api/terminals/T1'
     const FORCE = `${END}?force=1`
