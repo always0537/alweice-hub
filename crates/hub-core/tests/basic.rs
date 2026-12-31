@@ -59,7 +59,9 @@ fn the_folders_part_is_wired() {
     let r = with_token(&c, "GET", "/api/hub", None);
     let features = r.json()["features"].take();
     let features = features.as_array().unwrap();
-    assert!(features.contains(&json!("git-changes")), "{features:?}");
+    for feature in ["git-changes", "terminals"] {
+        assert!(features.contains(&json!(feature)), "{features:?}");
+    }
 }
 
 #[test]
