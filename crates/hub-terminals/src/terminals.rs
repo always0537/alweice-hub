@@ -722,10 +722,15 @@ impl Terminals {
                 ends.spawn(|| self.end_for_stop(terminal));
             }
             let save = |conn: &mut Connection| {
+                let tx = conn.transaction()?;
                 for terminal in &terminals {
-                    db::save(conn, &terminal.state().record)?;
+                    let state = terminal.state();
+                    if state.run.is_some() {
+                        db::save(&tx, &state.record)?;
+                    }
                 }
-                db::end_all_running(conn)
+                db::end_all_running(&tx)?;
+                tx.commit()
             };
             if let Err(e) = self.db.call_blocking(save) {
                 self.log

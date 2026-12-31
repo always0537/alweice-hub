@@ -51,6 +51,8 @@ fn a_claim_takes_the_size() {
     assert_eq!(c.shell(0).sizes(), sizes);
 
     second.claim(60, 20);
+    second.type_in("x");
+    wait_until("the claim", || c.shell(0).written() == b"x");
     first.claim(60, 20);
     for (viewer, mine) in [(&mut first, true), (&mut second, false)] {
         assert_eq!(viewer.page().mine, mine);
