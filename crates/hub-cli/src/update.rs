@@ -10,16 +10,16 @@ use hub_client::version::Version;
 
 use crate::autostart::Ctx;
 use crate::install::Recovered;
+use crate::terminal::{self, Around, Outside};
 use crate::update_result::{self, By, Failed, Found, UpdateResult};
 use crate::web::{self, ARCHIVE, remove_any, rename_retry};
-use crate::{install, manage, paths, terminal, version};
+use crate::{install, manage, paths, version};
 
 const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the command in the \
                              README: https://github.com/always0537/alweice-hub#install";
 const VERSION_MISSING: &str = "bin/VERSION is missing; run the install command again.";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
 const NOT_STARTED: &str = "The update did not start.";
-const UPDATING: &str = "Updating in the background. This terminal ends when Alweice Hub restarts.";
 
 const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
 const BACKGROUND_POLL: Duration = Duration::from_millis(100);
@@ -474,12 +474,14 @@ fn start_with(
     }
 }
 
-pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
-    let ended = start_from_terminal(ctx, hub).and_then(|started| {
+pub fn run_outside(ctx: &Ctx, around: Around) -> ExitCode {
+    let started = check_installed(ctx)
+        .and_then(|installed| start_outside(ctx, around.hub, &installed, &PUBLISHED));
+    let ended = started.and_then(|started| {
         if !started {
             return Ok(());
         }
-        println!("{UPDATING}");
+        println!("{}", Outside::Update.notice(around.place));
         wait_for_end(ctx)
     });
     match ended {
@@ -491,15 +493,19 @@ pub fn run_in_terminal(ctx: &Ctx, hub: u32) -> ExitCode {
     }
 }
 
-fn start_from_terminal(ctx: &Ctx, hub: u32) -> Result<bool, String> {
-    let installed = check_installed(ctx)?;
+fn start_outside(
+    ctx: &Ctx,
+    hub: u32,
+    installed: &Path,
+    releases: &Releases,
+) -> Result<bool, String> {
     let lock = web::lock(ctx)?;
-    if let Release::UpToDate { .. } = find_newer(ctx, &PUBLISHED)? {
+    if let Release::UpToDate { .. } = find_newer(ctx, releases)? {
         return Ok(false);
     }
     drop(lock);
     start_with(ctx, Order::default(), BACKGROUND_WAIT, |args| {
-        terminal::spawn_outside(ctx, hub, &installed, args)
+        terminal::spawn_outside(ctx, hub, installed, args)
     })?;
     Ok(true)
 }

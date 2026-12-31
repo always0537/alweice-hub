@@ -198,6 +198,15 @@ pub(super) fn title_of(text: &str) -> String {
     line.chars().take(TITLE_CHARS).collect()
 }
 
+const FOLDER_VARIABLE: &str = "ALWEICE_HUB_SESSION";
+
+fn with_the_hub(Variables(mut variables): Variables, data_dir: &Path) -> Variables {
+    variables.retain(|name, _| !hub_platform::same_variable(name, FOLDER_VARIABLE));
+    let folder = data_dir.to_string_lossy().into_owned();
+    variables.insert(FOLDER_VARIABLE.to_string(), folder);
+    Variables(variables)
+}
+
 impl Sessions {
     pub(super) fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
@@ -383,7 +392,7 @@ impl Sessions {
         let start = async {
             let plugins = self.plugins_for(agent_id, &spec.cwd).await?;
             let switches = plugins.as_ref().map(|plugins| plugins.switches.clone());
-            let variables = self.variables_for(agent_id).await?;
+            let variables = with_the_hub(self.variables_for(agent_id).await?, &self.data_dir);
             let spec = StartSpec {
                 plugins,
                 variables,
@@ -778,7 +787,7 @@ impl Sessions {
         {
             return Err(SessionError::BadPictures);
         }
-        let (dir, ids) = (self.attachments.clone(), pictures.to_vec());
+        let (dir, ids) = (self.data_dir.join(attachments::DIR), pictures.to_vec());
         let read = move || {
             ids.iter()
                 .map(|id| attachments::read(&dir, id))

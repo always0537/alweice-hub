@@ -139,7 +139,7 @@ mod background {
         assert!(message.contains("systemd-run"), "{message}");
     }
 
-    fn write_when_started(p: &FakePlatform, file: PathBuf, text: &'static str) {
+    pub fn write_when_started(p: &FakePlatform, file: PathBuf, text: &'static str) {
         let p = p.clone();
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -350,6 +350,28 @@ mod prepared {
         drop(of_the_command);
         assert!(hub.ready().join(asset()).exists());
         assert!(of_a_command.join(asset()).exists());
+    }
+
+    #[test]
+    fn only_a_newer_version_is_installed_outside() {
+        for (published, starts) in [("0.0.1", false), ("0.0.2", true)] {
+            let hub = Hub::new(published);
+            if starts {
+                let file = hub.data.join(update_result::FILE);
+                let running = r#"{"status":"running","pid":1,"startedAt":2}"#;
+                super::background::write_when_started(&hub.p, file, running);
+            }
+            let installed = paths::installed_exe(&hub.data);
+            let started = hub.with(|ctx, _, releases| start_outside(ctx, 77, &installed, releases));
+            assert_eq!(started, Ok(starts));
+            let spawned = hub.p.state().spawned.clone();
+            assert_eq!(spawned.len(), usize::from(starts));
+            for spawned in spawned {
+                assert_eq!(spawned.beside, Some(77));
+                let removed = ["ALWEICE_HUB_TERMINAL", "ALWEICE_HUB_SESSION"];
+                assert_eq!(spawned.env_remove, removed);
+            }
+        }
     }
 
     #[test]

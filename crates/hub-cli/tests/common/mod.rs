@@ -39,6 +39,7 @@ pub fn exe_at(exe: &Path) -> Command {
         "HUB_TEST_PATH_VALUE",
         "HUB_TEST_APART_ENDS",
         "ALWEICE_HUB_TERMINAL",
+        "ALWEICE_HUB_SESSION",
     ] {
         cmd.env_remove(name);
     }

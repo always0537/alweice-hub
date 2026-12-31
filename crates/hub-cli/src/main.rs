@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand};
 use hub_client::version::Version;
 
+use crate::terminal::Outside;
 use crate::update::{Order, Step};
 use crate::update_result::By;
 
@@ -151,7 +152,7 @@ enum Command {
         path: PathBuf,
     },
     /// Run a command of this executable with its output in a file (run by commands that stop the
-    /// Hub in a terminal of that Hub)
+    /// Hub in a terminal or a conversation of that Hub)
     #[command(hide = true)]
     Apart {
         /// Where the output goes; the exit code goes to <OUTPUT>.code
@@ -167,6 +168,23 @@ enum Command {
 enum PasswordCommand {
     /// Set or change the web app password; signs out every browser
     Set,
+}
+
+impl Command {
+    fn outside(&self) -> Option<Outside> {
+        match self {
+            Command::Restart => Some(Outside::Restart),
+            Command::Uninstall { .. } => Some(Outside::Uninstall),
+            Command::Install { update: false, .. } => Some(Outside::Install),
+            Command::Update {
+                result_file: None,
+                background: false,
+                recover: false,
+                ..
+            } => Some(Outside::Update),
+            _ => None,
+        }
+    }
 }
 
 fn with_ctx(f: impl FnOnce(&autostart::Ctx) -> ExitCode) -> ExitCode {
@@ -190,6 +208,7 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
+    let outside = cli.command.outside();
     match cli.command {
         Command::Serve {
             port,
@@ -198,9 +217,7 @@ fn main() -> ExitCode {
         } => serve::run(port, web_dir, data_dir),
         Command::Start => with_ctx(manage::start),
         Command::Stop => with_ctx(manage::stop),
-        Command::Restart => {
-            with_ctx(|ctx| terminal::outside(ctx, terminal::RESTARTING, manage::restart))
-        }
+        Command::Restart => with_ctx(|ctx| terminal::outside(ctx, outside, manage::restart)),
         Command::Status { json } => with_ctx(|ctx| manage::status(ctx, json)),
         Command::Config { command } => with_ctx(|ctx| config::run(ctx, command)),
         Command::Password {
@@ -228,17 +245,17 @@ fn main() -> ExitCode {
             } else if recover {
                 with_ctx(update::recover)
             } else {
-                with_ctx(|ctx| match terminal::hub_around(ctx) {
-                    Some(hub) if result_file.is_none() => update::run_in_terminal(ctx, hub),
-                    _ => update::run(ctx, result_file.as_deref(), order),
-                })
+                with_ctx(
+                    |ctx| match outside.and_then(|_| terminal::hub_around(ctx)) {
+                        Some(around) => update::run_outside(ctx, around),
+                        None => update::run(ctx, result_file.as_deref(), order),
+                    },
+                )
             }
         }
-        Command::Uninstall { purge } => with_ctx(|ctx| {
-            terminal::outside(ctx, terminal::UNINSTALLING, |ctx| {
-                uninstall::run(ctx, purge)
-            })
-        }),
+        Command::Uninstall { purge } => {
+            with_ctx(|ctx| terminal::outside(ctx, outside, |ctx| uninstall::run(ctx, purge)))
+        }
         Command::Install {
             port,
             with_web,
@@ -246,14 +263,9 @@ fn main() -> ExitCode {
             web_archive,
             result_file,
         } => with_ctx(|ctx| {
-            let install = |ctx: &autostart::Ctx| {
+            terminal::outside(ctx, outside, |ctx| {
                 install::run(ctx, port, with_web, update, web_archive, result_file)
-            };
-            if update {
-                install(ctx)
-            } else {
-                terminal::outside(ctx, terminal::INSTALLING, install)
-            }
+            })
         }),
         Command::Askpass { prompt } => askpass::run(&prompt.join(" ")),
         Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),

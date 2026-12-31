@@ -4,13 +4,14 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use common::install_env::{Env, real_os, run_timed};
-use common::{Resp, free_port, http, read_core_json, text};
+use common::{Resp, free_port, http, read_core_json, text, try_http};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -60,6 +61,21 @@ impl Hub {
         assert!(out.status.success(), "{}", shown(&out));
         assert_eq!(hub.e.status()["runningVersion"], "0.0.1");
         hub
+    }
+
+    fn started() -> Hub {
+        let hub = Hub::new();
+        let exe = Path::new(env!("CARGO_BIN_EXE_alweice-hub"));
+        let port = free_port().to_string();
+        for args in [&["config", "set", "port", &port][..], &["start"]] {
+            let out = hub.run(exe, args);
+            assert!(out.status.success(), "{}", shown(&out));
+        }
+        hub
+    }
+
+    fn pid(&self) -> Option<u64> {
+        read_core_json(&self.e.data())?["pid"].as_u64()
     }
 
     fn write_script(&self, history: Value) {
@@ -114,6 +130,14 @@ impl Hub {
             ],
             body.map(|body| body.to_string()).as_deref(),
         )
+    }
+
+    fn answers(&self) -> bool {
+        read_core_json(&self.e.data())
+            .and_then(|core| u16::try_from(core["port"].as_u64()?).ok())
+            .is_some_and(|port| {
+                try_http(port, "GET", "/api/auth/state", &[], None).is_ok_and(|r| r.status == 200)
+            })
     }
 
     fn sessions(&self) -> Vec<Value> {
@@ -215,4 +239,36 @@ fn after_going_back_they_are_back_too() {
     assert!(text(&out.stderr).contains("Kept 0.0.1."), "{}", shown(&out));
     assert_eq!(hub.e.status()["runningVersion"], "0.0.1");
     hub.assert_both_are_back(&opened, r#""event":"not_updated""#);
+}
+
+fn end_the_agent_after_the_first_line(mut cmd: Command) -> String {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (mut child, group) = hub_platform::spawn_grouped(cmd.into()).unwrap();
+        let mut line = String::new();
+        let mut printed = BufReader::new(child.stdout.take().unwrap());
+        printed.read_line(&mut line).await.unwrap();
+        group.kill();
+        child.wait().await.unwrap();
+        line.trim_end().to_string()
+    })
+}
+
+#[test]
+fn a_restart_from_a_conversation_comes_back() {
+    let hub = Hub::started();
+    let opened = hub.open_two();
+    let before = hub.pid().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_alweice-hub"));
+    let mut restart = hub.cmd(exe, &["restart"]);
+    restart.env("ALWEICE_HUB_SESSION", hub.e.data());
+    let line = end_the_agent_after_the_first_line(restart);
+    assert_eq!(line, "Restarting. This conversation ends now.");
+    wait_until("the restart", || {
+        hub.pid().is_some_and(|pid| pid != before) && hub.answers()
+    });
+    hub.assert_both_are_back(&opened, r#""event":"restarted""#);
 }

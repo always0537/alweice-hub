@@ -136,7 +136,7 @@ pub async fn assemble(
         deps.agent_env.clone(),
         hooks.session_driver(),
         hooks.git(),
-        data_dir.join(attachments::DIR),
+        data_dir.clone(),
         deps.kinds.clone(),
         env.bus.clone(),
     )
