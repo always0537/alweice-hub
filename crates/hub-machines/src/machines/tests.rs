@@ -2388,6 +2388,25 @@ async fn losing_the_machine_while_it_updates_stops_following_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lost_update_is_asked_for_until_the_remote_core_answers() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.updating().await;
+    drop(h.expect_get("tok-1").await);
+    h.machines.disconnect(&m1(), Reason::Disconnected).await;
+    let _again = h.connected("m1", "hub-m1").await;
+    for _ in 0..2 {
+        let get = h.expect_get("tok-1").await;
+        get.send(Err("connection refused".to_string())).unwrap();
+        h.settle().await;
+        assert_eq!(h.machines.update_of(&m1()), None);
+    }
+    let done = json!({"status": "done", "from": "0.8.0", "to": "0.9.0"});
+    h.poll_finds(done.clone()).await;
+    assert_eq!(json!(h.machines.update_of(&m1())), done);
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_forward_ending_while_it_updates_stops_following_it() {
     let mut h = harness(vec![row("m1", 1)]);
     let forward = h.updating().await;

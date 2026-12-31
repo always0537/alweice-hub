@@ -398,9 +398,13 @@ impl Machines {
             entry.update_lost = entry.update.is_none();
             entry.generation != generation
         };
-        if is_connected_anew {
-            self.pick_up_lost_update(id);
-        }
+        let (machines, id) = (self.clone(), id.clone());
+        tokio::spawn(async move {
+            if !is_connected_anew {
+                tokio::time::sleep(POLL_EVERY).await;
+            }
+            machines.pick_up_lost_update(&id);
+        });
     }
 
     async fn end_update(&self, id: &MachineId, generation: u64, ended: Option<Ended>) {
