@@ -89,6 +89,13 @@ describe('searchable text', () => {
     expect(segmentsOf(n('Failed: out of memory'), null)).toEqual(['Failed: out of memory'])
   })
 
+  it('a message of the Hub is searched by the words shown for it', () => {
+    const hub = { event: 'updated', version: '0.22.0', schedules: true, unanswered: false }
+    const mail = { ...MAIL, kind: 'hub', hub }
+    const item: Item = { type: 'user', text: '', mail }
+    expect(findMatches([item], none, 'updated to').map(at)).toEqual([[0, 0, 16, 26, 0]])
+  })
+
   it('compaction is not searched', () => {
     expect(segmentsOf({ type: 'compaction', trigger: 'manual' }, null)).toEqual([])
     expect(segmentsOf({ type: 'compaction', trigger: 'auto', state: 'pending' }, null)).toEqual([])

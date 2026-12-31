@@ -605,6 +605,15 @@ export const texts = {
 
   untitledConversation: 'New conversation',
   mailFrom: (title: string, agent: string, machine: string) => `From ${title} (${agent}, ${machine})`,
+  mailFromHub: (machine: string) =>
+    machine === '' ? 'From Alweice Hub' : `From Alweice Hub (${machine})`,
+  hubAsksToStop: 'Asked to stop at a safe point: Alweice Hub is about to restart.',
+  hubUpdated: (version: string) => `Alweice Hub was updated to ${version}.`,
+  hubRestarted: 'Alweice Hub restarted.',
+  hubNotUpdated: 'Alweice Hub was not updated.',
+  hubAskedToGoOn: 'Asked to go on.',
+  hubAskedToCheckSchedules: 'Asked to check its schedules.',
+  hubMessage: 'A message from Alweice Hub.',
   conversations: 'Conversations',
   needsYou: 'Needs you',
   statusMark: {

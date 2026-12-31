@@ -621,7 +621,17 @@ export interface ToolItem {
   picture?: { id: string | null; path: string; title: string | null }
 }
 
+export interface HubNews {
+  event: string
+  version?: string
+  schedules: boolean
+  unanswered: boolean
+  idle?: boolean
+}
+
 export interface Mail {
+  kind?: string
+  hub?: HubNews
   from: {
     session: string
     title: string
