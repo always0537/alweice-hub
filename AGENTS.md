@@ -61,6 +61,11 @@ its tests, a change to one test file only that file. The unit tests of `hub-cli`
 crate it depends on directly changes.
 When only some crates are selected, only those are built, tested and checked by clippy; when none
 is, neither runs (except clippy on the release build of `hub-client`).
+On a pull request CI runs only the OS-related tests of the selection on Windows (`HUB_TEST_OS_ONLY`):
+those of `hub-platform` and those tagged `runs_the_executable`; the whole selection runs on Linux.
+`*-runs` branches and releases run every test on both. An error that only Windows has shows up there,
+in a `*-runs` run or the full tests before a release; to check Windows during the PR, push
+`<branch>-runs`.
 `crates/hub-core/tests/basic.rs` starts the whole server and runs for every change to the product, so
 only short flows belong in it. `cargo xtask check-tags` (part of `cargo xtask ci`) fails on a test
 file of `hub-core` or `hub-cli` without tags. `cargo xtask check-layers` (part of `cargo xtask ci`)
