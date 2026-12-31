@@ -33,7 +33,7 @@ use tokio::task::JoinHandle;
 
 use crate::adapters::{
     AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines, SessionMails,
-    ToolsOfServices, changes_of_both, notices_for_push,
+    SessionsToStop, ToolsOfServices, changes_of_both, notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -314,6 +314,7 @@ impl RunningServer {
     }
 
     pub async fn stop(mut self) -> io::Result<()> {
+        self.machines.hub_stops();
         let stop_transfers = self.stop_transfers.into_inner();
         let stop_transfers = stop_transfers.unwrap_or_else(|p| p.into_inner());
         stop_transfers().await;
@@ -476,6 +477,10 @@ pub async fn serve(
     .map_err(io::Error::other)?;
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
+    let to_stop = SessionsToStop(Arc::downgrade(&sessions));
+    machines_part
+        .state
+        .set_sessions_for_update(Arc::new(to_stop));
     teams.state.start(Arc::new(SessionsHere {
         sessions: Arc::downgrade(&sessions),
         agents: agent_parts.clone(),

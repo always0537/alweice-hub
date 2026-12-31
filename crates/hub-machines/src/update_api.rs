@@ -20,12 +20,13 @@ use hub_base::lock::browser_sign_in;
 use hub_base::log::Log;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 use crate::MachinesState;
 use crate::errors;
 use crate::machines::{MachineId, MachineState, MachineView, UpdateRefused, update_data};
-use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
+use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, UpdateResult};
 
 #[cfg(test)]
 mod tests;
@@ -138,16 +139,17 @@ async fn remove_plan(state: &MachinesState) {
 const LOCAL: &str = "local";
 
 pub(crate) fn follow_local(state: MachinesState) {
-    let mut changes = state.self_update.subscribe();
+    let mut changes = state.self_update.changes();
     let mut closing = state.closing.clone();
     tokio::spawn(async move {
         loop {
-            tokio::select! {
-                changed = changes.changed() => if changed.is_err() { return },
+            let result = tokio::select! {
+                result = changes.recv() => match result {
+                    Ok(result) => result,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                },
                 _ = closing.wait_for(|closing| *closing) => return,
-            }
-            let Some(result) = changes.borrow_and_update().clone() else {
-                continue;
             };
             state
                 .machines
@@ -405,7 +407,7 @@ async fn start_local(state: &MachinesState, batch: Batch) -> Response {
             .internal(&format!("write {PLAN_FILE}"), e)
             .into_response();
     }
-    let refused = match state.self_update.begin().await {
+    let refused = match state.self_update.begin(AskedBy::Web).await {
         Begin::Started => {
             let mut kept = state.updates.state();
             kept.waiting = Some(Waiting {
@@ -479,17 +481,7 @@ async fn carry_on_plan(state: &MachinesState, plan: Plan) {
     if let Some(hold) = state.hooks.carry_on_hold() {
         hold.notified().await;
     }
-    let mut changes = state.self_update.subscribe();
-    let result = loop {
-        match state.self_update.current() {
-            Some(running) if running.is_followed() => {
-                if changes.changed().await.is_err() {
-                    return;
-                }
-            }
-            result => break result,
-        }
-    };
+    let result = state.self_update.ended().await;
     let go_on = matches!(
         result,
         Some(UpdateResult::Done { .. } | UpdateResult::UpToDate { .. })

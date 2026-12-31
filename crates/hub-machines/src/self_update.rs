@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use hub_live::still_working::StillWorking;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, broadcast, watch};
+use tokio::task::JoinHandle;
 
 use crate::machines::MachineId;
 
@@ -11,7 +13,6 @@ pub trait Updater: Send + Sync {
     fn latest(&self) -> Option<String>;
     fn check(&self);
     fn is_newer(&self, a: &str, b: &str) -> bool;
-    fn start(&self) -> Result<(), StartFailure>;
     fn prepare(&self, by: AskedBy) -> Result<(), StartFailure>;
     fn install(&self, to: &str, by: AskedBy) -> Result<(), StartFailure>;
     fn discard(&self);
@@ -31,6 +32,7 @@ pub enum AskedBy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage {
     Preparing,
+    PreparingCutOff,
     Ready { to: String },
     Installing,
     Ended(UpdateResult),
@@ -55,14 +57,11 @@ impl From<UpdateResult> for Progress {
     }
 }
 
-impl Progress {
-    fn shown(self) -> UpdateResult {
-        match self.stage {
-            Stage::Preparing | Stage::Ready { .. } => UpdateResult::PREPARING,
-            Stage::Installing => UpdateResult::INSTALLING,
-            Stage::Ended(result) => result,
-        }
-    }
+#[async_trait]
+pub trait SessionsForUpdate: Send + Sync {
+    async fn ask_to_stop(&self);
+    fn waiting(&self) -> watch::Receiver<Vec<StillWorking>>;
+    async fn go_on(&self);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,28 +163,47 @@ pub const ENDED_WITHOUT_RESULT: &str = "The update ended without a result.";
 pub const ALREADY_UPDATING: &str = "An update is already running. Wait for it to finish.";
 
 const POLL: Duration = Duration::from_secs(1);
+const CHANGES_KEPT: usize = 256;
 
 pub struct SelfUpdate {
     inner: Arc<Inner>,
+    run: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[derive(Debug, Clone)]
+struct State {
+    update: Option<UpdateResult>,
+    hub_stops: bool,
 }
 
 struct Inner {
     updater: Arc<dyn Updater>,
-    state: watch::Sender<Option<UpdateResult>>,
+    sessions: OnceLock<Arc<dyn SessionsForUpdate>>,
+    state: watch::Sender<State>,
+    changes: broadcast::Sender<UpdateResult>,
     taken_over: watch::Sender<bool>,
-    gate: Mutex<()>,
 }
 
 impl SelfUpdate {
     pub fn new(updater: Arc<dyn Updater>) -> SelfUpdate {
+        let state = State {
+            update: None,
+            hub_stops: false,
+        };
         SelfUpdate {
             inner: Arc::new(Inner {
                 updater,
-                state: watch::channel(None).0,
+                sessions: OnceLock::new(),
+                state: watch::channel(state).0,
+                changes: broadcast::channel(CHANGES_KEPT).0,
                 taken_over: watch::channel(false).0,
-                gate: Mutex::new(()),
             }),
+            run: Mutex::default(),
         }
+    }
+
+    pub(crate) fn set_sessions(&self, sessions: Arc<dyn SessionsForUpdate>) {
+        let _ = self.inner.sessions.set(sessions);
     }
 
     pub fn updater(&self) -> &Arc<dyn Updater> {
@@ -193,32 +211,46 @@ impl SelfUpdate {
     }
 
     pub(crate) fn current(&self) -> Option<UpdateResult> {
-        self.inner.state.borrow().clone()
+        self.inner.state.borrow().update.clone()
     }
 
     pub(crate) fn is_followed(&self) -> bool {
         self.current().is_some_and(|update| update.is_followed())
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<Option<UpdateResult>> {
-        self.inner.state.subscribe()
+    pub(crate) fn changes(&self) -> broadcast::Receiver<UpdateResult> {
+        self.inner.changes.subscribe()
     }
 
-    pub(crate) async fn begin(&self) -> Begin {
-        let _gate = self.inner.gate.lock().await;
+    pub(crate) async fn ended(&self) -> Option<UpdateResult> {
+        let mut state = self.inner.state.subscribe();
+        let is_followed = |state: &State| {
+            let update = state.update.as_ref();
+            update.is_some_and(UpdateResult::is_followed)
+        };
+        let ended = state.wait_for(|state| !is_followed(state)).await;
+        ended.ok().and_then(|state| state.update.clone())
+    }
+
+    pub(crate) fn hub_stops(&self) {
+        self.inner.state.send_if_modified(|state| {
+            state.hub_stops = true;
+            false
+        });
+    }
+
+    pub(crate) async fn begin(&self, by: AskedBy) -> Begin {
+        let mut run = self.run.lock().await;
         if self.is_followed() {
             return Begin::Running;
         }
-        let updater = self.inner.updater.clone();
-        let started = tokio::task::spawn_blocking(move || updater.start())
-            .await
-            .unwrap_or_else(|e| Err(StartFailure::Other(e.to_string())));
-        match started {
+        if let Some(before) = run.take() {
+            let _ = before.await;
+        }
+        match self.inner.start(move |updater| updater.prepare(by)).await {
             Ok(()) => {
-                self.inner
-                    .state
-                    .send_replace(Some(UpdateResult::INSTALLING));
-                tokio::spawn(self.inner.clone().poll());
+                self.inner.show(UpdateResult::PREPARING);
+                *run = Some(tokio::spawn(self.inner.clone().update(by)));
                 Begin::Started
             }
             Err(StartFailure::Busy(m)) => Begin::Busy(m),
@@ -227,17 +259,19 @@ impl SelfUpdate {
     }
 
     pub(crate) async fn take_over(&self) {
-        let _gate = self.inner.gate.lock().await;
+        let mut run = self.run.lock().await;
         if self.current().is_none() {
             match self.inner.read().await {
                 None => {}
-                Some(running) if running.is_followed() => {
-                    self.inner
-                        .state
-                        .send_replace(Some(UpdateResult::INSTALLING));
-                    tokio::spawn(self.inner.clone().poll());
+                Some(Stage::Preparing | Stage::PreparingCutOff | Stage::Ready { .. }) => {
+                    self.inner.clear().await;
+                    self.inner.discard().await;
                 }
-                Some(ended) => self.inner.end(ended).await,
+                Some(Stage::Installing) => {
+                    self.inner.show(UpdateResult::INSTALLING);
+                    *run = Some(tokio::spawn(self.inner.clone().follow_install()));
+                }
+                Some(Stage::Ended(result)) => self.inner.end(result).await,
             }
         }
         self.inner.taken_over.send_replace(true);
@@ -250,40 +284,152 @@ impl SelfUpdate {
 }
 
 impl Inner {
-    async fn read(&self) -> Option<UpdateResult> {
+    async fn blocking<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&dyn Updater) -> T + Send + 'static,
+    ) -> Result<T, String> {
         let updater = self.updater.clone();
-        tokio::task::spawn_blocking(move || updater.result())
+        tokio::task::spawn_blocking(move || run(&*updater))
             .await
-            .ok()
-            .flatten()
-            .map(Progress::shown)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn start(
+        &self,
+        run: impl FnOnce(&dyn Updater) -> Result<(), StartFailure> + Send + 'static,
+    ) -> Result<(), StartFailure> {
+        let started = self.blocking(run).await;
+        started.unwrap_or_else(|e| Err(StartFailure::Other(e)))
+    }
+
+    async fn read(&self) -> Option<Stage> {
+        let progress = self.blocking(|updater| updater.result()).await;
+        progress.ok().flatten().map(|progress| progress.stage)
+    }
+
+    async fn clear(&self) {
+        let _ = self.blocking(|updater| updater.clear()).await;
+    }
+
+    async fn discard(&self) {
+        let _ = self.blocking(|updater| updater.discard()).await;
+    }
+
+    fn change(&self, next: impl FnOnce(&State) -> Option<UpdateResult>) {
+        self.state.send_if_modified(|state| {
+            let next = next(state).filter(|next| state.update.as_ref() != Some(next));
+            let Some(next) = next else {
+                return false;
+            };
+            state.update = Some(next.clone());
+            let _ = self.changes.send(next);
+            true
+        });
+    }
+
+    fn show(&self, update: UpdateResult) {
+        self.change(|_| Some(update));
     }
 
     async fn end(&self, result: UpdateResult) {
-        self.state.send_replace(Some(result));
-        let updater = self.updater.clone();
-        let _ = tokio::task::spawn_blocking(move || updater.clear()).await;
+        self.clear().await;
+        self.show(result);
     }
 
-    async fn poll(self: Arc<Self>) {
+    async fn update(self: Arc<Self>, by: AskedBy) {
+        let to = match self.poll(|stage| *stage == Stage::Preparing).await {
+            Some(Stage::Ready { to }) => to,
+            Some(Stage::Installing) => {
+                self.show(UpdateResult::INSTALLING);
+                return self.follow_install().await;
+            }
+            ended => return self.end(result_of(ended)).await,
+        };
+        self.clear().await;
+        if let Some(sessions) = self.sessions.get() {
+            sessions.ask_to_stop().await;
+            self.wait_for(&**sessions, &to).await;
+        } else {
+            self.show(UpdateResult::INSTALLING);
+        }
+        let result = self.install(to, by).await;
+        self.clear().await;
+        self.go_on().await;
+        self.show(result);
+    }
+
+    async fn wait_for(&self, sessions: &dyn SessionsForUpdate, to: &str) {
+        let mut waiting = sessions.waiting();
+        loop {
+            let wait = Wait {
+                to: to.to_string(),
+                held_by: None,
+                sessions: waiting.borrow_and_update().clone(),
+            };
+            if self.installs_or_waits(wait) {
+                return;
+            }
+            if waiting.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    fn installs_or_waits(&self, wait: Wait) -> bool {
+        let mut installs = false;
+        self.change(|state| {
+            if state.hub_stops {
+                return None;
+            }
+            installs = wait.sessions.is_empty();
+            Some(if installs {
+                UpdateResult::INSTALLING
+            } else {
+                UpdateResult::Waiting(wait)
+            })
+        });
+        installs
+    }
+
+    async fn install(&self, to: String, by: AskedBy) -> UpdateResult {
+        match self.start(move |updater| updater.install(&to, by)).await {
+            Ok(()) => self.install_ended().await,
+            Err(StartFailure::Busy(m) | StartFailure::Other(m)) => UpdateResult::failed(m),
+        }
+    }
+
+    async fn go_on(&self) {
+        if let Some(sessions) = self.sessions.get() {
+            sessions.go_on().await;
+        }
+    }
+
+    async fn follow_install(self: Arc<Self>) {
+        let result = self.install_ended().await;
+        self.end(result).await;
+    }
+
+    async fn install_ended(&self) -> UpdateResult {
+        result_of(self.poll(|stage| *stage == Stage::Installing).await)
+    }
+
+    async fn poll(&self, goes_on: fn(&Stage) -> bool) -> Option<Stage> {
         let mut missing = false;
         loop {
             tokio::time::sleep(POLL).await;
             match self.read().await {
-                Some(running) if running.is_followed() => missing = false,
+                Some(stage) if goes_on(&stage) => missing = false,
                 None if !missing => missing = true,
-                None => {
-                    self.state
-                        .send_replace(Some(UpdateResult::failed(ENDED_WITHOUT_RESULT)));
-                    return;
-                }
-                Some(ended) => {
-                    let _gate = self.gate.lock().await;
-                    self.end(ended).await;
-                    return;
-                }
+                ended => return ended,
             }
         }
+    }
+}
+
+fn result_of(ended: Option<Stage>) -> UpdateResult {
+    match ended {
+        Some(Stage::Ended(result)) => result,
+        _ => UpdateResult::failed(ENDED_WITHOUT_RESULT),
     }
 }
 

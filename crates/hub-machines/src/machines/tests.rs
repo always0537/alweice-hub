@@ -463,10 +463,6 @@ impl Updater for OneRelease {
         false
     }
 
-    fn start(&self) -> Result<(), crate::self_update::StartFailure> {
-        unreachable!()
-    }
-
     fn prepare(
         &self,
         _: crate::self_update::AskedBy,

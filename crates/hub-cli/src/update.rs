@@ -593,6 +593,10 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
         eprintln!("{line}");
         return ExitCode::FAILURE;
     }
+    recover_installed(ctx)
+}
+
+fn recover_installed(ctx: &Ctx) -> ExitCode {
     let _lock = match hub_client::install_lock::acquire(&ctx.data_dir) {
         Ok(lock) => lock,
         Err(hub_client::install_lock::LockError::Busy) => return ExitCode::SUCCESS,
@@ -609,6 +613,9 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
         } => {
             if manage::same_process(ctx, pid, started_at) {
                 return ExitCode::SUCCESS;
+            }
+            if found.is_preparing() {
+                return clear_download(ctx, &file);
             }
             true
         }
@@ -639,6 +646,17 @@ pub fn recover(ctx: &Ctx) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn clear_download(ctx: &Ctx, result_file: &Path) -> ExitCode {
+    let dir = ready_dir(&ctx.data_dir);
+    for left in [&dir, result_file] {
+        if let Err(e) = remove_any(left) {
+            eprintln!("{}: {e}", left.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn moved_aside(exe: &Path) -> PathBuf {

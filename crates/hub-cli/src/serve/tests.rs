@@ -136,4 +136,19 @@ fn how_far_an_update_is() {
         std::fs::write(updater.data_dir.join(update_result::FILE), written).unwrap();
         assert_eq!(updater.result(), Some(Progress { by, stage }));
     }
+    let of_a_dead_process =
+        |more: &str| format!(r#"{{"status":"running","pid":7,"startedAt":1{more}}}"#);
+    for (written, stage) in [
+        (
+            of_a_dead_process(r#","phase":"preparing""#),
+            Stage::PreparingCutOff,
+        ),
+        (
+            of_a_dead_process(""),
+            Stage::Ended(UpdateResult::failed(update_result::ENDED_WITHOUT_RESULT)),
+        ),
+    ] {
+        std::fs::write(updater.data_dir.join(update_result::FILE), written).unwrap();
+        assert_eq!(updater.result().unwrap().stage, stage);
+    }
 }

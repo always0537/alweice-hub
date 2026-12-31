@@ -412,6 +412,44 @@ mod prepared {
 mod recovered {
     use super::*;
 
+    use hub_platform::FakePlatform;
+
+    use crate::autostart;
+
+    #[test]
+    fn a_cut_off_download_is_only_cleared() {
+        for (phase, is_cleared) in [(r#","phase":"preparing""#, true), ("", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = FakePlatform::new(dir.path());
+            let ctx = Ctx {
+                platform: &p,
+                data_dir: dir.path().join("data"),
+                names: autostart::names(),
+                no_systemd: false,
+            };
+            let bin = paths::bin_dir(&ctx.data_dir);
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("VERSION"), "0.0.1\n").unwrap();
+            let ready = ready_dir(&ctx.data_dir);
+            std::fs::create_dir(&ready).unwrap();
+            std::fs::write(ready.join("half"), "x").unwrap();
+            let file = ctx.data_dir.join(update_result::FILE);
+            let running = format!(r#"{{"status":"running","pid":7,"startedAt":1{phase}}}"#);
+            std::fs::write(&file, running).unwrap();
+
+            let code = recover_installed(&ctx);
+            assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+            assert_eq!(ready.exists(), !is_cleared);
+            let left = if is_cleared {
+                Found::Missing
+            } else {
+                Found::Ended(interrupted("0.0.1"))
+            };
+            assert_eq!(update_result::read(&file), left);
+            assert_eq!(p.state().terminated, Vec::<u32>::new());
+        }
+    }
+
     fn interrupted(version: &str) -> UpdateResult {
         UpdateResult::Failed(Failed {
             step: None,

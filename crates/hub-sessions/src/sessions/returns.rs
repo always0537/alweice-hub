@@ -258,6 +258,7 @@ impl Sessions {
     }
 
     pub(super) async fn write_returns(&self) {
+        self.remove_no_return(&self.data_dir);
         if let Err(e) = self.write_in_time().await {
             self.live().returning.clear();
             self.log.error(&format!(
@@ -370,6 +371,11 @@ impl Sessions {
                 return;
             }
         }
+        self.remove_no_return(data_dir);
+    }
+
+    fn remove_no_return(&self, data_dir: &Path) {
+        let no_return = data_dir.join(NO_RETURN_FILE);
         if let Err(e) = std::fs::remove_file(&no_return)
             && e.kind() != io::ErrorKind::NotFound
         {

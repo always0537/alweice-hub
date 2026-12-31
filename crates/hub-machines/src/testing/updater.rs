@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::self_update::{AskedBy, Progress, Release, StartFailure, UpdateResult, Updater};
+use crate::self_update::{AskedBy, Progress, Release, Stage, StartFailure, UpdateResult, Updater};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
@@ -17,13 +17,19 @@ pub struct FakeUpdater {
     released: Mutex<Option<String>>,
     checks: Mutex<usize>,
     start: Mutex<Option<StartFailure>>,
+    install: Mutex<Option<StartFailure>>,
+    installed: Mutex<Vec<Option<Progress>>>,
     asked: Mutex<Vec<Asked>>,
     installing: Mutex<bool>,
     results: Mutex<VecDeque<Option<Progress>>>,
     result_delay: Mutex<Duration>,
-    starts: Mutex<usize>,
     clears: Mutex<usize>,
     release: Mutex<Option<Release>>,
+}
+
+fn progress_of(results: Vec<Option<UpdateResult>>) -> Vec<Option<Progress>> {
+    let progress = results.into_iter();
+    progress.map(|result| result.map(Progress::from)).collect()
 }
 
 impl FakeUpdater {
@@ -43,9 +49,21 @@ impl FakeUpdater {
         *self.start.lock().unwrap() = failure;
     }
 
+    pub fn set_install(&self, failure: Option<StartFailure>) {
+        *self.install.lock().unwrap() = failure;
+    }
+
+    pub fn set_ready(&self, to: &str, installed: Vec<Option<UpdateResult>>) {
+        let to = to.to_string();
+        self.set_progress(vec![Some(Progress {
+            by: AskedBy::Web,
+            stage: Stage::Ready { to },
+        })]);
+        *self.installed.lock().unwrap() = progress_of(installed);
+    }
+
     pub fn set_results(&self, results: Vec<Option<UpdateResult>>) {
-        let progress = results.into_iter().map(|result| result.map(Progress::from));
-        self.set_progress(progress.collect());
+        self.set_progress(progress_of(results));
     }
 
     pub fn set_progress(&self, progress: Vec<Option<Progress>>) {
@@ -60,16 +78,9 @@ impl FakeUpdater {
         self.asked.lock().unwrap().clone()
     }
 
-    fn ask(&self, asked: Asked) -> Result<(), StartFailure> {
+    fn ask(&self, asked: Asked, failure: &Mutex<Option<StartFailure>>) -> Result<(), StartFailure> {
         self.asked.lock().unwrap().push(asked);
-        self.start_answer()
-    }
-
-    fn start_answer(&self) -> Result<(), StartFailure> {
-        match self.start.lock().unwrap().clone() {
-            None => Ok(()),
-            Some(failure) => Err(failure),
-        }
+        failure.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 
     pub fn set_result_delay(&self, delay: Duration) {
@@ -80,8 +91,21 @@ impl FakeUpdater {
         *self.release.lock().unwrap() = Some(release);
     }
 
-    pub fn starts(&self) -> usize {
-        *self.starts.lock().unwrap()
+    fn count(&self, is_wanted: fn(&Asked) -> bool) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|asked| is_wanted(asked)).count()
+    }
+
+    pub fn prepares(&self) -> usize {
+        self.count(|asked| matches!(asked, Asked::Prepare(_)))
+    }
+
+    pub fn installs(&self) -> usize {
+        self.count(|asked| matches!(asked, Asked::Install(..)))
+    }
+
+    pub fn discards(&self) -> usize {
+        self.count(|asked| *asked == Asked::Discard)
     }
 
     pub fn clears(&self) -> usize {
@@ -109,17 +133,15 @@ impl Updater for FakeUpdater {
         matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
     }
 
-    fn start(&self) -> Result<(), StartFailure> {
-        *self.starts.lock().unwrap() += 1;
-        self.start_answer()
-    }
-
     fn prepare(&self, by: AskedBy) -> Result<(), StartFailure> {
-        self.ask(Asked::Prepare(by))
+        self.ask(Asked::Prepare(by), &self.start)
     }
 
     fn install(&self, to: &str, by: AskedBy) -> Result<(), StartFailure> {
-        self.ask(Asked::Install(to.to_string(), by))
+        self.ask(Asked::Install(to.to_string(), by), &self.install)?;
+        let installed = std::mem::take(&mut *self.installed.lock().unwrap());
+        self.results.lock().unwrap().extend(installed);
+        Ok(())
     }
 
     fn discard(&self) {

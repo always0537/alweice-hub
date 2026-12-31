@@ -21,7 +21,7 @@ use crate::messages::{Asker, Messages, Received, SessionInbox, Sight};
 use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, NoticeGate, Push, SessionNotes, SessionNotice};
 use crate::relays::Relays;
-use crate::self_update::SelfUpdate;
+use crate::self_update::{SelfUpdate, SessionsForUpdate};
 use crate::service_tools::{ServiceCalls, ServiceTools};
 use crate::update_api::{self, Plan, Updates};
 
@@ -73,6 +73,14 @@ impl MachinesState {
 
     pub fn set_sight(&self, sight: Arc<dyn Sight>) {
         self.messages.set_sight(sight);
+    }
+
+    pub fn set_sessions_for_update(&self, sessions: Arc<dyn SessionsForUpdate>) {
+        self.self_update.set_sessions(sessions);
+    }
+
+    pub fn hub_stops(&self) {
+        self.self_update.hub_stops();
     }
 
     pub fn asker(&self) -> Asker {

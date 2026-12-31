@@ -3,6 +3,8 @@
 #[cfg(feature = "test-hooks")]
 pub mod install_env;
 #[cfg(feature = "test-hooks")]
+pub mod sessions;
+#[cfg(feature = "test-hooks")]
 pub mod update_env;
 
 #[cfg(feature = "test-hooks")]

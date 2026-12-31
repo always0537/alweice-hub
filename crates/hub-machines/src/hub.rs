@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use crate::MachinesState;
 use crate::errors;
-use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
+use crate::self_update::{ALREADY_UPDATING, AskedBy, Begin, UpdateResult};
 
 pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
@@ -98,8 +98,8 @@ async fn update(State(state): State<MachinesState>, req: Request) -> Response {
     }
     // Read the body first, for the reason `stop` gives.
     let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
-    match state.self_update.begin().await {
-        Begin::Started => (StatusCode::ACCEPTED, Json(UpdateResult::INSTALLING)).into_response(),
+    match state.self_update.begin(AskedBy::Hub).await {
+        Begin::Started => (StatusCode::ACCEPTED, Json(UpdateResult::PREPARING)).into_response(),
         Begin::Running => errors::update_running(ALREADY_UPDATING).into_response(),
         Begin::Busy(message) => errors::update_running(message).into_response(),
         Begin::Other(message) => errors::update_start_failed(message).into_response(),

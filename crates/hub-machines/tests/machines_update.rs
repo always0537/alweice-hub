@@ -97,7 +97,7 @@ fn a_remote_update_is_not_forwarded() {
             );
         }
     }
-    assert_eq!(b.updater.starts(), 0);
+    assert_eq!(b.updater.prepares(), 0);
 }
 
 #[test]
@@ -106,7 +106,9 @@ fn reconnecting_removing_or_redeploying_waits_for_the_update() {
     b.updater.set_results(vec![Some(UpdateResult::INSTALLING)]);
     let cookie = signed_in(&a);
     update(&a);
-    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
+    eventually(WITHIN, "B was asked to update", || {
+        b.updater.prepares() == 1
+    });
     let refused = [
         ("POST", "/api/machines/m1/connect"),
         ("DELETE", "/api/machines/m1"),
@@ -153,7 +155,13 @@ fn an_update_still_running_when_connected_again_is_followed_to_its_end() {
     let (a, b) = pair();
     b.updater.set_results(vec![Some(UpdateResult::INSTALLING)]);
     update(&a);
-    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
+    eventually(WITHIN, "B was asked to update", || {
+        b.updater.prepares() == 1
+    });
+    eventually(WITHIN, "B installs", || {
+        let r = with_token(&b, "GET", "/api/hub/update", None);
+        r.json()["phase"] == "installing"
+    });
     let machines = a.machines();
     a.rt.block_on(machines.disconnect(&m1(), Reason::Disconnected));
     assert_eq!(a.machines().update_of(&m1()), None);

@@ -137,7 +137,7 @@ fn the_token_cannot_update() {
         Some(r#"{"local":true,"machines":[]}"#),
     );
     assert_error(&r, 403, "BROWSER_ONLY");
-    assert_eq!(h.a.updater.starts(), 0);
+    assert_eq!(h.a.updater.prepares(), 0);
     assert!(!plan_file(&h.a).exists());
 }
 
@@ -160,8 +160,8 @@ fn every_machine_must_be_on_the_list_and_connected() {
         "This machine is offline. Reconnect it first."
     );
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(b.updater.starts(), 0);
-    assert_eq!(a.updater.starts(), 0);
+    assert_eq!(b.updater.prepares(), 0);
+    assert_eq!(a.updater.prepares(), 0);
     assert_eq!(machines(&a)["batch"], Value::Null);
 }
 
@@ -172,9 +172,9 @@ fn remote_machines_update_together() {
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({"local": false, "machines": ["m1", "m2"]}));
     eventually(WITHIN, "B and B2 were asked to update", || {
-        h.b.updater.starts() == 1 && h.b2.updater.starts() == 1
+        h.b.updater.prepares() == 1 && h.b2.updater.prepares() == 1
     });
-    assert_eq!(h.a.updater.starts(), 0);
+    assert_eq!(h.a.updater.prepares(), 0);
     assert!(!plan_file(&h.a).exists());
     let list = machines(&h.a);
     let batch = &list["batch"];
@@ -234,7 +234,7 @@ fn this_hub_alone_updates_whatever_latest_says() {
     let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":[]}"#);
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(r.json(), json!({"local": true, "machines": []}));
-    assert_eq!(h.a.updater.starts(), 1);
+    assert_eq!(h.a.updater.prepares(), 1);
     assert_eq!(
         plan(&h.a),
         Some(json!({"batch": batch_id(&h.a), "machines": []}))
@@ -248,7 +248,7 @@ fn up_to_date_here_goes_on_with_the_remote_machines() {
     assert_eq!(post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#).status, 202);
     h.a.updater.set_results(vec![Some(up_to_date())]);
     eventually(WITHIN, "B was asked to update", || {
-        h.b.updater.starts() == 1
+        h.b.updater.prepares() == 1
     });
     assert!(!plan_file(&h.a).exists());
     let list = machines(&h.a);
@@ -271,7 +271,7 @@ fn a_failed_update_here_leaves_the_remote_machines_alone() {
     });
     eventually(WITHIN, "the plan is gone", || !plan_file(&h.a).exists());
     settle();
-    assert_eq!(h.b.updater.starts(), 0);
+    assert_eq!(h.b.updater.prepares(), 0);
     assert_eq!(machine(&machines(&h.a), "m1")["update"], Value::Null);
 }
 
@@ -320,7 +320,7 @@ fn nothing_else_while_this_hub_updates() {
     let r = post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#);
     assert_error(&r, 409, "UPDATE_RUNNING");
     settle();
-    assert_eq!(h.b.updater.starts(), 0);
+    assert_eq!(h.b.updater.prepares(), 0);
 }
 
 #[test]
@@ -328,15 +328,15 @@ fn this_hub_waits_for_the_remote_updates() {
     let h = hubs();
     assert_eq!(post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#).status, 202);
     eventually(WITHIN, "B was asked to update", || {
-        h.b.updater.starts() == 1
+        h.b.updater.prepares() == 1
     });
     let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":[]}"#);
     assert_error(&r, 409, "UPDATE_RUNNING");
     h.a.updater.set_latest(Some("9.9.9"));
     let r = post(&h.a, &h.cookie, r#"{"machines":["m2"]}"#);
     assert_error(&r, 409, "UPDATE_RUNNING");
-    assert_eq!(h.a.updater.starts(), 0);
-    assert_eq!(h.b2.updater.starts(), 0);
+    assert_eq!(h.a.updater.prepares(), 0);
+    assert_eq!(h.b2.updater.prepares(), 0);
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn this_hubs_update_is_said_as_machine_update() {
     assert_eq!(
         seen,
         [
-            json!({"id": "local", "status": "running", "phase": "installing"}),
+            json!({"id": "local", "status": "running", "phase": "preparing"}),
             json!({"id": "local", "status": "up_to_date", "version": "9.9.9"})
         ]
     );
@@ -421,7 +421,7 @@ fn after_this_hub_restarted_done_the_batch_goes_on() {
     assert_eq!(next(&mut socket)["type"], "hello");
     r.hold.notify_one();
     eventually(WITHIN, "B was asked to update", || {
-        r.b.updater.starts() == 1
+        r.b.updater.prepares() == 1
     });
     let not_connected = json!({
         "id": "m2",
@@ -459,7 +459,7 @@ fn after_this_hub_restarted_without_a_result_the_plan_is_dropped() {
     taken_over(&r.a);
     eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
     settle();
-    assert_eq!(r.b.updater.starts(), 0);
+    assert_eq!(r.b.updater.prepares(), 0);
     assert_eq!(machines(&r.a)["local"]["update"], Value::Null);
     eventually(WITHIN, "the batch started", || batch_started(&r.a));
 }
@@ -470,7 +470,7 @@ fn after_this_hub_restarted_failed_the_plan_is_dropped() {
     r.hold.notify_one();
     eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
     settle();
-    assert_eq!(r.b.updater.starts(), 0);
+    assert_eq!(r.b.updater.prepares(), 0);
     let list = machines(&r.a);
     assert_eq!(list["local"]["update"], json!(failed()));
     assert_eq!(machine(&list, "m2")["update"], Value::Null);
@@ -481,12 +481,12 @@ fn after_this_hub_restarted_the_batch_waits_for_the_update_still_running() {
     let r = restarted(vec![Some(UpdateResult::INSTALLING)]);
     r.hold.notify_one();
     settle();
-    assert_eq!(r.b.updater.starts(), 0);
+    assert_eq!(r.b.updater.prepares(), 0);
     assert!(plan_file(&r.a).exists());
     assert_eq!(machines(&r.a)["batch"]["started"], false);
     r.a.updater.set_results(vec![Some(done())]);
     eventually(WITHIN, "B was asked to update", || {
-        r.b.updater.starts() == 1
+        r.b.updater.prepares() == 1
     });
     eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
     eventually(WITHIN, "the batch started", || batch_started(&r.a));
@@ -504,7 +504,7 @@ fn batch_with_m1_lost(h: &Hubs) {
     let r = post(&h.a, &h.cookie, r#"{"machines":["m1","m2"]}"#);
     assert_eq!(r.status, 202, "{}", r.body);
     eventually(WITHIN, "B and B2 were asked to update", || {
-        h.b.updater.starts() == 1 && h.b2.updater.starts() == 1
+        h.b.updater.prepares() == 1 && h.b2.updater.prepares() == 1
     });
     let machines_a = h.a.machines();
     h.a.rt.block_on(machines_a.disconnect(

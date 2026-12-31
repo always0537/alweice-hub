@@ -43,5 +43,5 @@ fn a_cookie_is_refused_on_both_methods() {
     let r = c.req("GET", "/api/hub/update", &[("Cookie", &cookie)], None);
     assert_eq!(r.status, 403);
     assert_eq!(r.code(), "TOKEN_REQUIRED");
-    assert_eq!(c.updater.starts(), 0);
+    assert_eq!(c.updater.prepares(), 0);
 }

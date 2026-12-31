@@ -8,7 +8,9 @@ use axum::response::{IntoResponse, Response};
 use hub_agent::quota::mask;
 use hub_agent::session::{self, PluginSwitches};
 use hub_base::log::Log;
+use hub_live::still_working::StillWorking;
 use hub_live::tool::{Approved, Asker, Called, Decision, GivenService, Place, ToolDef, ToolSource};
+use hub_machines::self_update::SessionsForUpdate;
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
@@ -381,6 +383,30 @@ fn push_notice(notice: sessions::Notice) -> push::Notice {
             sessions::NoticeKind::Failed => push::NoticeKind::Failed,
         },
         owner: notice.owner,
+    }
+}
+
+pub(crate) struct SessionsToStop(pub Weak<Sessions>);
+
+#[async_trait]
+impl SessionsForUpdate for SessionsToStop {
+    async fn ask_to_stop(&self) {
+        if let Some(sessions) = self.0.upgrade() {
+            sessions.ask_to_stop().await;
+        }
+    }
+
+    fn waiting(&self) -> watch::Receiver<Vec<StillWorking>> {
+        match self.0.upgrade() {
+            Some(sessions) => sessions.waiting(),
+            None => watch::channel(Vec::new()).1,
+        }
+    }
+
+    async fn go_on(&self) {
+        if let Some(sessions) = self.0.upgrade() {
+            sessions.go_on().await;
+        }
     }
 }
 

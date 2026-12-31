@@ -4,6 +4,8 @@ use std::sync::Mutex as StdMutex;
 use tokio::time::Instant;
 
 use super::*;
+use crate::testing::sessions::working;
+use crate::testing::{Asked, FakeSessions, FakeUpdater};
 
 struct Fake {
     start: StdMutex<Result<(), StartFailure>>,
@@ -56,14 +58,10 @@ impl Updater for Fake {
         false
     }
 
-    fn start(&self) -> Result<(), StartFailure> {
-        *self.starts.lock().unwrap() += 1;
-        self.calls.lock().unwrap().push("start");
-        self.start.lock().unwrap().clone()
-    }
-
     fn prepare(&self, _: AskedBy) -> Result<(), StartFailure> {
-        unreachable!()
+        *self.starts.lock().unwrap() += 1;
+        self.calls.lock().unwrap().push("prepare");
+        self.start.lock().unwrap().clone()
     }
 
     fn install(&self, _: &str, _: AskedBy) -> Result<(), StartFailure> {
@@ -110,38 +108,18 @@ fn self_update(fake: &Arc<Fake>) -> SelfUpdate {
 }
 
 async fn ended(update: &SelfUpdate) -> Option<UpdateResult> {
-    let mut rx = update.subscribe();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        rx.wait_for(|s| !matches!(s, Some(UpdateResult::INSTALLING)))
-            .await
-            .unwrap()
-            .clone()
-    })
-    .await
-    .expect("the update never ended")
-}
-
-#[test]
-fn an_update_in_two_steps_looks_like_one_that_runs() {
-    let ready = Stage::Ready { to: "0.9.0".into() };
-    for (stage, shown) in [
-        (Stage::Preparing, UpdateResult::PREPARING),
-        (ready, UpdateResult::PREPARING),
-        (Stage::Installing, UpdateResult::INSTALLING),
-        (Stage::Ended(done()), done()),
-    ] {
-        let by = AskedBy::Web;
-        assert_eq!(Progress { by, stage }.shown(), shown);
-    }
+    tokio::time::timeout(Duration::from_secs(60), update.ended())
+        .await
+        .expect("the update never ended")
 }
 
 #[tokio::test(start_paused = true)]
 async fn begin_starts_once_and_says_running_the_second_time() {
     let fake = Fake::new(vec![Some(UpdateResult::INSTALLING)]);
     let update = self_update(&fake);
-    assert_eq!(update.begin().await, Begin::Started);
-    assert_eq!(update.current(), Some(UpdateResult::INSTALLING));
-    assert_eq!(update.begin().await, Begin::Running);
+    assert_eq!(update.begin(AskedBy::Web).await, Begin::Started);
+    assert_eq!(update.current(), Some(UpdateResult::PREPARING));
+    assert_eq!(update.begin(AskedBy::Web).await, Begin::Running);
     assert_eq!(fake.starts(), 1);
 }
 
@@ -150,13 +128,16 @@ async fn a_failed_start_says_why_and_changes_nothing() {
     let line = "Another install or uninstall is running. Try again when it finishes.";
     let fake = Fake::failing(StartFailure::Busy(line.into()));
     let update = self_update(&fake);
-    assert_eq!(update.begin().await, Begin::Busy(line.into()));
+    assert_eq!(update.begin(AskedBy::Web).await, Begin::Busy(line.into()));
     assert_eq!(update.current(), None);
 
     let fake = Fake::failing(StartFailure::Other("boom".into()));
     let update = self_update(&fake);
-    update.inner.state.send_replace(Some(done()));
-    assert_eq!(update.begin().await, Begin::Other("boom".into()));
+    update.inner.show(done());
+    assert_eq!(
+        update.begin(AskedBy::Web).await,
+        Begin::Other("boom".into())
+    );
     assert_eq!(update.current(), Some(done()));
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(
@@ -174,7 +155,7 @@ async fn the_file_is_read_every_second_until_it_holds_a_result() {
     ]);
     let update = self_update(&fake);
     let begun = Instant::now();
-    assert_eq!(update.begin().await, Begin::Started);
+    assert_eq!(update.begin(AskedBy::Web).await, Begin::Started);
     assert_eq!(ended(&update).await, Some(done()));
     tokio::time::sleep(Duration::from_secs(5)).await;
     let after: Vec<u64> = fake
@@ -191,7 +172,7 @@ async fn the_file_is_read_every_second_until_it_holds_a_result() {
 async fn a_file_missing_twice_is_an_update_without_a_result() {
     let fake = Fake::new(vec![None, None]);
     let update = self_update(&fake);
-    update.begin().await;
+    update.begin(AskedBy::Web).await;
     assert_eq!(
         ended(&update).await,
         Some(UpdateResult::failed(ENDED_WITHOUT_RESULT))
@@ -208,7 +189,7 @@ async fn a_file_missing_once_is_read_again() {
         Some(done()),
     ]);
     let update = self_update(&fake);
-    update.begin().await;
+    update.begin(AskedBy::Web).await;
     assert_eq!(ended(&update).await, Some(done()));
 }
 
@@ -259,33 +240,8 @@ async fn a_result_is_kept_until_the_next_begin() {
     assert_eq!(update.current(), Some(done()));
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(update.current(), Some(done()));
-    assert_eq!(update.begin().await, Begin::Started);
-    assert_eq!(update.current(), Some(UpdateResult::INSTALLING));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_subscriber_sees_running_then_the_result() {
-    let fake = Fake::new(vec![Some(UpdateResult::INSTALLING), Some(done())]);
-    let update = self_update(&fake);
-    let mut rx = update.subscribe();
-    let watcher = tokio::spawn(async move {
-        let mut seen = Vec::new();
-        while rx.changed().await.is_ok() {
-            let state = rx.borrow_and_update().clone();
-            let last = !matches!(state, Some(UpdateResult::INSTALLING));
-            seen.push(state);
-            if last {
-                break;
-            }
-        }
-        seen
-    });
-    update.begin().await;
-    let seen = tokio::time::timeout(Duration::from_secs(60), watcher)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(seen, vec![Some(UpdateResult::INSTALLING), Some(done())]);
+    assert_eq!(update.begin(AskedBy::Web).await, Begin::Started);
+    assert_eq!(update.current(), Some(UpdateResult::PREPARING));
 }
 
 #[tokio::test(start_paused = true)]
@@ -312,21 +268,10 @@ async fn taken_over_waits_for_the_first_read_whatever_it_found() {
 async fn the_takeover_after_a_begin_leaves_the_update_alone() {
     let fake = Fake::new(vec![Some(UpdateResult::INSTALLING)]);
     let update = self_update(&fake);
-    update.begin().await;
+    update.begin(AskedBy::Web).await;
     update.take_over().await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(fake.reads().len(), 2);
-}
-
-fn working(id: &str) -> StillWorking {
-    StillWorking {
-        id: id.to_string(),
-        title: "Fix login".to_string(),
-        agent: "Work".to_string(),
-        needs_you: true,
-        turn: true,
-        background: 0,
-    }
 }
 
 fn wait(held_by: Option<&str>, sessions: &[&str]) -> UpdateResult {
@@ -346,7 +291,7 @@ fn every_state_as_json() {
         ),
         (
             wait(None, &["01A"]),
-            r#"{"status":"waiting","to":"0.9.0","for":null,"sessions":[{"id":"01A","title":"Fix login","agent":"Work","needsYou":true,"turn":true,"background":0}]}"#,
+            r#"{"status":"waiting","to":"0.9.0","for":null,"sessions":[{"id":"01A","title":"title of 01A","agent":"Work","needsYou":false,"turn":true,"background":0}]}"#,
         ),
         (
             wait(Some("01J"), &[]),
@@ -387,8 +332,188 @@ fn every_state_as_json() {
 async fn a_begin_right_after_a_result_waits_for_its_file_to_go() {
     let fake = Fake::new(vec![Some(UpdateResult::INSTALLING), Some(done())]);
     let update = self_update(&fake);
-    update.begin().await;
+    update.begin(AskedBy::Web).await;
     assert_eq!(ended(&update).await, Some(done()));
-    assert_eq!(update.begin().await, Begin::Started);
-    assert_eq!(*fake.calls.lock().unwrap(), vec!["start", "clear", "start"]);
+    assert_eq!(update.begin(AskedBy::Web).await, Begin::Started);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec!["prepare", "clear", "prepare"]
+    );
+}
+
+struct Waiting {
+    updater: Arc<FakeUpdater>,
+    sessions: Arc<FakeSessions>,
+    update: SelfUpdate,
+    changes: broadcast::Receiver<UpdateResult>,
+}
+
+const READY: &str = "0.9.0";
+
+impl Waiting {
+    fn new(working: &[&str]) -> Waiting {
+        let updater: Arc<FakeUpdater> = Arc::default();
+        let sessions: Arc<FakeSessions> = Arc::default();
+        sessions.set_working(working);
+        let update = SelfUpdate::new(updater.clone());
+        update.set_sessions(sessions.clone());
+        let changes = update.changes();
+        Waiting {
+            updater,
+            sessions,
+            update,
+            changes,
+        }
+    }
+
+    async fn begin(&self) {
+        assert_eq!(self.update.begin(AskedBy::Web).await, Begin::Started);
+    }
+
+    async fn next(&mut self) -> UpdateResult {
+        let change = tokio::time::timeout(Duration::from_secs(60), self.changes.recv()).await;
+        change.expect("no change came").unwrap()
+    }
+
+    async fn no_more(&mut self) {
+        let change = tokio::time::timeout(Duration::from_secs(60), self.changes.recv()).await;
+        assert!(change.is_err(), "{change:?}");
+    }
+}
+
+fn install_failure() -> UpdateResult {
+    UpdateResult::Failed {
+        step: Some("verify".into()),
+        message: "Checksum mismatch".into(),
+        log: None,
+        kept: None,
+        rollback_failed: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_waits_for_the_agents() {
+    let mut w = Waiting::new(&["01A", "01B"]);
+    w.updater.set_ready(READY, vec![Some(done())]);
+    w.begin().await;
+    assert_eq!(w.next().await, UpdateResult::PREPARING);
+    assert_eq!(w.next().await, wait(None, &["01A", "01B"]));
+    assert_eq!(w.sessions.asked(), 1);
+    w.sessions.stops("01A");
+    assert_eq!(w.next().await, wait(None, &["01B"]));
+    w.no_more().await;
+    assert_eq!(w.updater.installs(), 0);
+    w.sessions.stops("01B");
+    assert_eq!(w.next().await, UpdateResult::INSTALLING);
+    assert_eq!(w.next().await, done());
+    w.no_more().await;
+    assert_eq!(
+        w.updater.asked(),
+        [
+            Asked::Prepare(AskedBy::Web),
+            Asked::Install(READY.to_string(), AskedBy::Web),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_to_wait_for() {
+    let mut w = Waiting::new(&[]);
+    w.updater.set_ready(READY, vec![Some(done())]);
+    w.begin().await;
+    assert_eq!(w.next().await, UpdateResult::PREPARING);
+    assert_eq!(w.next().await, UpdateResult::INSTALLING);
+    assert_eq!(w.next().await, done());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_download_asks_nobody() {
+    let up_to_date = UpdateResult::UpToDate {
+        version: READY.to_string(),
+    };
+    let of_another_step = |step: &str| UpdateResult::Failed {
+        step: Some(step.to_string()),
+        message: "boom".to_string(),
+        log: None,
+        kept: None,
+        rollback_failed: false,
+    };
+    let cut_off = Some(Progress {
+        by: AskedBy::Web,
+        stage: Stage::PreparingCutOff,
+    });
+    for (written, ended) in [
+        (
+            Some(of_another_step("download").into()),
+            of_another_step("download"),
+        ),
+        (
+            Some(of_another_step("verify").into()),
+            of_another_step("verify"),
+        ),
+        (Some(up_to_date.clone().into()), up_to_date),
+        (cut_off, UpdateResult::failed(ENDED_WITHOUT_RESULT)),
+    ] {
+        let mut w = Waiting::new(&["01A"]);
+        w.updater.set_progress(vec![written]);
+        w.begin().await;
+        assert_eq!(w.next().await, UpdateResult::PREPARING);
+        assert_eq!(w.next().await, ended);
+        w.no_more().await;
+        assert_eq!((w.sessions.asked(), w.updater.installs()), (0, 0));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn they_go_on_when_nothing_was_installed() {
+    let busy = "Another install or uninstall is running. Try again when it finishes.";
+    for (not_started, ended) in [
+        (None, install_failure()),
+        (
+            Some(StartFailure::Busy(busy.to_string())),
+            UpdateResult::failed(busy),
+        ),
+    ] {
+        let mut w = Waiting::new(&["01A"]);
+        w.updater.set_ready(READY, vec![Some(install_failure())]);
+        w.updater.set_install(not_started);
+        w.begin().await;
+        while w.next().await != wait(None, &["01A"]) {}
+        w.sessions.stops("01A");
+        assert_eq!(w.next().await, UpdateResult::INSTALLING);
+        assert_eq!(w.sessions.went_on(), 0);
+        assert_eq!(w.next().await, ended);
+        assert_eq!(w.sessions.went_on(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_ends_with_its_hub() {
+    let to = READY.to_string();
+    for stage in [
+        Stage::Preparing,
+        Stage::PreparingCutOff,
+        Stage::Ready { to },
+    ] {
+        let mut w = Waiting::new(&["01A"]);
+        let by = AskedBy::Web;
+        w.updater.set_progress(vec![Some(Progress { by, stage })]);
+        w.update.take_over().await;
+        assert_eq!(w.update.current(), None);
+        assert_eq!(w.updater.clears(), 1);
+        assert_eq!(w.updater.asked(), [Asked::Discard]);
+        w.no_more().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sessions_that_end_with_the_hub_start_no_install() {
+    let mut w = Waiting::new(&["01A"]);
+    w.updater.set_ready(READY, vec![Some(done())]);
+    w.begin().await;
+    while w.next().await != wait(None, &["01A"]) {}
+    w.update.hub_stops();
+    w.sessions.stops("01A");
+    w.no_more().await;
+    assert_eq!(w.updater.installs(), 0);
 }
