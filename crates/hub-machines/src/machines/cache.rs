@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::{MachineId, Machines, Route};
+use crate::launches::Kind;
 
 #[cfg(test)]
 mod tests;
@@ -121,13 +122,15 @@ impl Machines {
     }
 
     pub(crate) async fn read_session_list(&self, id: &MachineId) {
-        let before = self.launches().of_machine(id).await;
+        let before = self.launches().of_machine(id, Kind::Session).await;
         let Some(list) = self.read_from(id, SESSIONS_PATH).await else {
             return;
         };
         if let Ok(Owners { sessions }) = serde_json::from_str(&list) {
             let owners: HashMap<_, _> = sessions.into_iter().map(|s| (s.id, s.owner)).collect();
-            self.launches().settle(id, before, &owners).await;
+            self.launches()
+                .settle(id, Kind::Session, before, &owners)
+                .await;
         }
         let row_id = id.clone();
         let stored = self

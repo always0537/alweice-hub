@@ -105,16 +105,28 @@ fn a_patch_that_moves_a_session_in_or_out_of_a_team_reads_the_list_again() {
 async fn a_launch_that_comes_while_the_list_is_read_stays() {
     let mut h = harness(vec![row("m1", 1)]);
     let machines = h.machines.clone();
-    machines.launches().keep(&m1(), "ended:old").await;
-    machines.launches().keep(&m1(), "resumed:old").await;
+    machines
+        .launches()
+        .keep(&m1(), Kind::Session, "ended:old")
+        .await;
+    machines
+        .launches()
+        .keep(&m1(), Kind::Session, "resumed:old")
+        .await;
     let giving = machines.clone();
     let app = axum::Router::new().route(
         "/api/sessions",
         axum::routing::get(move || {
             let machines = giving.clone();
             async move {
-                machines.launches().keep(&m1(), "new:new").await;
-                machines.launches().keep(&m1(), "resumed:new").await;
+                machines
+                    .launches()
+                    .keep(&m1(), Kind::Session, "new:new")
+                    .await;
+                machines
+                    .launches()
+                    .keep(&m1(), Kind::Session, "resumed:new")
+                    .await;
                 axum::Json(json!({"sessions": [
                     {"id": "ended", "owner": null},
                     {"id": "resumed", "owner": null},
@@ -133,7 +145,7 @@ async fn a_launch_that_comes_while_the_list_is_read_stays() {
     task.await.unwrap();
 
     machines.read_session_list(&m1()).await;
-    let mut left = machines.launches().of_machine(&m1()).await;
+    let mut left = machines.launches().of_machine(&m1(), Kind::Session).await;
     left.sort();
     let new = |s: &str| (s.to_string(), "new".to_string());
     assert_eq!(left, [new("new"), new("resumed")]);

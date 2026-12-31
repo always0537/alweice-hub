@@ -567,7 +567,7 @@ impl Machines {
     }
 
     pub async fn own_sessions(&self, id: &MachineId) -> HashMap<String, String> {
-        self.launches().labels_of(id).await
+        self.launches().labels_of_sessions(id).await
     }
 
     pub fn list(&self) -> Vec<MachineView> {

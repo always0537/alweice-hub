@@ -37,6 +37,28 @@ async fn list(State(state): State<MachinesState>) -> Response {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Session,
+    Terminal,
+}
+
+impl Kind {
+    pub(crate) fn of_path(path: &str) -> Kind {
+        match path.strip_prefix("/api/terminals") {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '?']) => Kind::Terminal,
+            _ => Kind::Session,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Session => "session",
+            Kind::Terminal => "terminal",
+        }
+    }
+}
+
 type Key = (MachineId, String);
 
 #[derive(Clone, Default)]
@@ -98,32 +120,34 @@ impl Launches {
         turn.lock_owned().await
     }
 
-    pub(crate) async fn get(&self, machine: &MachineId, session: &str) -> Option<String> {
-        let key = (machine.clone(), session.to_string());
+    pub(crate) async fn get(&self, machine: &MachineId, kind: Kind, id: &str) -> Option<String> {
+        let key = (machine.clone(), id.to_string());
         let found = self
             .db
             .call(move |conn| {
                 conn.query_row(
-                    "SELECT launch FROM started WHERE machine_id = ?1 AND session_id = ?2",
-                    params![key.0, key.1],
+                    "SELECT launch FROM started
+                     WHERE machine_id = ?1 AND session_id = ?2 AND kind = ?3",
+                    params![key.0, key.1, kind.word()],
                     |r| r.get(0),
                 )
                 .optional()
             })
             .await;
-        self.logged("read the launch of a session", found).flatten()
+        self.logged(&format!("read the launch of a {}", kind.word()), found)
+            .flatten()
     }
 
     pub(crate) async fn owns(&self, machine: &MachineId, session: &str, owner: &str) -> bool {
-        let launch = self.get(machine, session).await;
+        let launch = self.get(machine, Kind::Session, session).await;
         launch.is_some_and(|l| sha256_hex(&l) == owner) || self.let_go.has(machine, session, owner)
     }
 
-    pub(crate) async fn keep(&self, machine: &MachineId, given: &str) {
-        let Some((session, launch)) = given.split_once(':') else {
+    pub(crate) async fn keep(&self, machine: &MachineId, kind: Kind, given: &str) {
+        let Some((id, launch)) = given.split_once(':') else {
             return;
         };
-        let row = (machine.clone(), session.to_string(), launch.to_string());
+        let row = (machine.clone(), id.to_string(), launch.to_string());
         let let_go = self.let_go.clone();
         let kept = self
             .db
@@ -136,27 +160,36 @@ impl Launches {
                     )
                     .optional()?;
                 let changed = conn.execute(
-                    "INSERT INTO started (machine_id, session_id, launch) VALUES (?1, ?2, ?3)
+                    "INSERT INTO started (machine_id, session_id, launch, kind)
+                     VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT (machine_id, session_id) DO UPDATE SET launch = excluded.launch
                      WHERE started.launch <> excluded.launch",
-                    params![row.0, row.1, row.2],
+                    params![row.0, row.1, row.2, kind.word()],
                 )?;
-                if let Some(before) = before.filter(|_| changed > 0) {
+                if let Some(before) = before.filter(|_| changed > 0 && kind == Kind::Session) {
                     let_go.add(&row.0, &row.1, &before);
                 }
                 Ok(changed)
             })
             .await;
-        self.say_changed(self.logged("keep the launch of a session", kept));
+        self.say_changed(self.logged(&format!("keep the launch of a {}", kind.word()), kept));
     }
 
-    pub(crate) async fn of_machine(&self, machine: &MachineId) -> Vec<(String, String)> {
+    pub(crate) async fn of_machine(
+        &self,
+        machine: &MachineId,
+        kind: Kind,
+    ) -> Vec<(String, String)> {
         let machine = machine.clone();
         let rows = self
             .db
             .call(move |conn| {
-                conn.prepare("SELECT session_id, launch FROM started WHERE machine_id = ?1")?
-                    .query_map([machine], |r| Ok((r.get(0)?, r.get(1)?)))?
+                let sql = "SELECT session_id, launch FROM started
+                           WHERE machine_id = ?1 AND kind = ?2";
+                conn.prepare(sql)?
+                    .query_map(params![machine, kind.word()], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
                     .collect()
             })
             .await;
@@ -164,8 +197,8 @@ impl Launches {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn labels_of(&self, machine: &MachineId) -> HashMap<String, String> {
-        let launches = self.of_machine(machine).await.into_iter();
+    pub(crate) async fn labels_of_sessions(&self, machine: &MachineId) -> HashMap<String, String> {
+        let launches = self.of_machine(machine, Kind::Session).await.into_iter();
         launches
             .map(|(session, launch)| (session, sha256_hex(&launch)))
             .collect()
@@ -174,13 +207,14 @@ impl Launches {
     pub(crate) async fn settle(
         &self,
         machine: &MachineId,
+        kind: Kind,
         before: Vec<(String, String)>,
         owners: &HashMap<String, Option<String>>,
     ) {
         let lost: Vec<(String, String)> = before
             .into_iter()
-            .filter(|(session, launch)| {
-                owners.get(session).and_then(Option::as_ref) != Some(&sha256_hex(launch))
+            .filter(|(id, launch)| {
+                owners.get(id).and_then(Option::as_ref) != Some(&sha256_hex(launch))
             })
             .collect();
         if lost.is_empty() {
@@ -193,18 +227,18 @@ impl Launches {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let mut forgotten = Vec::new();
-                for (session, launch) in &lost {
+                for (id, launch) in &lost {
                     let deleted = tx.execute(
                         "DELETE FROM started
                          WHERE machine_id = ?1 AND session_id = ?2 AND launch = ?3",
-                        params![machine, session, launch],
+                        params![machine, id, launch],
                     )?;
                     if deleted > 0 {
-                        forgotten.push((session, launch));
+                        forgotten.push((id, launch));
                     }
                 }
                 tx.commit()?;
-                for (session, launch) in &forgotten {
+                for (session, launch) in forgotten.iter().filter(|_| kind == Kind::Session) {
                     let_go.add(&machine, session, launch);
                 }
                 Ok(forgotten.len())
@@ -220,15 +254,18 @@ impl Launches {
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let launches: Vec<(String, String)> = tx
+                let launches: Vec<(String, String, bool)> = tx
                     .prepare(
-                        "DELETE FROM started WHERE machine_id = ?1 RETURNING session_id, launch",
+                        "DELETE FROM started WHERE machine_id = ?1
+                         RETURNING session_id, launch, kind = ?2",
                     )?
-                    .query_map([&machine], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .query_map(params![machine, Kind::Session.word()], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
                     .collect::<Result<_, _>>()?;
                 let machines = tx.execute("DELETE FROM machines WHERE id = ?1", [&machine])?;
                 tx.commit()?;
-                for (session, launch) in &launches {
+                for (session, launch, _) in launches.iter().filter(|(.., is_session)| *is_session) {
                     let_go.add(&machine, session, launch);
                 }
                 Ok((launches.len(), machines))

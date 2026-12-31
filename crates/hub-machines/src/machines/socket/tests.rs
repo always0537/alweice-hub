@@ -8,7 +8,9 @@ use futures_util::sink;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
+use super::super::tests::{harness, m1, row};
 use super::*;
+use crate::launches::Kind;
 
 const NO_PASSWORD: &[u8] = br#"{"error":{"code":"NO_PASSWORD","message":"x"}}"#;
 
@@ -29,7 +31,14 @@ fn up() -> Route {
 fn the_remote_gets_only_what_it_needs() {
     let to = target("remote-token");
     let path = "/api/terminals/t1/socket?x=1";
-    let request = upgrade_request(&to, "127.0.0.1:4100", path, for_a_browser()).unwrap();
+    let sent_with = |launch: Option<&'static str>| {
+        let launch = launch.map(|launch| {
+            let name = HeaderName::from_static("x-alweice-launch");
+            (name, HeaderValue::from_static(launch))
+        });
+        upgrade_request(&to, "127.0.0.1:4100", path, for_a_browser(launch)).unwrap()
+    };
+    let request = sent_with(Some("the-launch"));
     assert_eq!(
         request.uri().to_string(),
         "ws://127.0.0.1:4100/api/terminals/t1/socket?x=1"
@@ -49,9 +58,12 @@ fn the_remote_gets_only_what_it_needs() {
             ("host", "127.0.0.1:7800"),
             ("sec-websocket-version", "13"),
             ("upgrade", "websocket"),
+            ("x-alweice-launch", "the-launch"),
             ("x-alweice-via", "browser"),
         ]
     );
+    let without = sent_with(None);
+    assert!(!without.headers().contains_key("x-alweice-launch"));
 }
 
 #[test]
@@ -236,4 +248,23 @@ async fn what_is_said_while_it_opens_is_kept() {
     let slow = tokio::task::yield_now();
     unless_it_leaves(slow, &mut many, &mut early).await;
     assert!(early.len() <= MAX_EARLY, "{}", early.len());
+}
+
+#[tokio::test]
+async fn a_socket_opened_during_a_take_over_shows_the_new_launch() {
+    let h = harness(vec![row("m1", 1)]);
+    let launches = h.machines.launches();
+    launches.keep(&m1(), Kind::Terminal, "T1:old").await;
+    let asked = Asked {
+        machine: m1(),
+        rest: "terminals/T1/socket".to_string(),
+        path: "/api/terminals/T1/socket".to_string(),
+    };
+    let taking_over = launches.turn(&m1(), "T1").await;
+    let mut shown = pin!(launch_after_a_take_over(&h.machines, &asked));
+    let soon = Duration::from_millis(50);
+    assert!(tokio::time::timeout(soon, &mut shown).await.is_err());
+    launches.keep(&m1(), Kind::Terminal, "T1:new").await;
+    drop(taking_over);
+    assert_eq!(shown.await.unwrap().1, "new");
 }

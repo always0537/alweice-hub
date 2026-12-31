@@ -22,6 +22,7 @@ use super::socket::{self, Asked};
 use super::{HttpClient, MachineId, Machines, Reason, Route};
 use crate::MachinesState;
 use crate::errors;
+use crate::launches::Kind;
 
 #[cfg(test)]
 mod tests;
@@ -58,9 +59,10 @@ fn path_on_remote(raw: &str, uri: &Uri) -> String {
     format!("/api/{raw}{query}")
 }
 
-fn session_of(rest: &str) -> Option<&str> {
+pub(super) fn started_of(rest: &str) -> Option<(Kind, &str)> {
     match rest.split('/').collect::<Vec<_>>().as_slice() {
-        ["sessions", id, ..] => Some(id),
+        ["sessions", id, ..] => Some((Kind::Session, id)),
+        ["terminals", id, ..] => Some((Kind::Terminal, id)),
         _ => None,
     }
 }
@@ -76,8 +78,10 @@ fn launching(method: &Method, rest: &str) -> Option<Launching> {
         return None;
     }
     match rest.split('/').collect::<Vec<_>>().as_slice() {
-        ["sessions"] | ["sessions", _, "resume"] => Some(Launching::Start),
-        ["sessions", _, "take-over"] => Some(Launching::TakeOver),
+        ["sessions"] | ["sessions", _, "resume"] | ["terminals"] | ["terminals", _, "start"] => {
+            Some(Launching::Start)
+        }
+        ["sessions" | "terminals", _, "take-over"] => Some(Launching::TakeOver),
         _ => None,
     }
 }
@@ -212,7 +216,7 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
         extra.insert(VIA_HEADER, HeaderValue::from_static(VIA_BROWSER));
     }
     if takes_a_socket(rules, &req, &rest, &raw) {
-        return pass_on_socket(state, id, &raw, req).await;
+        return pass_on_socket(state, id, &rest, &raw, req).await;
     }
     if state.machines.get(&id).is_none() {
         return ApiError::machine_not_found().into_response();
@@ -238,20 +242,16 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
     let launching = launching(&parts.method, &rest);
     let (machines, services) = (state.machines.clone(), state.services.clone());
     let sending = async move {
-        let session = session_of(&rest);
-        let _turn = match session {
-            Some(session) if launching.is_some() => {
-                Some(machines.launches().turn(&id, session).await)
+        let started = started_of(&rest);
+        let _turn = match started {
+            Some((_, started)) if launching.is_some() => {
+                Some(machines.launches().turn(&id, started).await)
             }
             _ => None,
         };
-        if let Some(session) = session
-            && let Some(launch) = machines.launches().get(&id, session).await
-            && let Ok(launch) = HeaderValue::from_str(&launch)
-        {
-            extra.insert(LAUNCH_HEADER, launch);
-        }
+        extra.extend(launch_header(&machines, &id, started).await);
         if launching == Some(Launching::Start)
+            && Kind::of_path(&path) == Kind::Session
             && let Some(number) = services.send(&machines, &id).await
         {
             extra.insert(SERVICES_HEADER, number);
@@ -286,7 +286,24 @@ async fn pass_on(state: &MachinesState, id: MachineId, rest: String, req: Reques
     }
 }
 
-async fn pass_on_socket(state: &MachinesState, id: MachineId, raw: &str, req: Request) -> Response {
+pub(super) async fn launch_header(
+    machines: &Machines,
+    id: &MachineId,
+    started: Option<(Kind, &str)>,
+) -> Option<(HeaderName, HeaderValue)> {
+    let (kind, started) = started?;
+    let launch = machines.launches().get(id, kind, started).await?;
+    let launch = HeaderValue::from_str(&launch).ok()?;
+    Some((HeaderName::from_static(LAUNCH_HEADER), launch))
+}
+
+async fn pass_on_socket(
+    state: &MachinesState,
+    id: MachineId,
+    rest: &str,
+    raw: &str,
+    req: Request,
+) -> Response {
     let (mut parts, _) = req.into_parts();
     let auth = parts.extensions.get::<Auth>().cloned().map(Extension);
     let id_hash = match lock::browser_sign_in(auth) {
@@ -295,6 +312,7 @@ async fn pass_on_socket(state: &MachinesState, id: MachineId, raw: &str, req: Re
     };
     let asked = Asked {
         machine: id,
+        rest: rest.to_string(),
         path: path_on_remote(raw, &parts.uri),
     };
     let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, state).await;
@@ -396,8 +414,11 @@ pub(crate) async fn send_to(
     base: Option<&str>,
     out: &Outgoing<'_>,
 ) -> Result<Response, NotSent> {
+    let kind = Kind::of_path(out.path);
     match send(machines.http(), &first, out).await? {
-        Tried::Answer(resp, launch) => return Ok(kept(machines, id, resp, launch).await),
+        Tried::Answer(resp, launch) => {
+            return Ok(kept(machines, id, kind, resp, launch).await);
+        }
         Tried::AuthError => {}
     }
     if !machines.refresh_token(id).await {
@@ -416,7 +437,7 @@ pub(crate) async fn send_to(
         gone => return Err(NotSent::Gone(gone)),
     };
     match send(machines.http(), &again, out).await? {
-        Tried::Answer(resp, launch) => Ok(kept(machines, id, resp, launch).await),
+        Tried::Answer(resp, launch) => Ok(kept(machines, id, kind, resp, launch).await),
         Tried::AuthError => Err(hub_missing(machines, id).await),
     }
 }
@@ -426,8 +447,9 @@ pub(crate) async fn send_once(
     id: &MachineId,
     req: axum::http::Request<Body>,
 ) -> Result<Response, NotSent> {
+    let kind = Kind::of_path(req.uri().path());
     match exchange(machines.http(), req).await? {
-        Tried::Answer(resp, launch) => Ok(kept(machines, id, resp, launch).await),
+        Tried::Answer(resp, launch) => Ok(kept(machines, id, kind, resp, launch).await),
         Tried::AuthError if machines.refresh_token(id).await => Err(NotSent::TokenRenewed),
         Tried::AuthError => Err(hub_missing(machines, id).await),
     }
@@ -436,11 +458,12 @@ pub(crate) async fn send_once(
 async fn kept(
     machines: &Machines,
     id: &MachineId,
+    kind: Kind,
     resp: Response,
     launch: Option<HeaderValue>,
 ) -> Response {
     if let Some(launch) = launch.as_ref().and_then(|l| l.to_str().ok()) {
-        machines.launches().keep(id, launch).await;
+        machines.launches().keep(id, kind, launch).await;
     }
     resp
 }

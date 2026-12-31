@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
-use axum::http::header::{self, HeaderMap, HeaderValue};
+use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt, Stream, StreamExt, stream};
@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 
-use super::forward::{Target, is_auth_error};
+use super::forward::{Target, is_auth_error, launch_header, started_of};
 use super::{MachineId, Machines, Reason, Route};
 use crate::MachinesState;
 use crate::events::Counted;
@@ -105,15 +105,16 @@ fn upgrade_request(to: &Target, addr: &str, path: &str, extra: HeaderMap) -> Opt
     Some(request)
 }
 
-fn for_a_browser() -> HeaderMap {
-    HeaderMap::from_iter([(
-        header::HeaderName::from_static(VIA_HEADER),
-        HeaderValue::from_static(VIA_BROWSER),
-    )])
+fn for_a_browser(launch: Option<(HeaderName, HeaderValue)>) -> HeaderMap {
+    let via = HeaderValue::from_static(VIA_BROWSER);
+    let mut headers = HeaderMap::from_iter([(HeaderName::from_static(VIA_HEADER), via)]);
+    headers.extend(launch);
+    headers
 }
 
 pub(super) struct Asked {
     pub(super) machine: MachineId,
+    pub(super) rest: String,
     pub(super) path: String,
 }
 
@@ -212,9 +213,10 @@ async fn pass_on(
 
 async fn open_remote(machines: &Machines, asked: &Asked) -> Result<RemoteSocket, NotOpened> {
     let id = &asked.machine;
+    let extra = for_a_browser(launch_after_a_take_over(machines, asked).await);
     let opened = open_with_a_new_token(
         || target_of(machines.get(id).is_some(), machines.route(id)),
-        |to| connect_for_a_browser(to, asked.path.clone()),
+        |to| connect_with_limits(to, asked.path.clone(), extra.clone()),
         || machines.refresh_token(id),
     )
     .await;
@@ -225,11 +227,24 @@ async fn open_remote(machines: &Machines, asked: &Asked) -> Result<RemoteSocket,
     opened
 }
 
-async fn connect_for_a_browser(to: Target, path: String) -> Result<RemoteSocket, NotOpened> {
+async fn launch_after_a_take_over(
+    machines: &Machines,
+    asked: &Asked,
+) -> Option<(HeaderName, HeaderValue)> {
+    let (kind, id) = started_of(&asked.rest)?;
+    let _turn = machines.launches().turn(&asked.machine, id).await;
+    launch_header(machines, &asked.machine, Some((kind, id))).await
+}
+
+async fn connect_with_limits(
+    to: Target,
+    path: String,
+    extra: HeaderMap,
+) -> Result<RemoteSocket, NotOpened> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
-    connect(&to, &path, for_a_browser(), Some(config)).await
+    connect(&to, &path, extra, Some(config)).await
 }
 
 fn target_of(is_listed: bool, route: Route) -> Result<Target, NotOpened> {

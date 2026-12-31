@@ -128,6 +128,9 @@ fn starts_and_take_overs_give_launches() {
         ("sessions", Launching::Start),
         ("sessions/S1/resume", Launching::Start),
         ("sessions/S1/take-over", Launching::TakeOver),
+        ("terminals", Launching::Start),
+        ("terminals/T1/start", Launching::Start),
+        ("terminals/T1/take-over", Launching::TakeOver),
     ] {
         assert!(launching(&Method::POST, rest) == Some(expected), "{rest}");
         assert!(launching(&Method::GET, rest).is_none(), "{rest}");
@@ -138,13 +141,22 @@ fn starts_and_take_overs_give_launches() {
         "sessions/S1/prompts",
         "sessions/S1/resume/x",
         "agents/S1/resume",
+        "terminals/T1",
+        "terminals/T1/resume",
+        "terminals/T1/start/x",
+        "sessions/S1/start",
     ] {
         assert!(launching(&Method::POST, rest).is_none(), "{rest}");
     }
-    assert_eq!(session_of("sessions/S1"), Some("S1"));
-    assert_eq!(session_of("sessions/S1/queue/p1"), Some("S1"));
-    assert_eq!(session_of("sessions"), None);
-    assert_eq!(session_of("agents/A1/sessions"), None);
+    let session = Some((Kind::Session, "S1"));
+    let terminal = Some((Kind::Terminal, "T1"));
+    assert_eq!(started_of("sessions/S1"), session);
+    assert_eq!(started_of("sessions/S1/queue/p1"), session);
+    assert_eq!(started_of("terminals/T1/socket"), terminal);
+    assert_eq!(started_of("terminals/T1/take-over"), terminal);
+    for rest in ["sessions", "terminals", "agents/A1/sessions"] {
+        assert_eq!(started_of(rest), None, "{rest}");
+    }
 }
 
 #[test]
