@@ -8,6 +8,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | :--- | :--- |
 | `crates/hub-core` | Puts the parts together into one HTTP server and one `hub.db`, and hands each what it needs of the others; starting (`core.json`, the data folder lock), unlocking with a passkey, the web files; the tests that need more than one part |
 | `crates/hub-base` | What every part of the core uses: errors, clock, ids, settings, log, the database connection, opening `hub.db` and its numbered migrations (`migrations/`), sign-in, lock, the request checks and `layers`, the event bus, the path rules; its `testing` feature has `PartCore`, which serves one part for its integration tests, and a read-only `/api/events` of the part's bus; a change here runs every test |
+| `crates/hub-live` | The live, interactive pieces that some parts share but not every part uses: the agents' tools and calling them (`tool`), who calls and who owns a session or terminal (`caller`), doing a repeated request once (`once`), what is still working (`still_working`), watching whether a sign-in ends or locks (`sign_in_watch`); its `testing` feature has `asker` |
 | `crates/hub-files` | The file routes (`/api/files/*`, `/api/dirs`): reading and changing this machine's files, the trash, uploads, previews, the file side of transfers; previews of another machine's files go through `RemoteFiles`, which the core hands in |
 | `crates/hub-folders` | The working folders of sessions and terminals: what kind of folder, its git state, kept in `hub.db`; the git routes (`/api/git/*`): what changed in such a folder |
 | `crates/hub-agents` | The agent routes (`/api/agents`, `/api/agent-kinds`): adding, renaming, removing agents, the default agent, the account e-mail; what removing or adding an agent means to the other parts, the core hands in (`AgentChanges`) |
@@ -79,6 +80,20 @@ reason).
 `cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
 `cargo xtask smoke-scan` shows what `agent scan` finds on this machine (real CLIs, `--version` only).
 
+## Where new code goes
+
+- Only one crate uses it: in that crate.
+- Almost every crate uses it and it seldom changes: `hub-base`. Every PR that changes
+  `hub-base` runs every test, so one that adds something new there says why almost every crate will
+  use it.
+- Some crates share it, but not all: `hub-live`, or a crate for its subject; not `hub-base`.
+- When a second crate needs it, move it to a shared place; do not copy it.
+
+A new crate goes into `members` and `[workspace.dependencies]` of the root `Cargo.toml`, the table in
+`xtask/src/layers.rs`, `SCANNED_CRATES` in `xtask/src/platform.rs`, and the layout and rule 2 here. Then
+run `cargo hakari generate` and `cargo hakari manage-deps`, and update `xtask/release-features.txt` when
+`cargo xtask check-release-features` prints differences. For a part, see also "A part" below.
+
 ## Adding a part, an endpoint, a migration, a test across parts
 
 **An endpoint**, for example in the plugins: add the route to `routes()` in
@@ -119,7 +134,7 @@ the ones that part may use, goes in that part instead.
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-machines`, `hub-transfers`, `hub-teams`, `hub-terminals`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
+   `cargo xtask ci`) scans `hub-core`, `hub-base`, `hub-live`, `hub-files`, `hub-folders`, `hub-agents`, `hub-plugins`, `hub-sessions`, `hub-services`, `hub-machines`, `hub-transfers`, `hub-teams`, `hub-terminals`, `hub-agent`, `hub-agent-base`, `hub-agent-claude`,
    `hub-agent-codex`, `hub-agent-agy`, `hub-mask`, `hub-client`, `hub-http`, `hub-ssh` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
    not ship is skipped: unit test files named `tests.rs`, integration tests in
    `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the
