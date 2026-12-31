@@ -586,16 +586,20 @@ impl Machines {
             if answered {
                 read_file_at = now + QUIET_FOR;
             } else if now >= read_file_at {
-                if !self.inner.is_installing(id) {
-                    return Some(Ended::Silent);
-                }
                 read_file_at = now + READ_FILE_EVERY;
                 let read = self.read_result_file(&reach).await;
                 if !self.inner.following(id, generation) {
                     return None;
                 }
-                if let Some(result) = read {
-                    return Some(Ended::FromFile(result));
+                match read {
+                    Some(result) if !result.is_followed() => {
+                        return Some(Ended::FromFile(result));
+                    }
+                    Some(installing) if installing.is_installing() => {
+                        self.inner.show_update(id, generation, installing);
+                    }
+                    _ if self.inner.is_installing(id) => {}
+                    _ => return Some(Ended::Silent),
                 }
             }
         }
@@ -613,9 +617,7 @@ impl Machines {
             return None;
         }
         let text = out.stdout.trim().trim_start_matches('\u{feff}');
-        serde_json::from_str::<UpdateResult>(text)
-            .ok()
-            .filter(|result| !result.is_followed())
+        serde_json::from_str(text).ok()
     }
 
     async fn after_update(

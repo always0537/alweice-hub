@@ -2219,21 +2219,58 @@ async fn an_update_from_a_terminal_there_is_no_failure() {
 
 #[tokio::test(start_paused = true)]
 async fn a_silent_machine_waits_no_more() {
+    let no_file = || Err(remote_error(1, "No such file or directory"));
+    let preparing = || ok(r#"{"status":"running","pid":5,"startedAt":1,"phase":"preparing"}"#);
+    let files: [&dyn Fn() -> Result<Output, SshError>; 2] = [&no_file, &preparing];
+    for file in files {
+        let mut h = harness(vec![row("m1", 1)]);
+        let mut forward = h.waiting().await;
+        let started = tokio::time::Instant::now();
+        let limit = Duration::from_secs(60);
+        let silent = |_| no_answer();
+        let seen = silent_remote(&mut h, started, limit, silent, |_| (file(), false)).await;
+        assert_eq!(execs(&seen).len(), 1);
+        let last = seen.last().unwrap().0;
+        assert!(
+            last > QUIET_FOR - POLL_EVERY && last <= QUIET_FOR + POLL_EVERY,
+            "{last:?}"
+        );
+        forward.wait_closed().await;
+        assert_eq!(h.machines.update_of(&m1()), None);
+        let offline = state("offline", Some("disconnected"));
+        assert_eq!(h.states(), [offline]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_install_that_began_unseen_is_followed_to_its_end() {
     let mut h = harness(vec![row("m1", 1)]);
     let mut forward = h.waiting().await;
     let started = tokio::time::Instant::now();
-    let limit = Duration::from_secs(60);
-    let seen = silent_remote(&mut h, started, limit, |_| no_answer(), |_| (ok(""), false)).await;
-    assert_eq!(execs(&seen), Vec::<u64>::new());
-    let last = seen.last().unwrap().0;
-    assert!(
-        last > QUIET_FOR - POLL_EVERY && last <= QUIET_FOR + POLL_EVERY,
-        "{last:?}"
-    );
+    let limit = Duration::from_secs(120);
+    let ended = failed("The new version did not start.");
+    let mut reads = 0;
+    let file = |_| {
+        reads += 1;
+        match reads {
+            1 => (ok(r#"{"status":"running","pid":5,"startedAt":1}"#), false),
+            _ => (ok(&ended.to_string()), true),
+        }
+    };
+    silent_remote(&mut h, started, limit, |_| no_answer(), file).await;
     forward.wait_closed().await;
-    assert_eq!(h.machines.update_of(&m1()), None);
-    let offline = state("offline", Some("disconnected"));
-    assert_eq!(h.states(), [offline]);
+    h.settle().await;
+    let updates: Vec<Value> = h
+        .kinds()
+        .into_iter()
+        .filter_map(|(kind, data)| (kind == "machine.update").then_some(data))
+        .collect();
+    let installing = json!({"status": "running", "phase": "installing"});
+    assert_eq!(updates, [installing, ended.clone()].map(update_of_m1));
+    while h.told().is_empty() {
+        h.settle().await;
+    }
+    assert_eq!(h.told(), [(m1(), ended)]);
 }
 
 #[tokio::test(start_paused = true)]
