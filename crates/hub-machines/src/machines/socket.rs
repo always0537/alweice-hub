@@ -1,4 +1,5 @@
 use std::future::{Future, pending};
+use std::io;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -78,7 +79,7 @@ pub(crate) async fn connect(
     let addr = to.base.strip_prefix("http://").ok_or(NotOpened::Failed)?;
     let request = upgrade_request(to, addr, path, extra).ok_or(NotOpened::Failed)?;
     let opening = async {
-        let stream = TcpStream::connect(addr)
+        let stream = connect_without_delay(addr)
             .await
             .map_err(|_| NotOpened::Failed)?;
         match tokio_tungstenite::client_async_with_config(request, stream, config).await {
@@ -93,6 +94,12 @@ pub(crate) async fn connect(
     tokio::time::timeout(OPEN_TIMEOUT, opening)
         .await
         .unwrap_or(Err(NotOpened::Failed))
+}
+
+async fn connect_without_delay(addr: &str) -> io::Result<TcpStream> {
+    let stream = TcpStream::connect(addr).await?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 fn upgrade_request(to: &Target, addr: &str, path: &str, extra: HeaderMap) -> Option<Request<()>> {

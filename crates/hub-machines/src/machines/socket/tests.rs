@@ -268,3 +268,11 @@ async fn a_socket_opened_during_a_take_over_shows_the_new_launch() {
     drop(taking_over);
     assert_eq!(shown.await.unwrap().1, "new");
 }
+
+#[tokio::test]
+async fn small_messages_are_sent_at_once() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let stream = connect_without_delay(&addr).await.unwrap();
+    assert!(stream.nodelay().unwrap());
+}
