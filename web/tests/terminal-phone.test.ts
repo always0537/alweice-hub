@@ -328,6 +328,19 @@ describe('the keys a phone lacks', () => {
       "This browser doesn't let the page read the clipboard. Touch and hold the text field, then choose Paste.",
     )
     expect(inputs()).toHaveLength(1)
+    expect(field().isVisible()).toBe(true)
+  })
+
+  it('Paste that cannot read the clipboard shows the text field it speaks of', async () => {
+    await openTerminal()
+    const readText = () => Promise.reject(new Error('no'))
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { readText } } }))
+    await tap('direct-typing')
+    expect(field().isVisible()).toBe(false)
+    await tap('key-paste')
+    expect(toastState.text).toContain('Touch and hold the text field')
+    expect(field().isVisible()).toBe(true)
+    expect(document.activeElement).toBe(field().element)
   })
 })
 

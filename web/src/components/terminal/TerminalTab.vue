@@ -104,6 +104,7 @@ async function paste(): Promise<void> {
     text = await navigator.clipboard.readText()
   } catch {
     showToast(texts.cantReadClipboard)
+    if (isDirect.value) afterComposition(switchTyping)
     return
   }
   afterComposition(() => void panel.value?.paste(text))
