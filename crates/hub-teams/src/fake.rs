@@ -1,0 +1,399 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use hub_base::bus::Bus;
+use hub_machines::machines::relay::RemoteEvent;
+use serde_json::{Value, json};
+use tokio::sync::{Semaphore, broadcast, watch};
+
+use crate::act::{
+    ActError, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail, TeamSessions,
+};
+use crate::acting::{Acting, Place};
+use crate::follow::{Follower, Following};
+use crate::hubs::{Feed, Hubs, Machine};
+use crate::live::{LiveSessions, Seen};
+use crate::session::{HandedBy, Member, Session, Team};
+
+pub(crate) const HERE: &str = "local";
+pub(crate) const THERE: &str = "m1";
+pub(crate) const HUB_HERE: &str = "01HUB";
+pub(crate) const HUB_THERE: &str = "01HUC";
+pub(crate) const WITHIN: Duration = Duration::from_secs(20);
+
+pub(crate) fn view(id: &str) -> Value {
+    json!({"id": id, "agentId": "A1", "agentName": "Work", "title": id, "cwd": "/srv",
+           "updatedAt": 1, "state": "running", "turnRunning": false, "background": [],
+           "owner": "self", "lead": null, "team": null, "report": null, "asks": []})
+}
+
+pub(crate) fn with(id: &str, fields: Value) -> Value {
+    let mut view = view(id);
+    for (key, value) in fields.as_object().unwrap() {
+        view[key] = value.clone();
+    }
+    view
+}
+
+type Failing = Box<dyn FnMut(&str) -> Option<ActError> + Send>;
+
+pub(crate) struct FakeSide {
+    machine: String,
+    run: Mutex<String>,
+    seq: Mutex<u64>,
+    sessions: Mutex<Vec<Value>>,
+    calls: Mutex<Vec<String>>,
+    failing: Mutex<Failing>,
+    lists: watch::Sender<usize>,
+    gate: Mutex<Option<Arc<Semaphore>>>,
+}
+
+impl FakeSide {
+    fn new(machine: &str) -> Arc<FakeSide> {
+        Arc::new(FakeSide {
+            machine: machine.to_string(),
+            run: Mutex::new("r1".to_string()),
+            seq: Mutex::default(),
+            sessions: Mutex::default(),
+            calls: Mutex::default(),
+            failing: Mutex::new(Box::new(|_| None)),
+            lists: watch::Sender::new(0),
+            gate: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn hold(&self, views: &[Value]) {
+        *self.sessions.lock().unwrap() = views.to_vec();
+    }
+
+    pub(crate) fn runs_as(&self, run: &str) {
+        *self.run.lock().unwrap() = run.to_string();
+        *self.seq.lock().unwrap() = 0;
+    }
+
+    pub(crate) fn fail(&self, failing: impl FnMut(&str) -> Option<ActError> + Send + 'static) {
+        *self.failing.lock().unwrap() = Box::new(failing);
+    }
+
+    pub(crate) fn hold_the_calls(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self.gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
+        self.lists.subscribe()
+    }
+
+    pub(crate) fn change(&self, id: &str, fields: &Value) -> u64 {
+        for view in self.sessions.lock().unwrap().iter_mut() {
+            if view["id"] == id {
+                for (key, value) in fields.as_object().unwrap() {
+                    view[key] = value.clone();
+                }
+            }
+        }
+        let mut seq = self.seq.lock().unwrap();
+        *seq += 1;
+        *seq
+    }
+
+    async fn called(&self, call: String) -> Result<(), ActError> {
+        let gate = self.gate.lock().unwrap().clone();
+        let failed = (self.failing.lock().unwrap())(&call);
+        self.calls.lock().unwrap().push(call);
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    async fn changed(&self, what: &str, id: &str, fields: Value) -> Result<Session, ActError> {
+        self.called(format!("{what} {id} {fields}")).await?;
+        self.change(id, &fields);
+        let sessions = self.sessions.lock().unwrap();
+        let view = sessions.iter().find(|view| view["id"] == id);
+        view.and_then(Session::read)
+            .ok_or_else(|| ActError::refused("SESSION_NOT_FOUND", "Session not found."))
+    }
+}
+
+#[async_trait]
+impl TeamSessions for FakeSide {
+    async fn list(&self) -> Result<Listing, ActError> {
+        let list = {
+            let sessions = self.sessions.lock().unwrap();
+            let sessions = sessions.iter().filter_map(Session::read).collect();
+            Listing {
+                sessions,
+                seq: *self.seq.lock().unwrap(),
+                run: self.run.lock().unwrap().clone(),
+            }
+        };
+        self.lists.send_modify(|lists| *lists += 1);
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
+        let failed = (self.failing.lock().unwrap())("list");
+        failed.map_or(Ok(list), Err)
+    }
+
+    async fn quotas(&self) -> Result<Quotas, ActError> {
+        Ok(Quotas::default())
+    }
+
+    async fn create(&self, worker: NewWorker) -> Result<Session, ActError> {
+        let id = format!("W-{}", self.machine);
+        self.called(format!("create {id}")).await?;
+        let lead = json!(worker.lead.member);
+        let view = with(&id, json!({"title": worker.title, "lead": lead}));
+        self.sessions.lock().unwrap().push(view.clone());
+        Session::read(&view).ok_or(ActError::Unknown)
+    }
+
+    async fn set_lead(&self, session: &str, lead: Option<Member>) -> Result<Session, ActError> {
+        self.changed("set_lead", session, json!({ "lead": lead }))
+            .await
+    }
+
+    async fn set_team(
+        &self,
+        session: &str,
+        team: Option<Team>,
+        _was: Option<String>,
+    ) -> Result<Session, ActError> {
+        self.changed("set_team", session, json!({ "team": team }))
+            .await
+    }
+
+    async fn report(&self, _session: &str) -> Result<Report, ActError> {
+        Err(ActError::Unknown)
+    }
+
+    async fn read(&self, session: &str, no: i64) -> Result<(), ActError> {
+        self.called(format!("read {session} {no}")).await
+    }
+
+    async fn mail(&self, session: &str, mail: TeamMail) -> Result<MailStatus, ActError> {
+        self.called(format!("mail {session} {}", mail.id)).await?;
+        Err(ActError::Unknown)
+    }
+
+    async fn stop(&self, session: &str) -> Result<(), ActError> {
+        self.called(format!("stop {session}")).await
+    }
+
+    async fn end(&self, session: &str) -> Result<(), ActError> {
+        self.called(format!("end {session}")).await
+    }
+
+    async fn ask_user(
+        &self,
+        session: &str,
+        request: &str,
+        _by: HandedBy,
+        _note: Option<String>,
+    ) -> Result<(), ActError> {
+        self.called(format!("ask_user {session} {request}")).await
+    }
+
+    async fn answer(
+        &self,
+        session: &str,
+        request: &str,
+        _answer: LeadAnswer,
+    ) -> Result<(), ActError> {
+        self.called(format!("answer {session} {request}")).await
+    }
+
+    async fn take_over(&self, session: &str) -> Result<Session, ActError> {
+        self.changed("take_over", session, json!({})).await
+    }
+
+    async fn resume(&self, session: &str) -> Result<Session, ActError> {
+        self.changed("resume", session, json!({})).await
+    }
+
+    async fn remove(&self, session: &str) -> Result<(), ActError> {
+        self.called(format!("remove {session}")).await?;
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|view| view["id"] != session);
+        Ok(())
+    }
+
+    async fn remove_agent(&self, agent: &str) -> Result<(), ActError> {
+        self.called(format!("remove_agent {agent}")).await
+    }
+}
+
+pub(crate) struct FakeHubs {
+    machines: Mutex<Vec<Machine>>,
+    there: Arc<FakeSide>,
+    events: broadcast::Sender<Arc<RemoteEvent>>,
+    last_lists: Mutex<HashMap<String, String>>,
+}
+
+struct FakeFeed(broadcast::Receiver<Arc<RemoteEvent>>);
+
+#[async_trait]
+impl Feed for FakeFeed {
+    async fn next(&mut self) -> Option<Arc<RemoteEvent>> {
+        self.0.recv().await.ok()
+    }
+}
+
+#[async_trait]
+impl Hubs for FakeHubs {
+    fn machines(&self) -> Vec<Machine> {
+        self.machines.lock().unwrap().clone()
+    }
+
+    fn on(&self, _machine: &str) -> Arc<dyn TeamSessions> {
+        self.there.clone()
+    }
+
+    fn feed(&self) -> Box<dyn Feed> {
+        Box::new(FakeFeed(self.events.subscribe()))
+    }
+
+    fn run_of(&self, _machine: &str) -> Option<String> {
+        Some(self.there.run.lock().unwrap().clone())
+    }
+
+    async fn last_list(&self, machine: &str) -> Option<String> {
+        self.last_lists.lock().unwrap().get(machine).cloned()
+    }
+
+    async fn owners_on(&self, _machine: &str) -> HashMap<String, String> {
+        HashMap::new()
+    }
+}
+
+pub(crate) const CAPACITY: usize = 4;
+
+pub(crate) struct World {
+    pub bus: Arc<Bus>,
+    pub here: Arc<FakeSide>,
+    pub there: Arc<FakeSide>,
+    pub hubs: Arc<FakeHubs>,
+    pub live: Arc<LiveSessions>,
+    pub acting: Arc<Acting>,
+    pub follower: Follower,
+    _closing: watch::Sender<bool>,
+}
+
+impl World {
+    pub(crate) fn with(before: impl FnOnce(&FakeSide, &FakeSide, &FakeHubs)) -> World {
+        let bus = Arc::new(Bus::new());
+        bus.set_capacity(CAPACITY);
+        let (here, there) = (FakeSide::new(HERE), FakeSide::new(THERE));
+        let hubs = Arc::new(FakeHubs {
+            machines: Mutex::default(),
+            there: there.clone(),
+            events: broadcast::channel(CAPACITY).0,
+            last_lists: Mutex::default(),
+        });
+        hubs.set_machine(false);
+        before(&here, &there, &hubs);
+        let live = Arc::new(LiveSessions::default());
+        let (follower, inbox) = Follower::new();
+        let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
+        acting.set_here(here.clone());
+        let (closing, closing_rx) = watch::channel(false);
+        let following = Following {
+            live: live.clone(),
+            here: here.clone(),
+            hubs: hubs.clone(),
+            bus: Arc::downgrade(&bus),
+            follower: follower.clone(),
+            closing: closing_rx,
+        };
+        tokio::spawn(following.run(inbox));
+        World {
+            bus,
+            here,
+            there,
+            hubs,
+            live,
+            acting,
+            follower,
+            _closing: closing,
+        }
+    }
+
+    pub(crate) fn connect(&self) {
+        self.hubs.set_machine(true);
+        self.say_state("connected");
+    }
+
+    pub(crate) fn disconnect(&self) {
+        self.hubs.set_machine(false);
+        self.say_state("offline");
+    }
+
+    fn say_state(&self, state: &str) {
+        let data = json!({"id": THERE, "state": state, "compatible": true});
+        self.bus.publish("machine.state", None, data);
+    }
+
+    pub(crate) fn change_here(&self, id: &str, fields: Value) {
+        self.here.change(id, &fields);
+        let seq = self.bus.publish("session.patch", Some(id), fields);
+        *self.here.seq.lock().unwrap() = seq;
+    }
+
+    pub(crate) fn change_there(&self, id: &str, fields: Value) {
+        let seq = self.there.change(id, &fields);
+        self.say_there(seq, id, fields);
+    }
+
+    pub(crate) fn say_there(&self, seq: u64, id: &str, data: Value) {
+        self.hubs.say(seq, "session.patch", id, data);
+    }
+
+    pub(crate) async fn wait_for(&self, machine: &str, id: &str, holds: impl Fn(&Seen) -> bool) {
+        let place = Place::new(machine, id);
+        self.wait(id, |live| live.get(&place).is_some_and(|seen| holds(&seen)))
+            .await;
+    }
+
+    pub(crate) async fn wait(&self, what: &str, holds: impl Fn(&LiveSessions) -> bool) {
+        let waiting = self.live.wait_until(holds);
+        let waited = tokio::time::timeout(WITHIN, waiting).await;
+        assert!(waited.is_ok(), "{what}: {:?}", self.live.all());
+    }
+}
+
+impl FakeHubs {
+    pub(crate) fn set_machine(&self, is_online: bool) {
+        *self.machines.lock().unwrap() = vec![Machine {
+            id: THERE.to_string(),
+            name: "dev-box".to_string(),
+            hub: Some(HUB_THERE.to_string()),
+            is_online,
+        }];
+    }
+
+    pub(crate) fn remember(&self, machine: &str, views: &[Value]) {
+        let list = json!({"sessions": views, "seq": 90, "run": "r0"}).to_string();
+        let mut lists = self.last_lists.lock().unwrap();
+        lists.insert(machine.to_string(), list);
+    }
+
+    pub(crate) fn say(&self, seq: u64, kind: &str, id: &str, data: Value) {
+        let _ = self.events.send(Arc::new(RemoteEvent {
+            machine: THERE.to_string(),
+            seq,
+            kind: kind.to_string(),
+            session: Some(id.to_string()),
+            data,
+        }));
+    }
+}

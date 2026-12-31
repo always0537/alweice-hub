@@ -6,9 +6,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{post, put};
 use axum::{Json, Router};
 use hub_agent_base::session::MailFrom;
-use hub_base::body::{object, string_field};
+use hub_base::body::{check_texts, object, string_field};
 use hub_base::error::ApiError;
-use hub_base::paths::MAX_TEXT;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -35,15 +34,6 @@ pub(crate) fn routes() -> Router<SessionsState> {
         .merge(worker::routes())
 }
 
-fn fits(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.len() <= MAX_TEXT,
-        Value::Array(values) => values.iter().all(fits),
-        Value::Object(fields) => fields.values().all(fits),
-        _ => true,
-    }
-}
-
 fn with_token(caller: &Caller) -> Result<(), ApiError> {
     match caller {
         Caller::Here => Err(ApiError::token_required()),
@@ -57,9 +47,7 @@ fn body_of(
 ) -> Result<Map<String, Value>, ApiError> {
     with_token(caller)?;
     let body = object(body)?;
-    if !body.values().all(fits) {
-        return Err(ApiError::bad_request("A text can be at most 64 KB."));
-    }
+    check_texts(body.values())?;
     Ok(body)
 }
 

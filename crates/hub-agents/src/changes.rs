@@ -6,6 +6,8 @@ pub trait AgentChanges: Send + Sync {
     async fn removing(&self, id: &str) -> Result<(), ChangeError>;
 
     fn changed(&self);
+
+    fn renamed(&self, _id: &str, _name: &str) {}
 }
 
 #[derive(Debug)]

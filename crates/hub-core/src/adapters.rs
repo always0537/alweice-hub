@@ -12,7 +12,7 @@ use hub_base::tool::{Approved, Asker, Called, Decision, GivenService, Place, Too
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
 use hub_services::Services;
 use hub_sessions::LaunchPlugins;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
@@ -22,7 +22,7 @@ use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
-use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, Reachable, SessionInbox};
+use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, SessionInbox};
 use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
 use crate::push::{self, SessionNotes};
@@ -103,6 +103,13 @@ impl AgentChanges for AgentParts {
         if let Some(state) = self.state() {
             state.plugins.plugins.fill();
             state.plugins.plugins.sync_projects();
+        }
+    }
+
+    fn renamed(&self, id: &str, name: &str) {
+        if let Some(state) = self.state() {
+            let data = json!({ "id": id, "name": name });
+            state.env.bus.publish("agent.renamed", None, data);
         }
     }
 }
@@ -389,21 +396,6 @@ impl SessionMails {
 impl SessionInbox for SessionMails {
     async fn owner_elsewhere(&self, id: &str) -> Option<String> {
         self.sessions().ok()?.owner_elsewhere(id).await
-    }
-
-    async fn reachable(&self) -> Result<Vec<Reachable>, InboxError> {
-        let sessions = self.sessions()?.reachable().await.map_err(inbox_error)?;
-        Ok(sessions
-            .into_iter()
-            .map(|s| Reachable {
-                id: s.id,
-                title: s.title,
-                agent_name: s.agent_name,
-                cwd: s.cwd,
-                updated_at: s.updated_at,
-                running: s.running,
-            })
-            .collect())
     }
 
     async fn deliver(&self, id: &str, mail: Mail) -> Result<(), InboxError> {

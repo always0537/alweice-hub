@@ -1,0 +1,32 @@
+use async_trait::async_trait;
+use hub_base::tool::ToolOutcome;
+use serde_json::Value;
+
+use super::InboxError;
+use crate::machines::MachineId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Running,
+    Ended,
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InSight {
+    pub id: String,
+    pub title: String,
+    pub agent_name: String,
+    pub cwd: String,
+    pub updated_at: i64,
+    pub reach: Reach,
+    pub on: Option<MachineId>,
+    pub machine_name: String,
+}
+
+#[async_trait]
+pub trait Sight: Send + Sync {
+    async fn seen_by(&self, session: &str) -> Result<Vec<InSight>, InboxError>;
+
+    async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome>;
+}

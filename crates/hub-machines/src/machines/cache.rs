@@ -8,6 +8,7 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -20,11 +21,14 @@ pub const EVERY: Duration = Duration::from_secs(2);
 
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) fn changes_the_list(kind: &str) -> bool {
-    matches!(
-        kind,
-        "session.added" | "session.removed" | "session.updated" | "session.state"
-    )
+const SESSIONS_PATH: &str = "/api/sessions";
+
+pub(crate) fn changes_the_list(kind: &str, data: &Value) -> bool {
+    match kind {
+        "session.added" | "session.removed" | "session.updated" | "session.state" => true,
+        "session.patch" => data.get("lead").is_some() || data.get("team").is_some(),
+        _ => false,
+    }
 }
 
 pub(crate) struct Coalesced {
@@ -72,24 +76,8 @@ struct Owned {
     owner: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct KnownSession {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) agent_name: String,
-    pub(crate) cwd: String,
-    pub(crate) updated_at: i64,
-    pub(crate) owner: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Known {
-    sessions: Vec<KnownSession>,
-}
-
 impl Machines {
-    pub(crate) async fn session_cache(&self, id: &MachineId) -> Option<String> {
+    pub async fn session_cache(&self, id: &MachineId) -> Option<String> {
         let row_id = id.clone();
         let read = self
             .inner
@@ -112,25 +100,15 @@ impl Machines {
         })
     }
 
-    pub(crate) async fn known_sessions(&self, id: &MachineId) -> Vec<KnownSession> {
-        let list = self.session_cache(id).await;
-        list.and_then(|list| serde_json::from_str::<Known>(&list).ok())
-            .map(|known| known.sessions)
-            .unwrap_or_default()
-    }
-
-    pub(crate) async fn read_session_list(&self, id: &MachineId) {
+    pub async fn read_from(&self, id: &MachineId, path: &str) -> Option<String> {
         let Route::Up { base, host, token } = self.route(id) else {
-            return;
+            return None;
         };
-        let request = Request::get(format!("{base}/api/sessions"))
+        let request = Request::get(format!("{base}{path}"))
             .header(header::HOST, host)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .body(Body::empty());
-        let Ok(request) = request else {
-            return;
-        };
-        let before = self.launches().of_machine(id).await;
+            .body(Body::empty())
+            .ok()?;
         let read = async {
             let resp = self.http().request(request).await.ok()?;
             if resp.status() != StatusCode::OK {
@@ -139,7 +117,12 @@ impl Machines {
             let body = resp.into_body().collect().await.ok()?.to_bytes();
             String::from_utf8(body.to_vec()).ok()
         };
-        let Ok(Some(list)) = tokio::time::timeout(READ_TIMEOUT, read).await else {
+        tokio::time::timeout(READ_TIMEOUT, read).await.ok()?
+    }
+
+    pub(crate) async fn read_session_list(&self, id: &MachineId) {
+        let before = self.launches().of_machine(id).await;
+        let Some(list) = self.read_from(id, SESSIONS_PATH).await else {
             return;
         };
         if let Ok(Owners { sessions }) = serde_json::from_str(&list) {

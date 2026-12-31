@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use tokio::sync::watch;
 
+use crate::machines::MachineId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     NeedsYou,
@@ -37,4 +39,17 @@ pub trait SessionNotes: Send + Sync {
     async fn title_of(&self, id: &str) -> Result<Option<String>, String>;
 
     fn stopping(&self) -> watch::Receiver<bool>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionNotice {
+    pub machine: Option<MachineId>,
+    pub session: String,
+    pub title: String,
+    pub kind: NoticeKind,
+}
+
+#[async_trait]
+pub trait NoticeGate: Send + Sync {
+    async fn lets_through(&self, notice: &SessionNotice) -> bool;
 }

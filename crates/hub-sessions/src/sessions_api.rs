@@ -502,7 +502,7 @@ async fn set_pinned(
     }
 }
 
-pub(crate) fn session_name(typed: &str) -> Result<String, ApiError> {
+pub fn session_name(typed: &str) -> Result<String, ApiError> {
     let name = normalize(typed);
     if name.is_empty() {
         return Err(ApiError::bad_request("The name can't be empty."));

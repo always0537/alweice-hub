@@ -50,8 +50,8 @@ fn session_of(rest: &str) -> Option<&str> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Launching {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launching {
     Start,
     TakeOver,
 }

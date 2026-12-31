@@ -82,6 +82,8 @@ pub struct TestCore {
     pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
     #[cfg(feature = "test-hooks")]
     pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
+    pub teams: Option<bool>,
+    pub team_waits: Option<hub_teams::Waits>,
     #[cfg(feature = "test-hooks")]
     pub services: Option<Vec<hub_services::Service>>,
     pub updater: Arc<updater::FakeUpdater>,
@@ -161,6 +163,8 @@ impl TestCore {
             add_hold: None,
             #[cfg(feature = "test-hooks")]
             carry_on_hold: None,
+            teams: None,
+            team_waits: None,
             #[cfg(feature = "test-hooks")]
             services: None,
             updater: Arc::default(),
@@ -240,6 +244,8 @@ impl TestCore {
         hooks.machines.add_hold = self.add_hold.clone();
         hooks.machines.carry_on_hold = self.carry_on_hold.clone();
         hooks.services.services = self.services.clone();
+        hooks.teams.teams = self.teams;
+        hooks.teams.waits = self.team_waits;
         hooks.transfers.transfer_item_delay = self.transfer_item_delay;
         hooks
     }
@@ -280,6 +286,10 @@ impl TestCore {
 
     pub fn sessions(&self) -> Arc<hub_core::sessions::Sessions> {
         self.server.as_ref().unwrap().sessions()
+    }
+
+    pub fn teams(&self) -> hub_teams::TeamsState {
+        self.server.as_ref().unwrap().teams()
     }
 
     pub fn relay(&self) -> hub_core::machines::relay::Relay {

@@ -419,15 +419,15 @@ pub(super) fn hub_json(api: u32) -> Answer {
     )
 }
 
-pub(super) struct Harness {
-    pub(super) machines: Machines,
+pub(crate) struct Harness {
+    pub(crate) machines: Machines,
     pub(super) calls: mpsc::UnboundedReceiver<Call>,
     pub(super) events: Arc<Mutex<Vec<(String, Value)>>>,
     db: Db,
     _dir: tempfile::TempDir,
 }
 
-pub(super) fn row(id: &str, created_at: i64) -> MachineRow {
+pub(crate) fn row(id: &str, created_at: i64) -> MachineRow {
     MachineRow {
         id: id.into(),
         name: format!("box-{id}"),
@@ -441,7 +441,7 @@ pub(super) fn row(id: &str, created_at: i64) -> MachineRow {
     }
 }
 
-pub(super) fn harness(rows: Vec<MachineRow>) -> Harness {
+pub(crate) fn harness(rows: Vec<MachineRow>) -> Harness {
     harness_of(rows, false, None)
 }
 
@@ -1433,7 +1433,7 @@ fn update_of_m1(mut result: Value) -> Value {
     result
 }
 
-pub(super) fn m1() -> MachineId {
+pub(crate) fn m1() -> MachineId {
     "m1".to_string()
 }
 

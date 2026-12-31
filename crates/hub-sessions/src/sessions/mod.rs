@@ -17,7 +17,7 @@ use serde::{Serialize, Serializer};
 
 use crate::LaunchPlugins;
 use crate::agent_mcp::AgentMcp;
-use crate::quotas::{self, QuotaAgent, QuotaSettings, Quotas};
+use crate::quotas::{self, AgentQuotaView, QuotaAgent, QuotaSettings, Quotas};
 use hub_base::Db;
 use hub_base::clock::Clock;
 use hub_base::log::Log;
@@ -44,7 +44,7 @@ pub use actor::lead_answers::LeadAnswer;
 pub use actor::questions::{Answered, CallId, ToolQuestion};
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
-pub use mail::{Delivered, Reachable};
+pub use mail::Delivered;
 pub use notices::{Notice, NoticeKind};
 pub use owner::{Caller, LAUNCH_HEADER, Launch};
 pub use recent::RecentFolder;
@@ -600,6 +600,10 @@ impl Sessions {
 
     pub(crate) fn quotas(&self) -> &Arc<Quotas> {
         &self.quotas
+    }
+
+    pub fn quota_views(&self) -> (u64, Vec<AgentQuotaView>) {
+        self.quotas.snapshot(|| self.seq())
     }
 
     pub fn publish(&self, kind: &str, session: Option<&str>, data: serde_json::Value) -> u64 {

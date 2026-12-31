@@ -9,6 +9,7 @@ use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value};
 
 use crate::error::ApiError;
+use crate::paths::MAX_TEXT;
 
 pub fn whole(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
     body.map_err(|e| {
@@ -24,6 +25,23 @@ pub fn object(body: Result<Bytes, BytesRejection>) -> Result<Map<String, Value>,
     match serde_json::from_slice(&whole(body)?) {
         Ok(Value::Object(map)) => Ok(map),
         _ => Err(ApiError::bad_request("The body must be a JSON object.")),
+    }
+}
+
+fn fits(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.len() <= MAX_TEXT,
+        Value::Array(values) => values.iter().all(fits),
+        Value::Object(fields) => fields.values().all(fits),
+        _ => true,
+    }
+}
+
+pub fn check_texts<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<(), ApiError> {
+    if values.into_iter().all(fits) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request("A text can be at most 64 KB."))
     }
 }
 

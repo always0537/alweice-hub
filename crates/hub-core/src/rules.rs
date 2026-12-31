@@ -19,6 +19,7 @@ fn all() -> Vec<PathRule> {
     rules.extend(hub_services::rules());
     rules.extend(hub_sessions::rules());
     rules.extend(hub_machines::rules());
+    rules.extend(hub_teams::rules());
     rules.extend(hub_terminals::rules());
     rules.extend(hub_transfers::rules());
     rules.extend(refused());

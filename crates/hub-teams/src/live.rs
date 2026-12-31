@@ -1,0 +1,576 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::act::{AgentQuota, Listing, Pause, Quotas};
+use crate::acting::Place;
+use crate::session::{Reports, Session, SessionState};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Change {
+    Nothing,
+    Something,
+    OfTeams,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Event {
+    pub seq: u64,
+    pub kind: String,
+    pub session: Option<String>,
+    pub data: Value,
+}
+
+const QUOTA: &str = "agent.quota";
+const RENAMED: &str = "agent.renamed";
+const OF_SESSIONS: [&str; 5] = [
+    "session.added",
+    "session.updated",
+    "session.patch",
+    "session.state",
+    "session.removed",
+];
+
+pub(crate) fn is_followed(kind: &str) -> bool {
+    kind == QUOTA || kind == RENAMED || OF_SESSIONS.contains(&kind)
+}
+
+struct Ordered {
+    is_turn_over: bool,
+    no: i64,
+}
+
+struct Kept {
+    session: Session,
+    acted: Option<u64>,
+    ordered: Option<Ordered>,
+    is_new: bool,
+}
+
+fn last_no(session: &Session) -> i64 {
+    session.report.map_or(0, |report| report.no)
+}
+
+fn is_same_for_teams(one: &Session, other: &Session) -> bool {
+    one.lead == other.lead
+        && one.team == other.team
+        && one.report == other.report
+        && one.asks == other.asks
+}
+
+impl Kept {
+    fn new(session: Session) -> Kept {
+        Kept {
+            session,
+            acted: None,
+            ordered: None,
+            is_new: false,
+        }
+    }
+
+    fn set(&mut self, mut session: Session) -> Change {
+        if let (Some(was), Some(now)) = (self.session.report, session.report) {
+            session.report = Some(Reports {
+                no: was.no.max(now.no),
+                read: was.read.max(now.read),
+            });
+        }
+        let change = if session == self.session {
+            Change::Nothing
+        } else if is_same_for_teams(&session, &self.session) {
+            Change::Something
+        } else {
+            Change::OfTeams
+        };
+        self.session = session;
+        self.look_at_marks();
+        change
+    }
+
+    fn look_at_marks(&mut self) {
+        let session = &self.session;
+        let has_begun = session.turn_running || last_no(session) > 0;
+        if has_begun || session.state == SessionState::Ended {
+            self.is_new = false;
+        }
+        let Some(ordered) = &mut self.ordered else {
+            return;
+        };
+        let came_too_late = session
+            .report
+            .is_some_and(|report| report.no > ordered.no && report.read < report.no);
+        if came_too_late || (session.turn_running && ordered.is_turn_over) {
+            self.ordered = None;
+        } else if !session.turn_running {
+            ordered.is_turn_over = true;
+        }
+    }
+
+    fn is_working(&self) -> bool {
+        let session = &self.session;
+        session.state != SessionState::Ended
+            && self.ordered.is_none()
+            && (self.is_new || session.turn_running || session.background > 0)
+    }
+}
+
+struct Reading {
+    begun: u64,
+    since: Vec<Event>,
+}
+
+#[derive(Default)]
+struct Side {
+    is_online: bool,
+    run: String,
+    seq: u64,
+    quota_seq: u64,
+    whole_since: Option<u64>,
+    reading: Option<Reading>,
+    sessions: BTreeMap<String, Kept>,
+    removed: HashMap<String, u64>,
+    quotas: HashMap<String, AgentQuota>,
+    renamed: HashMap<String, String>,
+}
+
+impl Side {
+    fn show(&self, machine: &str, kept: &Kept) -> Seen {
+        Seen {
+            place: Place::new(machine, &kept.session.id),
+            session: kept.session.clone(),
+            is_online: self.is_online,
+            is_working: kept.is_working(),
+        }
+    }
+
+    fn apply(&mut self, event: &Event) -> Change {
+        if event.kind == QUOTA {
+            return self.apply_quota(event);
+        }
+        if event.kind == RENAMED {
+            return self.apply_name(event);
+        }
+        let Some(id) = &event.session else {
+            return Change::Nothing;
+        };
+        let was_acted_on = self
+            .sessions
+            .get(id)
+            .is_some_and(|kept| kept.acted.is_some());
+        if event.seq <= self.seq || was_acted_on || self.removed.contains_key(id) {
+            return Change::Nothing;
+        }
+        match (event.kind.as_str(), self.sessions.contains_key(id)) {
+            ("session.removed", true) => {
+                self.sessions.remove(id);
+                Change::OfTeams
+            }
+            ("session.added" | "session.updated", false) => {
+                let Some(session) = self.read_view(&event.data) else {
+                    return Change::Nothing;
+                };
+                self.rename_agent(&session.agent_id, &session.agent_name);
+                self.sessions.insert(id.clone(), Kept::new(session));
+                Change::OfTeams
+            }
+            ("session.added" | "session.updated", true) => {
+                let Some(session) = self.read_view(&event.data) else {
+                    return Change::Nothing;
+                };
+                let (agent, name) = (session.agent_id.clone(), session.agent_name.clone());
+                let renamed = self.rename_agent(&agent, &name);
+                let kept = self.sessions.get_mut(id);
+                kept.map_or(renamed, |kept| kept.set(session).max(renamed))
+            }
+            ("session.patch" | "session.state", true) => {
+                let Some(kept) = self.sessions.get_mut(id) else {
+                    return Change::Nothing;
+                };
+                let mut session = kept.session.clone();
+                session.change(&event.data);
+                kept.set(session)
+            }
+            _ => Change::Nothing,
+        }
+    }
+
+    fn read_view(&self, view: &Value) -> Option<Session> {
+        let mut session = Session::read(view)?;
+        if let Some(name) = self.renamed.get(&session.agent_id) {
+            session.agent_name.clone_from(name);
+        }
+        Some(session)
+    }
+
+    fn apply_name(&mut self, event: &Event) -> Change {
+        let (id, name) = (event.data["id"].as_str(), event.data["name"].as_str());
+        match (id, name) {
+            (Some(id), Some(name)) if event.seq > self.seq => {
+                self.renamed.insert(id.to_string(), name.to_string());
+                self.rename_agent(id, name)
+            }
+            _ => Change::Nothing,
+        }
+    }
+
+    fn rename_agent(&mut self, id: &str, name: &str) -> Change {
+        let mut change = Change::Nothing;
+        for kept in self.sessions.values_mut() {
+            let session = &mut kept.session;
+            if session.agent_id == id && session.agent_name != name {
+                session.agent_name = name.to_string();
+                change = Change::Something;
+            }
+        }
+        change
+    }
+
+    fn apply_quota(&mut self, event: &Event) -> Change {
+        let Ok(quota) = AgentQuota::deserialize(&event.data) else {
+            return Change::Nothing;
+        };
+        if event.seq <= self.quota_seq {
+            return Change::Nothing;
+        }
+        self.quotas.insert(quota.agent_id.clone(), quota);
+        Change::Something
+    }
+
+    fn take_list(&mut self, begun: u64, sessions: Vec<Session>) {
+        let mut before = std::mem::take(&mut self.sessions);
+        self.removed.retain(|_, at| *at > begun);
+        for session in sessions {
+            if self.removed.contains_key(&session.id) {
+                continue;
+            }
+            let id = session.id.clone();
+            let kept = match before.remove(&id) {
+                Some(kept) if kept.acted.is_some_and(|at| at > begun) => kept,
+                Some(mut kept) => {
+                    kept.acted = None;
+                    kept.set(session);
+                    kept
+                }
+                None => Kept::new(session),
+            };
+            self.sessions.insert(id, kept);
+        }
+        before.retain(|_, kept| kept.acted.is_some_and(|at| at > begun));
+        self.sessions.append(&mut before);
+    }
+}
+
+#[derive(Default)]
+struct Live {
+    clock: u64,
+    machines: BTreeMap<String, Side>,
+    named: HashMap<(String, String), u64>,
+}
+
+impl Live {
+    fn note_names(&mut self) {
+        let sides = self.machines.values();
+        let leads = sides.flat_map(|side| side.sessions.values());
+        let names: HashSet<(String, String)> = leads
+            .flat_map(|kept| {
+                let team = kept.session.team.iter();
+                let named = team.flat_map(|team| &team.elsewhere);
+                named.map(|worker| (kept.session.id.clone(), worker.session.clone()))
+            })
+            .collect();
+        self.named.retain(|name, _| names.contains(name));
+        let now = self.tick();
+        for name in names {
+            self.named.entry(name).or_insert(now);
+        }
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn side(&mut self, machine: &str) -> &mut Side {
+        self.machines.entry(machine.to_string()).or_default()
+    }
+
+    fn kept(&mut self, place: &Place) -> Option<&mut Kept> {
+        let side = self.machines.get_mut(&place.machine)?;
+        side.sessions.get_mut(&place.session)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub place: Place,
+    pub session: Session,
+    pub is_online: bool,
+    pub is_working: bool,
+}
+
+#[derive(Default)]
+pub struct LiveSessions {
+    live: Mutex<Live>,
+    changes: watch::Sender<u64>,
+    team_changes: watch::Sender<u64>,
+}
+
+impl LiveSessions {
+    fn lock(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Live) -> Change) {
+        let changed = {
+            let mut live = self.lock();
+            let changed = change(&mut live);
+            if changed == Change::OfTeams {
+                live.note_names();
+            }
+            changed
+        };
+        if changed >= Change::Something {
+            self.changes.send_modify(|times| *times += 1);
+        }
+        if changed == Change::OfTeams {
+            self.team_changes.send_modify(|times| *times += 1);
+        }
+    }
+
+    pub fn all(&self) -> Vec<Seen> {
+        let live = self.lock();
+        let sides = live.machines.iter();
+        sides
+            .flat_map(|(machine, side)| {
+                let kept = side.sessions.values();
+                kept.map(move |kept| side.show(machine, kept))
+            })
+            .collect()
+    }
+
+    pub fn get(&self, place: &Place) -> Option<Seen> {
+        let live = self.lock();
+        let side = live.machines.get(&place.machine)?;
+        let kept = side.sessions.get(&place.session)?;
+        Some(side.show(&place.machine, kept))
+    }
+
+    pub(crate) fn machines(&self) -> Vec<String> {
+        self.lock().machines.keys().cloned().collect()
+    }
+
+    pub fn is_online(&self, machine: &str) -> bool {
+        let live = self.lock();
+        live.machines
+            .get(machine)
+            .is_some_and(|side| side.is_online)
+    }
+
+    pub fn paused(&self, machine: &str, agent: &str) -> Option<Pause> {
+        let live = self.lock();
+        live.machines.get(machine)?.quotas.get(agent)?.paused
+    }
+
+    pub async fn wait_until(&self, holds: impl Fn(&LiveSessions) -> bool) {
+        let mut changes = self.changes.subscribe();
+        while !holds(self) {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub fn team_changes(&self) -> watch::Receiver<u64> {
+        self.team_changes.subscribe()
+    }
+
+    pub(crate) fn is_whole(&self, machine: &str) -> bool {
+        let live = self.lock();
+        let side = live.machines.get(machine);
+        side.is_some_and(|side| side.whole_since.is_some())
+    }
+
+    pub(crate) fn was_read_since_named(&self, lead: &Place, worker: &Place) -> Option<bool> {
+        let live = self.lock();
+        let read = live.machines.get(&worker.machine)?.whole_since?;
+        let name = (lead.session.clone(), worker.session.clone());
+        live.named.get(&name).map(|named| read > *named)
+    }
+
+    pub(crate) fn seed(&self, machine: &str, list: Listing) {
+        self.change(|live| {
+            let side = live.side(machine);
+            if side.whole_since.is_some() {
+                return Change::Nothing;
+            }
+            side.run = list.run;
+            side.take_list(0, list.sessions);
+            Change::OfTeams
+        });
+    }
+
+    pub(crate) fn set_online(&self, machine: &str, is_online: bool) {
+        self.change(|live| {
+            let side = live.side(machine);
+            if side.is_online == is_online {
+                return Change::Nothing;
+            }
+            side.is_online = is_online;
+            Change::OfTeams
+        });
+        if !is_online {
+            self.not_whole(machine);
+        }
+    }
+
+    pub(crate) fn not_whole(&self, machine: &str) {
+        let mut live = self.lock();
+        let side = live.side(machine);
+        side.whole_since = None;
+        side.reading = None;
+    }
+
+    pub(crate) fn runs_as(&self, machine: &str, run: &str) {
+        let mut live = self.lock();
+        let side = live.side(machine);
+        if side.run != run {
+            side.run = run.to_string();
+            side.seq = 0;
+            side.quota_seq = 0;
+            side.renamed.clear();
+        }
+    }
+
+    pub(crate) fn forget(&self, machine: &str) {
+        self.change(|live| match live.machines.remove(machine) {
+            Some(_) => Change::OfTeams,
+            None => Change::Nothing,
+        });
+    }
+
+    pub(crate) fn begin_read(&self, machine: &str) -> u64 {
+        let mut live = self.lock();
+        let begun = live.tick();
+        live.side(machine).reading = Some(Reading {
+            begun,
+            since: Vec::new(),
+        });
+        begun
+    }
+
+    pub(crate) fn finish_read(&self, machine: &str, begun: u64, list: Listing, quotas: Quotas) {
+        self.change(|live| {
+            let side = live.side(machine);
+            let Some(reading) = side.reading.take_if(|reading| reading.begun == begun) else {
+                return Change::Nothing;
+            };
+            side.run = list.run;
+            side.seq = list.seq;
+            side.quota_seq = quotas.seq;
+            side.renamed.clear();
+            side.quotas = quotas
+                .agents
+                .into_iter()
+                .map(|quota| (quota.agent_id.clone(), quota))
+                .collect();
+            side.take_list(begun, list.sessions);
+            side.whole_since = Some(begun);
+            for event in &reading.since {
+                side.apply(event);
+            }
+            Change::OfTeams
+        });
+    }
+
+    pub(crate) fn event(&self, machine: &str, event: &Event) {
+        self.change(|live| {
+            let side = live.side(machine);
+            if let Some(reading) = &mut side.reading {
+                reading.since.push(event.clone());
+            }
+            side.apply(event)
+        });
+    }
+
+    pub(crate) fn acted_on(&self, machine: &str, session: Session) {
+        self.change(|live| {
+            let at = live.tick();
+            let side = live.side(machine);
+            side.removed.remove(&session.id);
+            let kept = side
+                .sessions
+                .entry(session.id.clone())
+                .or_insert_with(|| Kept::new(session.clone()));
+            kept.acted = Some(at);
+            kept.set(session);
+            Change::OfTeams
+        });
+    }
+
+    pub(crate) fn opened(&self, machine: &str, session: Session) {
+        let place = Place::new(machine, &session.id);
+        self.acted_on(machine, session);
+        self.change(|live| {
+            let Some(kept) = live.kept(&place) else {
+                return Change::Nothing;
+            };
+            kept.is_new = true;
+            kept.look_at_marks();
+            Change::Something
+        });
+    }
+
+    pub(crate) fn removed(&self, place: &Place) {
+        self.change(|live| {
+            let at = live.tick();
+            let side = live.side(&place.machine);
+            side.removed.insert(place.session.clone(), at);
+            match side.sessions.remove(&place.session) {
+                Some(_) => Change::OfTeams,
+                None => Change::Nothing,
+            }
+        });
+    }
+
+    pub(crate) fn report_read(&self, place: &Place, no: i64) {
+        self.change(|live| {
+            let Some(kept) = live.kept(place) else {
+                return Change::Nothing;
+            };
+            let mut session = kept.session.clone();
+            if let Some(report) = &mut session.report {
+                report.read = report.read.max(no);
+            }
+            kept.set(session)
+        });
+    }
+
+    pub(crate) fn told_to_stop(&self, place: &Place) {
+        self.change(|live| {
+            let Some(kept) = live.kept(place) else {
+                return Change::Nothing;
+            };
+            kept.ordered = Some(Ordered {
+                is_turn_over: !kept.session.turn_running,
+                no: last_no(&kept.session),
+            });
+            Change::Something
+        });
+    }
+
+    pub(crate) fn did_not_stop(&self, place: &Place) {
+        self.change(|live| {
+            let ordered = live.kept(place).and_then(|kept| kept.ordered.take());
+            match ordered {
+                Some(_) => Change::Something,
+                None => Change::Nothing,
+            }
+        });
+    }
+}

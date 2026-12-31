@@ -11,6 +11,7 @@ mod rules;
 pub mod server;
 pub mod startup;
 pub mod store;
+mod team_sessions;
 mod web;
 mod webauthn;
 

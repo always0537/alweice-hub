@@ -21,8 +21,8 @@ use crate::events::EVENTS_PATH;
 use crate::launches::Launches;
 use crate::messages::Messages;
 use crate::messages::requests::REQUEST;
-use crate::push::NoticeKind;
-use crate::push::notifier::{FromRemote, PLUGINS_NOTICE, RemoteNotice};
+use crate::push::notifier::{FromRemote, PLUGINS_NOTICE};
+use crate::push::{NoticeKind, SessionNotice};
 
 #[cfg(test)]
 mod tests;
@@ -494,8 +494,9 @@ impl Relay {
                         _ => {}
                     }
                 }
+                let changes_the_list = cache::changes_the_list(kind, &relayed.data);
                 locked(&self.inner.buffers).push(relayed);
-                if cache::changes_the_list(kind) {
+                if changes_the_list {
                     list.poke();
                 }
             }
@@ -623,17 +624,17 @@ impl Cut {
 async fn own_notice(
     launches: &Launches,
     event: &RemoteEvent,
-) -> Result<Option<RemoteNotice>, String> {
+) -> Result<Option<SessionNotice>, String> {
     let notice = remote_notice(event)?;
     let Some(owner) = event.data["owner"].as_str() else {
         return Ok(None);
     };
-    let own = launches.owns(&notice.machine, &notice.session, owner).await;
+    let own = launches.owns(&event.machine, &notice.session, owner).await;
     Ok(own.then_some(notice))
 }
 
 /// The error is for the log and leaves the title out: that is the remote's text.
-fn remote_notice(event: &RemoteEvent) -> Result<RemoteNotice, String> {
+fn remote_notice(event: &RemoteEvent) -> Result<SessionNotice, String> {
     let dropped = |why: String| format!("Dropped a notice from machine {}: {why}.", event.machine);
     let Some(data) = event.data.as_object() else {
         return Err(dropped("its data is not an object".to_string()));
@@ -649,8 +650,8 @@ fn remote_notice(event: &RemoteEvent) -> Result<RemoteNotice, String> {
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    Ok(RemoteNotice {
-        machine: event.machine.clone(),
+    Ok(SessionNotice {
+        machine: Some(event.machine.clone()),
         session: session.clone(),
         kind,
         title: title.to_string(),

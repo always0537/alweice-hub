@@ -4,7 +4,7 @@ use serde_json::json;
 use super::*;
 use crate::launches::tests::launches;
 use crate::push::NoticeKind;
-use crate::push::notifier::RemoteNotice;
+use crate::push::SessionNotice;
 
 fn event(id: &str, seq: u64) -> RemoteEvent {
     RemoteEvent {
@@ -210,8 +210,8 @@ fn a_well_formed_notice_is_taken() {
     let event = notice_event(Some("S"), json!({"kind": "needs_you", "title": "Fix it"}));
     assert_eq!(
         remote_notice(&event),
-        Ok(RemoteNotice {
-            machine: "m1".to_string(),
+        Ok(SessionNotice {
+            machine: Some("m1".to_string()),
             session: "S".to_string(),
             kind: NoticeKind::NeedsYou,
             title: "Fix it".to_string(),

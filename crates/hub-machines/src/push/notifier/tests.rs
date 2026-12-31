@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::machines::MachineState;
+use crate::push::NoticeKind;
 
 fn machine(id: &str, name: &str) -> MachineView {
     MachineView {
@@ -21,9 +22,9 @@ fn machine(id: &str, name: &str) -> MachineView {
     }
 }
 
-fn notice(machine: &str) -> RemoteNotice {
-    RemoteNotice {
-        machine: machine.to_string(),
+fn notice(machine: &str) -> SessionNotice {
+    SessionNotice {
+        machine: Some(machine.to_string()),
         session: "S".to_string(),
         kind: NoticeKind::Done,
         title: "Fix login bug".to_string(),
@@ -37,21 +38,21 @@ fn body(pushed: &(Vec<u8>, String)) -> Value {
 #[test]
 fn a_remote_notice_takes_the_machines_name_on_the_list() {
     let list = [machine("m0", "other"), machine("m1", "dev-box")];
-    let pushed = remote_push(&notice("m1"), &list).unwrap();
+    let pushed = session_push(&notice("m1"), &list).unwrap();
     assert_eq!(
         body(&pushed),
         json!({"v": 1, "kind": "done", "session": "S", "title": "Fix login bug",
                "machine": {"id": "m1", "name": "dev-box"}})
     );
     assert_eq!(pushed.1, payload::remote_topic("m1", "S"));
-    let pushed = remote_push(&notice("m1"), &[machine("m1", "gpu")]).unwrap();
+    let pushed = session_push(&notice("m1"), &[machine("m1", "gpu")]).unwrap();
     assert_eq!(body(&pushed)["machine"]["name"], "gpu");
 }
 
 #[test]
 fn a_removed_machines_notice_is_not_sent() {
-    assert_eq!(remote_push(&notice("m1"), &[machine("m0", "other")]), None);
-    assert_eq!(remote_push(&notice("m1"), &[]), None);
+    assert_eq!(session_push(&notice("m1"), &[machine("m0", "other")]), None);
+    assert_eq!(session_push(&notice("m1"), &[]), None);
 }
 
 fn plugin_notice() -> Value {
@@ -83,4 +84,174 @@ fn an_odd_plugin_notice_is_dropped() {
         remote_plugins_push(&data, "m1", &[machine("m1", "dev-box")]),
         Err("Dropped a plugin notice from machine m1: it can't be read.".to_string())
     );
+}
+
+mod on_behalf {
+    use std::sync::Mutex;
+    use std::sync::mpsc::TryRecvError;
+
+    use async_trait::async_trait;
+    use hub_base::Db;
+    use hub_base::clock::ManualClock;
+    use hub_base::log::Log;
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+    use super::*;
+    use crate::machines::tests::{harness, m1, row};
+    use crate::push::NewSubscription;
+    use crate::push::testing::TestBrowser;
+    use crate::testing::push::{PushService, WAIT};
+
+    struct Titles;
+
+    #[async_trait]
+    impl SessionNotes for Titles {
+        async fn title_of(&self, id: &str) -> Result<Option<String>, String> {
+            Ok(Some(format!("title of {id}")))
+        }
+
+        fn stopping(&self) -> watch::Receiver<bool> {
+            let (sender, stopping) = watch::channel(false);
+            std::mem::forget(sender);
+            stopping
+        }
+    }
+
+    #[derive(Default)]
+    struct Gate {
+        asked: Mutex<Vec<SessionNotice>>,
+        shut_for: &'static str,
+    }
+
+    #[async_trait]
+    impl NoticeGate for Gate {
+        async fn lets_through(&self, notice: &SessionNotice) -> bool {
+            self.asked.lock().unwrap().push(notice.clone());
+            notice.session != self.shut_for
+        }
+    }
+
+    struct Fixture {
+        service: PushService,
+        browser: TestBrowser,
+        notices: UnboundedSender<Notice>,
+        remote: UnboundedSender<FromRemote>,
+        on_behalf: UnboundedSender<SessionNotice>,
+        _plugins: UnboundedSender<Value>,
+        _notes: Arc<dyn SessionNotes>,
+        _bus: Arc<Bus>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        async fn new(gate: Arc<Gate>) -> Fixture {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::new(crate::store::open(dir.path()).unwrap());
+            let clock = Arc::new(ManualClock::new(1_700_000_000));
+            db.call(|conn| {
+                conn.execute(
+                    "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id)
+                     VALUES ('a', 1800000000, 0, 'd')",
+                    [],
+                )
+            })
+            .await
+            .unwrap();
+            let push = Arc::new(Push::new(db, Log::new(dir.path()), clock));
+            let (service, browser) = (PushService::start(), TestBrowser::new());
+            let subscription = NewSubscription {
+                endpoint: service.endpoint("phone"),
+                p256dh: browser.p256dh().to_vec(),
+                auth: browser.auth().to_vec(),
+            };
+            push.save("a", subscription).await.unwrap();
+            let machines = harness(vec![row("m1", 1)]).machines;
+            let bus = Arc::new(Bus::new());
+            let notes: Arc<dyn SessionNotes> = Arc::new(Titles);
+            let (notices, notices_rx) = unbounded_channel();
+            let (remote, remote_rx) = unbounded_channel();
+            let (plugins, plugins_rx) = unbounded_channel();
+            let (on_behalf, on_behalf_rx) = unbounded_channel();
+            let inputs = Inputs {
+                remote: remote_rx,
+                plugins: plugins_rx,
+                on_behalf: on_behalf_rx,
+                gate: Some(gate),
+                machines,
+                bus: Arc::downgrade(&bus),
+            };
+            spawn(&notes, push, notices_rx, inputs);
+            Fixture {
+                service,
+                browser,
+                notices,
+                remote,
+                on_behalf,
+                _plugins: plugins,
+                _notes: notes,
+                _bus: bus,
+                _dir: dir,
+            }
+        }
+
+        fn pushed(&self) -> Value {
+            let got = self.service.got.recv_timeout(WAIT).unwrap();
+            got.payload(&self.browser)
+        }
+    }
+
+    fn needs_you(machine: Option<String>, session: &str) -> SessionNotice {
+        SessionNotice {
+            machine,
+            session: session.to_string(),
+            title: format!("lead {session}"),
+            kind: NoticeKind::NeedsYou,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_notice_on_behalf_of_a_session_is_pushed_once_under_its_title() {
+        let gate = Arc::new(Gate::default());
+        let f = Fixture::new(gate.clone()).await;
+        let (here, there) = (needs_you(None, "H"), needs_you(Some(m1()), "T"));
+        f.on_behalf.send(here.clone()).unwrap();
+        let expected = json!({"v": 1, "kind": "needs_you", "session": "H", "title": "lead H"});
+        assert_eq!(f.pushed(), expected);
+        f.on_behalf.send(there.clone()).unwrap();
+        let name = row("m1", 1).name;
+        let expected = json!({"v": 1, "kind": "needs_you", "session": "T", "title": "lead T",
+                              "machine": {"id": "m1", "name": name}});
+        assert_eq!(f.pushed(), expected);
+        assert!(matches!(f.service.got.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(*gate.asked.lock().unwrap(), [here, there]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_gate_is_asked_about_each_notice_of_its_own() {
+        let gate = Arc::new(Gate {
+            shut_for: "SHUT",
+            ..Gate::default()
+        });
+        let f = Fixture::new(gate.clone()).await;
+        let local = |session: &str, own| Notice {
+            session: session.to_string(),
+            kind: NoticeKind::Done,
+            owner: None,
+            own,
+        };
+        f.notices.send(local("SHUT", true)).unwrap();
+        f.notices.send(local("ELSEWHERE", false)).unwrap();
+        f.remote
+            .send(FromRemote::Session(needs_you(Some(m1()), "SHUT")))
+            .unwrap();
+        f.on_behalf.send(needs_you(None, "SHUT")).unwrap();
+        while gate.asked.lock().unwrap().len() < 3 {
+            tokio::task::yield_now().await;
+        }
+        f.notices.send(local("LAST", true)).unwrap();
+        assert_eq!(f.pushed()["title"], "title of LAST");
+        let asked = gate.asked.lock().unwrap();
+        assert!(asked.iter().all(|notice| notice.session != "ELSEWHERE"));
+        assert_eq!(asked.len(), 4);
+    }
 }

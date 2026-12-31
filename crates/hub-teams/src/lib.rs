@@ -1,0 +1,63 @@
+pub mod act;
+pub mod acting;
+mod check;
+#[cfg(test)]
+mod fake;
+mod follow;
+mod hooks;
+mod hubs;
+pub mod live;
+mod remote;
+pub mod session;
+mod sight;
+mod state;
+mod turns;
+
+use std::sync::Arc;
+
+use axum::Router;
+use hub_base::paths::PathRule;
+use hub_base::store::Migration;
+use hub_base::{Part, PartEnv};
+use hub_machines::MachinesState;
+
+use check::{Hub, NoDuties};
+use hubs::OtherHubs;
+use sight::OpenGate;
+
+pub use hooks::Hooks;
+pub use remote::Waits;
+pub use state::TeamsState;
+
+const TEAMS: bool = false;
+
+pub const MIGRATIONS: &[Migration] = &[];
+
+pub fn rules() -> Vec<PathRule> {
+    Vec::new()
+}
+
+pub struct Deps {
+    pub machines: MachinesState,
+}
+
+pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<TeamsState>, String> {
+    let own = Hub {
+        id: deps.machines.hub_id.clone(),
+        machine: env.config.computer_name.clone(),
+    };
+    let hubs = OtherHubs {
+        asker: deps.machines.asker(),
+        machines: (*deps.machines.machines).clone(),
+        relay: deps.machines.relay(),
+        waits: hooks.waits(),
+    };
+    let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), Arc::new(NoDuties));
+    deps.machines.set_sight(state.sight());
+    deps.machines.set_notice_gate(Arc::new(OpenGate));
+    Ok(Part {
+        router: Router::new(),
+        state,
+        stop: Box::new(|| Box::pin(async {})),
+    })
+}

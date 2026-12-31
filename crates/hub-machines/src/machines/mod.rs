@@ -41,7 +41,7 @@ pub(crate) use update::update_data;
 use crate::self_update::{Release, UpdateResult, Updater};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const START_WAIT: Duration = Duration::from_secs(30);
 const POLL_EVERY: Duration = Duration::from_millis(500);
@@ -565,6 +565,10 @@ impl Machines {
         &self.inner.launches
     }
 
+    pub async fn own_sessions(&self, id: &MachineId) -> HashMap<String, String> {
+        self.launches().labels_of(id).await
+    }
+
     pub fn list(&self) -> Vec<MachineView> {
         let table = self.inner.table();
         let mut entries: Vec<&Entry> = table.entries.values().collect();
@@ -576,7 +580,7 @@ impl Machines {
         self.inner.table().entries.get(id).map(Entry::view)
     }
 
-    pub(crate) fn row(&self, id: &MachineId) -> Option<MachineRow> {
+    pub fn row(&self, id: &MachineId) -> Option<MachineRow> {
         self.inner.table().entries.get(id).map(|e| e.row.clone())
     }
 
