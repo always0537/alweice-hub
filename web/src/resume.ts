@@ -1,6 +1,7 @@
 import { reactive, watch } from 'vue'
 import { ApiError, resumeSession, type MachineId } from './api'
 import { removeSessions, replaceStarted, sessionsOf } from './sessions'
+import { isTeamRunElsewhere, takeWholeTeam, whyNotTaken } from './takeOver'
 import { texts } from './texts'
 
 export interface ResumeState {
@@ -52,10 +53,16 @@ export function resumeUnanswered(m: MachineId, id: string): boolean {
   return keptOf(m, id).isUnanswered
 }
 
+async function resumeWithTeam(m: MachineId, id: string, replaces?: string): Promise<void> {
+  const failure = await takeWholeTeam({ machine: m, id }, { resumes: true })
+  if (failure !== null) throw new ApiError(409, 'NOT_RESUMED', failure.message)
+  if (replaces !== undefined) resumeSession(id, m, replaces).catch(() => {})
+}
+
 export function startResume(
   m: MachineId,
   id: string,
-  { replaces }: { replaces?: string } = {},
+  { replaces, staysInPlace = false }: { replaces?: string; staysInPlace?: boolean } = {},
 ): Promise<boolean> {
   const kept = keptOf(m, id)
   if (kept.going) return kept.going.promise
@@ -67,7 +74,11 @@ export function startResume(
   kept.isUnanswered = false
   kept.going = going
   kept.state.resuming = true
-  replaceStarted(id, m, () => resumeSession(id, m, replaces)).then(
+  const resumed =
+    !staysInPlace && isTeamRunElsewhere({ machine: m, id })
+      ? resumeWithTeam(m, id, replaces)
+      : replaceStarted(id, m, () => resumeSession(id, m, replaces))
+  resumed.then(
     () => {
       if (kept.going === going) end(kept, true)
     },
@@ -78,7 +89,7 @@ export function startResume(
         if (e.status === 404) removeSessions([id], m)
         else {
           kept.reason = e.message
-          setError(kept, m, id, texts.couldntResume(e.message))
+          setError(kept, m, id, whyNotTaken(e, texts.couldntResume))
         }
       } else kept.reason = texts.unreachable
       end(kept, false)

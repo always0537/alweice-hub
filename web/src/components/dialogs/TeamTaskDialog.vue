@@ -14,10 +14,15 @@ const { task } = defineProps<{ task: TeamTask }>()
 
 const title = computed(() => {
   if (task.kind === 'end') return texts.endTeam
+  if (task.kind === 'takeOver') return texts.takeOver
   return task.to === null && task.step === 'failed' ? texts.removeFromTeam : texts.moveToTeamTitle
 })
 
-const say = computed(() => (task.kind === 'end' ? texts.couldntEnd : texts.couldntMove))
+const SAY = {
+  move: texts.couldntMove,
+  end: texts.couldntEnd,
+  takeOver: texts.couldntTakeOverOne,
+}
 
 const question = computed(() => {
   const moved = sessionAt(task.session)
@@ -58,13 +63,13 @@ const send = () => void run(task)
       </p>
       <p
         v-else-if="task.refusal"
-        class="text-[13.5px] break-words text-error"
+        class="text-[13.5px] break-words whitespace-pre-line text-error"
         role="alert"
         data-test="team-refusal"
       >
         {{ task.refusal }}
       </p>
-      <TeamFailures v-else :failed="task.failed" :say="say" />
+      <TeamFailures v-else :failed="task.failed" :say="SAY[task.kind]" />
     </div>
     <template v-if="task.step !== 'choose'" #footer>
       <Btn ref="cancel" data-test="team-cancel" @click="closeTask(task)">{{ texts.cancel }}</Btn>

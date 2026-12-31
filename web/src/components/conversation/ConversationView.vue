@@ -23,7 +23,6 @@ import {
   setEffort,
   setMode,
   setModel,
-  takeOver,
   type CommandSpec,
   type ItemsView,
   type MachineId,
@@ -76,10 +75,10 @@ import {
   isOwn,
   machineBlock,
   removeSessions,
-  replaceStarted,
   sessionsOf,
   workersOf,
 } from '../../sessions'
+import { takeOverConversation, whyNotTaken } from '../../takeOver'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openProjectPlugins, ui } from '../../ui'
@@ -717,11 +716,15 @@ async function pressTakeOver() {
   takeOverError.value = ''
   takeOverPressed.add(at)
   try {
-    await replaceStarted(sessionId, m, () => takeOver(sessionId, m))
+    const failure = await takeOverConversation({ machine: m, id: sessionId })
+    if (failure !== null) {
+      if (at === shownKey.value) takeOverError.value = texts.couldntTakeOver(failure.message)
+      return
+    }
   } catch (e) {
     if (!(e instanceof ApiError)) return
     if (e.status === 404) removeSessions([sessionId], m)
-    else if (at === shownKey.value) takeOverError.value = texts.couldntTakeOver(e.message)
+    else if (at === shownKey.value) takeOverError.value = whyNotTaken(e, texts.couldntTakeOver)
     return
   } finally {
     takeOverPressed.delete(at)

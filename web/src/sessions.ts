@@ -685,6 +685,13 @@ export async function replaceStarted(
   if (metas.get(m) === meta && newest() === before) replaceSession(s, m)
 }
 
+export async function replaceStartedTeam<T>(m: MachineId, ask: () => Promise<T>): Promise<T> {
+  const answered = await ask()
+  await loadOwners()
+  if (lists.has(m)) await loadList(m)
+  return answered
+}
+
 export function replaceSessionFrom(s: Session, seq: number, m: MachineId = 'local'): void {
   if (!lists.has(m)) return
   const meta = metaOf(m)

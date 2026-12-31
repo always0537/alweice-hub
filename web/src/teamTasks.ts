@@ -4,14 +4,18 @@ import {
   endTeam,
   moveSession,
   reasonOf,
+  takeOverTeam,
+  TeamUnreachable,
   type SessionPlace,
   type TeamFailure,
 } from './api'
+import { replaceStartedTeam } from './sessions'
 import { hasWorkers, isSamePlace, sessionAt } from './teams'
+import { texts } from './texts'
 
 export interface TeamTask {
   id: number
-  kind: 'move' | 'end'
+  kind: 'move' | 'end' | 'takeOver'
   session: SessionPlace
   to: SessionPlace | null
   step: 'choose' | 'confirm' | 'failed'
@@ -51,8 +55,16 @@ export function closeTask(task: TeamTask): void {
   teamTasks.asked = teamTasks.asked.filter((other) => other !== task)
 }
 
-const send = ({ kind, session, to }: TeamTask): Promise<TeamFailure[]> =>
-  kind === 'move' ? moveSession(session, to) : endTeam(session)
+function send({ kind, session, to }: TeamTask): Promise<TeamFailure[]> {
+  switch (kind) {
+    case 'move':
+      return moveSession(session, to)
+    case 'end':
+      return endTeam(session)
+    case 'takeOver':
+      return replaceStartedTeam(session.machine, () => takeOverTeam(session, false))
+  }
+}
 
 function stopGoing(task: TeamTask): boolean {
   const wasGoing = going.includes(task)
@@ -72,7 +84,8 @@ export async function run(task: TeamTask): Promise<void> {
   try {
     failed = await send(task)
   } catch (e) {
-    if (e instanceof ApiError) refusal = reasonOf(e)
+    if (e instanceof TeamUnreachable) refusal = texts.cantReachTeam(e.members)
+    else if (e instanceof ApiError) refusal = reasonOf(e)
     else return void stopGoing(task)
   }
   if (!stopGoing(task)) return
@@ -96,5 +109,11 @@ export const joinTeam = (session: SessionPlace, lead: SessionPlace): void =>
   moveTo(newTask('move', session), lead)
 
 export const leaveTeam = (session: SessionPlace): void => void run(newTask('move', session))
+
+export function showNotTaken(session: SessionPlace, failed: TeamFailure[]): void {
+  const task = newTask('takeOver', session)
+  task.failed = failed
+  show(task, 'failed')
+}
 
 export const endTeamOf = (lead: SessionPlace): void => void run(newTask('end', lead))

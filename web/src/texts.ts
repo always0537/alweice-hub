@@ -703,6 +703,13 @@ export const texts = {
   startedElsewhere: 'This conversation was started by another Hub.',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
+  couldntTakeOverOne: (title: string, why: string) => `Couldn't take over "${title}": ${why}`,
+  cantReachTeam: (members: readonly { title: string; machine: string }[]) =>
+    [
+      "Can't take over the team. This Hub can't reach:",
+      ...members.map((m) => `${m.title || 'New conversation'} · ${m.machine}`),
+      'Connect that machine, or move the conversation out of the team on its own Hub.',
+    ].join('\n'),
   agentWorking: 'Working…',
   compacting: 'Compacting conversation…',
   compacted: (trigger: 'manual' | 'auto') => `Conversation compacted · ${trigger}`,

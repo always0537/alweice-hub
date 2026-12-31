@@ -381,6 +381,115 @@ describe('Take over', () => {
   })
 })
 
+describe('Take over in a team', () => {
+  const TEAM_TAKE_OVER = 'POST /api/teams/take-over'
+  const HUB = ok({ api: 2, version: '0.9.0', pid: 1, features: ['session-teams'], hubId: 'H1' })
+  const lead = { session: 'L9', hub: 'H9', title: 'Ship v1', machine: 'laptop' }
+  const worker = (owner: string) => ({ ...running('S1', owner), lead })
+  const asked = () =>
+    calls.filter((c) => c.path.endsWith('/take-over')).map((c) => [c.path, JSON.parse(c.body!)])
+  const press = async () => {
+    await byTest('take-over').trigger('click')
+    await settle()
+  }
+
+  for (const [m, owner] of [
+    ['local', 'self'],
+    ['m1', MINE],
+  ] as const) {
+    it(`takes the whole team, on ${m} (V13)`, async () => {
+      answer('GET /api/hub', HUB)
+      answer(TEAM_TAKE_OVER, ok({ failed: [] }))
+      await openOn(m, worker(THEIRS))
+      answer(LAUNCHES, launches(MINE))
+      listed(m, worker(owner))
+      await press()
+      expect(asked()).toEqual([['/api/teams/take-over', { session: { machine: m, id: 'S1' } }]])
+      expect(byTest('started-elsewhere').exists()).toBe(false)
+      expect(document.activeElement).toBe(byTest('chat-input').element)
+    })
+  }
+
+  it('takes one that is in no team by itself (V13)', async () => {
+    answer('GET /api/hub', HUB)
+    answer('POST /api/sessions/S1/take-over', ok(running('S1', 'self')))
+    await openOn('local', running('S1', THEIRS))
+    await press()
+    expect(asked()).toEqual([['/api/sessions/S1/take-over', {}]])
+  })
+
+  it('lists who cannot be reached, and can be tried again (V14)', async () => {
+    const away = (id: string, title: string, on: string | null, machine: string) => ({
+      session: { machine: on, id },
+      title,
+      machine,
+    })
+    const message = "Can't take over."
+    const unreachable = [
+      away('W1', 'Fix tests', 'm1', 'dev-box'),
+      away('W2', '', null, 'laptop'),
+    ]
+    const body = { error: { code: 'TEAM_UNREACHABLE', message }, unreachable }
+    answer('GET /api/hub', HUB)
+    answer(TEAM_TAKE_OVER, { status: 409, body }, ok({ failed: [] }))
+    await openOn('local', worker(THEIRS))
+    await press()
+    expect(byTest('take-over-error').text().split('\n')).toEqual([
+      "Can't take over the team. This Hub can't reach:",
+      'Fix tests · dev-box',
+      'New conversation · laptop',
+      'Connect that machine, or move the conversation out of the team on its own Hub.',
+    ])
+    expect(byTest('take-over').attributes('disabled')).toBeUndefined()
+    listed('local', worker('self'))
+    await press()
+    expect(asked()).toHaveLength(2)
+    expect(byTest('chat-input').exists()).toBe(true)
+  })
+
+  it('says why this one was not taken', async () => {
+    const failed = [{ session: { machine: 'local', id: 'S1' }, title: 'S1', message: 'No answer.' }]
+    answer('GET /api/hub', HUB)
+    answer(TEAM_TAKE_OVER, ok({ failed }))
+    await openOn('local', worker(THEIRS))
+    await press()
+    expect(byTest('take-over-error').text()).toBe("Couldn't take over: No answer.")
+    expect(byTest('take-over').exists()).toBe(true)
+  })
+
+  it('names the others that were not taken, and goes on with them', async () => {
+    const failed = [
+      { session: { machine: 'm1', id: 'W2' }, title: 'Fix tests', message: 'No answer.' },
+    ]
+    answer('GET /api/hub', HUB)
+    answer(TEAM_TAKE_OVER, ok({ failed }), ok({ failed: [] }))
+    await openOn('local', worker(THEIRS))
+    listed('local', worker('self'))
+    await press()
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(byTest('team-problem').text()).toBe('Couldn\'t take over "Fix tests": No answer.')
+    await byTest('team-again').trigger('click')
+    await settle()
+    expect(asked()).toHaveLength(2)
+    expect(byTest('team-task').exists()).toBe(false)
+  })
+
+  it('is there for one still with another Hub while this Hub runs the team (V16)', async () => {
+    answer('GET /api/hub', HUB)
+    answer(TEAM_TAKE_OVER, ok({ failed: [] }))
+    const left = { ...running('S1', THEIRS), lead: { ...lead, session: 'L1', hub: 'H1' } }
+    const team = { hub: 'H1', held: false, elsewhere: [] }
+    await openOn('m1', left)
+    await send('added', { ...running('L1', 'self'), team }, 'local', 'L1')
+    expect(byTest('take-over').exists()).toBe(true)
+    answer(LAUNCHES, launches(MINE))
+    listed('m1', { ...left, owner: MINE })
+    await press()
+    expect(asked()).toEqual([['/api/teams/take-over', { session: { machine: 'm1', id: 'S1' } }]])
+    expect(byTest('chat-input').exists()).toBe(true)
+  })
+})
+
 describe('a conversation taken over by another Hub', () => {
   const input = () => byTest('chat-input').element as HTMLTextAreaElement
 

@@ -10,6 +10,8 @@ export function machinePath(m: MachineId, path: string): string {
 
 export const API_VERSION = 2
 
+const TEAM_UNREACHABLE = 'TEAM_UNREACHABLE'
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -18,6 +20,22 @@ export class ApiError extends Error {
     readonly detail?: string,
   ) {
     super(message)
+  }
+}
+
+export interface UnreachableMember {
+  session: { machine: MachineId | null; id: string }
+  title: string
+  machine: string
+}
+
+export class TeamUnreachable extends ApiError {
+  constructor(
+    status: number,
+    message: string,
+    readonly members: UnreachableMember[],
+  ) {
+    super(status, TEAM_UNREACHABLE, message)
   }
 }
 
@@ -61,6 +79,9 @@ export function onStartedElsewhere(handler: (m: MachineId) => void): void {
 function apiErrorIn(status: number, body: any): ApiError | null {
   const { code, message, detail } = body?.error ?? {}
   if (typeof code !== 'string' || typeof message !== 'string') return null
+  if (code === TEAM_UNREACHABLE && Array.isArray(body.unreachable)) {
+    return new TeamUnreachable(status, message, body.unreachable)
+  }
   return new ApiError(status, code, message, typeof detail === 'string' ? detail : undefined)
 }
 
@@ -989,6 +1010,9 @@ export const removeTeam = (lead: SessionPlace) => changeTeam('remove', { lead })
 
 export const removeAgentAndWorkers = (machine: MachineId, agent: string) =>
   changeTeam('remove-agent', { machine, agent })
+
+export const takeOverTeam = (session: SessionPlace, resume: boolean) =>
+  changeTeam('take-over', resume ? { session, resume } : { session })
 
 export async function listExisting(
   agentId: string,

@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
+import type { Session } from '../src/api'
 import { machinesState } from '../src/machines'
 import { resumeFailure, resumeState, startResume } from '../src/resume'
 import { session } from '../src/session'
@@ -121,6 +122,93 @@ describe('startResume', () => {
     await startResume('local', 'S1', { replaces: 'S2' })
     await startResume('local', 'S1')
     expect(posts().map((c) => JSON.parse(c.body!))).toEqual([{ replaces: 'S2' }, {}])
+  })
+})
+
+describe('resuming in a team', () => {
+  const TEAM = 'POST /api/teams/take-over'
+  const lead = { session: 'L1', hub: 'H1', title: 'Ship v1', machine: 'OFFICE-PC' }
+  const teamRunBy = (hub: string) => ({ hub, held: false, elsewhere: [] })
+  const asked = () =>
+    calls.filter((c) => c.method === 'POST').map((c) => [c.path, JSON.parse(c.body!)])
+  const list = (...sessions: Session[]) => {
+    sessionsState.sessions = sessions
+    answer('GET /api/sessions', ok({ sessions, seq: 1, run: 'R' }))
+  }
+  const worker = (state: 'ended' | 'running') => sessionOf('S1', { state, lead })
+  const leadRunBy = (hub: string) => sessionOf('L1', { team: teamRunBy(hub) })
+  const place = { machine: 'local', id: 'S1' }
+
+  beforeEach(() => {
+    machinesState.localFeatures = ['session-teams']
+    machinesState.hubId = 'H1'
+  })
+
+  it('takes over a team another Hub runs, and resumes in it (V15)', async () => {
+    const held = later()
+    answer(TEAM, held.reply)
+    list(worker('ended'), leadRunBy('H9'))
+    const done = startResume('local', 'S1')
+    expect(resumeState('local', 'S1').resuming).toBe(true)
+    answer('GET /api/sessions', ok({ sessions: [worker('running')], seq: 2, run: 'R' }))
+    held.give(ok({ failed: [] }))
+    expect(await done).toBe(true)
+    expect(asked()).toEqual([['/api/teams/take-over', { session: place, resume: true }]])
+    expect(stateNow()).toBe('running')
+  })
+
+  it('takes it over from its lead, too (V15)', async () => {
+    answer(TEAM, ok({ failed: [] }))
+    list(sessionOf('S1', { team: teamRunBy('H9') }))
+    await startResume('local', 'S1')
+    expect(asked()).toEqual([['/api/teams/take-over', { session: place, resume: true }]])
+  })
+
+  it('resumes only it when this Hub runs the team, there is none, or its lead is not seen (V15)', async () => {
+    answer(RESUME, ok(running))
+    for (const sessions of [
+      [worker('ended'), leadRunBy('H1')],
+      [sessionOf('S1', { team: teamRunBy('H1') })],
+      [sessionOf('S1')],
+      [worker('ended')],
+    ]) {
+      list(...sessions)
+      await startResume('local', 'S1')
+    }
+    expect(asked()).toEqual(Array(4).fill(['/api/sessions/S1/resume', {}]))
+  })
+
+  it('restarting a conversation leaves its team where it is', async () => {
+    answer(RESUME, ok(running))
+    list(worker('ended'), leadRunBy('H9'))
+    await startResume('local', 'S1', { staysInPlace: true })
+    expect(asked()).toEqual([['/api/sessions/S1/resume', {}]])
+  })
+
+  it('still replaces the empty conversation it was picked in', async () => {
+    answer(TEAM, ok({ failed: [] }))
+    answer(RESUME, ok(running))
+    list(worker('ended'), leadRunBy('H9'))
+    await startResume('local', 'S1', { replaces: 'S2' })
+    expect(asked()).toEqual([
+      ['/api/teams/take-over', { session: place, resume: true }],
+      ['/api/sessions/S1/resume', { replaces: 'S2' }],
+    ])
+  })
+
+  it('says who cannot be reached, or why it was not resumed', async () => {
+    const unreachable = [{ session: { machine: null, id: 'W2' }, title: 'Docs', machine: 'laptop' }]
+    const message = "Can't take over."
+    const body = { error: { code: 'TEAM_UNREACHABLE', message }, unreachable }
+    const failed = [{ session: place, title: 'S1', message: 'boom' }]
+    answer(TEAM, { status: 409, body }, ok({ failed }))
+    list(worker('ended'), leadRunBy('H9'))
+    expect(await startResume('local', 'S1')).toBe(false)
+    expect(resumeState('local', 'S1').error).toBe(
+      "Can't take over the team. This Hub can't reach:\nDocs · laptop\nConnect that machine, or move the conversation out of the team on its own Hub.",
+    )
+    expect(await startResume('local', 'S1')).toBe(false)
+    expect(resumeState('local', 'S1').error).toBe("Couldn't resume: boom")
   })
 })
 
