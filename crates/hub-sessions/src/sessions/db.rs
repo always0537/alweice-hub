@@ -1,5 +1,3 @@
-//! The SQL of the session list. Synchronous; run through `Db::call`.
-
 use std::collections::HashSet;
 
 use hub_agent_base::AgentError;
@@ -13,20 +11,17 @@ use super::rename::normalize;
 use super::team_mail::Unread;
 use super::teams::{self, Now, Reports, Team, TeamMember};
 
-/// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
 pub(super) struct Row {
     pub id: String,
     pub agent_id: String,
     pub agent_name: String,
     pub kind: String,
-    /// The agent's folder; `None` for its kind's default folder.
     pub dir: Option<String>,
     pub agent_session_id: String,
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
-    /// `done`, `failed` or `None` (see [`Marks`]).
     pub attention: Option<String>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
@@ -100,7 +95,6 @@ pub(super) fn internal(e: impl std::fmt::Display) -> SessionError {
     SessionError::Internal(e.to_string())
 }
 
-/// Every session, newest change first (ties: newest id first).
 pub(super) fn list(conn: &Connection) -> Result<Vec<Row>, SessionError> {
     let mut stmt = conn
         .prepare(&format!("{SELECT} ORDER BY s.updated_at DESC, s.id DESC"))
@@ -111,14 +105,12 @@ pub(super) fn list(conn: &Connection) -> Result<Vec<Row>, SessionError> {
         .map_err(internal)
 }
 
-/// The session with this id, if it and its agent exist.
 pub(super) fn find(conn: &Connection, id: &str) -> Result<Option<Row>, SessionError> {
     conn.query_row(&format!("{SELECT} WHERE s.id = ?1"), [id], row_of)
         .optional()
         .map_err(internal)
 }
 
-/// Removes one session from the list.
 pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -127,7 +119,6 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
         .execute("DELETE FROM sessions WHERE id = ?1", [id])
         .map_err(internal)?
     {
-        // Dropping the transaction rolls it back.
         0 => Err(SessionError::SessionNotFound),
         _ => {
             teams::delete_rows(&tx, id)?;
@@ -136,11 +127,8 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
     }
 }
 
-/// No name by the user and no pin: what a session must have none of to be replaced. For the
-/// `sessions` table; `agents` has neither column.
 const UNMARKED: &str = "title_by_user = 0 AND pinned_at IS NULL";
 
-/// The session with this id, unless the user named or pinned it.
 pub(super) fn find_unmarked(conn: &Connection, id: &str) -> Result<Option<Row>, SessionError> {
     conn.query_row(
         &format!("{SELECT} WHERE s.id = ?1 AND {UNMARKED}"),
@@ -151,7 +139,6 @@ pub(super) fn find_unmarked(conn: &Connection, id: &str) -> Result<Option<Row>, 
     .map_err(internal)
 }
 
-/// Removes one session from the list, unless the user named or pinned it; whether it did.
 pub(super) fn delete_unmarked(conn: &mut Connection, id: &str) -> Result<bool, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -170,8 +157,6 @@ pub(super) fn delete_unmarked(conn: &mut Connection, id: &str) -> Result<bool, S
     Ok(deleted)
 }
 
-/// Removes an agent, its sessions and its recent folders together; returns the ids of the
-/// sessions removed.
 pub(super) fn remove_agent(
     conn: &mut Connection,
     agent_id: &str,
@@ -209,7 +194,6 @@ pub(super) fn remove_agent(
     Ok(ids)
 }
 
-/// The agent session ids of this agent already in the list.
 pub(super) fn added(conn: &Connection, agent_id: &str) -> Result<HashSet<String>, SessionError> {
     let mut stmt = conn
         .prepare("SELECT agent_session_id FROM sessions WHERE agent_id = ?1")
@@ -220,7 +204,6 @@ pub(super) fn added(conn: &Connection, agent_id: &str) -> Result<HashSet<String>
         .map_err(internal)
 }
 
-/// A session to put in the list.
 pub(super) struct NewSession {
     pub id: String,
     pub agent_id: String,
@@ -232,9 +215,6 @@ pub(super) struct NewSession {
     pub lead: Option<TeamMember>,
 }
 
-/// Adds a session, checking in the same transaction that its agent still exists (so an agent
-/// removed meanwhile leaves no orphan) and that it is not in the list yet. Puts its folder first in
-/// the agent's recent folders in the same transaction.
 pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -278,8 +258,6 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
     Ok(row)
 }
 
-/// Sets the time of a session's last change and returns the row as it is now;
-/// `SessionNotFound` when it is gone.
 pub(super) fn touch(conn: &Connection, id: &str, now: i64) -> Result<Row, SessionError> {
     let changed = conn
         .execute(
@@ -293,8 +271,6 @@ pub(super) fn touch(conn: &Connection, id: &str, now: i64) -> Result<Row, Sessio
     find(conn, id)?.ok_or(SessionError::SessionNotFound)
 }
 
-/// Gives a session without a title the one its first prompt makes. `None`: it has a title
-/// already (or is gone), and nothing was written.
 pub(super) fn title_if_untitled(
     conn: &Connection,
     id: &str,
@@ -313,20 +289,12 @@ pub(super) fn title_if_untitled(
     find(conn, id)
 }
 
-/// The time to store when an agent's title is taken.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TitleTime {
-    /// A running session: this time, only when the title is taken.
     NowIfTaken(i64),
-    /// An ended session read again: the time its record holds, whether the title is taken or
-    /// not (`None`: the record has none).
     FromRecord(Option<i64>),
 }
 
-/// Takes a title the agent gave a session, unless the user named the session and the agent
-/// made this title up (ADR-30-1). A title the user gave (`by_user`) is always taken and marks
-/// the name as the user's; the same title by the user only sets that mark. Returns the row as it
-/// is now and whether its title or time was written (setting only the mark is not a write).
 pub(super) fn take_title(
     conn: &mut Connection,
     id: &str,
@@ -379,17 +347,13 @@ pub(super) fn take_title(
     Ok((row, taken.is_some() || timed))
 }
 
-/// A session's marks as a write left them (`RETURNING`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Marks {
-    /// `done`, `failed` or `None`.
     pub attention: Option<String>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
 }
 
-/// Runs one `UPDATE … RETURNING attention, pinned_at, last_sent_at`: the marks it left, or
-/// `None` when it changed no row.
 fn write_marks(
     conn: &Connection,
     sql: &str,
@@ -406,9 +370,7 @@ fn write_marks(
     .map_err(internal)
 }
 
-/// A turn ended: `done`, unless the session already has a `failed` not seen. The `attention`
-/// it had before (read in the same transaction: `RETURNING` gives only the new one) and the
-/// marks it left. `None`: no such session.
+/// The `attention` before is read first: `RETURNING` gives only the new one.
 pub(super) fn mark_done(
     conn: &mut Connection,
     id: &str,
@@ -436,8 +398,6 @@ pub(super) fn mark_done(
     Ok(marks.map(|marks| (before, marks)))
 }
 
-/// A turn ended with an error, or the CLI ended by itself with a reason. `None`: no such
-/// session.
 pub(super) fn mark_failed(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -447,7 +407,6 @@ pub(super) fn mark_failed(conn: &Connection, id: &str) -> Result<Option<Marks>, 
     )
 }
 
-/// A prompt typed in the Hub reached the agent at `now`. `None`: no such session.
 pub(super) fn note_sent(
     conn: &Connection,
     id: &str,
@@ -461,8 +420,6 @@ pub(super) fn note_sent(
     )
 }
 
-/// Pins the session at `now`. `None`: no such session, or it was pinned already (its time
-/// stays).
 pub(super) fn pin(conn: &Connection, id: &str, now: i64) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -472,7 +429,6 @@ pub(super) fn pin(conn: &Connection, id: &str, now: i64) -> Result<Option<Marks>
     )
 }
 
-/// Unpins the session. `None`: no such session, or it was not pinned.
 pub(super) fn unpin(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -482,7 +438,6 @@ pub(super) fn unpin(conn: &Connection, id: &str) -> Result<Option<Marks>, Sessio
     )
 }
 
-/// The result was seen. `None`: no such session, or it had nothing to see.
 pub(super) fn clear_attention(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -492,9 +447,6 @@ pub(super) fn clear_attention(conn: &Connection, id: &str) -> Result<Option<Mark
     )
 }
 
-/// Renames a session to `name` (normalized), as the user's name, at `now`. Nothing is written
-/// when the stored title, normalized, is that name already. Returns the row as it is now and
-/// whether it was written.
 pub(super) fn rename(
     conn: &mut Connection,
     id: &str,

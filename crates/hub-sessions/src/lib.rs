@@ -1,8 +1,3 @@
-//! The sessions and what goes with them: the session list and its agents' CLIs ([`sessions`]),
-//! the agents' quotas, their MCP endpoint (`/mcp`), the pictures they show and are sent, their
-//! prompts, the variables they are given, and signing in to their accounts. [`assemble`] makes the
-//! part.
-
 pub mod agent_mcp;
 pub mod attachments;
 mod errors;
@@ -48,7 +43,6 @@ pub use launch_plugins::LaunchPlugins;
 pub use rules::rules;
 pub use state::SessionsState;
 
-/// See `migrations/README.md`.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 3,
@@ -92,22 +86,15 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// What this part needs of others.
 pub struct Deps {
     pub kinds: Kinds,
-    /// Where agents are looked at; `None` when the home folder is unknown.
     pub agent_env: Option<AgentEnv>,
     pub files: FilesState,
-    /// The agents' tools of the other parts, listed after this part's own.
     pub tools: Vec<Arc<dyn AgentTool>>,
-    /// How many browsers have an event socket open; the quotas are read while there is one.
     pub browsers: watch::Receiver<usize>,
-    /// Where the notices of the sessions go; `None` gives none.
     pub notices: Option<UnboundedSender<Notice>>,
 }
 
-/// Makes the part and starts its background work. Its stop ends the sign-ins and the syncs of
-/// the variables; the live sessions end with [`Sessions::shutdown`].
 pub async fn assemble(
     env: &PartEnv,
     deps: Deps,
@@ -127,7 +114,6 @@ pub async fn assemble(
         env.log.clone(),
         tools,
     ));
-    // Done before serving, when no agent runs yet, so it never races the first requests.
     if let Err(e) = pictures::cleanup_once(&env.db, &*env.clock, data_dir, &HashSet::new()).await {
         env.log.error(&e);
     }
@@ -149,7 +135,6 @@ pub async fn assemble(
         deps.kinds.clone(),
         env.bus.clone(),
     )
-    // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
     .with_agent_mcp(agent_mcp.clone())
     .with_tool_wait(hooks.tool_wait())
     .with_computer_name(env.config.computer_name.clone())
@@ -169,13 +154,11 @@ pub async fn assemble(
     });
     sessions.count_cut_off_workers().await;
     sessions.forget_requests_cut_off().await;
-    // Before any request: the first list already holds each session's last known folder.
     sessions
         .start_folders(hooks.folders_poll())
         .await
         .map_err(|e| e.to_string())?;
     let sign_ins = {
-        // Weak: the bus must not outlive the server for this.
         let weak = Arc::downgrade(&sessions);
         SignIns::new(
             env.log.clone(),

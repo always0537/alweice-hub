@@ -1,6 +1,3 @@
-//! The whole server put together: every part's routes are there, behind the sign-in and the body
-//! limits. Every Rust change runs these, so only short flows belong here.
-
 mod common;
 
 use std::path::PathBuf;
@@ -12,7 +9,6 @@ use hub_base::testing::{browser, wait_until, with_token};
 use hub_platform::dir_key;
 use serde_json::json;
 
-/// One route of each part.
 const PARTS: &[(&str, &str)] = &[
     ("files", "/api/files/roots"),
     ("agents", "/api/agents"),
@@ -24,10 +20,8 @@ const PARTS: &[(&str, &str)] = &[
     ("terminals", "/api/terminals"),
 ];
 
-/// The body limit registered for every path in `registered_limits_answer_413`.
 const REGISTERED: usize = 1024 * 1024;
 
-/// A core with a password, and the cookie of a signed-in browser.
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(PASSWORD);
@@ -54,7 +48,6 @@ fn every_part_needs_sign_in() {
     }
 }
 
-/// A path of no part is a 404 with the token too.
 #[test]
 fn the_services_part_is_wired() {
     let (c, cookie) = core();
@@ -120,7 +113,6 @@ fn registered_limits_answer_413() {
     let token = [("Authorization", bearer.as_str()), JSON];
     let page = [("Cookie", cookie.as_str()), ("Origin", &origin), JSON];
     let over = (REGISTERED + 1).to_string();
-    // More than the default limit: without its registration a path refuses this too.
     let between = json!({ "text": "a".repeat(100 * 1024) }).to_string();
     for (method, path, headers) in [
         ("POST", "/mcp", &token[..]),
@@ -131,7 +123,6 @@ fn registered_limits_answer_413() {
         ("POST", "/api/hub-requests/x", &token),
         ("PUT", "/api/service-tools/x", &token),
     ] {
-        // Only declared: the core refuses it before it reads the body.
         let declared = [headers, &[("Content-Length", &over)]].concat();
         let r = c.req(method, path, &declared, None);
         assert_eq!(r.status, 413, "{method} {path}: {}", r.body);
@@ -159,7 +150,6 @@ fn the_event_socket_starts() {
     assert_eq!(next(&mut socket)["type"], "hello");
 }
 
-/// Its background task turns what the system says into `files.changed`.
 #[test]
 fn the_files_part_starts_its_work() {
     let (c, cookie) = core();
@@ -174,7 +164,6 @@ fn the_files_part_starts_its_work() {
     assert!(watched.is_string(), "{}", r.body);
 
     std::fs::write(dir.join("a.txt"), "x").unwrap();
-    // Pings keep the socket's own read timeout from running out.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         assert!(Instant::now() < deadline, "no files.changed");
@@ -200,7 +189,6 @@ fn a_folder_nobody_follows_is_forgotten_at_the_start() {
 #[test]
 fn remote_previews_go_through_the_machines() {
     let (mut c, _) = core();
-    // Nothing listens there, so it stays offline.
     c.db()
         .execute(
             "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
@@ -208,7 +196,6 @@ fn remote_previews_go_through_the_machines() {
             [],
         )
         .unwrap();
-    // The machines are read at the start, when every browser is locked.
     c.restart();
     let cookie = sign_in(&c);
     let body = json!({ "machine": "m1", "path": "/x" }).to_string();
@@ -217,12 +204,9 @@ fn remote_previews_go_through_the_machines() {
     assert_error(&r, 503, "MACHINE_OFFLINE", message);
 }
 
-/// It tries to connect each machine, and takes over the result of the update before it. Nothing asks
-/// it to.
 #[test]
 fn the_machines_part_starts_its_work() {
     let (mut c, _) = core();
-    // Nothing listens there.
     c.db()
         .execute(
             "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
@@ -237,24 +221,19 @@ fn the_machines_part_starts_its_work() {
         assert_eq!(r.status, 200, "{}", r.body);
         let list = r.json();
         let machine = &list["machines"][0];
-        // A machine never tried is offline too, but without a reason.
         if machine["state"] == "offline" && !machine["reason"].is_null() {
             break;
         }
         assert!(Instant::now() < deadline, "not tried: {machine}");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Answered only once that is done.
     let r = with_token(&c, "GET", "/api/hub/update", None);
     assert_eq!((r.status, r.body.as_str()), (200, "null"));
 }
 
-/// It goes on with the transfer the core before it left running, which then waits for its machine, and
-/// drops the one that ended long ago. Nothing asks it to.
 #[test]
 fn the_transfers_part_starts_its_work() {
     let (mut c, _) = core();
-    // Nothing listens there.
     c.db()
         .execute_batch(
             "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
@@ -300,7 +279,6 @@ fn the_terminals_part_starts_its_work() {
     assert_eq!(terminal["endReason"], "hub-stopped", "{list}");
 }
 
-/// The answer is that of the sessions, which take the agent off the list.
 #[test]
 fn removing_an_agent_goes_through_the_other_parts() {
     let (c, cookie) = core();
@@ -308,8 +286,6 @@ fn removing_an_agent_goes_through_the_other_parts() {
     assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
 }
 
-/// An agent and its session `s1`, which works in the folder it returns, once the core is started
-/// again.
 fn add_session(c: &TestCore) -> PathBuf {
     let dir = c.home().join("proj");
     std::fs::create_dir(&dir).unwrap();
@@ -329,7 +305,6 @@ fn add_session(c: &TestCore) -> PathBuf {
     dir
 }
 
-/// Which agent and folder it is about, only the sessions know.
 #[test]
 fn plugin_lookups_of_a_session_go_through_the_sessions() {
     let (mut c, _) = core();
@@ -343,8 +318,6 @@ fn plugin_lookups_of_a_session_go_through_the_sessions() {
     assert_eq!(view["agent"]["id"], "a1", "{view}");
 }
 
-/// Its background task looks at what the Hub left in the projects, and finds here that it cannot
-/// read a file. Nothing asks it to.
 #[test]
 fn the_plugins_part_starts_its_work() {
     let (mut c, _) = core();
@@ -375,8 +348,6 @@ fn the_plugins_part_starts_its_work() {
     }
 }
 
-/// Its background task looks at the folders of the sessions, and tells that one is gone. Nothing
-/// asks it to.
 #[test]
 fn the_sessions_part_starts_its_work() {
     let (mut c, _) = core();
@@ -387,7 +358,6 @@ fn the_sessions_part_starts_its_work() {
     let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
     // Windows keeps a folder while a process works in it, as the git the core runs there does.
     wait_until("the folder to go", || std::fs::remove_dir(&dir).is_ok());
-    // Pings keep the socket's own read timeout from running out.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         assert!(Instant::now() < deadline, "no session.patch of the folder");
@@ -399,7 +369,6 @@ fn the_sessions_part_starts_its_work() {
     }
 }
 
-/// What is set for the project, only the plugins know.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_launch_gets_its_project_plugins() {
@@ -424,7 +393,6 @@ fn a_launch_gets_its_project_plugins() {
     );
 }
 
-/// Whether there is such a session, only the sessions know.
 #[test]
 fn mail_reaches_the_sessions() {
     let c = TestCore::start(&[]);
@@ -440,7 +408,6 @@ fn mail_reaches_the_sessions() {
     assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
 }
 
-/// The sessions' endpoint for the agents has the tools of the messages.
 #[test]
 fn agents_get_the_message_tools() {
     let c = TestCore::start(&[]);
@@ -457,7 +424,6 @@ fn agents_get_the_message_tools() {
     }
 }
 
-/// The notifier puts them there.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn session_notices_reach_the_bus() {

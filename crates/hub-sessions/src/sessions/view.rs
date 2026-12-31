@@ -1,6 +1,3 @@
-//! Putting a session's row together with what is checked now (its agent's status, its working
-//! folder) and what only this run of the core knows (whether it runs, why it ended).
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -13,20 +10,16 @@ use hub_folders::{FolderView, Folders};
 use super::db::Row;
 use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
 
-/// What a view needs that is checked now.
 #[derive(Debug, Clone)]
 pub(super) struct Facts {
-    /// What people call the agent's kind.
     pub kind_name: String,
     pub status: Status,
     pub hint: Option<String>,
     pub cwd_ok: bool,
-    /// What git says about the working folder.
     pub folder: FolderView,
 }
 
 impl Facts {
-    /// Whether the session could be resumed: the agent's status first, then its folder.
     pub fn resumable(&self, cwd: &str) -> Resumable {
         if self.status != Status::Ok {
             return Resumable {
@@ -47,9 +40,6 @@ impl Facts {
     }
 }
 
-/// The facts of each row, in order. Each agent's status is checked once (K107). Without a home
-/// every agent is `cli_not_found` with the no-home message (DESIGN-05 K116). Touches the file
-/// system: run it off the async threads.
 pub(super) fn facts(
     rows: &[Row],
     env: Option<&AgentEnv>,
@@ -98,7 +88,6 @@ pub(super) fn facts(
 }
 
 impl Sessions {
-    /// The views of `rows`, in the same order.
     pub(super) async fn views(&self, rows: Vec<Row>) -> Result<Vec<SessionView>, SessionError> {
         let (env, folders) = (self.env.clone(), self.folders.clone());
         let kinds = self.kinds.clone();
@@ -120,7 +109,6 @@ impl Sessions {
             .collect())
     }
 
-    /// The facts of one row, checked now.
     pub(super) async fn facts_of(&self, row: &Row) -> Result<Facts, SessionError> {
         let (env, folders) = (self.env.clone(), self.folders.clone());
         let kinds = self.kinds.clone();

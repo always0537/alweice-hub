@@ -124,7 +124,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         prompt: Vec<String>,
     },
-    /// Delete a folder or a file in bin once a process has exited (started by uninstall and update on Windows)
+    /// Delete a folder or a file in bin once a process has exited (started by uninstall and
+    /// update on Windows)
     #[command(hide = true)]
     Cleanup {
         #[arg(long)]

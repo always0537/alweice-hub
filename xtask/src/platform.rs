@@ -1,10 +1,3 @@
-//! `check-platform`: OS-specific code must stay in `crates/hub-platform`.
-//! The rules are plain per-line text matches; a false positive is fixed by rewording the line.
-//! Skipped, because they do not ship: unit test files named `tests.rs` (a test may pick cases
-//! per OS, for example the path spellings each OS accepts), integration tests in
-//! `crates/<crate>/tests/` (tests that differ per OS live there) and build scripts
-//! (`crates/<crate>/build.rs`, which read the target from `CARGO_CFG_TARGET_OS`).
-
 use std::path::{Path, PathBuf};
 
 use crate::repo_root;
@@ -40,7 +33,6 @@ const REGISTRY_SYSTEMD: &str = "registry or systemd";
 
 const TARGET_WORDS: &[&str] = &["target_os", "target_family", "target_env", "target_vendor"];
 const OS_MODULES: &[&str] = &["consts::OS", "consts::FAMILY", "std::os;", "std::os::{"];
-/// Matched as path prefixes, so `std::{os::unix::...}` and `use std::os; os::unix::...` count too.
 const OS_MODULE_PATHS: &[&str] = &["os::windows", "os::unix", "os::linux", "os::fd"];
 const OS_CRATES: &[&str] = &[
     "windows",
@@ -86,7 +78,6 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// `word` appears with no identifier character directly before or after it.
 fn has_word(line: &str, word: &str) -> bool {
     line.match_indices(word).any(|(i, _)| {
         let before = line[..i].chars().next_back();
@@ -95,7 +86,6 @@ fn has_word(line: &str, word: &str) -> bool {
     })
 }
 
-/// `prefix` appears with no identifier character directly before it.
 fn has_path_prefix(line: &str, prefix: &str) -> bool {
     line.match_indices(prefix)
         .any(|(i, _)| !line[..i].chars().next_back().is_some_and(is_ident))
@@ -134,12 +124,9 @@ fn rs_rule(line: &str) -> Option<&'static str> {
     None
 }
 
-/// Which kind of Cargo.toml table the current line is in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Table {
-    /// `[dependencies]`, `[dev-dependencies]`, ...: one dependency per line.
     Dependencies,
-    /// `[dependencies.<name>]`: the fields of one dependency.
     Dependency,
     Other,
 }
@@ -148,14 +135,12 @@ fn unquote(s: &str) -> &str {
     s.trim().trim_matches('"').trim_matches('\'')
 }
 
-/// The key of a `name = ...` line, without quotes.
 fn toml_key(line: &str) -> Option<&str> {
     let (key, _) = line.split_once('=')?;
     let key = unquote(key);
     Some(key.split('.').next().unwrap_or(key).trim())
 }
 
-/// A `package = "<os crate>"` field (a renamed dependency).
 fn renames_os_crate(line: &str) -> bool {
     line.match_indices("package").any(|(i, _)| {
         let Some(rest) = line[i + "package".len()..].trim_start().strip_prefix('=') else {
@@ -203,7 +188,6 @@ fn toml_rule(line: &str, table: &mut Table) -> Option<&'static str> {
         .then_some(REGISTRY_SYSTEMD)
 }
 
-/// Scans one file. `path` is relative to the repo root, with `/` separators.
 pub fn scan(path: &str, content: &str) -> Vec<Violation> {
     let is_toml = path.ends_with("Cargo.toml");
     let mut violations = Vec::new();
@@ -230,10 +214,6 @@ pub fn scan(path: &str, content: &str) -> Vec<Violation> {
     violations
 }
 
-/// Whether `check-platform` reads this file (`path` relative to the repo, with `/`). Skipped,
-/// because they do not ship: unit test files named `tests.rs`, integration tests under
-/// `crates/<crate>/tests/`, and build scripts (`crates/<crate>/build.rs`, which look at the
-/// target through `CARGO_CFG_TARGET_OS`).
 pub fn platform_check_covers(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let in_crate = parts.len() >= 3 && parts[0] == "crates";

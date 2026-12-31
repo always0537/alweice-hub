@@ -23,14 +23,11 @@ pub(crate) const S1: &str = "11111111-1111-1111-1111-111111111111";
 pub(crate) const S2: &str = "22222222-2222-2222-2222-222222222222";
 pub(crate) const S3: &str = "33333333-3333-3333-3333-333333333333";
 
-/// A data folder with two agents of one kind: `ok` is available (CLI on the search path, folder
-/// signed in), `off` is not signed in. Sessions are read through a script driver.
 pub(crate) struct Fixture {
     pub(crate) _tmp: TempDir,
     pub(crate) data: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) bin: PathBuf,
-    /// A working folder that exists.
     pub(crate) work: PathBuf,
     pub(crate) script: PathBuf,
     pub(crate) clock: Arc<ManualClock>,
@@ -97,12 +94,10 @@ impl Fixture {
         }
     }
 
-    /// A new connection to the data folder's database.
     pub(crate) fn conn(&self) -> Connection {
         store::open(&self.data).unwrap()
     }
 
-    /// `Sessions` on a new connection, reading through the script driver.
     pub(crate) fn open(&self) -> Sessions {
         self.open_with(Some(self.env()), self.driver.clone())
     }
@@ -125,7 +120,6 @@ impl Fixture {
         )
     }
 
-    /// `Sessions` with `git`, following the working folders every `poll` as the core does.
     pub(crate) async fn open_with_git(&self, git: PathBuf, poll: std::time::Duration) -> Sessions {
         let sessions = Sessions::new(
             Db::new(self.conn()),
@@ -142,8 +136,6 @@ impl Fixture {
         sessions
     }
 
-    /// The folder of a session in the work folder before git was asked: `Fixture` does not
-    /// follow folders.
     pub(crate) fn unknown_folder(&self) -> hub_folders::FolderView {
         hub_folders::FolderView {
             key: hub_platform::dir_key(&self.work),
@@ -165,7 +157,6 @@ impl Fixture {
         self.work.to_string_lossy().into_owned()
     }
 
-    /// Puts a row in the list directly.
     pub(crate) fn add_row(
         &self,
         id: &str,
@@ -183,7 +174,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// `(id, agent_id, agent_session_id, title, updated_at)` of every row, by id.
     pub(crate) fn rows(&self) -> Vec<(String, String, String, String, i64)> {
         let conn = self.conn();
         let mut stmt = conn
@@ -428,7 +418,6 @@ async fn list_is_newest_first() {
     assert_eq!(list[1].title, "mid");
     assert_eq!(list[2].updated_at, START - 100);
 
-    // The same time: the newer id first.
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     fx.add_row("01C", &fx.ok, S3, "c", START);
@@ -470,7 +459,6 @@ async fn delete_removes_only_the_row() {
     assert_eq!(ids(&sessions.list().await.unwrap().0), ["01B"]);
     assert!(fx.rows().iter().all(|r| r.0 != "01A"));
     assert_eq!(fx.rows().len(), 1);
-    // The agent is untouched.
     assert!(registry::record(&fx.conn(), &fx.ok.id).is_ok());
     assert!(fx.driver.calls().is_empty());
     assert_eq!(
@@ -506,7 +494,6 @@ async fn remove_missing_agent_is_not_found() {
 }
 
 impl Fixture {
-    /// Registers another agent with its own folder under home, signed in or not.
     pub(crate) fn add_agent(&self, folder: &str, name: &str, signed_in: bool) -> Record {
         let dir = self.home.join(folder);
         std::fs::create_dir_all(&dir).unwrap();
@@ -523,7 +510,6 @@ impl Fixture {
         registry::insert(&mut self.conn(), &prepared).unwrap()
     }
 
-    /// The hint `registry::show` gives for an agent now.
     pub(crate) fn hint(&self, agent: &Record) -> String {
         registry::show(vec![agent.clone()], &self.env(), &Kinds::new(adapters::ALL))
             .remove(0)
@@ -542,7 +528,6 @@ async fn existing_sorts_and_marks_added() {
         {"agentSessionId": S3, "title": "three hundred", "updatedAt": 300},
     ]}));
     let sessions = fx.open();
-    // Asked with a trailing separator: normalized before use.
     let asked = format!("{}/", fx.work_str());
     sessions.import(&alt.id, S3, &asked, None).await.unwrap();
     let found = sessions.existing(&alt.id, &asked, None).await.unwrap();
@@ -574,7 +559,6 @@ async fn existing_sorts_and_marks_added() {
         dir: Some(fx.home.join(".claude-alt")),
     };
     assert_eq!(fx.driver.calls(), vec![expected.clone(), expected]);
-    // The same session for another agent is not "added".
     let other = sessions.existing(&fx.ok.id, &asked, None).await.unwrap();
     assert!(other.iter().all(|s| !s.added));
     assert_eq!(
@@ -768,8 +752,6 @@ async fn import_errors() {
     assert_eq!(fx.rows().len(), 1);
 }
 
-/// A script whose driver lists S1 ("from the driver") and whose running sessions answer a
-/// listing with `list_existing`.
 fn both_lists(list_existing: Value) -> Value {
     let mut script = live(json!({}), json!({ "listExisting": list_existing }));
     script["existing"] =
@@ -777,7 +759,6 @@ fn both_lists(list_existing: Value) -> Value {
     script
 }
 
-/// A running session's answer: S3, the session itself, then S2, which is newer.
 fn live_answer() -> Value {
     json!({"reply": "ok", "existing": [
         {"agentSessionId": S3, "title": "no time", "updatedAt": null},
@@ -786,7 +767,6 @@ fn live_answer() -> Value {
     ]})
 }
 
-/// What `existing` gives for the driver's list of [`both_lists`].
 fn from_the_driver() -> Vec<ExistingView> {
     vec![ExistingView {
         agent_session_id: S1.into(),
@@ -796,7 +776,6 @@ fn from_the_driver() -> Vec<ExistingView> {
     }]
 }
 
-/// How many listings were asked of (the running sessions, the driver).
 fn listings(fx: &Fixture) -> (usize, usize) {
     let calls = fx.driver.calls();
     let count = |pick: fn(&ScriptCall) -> bool| calls.iter().filter(|c| pick(c)).count();
@@ -812,7 +791,6 @@ async fn existing_asks_the_running_session() {
     fx.write_script(both_lists(live_answer()));
     let sessions = fx.open();
     let id = fx.create(&sessions, "").await;
-    // Another spelling of the same folder.
     let asked = format!("{}/", fx.work_str());
     let found = sessions
         .existing(&fx.ok.id, &asked, Some(&id))
@@ -845,7 +823,6 @@ async fn existing_asks_the_running_session() {
     assert_eq!(starts.count(), 1, "only the session itself was started");
 }
 
-/// The driver's list comes back for `hint`, and no running session was asked.
 async fn assert_not_asked(
     fx: &Fixture,
     sessions: &Sessions,
@@ -960,7 +937,6 @@ async fn existing_falls_back_when_the_session_cannot_tell() {
     }
 }
 
-/// Ending while asked, and asked while ending: the driver answers in both cases.
 #[tokio::test(start_paused = true)]
 async fn existing_falls_back_when_the_session_ends() {
     let fx = Fixture::new();
@@ -980,7 +956,6 @@ async fn existing_falls_back_when_the_session_ends() {
     assert_eq!(found, Ok(from_the_driver()));
     assert_eq!(listings(&fx), (1, 1));
 
-    // Asked to end, but its CLI still runs.
     script["live"]["close"] = json!({"exit": false});
     fx.write_script(script);
     let id = fx.create(&sessions, "").await;
@@ -1051,7 +1026,6 @@ async fn import_asks_the_running_session() {
     assert_eq!(view.agent_session_id, S2);
     assert_eq!(view.title, "from the session");
     assert_eq!(view.updated_at, 300);
-    // Only the driver lists S1.
     assert_eq!(
         sessions.import(&fx.ok.id, S1, &work, Some(&id)).await,
         Err(SessionError::SessionNotInFolder)
@@ -1090,8 +1064,6 @@ async fn concurrent_imports_keep_one() {
     assert_eq!(fx.rows().len(), 1);
 }
 
-/// Lists one session, after removing the agent through another connection: the agent goes
-/// away between the listing and the write.
 struct RemovingDriver {
     data: PathBuf,
     agent_id: String,
@@ -1183,7 +1155,6 @@ async fn items_updates_title_and_time() {
     let list = sessions.list().await.unwrap().0;
     assert_eq!(ids(&list), ["01A", "01B"]);
     assert_eq!(list[0], view.session);
-    // Other windows see the change; the agent made the title up, so it is not the user's.
     let updated = live::tests::until_kind(&mut sub, "session.updated").await;
     assert_eq!(
         updated.last().unwrap()["data"],
@@ -1191,21 +1162,18 @@ async fn items_updates_title_and_time() {
     );
     assert_eq!(rename::tests::stored(&fx, "01A").2, 0);
 
-    // No title or time in the record: the stored ones stay.
     let view = sessions.items("01B").await.unwrap();
     assert_eq!(
         (view.session.title.as_str(), view.session.updated_at),
         ("B", 200)
     );
 
-    // The same values as stored: nothing changes, no error.
     let view = sessions.items("01A").await.unwrap();
     assert_eq!(
         (view.session.title.as_str(), view.session.updated_at),
         ("New", 999)
     );
 
-    // Only a time: the title stays.
     fx.write_script(json!({"history": {
         S2: {"items": [], "title": null, "updatedAt": 300},
     }}));
@@ -1218,7 +1186,6 @@ async fn items_updates_title_and_time() {
     assert_eq!((rows[0].3.as_str(), rows[0].4), ("New", 999));
     assert_eq!((rows[1].3.as_str(), rows[1].4), ("B", 300));
 
-    // A name the user gave in the agent: taken, and marked as the user's.
     fx.write_script(json!({"history": {
         S1: {"items": [], "title": "Named", "titleByUser": true, "updatedAt": 999},
     }}));
@@ -1363,7 +1330,6 @@ async fn without_home_only_driver_calls_fail() {
     assert!(sessions.list().await.unwrap().0.is_empty());
 }
 
-/// The items view of an ended session.
 pub(crate) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionView) -> ItemsView {
     ItemsView {
         items,
@@ -1385,8 +1351,6 @@ pub(crate) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
     }
 }
 
-/// A folder that changes goes out as a `session.patch` holding only `folder`, to each session
-/// in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn folder_goes_out_as_session_patch() {
     use crate::sessions::live::tests::{live, subscribe};
@@ -1395,7 +1359,6 @@ async fn folder_goes_out_as_session_patch() {
     let fx = Fixture::new();
     let r = fx._tmp.path().join("r");
     repo(&r);
-    // Each session gets an agent session id of its own.
     fx.write_script(live(json!({"agentSessionId": null}), json!({})));
     let sessions = fx
         .open_with_git(git(), std::time::Duration::from_millis(50))

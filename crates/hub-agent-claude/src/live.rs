@@ -253,8 +253,7 @@ pub(super) struct ClaudeLive {
     model: Option<String>,
     effort: Option<String>,
     tells_settings: bool,
-    /// The key of the current model in a `result`'s `modelUsage`. A switch does not change it: the
-    /// next turn's `init` names the new model.
+    /// A model switch does not change it: the next turn's `init` names the new model.
     init_model: Option<String>,
     mode: Option<String>,
     message_id: Option<String>,
