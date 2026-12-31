@@ -25,6 +25,7 @@ pub(crate) struct Event {
     pub kind: String,
     pub session: Option<String>,
     pub data: Value,
+    pub is_new: bool,
 }
 
 const QUOTA: &str = "agent.quota";
@@ -195,7 +196,9 @@ impl Side {
             return Change::Nothing;
         };
         if event.kind == TURN_ENDED {
-            self.note_turn_end(id, event);
+            if event.is_new {
+                self.note_turn_end(id, event);
+            }
             return Change::Nothing;
         }
         let was_acted_on = self
@@ -605,6 +608,9 @@ impl LiveSessions {
         let side = live.side(machine);
         side.whole_since = None;
         side.reading = None;
+        for kept in side.sessions.values_mut() {
+            kept.last_end = None;
+        }
     }
 
     pub(crate) fn runs_as(&self, machine: &str, run: &str) {
@@ -614,9 +620,6 @@ impl LiveSessions {
             side.run = run.to_string();
             side.seq = 0;
             side.quota_seq = 0;
-            for kept in side.sessions.values_mut() {
-                kept.last_end = None;
-            }
             side.renamed.clear();
         }
     }

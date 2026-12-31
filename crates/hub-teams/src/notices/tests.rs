@@ -540,3 +540,27 @@ async fn a_hub_without_teams_does_not_say_it_was_a_limit() {
     let told = ship.notices.decide(at_the_limit("S")).await;
     assert_eq!(told, Some(notice("S", Failed)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_whose_notice_will_not_come_does_not_keep_the_held_one() {
+    let ended = json!({"reason": "done"});
+    let away = there(done_let_go());
+    for is_new in [false, true] {
+        let ship = Ship::read(&[], &[lead(true), worker("W", quiet())]).await;
+        let hubs = &ship.world.hubs;
+        hubs.relay(is_new, 9, "session.turn_ended", "L", ended.clone());
+        ship.world.follower.caught_up().await;
+        let expected = if is_new { vec![] } else { vec![away.clone()] };
+        assert_eq!(ship.notices.let_go(), expected);
+        if is_new {
+            ship.world.disconnect();
+            ship.world
+                .wait_for(THERE, "L", |seen| !seen.is_online)
+                .await;
+            ship.world.connect();
+            let is_read = |live: &LiveSessions| live.is_whole(THERE);
+            ship.world.wait("the list", is_read).await;
+            assert_eq!(ship.notices.let_go(), std::slice::from_ref(&away));
+        }
+    }
+}

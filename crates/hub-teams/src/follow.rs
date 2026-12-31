@@ -97,6 +97,7 @@ fn event_here(event: &BusEvent) -> Event {
         kind: event.kind.clone(),
         session: event.session.clone(),
         data: event.data.clone(),
+        is_new: true,
     }
 }
 
@@ -106,6 +107,7 @@ fn event_there(event: &RemoteEvent) -> Event {
         kind: event.kind.clone(),
         session: event.session.clone(),
         data: event.data.clone(),
+        is_new: event.is_new,
     }
 }
 

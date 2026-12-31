@@ -28,6 +28,7 @@ fn event(seq: u64, kind: &str, session: &str, data: Value) -> Event {
         kind: kind.to_string(),
         session: Some(session.to_string()),
         data,
+        is_new: true,
     }
 }
 

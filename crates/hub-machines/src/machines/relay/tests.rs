@@ -13,6 +13,7 @@ fn event(id: &str, seq: u64) -> RemoteEvent {
         kind: "session.text".to_string(),
         session: Some("S1".to_string()),
         data: json!({"n": seq}),
+        is_new: true,
     }
 }
 
@@ -202,6 +203,7 @@ fn notice_event(session: Option<&str>, data: Value) -> RemoteEvent {
         kind: NOTICE.to_string(),
         session: session.map(str::to_string),
         data,
+        is_new: true,
     }
 }
 

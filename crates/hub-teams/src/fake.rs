@@ -641,12 +641,17 @@ impl FakeHubs {
     }
 
     pub(crate) fn say(&self, seq: u64, kind: &str, id: &str, data: Value) {
+        self.relay(true, seq, kind, id, data);
+    }
+
+    pub(crate) fn relay(&self, is_new: bool, seq: u64, kind: &str, id: &str, data: Value) {
         let _ = self.events.send(Arc::new(RemoteEvent {
             machine: THERE.to_string(),
             seq,
             kind: kind.to_string(),
             session: Some(id.to_string()),
             data,
+            is_new,
         }));
     }
 }
