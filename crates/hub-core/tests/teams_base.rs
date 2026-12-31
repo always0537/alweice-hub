@@ -4,6 +4,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::live::{create_body, delay, ev, list, turn_done, wait_until, work_text};
 use common::machines::{connect_hub, connect_route, hub_id, route_to, test_row, with_token};
@@ -11,6 +12,7 @@ use common::messages::{Hub, hub, hub_with, id};
 use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
 use hub_agent::session::{Mail, MailFrom};
 use hub_core::machines::Route;
+use hub_teams::Waits;
 use hub_teams::act::{ActError, LeadAnswer, LeadOfWorker, MailState, NewWorker, Task, TeamMail};
 use hub_teams::acting::{Acting, Place};
 use hub_teams::session::{HandedBy, Member, Session, Team};
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 const LAUNCH: &str = "x-alweice-launch";
+const NOT_FOR_TEAMS: [&str; 3] = ["/api/sessions", "/api/quotas", "/api/events"];
 
 fn act<T>(hub: &Hub, doing: impl AsyncFnOnce(&Acting) -> T) -> T {
     let teams = hub.c.teams();
@@ -310,8 +313,7 @@ fn connect_fake(a: &Hub, fake: &FakeRemote, features: &[&str]) {
 
 fn for_teams(fake: &FakeRemote) -> Vec<Seen> {
     let mut seen = fake.seen();
-    let of_the_relay = ["/api/sessions", "/api/quotas", "/api/events"];
-    seen.retain(|seen| !of_the_relay.contains(&seen.path.as_str()));
+    seen.retain(|seen| !NOT_FOR_TEAMS.contains(&seen.path.as_str()));
     seen
 }
 
@@ -704,4 +706,87 @@ fn a_machine_away_at_the_start() {
     wait_until("the list of now", || {
         listed_by(&a, &again) == state("ended")
     });
+}
+
+fn slow_machine(waits: Waits) -> (Hub, FakeRemote) {
+    let a = hub_with(|c| c.team_waits = Some(waits));
+    let fake = fake_remote_holding(
+        &a.c,
+        |seen| !NOT_FOR_TEAMS.contains(&seen.path.as_str()),
+        Arc::new(|_, _| Answer::json(200, r#"{"id":"S1","state":"waiting"}"#)),
+    );
+    connect_fake(&a, &fake, &team_features());
+    (a, fake)
+}
+
+type Start<'a> = &'a dyn Fn() -> Result<(), ActError>;
+
+#[test]
+fn what_starts_an_agent_is_waited_for_longer() {
+    let (a, fake) = slow_machine(Waits {
+        to_start: Duration::from_secs(60),
+        others: Duration::from_millis(300),
+    });
+    let starting_mail = || TeamMail {
+        start: true,
+        ..mail("m1", "hi")
+    };
+    let starts: [(&str, Start); 3] = [
+        ("/api/team-sessions", &|| {
+            let worker = new_worker(&a, "hi");
+            act(&a, async |acting| acting.create("b", worker).await).map(|_| ())
+        }),
+        (RESUME, &|| {
+            act(&a, async |acting| acting.resume(&s1()).await).map(|_| ())
+        }),
+        ("/api/sessions/S1/team/mail", &|| {
+            act(&a, async |acting| acting.mail(&s1(), starting_mail()).await).map(|_| ())
+        }),
+    ];
+    for (path, start) in starts {
+        let teams = a.c.teams();
+        let other_ended = async {
+            while fake.seen_at(path).is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let stopped = teams.acting().stop(&s1()).await;
+            fake.let_one_go();
+            stopped
+        };
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| a.c.rt.block_on(other_ended));
+            assert_eq!(start(), Ok(()), "{path}");
+            assert_eq!(stopping.join().unwrap(), Err(ActError::Unknown), "{path}");
+        });
+        fake.let_one_go();
+    }
+}
+
+#[test]
+fn what_starts_nothing_is_not_waited_for_long() {
+    let (a, _fake) = slow_machine(Waits {
+        to_start: Duration::from_secs(60 * 60),
+        others: Duration::from_millis(300),
+    });
+    let ended = act(&a, async |acting| {
+        let at = s1();
+        let lead = HandedBy::Lead;
+        [
+            acting.mail(&at, mail("m1", "hi")).await.map(|_| ()),
+            acting.take_over(&at).await.map(|_| ()),
+            acting.set_lead(&at, None).await.map(|_| ()),
+            acting.set_team(&at, None, None).await.map(|_| ()),
+            acting.report(&at).await.map(|_| ()),
+            acting.read(&at, 1).await,
+            acting.stop(&at).await,
+            acting.end(&at).await,
+            acting.ask_user(&at, "g1-q1", lead, None).await,
+            acting.answer(&at, "g1-q1", LeadAnswer::Allow).await,
+            acting.remove(&at).await,
+            acting.remove_agent("b", "A1").await,
+        ]
+    });
+    for (n, ended) in ended.into_iter().enumerate() {
+        assert_eq!(ended, Err(ActError::Unknown), "action {n}");
+    }
 }

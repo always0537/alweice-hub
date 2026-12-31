@@ -26,6 +26,7 @@ use hubs::OtherHubs;
 use sight::OpenGate;
 
 pub use hooks::Hooks;
+pub use remote::Waits;
 pub use state::TeamsState;
 
 const TEAMS: bool = false;
@@ -49,6 +50,7 @@ pub async fn assemble(env: &PartEnv, deps: Deps, hooks: Hooks) -> Result<Part<Te
         asker: deps.machines.asker(),
         machines: (*deps.machines.machines).clone(),
         relay: deps.machines.relay(),
+        waits: hooks.waits(),
     };
     let state = TeamsState::new(hooks.teams(), env, own, Arc::new(hubs), Arc::new(NoDuties));
     deps.machines.set_sight(state.sight());

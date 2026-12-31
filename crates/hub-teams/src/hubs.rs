@@ -7,7 +7,7 @@ use hub_machines::machines::{MachineState, Machines};
 use hub_machines::messages::Asker;
 
 use crate::act::TeamSessions;
-use crate::remote::RemoteSessions;
+use crate::remote::{RemoteSessions, Waits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Machine {
@@ -48,6 +48,7 @@ pub(crate) struct OtherHubs {
     pub asker: Asker,
     pub machines: Machines,
     pub relay: Relay,
+    pub waits: Waits,
 }
 
 #[async_trait]
@@ -69,7 +70,7 @@ impl Hubs for OtherHubs {
 
     fn on(&self, machine: &str) -> Arc<dyn TeamSessions> {
         let (asker, machines) = (self.asker.clone(), self.machines.clone());
-        Arc::new(RemoteSessions::new(asker, machines, machine))
+        Arc::new(RemoteSessions::new(asker, machines, machine, self.waits))
     }
 
     fn feed(&self) -> Box<dyn Feed> {

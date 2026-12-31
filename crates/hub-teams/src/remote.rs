@@ -15,13 +15,26 @@ use crate::session::{HandedBy, Member, Session, Team};
 
 const FEATURE: &str = "session-teams";
 
-const CREATE_WAIT: Duration = Duration::from_secs(60);
-const WAIT: Duration = Duration::from_secs(10);
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    pub to_start: Duration,
+    pub others: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            to_start: Duration::from_secs(60),
+            others: Duration::from_secs(10),
+        }
+    }
+}
 
 pub(crate) struct RemoteSessions {
     asker: Asker,
     machines: Machines,
     id: String,
+    waits: Waits,
 }
 
 fn asking(method: Method, path: String, body: Option<Value>) -> Asking {
@@ -69,11 +82,12 @@ fn as_told<T: DeserializeOwned>(answer: Value) -> Result<T, ActError> {
 }
 
 impl RemoteSessions {
-    pub(crate) fn new(asker: Asker, machines: Machines, id: &str) -> RemoteSessions {
+    pub(crate) fn new(asker: Asker, machines: Machines, id: &str, waits: Waits) -> RemoteSessions {
         RemoteSessions {
             asker,
             machines,
             id: id.to_string(),
+            waits,
         }
     }
 
@@ -99,8 +113,12 @@ impl RemoteSessions {
         serde_json::from_str(&text).map_err(|_| ActError::Unknown)
     }
 
-    async fn ask(&self, asking: Asking, wait: Duration) -> Result<Value, ActError> {
+    async fn ask(&self, asking: Asking) -> Result<Value, ActError> {
         self.in_reach()?;
+        let wait = match asking.launching {
+            Some(Launching::Start) => self.waits.to_start,
+            Some(Launching::TakeOver) | None => self.waits.others,
+        };
         match self.asker.ask(&self.id, asking, wait).await {
             Ok((status, body)) => read_answer(status, &body),
             Err(Unasked::Offline) => Err(self.offline()),
@@ -108,7 +126,7 @@ impl RemoteSessions {
         }
     }
 
-    async fn ask_team(&self, asking: Asking, wait: Duration) -> Result<Value, ActError> {
+    async fn ask_team(&self, asking: Asking) -> Result<Value, ActError> {
         let machine = self.in_reach()?;
         if !machine.features.iter().any(|feature| feature == FEATURE) {
             return Err(ActError::refused(
@@ -116,12 +134,12 @@ impl RemoteSessions {
                 format!("Update Alweice Hub on {} first.", machine.name),
             ));
         }
-        self.ask(asking, wait).await
+        self.ask(asking).await
     }
 
     async fn tell_team(&self, session: &str, what: &str, body: Value) -> Result<(), ActError> {
         let asking = of_team(session, Method::POST, what, Some(body));
-        self.ask_team(asking, WAIT).await.map(|_| ())
+        self.ask_team(asking).await.map(|_| ())
     }
 }
 
@@ -144,13 +162,13 @@ impl TeamSessions for RemoteSessions {
             launching: Some(Launching::Start),
             ..asking(Method::POST, path, Some(json!(worker)))
         };
-        view(&self.ask_team(asking, CREATE_WAIT).await?)
+        view(&self.ask_team(asking).await?)
     }
 
     async fn set_lead(&self, session: &str, lead: Option<Member>) -> Result<Session, ActError> {
         let body = json!({ "lead": lead });
         let asking = of_team(session, Method::PUT, "/lead", Some(body));
-        view(&self.ask_team(asking, WAIT).await?)
+        view(&self.ask_team(asking).await?)
     }
 
     async fn set_team(
@@ -161,12 +179,12 @@ impl TeamSessions for RemoteSessions {
     ) -> Result<Session, ActError> {
         let body = json!({ "team": team, "was": was });
         let asking = of_team(session, Method::PUT, "", Some(body));
-        view(&self.ask_team(asking, WAIT).await?)
+        view(&self.ask_team(asking).await?)
     }
 
     async fn report(&self, session: &str) -> Result<Report, ActError> {
         let asking = of_team(session, Method::GET, "/report", None);
-        as_told(self.ask_team(asking, WAIT).await?)
+        as_told(self.ask_team(asking).await?)
     }
 
     async fn read(&self, session: &str, no: i64) -> Result<(), ActError> {
@@ -178,7 +196,7 @@ impl TeamSessions for RemoteSessions {
             launching: mail.start.then_some(Launching::Start),
             ..of_team(session, Method::POST, "/mail", Some(json!(mail)))
         };
-        as_told(self.ask_team(asking, WAIT).await?)
+        as_told(self.ask_team(asking).await?)
     }
 
     async fn stop(&self, session: &str) -> Result<(), ActError> {
@@ -220,7 +238,7 @@ impl TeamSessions for RemoteSessions {
             launching: Some(Launching::TakeOver),
             ..of_session(session, Method::POST, "/take-over", Some(json!({})))
         };
-        view(&self.ask(asking, WAIT).await?)
+        view(&self.ask(asking).await?)
     }
 
     async fn resume(&self, session: &str) -> Result<Session, ActError> {
@@ -228,12 +246,12 @@ impl TeamSessions for RemoteSessions {
             launching: Some(Launching::Start),
             ..of_session(session, Method::POST, "/resume", Some(json!({})))
         };
-        view(&self.ask(asking, WAIT).await?)
+        view(&self.ask(asking).await?)
     }
 
     async fn remove(&self, session: &str) -> Result<(), ActError> {
         let asking = of_session(session, Method::DELETE, "", Some(json!({})));
-        self.ask(asking, WAIT).await.map(|_| ())
+        self.ask(asking).await.map(|_| ())
     }
 
     async fn remove_agent(&self, agent: &str) -> Result<(), ActError> {
@@ -242,6 +260,6 @@ impl TeamSessions for RemoteSessions {
             format!("/api/agents/{agent}"),
             Some(json!({})),
         );
-        self.ask(asking, WAIT).await.map(|_| ())
+        self.ask(asking).await.map(|_| ())
     }
 }
