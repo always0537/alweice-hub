@@ -118,7 +118,7 @@ function pick(t: Tab) {
       >
         <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
         <GroupIcon v-else-if="t.kind === 'diff'" :group="t.group" />
-        <Icon v-else name="file" :size="14" />
+        <Icon v-else :name="t.kind" :size="14" />
         <span class="min-w-0 truncate">{{ tabLabel(t).title }}</span>
         <StuckDot v-if="t.kind === 'file'" :on="isStuck(t)" />
         <span v-if="tabLabel(t).detail" class="min-w-0 shrink-0 truncate text-faint" data-test="tab-detail">

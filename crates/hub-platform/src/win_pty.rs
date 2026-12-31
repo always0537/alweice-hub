@@ -298,10 +298,15 @@ struct ConPty {
     job: OwnedHandle,
 }
 
+fn drop_unlocked<T>(held: &Mutex<Option<T>>) {
+    let taken = held.lock().unwrap().take();
+    drop(taken);
+}
+
 impl ConPty {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        drop(self.console.lock().unwrap().take());
+        drop_unlocked(&self.console);
     }
 
     fn shell_runs(&self) -> bool {

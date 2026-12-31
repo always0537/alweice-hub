@@ -8,10 +8,11 @@ import {
   type Ref,
   watch,
 } from 'vue'
-import { sessionPath } from '../paths'
+import { sessionPath, terminalPath } from '../paths'
 import { partsIn, type Rect } from '../workspace/parts'
 import {
   fileLinkState,
+  isListed,
   type Layout,
   onFileAddress,
   type Tab,
@@ -55,12 +56,15 @@ function closedLast(): string | null {
 
 const tabsOf = (record: WindowRecord): Tab[] => partsIn(record.layout.root).flatMap((p) => p.tabs)
 
+function pathOf(tab: Tab): string | null {
+  if (!isListed(tab)) return null
+  return (tab.kind === 'session' ? sessionPath : terminalPath)(tab.machine, tab.id)
+}
+
 function holderOf(group: string, path: string): { id: string; key: string } | null {
   for (const [id, record] of groupRecords(group)) {
     if (id === 'main') continue
-    const tab = tabsOf(record).find(
-      (t) => t.kind === 'session' && sessionPath(t.machine, t.id) === path,
-    )
+    const tab = tabsOf(record).find((t) => pathOf(t) === path)
     if (tab) return { id, key: tabKey(tab) }
   }
   return null

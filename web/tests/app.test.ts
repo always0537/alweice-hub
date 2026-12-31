@@ -388,7 +388,7 @@ describe('layout', () => {
     )
     await action().trigger('click')
     await settle()
-    expect(wrapper.get('[role=dialog] h2').text()).toBe('New conversation')
+    expect(wrapper.get('[role=dialog] h2').text()).toBe('New')
     reload()
 
     signedInWith([sessionOf('S1')])

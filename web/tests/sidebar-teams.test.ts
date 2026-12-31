@@ -230,8 +230,8 @@ describe('teams in the model', () => {
       keysStillThere(
         ['tm:L1'],
         [
-          { machine: 'local', sessions },
-          { machine: 'a', sessions: a },
+          { machine: 'local', sessions, terminals: [] },
+          { machine: 'a', sessions: a, terminals: [] },
         ],
         machinesKnown,
       ).has('tm:L1')

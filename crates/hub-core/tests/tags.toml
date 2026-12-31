@@ -152,6 +152,9 @@ uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-teams"]
 [terminals_cross]
 uses = ["hub-agents", "hub-machines", "hub-sessions", "hub-terminals"]
 
+[terminals_remote]
+uses = ["hub-machines", "hub-terminals"]
+
 [transfers_api_cross]
 uses = ["hub-files", "hub-machines", "hub-transfers"]
 

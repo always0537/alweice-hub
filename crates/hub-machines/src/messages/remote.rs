@@ -15,6 +15,7 @@ use super::services::CALL_SERVICE;
 use super::{
     DELIVERED, InboxError, MACHINE_OFFLINE, MAIL_WAIT, Mail, Messages, UNKNOWN, not_delivered,
 };
+use crate::launches::Kind;
 use crate::machines::forward::{Launching, NotSent, ask_machine};
 use crate::machines::{MachineId, Machines};
 use crate::service_tools::ServiceTools;
@@ -40,7 +41,10 @@ async fn ask_with(
     mut extra: HeaderMap,
     body: Option<Value>,
 ) -> Result<(StatusCode, Bytes), NotSent> {
-    if let Some(launch) = machines.launches().get(machine, session).await
+    if let Some(launch) = machines
+        .launches()
+        .get(machine, Kind::Session, session)
+        .await
         && let Ok(launch) = HeaderValue::from_str(&launch)
     {
         extra.insert(LAUNCH_HEADER, launch);
@@ -216,7 +220,10 @@ impl Messages {
         let Some(machines) = self.machines.get() else {
             return;
         };
-        let launches = machines.launches().of_machine(&machine).await;
+        let launches = machines
+            .launches()
+            .of_machine(&machine, Kind::Session)
+            .await;
         let own = launches
             .into_iter()
             .find(|(_, launch)| sha256_hex(launch) == owner);

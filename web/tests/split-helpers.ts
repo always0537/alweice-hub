@@ -177,7 +177,7 @@ export const closerOf = (tab: Tab) => all('tab-close', buttonOf(tab).parentEleme
 
 export const names = () =>
   Object.fromEntries(
-    parts.value.map((p) => [p.id, p.tabs.map((t) => (t.kind === 'session' ? t.id : t.path))]),
+    parts.value.map((p) => [p.id, p.tabs.map((t) => ('path' in t ? t.path : t.id))]),
   )
 export const places = () => Object.fromEntries(rectsOf(layout.value.root, size).parts)
 export const partIds = () => partsIn(layout.value.root).map((p) => p.id)

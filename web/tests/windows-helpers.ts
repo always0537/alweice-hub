@@ -357,7 +357,7 @@ async function load(c: Ctx, { path = '/', signedIn = true, locked = false, moves
       },
       get shown() {
         return inPart(tabs.layout.value.root).flatMap((p) =>
-          p.tabs.map((t) => (t.kind === 'session' ? t.id : t.path)),
+          p.tabs.map((t) => ('path' in t ? t.path : t.id)),
         )
       },
       go,

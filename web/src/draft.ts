@@ -85,6 +85,10 @@ export function loadDraft(key: string): string | null {
   return readDrafts().get(key) ?? null
 }
 
+export function draftsUnder(prefix: string): string[] {
+  return [...readDrafts().keys()].filter((key) => key.startsWith(prefix))
+}
+
 export function withoutSent(sent: string, now: string): string {
   return now.startsWith(sent) ? now.slice(sent.length).trimStart() : now
 }

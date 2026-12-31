@@ -128,6 +128,9 @@ fn starts_and_take_overs_give_launches() {
         ("sessions", Launching::Start),
         ("sessions/S1/resume", Launching::Start),
         ("sessions/S1/take-over", Launching::TakeOver),
+        ("terminals", Launching::Start),
+        ("terminals/T1/start", Launching::Start),
+        ("terminals/T1/take-over", Launching::TakeOver),
     ] {
         assert!(launching(&Method::POST, rest) == Some(expected), "{rest}");
         assert!(launching(&Method::GET, rest).is_none(), "{rest}");
@@ -138,13 +141,22 @@ fn starts_and_take_overs_give_launches() {
         "sessions/S1/prompts",
         "sessions/S1/resume/x",
         "agents/S1/resume",
+        "terminals/T1",
+        "terminals/T1/resume",
+        "terminals/T1/start/x",
+        "sessions/S1/start",
     ] {
         assert!(launching(&Method::POST, rest).is_none(), "{rest}");
     }
-    assert_eq!(session_of("sessions/S1"), Some("S1"));
-    assert_eq!(session_of("sessions/S1/queue/p1"), Some("S1"));
-    assert_eq!(session_of("sessions"), None);
-    assert_eq!(session_of("agents/A1/sessions"), None);
+    let session = Some((Kind::Session, "S1"));
+    let terminal = Some((Kind::Terminal, "T1"));
+    assert_eq!(started_of("sessions/S1"), session);
+    assert_eq!(started_of("sessions/S1/queue/p1"), session);
+    assert_eq!(started_of("terminals/T1/socket"), terminal);
+    assert_eq!(started_of("terminals/T1/take-over"), terminal);
+    for rest in ["sessions", "terminals", "agents/A1/sessions"] {
+        assert_eq!(started_of(rest), None, "{rest}");
+    }
 }
 
 #[test]
@@ -176,4 +188,65 @@ fn only_the_remotes_sign_in_answers_are_auth_errors() {
         code("NO_PASSWORD").as_bytes()
     ));
     assert!(!is_auth_error(StatusCode::NOT_FOUND, b""));
+}
+
+#[test]
+fn only_marked_paths_are_sockets() {
+    let rules = PathRules::new(vec![hub_base::paths::PathRule {
+        socket: true,
+        ..hub_base::paths::PathRule::new(hub_base::paths::PathMatch::Segments(&[
+            "api", "things", "*", "socket",
+        ]))
+    }]);
+    let request = |method: Method, upgrades: bool| {
+        let mut request = Request::new(Body::empty());
+        *request.method_mut() = method;
+        if upgrades {
+            let websocket = HeaderValue::from_static("websocket");
+            request.headers_mut().insert(header::UPGRADE, websocket);
+        }
+        request
+    };
+    let marked = "things/t1/socket";
+    let upgrade = request(Method::GET, true);
+    assert!(takes_a_socket(&rules, &upgrade, marked, marked));
+    for (rest, raw) in [
+        ("things/t1", "things/t1"),
+        ("others/t1/socket", "others/t1/socket"),
+        ("things/t1/socket", "things/t1%2Fsocket"),
+        ("things/a/b/socket", "things/a%2Fb/socket"),
+    ] {
+        assert!(!takes_a_socket(&rules, &upgrade, rest, raw), "{raw}");
+    }
+    for other in [request(Method::GET, false), request(Method::POST, true)] {
+        assert!(!takes_a_socket(&rules, &other, marked, marked));
+    }
+}
+
+#[test]
+fn an_offline_machine_answers_its_last_list_of_terminals() {
+    let cache = |text: &str| Some(text.to_string());
+    let kept = r#"{"terminals":[{"id":"T1","name":"One"}],"later":1}"#;
+    let list = |cache, flag| offline_list(Kind::Terminal, cache, flag);
+    assert_eq!(
+        list(cache(kept), "offline"),
+        json!({"terminals": [{"id": "T1", "name": "One"}], "offline": true})
+    );
+    assert_eq!(
+        list(cache(kept), "incompatible"),
+        json!({"terminals": [{"id": "T1", "name": "One"}], "incompatible": true})
+    );
+    let none = json!({"terminals": [], "offline": true});
+    for broken in ["not json", "[]", r#"{"terminals":7}"#, r#"{"sessions":[]}"#] {
+        assert_eq!(list(cache(broken), "offline"), none, "{broken}");
+    }
+    assert_eq!(list(None, "offline"), none);
+}
+
+#[test]
+fn only_the_two_lists_are_answered_offline() {
+    assert_eq!(listed_at(&Method::GET, "sessions"), Some(Kind::Session));
+    assert_eq!(listed_at(&Method::GET, "terminals"), Some(Kind::Terminal));
+    assert_eq!(listed_at(&Method::POST, "terminals"), None);
+    assert_eq!(listed_at(&Method::GET, "terminals/options"), None);
 }

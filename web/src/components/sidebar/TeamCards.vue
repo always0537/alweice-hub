@@ -5,6 +5,7 @@ import { dragOverTeam, dropOnTeam, isOverTeamOf } from '../../conversationDrag'
 import { machineOf, machineUnusable } from '../../machines'
 import { placeOf } from '../../teams'
 import { texts } from '../../texts'
+import type { ListedTab } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import type { Card } from './model'
 import SessionCard from './SessionCard.vue'
@@ -12,13 +13,16 @@ import SessionCard from './SessionCard.vue'
 const { card, listedOn, selected } = defineProps<{
   card: Card
   listedOn: MachineId
-  selected: { machine: MachineId; id: string } | null
+  selected: ListedTab | null
   now: number
 }>()
 const emit = defineEmits<{ toggle: [key: string]; delete: [card: Card] }>()
 
 const isSelected = computed(
-  () => selected?.machine === card.machine && selected.id === card.session.id,
+  () =>
+    selected?.kind === 'session' &&
+    selected.machine === card.machine &&
+    selected.id === card.session.id,
 )
 const otherMachine = computed(() =>
   card.machine === listedOn ? null : (machineOf(card.machine)?.name ?? texts.localMachine),

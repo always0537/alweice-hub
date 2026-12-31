@@ -1,7 +1,7 @@
 use hub_base::stop::{StopReason, StopRequest};
 use tokio::sync::watch;
 
-use super::{ask_to_stop, reason_of};
+use super::{API_VERSION, FEATURES, ask_to_stop, reason_of};
 
 #[test]
 fn a_stop_may_say_why() {
@@ -20,4 +20,10 @@ fn a_stop_may_say_why() {
         ask_to_stop(&asked, Some(StopReason::Restart));
         assert_eq!(*asked.borrow(), first, "{body}");
     }
+}
+
+#[test]
+fn terminals_is_the_newest_feature_and_the_api_stays() {
+    assert_eq!(FEATURES.last(), Some(&"terminals"));
+    assert_eq!(API_VERSION, 2);
 }
