@@ -102,6 +102,14 @@ export function sessionsOf(m: MachineId): SessionsState {
   return lists.get(m) ?? noList
 }
 
+export function findSession(id: string): { machine: MachineId; session: Session } | null {
+  for (const [machine, { sessions }] of lists) {
+    const session = sessions?.find((s) => s.id === id)
+    if (session) return { machine, session }
+  }
+  return null
+}
+
 function stateOf(m: MachineId): SessionsState {
   let st = lists.get(m)
   if (!st) {

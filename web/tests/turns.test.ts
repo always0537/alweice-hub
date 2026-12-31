@@ -263,6 +263,16 @@ describe('layoutTurns', () => {
     })
   })
 
+  it('a question for the user stands alone, other team tools are grouped', () => {
+    const team = (target: string) => t('team', true, { target })
+    const { entries } = only([u(), t('read'), t('read'), team('ask_user'), team('list_agents'), team('end_worker'), a()])
+    expect(entries.slice(0, 3)).toMatchObject([
+      { type: 'group', indexes: [1, 2] },
+      { type: 'item', index: 3 },
+      { type: 'group', indexes: [4, 5], summary: { counts: { tools: 2 } } },
+    ])
+  })
+
   it('a picture card stands alone', () => {
     const id = '0'.repeat(32)
     const pic = (ok: boolean | null = true, shown: string | null = id): Item =>

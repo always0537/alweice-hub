@@ -72,6 +72,12 @@ describe('searchable text', () => {
     expect(segmentsOf(a('Some **bold** [link](https://x.test) words.'), null)).toEqual([
       'Some bold link words.\n',
     ])
+    const byLead = (title: string, label: string) =>
+      segmentsOf({ ...req(title, label), by: 'lead' } as Item, null)
+    expect(byLead('git push', 'Lead allowed')).toEqual(['Lead allowed: git push'])
+    expect(byLead('Colour?', 'Lead answered: Blue')).toEqual(['Lead answered: Blue', 'Colour?'])
+    const stopping = { kind: 'team', target: 'stop_worker', input: '{"worker":"S7"}' }
+    expect(segmentsOf(tool(stopping), null)).toEqual(['S7'])
     expect(segmentsOf(REPORTED, null)).toEqual([
       'Done · 1 background task running',
       'You told it: Skip it',
@@ -261,6 +267,10 @@ const everything: Item[] = [
   a('All done.'),
   REPORTED,
   { type: 'user', text: 'Bye', mail: reportOf({ state: 'done' }, 'Bye') },
+  { type: 'request', kind: 'permission', title: 'git push', label: 'Lead allowed', by: 'lead' },
+  { type: 'request', kind: 'question', title: 'Colour?', label: 'Lead answered: Blue', by: 'lead' },
+  tool({ ok: true, kind: 'team', target: 'stop_worker', input: '{"worker":"S1"}' }),
+  tool({ ok: true, kind: 'team', target: 'list_agents', input: '{}' }),
   u('Second turn'),
   tool({ ok: true, target: 'ls' }),
   tool({ ok: null, target: 'sleep 5' }),

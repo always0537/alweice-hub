@@ -73,6 +73,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         kind: request.kind,
         title: request.title,
         label: d.outcome === 'answered' ? (d.label ?? null) : null,
+        ...(d.by ? { by: d.by } : {}),
       })
       break
     }

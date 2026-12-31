@@ -590,6 +590,7 @@ export type ToolKind =
   | 'agent'
   | 'todos'
   | 'picture'
+  | 'team'
   | 'other'
 
 export interface ToolDiff {
@@ -660,7 +661,13 @@ export type Item =
   | { type: 'assistant'; text: string; messageId?: string }
   | { type: 'thinking'; text: string; messageId?: string }
   | ToolItem
-  | { type: 'request'; kind: RequestKind; title: string; label: string | null }
+  | {
+      type: 'request'
+      kind: RequestKind
+      title: string
+      label: string | null
+      by?: 'user' | 'lead'
+    }
   | { type: 'notice'; text: string }
   | { type: 'compaction'; trigger: 'manual' | 'auto'; state?: 'pending' | 'failed' }
 

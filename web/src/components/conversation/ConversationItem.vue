@@ -4,7 +4,9 @@ import type { Item, ToolItem } from '../../api'
 import { splitFiles } from '../../messageFiles'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
+import Icon from '../ui/Icon.vue'
 import CompactionDivider from './CompactionDivider.vue'
+import { leadDecision } from './decision'
 import MailNote from './MailNote.vue'
 import MailSource from './MailSource.vue'
 import { showsMailText } from './mail'
@@ -36,6 +38,10 @@ const showsText = computed(() => {
   if (item.pictures?.length || own.value.paths.length) return false
   return !item.mail || showsMailText(item.mail, item.text)
 })
+
+const decision = computed(() =>
+  props.item.type === 'request' ? leadDecision(props.item) : null,
+)
 
 const small = 'text-[12px] text-faint'
 
@@ -83,6 +89,22 @@ const picture = computed<Shown | null>(() => {
       :live="live"
     />
     <ToolCard v-else-if="item.type === 'tool'" :tool="item" :index="index" :live="live" />
+    <p
+      v-else-if="decision"
+      class="flex min-h-[26px] min-w-0 items-center gap-2 text-[14px]"
+      data-test="lead-decision"
+    >
+      <Icon name="shield" :size="15" class="text-faint" />
+      <span class="min-w-0 truncate text-fg-2" :data-tip="decision.text" data-find>{{ decision.text }}</span>
+      <span
+        v-if="decision.about !== null"
+        class="min-w-0 truncate text-faint"
+        :data-tip="decision.about"
+        data-test="lead-decision-about"
+        data-find
+        >{{ decision.about }}</span
+      >
+    </p>
     <div
       v-else-if="item.type === 'request'"
       class="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px]"
