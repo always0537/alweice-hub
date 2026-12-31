@@ -73,9 +73,6 @@ uses = ["hub-base", "hub-sessions"]
 [plugin_move_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins"]
 
-[plugin_settings_cross]
-uses = ["hub-agents", "hub-machines", "hub-plugins"]
-
 [plugins_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
 
@@ -83,9 +80,6 @@ uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
 uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
 
 [project_files]
-uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
-
-[project_plugins_cross]
 uses = ["hub-agents", "hub-machines", "hub-plugins", "hub-sessions"]
 
 [prompts_cross]

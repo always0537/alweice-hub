@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Alone;
 use crate::project_sync::Codes;
-use crate::projects::NotSet;
+use crate::projects::{NotSet, Switches};
 use crate::service::Refused;
 use crate::testing::{SKILL, offering, own};
 
@@ -46,9 +46,9 @@ fn session_in(cwd: &Path) -> Follower {
 }
 
 impl Alone {
-    pub async fn with_projects() -> (Alone, String) {
-        let alone = Alone::start_with(&["claude", "codex", "agy"], |_| {}).await;
-        alone.fake.use_folders("agy");
+    pub async fn with_projects(kinds: &[&str; 3]) -> (Alone, String) {
+        let alone = Alone::start_with(kinds, |_| {}).await;
+        alone.fake.use_folders(kinds[2]);
         let files = ["jira/skills/a/SKILL.md", "wiki/skills/a/SKILL.md"].map(|path| (path, SKILL));
         let id = alone
             .add("qa", &offering("qa", &["jira", "wiki"]), &files)
@@ -121,6 +121,20 @@ impl Alone {
         let (kind, plugin) = (kind.to_string(), plugin.to_string());
         let set = self.projects.set_listed(key_of(root), kind, plugin, on);
         set.await
+    }
+
+    pub async fn set_at(
+        &self,
+        agent: &str,
+        cwd: &Path,
+        plugin: &str,
+        on: Option<bool>,
+    ) -> Result<Switches, NotSet> {
+        self.projects.set(agent, cwd, plugin.to_string(), on).await
+    }
+
+    pub async fn view(&self, agent: &str, cwd: &Path) -> Value {
+        json!(self.projects.view(agent, cwd).await.unwrap().unwrap())
     }
 
     pub async fn outside_in(&self, agent: &str, root: &Path) -> Value {

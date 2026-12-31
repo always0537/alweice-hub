@@ -1,15 +1,20 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
+
 use hub_agent_base::session::script::ScriptCall;
 use hub_agent_base::session::{
-    AgentCtx, DriverError, ExistingSession, HubCommand, Item, LiveSession, Reply, SessionDriver,
-    SessionEvent, StartSpec, Transcript,
+    AgentCtx, DriverError, ExistingSession, HubCommand, Item, LiveSession, PluginSwitches, Reply,
+    SessionDriver, SessionEvent, StartSpec, Transcript,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::{Caller, WhilePaused};
+use crate::LaunchPlugins;
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{
     Answered, Attention, CallId, NoticeKind, SessionError, SessionState, Sessions, Subscription,
@@ -5741,4 +5746,94 @@ fn a_session_deleted_while_its_resume_reads_it_does_not_start() {
         assert_eq!(resumed, Err(SessionError::SessionNotFound));
         assert_eq!(starts(&fx), 0);
     });
+}
+
+#[derive(Default)]
+struct ProjectsPlugins {
+    given: Mutex<Option<Result<PluginSwitches, String>>>,
+    asked: Mutex<Vec<(String, PathBuf)>>,
+}
+
+#[async_trait]
+impl LaunchPlugins for ProjectsPlugins {
+    async fn for_launch(&self, agent: &str, cwd: &Path) -> Result<Option<PluginSwitches>, String> {
+        let asked = (agent.to_string(), cwd.to_path_buf());
+        self.asked.lock().unwrap().push(asked);
+        self.given.lock().unwrap().clone().transpose()
+    }
+}
+
+impl ProjectsPlugins {
+    fn give(&self, on: bool) -> PluginSwitches {
+        let plugins = PluginSwitches {
+            market: "alweice-hub-test".into(),
+            hub: "01H".into(),
+            folders: "projects".into(),
+            switches: BTreeMap::from([("jira".to_string(), on)]),
+        };
+        *self.given.lock().unwrap() = Some(Ok(plugins.clone()));
+        plugins
+    }
+}
+
+fn last_start(fx: &Fixture) -> ScriptCall {
+    let calls = fx.driver.calls().into_iter().rev();
+    let mut starts = calls.filter(|c| matches!(c, ScriptCall::Start { .. }));
+    starts.next().unwrap()
+}
+
+#[tokio::test]
+async fn every_start_gets_the_projects_plugins() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let plugins = Arc::new(ProjectsPlugins::default());
+    sessions.set_launch_plugins(plugins.clone());
+    let started = |resume: Option<&str>, given: Option<&PluginSwitches>| ScriptCall::Start {
+        cwd: fx.work.clone(),
+        resume: resume.map(str::to_string),
+        dir: None,
+        agent_mcp: None,
+        plugins: given.map(|given| Box::new(given.into())),
+    };
+    let id = fx.create(&sessions, "").await;
+    assert_eq!(last_start(&fx), started(None, None));
+    assert_eq!(sessions.switches_of(&id), Some(BTreeMap::new()));
+    end_now(&sessions, &id).await;
+    assert_eq!(sessions.switches_of(&id), None);
+
+    let mut script = live(json!({}), json!({}));
+    script["history"] = json!({ AS: { "items": history_items() } });
+    fx.write_script(script);
+    for on in [false, true] {
+        let given = plugins.give(on);
+        sessions.resume(&id, None).await.unwrap();
+        assert_eq!(last_start(&fx), started(Some(AS), Some(&given)));
+        assert_eq!(sessions.switches_of(&id), Some(given.switches));
+        end_now(&sessions, &id).await;
+    }
+    let asked = (fx.ok.id.clone(), fx.work.clone());
+    assert_eq!(*plugins.asked.lock().unwrap(), vec![asked; 3]);
+}
+
+#[tokio::test]
+async fn nothing_starts_without_the_projects_plugins() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.write_script(resumable(0, &[S1]));
+    let sessions = fx.open();
+    let plugins = Arc::new(ProjectsPlugins::default());
+    sessions.set_launch_plugins(plugins.clone());
+    *plugins.given.lock().unwrap() = Some(Err("no such table".into()));
+    let before = fx.rows();
+    let why = "Couldn't apply this project's plugins: no such table";
+    let refused = Err(SessionError::AgentStartFailed(why.into()));
+    let work = fx.work_str();
+    assert_eq!(sessions.create(&fx.ok.id, &work, "").await, refused);
+    assert_eq!(sessions.resume("01A", None).await, refused);
+    let (listed, _) = sessions.list().await.unwrap();
+    let states: Vec<_> = listed.iter().map(|view| (&*view.id, view.state)).collect();
+    assert_eq!(states, [("01A", SessionState::Ended)]);
+    assert_eq!(fx.rows(), before);
+    assert_eq!(starts(&fx), 0);
 }

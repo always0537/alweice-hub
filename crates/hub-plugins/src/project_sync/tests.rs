@@ -129,7 +129,7 @@ fn is_woken(alone: &Alone) -> impl Future<Output = bool> {
 
 #[tokio::test]
 async fn a_change_in_the_project_is_put_back() {
-    let (alone, id) = Alone::with_projects().await;
+    let (alone, id) = Alone::with_projects(&KINDS).await;
     let root = all_off(&alone, "one").await;
     round(&alone).await;
     assert!(is_all_off(&alone, &root));
@@ -163,7 +163,7 @@ async fn a_change_in_the_project_is_put_back() {
 
 #[tokio::test]
 async fn a_tracked_file_is_left_alone() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = all_off(&alone, "one").await;
     let codex = off_files(&alone)[1].1.clone();
     for (file, text) in [(LOCAL, "{}"), (CODEX, &codex), (NAMES, "{}")] {
@@ -181,7 +181,7 @@ async fn a_tracked_file_is_left_alone() {
 
 #[tokio::test]
 async fn one_folder_that_is_two_projects() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let folder = alone.new_dir("folder");
     let way = folder.with_file_name("way");
     assert!(link(&folder, &way));
@@ -207,7 +207,7 @@ async fn one_folder_that_is_two_projects() {
 
 #[tokio::test]
 async fn one_out_of_the_list_is_left() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = all_off(&alone, "one").await;
     round(&alone).await;
     assert!(is_all_off(&alone, &root));
@@ -228,7 +228,7 @@ async fn one_out_of_the_list_is_left() {
 
 #[tokio::test]
 async fn removing_a_plugin_cleans_every_project() {
-    let (alone, id) = Alone::with_projects().await;
+    let (alone, id) = Alone::with_projects(&KINDS).await;
     let mut roots = Vec::new();
     for name in ["listed", "unlisted", "gone"] {
         roots.push(all_off(&alone, name).await);
@@ -270,7 +270,7 @@ async fn removing_a_plugin_cleans_every_project() {
 
 #[tokio::test]
 async fn a_folder_that_was_away_is_cleaned_too() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = all_off(&alone, "one").await;
     let before = contents(&root);
     round(&alone).await;
@@ -291,7 +291,7 @@ async fn a_folder_that_was_away_is_cleaned_too() {
 
 #[tokio::test]
 async fn the_last_agent_of_a_kind() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = all_off(&alone, "one").await;
     round(&alone).await;
     assert!(is_all_off(&alone, &root));
@@ -334,7 +334,7 @@ async fn one_for_claude(alone: &Alone) -> (PathBuf, [(String, String); 1]) {
 
 #[tokio::test]
 async fn what_cannot_be_cleaned_waits() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let (root, place) = one_for_claude(&alone).await;
     alone.git.track(&root, &[LOCAL]);
     let text = read_in(&root, LOCAL);
@@ -354,7 +354,7 @@ async fn what_cannot_be_cleaned_waits() {
 
 #[tokio::test]
 async fn a_line_that_cannot_be_taken_out_waits() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let (root, place) = one_for_claude(&alone).await;
     let exclude = root.join(".git/info/exclude");
     let writable = fs::metadata(&exclude).unwrap().permissions();
@@ -376,7 +376,7 @@ async fn a_line_that_cannot_be_taken_out_waits() {
 
 #[tokio::test]
 async fn a_stop_while_writing() {
-    let (mut alone, _) = Alone::with_projects().await;
+    let (mut alone, _) = Alone::with_projects(&KINDS).await;
     let root = alone.new_repo("one");
     turn_off(&alone, &["agy"], &root).await;
     alone.work_in(&[&root]).await;
@@ -403,7 +403,7 @@ async fn a_stop_while_writing() {
 
 #[tokio::test]
 async fn sets_a_project() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = alone.new_repo("one");
     alone.work_in(&[&root]).await;
     let calls = alone.changes().len();
@@ -437,7 +437,7 @@ async fn sets_a_project() {
 
 #[tokio::test]
 async fn projects_that_cannot_be_set() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = alone.new_repo("one");
     alone.work_in(&[&root]).await;
     let unlisted = alone.new_repo("two");
@@ -473,7 +473,7 @@ async fn projects_that_cannot_be_set() {
 
 #[tokio::test]
 async fn says_what_is_wrong() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let [tracked, linked, odd] = ["tracked", "linked", "odd"].map(|name| alone.new_repo(name));
     let home = alone.home();
     alone.work_in(&[&tracked, &linked, &odd, &home]).await;
@@ -506,7 +506,7 @@ async fn says_what_is_wrong() {
 
 #[tokio::test]
 async fn a_folder_that_cannot_be_made_is_tried_again() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = alone.new_repo("one");
     alone.work_in(&[&root]).await;
     fs::remove_dir_all(alone.folders().join("on/jira")).unwrap();
@@ -531,7 +531,7 @@ async fn a_folder_that_cannot_be_made_is_tried_again() {
 
 #[tokio::test]
 async fn codex_reads_only_what_its_user_trusts() {
-    let (alone, _) = Alone::with_projects().await;
+    let (alone, _) = Alone::with_projects(&KINDS).await;
     let root = alone.new_repo("one");
     alone.work_in(&[&root]).await;
     assert_eq!(set(&alone, &root, "codex", OFF).await, ["untrusted"]);
