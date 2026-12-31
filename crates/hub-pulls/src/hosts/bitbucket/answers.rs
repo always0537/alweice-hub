@@ -1,27 +1,13 @@
 use serde_json::Value;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use super::List;
 use crate::hosts::HostError;
+use crate::hosts::answers::{needed, unix_seconds};
 use crate::pull::{Person, PersonStatus, PullId};
 
 pub(super) const OPEN: &str = "OPEN";
 
 const LISTED: &str = "data.values[]";
-
-pub(super) fn needed<'a, T>(
-    answer: &'a Value,
-    place: &str,
-    pointer: &str,
-    read: impl FnOnce(&'a Value) -> Option<T>,
-) -> Result<T, HostError> {
-    let found = answer.pointer(pointer).and_then(read);
-    found.ok_or_else(|| {
-        let path = pointer.replace('/', ".");
-        HostError::Unreachable(format!("the answer has no {place}{path}"))
-    })
-}
 
 pub(super) struct Row {
     pub(super) id: PullId,
@@ -76,11 +62,6 @@ impl Row {
         self.is_mine |= other.is_mine;
         self.is_reviewer |= other.is_reviewer;
     }
-}
-
-fn unix_seconds(time: &Value) -> Option<i64> {
-    let time = OffsetDateTime::parse(time.as_str()?, &Rfc3339).ok()?;
-    Some(time.unix_timestamp())
 }
 
 fn repo_in(url: &str) -> Option<(String, String)> {

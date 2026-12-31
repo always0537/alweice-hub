@@ -1,6 +1,8 @@
+mod answers;
 pub mod bitbucket;
 #[cfg(test)]
 mod contract;
+pub mod github;
 
 use std::fmt;
 
@@ -11,7 +13,7 @@ use crate::calls::CallError;
 use crate::ctx::HostCtx;
 use crate::pull::{Method, Pull, PullId};
 
-pub static ALL: &[&dyn GitHost] = &[&bitbucket::Bitbucket];
+pub static ALL: &[&dyn GitHost] = &[&bitbucket::Bitbucket, &github::GitHub];
 
 #[async_trait]
 pub trait GitHost: Send + Sync {

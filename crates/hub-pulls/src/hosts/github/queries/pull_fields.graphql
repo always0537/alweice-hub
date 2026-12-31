@@ -1,0 +1,70 @@
+
+fragment PullFields on PullRequest {
+  number
+  title
+  url
+  updatedAt
+  isDraft
+  isCrossRepository
+  headRefOid
+  baseRefName
+  mergeable
+  mergeStateStatus
+  reviewDecision
+  author {
+    login
+  }
+  repository {
+    name
+    nameWithOwner
+    viewerPermission
+    squashMergeAllowed
+    mergeCommitAllowed
+    rebaseMergeAllowed
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          state
+        }
+      }
+    }
+  }
+  latestOpinionatedReviews(first: 50) {
+    nodes {
+      state
+      author {
+        login
+      }
+    }
+  }
+  latestReviews(first: 50) {
+    nodes {
+      author {
+        login
+      }
+    }
+  }
+  reviewRequests(first: 50) {
+    nodes {
+      requestedReviewer {
+        ... on User {
+          login
+        }
+        ... on Bot {
+          login
+        }
+        ... on Mannequin {
+          login
+        }
+        ... on Team {
+          name
+        }
+        ... on EnterpriseTeam {
+          name
+        }
+      }
+    }
+  }
+}

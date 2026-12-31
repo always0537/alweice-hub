@@ -1,0 +1,20 @@
+query List($mine: String!, $asked: String!, $reviewed: String!) {
+  viewer {
+    login
+  }
+  mine: search(type: ISSUE, first: 100, query: $mine) {
+    nodes {
+      ...PullFields
+    }
+  }
+  asked: search(type: ISSUE, first: 100, query: $asked) {
+    nodes {
+      ...PullFields
+    }
+  }
+  reviewed: search(type: ISSUE, first: 100, query: $reviewed) {
+    nodes {
+      ...PullFields
+    }
+  }
+}

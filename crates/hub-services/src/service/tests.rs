@@ -85,6 +85,7 @@ fn github_reads_from_json() {
         "name": "GitHub",
         "about": "Read and change repositories, issues and pull requests",
         "url": "https://api.githubcopilot.com/mcp/x/all",
+        "api": "https://api.github.com",
         "appHint": "In your GitHub App's settings: add the address of this Hub followed by /services/callback as a Callback URL, copy the Client ID, and generate a client secret. Install the app on each account whose repositories the agents may use.",
         "appSecret": true,
         "revokeGrantUrl": "https://api.github.com/applications/{clientId}/grant",

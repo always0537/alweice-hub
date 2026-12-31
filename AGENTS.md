@@ -165,7 +165,8 @@ the ones that part may use, goes in that part instead.
    `cargo xtask ci`) fails on a string literal equal to a kind name elsewhere; Rust unit tests go in
    separate `tests.rs` files, which it skips. In the same way the ids of the git hosts (for example
    `bitbucket`) appear only in `crates/hub-pulls/src/hosts/`, in
-   `crates/hub-services/src/service.rs` and in tests: what differs between hosts is data in `Pull`.
+   `crates/hub-services/src/service.rs`, in `crates/hub-plugins/src/market.rs` (a word of the
+   marketplace format) and in tests: what differs between hosts is data in `Pull`.
 9. **The CLI talks to the core only through its API (`hub-client`), with four exceptions**, all
    for things that must work while the core is not running: `alweice-hub password set` opens the
    database (`password.rs`); `alweice-hub config` reads and writes `config.json` (`config.rs`,
