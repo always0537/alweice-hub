@@ -1,3 +1,5 @@
+#[cfg(test)]
+pub(crate) mod alone;
 pub mod live;
 pub mod quota;
 

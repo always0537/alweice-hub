@@ -10,4 +10,6 @@ pub(crate) use db::Values;
 pub(crate) use sync::{EVERY, Keeper, Syncing};
 
 #[cfg(test)]
+mod rig;
+#[cfg(test)]
 mod tests;

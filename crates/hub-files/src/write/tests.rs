@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hub_base::log::Log;
 
-use super::{Ctx, Target, Turns, hash, write};
+use super::{Ctx, Target, Turns, hash, remove, write};
 use crate::manage::Os;
 use crate::manage::protect::Protected;
 
@@ -88,4 +88,82 @@ fn a_link_and_its_file_are_one_target() {
             Err(e) => panic!("{e}"),
         }
     }
+}
+
+fn ctx_in(dir: &Path) -> Ctx {
+    let data_dir = dir.join("data");
+    fs::create_dir(&data_dir).unwrap();
+    Ctx {
+        protected: Protected::new(Os::Linux, &data_dir, None, &[]),
+        log: Log::new(&data_dir),
+        data_dir,
+        limit: 100,
+    }
+}
+
+#[test]
+fn a_link_stays_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_in(dir.path());
+    let (path, link) = (dir.path().join("a.md"), dir.path().join("link.md"));
+    fs::write(&path, "old").unwrap();
+    match hub_platform::make_link(&path.to_string_lossy(), &link) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::Unsupported => {
+            eprintln!("skipped: cannot make links here: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    }
+    let is_link = || fs::symlink_metadata(&link).unwrap().is_symlink();
+    let target = Target::of(&link).unwrap();
+    let new = |_: Option<&[u8]>| Ok(b"new".to_vec());
+    write(&ctx, &target, Some(&hash(b"old")), None, new).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(is_link());
+    remove(&ctx, &target, &hash(b"new")).unwrap();
+    assert!(!path.exists());
+    assert!(is_link());
+}
+
+fn set_read_only(path: &Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(if read_only { 0o444 } else { 0o644 });
+    }
+    #[cfg(windows)]
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+#[test]
+fn a_read_only_file_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_in(dir.path());
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("CLAUDE.md");
+    fs::write(&path, "old").unwrap();
+    set_read_only(&path, true);
+    if fs::File::options().write(true).open(&path).is_ok() {
+        eprintln!("skipped: this user can write every file");
+        return;
+    }
+    let target = Target::of(&path).unwrap();
+    let base = hash(b"old");
+    let written = write(&ctx, &target, Some(&base), None, |_| Ok(b"new".to_vec()));
+    let refused = [written.map(|_| ()), remove(&ctx, &target, &base)];
+    let there = fs::read(&path);
+    let names: Vec<_> = fs::read_dir(&folder).unwrap().collect();
+    if path.exists() {
+        set_read_only(&path, false);
+    }
+    for refused in refused {
+        let e = refused.unwrap_err();
+        assert_eq!((e.status.as_u16(), e.code), (400, "PERMISSION_DENIED"));
+    }
+    assert_eq!(there.unwrap(), b"old");
+    assert_eq!(names.len(), 1);
 }

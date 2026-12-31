@@ -189,3 +189,6 @@ async fn blocking<T: Send + 'static>(
         .await
         .unwrap_or_else(|_| Err(could_not(name)))
 }
+
+#[cfg(test)]
+mod tests;

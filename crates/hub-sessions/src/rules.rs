@@ -57,3 +57,6 @@ pub fn rules() -> Vec<PathRule> {
     );
     rules
 }
+
+#[cfg(test)]
+mod tests;
