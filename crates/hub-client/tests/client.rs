@@ -283,7 +283,7 @@ fn connect_any_version_reaches_a_core_of_another_api_version() {
             pid: 4321
         }
     );
-    client.stop().unwrap();
+    client.stop(None).unwrap();
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);
     assert!(seen[0].head.starts_with("GET /api/hub HTTP/1.1"));

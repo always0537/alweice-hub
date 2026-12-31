@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use hub_base::stop::StopReason;
 use hub_client::install_lock::{self, LockError};
 use hub_client::version::Version;
 use hub_core::config::{self as core_config, Config, Key};
@@ -343,8 +344,12 @@ pub(crate) fn recover(ctx: &Ctx) -> Result<Recovered, Failure> {
     Ok(Recovered::PutBack)
 }
 
+fn stop_core(ctx: &Ctx) -> StopResult {
+    manage::stop_core(ctx, Some(StopReason::Update))
+}
+
 fn stop(ctx: &Ctx, step: &'static str) -> Result<bool, Failure> {
-    match manage::stop_core(ctx) {
+    match stop_core(ctx) {
         StopResult::NotRunning | StopResult::Stale => Ok(false),
         StopResult::Stopped => Ok(true),
         StopResult::OldCore => Err(failure(
@@ -644,7 +649,7 @@ impl<'a, 'b> Install<'a, 'b> {
         let ctx = self.ctx;
         let p = ctx.platform;
         if self.fresh && self.started {
-            let _ = manage::stop_core(ctx);
+            let _ = stop_core(ctx);
         }
         if let Some(before) = self.login_before.take() {
             let _ = match (ctx.mechanism(), before) {
@@ -667,12 +672,12 @@ impl<'a, 'b> Install<'a, 'b> {
         if self.fresh {
             if self.db_backed_up {
                 // systemd may have started a failed core again.
-                let _ = manage::stop_core(ctx);
+                let _ = stop_core(ctx);
                 let _ = restore_db(&ctx.data_dir);
             }
             let _ = remove_any(&self.bin());
         } else if let Some((old_version, was_running)) = self.swapped.take() {
-            let _ = manage::stop_core(ctx);
+            let _ = stop_core(ctx);
             let db_restored = !self.db_backed_up || restore_db(&ctx.data_dir).is_ok();
             let bin_restored = restore_olds(&ctx.data_dir).is_ok();
             let restarted = (bin_restored && db_restored && (was_running || self.started))
