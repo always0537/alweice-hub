@@ -68,6 +68,17 @@ impl TeamsState {
     }
 }
 
+fn is_true(body: &Map<String, Value>, key: &str) -> Result<bool, ApiError> {
+    match body.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(is_true)) => Ok(*is_true),
+        Some(_) => {
+            let shape = format!("\"{key}\" must be true or false.");
+            Err(ApiError::bad_request(shape))
+        }
+    }
+}
+
 async fn move_session(
     State(state): State<TeamsState>,
     auth: Option<Extension<Auth>>,
@@ -148,11 +159,15 @@ async fn take_over(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let asked =
-        allow_browser(auth.as_deref(), &headers).and_then(|()| place(&object(body)?, "session"));
+    let asked = allow_browser(auth.as_deref(), &headers).and_then(|()| {
+        let body = object(body)?;
+        Ok((place(&body, "session")?, is_true(&body, "resume")?))
+    });
     match asked {
-        Ok(session) => {
-            let take = |changes: Arc<TeamChanges>| async move { changes.take_over(&session).await };
+        Ok((session, resumes)) => {
+            let take = |changes: Arc<TeamChanges>| async move {
+                changes.take_over(&session, resumes).await
+            };
             state.finish(take).await
         }
         Err(e) => e.into_response(),

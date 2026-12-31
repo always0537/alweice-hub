@@ -65,7 +65,7 @@ async fn known(here: &[Value], there: &[Value]) -> Teams {
 
 impl Teams {
     async fn take(&self, place: Place) -> Vec<Failed> {
-        self.changes.take_over(&place).await.unwrap()
+        self.changes.take_over(&place, false).await.unwrap()
     }
 
     fn run_by(&self) -> String {
@@ -150,7 +150,7 @@ async fn what_the_workers_need_goes_to_the_hub_that_took_over() {
 
     let gate = there_now.hold_the_calls();
     let take = async {
-        let taken = now.changes.take_over(&there("L")).await;
+        let taken = now.changes.take_over(&there("L"), false).await;
         assert_eq!(taken, Ok(Vec::new()));
     };
     let let_it_ask_too_early = async {
@@ -251,8 +251,8 @@ async fn of_two_hubs_at_once_one_takes_the_team() {
     let lead = there("L");
     let both = async {
         tokio::join!(
-            teams.changes.take_over(&lead),
-            other.take_over(&lead),
+            teams.changes.take_over(&lead, false),
+            other.take_over(&lead, false),
             let_both_write,
         )
     };
@@ -318,7 +318,7 @@ async fn answer(refused: NotTaken) -> (u16, Value) {
 
 impl Teams {
     async fn refused(&self, place: Place) -> (u16, Value) {
-        let refused = self.changes.take_over(&place).await.unwrap_err();
+        let refused = self.changes.take_over(&place, false).await.unwrap_err();
         assert_eq!(self.changing_calls(), Vec::<String>::new());
         answer(refused).await
     }
@@ -438,4 +438,79 @@ async fn nothing_is_taken_while_the_sessions_are_still_read() {
     let (status, body) = teams.refused(here("V")).await;
     let why = "The sessions on dev-box are still being read. Try again.";
     assert_eq!((status, &body["error"]["message"]), (409, &json!(why)));
+}
+
+impl Teams {
+    async fn take_and_resume(&self, place: Place) -> Vec<Failed> {
+        self.changes.take_over(&place, true).await.unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_member_is_resumed_once_its_team_is_here() {
+    let teams = a_team(ended()).await;
+    assert_eq!(teams.take_and_resume(there("W")).await, []);
+    assert_eq!(teams.run_by(), HUB_HERE);
+    let calls = teams.world.there.calls();
+    assert!(calls[0].starts_with("set_team L"));
+    assert_eq!(calls[1..], ["take_over L", "resume W"]);
+    assert_eq!(teams.world.here.calls(), ["take_over V"]);
+    let w = teams.seen(&there("W"));
+    assert!(!has_ended(&w));
+    assert_eq!(w.session.owner.as_deref(), Some("self"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_resumed_while_a_member_is_out_of_reach() {
+    let there_now = [
+        the_lead(&[on_a_machine_not_known("Q")]),
+        a_worker("W", ended()),
+    ];
+    let teams = known(&[], &there_now).await;
+    let refused = teams.changes.take_over(&there("W"), true).await;
+    let expected = unreachable("Q", Value::Null, "old-box");
+    assert_eq!(answer(refused.unwrap_err()).await, expected);
+    assert_eq!(teams.changing_calls(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_member_that_cannot_be_resumed_is_told_and_the_team_is_here() {
+    let teams = a_team(ended()).await;
+    let refused = ActError::refused("AGENT_START_FAILED", "The agent did not start.");
+    let fails = move |call: &str| (call == "resume W").then(|| refused.clone());
+    teams.world.there.fail(fails);
+    let failed = teams.take_and_resume(there("W")).await;
+    let expected = Failed::new(&there("W"), "W", "The agent did not start.");
+    assert_eq!(failed, [expected]);
+    assert_eq!(teams.run_by(), HUB_HERE);
+    assert_eq!(teams.owner(&there("L")).as_deref(), Some("self"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_runs_is_not_resumed_and_what_is_in_no_team_only_resumes() {
+    let teams = a_team(json!({})).await;
+    assert_eq!(teams.take_and_resume(there("W")).await, []);
+    assert_eq!(teams.taken(), ["take_over L", "take_over V", "take_over W"]);
+
+    let teams = known(&[], &[with("OLD", ended())]).await;
+    assert_eq!(teams.take_and_resume(there("OLD")).await, []);
+    assert_eq!(teams.changing_calls(), ["resume OLD"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_resumed_once_another_hub_took_the_team_meanwhile() {
+    let teams = a_team(ended()).await;
+    let there_now = &teams.world.there;
+    let gate = there_now.hold_the_calls();
+    gate.add_permits(1);
+    let lose_it = async {
+        until("the lead", || is_called(there_now, "take_over L")).await;
+        let team = json!({"hub": "01HUX", "held": false, "elsewhere": []});
+        teams.world.change_there("L", json!({ "team": team }));
+        gate.add_permits(100);
+    };
+    let (failed, ()) = tokio::join!(teams.take_and_resume(there("W")), lose_it);
+    let expected = [here("V"), there("W")].map(|place| Failed::new(&place, &place.session, TAKEN));
+    assert_eq!(failed, expected);
+    assert_eq!(teams.taken(), ["take_over L"]);
 }

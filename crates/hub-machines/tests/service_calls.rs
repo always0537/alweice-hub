@@ -270,6 +270,7 @@ impl Sight for FakeSight {
             is_worker: false,
             is_lead: false,
             unread: 0,
+            is_run_elsewhere: false,
         }])
     }
 
