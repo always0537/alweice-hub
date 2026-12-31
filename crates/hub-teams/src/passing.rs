@@ -40,6 +40,7 @@ fn needs_you(lead: &Seen) -> SessionNotice {
         by_user: false,
         again: false,
         quota_until: None,
+        for_worker: true,
     }
 }
 
@@ -55,10 +56,21 @@ impl Passing {
         (self.pair.worker.place.clone(), self.request.clone())
     }
 
-    fn is_same_request(&self, live: &LiveSessions) -> bool {
+    fn is_with_the_user(&self, live: &LiveSessions) -> bool {
+        let seen = live.get(&self.pair.worker.place);
+        let ask = seen
+            .as_ref()
+            .and_then(|seen| seen.session.ask(&self.request));
+        ask.is_some_and(|ask| ask.by == Some(HandedBy::Lead) && ask.outcome.is_none())
+            && live.run_of(&self.pair.worker.place.machine) == self.run
+    }
+
+    fn is_still_ours(&self, handing: &Handing) -> bool {
+        let live = &handing.changes.live;
         let Pair { lead, worker } = &self.pair;
         let seen = live.get(&worker.place);
-        seen.is_some_and(|seen| seen.session.led_by() == Some(&*lead.session.id))
+        handing.runs_team_of(&lead.place)
+            && seen.is_some_and(|seen| seen.session.led_by() == Some(&*lead.session.id))
             && live.run_of(&worker.place.machine) == self.run
     }
 }
@@ -95,8 +107,9 @@ impl Inner {
         let (told, answer) = oneshot::channel();
         let this = self.clone();
         let handing = Handing::new(self.changes.clone(), self.closing.clone());
+        let work = handing.clone();
         handing.until_closing(async move {
-            let passed = this.until_passed_on(&passing).await;
+            let passed = this.until_passed_on(&work, &passing).await;
             this.passing().remove(&passing.key());
             let _ = told.send(passed);
         });
@@ -110,7 +123,7 @@ impl Inner {
         self.passing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn until_passed_on(&self, passing: &Passing) -> Result<(), String> {
+    async fn until_passed_on(&self, handing: &Handing, passing: &Passing) -> Result<(), String> {
         let (worker, id) = (&passing.pair.worker.place, &*passing.request);
         let mut may_be_there = false;
         loop {
@@ -129,7 +142,11 @@ impl Inner {
             let is_settled =
                 |live: &LiveSessions| live.is_whole(&worker.machine) || live.get(worker).is_none();
             self.live.wait_until(is_settled).await;
-            if !passing.is_same_request(&self.live) {
+            if passing.is_with_the_user(&self.live) {
+                self.passed_on(passing);
+                return Ok(());
+            }
+            if !passing.is_still_ours(handing) {
                 return Err(MAY_BE_DECIDED.to_string());
             }
         }

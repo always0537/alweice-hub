@@ -220,6 +220,7 @@ fn a_well_formed_notice_is_taken() {
             by_user: false,
             again: false,
             quota_until: None,
+            for_worker: false,
         })
     );
     for (word, kind) in [("done", NoticeKind::Done), ("failed", NoticeKind::Failed)] {

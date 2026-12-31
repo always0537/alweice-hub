@@ -217,6 +217,7 @@ async fn run(
                 by_user: notice.by_user,
                 again: notice.again,
                 quota_until: notice.quota_until,
+                for_worker: false,
             };
             own.send(notice).await;
         }

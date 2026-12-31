@@ -662,5 +662,6 @@ fn remote_notice(event: &RemoteEvent) -> Result<SessionNotice, String> {
         by_user: is_so("byUser"),
         again: is_so("again"),
         quota_until: data.get("quotaUntil").and_then(Value::as_i64),
+        for_worker: false,
     })
 }

@@ -43,6 +43,7 @@ fn notice(machine: Option<&str>) -> SessionNotice {
         by_user: false,
         again: false,
         quota_until: None,
+        for_worker: true,
     }
 }
 
@@ -178,4 +179,70 @@ async fn what_the_hub_asked_meanwhile_gets_no_second_notice() {
     world.there.fail(|_| None);
     until("the end", || teams.passing().is_empty()).await;
     assert_eq!(world.notices.sent(), []);
+}
+
+fn run_by(hub: &str) -> Value {
+    json!({"team": {"hub": hub, "held": false, "elsewhere": []}})
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_of_a_team_another_hub_took_is_not_passed_on() {
+    let passed_on = ask("g1-q1", "user", Some("lead"));
+    let mut answered = passed_on.clone();
+    answered["outcome"] = json!({"label": "Allow", "by": "user"});
+    for (meanwhile, notices) in [(waiting(), 0), (passed_on, 1), (answered, 0)] {
+        let (world, teams) = away(true).await;
+        assert_eq!(call(&teams).await, Err(KEEPS_TRYING.to_string()));
+        world.there.change("W", &json!({ "asks": [meanwhile] }));
+        world.disconnect();
+        let is_away = |live: &LiveSessions| !live.is_online(THERE);
+        world.wait("the machine to go", is_away).await;
+        world.there.change("L", &run_by("01HUX"));
+        world.there.fail(|_| None);
+        let before = world.there.calls().len();
+        world.connect();
+        until("the end", || teams.passing().is_empty()).await;
+        assert_eq!(world.there.calls()[before..], Vec::<String>::new());
+        assert_eq!(world.notices.sent().len(), notices);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lead_of_a_team_another_hub_runs_decides_nothing() {
+    let mut taken = lead(json!({}));
+    taken["team"] = run_by("01HUX")["team"].clone();
+    let world = World::known(&[taken, asking(waiting())], &[]).await;
+    let teams = world.teams(true);
+    let sight = TeamSight(Arc::downgrade(&teams));
+    let args = json!({"worker": "W", "request": "g1-q1", "decision": "allow"});
+    for tool in ["answer_worker", "ask_user"] {
+        let told = sight.call("L", tool, &args).await;
+        let Some(ToolOutcome::Err(why)) = told else {
+            panic!("{told:?}");
+        };
+        assert_eq!(why, crate::open::TAKEN);
+    }
+    assert_eq!(world.here.calls(), Vec::<String>::new());
+}
+
+fn done(again: bool) -> SessionNotice {
+    SessionNotice {
+        kind: NoticeKind::Done,
+        again,
+        for_worker: false,
+        ..notice(None)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_notice_of_a_request_goes_out_and_leaves_a_held_done_held() {
+    let world = world(waiting()).await;
+    let teams = world.teams(true);
+    let gate = &teams.notices;
+    assert_eq!(gate.decide(done(false)).await, None);
+    assert_eq!(call(&teams).await, Ok(ASKED.to_string()));
+    let sent = world.notices.sent().remove(0);
+    assert_eq!(gate.decide(sent.clone()).await, Some(sent));
+    world.change_here("W", json!({"asks": []}));
+    assert_eq!(gate.decide(done(true)).await, Some(done(true)));
 }

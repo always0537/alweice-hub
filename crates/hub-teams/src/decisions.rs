@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use crate::act::{ActError, MailState, MailStatus, Report, RequestClosed};
 use crate::acting::Place;
 use crate::changes::{TeamChanges, report_mail};
-use crate::handing::Handing;
+use crate::handing::{Handing, is_not_ours_yet};
 use crate::live::{LiveSessions, Seen};
 use crate::open::RESEND_AFTER;
 use crate::session::{Ask, HandedBy, SessionState, WaitsFor};
@@ -108,9 +108,10 @@ impl Case {
         format!("{worker}:{no}:{kind}:{request}")
     }
 
-    fn look(&self, live: &LiveSessions) -> Look {
+    fn look(&self, handing: &Handing) -> Look {
+        let live = &handing.changes.live;
         Look {
-            stands: self.stands(live),
+            stands: self.stands(handing),
             leads_machine_lost: live.times_lost(&self.lead.machine),
             workers_machine_lost: live.times_lost(&self.worker.machine),
             is_lead_read: live.is_whole(&self.lead.machine),
@@ -120,7 +121,11 @@ impl Case {
         }
     }
 
-    fn stands(&self, live: &LiveSessions) -> Stands {
+    fn stands(&self, handing: &Handing) -> Stands {
+        let live = &handing.changes.live;
+        if !handing.runs_team_of(&self.lead) {
+            return Stands::Left;
+        }
         let Some(worker) = live.get(&self.worker) else {
             return Stands::Left;
         };
@@ -299,7 +304,7 @@ impl Decisions {
         let mut worker_seen_at = self.live().times_lost(&case.worker.machine);
         let mut was_with_the_user = false;
         loop {
-            let look = case.look(self.live());
+            let look = case.look(&self.0.handing);
             if let Stands::WaitsFor(_) = look.stands {
                 worker_seen_at = look.workers_machine_lost;
             }
@@ -333,7 +338,7 @@ impl Decisions {
                 Do::Wait => {
                     tokio::select! {
                         _ = changes.changed() => {}
-                        () = self.live().wait_until(|live| case.look(live) != look) => {}
+                        () = self.live().wait_until(|_| case.look(&self.0.handing) != look) => {}
                     }
                 }
             }
@@ -341,7 +346,7 @@ impl Decisions {
     }
 
     async fn until_it_is_gone(&self, case: &Case) {
-        let is_gone = |live: &LiveSessions| match case.stands(live) {
+        let is_gone = |_: &LiveSessions| match case.stands(&self.0.handing) {
             Stands::WaitsFor(_) | Stands::OutOfSight => false,
             Stands::Over(_) | Stands::Left => true,
         };
@@ -362,10 +367,16 @@ impl Decisions {
         let (lead, worker) = (case.lead.clone(), case.worker.clone());
         self.0.handing.until_closing(async move {
             let handing = &this.0.handing;
-            loop {
+            while handing.runs_team_of(&lead) {
+                let owners = handing.owners(&lead, &worker);
                 let mail = handing.hand(&lead, id.clone(), mail.clone(), outcome.wakes);
                 match mail.await {
                     Ok(_) => return,
+                    Err(why) if is_not_ours_yet(&why) => {
+                        let came_over = handing.until_one_came_over(&lead, &worker, &owners);
+                        came_over.await;
+                        continue;
+                    }
                     Err(ActError::Refused { code, message }) => {
                         let doing = "tell the outcome of a request";
                         return handing.log_refused(doing, &worker, &code, &message);
@@ -388,14 +399,18 @@ impl Decisions {
         let (Some(request), Some(about)) = (&case.request, self.live().get(&case.worker)) else {
             return set(Handed::NotTaken);
         };
+        let handing = &self.0.handing;
+        let owners = handing.owners(&case.lead, &case.worker);
+        let come_over = || handing.until_one_came_over(&case.lead, &case.worker, &owners);
         let report = match self.changes().acting.report(&case.worker).await {
             Ok(report) => Some(report),
+            Err(why) if is_not_ours_yet(&why) => return come_over().await,
             Err(ActError::Refused { .. }) => None,
             Err(ActError::Offline { .. } | ActError::Unknown) => {
                 return tokio::time::sleep(RESEND_AFTER).await;
             }
         };
-        if case.stands(self.live()) != Stands::WaitsFor(WaitsFor::Lead) {
+        if case.stands(&self.0.handing) != Stands::WaitsFor(WaitsFor::Lead) {
             return;
         }
         let last = report.map(|report| Report {
@@ -411,7 +426,7 @@ impl Decisions {
         let mail = report_mail(state, from, last);
         let moves = case.known.borrow().moves;
         let id = case.id_of(letter);
-        match self.0.handing.hand(&case.lead, id, mail, true).await {
+        match handing.hand(&case.lead, id, mail, true).await {
             Ok(status) => case.known.send_modify(|known| {
                 if known.moves == moves {
                     known.set(letter, Handed::At(status.state));
@@ -419,6 +434,7 @@ impl Decisions {
             }),
             Err(ActError::Unknown) => tokio::time::sleep(RESEND_AFTER).await,
             Err(ActError::Offline { .. }) => set(Handed::NotTaken),
+            Err(why) if is_not_ours_yet(&why) => come_over().await,
             Err(ActError::Refused { code, message }) => {
                 self.log_refused("hand over a request", case, &code, &message);
                 set(Handed::NotTaken);
@@ -428,11 +444,17 @@ impl Decisions {
 
     async fn ask_user(&self, case: &Case) {
         let acting = &self.changes().acting;
+        let handing = &self.0.handing;
+        let owners = handing.owners(&case.lead, &case.worker);
         let asked = acting.ask_user(&case.worker, &case.request_id, HandedBy::Hub, None);
         let decision = match asked.await {
             Ok(()) => Decision::PassedOn(HandedBy::Hub),
             Err(ActError::Offline { .. } | ActError::Unknown) => {
                 return tokio::time::sleep(RESEND_AFTER).await;
+            }
+            Err(why) if is_not_ours_yet(&why) => {
+                let came_over = handing.until_one_came_over(&case.lead, &case.worker, &owners);
+                return came_over.await;
             }
             Err(ActError::Refused { code, .. }) if code == ALREADY_ANSWERED => Decision::GivenUp,
             Err(ActError::Refused { code, message }) => {

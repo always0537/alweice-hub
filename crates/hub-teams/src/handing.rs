@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hub_agent_base::session::Mail;
 use tokio::sync::watch;
@@ -7,6 +8,10 @@ use tokio::sync::watch;
 use crate::act::{ActError, MailStatus, TeamMail};
 use crate::acting::Place;
 use crate::changes::TeamChanges;
+
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+pub(crate) type Owners = [Option<String>; 2];
 
 pub(crate) fn is_not_ours_yet(why: &ActError) -> bool {
     matches!(why, ActError::Refused { code, .. } if code == "STARTED_ELSEWHERE")
@@ -26,6 +31,19 @@ impl Handing {
     pub(crate) fn runs_team_of(&self, lead: &Place) -> bool {
         let lead = self.changes.live.get(lead);
         lead.is_none_or(|lead| self.changes.why_not_its_team(&lead).is_none())
+    }
+
+    pub(crate) fn owners(&self, lead: &Place, worker: &Place) -> Owners {
+        let live = &self.changes.live;
+        [lead, worker].map(|member| live.get(member).and_then(|seen| seen.session.owner))
+    }
+
+    pub(crate) async fn until_one_came_over(&self, lead: &Place, worker: &Place, before: &Owners) {
+        let came_over = self
+            .changes
+            .live
+            .wait_until(|_| self.owners(lead, worker) != *before);
+        let _ = tokio::time::timeout(LOOKS_AGAIN_AFTER, came_over).await;
     }
 
     pub(crate) fn until_closing(&self, work: impl Future<Output = ()> + Send + 'static) {

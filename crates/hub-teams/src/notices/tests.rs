@@ -25,6 +25,7 @@ fn notice(id: &str, kind: NoticeKind) -> SessionNotice {
         by_user: false,
         again: false,
         quota_until: None,
+        for_worker: false,
     }
 }
 

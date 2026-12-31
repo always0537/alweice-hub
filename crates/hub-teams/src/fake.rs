@@ -342,7 +342,8 @@ impl TeamSessions for FakeSide {
     ) -> Result<(), ActError> {
         let (by, note) = (json!(by), json!(note));
         self.called(format!("ask_user {session} {request} {by} {note}"))
-            .await
+            .await?;
+        self.may_talk(session)
     }
 
     async fn answer(
