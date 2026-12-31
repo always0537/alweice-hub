@@ -4,6 +4,7 @@ use hub_base::auth::same_secret;
 use hub_base::random_secret;
 use tokio::time::{Instant, timeout};
 
+use crate::app::OwnApp;
 use crate::errors::{Reason, SignInError, said};
 use crate::oauth::{Metadata, NoTokens, OAuth, Tokens, sign_in_page};
 use crate::secret::Secret;
@@ -26,7 +27,7 @@ pub(crate) struct Pending {
     pub(crate) state: Secret,
     pub(crate) verifier: Secret,
     pub(crate) redirect_uri: String,
-    pub(crate) client_id: String,
+    pub(crate) app: OwnApp,
     pub(crate) metadata: Metadata,
     pub(crate) id_hash: String,
     pub(crate) since: i64,
@@ -55,7 +56,7 @@ impl Services {
         origin: &str,
         id_hash: String,
     ) -> Result<String, SignInError> {
-        let own_client_id = slot.own_client_id()?;
+        let own_app = slot.own_app()?;
         let (press, unreturned) = {
             let mut attempt = lock(&slot.attempt);
             attempt.presses += 1;
@@ -66,24 +67,26 @@ impl Services {
         if let Some(last) = unreturned.filter(|last| last.redirect_uri == redirect_uri)
             && !slot.needs_app()
         {
-            self.forget_client(slot, last.client_id).await?;
+            self.forget_client(slot, last.app.client_id).await?;
         }
         let deadline = Instant::now() + self.0.limits.sign_in;
         let metadata = self.oauth(slot).find(deadline).await?;
         *lock(&slot.metadata) = Some(metadata.clone());
-        let client_id = match own_client_id {
-            Some(id) => id,
-            None => {
-                self.registered(slot, &metadata, &redirect_uri, deadline)
-                    .await?
-            }
+        let app = match own_app {
+            Some(app) => app,
+            None => OwnApp {
+                client_id: self
+                    .registered(slot, &metadata, &redirect_uri, deadline)
+                    .await?,
+                client_secret: None,
+            },
         };
         let (state, verifier) = (random_secret(), random_secret());
         let scopes = &slot.service.scopes;
         let url = sign_in_page(
             &metadata,
             scopes,
-            &client_id,
+            &app.client_id,
             &redirect_uri,
             &state,
             &verifier,
@@ -94,7 +97,7 @@ impl Services {
                 state: Secret(state),
                 verifier: Secret(verifier),
                 redirect_uri,
-                client_id,
+                app,
                 metadata,
                 id_hash,
                 since: self.0.clock.now(),
@@ -178,12 +181,12 @@ impl Services {
             .exchange_starts()
             .ok_or(SignInError::Unreachable(Reason::Failed))?;
         let deadline = Instant::now() + self.0.limits.sign_in;
-        let Pending {
+        let Pending { app, metadata, .. } = pending;
+        let OwnApp {
             client_id,
-            metadata,
-            ..
-        } = pending;
-        let fields = [
+            client_secret,
+        } = app;
+        let mut fields = vec![
             ("grant_type", "authorization_code"),
             ("code", &code.0),
             ("redirect_uri", &pending.redirect_uri),
@@ -191,10 +194,16 @@ impl Services {
             ("code_verifier", &pending.verifier.0),
             ("resource", &metadata.resource),
         ];
+        if let Some(secret) = &client_secret {
+            fields.push(("client_secret", &secret.0));
+        }
         let oauth = self.oauth(slot);
         match oauth.tokens("sign in", &metadata, &fields, deadline).await {
             Ok(tokens) => self.signed_in(slot, client_id, tokens).await,
             Err(NoTokens::Grant(why)) => Err(SignInError::Refused(why)),
+            Err(NoTokens::Client) if client_secret.is_some() => {
+                Err(SignInError::WrongClientIdOrSecret)
+            }
             Err(NoTokens::Client) if slot.needs_app() => Err(SignInError::UnknownClientId),
             Err(NoTokens::Client) => {
                 self.forget_client(slot, client_id).await?;

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::app::OwnApp;
 use crate::errors::ServiceError;
 use crate::mcp::McpResult;
 use crate::names::{has_prefix, named};
@@ -38,7 +39,7 @@ pub(crate) struct Allowed {
 #[derive(Default)]
 pub(crate) struct Known {
     pub(crate) sign_in: Option<SignIn>,
-    pub(crate) app_client_id: Option<String>,
+    pub(crate) app: Option<OwnApp>,
     pub(crate) settings: HashMap<String, Setting>,
     pub(crate) allowed: HashSet<Allowed>,
     pub(crate) switches: BTreeMap<String, ServiceSwitches>,
@@ -106,6 +107,7 @@ pub enum NotSet {
     NoService,
     NoTool(String),
     Connected,
+    NoClientSecret,
     Database(String),
 }
 

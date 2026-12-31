@@ -104,7 +104,9 @@ pub(crate) enum SignInError {
     Refused(String),
     Forgotten,
     NoClientId,
+    NoClientIdAndSecret,
     UnknownClientId,
+    WrongClientIdOrSecret,
     Slow,
     Cancelled,
     Database(String),
@@ -133,7 +135,13 @@ impl SignInError {
                 "{name} no longer knows this Hub. Try signing in again."
             )),
             SignInError::NoClientId => conflict("Enter the Client ID first."),
+            SignInError::NoClientIdAndSecret => {
+                conflict("Enter the Client ID and the client secret first.")
+            }
             SignInError::UnknownClientId => failed(format!("{name} does not know this Client ID.")),
+            SignInError::WrongClientIdOrSecret => failed(format!(
+                "{name} does not accept this Client ID and client secret."
+            )),
             SignInError::Slow => failed(format!(
                 "{name} is slow to answer. Wait a minute. If you are still not signed in, try \
                  again."

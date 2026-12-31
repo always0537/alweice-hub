@@ -13,6 +13,8 @@ pub struct Service {
     pub tool_prefix: Option<String>,
     pub sign_in_hint: Option<String>,
     pub app_hint: Option<String>,
+    #[serde(default)]
+    pub app_secret: bool,
     pub revoke_url: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
@@ -51,6 +53,7 @@ pub(crate) fn jira() -> Service {
         tool_prefix: None,
         sign_in_hint: None,
         app_hint: None,
+        app_secret: false,
         revoke_url: None,
         scopes: [
             "offline_access",
@@ -93,6 +96,7 @@ pub(crate) fn bitbucket() -> Service {
                 .to_string(),
         ),
         app_hint: None,
+        app_secret: false,
         revoke_url: None,
         scopes: [
             "offline_access",
@@ -126,6 +130,7 @@ pub(crate) fn slack() -> Service {
              The app needs PKCE and MCP turned on."
                 .to_string(),
         ),
+        app_secret: false,
         revoke_url: Some("https://slack.com/api/auth.revoke".to_string()),
         scopes: [
             "search:read.public",
