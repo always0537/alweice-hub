@@ -62,6 +62,7 @@ use crate::transfers::TransfersState;
 use crate::web::WebFiles;
 #[cfg(feature = "test-hooks")]
 pub use hub_sessions::quotas::{ReadStart, ReadStarts};
+use hub_sessions::sessions::Installing;
 
 /// Windows allows about 5 s after the console window is closed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -357,6 +358,11 @@ impl RunningServer {
     }
 }
 
+fn installing_by(updater: &Arc<dyn Updater>) -> Installing {
+    let updater = updater.clone();
+    Arc::new(move || updater.installing())
+}
+
 pub async fn serve(
     listener: TcpListener,
     conn: Connection,
@@ -452,7 +458,7 @@ pub async fn serve(
             ],
             browsers,
             notices: Some(notices_tx),
-            installing: Arc::new(|| false),
+            installing: installing_by(&config.updater),
         },
         config.hooks.sessions.clone(),
     )

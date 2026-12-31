@@ -85,3 +85,12 @@ async fn a_stop_ends_the_transfers_first_and_waits_for_every_part() {
     stopped.sort_unstable();
     assert_eq!(stopped, PARTS);
 }
+
+#[test]
+fn the_sessions_ask_the_updater_whether_it_installs() {
+    let updater = Arc::new(FakeUpdater::default());
+    let installing = installing_by(&(updater.clone() as Arc<dyn Updater>));
+    assert!(!installing());
+    updater.set_installing(true);
+    assert!(installing());
+}

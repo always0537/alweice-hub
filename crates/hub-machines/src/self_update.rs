@@ -9,9 +9,55 @@ pub trait Updater: Send + Sync {
     fn check(&self);
     fn is_newer(&self, a: &str, b: &str) -> bool;
     fn start(&self) -> Result<(), StartFailure>;
-    fn result(&self) -> Option<UpdateResult>;
+    fn prepare(&self, by: AskedBy) -> Result<(), StartFailure>;
+    fn install(&self, to: &str, by: AskedBy) -> Result<(), StartFailure>;
+    fn discard(&self);
+    fn installing(&self) -> bool;
+    fn result(&self) -> Option<Progress>;
     fn clear(&self);
     fn release(&self, version: &str) -> Release;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedBy {
+    Web,
+    Hub,
+    Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
+    Preparing,
+    Ready { to: String },
+    Installing,
+    Ended(UpdateResult),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    pub by: AskedBy,
+    pub stage: Stage,
+}
+
+impl From<UpdateResult> for Progress {
+    fn from(result: UpdateResult) -> Progress {
+        Progress {
+            by: AskedBy::Command,
+            stage: match result {
+                UpdateResult::Running => Stage::Installing,
+                ended => Stage::Ended(ended),
+            },
+        }
+    }
+}
+
+impl Progress {
+    fn shown(self) -> UpdateResult {
+        match self.stage {
+            Stage::Preparing | Stage::Ready { .. } | Stage::Installing => UpdateResult::Running,
+            Stage::Ended(result) => result,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +204,7 @@ impl Inner {
             .await
             .ok()
             .flatten()
+            .map(Progress::shown)
     }
 
     async fn end(&self, result: UpdateResult) {

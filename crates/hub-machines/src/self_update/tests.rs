@@ -62,14 +62,29 @@ impl Updater for Fake {
         self.start.lock().unwrap().clone()
     }
 
-    fn result(&self) -> Option<UpdateResult> {
+    fn prepare(&self, _: AskedBy) -> Result<(), StartFailure> {
+        unreachable!()
+    }
+
+    fn install(&self, _: &str, _: AskedBy) -> Result<(), StartFailure> {
+        unreachable!()
+    }
+
+    fn discard(&self) {}
+
+    fn installing(&self) -> bool {
+        false
+    }
+
+    fn result(&self) -> Option<Progress> {
         self.reads.lock().unwrap().push(Instant::now());
         let mut results = self.results.lock().unwrap();
-        if results.len() > 1 {
+        let result = if results.len() > 1 {
             results.pop_front().unwrap()
         } else {
             results.front().cloned().flatten()
-        }
+        };
+        result.map(Progress::from)
     }
 
     fn clear(&self) {
@@ -104,6 +119,20 @@ async fn ended(update: &SelfUpdate) -> Option<UpdateResult> {
     })
     .await
     .expect("the update never ended")
+}
+
+#[test]
+fn an_update_in_two_steps_looks_like_one_that_runs() {
+    let ready = Stage::Ready { to: "0.9.0".into() };
+    for (stage, shown) in [
+        (Stage::Preparing, UpdateResult::Running),
+        (ready, UpdateResult::Running),
+        (Stage::Installing, UpdateResult::Running),
+        (Stage::Ended(done()), done()),
+    ] {
+        let by = AskedBy::Web;
+        assert_eq!(Progress { by, stage }.shown(), shown);
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -33,7 +33,28 @@ impl Updater for NoUpdate {
         unreachable!()
     }
 
-    fn result(&self) -> Option<crate::self_update::UpdateResult> {
+    fn prepare(
+        &self,
+        _: crate::self_update::AskedBy,
+    ) -> Result<(), crate::self_update::StartFailure> {
+        unreachable!()
+    }
+
+    fn install(
+        &self,
+        _: &str,
+        _: crate::self_update::AskedBy,
+    ) -> Result<(), crate::self_update::StartFailure> {
+        unreachable!()
+    }
+
+    fn discard(&self) {}
+
+    fn installing(&self) -> bool {
+        false
+    }
+
+    fn result(&self) -> Option<crate::self_update::Progress> {
         None
     }
 
