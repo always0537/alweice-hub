@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::machines::tests::{ForwardControl, Harness, a_wait, harness, m1, row};
-use crate::state::tests::state_with;
+use crate::state::tests::{answer_of, browser, refused, state_with};
 use crate::testing::{FakeSessions, FakeUpdater};
 
 fn is_newer(a: &str, b: &str) -> bool {
@@ -210,23 +210,6 @@ struct Fixture {
     state: MachinesState,
 }
 
-fn cookie() -> Option<Extension<Auth>> {
-    let id_hash = "a".to_string();
-    Some(Extension(Auth::Cookie { id_hash }))
-}
-
-async fn answer_of(response: Response) -> (u16, Value) {
-    let status = response.status().as_u16();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
-    let body = serde_json::from_slice(&body.unwrap()).unwrap();
-    (status, body)
-}
-
-fn refused(status: u16, code: &str, message: &str) -> (u16, Value) {
-    let body = json!({"error": {"code": code, "message": message}});
-    (status, body)
-}
-
 fn not_waiting() -> (u16, Value) {
     refused(409, "NOT_WAITING", "This update isn't waiting.")
 }
@@ -251,12 +234,12 @@ impl Fixture {
 
     async fn post(&self, body: Value) -> (u16, Value) {
         let body = Ok(Bytes::from(body.to_string()));
-        answer_of(update(State(self.state.clone()), cookie(), body).await).await
+        answer_of(update(State(self.state.clone()), browser(), body).await).await
     }
 
     async fn press(&self, button: Button, machine: &str) -> (u16, Value) {
         let body = Ok(Bytes::from(json!({ "machine": machine }).to_string()));
-        answer_of(press(&self.state, cookie(), body, button).await).await
+        answer_of(press(&self.state, browser(), body, button).await).await
     }
 
     fn local(&self) -> Option<UpdateResult> {

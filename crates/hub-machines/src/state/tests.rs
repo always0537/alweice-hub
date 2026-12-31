@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
+use axum::Extension;
+use axum::response::Response;
+use hub_base::auth::Auth;
 use hub_base::bus::Bus;
 use hub_base::clock::ManualClock;
 use hub_base::log::Log;
 use hub_base::testing::START;
 use hub_base::{AuthState, BaseHooks, CoreConfig, PartEnv};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::MachinesState;
@@ -61,4 +65,21 @@ pub(crate) async fn state_with(h: &Harness, updater: Arc<FakeUpdater>) -> Machin
         self_update,
         ..part.state
     }
+}
+
+pub(crate) fn browser() -> Option<Extension<Auth>> {
+    let id_hash = "a".to_string();
+    Some(Extension(Auth::Cookie { id_hash }))
+}
+
+pub(crate) async fn answer_of(response: Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    let body = serde_json::from_slice(&body.unwrap()).unwrap_or(Value::Null);
+    (status, body)
+}
+
+pub(crate) fn refused(status: u16, code: &str, message: &str) -> (u16, Value) {
+    let body = json!({"error": {"code": code, "message": message}});
+    (status, body)
 }

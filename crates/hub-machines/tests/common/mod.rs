@@ -17,7 +17,6 @@ use hub_machines::machines::Machines;
 use hub_machines::machines::relay::Relay;
 use hub_machines::testing::FakeUpdater;
 use hub_machines::{Deps, Hooks, MachinesState};
-use serde_json::Value;
 
 pub struct TestCore {
     core: PartCore<MachinesState, Hooks>,
@@ -77,30 +76,6 @@ impl TestCore {
 
     pub fn browsers(&self) -> usize {
         self.state().browsers()
-    }
-
-    pub fn data_request(
-        &self,
-        id: &str,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<(u16, Vec<u8>, u16), String> {
-        let links = &self.state().datalinks;
-        self.rt
-            .block_on(links.request_for_test(id, method, path, body))
-    }
-
-    pub fn data_stream(
-        &self,
-        id: &str,
-        method: &str,
-        path: &str,
-        body: Vec<u8>,
-    ) -> Result<(u16, Vec<u8>, u16), String> {
-        let links = &self.state().datalinks;
-        self.rt
-            .block_on(links.stream_for_test(id, method, path, body))
     }
 }
 

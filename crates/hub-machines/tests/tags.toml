@@ -12,8 +12,5 @@ runs_the_executable = "the container runs the built alweice-hub, and ssh asks it
 [machines_api]
 runs_the_executable = "the container runs the built alweice-hub, and ssh asks it for a password"
 
-[machines_datalink]
-runs_the_executable = "the container runs the built alweice-hub"
-
 [machines_update]
 runs_the_executable = "the container runs the built alweice-hub"

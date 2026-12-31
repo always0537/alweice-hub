@@ -168,7 +168,7 @@ mod on_behalf {
         on_behalf: UnboundedSender<SessionNotice>,
         _plugins: UnboundedSender<Value>,
         _notes: Arc<dyn SessionNotes>,
-        _bus: Arc<Bus>,
+        bus: Arc<Bus>,
         _dir: tempfile::TempDir,
     }
 
@@ -218,7 +218,7 @@ mod on_behalf {
                 on_behalf,
                 _plugins: plugins,
                 _notes: notes,
-                _bus: bus,
+                bus,
                 _dir: dir,
             }
         }
@@ -302,5 +302,66 @@ mod on_behalf {
         assert_eq!(got.payload(&f.browser), expected);
         let topic = payload::topic("LEAD");
         assert_eq!(got.header("Topic"), Some(topic.as_str()));
+    }
+    #[tokio::test]
+    async fn a_notice_is_told_with_its_owner() {
+        let f = Fixture::new(Arc::default()).await;
+        let mut told = f.bus.subscribe(0, None);
+        for owner in ["self", "the label of a launch"] {
+            let notice = Notice {
+                session: "S".to_string(),
+                kind: NoticeKind::Failed,
+                owner: Some(owner.to_string()),
+                own: false,
+                by_user: true,
+                again: false,
+                quota_until: None,
+            };
+            f.notices.send(notice).unwrap();
+            let event = loop {
+                let event = told.next().await.unwrap();
+                if event.kind == "session.notice" {
+                    break json!(*event);
+                }
+            };
+            let data = json!({"kind": "failed", "title": "title of S", "owner": owner,
+                              "byUser": true});
+            assert!(event["seq"].as_u64().unwrap() > 0, "{event}");
+            let whole = json!({"machine": "local", "seq": event["seq"],
+                               "type": "session.notice", "session": "S", "data": data});
+            assert_eq!(event, whole);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_service_does_not_hold_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::new(crate::store::open(dir.path()).unwrap());
+        let sign_ins = "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id)
+                        VALUES ('a', 1800000000, 0, 'd'), ('b', 1800000000, 0, 'e')";
+        db.call(|c| c.execute(sign_ins, [])).await.unwrap();
+        let clock = Arc::new(ManualClock::new(1_700_000_000));
+        let longer_than_the_test = WAIT * 3;
+        let push = Push::new(db, Log::new(dir.path()), clock)
+            .with_timeouts(longer_than_the_test, longer_than_the_test);
+        let (push, service) = (Arc::new(push), PushService::start());
+        let browsers = [TestBrowser::new(), TestBrowser::new()];
+        for (name, browser) in ["a", "b"].into_iter().zip(&browsers) {
+            let subscription = NewSubscription {
+                endpoint: service.endpoint(name),
+                p256dh: browser.p256dh().to_vec(),
+                auth: browser.auth().to_vec(),
+            };
+            push.save(name, subscription).await.unwrap();
+        }
+        let slow = service.hold("a");
+        let own = needs_you(None, "S");
+        let (body, topic) = session_push(&own, &[]).unwrap();
+        send(&push, body, topic).await;
+        let mut got = [service.next(), service.next()];
+        drop(slow);
+        got.sort_by(|one, other| one.name.cmp(&other.name));
+        assert_eq!((got[0].name.as_str(), got[1].name.as_str()), ("a", "b"));
+        assert_eq!(got[1].payload(&browsers[1])["session"], "S");
     }
 }

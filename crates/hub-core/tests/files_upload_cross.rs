@@ -5,12 +5,8 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use std::sync::Arc;
-
-use common::machines::{connect_route, connect_to, route_to};
-use common::remote::{Answer, FakeRemote, fake_remote, ok_remote};
+use common::machines::connect_to;
 use common::{JSON, Resp, TestCore, sign_in};
-use hub_core::machines::{MachineState, Reason};
 use serde_json::json;
 
 fn core() -> (TestCore, String) {
@@ -18,11 +14,6 @@ fn core() -> (TestCore, String) {
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
-}
-
-fn assert_error(r: &Resp, status: u16, code: &str) {
-    assert_eq!(r.status, status, "{}", r.body);
-    assert_eq!(r.code(), code, "{}", r.body);
 }
 
 fn encode(value: &str) -> String {
@@ -84,33 +75,6 @@ fn remote_url(path: &str, query: &str) -> String {
 }
 
 #[test]
-fn an_upload_is_streamed_to_a_remote_with_its_length() {
-    let (a, cookie) = core();
-    let remote = ok_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let body: Vec<u8> = (0..200 * 1024).map(|i| b'a' + (i % 26) as u8).collect();
-    let r = put(&a, &cookie, &remote_url("/x", "conflict=fail"), &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-    let seen = remote.seen_at("/api/files/upload");
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    let seen = &seen[0];
-    assert_eq!(seen.method, "PUT");
-    assert_eq!(seen.header("content-length"), Some("204800"));
-    assert_eq!(seen.header("transfer-encoding"), None);
-    assert_eq!(seen.body.len(), 204_800);
-    assert!(seen.body.as_bytes() == body.as_slice());
-    assert_eq!(seen.header("x-alweice-via"), Some("browser"));
-    assert_eq!(seen.header("x-alweice-upload"), Some("1"));
-    assert_eq!(
-        seen.header("authorization"),
-        Some(format!("Bearer {}", remote.token).as_str())
-    );
-    assert_eq!(seen.header("origin"), None);
-    assert_eq!(seen.header("cookie"), None);
-    assert_eq!(seen.query.as_deref(), Some("path=%2Fx&conflict=fail"));
-}
-
-#[test]
 fn an_upload_reaches_another_cores_disk() {
     let (a, cookie) = core();
     let b = TestCore::start(&[]);
@@ -142,52 +106,5 @@ fn an_upload_reaches_another_cores_disk() {
     assert_eq!(
         r.json()["conflicts"],
         json!([{"rel": "up/f.bin", "existing": "file", "incoming": "file"}])
-    );
-}
-
-fn refusing_remote(c: &TestCore) -> FakeRemote {
-    fake_remote(
-        c,
-        Arc::new(|seen, _| {
-            if seen.path == "/api/files/upload" {
-                Answer::json(
-                    401,
-                    r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in first."}}"#,
-                )
-            } else {
-                Answer::json(200, "{}")
-            }
-        }),
-    )
-}
-
-#[test]
-fn a_refused_upload_is_not_sent_again() {
-    let (a, cookie) = core();
-    let remote = refusing_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    a.machines()
-        .set_token_for_test(&"m1".to_string(), "new-token");
-    let r = put(&a, &cookie, &remote_url("/x", "conflict=fail"), b"abc");
-    assert_error(&r, 424, "MACHINE_UNREACHABLE");
-    assert_eq!(remote.seen_at("/api/files/upload").len(), 1);
-    assert_eq!(
-        a.machines().get(&"m1".to_string()).unwrap().state,
-        MachineState::Connected
-    );
-}
-
-#[test]
-fn a_refused_upload_without_a_new_token_takes_the_machine_offline() {
-    let (a, cookie) = core();
-    let remote = refusing_remote(&a);
-    connect_route(&a, "m1", route_to(remote.port, &remote.token));
-    let r = put(&a, &cookie, &remote_url("/x", "conflict=fail"), b"abc");
-    assert_error(&r, 503, "MACHINE_OFFLINE");
-    assert_eq!(remote.seen_at("/api/files/upload").len(), 1);
-    let view = a.machines().get(&"m1".to_string()).unwrap();
-    assert_eq!(
-        (view.state, view.reason),
-        (MachineState::Offline, Some(Reason::HubMissing))
     );
 }

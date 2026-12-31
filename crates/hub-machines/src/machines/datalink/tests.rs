@@ -8,6 +8,8 @@ use super::super::tests::{
     Call, Harness, fake_forward, harness, harness_with_data_links, m1, row, status_json,
 };
 use super::*;
+use crate::machines::Reason;
+use crate::testing::remote::{Answer, FakeRemote, serve};
 
 const LOCAL_VERSION: &str = "9.9.9";
 
@@ -219,4 +221,110 @@ async fn a_data_link_opened_for_an_old_connection_is_closed() {
     );
     late_control.wait_closed().await;
     assert_eq!(h.machines.data_port(&m1()), Some(5100));
+}
+
+const HASH: &str = "/api/files/transfer/hash";
+const WRITE: &str = "/api/files/transfer/write";
+
+async fn answering(first: u16) -> (Harness, FakeRemote) {
+    let remote = serve(move |_, before| {
+        if before == 0 && first != 200 {
+            Answer::json(first, r#"{"error":{"code":"UNAUTHORIZED","message":"no"}}"#)
+        } else {
+            Answer::json(200, r#"{"hash":"abc"}"#)
+        }
+    })
+    .await;
+    let h = harness(vec![row("m1", 1)]);
+    h.connect_to("m1", &remote).await;
+    (h, remote)
+}
+
+fn hashed(remote: &FakeRemote) -> (u16, Vec<u8>, u16) {
+    (200, br#"{"hash":"abc"}"#.to_vec(), remote.port)
+}
+
+#[tokio::test]
+async fn the_client_sends_the_machines_token_and_nothing_of_this_core() {
+    let (h, remote) = answering(200).await;
+    let asked = json!({"path": "~/a.txt"});
+    let links = links(&h);
+    let answer = links.request_for_test("m1", "POST", HASH, Some(asked.clone()));
+    assert_eq!(answer.await, Ok(hashed(&remote)));
+    let seen = remote.seen_at(HASH);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let seen = &seen[0];
+    assert_eq!(seen.method, "POST");
+    let bearer = format!("Bearer {}", remote.token);
+    assert_eq!(seen.header("authorization"), Some(bearer.as_str()));
+    assert_eq!(seen.header("x-alweice-via"), Some("browser"));
+    let host = format!("127.0.0.1:{}", remote.port);
+    assert_eq!(seen.header("host"), Some(host.as_str()));
+    assert_eq!(seen.header("content-type"), Some("application/json"));
+    assert_eq!(seen.header("cookie"), None);
+    assert_eq!(seen.header("origin"), None);
+    assert_eq!(serde_json::from_str::<Value>(&seen.body).unwrap(), asked);
+}
+
+#[tokio::test]
+async fn a_new_remote_token_is_read_and_the_request_sent_again() {
+    let (h, remote) = answering(401).await;
+    h.machines.set_token_for_test(&m1(), "new");
+    let body = Some(json!({"path": "~/a.txt"}));
+    let links = links(&h);
+    let answer = links.request_for_test("m1", "POST", HASH, body);
+    assert_eq!(answer.await, Ok(hashed(&remote)));
+    let seen = remote.seen_at(HASH);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[1].header("authorization"), Some("Bearer new"));
+    assert_eq!(seen[1].body, seen[0].body);
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+}
+
+#[tokio::test]
+async fn a_token_that_cannot_be_read_again_takes_the_machine_offline() {
+    let (h, remote) = answering(401).await;
+    let answer = links(&h).request_for_test("m1", "GET", HASH, None).await;
+    assert_eq!(answer, Err("Offline".to_string()));
+    assert_eq!(remote.seen_at(HASH).len(), 1);
+    let view = h.view("m1");
+    let offline = (MachineState::Offline, Some(Reason::HubMissing));
+    assert_eq!((view.state, view.reason), offline);
+}
+
+fn content() -> Vec<u8> {
+    (0..200 * 1024).map(|i| b'a' + (i % 26) as u8).collect()
+}
+
+#[tokio::test]
+async fn a_streamed_body_goes_out_whole_with_its_length() {
+    let (h, remote) = answering(200).await;
+    let path = format!("{WRITE}?path=%7E%2Fa.txt");
+    let links = links(&h);
+    let answer = links.stream_for_test("m1", "PUT", &path, content()).await;
+    assert_eq!(answer, Ok(hashed(&remote)));
+    let seen = remote.seen_at(WRITE);
+    assert_eq!(seen.len(), 1);
+    let seen = &seen[0];
+    assert_eq!(seen.method, "PUT");
+    assert_eq!(seen.query.as_deref(), Some("path=%7E%2Fa.txt"));
+    assert_eq!(seen.header("content-length"), Some("204800"));
+    assert!(seen.body.as_bytes() == content());
+    assert_eq!(seen.header("x-alweice-upload"), Some("1"));
+    let octets = Some("application/octet-stream");
+    assert_eq!(seen.header("content-type"), octets);
+    assert_eq!(seen.header("x-alweice-via"), Some("browser"));
+    let bearer = format!("Bearer {}", remote.token);
+    assert_eq!(seen.header("authorization"), Some(bearer.as_str()));
+}
+
+#[tokio::test]
+async fn a_streamed_body_turned_away_is_not_sent_again() {
+    let (h, remote) = answering(401).await;
+    h.machines.set_token_for_test(&m1(), "new");
+    let links = links(&h);
+    let answer = links.stream_for_test("m1", "PUT", WRITE, content()).await;
+    assert_eq!(answer, Err("Retry".to_string()));
+    assert_eq!(remote.seen_at(WRITE).len(), 1);
+    assert_eq!(h.view("m1").state, MachineState::Connected);
 }

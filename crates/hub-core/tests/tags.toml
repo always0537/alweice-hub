@@ -33,9 +33,6 @@ uses = ["hub-agents", "hub-machines", "hub-sessions"]
 [files_download_cross]
 uses = ["hub-files", "hub-machines"]
 
-[files_edit_cross]
-uses = ["hub-files", "hub-machines"]
-
 [files_forward]
 uses = ["hub-files", "hub-machines"]
 

@@ -177,18 +177,4 @@ mod forwarded {
             String::from_utf8_lossy(&body)
         );
     }
-
-    #[test]
-    fn a_file_cut_off_at_the_remote_is_short_here() {
-        let (a, cookie) = core();
-        let port = cut_off_remote(
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
-              Content-Length: 1000\r\n\r\n0123456789",
-        );
-        connect_route(&a, "m1", route_to(port, "t"));
-        let (head, body) = download_raw(&a, &cookie);
-        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        assert_eq!(header(&head, "content-length"), Some("1000"), "{head}");
-        assert!(body.len() < 1000, "{} bytes", body.len());
-    }
 }

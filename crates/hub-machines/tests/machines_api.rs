@@ -209,21 +209,6 @@ fn removing_connecting_and_host_keys_take_a_browser() {
     );
 }
 
-#[test]
-fn a_reconnect_password_must_be_a_non_empty_string() {
-    let c = core_with_machine();
-    let cookie = sign_in(&c);
-    for body in [
-        r#"{"password":""}"#,
-        r#"{"password":5}"#,
-        r#"{"password":null}"#,
-        "[]",
-    ] {
-        let r = browser(&c, &cookie, "POST", "/api/machines/m/connect", Some(body));
-        assert_eq!((r.status, r.code()), (400, "BAD_REQUEST".into()), "{body}");
-    }
-}
-
 const OTHER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee kept@box";
 

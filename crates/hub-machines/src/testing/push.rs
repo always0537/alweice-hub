@@ -44,10 +44,14 @@ pub struct Answer {
     pub delay: Duration,
 }
 
+type Answers = Mutex<HashMap<String, Answer>>;
+type Holds = Mutex<HashMap<String, Receiver<()>>>;
+
 pub struct PushService {
     pub base: String,
     pub got: Receiver<Got>,
-    pub answers: Arc<Mutex<HashMap<String, Answer>>>,
+    pub answers: Arc<Answers>,
+    holds: Arc<Holds>,
 }
 
 impl PushService {
@@ -55,16 +59,21 @@ impl PushService {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (sent, got) = channel();
-        let answers: Arc<Mutex<HashMap<String, Answer>>> = Arc::default();
-        let to_answers = answers.clone();
+        let (answers, holds): (Arc<Answers>, Arc<Holds>) = Default::default();
+        let (to_answers, to_hold) = (answers.clone(), holds.clone());
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
-                let (sent, answers) = (sent.clone(), to_answers.clone());
-                thread::spawn(move || serve_one(stream, &sent, &answers));
+                let (sent, answers, holds) = (sent.clone(), to_answers.clone(), to_hold.clone());
+                thread::spawn(move || serve_one(stream, &sent, &answers, &holds));
             }
         });
-        PushService { base, got, answers }
+        PushService {
+            base,
+            got,
+            answers,
+            holds,
+        }
     }
 
     pub fn endpoint(&self, name: &str) -> String {
@@ -78,12 +87,18 @@ impl PushService {
             .insert(name.to_string(), Answer { status, delay });
     }
 
+    pub fn hold(&self, name: &str) -> Sender<()> {
+        let (held, let_go) = channel();
+        self.holds.lock().unwrap().insert(name.to_string(), let_go);
+        held
+    }
+
     pub fn next(&self) -> Got {
         self.got.recv_timeout(WAIT).expect("no push came")
     }
 }
 
-pub fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Mutex<HashMap<String, Answer>>) {
+fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Answers, holds: &Holds) {
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
@@ -121,12 +136,16 @@ pub fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Mutex<HashMap<
             status: 201,
             delay: Duration::ZERO,
         });
+    let held = holds.lock().unwrap().remove(&name);
     let _ = sent.send(Got {
         name,
         headers,
         body,
         at: Instant::now(),
     });
+    if let Some(let_go) = held {
+        let _ = let_go.recv();
+    }
     thread::sleep(answer.delay);
     let response = format!(
         "HTTP/1.1 {} Answer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",

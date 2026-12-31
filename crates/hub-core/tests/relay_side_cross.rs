@@ -2,14 +2,12 @@
 
 mod common;
 
-use common::live::{self, add_agent, ev, send};
-use common::push::{listed_title, page_session};
+use common::live::add_agent;
 use common::quota::{
-    QUIET, browser, cli, first_session, quota, quota_core, quota_lines, until, wait_lines,
-    write_quotas,
+    QUIET, browser, cli, first_session, quota, quota_core, quota_lines, wait_lines, write_quotas,
 };
-use common::{Socket, TestCore, sign_in};
-use serde_json::{Value, json};
+use common::{Socket, TestCore};
+use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
 fn say(socket: &mut Socket, text: &str) {
@@ -29,70 +27,6 @@ fn agent_core(configure: impl FnOnce(&mut TestCore)) -> (TestCore, String) {
     write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
     first_session(&c, &agent);
     (c, agent)
-}
-
-fn next_notice(socket: &mut Socket) -> Value {
-    until(socket, |e| e["type"] == "session.notice")
-        .pop()
-        .unwrap()
-}
-
-fn title(c: &TestCore, id: &str) -> Value {
-    let title = listed_title(c, id);
-    if title.is_null() { json!("") } else { title }
-}
-
-fn owner(c: &TestCore, id: &str) -> Value {
-    live::list(c)
-        .into_iter()
-        .find(|s| s["id"] == id)
-        .unwrap_or_else(|| panic!("{id} is not listed"))["owner"]
-        .clone()
-}
-
-fn assert_notice(c: &TestCore, notice: &Value, kind: &str, id: &str) {
-    assert!(notice["seq"].as_u64().unwrap() > 0, "{notice}");
-    assert_eq!(
-        notice,
-        &json!({"machine": "local", "seq": notice["seq"], "type": "session.notice",
-                "session": id,
-                "data": {"kind": kind, "title": title(c, id), "owner": owner(c, id),
-                         "byUser": true}})
-    );
-}
-
-#[test]
-fn a_notice_says_whose_the_session_was_then() {
-    let c = live::core();
-    let cookie = sign_in(&c);
-    let agent = add_agent(&c, None, "Work");
-    let mut socket = cli(&c);
-    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
-
-    let id = page_session(&c, &cookie, &agent, json!([error]));
-    let own = next_notice(&mut socket);
-    assert_notice(&c, &own, "failed", &id);
-    assert_eq!(own["data"]["owner"], "self");
-
-    let r = send(
-        &c,
-        "POST",
-        &format!("/api/sessions/{id}/take-over"),
-        Some("{}"),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    let taken = r.json()["owner"].clone();
-    assert_ne!(taken, "self");
-    let r = send(
-        &c,
-        "POST",
-        &format!("/api/sessions/{id}/prompts"),
-        Some(r#"{"text":"again"}"#),
-    );
-    assert_eq!(r.status, 202, "{}", r.body);
-    let others = next_notice(&mut socket);
-    assert_notice(&c, &others, "failed", &id);
-    assert_eq!(others["data"]["owner"], taken);
 }
 
 #[test]

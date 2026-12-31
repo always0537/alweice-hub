@@ -1,11 +1,18 @@
+use axum::body::Bytes;
 use hub_base::auth::sha256_hex;
+use hub_base::log::Log;
 use serde_json::json;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+use super::super::tests::{Harness, harness, m1, row, status_json};
 use super::*;
 use crate::launches::Kind;
 use crate::launches::tests::launches;
 use crate::push::NoticeKind;
 use crate::push::SessionNotice;
+use crate::relays::Relays;
+use crate::service_tools::ServiceTools;
+use crate::testing::remote::{Answer, serve};
 
 fn event(id: &str, seq: u64) -> RemoteEvent {
     RemoteEvent {
@@ -327,4 +334,116 @@ fn an_open_socket_starts_the_outage_over() {
     assert!(!outage.failed(start + DOWN_FOR));
     assert!(!outage.failed(start + DOWN_FOR + Duration::from_secs(7)));
     assert!(outage.failed(start + DOWN_FOR * 2));
+}
+
+struct Fixture {
+    h: Harness,
+    relay: Relay,
+    _notices: UnboundedReceiver<FromRemote>,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let h = harness(vec![row("m1", 1)]);
+        let log = Log::new(h.dir.path());
+        let browsers = watch::Sender::new(0);
+        let relays = Relays::new(browsers.clone(), Duration::ZERO);
+        let services = Arc::new(ServiceTools::new(log.clone()));
+        let messages = Messages::new(log, relays, services, Duration::ZERO, Duration::ZERO);
+        let (sender, notices) = unbounded_channel();
+        let relay = Relay::start(
+            h.machines.clone(),
+            Weak::new(),
+            sender,
+            Arc::new(messages),
+            browsers.subscribe(),
+            16,
+        );
+        Fixture {
+            h,
+            relay,
+            _notices: notices,
+        }
+    }
+
+    fn list(&self) -> Coalesced {
+        Coalesced::spawn(cache::EVERY, async || {})
+    }
+
+    fn last_state(&self) -> Value {
+        let events = self.h.events.lock().unwrap();
+        let mut states = events.iter().filter(|(kind, _)| kind == "machine.state");
+        states.next_back().unwrap().1.clone()
+    }
+
+    fn task(&self) -> Option<tokio::task::Id> {
+        let tasks = locked(&self.relay.inner.tasks);
+        tasks.get("m1").map(JoinHandle::id)
+    }
+}
+
+fn first_period() -> Period {
+    Period {
+        announce: true,
+        cut: Cut::default(),
+    }
+}
+
+fn hello(run: &str) -> String {
+    json!({"machine": "local", "seq": 0, "type": "hello", "session": null, "data": {"run": run}})
+        .to_string()
+}
+
+#[tokio::test]
+async fn the_state_said_again_keeps_the_relay_that_runs() {
+    let f = Fixture::new();
+    let remote = serve(|_, _| Answer::json(404, "{}")).await;
+    f.h.connect_to("m1", &remote).await;
+    let connected = f.last_state();
+    f.relay.on_state(&connected);
+    let begun = f.task();
+    assert!(begun.is_some());
+    f.relay.on_state(&connected);
+    f.relay.reconcile();
+    assert_eq!(f.task(), begun);
+
+    f.h.machines.disconnect(&m1(), Reason::Disconnected).await;
+    f.relay.on_state(&f.last_state());
+    assert_eq!(f.task(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_core_started_over_as_another_version_is_read_again() {
+    let mut f = Fixture::new();
+    let _forward = f.h.connected("m1", "hub-m1").await;
+    let (mut period, mut announced, list) = (first_period(), false, f.list());
+    for run in ["R1", "R1"] {
+        let hello = hello(run);
+        let taking = f
+            .relay
+            .take("m1", &hello, &mut period, &mut announced, &list);
+        taking.await;
+        f.h.settle().await;
+        f.h.no_more_calls();
+    }
+    let hello = hello("R2");
+    let taking = f
+        .relay
+        .take("m1", &hello, &mut period, &mut announced, &list);
+    taking.await;
+    let status = status_json(Some("hub-m1"), json!(true), false);
+    let hub = json!({"api": hub_base::API_VERSION, "version": "0.0.3", "pid": 2});
+    let hub = (200, Bytes::from(hub.to_string()));
+    f.h.after_forward_as(&status, "tok-2", hub).await;
+    f.h.settle().await;
+
+    let state = f.last_state();
+    let told = ["state", "remoteVersion", "compatible"].map(|key| state[key].clone());
+    assert_eq!(told, [json!("connected"), json!("0.0.3"), json!(true)]);
+    let view = f.h.view("m1");
+    assert_eq!(view.remote_version.as_deref(), Some("0.0.3"));
+    let Route::Up { token, .. } = f.h.machines.route(&m1()) else {
+        panic!("m1 is not up");
+    };
+    assert_eq!(token, "tok-2");
 }
