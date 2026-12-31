@@ -1032,7 +1032,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hub-agent"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "hub-agent-agy",
  "hub-agent-base",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "hub-agent-agy"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "hub-agent-base",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "hub-agent-base"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "hub-mask",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "hub-agent-claude"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "hub-agent-base",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "hub-agent-codex"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "hub-agent-base",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "hub-agents"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1131,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "hub-base"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "hub-cli"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "clap",
  "flate2",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "hub-client"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "hub-core"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "hub-files"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "hub-folders"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "axum",
  "hub-base",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "hub-http"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "rustls",
  "ureq",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "hub-live"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "hub-machines"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1333,14 +1333,14 @@ dependencies = [
 
 [[package]]
 name = "hub-mask"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "workspace-hack",
 ]
 
 [[package]]
 name = "hub-platform"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "hub-plugins"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "hub-pulls"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "hub-services"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "hub-sessions"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "hub-ssh"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "base64 0.22.1",
  "hub-platform",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "hub-teams"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "hub-terminals"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "alacritty_terminal",
  "axum",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "hub-transfers"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3391,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-hack"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "bitflags",
  "crc32fast",
@@ -3449,7 +3449,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
