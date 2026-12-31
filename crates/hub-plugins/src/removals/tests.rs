@@ -629,3 +629,18 @@ async fn an_agent_that_cannot_use_it_stays_without_it() {
     assert_eq!(alone.has("agy"), ["jira on"]);
     alone.plugins.shutdown().await;
 }
+
+#[tokio::test]
+async fn keeping_one_that_was_going_keeps_its_switch() {
+    let (alone, id) = Alone::with_two_offered(&KINDS, |_| {}).await;
+    assert_eq!(alone.take(&id, "jira").await, None);
+    alone.set_auto("jira", false).await;
+    alone.fake.fail("claude", "remove", "no");
+    assert!(alone.uninstall("jira").await.is_some());
+    alone.fake.mend("claude", "remove");
+    assert_eq!(alone.take(&id, "jira").await, None);
+    let now = row(&alone.list().await, "jira");
+    assert_eq!(now["removing"], serde_json::Value::Null);
+    assert_eq!(now["autoUpdate"], false);
+    alone.plugins.shutdown().await;
+}

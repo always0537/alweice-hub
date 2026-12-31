@@ -1,8 +1,11 @@
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
 use super::*;
-use crate::alone::Alone;
+use crate::alone::{Alone, url_of};
 use crate::auto::Behind;
 use crate::marketplaces::set_auto_update;
 use crate::store;
+use crate::testing::{SKILL, offering, row, states};
 
 async fn look(alone: &Alone) {
     auto::look(alone.inner(), &mut alone.inner().lock(), Found::default());
@@ -363,4 +366,417 @@ fn what_is_forgotten_when() {
     assert_eq!(all(), [kept(), Some(gone())]);
     auto::forget(&c, "jira").unwrap();
     assert_eq!(read("plugin_auto"), None);
+}
+
+const KINDS: [&str; 3] = ["claude", "codex", "agy"];
+const HOUR: i64 = 60 * 60;
+const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
+
+struct Told(UnboundedReceiver<Value>);
+
+impl Told {
+    fn next(&mut self) -> Value {
+        let mut told = self.0.try_recv().expect("nothing was told");
+        let id = told.as_object_mut().unwrap().remove("id").unwrap();
+        assert_eq!(id.as_str().unwrap().len(), 26, "{id}");
+        told
+    }
+
+    fn is_all(&mut self) {
+        assert_eq!(self.0.try_recv().ok(), None);
+    }
+}
+
+async fn listening() -> (Alone, String, Told) {
+    let (notices, told) = unbounded_channel();
+    let installed = Alone::with_two_installed(&KINDS, |knobs| {
+        knobs.auto = true;
+        knobs.notices = notices;
+    });
+    let (alone, id) = installed.await;
+    (alone, id, Told(told))
+}
+
+fn all_updated(plugins: &[(&str, &str, &[&str])]) -> Value {
+    let plugin = |(name, version, off): &(&str, &str, &[&str])| json!({ "name": name, "version": version, "off": off });
+    let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
+    json!({ "event": "updated", "plugins": plugins })
+}
+
+fn both_updated(version: &str) -> Value {
+    all_updated(&[("jira", version, &[]), ("wiki", version, &[])])
+}
+
+fn problems(problems: &[Value]) -> Value {
+    json!({ "event": "failed", "problems": problems })
+}
+
+fn has_hooks(name: &str) -> Value {
+    let why = json!({
+        "code": "CANT_INSTALL",
+        "message": "This plugin can't be installed.",
+        "blocked": "extras",
+        "extras": ["hooks"],
+    });
+    json!({ "kind": "update", "name": name, "why": why })
+}
+
+fn codex_failed(name: &str) -> Value {
+    let why = json!({
+        "code": "AGENTS_FAILED",
+        "message": "Couldn't change CODEX",
+        "failures": [{ "agent": "CODEX", "message": "no" }],
+    });
+    json!({ "kind": "update", "name": name, "why": why })
+}
+
+fn is_gone(marketplace: &str) -> Value {
+    let why = json!({ "code": "DOWNLOAD_FAILED", "message": "it is gone" });
+    json!({ "kind": "check", "name": marketplace, "why": why })
+}
+
+async fn owed_for(alone: &Alone, plugin: &'static str) -> Option<Owed> {
+    alone.db(move |c| owed(c, plugin)).await
+}
+
+async fn owe_for(alone: &Alone, plugin: &'static str, content: Option<String>, off: &[&str]) {
+    let owed = Owed {
+        content: content.unwrap(),
+        off: off.iter().map(|id| id.to_string()).collect(),
+    };
+    alone.db(move |c| owe(c, plugin, Some(&owed))).await;
+}
+
+async fn plugin_fails(alone: &Alone, plugin: &'static str) -> Option<i64> {
+    let sql = "SELECT max(failing_since) FROM plugin_auto WHERE plugin = ?1";
+    alone
+        .db(move |c| c.query_row(sql, [plugin], |r| r.get(0)))
+        .await
+}
+
+async fn marketplace_fails(alone: &Alone, id: &str) -> Option<i64> {
+    let (sql, id) = (
+        "SELECT failing_since FROM plugin_marketplaces WHERE id = ?1",
+        id.to_string(),
+    );
+    alone
+        .db(move |c| c.query_row(sql, [id], |r| r.get(0)))
+        .await
+}
+
+async fn only_wiki_is_told(alone: &Alone, told: &mut Told, secs: i64) {
+    let version = row(&alone.list().await, "wiki")["version"].clone();
+    owe_for(alone, "wiki", alone.marker("wiki").content, &[]).await;
+    alone.later(secs).await;
+    let expected = all_updated(&[("wiki", version.as_str().unwrap(), &[])]);
+    assert_eq!(told.next(), expected);
+    told.is_all();
+}
+
+async fn all_keep_copies(alone: &Alone) {
+    alone.fake.keep_copies("claude");
+    alone.look_and_rest().await;
+    for name in ["jira", "wiki"] {
+        assert_eq!(alone.copy("claude", name), Some((true, true)));
+    }
+}
+
+fn all_fail(alone: &Alone) {
+    for kind in KINDS {
+        alone.fake.fail(kind, "install_copy", "no");
+    }
+}
+
+const ALL_LEFT: [&str; 6] = [
+    "agy jira on - no",
+    "claude jira on - no",
+    "codex jira on - no",
+    "agy wiki on - no",
+    "claude wiki on - no",
+    "codex wiki on - no",
+];
+
+#[tokio::test]
+async fn what_was_updated_is_told_in_one() {
+    let (alone, id, mut told) = listening().await;
+    alone.commit_two("2", &[("wiki/.claude-plugin/plugin.json", "{}")]);
+    alone.refresh_and_rest(&id).await;
+    let mut expected = both_updated("2.0.0");
+    expected["plugins"][1]["version"] = Value::Null;
+    assert_eq!(told.next(), expected);
+    assert_eq!(owed_for(&alone, "jira").await, None);
+    told.is_all();
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn says_where_it_was_turned_off() {
+    let (alone, id, mut told) = listening().await;
+    assert_eq!(alone.switch("wiki", "codex", false).await, None);
+    alone.fake.cannot_use("codex", "odd");
+    alone.commit_two("2", &[("jira/.mcp.json", MCP), ("wiki/.mcp.json", MCP)]);
+    alone.refresh_and_rest(&id).await;
+    let expected = all_updated(&[("jira", "2.0.0", &["CODEX"]), ("wiki", "2.0.0", &[])]);
+    assert_eq!(told.next(), expected);
+    alone.commit_two("3", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), both_updated("3.0.0"));
+    told.is_all();
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn told_once_an_agent_has_it() {
+    let (alone, id, mut told) = listening().await;
+    all_keep_copies(&alone).await;
+    alone.fake.fail("codex", "install_copy", "no");
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), both_updated("2.0.0"));
+    let of_codex = ["codex jira on - no", "codex wiki on - no"];
+    assert_eq!(alone.left().await, of_codex);
+    alone.fake.mend("codex", "install_copy");
+    alone.later(HOUR).await;
+    assert_eq!(alone.left().await, [""; 0]);
+
+    all_fail(&alone);
+    alone.commit_two("3", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.left().await, ALL_LEFT);
+    told.is_all();
+    alone.fake.mend("claude", "install_copy");
+    alone.later(HOUR).await;
+    assert_eq!(told.next(), both_updated("3.0.0"));
+    alone.fake.mend("codex", "install_copy");
+    alone.fake.mend("agy", "install_copy");
+    alone.later(HOUR).await;
+    assert_eq!(alone.left().await, [""; 0]);
+
+    all_fail(&alone);
+    alone.fake.cannot_use("codex", "odd");
+    alone.commit_two("4", &[("wiki/.mcp.json", MCP)]);
+    alone.refresh_and_rest(&id).await;
+    let mut left = ALL_LEFT;
+    left[5] = "codex wiki off - no";
+    assert_eq!(alone.left().await, left);
+    alone.commit_two("5", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.in_store("wiki"), "5");
+    assert_eq!(alone.left().await, left);
+    told.is_all();
+    alone.fake.mend("claude", "install_copy");
+    alone.later(HOUR).await;
+    let expected = all_updated(&[("jira", "5.0.0", &[]), ("wiki", "5.0.0", &["CODEX"])]);
+    assert_eq!(told.next(), expected);
+    told.is_all();
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_users_own_update_is_not_told() {
+    let (alone, id, mut told) = listening().await;
+    alone.set_auto("jira", false).await;
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), all_updated(&[("wiki", "2.0.0", &[])]));
+    owe_for(&alone, "jira", alone.marker("jira").content, &[]).await;
+    assert_eq!(alone.update("jira").await, None);
+    assert_eq!(alone.in_store("jira"), "2");
+    assert_eq!(owed_for(&alone, "jira").await, None);
+    alone.refresh_and_rest(&id).await;
+    told.is_all();
+    alone.commit_two("3", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), all_updated(&[("wiki", "3.0.0", &[])]));
+    told.is_all();
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_a_stop_kept_from_being_told() {
+    let (mut alone, id, mut told) = listening().await;
+    let content = alone.marker("jira").content;
+    owe_for(&alone, "jira", content, &["codex", "gone"]).await;
+    let other = Some("of one that did not get there".to_string());
+    owe_for(&alone, "wiki", other, &[]).await;
+    alone.restart().await;
+    alone.look_and_rest().await;
+    assert_eq!(told.next(), all_updated(&[("jira", "1.0.0", &["CODEX"])]));
+    for name in ["jira", "wiki"] {
+        assert_eq!(owed_for(&alone, name).await, None, "{name}");
+    }
+    alone.restart().await;
+    alone.look_and_rest().await;
+    told.is_all();
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), both_updated("2.0.0"));
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn turning_it_on_tells_what_was_updated() {
+    let (alone, id, mut told) = listening().await;
+    alone.set_auto("jira", false).await;
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), all_updated(&[("wiki", "2.0.0", &[])]));
+    told.is_all();
+    alone.set_auto("jira", true).await;
+    alone.quiet().await;
+    assert_eq!(told.next(), all_updated(&[("jira", "2.0.0", &[])]));
+    told.is_all();
+    alone.plugins.shutdown().await;
+}
+
+/// Only Windows keeps a folder with an open file in it from being moved.
+#[cfg(windows)]
+#[tokio::test]
+async fn one_that_was_not_replaced_is_not_told() {
+    let (alone, id, mut told) = listening().await;
+    all_keep_copies(&alone).await;
+    let skill = "plugins/jira/skills/a/SKILL.md";
+    let skill = alone.inner().store().join(skill);
+    let why_not = async || row(&alone.list().await, "jira")["autoError"]["code"].clone();
+    let open = std::fs::File::open(&skill).unwrap();
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), all_updated(&[("wiki", "2.0.0", &[])]));
+    told.is_all();
+    assert_eq!(why_not().await, "IN_USE");
+    assert_eq!(owed_for(&alone, "jira").await, None);
+    drop(open);
+
+    all_fail(&alone);
+    alone.later(HOUR).await;
+    assert_eq!(alone.in_store("jira"), "2");
+    assert_eq!(alone.left().await, ALL_LEFT[..3]);
+    let owed = owed_for(&alone, "jira").await;
+    assert!(owed.is_some());
+    let open = std::fs::File::open(&skill).unwrap();
+    alone.commit_two("3", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(alone.in_store("wiki"), "3");
+    assert_eq!(why_not().await, "IN_USE");
+    assert_eq!(owed_for(&alone, "jira").await, owed);
+    told.is_all();
+    drop(open);
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn at_most_two() {
+    let (alone, _, mut told) = listening().await;
+    let far = [("skills/a/SKILL.md", SKILL)];
+    alone.git.commit(&url_of("far"), &far);
+    let mut offered = offering("more", &["far"]);
+    offered["plugins"][0]["source"] = json!({ "source": "url", "url": url_of("far") });
+    let more = alone.add("more", &offered, &[]).await;
+    assert_eq!(alone.take(&more, "far").await, None);
+    alone.git.fail(&url_of("more"), "it is gone");
+    alone.later(HOUR).await;
+    assert!(marketplace_fails(&alone, &more).await.is_some());
+    alone.commit_two("2", &[("jira/hooks/hooks.json", "{}")]);
+    alone.later(24 * HOUR).await;
+    assert_eq!(told.next(), all_updated(&[("wiki", "2.0.0", &[])]));
+    let expected = problems(&[has_hooks("jira"), is_gone("more")]);
+    assert_eq!(told.next(), expected);
+    told.is_all();
+    only_wiki_is_told(&alone, &mut told, HOUR).await;
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_restart_does_not_tell_it_again() {
+    let (mut alone, id, mut told) = listening().await;
+    alone.fake.fail("codex", "install_copy", "no");
+    alone.commit_two("2", &[("jira/hooks/hooks.json", "{}")]);
+    alone.refresh_and_rest(&id).await;
+    let of_wiki = all_updated(&[("wiki", "2.0.0", &[])]);
+    assert_eq!(told.next(), of_wiki);
+    assert_eq!(told.next(), problems(&[has_hooks("jira")]));
+    alone.git.fail(&url_of("qa"), "it is gone");
+    alone.later(HOUR).await;
+    assert!(marketplace_fails(&alone, &id).await.is_some());
+    told.is_all();
+    alone.later(24 * HOUR).await;
+    let expected = problems(&[codex_failed("wiki"), is_gone("qa")]);
+    assert_eq!(told.next(), expected);
+    for _ in 0..2 {
+        owe_for(&alone, "wiki", alone.marker("wiki").content, &[]).await;
+        alone.restart().await;
+        alone.look_and_rest().await;
+        assert_eq!(told.next(), of_wiki);
+        only_wiki_is_told(&alone, &mut told, HOUR).await;
+    }
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_that_is_off_or_gone_does_not_count() {
+    let (alone, id, mut told) = listening().await;
+    all_keep_copies(&alone).await;
+    for name in ["jira", "wiki"] {
+        assert_eq!(alone.switch(name, "agy", false).await, None);
+    }
+    alone.remove_cli("codex");
+    let of_jira = states(&alone.list().await, "jira");
+    assert_eq!(of_jira, ["off", "on", "unavailable"]);
+    alone.fake.fail("claude", "install_copy", "no");
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    let left = ["claude jira on - no", "claude wiki on - no"];
+    assert_eq!(alone.left().await, left);
+    let tries = alone.count("claude install_copy wiki");
+    alone.later(HOUR).await;
+    assert!(alone.count("claude install_copy wiki") > tries);
+    told.is_all();
+    for name in ["jira", "wiki"] {
+        assert!(owed_for(&alone, name).await.is_some(), "{name}");
+    }
+    assert_eq!(alone.left().await, left);
+    alone.fake.mend("claude", "install_copy");
+    alone.later(HOUR).await;
+    assert_eq!(told.next(), both_updated("2.0.0"));
+    told.is_all();
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn trying_it_oneself_does_not_start_over() {
+    let (alone, id, mut told) = listening().await;
+    alone.fake.fail("codex", "install_copy", "no");
+    alone.commit_two("2", &[]);
+    alone.refresh_and_rest(&id).await;
+    assert_eq!(told.next(), both_updated("2.0.0"));
+    let left = ["codex jira on - no", "codex wiki on - no"];
+    assert_eq!(alone.left().await, left);
+    let since = plugin_fails(&alone, "wiki").await;
+    assert!(since.is_some());
+    alone.later(24 * HOUR).await;
+    let both = [codex_failed("jira"), codex_failed("wiki")];
+    assert_eq!(told.next(), problems(&both));
+
+    let held = alone.fake.hold("codex", "install_copy");
+    alone.clock.advance(HOUR);
+    alone.look_around().await;
+    let waiting = || {
+        let mut jobs = alone.jobs();
+        jobs.retain(|job| job["plugin"] == "wiki" && job["state"] == "waiting");
+        jobs.first().map(|job| job["id"].clone())
+    };
+    let is_waiting = || waiting().is_some();
+    alone.until("the Hub's own job", is_waiting).await;
+    let asked = alone.plugins.settle("wiki".into(), "codex".into());
+    let job = alone.begin(asked).await;
+    assert_eq!(waiting(), Some(json!(job)));
+    held.add_permits(999);
+    assert!(alone.end_of(&job).await.is_some());
+    alone.quiet().await;
+    told.is_all();
+    for secs in [HOUR, 24 * HOUR, HOUR] {
+        only_wiki_is_told(&alone, &mut told, secs).await;
+    }
+    assert_eq!(plugin_fails(&alone, "wiki").await, since);
+    alone.plugins.shutdown().await;
 }
