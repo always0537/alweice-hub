@@ -132,9 +132,6 @@ pub(crate) trait Sides: Send + Sync {
         cancel: &CancellationToken,
         broke: Option<BrokeOff>,
     ) -> Result<Arc<dyn Side>, Cancelled>;
-
-    #[cfg(feature = "test-hooks")]
-    fn replace_waiter_for_test(&self, _waiter: crate::wait::Waiter) {}
 }
 
 pub(crate) struct Watched {

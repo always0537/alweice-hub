@@ -70,6 +70,7 @@ const planOf = (e: Entry): Plan => ({
 })
 
 function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
+  if (e.running) throw new Error('A save or a read of this file is still running')
   e.epoch++
   const result = task()
   const end = () => {

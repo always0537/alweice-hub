@@ -884,3 +884,26 @@ async fn a_root_found_after_a_failed_look_is_followed() {
     let place = folders.place_of(&r).await.unwrap();
     assert_eq!(folders.followed_root(s(&r)).await, Some(place.root));
 }
+
+#[tokio::test]
+async fn whoever_is_told_of_the_projects_may_ask_the_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let used = tmp.path().join("used");
+    std::fs::create_dir(&used).unwrap();
+    let key = hub_platform::dir_key(&used);
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    db::save(&store::open(&data).unwrap(), &key, &main_known("main")).unwrap();
+    let (folders, _) = folders(&data, None);
+    folders.load().await;
+    let told: Arc<Mutex<Vec<Option<usize>>>> = Arc::default();
+    let (weak, into) = (Arc::downgrade(&folders), told.clone());
+    folders.on_projects(move || {
+        let folders = weak.upgrade().unwrap();
+        let listed = folders.state.try_lock().ok().map(|s| s.listed.len());
+        into.lock().unwrap().push(listed);
+    });
+    folders.track(&session("s1"), &used);
+    folders.untrack(&session("s1"));
+    assert_eq!(*told.lock().unwrap(), [Some(1), Some(0)]);
+}

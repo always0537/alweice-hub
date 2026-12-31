@@ -354,6 +354,23 @@ describe('watchStat', () => {
     expect(seen).toEqual([{ type: 'changed', item: file(path, 2) }])
   })
 
+  it('hears an event that comes right after the local OS is known', async () => {
+    const path = 'D:\\Work\\File.txt'
+    machinesState.localOs = null
+    openEvents()
+    answer(WATCH, watching('L1'))
+    answer(STAT, items(file(path)), items(file(path, 2)))
+    const { seen, onChange } = heard()
+    watchStat('local', [path], onChange)
+    await flush()
+    seen.length = 0
+
+    machinesState.localOs = 'windows'
+    filesChanged([path])
+    await flush()
+    expect(seen).toEqual([{ type: 'changed', item: file(path, 2) }])
+  })
+
   it('tells the first stat when the local OS became known while it was on its way', async () => {
     const path = 'D:\\Work\\File.txt'
     machinesState.localOs = null

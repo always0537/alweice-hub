@@ -13,7 +13,7 @@ mod state;
 mod store;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
-pub mod wait;
+pub(crate) mod wait;
 
 use std::sync::Arc;
 

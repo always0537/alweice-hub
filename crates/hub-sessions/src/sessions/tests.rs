@@ -1389,3 +1389,40 @@ async fn folder_goes_out_as_session_patch() {
     }
     sessions.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_is_added_before_its_folder_is_told() {
+    use crate::sessions::live::tests::{live, next, subscribe, until};
+    use hub_folders::testing::{git, repo};
+
+    let fx = Fixture::new();
+    let r = fx._tmp.path().join("r");
+    repo(&r);
+    let mut script = live(json!({"agentSessionId": null}), json!({}));
+    script["existing"] = json!([{"agentSessionId": S1, "title": "T", "updatedAt": 123}]);
+    fx.write_script(script);
+    let poll = std::time::Duration::from_millis(50);
+    let sessions = fx.open_with_git(git(), poll).await;
+    let mut sub = subscribe(&sessions).await;
+    let cwd = r.to_string_lossy().into_owned();
+    let told = |e: &Value| e["data"].get("folder").is_some();
+    sessions.create(&fx.ok.id, &cwd, "").await.unwrap();
+    until(&mut sub, "session.patch", told).await;
+
+    let created = sessions.create(&fx.ok.id, &cwd, "").await.unwrap().id;
+    let imported = sessions.import(&fx.ok.id, S1, &cwd, None).await.unwrap().id;
+    for id in [created, imported] {
+        let first = loop {
+            let event = next(&mut sub).await;
+            if event["session"] == id.as_str() {
+                break event;
+            }
+        };
+        assert_eq!(first["type"], "session.added", "{first}");
+        until(&mut sub, "session.patch", |e| {
+            e["session"] == id.as_str() && told(e)
+        })
+        .await;
+    }
+    sessions.shutdown().await;
+}

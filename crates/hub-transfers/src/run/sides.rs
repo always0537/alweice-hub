@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use hub_machines::machines::MachineId;
@@ -14,20 +14,12 @@ use crate::wait::{AFTER_BREAKS, Cancelled, Waiter};
 
 pub(crate) struct TransferSides {
     state: Weak<TransfersInner>,
-    waiter: RwLock<Arc<Waiter>>,
+    waiter: Waiter,
 }
 
 impl TransferSides {
     pub(crate) fn new(state: Weak<TransfersInner>, waiter: Waiter) -> TransferSides {
-        TransferSides {
-            state,
-            waiter: RwLock::new(Arc::new(waiter)),
-        }
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
-        *self.waiter.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(waiter);
+        TransferSides { state, waiter }
     }
 
     fn local(&self) -> Arc<dyn Side> {
@@ -69,24 +61,14 @@ impl Sides for TransferSides {
             }
             return Ok(self.local());
         }
-        let waiter = self
-            .waiter
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
         let client = match broke {
-            None => waiter.until_usable(t, m, cancel).await?,
+            None => self.waiter.until_usable(t, m, cancel).await?,
             Some(b) => {
-                waiter
+                self.waiter
                     .until_usable_after_breaks(t, m, cancel, b.since)
                     .await?
             }
         };
         Ok(Arc::new(RemoteSide::new(client)))
-    }
-
-    #[cfg(feature = "test-hooks")]
-    fn replace_waiter_for_test(&self, waiter: Waiter) {
-        TransferSides::replace_waiter_for_test(self, waiter);
     }
 }

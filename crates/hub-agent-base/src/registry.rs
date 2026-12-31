@@ -155,20 +155,13 @@ pub struct NewAgent<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Prepared {
-    #[doc(hidden)]
-    pub id: String,
-    #[doc(hidden)]
-    pub kind: &'static str,
-    #[doc(hidden)]
-    pub dir: Option<PathBuf>,
-    #[doc(hidden)]
-    pub dir_key: String,
-    #[doc(hidden)]
-    pub dir_path: PathBuf,
-    #[doc(hidden)]
-    pub name: String,
-    #[doc(hidden)]
-    pub name_key: String,
+    id: String,
+    kind: &'static str,
+    dir: Option<PathBuf>,
+    dir_key: String,
+    dir_path: PathBuf,
+    name: String,
+    name_key: String,
 }
 
 pub fn prepare(env: &AgentEnv, new: NewAgent, kinds: &Kinds) -> Result<Prepared, AgentError> {
@@ -192,8 +185,7 @@ pub fn prepare(env: &AgentEnv, new: NewAgent, kinds: &Kinds) -> Result<Prepared,
     })
 }
 
-#[doc(hidden)]
-pub fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
+fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
     let result = tx.execute(
         "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -280,3 +272,6 @@ pub fn remove(conn: &Connection, id: &str) -> Result<(), AgentError> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests;

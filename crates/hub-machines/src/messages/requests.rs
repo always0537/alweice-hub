@@ -102,6 +102,12 @@ fn told(id: Ulid, owner: &str) -> String {
 
 struct Waiting<'a>(&'a Requests, Ulid);
 
+impl Waiting<'_> {
+    fn leave_the_list(self) -> Option<Open> {
+        self.0.lock().remove(&self.1)
+    }
+}
+
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.0.lock().remove(&self.1);
@@ -140,15 +146,14 @@ impl Requests {
             answer: sender,
         };
         self.lock().insert(id, open);
-        let _waiting = Waiting(self, id);
+        let waiting = Waiting(self, id);
         if self.relays.say(&text) == 0 {
             return Err(Unanswered::NoRelay);
         }
         if let Ok(Ok(answer)) = tokio::time::timeout(self.wait, &mut answer).await {
             return Ok(answer);
         }
-        let left = self.lock().remove(&id);
-        match left {
+        match waiting.leave_the_list() {
             Some(open) if open.taken => Err(Unanswered::Taken),
             Some(_) => Err(Unanswered::NotTaken),
             None => answer.try_recv().map_err(|_| Unanswered::Taken),

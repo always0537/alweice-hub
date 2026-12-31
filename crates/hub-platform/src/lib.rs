@@ -62,9 +62,8 @@ pub fn find_executable(name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> 
     os::find_executable(name, path_env?)
 }
 
-/// Must be the same as `asset` in `.github/workflows/release.yml`.
 pub fn release_asset_name() -> Option<&'static str> {
-    os::release_asset_name()
+    os::release_asset_name(std::env::consts::ARCH)
 }
 
 pub fn make_executable(path: &Path) -> io::Result<()> {
@@ -921,3 +920,6 @@ pub mod testing {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
