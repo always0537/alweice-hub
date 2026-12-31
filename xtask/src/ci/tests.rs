@@ -543,3 +543,20 @@ fn times_only_the_nextest_call() {
     clock.set(90_000);
     assert_eq!((result, ms, runs.get()), ("passed", 8000, 1));
 }
+
+#[test]
+fn only_clippy_ignores_the_limit_on_the_tests() {
+    let selection = part_of(&[("hub-core", Pick::All), ("hub-mask", Pick::All)]);
+    let for_tests = part_of(&[("hub-core", binaries(&["http"]))]);
+    for &step in STEPS {
+        let expected = match step {
+            "cargo clippy" => &selection,
+            _ => &for_tests,
+        };
+        assert_eq!(
+            selection_of(step, &selection, &for_tests),
+            expected,
+            "{step}"
+        );
+    }
+}

@@ -965,3 +965,117 @@ fn take_all_flag() {
     assert_eq!(take(&["--all", "--all"]), None);
     assert_eq!(take(&["--bogus"]), Some((false, list(&["--bogus"]))));
 }
+
+fn os_only(selection: &Selection) -> Selection {
+    limited(selection, Some("1".to_string()))
+}
+
+#[test]
+fn os_only_keeps_hub_platform_and_the_tests_that_run_the_executable() {
+    for (path, kept) in [
+        (
+            "crates/hub-platform/src/x.rs",
+            rust(&[
+                ("hub-cli", only(&["serve"])),
+                ("hub-core", only(&["remote_notices"])),
+                ("hub-machines", only(&["machines"])),
+                ("hub-platform", Pick::All),
+                ("hub-ssh", only(&["install_key", "sshd"])),
+            ]),
+        ),
+        (
+            "crates/hub-core/src/x.rs",
+            rust(&[
+                ("hub-cli", only(&["serve"])),
+                ("hub-core", only(&["remote_notices"])),
+                ("hub-machines", only(&["machines"])),
+                ("hub-ssh", only(&["install_key", "sshd"])),
+            ]),
+        ),
+        (
+            "crates/hub-cli/tests/serve.rs",
+            rust(&[("hub-cli", only(&["serve"]))]),
+        ),
+    ] {
+        assert_eq!(os_only(&selected_in_parts(&[path])).rust, kept, "{path}");
+    }
+}
+
+#[test]
+fn os_only_adds_no_test_that_was_not_selected() {
+    let selection = selected_in_parts(&["crates/hub-plugins/src/x.rs"]);
+    assert_eq!(
+        selection.rust,
+        rust(&[
+            ("hub-core", unit_and(&["basic", "plugins_cross"])),
+            ("hub-plugins", Pick::All),
+        ])
+    );
+    assert_eq!(os_only(&selection).rust, Rust::None);
+}
+
+#[test]
+fn os_only_runs_no_vitest_and_leaves_the_other_jobs_alone() {
+    for path in ["web/src/api.ts", "web/index.html", "web/package.json"] {
+        let selection = selected_in_parts(&[path, "crates/hub-cli/src/x.rs"]);
+        assert_ne!(selection.vitest, Vitest::None, "{path}");
+        let limited = os_only(&selection);
+        assert_eq!(limited.vitest, Vitest::None, "{path}");
+        assert_eq!(
+            (limited.e2e, limited.real_os),
+            (selection.e2e, selection.real_os),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn os_only_does_not_limit_everything() {
+    for why in ["HUB_TEST_ALL=1", "changed Cargo.lock (shared settings)"] {
+        let everything = Selection::everything(why);
+        let limited = os_only(&everything);
+        assert_eq!(
+            limited.reasons,
+            format!("testing everything: {why}; Windows PR: everything, not OS-related only")
+        );
+        assert_eq!(parts(limited), parts(everything));
+    }
+}
+
+#[test]
+fn os_only_is_off_when_not_set_or_empty() {
+    let selection = selected_in_parts(&["crates/hub-core/src/x.rs", "web/src/api.ts"]);
+    for off in [None, Some(String::new())] {
+        assert_eq!(limited(&selection, off), selection);
+    }
+}
+
+#[test]
+fn os_only_says_what_it_skips() {
+    for (changed, added) in [
+        (
+            &["crates/hub-plugins/src/x.rs"][..],
+            ", skipping 2 crates; no rust tests",
+        ),
+        (
+            &["crates/hub-cli/src/x.rs", "web/src/api.ts"],
+            ", skipping vitest; testing hub-cli (serve), hub-core (remote_notices), \
+             hub-machines (machines), hub-ssh (install_key, sshd)",
+        ),
+        (
+            &[
+                "crates/hub-files/src/x.rs",
+                "crates/hub-cli/tests/serve.rs",
+                "web/src/api.ts",
+            ],
+            ", skipping 4 crates and vitest; testing hub-cli (serve), hub-core (remote_notices)",
+        ),
+        (&["docs/proxy.md"], "; no rust tests"),
+    ] {
+        let selection = selected_in_parts(changed);
+        assert_eq!(
+            os_only(&selection).reasons,
+            format!("{}; Windows PR: OS-related only{added}", selection.reasons)
+        );
+    }
+}

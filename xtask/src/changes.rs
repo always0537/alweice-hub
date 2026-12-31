@@ -15,7 +15,7 @@ mod settings;
 
 use settings::ChangedSettings;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Selection {
     pub rust: Rust,
     pub vitest: Vitest,
@@ -26,7 +26,7 @@ pub struct Selection {
     pub workspace: Workspace,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Rust {
     All,
     None,
@@ -40,7 +40,7 @@ pub enum Pick {
     UnitTestsAnd(Vec<String>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Vitest {
     All,
     None,
@@ -57,6 +57,50 @@ impl Selection {
             all: true,
             reasons: format!("testing everything: {why}"),
             workspace: Workspace::default(),
+        }
+    }
+
+    fn os_related_only(&self) -> Selection {
+        if self.all {
+            return Selection {
+                reasons: format!(
+                    "{}; Windows PR: everything, not OS-related only",
+                    self.reasons
+                ),
+                ..self.clone()
+            };
+        }
+        let picked = match &self.rust {
+            Rust::Crates(crates) => crates.clone(),
+            Rust::All | Rust::None => BTreeMap::new(),
+        };
+        let kept: BTreeMap<String, Pick> = picked
+            .iter()
+            .filter_map(|(name, pick)| Some((name.clone(), self.workspace.os_related(name, pick)?)))
+            .collect();
+        let mut skipping = Vec::new();
+        if kept.len() < picked.len() {
+            skipping.push(format!("{} crates", picked.len() - kept.len()));
+        }
+        if self.vitest != Vitest::None {
+            skipping.push("vitest".to_string());
+        }
+        let mut reasons = format!("{}; Windows PR: OS-related only", self.reasons);
+        if !skipping.is_empty() {
+            reasons += &format!(", skipping {}", skipping.join(" and "));
+        }
+        let rust = if kept.is_empty() {
+            reasons += "; no rust tests";
+            Rust::None
+        } else {
+            reasons += &format!("; testing {}", pick_texts(&kept).join(", "));
+            Rust::Crates(kept)
+        };
+        Selection {
+            rust,
+            vitest: Vitest::None,
+            reasons,
+            ..self.clone()
         }
     }
 }
@@ -171,6 +215,17 @@ impl Workspace {
     pub fn runs_the_executable(&self, name: &str, test: &str) -> bool {
         self.tags_of(name)
             .any(|(tagged, tag)| tagged == test && tag.runs_the_executable)
+    }
+
+    fn os_related(&self, name: &str, pick: &Pick) -> Option<Pick> {
+        if name == OS_CRATE {
+            return Some(pick.clone());
+        }
+        let mut tests = self.tagged(name, |tag| tag.runs_the_executable);
+        if let Pick::Binaries(picked) | Pick::UnitTestsAnd(picked) = pick {
+            tests.retain(|test| picked.contains(test));
+        }
+        (!tests.is_empty()).then(|| Pick::Binaries(Vec::from_iter(tests)))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -377,6 +432,8 @@ pub(crate) const ASSEMBLY: &[&str] = &["hub-core", "hub-cli"];
 const BASE_CRATES: &[&str] = &["hub-base", "hub-mask", "workspace-hack"];
 
 const NOT_PRODUCT: &[&str] = &["xtask", "workspace-hack"];
+
+const OS_CRATE: &str = "hub-platform";
 
 const REAL_OS_READERS: &[&str] = &["hub-cli", "hub-client", "hub-core", "hub-platform"];
 
@@ -614,6 +671,21 @@ pub fn select(
     }
 }
 
+fn pick_texts<'a>(picks: impl IntoIterator<Item = (&'a String, &'a Pick)>) -> Vec<String> {
+    picks
+        .into_iter()
+        .map(|(name, pick)| match pick {
+            Pick::All => name.clone(),
+            Pick::Binaries(binaries) => format!("{name} ({})", binaries.join(", ")),
+            Pick::UnitTestsAnd(binaries) => {
+                let unit_tests = std::iter::once("unit tests");
+                let all = unit_tests.chain(binaries.iter().map(String::as_str));
+                format!("{name} ({})", Vec::from_iter(all).join(", "))
+            }
+        })
+        .collect()
+}
+
 fn reasons(
     scopes: &BTreeSet<&str>,
     changed_crates: &BTreeSet<String>,
@@ -624,20 +696,10 @@ fn reasons(
 ) -> String {
     let scopes = Vec::from_iter(scopes.iter().copied()).join(", ");
     let picked = |is_changed: bool| {
-        crates
+        let picks = crates
             .iter()
-            .filter(|(name, _)| changed_crates.contains(*name) == is_changed)
-            .map(|(name, pick)| match pick {
-                Pick::All => name.clone(),
-                Pick::Binaries(binaries) => format!("{name} ({})", binaries.join(", ")),
-                Pick::UnitTestsAnd(binaries) => {
-                    let unit_tests = std::iter::once("unit tests");
-                    let all = unit_tests.chain(binaries.iter().map(String::as_str));
-                    format!("{name} ({})", Vec::from_iter(all).join(", "))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+            .filter(|(name, _)| changed_crates.contains(*name) == is_changed);
+        pick_texts(picks).join(", ")
     };
     let mut testing = Vec::new();
     let mut skipping = Vec::new();
@@ -687,13 +749,16 @@ enum Base {
 }
 
 /// Empty is the same as not set, because ci.yml can only leave a variable empty.
+fn set(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.is_empty())
+}
+
 fn how_to_start(
     all_flag: bool,
     test_all: Option<String>,
     test_base: Option<String>,
     ci: bool,
 ) -> Start {
-    let set = |value: Option<String>| value.filter(|v| !v.is_empty());
     if all_flag {
         Start::Everything("--all".to_string())
     } else if let Some(value) = set(test_all) {
@@ -835,8 +900,11 @@ fn or_everything(selection: Result<Selection, String>) -> Selection {
     selection.unwrap_or_else(|e| Selection::everything(&format!("cannot tell what changed: {e}")))
 }
 
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
 pub fn read(root: &Path, all_flag: bool) -> Selection {
-    let variable = |name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
     let ci = std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true");
     let start = how_to_start(
         all_flag,
@@ -848,6 +916,17 @@ pub fn read(root: &Path, all_flag: bool) -> Selection {
         Start::Everything(why) => Selection::everything(&why),
         Start::Since(base) => or_everything(since(root, base, ci)),
     }
+}
+
+fn limited(selection: &Selection, os_only: Option<String>) -> Selection {
+    match set(os_only) {
+        Some(_) => selection.os_related_only(),
+        None => selection.clone(),
+    }
+}
+
+pub fn for_tests(selection: &Selection) -> Selection {
+    limited(selection, variable("HUB_TEST_OS_ONLY"))
 }
 
 fn github_output_lines(selection: &Selection) -> String {
@@ -865,7 +944,7 @@ fn append_github_output(path: &OsStr, selection: &Selection) -> std::io::Result<
 
 pub fn run(github_output: bool) -> bool {
     let selection = read(&repo_root(), false);
-    println!("{}", selection.reasons);
+    println!("{}", for_tests(&selection).reasons);
     if !github_output {
         return true;
     }
