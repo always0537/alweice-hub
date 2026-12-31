@@ -2,14 +2,18 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
-use hub_client::release::{
+use crate::release::{
     self, PRODUCTION_RELEASE_BASE, ReleaseError, base_url_from, download_from, extract_web,
     parse_sha256sums, proxy_for, sha256_file, verify,
 };
-use hub_client::testing::fake_release::FakeRelease;
+use crate::testing::fake_release::FakeRelease;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use tar::{EntryType, Header};
+
+mod download;
+mod latest;
+mod signature;
 
 const HASH_A: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"; // "a"
 const HASH_B: &str = "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"; // "b"

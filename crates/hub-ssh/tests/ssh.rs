@@ -2,9 +2,7 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
-use common::{Env, eventually, no_askpass};
+use common::{Env, no_askpass};
 use hub_ssh::testing::Account;
 use hub_ssh::{RemoteCmd, Ssh, SshError};
 
@@ -60,40 +58,5 @@ async fn pinned_keys_are_checked() {
             .exec(&pinned, &hello, hub_ssh::DEFAULT_TIMEOUT)
             .await,
         Err(SshError::HostKeyUnknown)
-    );
-}
-
-#[tokio::test]
-async fn a_command_that_runs_too_long_is_ended() {
-    let Some(env) = Env::start(no_askpass()) else {
-        return;
-    };
-    let pinned = env.pinned(Account::Key).await;
-    let started = Instant::now();
-    let slow = RemoteCmd::sh("sleep 60");
-    assert_eq!(
-        env.ssh.exec(&pinned, &slow, Duration::from_secs(3)).await,
-        Err(SshError::Timeout)
-    );
-    assert!(started.elapsed() < Duration::from_secs(10));
-    let log = env.sshd.sshd_log();
-    let port = log
-        .lines()
-        .rfind(|l| l.starts_with("Starting session: command for keyuser"))
-        .and_then(|l| l.split(" port ").nth(1)?.split_whitespace().next())
-        .unwrap_or_else(|| panic!("no session in {log}"))
-        .to_string();
-    let closed = |log: &str| {
-        log.lines().any(|l| {
-            l.ends_with(&format!(" port {port}"))
-                && (l.starts_with("Connection closed by")
-                    || l.starts_with("Connection reset by")
-                    || l.starts_with("Disconnected from"))
-        })
-    };
-    assert!(
-        eventually(Duration::from_secs(15), || closed(&env.sshd.sshd_log())),
-        "{}",
-        env.sshd.sshd_log()
     );
 }

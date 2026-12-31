@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hub_platform::run_once;
+use crate::run_once;
 use tokio::process::Command;
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -49,7 +49,7 @@ fn read_pids(file: &Path) -> Vec<u32> {
 }
 
 fn assert_gone(pids: &[u32]) {
-    let platform = hub_platform::native();
+    let platform = crate::native();
     let deadline = Instant::now() + Duration::from_secs(5);
     while pids.iter().any(|&pid| platform.is_alive(pid)) {
         assert!(Instant::now() < deadline, "one of {pids:?} still runs");

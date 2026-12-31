@@ -1,7 +1,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hub_platform::systemd_quote_exec;
+use crate::systemd_quote_exec;
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
@@ -22,7 +22,7 @@ fn now_ms() -> u64 {
 
 #[test]
 fn this_process_started_a_moment_ago() {
-    let p = hub_platform::native();
+    let p = crate::native();
     let started = p.process_started_at(std::process::id()).unwrap();
     let now = now_ms();
     assert!(started <= now + 1000, "{started} is after {now}");
@@ -32,9 +32,9 @@ fn this_process_started_a_moment_ago() {
 
 #[test]
 fn terminate_ends_a_process_and_a_second_call_is_fine() {
-    let p = hub_platform::native();
+    let p = crate::native();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["helper_sleep", "--exact"])
+        .args(["tests::process::helper_sleep", "--exact"])
         .env(HELPER_ENV, "sleep")
         .stdout(Stdio::null())
         .spawn()
@@ -66,6 +66,6 @@ fn systemd_exec_quoting() {
 
 #[test]
 fn this_computer_has_a_name() {
-    let name = hub_platform::native().computer_name().unwrap();
+    let name = crate::native().computer_name().unwrap();
     assert!(!name.is_empty() && !name.contains(['.', '\0']), "{name:?}");
 }

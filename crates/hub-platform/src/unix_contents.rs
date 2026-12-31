@@ -134,3 +134,6 @@ fn sized(read: impl Fn(*mut u8, usize) -> isize) -> io::Result<Vec<u8>> {
     }
     Ok(buf)
 }
+
+#[cfg(test)]
+mod tests;

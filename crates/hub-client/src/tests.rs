@@ -4,16 +4,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hub_client::{
+use crate::{
     API_VERSION, Client, ClientError, NOT_RESPONDING, NOT_RUNNING, Timeouts, VERSION_MISMATCH,
 };
 
-fn short() -> Timeouts {
+fn patient() -> Timeouts {
     Timeouts {
         connect: Duration::from_secs(1),
-        request: Duration::from_secs(1),
-        scan: Duration::from_secs(1),
-        remove: Duration::from_secs(1),
+        request: Duration::from_secs(30),
+        scan: Duration::from_secs(30),
+        remove: Duration::from_secs(30),
     }
 }
 
@@ -95,7 +95,7 @@ fn state(api: u32) -> (u16, String) {
 }
 
 fn connect(dir: &Path) -> Result<Client, ClientError> {
-    Client::connect(dir, short())
+    Client::connect(dir, patient())
 }
 
 #[test]
@@ -157,8 +157,12 @@ fn a_core_that_never_answers_is_not_responding() {
         }
     });
     write_core(dir.path(), port);
+    let quick = Timeouts {
+        request: Duration::from_millis(100),
+        ..patient()
+    };
     let started = Instant::now();
-    let err = connect(dir.path()).err().unwrap();
+    let err = Client::connect(dir.path(), quick).err().unwrap();
     assert!(matches!(err, ClientError::NotResponding), "{err:?}");
     assert_eq!(err.to_string(), NOT_RESPONDING);
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -272,12 +276,12 @@ fn connect_any_version_reaches_a_core_of_another_api_version() {
     ));
     seen.lock().unwrap().clear();
 
-    let client = Client::connect_any_version(dir.path(), short()).unwrap();
+    let client = Client::connect_any_version(dir.path(), patient()).unwrap();
     assert!(seen.lock().unwrap().is_empty());
     let hub = client.hub().unwrap();
     assert_eq!(
         hub,
-        hub_client::HubInfo {
+        crate::HubInfo {
             api: 7,
             version: "9.9.9".to_string(),
             pid: 4321
@@ -298,7 +302,7 @@ fn connect_any_version_reaches_a_core_of_another_api_version() {
 fn connect_any_version_without_a_core_is_not_running() {
     let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
-        Client::connect_any_version(dir.path(), short())
+        Client::connect_any_version(dir.path(), patient())
             .err()
             .unwrap(),
         ClientError::NotRunning
@@ -310,7 +314,7 @@ fn connect_any_version_without_a_core_is_not_running() {
         .port();
     write_core(dir.path(), port);
     assert!(matches!(
-        Client::connect_any_version(dir.path(), short())
+        Client::connect_any_version(dir.path(), patient())
             .err()
             .unwrap(),
         ClientError::NotRunning
@@ -320,15 +324,15 @@ fn connect_any_version_without_a_core_is_not_running() {
 #[test]
 fn core_json_with_and_without_the_start_time() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(hub_client::read_core_file(dir.path()), None);
+    assert_eq!(crate::read_core_file(dir.path()), None);
     std::fs::write(
         dir.path().join("core.json"),
         r#"{"pid":5,"port":7801,"startedAt":1765090000123}"#,
     )
     .unwrap();
     assert_eq!(
-        hub_client::read_core_file(dir.path()),
-        Some(hub_client::CoreFile {
+        crate::read_core_file(dir.path()),
+        Some(crate::CoreFile {
             pid: 5,
             port: 7801,
             started_at: Some(1_765_090_000_123),
@@ -337,10 +341,7 @@ fn core_json_with_and_without_the_start_time() {
         })
     );
     std::fs::write(dir.path().join("core.json"), r#"{"pid":5,"port":7801}"#).unwrap();
-    assert_eq!(
-        hub_client::read_core_file(dir.path()).unwrap().started_at,
-        None
-    );
+    assert_eq!(crate::read_core_file(dir.path()).unwrap().started_at, None);
 }
 
 #[test]
@@ -351,21 +352,13 @@ fn core_json_with_and_without_bound_to_session() {
         r#"{"pid":5,"port":7801,"startedAt":1,"boundToSession":true}"#,
     )
     .unwrap();
-    assert!(
-        hub_client::read_core_file(dir.path())
-            .unwrap()
-            .bound_to_session
-    );
+    assert!(crate::read_core_file(dir.path()).unwrap().bound_to_session);
     std::fs::write(
         dir.path().join("core.json"),
         r#"{"pid":5,"port":7801,"startedAt":1}"#,
     )
     .unwrap();
-    assert!(
-        !hub_client::read_core_file(dir.path())
-            .unwrap()
-            .bound_to_session
-    );
+    assert!(!crate::read_core_file(dir.path()).unwrap().bound_to_session);
 }
 
 #[test]
@@ -377,10 +370,7 @@ fn core_json_with_and_without_the_hub_id() {
     )
     .unwrap();
     assert_eq!(
-        hub_client::read_core_file(dir.path())
-            .unwrap()
-            .hub_id
-            .as_deref(),
+        crate::read_core_file(dir.path()).unwrap().hub_id.as_deref(),
         Some("01JF3Q8V7N2M4K5P6R7S8T9V0W")
     );
     std::fs::write(
@@ -388,7 +378,7 @@ fn core_json_with_and_without_the_hub_id() {
         r#"{"pid":5,"port":7801,"startedAt":1}"#,
     )
     .unwrap();
-    assert_eq!(hub_client::read_core_file(dir.path()).unwrap().hub_id, None);
+    assert_eq!(crate::read_core_file(dir.path()).unwrap().hub_id, None);
 }
 
 #[test]
@@ -474,20 +464,21 @@ fn remove_agent_has_its_own_timeout() {
         if line.starts_with("GET /api/auth/state") {
             return state(API_VERSION);
         }
-        std::thread::sleep(Duration::from_secs(2));
         if line.starts_with("DELETE /api/agents/") {
+            std::thread::sleep(Duration::from_millis(300));
             (204, String::new())
         } else {
-            (200, r#"{"sessions":[],"seq":0,"run":"01JFA"}"#.to_string())
+            loop {
+                std::thread::park();
+            }
         }
     });
     write_core(dir.path(), port);
-    let timeouts = Timeouts {
-        request: Duration::from_secs(1),
-        remove: Duration::from_secs(3),
-        ..short()
+    let mut client = connect(dir.path()).unwrap();
+    client.timeouts = Timeouts {
+        request: Duration::from_millis(100),
+        ..patient()
     };
-    let client = Client::connect(dir.path(), timeouts).unwrap();
     client.remove_agent("01JF9Q0000000000000000000").unwrap();
     let err = client.list_sessions().err().unwrap();
     assert!(matches!(err, ClientError::NotResponding), "{err:?}");

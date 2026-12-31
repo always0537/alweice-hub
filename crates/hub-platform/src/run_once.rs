@@ -74,3 +74,6 @@ async fn drain(pipe: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>, keep: u
         kept.extend_from_slice(&chunk[..n.min(room)]);
     }
 }
+
+#[cfg(test)]
+mod tests;

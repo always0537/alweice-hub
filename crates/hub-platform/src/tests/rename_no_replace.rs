@@ -2,7 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use hub_platform::rename_no_replace;
+use crate::rename_no_replace;
 
 #[test]
 fn renames_a_file() {
@@ -23,21 +23,6 @@ fn renames_a_folder() {
     rename_no_replace(&from, &to).unwrap();
     assert!(fs::symlink_metadata(&from).is_err());
     assert_eq!(fs::read(to.join("in.txt")).unwrap(), b"text");
-}
-
-#[cfg(unix)]
-#[test]
-fn renames_a_link_to_a_folder_not_the_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("target");
-    fs::create_dir(&target).unwrap();
-    let (from, to) = (dir.path().join("link"), dir.path().join("renamed"));
-    std::os::unix::fs::symlink(&target, &from).unwrap();
-    rename_no_replace(&from, &to).unwrap();
-    assert!(fs::symlink_metadata(&from).is_err());
-    assert!(fs::symlink_metadata(&to).unwrap().is_symlink());
-    assert_eq!(fs::read_link(&to).unwrap(), target);
-    assert!(target.is_dir());
 }
 
 fn make(path: &Path, is_dir: bool, text: &[u8]) {

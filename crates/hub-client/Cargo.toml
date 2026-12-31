@@ -27,19 +27,3 @@ workspace-hack.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-
-[[test]]
-name = "release"
-required-features = ["test-hooks"]
-
-[[test]]
-name = "signature"
-required-features = ["test-hooks"]
-
-[[test]]
-name = "latest"
-required-features = ["test-hooks"]
-
-[[test]]
-name = "download"
-required-features = ["test-hooks"]

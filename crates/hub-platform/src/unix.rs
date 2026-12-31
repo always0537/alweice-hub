@@ -918,4 +918,116 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_link(&at).unwrap(), Path::new("/nonexistent/x"));
     }
+
+    #[test]
+    fn copies_links_to_a_file_a_folder_and_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file.txt");
+        fs::write(&file, b"text").unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("in.txt"), b"in").unwrap();
+        let missing = dir.path().join("missing");
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+
+        for (name, target) in [
+            ("to-file", &file),
+            ("to-folder", &folder),
+            ("to-missing", &missing),
+        ] {
+            let link = dir.path().join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let copy = out.join(name);
+            crate::copy_link(&link, &copy).unwrap();
+            assert!(fs::symlink_metadata(&copy).unwrap().is_symlink(), "{name}");
+            assert_eq!(fs::read_link(&copy).unwrap(), fs::read_link(&link).unwrap());
+        }
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_taken_name_is_already_exists() {
+        use std::io::ErrorKind;
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("anywhere", &link).unwrap();
+        let taken = dir.path().join("taken");
+        fs::write(&taken, b"mine").unwrap();
+        let e = crate::copy_link(&link, &taken).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&taken).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn linux_marks_nothing_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [".dot", "plain"] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"x").unwrap();
+            assert!(!crate::has_hidden_attribute(
+                &fs::symlink_metadata(&path).unwrap()
+            ));
+        }
+        assert!(!crate::has_hidden_attribute(
+            &fs::symlink_metadata(dir.path()).unwrap()
+        ));
+    }
+
+    #[test]
+    fn a_link_is_refused_and_its_folder_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = dir.path().join("theirs");
+        fs::create_dir(&theirs).unwrap();
+        fs::set_permissions(&theirs, fs::Permissions::from_mode(0o777)).unwrap();
+        let trash = dir.path().join(".alweice-trash-12345678");
+        std::os::unix::fs::symlink(&theirs, &trash).unwrap();
+        assert!(crate::create_trash_dir(&trash).is_err());
+        let mode = fs::metadata(&theirs).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o777);
+    }
+
+    #[test]
+    fn reads_the_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, b"a").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(crate::unix_mode(&fs::metadata(&file).unwrap()), Some(0o640));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o4755)).unwrap();
+        assert_eq!(
+            crate::unix_mode(&fs::metadata(&file).unwrap()),
+            Some(0o4755)
+        );
+    }
+
+    #[test]
+    fn linux_root_of_the_file_system_is_slash_or_a_mount_point() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let volume = crate::volume_of(dir.path()).unwrap();
+        let dev = fs::metadata(dir.path()).unwrap().dev();
+        assert_eq!(volume.id, dev.to_string());
+        assert_eq!(fs::metadata(&volume.root).unwrap().dev(), dev);
+        if let Some(parent) = volume.root.parent() {
+            assert_ne!(fs::metadata(parent).unwrap().dev(), dev);
+        }
+    }
+
+    #[test]
+    fn renames_a_link_to_a_folder_not_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let (from, to) = (dir.path().join("link"), dir.path().join("renamed"));
+        std::os::unix::fs::symlink(&target, &from).unwrap();
+        crate::rename_no_replace(&from, &to).unwrap();
+        assert!(fs::symlink_metadata(&from).is_err());
+        assert!(fs::symlink_metadata(&to).unwrap().is_symlink());
+        assert_eq!(fs::read_link(&to).unwrap(), target);
+        assert!(target.is_dir());
+    }
 }

@@ -1,10 +1,8 @@
+use crate::release::{PUBLIC_KEY, SignatureError, signing_message, verify_sums_signature_with};
+use crate::testing::signer::TestSigner;
+use crate::version::Version;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use hub_client::release::{
-    PUBLIC_KEY, SignatureError, signing_message, verify_sums_signature_with,
-};
-use hub_client::testing::signer::TestSigner;
-use hub_client::version::Version;
 
 const SUMS: &[u8] =
     b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  alweice-hub-linux-x64\n";

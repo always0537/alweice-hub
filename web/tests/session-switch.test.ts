@@ -146,6 +146,19 @@ describe('showing from the cache (I1)', () => {
     expect(reads('S2')).toBe(1)
   })
 
+  it('switching neither ends nor interrupts a conversation', async () => {
+    items('S1', [u('one')], { turnRunning: true })
+    items('S2', [u('two')], { turnRunning: true })
+    await openWith('/sessions/S1', [running('S1'), running('S2')])
+    for (const id of ['S2', 'S1', 'S2']) {
+      await go(`/sessions/${id}`)
+      expect(shownText()).toContain(id === 'S1' ? 'one' : 'two')
+    }
+    expect(calls.filter((c) => /\/(end|interrupt)$/.test(c.path))).toEqual([])
+    const rows = wrapper.findAll('[data-test=session]')
+    expect(rows.map((r) => r.attributes('data-state'))).toEqual(['running', 'running'])
+  })
+
   it('quick switches show the last one', async () => {
     items('S1', [u('one')], {}, { state: 'ended' })
     const s2 = later()
