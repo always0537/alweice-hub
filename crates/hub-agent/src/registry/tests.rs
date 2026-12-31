@@ -1,6 +1,6 @@
 use std::fs;
 
-use hub_platform::testing::write_fake_cli;
+use hub_platform::testing::{write_failing_cli, write_fake_cli};
 use rusqlite::Connection;
 
 use hub_agent_base::registry::*;
@@ -114,6 +114,25 @@ fn add_shows_the_agent() {
             "status"
         ]
     );
+}
+
+#[test]
+fn a_default_folder_need_not_exist() {
+    let mut s = Setup::new();
+    fs::remove_dir(s.home.path().join(".claude")).unwrap();
+    for (kind, folder) in [
+        ("claude", ".claude"),
+        ("agy", ".gemini"),
+        ("codex", ".codex"),
+    ] {
+        write_failing_cli(s.bin.path(), kind, "Error: not signed in", 1).unwrap();
+        let a = s.add(kind, None, kind).unwrap();
+        assert_eq!(a.status, Status::NotSignedIn, "{kind}");
+        assert!(a.is_default_dir, "{kind}");
+        let folder = s.home.path().join(folder);
+        assert_eq!(a.dir_path, folder.display().to_string());
+        assert!(!folder.exists(), "{kind}");
+    }
 }
 
 #[test]
