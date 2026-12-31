@@ -1,7 +1,3 @@
-//! The error body every non-2xx response carries:
-//! `{"error": {"code": "NOT_FOUND", "message": "Not found."}}`. The web app shows `message` as is.
-//! An error about one thing the web app names itself has it in `detail`, beside `message`.
-
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -16,14 +12,12 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
-    /// Left out of the body when there is none.
     pub detail: Option<String>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> ApiError {
-        // A proxy in front of the core (Cloudflare Tunnel) puts its own page in place of the body
-        // of these two. Something the core depends on failing is 424.
+        // Cloudflare Tunnel puts its own page in place of the body of these two.
         debug_assert!(
             status != StatusCode::BAD_GATEWAY && status != StatusCode::GATEWAY_TIMEOUT,
             "{code}: {status} loses its body behind a proxy; use 424"
@@ -71,12 +65,10 @@ impl ApiError {
         )
     }
 
-    /// A request of a locked browser (PRD-27): only unlocking and signing in or out pass.
     pub fn locked() -> ApiError {
         Self::new(StatusCode::LOCKED, "LOCKED", "The Hub is locked.")
     }
 
-    /// A route only a signed-in browser may use, called with the CLI's token.
     pub fn browser_only() -> ApiError {
         Self::new(
             StatusCode::FORBIDDEN,
@@ -93,7 +85,6 @@ impl ApiError {
         )
     }
 
-    /// The fifth wrong password in a row on the lock screen: the sign-in is gone.
     pub fn unlock_signed_out() -> ApiError {
         Self::new(
             StatusCode::UNAUTHORIZED,
@@ -102,12 +93,10 @@ impl ApiError {
         )
     }
 
-    /// A passkey cannot be used at the address of the request; `message` says why.
     pub fn passkey_unavailable(message: impl Into<String>) -> ApiError {
         Self::new(StatusCode::CONFLICT, "PASSKEY_UNAVAILABLE", message)
     }
 
-    /// Adding a passkey later than a minute after signing in, without the password.
     pub fn password_required() -> ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -116,7 +105,6 @@ impl ApiError {
         )
     }
 
-    /// No passkey challenge of this sign-in is valid (none given, expired or used).
     pub fn passkey_expired() -> ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -125,7 +113,6 @@ impl ApiError {
         )
     }
 
-    /// A passkey registration that does not pass the checks.
     pub fn passkey_setup_failed() -> ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -134,7 +121,6 @@ impl ApiError {
         )
     }
 
-    /// A passkey whose key is neither ES256 nor RS256.
     pub fn passkey_unsupported() -> ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -143,7 +129,6 @@ impl ApiError {
         )
     }
 
-    /// Unlocking with a passkey on a device that has none.
     pub fn no_passkey() -> ApiError {
         Self::new(
             StatusCode::CONFLICT,
@@ -152,7 +137,6 @@ impl ApiError {
         )
     }
 
-    /// A passkey assertion that does not pass the checks.
     pub fn passkey_unlock_failed() -> ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -189,8 +173,6 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.")
     }
 
-    /// A machine id (PRD-33) that is not on the machine list; the forwarding, the machine
-    /// routes and redeploying all answer with it.
     pub fn machine_not_found() -> ApiError {
         Self::new(
             StatusCode::NOT_FOUND,
@@ -215,7 +197,6 @@ impl ApiError {
         )
     }
 
-    /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
         Self::new(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -240,7 +221,6 @@ impl ApiError {
         )
     }
 
-    /// The caller writes the cause to the log.
     pub fn internal() -> ApiError {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -260,7 +240,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Logs what went wrong and returns the 500 to send. `context` and `err` must not hold secrets.
+/// `context` and `err` must not hold secrets: they go to the log.
 pub fn internal(log: &Log, context: &str, err: impl std::fmt::Display) -> ApiError {
     log.error(&format!("{context}: {err}"));
     ApiError::internal()

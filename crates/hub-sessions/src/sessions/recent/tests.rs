@@ -7,7 +7,6 @@ use crate::sessions::db::{self, NewSession};
 use crate::sessions::recent;
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 
-/// A folder under the fixture's working folder, made on disk; its path as a string.
 fn folder(fx: &Fixture, name: &str) -> String {
     let path = fx.work.join(name);
     std::fs::create_dir_all(&path).unwrap();
@@ -115,7 +114,6 @@ fn failed_insert_records_nothing() {
     let before = list(&conn, ok);
     assert_eq!(before, [y.clone(), x.clone()]);
 
-    // The same agent session again, in the older folder.
     assert!(matches!(
         insert(&mut conn, ok, S1, &x),
         Err(SessionError::AlreadyAdded)

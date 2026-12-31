@@ -1,6 +1,3 @@
-//! Linux: processes (creation time, alive, terminate, detached start), systemd user services
-//! and linger. Run values do not exist here.
-
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
@@ -10,22 +7,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// Login start is a systemd user service here, not a Run value.
 pub(crate) const HAS_RUN_VALUES: bool = false;
 
-/// How long `systemctl` and `loginctl` may take.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-/// `close_range(2)` flag: mark the fds close-on-exec instead of closing them.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
-/// Where the fallback stops marking fds close-on-exec.
 const MAX_FD_FALLBACK: libc::c_int = 65_536;
 
 fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "not available on Linux")
 }
 
-/// The command name in `/proc/<pid>/stat`, which may hold spaces and parentheses and which the
-/// kernel cuts at 15 bytes, also inside a character; then the fields from field 3 (state) on.
+/// The name may hold spaces and parentheses; the kernel cuts it at 15 bytes, also inside a
+/// character.
 pub(crate) fn stat(pid: u32) -> Option<(String, Vec<String>)> {
     let bytes = fs::read(format!("/proc/{pid}/stat")).ok()?;
     let text = String::from_utf8_lossy(&bytes);
@@ -48,8 +41,7 @@ fn boot_time_secs() -> Option<u64> {
         .ok()
 }
 
-/// Field 22 of `/proc/<pid>/stat` (clock ticks after boot) plus the boot time, in
-/// milliseconds. `None` for a process that does not exist or is a zombie.
+/// Field 22 of `/proc/<pid>/stat` counts clock ticks after boot.
 pub(crate) fn process_started_at(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
@@ -88,8 +80,7 @@ pub(crate) fn terminate(pid: u32) -> io::Result<()> {
     }
 }
 
-/// Marks every fd from 3 up close-on-exec. Runs between fork and exec, so it only makes
-/// async-signal-safe calls.
+/// Runs between fork and exec, so it only makes async-signal-safe calls.
 pub(crate) fn cloexec_from_3() {
     // SAFETY: close_range(2) through syscall(2); fails with ENOSYS on kernels before 5.11.
     let done = unsafe {
@@ -108,9 +99,7 @@ pub(crate) fn cloexec_from_3() {
     }
 }
 
-/// Starts `exe` in a session of its own (`setsid`), with `/dev/null` as stdin, stdout and
-/// stderr and no other fd: every fd from 3 up is made close-on-exec first, so one this process
-/// inherited without that flag (a caller's pipe) is not passed on.
+/// An inherited fd without close-on-exec (a caller's pipe) would stay open in `exe`.
 pub(crate) fn spawn_detached(
     exe: &Path,
     args: &[OsString],
@@ -144,8 +133,7 @@ pub(crate) fn spawn_detached(
     Ok(child.id())
 }
 
-/// `systemd-run`'s arguments to run `exe args` in a scope of its own under the user manager,
-/// as that very process (`--scope`), removed once it ends even when it failed (`--collect`).
+/// With `--scope` systemd-run becomes `exe` itself, so the pid stays the same.
 fn systemd_run_args(exe: &Path, args: &[OsString]) -> Vec<OsString> {
     let mut all: Vec<OsString> = ["--user", "--scope", "--collect", "--quiet", "--"]
         .into_iter()
@@ -166,7 +154,6 @@ pub(crate) fn spawn_outside_service(
     if !under_service {
         return spawn_detached(exe, args, cwd, env_remove);
     }
-    // Found on PATH, as `systemctl` is.
     spawn_detached(
         Path::new("systemd-run"),
         &systemd_run_args(exe, args),
@@ -185,9 +172,6 @@ pub(crate) fn spawn_beside(
     spawn_detached(exe, args, cwd, env_remove)
 }
 
-/// Runs a program directly (no shell), with stdin on `/dev/null`, and waits up to 5 s; on
-/// timeout it is killed and an error returned. Its exit status and what it printed on stdout.
-/// A program that cannot be started keeps the error's kind (`NotFound` when it is not there).
 fn run_capturing(program: &str, args: &[&str]) -> io::Result<(ExitStatus, String)> {
     let mut child = Command::new(program)
         .args(args)
@@ -196,7 +180,7 @@ fn run_capturing(program: &str, args: &[&str]) -> io::Result<(ExitStatus, String
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("cannot run {program}: {e}")))?;
-    // Both pipes are read on threads of their own, so a program filling one never blocks.
+    // A program blocks once a pipe that nobody reads is full.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -243,12 +227,10 @@ fn run_capturing(program: &str, args: &[&str]) -> io::Result<(ExitStatus, String
     }
 }
 
-/// [`run_capturing`] without its output.
 fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
     run_capturing(program, args).map(|(status, _)| status)
 }
 
-/// Runs the program and turns a non-zero exit into an error.
 fn run_ok(program: &str, args: &[&str]) -> io::Result<()> {
     let status = run(program, args)?;
     if status.success() {
@@ -271,7 +253,6 @@ fn unit_file(name: &str) -> String {
     format!("{name}.service")
 }
 
-/// `$XDG_CONFIG_HOME/systemd/user`, otherwise `<home>/.config/systemd/user`.
 pub(crate) fn unit_dir(home: &Path) -> PathBuf {
     match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(base) if Path::new(&base).is_absolute() => PathBuf::from(base),
@@ -322,13 +303,10 @@ pub(crate) fn linger_enabled(user: &str) -> bool {
     Path::new("/var/lib/systemd/linger").join(user).exists()
 }
 
-/// What `loginctl show-user <user> -p Linger --value` answered: on only for a success that
-/// printed `yes`.
 fn loginctl_says_linger(success: bool, stdout: &str) -> bool {
     success && stdout.trim() == "yes"
 }
 
-/// `None` only when `loginctl` is not there (no systemd); any other failure counts as off.
 pub(crate) fn linger_without_user_bus(user: &str) -> Option<bool> {
     match run_capturing("loginctl", &["show-user", user, "-p", "Linger", "--value"]) {
         Ok((status, stdout)) => Some(loginctl_says_linger(status.success(), &stdout)),
@@ -337,8 +315,7 @@ pub(crate) fn linger_without_user_bus(user: &str) -> Option<bool> {
     }
 }
 
-/// `loginctl --no-ask-password enable-linger <user>`; succeeds only when linger is on
-/// afterwards. `--no-ask-password` makes polkit refuse rather than prompt.
+/// `--no-ask-password` makes polkit refuse rather than prompt.
 pub(crate) fn enable_linger_no_ask(user: &str) -> io::Result<()> {
     if linger_enabled(user) {
         return Ok(());
@@ -370,7 +347,6 @@ fn password_entry<T>(f: impl FnOnce(&libc::passwd) -> Option<T>) -> io::Result<T
     }
 }
 
-/// The name of the effective user, from the password database (not `$USER`).
 pub(crate) fn current_user_name() -> io::Result<String> {
     password_entry(|pwd| {
         // SAFETY: a string of the entry, which is NUL-terminated when it is there.
@@ -461,7 +437,6 @@ pub(crate) fn copy_self_to_temp() -> io::Result<PathBuf> {
     Err(unsupported())
 }
 
-/// No cleanup copies on Linux: nothing to remove.
 pub(crate) fn remove_old_cleanup_copies() {}
 
 #[cfg(any(test, feature = "fake"))]
@@ -583,7 +558,6 @@ mod tests {
 
     #[test]
     fn unit_dir_under_home() {
-        // XDG_CONFIG_HOME is whatever the test runner has; only check the tail.
         assert!(unit_dir(Path::new("/h")).ends_with("systemd/user"));
     }
 

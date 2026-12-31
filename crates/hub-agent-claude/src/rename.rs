@@ -47,7 +47,6 @@ pub(super) fn rename_session(
     Ok(Renamed::Done)
 }
 
-/// One `write_all`: a write cut short leaves at most one unreadable last line, which readers skip.
 fn append_title(path: &Path, id: &str, title: &str) -> io::Result<()> {
     let mut file = OpenOptions::new().read(true).append(true).open(path)?;
     let mut buf = Vec::new();

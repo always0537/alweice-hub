@@ -1,8 +1,3 @@
-//! `/api/sessions*`, `/api/agents/{id}/existing-sessions`, `/api/agents/{id}/recent-folders` and
-//! `/api/commands`: thin HTTP wrappers around [`Sessions`](crate::sessions::Sessions) and the
-//! Hub's command list. Every route sits behind the sign-in gate. Status codes, error codes and
-//! messages all come from [`SessionError`].
-
 use std::collections::BTreeMap;
 
 use axum::Json;
@@ -79,8 +74,6 @@ pub(crate) fn routes() -> Router<SessionsState> {
         .route(QUEUE_PATH, delete(cancel_queued))
 }
 
-/// The response for a failed session request; an internal error is logged under `context` and
-/// answered with the usual 500.
 pub fn session_error(log: &Log, context: &str, err: SessionError) -> Response {
     match err {
         SessionError::Internal(detail) => internal(log, context, detail).into_response(),
@@ -88,8 +81,6 @@ pub fn session_error(log: &Log, context: &str, err: SessionError) -> Response {
     }
 }
 
-/// The refusal to send when the session is not the caller's to talk to. Every route that says
-/// something to the agent asks this first, after its body was read.
 pub(crate) async fn may_talk(
     state: &SessionsState,
     id: &str,
@@ -102,7 +93,6 @@ pub(crate) async fn may_talk(
         .map_err(|e| state.session_error("talk to session", e))
 }
 
-/// The answer to a start or a take-over: the session, and the launch the caller got.
 pub(crate) fn launched(
     status: StatusCode,
     (session, launch): (SessionView, Option<Launch>),
@@ -111,21 +101,16 @@ pub(crate) fn launched(
     (status, header, Json(session)).into_response()
 }
 
-/// `?cwd=<folder>` of `GET /api/agents/{id}/existing-sessions`.
 #[derive(Deserialize)]
 struct CwdQuery {
     cwd: Option<String>,
 }
 
-/// `&session=<id>` of the same route. Read apart from `cwd`: a `session` that cannot be read (given
-/// twice) must not make the folder unreadable too.
 #[derive(Deserialize)]
 struct SessionQuery {
     session: Option<String>,
 }
 
-/// `GET /api/sessions`: running sessions first, then newest change first, with the `seq` of the
-/// last event the list includes and this run's id (ADR-04-3).
 async fn list(State(state): State<SessionsState>) -> Response {
     match state.sessions.list().await {
         Ok((sessions, seq)) => Json(json!({
@@ -138,8 +123,6 @@ async fn list(State(state): State<SessionsState>) -> Response {
     }
 }
 
-/// `POST /api/sessions` with `{"agentId": "...", "cwd": "...", "text": "..."}`: starts the
-/// agent's CLI in `cwd` and sends it `text`. The session is the caller's ([`launched`]).
 async fn create(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -165,7 +148,6 @@ async fn create(
     }
 }
 
-/// `GET /api/sessions/{id}/items`: the conversation, read now from the agent's history.
 async fn items(State(state): State<SessionsState>, Path(id): Path<String>) -> Response {
     match state.sessions.items(&id).await {
         Ok(view) => Json(view).into_response(),
@@ -173,7 +155,6 @@ async fn items(State(state): State<SessionsState>, Path(id): Path<String>) -> Re
     }
 }
 
-/// `DELETE /api/sessions/{id}`: only takes it off the list; the agent's history is not touched.
 async fn remove(State(state): State<SessionsState>, Path(id): Path<String>) -> Response {
     match state.sessions.delete(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -181,9 +162,6 @@ async fn remove(State(state): State<SessionsState>, Path(id): Path<String>) -> R
     }
 }
 
-/// `GET /api/agents/{id}/existing-sessions?cwd=<folder>&session=<id>`. A query that cannot be
-/// read, or has no `cwd`, is asked as the empty folder, which `Sessions` refuses as not absolute.
-/// `session` (optional) is a running session to ask first; one that does not fit is ignored.
 async fn existing(
     State(state): State<SessionsState>,
     Path(id): Path<String>,
@@ -198,16 +176,12 @@ async fn existing(
     }
 }
 
-/// One entry of `GET /api/agents/{id}/recent-folders`.
 #[derive(Serialize)]
 struct RecentFolder {
     path: String,
-    /// Higher is newer, across every agent of this machine.
     used: i64,
 }
 
-/// `GET /api/agents/{id}/recent-folders`: the folders the agent last opened a session in, the
-/// most recent first.
 async fn recent_folders(State(state): State<SessionsState>, Path(id): Path<String>) -> Response {
     match state.sessions.recent_folders(&id).await {
         Ok(recent) => {
@@ -224,8 +198,6 @@ async fn recent_folders(State(state): State<SessionsState>, Path(id): Path<Strin
     }
 }
 
-/// `POST /api/sessions/import` with `{"agentId": "...", "agentSessionId": "...", "cwd": "...",
-/// "session": "..."}`. `session` is as for [`existing`]; one that is not a string counts as none.
 async fn import(
     State(state): State<SessionsState>,
     body: Result<Bytes, BytesRejection>,
@@ -254,12 +226,10 @@ async fn import(
     }
 }
 
-/// The body as a JSON object and the string at `key`, or the 400 to send.
 fn string_body(body: Result<Bytes, BytesRejection>, key: &str) -> Result<String, ApiError> {
     object(body).and_then(|body| Ok(string_field(&body, key)?.to_string()))
 }
 
-/// `"pictures"` of a prompt's body: the ids `PUT /api/attachments` gave; none when missing.
 fn pictures_of(body: &Map<String, Value>) -> Result<Vec<String>, ApiError> {
     let Some(pictures) = body.get("pictures") else {
         return Ok(Vec::new());
@@ -268,9 +238,6 @@ fn pictures_of(body: &Map<String, Value>) -> Result<Vec<String>, ApiError> {
         .map_err(|_| ApiError::bad_request("\"pictures\" must be a list of strings."))
 }
 
-/// `POST /api/sessions/{id}/prompts` with `{"text": "...", "pictures": ["<id>"]}` (`pictures` is
-/// optional): handed to the agent, answered with its queue id without waiting for the agent to
-/// read it.
 async fn prompt(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -296,7 +263,6 @@ async fn prompt(
     }
 }
 
-/// `POST /api/sessions/{id}/interrupt` with `{}`: answered once the agent stopped the turn.
 async fn interrupt(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -315,8 +281,6 @@ async fn interrupt(
     }
 }
 
-/// `POST /api/sessions/{id}/send-now` with `{}`: answered once the agent has read every prompt
-/// that was unread, at the latest after 10 seconds.
 async fn send_now(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -335,8 +299,6 @@ async fn send_now(
     }
 }
 
-/// `POST /api/sessions/{id}/background/{taskId}/stop` with `{}`: answered once the agent took
-/// it; the work leaves the list with a later `session.state` (PRD-20 I3).
 async fn stop_task(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -355,16 +317,11 @@ async fn stop_task(
     }
 }
 
-/// What a request is answered with.
 enum Given {
     Answer(Answer),
-    /// A message instead of an answer.
     Reply(String),
 }
 
-/// What a body answers a request with: `{"optionId": "..."}`, `{"answers": {"<question>":
-/// ["<option>"]}, "own": {"<question>": "..."}}` (`own` is optional), or `{"reply": "..."}`.
-/// Whether it fits the request is for `Sessions` to say.
 fn given_of(body: &Map<String, Value>) -> Result<Given, ApiError> {
     if body.contains_key("reply") {
         if body.contains_key("optionId") || body.contains_key("answers") {
@@ -391,7 +348,6 @@ fn given_of(body: &Map<String, Value>) -> Result<Given, ApiError> {
     Ok(Given::Answer(Answer::Option { option_id }))
 }
 
-/// `POST /api/sessions/{id}/requests/{requestId}` with an answer or a message.
 async fn answer(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -415,7 +371,6 @@ async fn answer(
     }
 }
 
-/// `PUT /api/sessions/{id}/model` with `{"model": "..."}`: answered once the agent switched.
 async fn set_model(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -435,7 +390,6 @@ async fn set_model(
     }
 }
 
-/// `PUT /api/sessions/{id}/mode` with `{"mode": "..."}`: answered once the agent switched.
 async fn set_mode(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -455,7 +409,6 @@ async fn set_mode(
     }
 }
 
-/// `PUT /api/sessions/{id}/effort` with `{"effort": "..."}`: answered once the agent switched.
 async fn set_effort(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -475,8 +428,6 @@ async fn set_effort(
     }
 }
 
-/// `POST /api/sessions/{id}/end` with `{}`: the CLI is asked to end; answered without waiting
-/// for that. An ended session is answered the same.
 async fn end(
     State(state): State<SessionsState>,
     Path(id): Path<String>,
@@ -491,11 +442,6 @@ async fn end(
     }
 }
 
-/// `POST /api/sessions/{id}/resume` with `{"replaces": "<session id>"}`: the CLI is started again
-/// on the session, which is the caller's then ([`launched`]); one that runs (or starts) is answered
-/// as it is when it is the caller's, else `409 STARTED_ELSEWHERE`. `replaces` (optional) is a
-/// session to take off the list once this one runs, if it is still empty; the answer does not wait
-/// for that or tell of it (`session.removed` does).
 async fn resume(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -521,8 +467,6 @@ async fn resume(
     }
 }
 
-/// `POST /api/sessions/{id}/take-over` with `{}`: a running session is the caller's from now on
-/// ([`launched`]), and what it does goes on.
 async fn take_over(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -538,8 +482,6 @@ async fn take_over(
     }
 }
 
-/// `PUT /api/sessions/{id}/pin` with `{"pinned": true}` or `{"pinned": false}`: answered with
-/// the session as it is now. Pinning a pinned session keeps its time.
 async fn set_pinned(
     State(state): State<SessionsState>,
     Path(id): Path<String>,
@@ -573,9 +515,6 @@ pub(crate) fn session_name(typed: &str) -> Result<String, ApiError> {
     Ok(name)
 }
 
-/// `PUT /api/sessions/{id}/title` with `{"title":"…"}`: renames the session to the title,
-/// normalized (PRD-30 I5). The checks come in this order: the body, the title's type, empty,
-/// too long, then whether the session exists.
 async fn rename(
     State(state): State<SessionsState>,
     Path(id): Path<String>,
@@ -592,8 +531,6 @@ async fn rename(
     }
 }
 
-/// `POST /api/sessions/{id}/seen` with `{}`: the session's result was seen. Answered the same
-/// when there was nothing to see.
 async fn seen(
     State(state): State<SessionsState>,
     Path(id): Path<String>,
@@ -608,7 +545,6 @@ async fn seen(
     }
 }
 
-/// `GET /api/commands`: the Hub's commands, with the fields the web app uses (ADR-21-1).
 async fn list_commands() -> Response {
     let commands: Vec<Value> = COMMANDS
         .iter()
@@ -630,8 +566,6 @@ async fn list_commands() -> Response {
     Json(json!({ "commands": commands })).into_response()
 }
 
-/// `"args"` of a command's body: missing, `null` or only white space is none; else the
-/// string trimmed.
 fn args_of(body: &Map<String, Value>) -> Result<Option<String>, ApiError> {
     match body.get("args") {
         None | Some(Value::Null) => Ok(None),
@@ -643,9 +577,6 @@ fn args_of(body: &Map<String, Value>) -> Result<Option<String>, ApiError> {
     }
 }
 
-/// `POST /api/sessions/{id}/commands` with `{"name": "compact", "args": "..."}`: made from the
-/// command list and queued behind the running turn, answered with its queue id. A name not in
-/// the list, or of a command the web app runs, is a 400 whether the session exists or not.
 async fn run_command(
     State(state): State<SessionsState>,
     caller: Caller,
@@ -675,8 +606,6 @@ async fn run_command(
     }
 }
 
-/// `DELETE /api/sessions/{id}/queue/{queueId}`: takes a queued command off the queue. The
-/// body is not read.
 async fn cancel_queued(
     State(state): State<SessionsState>,
     caller: Caller,

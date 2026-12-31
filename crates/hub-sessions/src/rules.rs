@@ -4,7 +4,6 @@ use hub_base::paths::{Forward, Limit, MESSAGE_BODY_LIMIT, PathRule, Upload};
 use crate::agent_mcp::MCP_PATH;
 use crate::{attachments, pictures, variables};
 
-/// The rules of this part's paths.
 pub fn rules() -> Vec<PathRule> {
     let limit = |path, forwarded| PathRule {
         limit: Some(Limit {
@@ -20,8 +19,6 @@ pub fn rules() -> Vec<PathRule> {
             upload: Upload::LocalAndForwarded,
             ..PathRule::new(Exact(attachments::api::UPLOAD_PATH))
         },
-        // What this core puts on its own content of that kind (PRD-60), and so on another
-        // machine's.
         PathRule {
             policy: Some(pictures::api::policy),
             ..PathRule::new(Segments(&["api", "pictures", "*", "view"]))

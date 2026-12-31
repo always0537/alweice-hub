@@ -1,7 +1,5 @@
 #![cfg(feature = "testing")]
 
-//! Signing in to a service and out of it.
-
 mod common;
 
 use std::io::Write;
@@ -30,7 +28,6 @@ fn only_a_browser_signed_in_here() {
     for (method, path) in ROUTES {
         let r = core.req(method, path, &[JSON], Some("{}"));
         assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
-        // Also when another Hub says it asks for a browser.
         let bearer = core.bearer();
         let headers = [("Authorization", bearer.as_str()), JSON];
         for via in [&[][..], &[("x-alweice-via", "browser")]] {
@@ -307,7 +304,6 @@ fn a_forgotten_client_registers_again() {
     assert!(fake.seen(Step::Register).is_empty());
 }
 
-/// Who the Hub is at the service in the sign-in page at `url`.
 fn client_of(url: &str) -> String {
     query(url, "client_id").unwrap().to_string()
 }
@@ -323,7 +319,6 @@ fn an_attempt_nobody_came_back_from() {
     assert_eq!(count(&core, "service_clients"), 1);
     assert_eq!(come_back(&core, &cookie, &fake, &url).status, 200);
 
-    // The press that finds out may itself fail.
     let last = client_of(&page(&core, &cookie));
     assert_eq!(last, second);
     fake.answer_next(Step::Probe, Reply::Status(500));
@@ -333,7 +328,6 @@ fn an_attempt_nobody_came_back_from() {
     assert_eq!(fake.seen(Step::Register).len(), 3);
     assert_eq!(come_back(&core, &cookie, &fake, &url).status, 200);
 
-    // Nor did the browser come back when it took too long.
     let old = client_of(&page(&core, &cookie));
     core.clock.advance(15 * 60);
     unlock(&core, &cookie);
@@ -355,7 +349,6 @@ fn a_client_that_works_is_kept() {
     assert_eq!(client_of(&page(&core, &cookie)), client);
     assert_eq!(fake.seen(Step::Register).len(), 1);
 
-    // Nobody came back from that one, but it was for another address.
     let press_at = |host: &str| {
         let origin = format!("http://{host}:{}", core.port);
         let headers = [("Cookie", &*cookie), ("Origin", &*origin), JSON];
@@ -412,7 +405,6 @@ fn disconnecting() {
     fake.sign_in(&core, &cookie);
     add_settings(&core);
     let token = fake.newest_refresh_token();
-    // It does not wait for the service.
     let held = fake.hold(Step::Revoke);
     assert_eq!(disconnect(&core, &cookie).status, 204);
     gone(&core);
@@ -428,7 +420,6 @@ fn disconnecting() {
     wait_until("the failure in the log", || {
         core_log(&core).contains("service jira: revoke: It answered with error 500.")
     });
-    // Neither did the one without a sign-in ask the service.
     assert_eq!(fake.seen(Step::Revoke).len(), 2);
 
     let (core, cookie, fake) = start_with_jira();

@@ -1,5 +1,3 @@
-//! Windows: permissions are ACLs, set with the `windows` crate (advapi32).
-
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -49,14 +47,12 @@ pub(crate) const HOME_VAR: &str = "USERPROFILE";
 
 pub(crate) const PATH_STYLE: Style = Style::Windows;
 
-/// `FILE_ATTRIBUTE_HIDDEN`.
 const HIDDEN: u32 = 0x2;
 
 pub(crate) fn has_hidden_attribute(meta: &fs::Metadata) -> bool {
     meta.file_attributes() & HIDDEN != 0
 }
 
-/// The drives that exist, `C:\` style.
 pub(crate) fn fs_roots() -> Vec<PathBuf> {
     (b'A'..=b'Z')
         .map(|d| PathBuf::from(format!("{}:\\", d as char)))
@@ -64,7 +60,6 @@ pub(crate) fn fs_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// See `crate::release_asset_name`.
 pub(crate) fn release_asset_name() -> Option<&'static str> {
     if cfg!(target_arch = "x86_64") {
         Some("alweice-hub-x86_64-pc-windows-msvc.exe")
@@ -73,22 +68,19 @@ pub(crate) fn release_asset_name() -> Option<&'static str> {
     }
 }
 
-/// Windows has no execute bit: nothing to do.
 pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// `ERROR_SHARING_VIOLATION`.
 pub(crate) fn is_file_in_use(error: &io::Error) -> bool {
     error.raw_os_error() == Some(32)
 }
 
-/// See `crate::unix_mode`.
 pub(crate) fn unix_mode(_meta: &fs::Metadata) -> Option<u32> {
     None
 }
 
-/// See `crate::copy_link`. A junction reads as a folder link here, so it is copied as one.
+/// A junction reads as a folder link here, so it is copied as one.
 pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
     let is_dir = fs::symlink_metadata(link)?.file_type().is_symlink_dir();
@@ -100,18 +92,16 @@ pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Windows has no permission bits: nothing to do.
 pub(crate) fn set_unix_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Windows has no permission bits: the file is made as any other.
 pub(crate) fn create_new_with_mode(path: &Path, _mode: u32) -> io::Result<fs::File> {
     fs::File::create_new(path)
 }
 
-/// See `crate::set_modified`. `std::fs::File`'s own ways to open ask for no
-/// `FILE_WRITE_ATTRIBUTES`, and a folder opens only with `FILE_FLAG_BACKUP_SEMANTICS`.
+/// `std::fs::File`'s own ways to open ask for no `FILE_WRITE_ATTRIBUTES`, and a folder opens
+/// only with `FILE_FLAG_BACKUP_SEMANTICS`.
 pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
     OpenOptions::new()
         .access_mode(FILE_WRITE_ATTRIBUTES.0)
@@ -123,7 +113,6 @@ pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Resu
 /// `ERROR_PRIVILEGE_NOT_HELD`: making a symbolic link without Developer Mode or an administrator.
 const PRIVILEGE_NOT_HELD: i32 = 1314;
 
-/// See `crate::make_link`.
 pub(crate) fn make_link(target: &str, at: &Path) -> io::Result<()> {
     use std::os::windows::fs::{symlink_dir, symlink_file};
     let target = Path::new(target);
@@ -148,8 +137,7 @@ pub(crate) fn make_link(target: &str, at: &Path) -> io::Result<()> {
 /// taken by a file or by a folder.
 const EXISTS_CODES: [i32; 2] = [80, 183];
 
-/// See `crate::rename_no_replace`. Without `MOVEFILE_REPLACE_EXISTING` nothing at `to` is
-/// replaced; without `MOVEFILE_COPY_ALLOWED` a move to another drive fails instead of copying.
+/// Without `MOVEFILE_COPY_ALLOWED` a move to another drive fails instead of copying.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let (w_from, w_to) = (wide_path(from), wide_path(to));
     // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
@@ -171,9 +159,8 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
-/// `path` as a NUL-terminated UTF-16 string, in the `\\?\` form when it is absolute: without it
-/// `MoveFileExW` stops at 260 characters (the executable does not declare `longPathAware`),
-/// where the standard library, which adds the prefix itself, does not.
+/// Without the `\\?\` form `MoveFileExW` stops at 260 characters (the executable does not
+/// declare `longPathAware`).
 pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
     verbatim(path)
         .as_os_str()
@@ -182,8 +169,7 @@ pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
         .collect()
 }
 
-/// `C:\a\b` as `\\?\C:\a\b` and `\\server\share\a` as `\\?\UNC\server\share\a`, with `.`
-/// and `..` resolved (a `\\?\` path takes every part literally). Anything else is returned as is.
+/// A `\\?\` path takes every part literally, so `.` and `..` are resolved first.
 fn verbatim(path: &Path) -> PathBuf {
     use std::path::{Component, Prefix};
     let mut parts = path.components();
@@ -221,8 +207,6 @@ fn verbatim(path: &Path) -> PathBuf {
 /// What Windows uses when `PATHEXT` is not set.
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
-/// `<dir>\<name><ext>` for each folder of `path_env` and each `PATHEXT` extension: the first
-/// that is a file. Relative folders in PATH are skipped.
 pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
     let pathext = std::env::var("PATHEXT")
         .ok()
@@ -245,8 +229,7 @@ fn is_batch_file(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
-/// The system folder's `cmd.exe`. Named in full: a bare `cmd.exe` would be looked for in this
-/// program's own folder first.
+/// A bare `cmd.exe` would be looked for in this program's own folder first.
 pub(crate) fn system_cmd() -> Option<PathBuf> {
     let mut buf = [0u16; 260];
     // SAFETY: the buffer and its length are passed together; the result is the length written.
@@ -257,11 +240,9 @@ pub(crate) fn system_cmd() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("cmd.exe"))
 }
 
-/// `<path> --version`. A `.cmd` or `.bat` only runs through `cmd.exe`:
-/// `cmd.exe /d /c ""<path>" --version"` (cmd removes the outer pair of quotes). The path comes
-/// from searching PATH, never from what a user typed, and cannot contain `"`. cmd expands
-/// `%NAME%` even inside quotes and has no escape for it on its command line, so a batch file
-/// whose path holds `%` is not run (its version is unknown).
+/// A `.cmd` or `.bat` only runs through `cmd.exe`, which removes the outer pair of quotes. It
+/// expands `%NAME%` even inside quotes, with no escape: a batch file whose path holds `%` is
+/// not run.
 pub(crate) fn version_command(path: &Path) -> Option<Command> {
     if is_batch_file(path) {
         let text = path.to_str()?;
@@ -278,27 +259,23 @@ pub(crate) fn version_command(path: &Path) -> Option<Command> {
     }
 }
 
-/// The child starts suspended, so it can be put in the Job object before it runs anything;
-/// [`ProcessGroup::attach`] then lets it run.
+/// Suspended, so it can be put in the Job object before it runs anything.
 pub(crate) fn prepare_group(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
 }
 
 pub(crate) const HOST_OS: crate::HostOs = crate::HostOs::Windows;
 
-/// `%SystemRoot%\System32\OpenSSH`, when it exists.
 pub(crate) fn system_openssh_dir() -> Option<PathBuf> {
     let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty())?;
     let dir = PathBuf::from(root).join("System32").join("OpenSSH");
     dir.is_dir().then_some(dir)
 }
 
-/// Nothing to add: the Job object `prepare_group` leads to already ends the child when this
-/// process ends (its last handle closes, and the Job kills everything in it).
+/// The Job object already ends the child: its last handle closes when this process ends.
 #[cfg(feature = "process")]
 pub(crate) fn tie_to_parent(_cmd: &mut Command) {}
 
-/// Resumes every thread of process `pid` (a process started suspended has one).
 fn resume(pid: u32) -> io::Result<()> {
     // SAFETY: a snapshot of all threads; the handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)? };
@@ -331,8 +308,6 @@ fn resume(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// A Job object holding the child and everything it starts; killing it, or closing its last
-/// handle, ends them all.
 pub(crate) struct ProcessGroup(HANDLE);
 
 // SAFETY: the Job handle is owned by this value and only used with TerminateJobObject and
@@ -346,8 +321,6 @@ impl ProcessGroup {
         ProcessGroup::for_handle(child.as_raw_handle())
     }
 
-    /// A new Job object (killing everything in it when its last handle closes) with process
-    /// `process` in it.
     fn for_handle(process: RawHandle) -> io::Result<ProcessGroup> {
         // SAFETY: no attributes, no name; the handle is owned by the returned value.
         let job = ProcessGroup(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
@@ -367,9 +340,6 @@ impl ProcessGroup {
         Ok(job)
     }
 
-    /// Puts the (suspended) tokio child in a new Job object, then lets it run. Unlike
-    /// [`ProcessGroup::attach`], a child that cannot be put in a job is not let run: the error
-    /// is returned and the caller kills it.
     #[cfg(feature = "process")]
     pub(crate) fn attach_tokio(child: &tokio::process::Child) -> io::Result<ProcessGroup> {
         let gone = || io::Error::other("the child has already exited");
@@ -380,8 +350,6 @@ impl ProcessGroup {
         Ok(job)
     }
 
-    /// Puts the (suspended) child in a new Job object, then lets it run, also when the job
-    /// could not be made (it then runs on its own and only it is killed at the timeout).
     pub(crate) fn attach(child: &Child) -> io::Result<ProcessGroup> {
         let job = ProcessGroup::new(child);
         resume(child.id())?;
@@ -452,7 +420,6 @@ pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The owner SID of the item open at `handle` (with READ_CONTROL).
 fn owner_of(handle: HANDLE) -> io::Result<Sid> {
     let mut owner = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -484,7 +451,6 @@ fn owner_of(handle: HANDLE) -> io::Result<Sid> {
     copied
 }
 
-/// Whether `owner` is one of `allowed`.
 fn owner_allowed(owner: &Sid, allowed: &[Sid]) -> bool {
     allowed
         .iter()
@@ -495,7 +461,6 @@ fn owner_allowed(owner: &Sid, allowed: &[Sid]) -> bool {
 /// `MAX_PATH`: `GetVolumePathNameW` wants at least this plus one, or the input's length plus one.
 const MAX_PATH: usize = 260;
 
-/// See `crate::volume_of`.
 pub(crate) fn volume_of(path: &Path) -> io::Result<crate::Volume> {
     let resolved = fs::canonicalize(path)?;
     let input: Vec<u16> = resolved
@@ -514,7 +479,6 @@ pub(crate) fn volume_of(path: &Path) -> io::Result<crate::Volume> {
     })
 }
 
-/// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\share` as `\\server\share`; anything else as is.
 fn as_user_sees(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -544,15 +508,14 @@ fn open_new_private(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-/// A new file with the ACL of [`write_private_file`], or with none on a drive that has no ACLs
-/// (exFAT).
+/// A drive may have no ACLs (exFAT).
 pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
     let file = open_new_private(path)?;
     let _ = set_private_dacl(HANDLE(file.as_raw_handle()));
     Ok(file)
 }
 
-/// A SID in a buffer this struct owns (u64 so it is aligned like the OS expects).
+/// u64, so that the buffer is aligned as the OS expects.
 pub(crate) struct Sid(Vec<u64>);
 
 impl Sid {
@@ -605,7 +568,6 @@ pub(crate) fn current_user_sid() -> io::Result<Sid> {
     result
 }
 
-/// The three SIDs a private file grants: the current user, SYSTEM, Administrators.
 pub(crate) fn private_sids() -> io::Result<[Sid; 3]> {
     Ok([
         current_user_sid()?,
@@ -628,13 +590,10 @@ fn full_control(sid: &Sid, inheritance: ACE_FLAGS) -> EXPLICIT_ACCESS_W {
     }
 }
 
-/// Replaces the file's DACL with full control for the three SIDs and turns off inheritance.
 fn set_private_dacl(handle: HANDLE) -> io::Result<()> {
     set_dacl(handle, NO_INHERITANCE)
 }
 
-/// Replaces the DACL with full control for the three SIDs, each passed on to children as
-/// `inheritance` says, and stops taking ACEs from the folder above.
 fn set_dacl(handle: HANDLE, inheritance: ACE_FLAGS) -> io::Result<()> {
     let sids = private_sids()?;
     let entries = sids.each_ref().map(|sid| full_control(sid, inheritance));
@@ -681,7 +640,6 @@ pub(crate) fn wait_for_shutdown() -> crate::ShutdownFuture {
     })
 }
 
-/// Reading a file's ACL back, for tests here and in other crates.
 #[cfg(any(test, feature = "fake"))]
 pub(crate) mod check {
     use super::*;
@@ -694,16 +652,13 @@ pub(crate) mod check {
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 
-    /// One ACE: (allowed, inherited, mask, which of `private_sids`).
     pub(crate) type Ace = (bool, bool, u32, Option<usize>);
 
-    /// Whether inheritance is off, and every ACE.
     pub(crate) fn read_acl(path: &Path) -> io::Result<(bool, Vec<Ace>)> {
         let (protected, aces) = read_acl_flags(path)?;
         Ok((protected, aces.into_iter().map(|(ace, _)| ace).collect()))
     }
 
-    /// [`read_acl`] with each ACE's flags (`AceFlags`).
     fn read_acl_flags(path: &Path) -> io::Result<(bool, Vec<(Ace, u8)>)> {
         let expected = private_sids()?;
         let mut dacl: *mut ACL = ptr::null_mut();
@@ -759,7 +714,6 @@ pub(crate) mod check {
         result
     }
 
-    /// `None` when the file is exactly as `write_private_file` leaves it, otherwise what differs.
     pub(crate) fn private_file_problem(path: &Path) -> io::Result<Option<String>> {
         let (protected, mut aces) = read_acl(path)?;
         aces.sort_by_key(|a| a.3);
@@ -774,12 +728,9 @@ pub(crate) mod check {
     }
 
     pub(crate) fn private_dir_problem(_path: &Path) -> io::Result<Option<String>> {
-        // Folders keep their inherited ACL on Windows.
         Ok(None)
     }
 
-    /// The ACEs `create_trash_dir` sets, each passed on to files and folders, and the hidden
-    /// attribute.
     pub(crate) fn trash_dir_problem(path: &Path) -> io::Result<Option<String>> {
         let (protected, mut aces) = read_acl_flags(path)?;
         aces.sort_by_key(|a| a.0.3);
@@ -807,8 +758,7 @@ pub(crate) mod check {
         Ok(path)
     }
 
-    /// See `crate::testing::write_failing_cli`. The redirection comes first: written after the
-    /// text, the space before it would be printed too.
+    /// The redirection comes first: after the text, the space before it would be printed too.
     pub(crate) fn write_failing_cli(
         dir: &Path,
         name: &str,
@@ -823,8 +773,7 @@ pub(crate) mod check {
         Ok(path)
     }
 
-    /// `text` as a PowerShell single-quoted string. PowerShell also takes the typographic
-    /// single quotes as quotes, so those are doubled too.
+    /// PowerShell also takes the typographic single quotes as quotes, so those are doubled too.
     fn ps_quote(text: &str) -> String {
         let mut out = String::from("'");
         for c in text.chars() {
@@ -837,7 +786,6 @@ pub(crate) mod check {
         out
     }
 
-    /// A PowerShell expression for a reply line, its `{{key}}`s read from `$line`.
     fn ps_reply(line: &str) -> String {
         use crate::testing::Part;
         let parts: Vec<String> = crate::testing::template(line)
@@ -854,8 +802,6 @@ pub(crate) mod check {
         }
     }
 
-    /// The PowerShell lines that print `text` (an expression made from `line`) as a line to
-    /// `writer`, after the files the line waits for.
     fn ps_print(
         script: &crate::testing::CliScript,
         line: &str,
@@ -873,7 +819,6 @@ pub(crate) mod check {
         Ok(ps)
     }
 
-    /// See `crate::testing::write_recording_cli`: `name.cmd` runs `name.ps1`.
     pub(crate) fn write_recording_cli(
         dir: &Path,
         name: &str,
@@ -897,8 +842,6 @@ pub(crate) mod check {
         ps.push_str(&format!("$rec = {}\r\n", ps_quote(rec)));
         ps.push_str(PS_RECORD);
         if script.grandchild {
-            // Started by this process, so it is in the same Job (which allows no breakaway);
-            // its output goes to a file, not to this process's stdout.
             ps.push_str(
                 "$gc = Start-Process -FilePath ping -ArgumentList '-n','61','127.0.0.1' \
                  -NoNewWindow -PassThru -RedirectStandardOutput \"$rec.gc\"\r\n",
@@ -944,7 +887,6 @@ pub(crate) mod check {
         write_ps_cli(dir, name, &ps)
     }
 
-    /// Writes `name.ps1` holding `ps`, and `name.cmd`, which runs it; returns the latter's path.
     fn write_ps_cli(dir: &Path, name: &str, ps: &str) -> io::Result<PathBuf> {
         let cli = dir.join(format!("{name}.cmd"));
         // Windows PowerShell 5.1 reads a .ps1 without a BOM in the ANSI code page.
@@ -962,7 +904,6 @@ pub(crate) mod check {
         Ok(cli)
     }
 
-    /// See `crate::testing::write_state_cli`: `name.cmd` runs `name.ps1`.
     pub(crate) fn write_state_cli(
         dir: &Path,
         name: &str,
@@ -1071,7 +1012,6 @@ pub(crate) mod check {
         Ok(ps)
     }
 
-    /// UTF-8 in and out, whatever the console's code pages are; every line flushed.
     const PS_PRELUDE: &str = r#"$ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 try { [Console]::InputEncoding = $utf8 } catch {}
@@ -1095,8 +1035,7 @@ function Get-Field([string]$text, [string]$key) {
 }
 "#;
 
-    /// Writes the recording's first part. The arguments are taken from the command line as
-    /// .NET split it, after `-File <script>`, so PowerShell does not read `--flag` as its own.
+    /// The command line as .NET split it: PowerShell would read `--flag` as its own.
     const PS_RECORD: &str = r#"$argv = [Environment]::GetCommandLineArgs()
 $first = 0
 for ($i = 0; $i -lt $argv.Length; $i++) { if ($argv[$i] -eq '-File') { $first = $i + 2; break } }
@@ -1150,7 +1089,6 @@ mod tests {
 
     #[test]
     fn a_plain_file_is_not_private() {
-        // Guards the check above: a file created normally inherits its folder's ACL.
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("plain");
         fs::write(&f, b"x").unwrap();
@@ -1191,7 +1129,6 @@ mod tests {
 
     #[test]
     fn make_executable_sets_the_execute_bits() {
-        // Windows has no execute bit: Ok, and the file is as it was.
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("tool.exe");
         fs::write(&f, b"contents").unwrap();
@@ -1227,7 +1164,6 @@ mod tests {
         );
         assert_eq!(crate::find_executable("baz", Some(&path)), None);
         assert_eq!(crate::find_executable("foo", None), None);
-        // A folder, and a file without a PATHEXT extension, are not executables.
         fs::create_dir(a.path().join("dir.exe")).unwrap();
         fs::write(a.path().join("plain"), b"").unwrap();
         assert_eq!(crate::find_executable("dir", Some(&path)), None);
@@ -1255,7 +1191,6 @@ mod tests {
         let cmd = sub.join("foo.cmd");
         fs::write(&cmd, "@echo 1.2.3\r\n").unwrap();
         assert_eq!(crate::run_version(&cmd, Duration::from_secs(5)), None);
-        // An .exe there is run directly, without cmd: a missing one simply fails.
         assert_eq!(
             crate::run_version(&sub.join("missing.exe"), Duration::from_secs(5)),
             None
@@ -1330,7 +1265,6 @@ mod tests {
         let trash = dir.path().join("a").join(".alweice-trash-12345678");
         create_trash_dir(&trash).unwrap();
         assert_eq!(crate::testing::trash_dir_problem(&trash).unwrap(), None);
-        // What is made inside takes the same three ACEs, inherited.
         let inner = trash.join("files");
         fs::create_dir(&inner).unwrap();
         let (_, aces) = read_acl(&inner).unwrap();
@@ -1421,7 +1355,6 @@ mod tests {
         fs::create_dir(&sub).unwrap();
         let file_link = dir.path().join("f");
         if let Err(e) = crate::make_link(r"C:\nonexistent\x", &file_link) {
-            // No Developer Mode and not an administrator: nothing is made.
             assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
             assert!(fs::symlink_metadata(&file_link).is_err());
             return;

@@ -1,11 +1,3 @@
-//! Messages between sessions (PRD-57 I4): what the tools `list_sessions` and `send_message` do,
-//! for the sessions of this machine and of the machines registered here.
-//!
-//! [`Messages`] acts for a session as the Hub that owns it, whoever passed the call on: an agent of
-//! this machine ([`tool`]), or the Hub of another machine whose session is this Hub's
-//! ([`remote`]). What an agent here calls for another Hub's session goes to that Hub
-//! ([`requests`]); so does a call of a service's tool ([`services`]).
-
 mod inbox;
 pub(crate) mod mail;
 mod remote;
@@ -36,11 +28,8 @@ use crate::machines::{MachineId, MachineView, Machines, Route};
 use crate::relays::Relays;
 use crate::service_tools::ServiceTools;
 
-/// The mails another Hub handed in lately (PRD-57 I5).
 pub(crate) type Received = Once<Ulid, Delivered>;
 
-/// How long the Hub a message is for may take: at worst it waits 10 seconds for the session to end
-/// and 30 for it to start again.
 pub(crate) const MAIL_WAIT: Duration = Duration::from_secs(60);
 
 const LIST_SESSIONS: &str = "list_sessions";
@@ -55,23 +44,16 @@ const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
 pub struct Messages {
-    /// What this computer is called.
     machine: String,
     log: Log,
-    /// [`MAIL_WAIT`], or what a test set.
     mail_wait: Duration,
     requests: Requests,
-    /// What was done for the `hub.request`s of the machines.
     handled: Once<(MachineId, Ulid), Option<Answer>>,
     services: Arc<ServiceTools>,
-    /// Set once, after the tools were made: the sessions hold the endpoint that holds the tools,
-    /// so what is set must not keep them alive.
     inbox: OnceLock<Arc<dyn SessionInbox>>,
-    /// Set once, as `inbox`: the machines are made after the tools too.
     machines: OnceLock<Machines>,
 }
 
-/// One entry of `list_sessions`, its keys in the order the agent reads them.
 #[derive(Debug, Serialize)]
 struct Listed {
     id: String,
@@ -83,7 +65,6 @@ struct Listed {
     you: bool,
     #[serde(skip)]
     updated_at: i64,
-    /// The machine it is on; `None` for this one.
     #[serde(skip)]
     on: Option<MachineId>,
 }
@@ -101,8 +82,6 @@ fn not_delivered(why: &str) -> ToolOutcome {
     ToolOutcome::Err(format!("Not delivered: {why}"))
 }
 
-/// The sessions on `machine`, as its list was last read: those of this Hub's own that run, and the
-/// ended ones.
 async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec<Listed> {
     let launches = machines.launches().of_machine(&machine.id).await;
     let own: HashMap<String, String> = launches
@@ -134,7 +113,6 @@ async fn on_machine(machines: &Machines, machine: &MachineView, by: &str) -> Vec
 }
 
 impl Messages {
-    /// `request_wait`: [`requests::REQUEST_WAIT`], or what a test set.
     pub(crate) fn new(
         machine: String,
         log: Log,
@@ -171,15 +149,12 @@ impl Messages {
         &self.requests
     }
 
-    /// `tool` called with `args` by the agent of session `by`, which runs here: done here when the
-    /// session is this Hub's own, and by the Hub that owns it otherwise.
     async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
         let Some(asked) = self.ask_owner(by, tool, args.clone()).await else {
             return self.handle(by, tool, &args).await;
         };
         let why = match asked {
             Ok(Answer::Done(outcome)) => return outcome,
-            // Only for a call of a service's tool.
             Ok(Answer::Ask | Answer::Go) => Unanswered::Taken,
             Err(why) => why,
         };
@@ -192,19 +167,16 @@ impl Messages {
         ToolOutcome::Err(text.to_string())
     }
 
-    /// Has the Hub that owns session `by`, which runs here, do `tool`; `None` when no other Hub does.
     async fn ask_owner(
         &self,
         by: &str,
         tool: &'static str,
         args: Value,
     ) -> Option<Result<Answer, Unanswered>> {
-        // Without an inbox the core is stopping, which whoever does the tool here says itself.
         let owner = self.inbox().ok()?.owner_elsewhere(by).await?;
         Some(self.requests.ask(owner, by, tool, args).await)
     }
 
-    /// Does `tool` for session `by`, which is this Hub's own, here or on a machine.
     async fn handle(&self, by: &str, tool: &str, args: &Value) -> ToolOutcome {
         match tool {
             LIST_SESSIONS => self.list(by).await,
@@ -213,7 +185,6 @@ impl Messages {
         }
     }
 
-    /// Why something failed, as the agent may read it.
     fn reason(&self, err: InboxError) -> String {
         match err {
             InboxError::Internal(detail) => {
@@ -243,23 +214,19 @@ impl Messages {
                 all.extend(on_machine(machines, &machine, by).await);
             }
         }
-        // As each machine's own list: newest change first, then the newest id.
         all.sort_by(|a, b| (b.updated_at, &b.id).cmp(&(a.updated_at, &a.id)));
         Ok(all)
     }
 
-    /// `list_sessions` called by session `by`.
     async fn list(&self, by: &str) -> ToolOutcome {
         match self.listed(by).await {
             Ok(sessions) => {
-                // Strings and booleans always serialize.
                 ToolOutcome::Ok(serde_json::to_string(&List { sessions }).unwrap_or_default())
             }
             Err(e) => ToolOutcome::Err(self.reason(e)),
         }
     }
 
-    /// `send_message` called by session `by` with `args`.
     async fn send(&self, by: &str, args: &Value) -> ToolOutcome {
         let field = |key: &str| args.get(key).and_then(Value::as_str);
         let (Some(to), Some(text)) = (field("session"), field("text")) else {

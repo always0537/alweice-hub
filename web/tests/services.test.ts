@@ -1,5 +1,3 @@
-// Services of Settings (PRD-72): the services and their tools, what the agents may do with each, and
-// signing in and out.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import { lockNow, markUnlocked, resetLock } from '../src/lock'
@@ -80,7 +78,6 @@ async function send(type: string, data: unknown = {}, machine = 'local') {
   await settle()
 }
 const BOX = 'M1'
-/** Signed in on `/` with the events connected and what `GET /api/services` answers. */
 async function start(...answers: Parameters<typeof answer>[1][]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/services', ...answers)
@@ -111,7 +108,6 @@ async function show(...answers: Parameters<typeof answer>[1][]) {
   await press('settings')
   await press('settings-nav-services')
 }
-/** As `show`, with the tools shown. */
 async function showTools(...answers: Parameters<typeof answer>[1][]) {
   await show(...answers)
   await press('service-tools-button')
@@ -153,7 +149,6 @@ describe('the page', () => {
     openSettings('agents')
     await settle()
     expect(parts()).toEqual(all)
-    // Only read where they are shown.
     expect(reads()).toBe(0)
 
     for (const failure of [error(500, 'INTERNAL', 'No.'), 'network-error'] as const) {
@@ -380,7 +375,6 @@ describe('what agents may do with a tool', () => {
   const TOOLS = '/api/services/jira/tools'
   const PUT = `PUT ${TOOLS}`
   const sets = () => sent('PUT', TOOLS).map((c) => JSON.parse(c.body!))
-  /** Its three buttons, by the name they are given. */
   const group = (name: string) => card().get(`[role=group][aria-label="${name}"]`)
   const pressed = (name: string) =>
     group(name)
@@ -393,7 +387,6 @@ describe('what agents may do with a tool', () => {
       .trigger('click')
     await settle()
   }
-  /** Connected, with these settings instead of `allow`. */
   const withSettings = (settings: Record<string, ServiceTool['setting']>) => {
     const service = connected()
     for (const t of service.tools) t.setting = settings[t.name] ?? 'allow'
@@ -472,7 +465,6 @@ describe('what agents may do with a tool', () => {
     expect(reads()).toBe(2)
     expect(pressed('search')).toEqual(['Off'])
 
-    // One after another, so that the core ends with the last.
     await choose('search', 'Ask first')
     expect(sets()).toEqual([{ set: { search: 'off' } }])
     first.give(ok(withSettings({ search: 'off' })))
@@ -563,7 +555,6 @@ describe('for which agents a service is on', () => {
   const hubReads = (m = 'local') =>
     sent('GET', m === 'local' ? HUB : `${remote(m)}/plugins/hub`).length
 
-  /** Connected, with these switches on this machine. */
   const switched = (over: Partial<ServiceSwitches>, rest: Partial<Service> = {}) =>
     connected({ switches: { local: { off: [], projects: {}, ...over } }, ...rest })
   const inWeb = (kinds: Record<string, boolean>) => switched({ projects: { [WEB]: kinds } })
@@ -572,7 +563,6 @@ describe('for which agents a service is on', () => {
     answer(`GET ${HUB}`, ...answers)
     await show(list(service))
   }
-  /** With these other machines, each with an agent of its own. */
   async function showMachines(service: Service, ...machines: MachineView[]) {
     answer('GET /api/machines', ok({ machines, configHosts: [] }))
     for (const { id } of machines) {
@@ -608,7 +598,6 @@ describe('for which agents a service is on', () => {
     await showHub(connected())
     expect(has('services-machine')).toBe(false)
     expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
-    // None of the agents is asked for its plugins.
     expect(calls.filter((c) => c.path.startsWith('/api/plugins')).map((c) => c.path)).toEqual([HUB])
     leave()
 
@@ -722,7 +711,6 @@ describe('for which agents a service is on', () => {
     expect(toolNames('read')).toHaveLength(2)
   })
 
-  /** The same switch for all projects and in one: its name, and the service with it off. */
   const PLACES = [
     { place: 'All projects', name: 'cx', off: switched({ off: ['A2'] }) },
     { place: 'web', name: 'Codex', off: inWeb({ codex: false }) },
@@ -749,7 +737,6 @@ describe('for which agents a service is on', () => {
     expect(byTest('service-error').text()).toBe(`Couldn't save: ${CANT_REACH}`)
     expect(has('unreachable')).toBe(false)
 
-    // Only told where it was.
     await pick('services-project', 'api')
     expect(has('service-error')).toBe(false)
     await pick('services-project', place)
@@ -765,7 +752,6 @@ describe('for which agents a service is on', () => {
     expect(reads()).toBe(2)
     expect(isOn(name)).toBe(false)
 
-    // One after another, so that the core ends with the last.
     await pressChip(name)
     expect(puts().map(({ on }) => on)).toEqual([false])
     first.give(ok(off))
@@ -783,7 +769,6 @@ describe('for which agents a service is on', () => {
     const saving = later()
     answer(PUT, saving.reply)
     await pressChip(name)
-    // As it was read, the switch was not set yet.
     answer('GET /api/services', list(connected({ account: 'you@example.com' })))
     await send('services.changed')
     saving.give(ok(off))
@@ -887,7 +872,6 @@ describe('for which agents a service is on', () => {
     await send('plugins.changed', { done: true })
     expect(byTest('services-project').get('button').text()).toBe('All projects')
     expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
-    // Nor does it come back by itself.
     answer(`GET ${HUB}`, hub())
     await send('plugins.changed', { done: true })
     expect(Object.keys(shown())).toEqual(['work', 'cx', 'home'])
@@ -899,7 +883,6 @@ const ADDRESS = '/services/callback?state=S&code=C'
 const CONNECT = '/api/services/jira/connect'
 const CALLBACK = '/api/services/callback'
 const isDisabled = () => cardButton().attributes('disabled') !== undefined
-/** Runs `what` and then `ms` of a faked clock. */
 async function after(ms: number, what: () => Promise<unknown>) {
   vi.useFakeTimers()
   try {
@@ -911,7 +894,6 @@ async function after(ms: number, what: () => Promise<unknown>) {
   await settle()
 }
 
-/** Leaves the page: the next one in this tab has only what the browser keeps. */
 function leave() {
   wrapper.unmount()
   closeDialog()
@@ -1012,7 +994,6 @@ describe('signing in', () => {
     expect(has('service-address')).toBe(false)
   })
 
-  /** The page the service sends the browser back to, in the tab Connect was pressed in. */
   async function comeBack(address = ADDRESS, services = OFF) {
     vi.spyOn(browser, 'open').mockImplementation(() => {})
     await show(list(services))

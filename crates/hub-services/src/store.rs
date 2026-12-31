@@ -1,5 +1,3 @@
-//! The tables of the services.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -10,10 +8,8 @@ use serde_json::Value;
 use crate::secret::Secret;
 use crate::settings::{Allowed, Known, Setting, Switch};
 
-/// The sign-in to one service, and what was read with it; the columns say what each is.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SignIn {
-    /// Which one this is in this run of the Hub: another after each time the user signs in.
     pub(crate) number: u64,
     pub(crate) client_id: String,
     pub(crate) access_token: Option<Secret>,
@@ -28,7 +24,6 @@ pub(crate) struct SignIn {
     pub(crate) list_problem: Option<String>,
 }
 
-/// What the Hub is called at `service` when the browser comes back to `redirect_uri`.
 pub(crate) fn client(
     c: &Connection,
     service: &str,
@@ -56,7 +51,6 @@ pub(crate) fn save_client(
     Ok(())
 }
 
-/// The service no longer knows the Hub by this name.
 pub(crate) fn forget_client(
     c: &Connection,
     service: &str,
@@ -91,7 +85,7 @@ pub(crate) fn known(c: &Connection, service: &str) -> rusqlite::Result<Known> {
     let settings = settings.query_map([service], |r| {
         let setting = match r.get::<_, String>(1)?.as_str() {
             "ask" => Setting::Ask,
-            // The strictest for one only a newer Hub knows.
+            // A newer Hub may have saved a setting this one does not know.
             _ => Setting::Off,
         };
         Ok((r.get(0)?, setting))
@@ -160,7 +154,6 @@ fn sign_in(c: &Connection, service: &str) -> rusqlite::Result<Option<SignIn>> {
     .optional()
 }
 
-/// What makes no sense is as if it were not there: it is read from the service again.
 fn json<T: serde::de::DeserializeOwned>(r: &Row, at: usize) -> rusqlite::Result<Option<T>> {
     let text: Option<String> = r.get(at)?;
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
@@ -199,7 +192,6 @@ pub(crate) fn remove_sign_in(c: &Connection, service: &str) -> rusqlite::Result<
     Ok(())
 }
 
-/// `tool` is its name at the service.
 pub(crate) fn save_setting(
     c: &Connection,
     service: &str,

@@ -1,18 +1,13 @@
-//! The messages of MCP (Streamable HTTP, JSON-RPC 2.0).
-
 use hub_base::tool::PROTOCOL_VERSIONS;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::errors::said;
 
-/// The version the Hub asks for.
 const VERSION: &str = "2025-06-18";
 
-/// The most bytes of a result as JSON: a machine that passes it on takes 1 MiB in all.
 const RESULT_LIMIT: usize = 921_600;
 
-/// What a tool answered, as the agent gets it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpResult {
@@ -20,11 +15,9 @@ pub struct McpResult {
     pub is_error: bool,
 }
 
-/// What came back for a request.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Message {
     Result(Value),
-    /// What the service says of its error.
     Error(String),
 }
 
@@ -49,20 +42,18 @@ pub(crate) fn initialized() -> Vec<u8> {
     message.to_string().into_bytes()
 }
 
-/// The version `result` of `initialize` settles on, if the Hub knows it.
 pub(crate) fn version(result: &Value) -> Option<&'static str> {
     let version = result["protocolVersion"].as_str();
     PROTOCOL_VERSIONS.into_iter().find(|v| Some(*v) == version)
 }
 
-/// Whether `data` answers request `id`: a request of the service may have the same one.
+/// A request of the service may have the same id.
 pub(crate) fn is_answer(data: &[u8], id: u64) -> bool {
     serde_json::from_slice::<Value>(data).is_ok_and(|message| {
         message["id"] == id && (message.get("result").is_some() || message.get("error").is_some())
     })
 }
 
-/// The answer to request `id` in `body`; `None` when it makes no sense.
 pub(crate) fn read(body: &[u8], id: u64) -> Option<Message> {
     let mut message: Value = serde_json::from_slice(body).ok()?;
     if let Some(error) = message.get("error").filter(|error| error.is_object()) {
@@ -87,7 +78,6 @@ impl McpResult {
         McpResult::error("The answer is too large.")
     }
 
-    /// `None` when `result` of `tools/call` is none.
     pub(crate) fn read(mut result: Value) -> Option<McpResult> {
         let is_error = result["isError"].as_bool().unwrap_or(false);
         let structured = result.get("structuredContent").filter(|s| !s.is_null());

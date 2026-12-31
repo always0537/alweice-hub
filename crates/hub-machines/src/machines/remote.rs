@@ -158,9 +158,6 @@ impl RemoteKind {
     /// Not a `sleep` loop: without a terminal a lost connection sends it no SIGHUP, and one would
     /// be left behind per connection.
     ///
-    /// `update --recover` first: a remote core that lived only as long as the last forward may have
-    /// been ended in the middle of swapping versions.
-    ///
     /// Windows looks for sshd first: the connection may be gone by the time the core is started.
     pub(crate) fn hold(self) -> RemoteCmd {
         match self {

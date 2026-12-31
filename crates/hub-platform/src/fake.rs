@@ -1,6 +1,3 @@
-//! A platform for tests: a home folder of the test's choosing, plain files, a shutdown signal
-//! the test triggers, and processes, login start, user services and linger kept in memory.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -20,7 +17,6 @@ struct Shutdown {
     notify: Notify,
 }
 
-/// What `FakePlatform::process_started_at` reports for every pid unless a test sets another.
 pub const FAKE_STARTED_AT: u64 = 1_700_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,22 +30,15 @@ pub struct Spawned {
     pub beside: Option<u32>,
 }
 
-/// The fake's processes and OS settings; tests read and change it through
-/// [`FakePlatform::state`].
 #[derive(Debug)]
 pub struct FakeState {
-    /// What `process_started_at` returns for a pid that is alive.
     pub started_at: u64,
-    /// The pids `is_alive` says yes to; `None` means every pid (the default).
     pub alive: Option<BTreeSet<u32>>,
     pub terminated: Vec<u32>,
     pub spawned: Vec<Spawned>,
-    /// Whether `spawn_outside_service` fails (records nothing) instead.
     pub spawn_outside_service_fails: bool,
     pub next_pid: u32,
-    /// What `bound_to_session` says (false unless a test sets it).
     pub bound_to_session: bool,
-    /// What `has_run_values` says (false, like Linux, unless a test sets it).
     pub has_run_values: bool,
     pub run_values: BTreeMap<String, String>,
     pub disabled_in_task_manager: BTreeSet<String>,
@@ -58,19 +47,13 @@ pub struct FakeState {
     pub enabled_units: BTreeSet<String>,
     pub started_units: Vec<String>,
     pub stopped_units: Vec<String>,
-    /// Whether `enable_linger_no_ask` succeeds.
     pub linger_allowed: bool,
     pub linger: BTreeSet<String>,
-    /// What `linger_without_user_bus` answers for every user (`None`, no `loginctl`, unless a test
-    /// sets it).
     pub linger_without_bus: Option<bool>,
     pub user: String,
     pub computer: String,
-    /// The folders `user_path_add` put on PATH.
     pub user_path: Vec<PathBuf>,
-    /// What `can_delete_running_exe` says (true, like Linux, unless a test sets it).
     pub can_delete_running_exe: bool,
-    /// How many times `remove_old_cleanup_copies` was called.
     pub cleanup_copies_removed: u32,
 }
 
@@ -147,7 +130,6 @@ impl FakePlatform {
         }
     }
 
-    /// `home_dir` fails as when the home folder variable is missing.
     pub fn without_home() -> FakePlatform {
         FakePlatform {
             home: None,
@@ -156,13 +138,11 @@ impl FakePlatform {
         }
     }
 
-    /// Completes every `wait_for_shutdown`, including later ones.
     pub fn trigger_shutdown(&self) {
         self.shutdown.triggered.store(true, Ordering::SeqCst);
         self.shutdown.notify.notify_waiters();
     }
 
-    /// The fake's processes and settings, to set up or check.
     pub fn state(&self) -> MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }

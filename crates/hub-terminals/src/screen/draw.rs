@@ -127,7 +127,7 @@ impl Drawing {
     }
 
     pub fn enter_second_screen(&mut self) {
-        // `CSI ? 1049 h` fills the screen with the background in use and leaves the cursor in place.
+        // `CSI ? 1049 h` fills the screen with the background in use and keeps the cursor.
         self.text("\x1b[?1049h");
         self.write_plainly();
         self.text("\x1b[2J\x1b[H");
@@ -200,7 +200,7 @@ impl Drawing {
         if has_whole_wide_character(next, 0) && Style::of(&next[Column(0)]) == Style::of(empty) {
             return;
         }
-        // Writing over the wide character, unlike erasing it, makes `Term` forget the wrap before it.
+        // Writing over the wide character, not erasing it, makes `Term` forget the wrap before.
         self.style(Style::of(empty));
         self.text("\u{3000}\r");
         self.style(Style::PLAIN);
