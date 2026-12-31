@@ -541,6 +541,7 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
     owner: (over.state ?? 'ended') === 'ended' ? null : 'self',
     turnRunning: false,
     returning: false,
+    returnNotes: [],
     background: [],
     exitReason: null,
     resumable: { ok: true, reason: null },

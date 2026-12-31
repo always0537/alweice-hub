@@ -514,6 +514,7 @@ export interface Session {
   owner: string | null
   turnRunning: boolean
   returning: boolean
+  returnNotes: ReturnNote[]
   background?: BackgroundItem[]
   exitReason: string | null
   resumable: { ok: boolean; reason: string | null }
@@ -528,6 +529,12 @@ export interface Session {
   report: Reports | null
   unread: Record<string, number>
   asks: Ask[]
+}
+
+export interface ReturnNote {
+  kind: string
+  name: string
+  why: string
 }
 
 export interface TeamMember {

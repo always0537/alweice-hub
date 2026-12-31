@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { MachineView, Session } from '../src/api'
-import { sessionsState } from '../src/sessions'
+import type { MachineView, ReturnNote, Session } from '../src/api'
+import { resetSessions, sessionsState } from '../src/sessions'
 import { ui } from '../src/ui'
 import {
   answer,
@@ -228,5 +228,114 @@ describe('a conversation the Hub is bringing back', () => {
     expect(byTest('queued').exists()).toBe(false)
     expect(byTest('not-sent').text()).toBe('Not sent')
     expect(byTest('items').text()).toContain('and this')
+  })
+})
+
+describe('what the Hub could not set back', () => {
+  const MODE = { kind: 'mode', name: 'plan', why: 'Not offered now' }
+  const MODEL = { kind: 'model', name: 'opus', why: 'The agent said no.' }
+  const EFFORT = { kind: 'effort', name: 'high', why: 'Not offered now' }
+  const QUOTA = { kind: 'quota', name: '', why: 'The plan is almost used up.' }
+  const notes = (...returnNotes: ReturnNote[]) => back('S1', { returnNotes })
+  const lines = () =>
+    wrapper.findAll('[data-test=resumed-notice]').map((line) => line.element.textContent)
+  const MODE_LINE =
+    "Resumed, but couldn't set the mode back to plan: Not offered now. Set the mode you want, then send a message to go on."
+  const MODEL_LINE = "Resumed, but couldn't set the model back to opus: The agent said no."
+  const EFFORT_LINE = "Resumed, but couldn't set the effort back to high: Not offered now."
+
+  it.each<[ReturnNote, string]>([
+    [MODE, MODE_LINE],
+    [MODEL, MODEL_LINE],
+    [EFFORT, EFFORT_LINE],
+    [QUOTA, 'Resumed, but not asked to go on: The plan is almost used up.'],
+  ])('%j is said at the end', async (note, line) => {
+    await openOn('local', [returning()])
+    expect(lines()).toEqual([])
+    await send('updated', notes(note))
+    expect(lines()).toEqual([line])
+    expect(byTest('items').element.lastElementChild).toBe(byTest('resumed-notice').element)
+  })
+
+  it('several: a line each, in the order of the Hub', async () => {
+    await openOn('local', [notes(MODEL, EFFORT)])
+    expect(lines()).toEqual([MODEL_LINE, EFFORT_LINE])
+  })
+
+  it('a kind of a newer Hub is left out', async () => {
+    await openOn('local', [notes({ kind: 'newer', name: 'x', why: 'y' }, EFFORT)])
+    expect(lines()).toEqual([EFFORT_LINE])
+  })
+
+  it('is said instead of the line for a conversation the user resumed', async () => {
+    await openOn('local', [sessionOf('S1')])
+    answer('POST /api/sessions/S1/resume', ok(back()))
+    answerItems(back())
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(lines()).toEqual(['Resumed this conversation.'])
+    await send('updated', notes(EFFORT))
+    expect(lines()).toEqual([EFFORT_LINE])
+  })
+
+  it('goes when the Hub takes it back, and when the conversation ends', async () => {
+    await openOn('local', [notes(MODE)])
+    await send('updated', notes())
+    expect(lines()).toEqual([])
+    await send('updated', notes(MODE))
+    expect(lines()).toEqual([MODE_LINE])
+    await send('updated', sessionOf('S1'))
+    expect(lines()).toEqual([])
+  })
+
+  it('is said in its own conversation only, also after loading the page again', async () => {
+    await openOn('local', [notes(MODE), back('S2')])
+    await go('S2')
+    expect(lines()).toEqual([])
+    await go('S1')
+    expect(lines()).toEqual([MODE_LINE])
+
+    wrapper.unmount()
+    resetSessions()
+    await openOn('local', [notes(MODE)])
+    expect(lines()).toEqual([MODE_LINE])
+  })
+
+  it('shows HTML and line breaks as they were written', async () => {
+    await openOn('local', [notes({ kind: 'model', name: '<b>x</b>', why: 'one\ntwo <i>y</i>' })])
+    expect(lines()).toEqual([
+      "Resumed, but couldn't set the model back to <b>x</b>: one\ntwo <i>y</i>.",
+    ])
+    expect(byTest('resumed-notice').findAll('b, i')).toHaveLength(0)
+    expect(byTest('resumed-notice').classes()).toContain('whitespace-pre-wrap')
+  })
+
+  describe('and the reader', () => {
+    function scrolledTo(scrollTop: number) {
+      const scroller = byTest('scroller').element as HTMLElement
+      Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+      Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+      scroller.scrollTop = scrollTop
+      scroller.dispatchEvent(new Event('scroll'))
+      const lineThen: boolean[] = []
+      scroller.scrollTo = (() => lineThen.push(lines().length > 0)) as never
+      return { scroller, lineThen }
+    }
+
+    it('at the bottom is taken along', async () => {
+      await openOn('local', [back()])
+      const { lineThen } = scrolledTo(500)
+      await send('updated', notes(MODE))
+      expect(lineThen.at(-1)).toBe(true)
+    })
+
+    it('scrolled up stays there', async () => {
+      await openOn('local', [back()])
+      const { scroller, lineThen } = scrolledTo(100)
+      await send('updated', notes(MODE))
+      expect(lines()).toEqual([MODE_LINE])
+      expect(lineThen).toEqual([])
+      expect(scroller.scrollTop).toBe(100)
+    })
   })
 })

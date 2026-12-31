@@ -72,6 +72,7 @@ import {
 import { keepRequestDrafts } from '../../requestDrafts'
 import { restartBlock, restartSession, restartState, takeNoteBelow } from '../../restart'
 import { resumeState, startResume } from '../../resume'
+import { returnLines } from '../../returnNotes'
 import { isRunning } from '../../update'
 import { session } from '../../session'
 import { isOwn, removeSessions, replaceStarted, sessionsOf } from '../../sessions'
@@ -804,7 +805,12 @@ watch(
     if (now) resumedNotice.value = null
   },
 )
-const showResumed = computed(() => live.value && resumedNotice.value?.id === shownKey.value)
+const noticeLines = computed(() => {
+  if (!live.value) return []
+  const lines = returnLines(current.value?.returnNotes ?? [])
+  if (lines.length > 0) return lines
+  return resumedNotice.value?.id === shownKey.value ? [texts.resumedNotice] : []
+})
 
 const root = useTemplateRef<HTMLElement>('root')
 
@@ -896,10 +902,10 @@ watch(
   { deep: true, flush: 'post' },
 )
 watch(
-  [showResumed, sendNowError],
-  ([resumed, failed]) => {
-    const now = resumed || failed !== null
-    if (now && !scrolledUp.value) toBottom()
+  [() => noticeLines.value.join('\n'), sendNowError],
+  ([lines, failed]) => {
+    const now = lines !== '' || failed !== null
+    if (now && placedDone && !scrolledUp.value) toBottom()
   },
   { flush: 'post' },
 )
@@ -1168,7 +1174,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
             {{ texts.conversationUnavailable }}
           </p>
           <template v-else>
-            <p v-if="empty && !showResumed" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
+            <p v-if="empty && noticeLines.length === 0" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
               <template v-for="block in visible" :key="block.key">
                 <TurnBlock
@@ -1209,10 +1215,11 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 @focus-send-now="onSendNowFocus(q.queueId, $event)"
               />
               <li
-                v-if="showResumed"
-                class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
+                v-for="(line, i) in noticeLines"
+                :key="`notice-${i}`"
+                class="max-w-full self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
                 data-test="resumed-notice"
-              >{{ texts.resumedNotice }}</li>
+              >{{ line }}</li>
             </ol>
             <div
               v-if="turnRunning"
