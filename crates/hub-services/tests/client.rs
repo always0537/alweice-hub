@@ -1,7 +1,5 @@
 #![cfg(feature = "testing")]
 
-//! Reading the tools of a service and calling one.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -10,7 +8,6 @@ use common::*;
 use hub_services::Reason;
 use serde_json::{Value, json};
 
-/// Signed in, with these limits.
 fn signed_in(hooks: Hooks) -> (TestCore, FakeService) {
     let fake = FakeService::start();
     let (core, cookie) = start(Hooks {
@@ -21,7 +18,6 @@ fn signed_in(hooks: Hooks) -> (TestCore, FakeService) {
     (core, fake)
 }
 
-/// Nobody waits long for a service that does not answer.
 fn quick() -> Hooks {
     Hooks {
         call_limit: Some(Duration::from_secs(1)),
@@ -129,7 +125,6 @@ fn an_answer_that_is_too_large() {
     let fits = ask(room);
     assert_eq!(serde_json::to_vec(&fits).unwrap().len(), 921_600);
     assert!(!fits.is_error);
-    // The second is also more than the Hub reads at all.
     for length in [room + 1, 9 * 1024 * 1024] {
         let answer = ask(length);
         assert!(answer.is_error);
@@ -257,19 +252,16 @@ fn a_call_follows_no_redirect() {
     assert_eq!(fake.elsewhere(), 0);
 }
 
-/// Renewing, connecting and calling each take a while.
 #[test]
 fn one_limit_for_everything() {
     let limit = Duration::from_secs(4);
     let fake = FakeService::start();
-    // Too short to be used without renewing.
     fake.tokens_last(60);
     let (mut core, cookie) = start(Hooks {
         call_limit: Some(limit),
         ..with(&[fake.service()])
     });
     fake.sign_in(&core, &cookie);
-    // It forgets the connection.
     core.restart();
     let calls = fake.calls().len();
     let _never = fake.hold(Step::Call);
@@ -283,13 +275,11 @@ fn one_limit_for_everything() {
         }
         let started = Instant::now();
         assert_eq!(call(&core, "x", json!({})), Err(ServiceError::Unknown));
-        // With a limit of its own the call would end after 6 seconds.
         assert!(started.elapsed() < Duration::from_millis(5500));
     });
     assert_eq!(fake.calls().len(), calls + 1);
 }
 
-/// What an error is does not depend on how its body comes, nor on whether that ever ends.
 #[test]
 fn an_error_in_an_event_stream_goes_by_its_status() {
     let (core, fake) = signed_in(Hooks::default());

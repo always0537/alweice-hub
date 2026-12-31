@@ -19,14 +19,10 @@ const RAW_FILE: &str = "sandbox; default-src 'none'; img-src http://127.0.0.1:78
      https://127.0.0.1:7801 data:; style-src 'unsafe-inline'";
 const PICTURE: &str = "sandbox; default-src 'none'";
 
-/// What `body_limit_of`, `is_upload_request` and the forwarding said of each path when each had
-/// its own list.
 #[test]
 fn path_rules_match_the_rules_before_hub_base() {
-    // Path, limit here and forwarded, upload here and forwarded, whether it is passed on, policy.
     let table = [
         ("/mcp", (M1, K64), (false, false), Allowed, None),
-        // Limits.
         (
             "/api/sessions/s1/mail",
             (M1, K64),
@@ -167,7 +163,6 @@ fn path_rules_match_the_rules_before_hub_base() {
             Allowed,
             None,
         ),
-        // Uploads.
         (
             "/api/files/upload",
             (K64, K64),
@@ -211,7 +206,6 @@ fn path_rules_match_the_rules_before_hub_base() {
             BrowserOnly,
             None,
         ),
-        // Not passed on.
         ("/api/events", (K64, K64), (false, false), Refused, None),
         ("/api/events/x", (K64, K64), (false, false), Refused, None),
         ("/api/eventsx", (K64, K64), (false, false), Allowed, None),
@@ -287,7 +281,6 @@ fn path_rules_match_the_rules_before_hub_base() {
         ("/api/devices", (K64, K64), (false, false), Refused, None),
         ("/api/devices/d1", (K64, K64), (false, false), Refused, None),
         ("/api/devicesx", (K64, K64), (false, false), Refused, None),
-        // Passed on for a browser only.
         ("/api/files", (K64, K64), (false, false), BrowserOnly, None),
         (
             "/api/files/list",
@@ -413,7 +406,6 @@ fn path_rules_match_the_rules_before_hub_base() {
             None,
         ),
         ("/api/terminalsx", (K64, K64), (false, false), Allowed, None),
-        // Policies.
         (
             "/api/pictures/p1/view",
             (K64, K64),
@@ -456,7 +448,6 @@ fn path_rules_match_the_rules_before_hub_base() {
             Allowed,
             None,
         ),
-        // No rule.
         ("/api/sessions", (K64, K64), (false, false), Allowed, None),
         ("/api/x", (K64, K64), (false, false), Allowed, None),
     ];
@@ -482,7 +473,6 @@ fn path_rules_match_the_rules_before_hub_base() {
             "{path}"
         );
 
-        // The same through a whole request path, here and for another machine.
         let there = format!("/api/machines/m1{path}");
         assert_eq!(
             (body_limit_of(path), body_limit_of(&there)),

@@ -130,7 +130,6 @@ fn str_of(value: &Value, key: &str) -> Option<String> {
 
 struct Asked {
     request_id: String,
-    /// A number or a string, sent back as it is.
     rpc_id: Value,
     options: Vec<RequestOption>,
     reject: Option<String>,
@@ -282,8 +281,7 @@ impl AgyLive {
         }));
     }
 
-    /// Not `RpcClient::call`: its `next_message` does not see the process end while something it
-    /// started holds stdout.
+    /// stdout does not end with agy while something agy started still holds it.
     async fn call(
         &mut self,
         method: &str,
@@ -422,7 +420,7 @@ impl AgyLive {
         self.unanswered.clear();
         let compacted = std::mem::take(&mut self.compacting);
         if compacted {
-            // agy tells nothing of the compaction itself: it went well when its turn did.
+            // agy tells nothing of the compaction itself.
             self.queue.push_back(SessionEvent::CompactEnded {
                 ok: end == TurnEnd::Done,
             });
@@ -633,8 +631,7 @@ impl AgyLive {
                     });
                 }
             }
-            // `config_option_update` is left out on purpose: agy sends it late and out of order
-            // (measured), so an older value would replace the one just picked.
+            // No `config_option_update`: agy sends it late and out of order (measured).
             Some("session_info_update") => {
                 if let Some(title) = field("title").map(title_as_written)
                     && !title.is_empty()
@@ -809,7 +806,6 @@ pub(super) async fn start(
     live.model_option = config_option(&result, MODEL).and_then(|option| str_of(option, "id"));
     live.model = lists.model.clone();
     live.effort = Effort::of(&result);
-    // An agy version without auto mode refuses it and keeps its own.
     if lists.mode.as_deref() != Some(AUTO_MODE) && lists.modes.iter().any(|m| m.id == AUTO_MODE) {
         let params = json!({"sessionId": session_id, "modeId": AUTO_MODE});
         if let Ok(Ok(_)) = live.call("session/set_mode", params, &mut |_| {}).await {

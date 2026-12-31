@@ -1,6 +1,3 @@
-//! What every part of the core uses and that seldom changes. It knows no part of the core: what a
-//! part has to say (its paths' rules, its tools) it hands in.
-
 pub mod auth;
 pub mod body;
 pub mod bus;
@@ -34,11 +31,9 @@ pub use db::Db;
 pub use hooks::BaseHooks;
 pub use part::{Part, PartEnv};
 
-/// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
-/// older web apps cannot follow.
+/// Goes up by one when the web apps already open in browsers cannot follow a change of the API.
 pub const API_VERSION: u32 = 2;
 
-/// 32 random bytes, base64url without padding.
 pub fn random_secret() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }

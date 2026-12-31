@@ -1,6 +1,3 @@
-//! The core's `hub.db`: every part's upgrades together, run by `hub_base::store`. The core and
-//! `password set` both open the database only through [`open`].
-
 use std::path::Path;
 
 use hub_base::store::{Migration, open_all};
@@ -8,7 +5,6 @@ use rusqlite::Connection;
 
 pub use hub_base::store::{DB_FILE, NEWER_MESSAGE, StoreError, hub_id, version};
 
-/// The upgrades of the whole program, in number order.
 pub fn all_migrations() -> Vec<Migration> {
     let mut all = [
         hub_base::store::MIGRATIONS,
@@ -27,13 +23,10 @@ pub fn all_migrations() -> Vec<Migration> {
     all
 }
 
-/// Opens `<data_dir>/hub.db` with every upgrade; see [`open_all`].
 pub fn open(data_dir: &Path) -> Result<Connection, StoreError> {
     open_all(data_dir, &all_migrations())
 }
 
-/// Test builds only (`<exe>.test-bump-db`): opens and upgrades the database as [`open`] does,
-/// then records one version more than this program knows, as a newer version would have.
 #[cfg(feature = "test-hooks")]
 pub fn bump_version_for_test(data_dir: &Path) -> Result<(), StoreError> {
     let conn = open(data_dir)?;
@@ -41,12 +34,10 @@ pub fn bump_version_for_test(data_dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The SQL of [`all_migrations`]; a slice of it is an older version's upgrades.
 #[cfg(test)]
 static MIGRATIONS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| all_migrations().iter().map(|m| m.sql).collect());
 
-/// Opens the database with `sql` as upgrades 1 to N.
 #[cfg(test)]
 fn open_with(data_dir: &Path, sql: &[&'static str]) -> Result<Connection, StoreError> {
     let migrations: Vec<_> = (1..)
@@ -141,7 +132,6 @@ mod tests {
         conn.execute("INSERT INTO auth (id, password_hash) VALUES (1, 'h')", [])
             .unwrap();
         drop(conn);
-        // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         let n: i64 = conn
@@ -210,7 +200,7 @@ mod tests {
             )
         };
         add("1", "a", "", "one").unwrap();
-        // Two default folders of one kind: '' is a value, unlike NULL.
+        // '' is a value to a unique index, unlike NULL.
         assert!(add("2", "a", "", "two").is_err());
         add("3", "b", "", "three").unwrap();
         assert!(add("4", "c", "/x", "one").is_err());
@@ -218,7 +208,6 @@ mod tests {
 
     #[test]
     fn sessions_table_is_created_and_upgraded() {
-        // A new folder: the table, its columns and its unique pair.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         let mut stmt = conn
@@ -263,7 +252,6 @@ mod tests {
         drop(stmt);
         drop(conn);
 
-        // A database at version 2 is upgraded and keeps its agents.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..2]).unwrap();
         conn.execute(
@@ -286,8 +274,6 @@ mod tests {
 
     #[test]
     fn migrates_to_no_session_resumes() {
-        // A database at version 7 with resumes noted: the table goes, with its index and rows;
-        // the sessions stay.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..7]).unwrap();
         conn.execute(
@@ -363,14 +349,12 @@ mod tests {
             ("last_sent_at".to_string(), "INTEGER".to_string(), false),
         ];
 
-        // A new folder: the three columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
-        // A database at version 5 is upgraded; its row keeps its values and has no marks.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..5]).unwrap();
         conn.execute(
@@ -430,7 +414,6 @@ mod tests {
             )
         );
 
-        // `attention` holds only 'done' and 'failed'.
         assert!(
             conn.execute("UPDATE sessions SET attention = 'other'", [])
                 .is_err()
@@ -469,14 +452,12 @@ mod tests {
         .map(|(n, pk)| (n.to_string(), "TEXT".to_string(), false, *pk))
         .collect();
 
-        // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
-        // A database at version 6 is upgraded; its tables and rows stay as they were.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..6]).unwrap();
         conn.execute(
@@ -489,13 +470,11 @@ mod tests {
         let mut before = tables(&conn);
         assert!(!before.contains(&"folders".to_string()));
         assert!(!before.contains(&"pictures".to_string()));
-        // 0008 drops session_resumes (see `migrates_to_no_session_resumes`).
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         let mut after = tables(&conn);
-        // Later upgrades add tables of their own.
         after.retain(|t| {
             ![
                 "agent_variables",
@@ -592,14 +571,12 @@ mod tests {
         .collect();
         let index = vec![("pictures_created_at".to_string(), "created_at".to_string())];
 
-        // A new folder: the table, its columns and its index.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(columns(&conn), expected);
         assert_eq!(indexes(&conn), index);
         drop(conn);
 
-        // A database at version 8 is upgraded; its tables and rows stay as they were.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..8]).unwrap();
         conn.execute(
@@ -614,7 +591,6 @@ mod tests {
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         let mut after = tables(&conn);
-        // Later upgrades add tables of their own.
         after.retain(|t| {
             ![
                 "agent_variables",
@@ -703,7 +679,6 @@ mod tests {
         .collect();
         assert_eq!(columns, expected);
         drop(stmt);
-        // `device_id` has a unique index of its own.
         let unique: Vec<String> = conn
             .prepare(
                 "SELECT ii.name FROM pragma_index_list('login_sessions') AS il,
@@ -862,14 +837,12 @@ mod tests {
                 .unwrap()
         };
 
-        // A new folder: both tables, their columns and the index.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
         assert_eq!(columns(&conn, "push_vapid"), vapid);
         assert_eq!(indexes(&conn), index);
-        // `push_vapid` holds one row, with id 1.
         assert!(
             conn.execute("INSERT INTO push_vapid (id, pkcs8) VALUES (2, x'00')", [])
                 .is_err()
@@ -883,7 +856,6 @@ mod tests {
         assert_eq!(count(&conn, "push_vapid"), 1);
         drop(conn);
 
-        // A database at version 10 is upgraded; its tables and rows stay as they were.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..10]).unwrap();
         conn.execute(
@@ -973,7 +945,6 @@ mod tests {
 
     #[test]
     fn migrates_to_title_by_user() {
-        // A database at version 11 is upgraded; its row keeps its values and its flag is 0.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..11]).unwrap();
         conn.execute(
@@ -993,7 +964,6 @@ mod tests {
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         let mut after = tables(&conn);
-        // 0013, 0014 and 0015 add tables of their own.
         after.retain(|t| {
             ![
                 "agent_variables",
@@ -1055,21 +1025,18 @@ mod tests {
 
     #[test]
     fn migrates_to_hub_meta() {
-        // A new folder: one row holding a ULID.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(hub_meta_rows(&conn), 1);
         let id = hub_id(&conn).unwrap().unwrap();
         ulid::Ulid::from_string(&id).unwrap();
-        // The table holds one row only.
         assert!(
             conn.execute("INSERT INTO hub_meta (id, hub_id) VALUES (2, 'x')", [])
                 .is_err()
         );
         drop(conn);
 
-        // A database at version 12 is upgraded: it gets an id, and its rows stay.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..12]).unwrap();
         conn.execute(
@@ -1172,18 +1139,15 @@ mod tests {
         .map(|(n, t, nn, pk)| (n.to_string(), t.to_string(), *nn, *pk))
         .collect();
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(columns(&conn), expected);
         insert_machine(&conn, "m1", "hub-a").unwrap();
-        // One row per remote Hub.
         assert!(insert_machine(&conn, "m2", "hub-a").is_err());
         insert_machine(&conn, "m2", "hub-b").unwrap();
         drop(conn);
 
-        // A database at version 13 is upgraded: an empty table, and its rows stay.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..13]).unwrap();
         conn.execute(
@@ -1285,19 +1249,16 @@ mod tests {
         .map(|(n, t, nn, pk)| (n.to_string(), t.to_string(), *nn, *pk))
         .collect();
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(columns(&conn), expected);
         insert_recent_folder(&conn, "a1", "/w").unwrap();
-        // One row per agent and folder.
         assert!(insert_recent_folder(&conn, "a1", "/w").is_err());
         insert_recent_folder(&conn, "a1", "/v").unwrap();
         insert_recent_folder(&conn, "a2", "/w").unwrap();
         drop(conn);
 
-        // A database at version 14 is upgraded: an empty table, and its rows stay.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..14]).unwrap();
         conn.execute(
@@ -1381,7 +1342,6 @@ mod tests {
             conn.execute("INSERT INTO trash_roots (root) VALUES (?1)", [root])
         };
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
@@ -1390,7 +1350,6 @@ mod tests {
         assert!(insert(&conn, "/home/wc/.alweice-trash-x").is_err());
         drop(conn);
 
-        // A database at version 15 is upgraded: an empty table, and its rows stay.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..15]).unwrap();
         conn.execute(
@@ -1493,7 +1452,6 @@ mod tests {
                 .collect()
         };
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
@@ -1501,7 +1459,6 @@ mod tests {
         assert_eq!(at_index(&conn), vec!["at".to_string()]);
         drop(conn);
 
-        // A database at version 16 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..16]).unwrap();
         conn.execute(
@@ -1594,14 +1551,12 @@ mod tests {
             col("at", "INTEGER", true, false),
         ];
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
-        // A database at version 17 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..17]).unwrap();
         conn.execute(
@@ -1747,14 +1702,12 @@ mod tests {
             assert_eq!(index(conn, "transfers_ended"), vec!["ended".to_string()]);
         };
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(version(&conn).unwrap(), 37);
         check(&conn);
         drop(conn);
 
-        // A database at version 18 is upgraded: empty tables, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..18]).unwrap();
         conn.execute(
@@ -1846,13 +1799,11 @@ mod tests {
             col("used", "INTEGER", true, false),
         ];
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
-        // A database at version 19 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..19]).unwrap();
         conn.execute(
@@ -1942,7 +1893,6 @@ mod tests {
             col("result", "TEXT", true, 0),
         ];
 
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(columns(&conn, "plugin_marketplaces"), marketplaces);
@@ -1984,7 +1934,6 @@ mod tests {
         assert_eq!(left, "2jira");
         drop(conn);
 
-        // A database at version 20 is upgraded: empty tables, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..20]).unwrap();
         conn.execute(
@@ -2038,13 +1987,11 @@ mod tests {
 
     #[test]
     fn project_plugins_table() {
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(count_rows(&conn, "project_switches"), 0);
         drop(conn);
 
-        // A database at version 21 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..21]).unwrap();
         conn.execute(
@@ -2096,13 +2043,11 @@ mod tests {
 
     #[test]
     fn plugin_pending_table() {
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(count_rows(&conn, "plugin_pending"), 0);
         drop(conn);
 
-        // A database at version 22 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..22]).unwrap();
         conn.execute_batch(
@@ -2156,7 +2101,6 @@ mod tests {
 
     #[test]
     fn started_table() {
-        // A database at version 24 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..24]).unwrap();
         conn.execute_batch(
@@ -2171,7 +2115,6 @@ mod tests {
         assert_eq!(count_rows(&conn, "started"), 0);
         assert_eq!(count_rows(&conn, "machines"), 2);
 
-        // A machine's rows go with it.
         conn.execute_batch(
             "INSERT INTO started (machine_id, session_id, launch)
              VALUES ('m1', 's', 'x'), ('m2', 's', 'y');
@@ -2186,13 +2129,11 @@ mod tests {
 
     #[test]
     fn plugin_settings_table() {
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(count_rows(&conn, "plugin_settings"), 0);
         drop(conn);
 
-        // A database at version 25 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..25]).unwrap();
         conn.execute_batch(
@@ -2244,18 +2185,15 @@ mod tests {
 
     #[test]
     fn plugin_removals_table() {
-        // A new folder.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         assert_eq!(count_rows(&conn, "plugin_removals"), 0);
-        // One row for a plugin, in any case.
         conn.execute_batch("INSERT INTO plugin_removals (plugin) VALUES ('jira')")
             .unwrap();
         let again = "INSERT INTO plugin_removals (plugin) VALUES ('JIRA')";
         assert!(conn.execute(again, []).is_err());
         drop(conn);
 
-        // A database at version 26 is upgraded: an empty table, and the rest stays.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..26]).unwrap();
         conn.execute_batch(
@@ -2308,7 +2246,6 @@ mod tests {
 
     #[test]
     fn project_switches_table() {
-        // A database at version 27, with two accounts of a kind that agree, differ or are silent.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..27]).unwrap();
         conn.execute_batch(
@@ -2348,7 +2285,6 @@ mod tests {
         assert_eq!(count_rows(&conn, "project_files"), 0);
         assert_eq!(count_rows(&conn, "agents"), 3);
 
-        // One row for a plugin, in any case.
         let again = "INSERT INTO project_switches (kind, project_key, plugin, is_on)
                      VALUES ('x', 'p', 'ONE', 0)";
         assert!(conn.execute(again, []).is_err());
@@ -2397,13 +2333,11 @@ mod tests {
 
     #[test]
     fn hub_id_is_none_without_hub_meta() {
-        // An empty database: no upgrade has run.
         let dir = tempfile::tempdir().unwrap();
         let conn = Connection::open(dir.path().join(DB_FILE)).unwrap();
         assert_eq!(hub_id(&conn).unwrap(), None);
         drop(conn);
 
-        // A database held at a version before hub_meta opens without one.
         let dir = tempfile::tempdir().unwrap();
         let conn = open_with(dir.path(), &MIGRATIONS[..12]).unwrap();
         assert!(!tables(&conn).contains(&"hub_meta".to_string()));

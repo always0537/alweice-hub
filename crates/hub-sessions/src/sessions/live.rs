@@ -1,8 +1,3 @@
-//! Live sessions (DESIGN-05 C4): which sessions run in this run of the core, and the commands
-//! they take. Each running session has an actor (see `actor.rs`) that owns its CLI; everything
-//! here only finds the actor, or starts one, and hands it commands. What runs is known only in
-//! memory: after a restart every session is ended.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,42 +34,29 @@ use crate::variables::Values;
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// How many characters of the first line make a new session's title (DESIGN-04 K42).
 const TITLE_CHARS: usize = 80;
 
-/// How long an ended session's CLI has to end by itself before it is killed (decision 15, K110).
 pub(super) const END_GRACE: Duration = Duration::from_secs(10);
 
-/// How long the CLIs have to end by themselves when the core stops (decision 14).
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
-/// How long stopping the sessions may take in all (below systemd's 5 seconds, DESIGN-05 D7).
+/// Below the 5 seconds systemd gives the service to stop (`TimeoutStopSec`).
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(4);
 
-/// What only this run of the core knows about the sessions.
 #[derive(Default)]
 pub(super) struct Live {
-    /// The sessions starting or running, by the Hub's id.
     pub entries: HashMap<String, Entry>,
-    /// How each session that ran in this run ended.
     pub ended: HashMap<String, EndedInfo>,
-    /// The numbers each session keeps across its starts in this run.
     pub counters: HashMap<String, Counters>,
     pub mails: HashMap<String, HashMap<String, Followed>>,
-    /// The agents being removed: their sessions are ended and no new one starts (K36).
     pub removing: HashMap<String, usize>,
-    /// The sessions being deleted or replaced: they are not resumed (K36).
     pub deleting: HashMap<String, usize>,
-    /// The core is stopping: nothing starts any more.
     pub shutting_down: bool,
     pub asked_to_stop: bool,
     pub waiting: watch::Sender<Vec<StillWorking>>,
 }
 
-/// A session that starts or runs.
 pub(super) enum Entry {
-    /// Its CLI is being started. The starter holds the sender and drops it once the entry is
-    /// replaced or removed; waiters wait for that.
     Starting {
         agent_id: String,
         owner: Owner,
@@ -83,30 +65,21 @@ pub(super) enum Entry {
     Running(Handle),
 }
 
-/// How to reach a running session's actor.
 #[derive(Clone)]
 pub(super) struct Handle {
     pub agent_id: String,
-    /// Whose it is; changed by the actor (`TakeOver`).
     pub owner: Owner,
     pub commands: mpsc::UnboundedSender<Command>,
-    /// `Running` or `Waiting`; set by the actor.
     pub state: SessionState,
-    /// Whether a turn runs; set by the actor.
     pub turn_running: bool,
-    /// The work running in the background; set by the actor.
     pub background: Vec<BackgroundItem>,
     pub asks: Vec<Ask>,
     pub compacting: bool,
     pub has_unread: bool,
     pub names: Names,
     pub stopping: Stopping,
-    /// Asked to end: set by `begin_end` (End, delete, removing its agent, shutdown), and by the
-    /// actor when it ends an empty session (`EndIfEmpty`).
     pub ending: bool,
-    /// The project's plugins it was started with, and whether each is on.
     pub switches: BTreeMap<String, bool>,
-    /// The actor holds the sender; it is dropped once the actor is done.
     pub ended: watch::Receiver<()>,
 }
 
@@ -120,39 +93,30 @@ pub(super) struct Started {
     pub live: Box<dyn LiveSession>,
     /// A moment just before the start: the CLI may have read its account at any time after it.
     pub at: Instant,
-    /// As [`Handle::switches`].
     pub switches: BTreeMap<String, bool>,
 }
 
-/// What a resume does with an ended session whose agent's work is held back (PRD-58). A user may
-/// open one to read it; nothing else may wake it up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WhilePaused {
     Start,
     Refuse,
 }
 
-/// Who ended a session (K106; never shown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EndedBy {
     User,
     Agent,
 }
 
-/// How a session ended in this run.
 #[derive(Debug, Clone)]
 pub(super) struct EndedInfo {
     pub by: EndedBy,
-    /// Only when the agent's CLI ended by itself with a reason (K35).
     pub exit_reason: Option<String>,
 }
 
-/// What a session counts across its starts in this run.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Counters {
-    /// How many times it was started (the `g<n>-` of its request ids, K105).
     pub generation: u32,
-    /// The number of its last prompt (`p<n>`).
     pub prompts: u64,
 }
 
@@ -166,7 +130,6 @@ pub(super) struct Opening<'a> {
     pub has_prompt: bool,
 }
 
-/// Removes a `Starting` entry unless it became running; dropping it wakes the waiters.
 pub(super) struct StartGuard<'a> {
     sessions: &'a Sessions,
     id: String,
@@ -186,11 +149,8 @@ impl Drop for StartGuard<'_> {
     }
 }
 
-/// The first line of a prompt (without a final `\r`), cut to [`TITLE_CHARS`] characters, with
-/// no ellipsis; of the lines of files after it only a name, when there is nothing else.
 pub(super) fn title_of(text: &str) -> String {
     let typed = title_without_attachments(text);
-    // Looks like a line cut off, which only what an agent gives can be.
     let text = if typed.is_empty() { text } else { &typed };
     let line = text.split('\n').next().unwrap_or_default();
     let line = line.strip_suffix('\r').unwrap_or(line);
@@ -202,8 +162,6 @@ impl Sessions {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Whether the session runs, whether a turn of it runs, the work running in its background,
-    /// why it ended when its CLI ended by itself, and whose it is (`SessionView::owner`).
     pub(super) fn state_of(
         &self,
         id: &str,
@@ -243,8 +201,6 @@ impl Sessions {
         }
     }
 
-    /// Whether a turn of one of the agent's sessions runs now (for the quota service).
-    // Used by PRD17-S3b's rules.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn turn_running(&self, agent_id: &str) -> bool {
         self.live().entries.values().any(|entry| match entry {
@@ -253,7 +209,6 @@ impl Sessions {
         })
     }
 
-    /// Whether one of the agent's sessions works now: a turn, or something in its background.
     pub(crate) fn working(&self, agent_id: &str) -> bool {
         self.live().entries.values().any(|entry| match entry {
             Entry::Running(handle) => handle.agent_id == agent_id && handle.works(),
@@ -261,9 +216,8 @@ impl Sessions {
         })
     }
 
-    /// Ends every session of the agent that works, each with `reason` as why (PRD-58); how many.
-    /// The CLI itself is ended, not only its turn: work in its background would go on, and start
-    /// turns when it is done. Idle sessions stay.
+    /// Ends the CLI, not only its turn: work in its background would go on, and start turns when it
+    /// is done.
     pub(crate) fn stop_work(&self, agent_id: &str, reason: &'static str) -> usize {
         let mut stopped = 0;
         let mut live = self.live();
@@ -285,7 +239,6 @@ impl Sessions {
         stopped
     }
 
-    /// An error while the agent's work is held back (PRD-58).
     pub(super) fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
         match self.quotas.paused(agent_id) {
             Some(_) => Err(SessionError::QuotaPaused),
@@ -293,7 +246,6 @@ impl Sessions {
         }
     }
 
-    /// [`Sessions::refuse_paused`] of session `id`'s agent, when it runs.
     fn refuse_paused_session(&self, id: &str) -> Result<(), SessionError> {
         let agent_id = match self.live().entries.get(id) {
             Some(Entry::Running(handle)) => handle.agent_id.clone(),
@@ -303,8 +255,6 @@ impl Sessions {
         self.refuse_paused(&agent_id)
     }
 
-    /// The running session's handle once any start in progress is over; `None` when it does
-    /// not run (K23).
     pub(super) async fn settle(&self, id: &str) -> Option<Handle> {
         loop {
             let mut done = match self.live().entries.get(id) {
@@ -312,14 +262,10 @@ impl Sessions {
                 Some(Entry::Running(handle)) => return Some(handle.clone()),
                 Some(Entry::Starting { done, .. }) => done.clone(),
             };
-            // Only ever ends by the sender being dropped.
             let _ = done.changed().await;
         }
     }
 
-    /// Registers a session as starting for `owner` (one more start for its generation); `None` when
-    /// it already starts or runs. While its agent is being removed it is `removing` (K36); while it
-    /// is being deleted, `SessionNotFound`.
     pub(super) fn register_start(
         &self,
         id: &str,
@@ -359,9 +305,6 @@ impl Sessions {
         }))
     }
 
-    /// Starts the agent's CLI with the plugins of the project it starts in and the agent's
-    /// variables, which are put in `spec` here. Given up after [`DRIVER_TIMEOUT`] or when the core
-    /// stops (the future is dropped, and with it the CLI, K112).
     pub(super) async fn start_live(
         &self,
         env: &AgentEnv,
@@ -400,7 +343,6 @@ impl Sessions {
                     started.map_err(|e| SessionError::AgentStartFailed(driver_reason(&e)))
                 }
             },
-            // The core stops: the start is dropped, and with it the CLI (K24).
             _ = stopping.wait_for(|stopping| *stopping) => Err(SessionError::ShuttingDown),
         }
     }
@@ -419,14 +361,11 @@ impl Sessions {
         }
     }
 
-    /// The agent's variables as they are now: a change is there at the next start.
     async fn variables_for(&self, agent_id: &str) -> Result<Variables, DriverError> {
         let values = self.db.call(|conn| Values::read(conn)).await;
         Ok(values.map_err(DriverError::Variables)?.of(agent_id))
     }
 
-    /// The project's plugins the running session `id` was started with; `None` when it does not
-    /// run (or starts).
     pub fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
         match self.live().entries.get(id) {
             Some(Entry::Running(handle)) => Some(handle.switches.clone()),
@@ -434,9 +373,6 @@ impl Sessions {
         }
     }
 
-    /// Turns a starting session into a running one under the lock, sends `kind` with `view`
-    /// (before the actor sends anything), and starts its actor, which keeps `launch` until its
-    /// agent ends.
     pub(super) fn run_actor(
         &self,
         mut guard: StartGuard<'_>,
@@ -496,8 +432,6 @@ impl Sessions {
         commands
     }
 
-    /// Starts a new session in `cwd` and sends it `text` (K22, K114); an empty `text` only
-    /// starts it, and the first prompt sent later titles it. The session is this Hub's own.
     pub async fn create(
         &self,
         agent_id: &str,
@@ -509,8 +443,6 @@ impl Sessions {
             .map(|(view, _)| view)
     }
 
-    /// [`Sessions::create`] for `caller`, whose the session is, with the launch it gets. Run in
-    /// its own task, so a caller that goes away does not leave half a session.
     pub(crate) async fn create_as(
         &self,
         agent_id: &str,
@@ -548,7 +480,6 @@ impl Sessions {
         let guard = self
             .register_start(&id, &agent.id, owner, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
-        // Dropped on every way out before the actor holds it, which revokes its key.
         let launch = self
             .prepare_launch(&guard, &agent.id, &agent.kind, &folder)
             .await;
@@ -562,7 +493,6 @@ impl Sessions {
         let mut started = self
             .start_live(env, &agent.id, &agent.kind, agent.dir.as_deref(), spec)
             .await?;
-        // Its agent may have started being removed meanwhile (K126), or the core stopping.
         if let Err(e) = self.still_wanted(&agent.id, SessionError::AgentNotFound) {
             started.live.kill();
             return Err(e);
@@ -588,7 +518,6 @@ impl Sessions {
                 return Err(SessionError::Internal(other.to_string()));
             }
         };
-        // Before the actor runs: a turn's windows it sends must find the agent tracked.
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
         let owner = Some(guard.owner.label());
@@ -601,7 +530,6 @@ impl Sessions {
             &facts,
         );
         let commands = self.run_actor(guard, &agent.id, started, launch, "session.added", &view);
-        // After `session.added`: its folder's first `session.patch` must not come before it.
         let follower = Follower::Session(view.id.clone());
         self.folders.track(&follower, &folder);
         Ok((view, commands))
@@ -632,7 +560,6 @@ impl Sessions {
         if !has_prompt {
             return Ok(view);
         }
-        // The first prompt goes through the actor as any other; its result is the actor's.
         let (reply, answer) = oneshot::channel();
         let message = Message {
             text: text.to_string(),
@@ -642,8 +569,6 @@ impl Sessions {
             of_team: None,
         };
         let prompt = Command::Prompt { message, reply };
-        // A refused prompt is dropped by the actor (`session.prompt_dropped`); the session itself
-        // was created all the same.
         if commands.send(prompt).is_ok()
             && let Ok(Err(e)) = answer.await
         {
@@ -653,8 +578,6 @@ impl Sessions {
         Ok(view)
     }
 
-    /// Sends a command to the session's actor, once its start is over, and waits for the
-    /// answer. A session that does not run is ended (or not found).
     pub(super) async fn ask<T>(
         &self,
         id: &str,
@@ -673,9 +596,6 @@ impl Sessions {
         }
     }
 
-    /// The agent's sessions in `cwd`, asked of the running session `id`; `None` when it gives no
-    /// list, or does not run with agent `agent_id` in that folder. One that is only starting is
-    /// not waited for.
     pub(super) async fn list_through(
         &self,
         id: &str,
@@ -696,12 +616,9 @@ impl Sessions {
         }
         let (reply, answer) = oneshot::channel();
         commands.send(Command::ListExisting { reply }).ok()?;
-        // A session that ends meanwhile drops the reply.
         answer.await.ok()?
     }
 
-    /// Makes a running session `caller`'s and sends `session.updated`; answers the session with
-    /// the launch the caller gets. One that is the caller's already is answered as it is.
     pub(crate) async fn take_over(
         &self,
         id: &str,
@@ -711,9 +628,6 @@ impl Sessions {
             .await
     }
 
-    /// Sends `session.updated` with `view`. A take-over may have come since the view was made: the
-    /// owner is read again under the lock the event goes out under, so no event with the one
-    /// before follows the take-over's.
     pub(super) fn publish_updated(&self, view: &mut SessionView) {
         let mut live = self.live();
         if view.state != SessionState::Ended
@@ -731,7 +645,6 @@ impl Sessions {
         self.publish("session.updated", Some(&view.id), data);
     }
 
-    /// A running session's content as its actor holds it; `None` when it does not run.
     pub(super) async fn live_items(&self, id: &str) -> Option<Snapshot> {
         let handle = self.settle(id).await?;
         let (reply, answer) = oneshot::channel();
@@ -741,9 +654,6 @@ impl Sessions {
 }
 
 impl Sessions {
-    /// Hands a prompt to a running session's agent, as typed, with the `pictures` of these ids,
-    /// also while a turn runs; answers its queue id (`p<n>`), without waiting for the agent to
-    /// read it. With pictures the text may be empty.
     pub async fn prompt(
         &self,
         id: &str,
@@ -765,7 +675,6 @@ impl Sessions {
             return Err(SessionError::EmptyPrompt);
         }
         self.refuse_paused_session(id)?;
-        // Blank text beside pictures would show as an empty message.
         let text = if is_blank { "" } else { text }.to_string();
         let message = Message {
             given: self.with_attachments(&text, pictures).await?,
@@ -778,7 +687,6 @@ impl Sessions {
             .await
     }
 
-    /// Hands a mail to a running session's agent.
     pub(super) async fn prompt_mail(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
         self.refuse_paused_session(id)?;
         let message = Message::mail(mail);
@@ -787,7 +695,6 @@ impl Sessions {
             .map(|_| ())
     }
 
-    /// `text` as the agent gets it, with the `pictures` of these ids.
     async fn with_attachments(
         &self,
         text: &str,
@@ -820,25 +727,17 @@ impl Sessions {
         })
     }
 
-    /// Queues a Hub command in a running session (PRD-21, ADR-21-1); answers its queue id
-    /// (`p<n>`). Run with the agent's `run_command` once no turn runs and no prompt is unread;
-    /// an `exclusive` one already queued or running is `CommandPending`.
     pub async fn command(&self, id: &str, cmd: HubCommand) -> Result<String, SessionError> {
         self.refuse_paused_session(id)?;
         self.ask(id, |reply| Command::Run { cmd, reply }).await
     }
 
-    /// Takes a queued Hub command off a running session's queue, by its queue id: only one
-    /// whose spec is `cancellable` (`NotCancellable` otherwise, a prompt included); not in the
-    /// queue (sent, dropped, never there) is `NotQueued`.
     pub async fn cancel_queued(&self, id: &str, queue_id: &str) -> Result<(), SessionError> {
         let queue_id = queue_id.to_string();
         self.ask(id, |reply| Command::Cancel { queue_id, reply })
             .await
     }
 
-    /// Stops the running turn, with the prompts the agent has not read and the queued commands;
-    /// answers once the agent did (decision 17, K128). Nothing to stop is `Ok` at once.
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
         self.stop(id, false).await
     }
@@ -852,22 +751,16 @@ impl Sessions {
             .await
     }
 
-    /// Makes the agent read every unread prompt at once (PRD-49); answers once it has, within 10
-    /// seconds. Nothing unread is `Ok` at once.
     pub async fn send_now(&self, id: &str) -> Result<(), SessionError> {
         self.ask(id, |reply| Command::SendNow { reply }).await
     }
 
-    /// Stops one piece of background work by its id (PRD-20 I3): work no longer listed is `Ok`
-    /// at once, work that cannot be stopped is `TaskNotStoppable`; otherwise answers once the
-    /// agent took it, within 8 seconds.
     pub async fn stop_task(&self, id: &str, task_id: &str) -> Result<(), SessionError> {
         let task_id = task_id.to_string();
         self.ask(id, |reply| Command::StopTask { task_id, reply })
             .await
     }
 
-    /// Answers a request of the agent; `request_id` is the one the API shows (K21, K105).
     pub async fn answer(
         &self,
         id: &str,
@@ -883,8 +776,6 @@ impl Sessions {
         .await
     }
 
-    /// Answers a request of the agent with a message, as typed: the agent gets it as a prompt, then
-    /// the request is refused.
     pub async fn reply(&self, id: &str, request_id: &str, text: &str) -> Result<(), SessionError> {
         if text.trim().is_empty() {
             return Err(SessionError::EmptyPrompt);
@@ -941,29 +832,23 @@ impl Sessions {
         .await
     }
 
-    /// Switches the model; answers it once the agent did, within 8 seconds (K104).
     pub async fn set_model(&self, id: &str, model: &str) -> Result<String, SessionError> {
         let model = model.to_string();
         self.ask(id, |reply| Command::SetModel { model, reply })
             .await
     }
 
-    /// Switches the mode; answers it once the agent did, within 8 seconds (K104).
     pub async fn set_mode(&self, id: &str, mode: &str) -> Result<String, SessionError> {
         let mode = mode.to_string();
         self.ask(id, |reply| Command::SetMode { mode, reply }).await
     }
 
-    /// Switches the effort; answers it once the agent did, within 8 seconds.
     pub async fn set_effort(&self, id: &str, effort: &str) -> Result<String, SessionError> {
         let effort = effort.to_string();
         self.ask(id, |reply| Command::SetEffort { effort, reply })
             .await
     }
 
-    /// Ends a running session (decision 15): its CLI is asked to end and killed after
-    /// [`END_GRACE`]; answers at once, without waiting for that. A session that does not run
-    /// is `Ok` too.
     pub async fn end(&self, id: &str) -> Result<(), SessionError> {
         self.end_as(id, false).await
     }
@@ -983,8 +868,6 @@ impl Sessions {
         }
     }
 
-    /// Marks a running session as ending and asks its actor to end it; `None` when it does not
-    /// run (or starts).
     pub(super) fn begin_end(&self, id: &str, grace: Duration) -> Option<Handle> {
         self.begin_end_as(id, grace, false)
     }
@@ -1001,7 +884,6 @@ impl Sessions {
         Some(handle)
     }
 
-    /// Ends the session when it runs (once its start is over) and waits until it has ended.
     async fn end_and_wait(&self, id: &str) {
         while self.settle(id).await.is_some() {
             if let Some(handle) = self.begin_end(id, END_GRACE) {
@@ -1010,8 +892,6 @@ impl Sessions {
         }
     }
 
-    /// Takes a session off the list (decision 12): a running (or starting) one is ended first;
-    /// the agent's own record is not touched. Sends `session.removed`.
     pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
         self.end_and_wait(id).await;
@@ -1021,9 +901,6 @@ impl Sessions {
         Ok(())
     }
 
-    /// Removes an agent with its sessions in the list (decision 8): its running (and starting)
-    /// sessions are ended first, and none starts meanwhile (K36). Nothing in the agent's
-    /// folder is touched. Sends `session.removed` for each session.
     pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
         let _removing = Mark::new(self, agent_id, |live| &mut live.removing);
         loop {
@@ -1047,7 +924,6 @@ impl Sessions {
             for handle in ending {
                 wait_ended(handle).await;
             }
-            // The starting ones: they end up running (ended in the next round) or gone.
             for id in &ids {
                 self.settle(id).await;
             }
@@ -1062,13 +938,11 @@ impl Sessions {
         Ok(())
     }
 
-    /// What follows once a session's row is deleted.
     fn gone(&self, id: &str) {
         self.folders.untrack(&Follower::Session(id.to_string()));
         self.forget(id);
     }
 
-    /// Forgets a session taken off the list, and says so.
     fn forget(&self, id: &str) {
         let mut live = self.live();
         live.ended.remove(id);
@@ -1078,13 +952,6 @@ impl Sessions {
         self.quotas.sessions_changed();
     }
 
-    /// Goes on with an ended session (acceptance 8): its CLI is started again with the agent's
-    /// id, and its history comes first. A session that runs (or starts) is answered as it is,
-    /// without a second CLI; one that is ending is resumed once it has ended (K36).
-    ///
-    /// Once it runs, the session `replaces` is taken off the list if it is still empty (see
-    /// [`Sessions::replace`]). That is not waited for, and goes on when the caller goes away; a
-    /// resume that failed replaces nothing. The session is this Hub's own.
     pub async fn resume(
         &self,
         id: &str,
@@ -1095,9 +962,6 @@ impl Sessions {
             .map(|(view, _)| view)
     }
 
-    /// [`Sessions::resume`] for `caller`, whose the session is once it was started, with the
-    /// launch it gets. One that runs already and is not the caller's is `StartedElsewhere`; it
-    /// runs all the same, so `replaces` is taken off the list then too.
     pub(crate) async fn resume_as(
         &self,
         id: &str,
@@ -1134,11 +998,7 @@ impl Sessions {
         .map_err(db::internal)?
     }
 
-    /// Ends session `id` and takes it off the list, when it runs with agent `agent_id` in `cwd`,
-    /// the user neither named nor pinned it, and it was opened new with nothing said in it.
-    /// Anything else is left as it is.
     async fn replace(&self, id: &str, agent_id: &str, cwd: &str) -> Result<(), SessionError> {
-        // Held to the end: nobody resumes the session between its end and its removal.
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
         let key = id.to_string();
         let Some(row) = self
@@ -1156,14 +1016,12 @@ impl Sessions {
             return Ok(());
         };
         let (reply, empty) = oneshot::channel();
-        // A session that ends meanwhile drops the command or its reply.
         if handle.commands.send(Command::EndIfEmpty { reply }).is_err()
             || !empty.await.unwrap_or(false)
         {
             return Ok(());
         }
         wait_ended(handle).await;
-        // The user may have named or pinned it while it ended: `delete_unmarked` checks again.
         let key = id.to_string();
         if self
             .with_db(move |conn| db::delete_unmarked(conn, &key))
@@ -1223,11 +1081,8 @@ impl Sessions {
             let Some(guard) =
                 self.register_start(id, &row.agent_id, owner, SessionError::SessionNotFound)?
             else {
-                // Another start or a run got there first: answer that one.
                 continue;
             };
-            // A delete or an agent removal may have finished since the row was read; one that
-            // starts from now on waits for this start (K36).
             let key = id.to_string();
             if self
                 .with_db(move |conn| db::find(conn, &key))
@@ -1236,7 +1091,6 @@ impl Sessions {
             {
                 return Err(SessionError::SessionNotFound);
             }
-            // Only now that this start holds the guard: a new key revokes the session's last one.
             let cwd = PathBuf::from(&row.cwd);
             let launch = self
                 .prepare_launch(&guard, &row.agent_id, &row.kind, &cwd)
@@ -1251,7 +1105,6 @@ impl Sessions {
             let mut started = self
                 .start_live(env, &row.agent_id, &row.kind, row.dir.as_deref(), spec)
                 .await?;
-            // Its agent may have started being removed meanwhile (K126), or the core stopping.
             if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
                 started.live.kill();
                 return Err(e);
@@ -1278,8 +1131,6 @@ impl Sessions {
         }
     }
 
-    /// The launch ticket of the session `guard` starts for the agent `agent`, which is of `kind`,
-    /// working in `cwd` (PRD-24 I6): a new key, which revokes the session's last one, and the guide written. `None` without the agent MCP endpoint.
     async fn prepare_launch(
         &self,
         guard: &StartGuard<'_>,
@@ -1300,7 +1151,6 @@ impl Sessions {
         Some(agent_mcp.prepare_launch(asker, tool_wait, from).await)
     }
 
-    /// After a start: an error when its agent is being removed (`removing`) or the core stops.
     fn still_wanted(&self, agent_id: &str, removing: SessionError) -> Result<(), SessionError> {
         let live = self.live();
         if live.shutting_down {
@@ -1312,9 +1162,6 @@ impl Sessions {
         }
     }
 
-    /// Ends every session when the core stops (decisions 2, 14, 15; K24): nothing starts any
-    /// more, the starts in progress are dropped, and every running CLI is asked to end and
-    /// killed after 3 seconds. Returns within 4 seconds.
     pub async fn shutdown(&self) {
         self.quotas.shutdown();
         self.live().shutting_down = true;
@@ -1341,15 +1188,11 @@ impl Sessions {
     }
 }
 
-/// Waits until the actor behind `handle` is done.
 pub(super) async fn wait_ended(handle: Handle) {
     let mut ended = handle.ended;
-    // Only ever ends by the sender being dropped.
     let _ = ended.changed().await;
 }
 
-/// An id counted in one of the marks of [`Live`] for as long as it is held (several deletes of
-/// one session may run at once).
 struct Mark<'a> {
     sessions: &'a Sessions,
     key: String,
@@ -1386,8 +1229,6 @@ impl Drop for Mark<'_> {
     }
 }
 
-/// What the agent is given of `launch`: `None` without a ticket, or when it mounts no tool (the
-/// agent starts as before).
 fn agent_mcp_spec(launch: Option<&LaunchTicket>) -> Option<AgentMcpSpec> {
     let ticket = launch.filter(|ticket| !ticket.tools.is_empty())?;
     Some(AgentMcpSpec {

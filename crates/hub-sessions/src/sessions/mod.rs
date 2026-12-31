@@ -1,10 +1,3 @@
-//! The session list: which agent's session, in which working folder, with its title and last
-//! change, kept in the `sessions` table. The conversation itself is never stored in the
-//! database. An ended session's is read from the agent's own history (through its adapter's
-//! `SessionDriver`) each time it is opened; a running session's is what its actor folded from
-//! the CLI's events, kept in memory for this run of the core only (`live.rs`, `actor.rs`).
-//! Everything that happens to sessions goes out as numbered messages on the bus (`bus.rs`).
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -71,10 +64,8 @@ pub(crate) mod tests;
 #[path = "quotas_tests/tests.rs"]
 mod quotas_tests;
 
-/// How long a driver call may take before it is given up (its future is dropped).
 pub const DRIVER_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The reason given when a driver call runs past [`DRIVER_TIMEOUT`].
 pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,45 +73,24 @@ pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 pub struct SessionView {
     pub id: String,
     pub agent_id: String,
-    /// The agent's current name.
     pub agent_name: String,
-    /// What people call the agent's kind; the kind itself for a kind this version lacks.
     pub kind_name: String,
     pub agent_session_id: String,
-    /// The normalized working folder.
     pub cwd: String,
     pub title: String,
-    /// Unix seconds.
     pub updated_at: i64,
     pub state: SessionState,
-    /// Whether a turn runs (the agent is answering); always `false` when `state` is `ended`.
     pub turn_running: bool,
-    /// The work running in the background of a live session, as its agent last reported it (in
-    /// the agent's order); always empty when `state` is `ended`, while it starts, and after a
-    /// restart. See [`BackgroundItem`].
     pub background: Vec<BackgroundItem>,
-    /// Why the agent's CLI ended by itself in this run of the core; `None` otherwise (ended by
-    /// the user, exited with 0, imported, loaded from the database; K35).
     pub exit_reason: Option<String>,
     pub resumable: Resumable,
-    /// The agent's status, checked now.
     pub agent_status: Status,
-    /// What to do about the agent's status; `None` when it is OK.
     pub agent_hint: Option<String>,
-    /// A result not seen yet; `None` once seen. Changed only by `session.patch`.
     pub attention: Option<Attention>,
-    /// When the session was pinned (unix seconds); `None` when it is not. Changed only by
-    /// `session.patch`.
     pub pinned_at: Option<i64>,
-    /// When the agent last read a message typed in the Hub (unix seconds); answers to requests
-    /// and prompts it never read do not count. Changed only by
-    /// `session.patch`.
     pub last_sent_at: Option<i64>,
-    /// Whose the running (or starting) session is: `self` for this Hub's own, else the SHA-256 of
-    /// the launch the Hub that started it or took it over was given; `None` once it ended.
+    /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
-    /// What git says about the working folder (the last known). Changed only by
-    /// `session.patch`.
     pub folder: FolderView,
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
@@ -129,19 +99,14 @@ pub struct SessionView {
     pub asks: Vec<Ask>,
 }
 
-/// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Attention {
-    /// A turn ended.
     Done,
-    /// A turn ended with an error, or the CLI ended by itself with a reason. A later `Done`
-    /// does not replace it.
     Failed,
 }
 
 impl Attention {
-    /// The value the `sessions` table holds; `None` for anything else.
     fn from_db(value: &str) -> Option<Attention> {
         match value {
             "done" => Some(Attention::Done),
@@ -151,50 +116,34 @@ impl Attention {
     }
 }
 
-/// Whether a session runs. JSON: `"running"`, `"waiting"`, `"ended"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
-    /// Its CLI runs (or is starting).
     Running,
-    /// Its CLI runs and waits for an answer to a request.
     Waiting,
     Ended,
 }
 
-/// Whether a session could be resumed now, and why not. JSON: `{"ok":false,"reason":"…"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Resumable {
     pub ok: bool,
     pub reason: Option<String>,
 }
 
-/// A prompt the agent has not read yet, or a Hub command (PRD-21) waiting for the turn before
-/// it to end. JSON: `{"queueId":"p2","text":"…"}`; a command also names itself:
-/// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`; a deferred prompt
-/// says so: `{"queueId":"p2","text":"…","deferred":true}`; a prompt with pictures names them:
-/// `{"queueId":"p2","text":"…","pictures":["9f86….png"]}`; one another session sent has its
-/// `mail`: `{"queueId":"p2","text":"…","mail":{"from":{…},"text":"…"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
     pub queue_id: String,
-    /// As typed; for a command, as the user would type it (`/compact keep x`).
     pub text: String,
-    /// The ids of its pictures; no `pictures` key when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
-    /// The mail it is ([`Item::User`]'s `mail`); no `mail` key for what the user typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mail: Option<Mail>,
-    /// The Hub command it is; `None` for a prompt, which has no `command` key.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "command_name"
     )]
     pub command: Option<HubCommand>,
-    /// The agent could not take the prompt back and reads it with the next one; no `deferred`
-    /// key when `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -205,7 +154,6 @@ pub struct Queued {
     pub of_team: Option<actor::team_mail::OfTeam>,
 }
 
-/// A queued command as the API shows it: its name only, `{"name":"compact"}`.
 fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Named {
@@ -216,7 +164,6 @@ fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, 
         .serialize(s)
 }
 
-/// The context a live session uses, as its agent reported it last: `used` tokens of `size`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -224,38 +171,27 @@ pub struct Usage {
     pub size: u64,
 }
 
-/// An opened session: its conversation, or `unavailable` when it cannot be read. A live
-/// session's is what the core holds; an ended one's is read from the agent's history, and its
-/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes`, `efforts`, `effort`,
-/// `usage`, `sendingNow` and `canSendNow` are empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsView {
     pub items: Vec<Item>,
     pub unavailable: bool,
     pub session: SessionView,
-    /// The requests waiting for an answer (ids with the generation prefix).
     pub pending: Vec<Request>,
     pub queued: Vec<Queued>,
     pub turn_running: bool,
-    /// Every message up to this one is part of this view.
     pub seq: u64,
     pub model: Option<String>,
     pub mode: Option<String>,
     pub models: Option<Vec<Choice>>,
     pub modes: Option<Vec<Choice>>,
-    /// The efforts of the model in use; empty when it has none.
     pub efforts: Option<Vec<Choice>>,
     pub effort: Option<String>,
-    /// The usage the agent of a live session reported last; `null` until it reports one.
     pub usage: Option<Usage>,
-    /// The agent is being made to read its unread prompts now.
     pub sending_now: bool,
-    /// Whether the agent can be made to.
     pub can_send_now: bool,
 }
 
-/// A session the agent has in a folder, and whether it is already in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingView {
@@ -265,83 +201,48 @@ pub struct ExistingView {
     pub added: bool,
 }
 
-/// Why a session request failed. [`fmt::Display`] is the message shown to the user, and the
-/// only place it is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionError {
     SessionNotFound,
     AgentNotFound,
-    /// Removing an agent that does not exist: the agents routes' existing error.
     RemoveAgentNotFound,
-    /// The agent's status is not OK; holds its hint.
     AgentUnavailable(String),
     AlreadyAdded,
-    /// Holds the folder as it was asked for.
     CwdNotAbsolute(String),
-    /// Holds the folder as it was asked for.
     CwdNotFound(String),
     BadSessionId,
     SessionNotInFolder,
-    /// Holds only the reason ([`driver_reason`]).
     ListFailed(String),
-    /// A command to a session whose CLI is not running.
     SessionEnded,
-    /// The session runs, and is not the caller's to talk to (`owner.rs`).
     StartedElsewhere,
-    /// The request was answered or closed already, or belongs to an earlier start.
     AlreadyAnswered,
-    /// The answer does not fit the request.
     BadAnswer,
     UnknownModel,
-    NoSuchModel {
-        asked: String,
-        known: Vec<String>,
-    },
+    NoSuchModel { asked: String, known: Vec<String> },
     UnknownMode,
     UnknownEffort,
-    /// The core is stopping: no session is started any more.
     ShuttingDown,
-    /// A prompt with nothing but white space.
     EmptyPrompt,
-    /// More pictures than a prompt may have, one twice, or an id that is none.
     BadPictures,
-    /// A picture of a prompt is not kept any more.
     PictureGone,
-    /// The agent's CLI could not be started; holds the reason ([`driver_reason`], or
-    /// [`TIMEOUT_REASON`]).
     AgentStartFailed(String),
-    /// The agent refused a command, or did not answer it in time; holds the reason.
     AgentRejected(String),
-    /// The agent answered an interrupt, a stop or a `send_now` with an error, or did not do it
-    /// in time; holds the reason (DESIGN-05 K128).
     AgentError(String),
-    /// Resuming in a working folder that is gone; holds the stored folder.
     ResumeCwdNotFound(String),
-    /// No such request in the session.
     RequestNotFound,
-    /// No Hub command of that name.
     UnknownCommand,
-    /// An exclusive Hub command of the same name is queued or running; holds its noun
-    /// (`compaction`).
     CommandPending(&'static str),
-    /// Cancelling something not in the queue (sent, dropped, or never there).
     NotQueued,
-    /// Cancelling a prompt the agent has not read yet, or a command its spec says cannot be cancelled.
     NotCancellable,
-    /// The background work asked to stop is one the agent cannot stop (`stoppable` false).
     TaskNotStoppable,
-    /// The agent has no way to read its unread prompts at once.
     SendNowUnsupported,
-    /// The agent cannot be made to read while it compacts.
     Compacting,
-    /// The agent's work is held back so that it does not spend extra usage (PRD-58).
     QuotaPaused,
     BadLead,
     TeamTaken,
     NoSuchReport,
     NotAWorker,
     UserOnly,
-    /// Logged, never shown to the user.
     Internal(String),
 }
 
@@ -510,7 +411,6 @@ impl fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
-/// Why a driver call failed, in words the user can act on. A timeout is [`TIMEOUT_REASON`].
 pub(crate) fn driver_reason(err: &DriverError) -> String {
     match err {
         DriverError::CliNotFound => "The CLI wasn't found on PATH.".to_string(),
@@ -523,47 +423,26 @@ pub(crate) fn driver_reason(err: &DriverError) -> String {
     }
 }
 
-/// The session list, the reads behind it and the live sessions. Shared by the routes as
-/// `Arc<Sessions>`; a clone shares everything (the actors hold one).
 #[derive(Clone)]
 pub struct Sessions {
     db: Db,
     log: Log,
     clock: Arc<dyn Clock>,
-    /// `None` when the home folder cannot be found: only what needs no agent works then.
     env: Option<AgentEnv>,
     kinds: Kinds,
-    /// When set, every agent's sessions are read through it instead of its adapter's driver.
     driver_override: Option<Arc<dyn SessionDriver>>,
-    /// The numbered messages of every session, for this run of the core.
     bus: Arc<Bus>,
-    /// The sessions starting or running, and what this run knows of the others.
     live: Arc<Mutex<live::Live>>,
-    /// Set once the core stops; the starts in progress watch it.
     stopping: Arc<tokio::sync::watch::Sender<bool>>,
-    /// Held while a mark is written, read back and sent (`marks.rs`), so a later `session.patch`
-    /// of a mark always holds the newer value.
     marks: Arc<tokio::sync::Mutex<()>>,
-    /// The working folders of the sessions in the list, and what git says about them.
     folders: Arc<Folders>,
-    /// The latest quota of each agent with a session in the list (DESIGN-17 C3).
     quotas: Arc<Quotas>,
-    /// The agent MCP endpoint: each start of an agent gets a launch ticket from it (PRD-24 I6).
-    /// `None` starts the agents without it.
     agent_mcp: Option<Arc<AgentMcp>>,
-    /// The plugins an agent is given for the project it starts in. Set once at the start of the
-    /// core: the plugins send their events through the sessions, so they are made after them.
-    /// Until then nothing counts as set.
     launch_plugins: Arc<OnceLock<Arc<dyn LaunchPlugins>>>,
-    /// Where the notices go (`notices.rs`); `None` gives none.
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
-    /// Where the pictures of the prompts are.
     attachments: PathBuf,
-    /// Goes up by one when a session gets another owner.
     taken_over: Arc<tokio::sync::watch::Sender<u64>>,
-    /// How long every agent waits for a call of a tool, whatever its kind says.
     tool_wait: Option<Duration>,
-    /// The names being written back to the agents (`rename.rs`).
     write_backs: Arc<Mutex<rename::WriteBacks>>,
     computer_name: String,
     stopped_after: Duration,
@@ -649,13 +528,10 @@ impl Sessions {
         Ok(())
     }
 
-    /// Starts the quota service (at the start of the core): it lists the agents with sessions,
-    /// then follows what the sessions tell it. Its task holds the sessions weakly.
     pub(crate) fn start_quotas(self: &Arc<Sessions>, settings: QuotaSettings) {
         quotas::spawn(self, settings);
     }
 
-    /// The agents with a session in the list, each once, with their kind and folder.
     pub(crate) async fn agents_with_sessions(&self) -> Result<Vec<QuotaAgent>, SessionError> {
         let rows = self.with_db(|conn| db::list(conn)).await?;
         let mut seen = HashSet::new();
@@ -670,34 +546,25 @@ impl Sessions {
             .collect())
     }
 
-    /// Sets how far a subscriber may fall behind before it is cut off (default 1,024, DESIGN-05
-    /// K127). Call it before any `publish` or `subscribe`.
     pub fn with_bus_capacity(self, capacity: usize) -> Sessions {
         self.bus.set_capacity(capacity);
         self
     }
 
-    /// Gives every start of an agent a launch ticket from `agent_mcp` (PRD-24 I6): its key, the
-    /// endpoint and the guide. Call it before any session starts.
     pub(crate) fn with_agent_mcp(mut self, agent_mcp: Arc<AgentMcp>) -> Sessions {
         self.agent_mcp = Some(agent_mcp);
         self
     }
 
-    /// Has every agent wait this long for a call of a tool, whatever its kind; `None` leaves it to
-    /// the kind. Call it before any session starts.
     pub(crate) fn with_tool_wait(mut self, tool_wait: Option<Duration>) -> Sessions {
         self.tool_wait = tool_wait;
         self
     }
 
-    /// Goes up by one when a session gets another owner.
     pub(crate) fn taken_over(&self) -> tokio::sync::watch::Receiver<u64> {
         self.taken_over.subscribe()
     }
 
-    /// Has every start of an agent take its project's plugins from `plugins`. Call it once,
-    /// before any session starts.
     pub fn set_launch_plugins(&self, plugins: Arc<dyn LaunchPlugins>) {
         let _ = self.launch_plugins.set(plugins);
     }
@@ -706,12 +573,10 @@ impl Sessions {
         &self.folders
     }
 
-    /// Whether the core is stopping: turns `true` once [`Sessions::shutdown`] has begun.
     pub fn stopping(&self) -> tokio::sync::watch::Receiver<bool> {
         self.stopping.subscribe()
     }
 
-    /// The title of session `id` as the list holds it now; `None` when it is not in the list.
     pub async fn title_of(&self, id: &str) -> Result<Option<String>, SessionError> {
         let key = id.to_string();
         let row = self.with_db(move |conn| db::find(conn, &key)).await?;
@@ -725,33 +590,26 @@ impl Sessions {
             .ok_or(SessionError::SessionNotFound)
     }
 
-    /// The id of this run of the core (a ULID): a window that saw another run must start over.
     pub fn run(&self) -> &str {
         self.bus.run()
     }
 
-    /// The `seq` of the last message sent; `0` before any.
     pub fn seq(&self) -> u64 {
         self.bus.seq()
     }
 
-    /// The quota service.
     pub(crate) fn quotas(&self) -> &Arc<Quotas> {
         &self.quotas
     }
 
-    /// Sends a message to every subscriber and returns its `seq`.
     pub fn publish(&self, kind: &str, session: Option<&str>, data: serde_json::Value) -> u64 {
         self.bus.publish(kind, session, data)
     }
 
-    /// `hello`, then the messages after `since` (or `resync` when they cannot be given, or `run`
-    /// is not this run), then every new one.
     pub fn subscribe(&self, since: u64, run: Option<&str>) -> Subscription {
         self.bus.subscribe(since, run)
     }
 
-    /// Runs `f` on the database; a database failure is [`SessionError::Internal`].
     async fn with_db<T, F>(&self, f: F) -> Result<T, SessionError>
     where
         T: Send + 'static,
@@ -763,14 +621,10 @@ impl Sessions {
             .map_err(SessionError::Internal)?
     }
 
-    /// Every session in the list: the running ones first, then the ended ones, each newest
-    /// change first (the same time: newest id first). With the `seq` taken before anything was
-    /// read, so every message after it is newer than the list.
     pub async fn list(&self) -> Result<(Vec<SessionView>, u64), SessionError> {
         let seq = self.seq();
         let rows = self.with_db(|conn| db::list(conn)).await?;
         let views = self.views(rows).await?;
-        // Stable: each part keeps the database's order.
         let (mut live, ended): (Vec<_>, Vec<_>) = views
             .into_iter()
             .partition(|v| v.state != SessionState::Ended);
@@ -778,14 +632,12 @@ impl Sessions {
         Ok((live, seq))
     }
 
-    /// The home folder and PATH agents run with; [`SessionError::Internal`] without a home.
     fn env(&self) -> Result<&AgentEnv, SessionError> {
         self.env
             .as_ref()
             .ok_or_else(|| SessionError::Internal(hub_platform::NO_HOME_MESSAGE.to_string()))
     }
 
-    /// The driver that reads `kind`'s sessions; `None` for a kind this version does not have.
     fn driver(&self, kind: &str) -> Option<&dyn SessionDriver> {
         match &self.driver_override {
             Some(driver) => Some(driver.as_ref()),
@@ -793,7 +645,6 @@ impl Sessions {
         }
     }
 
-    /// The agent's record, when it exists and its status (checked now) is OK.
     async fn usable_agent(&self, env: &AgentEnv, agent_id: &str) -> Result<Record, SessionError> {
         let id = agent_id.to_string();
         let record = self
@@ -814,7 +665,6 @@ impl Sessions {
         Ok(record)
     }
 
-    /// The working folder asked for, normalized; it must be an existing folder.
     async fn working_folder(&self, env: &AgentEnv, cwd: &str) -> Result<PathBuf, SessionError> {
         if cwd.is_empty() {
             return Err(SessionError::CwdNotAbsolute(String::new()));
@@ -832,9 +682,6 @@ impl Sessions {
         .await?
     }
 
-    /// The agent's sessions in `cwd` (in no particular order): asked of the running session
-    /// `session` when it can tell, else of the agent's driver. `session` is only a hint, so a
-    /// wrong one costs time and never changes the answer.
     async fn list_existing(
         &self,
         env: &AgentEnv,
@@ -862,9 +709,6 @@ impl Sessions {
         }
     }
 
-    /// The sessions an agent has in a working folder, newest change first (unknown times last),
-    /// each marked with whether it is already in the list. `session` is a session of the list to
-    /// ask, when it runs with this agent in this folder.
     pub async fn existing(
         &self,
         agent_id: &str,
@@ -877,7 +721,6 @@ impl Sessions {
         let mut found = self.list_existing(env, &agent, &folder, session).await?;
         let id = agent.id.clone();
         let added = self.with_db(move |conn| db::added(conn, &id)).await?;
-        // Stable: sessions with the same time keep the driver's order.
         found.sort_by(|a, b| newest_first(a.updated_at, b.updated_at));
         Ok(found
             .into_iter()
@@ -890,9 +733,6 @@ impl Sessions {
             .collect())
     }
 
-    /// Puts one of the agent's existing sessions in `cwd` in the list, with the title and time
-    /// the agent gives it. `session` is as for [`existing`](Self::existing). Sends
-    /// `session.added`.
     pub async fn import(
         &self,
         agent_id: &str,
@@ -927,18 +767,11 @@ impl Sessions {
         let data = serde_json::to_value(&view).unwrap_or_default();
         self.publish("session.added", Some(&view.id), data);
         self.quotas.sessions_changed();
-        // After `session.added`: its folder's first `session.patch` must not come before it.
         let follower = Follower::Session(view.id.clone());
         self.folders.track(&follower, &folder);
         Ok(view)
     }
 
-    /// Opens a session. A running one: what its actor holds (once its start is over, K23); the
-    /// history is not read. An ended one: its conversation, read now from the agent's own
-    /// history; the agent's status is not checked first; when the history cannot be read the
-    /// session is `unavailable`. The time the history holds replaces the stored one, and its
-    /// title is taken by the rule of `db::take_title` (a name the user gave is kept over a title
-    /// the agent made up); a change is sent as `session.updated`.
     pub async fn items(&self, id: &str) -> Result<ItemsView, SessionError> {
         let mut view = self.recorded_items(id).await?;
         self.name_this_machine(&mut view.items);
@@ -981,7 +814,6 @@ impl Sessions {
         self.ended_items(env, row, seq).await
     }
 
-    /// An ended session's conversation, from the agent's history; `seq` was taken before.
     async fn ended_items(
         &self,
         env: &AgentEnv,
@@ -1006,7 +838,6 @@ impl Sessions {
             sending_now: false,
             can_send_now: false,
         };
-        // A kind this version does not have: as if its history were gone.
         let Some(driver) = self.driver(&row.kind) else {
             return Ok(ended(Vec::new(), true, self.view(row).await?));
         };
@@ -1046,7 +877,6 @@ impl Sessions {
     }
 }
 
-/// Runs `f` on a blocking thread, away from the database connection.
 async fn off_db<T, F>(f: F) -> Result<T, SessionError>
 where
     T: Send + 'static,
@@ -1055,7 +885,6 @@ where
     tokio::task::spawn_blocking(f).await.map_err(db::internal)
 }
 
-/// Newest first, unknown times last.
 fn newest_first(a: Option<i64>, b: Option<i64>) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => b.cmp(&a),

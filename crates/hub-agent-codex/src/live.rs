@@ -41,7 +41,6 @@ pub(super) struct CodexLive {
     next_is_default: bool,
     mode: String,
     model: Option<String>,
-    /// `None`: not set, so Codex works with the model's default.
     effort: Option<String>,
     sent_effort: Option<String>,
     model_efforts: HashMap<String, Efforts>,
@@ -63,7 +62,7 @@ pub(super) struct CodexLive {
     compaction: Compaction,
     requests: Vec<Asked>,
     unread: VecDeque<Unread>,
-    /// By item id: a file change approval does not name its files.
+    /// A file change approval does not name its files.
     file_changes: HashMap<String, Vec<String>>,
     exited: bool,
 }
@@ -108,7 +107,6 @@ enum Handed {
 const COMPACTION: &str = "contextCompaction";
 
 struct Asked {
-    /// A number or a string, sent back as it is.
     rpc_id: Value,
     method: String,
     params: Value,
@@ -929,7 +927,6 @@ impl CodexLive {
                         });
                     }
                 }
-                // A turn may end by itself just before the Stop reaches it.
                 if stopping || end == TurnEnd::Interrupted {
                     self.drop_unread();
                 } else {

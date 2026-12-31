@@ -1,7 +1,3 @@
-//! `/api/sessions*` and `/api/agents/{id}/existing-sessions` over real HTTP, with the CLI's
-//! token. Every agent's sessions are read through the script driver (`HUB_TEST_SESSION_SCRIPT`,
-//! here `Hooks::session_script`), never through a real CLI.
-
 #![cfg(feature = "testing")]
 
 mod common;
@@ -21,9 +17,6 @@ const S2: &str = "8f1c2a4e-0000-4000-8000-000000000002";
 const S3: &str = "8f1c2a4e-0000-4000-8000-000000000003";
 const S4: &str = "8f1c2a4e-0000-4000-8000-000000000004";
 
-/// A core with a password, a signed-in `~/.claude` (an empty `.credentials.json`), a
-/// signed-out `~/.claude-off`, a `claude` CLI, a `work` folder, and the script driver reading
-/// `script.json` (holding [`script`]).
 fn core() -> TestCore {
     let mut c = common::start();
     c.set_password(PASSWORD);
@@ -37,7 +30,6 @@ fn core() -> TestCore {
     c
 }
 
-/// Makes `~/<folder>` a signed-in Claude Code folder.
 fn sign_in(c: &TestCore, folder: &str) {
     let dir = c.home().join(folder);
     fs::create_dir_all(&dir).unwrap();
@@ -56,7 +48,6 @@ fn script_hash(c: &TestCore) -> Vec<u8> {
     Sha256::digest(fs::read(script_path(c)).unwrap()).to_vec()
 }
 
-/// Four sessions in any folder (S3 without a time), and S1's history.
 fn script() -> Value {
     json!({
         "existing": [
@@ -103,7 +94,6 @@ fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
     );
 }
 
-/// Adds a Claude Code agent; `dir: None` is `~/.claude`. Returns its id.
 fn add_agent(c: &TestCore, dir: Option<&str>, name: &str) -> String {
     let body = json!({ "kind": "claude", "dir": dir, "name": name }).to_string();
     let r = send(c, "POST", "/api/agents", Some(&body));
@@ -111,7 +101,6 @@ fn add_agent(c: &TestCore, dir: Option<&str>, name: &str) -> String {
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-/// Every byte but letters and digits percent-encoded, for a query value.
 fn encode(value: &str) -> String {
     value
         .bytes()
@@ -132,7 +121,6 @@ fn existing_path(agent_id: &str, cwd: &str) -> String {
     )
 }
 
-/// The `agentSessionId`s of a `{"sessions": [...]}` answer, in order.
 fn session_ids(r: &Resp) -> Vec<String> {
     r.json()["sessions"]
         .as_array()
@@ -151,7 +139,6 @@ fn import(c: &TestCore, agent_id: &str, agent_session_id: &str) -> Resp {
     send(c, "POST", "/api/sessions/import", Some(&body))
 }
 
-/// Imports a session from the work folder and returns it.
 fn imported(c: &TestCore, agent_id: &str, agent_session_id: &str) -> Value {
     let r = import(c, agent_id, agent_session_id);
     assert_eq!(r.status, 201, "{}", r.body);
@@ -164,9 +151,6 @@ fn list(c: &TestCore) -> Vec<Value> {
     r.json()["sessions"].as_array().unwrap().clone()
 }
 
-/// `v` without the sessions' `folder`: a session, a list of them, or an answer holding one
-/// in `session`. The core asks git about the work folder in the background, so `folder` may
-/// change between two reads (`tests/folders.rs` tests it).
 fn without_folder(v: impl Into<Value>) -> Value {
     let mut v = v.into();
     match &mut v {
@@ -200,7 +184,6 @@ fn script_hook_replaces_the_drivers() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(session_ids(&r), [S2, S4, S1, S3]);
 
-    // Without a script the agent's own adapter answers, whatever it finds.
     c.hooks_mut().session_script = None;
     c.restart();
     let r = get(&c, &existing_path(&agent, &work_text(&c)));
@@ -292,7 +275,6 @@ fn items_of_a_session() {
         json!([{"type": "user", "text": "hi"}, {"type": "assistant", "text": "hello"}])
     );
     assert_eq!(v["unavailable"], false);
-    // The history's title and time replace the ones the list had.
     let mut updated = session.clone();
     updated["title"] = json!("First, renamed");
     updated["updatedAt"] = json!(START + 100);
@@ -321,7 +303,6 @@ fn items_of_a_session() {
     write_script(&c, &script());
     let r = get(&c, &path);
     assert_eq!(r.status, 200, "{}", r.body);
-    // `seq` too: a folder `session.patch` the core sends in the background moves it on.
     let (mut again, mut first) = (without_folder(r.json()), without_folder(v.clone()));
     let (seq_again, seq_first) = (again["seq"].as_u64().unwrap(), v["seq"].as_u64().unwrap());
     assert!(seq_again >= seq_first, "{seq_again} < {seq_first}");
@@ -445,7 +426,6 @@ fn log_path(c: &TestCore) -> PathBuf {
     c.dir.path().join("script.log")
 }
 
-/// How many times the script's log has the call `name`.
 fn logged(c: &TestCore, name: &str) -> usize {
     fs::read_to_string(log_path(c))
         .unwrap_or_default()
@@ -455,8 +435,6 @@ fn logged(c: &TestCore, name: &str) -> usize {
         .count()
 }
 
-/// Starts a session in the work folder whose running CLI lists S1 and S2 with titles of its own,
-/// and logs the calls from then on. Returns its id.
 fn running(c: &TestCore, agent_id: &str) -> String {
     let mut script = script();
     script["log"] = json!(log_path(c));
@@ -497,7 +475,6 @@ fn existing_sessions_take_a_session() {
     assert_eq!(logged(&c, "live_list_existing"), 1);
     assert_eq!(logged(&c, "list_existing"), 0);
 
-    // Without one, or with one that says nothing, the driver lists; the folder is still read.
     for (n, extra) in ["", "&session=", "&session=nope", "&session=a&session=b"]
         .into_iter()
         .enumerate()
@@ -509,7 +486,6 @@ fn existing_sessions_take_a_session() {
     }
     assert_eq!(logged(&c, "live_list_existing"), 1);
 
-    // It does not stand in for a folder that cannot be read.
     let r = get(
         &c,
         &format!("/api/agents/{agent}/existing-sessions?session={id}"),
@@ -534,7 +510,6 @@ fn import_takes_a_session() {
     assert_eq!(logged(&c, "live_list_existing"), 1);
     assert_eq!(logged(&c, "list_existing"), 0);
 
-    // Without one the driver is asked, and the answer has the same shape.
     let r = post(import_body(&agent, S2, &work));
     assert_eq!(r.status, 201, "{}", r.body);
     assert_eq!(keys(&r.json()), keys(&v));
@@ -674,7 +649,6 @@ fn without_a_home_folder_session_reads_fail() {
     let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap();
     assert!(log.contains("Cannot find the home folder."), "{log}");
 
-    // Without a home the agent's status differs: compare the session by id.
     let ids: Vec<Value> = list(&c).iter().map(|s| s["id"].clone()).collect();
     assert_eq!(ids, [session["id"].clone()]);
     let r = send(&c, "DELETE", &format!("/api/sessions/{id}"), None);
@@ -742,7 +716,6 @@ fn session_writes_need_sign_in_and_same_origin() {
         let r = c.req(method, path, &[("Authorization", &c.bearer())], body);
         assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
     }
-    // Nothing got through.
     assert_eq!(without_folder(list(&c)), before);
     assert_eq!(logged(&c, "live_list_existing"), 0);
 }

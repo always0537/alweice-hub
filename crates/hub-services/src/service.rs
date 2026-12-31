@@ -1,19 +1,14 @@
-//! What a service is to the Hub: a piece of data. No code is for one service only.
-
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// An outside service with an MCP endpoint. The tests of the web app read theirs from JSON.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Service {
     pub id: String,
     pub name: String,
-    /// What it is for, in a few words.
     pub about: String,
-    /// Its MCP endpoint.
     pub url: String,
     pub tool_prefix: Option<String>,
     pub sign_in_hint: Option<String>,
@@ -21,9 +16,7 @@ pub struct Service {
     pub revoke_url: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
-    /// How to read the addresses the sign-in reaches.
     pub sites: Option<Lookup>,
-    /// How to read whose sign-in it is.
     pub account: Option<Lookup>,
 }
 
@@ -33,17 +26,14 @@ impl Service {
     }
 }
 
-/// Something to show of a sign-in. MCP has no way to ask who one is, so the data names a tool.
+/// MCP has no way to ask who one is, so the data names a tool.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lookup {
     pub tool: String,
-    /// Its arguments; `{name}` as a text is replaced with what an earlier lookup kept.
     #[serde(default)]
     pub args: Map<String, Value>,
-    /// Where in the answer it is: a JSON pointer, in which `*` is every item of an array.
     pub show: String,
-    /// What later lookups need of the answer: names, each with a pointer.
     #[serde(default)]
     pub keep: BTreeMap<String, String>,
 }
@@ -52,7 +42,6 @@ pub(crate) fn offered() -> Vec<Service> {
     vec![jira(), bitbucket(), slack()]
 }
 
-/// The scopes for deleting and administering are left out: companies have those tools off.
 pub(crate) fn jira() -> Service {
     Service {
         id: "jira".to_string(),
