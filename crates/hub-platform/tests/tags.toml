@@ -2,3 +2,6 @@
 
 [user_path]
 may_be_empty = "cfg(unix): no test on Windows"
+
+[real_os]
+may_be_empty = "cfg(windows): no test on Linux"
