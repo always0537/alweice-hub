@@ -3,10 +3,15 @@ use axum::extract::Request;
 use hub_base::auth::Auth;
 use hub_base::bus::Bus;
 use hub_base::clock::ManualClock;
+use hub_base::paths::PathRules;
 use hub_base::testing::askpass_exe;
 use hub_base::{AuthState, BaseHooks, CoreConfig, PartEnv};
 
 use super::*;
+use crate::machines::tests::{Harness, harness, row};
+use crate::machines::{Reason, forward::is_forwarded};
+use crate::state::tests::{answer_of, refused, state_with};
+use crate::testing::remote::{Answer, FakeRemote, serve};
 use crate::{Deps, Hooks};
 
 #[test]
@@ -88,7 +93,7 @@ async fn stop(state: &MachinesState, body: &'static str) {
     assert!(state.stop_requested.borrow().is_some());
 }
 
-fn a_service() -> Vec<GivenService> {
+pub(crate) fn a_service() -> Vec<GivenService> {
     let service = serde_json::json!({
         "tools": [{"service": "tracker", "name": "find", "title": null, "description": "Finds issues",
                    "inputSchema": {"type": "object"}, "annotations": null}],
@@ -162,4 +167,192 @@ fn a_session_of_another_hub_gets_none() {
     let line = "Session s1 starts without the tools of the services: the list two the Hub that \
                 starts it gave is not known";
     assert_eq!(logged().matches(line).count(), 1);
+}
+
+pub(crate) struct FakeCalls {
+    tools: Vec<GivenService>,
+    answer: Called,
+}
+
+impl FakeCalls {
+    pub(crate) fn answering(answer: Called) -> FakeCalls {
+        let tools = Vec::new();
+        FakeCalls { tools, answer }
+    }
+
+    pub(crate) fn giving(tools: Vec<GivenService>) -> FakeCalls {
+        let answer = Called::Ask;
+        FakeCalls { tools, answer }
+    }
+}
+
+#[async_trait::async_trait]
+impl ServiceCalls for FakeCalls {
+    fn tools(&self, machine: &str) -> Vec<GivenService> {
+        assert_eq!(machine, "m1");
+        self.tools.clone()
+    }
+
+    async fn call(
+        &self,
+        _machine: &str,
+        _session: &str,
+        _from: &Place,
+        _tool: &str,
+        _args: Value,
+        _approved: Option<Approved>,
+    ) -> Called {
+        self.answer.clone()
+    }
+
+    async fn decide(&self, _: &str, _: &str, _: &Place, _: &str) -> Decision {
+        Decision::Unreachable
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        watch::channel(0).1
+    }
+}
+
+async fn a_state() -> (Harness, MachinesState) {
+    let h = harness(Vec::new());
+    let state = state_with(&h, Arc::default()).await;
+    (h, state)
+}
+
+fn another_hub() -> Caller {
+    Caller::Elsewhere {
+        launch: None,
+        tools: None,
+    }
+}
+
+fn token_required() -> (u16, Value) {
+    let e = ApiError::token_required();
+    assert_eq!(e.code, "TOKEN_REQUIRED");
+    refused(403, e.code, &e.message)
+}
+
+fn is_only_for_this_hub(path: &str) {
+    let rules = PathRules::new(crate::rules());
+    assert!(!is_forwarded(&rules, path.strip_prefix("/api/").unwrap()));
+}
+
+#[tokio::test]
+async fn taking_a_list() {
+    let (_h, state) = a_state().await;
+    let services = a_service();
+    let list = serde_json::to_string(&List { services }).unwrap();
+    let number = auth::sha256_hex(&list);
+    let put = |by: Caller, number: &str, body: &str| {
+        let body = Ok(Bytes::from(body.to_string()));
+        give(State(state.clone()), by, Path(number.to_string()), body)
+    };
+    let refusal = answer_of(put(Caller::Here, &number, &list).await).await;
+    assert_eq!(refusal, token_required());
+    assert!(state.services.list(&number).is_none());
+
+    let taken = put(another_hub(), &number, &list).await;
+    assert_eq!(taken.status(), StatusCode::NO_CONTENT);
+    assert_eq!(*state.services.list(&number).unwrap(), a_service());
+
+    let message = "The body must be the list its path names.";
+    let bad = refused(400, "BAD_REQUEST", message);
+    let other = answer_of(put(another_hub(), &number, &format!("{list} ")).await).await;
+    assert_eq!(other, bad);
+    for other in [
+        "",
+        "[]",
+        "{}",
+        r#"{"services":[{}]}"#,
+        r#"{"services":[{"tools":[]}]}"#,
+    ] {
+        let number = auth::sha256_hex(other);
+        let answer = answer_of(put(another_hub(), &number, other).await).await;
+        assert_eq!(answer, bad, "{other}");
+        assert!(state.services.list(&number).is_none(), "{other}");
+    }
+    let path = format!("{LISTS_PATH}/{number}");
+    let limit = PathRules::new(crate::rules()).limit_of_request(&path);
+    assert_eq!(limit, 1024 * 1024);
+    is_only_for_this_hub(&path);
+}
+
+#[tokio::test]
+async fn a_change_is_only_a_hint() {
+    let (_h, state) = a_state().await;
+    state.services.keep("one".to_string(), a_service());
+    let mut changes = state.services.changed();
+    let say = |by: Caller, body: &'static str| {
+        let body = Ok(Bytes::from_static(body.as_bytes()));
+        change(State(state.clone()), by, body)
+    };
+    let refusal = answer_of(say(Caller::Here, "{}").await).await;
+    assert_eq!(refusal, token_required());
+    let (status, body) = answer_of(say(another_hub(), "[]").await).await;
+    let code = body["error"]["code"].as_str();
+    assert_eq!((status, code), (400, Some("BAD_REQUEST")));
+    assert!(!changes.has_changed().unwrap());
+
+    for _ in 0..3 {
+        let said = say(another_hub(), "{}").await;
+        assert_eq!(said.status(), StatusCode::NO_CONTENT);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+    }
+    assert_eq!(*state.services.list("one").unwrap(), a_service());
+    is_only_for_this_hub(CHANGES_PATH);
+}
+
+#[tokio::test]
+async fn only_those_concerned_are_told() {
+    let ids = ["with", "without", "old", "offline"];
+    let h = harness(ids.map(|id| row(id, 1)).to_vec());
+    let state = state_with(&h, Arc::default()).await;
+    let mut remotes = Vec::new();
+    for id in ids {
+        let remote = serve(|_, _| Answer::json(204, "")).await;
+        h.connect_to(id, &remote).await;
+        remotes.push(remote);
+    }
+    let start = async |id: &str| {
+        let launches = h.machines.launches();
+        launches
+            .keep(&id.to_string(), Kind::Session, "S1:launch")
+            .await;
+    };
+    for id in ["with", "old", "offline"] {
+        start(id).await;
+    }
+    h.machines
+        .set_features_for_test(&"old".to_string(), &["files"]);
+    let gone = Reason::Disconnected;
+    h.machines.disconnect(&"offline".to_string(), gone).await;
+
+    let (change, changed) = watch::channel(0);
+    let telling = state.services.clone();
+    let telling = telling.tell_changes(h.machines.clone(), changed, state.closing.clone());
+    let telling = tokio::spawn(telling);
+    let told = |of: usize| remotes[of].seen_at(CHANGES_PATH);
+    let until = async |what: &str, is_so: &dyn Fn() -> bool| {
+        let all = tokio::time::timeout(Duration::from_secs(20), async {
+            while !is_so() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        all.await.unwrap_or_else(|_| panic!("{what}"));
+    };
+    change.send_replace(1);
+    until("the change", &|| told(0).len() == 1).await;
+    let seen = &told(0)[0];
+    assert_eq!((seen.method.as_str(), seen.body.as_str()), ("POST", "{}"));
+    start("without").await;
+    change.send_replace(2);
+    until("the next", &|| told(0).len() == 2 && !told(1).is_empty()).await;
+    assert_eq!(told(1).len(), 1);
+    drop(change);
+    telling.await.unwrap();
+    let never: fn(&FakeRemote) -> bool = |remote| remote.seen().is_empty();
+    assert!(never(&remotes[2]) && never(&remotes[3]));
+    assert!(!h.log_text().contains("was not told of a change"));
 }

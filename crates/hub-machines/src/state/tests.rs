@@ -15,6 +15,8 @@ use super::MachinesState;
 use crate::Deps;
 use crate::hooks::Hooks;
 use crate::machines::tests::Harness;
+use crate::messages::requests::REQUEST_WAIT;
+use crate::messages::{MAIL_WAIT, Messages};
 use crate::testing::FakeUpdater;
 use crate::update_api;
 
@@ -59,7 +61,12 @@ pub(crate) async fn state_with(h: &Harness, updater: Arc<FakeUpdater>) -> Machin
     let machines = Arc::new(h.machines.clone());
     let updates = part.state.updates.clone();
     let self_update = update_api::self_update(updater, machines.clone(), updates, h.dir.path());
+    let (log, relays) = (part.state.log.clone(), part.state.relays.clone());
+    let services = part.state.services.clone();
+    let messages = Messages::new(log, relays, services, MAIL_WAIT, REQUEST_WAIT);
+    messages.set_machines(h.machines.clone());
     MachinesState {
+        messages: Arc::new(messages),
         push: h.push.clone(),
         machines,
         self_update,

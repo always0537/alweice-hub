@@ -7,6 +7,8 @@ use tokio::task::JoinHandle;
 use super::*;
 use crate::machines::relay::{Buffers, RemoteEvent};
 use crate::machines::tests::{Harness, harness};
+use crate::messages::NO_ANSWER;
+use crate::messages::tests::FakeInbox;
 use crate::state::tests::state_with;
 use crate::testing::socket::{FakeSocket, FarEnd, fake_socket};
 
@@ -258,4 +260,65 @@ async fn viewers_from_others_are_dropped() {
         assert_eq!(before.has_changed().unwrap(), counted > 0);
         assert!(!open.task.is_finished());
     }
+}
+
+fn asks_its_owner(state: &MachinesState) {
+    let inbox = FakeInbox::default();
+    inbox.owned_by(Some("the label of its launch"));
+    state.set_inbox(Arc::new(inbox));
+    let messages = state.messages.clone();
+    tokio::spawn(async move {
+        let args = json!({"session": "MING", "text": "a secret"});
+        messages.call("S", "send_message", args, NO_ANSWER).await
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_owner_gets_to_know_what_is_asked() {
+    for peer in [Peer::Relay, Peer::Cli, Peer::Browser] {
+        let mut open = Open::to(peer).await;
+        let _of_the_owner = open.state.relays.connect();
+        asks_its_owner(&open.state);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(open.state.messages.requests().open().len(), 1);
+        open.state.bus.publish("mark", None, json!({}));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let mut told = Vec::new();
+        while let Ok(message) = open.far.got.try_recv() {
+            if let Message::Text(text) = message {
+                told.push(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+            }
+        }
+        let kinds: Vec<&str> = told.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        if let Peer::Relay = peer {
+            assert_eq!(kinds, ["hello", "hub.request", "mark"]);
+            let id = told[1]["data"]["id"].as_str().unwrap();
+            let data = json!({"id": id, "owner": "the label of its launch"});
+            assert_eq!(told[1], json!({"type": "hub.request", "data": data}));
+        } else {
+            assert_eq!(kinds, ["hello", "mark"]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_open_when_the_owner_comes_back_is_said_again() {
+    let h = harness(Vec::new());
+    let state = state_with(&h, Arc::default()).await;
+    let mut before = connect_relay(&state);
+    asks_its_owner(&state);
+    let told = before.said().await;
+    drop(before);
+    let mut again = connect_relay(&state);
+    assert_eq!(again.said().await, told);
+}
+
+#[tokio::test]
+async fn a_change_missed_while_away() {
+    let h = harness(Vec::new());
+    let state = state_with(&h, Arc::default()).await;
+    let changes = state.services.changed();
+    assert!(!changes.has_changed().unwrap());
+    let _relay = connect_relay(&state);
+    assert!(changes.has_changed().unwrap());
 }

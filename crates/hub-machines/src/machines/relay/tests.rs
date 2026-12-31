@@ -653,3 +653,21 @@ async fn a_remote_core_that_stops_answering_takes_the_machine_offline() {
     f.relay.on_state(&offline);
     assert!(!f.relay.runs().contains_key("m1"));
 }
+
+#[tokio::test]
+async fn a_request_is_not_passed_on_to_the_browsers() {
+    let f = Fixture::new();
+    let (mut period, mut announced, list) = (first_period(), false, f.list());
+    let data = json!({"id": "01JF9QZZZZZZZZZZZZZZZZZZZZ", "owner": "the label"});
+    let request = json!({"type": "hub.request", "data": data}).to_string();
+    for text in [hello("R1"), request] {
+        let taking = f
+            .relay
+            .take("m1", &text, &mut period, &mut announced, &list);
+        taking.await;
+    }
+    let seen = f.relay.subscribe(&[cursor("m1", "R1", 0)]);
+    assert!(seen.resync.is_empty() && seen.backlog.is_empty());
+    let events = f.h.events.lock().unwrap();
+    assert!(events.iter().all(|(kind, _)| kind == "machine.resync"));
+}

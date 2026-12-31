@@ -32,7 +32,8 @@ use machines::Machines;
 use machines::datalink::DataLinks;
 use machines::probes::Probes;
 use machines::relay::Relay;
-use messages::Messages;
+use messages::requests::REQUEST_WAIT;
+use messages::{MAIL_WAIT, Messages};
 use push::Push;
 use relays::Relays;
 use self_update::Updater;
@@ -96,8 +97,8 @@ pub async fn assemble(
         env.log.clone(),
         relays.clone(),
         services.clone(),
-        hooks.mail_wait(),
-        hooks.request_wait(),
+        MAIL_WAIT,
+        REQUEST_WAIT,
     ));
     let push = Arc::new(Push::new(
         env.db.clone(),

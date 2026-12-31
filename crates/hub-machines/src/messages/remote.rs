@@ -272,3 +272,6 @@ impl Messages {
         Some(Answer::Done(self.handle(&session, &tool, &args).await))
     }
 }
+
+#[cfg(test)]
+mod tests;

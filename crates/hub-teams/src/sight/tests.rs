@@ -99,3 +99,42 @@ async fn one_that_another_hub_runs_is_out_of_sight() {
         (Reach::Ended, Reach::Running)
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_sessions_of_another_hub_are_not_seen_and_those_out_of_reach_are() {
+    let owned = |id: &str, owner: Value| with(id, json!({ "owner": owner }));
+    let here = [
+        view("OURS"),
+        owned("ENDED", Value::Null),
+        owned("THEIRS", json!("another hub")),
+    ];
+    let there = [
+        view("X"),
+        owned("DONE", Value::Null),
+        owned("Y", json!("another hub")),
+    ];
+    let world = World::known(&here, &there).await;
+    let teams = world.teams();
+    let sight = TeamSight(std::sync::Arc::downgrade(&teams));
+    let seen = async || {
+        let seen = sight.seen_by("OURS").await.unwrap().into_iter();
+        let mut seen: Vec<_> = seen
+            .map(|seen| (seen.id, seen.machine_name, seen.reach))
+            .collect();
+        seen.sort_by(|one, other| one.0.cmp(&other.0));
+        seen
+    };
+    let expected = |running: Reach, ended: Reach| {
+        [
+            ("DONE", "dev-box", ended),
+            ("ENDED", "OFFICE-PC", Reach::Ended),
+            ("OURS", "OFFICE-PC", Reach::Running),
+            ("X", "dev-box", running),
+        ]
+        .map(|(id, machine, reach)| (id.to_string(), machine.to_string(), reach))
+    };
+    assert_eq!(seen().await, expected(Reach::Running, Reach::Ended));
+    world.disconnect();
+    world.wait_for("m1", "X", |seen| !seen.is_online).await;
+    assert_eq!(seen().await, expected(Reach::Offline, Reach::Offline));
+}

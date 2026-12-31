@@ -5837,3 +5837,73 @@ async fn nothing_starts_without_the_projects_plugins() {
     assert_eq!(fx.rows(), before);
     assert_eq!(starts(&fx), 0);
 }
+
+#[derive(Default)]
+struct GivenLists(std::sync::Mutex<Vec<Option<String>>>);
+
+#[async_trait::async_trait]
+impl hub_live::tool::ToolSource for GivenLists {
+    async fn tools(
+        &self,
+        _: &hub_live::tool::Asker,
+        from: Option<&str>,
+    ) -> Vec<hub_live::tool::ToolDef> {
+        self.0.lock().unwrap().push(from.map(str::to_string));
+        Vec::new()
+    }
+
+    async fn call(
+        &self,
+        _: &hub_live::tool::Asker,
+        _: &str,
+        _: Value,
+        _: Option<hub_live::tool::Approved>,
+    ) -> hub_live::tool::Called {
+        unreachable!("no tool is called")
+    }
+
+    async fn decide(&self, _: &hub_live::tool::Asker, _: &str) -> hub_live::tool::Decision {
+        unreachable!("nothing here asks")
+    }
+
+    fn changed(&self) -> tokio::sync::watch::Receiver<u64> {
+        tokio::sync::watch::channel(0).1
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_start_has_the_list_its_hub_gave() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.write_script(resumable(0, &[S1]));
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
+    let lists = std::sync::Arc::new(GivenLists::default());
+    agent_mcp.set_source(lists.clone());
+    let mut sub = subscribe(&sessions).await;
+    let with = |list: Option<&str>| Caller::Elsewhere {
+        launch: None,
+        tools: list.map(str::to_string),
+    };
+    let (agent, folder) = (fx.ok.id.clone(), fx.work_str());
+    let started = sessions.create_as(&agent, &folder, "", with(Some("one")));
+    started.await.unwrap();
+    let resumed = sessions.resume_as("01A", None, with(Some("two")));
+    resumed.await.unwrap();
+    sessions.end("01A").await.unwrap();
+    until_ended(&mut sub, "01A").await;
+    let from = hub_agent_base::session::MailFrom {
+        session: "01B".to_string(),
+        title: String::new(),
+        agent: String::new(),
+        machine: String::new(),
+    };
+    let mail = hub_agent_base::session::Mail::new(from, "hi".to_string());
+    let delivered = sessions.deliver_as("01A", mail, with(Some("three")));
+    delivered.await.0.unwrap();
+    let without = sessions.create_as(&agent, &folder, "", with(None));
+    without.await.unwrap();
+    let given = lists.0.lock().unwrap().clone();
+    let expected = [Some("one"), Some("two"), Some("three"), None];
+    assert_eq!(given, expected.map(|list| list.map(str::to_string)));
+}

@@ -7,6 +7,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::super::tests::{Harness, harness, m1, row};
 use super::*;
 use crate::machines::MachineState;
+use crate::messages::tests::{FakeInbox, FakeSight, in_sight};
+use crate::messages::{InSight, Reach};
+use crate::service_tools::tests::{FakeCalls, a_service};
 use crate::state::tests::{answer_of, browser, refused, state_with};
 use crate::testing::remote::{Answer, FakeRemote, Seen as Heard, serve};
 
@@ -602,4 +605,110 @@ async fn a_file_cut_off_at_the_remote_is_short_here() {
     assert_eq!(answer.headers()[header::CONTENT_LENGTH], "1000");
     let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
     assert!(body.is_err(), "{body:?}");
+}
+
+const STARTS: [&str; 3] = [
+    "POST /api/sessions",
+    "POST /api/sessions/S1/resume",
+    "POST /api/sessions/S1/mail",
+];
+const TAKE_OVER: &str = "POST /api/sessions/S1/take-over";
+
+async fn asked_by_each_start(f: &Fixture, remote: &FakeRemote) -> Vec<(String, Option<String>)> {
+    let there = InSight {
+        reach: Reach::Ended,
+        on: Some(m1()),
+        ..in_sight("S1", 1)
+    };
+    let sight = FakeSight {
+        seen: vec![in_sight("MING", 2), there],
+        handed: None,
+    };
+    f.state.set_sight(Arc::new(sight));
+    f.state.set_inbox(Arc::new(FakeInbox::default()));
+    let post = async |rest: &str| {
+        let answer = f.pass("POST", rest, &[], Body::from("{}")).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{rest}");
+    };
+    post("sessions").await;
+    post("sessions/S1/resume").await;
+    let mail = json!({"session": "S1", "text": "hi"});
+    let messages = &f.state.messages;
+    let sent = messages.call("MING", "send_message", mail, "").await;
+    let delivered = "Delivered to the session.".to_string();
+    assert_eq!(sent, hub_live::tool::ToolOutcome::Ok(delivered));
+    post("sessions/S1/take-over").await;
+    let seen = remote.seen().into_iter();
+    seen.map(|seen| {
+        let number = seen.header(SERVICES_HEADER).map(str::to_string);
+        (format!("{} {}", seen.method, seen.path), number)
+    })
+    .collect()
+}
+
+fn without_a_list() -> Vec<(String, Option<String>)> {
+    let all = STARTS.into_iter().chain([TAKE_OVER]);
+    all.map(|asked| (asked.to_string(), None)).collect()
+}
+
+async fn answering_lists(list: fn() -> Answer) -> (Fixture, FakeRemote) {
+    let respond = move |seen: &Heard, _| match seen.method.as_str() {
+        "PUT" => list(),
+        _ => Answer::json(200, r#"{"id":"S1"}"#),
+    };
+    Fixture::reaching(respond).await
+}
+
+fn taken() -> Answer {
+    Answer::json(204, "")
+}
+
+#[tokio::test]
+async fn the_list_is_sent_before_each_start() {
+    let (f, remote) = answering_lists(taken).await;
+    let calls = FakeCalls::giving(a_service());
+    f.state.services.set_calls(Arc::new(calls));
+    let asked = asked_by_each_start(&f, &remote).await;
+
+    let seen = remote.seen().into_iter();
+    let lists: Vec<Heard> = seen.filter(|seen| seen.method == "PUT").collect();
+    let list: Value = serde_json::from_str(&lists[0].body).unwrap();
+    assert_eq!(list, json!({ "services": a_service() }));
+    let number = hub_base::auth::sha256_hex(&lists[0].body);
+    let mut expected = Vec::new();
+    for start in STARTS {
+        expected.push((format!("PUT /api/service-tools/{number}"), None));
+        expected.push((start.to_string(), Some(number.clone())));
+    }
+    expected.push((TAKE_OVER.to_string(), None));
+    assert_eq!(asked, expected);
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_it_is_of_no_use() {
+    let (f, remote) = answering_lists(taken).await;
+    let no_tools = FakeCalls::giving(Vec::new());
+    f.state.services.set_calls(Arc::new(no_tools));
+    assert_eq!(asked_by_each_start(&f, &remote).await, without_a_list());
+
+    let (f, remote) = answering_lists(taken).await;
+    let calls = FakeCalls::giving(a_service());
+    f.state.services.set_calls(Arc::new(calls));
+    let older = ["files", "request-replies"];
+    f.h.machines.set_features_for_test(&m1(), &older);
+    assert_eq!(asked_by_each_start(&f, &remote).await, without_a_list());
+}
+
+#[tokio::test]
+async fn a_list_not_taken_does_not_keep_a_session_from_starting() {
+    for list in [|| Answer::json(500, "{}"), Answer::cut_off] {
+        let (f, remote) = answering_lists(list).await;
+        let calls = FakeCalls::giving(a_service());
+        f.state.services.set_calls(Arc::new(calls));
+        let mut asked = asked_by_each_start(&f, &remote).await;
+        asked.retain(|(asked, _)| !asked.starts_with("PUT"));
+        assert_eq!(asked, without_a_list());
+        let line = "Machine box-m1 did not take the list of the services' tools";
+        assert_eq!(f.h.log_text().matches(line).count(), STARTS.len());
+    }
 }

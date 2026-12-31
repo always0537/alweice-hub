@@ -840,3 +840,62 @@ fn a_change_of_a_switch_is_told() {
         check(changes, "a project");
     }
 }
+
+#[test]
+fn off_for_an_agent_there() {
+    let (core, _, fake) = asking();
+    let services = core.state().services.clone();
+    let turn = |switch: Switch| {
+        let set = services.set_switch("jira", "b".to_string(), switch);
+        core.rt.block_on(set).unwrap();
+    };
+    let is_on = |machine: &str, place: &Place| {
+        let given = services.given(machine);
+        assert_eq!(given.len(), 1);
+        assert_eq!(given[0].tools.len(), 1);
+        let on = given[0].switches.is_on(place);
+        let off = "The user turned Jira off for this session in Alweice Hub.";
+        let expected = match on {
+            true => Decision::Ask,
+            false => Decision::Refused(off.to_string()),
+        };
+        assert_eq!(
+            services.decide(machine, "s1", place, "jira_write"),
+            expected
+        );
+        on
+    };
+    let another_agent = Place {
+        agent: "a2".to_string(),
+        ..place()
+    };
+    let another_folder = Place {
+        project: None,
+        ..place()
+    };
+    let another_kind = Place {
+        kind: "codex".to_string(),
+        ..place()
+    };
+    let agent = |on| Switch::Agent {
+        agent: "a1".to_string(),
+        on,
+    };
+    turn(agent(false));
+    assert!(!is_on("b", &place()));
+    assert!(is_on("b", &another_agent));
+    assert!(is_on("local", &place()));
+    turn(agent(true));
+    assert!(is_on("b", &place()));
+
+    turn(Switch::Project {
+        project: "p1".to_string(),
+        kind: "claude".to_string(),
+        on: Some(false),
+    });
+    assert!(!is_on("b", &place()));
+    assert!(is_on("b", &another_folder));
+    assert!(is_on("b", &another_kind));
+    assert!(is_on("local", &place()));
+    assert!(fake.calls().is_empty());
+}
