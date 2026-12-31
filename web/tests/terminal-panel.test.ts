@@ -482,6 +482,7 @@ describe('a connection that is lost', () => {
     fakeTimers()
     answer('GET /api/auth/state', state(true, false))
     socket().serverClose(code)
+    await pass(0)
     await pass(60 * SECOND)
     expect(session).toMatchObject({ signedIn: false, signedOutNotice: 'signedOut' })
     expect(terminalSockets).toHaveLength(1)

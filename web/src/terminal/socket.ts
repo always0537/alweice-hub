@@ -107,7 +107,7 @@ export function openTerminalSocket(
     const mine = turn
     const isWaiting = () => mine === turn
     if (code === REMOVED) await on.removed()
-    if (WITHOUT_CODE.includes(code)) await endedBySignIn(isWaiting)
+    if (WITHOUT_CODE.includes(code) && (await endedBySignIn(isWaiting))) return
     if (!isWaiting()) return
     retry = setTimeout(connect, RETRY_MS[Math.min(failures, RETRY_MS.length - 1)])
     failures++
