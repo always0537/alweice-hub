@@ -59,6 +59,15 @@ impl HostCtx {
         self.unless_paused(async { data_of(&call.await?) }).await
     }
 
+    pub async fn change(&self, tool: &str, args: Value) -> Result<(), CallError> {
+        let call = self.calls.call(self.service, tool, args);
+        let accepted = async {
+            let result = call.await?;
+            refusal_in(&result).map_or(Ok(()), Err)
+        };
+        self.unless_paused(accepted).await
+    }
+
     pub async fn send(&self, path: &str, body: Option<Value>) -> Result<Value, CallError> {
         let send = self.calls.send(self.service, path, body);
         self.unless_paused(send).await
@@ -68,10 +77,10 @@ impl HostCtx {
         self.asked_too_often.load(Ordering::SeqCst)
     }
 
-    async fn unless_paused(
+    async fn unless_paused<T>(
         &self,
-        ask: impl Future<Output = Result<Value, CallError>>,
-    ) -> Result<Value, CallError> {
+        ask: impl Future<Output = Result<T, CallError>>,
+    ) -> Result<T, CallError> {
         if self.was_asked_too_often() {
             return Err(CallError::Refused {
                 status: Some(429),
@@ -89,22 +98,32 @@ impl HostCtx {
     }
 }
 
+fn text_of(result: &Value) -> &str {
+    let mut parts = result["content"].as_array().into_iter().flatten();
+    let text = parts.find_map(|part| part["text"].as_str());
+    text.unwrap_or_default()
+}
+
+fn refusal_in(result: &Value) -> Option<CallError> {
+    if result["isError"] != true {
+        return None;
+    }
+    let text = text_of(result);
+    let error: Value = serde_json::from_str(text).unwrap_or_default();
+    let status = error["statusCode"].as_u64();
+    Some(CallError::Refused {
+        status: status.and_then(|status| status.try_into().ok()),
+        said: fit_to_show(error["message"].as_str().unwrap_or(text)),
+    })
+}
+
 fn data_of(result: &Value) -> Result<Value, CallError> {
-    let parts = result["content"].as_array().into_iter().flatten();
-    let text = parts.filter_map(|part| part["text"].as_str()).next();
-    let text = text.unwrap_or_default();
-    let mut answer: Value = serde_json::from_str(text).unwrap_or_default();
-    if result["isError"] == true {
-        let status = answer["statusCode"].as_u64();
-        return Err(CallError::Refused {
-            status: status.and_then(|status| status.try_into().ok()),
-            said: fit_to_show(answer["message"].as_str().unwrap_or(text)),
-        });
+    if let Some(refusal) = refusal_in(result) {
+        return Err(refusal);
     }
-    match answer.get_mut("data") {
-        Some(data) => Ok(data.take()),
-        None => Err(CallError::Unreachable("the answer has no data".to_string())),
-    }
+    let mut answer: Value = serde_json::from_str(text_of(result)).unwrap_or_default();
+    let data = answer.get_mut("data").map(Value::take);
+    data.ok_or_else(|| CallError::Unreachable("the answer has no data".to_string()))
 }
 
 #[cfg(test)]

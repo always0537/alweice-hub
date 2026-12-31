@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::text::{fit_to_show, url_within};
 
@@ -44,6 +44,23 @@ impl Pull {
         self.id.key(self.host)
     }
 
+    pub(crate) fn has_my_approval(&self) -> bool {
+        has_my_approval(&self.people)
+    }
+
+    pub(crate) fn approved_by_me(mut self) -> Pull {
+        self.can_approve = false;
+        for person in self.people.iter_mut().filter(|person| person.me) {
+            person.status = PersonStatus::Approved;
+        }
+        self.sort_people();
+        self
+    }
+
+    fn sort_people(&mut self) {
+        self.people.sort_by_key(|person| person.status);
+    }
+
     pub(crate) fn fit_to_show(mut self, domain: &str) -> Pull {
         for text in [&mut self.title, &mut self.author, &mut self.repo] {
             *text = fit_to_show(text);
@@ -57,7 +74,7 @@ impl Pull {
         self.url = self.url.and_then(|url| url_within(&url, domain));
         self.reasons.sort();
         self.reasons.dedup();
-        self.people.sort_by_key(|person| person.status);
+        self.sort_people();
         self
     }
 }
@@ -93,7 +110,7 @@ pub enum Build {
     Passed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Method {
     Squash,
@@ -106,6 +123,11 @@ pub struct Person {
     pub name: String,
     pub status: PersonStatus,
     pub me: bool,
+}
+
+pub(crate) fn has_my_approval(people: &[Person]) -> bool {
+    let is_mine = |person: &Person| person.me && person.status == PersonStatus::Approved;
+    people.iter().any(is_mine)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

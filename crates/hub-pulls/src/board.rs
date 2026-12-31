@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::mem;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -30,6 +31,8 @@ struct SignedIn {
     started_at: Option<i64>,
     paused_until: Option<i64>,
     details: HashMap<String, DetailsOfCommit>,
+    revision: u64,
+    changed_at: HashMap<String, u64>,
 }
 
 struct DetailsOfCommit {
@@ -47,6 +50,7 @@ pub(crate) struct Visit {
 pub(crate) struct Update {
     pub(crate) visit: Visit,
     pub(crate) before: Vec<Pull>,
+    revision: u64,
 }
 
 pub(crate) struct DetailsWanted {
@@ -74,6 +78,7 @@ impl Column {
         Some(Update {
             visit,
             before: signed_in.pulls.clone(),
+            revision: signed_in.revision,
         })
     }
 }
@@ -90,11 +95,30 @@ impl SignedIn {
             started_at: None,
             paused_until: None,
             details: HashMap::new(),
+            revision: 0,
+            changed_at: HashMap::new(),
         }
     }
 
     fn is_paused(&self, now: i64) -> bool {
         self.paused_until.is_some_and(|until| now < until)
+    }
+
+    fn replace_all(&mut self, mut pulls: Vec<Pull>, as_of: u64) {
+        self.changed_at.retain(|_, changed_at| *changed_at > as_of);
+        pulls.retain(|pull| !self.changed_at.contains_key(&pull.key()));
+        let mut kept = mem::take(&mut self.pulls);
+        kept.retain(|pull| self.changed_at.contains_key(&pull.key()));
+        pulls.extend(kept);
+        self.pulls = pulls;
+    }
+
+    fn put(&mut self, key: &str, pull: Option<Pull>) -> u64 {
+        self.revision += 1;
+        self.changed_at.insert(key.to_string(), self.revision);
+        self.pulls.retain(|known| known.key() != key);
+        self.pulls.extend(pull);
+        self.revision
     }
 
     fn pause(&mut self, now: i64) {
@@ -197,7 +221,7 @@ impl Board {
         }
         match read {
             Ok(pulls) => {
-                signed_in.pulls = pulls;
+                signed_in.replace_all(pulls, update.revision);
                 let pulls = signed_in.pulls.iter();
                 let keys: Vec<String> = pulls.map(Pull::key).collect();
                 signed_in.details.retain(|key, _| keys.contains(key));
@@ -221,33 +245,52 @@ impl Board {
         signed_in.filter(|signed_in| signed_in.number == visit.sign_in)
     }
 
-    pub(crate) fn details_of(&mut self, key: &str, now: i64) -> Option<DetailsWanted> {
-        self.columns.iter_mut().find_map(|column| {
-            let visit = column.visit(now)?;
-            let signed_in = column.signed_in.as_mut()?;
-            let pull = signed_in
-                .pulls
-                .iter()
-                .find(|pull| pull.key() == key)?
-                .clone();
-            let head = pull.head.clone();
-            let updated_at = head.is_none().then_some(pull.updated_at);
-            let commit = (head, updated_at);
-            let known = signed_in.details.get(key);
-            let read = match known.filter(|known| known.commit == commit) {
-                Some(known) => known.read.clone(),
-                None => {
-                    let read = Arc::<OnceCell<Details>>::default();
-                    let details = DetailsOfCommit {
-                        commit,
-                        read: read.clone(),
-                    };
-                    signed_in.details.insert(key.to_string(), details);
-                    read
-                }
-            };
-            Some(DetailsWanted { visit, pull, read })
+    pub(crate) fn find(&self, key: &str, now: i64) -> Option<(Visit, Pull)> {
+        self.columns.iter().find_map(|column| {
+            let mut pulls = column.signed_in.as_ref()?.pulls.iter();
+            let pull = pulls.find(|pull| pull.key() == key)?;
+            Some((column.visit(now)?, pull.clone()))
         })
+    }
+
+    pub(crate) fn put(&mut self, visit: &Visit, key: &str, pull: Option<Pull>) -> Option<u64> {
+        let signed_in = self.signed_in_as(visit)?;
+        Some(signed_in.put(key, pull))
+    }
+
+    pub(crate) fn put_unless_changed(
+        &mut self,
+        visit: &Visit,
+        key: &str,
+        since: u64,
+        pull: Option<Pull>,
+    ) {
+        let signed_in = self.signed_in_as(visit);
+        if let Some(signed_in) = signed_in.filter(|s| s.changed_at.get(key) == Some(&since)) {
+            signed_in.put(key, pull);
+        }
+    }
+
+    pub(crate) fn details_of(&mut self, key: &str, now: i64) -> Option<DetailsWanted> {
+        let (visit, pull) = self.find(key, now)?;
+        let signed_in = self.signed_in_as(&visit)?;
+        let head = pull.head.clone();
+        let updated_at = head.is_none().then_some(pull.updated_at);
+        let commit = (head, updated_at);
+        let known = signed_in.details.get(key);
+        let read = match known.filter(|known| known.commit == commit) {
+            Some(known) => known.read.clone(),
+            None => {
+                let read = Arc::<OnceCell<Details>>::default();
+                let details = DetailsOfCommit {
+                    commit,
+                    read: read.clone(),
+                };
+                signed_in.details.insert(key.to_string(), details);
+                read
+            }
+        };
+        Some(DetailsWanted { visit, pull, read })
     }
 
     pub(crate) fn view(&self) -> View {

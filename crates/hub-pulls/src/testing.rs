@@ -187,7 +187,7 @@ pub fn listed(pulls: &[(u64, i64)]) -> Value {
 }
 
 impl FakeHost {
-    fn pull(&self, number: u64, updated_at: i64) -> Pull {
+    pub fn pull(&self, number: u64, updated_at: i64) -> Pull {
         Pull {
             id: PullId {
                 full_name: "acme/web-app".to_string(),

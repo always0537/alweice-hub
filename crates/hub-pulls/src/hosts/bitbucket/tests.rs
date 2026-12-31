@@ -1,9 +1,16 @@
+mod changing;
+
+use std::sync::Arc;
+
+use hub_base::clock::ManualClock;
 use hub_base::testing::START;
 
 use super::fake::{CHECKS, Fake, MINE, ONE_PULL, TO_REVIEW, blocking, participant, row};
 use super::*;
+use crate::ctx::Memo;
+use crate::pull::{Build, Merge, Person, PersonStatus, Reason::*};
 use crate::rig::{Rig, keys, until};
-use crate::testing::refusal;
+use crate::testing::{answer_with, refusal};
 
 const HEAD: &str = "?fields=";
 const STATUSES: &str = "/statuses";
@@ -14,6 +21,19 @@ fn one_pull() -> (Fake, Rig) {
     let fake = Fake::with(&[row("acme/web-app", 1)]);
     let rig = fake.rig();
     (fake, rig)
+}
+
+fn id(number: u64) -> PullId {
+    PullId {
+        full_name: "acme/web-app".to_string(),
+        number,
+    }
+}
+
+fn ctx(fake: &Fake) -> HostCtx {
+    let clock = Arc::new(ManualClock::new(START));
+    let calls = Arc::new(fake.calls.clone());
+    HostCtx::new("bitbucket", calls, clock, Memo::default(), false)
 }
 
 fn problem(list: &Value) -> &Value {
@@ -132,8 +152,8 @@ async fn who_may_approve() {
     );
 }
 
-fn person(status: crate::pull::PersonStatus) -> crate::pull::Person {
-    crate::pull::Person {
+fn person(status: PersonStatus) -> Person {
+    Person {
         name: "Bo".to_string(),
         status,
         me: false,
@@ -142,8 +162,6 @@ fn person(status: crate::pull::PersonStatus) -> crate::pull::Person {
 
 #[test]
 fn why_not() {
-    use crate::pull::{Build, Merge, PersonStatus, Reason::*};
-
     let of = |checks: &[Value], status, build| {
         let verdict = Verdict::of(checks, &[person(status)], build);
         (verdict.merge, verdict.reasons, verdict.said)
@@ -355,7 +373,7 @@ async fn one_thing_is_missing() {
     fake.world().to_review[0]["updated_on"] = json!("2026-12-30T10:00:01+00:00");
     assert_eq!(rig.update().await["pulls"], before);
 
-    let unreadable = Ok(crate::testing::answer_with(json!({ "checks": "none" })));
+    let unreadable = Ok(answer_with(json!({ "checks": "none" })));
     fake.instead(CHECKS, unreadable);
     assert_eq!(rig.update().await["pulls"], before);
 }
@@ -508,7 +526,7 @@ async fn an_answer_it_cannot_read() {
         ),
         (TO_REVIEW, json!({ "pulls": [] }), "data.values"),
     ] {
-        fake.instead(tool, Ok(crate::testing::answer_with(data)));
+        fake.instead(tool, Ok(answer_with(data)));
         let list = rig.update().await;
         assert_eq!(*problem(&list), format!("the answer has no {path}"));
         assert_eq!(list["hosts"][0]["readAt"], Value::Null);
@@ -536,30 +554,18 @@ async fn an_answer_it_cannot_read() {
 #[tokio::test]
 async fn one_that_is_not_the_users() {
     let fake = Fake::with(&[row("acme/web-app", 1)]);
-    let id = |number| PullId {
-        full_name: "acme/web-app".to_string(),
-        number,
-    };
-    let clock = std::sync::Arc::new(hub_base::clock::ManualClock::new(START));
-    let calls = std::sync::Arc::new(fake.calls.clone());
-    let at = HostCtx::new(
-        "bitbucket",
-        calls,
-        clock,
-        crate::ctx::Memo::default(),
-        false,
-    );
+    let at = ctx(&fake);
     assert!(Bitbucket.one(&at, &id(1)).await.unwrap().is_some());
     assert_eq!(Bitbucket.one(&at, &id(9)).await, Ok(None));
     let open = json!({ "state": "OPEN" });
-    fake.instead(ONE_PULL, Ok(crate::testing::answer_with(open)));
+    fake.instead(ONE_PULL, Ok(answer_with(open)));
     assert_eq!(Bitbucket.one(&at, &id(9)).await, Ok(None));
     fake.instead(HEAD, Ok(json!({ "source": null })));
     let deleted_fork = Bitbucket.one(&at, &id(1)).await.unwrap().unwrap();
     assert_eq!(deleted_fork.head, None);
     fake.instead(HEAD, Err(refusal(500, "Oops")));
     assert!(Bitbucket.one(&at, &id(1)).await.is_err());
-    fake.instead(ONE_PULL, Ok(crate::testing::answer_with(json!({}))));
+    fake.instead(ONE_PULL, Ok(answer_with(json!({}))));
     let unreadable = HostError::Unreachable("the answer has no data.state".to_string());
     assert_eq!(Bitbucket.one(&at, &id(1)).await, Err(unreadable));
 }

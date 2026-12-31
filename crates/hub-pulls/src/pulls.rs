@@ -1,15 +1,22 @@
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
+use crate::act::{Action, Outcome, Seen, carry_out};
 use crate::board::{Board, Update, View, Visit};
 use crate::calls::ServiceCalls;
 use crate::ctx::HostCtx;
 use crate::hosts::{Details, GitHost};
+use crate::pull::Pull;
+
+const LOOK_AGAIN: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
 pub(crate) struct Pulls(Arc<Inner>);
@@ -20,6 +27,22 @@ struct Inner {
     clock: Arc<dyn Clock>,
     bus: Weak<Bus>,
     tasks: Mutex<JoinSet<()>>,
+    busy: Mutex<HashSet<String>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Busy {
+    pulls: Pulls,
+    key: String,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        lock(&self.pulls.0.busy).remove(&self.key);
+    }
 }
 
 impl Pulls {
@@ -37,22 +60,19 @@ impl Pulls {
             clock,
             bus: Arc::downgrade(bus),
             tasks: Mutex::default(),
+            busy: Mutex::default(),
         }));
         pulls.spawn(pulls.clone().follow_sign_ins(changed));
         pulls
     }
 
     pub(crate) async fn stop(&self) {
-        let mut tasks = {
-            let mut tasks = self.0.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *tasks)
-        };
+        let mut tasks = std::mem::take(&mut *lock(&self.0.tasks));
         tasks.shutdown().await;
     }
 
     pub(crate) fn view(&self) -> View {
-        let board = self.0.board.lock();
-        board.unwrap_or_else(PoisonError::into_inner).view()
+        lock(&self.0.board).view()
     }
 
     pub(crate) fn refresh(&self, max_age: i64) {
@@ -103,6 +123,75 @@ impl Pulls {
         Some(read.await.copied().unwrap_or_default())
     }
 
+    fn busy(&self, key: &str) -> Option<Busy> {
+        let is_first = lock(&self.0.busy).insert(key.to_string());
+        is_first.then(|| Busy {
+            pulls: self.clone(),
+            key: key.to_string(),
+        })
+    }
+
+    pub(crate) async fn act(&self, key: &str, seen: Seen, action: Action) -> Outcome {
+        let now = self.0.clock.now();
+        let Some((visit, pull)) = lock(&self.0.board).find(key, now) else {
+            return Outcome::Gone;
+        };
+        let action = match action {
+            Action::Merge(how) if !pull.methods.contains(&how.method) => {
+                return Outcome::NoSuchMethod;
+            }
+            Action::Merge(mut how) => {
+                how.delete_branch &= pull.can_delete_branch;
+                Action::Merge(how)
+            }
+            Action::Approve => Action::Approve,
+        };
+        let Some(busy) = self.busy(key) else {
+            return Outcome::Busy;
+        };
+        let (told, outcome) = oneshot::channel();
+        let pulls = self.clone();
+        self.spawn(async move {
+            let at = pulls.ctx(&visit);
+            let outcome = carry_out(visit.host, &at, &pull.id, &seen, action).await;
+            pulls.leave(&visit, &at);
+            let key = busy.key.clone();
+            let look_since = pulls.note(&visit, &key, &outcome, action);
+            drop(busy);
+            let _ = told.send(outcome);
+            if let Some(since) = look_since {
+                pulls.look_again(&visit, &pull, &key, since).await;
+            }
+        });
+        outcome.await.unwrap_or(Outcome::NotKnown)
+    }
+
+    fn note(&self, visit: &Visit, key: &str, outcome: &Outcome, action: Action) -> Option<u64> {
+        let now = self.0.clock.now();
+        self.change(|board| {
+            let known = || board.find(key, now).map(|(_, pull)| pull);
+            let (pull, is_final) = match (outcome, action) {
+                (Outcome::Done(_), Action::Merge(_)) => (None, false),
+                (Outcome::Done(_), Action::Approve) => (known().map(Pull::approved_by_me), false),
+                (Outcome::NewCommits(None), _) => (known(), false),
+                (Outcome::NewCommits(Some(pull)), _) => (Some(Pull::clone(pull)), true),
+                (Outcome::Gone, _) => (None, true),
+                _ => return None,
+            };
+            let since = board.put(visit, key, pull);
+            since.filter(|_| !is_final)
+        })
+    }
+
+    async fn look_again(&self, visit: &Visit, pull: &Pull, key: &str, since: u64) {
+        let at = self.ctx(visit);
+        let now = timeout(LOOK_AGAIN, visit.host.one_to_show(&at, &pull.id)).await;
+        self.leave(visit, &at);
+        if let Ok(Ok(now)) = now {
+            self.change(|board| board.put_unless_changed(visit, key, since, now));
+        }
+    }
+
     fn ctx(&self, visit: &Visit) -> HostCtx {
         let (calls, clock) = (self.0.calls.clone(), self.0.clock.clone());
         let id = visit.host.id();
@@ -117,7 +206,7 @@ impl Pulls {
     }
 
     fn change<T>(&self, change: impl FnOnce(&mut Board) -> T) -> T {
-        let mut board = self.0.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut board = lock(&self.0.board);
         let before = board.view();
         let changed = change(&mut board);
         let is_told = !board.view().shows_the_same(&before);
@@ -129,7 +218,7 @@ impl Pulls {
     }
 
     fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        let mut tasks = self.0.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tasks = lock(&self.0.tasks);
         while tasks.try_join_next().is_some() {}
         tasks.spawn(task);
     }

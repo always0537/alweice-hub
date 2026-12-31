@@ -35,6 +35,15 @@ impl dyn GitHost {
         let shown = pulls.map(|pull| pull.fit_to_show(self.list_url_domain()));
         Ok(shown.collect())
     }
+
+    pub(crate) async fn one_to_show(
+        &self,
+        at: &HostCtx,
+        id: &PullId,
+    ) -> Result<Option<Pull>, HostError> {
+        let pull = self.one(at, id).await?;
+        Ok(pull.map(|pull| pull.fit_to_show(self.list_url_domain())))
+    }
 }
 
 impl fmt::Debug for dyn GitHost {
@@ -56,7 +65,8 @@ pub struct MergeHow {
     pub delete_branch: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Merged {
     pub branch_problem: Option<String>,
 }

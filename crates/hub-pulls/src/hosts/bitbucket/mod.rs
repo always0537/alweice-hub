@@ -11,14 +11,16 @@ use serde_json::{Value, json};
 use super::{Details, GitHost, HostError, MergeHow, Merged};
 use crate::calls::CallError;
 use crate::ctx::HostCtx;
-use crate::pull::{Method, Pull, PullId};
+use crate::pull::{Method, Pull, PullId, has_my_approval};
 
-use answers::{OPEN, Row, has_my_approval, needed};
+use answers::{OPEN, Row, needed};
 use api::{Miss, Newest};
 use checks::{Verdict, checks_in};
 
 const PULLS_AT_ONCE: usize = 4;
 const PAGES: usize = 3;
+
+const ONE_PULL: &str = "getBitbucketRepoPullRequest";
 
 const ME: &str = "me";
 const WORKSPACES: &str = "workspaces";
@@ -187,6 +189,12 @@ async fn filled(at: &HostCtx, row: Row, last: Option<Last<'_>>) -> Filled {
     Filled { pull, head_problem }
 }
 
+async fn has_branch(at: &HostCtx, id: &PullId, branch: &str) -> bool {
+    let (workspace, repo) = id.full_name.split_once('/').unwrap_or_default();
+    let args = json!({ "workspaceId": workspace, "repoId": repo, "branchName": branch });
+    at.call("getBitbucketRepoBranch", args).await.is_ok()
+}
+
 fn is_missing(error: &CallError) -> bool {
     matches!(
         error,
@@ -198,7 +206,7 @@ fn is_missing(error: &CallError) -> bool {
 }
 
 async fn open_row(at: &HostCtx, id: &PullId) -> Result<Option<Row>, HostError> {
-    let data = match at.call("getBitbucketRepoPullRequest", ids(id)).await {
+    let data = match at.call(ONE_PULL, ids(id)).await {
         Err(error) if is_missing(&error) => return Ok(None),
         answer => answer.map_err(HostError::of_reading)?,
     };
@@ -276,12 +284,34 @@ impl GitHost for Bitbucket {
         api::size(at, &pull.id).await
     }
 
-    async fn merge(&self, _: &HostCtx, _: &Pull, _: MergeHow) -> Result<Merged, HostError> {
-        Err(HostError::Unknown)
+    async fn merge(&self, at: &HostCtx, pull: &Pull, how: MergeHow) -> Result<Merged, HostError> {
+        let mut args = ids(&pull.id);
+        args["mergeStrategy"] = json!(match how.method {
+            Method::Squash => "squash",
+            Method::Merge => "merge_commit",
+            Method::Rebase => "rebase_fast_forward",
+        });
+        args["closeSourceBranch"] = json!(how.delete_branch);
+        let accepted = at.change("mergeBitbucketRepoPullRequest", args).await;
+        accepted.map_err(HostError::of_changing)?;
+        let Ok(after) = at.call(ONE_PULL, ids(&pull.id)).await else {
+            return Ok(Merged::default());
+        };
+        if after["state"] == OPEN {
+            return Err(HostError::Unknown);
+        }
+        let branch = after.pointer("/source/branch/name").and_then(Value::as_str);
+        let was_kept = match branch.filter(|_| how.delete_branch) {
+            Some(branch) => has_branch(at, &pull.id, branch).await,
+            None => false,
+        };
+        let branch_problem = was_kept.then(|| format!("{} kept it.", self.name()));
+        Ok(Merged { branch_problem })
     }
 
-    async fn approve(&self, _: &HostCtx, _: &Pull) -> Result<(), HostError> {
-        Err(HostError::Unknown)
+    async fn approve(&self, at: &HostCtx, pull: &Pull) -> Result<(), HostError> {
+        let approved = at.change("approveBitbucketRepoPullRequest", ids(&pull.id));
+        approved.await.map_err(HostError::of_changing)
     }
 }
 

@@ -39,3 +39,43 @@ fn how_old_the_list_may_be() {
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{body}");
     }
 }
+
+#[test]
+fn what_a_merge_has_to_say() {
+    let whole = json!({
+        "key": "one:acme/web-app:1", "head": "5842fd26aaaa", "updatedAt": 10,
+        "method": "rebase", "deleteBranch": true,
+    });
+    let seen = |head: Option<&str>| Seen {
+        head: head.map(str::to_string),
+        updated_at: 10,
+    };
+    let how = MergeHow {
+        method: Method::Rebase,
+        delete_branch: true,
+    };
+    let key = "one:acme/web-app:1".to_string();
+    let read = |body: &Value| read_merge(body_of(&body.to_string()));
+    let expected = (key.clone(), seen(Some("5842fd26aaaa")), how);
+    assert_eq!(read(&whole), Ok(expected));
+    let mut no_head = whole.clone();
+    no_head["head"] = Value::Null;
+    assert_eq!(read(&no_head), Ok((key, seen(None), how)));
+
+    for (field, bad) in [
+        ("key", json!(1)),
+        ("head", json!(5)),
+        ("updatedAt", json!("10")),
+        ("method", json!("fast-forward")),
+        ("deleteBranch", Value::Null),
+    ] {
+        let mut without = whole.clone();
+        without.as_object_mut().unwrap().remove(field);
+        let mut wrong = whole.clone();
+        wrong[field] = bad;
+        for body in [without, wrong] {
+            let refused = read(&body).unwrap_err();
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+}

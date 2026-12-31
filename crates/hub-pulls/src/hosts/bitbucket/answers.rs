@@ -135,8 +135,3 @@ fn people_of<'a>(
     people.extend(waiting.map(|asked| person(asked, PersonStatus::Waiting)));
     people
 }
-
-pub(super) fn has_my_approval(people: &[Person]) -> bool {
-    let is_mine = |person: &Person| person.me && person.status == PersonStatus::Approved;
-    people.iter().any(is_mine)
-}

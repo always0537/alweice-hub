@@ -3,7 +3,7 @@ use std::sync::Arc;
 use hub_base::clock::ManualClock;
 use hub_base::testing::START;
 
-use super::{ALL, GitHost, HostError, bitbucket};
+use super::{ALL, GitHost, HostError, MergeHow, Merged, bitbucket};
 use crate::ctx::{HostCtx, Memo};
 use crate::pull::{PersonStatus, PullId};
 use crate::testing::FakeCalls;
@@ -15,6 +15,9 @@ pub(crate) trait Stage {
     fn close(&self);
     fn refuse_reading(&self, said: &str);
     fn stop_answering_reads(&self);
+    fn keep_branches(&self);
+    fn refuse_changes(&self, said: &str);
+    fn lose_answers_to_changes(&self);
 }
 
 fn stage_of(host: &dyn GitHost) -> Box<dyn Stage> {
@@ -72,10 +75,43 @@ async fn fails_to_read(host: &'static dyn GitHost) {
     );
 }
 
+async fn changes(host: &'static dyn GitHost) {
+    let stage = stage_of(host);
+    let at = ctx(host, &*stage);
+    let id = stage.pull();
+    let pull = host.one(&at, &id).await.unwrap().unwrap();
+    let how = MergeHow {
+        method: pull.methods[0],
+        delete_branch: true,
+    };
+
+    stage.refuse_changes("Two approvals are missing.");
+    let said = "Two approvals are missing.".to_string();
+    let refused = HostError::Refused(said);
+    assert_eq!(host.approve(&at, &pull).await, Err(refused.clone()));
+    assert_eq!(host.merge(&at, &pull, how).await, Err(refused));
+    stage.lose_answers_to_changes();
+    assert_eq!(host.approve(&at, &pull).await, Err(HostError::Unknown));
+    assert_eq!(host.merge(&at, &pull, how).await, Err(HostError::Unknown));
+    assert!(!host.one(&at, &id).await.unwrap().unwrap().has_my_approval());
+
+    let stage = stage_of(host);
+    let at = ctx(host, &*stage);
+    assert_eq!(host.approve(&at, &pull).await, Ok(()));
+    let approved = host.one(&at, &id).await.unwrap().unwrap();
+    assert!(approved.has_my_approval() && !approved.can_approve);
+    stage.keep_branches();
+    let branch_problem = Some(format!("{} kept it.", host.name()));
+    let merged = Ok(Merged { branch_problem });
+    assert_eq!(host.merge(&at, &pull, how).await, merged);
+    assert_eq!(host.one(&at, &id).await, Ok(None));
+}
+
 #[tokio::test]
 async fn every_host() {
     for host in ALL.iter().copied() {
         reads(host).await;
         fails_to_read(host).await;
+        changes(host).await;
     }
 }

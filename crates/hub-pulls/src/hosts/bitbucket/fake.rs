@@ -15,6 +15,9 @@ pub(super) const CHECKS: &str = "getBitbucketRepoPullRequestMergeability";
 pub(super) const TO_REVIEW: &str = "listMyBitbucketReviewRequests";
 pub(super) const MINE: &str = "listMyBitbucketPullRequests";
 pub(super) const ONE_PULL: &str = "getBitbucketRepoPullRequest";
+pub(super) const MERGE: &str = "mergeBitbucketRepoPullRequest";
+pub(super) const APPROVE: &str = "approveBitbucketRepoPullRequest";
+pub(super) const BRANCH: &str = "getBitbucketRepoBranch";
 
 #[derive(Default)]
 pub(super) struct World {
@@ -27,7 +30,9 @@ pub(super) struct World {
     pub(super) statuses: Vec<&'static str>,
     pub(super) diffstat: Value,
     pub(super) closed: HashSet<u64>,
+    pub(super) keeps_branches: bool,
     pub(super) instead: HashMap<&'static str, Result<Value, CallError>>,
+    pub(super) once_done: HashMap<&'static str, Result<Value, CallError>>,
 }
 
 #[derive(Clone)]
@@ -105,7 +110,21 @@ impl World {
         rows.find(|row| row["id"] == number)
     }
 
-    fn answer(&self, asked: &Asked) -> Result<Value, CallError> {
+    fn merge(&mut self, number: u64) {
+        self.closed.insert(number);
+        for rows in [&mut self.to_review, &mut self.mine] {
+            rows.retain(|row| row["id"] != number);
+        }
+    }
+
+    fn approve(&mut self, number: u64) {
+        let rows = self.to_review.iter_mut().filter(|row| row["id"] == number);
+        for row in rows {
+            row["participants"] = json!([participant("Me", "me", "REVIEWER", json!("approved"))]);
+        }
+    }
+
+    fn answer(&mut self, asked: &Asked) -> Result<Value, CallError> {
         let what = asked.what.as_str();
         let mut instead = self.instead.iter();
         let is_tool = !what.starts_with('/');
@@ -133,16 +152,27 @@ impl World {
             CHECKS => self.checks.get(&number()).cloned().unwrap_or(passed()),
             ONE_PULL => {
                 let number = number();
-                let row = self.row(number).ok_or_else(missing)?;
                 let is_closed = self.closed.contains(&number);
+                if !is_closed && self.row(number).is_none() {
+                    return Err(missing());
+                }
                 json!({
                     "id": number,
-                    "title": row["title"],
                     "state": if is_closed { "MERGED" } else { "OPEN" },
                     "source": { "branch": { "name": format!("change-{number}") } },
                     "destination": { "branch": { "name": "master" } },
                 })
             }
+            MERGE | APPROVE => {
+                if what == MERGE {
+                    self.merge(number());
+                } else {
+                    self.approve(number());
+                }
+                let done = json!({ "content": [], "isError": false });
+                return self.once_done.get(what).cloned().unwrap_or(Ok(done));
+            }
+            BRANCH if self.keeps_branches => json!({ "name": asked.args["branchName"] }),
             path if path.contains("/diffstat") => return Ok(self.diffstat.clone()),
             path if path.contains("/statuses") => {
                 let status = |state: &&str| json!({ "state": state, "name": "ci" });
@@ -174,7 +204,7 @@ impl Fake {
         calls.set_sign_in(Bitbucket.id(), Some(1));
         let answering = world.clone();
         calls.respond(move |asked| {
-            let world = answering.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut world = answering.lock().unwrap_or_else(PoisonError::into_inner);
             world.answer(asked)
         });
         Fake { calls, world }
@@ -204,7 +234,8 @@ impl Fake {
 
     pub(super) fn asked(&self, what: &str) -> Vec<Asked> {
         let mut asked = self.calls.asked();
-        asked.retain(|asked| asked.what.contains(what));
+        let is_path = what.contains(['/', '?']);
+        asked.retain(|asked| asked.what == what || is_path && asked.what.contains(what));
         asked
     }
 }
@@ -244,5 +275,21 @@ impl Stage for Fake {
 
     fn stop_answering_reads(&self) {
         self.instead(TO_REVIEW, Err(CallError::Unknown));
+    }
+
+    fn keep_branches(&self) {
+        self.world().keeps_branches = true;
+    }
+
+    fn refuse_changes(&self, said: &str) {
+        for change in [MERGE, APPROVE] {
+            self.instead(change, Err(refusal(409, said)));
+        }
+    }
+
+    fn lose_answers_to_changes(&self) {
+        for change in [MERGE, APPROVE] {
+            self.instead(change, Err(CallError::Unknown));
+        }
     }
 }
