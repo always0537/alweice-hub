@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use super::super::folder::tests::write;
 use super::*;
-use crate::alone::{Alone, address_of, offering, url_of};
+use crate::alone::{Alone, address_of, url_of};
 use crate::service::LIMIT;
-use crate::testing::names_in;
+use crate::testing::{names_in, offering};
 
 #[test]
 fn a_swap_that_fails_changes_nothing() {

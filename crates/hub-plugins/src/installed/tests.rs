@@ -3,9 +3,9 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::alone::{Alone, OFFERED, offering, url_of};
+use crate::alone::{Alone, OFFERED, url_of};
 use crate::service::LIMIT;
-use crate::testing::{SKILL, found, names_in, row, states, write};
+use crate::testing::{SKILL, found, names_in, offering, row, states, write};
 
 const JIRA: (&str, &str) = ("jira/skills/a/SKILL.md", SKILL);
 const SKILLS: [(&str, &str); 1] = [("skills/a/SKILL.md", SKILL)];

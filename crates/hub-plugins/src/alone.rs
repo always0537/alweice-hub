@@ -16,14 +16,14 @@ use tokio::sync::mpsc;
 
 use crate::address::{self, Address};
 use crate::git::Git;
-use crate::inspect::inspect;
-use crate::market::{Entry, Source};
 use crate::pending::{self, Pending};
 use crate::service::{
     EVENT, Inner, KEEP, LIMIT, Plugins, Refused, SETTLE_LIMIT, SYNC, Settings, Task,
 };
-use crate::testing::{FakeGit, FakePlugins, SKILL, file_url, names_in, write};
-use crate::{Hooks, package, store};
+use crate::testing::{
+    FakeGit, FakePlugins, SKILL, file_url, names_in, offering, put_in_store, write,
+};
+use crate::{Hooks, store};
 
 pub const MARKET: &str = "01M";
 
@@ -293,29 +293,9 @@ impl Alone {
     }
 
     pub fn put_in_store(&self, marketplace: &str, name: &str, files: &[(&str, &str)]) {
-        let dir = self.dir.path().join("packed").join(name);
-        for (rel, text) in files {
-            write(&dir, rel, text);
-        }
-        let entry = Entry {
-            name: name.to_string(),
-            description: None,
-            version: None,
-            source: Source::Path(String::new()),
-            overrides: Default::default(),
-        };
-        let found = inspect(&dir, &entry).unwrap();
-        let marker = Marker {
-            plugin: name.to_string(),
-            marketplace: marketplace.to_string(),
-            marketplace_name: "qa".to_string(),
-            commit: "2de00883bd2be8b8578b46ab09baf2c8731376de".to_string(),
-            packed_at: "2026-12-25T00:00:00Z".to_string(),
-            hub: "01JHUB".to_string(),
-            content: None,
-        };
+        let packed = self.dir.path().join("packed");
         let (store, market) = (self.inner().store(), &self.inner().market);
-        package::package(&dir, &entry, &found, &store, market, &marker).unwrap();
+        put_in_store(&packed, &store, market, marketplace, name, files);
     }
 
     pub fn marker(&self, plugin: &str) -> Marker {
@@ -397,12 +377,6 @@ pub fn update(plugin: &str, is_auto: bool) -> Task {
 }
 
 pub const OFFERED: &str = ".claude-plugin/marketplace.json";
-
-pub fn offering(name: &str, plugins: &[&str]) -> Value {
-    let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
-    let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
-    json!({ "name": name, "plugins": plugins })
-}
 
 pub fn url_of(name: &str) -> String {
     format!("https://git.example/{name}")

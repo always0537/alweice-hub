@@ -8,18 +8,12 @@ use common::live::wait_until;
 use common::machines::browser;
 use common::plugins::{
     FakePlugins, INSTALLED, Repo, SKILL, add, agent, core_with_agents, ended, jobs, list,
-    marketplaces, names_in, plugins_dir, row, started, states, store,
+    marketplaces, names_in, offering, plugins_dir, row, started, states, store,
 };
 use common::{Resp, TestCore};
 use serde_json::{Value, json};
 
 const JIRA: (&str, &str) = ("jira/skills/a/SKILL.md", SKILL);
-
-fn offering(name: &str, plugins: &[&str]) -> Value {
-    let plugin = |name: &&str| json!({ "name": name, "source": format!("./{name}") });
-    let plugins: Vec<Value> = plugins.iter().map(plugin).collect();
-    json!({ "name": name, "plugins": plugins })
-}
 
 fn add_jira(c: &TestCore, cookie: &str, name: &str) -> String {
     let repo = Repo::market(c, name, &offering(name, &["jira"]), &[JIRA]);

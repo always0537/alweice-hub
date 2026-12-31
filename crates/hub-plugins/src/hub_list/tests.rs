@@ -4,8 +4,8 @@ use hub_agent_base::{Status, registry};
 use serde_json::json;
 
 use super::*;
-use crate::alone::{Alone, offering, url_of};
-use crate::testing::{SKILL, found, row, states};
+use crate::alone::{Alone, url_of};
+use crate::testing::{SKILL, found, offering, row, states};
 
 const MCP: &str = r#"{"mcpServers":{"odd":{"command":"x"}}}"#;
 

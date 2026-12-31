@@ -2,11 +2,7 @@ use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
-use hub_agent::plugins::Marker;
 use hub_platform::testing::write_fake_cli;
-use hub_plugins::inspect::inspect;
-use hub_plugins::market::{Entry, Source};
-use hub_plugins::package;
 use hub_plugins::service::PluginDrivers;
 pub use hub_plugins::testing::*;
 use serde_json::{Value, json};
@@ -167,28 +163,15 @@ pub fn store(c: &TestCore) -> PathBuf {
 }
 
 pub fn install(c: &TestCore, marketplace: &str, name: &str, files: &[(&str, &str)]) {
-    let dir = c.dir.path().join("packed").join(name);
-    for (rel, text) in files {
-        write(&dir, rel, text);
-    }
-    let entry = Entry {
-        name: name.to_string(),
-        description: None,
-        version: None,
-        source: Source::Path(String::new()),
-        overrides: Default::default(),
-    };
-    let found = inspect(&dir, &entry).unwrap();
-    let marker = Marker {
-        plugin: name.to_string(),
-        marketplace: marketplace.to_string(),
-        marketplace_name: "qa".to_string(),
-        commit: "2de00883bd2be8b8578b46ab09baf2c8731376de".to_string(),
-        packed_at: "2026-12-25T00:00:00Z".to_string(),
-        hub: "01JHUB".to_string(),
-        content: None,
-    };
-    package::package(&dir, &entry, &found, &store(c), "alweice-hub-test", &marker).unwrap();
+    let packed = c.dir.path().join("packed");
+    put_in_store(
+        &packed,
+        &store(c),
+        "alweice-hub-test",
+        marketplace,
+        name,
+        files,
+    );
 }
 
 #[derive(Clone, Default)]

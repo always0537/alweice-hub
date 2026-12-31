@@ -1,9 +1,9 @@
 use hub_base::clock::ManualClock;
 
 use super::*;
-use crate::alone::{Alone, MARKET, address_of, offering, update, url_of};
+use crate::alone::{Alone, MARKET, address_of, update, url_of};
 use crate::store;
-use crate::testing::{own, write};
+use crate::testing::{offering, own, write};
 
 #[tokio::test]
 async fn no_update_or_move_while_its_marketplace_is_removed() {
