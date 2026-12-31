@@ -35,8 +35,17 @@ export function touchSelection(terminal: Terminal) {
     return wholeStart((buffer().viewportY + row) * terminal.cols + column)
   }
 
+  const charsOf = (cell: number) =>
+    lineOf(cell)?.getCell(wholeStart(cell) % terminal.cols)?.getChars() ?? ''
+
+  function isLeftEmptyByWideCharacter(cell: number): boolean {
+    const next = cell + 1
+    const isLastInLine = next % terminal.cols === 0
+    return isLastInLine && charsOf(cell) === '' && followsOn(next) && widthOf(next) === 2
+  }
+
   function isInWord(cell: number): boolean {
-    const chars = lineOf(cell)?.getCell(wholeStart(cell) % terminal.cols)?.getChars() ?? ''
+    const chars = charsOf(isLeftEmptyByWideCharacter(cell) ? cell + 1 : cell)
     return chars !== '' && !terminal.options.wordSeparator!.includes(chars)
   }
 

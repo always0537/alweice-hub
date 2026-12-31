@@ -210,6 +210,8 @@ describe('what is selected by touch', () => {
     ['a word between spaces', 'ab cde f', at(4, 0), 'cde'],
     ['a path', '(/tmp/a.b)', at(3, 0), '/tmp/a.b'],
     ['a word that goes on in the next line', 'ls /tmp/one/two', at(2, 1), '/tmp/one/two'],
+    ['a word before a wide character that did not fit', '/ab/cdefg中文/x', at(2, 0), '/ab/cdefg中文/x'],
+    ['a word after a wide character that did not fit', '/ab/cdefg中文/x', at(5, 1), '/ab/cdefg中文/x'],
     ['the right half of a wide character', 'a 中文 b', at(5, 0), '中文'],
     ['nothing but a space', 'ab cd', at(2, 0), ' '],
   ])('is %s', async (_, text, [x, y], selected) => {
