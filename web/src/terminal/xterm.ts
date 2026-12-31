@@ -1,5 +1,6 @@
 import type { ITheme } from '@xterm/xterm'
 import { type TerminalColors, terminalColors } from './colors'
+import { openLink } from './links'
 import { answerNothing } from './quiet'
 import { constructedStyles } from './styles'
 
@@ -18,12 +19,17 @@ export interface Xterm {
   setColors(colors: TerminalColors): void
   setReadOnly(isReadOnly: boolean): void
   hasApplicationCursorKeys(): boolean
+  hasBracketedPaste(): boolean
+  selection(): string
+  clearSelection(): void
   focus(): void
   dispose(): void
 }
 
 export interface XtermEvents {
   data(data: string, isFromWheel: boolean): void
+  copyKey(): void
+  programCopies(data: string): void
 }
 
 const FONT_SIZE = 13
@@ -37,6 +43,11 @@ const themeOf = ({ fg, bg, selection }: TerminalColors): ITheme => ({
   selectionBackground: selection,
 })
 
+const CLIPBOARD_CODE = 52
+
+const isCtrl = (e: KeyboardEvent, key: string) =>
+  e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === key
+
 const isAscii = (data: string) => /^[\x00-\x7f]*$/.test(data)
 
 async function loadFont(): Promise<void> {
@@ -47,10 +58,11 @@ async function loadFont(): Promise<void> {
 }
 
 export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xterm> {
-  const [{ Terminal }, { FitAddon }, { Unicode11Addon }] = await Promise.all([
+  const [{ Terminal }, { FitAddon }, { Unicode11Addon }, { WebLinksAddon }] = await Promise.all([
     import('@xterm/xterm'),
     import('@xterm/addon-fit'),
     import('@xterm/addon-unicode11'),
+    import('@xterm/addon-web-links'),
     import('@xterm/xterm/css/xterm.css'),
     loadFont(),
   ])
@@ -61,6 +73,7 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     documentOverride: styles.document,
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono'),
     fontSize: FONT_SIZE,
+    linkHandler: { activate: (_, address) => openLink(address) },
     minimumContrastRatio: 4.5,
     reflowCursorLine: true,
     scrollback: SCROLLBACK,
@@ -69,8 +82,21 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
   const fit = new FitAddon()
   terminal.loadAddon(fit)
   terminal.loadAddon(new Unicode11Addon())
+  terminal.loadAddon(new WebLinksAddon((_, address) => openLink(address)))
   terminal.unicode.activeVersion = '11'
   answerNothing(terminal)
+  terminal.parser.registerOscHandler(CLIPBOARD_CODE, (data) => {
+    on.programCopies(data)
+    return true
+  })
+  terminal.attachCustomKeyEventHandler((e) => {
+    // xterm.js would send ^V and stop the browser's paste event.
+    if (isCtrl(e, 'v')) return false
+    if (!isCtrl(e, 'c') || !terminal.hasSelection()) return true
+    e.preventDefault()
+    if (e.type === 'keydown') on.copyKey()
+    return false
+  })
 
   let isInWheel = false
   terminal.attachCustomWheelEventHandler(() => {
@@ -106,6 +132,9 @@ export async function openXterm(host: HTMLElement, on: XtermEvents): Promise<Xte
     setColors: (colors) => (terminal.options.theme = themeOf(colors)),
     setReadOnly: (isReadOnly) => (terminal.options.disableStdin = isReadOnly),
     hasApplicationCursorKeys: () => terminal.modes.applicationCursorKeysMode,
+    hasBracketedPaste: () => terminal.modes.bracketedPasteMode,
+    selection: () => terminal.getSelection(),
+    clearSelection: () => terminal.clearSelection(),
     focus: () => terminal.focus(),
     dispose() {
       terminal.dispose()

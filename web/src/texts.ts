@@ -690,6 +690,8 @@ export const texts = {
   },
   startNewShell: 'Start a new shell',
   terminalElsewhere: 'This terminal is used from another Hub.',
+  pasteLines: (n: number) => (n === 1 ? 'Paste 1 line?' : `Paste ${n} lines?`),
+  pasteLinesRun: 'This shell runs each line as soon as it is pasted.',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
   agentWorking: 'Working…',

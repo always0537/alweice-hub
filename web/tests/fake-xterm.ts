@@ -12,6 +12,8 @@ export class FakeXterm implements Xterm {
   isSlow = false
   applicationCursorKeys = false
   colors: unknown = null
+  bracketedPaste = false
+  selected = ''
   private written: (() => void)[] = []
 
   constructor(readonly on: XtermEvents) {
@@ -44,6 +46,11 @@ export class FakeXterm implements Xterm {
     this.isReadOnly = isReadOnly
   }
   hasApplicationCursorKeys = () => this.applicationCursorKeys
+  hasBracketedPaste = () => this.bracketedPaste
+  selection = () => this.selected
+  clearSelection() {
+    this.selected = ''
+  }
   focus() {
     this.isFocused = true
   }

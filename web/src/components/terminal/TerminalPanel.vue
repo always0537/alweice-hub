@@ -5,7 +5,9 @@ export type Key = 'Escape' | 'Tab' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'Ar
 
 export interface TerminalPanel {
   send(data: string): void
+  paste(text: string): Promise<void>
   focus(): void
+  copySelection(): Promise<void>
   press(key: Key): void
   connected: Ref<boolean>
 }
@@ -18,6 +20,7 @@ const RESIZED_MS = 100
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import type { MachineId, TerminalEndReason } from '../../api'
 import { readTerminals } from '../../terminals'
+import { asTyped, linesRunAtOnce, textToCopy, withoutPasteEnd } from '../../terminal/clipboard'
 import { terminalColors } from '../../terminal/colors'
 import { isReport } from '../../terminal/input'
 import { type Playback, playInto, type ScreenStart } from '../../terminal/playback'
@@ -25,8 +28,11 @@ import { type Link, openTerminalSocket, type TerminalSocket } from '../../termin
 import { openXterm, type Size, type Xterm } from '../../terminal/xterm'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
+import { showToast } from '../../toast'
 import { touchPrimary } from '../../touch'
+import { copyText } from '../../useCopy'
 import { useInCurrentPart } from '../../workspace/partContext'
+import PasteQuestion from './PasteQuestion.vue'
 
 const props = defineProps<{ machine: MachineId; id: string; viewOnly: boolean }>()
 
@@ -125,6 +131,55 @@ function press(key: Key): void {
   else send(`\x1b${xterm?.hasApplicationCursorKeys() ? 'O' : '['}${ARROWS[key]}`)
 }
 
+const question = shallowRef<{ lines: number; answer(isYes: boolean): void } | null>(null)
+
+function askToRun(lines: number): Promise<boolean> {
+  question.value?.answer(false)
+  return new Promise((resolve) => {
+    question.value = {
+      lines,
+      answer(isYes) {
+        question.value = null
+        resolve(isYes)
+      },
+    }
+  })
+}
+
+async function paste(text: string): Promise<void> {
+  if (!canType.value || text === '') return
+  const pasted = asTyped(withoutPasteEnd(text))
+  if (xterm!.hasBracketedPaste()) {
+    send(`\x1b[200~${pasted}\x1b[201~`)
+    return
+  }
+  const lines = linesRunAtOnce(pasted)
+  if (lines === 0 || (await askToRun(lines))) send(pasted)
+}
+
+function onPaste(e: ClipboardEvent): void {
+  e.preventDefault()
+  e.stopPropagation()
+  void paste(e.clipboardData?.getData('text/plain') ?? '')
+}
+
+async function copy(text: string): Promise<boolean> {
+  const isCopied = await copyText(text)
+  if (!isCopied) showToast(texts.copyFailed)
+  return isCopied
+}
+
+async function copySelection(): Promise<void> {
+  const text = xterm?.selection() ?? ''
+  if (text !== '' && (await copy(text))) xterm?.clearSelection()
+}
+
+function onProgramCopies(data: string): void {
+  if (playback?.isDrawing() || !document.hasFocus()) return
+  const text = textToCopy(data)
+  if (text !== null) void copy(text)
+}
+
 const focus = () => xterm?.focus()
 
 const inCurrentPart = useInCurrentPart()
@@ -153,7 +208,11 @@ watch(useTheme(), () => {
 })
 
 onMounted(async () => {
-  const opened = await openXterm(host.value!, { data: onData })
+  const opened = await openXterm(host.value!, {
+    data: onData,
+    copyKey: () => void copySelection(),
+    programCopies: onProgramCopies,
+  })
   if (isGone) {
     opened.dispose()
     return
@@ -175,6 +234,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   isGone = true
+  question.value?.answer(false)
   clearTimeout(resized)
   resizer.disconnect()
   content?.removeEventListener('focus', takeFocus)
@@ -187,7 +247,7 @@ const reconnect = () => socket.value?.reconnect()
 
 defineExpose<
   TerminalPanel & { link: Ref<Link>; ended: Ref<TerminalEndReason | null>; reconnect(): void }
->({ send, focus, press, connected, link, ended, reconnect })
+>({ send, paste, focus, copySelection, press, connected, link, ended, reconnect })
 </script>
 
 <template>
@@ -197,9 +257,11 @@ defineExpose<
     :aria-label="texts.terminal"
     data-test="terminal-panel"
     @click="claimSize"
+    @paste.capture="onPaste"
   >
     <div ref="scroller" class="scroll-thin size-full" :class="mine ? 'overflow-hidden' : 'overflow-auto'">
       <div ref="host" class="size-full" :class="mine ? '' : 'terminal-wide'" />
     </div>
   </section>
+  <PasteQuestion v-if="question" :lines="question.lines" @answer="question.answer" />
 </template>

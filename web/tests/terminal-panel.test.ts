@@ -8,6 +8,7 @@ import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { startSessions } from '../src/sessions'
 import { useTheme } from '../src/theme'
+import { toastState } from '../src/toast'
 import { FakeXterm } from './fake-xterm'
 import {
   answer,
@@ -217,12 +218,12 @@ describe('the size', () => {
   it('of another device stays until this one is clicked or typed in', async () => {
     await open({ mine: false })
     xterm().on.data('\x1b[I', false)
-    await page.trigger('scroll')
-    await page.trigger('wheel')
+    await page.get('section').trigger('scroll')
+    await page.get('section').trigger('wheel')
     xterm().on.data('\x1b[A', true)
     expect(sentOf('size')).toEqual([])
 
-    await page.trigger('click')
+    await page.get('section').trigger('click')
     expect(sentOf('size')).toEqual([size(100, 30, true)])
     socket().sent.length = 0
     page.vm.send('a')
@@ -231,7 +232,7 @@ describe('the size', () => {
     screen(true)
     socket().sent.length = 0
     page.vm.send('b')
-    await page.trigger('click')
+    await page.get('section').trigger('click')
     expect(socket().sent).toEqual([typed('b')])
   })
 
@@ -263,6 +264,104 @@ describe('the size', () => {
     resizes.resized()
     vi.advanceTimersByTime(1000)
     expect(sentOf('size')).toHaveLength(1)
+  })
+})
+
+describe('copying', () => {
+  const writeText = vi.fn(() => Promise.resolve())
+  beforeEach(() => {
+    writeText.mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }))
+  })
+  const copies = async (data: string) => {
+    xterm().on.programCopies(data)
+    await flushPromises()
+  }
+
+  it('what is selected takes the selection away, unless it fails', async () => {
+    await open()
+    await page.vm.copySelection()
+    expect(writeText).not.toHaveBeenCalled()
+
+    xterm().selected = 'some words'
+    writeText.mockRejectedValueOnce(new Error('no'))
+    xterm().on.copyKey()
+    await flushPromises()
+    expect(toastState.text).toBe("Couldn't copy")
+    expect(xterm().selected).toBe('some words')
+
+    xterm().on.copyKey()
+    await flushPromises()
+    expect(writeText).toHaveBeenLastCalledWith('some words')
+    expect(xterm().selected).toBe('')
+    expect(inputs()).toEqual([])
+  })
+
+  it('by a program is only writing, up to 128 KiB, and not again with a screen', async () => {
+    await open()
+    await copies(`c;${btoa(String.fromCharCode(...new TextEncoder().encode('中文 ok')))}`)
+    expect(writeText.mock.calls).toEqual([['中文 ok']])
+
+    writeText.mockClear()
+    await copies('c;?')
+    await copies(`c;${btoa('a'.repeat(128 * KIB + 1))}`)
+    socket().serverSend({ type: 'screen', cols: 100, rows: 30, mine: true })
+    await copies(`c;${btoa('old')}`)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(inputs()).toEqual([])
+  })
+})
+
+describe('pasting', () => {
+  const question = () => document.querySelector('[data-test=paste-question]')
+  const answer = async (name: 'paste-yes' | 'paste-cancel') => {
+    document.querySelector<HTMLElement>(`[data-test=${name}]`)!.click()
+    await flushPromises()
+  }
+  async function paste(text: string): Promise<Event> {
+    const e = new Event('paste', { bubbles: true, cancelable: true })
+    Object.assign(e, { clipboardData: { getData: () => text } })
+    page.get('.size-full').element.dispatchEvent(e)
+    await flushPromises()
+    return e
+  }
+  const pasted = () => inputs().map((m) => m.data)
+
+  it('one line goes at once, by one way only', async () => {
+    await open()
+    const heard = vi.fn()
+    page.get('.size-full .size-full').element.addEventListener('paste', heard)
+    const e = await paste('ls -l')
+    expect(e.defaultPrevented).toBe(true)
+    expect(heard).not.toHaveBeenCalled()
+    expect(inputs()).toEqual([typed('ls -l')])
+  })
+
+  it('more lines go whole where the shell takes them so, and cannot end early', async () => {
+    await open()
+    xterm().bracketedPaste = true
+    await paste('a\r\nb\x1b[20\x1b[201~1~\nrm')
+    expect(question()).toBeNull()
+    expect(pasted()).toEqual(['\x1b[200~a\rb\rrm\x1b[201~'])
+
+    socket().sent.length = 0
+    await paste('a~\x9b201~b')
+    expect(pasted()).toEqual(['\x1b[200~a~b\x1b[201~'])
+  })
+
+  it('more lines are asked about where each would run', async () => {
+    await open()
+    await paste('a\nb\nc')
+    expect(question()!.textContent).toContain('Paste 3 lines?')
+    expect(question()!.textContent).toContain('This shell runs each line as soon as it is pasted.')
+    await answer('paste-cancel')
+    expect(question()).toBeNull()
+    expect(pasted()).toEqual([])
+
+    await paste('a\n')
+    expect(question()!.textContent).toContain('Paste 1 line?')
+    await answer('paste-yes')
+    expect(pasted()).toEqual(['a\r'])
   })
 })
 
