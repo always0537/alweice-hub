@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use clap::{CommandFactory, Parser};
 use hub_client::{Candidate, FoundCli};
 
 use super::*;
@@ -197,4 +198,41 @@ fn session_count_counts_running() {
         Some((0, 0))
     );
     assert_eq!(session_count(Err(ClientError::NotResponding), "A"), None);
+}
+
+#[derive(clap::Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: AgentCommand,
+}
+
+#[test]
+fn the_workers_of_its_leads_go_only_when_asked_for() {
+    let asked = |args: &[&str]| {
+        let args = ["agent", "remove", "Work"].iter().chain(args);
+        match Cli::try_parse_from(args).map(|cli| cli.command) {
+            Ok(AgentCommand::Remove { with_workers, .. }) => workers_of_its_leads(with_workers),
+            _ => panic!("not read as a removal"),
+        }
+    };
+    assert_eq!(asked(&[]), WorkersOfItsLeads::Keep);
+    assert_eq!(asked(&["--yes"]), WorkersOfItsLeads::Keep);
+    assert_eq!(asked(&["--with-workers"]), WorkersOfItsLeads::Remove);
+
+    let mut remove = Cli::command();
+    let remove = remove.find_subcommand_mut("remove").unwrap();
+    let help = remove.render_long_help().to_string();
+    assert!(!help.contains("with-workers"), "{help}");
+}
+
+#[test]
+fn what_is_left_after_a_removal_that_stopped() {
+    let left = [NotRemoved {
+        title: "Fix tests".into(),
+        message: "Try again.".into(),
+    }];
+    assert_eq!(
+        not_removed("Work", &left),
+        "\"Work\" was not removed. Run the command again to go on.\n  Fix tests: Try again."
+    );
 }

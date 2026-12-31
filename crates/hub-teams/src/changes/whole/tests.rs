@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::act::ActError;
 use crate::changes::tests::{Teams, gone, here, lead, there, worker};
 use crate::fake::{HUB_THERE, view, with};
 
@@ -160,4 +159,87 @@ async fn one_that_is_gone_already_counts_as_removed() {
     let failed = teams.changes.remove_team(&here("L")).await.unwrap();
     assert_eq!(failed, []);
     assert!(teams.world.here.calls().contains(&"remove L".to_string()));
+}
+
+fn of_agent(agent: &str, mut view: Value) -> Value {
+    view["agentId"] = json!(agent);
+    view
+}
+
+async fn an_agent_with_teams() -> Teams {
+    let here_now = [
+        lead("L", &["V"]),
+        of_agent("A2", worker("W", "L", json!({}))),
+        worker("SAME", "L", json!({})),
+        lead("ONLY", &[]),
+        worker("OWN", "ONLY", json!({})),
+        of_agent("A2", lead("OTHER", &[])),
+        of_agent("A2", worker("O", "OTHER", json!({}))),
+    ];
+    Teams::new(&here_now, &[worker("V", "L", json!({}))]).await
+}
+
+fn removing_agent(teams: &Teams) -> JoinHandle<Result<Vec<Failed>, ApiError>> {
+    let changes = teams.changes.clone();
+    tokio::spawn(async move { changes.remove_agent("local", "A1").await })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_goes_after_the_workers_its_leads_have_from_others() {
+    let teams = an_agent_with_teams().await;
+    let removing = removing_agent(&teams);
+    teams.until_called("end L").await;
+    assert_eq!(teams.changing_calls(), ["end L"]);
+    teams.world.change_here("L", ended());
+    assert_eq!(removing.await.unwrap().unwrap(), []);
+    let here_done = ["end L", "remove W", "remove_agent A1"];
+    assert_eq!(teams.world.here.calls(), here_done);
+    assert_eq!(teams.world.there.calls(), ["remove V"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_stays_while_a_lead_runs_or_a_worker_is_left() {
+    let teams = an_agent_with_teams().await;
+    let failed = removing_agent(&teams).await.unwrap().unwrap();
+    assert_eq!(titles(&failed), ["L"]);
+    assert_eq!(teams.changing_calls(), ["end L"]);
+
+    teams.world.change_here("L", ended());
+    let refused = ActError::refused("INTERNAL", "Something went wrong.");
+    let fails = move |call: &str| (call == "remove V").then(|| refused.clone());
+    teams.world.there.fail(fails);
+    let failed = removing_agent(&teams).await.unwrap().unwrap();
+    assert_eq!(titles(&failed), ["V"]);
+    let calls = teams.changing_calls();
+    assert!(!calls.contains(&"remove_agent A1".to_string()), "{calls:?}");
+
+    teams.world.there.fail(|_| None);
+    assert_eq!(removing_agent(&teams).await.unwrap().unwrap(), []);
+    let calls = teams.world.here.calls();
+    assert_eq!(calls.last().unwrap(), "remove_agent A1");
+}
+
+#[tokio::test(start_paused = true)]
+async fn agents_that_cannot_be_removed() {
+    let teams = Teams::with(|side, _, _| side.hold(&[view("L")])).await;
+    let removed = async |machine: &'static str| {
+        let refused = teams.changes.remove_agent(machine, "A9").await.unwrap_err();
+        (refused.status.as_u16(), refused.message)
+    };
+    let unknown = "That machine is not on the list.".to_string();
+    assert_eq!(removed("m9").await, (404, unknown));
+    assert_eq!(
+        removed("m1").await,
+        (409, "dev-box is offline.".to_string())
+    );
+    let missing = ActError::refused("NOT_FOUND", "Agent not found.");
+    let no_agent = missing.clone();
+    teams.world.here.fail(move |_| Some(no_agent.clone()));
+    let not_found = (404, "Agent not found.".to_string());
+    assert_eq!(removed("local").await, not_found);
+
+    let mut answers = vec![missing, ActError::Unknown];
+    teams.world.here.fail(move |_| answers.pop());
+    let gone_already = teams.changes.remove_agent("local", "A9").await;
+    assert_eq!(gone_already.unwrap(), []);
 }

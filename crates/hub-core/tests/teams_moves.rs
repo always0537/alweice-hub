@@ -9,6 +9,7 @@ use common::{JSON, origin};
 use serde_json::{Value, json};
 
 const BY_BROWSER: [&str; 3] = ["/api/teams/move", "/api/teams/end", "/api/teams/remove"];
+const BY_TOKEN_TOO: &str = "/api/teams/remove-agent";
 
 fn with_teams() -> Hub {
     hub_with(|c| c.teams = Some(true))
@@ -53,6 +54,7 @@ fn a_session_moves_in_and_out() {
 fn who_may_change_teams() {
     let hub = with_teams();
     let page_origin = origin(&hub.c);
+    let bearer = hub.c.bearer();
     for path in BY_BROWSER {
         let headers = [JSON, ("Origin", page_origin.as_str())];
         let r = hub.c.req("POST", path, &headers, Some("{}"));
@@ -63,14 +65,21 @@ fn who_may_change_teams() {
         let r = hub.page("POST", path, "{}");
         assert_eq!((r.status, r.code().as_str()), (400, "BAD_REQUEST"));
     }
+    for (headers, status) in [
+        (vec![JSON, ("Origin", page_origin.as_str())], 401),
+        (vec![JSON, ("Authorization", bearer.as_str())], 400),
+    ] {
+        let r = hub.c.req("POST", BY_TOKEN_TOO, &headers, Some("{}"));
+        assert_eq!(r.status, status, "{}", r.body);
+    }
     assert_eq!(hub.page("POST", "/api/lock", "{}").status, 204);
-    for path in BY_BROWSER {
+    for path in BY_BROWSER.into_iter().chain([BY_TOKEN_TOO]) {
         let r = hub.page("POST", path, "{}");
         assert_eq!((r.status, r.code().as_str()), (423, "LOCKED"), "{path}");
     }
 
     let off = common::messages::hub();
-    for path in BY_BROWSER {
+    for path in BY_BROWSER.into_iter().chain([BY_TOKEN_TOO]) {
         let r = off.page("POST", path, "{}");
         assert_eq!((r.status, r.code().as_str()), (404, "NOT_FOUND"), "{path}");
     }

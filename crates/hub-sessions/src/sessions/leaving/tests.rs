@@ -284,3 +284,28 @@ async fn a_worker_another_hub_runs_is_left_to_that_hub() {
     let lead = view_of(&sessions, "01A").await.lead.unwrap();
     assert_eq!(lead.session, "01L");
 }
+
+#[tokio::test]
+async fn one_that_is_added_back_is_in_no_team() {
+    let fx = Fixture::new();
+    for (id, of_agent) in [("01L", S1), ("01W", S2), ("01V", "v")] {
+        fx.add_row(id, &fx.ok, of_agent, id, START);
+    }
+    let found = json!([{"agentSessionId": S1, "title": "lead", "updatedAt": START},
+                       {"agentSessionId": S2, "title": "worker", "updatedAt": START}]);
+    let mut script = answering();
+    script["existing"] = found;
+    fx.write_script(script);
+    let sessions = fx.open();
+    put_under(&sessions, "01W", "01L").await;
+    put_under(&sessions, "01V", "01L").await;
+    for id in ["01W", "01L"] {
+        sessions.delete(id).await.unwrap();
+    }
+    for of_agent in [S1, S2] {
+        let cwd = fx.work_str();
+        let back = sessions.import(&fx.ok.id, of_agent, &cwd, None).await;
+        let back = back.unwrap();
+        assert_eq!((back.lead, back.team, back.report), (None, None, None));
+    }
+}

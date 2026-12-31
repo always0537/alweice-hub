@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
 use hub_base::auth::{Auth, allow_browser};
-use hub_base::body::object;
+use hub_base::body::{object, string_field};
 use hub_base::error::{ApiError, internal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -20,12 +20,14 @@ use crate::state::TeamsState;
 const MOVE_PATH: &str = "/api/teams/move";
 const END_PATH: &str = "/api/teams/end";
 const REMOVE_PATH: &str = "/api/teams/remove";
+const REMOVE_AGENT_PATH: &str = "/api/teams/remove-agent";
 
 pub(crate) fn routes() -> Router<TeamsState> {
     Router::new()
         .route(MOVE_PATH, post(move_session))
         .route(END_PATH, post(end_team))
         .route(REMOVE_PATH, post(remove_team))
+        .route(REMOVE_AGENT_PATH, post(remove_agent))
 }
 
 type Body = Result<Bytes, BytesRejection>;
@@ -120,4 +122,18 @@ async fn remove_team(
         }
         Err(e) => e.into_response(),
     }
+}
+
+async fn remove_agent(State(state): State<TeamsState>, body: Body) -> Response {
+    let asked = object(body).and_then(|body| {
+        let machine = string_field(&body, "machine")?.to_string();
+        Ok((machine, string_field(&body, "agent")?.to_string()))
+    });
+    let (machine, agent) = match asked {
+        Ok(asked) => asked,
+        Err(e) => return e.into_response(),
+    };
+    let remove =
+        |changes: Arc<TeamChanges>| async move { changes.remove_agent(&machine, &agent).await };
+    state.finish(remove).await
 }
