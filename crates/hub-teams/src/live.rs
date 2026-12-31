@@ -29,6 +29,7 @@ pub(crate) struct Event {
 
 const QUOTA: &str = "agent.quota";
 const RENAMED: &str = "agent.renamed";
+const TURN_ENDED: &str = "session.turn_ended";
 const OF_SESSIONS: [&str; 5] = [
     "session.added",
     "session.updated",
@@ -38,7 +39,7 @@ const OF_SESSIONS: [&str; 5] = [
 ];
 
 pub(crate) fn is_followed(kind: &str) -> bool {
-    kind == QUOTA || kind == RENAMED || OF_SESSIONS.contains(&kind)
+    [QUOTA, RENAMED, TURN_ENDED].contains(&kind) || OF_SESSIONS.contains(&kind)
 }
 
 struct Ordered {
@@ -54,7 +55,13 @@ struct Kept {
     runs_since: u64,
     result_since: u64,
     turns_over: u64,
-    turns: u64,
+    last_end: Option<TurnEnd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub seq: u64,
+    pub is_told: bool,
 }
 
 fn last_no(session: &Session) -> i64 {
@@ -71,7 +78,6 @@ fn is_same_for_teams(one: &Session, other: &Session) -> bool {
 impl Kept {
     fn new(session: Session, now: u64) -> Kept {
         Kept {
-            turns: u64::from(session.turn_running),
             session,
             acted: None,
             ordered: None,
@@ -79,6 +85,7 @@ impl Kept {
             runs_since: 0,
             result_since: now,
             turns_over: 0,
+            last_end: None,
         }
     }
 
@@ -110,7 +117,6 @@ impl Kept {
             Change::OfTeams
         };
         self.note_what_happened(&session, now);
-        self.turns += u64::from(session.turn_running && !self.session.turn_running);
         self.session = session;
         self.look_at_marks();
         change
@@ -173,7 +179,7 @@ impl Side {
             is_working: kept.is_working(),
             is_new: kept.is_new,
             was_read: self.was_read,
-            turns: kept.turns,
+            last_end: kept.last_end,
             is_told_to_stop: kept.ordered.is_some(),
         }
     }
@@ -188,6 +194,10 @@ impl Side {
         let Some(id) = &event.session else {
             return Change::Nothing;
         };
+        if event.kind == TURN_ENDED {
+            self.note_turn_end(id, event);
+            return Change::Nothing;
+        }
         let was_acted_on = self
             .sessions
             .get(id)
@@ -227,6 +237,18 @@ impl Side {
                 kept.set(session, self.now)
             }
             _ => Change::Nothing,
+        }
+    }
+
+    fn note_turn_end(&mut self, id: &str, event: &Event) {
+        let Some(kept) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if kept.last_end.is_none_or(|end| end.seq < event.seq) {
+            kept.last_end = Some(TurnEnd {
+                seq: event.seq,
+                is_told: event.data["reason"] != "interrupted",
+            });
         }
     }
 
@@ -362,7 +384,7 @@ pub struct Seen {
     pub is_new: bool,
     pub is_told_to_stop: bool,
     pub was_read: bool,
-    pub turns: u64,
+    pub last_end: Option<TurnEnd>,
 }
 
 struct BeingOpened {
@@ -592,6 +614,9 @@ impl LiveSessions {
             side.run = run.to_string();
             side.seq = 0;
             side.quota_seq = 0;
+            for kept in side.sessions.values_mut() {
+                kept.last_end = None;
+            }
             side.renamed.clear();
         }
     }

@@ -388,25 +388,37 @@ async fn a_lead_that_is_not_idle_lets_nothing_go() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_done_of_the_turn_and_the_held_one_are_told_once() {
-    let own = notice("L", Done);
-    for (first, second) in [
-        (own.clone(), done_let_go()),
-        (done_let_go(), own.clone()),
-        (done_let_go(), done_let_go()),
-    ] {
-        let ship = Ship::read(&[lead(true), worker("W", quiet())], &[]).await;
-        ship.turn("L", true).await;
-        ship.turn("L", false).await;
-        assert_eq!(ship.notices.let_go(), [done_let_go()]);
-        let sent = [ship.sends(first).await, ship.sends(second).await];
-        assert_eq!(sent.iter().filter(|sent| **sent).count(), 1);
+async fn after_a_turn_that_ended(reason: &str) -> Ship {
+    let ship = Ship::read(&[lead(true), worker("W", quiet())], &[]).await;
+    ship.turn("L", true).await;
+    ship.world
+        .say_here("session.turn_ended", "L", json!({"reason": reason}));
+    ship.turn("L", false).await;
+    ship
+}
 
-        ship.turn("L", true).await;
-        ship.turn("L", false).await;
-        assert!(ship.sends(own.clone()).await, "a later turn");
+#[tokio::test(start_paused = true)]
+async fn the_notice_of_a_turn_stands_for_the_held_one() {
+    let done = notice("L", Done);
+    for (reason, of) in [
+        ("done", done.clone()),
+        ("done", again(done)),
+        ("error", notice("L", Failed)),
+    ] {
+        let ship = after_a_turn_that_ended(reason).await;
+        assert!(ship.notices.let_go().is_empty(), "{reason}");
+        assert!(ship.sends(of).await, "{reason}");
+        assert!(ship.notices.let_go().is_empty(), "{reason}");
+        assert!(!ship.sends(done_let_go()).await, "{reason}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_without_a_notice_lets_the_held_one_go() {
+    let ship = after_a_turn_that_ended("interrupted").await;
+    assert_eq!(ship.notices.let_go(), [done_let_go()]);
+    assert!(ship.sends(done_let_go()).await);
+    assert!(!ship.sends(done_let_go()).await);
 }
 
 #[tokio::test(start_paused = true)]

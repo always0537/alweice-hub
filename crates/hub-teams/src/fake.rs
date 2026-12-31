@@ -589,11 +589,15 @@ impl World {
 
     pub(crate) fn change_here(&self, id: &str, fields: Value) {
         self.here.change(id, &fields);
+        self.say_here("session.patch", id, fields);
+    }
+
+    pub(crate) fn say_here(&self, kind: &str, id: &str, data: Value) {
         let last = *self.here.seq.lock().unwrap();
         while self.bus.seq() < last {
             self.bus.publish("session.text", Some(id), json!({}));
         }
-        let seq = self.bus.publish("session.patch", Some(id), fields);
+        let seq = self.bus.publish(kind, Some(id), data);
         *self.here.seq.lock().unwrap() = seq;
     }
 

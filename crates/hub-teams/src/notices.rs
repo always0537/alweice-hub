@@ -12,7 +12,7 @@ use crate::act::ActError;
 use crate::acting::{Acting, Place};
 use crate::check::TEAM_TAKEN;
 use crate::follow::Follower;
-use crate::live::{LiveSessions, Seen};
+use crate::live::{LiveSessions, Seen, TurnEnd};
 use crate::session::{SessionState, Team};
 use crate::state::Inner;
 use crate::turns::Turns;
@@ -105,9 +105,8 @@ pub(crate) struct LeadNotices {
     told_limits: Vec<i64>,
     unwritten: Option<bool>,
     is_writing: bool,
-    judged: Option<u64>,
+    judged: Option<TurnEnd>,
     is_let_go: bool,
-    told_ahead_of: Option<u64>,
 }
 
 impl LeadNotices {
@@ -124,19 +123,13 @@ impl LeadNotices {
         is_new
     }
 
-    fn let_go(&mut self, lead: &Seen) {
+    fn let_go(&mut self) {
         self.unwritten = Some(false);
         self.is_let_go = true;
-        let own_done_may_come = lead.turns > 0 && self.judged != Some(lead.turns);
-        self.told_ahead_of = own_done_may_come.then_some(lead.turns);
     }
 
-    fn rule_done(&mut self, notice: &SessionNotice, turns: u64) -> Option<Ruling> {
-        if notice.again && std::mem::take(&mut self.is_let_go) {
-            return Some(Ruling::Send);
-        }
-        let was_told = self.told_ahead_of.take() == Some(turns);
-        was_told.then_some(Ruling::Drop)
+    fn will_hear_of(&self, end: Option<TurnEnd>) -> bool {
+        end.is_some_and(|end| end.is_told) && self.judged != end
     }
 
     fn rule(
@@ -146,10 +139,12 @@ impl LeadNotices {
         team: &Team,
         team_goes_on: bool,
     ) -> Ruling {
-        if notice.kind == NoticeKind::Done
-            && let Some(ruling) = self.rule_done(notice, lead.turns)
-        {
-            return ruling;
+        if notice.kind != NoticeKind::NeedsYou {
+            self.judged = lead.last_end;
+        }
+        let is_done_again = notice.kind == NoticeKind::Done && notice.again;
+        if is_done_again && std::mem::take(&mut self.is_let_go) {
+            return Ruling::Send;
         }
         let is_held = self.is_held(team);
         let ruling = rule(
@@ -163,9 +158,6 @@ impl LeadNotices {
             Ruling::Send => self.unwritten = Some(false),
             Ruling::Hold => self.unwritten = Some(true),
             Ruling::Drop => {}
-        }
-        if notice.kind != NoticeKind::NeedsYou {
-            self.judged = Some(lead.turns);
         }
         ruling
     }
@@ -306,9 +298,10 @@ impl Notices {
             if is_idle
                 && is_known
                 && lead.is_held(team)
+                && !lead.will_hear_of(seen.last_end)
                 && workers_of(&everyone, &session.id).all(is_surely_quiet)
             {
-                lead.let_go(seen);
+                lead.let_go();
                 told.push(SessionNotice {
                     machine: elsewhere(&seen.place),
                     session: session.id.clone(),
