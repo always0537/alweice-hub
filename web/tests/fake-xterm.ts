@@ -1,0 +1,55 @@
+import type { Size, Xterm, XtermEvents } from '../src/terminal/xterm'
+
+export class FakeXterm implements Xterm {
+  static last: FakeXterm | null = null
+  /** What was done to it, in order, bytes as their number. */
+  readonly done: (string | number)[] = []
+  room: Size | null = { cols: 100, rows: 30 }
+  below = 0
+  isReadOnly = true
+  isDisposed = false
+  isFocused = false
+  isSlow = false
+  applicationCursorKeys = false
+  colors: unknown = null
+  private written: (() => void)[] = []
+
+  constructor(readonly on: XtermEvents) {
+    FakeXterm.last = this
+  }
+
+  write(data: Uint8Array | string, done: () => void) {
+    if (data.length > 0) this.done.push(data.length)
+    this.written.push(done)
+    if (!this.isSlow) this.catchUp()
+  }
+  catchUp() {
+    for (let done = this.written.shift(); done; done = this.written.shift()) done()
+  }
+  startOver({ cols, rows }: Size) {
+    this.done.push(`start ${cols}x${rows}`)
+    this.below = 0
+  }
+  measure = () => this.room
+  linesBelow = () => this.below
+  showWithLinesBelow(lines: number) {
+    this.below = lines
+    this.done.push(`below ${lines}`)
+  }
+  pixelsToCursorBottom = () => 0
+  setColors(colors: unknown) {
+    this.colors = colors
+  }
+  setReadOnly(isReadOnly: boolean) {
+    this.isReadOnly = isReadOnly
+  }
+  hasApplicationCursorKeys = () => this.applicationCursorKeys
+  focus() {
+    this.isFocused = true
+  }
+  dispose() {
+    this.isDisposed = true
+  }
+}
+
+export const openXterm = (_: HTMLElement, on: XtermEvents) => Promise.resolve(new FakeXterm(on))

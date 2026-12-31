@@ -287,6 +287,22 @@
     background: var(--scrollbar-thumb-hover);
   }
 
+  .xterm .xterm-scrollable-element > .scrollbar > .slider {
+    border-radius: 999px;
+    background: var(--scrollbar-thumb);
+  }
+  .xterm .xterm-scrollable-element > .scrollbar > .slider:hover,
+  .xterm .xterm-scrollable-element > .scrollbar > .slider.active {
+    background: var(--scrollbar-thumb-hover);
+  }
+  .terminal-wide .xterm {
+    width: max-content;
+    min-width: 100%;
+  }
+  .terminal-wide .xterm .xterm-screen {
+    margin-right: 14px;
+  }
+
   .mark {
     display: inline-block;
     flex-shrink: 0;

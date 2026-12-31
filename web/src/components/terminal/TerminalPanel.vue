@@ -1,0 +1,194 @@
+<script lang="ts">
+import type { Ref } from 'vue'
+
+export type Key = 'Escape' | 'Tab' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'
+
+export interface TerminalPanel {
+  send(data: string): void
+  focus(): void
+  press(key: Key): void
+  connected: Ref<boolean>
+}
+
+const ARROWS = { ArrowUp: 'A', ArrowDown: 'B', ArrowRight: 'C', ArrowLeft: 'D' }
+const RESIZED_MS = 100
+</script>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import type { MachineId } from '../../api'
+import { terminalColors } from '../../terminal/colors'
+import { isReport } from '../../terminal/input'
+import { type Playback, playInto, type ScreenStart } from '../../terminal/playback'
+import { openTerminalSocket, type TerminalSocket } from '../../terminal/socket'
+import { openXterm, type Size, type Xterm } from '../../terminal/xterm'
+import { texts } from '../../texts'
+import { useTheme } from '../../theme'
+import { touchPrimary } from '../../touch'
+import { useInCurrentPart } from '../../workspace/partContext'
+
+const props = defineProps<{ machine: MachineId; id: string }>()
+
+const box = useTemplateRef<HTMLElement>('box')
+const scroller = useTemplateRef<HTMLElement>('scroller')
+const host = useTemplateRef<HTMLElement>('host')
+const socket = shallowRef<TerminalSocket | null>(null)
+const connected = computed(() => socket.value?.link.value === 'open')
+const mine = ref(true)
+let xterm: Xterm | null = null
+let playback: Playback | null = null
+let sentSize: Size | null = null
+let linesBelow = 0
+let hasScreen = false
+let isGone = false
+
+function roomNow(): Size | null {
+  const { style } = scroller.value!
+  style.overflow = 'hidden'
+  const size = xterm!.measure()
+  style.overflow = ''
+  return size
+}
+
+function sendSize(claim: boolean): void {
+  if (xterm === null) return
+  const size = roomNow()
+  if (size === null) return
+  const isSent = sentSize?.cols === size.cols && sentSize.rows === size.rows
+  if (isSent && ((hasScreen && mine.value) || !claim)) return
+  sentSize = size
+  socket.value?.size(size, claim)
+}
+
+function claimSize(): void {
+  if (connected.value) sendSize(true)
+}
+
+function onOpened(): void {
+  playback?.stop()
+  playback = playInto(xterm!, {
+    start: startScreen,
+    end: endScreen,
+    written: (bytes) => socket.value?.ack(bytes),
+  })
+  sentSize = null
+  hasScreen = false
+  sendSize(false)
+  sendColors()
+}
+
+function startScreen(screen: ScreenStart): void {
+  linesBelow = xterm!.linesBelow()
+  mine.value = screen.mine
+  hasScreen = true
+  xterm!.startOver(screen)
+}
+
+function endScreen(): void {
+  xterm!.showWithLinesBelow(linesBelow)
+  if (!mine.value) void nextTick(showCursor)
+}
+
+function showCursor(): void {
+  const el = scroller.value
+  if (el) el.scrollTo({ top: xterm!.pixelsToCursorBottom() - el.clientHeight })
+}
+
+function sendColors(): void {
+  const { fg, bg } = terminalColors()
+  socket.value?.colors(fg, bg)
+}
+
+function onData(data: string, isFromWheel: boolean): void {
+  if (isReport(data)) {
+    if (!playback?.isDrawing()) socket.value?.input(data, false)
+    return
+  }
+  if (!isFromWheel) claimSize()
+  socket.value?.input(data, true)
+}
+
+function send(data: string): void {
+  if (!connected.value) return
+  claimSize()
+  socket.value!.input(data, true)
+}
+
+function press(key: Key): void {
+  if (key === 'Escape') send('\x1b')
+  else if (key === 'Tab') send('\t')
+  else send(`\x1b${xterm?.hasApplicationCursorKeys() ? 'O' : '['}${ARROWS[key]}`)
+}
+
+const focus = () => xterm?.focus()
+
+const inCurrentPart = useInCurrentPart()
+let content: HTMLElement | null = null
+
+function takeFocus(): void {
+  if (!touchPrimary()) focus()
+}
+
+function takeFocusIfHere(): void {
+  const at = document.activeElement
+  const isHere = at === null || at === document.body || content?.contains(at)
+  if (inCurrentPart.value && isHere) takeFocus()
+}
+
+let resized: ReturnType<typeof setTimeout> | undefined
+const resizer = new ResizeObserver(() => {
+  clearTimeout(resized)
+  resized = setTimeout(() => sendSize(false), RESIZED_MS)
+})
+
+watch(connected, (is) => xterm?.setReadOnly(!is))
+watch(useTheme(), () => {
+  xterm?.setColors(terminalColors())
+  sendColors()
+})
+
+onMounted(async () => {
+  const opened = await openXterm(host.value!, { data: onData })
+  if (isGone) {
+    opened.dispose()
+    return
+  }
+  xterm = opened
+  socket.value = openTerminalSocket(props.machine, props.id, {
+    opened: onOpened,
+    screen: (screen) => playback?.start(screen),
+    output: (data) => playback?.output(data),
+    screenEnd: () => playback?.end(),
+  })
+  resizer.observe(box.value!)
+  content = box.value!.closest('[data-part-content]')
+  content?.addEventListener('focus', takeFocus)
+  takeFocusIfHere()
+})
+
+onBeforeUnmount(() => {
+  isGone = true
+  clearTimeout(resized)
+  resizer.disconnect()
+  content?.removeEventListener('focus', takeFocus)
+  playback?.stop()
+  socket.value?.close()
+  xterm?.dispose()
+})
+
+defineExpose<TerminalPanel>({ send, focus, press, connected })
+</script>
+
+<template>
+  <section
+    ref="box"
+    class="min-h-0 min-w-0 flex-1 overflow-hidden bg-code p-2"
+    :aria-label="texts.terminal"
+    data-test="terminal-panel"
+    @click="claimSize"
+  >
+    <div ref="scroller" class="scroll-thin size-full" :class="mine ? 'overflow-hidden' : 'overflow-auto'">
+      <div ref="host" class="size-full" :class="mine ? '' : 'terminal-wide'" />
+    </div>
+  </section>
+</template>

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { MachineId } from '../../api'
-import { texts } from '../../texts'
+import TerminalPanel from './TerminalPanel.vue'
 
 defineProps<{ machine: MachineId; id: string }>()
 </script>
 
 <template>
-  <p class="p-6 text-[13.5px] text-muted" data-test="terminal-tab">{{ texts.loading }}</p>
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col" data-test="terminal-tab">
+    <TerminalPanel :machine="machine" :id="id" />
+  </div>
 </template>

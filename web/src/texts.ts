@@ -680,6 +680,7 @@ export const texts = {
   readingConversation: (agentName: string) => `Reading the conversation from ${agentName}…`,
   conversationEnded: 'This conversation has ended.',
   startedElsewhere: 'This conversation was started by another Hub.',
+  terminal: 'Terminal',
   takeOver: 'Take over',
   couldntTakeOver: (why: string) => `Couldn't take over: ${why}`,
   agentWorking: 'Working…',

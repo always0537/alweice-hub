@@ -5,7 +5,14 @@ const drawnBy = shallowReactive(new Map<string, symbol>())
 </script>
 
 <script setup lang="ts">
-import { computed, onUnmounted, provide, watchEffect, watchPostEffect } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  onUnmounted,
+  provide,
+  watchEffect,
+  watchPostEffect,
+} from 'vue'
 import { useRoute } from 'vue-router'
 import { conversationGone } from '../../gone'
 import { machineOf, machinesState } from '../../machines'
@@ -28,7 +35,8 @@ import type { MachineId } from '../../api'
 import ConversationView from '../conversation/ConversationView.vue'
 import EmptyState from '../EmptyState.vue'
 import FileTab from '../files/FileTab.vue'
-import TerminalTab from '../terminal/TerminalTab.vue'
+
+const TerminalTab = defineAsyncComponent(() => import('../terminal/TerminalTab.vue'))
 
 const props = defineProps<{ part: PartView; current: boolean }>()
 const route = useRoute()

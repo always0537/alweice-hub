@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import AgentLogo from '../src/components/ui/AgentLogo.vue'
 import Icon from '../src/components/ui/Icon.vue'
@@ -24,6 +24,8 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
+
+vi.mock('../src/terminal/xterm', async () => await import('./fake-xterm'))
 
 useFakeCore()
 

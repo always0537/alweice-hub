@@ -40,6 +40,8 @@ import {
   wrapper,
 } from './harness'
 
+vi.mock('../src/terminal/xterm', async () => await import('./fake-xterm'))
+
 useFakeCore()
 
 const agent = {
@@ -158,7 +160,7 @@ describe('a terminal', () => {
     router.back()
     await settle()
     expect(activeTab.value).toEqual(terminal('T1', 'a'))
-    expect(wrapper.find('[data-test=terminal-tab]').exists()).toBe(true)
+    await vi.waitFor(() => expect(wrapper.find('[data-test=terminal-tab]').exists()).toBe(true))
   })
 
   it('splits, and is where it was when the page is loaded again', async () => {
@@ -167,7 +169,7 @@ describe('a terminal', () => {
     await settle()
     moveTab(tabKey(terminal('T2')), { part: currentPart.value, side: 'right' })
     await settle()
-    expect(wrapper.findAll('[data-test=terminal-tab]')).toHaveLength(2)
+    await vi.waitFor(() => expect(wrapper.findAll('[data-test=terminal-tab]')).toHaveLength(2))
     const before = parts.value
 
     wrapper.unmount()
