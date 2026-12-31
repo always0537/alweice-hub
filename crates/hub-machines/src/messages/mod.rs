@@ -41,7 +41,7 @@ const MACHINE_OFFLINE: &str = "the session's machine is offline.";
 const UNKNOWN: &str =
     "It is not known whether the message was delivered. Do not send it again without checking.";
 const OWNER_AWAY: &str = "The Hub that started this session is not connected.";
-const NO_ANSWER: &str = "The Hub that started this session did not answer.";
+pub const NO_ANSWER: &str = "The Hub that started this session did not answer.";
 const SEND_OWNER_AWAY: &str = "Not delivered: the Hub that started this session is not connected.";
 
 pub struct Messages {
@@ -127,7 +127,13 @@ impl Messages {
         &self.requests
     }
 
-    pub async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
+    pub async fn call(
+        &self,
+        by: &str,
+        tool: &'static str,
+        args: Value,
+        if_unanswered: &str,
+    ) -> ToolOutcome {
         let Some(asked) = self.ask_owner(by, tool, args.clone()).await else {
             return self.handle(by, tool, &args).await;
         };
@@ -137,7 +143,7 @@ impl Messages {
             Err(why) => why,
         };
         let text = match (tool, why) {
-            (SEND_MESSAGE, Unanswered::Taken) => UNKNOWN,
+            (_, Unanswered::Taken) => if_unanswered,
             (SEND_MESSAGE, _) => SEND_OWNER_AWAY,
             (_, Unanswered::NoRelay) => OWNER_AWAY,
             _ => NO_ANSWER,
@@ -261,3 +267,6 @@ impl Messages {
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests;

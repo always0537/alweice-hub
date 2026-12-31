@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Weak;
 
 use async_trait::async_trait;
-use hub_agent_base::agent_mcp::{CREATE_WORKER, LIST_AGENTS};
+use hub_agent_base::agent_mcp::{CREATE_WORKER, END_WORKER, LIST_AGENTS, STOP_WORKER};
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
@@ -11,6 +11,7 @@ use hub_machines::push::{NoticeGate, SessionNotice};
 use serde_json::Value;
 
 use crate::live::Seen;
+use crate::order::Order;
 use crate::session::Session;
 use crate::state::Inner;
 
@@ -106,6 +107,8 @@ impl Sight for TeamSight {
         match tool {
             LIST_AGENTS => Some(teams.list_agents().await),
             CREATE_WORKER => Some(teams.create_worker(session, args).await),
+            STOP_WORKER => Some(teams.order(session, Order::Stop, args).await),
+            END_WORKER => Some(teams.order(session, Order::End, args).await),
             _ => None,
         }
     }

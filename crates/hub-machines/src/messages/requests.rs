@@ -169,7 +169,7 @@ impl Requests {
         self.lock().get(&id).map(|one| one.session.clone())
     }
 
-    fn take(&self, id: Ulid) -> Option<Value> {
+    pub(super) fn take(&self, id: Ulid) -> Option<Value> {
         let mut open = self.lock();
         let one = open.get_mut(&id)?;
         one.taken = true;
