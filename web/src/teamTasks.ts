@@ -26,11 +26,13 @@ export interface TeamTask {
 
 export const teamTasks = reactive({ asked: [] as TeamTask[] })
 let going: TeamTask[] = []
+let waiting: TeamTask[] = []
 let lastId = 0
 
 export function resetTeamTasks(): void {
   teamTasks.asked = []
   going = []
+  waiting = []
 }
 
 function newTask(kind: TeamTask['kind'], session: SessionPlace): TeamTask {
@@ -73,12 +75,29 @@ function stopGoing(task: TeamTask): boolean {
   return wasGoing
 }
 
+const isOfSame = (a: TeamTask) => (b: TeamTask) =>
+  a.kind === b.kind && isSamePlace(a.session, b.session)
+
+const hasSameTarget = (a: TeamTask, b: TeamTask) =>
+  a.to === null || b.to === null ? a.to === b.to : isSamePlace(a.to, b.to)
+
 export async function run(task: TeamTask): Promise<void> {
-  const isSame = (other: TeamTask) =>
-    other.kind === task.kind && isSamePlace(other.session, task.session)
-  if (going.some(isSame)) return
-  going.push(task)
+  const last = [...waiting, ...going].find(isOfSame(task))
+  if (last && hasSameTarget(last, task)) return
   task.isGoing = true
+  if (last) {
+    waiting = [...waiting.filter((other) => !isOfSame(task)(other)), task]
+    return
+  }
+  going.push(task)
+  await finish(task)
+  const next = waiting.find(isOfSame(task))
+  if (!next) return
+  waiting = waiting.filter((other) => other !== next)
+  await run(next)
+}
+
+async function finish(task: TeamTask): Promise<void> {
   let failed: TeamFailure[] = []
   let refusal = ''
   try {
@@ -89,7 +108,8 @@ export async function run(task: TeamTask): Promise<void> {
     else return void stopGoing(task)
   }
   if (!stopGoing(task)) return
-  if (failed.length === 0 && refusal === '') return closeTask(task)
+  const isReplaced = waiting.some(isOfSame(task))
+  if (isReplaced || (failed.length === 0 && refusal === '')) return closeTask(task)
   Object.assign(task, { failed, refusal })
   show(task, 'failed')
 }

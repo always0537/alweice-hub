@@ -301,6 +301,32 @@ describe('the menu', () => {
     expect(sent('/api/teams/move')).toHaveLength(2)
   })
 
+  it('sends the last of several moves once the one before is answered', async () => {
+    const first = later()
+    answer('POST /api/teams/move', first.reply, DONE)
+    await openAt('W1')
+    const moveTo = async (title: string) => {
+      await press('more')
+      await press('move-to-team')
+      await pickLead(title)
+      const cancel = wrapper.find('dialog button[aria-label=Close]')
+      if (cancel.exists()) await cancel.trigger('click')
+      await settle()
+    }
+    await moveTo('Clean up')
+    await moveTo('Far away')
+    await press('more')
+    await press('remove-from-team')
+    expect(sent('/api/teams/move')).toHaveLength(1)
+    first.give(error(409, 'CANT_CHANGE_TEAM', 'No.'))
+    await settle()
+    expect(sent('/api/teams/move')).toEqual([
+      { session: local('W1'), to: local('L2') },
+      { session: local('W1'), to: null },
+    ])
+    expect(isThere('team-task')).toBe(false)
+  })
+
   it('goes by the keyboard, and gives the focus back (V17)', async () => {
     answer('POST /api/teams/move', DONE)
     await openAt('L1')

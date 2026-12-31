@@ -1,7 +1,7 @@
 import { reactive, watch } from 'vue'
 import { ApiError, resumeSession, type MachineId } from './api'
 import { removeSessions, replaceStarted, sessionsOf } from './sessions'
-import { isTeamRunElsewhere, takeWholeTeam, whyNotTaken } from './takeOver'
+import { isTeamRunElsewhere, resumeInTeam, whyNotTaken } from './takeOver'
 import { texts } from './texts'
 
 export interface ResumeState {
@@ -54,8 +54,8 @@ export function resumeUnanswered(m: MachineId, id: string): boolean {
 }
 
 async function resumeWithTeam(m: MachineId, id: string, replaces?: string): Promise<void> {
-  const failure = await takeWholeTeam({ machine: m, id }, { resumes: true })
-  if (failure !== null) throw new ApiError(409, 'NOT_RESUMED', failure.message)
+  const problem = await resumeInTeam({ machine: m, id })
+  if (problem !== null) throw new ApiError(409, 'NOT_RESUMED', problem)
   if (replaces !== undefined) resumeSession(id, m, replaces).catch(() => {})
 }
 

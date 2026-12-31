@@ -5,6 +5,7 @@ import { machinesState } from '../src/machines'
 import { resumeFailure, resumeState, startResume } from '../src/resume'
 import { session } from '../src/session'
 import { replaceSession, resetSessions, sessionsState } from '../src/sessions'
+import { teamTasks } from '../src/teamTasks'
 import { texts } from '../src/texts'
 import { answer, calls, error, later, sessionOf, useFakeCore } from './harness'
 
@@ -194,6 +195,29 @@ describe('resuming in a team', () => {
       ['/api/teams/take-over', { session: place, resume: true }],
       ['/api/sessions/S1/resume', { replaces: 'S2' }],
     ])
+  })
+
+  it('is not resumed when the team could not be taken, and tries the same again', async () => {
+    const lost = { session: { machine: 'm1', id: 'L1' }, title: 'Ship v1', message: 'No answer.' }
+    answer(TEAM, ok({ failed: [lost] }))
+    list(worker('ended'), leadRunBy('H9'))
+    expect(await startResume('local', 'S1', { replaces: 'S2' })).toBe(false)
+    expect(resumeState('local', 'S1').error).toBe(
+      'Couldn\'t resume: Couldn\'t take over "Ship v1": No answer.',
+    )
+    expect(teamTasks.asked).toEqual([])
+    await startResume('local', 'S1')
+    const again = ['/api/teams/take-over', { session: place, resume: true }]
+    expect(asked()).toEqual([again, again])
+  })
+
+  it('names the others that were not taken once it is resumed', async () => {
+    const left = { session: { machine: 'm1', id: 'W2' }, title: 'Docs', message: 'No answer.' }
+    answer(TEAM, ok({ failed: [left] }))
+    list(worker('ended'), leadRunBy('H9'))
+    answer('GET /api/sessions', ok({ sessions: [worker('running')], seq: 2, run: 'R' }))
+    expect(await startResume('local', 'S1')).toBe(true)
+    expect(teamTasks.asked).toMatchObject([{ kind: 'takeOver', failed: [left] }])
   })
 
   it('says who cannot be reached, or why it was not resumed', async () => {

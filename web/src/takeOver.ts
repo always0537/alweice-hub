@@ -31,15 +31,27 @@ export function whyNotTaken(e: ApiError, say: (why: string) => string): string {
   return e instanceof TeamUnreachable ? texts.cantReachTeam(e.members) : say(reasonOf(e))
 }
 
-export async function takeWholeTeam(
-  at: SessionPlace,
-  { resumes = false } = {},
-): Promise<TeamFailure | null> {
-  const failed = await replaceStartedTeam(at.machine, () => takeOverTeam(at, resumes))
+async function takeWholeTeam(at: SessionPlace): Promise<TeamFailure | null> {
+  const failed = await replaceStartedTeam(at.machine, () => takeOverTeam(at, false))
+  return tellOfOthers(at, failed)
+}
+
+function tellOfOthers(at: SessionPlace, failed: TeamFailure[]): TeamFailure | null {
   const own = failed.find((f) => isSamePlace(f.session, at)) ?? null
   const others = failed.filter((f) => f !== own)
   if (others.length > 0) showNotTaken(at, others)
   return own
+}
+
+export async function resumeInTeam(at: SessionPlace): Promise<string | null> {
+  const failed = await replaceStartedTeam(at.machine, () => takeOverTeam(at, true))
+  const isNamed = failed.some((f) => isSamePlace(f.session, at))
+  if (failed.length > 0 && !isNamed && sessionAt(at)?.state === 'ended') {
+    const say = (f: TeamFailure) =>
+      texts.couldntTakeOverOne(f.title || texts.untitledConversation, f.message)
+    return failed.map(say).join('\n')
+  }
+  return tellOfOthers(at, failed)?.message ?? null
 }
 
 export async function takeOverConversation(at: SessionPlace): Promise<TeamFailure | null> {
