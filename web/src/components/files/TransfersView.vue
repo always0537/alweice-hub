@@ -25,6 +25,7 @@ import { frontPane, paneElement } from '../../files/extraPanes'
 import { closeTransfers, focusBeforeTransfers, takesFocus } from '../../files/transfersView'
 import { trashOpen } from '../../files/trashView'
 import { texts } from '../../texts'
+import { rightView } from '../../workspace/rightView'
 import Icon from '../ui/Icon.vue'
 import { iconButton } from './iconButton'
 import TransferDetails from './TransferDetails.vue'
@@ -68,9 +69,17 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
 })
 
+const isDrawn = computed(() => rightView.value === 'files')
 function onScroll() {
-  scrollTop.value = listEl.value?.scrollTop ?? 0
+  if (isDrawn.value) scrollTop.value = listEl.value?.scrollTop ?? 0
 }
+watch(
+  isDrawn,
+  (now) => {
+    if (now && listEl.value) listEl.value.scrollTop = scrollTop.value
+  },
+  { flush: 'post' },
+)
 
 const drawn = computed(() => {
   const first = Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN)

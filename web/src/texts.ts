@@ -698,6 +698,8 @@ export const texts = {
   resizeSidebar: 'Drag to resize, double-click to reset',
   resizeParts: 'Drag to resize',
   files: 'Files',
+  sidePanel: 'Side panel',
+  nameWithDetails: (name: string, details: string[]) => [name, ...details].join(', '),
   allTabs: 'All tabs',
   moveToNewWindow: 'Move to new window',
   moveToMainWindow: 'Move to main window',

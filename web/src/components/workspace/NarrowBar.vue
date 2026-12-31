@@ -6,10 +6,12 @@ import { texts } from '../../texts'
 import { setDrawer, setRightDrawer } from '../../ui'
 import { useRename } from '../../useRename'
 import { narrowScreen } from '../../workspace/layout'
+import { sidePanelCount, sidePanelName } from '../../workspace/rightView'
 import { activeTab, fullPathOf, tabKey, tabs } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import RenameField from '../ui/RenameField.vue'
 import StatusMark from '../ui/StatusMark.vue'
+import CountBadge from './CountBadge.vue'
 import GroupIcon from './GroupIcon.vue'
 import TabList from './TabList.vue'
 
@@ -97,13 +99,15 @@ const btn =
     <TabList v-if="tabs.length > 0" variant="count" :tabs="tabs" :active="activeTab" />
     <button
       type="button"
+      class="relative"
       :class="btn"
-      :aria-label="texts.files"
-      :data-tip="texts.files"
+      :aria-label="sidePanelName"
+      :data-tip="sidePanelName"
       data-test="narrow-files"
       @click="setRightDrawer(true)"
     >
       <Icon name="files" />
+      <CountBadge :count="sidePanelCount" />
     </button>
   </header>
   <p

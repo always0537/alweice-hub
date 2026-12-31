@@ -53,6 +53,7 @@ import { closeDialog, openSettings, setDrawer, setRightDrawer, ui } from './ui'
 import { detached } from './windows/me'
 import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
+import './workspace/registerRightViews'
 import { startSides } from './workspace/sides'
 import {
   activeTab,
