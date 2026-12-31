@@ -264,12 +264,58 @@ fn package_folder(manifest: &str, root: &str) -> Option<String> {
         .map(String::from)
 }
 
+struct XtaskFiles {
+    e2e: bool,
+    paths: &'static [&'static str],
+}
+
+const XTASK_FILES: &[XtaskFiles] = &[
+    XtaskFiles {
+        e2e: true,
+        paths: &[
+            "xtask/src/dist.rs",
+            "xtask/src/e2e.rs",
+            "xtask/src/e2e/",
+            "xtask/src/e2e_imports.rs",
+            "xtask/src/e2e_report.rs",
+            "xtask/src/e2e_report/",
+        ],
+    },
+    XtaskFiles {
+        e2e: false,
+        paths: &[
+            "xtask/release-features.txt",
+            "xtask/src/hakari.rs",
+            "xtask/src/hakari/",
+            "xtask/src/kinds.rs",
+            "xtask/src/layers.rs",
+            "xtask/src/layers/",
+            "xtask/src/platform.rs",
+            "xtask/src/release/",
+            "xtask/src/smoke.rs",
+            "xtask/src/web_tarball.rs",
+            "xtask/src/workflows.rs",
+        ],
+    },
+];
+
+fn xtask_files(path: &str) -> Option<&'static XtaskFiles> {
+    let is_listed =
+        |listed: &&str| path == *listed || (listed.ends_with('/') && path.starts_with(*listed));
+    XTASK_FILES
+        .iter()
+        .find(|files| files.paths.iter().any(is_listed))
+}
+
 enum Class<'a> {
     E2e,
     /// `vitest related` does not follow a file that tests read with `fs`.
     WebAll,
     Web(&'a str),
     Crate(&'a Package),
+    Xtask {
+        e2e: bool,
+    },
     Shared,
     Docs,
     Unclassified,
@@ -293,6 +339,8 @@ fn classify<'a>(path: &'a str, workspace: &'a Workspace) -> Class<'a> {
     const SHARED_FOLDERS: &[&str] = &[".cargo/", ".config/", ".github/", "xtask/"];
     if let Some(package) = workspace.package_in_crates(path) {
         Class::Crate(package)
+    } else if let Some(files) = xtask_files(path) {
+        Class::Xtask { e2e: files.e2e }
     } else if SHARED_FILES.contains(&path) || SHARED_FOLDERS.iter().any(|f| path.starts_with(f)) {
         Class::Shared
     } else if path.starts_with("docs/")
@@ -446,6 +494,11 @@ pub fn select(
                         }
                     }
                 }
+            }
+            Class::Xtask { e2e: with_e2e } => {
+                scopes.insert("xtask");
+                changed_crates.insert("xtask".to_string());
+                e2e |= with_e2e;
             }
             Class::Docs => {
                 scopes.insert("docs");

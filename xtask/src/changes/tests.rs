@@ -652,6 +652,80 @@ fn settings_that_reach_every_crate_pick_everything() {
 }
 
 #[test]
+fn the_e2e_files_of_xtask_pick_its_tests_and_e2e() {
+    for path in [
+        "xtask/src/dist.rs",
+        "xtask/src/e2e.rs",
+        "xtask/src/e2e/tests.rs",
+        "xtask/src/e2e_imports.rs",
+        "xtask/src/e2e_report.rs",
+        "xtask/src/e2e_report/tests.rs",
+    ] {
+        assert_eq!(
+            selected_in_parts(&[path]).reasons,
+            "changed: xtask → testing xtask, e2e; skipping vitest, real OS",
+            "{path}"
+        );
+        assert_eq!(
+            parts(selected_in_parts(&[path])),
+            (crates(&["xtask"]), Vitest::None, true, false, false),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_files_that_only_xtask_uses_pick_its_tests() {
+    for path in [
+        "xtask/release-features.txt",
+        "xtask/src/hakari.rs",
+        "xtask/src/hakari/tests.rs",
+        "xtask/src/kinds.rs",
+        "xtask/src/layers.rs",
+        "xtask/src/layers/tests.rs",
+        "xtask/src/platform.rs",
+        "xtask/src/release/mod.rs",
+        "xtask/src/smoke.rs",
+        "xtask/src/web_tarball.rs",
+        "xtask/src/workflows.rs",
+    ] {
+        assert_eq!(
+            parts(selected_in_parts(&[path])),
+            (crates(&["xtask"]), Vitest::None, false, false, false),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_other_files_of_xtask_pick_everything() {
+    for path in [
+        "xtask/Cargo.toml",
+        "xtask/src/changes.rs",
+        "xtask/src/changes/settings.rs",
+        "xtask/src/ci.rs",
+        "xtask/src/ci/tests.rs",
+        "xtask/src/empty_binaries.rs",
+        "xtask/src/junit.rs",
+        "xtask/src/main.rs",
+        "xtask/src/new.rs",
+        "xtask/src/nextest.rs",
+        "xtask/src/rust_report.rs",
+        "xtask/src/scripts/mod.rs",
+        "xtask/src/slowest.rs",
+        "xtask/src/tags.rs",
+        "xtask/src/version.rs",
+        "xtask/src/warm.rs",
+        "xtask/testdata/e2e-report.json",
+    ] {
+        assert_eq!(
+            selected_in_parts(&["xtask/src/e2e.rs", path]),
+            Selection::everything(&format!("changed {path} (shared settings)"))
+        );
+    }
+}
+
+#[test]
 fn basic_runs_for_every_product_change() {
     for name in tagged_workspace().names() {
         let path = format!("crates/{name}/src/x.rs");
