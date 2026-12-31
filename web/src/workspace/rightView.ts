@@ -2,8 +2,10 @@ import { type Component, computed, nextTick, type Ref, ref, shallowRef, watch } 
 import type { MachineId } from '../api'
 import type { IconName } from '../components/ui/icons'
 import { texts } from '../texts'
+import { ui } from '../ui'
 import { detached } from '../windows/me'
 import { openRightPanel, rightPanelShown } from './layout'
+import type { Tab } from './tabs'
 
 const ORDER = ['files', 'pulls', 'git'] as const
 export type RightViewId = (typeof ORDER)[number]
@@ -33,6 +35,12 @@ export const askedConversation: Readonly<Ref<ConversationRef | null>> = asked
 export function forgetAsked(): void {
   asked.value = null
 }
+
+let drawerOpenedFor: ConversationRef | null = null
+export const isDrawerFor = (tab: Tab | null): boolean =>
+  tab?.kind === 'session' &&
+  tab.id === drawerOpenedFor?.id &&
+  tab.machine === drawerOpenedFor.machine
 
 const registered = shallowRef<RightView[]>([])
 
@@ -87,9 +95,11 @@ function stopAt(view: RightViewId): void {
 
 export function showRight(view: RightViewId, session?: ConversationRef): void {
   if (detached.value) return
-  if (session) asked.value = session
   stopAt(view)
   openRightPanel()
+  if (!session) return
+  asked.value = session
+  drawerOpenedFor = session
 }
 
 function isFocusOutsidePanel(): boolean {
@@ -109,6 +119,13 @@ function goBackToFiles(): void {
 
 export function startRightView(): void {
   current.value = readSaved()
+  watch(
+    () => ui.rightDrawer,
+    (isOpen) => {
+      if (!isOpen) drawerOpenedFor = null
+    },
+    { immediate: true, flush: 'sync' },
+  )
   watch(
     () => viewOf(current.value)?.shown() === false,
     (isGone) => {

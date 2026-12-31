@@ -721,6 +721,7 @@ export const texts = {
     committed: 'No committed changes in this file.',
   },
   git: 'Git',
+  gitChanges: 'Git changes',
   branch: 'Branch',
   toPush: 'To push',
   toPull: 'To pull',

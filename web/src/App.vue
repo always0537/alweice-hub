@@ -54,6 +54,7 @@ import { detached } from './windows/me'
 import { reopenWindows } from './windows/restore'
 import { focusContent } from './workspace/layout'
 import './workspace/registerRightViews'
+import { isDrawerFor } from './workspace/rightView'
 import { startSides } from './workspace/sides'
 import {
   activeTab,
@@ -113,6 +114,7 @@ watch(
   () => {
     const fromRight = ui.rightDrawer
     setDrawer(false)
+    if (isDrawerFor(activeTab.value)) return
     setRightDrawer(false)
     if (fromRight) focusContent()
   },
