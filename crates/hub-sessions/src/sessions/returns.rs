@@ -468,8 +468,10 @@ impl Sessions {
             Err(e) => {
                 self.log
                     .error(&format!("Session {id} did not come back: {e}"));
-                self.end_return(id, guard, EndedBy::Agent, Some(e.to_string()))
-                    .await;
+                let reason = Some(e.to_string());
+                if self.end_return(id, guard, EndedBy::Agent, reason).await {
+                    self.worker_did_not_come_back(id, false).await;
+                }
             }
         }
     }
@@ -492,11 +494,13 @@ impl Sessions {
         self.start_again(guard, row, facts, resume).await
     }
 
-    pub(super) async fn cancel_return(&self, id: &str) -> bool {
+    pub(super) async fn cancel_return(&self, id: &str, by_lead: bool) -> bool {
         let Some(guard) = self.unpark(id) else {
             return false;
         };
-        self.end_return(id, guard, EndedBy::User, None).await;
+        if self.end_return(id, guard, EndedBy::User, None).await {
+            self.worker_did_not_come_back(id, by_lead).await;
+        }
         true
     }
 
@@ -511,7 +515,7 @@ impl Sessions {
             .collect()
         };
         for id in of_the_agent {
-            self.cancel_return(&id).await;
+            self.cancel_return(&id, false).await;
         }
     }
 
@@ -583,13 +587,13 @@ impl Sessions {
         guard: StartGuard<'_>,
         by: EndedBy,
         exit_reason: Option<String>,
-    ) {
+    ) -> bool {
         let view = self.ended_view(id, exit_reason.clone()).await;
         {
             let mut live = self.live();
             if live.shutting_down {
                 drop(live);
-                return;
+                return false;
             }
             guard.give_up(&mut live);
             let returning = live.returning.remove(id);
@@ -608,6 +612,7 @@ impl Sessions {
             }
         }
         self.forget_return(id).await;
+        true
     }
 
     pub(super) async fn note_held(&self, id: &str) {

@@ -926,7 +926,7 @@ impl Sessions {
     }
 
     async fn end_as(&self, id: &str, by_lead: bool) -> Result<(), SessionError> {
-        if self.cancel_return(id).await {
+        if self.cancel_return(id, by_lead).await {
             return Ok(());
         }
         if self.settle(id).await.is_some() && self.begin_end_as(id, END_GRACE, by_lead).is_some() {
@@ -965,7 +965,7 @@ impl Sessions {
 
     pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
         let _deleting = Mark::new(self, id, |live| &mut live.deleting);
-        self.cancel_return(id).await;
+        self.cancel_return(id, false).await;
         self.end_and_wait(id).await;
         let key = id.to_string();
         self.with_db(move |conn| db::delete(conn, &key)).await?;

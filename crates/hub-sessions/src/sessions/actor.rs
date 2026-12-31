@@ -1331,10 +1331,11 @@ impl Actor {
         }
     }
 
-    async fn count_end(&mut self, exit_reason: Option<&str>) {
+    async fn count_end(&mut self, exit_reason: Option<&str>, was_returning: bool) {
         if !self.is_worker {
             return;
         }
+        let exit_reason = exit_reason.filter(|_| !was_returning);
         let stopped = match (self.stopped_for_quota, exit_reason) {
             (Some(_), _) => StoppedAs::Failed(FOR_QUOTA.to_string()),
             (None, Some(reason)) => StoppedAs::Failed(reason.to_string()),
@@ -2271,13 +2272,13 @@ impl Actor {
         {
             self.sessions.attention_failed(&self.id).await;
         }
-        self.count_end(exit_reason.as_deref()).await;
         if kept {
             let mut live = self.sessions.live();
             live.entries.remove(&self.id);
             live.publish_waiting();
             return;
         }
+        self.count_end(exit_reason.as_deref(), was_returning).await;
         if was_returning || self.waits_for_quota {
             self.sessions.forget_return(&self.id).await;
         }

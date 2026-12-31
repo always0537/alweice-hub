@@ -6,7 +6,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::actor::{Command, Message};
 use super::live::{Entry, Handle, Live};
-use super::{SessionState, Sessions, db};
+use super::{SessionState, Sessions, WaitsFor, db};
 
 pub(crate) const STOPPED_AFTER: Duration = Duration::from_secs(5);
 
@@ -45,9 +45,11 @@ impl Work {
 
 impl Handle {
     pub(super) fn work(&self) -> Option<Work> {
+        let waits = self.state == SessionState::Waiting;
+        let waits_for_lead_only = waits && self.waits_for_lead_only();
         let work = Work {
-            needs_you: self.state == SessionState::Waiting,
-            turn: self.turn_running || self.compacting || self.has_unread,
+            needs_you: waits && !waits_for_lead_only,
+            turn: self.turn_running || self.compacting || self.has_unread || waits_for_lead_only,
             background: self
                 .background
                 .iter()
@@ -55,6 +57,11 @@ impl Handle {
                 .count(),
         };
         (work.needs_you || work.turn || work.background > 0).then_some(work)
+    }
+
+    fn waits_for_lead_only(&self) -> bool {
+        let mut open = self.asks.iter().filter(|ask| ask.outcome.is_none());
+        !self.asks.is_empty() && !open.any(|ask| ask.to == WaitsFor::User)
     }
 
     pub(super) fn has_to_go_on(&self) -> bool {

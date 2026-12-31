@@ -27,6 +27,7 @@ use crate::sessions::{
 };
 
 mod quota;
+mod workers;
 
 const S4: &str = "44444444-4444-4444-4444-444444444444";
 const S5: &str = "55555555-5555-5555-5555-555555555555";
