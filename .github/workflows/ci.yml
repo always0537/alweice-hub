@@ -8,21 +8,18 @@ on:
     # runs, OS-level tests) and is never opened as a PR; it runs every test, as a release does.
     branches: [master, '*-runs']
   pull_request:
-    branches: [master]
+    branches: [master, 'prd/**']
   # release.yml runs every PR check before it builds a release.
   workflow_call:
 
 permissions:
   contents: read
 
-# Which tests xtask runs (cargo xtask changes): a pull request only the ones its changes affect,
-# compared with the master it merges into; everything else (a `*-runs` branch, a release through
-# workflow_call, whose github context is the caller's push) all of them. A pull request runs only
-# the OS-related ones on Windows (HUB_TEST_OS_ONLY in check) and its whole selection on Linux;
-# everything else runs all of them on both.
 env:
+  # HEAD^1 is the first parent of a pull request's merge commit: its checkouts need fetch-depth: 2.
   HUB_TEST_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-  HUB_TEST_ALL: ${{ github.event_name != 'pull_request' && '1' || '' }}
+  # In a release, which calls this workflow, the github context is that of the caller's push.
+  HUB_TEST_ALL: ${{ (github.event_name != 'pull_request' || (github.base_ref == 'master' && startsWith(github.head_ref, 'prd/'))) && '1' || '' }}
 
 # Each master commit has its own group and runs to the end (every merge saves its Rust cache); a
 # newer push to a PR or a `*-runs` branch cancels the older run.
@@ -30,13 +27,6 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
-# Which jobs run: a pull request runs changes and check, and real-os and the Linux e2e tests when
-# its changes affect them; a push to master runs only cache; anything else (a `*-runs` branch, a
-# release) runs check, real-os and the e2e tests on both systems.
-#
-# The jobs that select tests check out two commits (fetch-depth: 2): HEAD^1, the first parent of a
-# pull request's merge commit, is what its changes are compared with.
-#
 # check on Linux builds the sshd image (crates/hub-ssh/tests/sshd) and names it in
 # HUB_TEST_SSHD_IMAGE: the SSH tests start containers of it (hub-ssh's own, and those of the
 # crates that use hub-ssh), the "two cores" ones with this build's alweice-hub inside. Windows
@@ -131,7 +121,7 @@ jobs:
       - run: cargo xtask ci
         env:
           HUB_TEST_SSHD_IMAGE: ${{ runner.os == 'Linux' && 'alweice-hub-sshd' || '' }}
-          HUB_TEST_OS_ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && '1' || '' }}
+          HUB_TEST_OS_ONLY: ${{ env.HUB_TEST_ALL == '' && runner.os == 'Windows' && '1' || '' }}
       # Tests that change real OS settings (Run value, StartupApproved, a core started like
       # Explorer starts it), under test names only. Linux runs its own in real-os.
       - name: Real OS tests (cargo xtask real-os)
@@ -249,7 +239,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && !(github.base_ref == 'master' && startsWith(github.head_ref, 'prd/')) && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
