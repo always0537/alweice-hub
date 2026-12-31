@@ -258,11 +258,6 @@ impl Alone {
         self.ended(self.plugins.uninstall(plugin.into())).await
     }
 
-    pub fn act_as_the_real_ones(&self) {
-        self.fake.turn_on_copies("codex");
-        self.fake.have_one_per_name("agy");
-    }
-
     pub async fn held_at(&self, kind: &str, method: &str) {
         let has_waited = || self.fake.has_waited(kind, method);
         self.until("the agent to be asked", has_waited).await;

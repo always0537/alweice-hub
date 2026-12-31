@@ -110,7 +110,8 @@ async fn a_new_agent_starts_off() {
 
 async fn with_agents(kinds: &[&str]) -> Alone {
     let alone = Alone::start_with(kinds, |_| {}).await;
-    alone.act_as_the_real_ones();
+    alone.fake.turn_on_copies("codex");
+    alone.fake.have_one_per_name("agy");
     alone
 }
 
