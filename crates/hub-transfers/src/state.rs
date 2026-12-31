@@ -135,11 +135,6 @@ impl TransfersState {
     }
 
     #[cfg(feature = "test-hooks")]
-    pub fn replace_waiter_for_test(&self, waiter: Waiter) {
-        self.transfers.replace_waiter_for_test(waiter);
-    }
-
-    #[cfg(feature = "test-hooks")]
     pub async fn notify_stuck_for_test(&self, id: &str) {
         self.transfers.notify_stuck(&id.to_string()).await;
     }

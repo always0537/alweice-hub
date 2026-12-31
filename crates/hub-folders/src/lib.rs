@@ -381,13 +381,15 @@ impl Folders {
         let _ = self.on_projects.set(Box::new(f));
     }
 
-    fn list_projects(&self, state: &mut State) {
+    fn list_projects_and_unlock(&self, mut state: MutexGuard<'_, State>) {
         let now = state.projects();
-        if now != state.listed {
-            state.listed = now;
-            if let Some(tell) = self.on_projects.get() {
-                tell();
-            }
+        if now == state.listed {
+            return;
+        }
+        state.listed = now;
+        drop(state);
+        if let Some(tell) = self.on_projects.get() {
+            tell();
         }
     }
 
@@ -422,7 +424,7 @@ impl Folders {
                     }
                     state.loaded.insert(key, known);
                 }
-                self.list_projects(&mut state);
+                self.list_projects_and_unlock(state);
             }
             Err(e) => self.log_error(&format!("Couldn't read the folders: {e}")),
         }
@@ -517,7 +519,7 @@ impl Folders {
                 self.publish_to(follower, &entry.view);
             }
             state.keys.insert(follower.clone(), key);
-            self.list_projects(&mut state);
+            self.list_projects_and_unlock(state);
         }
         self.wake.notify_one();
     }
@@ -533,13 +535,13 @@ impl Folders {
             };
             entry.followers.remove(follower);
             if !entry.followers.is_empty() {
-                self.list_projects(&mut state);
+                self.list_projects_and_unlock(state);
                 return;
             }
             state.entries.remove(&key);
             self.looked.send_replace(());
             state.loaded.remove(&key);
-            self.list_projects(&mut state);
+            self.list_projects_and_unlock(state);
             key
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -753,7 +755,7 @@ impl Folders {
                 });
             let changed = view != entry.view;
             entry.view = view;
-            self.list_projects(&mut state);
+            self.list_projects_and_unlock(state);
             (changed, save)
         };
         if let Some(known) = save {

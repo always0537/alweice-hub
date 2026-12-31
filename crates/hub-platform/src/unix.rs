@@ -22,13 +22,11 @@ pub(crate) fn fs_roots() -> Vec<std::path::PathBuf> {
     vec![std::path::PathBuf::from("/")]
 }
 
-pub(crate) fn release_asset_name() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
-        Some("alweice-hub-x86_64-unknown-linux-musl")
-    } else if cfg!(target_arch = "aarch64") {
-        Some("alweice-hub-aarch64-unknown-linux-musl")
-    } else {
-        None
+pub(crate) fn release_asset_name(arch: &str) -> Option<&'static str> {
+    match arch {
+        "x86_64" => Some("alweice-hub-x86_64-unknown-linux-musl"),
+        "aarch64" => Some("alweice-hub-aarch64-unknown-linux-musl"),
+        _ => None,
     }
 }
 

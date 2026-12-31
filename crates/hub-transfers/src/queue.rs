@@ -280,14 +280,14 @@ impl Transfers {
         &self.0.plans
     }
 
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn replace_waiter_for_test(&self, waiter: super::wait::Waiter) {
-        self.0.sides.replace_waiter_for_test(waiter);
-    }
-
     fn internal(&self, context: &str, e: impl std::fmt::Display) -> ApiError {
         self.0.log.error(&format!("{context}: {e}"));
         ApiError::internal()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listeners(&self) -> usize {
+        self.0.notices.receiver_count()
     }
 
     pub(crate) fn notices(&self) -> broadcast::Receiver<TransferNotice> {

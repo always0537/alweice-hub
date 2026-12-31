@@ -43,14 +43,15 @@ pub(super) fn rename_session(
     title: &str,
 ) -> Result<Renamed, DriverError> {
     let path = find_session(account, cwd, id, non_empty_file).ok_or(DriverError::HistoryMissing)?;
-    append_title(&path, id, title).map_err(|e| DriverError::Io(e.to_string()))?;
+    let file = OpenOptions::new().read(true).append(true).open(path);
+    file.and_then(|mut file| append_title(&mut file, id, title))
+        .map_err(|e| DriverError::Io(e.to_string()))?;
     Ok(Renamed::Done)
 }
 
-fn append_title(path: &Path, id: &str, title: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new().read(true).append(true).open(path)?;
+fn append_title(file: &mut (impl Read + Write + Seek), id: &str, title: &str) -> io::Result<()> {
     let mut buf = Vec::new();
-    if file.metadata()?.len() > 0 {
+    if file.seek(SeekFrom::End(0))? > 0 {
         file.seek(SeekFrom::End(-1))?;
         let mut last = [0u8; 1];
         file.read_exact(&mut last)?;
@@ -68,3 +69,6 @@ fn append_title(path: &Path, id: &str, title: &str) -> io::Result<()> {
     // In append mode every write goes to the end, whatever the seek above did.
     file.write_all(&buf)
 }
+
+#[cfg(test)]
+mod tests;

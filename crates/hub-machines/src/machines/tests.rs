@@ -854,6 +854,29 @@ async fn a_missing_remote_hub_is_hub_missing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_connect_nobody_waits_for_any_more_still_ends() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&m1()).await });
+    let Call::Exec { reply, .. } = h.next().await else {
+        panic!("expected the first status");
+    };
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(h.view("m1").state, MachineState::Connecting);
+    let _ = reply.send(Err(remote_error(127, "not found")));
+    let ended = async {
+        while h.view("m1").state == MachineState::Connecting {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .expect("the machine stays in connecting");
+    assert_eq!(h.view("m1").reason, Some(Reason::HubMissing));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_forward_gives_its_reason() {
     let mut h = harness(vec![row("m1", 1)]);
     let machines = h.machines.clone();

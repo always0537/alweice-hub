@@ -43,9 +43,16 @@ struct Launch {
     tool_wait: Option<Duration>,
 }
 
-type Registry = Mutex<HashMap<String, Launch>>;
+impl Launch {
+    fn has_tools(&self) -> bool {
+        !self.tools.is_empty() || !self.given.is_empty()
+    }
+}
 
-fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, Launch>> {
+type Launches = HashMap<String, Launch>;
+type Registry = Mutex<Launches>;
+
+fn lock(registry: &Registry) -> MutexGuard<'_, Launches> {
     registry.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -142,45 +149,34 @@ impl AgentMcp {
             }
         }
         guide.push('\n');
-        let mut given = match self.source.get() {
+        let given = match self.source.get() {
             Some(source) => source.tools(&asker, from).await,
             None => Vec::new(),
         };
         let guide_file = self.guide_file(session);
-        let mut keys = lock(&self.registry);
-        if mounted.is_empty() && given.is_empty() {
-            let _ = fs::remove_file(&guide_file);
-        } else if let Err(e) = write_guide(&guide_file, &guide) {
+        let mut launch = Launch {
+            hash: hash.clone(),
+            ctx,
+            tools: mounted,
+            given: Arc::new(given),
+            tool_wait,
+            asker,
+        };
+        let started = start_launch(&mut lock(&self.registry), &mut launch, &guide_file, &guide);
+        if let Err(e) = started {
             self.log.error(&format!(
-                "The agent guide of session {session} could not be written, so no tool is \
-                 mounted: {e}"
+                "The agent guide of session {} could not be written, so no tool is mounted: {e}",
+                launch.asker.session
             ));
-            let _ = fs::remove_file(&guide_file);
-            mounted.clear();
-            given.clear();
         }
-        if mounted.is_empty() && given.is_empty() {
+        if !launch.has_tools() {
             guide.clear();
             extra_dirs.clear();
         }
-        let own = mounted
-            .iter()
-            .map(|t| (t.name().to_string(), t.auto_allow()));
-        let others = given.iter().map(|tool| (tool.name.clone(), true));
+        let own = launch.tools.iter();
+        let own = own.map(|t| (t.name().to_string(), t.auto_allow()));
+        let others = launch.given.iter().map(|tool| (tool.name.clone(), true));
         let tools: Vec<(String, bool)> = own.chain(others).collect();
-        let session = asker.session.clone();
-        keys.insert(
-            session.clone(),
-            Launch {
-                hash: hash.clone(),
-                ctx,
-                asker,
-                tools: mounted,
-                given: Arc::new(given),
-                tool_wait,
-            },
-        );
-        drop(keys);
         LaunchTicket {
             key,
             mcp_url: self.mcp_url.clone(),
@@ -195,7 +191,7 @@ impl AgentMcp {
             tools: tools.into_iter().map(|(name, _)| name).collect(),
             registry: Arc::downgrade(&self.registry),
             hash,
-            session,
+            session: launch.asker.session,
         }
     }
 
@@ -248,6 +244,28 @@ impl fmt::Debug for LaunchTicket {
             .field("session", &self.session)
             .finish_non_exhaustive()
     }
+}
+
+fn start_launch(
+    launches: &mut Launches,
+    launch: &mut Launch,
+    guide_file: &Path,
+    guide: &str,
+) -> io::Result<()> {
+    let written = if launch.has_tools() {
+        write_guide(guide_file, guide)
+    } else {
+        Ok(())
+    };
+    if written.is_err() {
+        launch.tools.clear();
+        launch.given = Arc::default();
+    }
+    if !launch.has_tools() {
+        let _ = fs::remove_file(guide_file);
+    }
+    launches.insert(launch.asker.session.clone(), launch.clone());
+    written
 }
 
 fn write_guide(file: &Path, text: &str) -> io::Result<()> {

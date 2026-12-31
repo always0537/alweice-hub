@@ -60,11 +60,10 @@ pub(crate) fn fs_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-pub(crate) fn release_asset_name() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
-        Some("alweice-hub-x86_64-pc-windows-msvc.exe")
-    } else {
-        None
+pub(crate) fn release_asset_name(arch: &str) -> Option<&'static str> {
+    match arch {
+        "x86_64" => Some("alweice-hub-x86_64-pc-windows-msvc.exe"),
+        _ => None,
     }
 }
 

@@ -56,8 +56,6 @@ use crate::self_update::Updater;
 use crate::sessions::Sessions;
 use crate::sign_ins::SignIns;
 use crate::transfers::TransfersState;
-#[cfg(feature = "test-hooks")]
-use crate::transfers::wait::Waiter;
 use crate::web::WebFiles;
 #[cfg(feature = "test-hooks")]
 pub use hub_sessions::quotas::{ReadStart, ReadStarts};
@@ -294,14 +292,6 @@ impl RunningServer {
             return "the core stopped".to_string();
         };
         state.transfer_write(m, id, dest, offset, len, body).await
-    }
-
-    #[cfg(feature = "test-hooks")]
-    #[allow(dead_code)]
-    pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
-        if let Some(state) = TransfersState::upgrade(&self.transfers) {
-            state.replace_waiter_for_test(waiter);
-        }
     }
 
     #[cfg(feature = "test-hooks")]
@@ -587,3 +577,6 @@ pub async fn serve(
         task,
     })
 }
+
+#[cfg(test)]
+mod tests;

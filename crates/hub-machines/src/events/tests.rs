@@ -1,4 +1,7 @@
+use hub_base::bus::Bus;
+
 use super::*;
+use crate::machines::relay::{Buffers, RemoteEvent};
 
 fn cursors(query: &str) -> Option<Vec<Cursor>> {
     let uri: Uri = format!("/api/events?{query}").parse().unwrap();
@@ -100,5 +103,32 @@ fn viewers_is_a_whole_number_from_0() {
         "",
     ] {
         assert_eq!(viewers(text), None, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_resync_of_a_machine_is_sent_before_its_new_events() {
+    for _ in 0..50 {
+        let bus = Bus::new();
+        let mut buffers = Buffers::new(16);
+        let mut feed = Feed {
+            local: bus.subscribe(0, None),
+            remote: Some(buffers.subscribe(&[])),
+        };
+        buffers.push(RemoteEvent {
+            machine: "m1".into(),
+            seq: 1,
+            kind: "session.text".into(),
+            session: None,
+            data: json!({}),
+        });
+        bus.publish("machine.resync", None, json!({"id": "m1"}));
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            let event = feed.next().await.unwrap().unwrap();
+            let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+            sent.push(event["type"].as_str().unwrap().to_string());
+        }
+        assert_eq!(sent, ["hello", "machine.resync", "session.text"]);
     }
 }

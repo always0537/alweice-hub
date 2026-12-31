@@ -317,3 +317,16 @@ fn test_route_stores_a_picture() {
         assert_eq!(r.code(), "BAD_REQUEST", "{bad}");
     }
 }
+
+#[test]
+fn the_old_pictures_are_gone_once_the_core_answers() {
+    let mut core = common::start();
+    let id = store(&core, "<h1>Old</h1>");
+    core.db()
+        .execute("UPDATE pictures SET created_at = 0 WHERE id = ?1", [&id])
+        .unwrap();
+    core.restart();
+    let sql = "SELECT COUNT(*) FROM pictures";
+    let left: i64 = core.db().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+}

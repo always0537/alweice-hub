@@ -113,8 +113,7 @@ impl Probe for MachineProbe {
     }
 
     async fn connect(&self, m: &MachineId) {
-        let (machines, m) = (self.machines.clone(), m.clone());
-        let _ = tokio::spawn(async move { machines.connect(&m).await }).await;
+        self.machines.connect(m).await;
     }
 }
 

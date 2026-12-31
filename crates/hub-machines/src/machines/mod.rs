@@ -608,9 +608,12 @@ impl Machines {
     }
 
     pub async fn connect(&self, id: &MachineId) {
-        if let Some((row, generation)) = self.begin(id) {
-            self.steps(id, row, generation).await;
-        }
+        let Some((row, generation)) = self.begin(id) else {
+            return;
+        };
+        let (machines, id) = (self.clone(), id.clone());
+        let steps = async move { machines.steps(&id, row, generation).await };
+        let _ = tokio::spawn(steps).await;
     }
 
     pub(crate) async fn connect_with_password(&self, id: &MachineId, password: Secret) {

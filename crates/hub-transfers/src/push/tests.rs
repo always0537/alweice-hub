@@ -1,7 +1,13 @@
+use std::sync::OnceLock;
+
+use hub_base::PartEnv;
+use hub_base::paths::PathRules;
+use hub_base::testing::PartCore;
 use hub_machines::machines::MachineState;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::{Deps, Hooks};
 
 fn machine(id: &str, name: &str) -> MachineView {
     MachineView {
@@ -118,4 +124,32 @@ fn a_wait_that_does_not_say_where_and_why_is_not_pushed() {
             "{wait}"
         );
     }
+}
+
+#[test]
+fn the_pushes_listen_before_a_transfer_can_start() {
+    let env: Arc<OnceLock<PartEnv>> = Arc::default();
+    let given = env.clone();
+    let _core = PartCore::start(
+        PathRules::new(crate::rules()),
+        crate::testing::migrations(),
+        Hooks::default(),
+        move |env, hooks| {
+            let env = given.get_or_init(|| env.clone()).clone();
+            Box::pin(async move {
+                let deps = Deps::for_test(&env).await;
+                crate::assemble(&env, deps, hooks).await
+            })
+        },
+    );
+    let one_thread = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    one_thread.block_on(async {
+        let env = env.get().unwrap();
+        let deps = Deps::for_test(env).await;
+        let part = crate::assemble(env, deps, Hooks::default()).await.unwrap();
+        assert_eq!(part.state.transfers.listeners(), 1);
+    });
 }

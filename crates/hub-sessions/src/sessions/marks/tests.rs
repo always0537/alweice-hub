@@ -7,6 +7,7 @@ use hub_agent_base::session::{
 };
 use serde_json::{Value, json};
 
+use super::{Mark, db};
 use crate::sessions::live::tests::{
     delay, ev, exited, live, on_prompt, ready_now, request, subscribe, turn_done, until,
     until_ended, until_kind,
@@ -642,4 +643,17 @@ async fn a_turn_the_agent_starts_sets_done() {
     assert_eq!(patch["session"], id.as_str());
     assert_eq!(patch["data"], json!({"attention": "done"}));
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Done));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_is_written_while_the_marks_are_held() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "one", START);
+    let sessions = fx.open();
+    let marks = sessions.marks.clone();
+    let written = sessions.write_mark("01A", Mark::PinnedAt, move |conn| {
+        assert!(marks.try_lock().is_err(), "another mark could be written");
+        db::pin(conn, "01A", START)
+    });
+    written.await.unwrap();
 }

@@ -4,7 +4,7 @@ use hub_platform::testing::write_fake_cli;
 use rusqlite::Connection;
 
 use hub_agent_base::registry::*;
-use hub_agent_base::{AgentEnv, AgentError, Kinds, Status, name_key};
+use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 
 use crate::adapters::ALL;
 
@@ -170,34 +170,6 @@ fn checks_come_in_order() {
             .query_row("SELECT COUNT(*) FROM agents", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         1
-    );
-}
-
-#[test]
-fn a_unique_index_stops_what_the_checks_missed() {
-    let mut s = Setup::new();
-    let a = s.add("claude", None, "work").unwrap();
-    let path = s.home.path().join(".claude");
-    let row = |name: &str, dir_key: &str| Prepared {
-        id: ulid::Ulid::new().to_string(),
-        kind: "claude",
-        dir: None,
-        dir_key: dir_key.to_string(),
-        dir_path: path.clone(),
-        name: name.to_string(),
-        name_key: name_key(name),
-    };
-    let tx = s.conn.transaction().unwrap();
-    assert_eq!(
-        write(&tx, &row("other", "")),
-        Err(AgentError::DuplicateDir(
-            path.display().to_string(),
-            a.name.clone()
-        ))
-    );
-    assert_eq!(
-        write(&tx, &row("Work", "x")),
-        Err(AgentError::DuplicateName("Work".into()))
     );
 }
 

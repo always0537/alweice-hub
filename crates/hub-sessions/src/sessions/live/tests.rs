@@ -9,6 +9,7 @@ use hub_agent_base::session::{
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use super::{Caller, WhilePaused};
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{
     Answered, Attention, CallId, NoticeKind, SessionError, SessionState, Sessions, Subscription,
@@ -3409,6 +3410,24 @@ async fn the_launch_key_ends_with_the_agent() {
     assert!(!guide.exists());
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_launch_key_is_gone_when_the_end_is_first_told() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([request("q1"), delay(1000), exited(Value::Null)])),
+    ));
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.request").await;
+    assert!(agent_mcp.active_sessions().contains(&id));
+    until_kind(&mut sub, "session.request_closed").await;
+    assert!(!agent_mcp.active_sessions().contains(&id));
+    until_ended(&mut sub, &id).await;
+}
+
 #[tokio::test]
 async fn resume_gives_a_new_launch_key() {
     let fx = Fixture::new();
@@ -5657,4 +5676,44 @@ async fn beside_a_question_of_the_agent() {
     assert_eq!(pending(&sessions, &id).await, [of_hub.as_str()]);
     sessions.answer(&id, &of_hub, allow("allow")).await.unwrap();
     assert_eq!(waiting.await.unwrap(), Answered::Once);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_names_the_owner_of_the_moment_it_is_sent() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "").await;
+    let mut view = listed(sessions.list().await.unwrap().0, &id);
+    let owner = view.owner.replace("the one before".into());
+    assert!(owner.is_some());
+    sessions.publish_updated(&mut view);
+    let events = until_kind(&mut sub, "session.updated").await;
+    assert_eq!(events.last().unwrap()["data"]["owner"], json!(owner));
+}
+
+#[test]
+fn a_session_deleted_while_its_resume_reads_it_does_not_start() {
+    let one_db_call_at_a_time = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    one_db_call_at_a_time.block_on(async {
+        let fx = Fixture::new();
+        fx.add_row("01A", &fx.ok, S1, "old", START);
+        fx.write_script(resumable(0, &[S1]));
+        let sessions = fx.open();
+        let mut resume = Box::pin(sessions.resume_now("01A", &Caller::Here, WhilePaused::Start));
+        tokio::select! {
+            biased;
+            _ = &mut resume => panic!("resumed at once"),
+            () = std::future::ready(()) => {}
+        }
+        sessions.delete("01A").await.unwrap();
+        let resumed = resume.await.map(|(view, _)| view);
+        assert_eq!(resumed, Err(SessionError::SessionNotFound));
+        assert_eq!(starts(&fx), 0);
+    });
 }
