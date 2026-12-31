@@ -35,3 +35,6 @@ async fn allow_extra(
     state.sessions.allow_extra(&agent);
     StatusCode::NO_CONTENT.into_response()
 }
+
+#[cfg(test)]
+mod tests;

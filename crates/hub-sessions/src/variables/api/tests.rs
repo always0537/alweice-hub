@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::testing::alone::{Alone, Answer};
-use crate::variables::rig::{agent, assert_has, store};
+use crate::variables::tests::{agent, assert_has, store};
 
 async fn ask(alone: &Alone, method: &str, path: &str, body: Value) -> Answer {
     let answer = alone.ask(method, path, body.to_string()).await;

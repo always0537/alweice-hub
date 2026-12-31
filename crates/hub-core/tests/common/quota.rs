@@ -56,13 +56,6 @@ pub fn wait_lines(c: &TestCore, n: usize) -> Vec<String> {
     quota_lines(c)
 }
 
-pub fn idle_lines(c: &TestCore) -> usize {
-    quota_lines(c)
-        .iter()
-        .filter(|l| l.split(' ').nth(3) == Some("idle"))
-        .count()
-}
-
 pub fn first_session(c: &TestCore, agent_id: &str) -> Value {
     let session = create(c, agent_id, "hi");
     wait_until("the agent to be tracked", || entry(c, agent_id).is_some());

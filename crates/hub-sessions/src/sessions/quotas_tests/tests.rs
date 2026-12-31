@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use hub_agent::adapters;
 use hub_agent_base::Kinds;
-use hub_agent_base::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaWindow};
+use hub_agent_base::quota::{ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaWindow};
 use hub_agent_base::registry::{self, NewAgent, Record};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
@@ -790,4 +790,369 @@ async fn an_agent_without_sessions_is_left_alone() {
     let views = sessions.quotas().snapshot(|| 0).1;
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].agent_id, fx.ok.id);
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+async fn hours(n: u32) {
+    tokio::time::sleep(HOUR * n + Duration::from_secs(30)).await;
+}
+
+fn view_of(sessions: &Sessions, agent: &str) -> Option<Value> {
+    let views = sessions.quotas().snapshot(|| 0).1;
+    let view = views.into_iter().find(|v| v.agent_id == agent)?;
+    Some(serde_json::to_value(view).unwrap())
+}
+
+async fn tracked(sessions: &Sessions, agent: &str) {
+    eventually("the agent to be tracked", || {
+        view_of(sessions, agent).is_some()
+    })
+    .await;
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test(start_paused = true)]
+async fn idle_agents_are_read_every_interval() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let double = Double::held(Ok(read_quota()));
+    let sessions = Arc::new(fx.open());
+    let browsers = watch::Sender::new(1);
+    let starts = crate::quotas::ReadStarts::default();
+    sessions.start_quotas(QuotaSettings {
+        read_starts: Some(starts.clone()),
+        ..settings(&fx, Some(double.reader()), &browsers)
+    });
+    hours(2).await;
+    assert_eq!(double.calls().len(), 1);
+    for _ in 0..6 {
+        double.release();
+    }
+    hours(4).await;
+    let starts = starts.lock().unwrap().clone();
+    let triggers: Vec<_> = starts.iter().map(|s| s.trigger).collect();
+    assert_eq!(triggers, ["start", "idle", "idle", "idle", "idle", "idle"]);
+    for pair in starts[1..].windows(2) {
+        let apart = pair[1].at - pair[0].at;
+        assert!(apart >= HOUR, "{apart:?}");
+        assert!(apart <= HOUR + Duration::from_secs(10), "{apart:?}");
+    }
+    let ok = &fx.ok.id;
+    let lines = quota_lines(&fx);
+    assert_eq!(lines[0], format!("quota {ok} claude start ok"));
+    assert_eq!(lines[1..], vec![format!("quota {ok} claude idle ok"); 5]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_browser_reads_and_idle_reads_need_one() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let double = Double::new(Ok(read_quota()));
+    let (_sessions, browsers) = start(fx.open(), &fx, &double);
+    let connected = |times| vec![format!("quota {} claude connect ok", fx.ok.id); times];
+    hours(3).await;
+    assert_eq!(quota_lines(&fx), connected(0));
+    for (now, reads) in [(1, 1), (2, 1), (1, 1), (0, 1)] {
+        browsers.send_replace(now);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(quota_lines(&fx), connected(reads), "{now}");
+    }
+    hours(3).await;
+    assert_eq!(quota_lines(&fx), connected(1));
+    browsers.send_replace(1);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(quota_lines(&fx), connected(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_pauses_idle_reads() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let double = Double::new(Err(QuotaError::Unavailable {
+        message: "rate limited".to_string(),
+        retry_after: Some(3 * 3600),
+    }));
+    let (_sessions, _browsers) = start_with(fx.open(), &fx, &double, 1);
+    let ok = &fx.ok.id;
+    let refused = format!("quota {ok} claude start unavailable: rate limited");
+    tokio::time::sleep(3 * HOUR - Duration::from_secs(30)).await;
+    assert_eq!(quota_lines(&fx), [refused.as_str()]);
+    double.answer(Ok(read_quota()));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let read = format!("quota {ok} claude idle ok");
+    assert_eq!(quota_lines(&fx), [refused, read]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn running_turns_pause_idle_reads() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [{"steps": [delay(3 * 3_600_000), turn_done()]}]}),
+    ));
+    let double = Double::new(Ok(read_quota()));
+    let (sessions, _browsers) = start_with(fx.open(), &fx, &double, 1);
+    let id = fx.create(&sessions, "").await;
+    tracked(&sessions, &fx.ok.id).await;
+    sessions.prompt(&id, "slow", &[]).await.unwrap();
+    hours(2).await;
+    assert!(sessions.turn_running(&fx.ok.id));
+    let new = format!("quota {} claude new ok", fx.ok.id);
+    assert_eq!(quota_lines(&fx), [new.as_str()]);
+
+    tokio::time::sleep(HOUR).await;
+    let idle = format!("quota {} claude idle ok", fx.ok.id);
+    assert_eq!(quota_lines(&fx), [new, idle]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_working_agent_that_may_spend_extra_usage_is_read_without_a_browser() {
+    for available in [true, false] {
+        let fx = Fixture::new();
+        let mut told = turn_quota(1500);
+        told["data"]["extra"] = json!({"available": available, "spendingUntil": null});
+        fx.write_script(live(
+            json!({}),
+            json!({"prompts": [{"match": "work", "steps": [told]}]}),
+        ));
+        let mut read = new_quota();
+        read.extra = Some(ExtraUsage {
+            available,
+            spending_until: None,
+        });
+        let double = Double::new(Ok(read));
+        let (sessions, _browsers) = start(fx.open(), &fx, &double);
+        let id = fx.create(&sessions, "").await;
+        tracked(&sessions, &fx.ok.id).await;
+        sessions.prompt(&id, "work", &[]).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        assert_eq!(double.calls().len(), 0, "{available}");
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        assert_eq!(double.calls().len(), usize::from(available));
+        hours(1).await;
+        let reads = double.calls().len();
+        assert_eq!(reads > 20, available, "{reads}");
+    }
+}
+
+#[tokio::test]
+async fn only_agents_that_ask_for_it_are_read_after_a_turn() {
+    let fx = Fixture::new();
+    let agy = add_agy(&fx).id;
+    let claude = fx.ok.id.clone();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let record = registry::record(&fx.conn(), &agy).unwrap();
+    fx.add_row("01B", &record, S2, "b", START);
+    let double = Double::new(Ok(read_quota()));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    sessions.quotas().turn_ended(&claude);
+    sessions.quotas().turn_ended(&agy);
+    eventually("the read", || quota_lines(&fx).len() == 1).await;
+    settle(&sessions, "m1").await;
+    assert_eq!(quota_lines(&fx), [format!("quota {agy} agy turn ok")]);
+    assert_eq!(double.calls(), [agy.as_str()]);
+    let read = serde_json::to_value(read_quota()).unwrap();
+    assert_eq!(view_of(&sessions, &agy).unwrap()["quota"], read);
+    assert_eq!(view_of(&sessions, &claude), Some(nothing_known(&claude)));
+}
+
+#[tokio::test]
+async fn a_signed_out_agent_is_read_again_once_its_sign_in_changes() {
+    let fx = Fixture::new();
+    let agy = add_agy(&fx);
+    fx.add_row("01A", &agy, S1, "a", START);
+    let double = Double::new(Err(QuotaError::NotSignedIn));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    let refused = |times| vec![format!("quota {} agy turn not_signed_in", agy.id); times];
+    sessions.quotas().turn_ended(&agy.id);
+    eventually("the first read", || quota_lines(&fx).len() == 1).await;
+    assert_eq!(
+        view_of(&sessions, &agy.id).unwrap()["error"],
+        json!({"kind": "not_signed_in", "hint": "Sign in from Agent settings."})
+    );
+    sessions.quotas().turn_ended(&agy.id);
+    sessions.quotas().turn_ended(&agy.id);
+    settle(&sessions, "m1").await;
+    assert_eq!(double.calls().len(), 1);
+
+    let folder = fx.home.join(".gemini").join("antigravity-cli");
+    std::fs::File::options()
+        .write(true)
+        .open(folder.join("antigravity-oauth-token"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    sessions.quotas().turn_ended(&agy.id);
+    eventually("the second read", || quota_lines(&fx).len() == 2).await;
+    assert_eq!(quota_lines(&fx), refused(2));
+}
+
+fn remove_cli(fx: &Fixture, name: &str) {
+    for file in std::fs::read_dir(&fx.bin).unwrap() {
+        let path = file.unwrap().path();
+        if path.file_stem().is_some_and(|stem| stem == name) {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_comes_first() {
+    let fx = Fixture::new();
+    let agy = add_agy(&fx);
+    fx.add_row("01A", &fx.off, S1, "a", START);
+    fx.add_row("01B", &agy, S2, "b", START);
+    let double = Double::new(Ok(read_quota()));
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
+    let read = serde_json::to_value(read_quota()).unwrap();
+    let look = async |agent: &str| {
+        let before = quota_lines(&fx).len();
+        sessions.quotas().read_now(agent, Trigger::Connect);
+        eventually("the look", || quota_lines(&fx).len() > before).await;
+        let line = quota_lines(&fx).pop().unwrap();
+        (line, view_of(&sessions, agent).unwrap())
+    };
+    let off = fx.off.id.as_str();
+    let folder = fx.home.join(".claude-off");
+
+    let (line, view) = look(off).await;
+    assert_eq!(line, format!("quota {off} claude connect not_signed_in"));
+    let hint = "Sign in from Agent settings.";
+    let error = json!({"kind": "not_signed_in", "hint": hint});
+    assert_eq!((&view["error"], &view["quota"]), (&error, &Value::Null));
+
+    std::fs::write(folder.join(".credentials.json"), "").unwrap();
+    let moved = fx.home.join(".claude-moved");
+    std::fs::rename(&folder, &moved).unwrap();
+    let message = format!(
+        "{} no longer exists. Restore it, or remove this agent.",
+        folder.display()
+    );
+    let (line, view) = look(off).await;
+    let unavailable = format!("claude connect unavailable: {message}");
+    assert_eq!(line, format!("quota {off} {unavailable}"));
+    let error = json!({"kind": "unavailable", "message": message});
+    assert_eq!((&view["error"], &view["quota"]), (&error, &Value::Null));
+    assert!(double.calls().is_empty());
+
+    std::fs::rename(&moved, &folder).unwrap();
+    remove_cli(&fx, "claude");
+    let (line, view) = look(off).await;
+    assert_eq!(line, format!("quota {off} claude connect ok"));
+    assert_eq!((&view["error"], &view["quota"]), (&Value::Null, &read));
+
+    let agy = agy.id.as_str();
+    assert_eq!(look(agy).await.0, format!("quota {agy} agy connect ok"));
+    remove_cli(&fx, "agy");
+    let message = "agy not found on PATH. Install it, then refresh.";
+    let (line, view) = look(agy).await;
+    let unavailable = format!("agy connect unavailable: {message}");
+    assert_eq!(line, format!("quota {agy} {unavailable}"));
+    let error = json!({"kind": "unavailable", "message": message});
+    assert_eq!((&view["error"], &view["quota"]), (&error, &read));
+    assert_eq!(double.calls(), [off, agy]);
+}
+
+fn telling_script(agent_session_id: &str) -> Value {
+    let mut script = live(
+        json!({"agentSessionId": agent_session_id}),
+        json!({"prompts": [
+            {"match": "go", "steps": [turn_quota(2400), turn_done()]},
+            {"steps": [turn_done()]},
+        ]}),
+    );
+    script["existing"] = json!([{"agentSessionId": S3, "title": "Old", "updatedAt": null}]);
+    script
+}
+
+fn sign_in_off(fx: &Fixture) {
+    let folder = fx.home.join(".claude-off");
+    std::fs::write(folder.join(".credentials.json"), "").unwrap();
+}
+
+#[tokio::test]
+async fn every_agent_with_sessions_is_listed() {
+    let fx = Fixture::new();
+    sign_in_off(&fx);
+    fx.write_script(telling_script(S1));
+    let (sessions, _browsers) = open(&fx);
+    let listed = || serde_json::to_value(sessions.quotas().snapshot(|| 0).1).unwrap();
+    let (ok, off) = (fx.ok.id.as_str(), fx.off.id.as_str());
+    fx.create(&sessions, "plain").await;
+    tracked(&sessions, ok).await;
+    assert_eq!(listed(), json!([nothing_known(ok)]));
+
+    fx.write_script(telling_script(S2));
+    let work = fx.work_str();
+    sessions.create(off, &work, "plain").await.unwrap();
+    tracked(&sessions, off).await;
+    let mut ids = [ok, off];
+    ids.sort();
+    assert_eq!(listed(), json!(ids.map(nothing_known)));
+}
+
+#[tokio::test]
+async fn a_turn_tells_of_its_agent_only() {
+    let fx = Fixture::new();
+    sign_in_off(&fx);
+    fx.write_script(telling_script(S1));
+    let (sessions, _browsers) = open(&fx);
+    let mut sub = subscribe(&sessions).await;
+    let (ok, off) = (fx.ok.id.as_str(), fx.off.id.as_str());
+    let work = fx.work_str();
+    sessions.create(off, &work, "plain").await.unwrap();
+    tracked(&sessions, off).await;
+    fx.write_script(telling_script(S2));
+    let id = fx.create(&sessions, "").await;
+    tracked(&sessions, ok).await;
+    ready_now(&mut sub).await;
+    run_turn(&sessions, &id).await;
+    let events = ready_now(&mut sub).await;
+    let told: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "agent.quota")
+        .map(|e| e["data"]["agentId"].as_str().unwrap())
+        .collect();
+    assert_eq!(told, [ok]);
+    assert_eq!(view_of(&sessions, off), Some(nothing_known(off)));
+    let known = view_of(&sessions, ok).unwrap();
+    assert_eq!(known["quota"]["groups"][0]["windows"][0]["usedBp"], 2400);
+}
+
+#[tokio::test]
+async fn agents_follow_the_session_list() {
+    let fx = Fixture::new();
+    sign_in_off(&fx);
+    fx.write_script(telling_script(S1));
+    let (sessions, _browsers) = open(&fx);
+    let (ok, off) = (fx.ok.id.as_str(), fx.off.id.as_str());
+    let gone = async |agent: &str| {
+        eventually("the agent to go", || view_of(&sessions, agent).is_none()).await;
+    };
+    let used = |agent: &str| {
+        let quota = view_of(&sessions, agent).unwrap()["quota"].take();
+        quota["groups"][0]["windows"][0]["usedBp"].clone()
+    };
+    let first = fx.create(&sessions, "").await;
+    tracked(&sessions, ok).await;
+    run_turn(&sessions, &first).await;
+    assert_eq!(used(ok), 2400);
+    sessions.delete(&first).await.unwrap();
+    gone(ok).await;
+
+    fx.write_script(telling_script(S2));
+    let second = fx.create(&sessions, "plain").await;
+    tracked(&sessions, ok).await;
+    assert_eq!(view_of(&sessions, ok), Some(nothing_known(ok)));
+
+    let work = fx.work_str();
+    sessions.import(off, S3, &work, None).await.unwrap();
+    tracked(&sessions, off).await;
+    assert_eq!(view_of(&sessions, off), Some(nothing_known(off)));
+    sessions.remove_agent(off).await.unwrap();
+    gone(off).await;
+
+    run_turn(&sessions, &second).await;
+    assert_eq!(used(ok), 2400);
 }

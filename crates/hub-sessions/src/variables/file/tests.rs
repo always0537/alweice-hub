@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::testing::alone::{Alone, link};
-use crate::variables::rig::assert_has;
+use crate::variables::tests::assert_has;
 
 #[tokio::test]
 async fn the_byte_order_mark_and_the_link_stay() {

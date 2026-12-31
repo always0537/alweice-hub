@@ -6,7 +6,7 @@ use super::*;
 use crate::sessions::Subscription;
 use crate::sessions::live_tests::{ready_now, subscribe};
 use crate::testing::alone::Alone;
-use crate::variables::rig::{agent, assert_has, store};
+use crate::variables::tests::{agent, assert_has, store};
 
 async fn synced() -> (Alone, Subscription) {
     let alone = Alone::start().await;

@@ -157,7 +157,7 @@ pub async fn assemble(
         idle: hooks.quota_idle(),
         browsers: deps.browsers,
         #[cfg(feature = "test-hooks")]
-        read_starts: hooks.quota_starts.clone(),
+        read_starts: None,
     });
     sessions.forget_requests_cut_off().await;
     sessions
