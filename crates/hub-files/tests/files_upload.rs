@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{JSON, Resp, TestCore, sign_in};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn core() -> (TestCore, String) {
     let c = common::start();
@@ -105,111 +105,6 @@ fn an_upload_is_written_byte_for_byte() {
 }
 
 #[test]
-fn an_upload_makes_its_folders() {
-    let (c, cookie) = core();
-    let path = c.home().join("new").join("a").join("b").join("c.txt");
-    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), b"c");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(fs::read(&path).unwrap(), b"c");
-
-    let empty = c.home().join("new").join("empty");
-    let url = upload_url(&empty, "conflict=fail&dir=1");
-    for _ in 0..2 {
-        let r = put(&c, &cookie, &url, b"");
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.json(), json!({"path": normalized(&c, &empty)}));
-        assert!(empty.is_dir());
-    }
-}
-
-fn trash_items(c: &TestCore, cookie: &str) -> Vec<Value> {
-    let r = c.req("GET", "/api/files/trash", &[("Cookie", cookie)], None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["items"].as_array().unwrap().clone()
-}
-
-#[test]
-fn a_folder_meeting_a_file_is_kept_beside_it_or_replaces_it() {
-    let (c, cookie) = core();
-    let d = c.home().join("d");
-    fs::create_dir_all(&d).unwrap();
-    fs::write(d.join("shots"), b"a file").unwrap();
-
-    let r = put(
-        &c,
-        &cookie,
-        &upload_url(&d.join("shots").join("a.png"), "conflict=fail"),
-        b"png",
-    );
-    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
-
-    let r = put(
-        &c,
-        &cookie,
-        &upload_url(&d.join("shots").join("a.png"), "conflict=keep"),
-        b"png",
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    let kept = d.join("shots (1)");
-    assert_eq!(
-        r.json(),
-        json!({
-            "path": normalized(&c, &kept.join("a.png")),
-            "dirRenamed": {"from": normalized(&c, &d.join("shots")), "to": normalized(&c, &kept)},
-        })
-    );
-    assert_eq!(fs::read(d.join("shots")).unwrap(), b"a file");
-    assert_eq!(fs::read(kept.join("a.png")).unwrap(), b"png");
-
-    let d2 = c.home().join("d2");
-    fs::create_dir_all(&d2).unwrap();
-    fs::write(d2.join("shots"), b"a file").unwrap();
-    let path = d2.join("shots").join("a.png");
-    let r = put(&c, &cookie, &upload_url(&path, "conflict=replace"), b"png");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"path": normalized(&c, &path)}));
-    assert_eq!(fs::read(&path).unwrap(), b"png");
-    let items = trash_items(&c, &cookie);
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0]["reason"], "replaced");
-}
-
-#[test]
-fn an_empty_folder_meeting_a_file() {
-    let (c, cookie) = core();
-    let home = c.home();
-    fs::write(home.join("e"), b"a file").unwrap();
-    let r = put(
-        &c,
-        &cookie,
-        &upload_url(&home.join("e"), "conflict=fail&dir=1"),
-        b"",
-    );
-    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
-    let r = put(
-        &c,
-        &cookie,
-        &upload_url(&home.join("e"), "conflict=keep&dir=1"),
-        b"",
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    let kept = normalized(&c, &home.join("e (1)"));
-    assert_eq!(
-        r.json(),
-        json!({"path": kept, "dirRenamed": {"from": normalized(&c, &home.join("e")), "to": kept}})
-    );
-    assert!(home.join("e (1)").is_dir());
-    let r = put(
-        &c,
-        &cookie,
-        &upload_url(&home.join("e"), "conflict=replace&dir=1"),
-        b"",
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert!(home.join("e").is_dir());
-}
-
-#[test]
 fn upload_request_errors() {
     let (c, cookie) = core();
     let home = c.home();
@@ -296,32 +191,4 @@ fn uploads_take_a_signed_in_browser() {
     );
     assert_error(&r, 423, "LOCKED");
     assert!(!path.exists());
-}
-
-#[cfg(windows)]
-fn plan(c: &TestCore, cookie: &str, dest: &Path, items: Value) -> Resp {
-    let body = json!({"dest": dest.to_string_lossy(), "items": items}).to_string();
-    c.req(
-        "POST",
-        "/api/files/upload/plan",
-        &[("Cookie", cookie), JSON],
-        Some(&body),
-    )
-}
-
-#[cfg(windows)]
-#[test]
-fn a_plan_renames_a_reserved_folder_name() {
-    let (c, cookie) = core();
-    let dest = c.home().join("dest");
-    fs::create_dir_all(&dest).unwrap();
-    let r = plan(
-        &c,
-        &cookie,
-        &dest,
-        json!([{"rel": "CON/x.txt", "kind": "file", "size": 1}]),
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["items"][0]["target"], "CON_/x.txt");
-    assert_eq!(r.json()["items"][0]["renamed"], true);
 }

@@ -521,3 +521,6 @@ fn what_is_left(found: &Found, asked: &[Asked], now: &[Pending]) -> Rest {
     }
     rest
 }
+
+#[cfg(test)]
+mod tests;

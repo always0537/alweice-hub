@@ -452,7 +452,7 @@ fn job_pids(job: &OwnedHandle) -> io::Result<Vec<u32>> {
     }
 }
 
-fn all_processes() -> io::Result<HashMap<u32, (u32, String)>> {
+pub(crate) fn all_processes() -> io::Result<HashMap<u32, (u32, String)>> {
     // SAFETY: a snapshot of all processes; the handle is new and owned by nothing else.
     let snapshot =
         unsafe { OwnedHandle::from_raw_handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?.0) };

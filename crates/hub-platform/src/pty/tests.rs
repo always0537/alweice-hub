@@ -202,3 +202,79 @@ fn dropping_the_fake_closes_the_terminal() {
     assert_eq!(opened.reader.read(&mut [0; 8]).unwrap(), 0);
     assert!(opened.writer.write_all(b"a").is_err());
 }
+
+const HELPER_ENV: &str = "HUB_TEST_HELPER";
+
+#[cfg(windows)]
+const SHELL: &str = "cmd";
+#[cfg(unix)]
+const SHELL: &str = "shell";
+
+#[cfg(windows)]
+fn children_of(parent: u32) -> Vec<u32> {
+    let all = crate::win_pty::all_processes().unwrap().into_iter();
+    all.filter(|(_, (of, _))| *of == parent)
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+#[cfg(unix)]
+fn children_of(parent: u32) -> Vec<u32> {
+    let is_child = |pid: &u32| {
+        crate::unix_manage::stat(*pid)
+            .is_some_and(|(_, fields)| fields[1].parse::<u32>() == Ok(parent))
+    };
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().to_str()?.parse().ok())
+        .filter(is_child)
+        .collect()
+}
+
+#[test]
+fn a_shell_that_cannot_open_is_an_error() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "pty::tests::helper_cannot_open",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HELPER_ENV, "cannot-open")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("no process left"), "{stdout}");
+}
+
+#[test]
+fn helper_cannot_open() {
+    if std::env::var(HELPER_ENV).as_deref() != Ok("cannot-open") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let before = children_of(std::process::id());
+    let error = |shell: &str, cwd: &Path, cols: u16, env: &[(&str, &OsStr)]| {
+        let open = Open {
+            shell,
+            cwd,
+            cols,
+            rows: 24,
+            env,
+        };
+        Os.open(&open).map(|_| ()).unwrap_err().kind()
+    };
+    use io::ErrorKind::{InvalidInput, NotADirectory, NotFound};
+    let missing = dir.path().join("missing");
+    assert_eq!(error(SHELL, &missing, 80, &[]), NotFound);
+    assert_eq!(error(SHELL, &file, 80, &[]), NotADirectory);
+    assert_eq!(error("no-such-shell", dir.path(), 80, &[]), NotFound);
+    assert_eq!(error(SHELL, dir.path(), 0, &[]), InvalidInput);
+    let broken = [("HUB_PTY_VALUE", OsStr::new("a\0b"))];
+    assert_eq!(error(SHELL, dir.path(), 80, &broken), InvalidInput);
+    assert_eq!(children_of(std::process::id()), before);
+    println!("no process left");
+}

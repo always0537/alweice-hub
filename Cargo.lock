@@ -1124,6 +1124,7 @@ dependencies = [
  "hub-platform",
  "rusqlite",
  "serde_json",
+ "tempfile",
  "tokio",
  "workspace-hack",
 ]

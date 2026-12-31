@@ -24,10 +24,6 @@ tokio = { workspace = true, features = ["rt", "macros", "time", "io-util", "test
 name = "spawn_grouped"
 required-features = ["process"]
 
-[[test]]
-name = "run_once"
-required-features = ["process"]
-
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",

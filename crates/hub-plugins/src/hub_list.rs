@@ -192,3 +192,6 @@ fn state(
         None => State::Unknown,
     }
 }
+
+#[cfg(test)]
+mod tests;

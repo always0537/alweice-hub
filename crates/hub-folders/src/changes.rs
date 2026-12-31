@@ -223,3 +223,6 @@ async fn with_lines(
     let counted = deadline.hold(tokio::task::spawn_blocking(counting)).await?;
     counted.map_err(|e| Unreadable(format!("Couldn't count lines: {e}")))?
 }
+
+#[cfg(test)]
+mod tests;

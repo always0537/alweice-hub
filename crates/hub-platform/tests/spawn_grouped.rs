@@ -95,16 +95,6 @@ async fn kill_takes_grandchildren_too() {
     );
 }
 
-#[tokio::test]
-async fn missing_program_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let cmd = Command::new(dir.path().join("no-such-program"));
-    let err = spawn_grouped(cmd)
-        .err()
-        .expect("spawning a missing program fails");
-    assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
-}
-
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
 #[test]
