@@ -1,19 +1,23 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hub_agent_base::session::script::ScriptCall;
 use hub_agent_base::session::{Answer, HubCommand, Mail, MailFrom, split_mail};
+use hub_base::log::Log;
 use hub_base::stop::StopReason;
 use hub_base::store::BUSY_TIMEOUT;
+use hub_live::tool::{Approved, Asker, Called, Decision, ToolDef, ToolSource};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{NO_RETURN_FILE, Returning, Settings, Unfinished, table};
+use crate::agent_mcp::AgentMcp;
 use crate::sessions::live::tests::{
     background, live, ready_now, request, subscribe, sync, turn_done, until,
 };
@@ -1292,4 +1296,55 @@ async fn one_that_cannot_start_over() {
         Some("Couldn't start the CLI: boom")
     );
     assert_eq!(agent_session(&fx, "01A"), S1);
+}
+
+struct ToolsOfAList {
+    asked: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ToolSource for ToolsOfAList {
+    async fn tools(&self, _asker: &Asker, from: Option<&str>) -> Vec<ToolDef> {
+        self.asked.lock().unwrap().push(from.map(str::to_string));
+        let find = ToolDef {
+            service: "Tracker".to_string(),
+            name: "tracker_find".to_string(),
+            title: None,
+            description: "Finds issues.".to_string(),
+            input_schema: json!({"type": "object"}),
+            annotations: None,
+        };
+        from.map(|_| find).into_iter().collect()
+    }
+
+    async fn call(&self, _: &Asker, _: &str, _: Value, _: Option<Approved>) -> Called {
+        unreachable!("nothing here calls a tool")
+    }
+
+    async fn decide(&self, _: &Asker, _: &str) -> Decision {
+        unreachable!("nothing here asks")
+    }
+
+    fn changed(&self) -> watch::Receiver<u64> {
+        watch::channel(0).1
+    }
+}
+
+#[tokio::test]
+async fn it_asks_for_the_tools_it_had() {
+    let fx = one_to_return(json!({"launch": "a launch", "tools": "a list"}));
+    let source = Arc::new(ToolsOfAList {
+        asked: Mutex::default(),
+    });
+    let log = Log::new(&fx.data);
+    let agent_mcp = AgentMcp::new(fx.data.clone(), 7801, NOW.to_string(), log, Vec::new());
+    agent_mcp.set_source(source.clone());
+    let sessions = fx.open().with_agent_mcp(Arc::new(agent_mcp));
+    sessions.expect_returns(&fx.data).await;
+    sessions.bring_back();
+    wait("the rows to go", || rows(&fx).is_empty()).await;
+    assert_eq!(*source.asked.lock().unwrap(), [Some("a list".to_string())]);
+    let calls = calls(&fx);
+    let start = calls.iter().find(|call| call["resume"] == S1).unwrap();
+    assert_eq!(start["agentMcp"]["autoAllow"], json!(["tracker_find"]));
 }

@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
 use hub_agent_base::quota::{ExtraUsage, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaWindow};
-use tokio::sync::watch;
 
 use super::*;
 use crate::quotas::Trigger;

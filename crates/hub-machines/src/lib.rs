@@ -60,6 +60,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 25,
         sql: include_str!("../migrations/0025_started.sql"),
     },
+    Migration {
+        number: 39,
+        sql: include_str!("../migrations/0039_service_lists.sql"),
+    },
 ];
 
 pub struct Deps {
@@ -79,6 +83,7 @@ pub async fn assemble(
     let hub_id = env.db.call(|conn| hub_id(conn)).await?;
     let relays = Relays::new(deps.browsers.clone(), hooks.relay_grace());
     let services = Arc::new(ServiceTools::new(env.log.clone()));
+    services.take_back(&env.db).await;
     let messages = Arc::new(Messages::new(
         env.log.clone(),
         relays.clone(),
