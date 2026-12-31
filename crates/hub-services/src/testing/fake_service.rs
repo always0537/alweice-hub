@@ -124,6 +124,7 @@ pub(super) struct State {
     replies: HashMap<Step, VecDeque<Reply>>,
     holds: Vec<(Step, Arc<Gate>)>,
     without: HashSet<Part>,
+    names_issuer: bool,
     codes: HashMap<String, Grant>,
     access: HashSet<String>,
     refresh: HashSet<String>,
@@ -192,6 +193,18 @@ impl FakeService {
 
     pub fn own_revoke_url(&self) -> String {
         format!("{}/own-revoke", self.shared.base)
+    }
+
+    pub fn own_grant_url(&self) -> String {
+        format!("{}/applications/{{clientId}}/grant", self.shared.base)
+    }
+
+    pub fn issuer(&self) -> String {
+        self.shared.issuer()
+    }
+
+    pub fn name_issuer(&self) {
+        self.state().names_issuer = true;
     }
 
     pub fn close(&self) {
@@ -474,11 +487,15 @@ fn stream_events(stream: &mut TcpStream, status: u16, message: Option<&Value>, o
 }
 
 impl Shared {
+    fn issuer(&self) -> String {
+        format!("{}/tenant", self.base)
+    }
+
     fn resource(&self) -> Value {
         let base = &self.base;
         json!({
             "resource": format!("{base}/mcp"),
-            "authorization_servers": [format!("{base}/tenant")],
+            "authorization_servers": [self.issuer()],
         })
     }
 
@@ -494,6 +511,7 @@ impl Shared {
             ("POST", "/token") if seen.body["grant_type"] == "refresh_token" => Step::Renew,
             ("POST", "/token") => Step::Exchange,
             ("POST", "/revoke" | "/own-revoke") => Step::Revoke,
+            ("DELETE", path) if path.starts_with("/applications/") => Step::Revoke,
             _ => return Out::Json(404, json!({})),
         };
         let (reply, gate) = {
@@ -545,7 +563,12 @@ impl Shared {
                 "/.well-known/resource" => Out::Json(200, self.resource()),
                 "/.well-known/oauth-authorization-server/tenant"
                 | "/.well-known/openid-configuration/tenant" => {
-                    Out::Json(200, server(base, &state.without))
+                    let mut server = server(base, &state.without);
+                    server["issuer"] = json!(self.issuer());
+                    if state.names_issuer {
+                        server["authorization_response_iss_parameter_supported"] = json!(true);
+                    }
+                    Out::Json(200, server)
                 }
                 _ => Out::Json(404, json!({})),
             },
@@ -575,7 +598,6 @@ impl Shared {
 
 fn server(base: &str, without: &HashSet<Part>) -> Value {
     let mut server = json!({
-        "issuer": format!("{base}/tenant"),
         "authorization_endpoint": format!("{base}/authorize"),
         "token_endpoint": format!("{base}/token"),
         "registration_endpoint": format!("{base}/register"),

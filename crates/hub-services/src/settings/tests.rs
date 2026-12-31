@@ -1,10 +1,9 @@
-use hub_base::paths::PathRules;
 use hub_base::testing::{PASSWORD, PartCore, sign_in};
 use serde_json::json;
 
 use super::*;
-use crate::testing::{FakeService, migrations, tool};
-use crate::{Deps, Hooks, ServicesState, assemble, rules};
+use crate::testing::{FakeService, start, tool};
+use crate::{Hooks, ServicesState};
 
 fn place() -> Place {
     Place {
@@ -21,15 +20,7 @@ fn asking() -> (PartCore<ServicesState, Hooks>, String, FakeService) {
         services: Some(vec![fake.service()]),
         ..Hooks::default()
     };
-    let core = PartCore::start(
-        PathRules::new(rules()),
-        migrations(),
-        hooks,
-        |env, hooks| {
-            let env = env.clone();
-            Box::pin(async move { assemble(&env, Deps::for_test(), hooks).await })
-        },
-    );
+    let core = start(hooks);
     core.set_password(PASSWORD);
     let cookie = sign_in(&core);
     fake.sign_in(&core, &cookie);

@@ -1025,6 +1025,19 @@ describe('signing in', () => {
     expect(callbacks()).toHaveLength(1)
   })
 
+  it.each([
+    ['&iss=https%3A%2F%2Fa.example%2Fb', { iss: 'https://a.example/b' }],
+    ['', {}],
+    ['&iss=https%3A%2F%2Fa.example&iss=https%3A%2F%2Fb.example', {}],
+  ])('coming back from the service with the issuer %j', async (query, iss) => {
+    answer(`POST ${CALLBACK}`, ok({ service: 'jira' }), ok({ service: 'jira' }))
+    await comeBack(`/services/callback?state=S&code=C${query}`)
+    expect(callbacks()).toEqual([{ state: 'S', code: 'C', ...iss }])
+    leave()
+    await comeBack(`/services/callback?state=S&error=server_error${query}`)
+    expect(callbacks()).toEqual([{ state: 'S', error: 'server_error', ...iss }])
+  })
+
   it('coming back from the service: 30 seconds are not too long', async () => {
     answer(`POST ${CALLBACK}`, 'pending')
     await after(30_000, () => comeBack())
@@ -1155,7 +1168,7 @@ describe("a service with an app of the user's own", () => {
   const HINT = 'In the <b>settings</b> of your app.'
   const needsApp = (clientId: string | null, over: Partial<Service> = {}): Service => ({
     ...OFF,
-    app: { hint: HINT, clientId },
+    app: { hint: HINT, clientId, hasSecret: null },
     ...over,
   })
   const input = () => card().get<HTMLInputElement>('[data-test=service-client-id]')
@@ -1228,7 +1241,7 @@ describe("a service with an app of the user's own", () => {
 
   it('has the input only while it is not connected', async () => {
     const { tools } = connected()
-    await show(list(needsApp('12.34', { ...connected(), app: { hint: HINT, clientId: '12.34' } })))
+    await show(list(needsApp('12.34', { ...connected(), app: { hint: HINT, clientId: '12.34', hasSecret: null } })))
     expect(has('service-app')).toBe(false)
     expect(isDisabled()).toBe(false)
 
@@ -1250,6 +1263,125 @@ describe("a service with an app of the user's own", () => {
     await show(list(needsApp(null)))
     expect(has('service-app')).toBe(true)
     await pick('services-project', 'web')
+    expect(has('service-app')).toBe(false)
+  })
+})
+
+describe('a service with a client secret', () => {
+  const APP = '/api/services/jira/app'
+  const HINT = 'In the settings of your app.'
+  const needsSecret = (clientId: string | null, hasSecret: boolean | null): Service => ({
+    ...OFF,
+    app: { hint: HINT, clientId, hasSecret },
+  })
+  const clientId = () => card().get<HTMLInputElement>('[data-test=service-client-id]')
+  const secret = () => card().get<HTMLInputElement>('[data-test=service-client-secret]')
+  const type = async (input: () => ReturnType<typeof secret>, text: string) => {
+    await input().setValue(text)
+    await settle()
+  }
+  const requests = () =>
+    calls
+      .filter((c) => [APP, CONNECT].includes(c.path))
+      .map((c) => [c.method, c.path, JSON.parse(c.body!)])
+  const connect = ['POST', CONNECT, {}]
+  const put = (clientId: string, clientSecret: string) => ['PUT', APP, { clientId, clientSecret }]
+
+  it('needs both, and saves them before it connects', async () => {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(needsSecret(null, false)))
+    const label = card().get(`label[for="${secret().element.id}"]`)
+    expect(label.text()).toBe('Client secret')
+    expect(card().get(`[id="${secret().attributes('aria-describedby')}"]`).text()).toBe(HINT)
+    expect(secret().attributes('type')).toBe('password')
+    expect(secret().attributes('placeholder')).toBeUndefined()
+    expect(isDisabled()).toBe(true)
+    await type(clientId, '12.34')
+    expect(isDisabled()).toBe(true)
+    await type(secret, ' ')
+    expect(isDisabled()).toBe(true)
+    await type(clientId, '')
+    await type(secret, ' me ')
+    expect(isDisabled()).toBe(true)
+    await type(clientId, '12.34')
+    expect(isDisabled()).toBe(false)
+
+    answer(`PUT ${APP}`, ok(needsSecret('12.34', true)))
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await press('service-button')
+    expect(requests()).toEqual([put('12.34', 'me'), connect])
+    expect(secret().element.value).toBe('')
+    expect(secret().attributes('placeholder')).toBe('Saved')
+  })
+
+  it('asks the browser not to fill in the saved password of the Hub', async () => {
+    await show(list(needsSecret(null, false)))
+    expect(secret().attributes('autocomplete')).toBe('new-password')
+  })
+
+  it('does not save again what it has', async () => {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(needsSecret('12.34', true)))
+    expect(secret().element.value).toBe('')
+    expect(secret().attributes('placeholder')).toBe('Saved')
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await press('service-button')
+    expect(requests()).toEqual([connect])
+  })
+
+  it('saves both when only the secret is new', async () => {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(needsSecret('12.34', true)))
+    answer(`PUT ${APP}`, ok(needsSecret('12.34', true)))
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await type(secret, 'new')
+    await press('service-button')
+    expect(requests()).toEqual([put('12.34', 'new'), connect])
+  })
+
+  it('needs the secret again for another Client ID', async () => {
+    await show(list(needsSecret('12.34', true)))
+    await type(clientId, '56.78')
+    expect(isDisabled()).toBe(true)
+    expect(secret().attributes('placeholder')).toBeUndefined()
+    await type(clientId, '12.34')
+    expect(isDisabled()).toBe(false)
+    expect(secret().attributes('placeholder')).toBe('Saved')
+  })
+
+  it('keeps what was typed when it could not be saved', async () => {
+    await show(list(needsSecret('12.34', true)))
+    answer(`PUT ${APP}`, error(400, 'BAD_REQUEST', 'No spaces.'))
+    await type(clientId, '56.78')
+    await type(secret, 'a b')
+    await press('service-button')
+    expect(byTest('service-error').text()).toBe('No spaces.')
+    expect(requests()).toEqual([put('56.78', 'a b')])
+    expect(clientId().element.value).toBe('56.78')
+    expect(secret().element.value).toBe('a b')
+  })
+
+  it('keeps a secret typed while another is being saved', async () => {
+    vi.spyOn(browser, 'open').mockImplementation(() => {})
+    await show(list(needsSecret('12.34', true)))
+    const saving = later()
+    answer(`PUT ${APP}`, saving.reply)
+    answer(`POST ${CONNECT}`, ok({ url: PAGE }))
+    await type(secret, 'first')
+    await press('service-button')
+    await type(secret, 'second')
+    saving.give(ok(needsSecret('12.34', true)))
+    await settle()
+    expect(secret().element.value).toBe('second')
+  })
+
+  it('has the input only where a secret is needed and it is not connected', async () => {
+    await show(list(needsSecret('12.34', null)))
+    expect(has('service-client-id')).toBe(true)
+    expect(has('service-client-secret')).toBe(false)
+    const { app } = needsSecret('12.34', true)
+    answer('GET /api/services', list(connected({ app })))
+    await send('services.changed')
     expect(has('service-app')).toBe(false)
   })
 })

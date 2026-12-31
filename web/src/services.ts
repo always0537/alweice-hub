@@ -31,7 +31,7 @@ export interface Service {
   name: string
   about: string
   signInHint: string | null
-  app: { hint: string; clientId: string | null } | null
+  app: { hint: string; clientId: string | null; hasSecret: boolean | null } | null
   state: 'off' | 'connected' | 'signInAgain'
   problem: string | null
   account: string | null
@@ -284,16 +284,25 @@ function whenNotLeft(stays: () => void) {
   window.addEventListener('pageshow', shownAgain)
 }
 
-async function saveClientId(service: string, clientId: string) {
+export interface EnteredApp {
+  clientId: string
+  clientSecret?: string
+}
+
+async function saveApp(service: string, entered: EnteredApp) {
   const mine = epoch
   const path = `/api/services/${encodeURIComponent(service)}/app`
-  const res = await request('PUT', path, { clientId }, TIMEOUT_MS, REASONED)
+  const res = await request('PUT', path, entered, TIMEOUT_MS, REASONED)
   const { app } = (await res.json()) as Service
   const shownService = serviceOf(service)
   if (mine === epoch && shownService) shownService.app = app
 }
 
-export async function connectService(service: string, clientId?: string): Promise<void> {
+export async function connectService(
+  service: string,
+  entered?: EnteredApp,
+  onSaved?: () => void,
+): Promise<void> {
   const { busy, problems } = servicesState
   if (busy.has(service)) return
   const mine = epoch
@@ -302,9 +311,12 @@ export async function connectService(service: string, clientId?: string): Promis
   problems.delete(UNKNOWN)
   let url: string
   try {
-    if (clientId !== undefined && clientId !== serviceOf(service)?.app?.clientId) {
-      await saveClientId(service, clientId)
+    const isNew =
+      entered?.clientId !== serviceOf(service)?.app?.clientId || entered?.clientSecret !== undefined
+    if (entered && isNew) {
+      await saveApp(service, entered)
       if (mine !== epoch) return
+      onSaved?.()
     }
     const path = `/api/services/${encodeURIComponent(service)}/connect`
     const res = await request('POST', path, {}, SLOW_TIMEOUT_MS, REASONED)
@@ -339,11 +351,11 @@ export async function disconnectService(service: string): Promise<void> {
   if (mine === epoch) busy.delete(service)
 }
 
-type Answer = { state: string } & ({ code: string } | { error: string; errorDescription?: string })
+type Answer = { state: string; iss?: string } & ({ code: string } | { error: string; errorDescription?: string })
 let cameBack: { answer: Answer | null } | null = null
 
 export function keepAnswer(query: Record<string, unknown>): void {
-  const { state, code, error, error_description: errorDescription } = query
+  const { state, code, error, error_description: errorDescription, iss } = query
   let answer: Answer | null = null
   if (typeof state === 'string') {
     if (typeof error === 'string') {
@@ -353,6 +365,7 @@ export function keepAnswer(query: Record<string, unknown>): void {
       answer = { state, code }
     }
   }
+  if (answer && typeof iss === 'string') answer.iss = iss
   cameBack = { answer }
 }
 
