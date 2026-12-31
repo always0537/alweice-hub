@@ -15,6 +15,8 @@ use tokio::time::Instant;
 
 use super::actor::{number_of, shown};
 use super::live::{EndedBy, EndedInfo, Entry, Handle, Live, StartGuard, StartedAgain};
+use crate::quotas::Quotas;
+
 use super::{Queued, SessionError, SessionState, Sessions, db};
 
 mod table;
@@ -36,12 +38,27 @@ pub(super) struct Settings {
     pub effort: Option<String>,
 }
 
+impl Settings {
+    pub(super) fn follow(&mut self, before: &Settings, now: &Settings) {
+        for (wanted, before, now) in [
+            (&mut self.mode, &before.mode, &now.mode),
+            (&mut self.model, &before.model, &now.model),
+            (&mut self.effort, &before.effort, &now.effort),
+        ] {
+            if before != now {
+                wanted.clone_from(now);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReturnNoteKind {
     Mode,
     Model,
     Effort,
+    Quota,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,6 +69,14 @@ pub struct ReturnNote {
 }
 
 impl ReturnNote {
+    pub(super) fn of_the_quota() -> ReturnNote {
+        ReturnNote {
+            kind: ReturnNoteKind::Quota,
+            name: String::new(),
+            why: SessionError::QuotaPaused.to_string(),
+        }
+    }
+
     pub(super) fn why(error: &SessionError) -> String {
         match error {
             SessionError::UnknownMode
@@ -70,12 +95,14 @@ pub(super) struct Unfinished {
 }
 
 pub(super) struct Returning {
+    pub agent_id: String,
     pub owner: Owner,
     pub event: StopReason,
     pub from_version: String,
     pub unfinished: Unfinished,
     pub settings: Settings,
     pub unsaid: bool,
+    pub extra: Option<i64>,
     pub unread: Vec<Queued>,
     pub sent_since: Vec<Queued>,
     pub over: watch::Sender<()>,
@@ -122,6 +149,14 @@ impl Handle {
         before.unwrap_or(&self.settings).clone()
     }
 
+    pub(super) fn has_to_be_told(&mut self) {
+        let unfinished = Unfinished {
+            go_on: true,
+            ..self.unfinished()
+        };
+        self.not_told_yet = Some((unfinished, self.settings_to_keep()));
+    }
+
     fn unfinished(&self) -> Unfinished {
         if let Some((unfinished, _)) = self.not_told_yet {
             return unfinished;
@@ -139,13 +174,15 @@ impl Handle {
 
 impl Entry {
     fn to_return(&self, event: StopReason, from_version: &str) -> Option<Returning> {
-        let nothing_done_yet = |owner: &Owner| Returning {
+        let nothing_done_yet = |agent_id: &str, owner: &Owner| Returning {
+            agent_id: agent_id.to_string(),
             owner: owner.clone(),
             event,
             from_version: from_version.to_string(),
             unfinished: Unfinished::default(),
             settings: Settings::default(),
             unsaid: false,
+            extra: None,
             unread: Vec::new(),
             sent_since: Vec::new(),
             over: watch::Sender::default(),
@@ -156,20 +193,21 @@ impl Entry {
                 settings: handle.settings_to_keep(),
                 unsaid: handle.unsaid,
                 unread: handle.unread.clone(),
-                ..nothing_done_yet(&handle.owner)
+                ..nothing_done_yet(&handle.agent_id, &handle.owner)
             }),
             Entry::Starting {
+                agent_id,
                 owner,
                 in_list: true,
                 ..
-            } => Some(nothing_done_yet(owner)),
+            } => Some(nothing_done_yet(agent_id, owner)),
             Entry::Running(_) | Entry::Starting { .. } => None,
         }
     }
 }
 
 impl Live {
-    fn keep_the_open_ones(&mut self, event: StopReason, version: &str) {
+    fn keep_the_open_ones(&mut self, event: StopReason, version: &str, quotas: &Quotas) {
         self.drop_the_parked();
         let entries = &self.entries;
         self.returning.retain(
@@ -184,6 +222,9 @@ impl Live {
             {
                 self.returning.insert(id.clone(), returning);
             }
+        }
+        for returning in self.returning.values_mut() {
+            returning.extra = quotas.extra_until(&returning.agent_id);
         }
     }
 
@@ -210,7 +251,7 @@ impl Sessions {
         live.shutting_down = true;
         live.stopped_by = Some(limit);
         match reason {
-            Some(reason) => live.keep_the_open_ones(reason, &self.version),
+            Some(reason) => live.keep_the_open_ones(reason, &self.version, &self.quotas),
             None => {
                 live.drop_the_parked();
                 live.returning.clear();
@@ -340,12 +381,11 @@ impl Sessions {
     }
 
     fn expect(&self, taken: Taken) {
-        let Taken {
-            id,
-            agent_id,
-            returning,
-        } = taken;
-        let owner = returning.owner.clone();
+        let Taken { id, returning } = taken;
+        let (agent_id, owner) = (returning.agent_id.clone(), returning.owner.clone());
+        if let Some(until) = returning.extra {
+            self.quotas.pause_until_read(self, &agent_id, until);
+        }
         {
             let mut live = self.live();
             let last = returning.unread.last();
@@ -402,6 +442,14 @@ impl Sessions {
     }
 
     async fn bring_one_back(&self, id: &str) {
+        let agent_id = self
+            .live()
+            .returning
+            .get(id)
+            .map(|one| one.agent_id.clone());
+        if let Some(agent_id) = agent_id {
+            self.quotas.read_before_going_on(&agent_id).await;
+        }
         let Some(guard) = self.unpark(id) else {
             return;
         };
@@ -560,6 +608,27 @@ impl Sessions {
             }
         }
         self.forget_return(id).await;
+    }
+
+    pub(super) async fn note_held(&self, id: &str) {
+        let now = self.clock.now();
+        let row = {
+            let live = self.live();
+            let entry = live.entries.get(id);
+            let held = entry.and_then(|entry| entry.to_return(StopReason::Update, &self.version));
+            held.map(|mut held| {
+                held.extra = self.quotas.extra_until(&held.agent_id);
+                Row::new(id, now, &held)
+            })
+        };
+        let Some(row) = row else {
+            return;
+        };
+        if let Err(e) = self.db.call(move |conn| table::hold(conn, &row)).await {
+            self.log.error(&format!(
+                "Couldn't note that session {id} waits for its quota: {e}"
+            ));
+        }
     }
 
     pub(super) async fn forget_return(&self, id: &str) {

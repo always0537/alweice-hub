@@ -22,6 +22,8 @@ use crate::sessions::{
     Caller, Launch, MailState, SessionError, SessionState, SessionView, Sessions, TeamMail,
 };
 
+mod quota;
+
 const S4: &str = "44444444-4444-4444-4444-444444444444";
 const S5: &str = "55555555-5555-5555-5555-555555555555";
 const S6: &str = "66666666-6666-6666-6666-666666666666";
@@ -901,6 +903,7 @@ async fn unread_ones_come_after_a_restart() {
 #[test]
 fn who_is_told_what() {
     let returning = |event, from: &str, [go_on, schedules, unanswered]: [bool; 3]| Returning {
+        agent_id: String::new(),
         owner: hub_live::caller::Owner::Here,
         event,
         from_version: from.to_string(),
@@ -911,6 +914,7 @@ fn who_is_told_what() {
         },
         settings: Settings::default(),
         unsaid: false,
+        extra: None,
         unread: Vec::new(),
         sent_since: Vec::new(),
         over: tokio::sync::watch::Sender::default(),

@@ -166,7 +166,13 @@ impl Sessions {
             if let Entry::Running(handle) = entry {
                 let stopping = std::mem::take(&mut handle.stopping);
                 if stopping.asked && !stopping.by_user && !handle.ending {
-                    self.tell(id, handle, HubEvent::NotUpdated);
+                    handle.has_to_be_told();
+                    let _ = handle.commands.send(Command::GoOn);
+                    if let Err(e) = self.refuse_paused(&handle.agent_id) {
+                        let event = HubEvent::NotUpdated;
+                        let not_told = format!("Session {id} was not told {event:?}: {e}");
+                        self.log.info(&not_told);
+                    }
                 }
             }
         }

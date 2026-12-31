@@ -39,7 +39,7 @@ fn open(fx: &Fixture) -> (Arc<Sessions>, watch::Sender<usize>) {
     (sessions, browsers)
 }
 
-async fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(crate) async fn eventually(what: &str, check: impl Fn() -> bool) {
     for _ in 0..2000 {
         if check() {
             return;
@@ -58,7 +58,7 @@ async fn run_turn(sessions: &Sessions, id: &str) {
     .await;
 }
 
-async fn settle(sessions: &Sessions, marker: &str) {
+pub(crate) async fn settle(sessions: &Sessions, marker: &str) {
     sessions.quotas().turn_ended(marker);
     eventually(marker, || {
         sessions.quotas().turn_ends().last().map(String::as_str) == Some(marker)
@@ -144,7 +144,7 @@ async fn turn_running_is_read_from_live_sessions() {
 }
 
 #[derive(Clone)]
-struct Double {
+pub(crate) struct Double {
     calls: Arc<Mutex<Vec<String>>>,
     answer: Arc<Mutex<Result<Quota, QuotaError>>>,
     gate: Option<Arc<Semaphore>>,
@@ -160,7 +160,7 @@ impl Drop for OnDrop {
 }
 
 impl Double {
-    fn new(answer: Result<Quota, QuotaError>) -> Double {
+    pub(crate) fn new(answer: Result<Quota, QuotaError>) -> Double {
         Double {
             calls: Arc::default(),
             answer: Arc::new(Mutex::new(answer)),
@@ -169,22 +169,22 @@ impl Double {
         }
     }
 
-    fn held(answer: Result<Quota, QuotaError>) -> Double {
+    pub(crate) fn held(answer: Result<Quota, QuotaError>) -> Double {
         Double {
             gate: Some(Arc::new(Semaphore::new(0))),
             ..Double::new(answer)
         }
     }
 
-    fn answer(&self, answer: Result<Quota, QuotaError>) {
+    pub(crate) fn answer(&self, answer: Result<Quota, QuotaError>) {
         *self.answer.lock().unwrap() = answer;
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         self.gate.as_ref().unwrap().add_permits(1);
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 
@@ -216,7 +216,7 @@ fn start_with(
     (sessions, count)
 }
 
-fn start(
+pub(crate) fn start(
     sessions: Sessions,
     fx: &Fixture,
     double: &Double,
@@ -224,7 +224,7 @@ fn start(
     start_with(sessions, fx, double, 0)
 }
 
-fn window(id: &str, used_bp: u64) -> QuotaWindow {
+pub(crate) fn window(id: &str, used_bp: u64) -> QuotaWindow {
     QuotaWindow {
         id: id.to_string(),
         label: id.to_string(),

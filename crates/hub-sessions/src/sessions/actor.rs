@@ -7,9 +7,9 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
-    Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, Item,
-    LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request, RequestOutcome,
-    SessionEvent, TurnEnd, WordsFrom, with_notes,
+    Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, HubEvent,
+    HubNews, Item, LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
+    RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_live::caller::new_owner;
 use serde_json::{Value, json};
@@ -126,6 +126,8 @@ pub(super) enum Command {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
     Tool(ToolCommand),
+    GoOn,
+    ExtraAllowed,
     Items {
         reply: oneshot::Sender<Snapshot>,
     },
@@ -273,6 +275,17 @@ enum Asker {
 
 struct Exited(Option<String>);
 
+enum Setting {
+    Mode,
+    Model,
+    Effort,
+}
+
+struct News {
+    news: HubNews,
+    after: u64,
+}
+
 pub(super) struct Actor {
     sessions: Sessions,
     id: String,
@@ -298,6 +311,8 @@ pub(super) struct Actor {
     held: Option<Queued>,
     queue: VecDeque<Queued>,
     to_give: VecDeque<Queued>,
+    news: Option<News>,
+    waits_for_quota: bool,
     handing: Option<Queued>,
     turn_running: bool,
     compacting: bool,
@@ -373,6 +388,8 @@ impl Actor {
             held: None,
             queue: VecDeque::new(),
             to_give: VecDeque::new(),
+            news: None,
+            waits_for_quota: false,
             handing: None,
             turn_running: false,
             compacting: false,
@@ -508,15 +525,15 @@ impl Actor {
 
     async fn set_back(&mut self, wanted: Settings) -> Result<Vec<ReturnNote>, Exited> {
         let mut notes = Vec::new();
-        for (kind, id) in [
-            (ReturnNoteKind::Mode, wanted.mode),
-            (ReturnNoteKind::Model, wanted.model),
-            (ReturnNoteKind::Effort, wanted.effort),
+        for (setting, id) in [
+            (Setting::Mode, wanted.mode),
+            (Setting::Model, wanted.model),
+            (Setting::Effort, wanted.effort),
         ] {
-            let (now, choices) = match kind {
-                ReturnNoteKind::Mode => (&self.mode, &self.modes),
-                ReturnNoteKind::Model => (&self.model, &self.models),
-                ReturnNoteKind::Effort => (&self.effort, &self.efforts),
+            let (kind, now, choices) = match setting {
+                Setting::Mode => (ReturnNoteKind::Mode, &self.mode, &self.modes),
+                Setting::Model => (ReturnNoteKind::Model, &self.model, &self.models),
+                Setting::Effort => (ReturnNoteKind::Effort, &self.effort, &self.efforts),
             };
             let Some(id) = id.filter(|id| now.as_ref() != Some(id)) else {
                 continue;
@@ -524,10 +541,10 @@ impl Actor {
             let choice = choices.iter().find(|choice| choice.id == id);
             let name = choice.map_or_else(|| id.clone(), |choice| choice.name.clone());
             let (reply, answer) = oneshot::channel();
-            match kind {
-                ReturnNoteKind::Mode => self.set_mode(id, reply).await,
-                ReturnNoteKind::Model => self.set_model(id, reply).await,
-                ReturnNoteKind::Effort => self.set_effort(id, reply).await,
+            match setting {
+                Setting::Mode => self.set_mode(id, reply).await,
+                Setting::Model => self.set_model(id, reply).await,
+                Setting::Effort => self.set_effort(id, reply).await,
             }
             if let Err(e) = self.answer_to(answer).await? {
                 let why = ReturnNote::why(&e);
@@ -573,14 +590,12 @@ impl Actor {
             }
             let has_its_mode = notes.iter().all(|note| note.kind != ReturnNoteKind::Mode);
             let news = returning.news(&self.sessions.version);
-            let news = news.filter(|_| has_its_mode && self.may_be_told());
+            let last_unread = returning.unread.last();
+            let after = last_unread.map_or(0, |queued| number_of(&queued.queue_id));
+            self.news = news
+                .filter(|_| has_its_mode)
+                .map(|news| News { news, after });
             self.to_give.extend(returning.unread);
-            if let Some(news) = news {
-                let mail = Mail::from_hub(self.sessions.computer_name.as_str(), news);
-                let queued = self.numbered(String::new(), Vec::new(), Some(mail));
-                self.publish("session.prompt_queued", shown(&queued));
-                self.to_give.push_back(queued);
-            }
             self.to_give.extend(returning.sent_since);
             if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
                 handle.return_notes = notes;
@@ -589,15 +604,18 @@ impl Actor {
             self.show_messages(&mut live);
         }
         self.publish_as_it_is().await;
-        while !self.is_stopping()
-            && let Some(queued) = self.to_give.pop_front()
-        {
-            let was_told = queued.is_from_hub();
-            self.give_back(queued).await;
-            self.show_work();
-            if was_told {
-                self.nothing_left_to_tell();
+        self.give_what_waits().await;
+    }
+
+    async fn give_what_waits(&mut self) {
+        while !self.is_stopping() && (self.news.is_some() || !self.to_give.is_empty()) {
+            if self.is_held_back() {
+                self.show_work();
+                self.publish_as_it_is().await;
+                self.sessions.note_held(&self.id).await;
+                return;
             }
+            self.give_next().await;
         }
         if self.is_stopping() {
             return;
@@ -608,6 +626,74 @@ impl Actor {
         self.sessions.forget_return(&self.id).await;
     }
 
+    async fn give_next(&mut self) {
+        let next = self.to_give.front();
+        let next = next.map(|queued| number_of(&queued.queue_id));
+        let is_news = |news: &mut News| next.is_none_or(|next| next > news.after);
+        if let Some(News { news, .. }) = self.news.take_if(is_news) {
+            let mail = Mail::from_hub(self.sessions.computer_name.as_str(), news);
+            let queued = self.numbered(String::new(), Vec::new(), Some(mail));
+            self.publish("session.prompt_queued", shown(&queued));
+            self.give_back(queued).await;
+            self.show_work();
+            self.nothing_left_to_tell();
+        } else if let Some(queued) = self.to_give.pop_front() {
+            self.give_back(queued).await;
+            self.show_work();
+        }
+    }
+
+    fn is_held_back(&mut self) -> bool {
+        let mut live = self.sessions.live();
+        if self.sessions.refuse_paused(&self.agent_id).is_ok() {
+            return false;
+        }
+        self.waits_for_quota = true;
+        if let Some(news) = &mut self.news {
+            news.after = u64::MAX;
+        }
+        if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
+            let is_other = |note: &ReturnNote| note.kind != ReturnNoteKind::Quota;
+            handle.return_notes.retain(is_other);
+            handle.return_notes.push(ReturnNote::of_the_quota());
+        }
+        true
+    }
+
+    async fn give_what_was_held(&mut self, allowed: bool) -> Result<(), SessionError> {
+        if !self.waits_for_quota {
+            return Ok(());
+        }
+        self.sessions.refuse_paused(&self.agent_id)?;
+        self.waits_for_quota = false;
+        if !allowed {
+            self.news = None;
+            self.nothing_left_to_tell();
+        }
+        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+            let is_other = |note: &ReturnNote| note.kind != ReturnNoteKind::Quota;
+            handle.return_notes.retain(is_other);
+        }
+        self.publish_as_it_is().await;
+        self.give_what_waits().await;
+        if self.waits_for_quota {
+            return Err(SessionError::QuotaPaused);
+        }
+        Ok(())
+    }
+
+    async fn tell_to_go_on(&mut self) {
+        let news = HubNews {
+            event: HubEvent::NotUpdated,
+            schedules: false,
+            unanswered: false,
+            idle: false,
+        };
+        let after = u64::MAX;
+        self.news = Some(News { news, after });
+        self.give_what_waits().await;
+    }
+
     fn is_stopping(&self) -> bool {
         self.sessions.live().shutting_down
     }
@@ -616,16 +702,6 @@ impl Actor {
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.not_told_yet = None;
         }
-    }
-
-    fn may_be_told(&self) -> bool {
-        let refused = self.sessions.refuse_paused(&self.agent_id);
-        if let Err(e) = &refused {
-            let id = &self.id;
-            let told = format!("Session {id} was not told that it can go on: {e}");
-            self.sessions.log.info(&told);
-        }
-        refused.is_ok()
     }
 
     async fn give_back(&mut self, mut queued: Queued) {
@@ -759,7 +835,13 @@ impl Actor {
         let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) else {
             return;
         };
-        handle.settings = self.settings();
+        let settings = self.settings();
+        if self.waits_for_quota
+            && let Some((_, wanted)) = &mut handle.not_told_yet
+        {
+            wanted.follow(&handle.settings, &settings);
+        }
+        handle.settings = settings;
         handle.unsaid = self.is_unsaid();
         let mut unread: Vec<&Queued> = self
             .unread
@@ -783,7 +865,7 @@ impl Actor {
             handle.has_unread = !self.unread.is_empty()
                 || self.held.is_some()
                 || !self.queue.is_empty()
-                || !self.to_give.is_empty()
+                || (!self.to_give.is_empty() && !self.waits_for_quota)
                 || self.handing.is_some();
         }
         self.stopped_at = if live.waited_for_without_work(&self.id) {
@@ -1153,7 +1235,10 @@ impl Actor {
                 let _ = reply.send(sent);
             }
             Command::Run { cmd, reply } => {
-                let queued = self.run_command(cmd).await;
+                let queued = match self.give_what_was_held(false).await {
+                    Ok(()) => self.run_command(cmd).await,
+                    Err(e) => Err(e),
+                };
                 if queued.is_ok() {
                     self.sessions.live().user_or_session_wrote(&self.id);
                 }
@@ -1218,6 +1303,14 @@ impl Actor {
                 let _ = reply.send(self.hand_to_user(&request_id, by, note));
             }
             Command::Tool(command) => self.on_tool(command),
+            Command::GoOn => self.tell_to_go_on().await,
+            Command::ExtraAllowed => {
+                if let Err(e) = self.give_what_was_held(true).await {
+                    let id = &self.id;
+                    let log = &self.sessions.log;
+                    log.info(&format!("Session {id} still waits for its quota: {e}"));
+                }
+            }
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
@@ -1774,6 +1867,9 @@ impl Actor {
         if self.is_stopping() {
             return Err(SessionError::ShuttingDown);
         }
+        if !message.is_hub_news() {
+            self.give_what_was_held(false).await?;
+        }
         let kept = if message.is_command_of_user() || message.is_hub_news() {
             Vec::new()
         } else {
@@ -2182,7 +2278,7 @@ impl Actor {
             live.publish_waiting();
             return;
         }
-        if was_returning {
+        if was_returning || self.waits_for_quota {
             self.sessions.forget_return(&self.id).await;
         }
         let view = self

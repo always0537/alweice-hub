@@ -267,6 +267,19 @@ impl Sessions {
         stopped
     }
 
+    pub(crate) fn allow_extra(&self, agent_id: &str) {
+        if !self.quotas.allow_extra(self, agent_id) {
+            return;
+        }
+        for entry in self.live().entries.values() {
+            if let Entry::Running(handle) = entry
+                && handle.agent_id == agent_id
+            {
+                let _ = handle.commands.send(Command::ExtraAllowed);
+            }
+        }
+    }
+
     pub(super) fn refuse_paused(&self, agent_id: &str) -> Result<(), SessionError> {
         match self.quotas.paused(agent_id) {
             Some(_) => Err(SessionError::QuotaPaused),
