@@ -1,5 +1,6 @@
 pub mod act;
 pub mod acting;
+mod agents;
 mod api;
 mod changes;
 mod check;
@@ -13,6 +14,7 @@ mod remote;
 pub mod session;
 mod sight;
 mod state;
+mod tools;
 mod turns;
 
 use std::sync::Arc;

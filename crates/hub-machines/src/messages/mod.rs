@@ -126,7 +126,7 @@ impl Messages {
         &self.requests
     }
 
-    async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
+    pub async fn call(&self, by: &str, tool: &'static str, args: Value) -> ToolOutcome {
         let Some(asked) = self.ask_owner(by, tool, args.clone()).await else {
             return self.handle(by, tool, &args).await;
         };

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Weak;
 
 use async_trait::async_trait;
+use hub_agent_base::agent_mcp::LIST_AGENTS;
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
@@ -100,8 +101,12 @@ impl Sight for TeamSight {
         Ok(seen.filter_map(|seen| others.in_sight(seen)).collect())
     }
 
-    async fn call(&self, _session: &str, _tool: &str, _args: &Value) -> Option<ToolOutcome> {
-        None
+    async fn call(&self, _session: &str, tool: &str, _args: &Value) -> Option<ToolOutcome> {
+        let teams = self.0.upgrade().filter(|teams| teams.is_on)?;
+        match tool {
+            LIST_AGENTS => Some(teams.list_agents().await),
+            _ => None,
+        }
     }
 }
 

@@ -9,7 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::act::{
-    ActError, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail,
+    TeamSessions,
 };
 use crate::session::{HandedBy, Member, Session, Team};
 
@@ -153,6 +154,10 @@ impl TeamSessions for RemoteSessions {
     async fn quotas(&self) -> Result<Quotas, ActError> {
         let list = self.read_from("/api/quotas").await?;
         Quotas::read(&list).ok_or(ActError::Unknown)
+    }
+
+    async fn agents(&self) -> Result<Agents, ActError> {
+        as_told(self.read_from("/api/agents").await?)
     }
 
     async fn create(&self, worker: NewWorker) -> Result<Session, ActError> {

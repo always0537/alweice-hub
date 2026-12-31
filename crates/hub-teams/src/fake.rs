@@ -4,25 +4,36 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hub_base::bus::Bus;
+use hub_base::log::Log;
 use hub_machines::machines::relay::RemoteEvent;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::act::{
-    ActError, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report, TeamMail,
-    TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
+    TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
+use crate::changes::TeamChanges;
+use crate::check::Hub;
 use crate::follow::{Follower, Following};
 use crate::hubs::{Feed, Hubs, Machine};
 use crate::live::{LiveSessions, Seen};
 use crate::session::{HandedBy, Member, Session, Team};
+use crate::state::Inner;
 
 pub(crate) const HERE: &str = "local";
 pub(crate) const THERE: &str = "m1";
 pub(crate) const HUB_HERE: &str = "01HUB";
 pub(crate) const HUB_THERE: &str = "01HUC";
 pub(crate) const WITHIN: Duration = Duration::from_secs(20);
+
+pub(crate) fn own() -> Hub {
+    Hub {
+        id: HUB_HERE.to_string(),
+        machine: "OFFICE-PC".to_string(),
+    }
+}
 
 pub(crate) fn view(id: &str) -> Value {
     json!({"id": id, "agentId": "A1", "agentName": "Work", "title": id, "cwd": "/srv",
@@ -38,6 +49,11 @@ pub(crate) fn with(id: &str, fields: Value) -> Value {
     view
 }
 
+pub(crate) fn agent(id: &str, name: &str) -> Value {
+    json!({"id": id, "name": name, "kindName": "Codex CLI", "status": "ok",
+           "hint": null, "isDefaultDir": true, "dirPath": "/home/me/.codex"})
+}
+
 type Failing = Box<dyn FnMut(&str) -> Option<ActError> + Send>;
 
 pub(crate) struct FakeSide {
@@ -45,6 +61,7 @@ pub(crate) struct FakeSide {
     run: Mutex<String>,
     seq: Mutex<u64>,
     sessions: Mutex<Vec<Value>>,
+    agents: Mutex<Value>,
     calls: Mutex<Vec<String>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
     failing: Mutex<Failing>,
@@ -59,6 +76,7 @@ impl FakeSide {
             run: Mutex::new("r1".to_string()),
             seq: Mutex::default(),
             sessions: Mutex::default(),
+            agents: Mutex::new(json!({"agents": [agent("A1", "Work")], "defaultAgentId": "A1"})),
             calls: Mutex::default(),
             mails: Mutex::default(),
             failing: Mutex::new(Box::new(|_| None)),
@@ -69,6 +87,10 @@ impl FakeSide {
 
     pub(crate) fn hold(&self, views: &[Value]) {
         *self.sessions.lock().unwrap() = views.to_vec();
+    }
+
+    pub(crate) fn have_agents(&self, agents: &[Value], default: Option<&str>) {
+        *self.agents.lock().unwrap() = json!({"agents": agents, "defaultAgentId": default});
     }
 
     pub(crate) fn runs_as(&self, run: &str) {
@@ -161,6 +183,11 @@ impl TeamSessions for FakeSide {
 
     async fn quotas(&self) -> Result<Quotas, ActError> {
         Ok(Quotas::default())
+    }
+
+    async fn agents(&self) -> Result<Agents, ActError> {
+        let agents = self.agents.lock().unwrap().clone();
+        serde_json::from_value(agents).map_err(|_| ActError::Unknown)
     }
 
     async fn create(&self, worker: NewWorker) -> Result<Session, ActError> {
@@ -317,7 +344,8 @@ pub(crate) struct World {
     pub live: Arc<LiveSessions>,
     pub acting: Arc<Acting>,
     pub follower: Follower,
-    _closing: watch::Sender<bool>,
+    closing: watch::Sender<bool>,
+    dir: tempfile::TempDir,
 }
 
 impl World {
@@ -355,8 +383,52 @@ impl World {
             live,
             acting,
             follower,
-            _closing: closing,
+            closing,
+            dir: tempfile::tempdir().unwrap(),
         }
+    }
+
+    pub(crate) async fn known(here: &[Value], there: &[Value]) -> World {
+        let world = World::with(|side, other, hubs| {
+            side.hold(here);
+            other.hold(there);
+            hubs.set_machine(true);
+        });
+        let read = |live: &LiveSessions| live.is_whole(HERE) && live.is_whole(THERE);
+        world.wait("both lists", read).await;
+        world
+    }
+
+    pub(crate) fn changes(&self) -> Arc<TeamChanges> {
+        Arc::new(TeamChanges {
+            own: own(),
+            live: self.live.clone(),
+            hubs: self.hubs.clone(),
+            acting: self.acting.clone(),
+            follower: self.follower.clone(),
+            turns: Arc::default(),
+            log: Log::new(self.dir.path()),
+            unfinished: Mutex::default(),
+            unsure: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn teams(&self, is_on: bool) -> Arc<Inner> {
+        let changes = self.changes();
+        Arc::new(Inner {
+            is_on,
+            own: own(),
+            acting: self.acting.clone(),
+            hubs: self.hubs.clone(),
+            live: self.live.clone(),
+            follower: self.follower.clone(),
+            inbox: Mutex::default(),
+            turns: changes.turns.clone(),
+            changes,
+            bus: Arc::downgrade(&self.bus),
+            log: Log::new(self.dir.path()),
+            closing: self.closing.subscribe(),
+        })
     }
 
     pub(crate) fn connect(&self) {
