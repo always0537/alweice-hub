@@ -332,8 +332,16 @@ impl Machines {
     }
 
     async fn ask_lost_update(&self, id: &MachineId, generation: u64) {
-        let Some(found) = self.result_there(id, generation).await else {
-            return self.ask_again_later(id, generation);
+        let mut is_restarted = false;
+        let found = loop {
+            if let Some(found) = self.result_there(id, generation).await {
+                break found;
+            }
+            if !self.asks_again(id, generation) {
+                return;
+            }
+            is_restarted = true;
+            tokio::time::sleep(POLL_EVERY).await;
         };
         let Some(result) = found else {
             return self.follow_no_more(id, None).await;
@@ -347,12 +355,19 @@ impl Machines {
             if !Inner::not_updating_entry(entry, generation) || entry.update.is_some() {
                 return;
             }
-            entry.update = Some(result.clone());
-            self.inner.emit_update(id, &result);
+            let shown = match is_restarted && !running {
+                true => UpdateResult::INSTALLING,
+                false => result.clone(),
+            };
+            self.inner.emit_update(id, &shown);
+            entry.update = Some(shown);
         }
         if running {
             let ended = self.poll_update(id, generation).await;
             self.end_update(id, generation, ended).await;
+        } else if is_restarted {
+            let ended = Ended::Answered(Some(result));
+            self.end_update(id, generation, Some(ended)).await;
         } else {
             self.follow_no_more(id, Some(&result)).await;
         }
@@ -389,22 +404,22 @@ impl Machines {
         }
     }
 
-    fn ask_again_later(&self, id: &MachineId, generation: u64) {
+    fn asks_again(&self, id: &MachineId, generation: u64) -> bool {
         let is_connected_anew = {
             let mut table = self.inner.table();
             let Some(entry) = table.entries.get_mut(id) else {
-                return;
+                return false;
             };
+            if Inner::not_updating_entry(entry, generation) && entry.update.is_none() {
+                return true;
+            }
             entry.update_lost = entry.update.is_none();
             entry.generation != generation
         };
-        let (machines, id) = (self.clone(), id.clone());
-        tokio::spawn(async move {
-            if !is_connected_anew {
-                tokio::time::sleep(POLL_EVERY).await;
-            }
-            machines.pick_up_lost_update(&id);
-        });
+        if is_connected_anew {
+            self.pick_up_lost_update(id);
+        }
+        false
     }
 
     async fn end_update(&self, id: &MachineId, generation: u64, ended: Option<Ended>) {
