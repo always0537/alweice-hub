@@ -76,7 +76,11 @@ function emptyOf(m: MachineId): Empty | null {
 watch(
   () => {
     if (sessionsState.sessions === null) return null
-    const lists = machinesState.order.map((m) => ({ machine: m, sessions: sessionsOf(m).sessions }))
+    const lists = machinesState.order.map((m) => ({
+      machine: m,
+      sessions: sessionsOf(m).sessions,
+      terminals: [],
+    }))
     const present = keysStillThere(prefs.value.collapsed, lists, machinesState.loaded)
     return [...present].sort().join('\n')
   },
@@ -93,7 +97,7 @@ watch(
   { immediate: true },
 )
 const selectedPlace = computed(() =>
-  selected.value === null ? null : placeOf(machines.value, selected.value),
+  selected.value === null ? null : placeOf(machines.value, { kind: 'session', ...selected.value }),
 )
 function openGroups({ machine, groups }: Place) {
   expand(groups)

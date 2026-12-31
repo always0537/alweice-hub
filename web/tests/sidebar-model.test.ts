@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import type { Session, SessionFolder } from '../src/api'
+import type { Session, SessionFolder, Terminal } from '../src/api'
 import {
   buildMachines,
   buildTree,
   keysStillThere,
+  placeOf,
   type Filter,
   type Prefs,
   type Project,
   type StatusGroup,
+  type TerminalCard,
+  type Tree,
 } from '../src/components/sidebar/model'
-import { sessionOf } from './harness'
+import { aTerminal, sessionOf } from './harness'
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const BASE_MS = 1_765_000_000_000
@@ -535,9 +538,9 @@ describe('machines (PRD-33)', () => {
 
   it('keys still there', () => {
     const lists = [
-      { machine: 'local', sessions: [s(1, MAIN)] },
-      { machine: 'a', sessions: [s(2, WT1), s(3, MAIN)] },
-      { machine: 'b', sessions: null },
+      { machine: 'local', sessions: [s(1, MAIN)], terminals: [] },
+      { machine: 'a', sessions: [s(2, WT1), s(3, MAIN)], terminals: [] },
+      { machine: 'b', sessions: null, terminals: null },
     ]
     const collapsed = [
       'pj:R1',
@@ -568,5 +571,146 @@ describe('machines (PRD-33)', () => {
       'm:b:pj:R5',
       'm:gone:pj:R1',
     ])
+  })
+})
+
+describe('terminals', () => {
+  const t = (n: number, folder: SessionFolder, over: Partial<Terminal> = {}): Terminal =>
+    aTerminal(ulid(n), { cwd: folder.key, folder, ...over })
+  const tree = (sessions: Session[], terminals: Terminal[], prefs = P, filter = ALL): Tree =>
+    buildTree(sessions, null, prefs, filter, 'local', new Map(), terminals)
+  const terminalIds = (cards: TerminalCard[]) => cards.map((c) => c.terminal.id)
+  const both = (x: { cards: { session: Session }[]; terminals: TerminalCard[] }) => [
+    ids(x.cards),
+    terminalIds(x.terminals),
+  ]
+  const keys = (x: Tree) => (x.groups as Project[]).map((p) => p.key)
+  const LAST: Prefs = { ...P, sortBy: 'lastSent' }
+
+  it('go under the conversations of their own folder', () => {
+    const [app, notes, tool] = tree(
+      [s(9, MAIN), s(8, WT1), s(7, OTHER)],
+      [t(10, MAIN), t(6, WT2), t(8, NOTES)],
+    ).groups as Project[]
+    expect(app!.workspaces.map((w) => [w.key, ...both(w)])).toEqual([
+      ['ws:/r/app', [ulid(9)], [ulid(10)]],
+      ['ws:/w/app-feat-x', [ulid(8)], []],
+      ['ws:/w/app-fix-y', [], [ulid(6)]],
+    ])
+    expect(both(notes!.single!)).toEqual([[], [ulid(8)]])
+    expect(notes).toMatchObject({ title: 'notes', tip: '/home/me/notes' })
+    expect(notes!.single!.newIn).toBe('/home/me/notes')
+    expect(both(tool!.single!)).toEqual([[ulid(7)], []])
+  })
+
+  it('are sorted among themselves, by when they were added or last typed in', () => {
+    const sessions = [s(3, MAIN, { lastSentAt: at(3) }), s(2, MAIN, { lastSentAt: at(50) })]
+    const terminals = [t(6, MAIN), t(5, MAIN, { lastTypedAt: at(90) }), t(4, MAIN)]
+    const inMain = (prefs: Prefs, list = terminals) =>
+      both((tree(sessions, list, prefs).groups as Project[])[0]!.single!)
+    expect(inMain(P)).toEqual([[ulid(3), ulid(2)], [ulid(6), ulid(5), ulid(4)]])
+    expect(inMain(LAST)).toEqual([[ulid(2), ulid(3)], [ulid(5), ulid(6), ulid(4)]])
+    const typed = terminals.map((x) => (x.id === ulid(4) ? { ...x, lastTypedAt: at(99) } : x))
+    expect(inMain(LAST, typed)).toEqual([[ulid(2), ulid(3)], [ulid(4), ulid(5), ulid(6)]])
+  })
+
+  it('do not move a project that has conversations', () => {
+    const sessions = [s(3, MAIN), s(2, OTHER)]
+    for (const prefs of [P, LAST]) {
+      expect(keys(tree(sessions, [], prefs))).toEqual(['pj:R1', 'pj:R2'])
+      const typed = t(9, OTHER, { busy: true, lastTypedAt: at(99) })
+      expect(keys(tree(sessions, [typed], prefs))).toEqual(['pj:R1', 'pj:R2'])
+    }
+  })
+
+  it('place a project that has only terminals', () => {
+    const sessions = [s(5, MAIN), s(3, OTHER)]
+    expect(keys(tree(sessions, [t(4, NOTES)]))).toEqual(['pj:R1', 'pj:/home/me/notes', 'pj:R2'])
+    const typed = t(4, NOTES, { lastTypedAt: at(9) })
+    expect(keys(tree(sessions, [typed], LAST))[0]).toBe('pj:/home/me/notes')
+  })
+
+  it('are pinned below the pinned conversations, the newest pin first', () => {
+    const { pinned, groups } = tree(
+      [s(2, MAIN, { pinnedAt: at(1) }), s(1, MAIN, { pinnedAt: at(2) })],
+      [t(4, MAIN, { pinnedAt: at(8) }), t(3, NOTES, { pinnedAt: at(9) })],
+    )
+    expect(both(pinned!)).toEqual([[ulid(1), ulid(2)], [ulid(3), ulid(4)]])
+    expect(pinned!.terminals.map((c) => [c.showWhere, c.where])).toEqual([
+      [true, 'notes'],
+      [true, 'app · main'],
+    ])
+    expect(groups).toEqual([])
+  })
+
+  it('are one group at the bottom of each machine by status', () => {
+    const sessions = [s(2, MAIN, { turnRunning: true })]
+    const terminals = [t(4, WT1, { busy: true }), t(3, MAIN, { state: 'ended' }), t(5, NOTES)]
+    const lists: Record<string, Terminal[]> = { local: terminals, a: terminals, b: [] }
+    const machines = buildMachines(['local', 'a', 'b'], () => sessions, null, S, ALL, [], (m) => lists[m]!)
+    for (const { tree } of machines) expect(tree.groups.map((g) => g.key.slice(-7))).toEqual(['working'])
+    const groups = machines.map((x) => x.tree.terminalGroup)
+    expect(groups.map((g) => g?.key)).toEqual(['terminals', 'm:a:terminals', undefined])
+    expect(groups[0]!.count).toBe(3)
+    expect(groups[0]!.terminals.map((c) => [c.terminal.id, c.status, c.where, c.showWhere])).toEqual([
+      [ulid(5), 'idle', 'notes', true],
+      [ulid(4), 'working', 'app · feat-x', true],
+      [ulid(3), 'ended', 'app · main', true],
+    ])
+    expect(tree(sessions, terminals).terminalGroup).toBeNull()
+  })
+
+  it('count, but give no light', () => {
+    const busy = { busy: true }
+    const sessions = [s(3, MAIN), s(2, MAIN, { pinnedAt: at(1) })]
+    const terminals = [
+      t(9, MAIN, busy),
+      t(8, WT1, busy),
+      t(7, OTHER, { ...busy, pinnedAt: at(1) }),
+      t(1, NOTES, busy),
+    ]
+    const { pinned, groups } = tree(sessions, terminals)
+    const [app, notes] = groups as Project[]
+    expect(pinned).toMatchObject({ count: 2, worst: 'idle' })
+    expect(app).toMatchObject({ count: 3, worst: 'idle' })
+    expect(app!.workspaces.map((w) => [w.count, w.worst])).toEqual([
+      [1, null],
+      [2, 'idle'],
+    ])
+    expect(notes).toMatchObject({ count: 1, worst: null })
+    const machine = (list: Session[]) =>
+      buildMachines(['a'], () => list, null, P, ALL, ['a'], () => terminals)[0]!
+    expect(machine(sessions)).toMatchObject({ count: 6, worst: 'idle' })
+    expect(machine([])).toMatchObject({ count: 4, worst: null })
+  })
+
+  it('are found by name, folder and branch', () => {
+    const terminals = [t(4, MAIN, { name: 'Dev server' }), t(3, WT1), t(2, NOTES)]
+    const search = (query: string) =>
+      (tree([s(1, MAIN)], terminals, P, { query }).groups as Project[]).map((p) => both(p.single!))
+    expect(search('dev SERVER')).toEqual([[[], [ulid(4)]]])
+    expect(search('feat-x')).toEqual([[[], [ulid(3)]]])
+    expect(search('/home/me')).toEqual([[[], [ulid(2)]]])
+    expect(search('nothing')).toEqual([])
+  })
+
+  it('keep what was folded, and are found where they are', () => {
+    const folded = ['pj:/home/me/notes', 'terminals', 'pj:gone']
+    const kept = (terminals: Terminal[] | null) => {
+      const there = keysStillThere(folded, [{ machine: 'local', sessions: [], terminals }], true)
+      return folded.filter((k) => there.has(k))
+    }
+    expect(kept([t(1, NOTES)])).toEqual(['pj:/home/me/notes', 'terminals'])
+    expect(kept(null)).toEqual(folded)
+    expect(kept([])).toEqual(['terminals'])
+
+    const machines = (prefs: Prefs) =>
+      buildMachines(['local', 'a'], () => [s(1, MAIN)], null, prefs, ALL, [], () => [t(1, NOTES)])
+    const at = { machine: 'a', id: ulid(1) }
+    const groupsOf = (kind: 'session' | 'terminal', prefs = P) =>
+      placeOf(machines(prefs), { ...at, kind })!.groups
+    expect(groupsOf('terminal')).toEqual(['m:a:pj:/home/me/notes'])
+    expect(groupsOf('terminal', S)).toEqual(['m:a:terminals'])
+    expect(groupsOf('session')).toEqual(['m:a:pj:R1'])
   })
 })
