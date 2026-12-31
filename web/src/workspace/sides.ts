@@ -17,6 +17,7 @@ import {
   windowWidth,
 } from './layout'
 import { minSize } from './parts'
+import { rightView, startRightView } from './rightView'
 import { layout } from './tabs'
 
 export function mainMinWidth(): number {
@@ -27,9 +28,10 @@ export function mainMinWidth(): number {
 export function startSides(router: Router) {
   const { width, collapsed } = useSidebarLayout()
 
+  const severalShown = computed(() => severalPanes.value && rightView.value === 'files')
   const sidebarSide = () => ({ open: !collapsed.value, width: width.value })
   const filesWidth = computed(() =>
-    severalPanes.value
+    severalShown.value
       ? listsWidth(windowWidth(), sidebarSide(), paneWidths.value, mainMinWidth())
       : rightPanel.width,
   )
@@ -53,7 +55,7 @@ export function startSides(router: Router) {
   function fit(changed: 'left' | 'right' | null) {
     const w = window.innerWidth
     const mainMin = mainMinWidth()
-    if (severalPanes.value) {
+    if (severalShown.value) {
       const out = fitLists(w, sidebarSide(), rightPanel.open, changed, mainMin)
       collapsed.value = !out.left.open
       width.value = out.left.width
@@ -87,10 +89,18 @@ export function startSides(router: Router) {
   window.addEventListener('resize', onResize)
   onScopeDispose(() => window.removeEventListener('resize', onResize))
 
+  startRightView()
   startFilePanel()
-  watch(severalPanes, (several) => {
-    if (several) fit('right')
-    else apply(fitLastList(window.innerWidth, sidebarSide(), { ...rightPanel }, mainMinWidth()))
+  let narrowed: { from: number; to: number } | null = null
+  watch(severalShown, (several) => {
+    if (several) {
+      if (rightPanel.width === narrowed?.to) rightPanel.width = narrowed.from
+      fit('right')
+      return
+    }
+    const from = rightPanel.width
+    apply(fitLastList(window.innerWidth, sidebarSide(), { ...rightPanel }, mainMinWidth()))
+    narrowed = severalPanes.value ? { from, to: rightPanel.width } : null
   })
   startTrashView()
   startTransfersView(router)

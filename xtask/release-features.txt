@@ -400,8 +400,10 @@ time alloc
 time default
 time formatting
 time macros
+time parsing
 time std
 time-macros formatting
+time-macros parsing
 tokio bytes
 tokio default
 tokio fs

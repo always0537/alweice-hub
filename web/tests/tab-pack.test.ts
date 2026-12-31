@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
 import type { TabPack } from '../src/workspace/pack'
+import type { Tab } from '../src/workspace/tabs'
 import { type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import {
   arrive,
@@ -109,6 +110,30 @@ describe('words that cannot be handed over', () => {
     await wait(300)
     expect(doc.text()).toBe('abWORDS')
   })
+})
+
+it('a diff is packed as it is, and put back or taken in', async () => {
+  const diff: Tab = {
+    kind: 'diff',
+    machine: 'local',
+    root: '/w/app',
+    path: 'src/new.ts',
+    from: 'src/old.ts',
+    group: 'committed',
+  }
+  const one = await started(await openWindow(PATH))
+  const { insertTab, tabKey, tabs } = await import('../src/workspace/tabs')
+  insertTab(diff, null)
+  const packed = (await one.packTab(tabKey(diff)))!
+  expect(packed.pack).toEqual({ v: 1, tab: diff })
+  expect(tabs.value).toHaveLength(1)
+  packed.keep()
+  expect(tabs.value).toContainEqual(diff)
+
+  const two = await started(await openWindow())
+  two.unpackTab(JSON.parse(JSON.stringify(packed.pack)) as TabPack, null)
+  const there = await import('../src/workspace/tabs')
+  expect(there.tabs.value).toEqual([diff])
 })
 
 it('the window loaded again while its tab is out: another one finds the words', async () => {

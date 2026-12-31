@@ -21,9 +21,24 @@ import {
 } from '../src/sessions'
 import { texts } from '../src/texts'
 import { useTheme } from '../src/theme'
-import { closeDialog, ui } from '../src/ui'
-import { startTabs } from '../src/workspace/tabs'
-import { answer, calls, error, lastSocket, later, sessionOf, useFakeCore } from './harness'
+import { closeDialog, setDrawer, setRightDrawer, ui } from '../src/ui'
+import { closeRightPanel, resetRightPanel, rightPanel } from '../src/workspace/layout'
+import { isViewShown, showRight } from '../src/workspace/rightView'
+import { activeTab, openDiff, startTabs } from '../src/workspace/tabs'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  later,
+  open,
+  router as appRouter,
+  sessionOf,
+  settle as settleApp,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -1982,5 +1997,121 @@ describe('machines in the sidebar (PRD-33)', () => {
 
     await w.get('[data-test=clear-search]').trigger('click')
     expect(textsOf('rail-machine-name')).toEqual(['This computer', 'box-a', 'box-b'])
+  })
+})
+
+describe('the git button of a card', () => {
+  const APP = inRepo('/r/app', '/r/app', 'main')
+  const gitOf = (id: string) => itemOf(id).find('[data-test=session-git]')
+
+  it('is there while the folder is in git, as far as is known', async () => {
+    await mountSidebar('/', [
+      sessionIn('S1', APP),
+      sessionIn('S2', { ...APP, kind: 'worktree' }),
+      sessionIn('S3', { ...APP, gitError: 'fatal: bad object' }),
+      sessionIn('S4', { ...APP, missing: true }),
+      sessionIn('S5', plain('/w/plain')),
+      sessionIn('S6', { ...plain('/w/new'), kind: 'unknown' }),
+    ])
+    for (const id of ['S1', 'S2', 'S3', 'S4']) {
+      expect(gitOf(id).attributes('aria-label'), id).toBe('Git changes')
+      expect(gitOf(id).attributes('data-tip'), id).toBe('Git changes')
+      expect(gitOf(id).classes(), id).not.toContain('opacity-0')
+    }
+    for (const id of ['S5', 'S6']) expect(gitOf(id).exists(), id).toBe(false)
+  })
+
+  it('is reached by itself, and leaves the link of the card as it is', async () => {
+    await mountSidebar('/', [sessionIn('S1', APP)])
+    const git = gitOf('S1').element as HTMLElement
+    expect(git.tagName).toBe('BUTTON')
+    expect(git.tabIndex).toBe(0)
+    expect(git.closest('a')).toBeNull()
+    expect(cardOf('S1').element.nextElementSibling).toBe(git)
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })
+    cardOf('S1').element.addEventListener('click', (e) => e.preventDefault())
+    cardOf('S1').element.dispatchEvent(click)
+    await settle()
+    expect(activeTab.value).toBeNull()
+  })
+
+  describe('pressed', () => {
+    const setWidth = (value: number) => {
+      Object.defineProperty(window, 'innerWidth', { value, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+    }
+    const shownId = () => (activeTab.value?.kind === 'session' ? activeTab.value.id : null)
+    const press = async (id: string) => {
+      const card = wrapper.findAll('li').find((li) => li.find(`[href="/sessions/${id}"]`).exists())!
+      await card.get('[data-test=session-git]').trigger('click')
+      await settleApp()
+    }
+    async function start(width: number) {
+      setWidth(width)
+      resetRightPanel()
+      const sessions = [sessionIn('S1', APP), sessionIn('S2', inRepo('/r/tool', '/r/tool', 'main'))]
+      answer('GET /api/auth/state', state(true, true))
+      answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
+      for (const { id } of sessions) answer(`GET /api/sessions/${id}/items`, 'pending')
+      answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
+      const listed = { path: '/r', parent: '/', roots: ['/'], total: 0, offset: 0, entries: [], mtime: 1 }
+      for (const path of ['/r/app', '/r/tool']) {
+        answer(`GET /api/files/list?path=${encodeURIComponent(path)}&offset=0`, { status: 200, body: listed })
+      }
+      answer('POST /api/files/watch', { status: 200, body: { lease: 'L', watching: [], fallback: [] } })
+      answer('POST /api/files/stat', { status: 200, body: { items: [] } })
+      await open('/sessions/S1')
+      await settleApp()
+    }
+    const changesOf = () =>
+      calls.filter((c) => c.path.startsWith('/api/git/changes')).map((c) => c.path.split('folder=')[1])
+    afterEach(() => {
+      closeRightPanel()
+      setWidth(1024)
+    })
+
+    it('on a wide screen: goes to the conversation and opens its changes', async () => {
+      await start(1600)
+      showRight('files')
+      await press('S2')
+      expect(shownId()).toBe('S2')
+      expect(appRouter.currentRoute.value.path).toBe('/sessions/S2')
+      expect(rightPanel.open).toBe(true)
+      expect(isViewShown('git')).toBe(true)
+      expect(changesOf()).toEqual([encodeURIComponent('/r/tool')])
+      await press('S2')
+      expect(isViewShown('git')).toBe(true)
+    })
+
+    it.each(['S1', 'S2'])('on a narrow screen: the drawer stays open at %s', async (id) => {
+      await start(375)
+      setDrawer(true)
+      await settleApp()
+      await press(id)
+      expect(appRouter.currentRoute.value.path).toBe(`/sessions/${id}`)
+      expect(shownId()).toBe(id)
+      expect(ui.rightDrawer).toBe(true)
+      expect(ui.drawer).toBe(false)
+      expect(isViewShown('git')).toBe(true)
+    })
+
+    it('on a narrow screen: whatever goes elsewhere closes the drawer, as before', async () => {
+      await start(375)
+      await press('S2')
+      openDiff('local', '/r/tool', { path: 'a.ts', from: null }, 'uncommitted')
+      await settleApp()
+      expect(ui.rightDrawer).toBe(false)
+
+      await press('S2')
+      expect(ui.rightDrawer).toBe(true)
+      await appRouter.push('/sessions/S1')
+      await settleApp()
+      expect(ui.rightDrawer).toBe(false)
+
+      setRightDrawer(true)
+      await appRouter.push('/sessions/S2')
+      await settleApp()
+      expect(ui.rightDrawer).toBe(false)
+    })
   })
 })

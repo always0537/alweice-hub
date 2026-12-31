@@ -118,13 +118,17 @@ export async function start(root: Box, current: PartId = 'a1', path = '/sessions
   await load(path)
 }
 
-export function serveItems(id: string, items: Item[]): void {
+export function serveItems(
+  id: string,
+  items: Item[],
+  session = sessionOf(id, { state: 'running' }),
+): void {
   answer(`GET /api/sessions/${id}/items`, {
     status: 200,
     body: {
       items,
       unavailable: false,
-      session: sessionOf(id, { state: 'running' }),
+      session,
       pending: [],
       queued: [],
       turnRunning: false,

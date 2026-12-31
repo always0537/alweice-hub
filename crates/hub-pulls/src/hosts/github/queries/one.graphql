@@ -1,0 +1,31 @@
+query One($owner: String!, $repo: String!, $number: Int!, $mine: String!, $asked: String!, $reviewed: String!) {
+  viewer {
+    login
+  }
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      ...PullFields
+    }
+  }
+  mine: search(type: ISSUE, first: 100, query: $mine) {
+    nodes {
+      ... on PullRequest {
+        number
+      }
+    }
+  }
+  asked: search(type: ISSUE, first: 100, query: $asked) {
+    nodes {
+      ... on PullRequest {
+        number
+      }
+    }
+  }
+  reviewed: search(type: ISSUE, first: 100, query: $reviewed) {
+    nodes {
+      ... on PullRequest {
+        number
+      }
+    }
+  }
+}

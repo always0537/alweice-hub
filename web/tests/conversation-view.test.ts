@@ -1218,7 +1218,7 @@ describe('a conversation of another machine (PRD-33)', () => {
     await byTest('background-stop').trigger('click')
     await settle()
 
-    const posts = calls.filter((c) => c.method === 'POST').map((c) => c.path)
+    const posts = calls.filter((c) => c.method === 'POST' && c.path !== '/api/pulls/refresh').map((c) => c.path)
     expect(posts).toEqual([
       remote('/sessions/S1/prompts'),
       remote('/sessions/S1/interrupt'),

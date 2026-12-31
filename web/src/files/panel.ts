@@ -4,7 +4,7 @@ import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
 import { session } from '../session'
 import { sessionsOf } from '../sessions'
-import { rightPanelShown } from '../workspace/layout'
+import { isViewShown } from '../workspace/rightView'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
 import { activeToKeep, closePanesGone, panesToKeep, restorePanes } from './extraPanes'
@@ -230,7 +230,7 @@ function followTab(tab: Tab | null): void {
     else enterOwner(tab.machine, tab.id)
     return
   }
-  if (tab === null) panelState.revealed = null
+  if (tab?.kind !== 'file') panelState.revealed = null
   if (panelState.owner === null) {
     const list = tabs.value
     const near = first && tab ? nearestSession(list, list.indexOf(tab)) : null
@@ -258,7 +258,7 @@ function signOut(): void {
 }
 
 function unreadRoots(): PanelLocation[] {
-  if (!rightPanelShown.value || !panelReady()) return []
+  if (!isViewShown('files') || !panelReady()) return []
   return allPanes()
     .map((p) => p.location)
     .filter((loc) => loc !== null)

@@ -239,7 +239,7 @@ impl Services {
 
 fn not_renewed(error: SignInError) -> ServiceError {
     ServiceError::Unreachable(match error {
-        SignInError::Refused(why) => return ServiceError::Refused(why),
+        SignInError::Refused(said) => return ServiceError::Refused { status: None, said },
         SignInError::Unreachable(reason) => reason,
         SignInError::Unsupported => Reason::Garbled,
         _ => Reason::Failed,

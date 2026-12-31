@@ -1,4 +1,4 @@
-import type { Tab } from './tabs'
+import type { DiffGroup, Tab } from './tabs'
 
 export type PartId = string
 export type Side = 'left' | 'right' | 'top' | 'bottom'
@@ -28,9 +28,9 @@ export const PART_MIN = { width: 320, height: 200 }
 const DIVIDER = 8
 
 export function tabKey(tab: Tab): string {
-  return tab.kind === 'session'
-    ? `session\u0000${tab.machine}\u0000${tab.id}`
-    : `file\u0000${tab.machine}\u0000${tab.path}`
+  if (tab.kind === 'session') return `session\u0000${tab.machine}\u0000${tab.id}`
+  if (tab.kind === 'file') return `file\u0000${tab.machine}\u0000${tab.path}`
+  return ['diff', tab.machine, tab.root, tab.path, tab.group].join('\u0000')
 }
 
 export function partsIn(box: Box): PartBox[] {
@@ -278,10 +278,20 @@ const isText = (x: unknown): x is string => typeof x === 'string'
 export const fieldsOf = (x: unknown) =>
   typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : null
 
+const isGroup = (x: unknown): x is DiffGroup => x === 'uncommitted' || x === 'committed'
+
+function asDiff(machine: string, t: Record<string, unknown>): Tab | null {
+  const { root, path, from, group } = t
+  if (!isText(root) || !isText(path) || !isGroup(group)) return null
+  if (from !== null && !isText(from)) return null
+  return { kind: 'diff', machine, root, path, from, group }
+}
+
 export function asTab(x: unknown): Tab | null {
   const t = fieldsOf(x)
   if (t === null || !isText(t.machine)) return null
   if (t.kind === 'session' && isText(t.id)) return { kind: 'session', machine: t.machine, id: t.id }
+  if (t.kind === 'diff') return asDiff(t.machine, t)
   if (t.kind !== 'file' || !isText(t.path)) return null
   const tab: Tab = { kind: 'file', machine: t.machine, path: t.path }
   if (t.mode === 'edit') tab.mode = 'edit'

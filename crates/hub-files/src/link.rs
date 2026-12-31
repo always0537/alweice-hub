@@ -16,7 +16,7 @@ use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::FilesState;
 
@@ -61,9 +61,53 @@ fn sealing_key(key: &[u8; KEY_LEN]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("a 32-byte key"))
 }
 
-pub(crate) fn seal(key: &[u8; KEY_LEN], machine: &str, path: &str) -> String {
+pub(crate) struct Link {
+    machine: String,
+    path: String,
+    diff: Option<Value>,
+}
+
+impl Link {
+    fn asked(body: &Map<String, Value>) -> Result<Self, ApiError> {
+        Ok(Self {
+            machine: string_field(body, "machine")?.to_string(),
+            path: string_field(body, "path")?.to_string(),
+            diff: body.get("diff").map(asked_diff).transpose()?,
+        })
+    }
+
+    fn json(&self, machine_key: &str, path_key: &str, diff_key: &str) -> Value {
+        let mut fields = Map::new();
+        fields.insert(machine_key.into(), json!(self.machine));
+        fields.insert(path_key.into(), json!(self.path));
+        if let Some(diff) = &self.diff {
+            fields.insert(diff_key.into(), diff.clone());
+        }
+        Value::Object(fields)
+    }
+}
+
+fn asked_diff(diff: &Value) -> Result<Value, ApiError> {
+    let diff = diff
+        .as_object()
+        .ok_or_else(|| ApiError::bad_request("\"diff\" must be an object."))?;
+    let root = string_field(diff, "root")?;
+    let group = string_field(diff, "group")?;
+    if !["uncommitted", "committed"].contains(&group) {
+        return Err(ApiError::bad_request(
+            "\"group\" must be \"uncommitted\" or \"committed\".",
+        ));
+    }
+    let from = match diff.get("from") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(string_field(diff, "from")?),
+    };
+    Ok(json!({ "root": root, "group": group, "from": from }))
+}
+
+pub(crate) fn seal(key: &[u8; KEY_LEN], link: &Link) -> String {
     let nonce = rand::random::<[u8; NONCE_LEN]>();
-    let mut sealed = json!({ "m": machine, "p": path }).to_string().into_bytes();
+    let mut sealed = link.json("m", "p", "d").to_string().into_bytes();
     sealing_key(key)
         .seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
@@ -76,7 +120,7 @@ pub(crate) fn seal(key: &[u8; KEY_LEN], machine: &str, path: &str) -> String {
     URL_SAFE_NO_PAD.encode(code)
 }
 
-pub(crate) fn open(key: &[u8; KEY_LEN], code: &str) -> Option<(String, String)> {
+pub(crate) fn open(key: &[u8; KEY_LEN], code: &str) -> Option<Link> {
     let bytes = URL_SAFE_NO_PAD.decode(code).ok()?;
     if bytes.len() < NONCE_LEN {
         return None;
@@ -88,10 +132,11 @@ pub(crate) fn open(key: &[u8; KEY_LEN], code: &str) -> Option<(String, String)> 
         .open_in_place(nonce, Aad::empty(), &mut sealed)
         .ok()?;
     let value: Value = serde_json::from_slice(plain).ok()?;
-    Some((
-        value.get("m")?.as_str()?.to_string(),
-        value.get("p")?.as_str()?.to_string(),
-    ))
+    Some(Link {
+        machine: value.get("m")?.as_str()?.to_string(),
+        path: value.get("p")?.as_str()?.to_string(),
+        diff: value.get("d").cloned(),
+    })
 }
 
 fn link_gone() -> ApiError {
@@ -119,17 +164,12 @@ pub(crate) async fn create(
     if let Err(refused) = browser_sign_in(auth) {
         return refused;
     }
-    let fields = object(body).and_then(|body| {
-        let machine = string_field(&body, "machine")?.to_string();
-        let path = string_field(&body, "path")?.to_string();
-        Ok((machine, path))
-    });
-    let (machine, path) = match fields {
-        Ok(fields) => fields,
+    let link = match object(body).and_then(|body| Link::asked(&body)) {
+        Ok(link) => link,
         Err(e) => return e.into_response(),
     };
     match key_of(&state).await {
-        Ok(key) => Json(json!({ "code": seal(&key, &machine, &path) })).into_response(),
+        Ok(key) => Json(json!({ "code": seal(&key, &link) })).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -151,7 +191,7 @@ pub(crate) async fn resolve(
         Err(e) => return e.into_response(),
     };
     match open(&key, &code) {
-        Some((machine, path)) => Json(json!({ "machine": machine, "path": path })).into_response(),
+        Some(link) => Json(link.json("machine", "path", "diff")).into_response(),
         None => link_gone().into_response(),
     }
 }

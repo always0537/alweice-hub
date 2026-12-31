@@ -9,8 +9,7 @@ import { asTab, partsIn } from '../workspace/parts'
 import {
   insertTab,
   isSame,
-  openFile,
-  openSession,
+  openTab,
   setElsewhere,
   setSkipInHistory,
   type Tab,
@@ -36,18 +35,14 @@ const TWICE_MS = 1000
 
 const tabsIn = ({ layout }: WindowRecord): Tab[] => partsIn(layout.root).flatMap((p) => p.tabs)
 
-function goTo(tab: Tab, line?: number): void {
-  if (tab.kind === 'session') openSession(tab.machine, tab.id)
-  else openFile(tab.machine, tab.path, line)
-}
-
 async function bringHere(id: string, tab: Tab, line?: number): Promise<boolean> {
   await listening
   const record = readRecord(id)
   const there = record && tabsIn(record).find((t) => isSame(t, tab))
   if (!there || !(await isOpen(id))) return false
   if (!(await askFor({ from: id, key: tabKey(there) }))) return false
-  if (line !== undefined) goTo(tab, line)
+  const wasRenamed = there.kind === 'diff' && tab.kind === 'diff' && there.from !== tab.from
+  if (line !== undefined || wasRenamed) openTab(tab, line)
   return true
 }
 
@@ -69,7 +64,7 @@ function onShow({ tab: sent, line }: Message): void {
   if (tab === null || signedOut()) return
   if (line !== undefined && (!Number.isInteger(line) || (line as number) < 1)) return
   const at = line as number | undefined
-  if (tabs.value.some((t) => isSame(t, tab))) goTo(tab, at)
+  if (tabs.value.some((t) => isSame(t, tab))) openTab(tab, at)
   else insertTab(tab.kind === 'file' && at !== undefined ? { ...tab, line: at } : tab, null)
 }
 

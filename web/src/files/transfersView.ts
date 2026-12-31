@@ -2,7 +2,7 @@ import { effectScope, reactive, watch, type EffectScope } from 'vue'
 import type { Router } from 'vue-router'
 import { lockState } from '../lock'
 import { session } from '../session'
-import { openRightPanel } from '../workspace/layout'
+import { showRight } from '../workspace/rightView'
 import { MAIN, panes } from './panes'
 import { closeTrash } from './trashView'
 
@@ -69,7 +69,7 @@ export function startTransfersView(router: Router): void {
         const query = { ...route.query }
         delete query.transfers
         await router.replace({ path: route.path, query, hash: route.hash })
-        openRightPanel()
+        showRight('files')
         openTransfers()
       },
       { immediate: true },

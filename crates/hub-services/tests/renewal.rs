@@ -133,7 +133,10 @@ fn another_word_for_an_ended_sign_in() {
     let (core, _, fake) = signed_in(Hooks::default());
     fake.expire();
     fake.answer_next(Step::Renew, error("ratelimited"));
-    let refused = Err(ServiceError::Refused("ratelimited".to_string()));
+    let refused = Err(ServiceError::Refused {
+        status: None,
+        said: "ratelimited".to_string(),
+    });
     assert_eq!(call(&core, "x", json!({})), refused);
     assert_eq!(status(&core).state, ServiceState::Connected);
     assert_eq!(kept_refresh_token(&core), Some(fake.newest_refresh_token()));

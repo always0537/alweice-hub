@@ -433,7 +433,10 @@ const pressRestart = async () => {
   await restart().trigger('click')
   await settle()
 }
-const posts = () => calls.filter((c) => c.method === 'POST').map((c) => c.path)
+const posts = () =>
+  calls
+    .filter((c) => c.method === 'POST' && c.path !== '/api/pulls/refresh')
+    .map((c) => c.path)
 const END = 'POST /api/sessions/S1/end'
 const RESUME = 'POST /api/sessions/S1/resume'
 
