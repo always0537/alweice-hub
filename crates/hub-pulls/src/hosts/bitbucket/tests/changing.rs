@@ -340,3 +340,18 @@ async fn approves() {
     .await;
     assert_eq!(rig.list()["pulls"][0]["canApprove"], false);
 }
+
+#[tokio::test]
+async fn a_paused_host_is_not_looked_at_again() {
+    let (fake, rig, seen) = read_once().await;
+    fake.instead(BRANCH, Err(refusal(429, "Slow down")));
+    assert_eq!(rig.pulls.act(KEY, seen, DELETING).await, done());
+    let asked = fake.calls.asked();
+    assert_eq!(asked.last().unwrap().what, BRANCH);
+    for _ in 0..1000 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(fake.calls.asked(), asked);
+    let told = "It was asked too often. The Hub tries again in 5 minutes.";
+    assert_eq!(problem(&rig.list()), told);
+}

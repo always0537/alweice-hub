@@ -78,6 +78,7 @@ impl Effect {
             401 => Outcome::SignIn,
             404 => Outcome::NotFound(explanation(&answer)),
             status @ 400..=499 => Outcome::Error(refused(status, explanation(&answer))),
+            // These two say that the same request has to be made elsewhere: nothing was done.
             307 | 308 => Outcome::Error(unreachable(Reason::Redirect)),
             300..=399 => Outcome::Error(self.unclear(Reason::Redirect)),
             status => Outcome::Error(self.unclear(Reason::Status(status))),
@@ -89,7 +90,6 @@ impl Effect {
             Ok(body) => body,
             Err(outcome) => return outcome,
         };
-        // These two say that the same request has to be made elsewhere: nothing was done.
         let Some(id) = id else {
             return Outcome::Result(Value::Null);
         };

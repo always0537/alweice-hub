@@ -159,7 +159,7 @@ impl Pulls {
             let look_since = pulls.note(&visit, &key, &outcome, action);
             drop(busy);
             let _ = told.send(outcome);
-            if let Some(since) = look_since {
+            if let Some(since) = look_since.filter(|_| !at.was_asked_too_often()) {
                 pulls.look_again(&visit, &pull, &key, since).await;
             }
         });
