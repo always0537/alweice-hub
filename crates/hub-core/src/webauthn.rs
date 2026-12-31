@@ -12,7 +12,7 @@ use ring::signature::{
 use serde_json::Value;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) const ES256: i64 = -7;
 pub(crate) const RS256: i64 = -257;
