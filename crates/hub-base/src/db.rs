@@ -2,6 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 

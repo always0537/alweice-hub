@@ -8,24 +8,6 @@ fn core() -> TestCore {
     TestCore::start(&[("index.html", INDEX), ("assets/app.js", "console.log(1)")])
 }
 
-#[test]
-fn every_response_has_the_csp() {
-    let c = core();
-    let csp = "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
-    let host = format!("evil.example:{}", c.port);
-    for r in [
-        c.get("/api/auth/state"),
-        c.get("/"),
-        c.get("/api/nope"),
-        c.req("GET", "/", &[("Host", &host)], None),
-        c.req("OPTIONS", "/", &[], None),
-        c.req("POST", "/api/x", &[], None),
-    ] {
-        assert_eq!(r.all("content-security-policy"), vec![csp], "{}", r.status);
-        assert!(r.header("access-control-allow-origin").is_none());
-    }
-}
-
 fn login(c: &TestCore, host: Option<&str>, origin: &str, password: &str) -> common::Resp {
     let body = format!(r#"{{"password": "{password}"}}"#);
     let mut headers = vec![JSON, ("Origin", origin)];

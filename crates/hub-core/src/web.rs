@@ -258,4 +258,15 @@ mod tests {
             "application/manifest+json"
         );
     }
+
+    #[tokio::test]
+    async fn the_content_policy_is_left_to_the_layers() {
+        let (_dir, web) = site();
+        for path in ["/", "/assets/a.js", "/%zz"] {
+            let resp = web.respond(&Method::GET, path).await;
+            let headers = resp.headers();
+            assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
+            assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        }
+    }
 }

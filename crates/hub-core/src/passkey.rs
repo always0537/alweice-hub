@@ -1,6 +1,7 @@
 //! `127.0.0.1`, `http://` proxies and proxies at an IP address cannot have passkeys.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -15,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
-use crate::auth::{Auth, MAX_PASSWORD_CHARS};
+use crate::auth::{Auth, AuthState, MAX_PASSWORD_CHARS};
 use crate::body;
 use crate::error::ApiError;
 use crate::lock::device::{PasskeyOrigin, passkey_origin};
@@ -23,9 +24,11 @@ use crate::lock::{
     OnMatch, PASSKEY_SETUP_SECS, UNLOCK_PASSKEY_OPTIONS_PATH, UNLOCK_PASSKEY_PATH, browser_sign_in,
     read_device, user_agent,
 };
-use crate::server::AppState;
 use crate::startup::random_secret;
 use crate::webauthn::{self, PasskeyError};
+
+#[cfg(test)]
+mod tests;
 
 pub const REGISTER_OPTIONS_PATH: &str = "/api/passkey/register/options";
 pub const REGISTER_PATH: &str = "/api/passkey/register";
@@ -35,7 +38,7 @@ const TIMEOUT_MS: i64 = CHALLENGE_SECS * 1000;
 const RP_NAME: &str = "Alweice Hub";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Purpose {
+enum Purpose {
     Register,
     Unlock,
 }
@@ -55,7 +58,7 @@ struct Slot {
 }
 
 #[derive(Default)]
-pub(crate) struct Challenges(Mutex<HashMap<String, Slot>>);
+struct Challenges(Mutex<HashMap<String, Slot>>);
 
 impl Challenges {
     fn entries(&self, now: i64) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
@@ -112,15 +115,33 @@ impl Slot {
     }
 }
 
-pub(crate) fn routes() -> Router<Arc<AppState>> {
+#[derive(Clone)]
+struct PasskeyState {
+    auth: AuthState,
+    passkey_challenges: Arc<Challenges>,
+}
+
+impl Deref for PasskeyState {
+    type Target = AuthState;
+
+    fn deref(&self) -> &AuthState {
+        &self.auth
+    }
+}
+
+pub(crate) fn routes(auth: AuthState) -> Router {
     Router::new()
         .route(REGISTER_OPTIONS_PATH, post(register_options))
         .route(REGISTER_PATH, post(register))
         .route(UNLOCK_PASSKEY_OPTIONS_PATH, post(unlock_options))
         .route(UNLOCK_PASSKEY_PATH, post(unlock))
+        .with_state(PasskeyState {
+            auth,
+            passkey_challenges: Arc::default(),
+        })
 }
 
-fn address(state: &AppState, headers: &HeaderMap) -> Result<(String, String), Response> {
+fn address(state: &PasskeyState, headers: &HeaderMap) -> Result<(String, String), Response> {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     let message = match passkey_origin(host, state.port, &state.config.proxy_origins) {
         PasskeyOrigin::Yes { origin, rp_id } => return Ok((origin, rp_id)),
@@ -161,7 +182,7 @@ fn device_id_bytes(id: &str) -> Option<Vec<u8>> {
 }
 
 async fn register_options(
-    State(state): State<Arc<AppState>>,
+    State(state): State<PasskeyState>,
     auth: Option<Extension<Auth>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -270,7 +291,7 @@ fn credential_parts(body: &Map<String, Value>) -> Option<(Vec<u8>, &Value)> {
 }
 
 async fn register(
-    State(state): State<Arc<AppState>>,
+    State(state): State<PasskeyState>,
     auth: Option<Extension<Auth>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -353,7 +374,7 @@ struct Stored {
     count: u32,
 }
 
-async fn stored_passkey(state: &AppState, id_hash: &str) -> Result<Option<Stored>, Response> {
+async fn stored_passkey(state: &PasskeyState, id_hash: &str) -> Result<Option<Stored>, Response> {
     type Row = (Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, Option<i64>);
     let key = id_hash.to_string();
     let row: Option<Row> = state
@@ -384,7 +405,7 @@ async fn stored_passkey(state: &AppState, id_hash: &str) -> Result<Option<Stored
 }
 
 async fn unlock_options(
-    State(state): State<Arc<AppState>>,
+    State(state): State<PasskeyState>,
     auth: Option<Extension<Auth>>,
     headers: HeaderMap,
 ) -> Response {
@@ -418,7 +439,7 @@ async fn unlock_options(
 }
 
 async fn unlock(
-    State(state): State<Arc<AppState>>,
+    State(state): State<PasskeyState>,
     auth: Option<Extension<Auth>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,

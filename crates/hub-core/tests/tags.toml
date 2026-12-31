@@ -24,9 +24,6 @@ uses = [
     "hub-transfers",
 ]
 
-[db_busy]
-uses = ["hub-agents", "hub-files", "hub-machines"]
-
 [devices_cross]
 uses = ["hub-machines", "hub-sessions"]
 

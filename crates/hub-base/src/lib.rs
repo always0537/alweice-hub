@@ -12,9 +12,11 @@ pub mod lock;
 pub mod log;
 mod part;
 pub mod paths;
+#[cfg(test)]
+mod rig;
 pub mod stop;
 pub mod store;
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod web;
 
