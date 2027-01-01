@@ -5,6 +5,7 @@ mod hooks;
 #[cfg(test)]
 mod rig;
 pub mod schedule;
+pub mod scripts;
 mod state;
 mod store;
 #[cfg(any(test, feature = "testing"))]
