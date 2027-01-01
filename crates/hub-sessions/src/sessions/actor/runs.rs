@@ -96,12 +96,9 @@ impl Actor {
     }
 
     pub(super) async fn run_deferred(&mut self, queued: &mut Queued) {
-        if !self.stopping {
-            return;
-        }
         let runs = self.runs_with(queued);
         queued.run = None;
-        self.runs_dropped(runs, None, false).await;
+        self.runs_dropped(runs, None, !self.stopping).await;
     }
 
     pub(super) async fn run_not_given(
@@ -124,13 +121,12 @@ impl Actor {
         }
     }
 
-    pub(super) async fn stop_waiting_runs(&mut self) {
-        let deferred = self.deferred.iter_mut();
-        let mut runs: Vec<String> = deferred.filter_map(|queued| queued.run.take()).collect();
-        if self.sessions.live().stopping_of(&self.id).is_asked() {
-            runs.append(&mut self.runs_to_go_on);
+    pub(super) async fn stop_runs_to_go_on(&mut self) {
+        let is_asked = self.sessions.live().stopping_of(&self.id).is_asked();
+        if is_asked {
+            let runs = std::mem::take(&mut self.runs_to_go_on);
+            self.sessions.end_runs(runs, RunEnd::STOPPED).await;
         }
-        self.sessions.end_runs(runs, RunEnd::STOPPED).await;
     }
 
     pub(super) fn all_runs(&mut self) -> Vec<String> {

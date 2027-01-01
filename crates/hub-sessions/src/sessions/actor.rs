@@ -1142,9 +1142,8 @@ impl Actor {
             self.mail_dropped(mail, by_agent).await;
             self.send_next().await;
         } else if let Some(prompt) = take(&mut self.deferred, prompt_id) {
-            let (mail, runs) = (Carried::by(&prompt), self.runs_with(&prompt));
+            let mail = Carried::by(&prompt);
             self.drop_queued(prompt, reason);
-            self.runs_dropped(runs, reason, by_agent).await;
             self.mail_dropped(mail, by_agent).await;
             if self.deferred.is_empty() {
                 self.release_held().await;
@@ -1608,7 +1607,7 @@ impl Actor {
 
     async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
         self.sessions.live().user_stopped(&self.id);
-        self.stop_waiting_runs().await;
+        self.stop_runs_to_go_on().await;
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
             return;

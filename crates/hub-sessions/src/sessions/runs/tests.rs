@@ -512,7 +512,7 @@ async fn how_a_run_ends() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn one_put_off_without_a_stop_is_still_to_be_read() {
+async fn one_put_off_without_a_stop_has_failed() {
     let rig = Rig::new();
     let put_off = ev("prompt_deferred", json!({"promptId": "p2"}));
     let steps = json!([delay(1000), put_off, turn_failed("boom")]);
@@ -522,10 +522,38 @@ async fn one_put_off_without_a_stop_is_still_to_be_read() {
     });
     let mut sub = subscribe(&rig.sessions).await;
     let (id, run) = rig.given_mid_turn(script).await;
+    let why = json!("The agent did not take it.");
+    rig.assert_ends(&mut sub, &run, "failed", why.clone()).await;
     rig.wait_idle(&id).await;
+
+    let next = rig.run_to_session(&id);
+    rig.start(&next).await.unwrap();
+    rig.assert_ends(&mut sub, &next, "done", Value::Null).await;
     rig.assert_tells_no_more(&mut sub).await;
-    rig.tell(&id, "next").await;
-    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+    let given = rig.users_items(&id).await;
+    let read = given.iter().filter(|item| item["text"] == TEXT);
+    assert_eq!(read.count(), 2);
+    let failed = rig.state_of_run(&run).await.unwrap();
+    assert_eq!((failed.state, json!(failed.why)), (RunState::Failed, why));
+}
+
+#[tokio::test(start_paused = true)]
+async fn putting_off_the_word_to_go_on_cuts_off_its_runs() {
+    let rig = Rig::new();
+    let (id, run) = rig.held_run().await;
+    let put_off = ev("prompt_deferred", json!({"promptId": "p3"}));
+    rig.write_script(new_script(json!({
+        "addPrompts": [{"read": "never"}],
+        "answers": [{"steps": [put_off, turn_failed("boom")]}],
+    })));
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.ask_to_stop().await;
+    rig.sessions.go_on().await;
+    rig.wait_for_news(NOT_UPDATED).await;
+    rig.allow_it(&id).await;
+    rig.assert_ends(&mut sub, &run, "cut_off", Value::Null)
+        .await;
+    rig.assert_tells_no_more(&mut sub).await;
 }
 
 #[tokio::test(start_paused = true)]
