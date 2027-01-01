@@ -1,24 +1,44 @@
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use hub_live::caller::Caller;
+use hub_live::tool::{Called, Place};
 use serde_json::json;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::*;
+use crate::MachinesState;
+use crate::machines::tests::{Harness, harness, row};
+use crate::state::tests::state_with;
 
 const MAY_BE_DONE: &str = "It may have been done.";
 const WAIT: Duration = Duration::from_secs(75);
 
-struct FakeInbox {
-    owner: Option<String>,
+pub(crate) const LAUNCH: &str = "the-launch";
+
+#[derive(Default)]
+pub(crate) struct FakeInbox(Mutex<Vec<(String, String)>>, Mutex<Option<String>>);
+
+impl FakeInbox {
+    pub(crate) fn owned_by(&self, owner: Option<&str>) {
+        *self.1.lock().unwrap() = owner.map(str::to_string);
+    }
+
+    pub(crate) fn delivered(&self) -> Vec<(String, String)> {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
 impl SessionInbox for FakeInbox {
     async fn owner_elsewhere(&self, _id: &str) -> Option<String> {
-        self.owner.clone()
+        self.1.lock().unwrap().clone()
     }
 
-    async fn deliver(&self, _id: &str, _mail: Mail) -> Result<(), InboxError> {
+    async fn deliver(&self, id: &str, mail: Mail) -> Result<(), InboxError> {
+        let mail = (id.to_string(), mail.text);
+        self.0.lock().unwrap().push(mail);
         Ok(())
     }
 
@@ -26,14 +46,19 @@ impl SessionInbox for FakeInbox {
         (Err(InboxError::StartedElsewhere), None)
     }
 
-    fn is_owner(&self, _id: &str, _caller: &Caller) -> bool {
-        true
+    fn is_owner(&self, _id: &str, caller: &Caller) -> bool {
+        let Caller::Elsewhere { launch, .. } = caller else {
+            return false;
+        };
+        launch
+            .as_ref()
+            .is_some_and(|shown| shown.as_str() == LAUNCH)
     }
 }
 
-struct FakeSight {
-    seen: Vec<InSight>,
-    handed: Option<Handed>,
+pub(crate) struct FakeSight {
+    pub(crate) seen: Vec<InSight>,
+    pub(crate) handed: Option<Handed>,
 }
 
 #[async_trait]
@@ -51,7 +76,7 @@ impl Sight for FakeSight {
     }
 }
 
-fn in_sight(id: &str, updated_at: i64) -> InSight {
+pub(crate) fn in_sight(id: &str, updated_at: i64) -> InSight {
     InSight {
         id: id.to_string(),
         title: "T".to_string(),
@@ -68,8 +93,33 @@ fn in_sight(id: &str, updated_at: i64) -> InSight {
     }
 }
 
+pub(crate) struct Hub {
+    pub(crate) h: Harness,
+    pub(crate) state: MachinesState,
+    pub(crate) inbox: Arc<FakeInbox>,
+}
+
+impl Hub {
+    pub(crate) async fn seeing(seen: Vec<InSight>) -> Hub {
+        let h = harness(vec![row("m1", 1)]);
+        let state = state_with(&h, Arc::default()).await;
+        let inbox: Arc<FakeInbox> = Arc::default();
+        state.set_inbox(inbox.clone());
+        let handed = None;
+        state.set_sight(Arc::new(FakeSight { seen, handed }));
+        Hub { h, state, inbox }
+    }
+
+    pub(crate) async fn send(&self, by: &str, to: &str) -> ToolOutcome {
+        let args = json!({"session": to, "text": "hi"});
+        let messages = &self.state.messages;
+        messages.call(by, SEND_MESSAGE, args, UNKNOWN).await
+    }
+}
+
 struct Fixture {
     messages: Arc<Messages>,
+    inbox: Arc<FakeInbox>,
     relays: Relays,
     _dir: tempfile::TempDir,
 }
@@ -92,9 +142,12 @@ impl Fixture {
         let relays = Relays::new(watch::channel(0).0, Duration::ZERO);
         let services = Arc::new(ServiceTools::new(log.clone()));
         let messages = Messages::new(log, relays.clone(), services, MAIL_WAIT, WAIT);
-        messages.set_inbox(Arc::new(FakeInbox { owner }));
+        let inbox: Arc<FakeInbox> = Arc::default();
+        inbox.owned_by(owner.as_deref());
+        messages.set_inbox(inbox.clone());
         Fixture {
             messages: Arc::new(messages),
+            inbox,
             relays,
             _dir: dir,
         }
@@ -222,4 +275,262 @@ async fn a_message_does_not_start_a_session_whose_team_another_hub_runs() {
             }
         }
     }
+}
+
+fn keeping(seen: Vec<InSight>) -> (Messages, Arc<FakeInbox>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::new(dir.path());
+    let relays = Relays::new(watch::channel(0).0, Duration::ZERO);
+    let services = Arc::new(ServiceTools::new(log.clone()));
+    let messages = Messages::new(log, relays, services, MAIL_WAIT, WAIT);
+    let inbox = Arc::new(FakeInbox::default());
+    let is_elsewhere = seen.iter().any(|session| session.id == "ELSEWHERE");
+    inbox.owned_by(is_elsewhere.then_some("owner"));
+    messages.set_inbox(inbox.clone());
+    let handed = None;
+    messages.set_sight(Arc::new(FakeSight { seen, handed }));
+    (messages, inbox, dir)
+}
+
+#[tokio::test]
+async fn a_message_may_have_64_kb() {
+    let (messages, inbox, _dir) = keeping(vec![in_sight("S", 2), in_sight("TO", 1)]);
+    let send = async |text: &str| {
+        let args = json!({"session": "TO", "text": text});
+        messages.call("S", SEND_MESSAGE, args, UNKNOWN).await
+    };
+    let most = "\u{1}".repeat(64 * 1024);
+    let delivered = ToolOutcome::Ok("Delivered to the session.".to_string());
+    assert_eq!(send(&most).await, delivered);
+    let more = format!("{}字", "a".repeat(64 * 1024 - 2));
+    let too_long = "Not delivered: the message is too long (64 KB at most).";
+    assert_eq!(send(&more).await, ToolOutcome::Err(too_long.to_string()));
+    assert_eq!(*inbox.0.lock().unwrap(), [("TO".to_string(), most)]);
+}
+
+#[tokio::test]
+async fn an_agent_sees_the_sessions_it_can_send_to() {
+    let named = |id: &str, title: &str, updated_at: i64, reach: Reach| InSight {
+        title: title.to_string(),
+        reach,
+        ..in_sight(id, updated_at)
+    };
+    let (messages, ..) = keeping(vec![
+        named("1", "ended", 1, Reach::Ended),
+        named("2", "", 2, Reach::Ended),
+        named("3", "", 3, Reach::Running),
+        named("4", "long \"quoted\"", 3, Reach::Running),
+    ]);
+    let entry = |id: &str, title: &str, state: &str, you: bool| {
+        let title = json!(title);
+        format!(
+            r#"{{"id":"{id}","title":{title},"agent":"Work","machine":"PC","folder":"/srv","state":"{state}","you":{you}}}"#
+        )
+    };
+    let newest_first = [
+        entry("4", "long \"quoted\"", "running", false),
+        entry("3", "", "running", true),
+        entry("2", "", "ended", false),
+        entry("1", "ended", "ended", false),
+    ];
+    let list = format!(r#"{{"sessions":[{}]}}"#, newest_first.join(","));
+    let listed = messages.call("3", LIST_SESSIONS, json!({}), NO_ANSWER);
+    assert_eq!(listed.await, ToolOutcome::Ok(list));
+}
+
+#[tokio::test]
+async fn the_tools_need_the_hub_that_owns_the_session() {
+    let (messages, inbox, _dir) = keeping(vec![in_sight("ELSEWHERE", 2), in_sight("TO", 1)]);
+    let away = "The Hub that started this session is not connected.";
+    let list = messages.call("ELSEWHERE", LIST_SESSIONS, json!({}), NO_ANSWER);
+    assert_eq!(list.await, ToolOutcome::Err(away.to_string()));
+    let args = json!({"session": "TO", "text": "hi"});
+    let sent = messages.call("ELSEWHERE", SEND_MESSAGE, args, UNKNOWN);
+    let not_delivered =
+        "Not delivered: the Hub that started this session is not connected.".to_string();
+    assert_eq!(sent.await, ToolOutcome::Err(not_delivered));
+    assert!(inbox.0.lock().unwrap().is_empty());
+}
+
+fn told(outcome: ToolOutcome) -> String {
+    match outcome {
+        ToolOutcome::Err(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Fixture {
+    async fn list_and_send(&self) -> [String; 2] {
+        let messages = &self.messages;
+        let list = messages.call("S", LIST_SESSIONS, json!({}), NO_ANSWER);
+        let list = told(list.await);
+        let args = json!({"session": "H", "text": "hi"});
+        let sent = messages.call("S", SEND_MESSAGE, args, UNKNOWN);
+        [list, told(sent.await)]
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_relay_the_owner_is_not_connected() {
+    let fixture = Fixture::new();
+    let asked = Instant::now();
+    let answers = fixture.list_and_send().await;
+    assert_eq!(
+        answers,
+        [
+            "The Hub that started this session is not connected.",
+            "Not delivered: the Hub that started this session is not connected.",
+        ]
+    );
+    assert_eq!(asked.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_nobody_fetches_was_surely_not_done() {
+    let fixture = Fixture::new();
+    let _of_another_hub = fixture.relays.connect();
+    let asked = Instant::now();
+    let answers = fixture.list_and_send().await;
+    assert_eq!(
+        answers,
+        [
+            "The Hub that started this session did not answer.",
+            "Not delivered: the Hub that started this session is not connected.",
+        ]
+    );
+    assert_eq!(asked.elapsed(), WAIT * 2);
+    assert_eq!(fixture.inbox.delivered(), []);
+    assert!(fixture.messages.requests().open().is_empty());
+}
+
+fn place() -> Place {
+    Place {
+        agent: "a1".to_string(),
+        kind: "claude".to_string(),
+        project: Some("p1".to_string()),
+    }
+}
+
+fn service_call(messages: &Arc<Messages>) -> tokio::task::JoinHandle<Called> {
+    let messages = messages.clone();
+    tokio::spawn(async move {
+        let (from, args) = (place(), json!({"key": "A-1"}));
+        let called = messages.call_service("S", &from, "jira_read", args, None);
+        called.await
+    })
+}
+
+fn request_of(text: &str) -> (Ulid, String) {
+    let told: Value = serde_json::from_str(text).unwrap();
+    let id = Ulid::from_string(told["data"]["id"].as_str().unwrap()).unwrap();
+    (id, told["data"]["owner"].as_str().unwrap().to_string())
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_the_owner_is_away() {
+    let fixture = Fixture::new();
+    let away = "The Hub that started this session is not connected.";
+    let away = Called::Done(ToolOutcome::Err(away.to_string()));
+    assert_eq!(service_call(&fixture.messages).await.unwrap(), away);
+    let mut relay = fixture.relays.connect();
+    assert_eq!(service_call(&fixture.messages).await.unwrap(), away);
+    relay.said().await;
+
+    let calling = service_call(&fixture.messages);
+    let (id, _) = request_of(&relay.said().await);
+    let from = json!({"agent": "a1", "kind": "claude", "project": "p1"});
+    let args = json!({"tool": "jira_read", "arguments": {"key": "A-1"}, "approved": null,
+        "from": from});
+    let whole = json!({"session": "S", "tool": "call_service", "args": args});
+    assert_eq!(fixture.messages.requests().take(id), Some(whole));
+    let unknown = "It is not known whether this was done. Check before trying again.";
+    let unknown = Called::Done(ToolOutcome::Err(unknown.to_string()));
+    assert_eq!(calling.await.unwrap(), unknown);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_of_that_moment_is_asked() {
+    let fixture = Fixture::new();
+    let mut relay = fixture.relays.connect();
+    for owner in ["the owner", "who took it over"] {
+        fixture.inbox.owned_by(Some(owner));
+        let calling = service_call(&fixture.messages);
+        assert_eq!(request_of(&relay.said().await).1, owner);
+        calling.await.unwrap();
+        fixture.call(LIST_SESSIONS, false).await;
+        assert_eq!(request_of(&relay.said().await).1, owner);
+    }
+}
+
+fn ended(id: &str, updated_at: i64) -> InSight {
+    InSight {
+        reach: Reach::Ended,
+        ..in_sight(id, updated_at)
+    }
+}
+
+fn on_box_b(session: InSight) -> InSight {
+    InSight {
+        on: Some("b".to_string()),
+        machine_name: "box-b".to_string(),
+        ..session
+    }
+}
+
+#[tokio::test]
+async fn the_list_has_every_session_that_can_be_sent_to() {
+    let away = InSight {
+        reach: Reach::Offline,
+        ..on_box_b(in_sight("AWAY", 1))
+    };
+    let seen = vec![
+        in_sight("ME", 3),
+        ended("OLD", 2),
+        on_box_b(in_sight("X", 4)),
+        on_box_b(ended("DONE", 5)),
+        away,
+    ];
+    let fixture = Fixture::seeing(seen, None);
+    let listed = fixture.messages.call("ME", LIST_SESSIONS, json!({}), "");
+    let ToolOutcome::Ok(list) = listed.await else {
+        panic!("no list");
+    };
+    let entry = |id: &str, machine: &str, state: &str| {
+        json!({"id": id, "title": "T", "agent": "Work", "machine": machine, "folder": "/srv",
+            "state": state, "you": id == "ME"})
+    };
+    let expected = [
+        entry("DONE", "box-b", "ended"),
+        entry("X", "box-b", "running"),
+        entry("ME", "PC", "running"),
+        entry("OLD", "PC", "ended"),
+        entry("AWAY", "box-b", "offline"),
+    ];
+    let list: Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(list, json!({ "sessions": expected }));
+}
+
+#[tokio::test]
+async fn a_message_only_goes_where_it_can_arrive() {
+    let away = InSight {
+        reach: Reach::Offline,
+        ..on_box_b(in_sight("AWAY", 1))
+    };
+    let fixture = Fixture::seeing(vec![in_sight("ME", 2), ended("OLD", 1), away], None);
+    let send = async |to: &str| {
+        let args = json!({"session": to, "text": "hi"});
+        let messages = &fixture.messages;
+        messages.call("ME", SEND_MESSAGE, args, UNKNOWN).await
+    };
+    let offline = "Not delivered: the session's machine is offline.";
+    assert_eq!(told(send("AWAY").await), offline);
+    let no_such = "Not delivered: no such session in list_sessions.";
+    assert_eq!(told(send("OF-ANOTHER-HUB").await), no_such);
+    let own = "Not delivered: that is this session.";
+    assert_eq!(told(send("ME").await), own);
+    assert_eq!(fixture.inbox.delivered(), []);
+    let delivered = ToolOutcome::Ok("Delivered to the session.".to_string());
+    assert_eq!(send("OLD").await, delivered);
+    let mail = ("OLD".to_string(), "hi".to_string());
+    assert_eq!(fixture.inbox.delivered(), [mail]);
 }

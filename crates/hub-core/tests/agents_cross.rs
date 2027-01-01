@@ -110,26 +110,3 @@ fn remove_touches_nothing_in_the_folder() {
     );
     assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
 }
-
-fn default_id(c: &TestCore) -> Value {
-    let r = get(c, "/api/agents");
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["defaultAgentId"].clone()
-}
-
-#[test]
-fn removing_the_default_agent_leaves_no_default() {
-    let c = core();
-    let a = added(&c, "claude", None, "work");
-    let body = json!({ "id": a["id"] }).to_string();
-    assert_eq!(send(&c, "PUT", "/api/agents/default", &body).status, 200);
-    let path = format!("/api/agents/{}", a["id"].as_str().unwrap());
-    let r = c.req(
-        "DELETE",
-        &path,
-        &[("Authorization", &c.bearer()), JSON],
-        None,
-    );
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(default_id(&c), Value::Null);
-}

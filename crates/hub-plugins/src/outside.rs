@@ -473,4 +473,4 @@ fn view(row: Row) -> PluginView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

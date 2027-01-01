@@ -146,13 +146,6 @@ fn ended(agent: &str, attempt: &str, state: &str, reason: Value) -> Value {
            "incomplete": false, "reason": reason})
 }
 
-fn assert_gone(pids: &[u32]) {
-    let platform = hub_platform::native();
-    wait_until("the CLI to end", || {
-        !pids.iter().any(|pid| platform.is_alive(*pid))
-    });
-}
-
 fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.status, status, "{}", r.body);
     assert_eq!(r.code(), code, "{}", r.body);
@@ -232,24 +225,6 @@ fn a_sign_in_from_start_to_end() {
 }
 
 #[test]
-fn cancelling_ends_the_cli() {
-    let (c, cookie) = core();
-    let script = CliScript {
-        grandchild: true,
-        ..claude()
-    };
-    let (id, cli) = agent(&c, "claude", &script);
-    let attempt = waiting(&c, &cookie, &id);
-    let recording = read_recording(&cli).unwrap();
-    assert_eq!(cancel(&c, &cookie, &id, &attempt).status, 204);
-    assert_eq!(
-        shown(&c, &cookie, &id),
-        ended(&id, &attempt, "cancelled", Value::Null)
-    );
-    assert_gone(&[recording.pid, recording.grandchild_pid.unwrap()]);
-}
-
-#[test]
 fn only_a_browser_signs_in() {
     let (c, cookie) = core();
     let (id, _) = agent(&c, "claude", &claude());
@@ -298,23 +273,6 @@ fn only_a_browser_signs_in() {
         (&now["state"], &now["attempt"]),
         (&json!("paste_code"), &json!(attempt))
     );
-}
-
-#[test]
-fn a_machine_where_the_cli_never_ran() {
-    let (c, cookie) = core();
-    let folder = c.home().join(".claude");
-    let (id, _) = agent(&c, "claude", &claude());
-    let status =
-        || with_token(&c, "GET", "/api/agents", None).json()["agents"][0]["status"].clone();
-    assert_eq!(status(), "not_signed_in");
-    assert!(!folder.exists());
-    let attempt = waiting(&c, &cookie, &id);
-    assert!(folder.is_dir());
-    fs::write(folder.join(".credentials.json"), "{}").unwrap();
-    assert_eq!(send_code(&c, &cookie, &id, &attempt, "good").status, 204);
-    until(&c, &cookie, &id, "succeeded");
-    assert_eq!(status(), "ok");
 }
 
 #[test]

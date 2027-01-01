@@ -10,9 +10,6 @@ use common::{Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const PROMPTS: &str = "/api/agents/prompts";
-const LIMIT: usize = 512 * 1024;
-
 fn core() -> (TestCore, String) {
     let c = TestCore::start(&[]);
     c.set_password(common::live::PASSWORD);
@@ -52,120 +49,6 @@ fn claude(c: &TestCore, cookie: &str, name: &str) -> (String, PathBuf) {
     let dir = folder(c, name);
     let id = add(c, cookie, "claude", Some(&dir), name);
     (id, dir.join("CLAUDE.md"))
-}
-
-fn prompts(c: &TestCore, cookie: &str) -> Vec<Value> {
-    let r = browser(c, cookie, "GET", PROMPTS, None);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.all("cache-control"), ["no-store"]);
-    r.json()["prompts"].as_array().unwrap().clone()
-}
-
-fn prompt(c: &TestCore, cookie: &str, id: &str) -> Value {
-    let all = prompts(c, cookie);
-    all.iter().find(|p| p["id"] == id).unwrap().clone()
-}
-
-fn stat(c: &TestCore, cookie: &str, path: &Value) -> Value {
-    let body = json!({ "paths": [path] }).to_string();
-    let r = browser(c, cookie, "POST", "/api/files/stat", Some(&body));
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["items"][0].clone()
-}
-
-#[cfg(unix)]
-fn is_root(c: &TestCore) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(c.home()).unwrap().uid() == 0
-}
-
-#[test]
-fn every_prompt_is_read_as_it_is() {
-    let (c, cookie) = core();
-    let (full, full_path) = claude(&c, &cookie, "a-full");
-    let (_, none_path) = claude(&c, &cookie, "b-none");
-    let (empty, empty_path) = claude(&c, &cookie, "c-empty");
-    let text = "\u{feff}# Rules\r\nuse 中文\nlast\r\n";
-    fs::write(&full_path, text).unwrap();
-    fs::write(&empty_path, "").unwrap();
-
-    let all = prompts(&c, &cookie);
-    assert_eq!(all.len(), 3);
-    assert_eq!(
-        all[0],
-        json!({
-            "id": full,
-            "name": "a-full",
-            "path": full_path.to_string_lossy(),
-            "linkTo": null,
-            "state": "ok",
-            "error": null,
-            "size": text.len(),
-            "mtime": stat(&c, &cookie, &all[0]["path"])["mtime"],
-            "content": text,
-            "hash": hash(text.as_bytes()),
-            "maxBytes": null,
-            "instead": null,
-            "overrides": null,
-            "sharedWith": [],
-        })
-    );
-    assert_eq!(all[1]["path"], json!(none_path.to_string_lossy()));
-    assert_eq!(all[1]["state"], "ok");
-    for key in ["error", "size", "mtime", "content", "hash"] {
-        assert_eq!(all[1][key], json!(null), "{key}");
-    }
-    assert_eq!(all[2]["id"], json!(empty));
-    assert_eq!(all[2]["content"], "");
-    assert_eq!(all[2]["hash"], json!(hash(b"")));
-    assert_eq!(all[2]["size"], 0);
-    let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default();
-    assert!(!log.contains("Rules"), "{log}");
-}
-
-#[test]
-fn what_cannot_be_read_is_said_of_it_alone() {
-    let (c, cookie) = core();
-    let (good, path) = claude(&c, &cookie, "good");
-    fs::write(&path, "fine").unwrap();
-    let mut want = vec![];
-    for (name, bytes, error) in [
-        ("latin", b"caf\xe9".to_vec(), "it is not UTF-8 text"),
-        ("binary", b"a\0b".to_vec(), "it is not a text file"),
-        ("large", vec![b'a'; LIMIT + 1], "it is larger than 512 KiB"),
-    ] {
-        let (id, path) = claude(&c, &cookie, name);
-        fs::write(&path, bytes).unwrap();
-        want.push((id, error));
-    }
-    let (dir, path) = claude(&c, &cookie, "dir");
-    fs::create_dir(&path).unwrap();
-    want.push((dir, "it is not a file"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let (id, path) = claude(&c, &cookie, "fifo");
-        let made = std::process::Command::new("mkfifo").arg(&path).status();
-        assert!(made.unwrap().success());
-        want.push((id, "it is not a file"));
-        if !is_root(&c) {
-            let (id, path) = claude(&c, &cookie, "closed");
-            fs::write(&path, "secret").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
-            want.push((id, "permission denied"));
-        }
-    }
-
-    for (id, error) in want {
-        let p = prompt(&c, &cookie, &id);
-        assert_eq!(p["state"], "unreadable", "{p}");
-        assert_eq!(p["error"], error);
-        assert_eq!((&p["content"], &p["hash"]), (&json!(null), &json!(null)));
-        let stat = stat(&c, &cookie, &p["path"]);
-        assert_eq!(p["mtime"], stat["mtime"], "{p}");
-        assert_eq!(p["size"], stat["size"], "{p}");
-    }
-    assert_eq!(prompt(&c, &cookie, &good)["content"], "fine");
 }
 
 fn put_url(id: &str) -> String {

@@ -4,7 +4,6 @@ mod common;
 
 use common::live::PASSWORD;
 use common::{JSON, Resp, START, TestCore, sign_in};
-use hub_base::clock::Clock;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -78,143 +77,10 @@ fn id_hash(cookie: &str) -> String {
         .collect()
 }
 
-fn old_sign_in(c: &TestCore, device_id: &str) -> String {
-    let cookie = format!("alweice_session_{}=old-sign-in-{device_id}", c.port);
-    let now = c.clock.now();
-    c.db()
-        .execute(
-            "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, 0)",
-            rusqlite::params![id_hash(&cookie), now + 86_400, now, device_id],
-        )
-        .unwrap();
-    cookie
-}
-
-fn ids(list: &[Value]) -> Vec<&str> {
-    list.iter().map(|d| d["id"].as_str().unwrap()).collect()
-}
-
-fn find<'a>(list: &'a [Value], id: &str) -> &'a Value {
-    list.iter().find(|d| d["id"] == id).unwrap()
-}
-
 fn assert_error(r: &Resp, status: u16, code: &str, message: &str) {
     assert_eq!(r.status, status, "{}", r.body);
     assert_eq!(r.code(), code);
     assert_eq!(r.json()["error"]["message"], message);
-}
-
-const OLD_ID: &str = "0123456789abcdef0123456789abcdef";
-
-#[test]
-fn lists_this_device() {
-    let c = core();
-    c.clock.advance(5);
-    let cookie = sign_in_as(&c, CHROME_WINDOWS);
-    let r = with_cookie(&c, "GET", "/api/devices", &cookie);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        json!({"devices": [{
-            "id": device_id(&c, &cookie),
-            "name": "Chrome on Windows",
-            "thisDevice": true,
-            "state": "in_use",
-            "lastUsedAt": START + 5,
-            "passkey": false,
-            "notifications": false,
-        }]})
-    );
-}
-
-#[test]
-fn sorts_this_device_first_then_by_last_use() {
-    let c = core();
-    let this = sign_in(&c);
-    old_sign_in(&c, OLD_ID);
-    c.clock.advance(10);
-    let b = sign_in(&c);
-    c.clock.advance(10);
-    let a = sign_in(&c);
-    let list = devices(&c, &this);
-    let expected = vec![
-        device_id(&c, &this),
-        device_id(&c, &a),
-        device_id(&c, &b),
-        OLD_ID.to_string(),
-    ];
-    assert_eq!(ids(&list), expected);
-    assert_eq!(list[1]["lastUsedAt"], START + 20);
-    assert_eq!(list[2]["lastUsedAt"], START + 10);
-    assert_eq!(list[3]["lastUsedAt"], Value::Null);
-    let list = devices(&c, &b);
-    assert_eq!(list[0]["id"], device_id(&c, &b));
-    assert_eq!(list[0]["thisDevice"], true);
-    assert_eq!(list[1]["id"], device_id(&c, &a));
-    assert_eq!(list[1]["thisDevice"], false);
-    assert_eq!(list[2]["id"], device_id(&c, &this));
-}
-
-#[test]
-fn shows_in_use_and_locked() {
-    let c = core();
-    let this = sign_in(&c);
-    let a = sign_in(&c);
-    let b = sign_in(&c);
-    let idle = sign_in(&c);
-    assert_eq!(with_cookie(&c, "POST", "/api/lock", &a).status, 204);
-    c.clock.advance(200);
-    assert_eq!(with_cookie(&c, "POST", "/api/activity", &b).status, 204);
-    assert_eq!(with_cookie(&c, "POST", "/api/activity", &this).status, 204);
-    c.clock.advance(150);
-    let list = devices(&c, &this);
-    assert_eq!(find(&list, &device_id(&c, &this))["state"], "in_use");
-    assert_eq!(find(&list, &device_id(&c, &a))["state"], "locked");
-    assert_eq!(find(&list, &device_id(&c, &b))["state"], "in_use");
-    assert_eq!(find(&list, &device_id(&c, &idle))["state"], "locked");
-}
-
-#[test]
-fn expired_sign_ins_are_not_listed() {
-    let c = core();
-    let this = sign_in(&c);
-    let b = sign_in(&c);
-    let b_id = device_id(&c, &b);
-    let now = c.clock.now();
-    c.db()
-        .execute(
-            "UPDATE login_sessions SET expires_at = ?1 WHERE device_id = ?2",
-            rusqlite::params![now, b_id],
-        )
-        .unwrap();
-    let list = devices(&c, &this);
-    assert_eq!(ids(&list), vec![device_id(&c, &this)]);
-    let left: i64 = c
-        .db()
-        .query_row(
-            "SELECT count(*) FROM login_sessions WHERE device_id = ?1",
-            [&b_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(left, 0);
-}
-
-#[test]
-fn shows_whether_a_passkey_is_set() {
-    let c = core();
-    let this = sign_in(&c);
-    let other = sign_in(&c);
-    c.db()
-        .execute(
-            "UPDATE login_sessions SET passkey_id = X'0102' WHERE id_hash = ?1",
-            [id_hash(&other)],
-        )
-        .unwrap();
-    let list = devices(&c, &this);
-    assert_eq!(find(&list, &device_id(&c, &this))["passkey"], false);
-    assert_eq!(find(&list, &device_id(&c, &other))["passkey"], true);
 }
 
 fn rename(c: &TestCore, cookie: &str, id: &str, body: &str) -> Resp {
@@ -257,47 +123,6 @@ fn renames_a_device() {
     );
     assert_eq!(stored_name(&c, &id).as_deref(), Some("My laptop"));
     assert_eq!(devices(&c, &this)[0]["name"], "My laptop");
-}
-
-#[test]
-fn rename_checks_the_length() {
-    let c = core();
-    let this = sign_in(&c);
-    let id = device_id(&c, &this);
-    let before = stored_name(&c, &id);
-    let too_long = "a".repeat(61);
-    for name in ["", "   ", too_long.as_str()] {
-        let body = json!({ "name": name }).to_string();
-        let r = rename(&c, &this, &id, &body);
-        assert_error(
-            &r,
-            400,
-            "BAD_REQUEST",
-            "A device name must be 1 to 60 characters.",
-        );
-    }
-    assert_eq!(stored_name(&c, &id), before);
-    let sixty = format!("{}{}", "筆".repeat(30), "b".repeat(30));
-    let body = json!({ "name": format!(" {sixty} ") }).to_string();
-    let r = rename(&c, &this, &id, &body);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json()["name"], sixty.as_str());
-    assert_eq!(stored_name(&c, &id), Some(sixty));
-}
-
-#[test]
-fn rename_body_checks() {
-    let c = core();
-    let this = sign_in(&c);
-    let id = device_id(&c, &this);
-    for body in ["[]", "\"My laptop\"", "not json"] {
-        let r = rename(&c, &this, &id, body);
-        assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
-    }
-    for body in [r#"{}"#, r#"{"name":null}"#, r#"{"name":5}"#] {
-        let r = rename(&c, &this, &id, body);
-        assert_error(&r, 400, "BAD_REQUEST", "\"name\" must be a string.");
-    }
 }
 
 fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {

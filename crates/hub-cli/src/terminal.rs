@@ -206,6 +206,13 @@ fn print_new(output: &mut Option<File>) {
     let _ = stdout.write_all(&new).and_then(|()| stdout.flush());
 }
 
+fn unfinished(data_dir: &Path) -> String {
+    format!(
+        "This did not finish. Log: {}",
+        paths::log_file(data_dir).display()
+    )
+}
+
 fn follow(ctx: &Ctx, pid: u32, report: &Report) -> ExitCode {
     let started_at = ctx.platform.process_started_at(pid);
     let running = || {
@@ -225,31 +232,19 @@ fn follow(ctx: &Ctx, pid: u32, report: &Report) -> ExitCode {
             return ExitCode::from(code);
         }
         if !was_running {
-            eprintln!(
-                "This did not finish. Log: {}",
-                paths::log_file(&ctx.data_dir).display()
-            );
+            eprintln!("{}", unfinished(&ctx.data_dir));
             return ExitCode::FAILURE;
         }
         std::thread::sleep(POLL);
     }
 }
 
-#[cfg(feature = "test-hooks")]
-fn ends_without_a_word() -> bool {
-    std::env::var_os("HUB_TEST_APART_ENDS").is_some_and(|v| !v.is_empty())
-}
-
-#[cfg(not(feature = "test-hooks"))]
-fn ends_without_a_word() -> bool {
-    false
-}
-
 pub fn apart(ctx: &Ctx, output: &Path, args: &[OsString]) -> ExitCode {
-    if ends_without_a_word() {
-        return ExitCode::FAILURE;
-    }
     let code = run_into(output, args).unwrap_or(FAILED);
+    tell(ctx, output, args, code)
+}
+
+fn tell(ctx: &Ctx, output: &Path, args: &[OsString], code: u8) -> ExitCode {
     if code != 0 && args.first().is_some_and(|command| command == RESTART) {
         let printed = fs::read(output).unwrap_or_default();
         let printed = String::from_utf8_lossy(&printed);
@@ -261,19 +256,21 @@ pub fn apart(ctx: &Ctx, output: &Path, args: &[OsString]) -> ExitCode {
     ExitCode::from(if written.is_ok() { code } else { FAILED })
 }
 
+fn command(exe: &Path, args: &[OsString]) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .env_remove(TERMINAL_VARIABLE)
+        .env_remove(SESSION_VARIABLE)
+        .stdin(Stdio::null());
+    command
+}
+
 fn run_into(output: &Path, args: &[OsString]) -> io::Result<u8> {
     let mut output = OpenOptions::new().append(true).open(output)?;
     let (stdout, stderr) = (output.try_clone()?, output.try_clone()?);
-    let status = std::env::current_exe().and_then(|exe| {
-        Command::new(exe)
-            .args(args)
-            .env_remove(TERMINAL_VARIABLE)
-            .env_remove(SESSION_VARIABLE)
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .status()
-    });
+    let status = std::env::current_exe()
+        .and_then(|exe| command(&exe, args).stdout(stdout).stderr(stderr).status());
     match status {
         Ok(status) => Ok(status
             .code()

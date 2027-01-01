@@ -50,3 +50,18 @@ fn a_rename_needs_a_string_name() {
     }
     assert_eq!(new_name(body("[]")).unwrap_err().code, "BAD_REQUEST");
 }
+
+#[test]
+fn a_reconnect_password_must_be_a_non_empty_string() {
+    let read = |body: &'static str| reconnect_password(Ok(Bytes::from_static(body.as_bytes())));
+    for body in [
+        r#"{"password":""}"#,
+        r#"{"password":5}"#,
+        r#"{"password":null}"#,
+        "[]",
+    ] {
+        assert_eq!(read(body).err().unwrap().code, "BAD_REQUEST", "{body}");
+    }
+    assert!(read("{}").unwrap().is_none());
+    assert!(read(r#"{"password":"p"}"#).unwrap().is_some());
+}

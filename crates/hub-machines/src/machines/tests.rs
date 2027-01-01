@@ -18,6 +18,8 @@ use super::rules::{self, RemoteStatus};
 use super::*;
 use crate::push::Push;
 use crate::push::updates::told_by;
+use crate::testing::remote::FakeRemote as FakeHub;
+use crate::testing::rig::route_to;
 
 #[test]
 fn parse_hub_reads_the_features_when_there_are_any() {
@@ -625,6 +627,10 @@ impl Harness {
     }
 
     pub(crate) async fn after_forward(&mut self, status: &str, token: &str, api: u32) {
+        self.after_forward_as(status, token, hub_json(api)).await;
+    }
+
+    pub(crate) async fn after_forward_as(&mut self, status: &str, token: &str, hub: Answer) {
         match self.next().await {
             Call::Get {
                 path,
@@ -652,7 +658,7 @@ impl Harness {
                 assert_eq!(path, "/api/hub");
                 assert_eq!(host, "127.0.0.1:7800");
                 assert_eq!(t.as_deref(), Some(token));
-                reply.send(Ok(hub_json(api))).unwrap();
+                reply.send(Ok(hub)).unwrap();
             }
             other => panic!("expected /api/hub, got {other:?}"),
         }
@@ -682,6 +688,11 @@ impl Harness {
         task.await.unwrap();
         assert_eq!(self.view(id).state, MachineState::Connected);
         control
+    }
+
+    pub(crate) async fn connect_to(&self, id: &str, hub: &FakeHub) {
+        let route = route_to(hub.port, &hub.token);
+        self.machines.connect_for_test(row(id, 1), route).await;
     }
 
     pub(crate) fn view(&self, id: &str) -> MachineView {

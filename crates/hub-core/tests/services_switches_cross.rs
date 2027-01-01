@@ -5,16 +5,15 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::live::{work, work_text};
+use common::live::work_text;
 use common::messages::Hub;
-use common::plugins::{default_dir, sh};
-use common::services::{Call, hub_with_jira, other_claude, repo, service_tools, switch};
-use hub_platform::testing::{write_failing_cli, write_fake_cli};
+use common::plugins::default_dir;
+use common::services::{Call, hub_with_jira, other_claude, repo, switch};
+use hub_platform::testing::write_fake_cli;
 use hub_services::testing::{FakeService, Step};
 use serde_json::{Value, json};
 
 const OFF: &str = "The user turned Jira off for this session in Alweice Hub.";
-const TOOLS: [&str; 2] = ["jira_read", "jira_write"];
 
 fn hub() -> (Hub, FakeService) {
     hub_with_jira(|_| {})
@@ -54,26 +53,6 @@ fn done() -> Result<String, String> {
 }
 
 #[test]
-fn a_start_without_the_service() {
-    let (hub, _fake) = hub();
-    let none: [&str; 0] = [];
-    set_agent(&hub, &hub.agent, false);
-    let session = hub.start("");
-    assert_eq!(service_tools(&hub, &session), none);
-    set_agent(&hub, &hub.agent, true);
-
-    let (repo, key) = repo(&hub);
-    let linked = hub.c.dir.path().join("linked");
-    let linked_text = linked.to_str().unwrap();
-    sh(&repo, &["worktree", "add", "-q", linked_text, "-b", "x"]);
-    set_project(&hub, &key, json!(false));
-    let given = |dir: &Path| service_tools(&hub, &start_in(&hub, &hub.agent, dir));
-    assert_eq!(given(&repo), none);
-    assert_eq!(given(&linked), none);
-    assert_eq!(given(&work(&hub.c)), TOOLS);
-}
-
-#[test]
 fn turned_off_while_it_runs() {
     let (hub, fake) = hub();
     let other = other_claude(&hub);
@@ -104,52 +83,4 @@ fn turned_off_while_it_runs() {
     assert_eq!(read(&hub, &of_codex), done());
     assert_eq!(read(&hub, &mine), done());
     assert_eq!(fake.calls().len(), calls + 2);
-}
-
-#[test]
-fn on_needs_another_start() {
-    let (hub, fake) = hub();
-    set_agent(&hub, &hub.agent, false);
-    let session = hub.start("");
-    set_agent(&hub, &hub.agent, true);
-    assert!(service_tools(&hub, &session).is_empty());
-    let unknown = Err("Unknown tool: jira_read".to_string());
-    assert_eq!(read(&hub, &session), unknown);
-    assert!(fake.calls().is_empty());
-
-    hub.end(&session);
-    hub.script(json!({}), json!({}), &[&session]);
-    let r = hub.post(&session, "resume", "{}");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(service_tools(&hub, &session), TOOLS);
-    assert_eq!(read(&hub, &session), done());
-}
-
-#[test]
-fn when_the_project_is_not_known() {
-    let why = "fatal: detected dubious ownership of abcdefghijklmnopqrstuvwxyz0123456789";
-    let (hub, fake) = hub_with_jira(|c| {
-        let bin = c.dir.path().join("failing-git");
-        fs::create_dir(&bin).unwrap();
-        c.git = Some(write_failing_cli(&bin, "git", why, 128).unwrap());
-    });
-    let lines = || {
-        let log = fs::read_to_string(hub.c.data_dir().join("logs/core.log")).unwrap_or_default();
-        let line = "not for its project, as git cannot be read: \
-                    fatal: detected dubious ownership of [redacted]";
-        log.matches(line).count()
-    };
-    let session = hub.start("");
-    assert_eq!(service_tools(&hub, &session), TOOLS);
-    assert_eq!(lines(), 0);
-
-    set_project(&hub, "another", json!(false));
-    let session = hub.start("");
-    assert_eq!(service_tools(&hub, &session), TOOLS);
-    assert_eq!(lines(), 1);
-    assert_eq!(read(&hub, &session), done());
-    set_agent(&hub, &hub.agent, false);
-    assert_eq!(read(&hub, &session), off());
-    assert!(service_tools(&hub, &hub.start("")).is_empty());
-    assert_eq!(fake.calls().len(), 1);
 }

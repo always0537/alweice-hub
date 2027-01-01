@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{MAX_GRAPHEMES, graphemes, normalize};
 use crate::sessions::db::{self, TitleTime};
 use crate::sessions::live::tests::{
-    ev, kinds, live, subscribe, sync, turn_done, until, until_kind,
+    delay, ev, kinds, live, subscribe, sync, turn_done, until, until_kind,
 };
 use crate::sessions::tests::{Fixture, S1, START};
 use crate::sessions::{SessionError, Subscription};
@@ -491,4 +491,111 @@ fn live_rename_outcomes() {
             "couldn't write the agent's record: disk full".into()
         ))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_that_cannot_be_stored_is_not_written_back() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", START);
+    fx.write_script(json!({"rename": {"result": "done"}}));
+    let sessions = fx.open();
+    let before = stored(&fx, "01A");
+    let conn = fx.conn();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_rename BEFORE UPDATE OF title ON sessions
+         BEGIN SELECT RAISE(FAIL, 'boom'); END",
+    )
+    .unwrap();
+    fx.clock.advance(10);
+    let failed = sessions.rename("01A", "New").await;
+    assert!(
+        matches!(failed, Err(SessionError::Internal(_))),
+        "{failed:?}"
+    );
+    conn.execute_batch("DROP TRIGGER fail_rename").unwrap();
+    assert_eq!(stored(&fx, "01A"), before);
+
+    sessions.rename("01A", "Real").await.unwrap();
+    wait_for("the write-back", || !renames(&fx).0.is_empty()).await;
+    assert_eq!(renames(&fx), (vec!["Real".to_string()], vec![]));
+}
+
+fn failures(fx: &Fixture) -> usize {
+    fx.log_text().matches("Couldn't write the new name").count()
+}
+
+fn running(live_rename: Value, steps: Value) -> Value {
+    live(
+        json!({"agentSessionId": null}),
+        json!({"rename": live_rename, "prompts": [{"steps": steps}]}),
+    )
+}
+
+async fn after_a_turn(fx: &Fixture, sessions: &crate::sessions::Sessions) -> String {
+    let mut sub = subscribe(sessions).await;
+    let id = fx.create(sessions, "hi").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    id
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_live_rename_that_fails_is_logged() {
+    for reply in ["ok", "not_supported"] {
+        let fx = Fixture::new();
+        fx.write_script(running(json!({ "reply": reply }), json!([turn_done()])));
+        let sessions = fx.open();
+        let id = after_a_turn(&fx, &sessions).await;
+        sessions.rename(&id, "New").await.unwrap();
+        wait_for("the agent to be asked", || renames(&fx).1 == ["New"]).await;
+
+        let refuses = json!({"reply": "reject", "message": "sep"});
+        fx.write_script(running(refuses, json!([turn_done()])));
+        sessions.rename(&id, "Separator").await.unwrap();
+        wait_for("the failure", || failures(&fx) > 0).await;
+        assert!(fx.log_text().trim_end().ends_with("sep"));
+        assert_eq!(failures(&fx), 1, "{reply}");
+        let asked = vec!["New".to_string(), "Separator".to_string()];
+        assert_eq!(renames(&fx), (vec![], asked), "{reply}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_cannot_rename_an_ended_one_is_not_logged() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", START);
+    fx.write_script(json!({"rename": {"result": "not_supported"}}));
+    let sessions = fx.open();
+    sessions.rename("01A", "New").await.unwrap();
+    wait_for("the agent to be asked", || renames(&fx).0 == ["New"]).await;
+
+    let fails = json!({"error": {"kind": "io", "message": "sep"}});
+    fx.write_script(json!({ "rename": fails }));
+    sessions.rename("01A", "Separator").await.unwrap();
+    wait_for("the failure", || failures(&fx) > 0).await;
+    assert!(fx.log_text().trim_end().ends_with("sep"));
+    assert_eq!(failures(&fx), 1);
+    let asked = vec!["New".to_string(), "Separator".to_string()];
+    assert_eq!(renames(&fx), (asked, vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rename_during_a_turn_does_not_stop_it() {
+    let fx = Fixture::new();
+    let steps = json!([delay(1500), turn_done()]);
+    fx.write_script(running(json!({"reply": "ok"}), steps));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "hi").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    let started = tokio::time::Instant::now();
+    sessions.rename(&id, "New").await.unwrap();
+    until(&mut sub, "session.patch", |e| {
+        e["data"]["attention"] == "done"
+    })
+    .await;
+    assert!(started.elapsed() >= Duration::from_millis(1500));
+    assert!(!sessions.items(&id).await.unwrap().turn_running);
+    let interrupted = |call: &ScriptCall| matches!(call, ScriptCall::Interrupt { .. });
+    assert!(!fx.driver.calls().iter().any(interrupted));
+    assert_eq!(renames(&fx), (vec![], vec!["New".to_string()]));
 }

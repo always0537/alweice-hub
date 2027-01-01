@@ -75,3 +75,66 @@ async fn a_team_of_another_hub_is_run_elsewhere_with_its_workers() {
         assert_eq!(ids, expected);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn one_that_another_hub_runs_is_out_of_sight() {
+    let world = World::known(
+        &[
+            view("ME"),
+            with("THEIRS", json!({"owner": "another hub"})),
+            with("ENDED", json!({"owner": null, "state": "ended"})),
+        ],
+        &[],
+    )
+    .await;
+    let teams = world.teams();
+    let sight = TeamSight(std::sync::Arc::downgrade(&teams));
+    let seen = sight.seen_by("ME").await.unwrap().into_iter();
+    let mut seen: Vec<(String, Reach)> = seen.map(|seen| (seen.id, seen.reach)).collect();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    let ids: Vec<&str> = seen.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["ENDED", "ME"]);
+    assert!(matches!(
+        (&seen[0].1, &seen[1].1),
+        (Reach::Ended, Reach::Running)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sessions_of_another_hub_are_not_seen_and_those_out_of_reach_are() {
+    let owned = |id: &str, owner: Value| with(id, json!({ "owner": owner }));
+    let here = [
+        view("OURS"),
+        owned("ENDED", Value::Null),
+        owned("THEIRS", json!("another hub")),
+    ];
+    let there = [
+        view("X"),
+        owned("DONE", Value::Null),
+        owned("Y", json!("another hub")),
+    ];
+    let world = World::known(&here, &there).await;
+    let teams = world.teams();
+    let sight = TeamSight(std::sync::Arc::downgrade(&teams));
+    let seen = async || {
+        let seen = sight.seen_by("OURS").await.unwrap().into_iter();
+        let mut seen: Vec<_> = seen
+            .map(|seen| (seen.id, seen.machine_name, seen.reach))
+            .collect();
+        seen.sort_by(|one, other| one.0.cmp(&other.0));
+        seen
+    };
+    let expected = |running: Reach, ended: Reach| {
+        [
+            ("DONE", "dev-box", ended),
+            ("ENDED", "OFFICE-PC", Reach::Ended),
+            ("OURS", "OFFICE-PC", Reach::Running),
+            ("X", "dev-box", running),
+        ]
+        .map(|(id, machine, reach)| (id.to_string(), machine.to_string(), reach))
+    };
+    assert_eq!(seen().await, expected(Reach::Running, Reach::Ended));
+    world.disconnect();
+    world.wait_for("m1", "X", |seen| !seen.is_online).await;
+    assert_eq!(seen().await, expected(Reach::Offline, Reach::Offline));
+}

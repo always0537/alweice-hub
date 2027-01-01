@@ -82,3 +82,6 @@ async fn picture(
         .insert(header::CONTENT_SECURITY_POLICY, POLICY);
     resp
 }
+
+#[cfg(test)]
+mod tests;

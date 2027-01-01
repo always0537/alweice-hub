@@ -14,13 +14,13 @@ const RP_ID: &str = "localhost";
 const ORIGIN: &str = "http://localhost:7801";
 const CHALLENGE: &[u8] = &[7; 32];
 
-enum Signer {
+pub(crate) enum Signer {
     Es(EcdsaKeyPair),
     Rs(RsaKeyPair),
 }
 
 impl Signer {
-    fn es256() -> Signer {
+    pub(crate) fn es256() -> Signer {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         Signer::Es(
@@ -29,7 +29,7 @@ impl Signer {
         )
     }
 
-    fn rs256() -> Signer {
+    pub(crate) fn rs256() -> Signer {
         Signer::Rs(RsaKeyPair::from_pkcs8(TEST_ONLY_RSA_KEY).unwrap())
     }
 
@@ -40,7 +40,7 @@ impl Signer {
         }
     }
 
-    fn cose(&self) -> Vec<u8> {
+    pub(crate) fn cose(&self) -> Vec<u8> {
         match self {
             Signer::Es(k) => {
                 let point = k.public_key().as_ref();
@@ -76,7 +76,7 @@ impl Signer {
         }
     }
 
-    fn sign_assertion(&self, auth_data: &[u8], client_data: &[u8]) -> Vec<u8> {
+    pub(crate) fn sign_assertion(&self, auth_data: &[u8], client_data: &[u8]) -> Vec<u8> {
         let mut message = auth_data.to_vec();
         message.extend_from_slice(digest(&SHA256, client_data).as_ref());
         self.sign(&message)
@@ -93,7 +93,7 @@ fn cose(entries: &[(i64, Cbor)]) -> Vec<u8> {
     out
 }
 
-fn client_data(kind: &str, challenge: &[u8], origin: &str) -> Vec<u8> {
+pub(crate) fn client_data(kind: &str, challenge: &[u8], origin: &str) -> Vec<u8> {
     json!({
         "type": kind,
         "challenge": URL_SAFE_NO_PAD.encode(challenge),
@@ -104,7 +104,12 @@ fn client_data(kind: &str, challenge: &[u8], origin: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn auth_data(rp_id: &str, flags: u8, count: u32, credential: Option<(&[u8], &[u8])>) -> Vec<u8> {
+pub(crate) fn auth_data(
+    rp_id: &str,
+    flags: u8,
+    count: u32,
+    credential: Option<(&[u8], &[u8])>,
+) -> Vec<u8> {
     let mut out = digest(&SHA256, rp_id.as_bytes()).as_ref().to_vec();
     out.push(flags);
     out.extend_from_slice(&count.to_be_bytes());
@@ -117,7 +122,7 @@ fn auth_data(rp_id: &str, flags: u8, count: u32, credential: Option<(&[u8], &[u8
     out
 }
 
-fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
+pub(crate) fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
     let map = Cbor::Map(vec![
         (Cbor::from("fmt"), Cbor::from("none")),
         (Cbor::from("attStmt"), Cbor::Map(vec![])),
@@ -129,7 +134,7 @@ fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
 }
 
 const CREDENTIAL_ID: &[u8] = &[9; 20];
-const GOOD: u8 = UP | UV;
+pub(crate) const GOOD: u8 = UP | UV;
 
 struct Registration<'a> {
     kind: &'a str,

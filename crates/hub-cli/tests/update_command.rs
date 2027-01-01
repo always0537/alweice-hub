@@ -5,12 +5,9 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{Duration, Instant};
-
-use serde_json::{Value, json};
 
 use common::update_env;
-use common::{DataDir, files_under, hub_at, installed_exe, put_installed, sidecar, text};
+use common::{DataDir, files_under, hub_at, put_installed, text};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::signer::TestSigner;
 
@@ -71,19 +68,6 @@ impl Setup {
         self.update_as(&self.installed, &["update"])
     }
 
-    fn result_file(&self) -> PathBuf {
-        self.d().join("update-result.json")
-    }
-
-    fn update_recorded(&self) -> (Output, Value) {
-        let file = self.result_file();
-        let out = self.update_as(
-            &self.installed,
-            &["update", "--result-file", file.to_str().unwrap()],
-        );
-        (out, result(&file))
-    }
-
     fn snapshot(&self) -> Snapshot {
         snapshot(&self.d())
     }
@@ -103,11 +87,6 @@ fn snapshot(data: &Path) -> Snapshot {
         .collect();
     files.sort();
     (files, fs::read(data.join("hub.db")).unwrap())
-}
-
-fn result(file: &Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
 
 fn stderr_line(out: &Output) -> String {
@@ -134,36 +113,6 @@ fn assert_step_failure(s: &Setup, out: &Output, step: &str) {
 }
 
 #[test]
-fn update_without_an_install_says_so() {
-    let d = DataDir::new();
-    let out = common::hub(&d.path(), &["update"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        stderr_line(&out),
-        "Alweice Hub is not installed. Install it with the command in the README: \
-         https://github.com/always0537/alweice-hub#install"
-    );
-    assert!(!d.path().exists());
-}
-
-#[test]
-fn update_from_another_executable_is_refused() {
-    let s = Setup::published();
-    let out = s.update_as(Path::new(env!("CARGO_BIN_EXE_alweice-hub")), &["update"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        stderr_line(&out),
-        format!(
-            "Run the installed alweice-hub instead: {}",
-            installed_exe(&s.d()).display()
-        )
-    );
-    assert!(!s.d().join("install.lock").exists());
-    assert!(!s.update_dir().exists());
-    assert!(s.server.requests().is_empty());
-}
-
-#[test]
 fn update_is_refused_while_the_lock_is_held() {
     let s = Setup::published();
     let before = s.snapshot();
@@ -175,70 +124,6 @@ fn update_is_refused_while_the_lock_is_held() {
     );
     assert_failed_untouched(&s, &out, &before);
     assert!(s.server.requests().is_empty());
-}
-
-#[test]
-fn update_without_a_latest_version_fails() {
-    let s = Setup::new();
-    let before = s.snapshot();
-    let out = s.update();
-    assert!(
-        stderr_line(&out).starts_with("Could not check for a new version: "),
-        "{}",
-        text(&out.stderr)
-    );
-    assert_failed_untouched(&s, &out, &before);
-
-    let s = Setup::published();
-    fs::remove_file(sidecar(&s.installed, "test-latest-url")).unwrap();
-    let before = s.snapshot();
-    let out = s.update();
-    assert!(
-        stderr_line(&out).starts_with("Could not check for a new version: "),
-        "{}",
-        text(&out.stderr)
-    );
-    assert_failed_untouched(&s, &out, &before);
-}
-
-#[test]
-fn update_without_a_valid_bin_version_fails() {
-    for content in [None, Some("not-a-version")] {
-        let s = Setup::published();
-        let file = s.d().join("bin").join("VERSION");
-        match content {
-            None => fs::remove_file(&file).unwrap(),
-            Some(c) => fs::write(&file, c).unwrap(),
-        }
-        let before = s.snapshot();
-        let out = s.update();
-        assert_eq!(
-            stderr_line(&out),
-            "bin/VERSION is missing; run the install command again."
-        );
-        assert_failed_untouched(&s, &out, &before);
-    }
-}
-
-#[test]
-fn update_does_nothing_when_not_behind() {
-    for (installed, expected) in [
-        ("0.0.2", "Alweice Hub 0.0.2 is up to date."),
-        (
-            "0.0.3",
-            "Alweice Hub 0.0.3 is newer than the latest release 0.0.2; nothing to do.",
-        ),
-    ] {
-        let s = Setup::published();
-        fs::write(s.d().join("bin").join("VERSION"), format!("{installed}\n")).unwrap();
-        let before = s.snapshot();
-        let out = s.update();
-        assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
-        assert_eq!(text(&out.stdout).trim_end_matches(['\r', '\n']), expected);
-        assert_eq!(s.server.requests(), vec!["/latest.json".to_string()]);
-        assert!(!s.update_dir().exists());
-        assert_eq!(s.snapshot(), before);
-    }
 }
 
 #[test]
@@ -295,152 +180,4 @@ fn update_signature_problems_fail_with_the_key_hint() {
             s.server.requests()
         );
     }
-}
-
-#[test]
-fn update_removes_a_leftover_update_folder() {
-    let s = Setup::published();
-    fs::create_dir_all(s.update_dir()).unwrap();
-    fs::write(s.update_dir().join("stale"), "left over").unwrap();
-    s.server.not_found(NEW, update_env::asset());
-    let before = s.snapshot();
-    let out = s.update();
-    assert_step_failure(&s, &out, "download");
-    assert_failed_untouched(&s, &out, &before);
-}
-
-#[test]
-fn update_records_running_first() {
-    let s = Setup::published();
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = silent.local_addr().unwrap().port();
-    fs::write(
-        sidecar(&s.installed, "test-latest-url"),
-        format!("http://127.0.0.1:{port}/latest.json"),
-    )
-    .unwrap();
-    let file = s.result_file();
-    let mut child = hub_at(
-        &s.installed,
-        &s.d(),
-        &["update", "--result-file", file.to_str().unwrap()],
-    )
-    .env("HUB_TEST_RELEASE_BASE", s.server.base())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .spawn()
-    .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let found = loop {
-        if let Ok(text) = fs::read_to_string(&file)
-            && let Ok(v) = serde_json::from_str::<Value>(&text)
-        {
-            break Some(v);
-        }
-        if Instant::now() > deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let started_at = hub_platform::native().process_started_at(child.id());
-    let _ = child.kill();
-    let _ = child.wait();
-    let found = found.expect("no result file within 10 s");
-    assert_eq!(found["status"], "running", "{found}");
-    assert_eq!(
-        found["pid"].as_u64(),
-        Some(u64::from(child.id())),
-        "{found}"
-    );
-    let recorded = found["startedAt"].as_u64().expect("startedAt");
-    let started_at = started_at.expect("the update process is gone");
-    assert!(
-        recorded.abs_diff(started_at) <= 1000,
-        "{recorded} vs {started_at}"
-    );
-    assert_eq!(found.as_object().unwrap().len(), 3, "{found}");
-    drop(silent);
-}
-
-#[test]
-fn update_records_that_it_could_not_check() {
-    let s = Setup::new();
-    let (out, found) = s.update_recorded();
-    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
-    assert_eq!(found["status"], "failed", "{found}");
-    assert_eq!(found["step"], Value::Null, "{found}");
-    let message = found["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("Could not check for a new version: "),
-        "{found}"
-    );
-    assert_eq!(message, stderr_line(&out));
-    assert_eq!(found["log"], Value::Null, "{found}");
-    assert_eq!(found["kept"], Value::Null, "{found}");
-    assert_eq!(found["rollbackFailed"], false, "{found}");
-}
-
-fn assert_step_recorded(s: &Setup, out: &Output, found: &Value, step: &str) {
-    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
-    assert_eq!(
-        found,
-        &json!({
-            "status": "failed",
-            "step": step,
-            "message": stderr_line(out).replace("\r\n", "\n"),
-            "log": s.log().display().to_string(),
-            "kept": null,
-            "rollbackFailed": false,
-        })
-    );
-}
-
-#[test]
-fn update_records_a_failed_download() {
-    let s = Setup::published();
-    s.server.not_found(NEW, update_env::asset());
-    let (out, found) = s.update_recorded();
-    assert_step_failure(&s, &out, "download");
-    assert_step_recorded(&s, &out, &found, "download");
-}
-
-#[test]
-fn update_records_a_failed_verification() {
-    let s = Setup::published();
-    s.server.put(NEW, update_env::asset(), b"other");
-    let (out, found) = s.update_recorded();
-    assert_step_failure(&s, &out, "verify");
-    assert_step_recorded(&s, &out, &found, "verify");
-
-    let s = Setup::new();
-    update_env::publish(&s.server, &TestSigner::from_seed([2; 32]), NEW, false, &[]);
-    let (out, found) = s.update_recorded();
-    assert_step_recorded(&s, &out, &found, "verify");
-    let lines: Vec<&str> = found["message"].as_str().unwrap().lines().collect();
-    assert_eq!(lines.len(), 2, "{found}");
-    assert!(lines[0].starts_with("Update failed at verify: "), "{found}");
-    assert_eq!(lines[1], KEY_HINT);
-}
-
-#[test]
-fn update_goes_on_when_the_result_file_cannot_be_written() {
-    let s = Setup::new();
-    update_env::publish(&s.server, &s.signer, "0.0.1", false, &[]);
-    let file = s.d().join("missing").join("update-result.json");
-    let out = s.update_as(
-        &s.installed,
-        &["update", "--result-file", file.to_str().unwrap()],
-    );
-    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout).trim_end_matches(['\r', '\n']),
-        "Alweice Hub 0.0.1 is up to date."
-    );
-    let err = stderr_line(&out);
-    assert_eq!(err.lines().count(), 1, "{err}");
-    assert!(
-        err.contains("update-result") || err.contains(&file.display().to_string()),
-        "{err}"
-    );
-    assert!(!file.exists());
 }

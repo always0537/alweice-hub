@@ -4,6 +4,7 @@ use futures_util::FutureExt;
 use tempfile::TempDir;
 
 use super::*;
+use hub_base::auth::EXTEND_EVERY_SECS;
 use hub_base::config::CoreConfig;
 use hub_base::lock::LOCK_AFTER_SECS;
 use hub_base::log::Log;
@@ -241,4 +242,29 @@ async fn a_sign_in_that_goes_during_a_check_is_not_a_lock() {
     tokio::time::advance(EXPIRES_AFTER).await;
     free.send(()).unwrap();
     assert_eq!(ended(&mut watch).await, SIGNED_OUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rechecks_do_not_extend_the_sign_in() {
+    let rig = Rig::new();
+    let expires_at = NOW + EXTEND_EVERY_SECS * 4;
+    rig.sql(&format!(
+        "UPDATE login_sessions SET expires_at = {expires_at}, extended_at = {NOW}"
+    ));
+    let row = || {
+        let sql = "SELECT expires_at, extended_at FROM login_sessions";
+        let db = &rig.auth.db;
+        db.call_blocking(|c| c.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .unwrap()
+    };
+    let mut watch = rig.watch(Some(ID), Duration::from_secs(1));
+    stays(
+        &mut watch,
+        Duration::from_secs(EXTEND_EVERY_SECS as u64 * 3),
+    )
+    .await;
+    assert_eq!(row(), (expires_at, NOW));
+    assert_eq!(ended(&mut watch).await, 4401);
+    assert!(rig.clock.now() >= expires_at);
+    assert_eq!(row(), (expires_at, NOW));
 }

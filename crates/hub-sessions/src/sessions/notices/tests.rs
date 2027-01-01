@@ -527,3 +527,29 @@ async fn a_reply_from_the_card_is_the_users_words_and_an_answer_is_not() {
     sessions.reply(&id, "g1-q1", "Not that one").await.unwrap();
     assert!(done_by_user(&mut rx).await);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_notice_says_whose_the_session_was_then() {
+    let fx = Fixture::new();
+    fx.write_script(script(on_prompt(json!([error_end()]))));
+    let (sessions, mut rx) = open(&fx);
+    let id = fx.create(&sessions, "go").await;
+    let own = next(&mut rx).await;
+    assert_eq!(own, notice(&id, NoticeKind::Failed));
+    assert!(own.is_own());
+
+    let another_hub = Caller::Elsewhere {
+        launch: None,
+        tools: None,
+    };
+    let (_, launch) = sessions.take_over(&id, another_hub).await.unwrap();
+    let taken = launch.unwrap().label();
+    sessions.prompt(&id, "again", &[]).await.unwrap();
+    let theirs = next(&mut rx).await;
+    let expected = Notice {
+        owner: Some(taken),
+        ..notice(&id, NoticeKind::Failed)
+    };
+    assert_eq!(theirs, expected);
+    assert!(!theirs.is_own());
+}

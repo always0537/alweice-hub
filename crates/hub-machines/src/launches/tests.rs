@@ -267,3 +267,17 @@ async fn a_terminal_taken_over_there_is_forgotten() {
     assert_eq!(sessions, left("S", "s"));
     assert_eq!(*said.lock().unwrap(), ["launches.changed"]);
 }
+
+#[tokio::test]
+async fn a_launch_is_still_there_after_a_restart() {
+    let (dir, launches, _) = launches();
+    let m1 = "m1".to_string();
+    launches.keep(&m1, Kind::Session, "s:one").await;
+    drop(launches);
+    let db = Db::new(store::open(dir.path()).unwrap());
+    let again = Launches::new(db, Log::new(dir.path()), Arc::new(|_, _| {}));
+    assert_eq!(
+        again.get(&m1, Kind::Session, "s").await.as_deref(),
+        Some("one")
+    );
+}

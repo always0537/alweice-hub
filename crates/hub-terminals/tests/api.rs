@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[test]
 fn a_terminal_starts_in_the_folder() {
@@ -39,116 +39,6 @@ fn a_terminal_starts_in_the_folder() {
         shell.env(),
         [("ALWEICE_HUB_TERMINAL".to_string(), data_dir)]
     );
-}
-
-#[test]
-fn what_a_shell_asks_the_screen_is_answered() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    shell.print(b"secret\x1b[6n");
-    wait_until("the answer", || shell.written() == b"\x1b[1;7R");
-    let shown = c.shown(&terminal);
-    assert!(shown.contains("secret"), "{shown:?}");
-    assert!(!c.log().contains("secret"), "{}", c.log());
-}
-
-#[test]
-fn a_shell_that_takes_no_input_still_shows_its_output() {
-    let c = start();
-    let terminal = c.create(&c.work("work"));
-    let shell = c.shell(0);
-    shell.hold_writes(true);
-    shell.print(b"\x1b[6n");
-    shell.print(b"later");
-    wait_until("the output", || c.shown(&terminal).contains("later"));
-    assert_eq!(shell.written(), b"");
-}
-
-#[test]
-fn a_terminal_that_cannot_start_leaves_nothing() {
-    let c = start();
-    let work = c.work("work");
-    for cwd in [json!(c.home().join("gone")), json!("work"), json!("")] {
-        let body = json!({ "shell": "powershell", "cwd": cwd });
-        let r = c.ask("POST", TERMINALS, body);
-        assert_error(&r, 400, "FOLDER_NOT_FOUND", "That folder doesn't exist.");
-    }
-    let body = json!({ "shell": "powershell.exe -c x", "cwd": work });
-    let r = c.ask("POST", TERMINALS, body);
-    let message = "That shell isn't available on this machine.";
-    assert_error(&r, 400, "SHELL_NOT_FOUND", message);
-    c.pty.fail_open(Some("no room".to_string()));
-    let r = c.ask("POST", TERMINALS, new(&work));
-    let message = "Couldn't start the shell: no room";
-    assert_error(&r, 422, "TERMINAL_START_FAILED", message);
-
-    assert_eq!(c.list(), Vec::<Value>::new());
-    let options = c.read("/api/terminals/options");
-    assert_eq!(options["lastShell"], json!(null));
-    assert_eq!(options["folders"], json!([]));
-    assert!(c.log().contains("no room"), "{}", c.log());
-}
-
-#[test]
-fn a_terminal_that_cannot_be_kept_is_ended() {
-    let c = start();
-    c.db().execute_batch("DROP TABLE terminals").unwrap();
-    let r = c.ask("POST", TERMINALS, new(&c.work("work")));
-    assert_eq!((r.status, r.code().as_str()), (500, "INTERNAL"));
-    assert_eq!(c.shell(0).ends(), 1);
-    assert_eq!(c.list(), Vec::<Value>::new());
-}
-
-#[test]
-fn a_terminal_is_renamed_and_pinned() {
-    let c = start();
-    let work = c.work("work");
-    let own = c.create(&work);
-    let r = from_a_hub(&c, "POST", TERMINALS, "", new(&work));
-    assert_eq!(r.status, 201, "{}", r.body);
-    let others = r.json();
-
-    for terminal in [own, others] {
-        let path = path_of(&terminal);
-        let change = |body: Value| {
-            let r = c.ask("PATCH", &path, body);
-            assert_eq!(r.status, 200, "{}", r.body);
-            let changed = r.json();
-            assert_eq!(changed["owner"], terminal["owner"]);
-            assert_eq!(c.find(id(&terminal)), changed);
-            changed
-        };
-        let longest = "字".repeat(200);
-        assert_eq!(change(json!({ "name": longest }))["name"], json!(longest));
-        assert_eq!(change(json!({ "name": " dev " }))["name"], "dev");
-        let pinned_at = change(json!({ "pinned": true }))["pinnedAt"].clone();
-        assert!(pinned_at.is_i64());
-        c.clock.advance(5);
-        let again = change(json!({ "pinned": true }));
-        assert_eq!(again["pinnedAt"], pinned_at);
-        let unpinned = change(json!({ "pinned": false }));
-        assert_eq!(unpinned["pinnedAt"], json!(null));
-
-        for name in ["  ".to_string(), "字".repeat(201)] {
-            let r = c.ask("PATCH", &path, json!({ "name": name }));
-            let message = "A name must be 1 to 200 characters.";
-            assert_error(&r, 400, "BAD_REQUEST", message);
-        }
-        for body in [
-            json!({}),
-            json!({ "name": "x", "pinned": true }),
-            json!({ "pinned": "yes" }),
-            json!({ "shell": "cmd" }),
-        ] {
-            let r = c.ask("PATCH", &path, body);
-            assert_eq!((r.status, r.code().as_str()), (400, "BAD_REQUEST"));
-        }
-        assert_eq!(c.find(id(&terminal)), unpinned);
-    }
-    let r = c.ask("PATCH", "/api/terminals/nope", json!({ "name": "x" }));
-    let message = "That terminal no longer exists.";
-    assert_error(&r, 404, "TERMINAL_NOT_FOUND", message);
 }
 
 #[test]

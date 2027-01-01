@@ -1,9 +1,11 @@
 use std::fs;
 
-use hub_platform::testing::{write_failing_cli, write_fake_cli};
+use hub_platform::testing::{CliScript, write_failing_cli, write_fake_cli};
 use rusqlite::Connection;
 
+use hub_agent_base::adapters::sign_in::testing::Fake;
 use hub_agent_base::registry::*;
+use hub_agent_base::sign_in::SignInStep;
 use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 
 use crate::adapters::ALL;
@@ -333,4 +335,41 @@ fn without_looking_at_the_sign_in() {
     assert_eq!(unchecked[0], (Status::Ok, None));
     assert_eq!(unchecked[1], checked[1]);
     assert_eq!(checked[1].0, Status::DirMissing);
+}
+
+#[tokio::test]
+async fn a_machine_where_the_cli_never_ran() {
+    let url = "https://claude.ai/oauth/authorize?code=true";
+    let machine = Fake::new();
+    let kinds = Kinds::new(ALL);
+    let claude = kinds.find("claude").unwrap();
+    let script = CliScript {
+        stdout: vec![format!("Visit {url}")],
+        exits: vec![("good".into(), 0)],
+        exit_code: 9,
+        ..CliScript::default()
+    };
+    machine.cli(claude, &script);
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let new = NewAgent {
+        kind: "claude",
+        dir: None,
+        name: "work",
+    };
+    let prepared = prepare(&machine.env(), new, &kinds).unwrap();
+    let id = insert(&mut conn, &prepared).unwrap().id;
+    let status = || get(&conn, &machine.env(), &id).unwrap().status;
+    let folder = machine.home.join(".claude");
+    assert_eq!(status(), Status::NotSignedIn);
+    assert!(!folder.exists());
+
+    let mut signing_in = machine.sign_in(claude, None);
+    let link = SignInStep::PasteCode { url: url.into() };
+    assert_eq!(signing_in.step().await, link);
+    assert!(folder.is_dir());
+    fs::write(folder.join(".credentials.json"), "{}").unwrap();
+    signing_in.send("good");
+    assert_eq!(signing_in.end().await, (Ok(()), vec![]));
+    assert_eq!(status(), Status::Ok);
 }

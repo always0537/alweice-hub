@@ -22,7 +22,15 @@ pub fn home_dir(platform: &dyn Platform) -> io::Result<PathBuf> {
 }
 
 pub fn data_dir_or(platform: &dyn Platform, given: Option<PathBuf>) -> io::Result<PathBuf> {
-    let dir = match given.or_else(|| non_empty_env("HUB_DATA_DIR").map(PathBuf::from)) {
+    data_dir_from(platform, given, non_empty_env("HUB_DATA_DIR"))
+}
+
+fn data_dir_from(
+    platform: &dyn Platform,
+    given: Option<PathBuf>,
+    from_env: Option<OsString>,
+) -> io::Result<PathBuf> {
+    let dir = match given.or_else(|| from_env.map(PathBuf::from)) {
         Some(dir) => dir,
         None => home_dir(platform)?.join(DATA_DIR_NAME),
     };
@@ -83,3 +91,6 @@ pub fn search_path() -> Option<OsString> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

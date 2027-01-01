@@ -1,14 +1,15 @@
 #![allow(dead_code, unused_imports)]
 
 pub use hub_base::testing::*;
-pub use hub_services::testing::{Call, FakeService, Held, Part, Reply, Seen, Step, state_of, tool};
+pub use hub_services::testing::{
+    Call, FakeService, Held, Part, Reply, Seen, Step, requests, state_of, tool,
+};
 pub use hub_services::{
     Hooks, McpResult, Service, ServiceError, ServiceState, ServiceStatus, Services,
 };
 
 use hub_services::ServicesState;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
 
 pub type TestCore = PartCore<ServicesState, Hooks>;
 
@@ -34,25 +35,6 @@ pub fn start_with_jira() -> (TestCore, String, FakeService) {
 
 pub const APP: &str = "/api/services/jira/app";
 
-pub fn start_with_own_app() -> (TestCore, String, FakeService) {
-    let fake = FakeService::start();
-    let (core, cookie) = start(with(&[Service {
-        app_hint: Some("In the settings of your app.".to_string()),
-        ..fake.service()
-    }]));
-    (core, cookie, fake)
-}
-
-pub fn put_client_id(c: &Client, cookie: &str, client_id: &str) -> Resp {
-    let body = json!({ "clientId": client_id }).to_string();
-    browser(c, cookie, "PUT", APP, Some(&body))
-}
-
-pub fn set_client_id(c: &Client, cookie: &str, client_id: &str) {
-    let r = put_client_id(c, cookie, client_id);
-    assert_eq!(r.status, 200, "{}", r.body);
-}
-
 pub fn connect(c: &Client, cookie: &str) -> Resp {
     browser(c, cookie, "POST", "/api/services/jira/connect", Some("{}"))
 }
@@ -63,12 +45,6 @@ pub fn page(c: &Client, cookie: &str) -> String {
     r.json()["url"].as_str().unwrap().to_string()
 }
 
-pub fn query<'a>(url: &'a str, name: &str) -> Option<&'a str> {
-    let pairs = url.split_once('?')?.1.split('&');
-    let mut pairs = pairs.filter_map(|pair| pair.split_once('='));
-    pairs.find(|(n, _)| *n == name).map(|(_, value)| value)
-}
-
 pub fn count(c: &TestCore, table: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {table}");
     c.db().query_row(&sql, [], |r| r.get(0)).unwrap()
@@ -76,11 +52,6 @@ pub fn count(c: &TestCore, table: &str) -> i64 {
 
 pub fn come_back(c: &Client, cookie: &str, fake: &FakeService, url: &str) -> Resp {
     finish(c, cookie, url, json!({ "code": fake.authorize(url) }))
-}
-
-pub fn sign_in_only(c: &Client, cookie: &str, fake: &FakeService) {
-    let r = come_back(c, cookie, fake, &page(c, cookie));
-    assert_eq!(r.status, 200, "{}", r.body);
 }
 
 pub fn finish(c: &Client, cookie: &str, url: &str, mut fields: Value) -> Resp {
@@ -104,23 +75,6 @@ pub fn kept_refresh_token(c: &TestCore) -> Option<String> {
     c.db().query_row(sql, [], |r| r.get(0)).ok().flatten()
 }
 
-pub fn add_settings(c: &TestCore) {
-    c.db()
-        .execute_batch(
-            "INSERT INTO service_allowed VALUES ('local', 's1', 'jira', 'a'), ('local', 's1', 'x', 'a');
-             INSERT INTO service_tools VALUES ('jira', 'b', 'off');",
-        )
-        .unwrap();
-}
-
-pub fn settings(c: &TestCore) -> (Vec<String>, i64) {
-    let db = c.db();
-    let mut sql = db.prepare("SELECT service FROM service_allowed").unwrap();
-    let services = sql.query_map([], |r| r.get(0)).unwrap();
-    let services = services.map(Result::unwrap).collect();
-    (services, count(c, "service_tools"))
-}
-
 pub fn core_log(c: &TestCore) -> String {
     std::fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap_or_default()
 }
@@ -135,11 +89,6 @@ pub fn read_tools(c: &TestCore) -> Result<Vec<Value>, ServiceError> {
 
 pub fn status(c: &TestCore) -> ServiceStatus {
     c.state().services.status().remove(0)
-}
-
-pub fn call_apart(c: &TestCore) -> JoinHandle<Result<McpResult, ServiceError>> {
-    let services = c.state().services.clone();
-    c.rt.spawn(async move { services.call("jira", "x", json!({})).await })
 }
 
 pub fn wait_until_listed(c: &TestCore) {

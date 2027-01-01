@@ -411,3 +411,6 @@ impl Sessions {
         Ok(written)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,5 @@
 use hub_base::clock::Clock;
+use hub_base::testing::while_writing;
 
 use super::super::Reason;
 use super::*;
@@ -159,4 +160,14 @@ async fn emptying_the_trash() {
     assert_eq!(rig.trashed_items(), 0);
     let left = || ids.iter().any(|id| rig.in_trash(id).exists());
     eventually(|| !left()).await;
+}
+
+#[tokio::test]
+async fn the_trash_is_emptied_while_another_connection_writes() {
+    let rig = Rig::new();
+    trashed(&rig, &rig.file("a.txt", b"x")).await;
+    assert_eq!(rig.trashed_items(), 1);
+    let emptied = while_writing(&rig.data_dir(), removed(&rig, json!({}), true)).await;
+    assert_eq!(emptied, Ok(json!({})));
+    assert_eq!(rig.trashed_items(), 0);
 }

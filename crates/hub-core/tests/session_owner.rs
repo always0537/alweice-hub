@@ -13,13 +13,12 @@ use common::live::{
 };
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::quota::{cli, until};
-use common::remote::{Answer, FakeRemote, Seen, fake_remote, fake_remote_holding};
-use common::{JSON, Resp, Socket, TestCore, origin, sha256, sign_in};
+use common::remote::{Answer, FakeRemote, Seen, fake_remote_holding};
+use common::{JSON, Resp, TestCore, origin, sha256, sign_in};
 use serde_json::{Value, json};
 
 const LAUNCH: &str = "x-alweice-launch";
 const ELSEWHERE: &str = "This session was started by another Hub.";
-const ENDED: &str = "This session has ended.";
 const LONG_TURN: u64 = 1_000_000;
 
 struct Hub {
@@ -115,10 +114,6 @@ impl Hub {
         self.started(&self.ask(by, "POST", "/api/sessions", Some(&body)), 201)
     }
 
-    fn resume(&self, by: By, id: &str) -> Resp {
-        self.ask(by, "POST", &path(id, "resume"), Some("{}"))
-    }
-
     fn take_over(&self, by: By, id: &str) -> Resp {
         self.ask(by, "POST", &path(id, "take-over"), Some("{}"))
     }
@@ -143,157 +138,6 @@ impl Hub {
     fn starts(&self) -> usize {
         call_names(&self.c).iter().filter(|c| *c == "start").count()
     }
-
-    fn in_a_turn(&self, id: &str) {
-        wait_until("a turn", || self.listed(id).unwrap()["turnRunning"] == true);
-    }
-}
-
-fn updated(socket: &mut Socket, id: &str, pick: impl Fn(&Value) -> bool) -> Value {
-    until(socket, |e| {
-        e["type"] == "session.updated" && e["session"] == id && pick(&e["data"])
-    })
-    .pop()
-    .unwrap()["data"]
-        .clone()
-}
-
-#[test]
-fn a_session_started_from_the_page_is_the_hubs_own() {
-    let b = hub();
-    let s = b.start(By::Page, "");
-    assert_eq!(s.launch, None);
-    assert_eq!(s.view["owner"], "self");
-    assert_eq!(b.owner(&s.id), "self");
-
-    b.end(&s.id);
-    b.script(json!({}), &[&s]);
-    let r = b.resume(By::Page, &s.id);
-    let again = b.started(&r, 200);
-    assert_eq!(again.launch, None);
-    assert_eq!(again.view["owner"], "self");
-    assert_eq!(b.owner(&s.id), "self");
-}
-
-#[test]
-fn a_session_started_with_the_token_gives_a_launch() {
-    let b = hub();
-    let s = b.start(By::Token(None), "");
-    assert_eq!(s.view["owner"], sha256(s.launch()));
-    assert_eq!(b.owner(&s.id), sha256(s.launch()));
-
-    b.end(&s.id);
-    b.script(json!({}), &[&s]);
-    let again = b.started(&b.resume(By::Token(Some(s.launch())), &s.id), 200);
-    assert_ne!(again.launch(), s.launch());
-    assert_eq!(again.view["owner"], sha256(again.launch()));
-    assert_eq!(b.owner(&s.id), sha256(again.launch()));
-}
-
-#[test]
-fn a_start_that_fails_gives_no_launch() {
-    let b = hub();
-    let s = b.start(By::Token(None), "");
-    b.end(&s.id);
-    b.script(
-        json!({"error": {"kind": "protocol", "message": "boom"}}),
-        &[&s],
-    );
-
-    let r = b.resume(By::Token(None), &s.id);
-    assert_eq!((r.status, r.code().as_str()), (424, "AGENT_START_FAILED"));
-    assert_eq!(r.header(LAUNCH), None);
-    assert_eq!(b.owner(&s.id), Value::Null);
-
-    let body = create_body(&b.agent, &work_text(&b.c), "");
-    let r = b.ask(By::Token(None), "POST", "/api/sessions", Some(&body));
-    assert_eq!((r.status, r.code().as_str()), (424, "AGENT_START_FAILED"));
-    assert_eq!(r.header(LAUNCH), None);
-}
-
-#[test]
-fn resuming_a_running_session_is_for_its_owner() {
-    let b = hub();
-    let own = b.start(By::Page, "");
-    let other = b.start(By::Token(None), "");
-    let starts = b.starts();
-
-    for (s, by) in [(&own, By::Page), (&other, By::Token(Some(other.launch())))] {
-        let again = b.started(&b.resume(by, &s.id), 200);
-        assert_eq!(again.launch, None);
-        assert_eq!(again.view["owner"], s.view["owner"]);
-    }
-    for (s, by) in [
-        (&own, By::Token(None)),
-        (&own, By::Token(Some(other.launch()))),
-        (&other, By::Page),
-        (&other, By::Token(None)),
-        (&other, By::Token(Some(&"0".repeat(64)))),
-    ] {
-        let r = b.resume(by, &s.id);
-        assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
-        assert_eq!(r.header(LAUNCH), None);
-        assert_eq!(b.owner(&s.id), s.view["owner"]);
-    }
-    assert_eq!(b.starts(), starts);
-}
-
-#[test]
-fn taking_over_changes_the_owner_and_nothing_else() {
-    let b = hub();
-    let s = b.start(By::Page, "hi");
-    b.in_a_turn(&s.id);
-    let starts = b.starts();
-    let mut events = cli(&b.c);
-
-    let taken = b.started(&b.take_over(By::Token(None), &s.id), 200);
-    let owner = sha256(taken.launch());
-    assert_eq!(taken.view["owner"], owner);
-    assert_eq!(b.owner(&s.id), owner);
-    updated(&mut events, &s.id, |data| data["owner"] == owner);
-
-    let again = b.started(&b.take_over(By::Token(Some(taken.launch())), &s.id), 200);
-    assert_eq!(again.launch, None);
-    assert_eq!(again.view["owner"], owner);
-
-    let back = b.started(&b.take_over(By::Page, &s.id), 200);
-    assert_eq!(back.launch, None);
-    assert_eq!(back.view["owner"], "self");
-    let next = updated(&mut events, &s.id, |_| true);
-    assert_eq!(next["owner"], "self", "one event for each change: {next}");
-
-    let session = b.listed(&s.id).unwrap();
-    assert_eq!(session["owner"], "self");
-    assert_eq!(session["turnRunning"], true);
-    assert_eq!(b.starts(), starts);
-}
-
-#[test]
-fn only_a_running_session_is_taken_over() {
-    let b = hub();
-    let s = b.start(By::Page, "");
-    b.end(&s.id);
-    for by in [By::Page, By::Token(None)] {
-        let r = b.take_over(by, &s.id);
-        assert_error(&r, 409, "SESSION_ENDED", ENDED);
-        assert_eq!(r.header(LAUNCH), None);
-        let r = b.take_over(by, "01JF9QZZZZZZZZZZZZZZZZZZZZ");
-        assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
-    }
-}
-
-#[test]
-fn an_ended_session_has_no_owner() {
-    let b = hub();
-    let s = b.start(By::Token(None), "");
-    b.script(json!({}), &[&s]);
-    let mut events = cli(&b.c);
-    b.end(&s.id);
-    let data = updated(&mut events, &s.id, |data| data["state"] == "ended");
-    assert_eq!(data.get("owner"), Some(&Value::Null));
-    assert_eq!(b.owner(&s.id), Value::Null);
-    let items = live::items(&b.c, &s.id);
-    assert_eq!(items["session"].get("owner"), Some(&Value::Null));
 }
 
 fn on_m1(path: &str) -> String {
@@ -358,40 +202,6 @@ fn fake_giving_launches(a: &Hub) -> FakeRemote {
     );
     connect_route(&a.c, "m1", route_to(fake.port, &fake.token));
     fake
-}
-
-#[test]
-fn every_request_about_a_session_shows_its_launch() {
-    let a = hub();
-    let fake = fake_remote(
-        &a.c,
-        Arc::new(|seen, _| {
-            let mut answer = Answer::json(424, "{}");
-            if seen.path == "/api/sessions" && seen.method == "POST" {
-                answer.headers.push((LAUNCH, "S1:the-launch".to_string()));
-            }
-            answer
-        }),
-    );
-    connect_route(&a.c, "m1", route_to(fake.port, &fake.token));
-    through(&a, "POST", &path("S1", "prompts"), Some("{}"));
-    let r = through(&a, "POST", "/api/sessions", Some("{}"));
-    assert_eq!(r.status, 424, "{}", r.body);
-
-    for (method, rest, shown) in [
-        ("POST", "S1/interrupt", Some("the-launch")),
-        ("DELETE", "S1/queue/p1", Some("the-launch")),
-        ("POST", "S1/resume", Some("the-launch")),
-        ("GET", "S1/items", Some("the-launch")),
-        ("POST", "S2/interrupt", None),
-    ] {
-        let at = format!("/api/sessions/{rest}");
-        through(&a, method, &at, (method != "GET").then_some("{}"));
-        let seen = fake.seen_at(&at);
-        assert_eq!(seen.last().unwrap().header(LAUNCH), shown, "{at}");
-    }
-    let before = fake.seen_at("/api/sessions/S1/prompts");
-    assert_eq!(before[0].header(LAUNCH), None);
 }
 
 #[test]
@@ -494,55 +304,6 @@ fn only_the_owner_talks_to_a_session() {
             assert_eq!(r.status, status, "{method} {path}: {}", r.body);
         }
     }
-}
-
-#[test]
-fn anyone_does_what_says_nothing_to_the_agent() {
-    let b = hub();
-    let own = b.start(By::Page, "");
-    let other = b.start(By::Token(None), "");
-    b.script(json!({}), &[&own, &other]);
-    for (s, by) in [(&own, By::Token(None)), (&other, By::Page)] {
-        let whole = format!("/api/sessions/{}", s.id);
-        for (method, path, body, status) in [
-            ("GET", path(&s.id, "items"), None, 200),
-            ("PUT", path(&s.id, "pin"), Some(r#"{"pinned":true}"#), 200),
-            ("PUT", path(&s.id, "title"), Some(r#"{"title":"T"}"#), 200),
-            ("POST", path(&s.id, "seen"), Some("{}"), 204),
-            ("POST", path(&s.id, "end"), Some("{}"), 202),
-            ("DELETE", whole, None, 204),
-        ] {
-            let r = b.ask(by, method, &path, body);
-            assert_eq!(r.status, status, "{method} {path}: {}", r.body);
-        }
-        assert!(b.listed(&s.id).is_none());
-    }
-}
-
-const TWO: Option<&str> = Some(r#"{"text":"two"}"#);
-
-#[test]
-fn a_session_goes_on_being_ours_after_a_restart() {
-    let (mut a, b) = (hub(), hub());
-    connect_to(&a.c, "m1", &b.c);
-    let s = start_through(&a, &b, "hi");
-    a.c.restart();
-    a.cookie = sign_in(&a.c);
-    connect_to(&a.c, "m1", &b.c);
-    let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
-    assert_eq!(r.status, 202, "{}", r.body);
-}
-
-#[test]
-fn a_session_taken_over_is_no_longer_ours() {
-    let (a, b) = (hub(), hub());
-    connect_to(&a.c, "m1", &b.c);
-    let s = start_through(&a, &b, "hi");
-    let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
-    assert_eq!(r.status, 202, "{}", r.body);
-    assert_eq!(b.take_over(By::Page, &s.id).status, 200);
-    let r = through(&a, "POST", &path(&s.id, "prompts"), TWO);
-    assert_error(&r, 409, "STARTED_ELSEWHERE", ELSEWHERE);
 }
 
 #[test]

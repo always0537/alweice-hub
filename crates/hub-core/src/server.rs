@@ -42,7 +42,6 @@ use crate::agents;
 use crate::auth::{self, AuthState};
 use crate::clock::Clock;
 use crate::config::{CoreConfig, ProxyOrigin};
-use crate::error::ApiError;
 use crate::files;
 #[cfg(feature = "test-hooks")]
 use crate::files::FilesState;
@@ -51,7 +50,7 @@ use crate::log::Log;
 use crate::machines::Machines;
 use crate::machines::relay::Relay;
 use crate::messages::{ListSessions, SendMessage};
-use crate::passkey::{self, Challenges};
+use crate::passkey;
 #[cfg(feature = "test-hooks")]
 pub use crate::plugins::service::PluginDrivers;
 use crate::plugins::{self, PluginsState};
@@ -62,8 +61,6 @@ use crate::sign_ins::SignIns;
 use crate::team_sessions::SessionsHere;
 use crate::transfers::TransfersState;
 use crate::web::WebFiles;
-#[cfg(feature = "test-hooks")]
-pub use hub_sessions::quotas::{ReadStart, ReadStarts};
 use hub_sessions::sessions::Installing;
 
 /// Windows allows about 5 s after the console window is closed.
@@ -126,17 +123,12 @@ pub struct TestHooks {
 }
 
 pub struct AppState {
-    pub(crate) port: u16,
     pub(crate) config: ServerConfig,
-    pub(crate) db: Db,
     pub(crate) web: WebFiles,
-    pub(crate) log: Log,
-    pub(crate) auth: AuthState,
     pub(crate) env: PartEnv,
     pub(crate) rules: PathRules,
     pub(crate) agents: agents::AgentsState,
     pub(crate) sessions: Arc<Sessions>,
-    pub(crate) passkey_challenges: Challenges,
     pub(crate) machines_part: MachinesState,
     pub(crate) transfers: TransfersState,
     pub(crate) sign_ins: SignIns,
@@ -144,11 +136,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Logged: `context` and `err` must not hold secrets.
-    pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
-        crate::error::internal(&self.log, context, err)
-    }
-
     pub fn config(&self) -> &ServerConfig {
         &self.config
     }
@@ -165,8 +152,7 @@ pub(crate) fn body_limit_of(path: &str) -> usize {
 
 pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
     let routes = Router::new()
-        .merge(passkey::routes())
-        .with_state(state.clone())
+        .merge(passkey::routes(state.env.auth.clone()))
         .merge(parts)
         .merge(auth::routes(state.env.auth.clone()))
         .merge(lock::routes(state.env.auth.clone()));
@@ -571,18 +557,13 @@ pub async fn serve(
     .await
     .map_err(io::Error::other)?;
     let state = Arc::new(AppState {
-        port: addr.port(),
-        log,
-        db,
         agents: agents.state,
         sessions: sessions.clone(),
         machines_part: machines_part.state.clone(),
         web,
         config,
-        auth,
         env,
         rules: path_rules().clone(),
-        passkey_challenges: Challenges::default(),
         transfers: transfers_part.state,
         sign_ins: sessions_part.state.sign_ins.clone(),
         plugins: plugins.state,

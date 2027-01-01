@@ -7,37 +7,6 @@ use common::TestCore;
 use common::live::*;
 use serde_json::{Value, json};
 
-fn keys(v: &Value) -> Vec<&str> {
-    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    keys
-}
-
-#[test]
-fn list_has_seq_and_run() {
-    let mut c = core();
-    let r = get(&c, "/api/sessions");
-    assert_eq!(r.status, 200, "{}", r.body);
-    let first = r.json();
-    assert_eq!(keys(&first), ["run", "seq", "sessions"]);
-    assert_eq!(first["sessions"], json!([]));
-    assert!(first["seq"].is_u64(), "{first}");
-    let run = first["run"].as_str().unwrap().to_string();
-    assert_eq!(run.len(), 26, "{run}");
-
-    let agent = add_agent(&c, None, "Work");
-    create(&c, &agent, "hi");
-    let second = get(&c, "/api/sessions").json();
-    assert_eq!(second["run"], run.as_str());
-    assert!(second["seq"].as_u64().unwrap() > 0, "{second}");
-
-    c.restart();
-    let third = get(&c, "/api/sessions").json();
-    let other = third["run"].as_str().unwrap();
-    assert_eq!(other.len(), 26, "{other}");
-    assert_ne!(other, run);
-}
-
 #[test]
 fn create_a_session() {
     let c = core();
@@ -160,58 +129,6 @@ fn interrupt_a_session() {
     assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
 }
 
-fn unread_script(can_send_now: bool, steps: Value, rest: Value) -> Value {
-    let mut script = live(
-        json!({"agentSessionId": null, "canSendNow": can_send_now}),
-        on_prompt(steps),
-    );
-    script["live"]["addPrompts"] = json!([{"read": "never"}]);
-    for (key, value) in rest.as_object().unwrap() {
-        script["live"][key] = value.clone();
-    }
-    script
-}
-
-fn with_unread(c: &TestCore, agent: &str, script: Value) -> (String, Value) {
-    write_script(c, script);
-    let session = create(c, agent, "hi");
-    let id = id_of(&session);
-    wait_turn(c, &id, true);
-    let r = send(c, "POST", &path(&id, "prompts"), Some(r#"{"text":"more"}"#));
-    assert_eq!(r.status, 202, "{}", r.body);
-    (id, session["agentSessionId"].clone())
-}
-
-#[test]
-fn items_tell_about_send_now() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    let told = |id: &str| {
-        let view = items(&c, id);
-        (view["sendingNow"].clone(), view["canSendNow"].clone())
-    };
-    let (id, _) = with_unread(&c, &agent, unread_script(false, json!([]), json!({})));
-    assert_eq!(told(&id), (json!(false), json!(false)));
-
-    let slow = json!({"sendNow": {"reply": "hang"}, "forceSendNow": {"reply": "hang"}});
-    let (id, _) = with_unread(&c, &agent, unread_script(true, json!([]), slow));
-    assert_eq!(told(&id), (json!(false), json!(true)));
-    std::thread::scope(|s| {
-        let pressed = s.spawn(|| send(&c, "POST", &path(&id, "send-now"), Some("{}")));
-        wait_until("sending", || told(&id) == (json!(true), json!(true)));
-        let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
-        assert_eq!(r.status, 202, "{}", r.body);
-        assert_error(
-            &pressed.join().unwrap(),
-            409,
-            "SESSION_ENDED",
-            "This session has ended.",
-        );
-    });
-    wait_ended(&c, &id);
-    assert_eq!(told(&id), (json!(false), json!(false)));
-}
-
 fn stopped(c: &TestCore, agent_session: &Value) -> Vec<String> {
     calls(c)
         .iter()
@@ -278,90 +195,6 @@ fn stop_a_background_task() {
     let r = send(&c, "POST", &stop("a"), Some("{}"));
     assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
     assert_eq!(stopped(&c, as_id), ["a", "a b", "a"]);
-}
-
-fn pending(c: &TestCore, id: &str) -> Vec<String> {
-    items(c, id)["pending"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["requestId"].as_str().unwrap().to_string())
-        .collect()
-}
-
-fn told(c: &TestCore) -> Vec<Value> {
-    calls(c)
-        .into_iter()
-        .filter(|v| ["add_prompt", "answer", "refuse"].contains(&v["call"].as_str().unwrap()))
-        .collect()
-}
-
-#[test]
-fn reply_to_a_request() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    write_script(&c, live(json!({}), on_prompt(json!([request("q1")]))));
-    let session = create(&c, &agent, "go");
-    let id = id_of(&session);
-    let reply = |request: &str, body: Value| {
-        let url = path(&id, &format!("requests/{request}"));
-        send(&c, "POST", &url, Some(&body.to_string()))
-    };
-    wait_until("the request", || pending(&c, &id) == ["g1-q1"]);
-
-    let r = reply("g1-q1", json!({"reply": " \n"}));
-    assert_error(&r, 400, "EMPTY_PROMPT", "Type a message first.");
-    let r = reply("g1-q1", json!({"reply": 1}));
-    assert_error(&r, 400, "BAD_REQUEST", "\"reply\" must be a string.");
-    let r = reply("g1-q1", json!({"reply": "x", "optionId": "allow"}));
-    assert_error(
-        &r,
-        400,
-        "BAD_REQUEST",
-        "\"reply\" can't be sent together with an answer.",
-    );
-    let r = reply("g1-q9", json!({"reply": "Why?"}));
-    assert_error(&r, 404, "REQUEST_NOT_FOUND", "Request not found.");
-    assert_eq!(told(&c), Vec::<Value>::new());
-
-    let mut rest = on_prompt(json!([]));
-    rest["addPrompts"] = json!([{"error": {"kind": "rejected", "message": "busy"}}]);
-    write_script(&c, live(json!({}), rest));
-    let r = reply("g1-q1", json!({"reply": "Why?"}));
-    assert_error(&r, 424, "AGENT_REJECTED", "busy");
-    assert_eq!(pending(&c, &id), ["g1-q1"]);
-    assert!(told(&c).iter().all(|v| v["call"] != "refuse"));
-
-    write_script(&c, live(json!({}), json!({})));
-    let before = told(&c).len();
-    let r = reply("g1-q1", json!({"reply": " Why? "}));
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(r.body, "");
-    let told_now = &told(&c)[before..];
-    assert_eq!(told_now.len(), 2, "{told_now:?}");
-    assert_eq!(told_now[0]["call"], "add_prompt");
-    assert_eq!(told_now[0]["text"], " Why? ");
-    assert_eq!(told_now[1]["call"], "refuse");
-    assert_eq!(told_now[1]["requestId"], "q1");
-    assert_eq!(told_now[1]["words"], " Why? ");
-
-    wait_until("the message in the conversation", || {
-        let items = items(&c, &id)["items"].as_array().unwrap().clone();
-        let replied = items
-            .iter()
-            .position(|i| i["type"] == "request" && i["label"] == "Replied");
-        let said = items
-            .iter()
-            .position(|i| i["type"] == "user" && i["text"] == " Why? " && i["sent"] != false);
-        replied.is_some() && said.is_some()
-    });
-    assert_eq!(pending(&c, &id), Vec::<String>::new());
-
-    let r = reply("g1-q1", json!({"reply": "Why?"}));
-    assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
-    let r = reply("g1-q1", json!({"optionId": "allow"}));
-    assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
-    assert_eq!(told(&c).len(), before + 2);
 }
 
 fn resumable_script(agent_sessions: &[&Value]) -> Value {

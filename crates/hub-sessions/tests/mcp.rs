@@ -3,12 +3,8 @@
 mod common;
 
 use common::{JSON, TestCore};
-use serde_json::{Value, json};
 
 const NOT_STARTED: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Not started by Alweice Hub for a running conversation."}}"#;
-
-/// probe/claude-http11.log lines 1-4 (Claude Code 2.1.345), the "msg" of each.
-const CLAUDE_REQUESTS: &str = include_str!("fixtures/mcp/claude_requests.jsonl");
 
 fn post(core: &TestCore, key: &str, body: &str) -> common::Resp {
     let auth = format!("Bearer {key}");
@@ -18,15 +14,6 @@ fn post(core: &TestCore, key: &str, body: &str) -> common::Resp {
         &[("Authorization", &auth), JSON],
         Some(body),
     )
-}
-
-fn initialize_result(version: &str) -> Value {
-    json!({
-        "protocolVersion": version,
-        "capabilities": {"tools": {}},
-        "serverInfo": {"name": "alweice-hub", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "Tools of Alweice Hub. When to use them without being asked is in the Alweice Hub guide in your instructions; how to use each one is in its description.",
-    })
 }
 
 fn assert_not_started(r: &common::Resp, case: &str) {
@@ -70,108 +57,6 @@ fn mcp_refuses_requests_without_a_live_key() {
     let ended = newer.key.clone();
     drop(newer);
     assert_not_started(&post(&core, &ended, ping), "a dropped ticket's key");
-}
-
-#[test]
-fn mcp_initialize_negotiates_the_version() {
-    let core = common::start();
-    let ticket = common::launch(&core, "S1", &core.data_dir());
-
-    let claude_initialize = CLAUDE_REQUESTS.lines().nth(1).unwrap();
-    let r = post(&core, &ticket.key, claude_initialize);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.header("content-type"), Some("application/json"));
-    assert_eq!(r.header("mcp-session-id"), None);
-    assert_eq!(
-        r.json(),
-        json!({"jsonrpc": "2.0", "id": 0, "result": initialize_result("2025-11-25")})
-    );
-
-    for (asked, answered) in [
-        (Some("2025-06-18"), "2025-06-18"),
-        (Some("2025-03-26"), "2025-03-26"),
-        (Some("2099-01-01"), "2025-11-25"),
-        (None, "2025-11-25"),
-    ] {
-        let params = match asked {
-            Some(v) => json!({"protocolVersion": v, "capabilities": {}}),
-            None => json!({"capabilities": {}}),
-        };
-        let body = json!({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": params});
-        let r = post(&core, &ticket.key, &body.to_string());
-        assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.header("mcp-session-id"), None);
-        assert_eq!(
-            r.json(),
-            json!({"jsonrpc": "2.0", "id": 7, "result": initialize_result(answered)}),
-            "{asked:?}"
-        );
-    }
-}
-
-#[test]
-fn mcp_ping_and_unknown_methods() {
-    let core = common::start();
-    let ticket = common::launch(&core, "S1", &core.data_dir());
-
-    let r = post(
-        &core,
-        &ticket.key,
-        r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#,
-    );
-    assert_eq!(r.status, 200);
-    assert_eq!(r.json(), json!({"jsonrpc": "2.0", "id": "p", "result": {}}));
-
-    let r = post(
-        &core,
-        &ticket.key,
-        r#"{"jsonrpc":"2.0","id":4,"method":"resources/list"}"#,
-    );
-    assert_eq!(r.status, 200);
-    assert_eq!(
-        r.json(),
-        json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32601, "message": "Method not found"}})
-    );
-}
-
-#[test]
-fn mcp_refuses_bad_bodies() {
-    let core = common::start();
-    let ticket = common::launch(&core, "S1", &core.data_dir());
-
-    let r = post(&core, &ticket.key, "{not json");
-    assert_eq!(r.status, 400);
-    assert_eq!(
-        r.json(),
-        json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}})
-    );
-
-    for body in [
-        "[]",
-        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
-        r#""x""#,
-        r#"{"jsonrpc":"2.0"}"#,
-        r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
-    ] {
-        let r = post(&core, &ticket.key, body);
-        assert_eq!(r.status, 400, "{body}: {}", r.body);
-        assert_eq!(
-            r.json(),
-            json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid Request"}}),
-            "{body}"
-        );
-    }
-
-    let r = post(
-        &core,
-        &ticket.key,
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":3}}"#,
-    );
-    assert_eq!(r.status, 200);
-    assert_eq!(
-        r.json(),
-        json!({"jsonrpc": "2.0", "id": 5, "error": {"code": -32602, "message": "Invalid params"}})
-    );
 }
 
 #[test]

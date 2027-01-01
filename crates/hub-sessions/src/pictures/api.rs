@@ -206,3 +206,6 @@ async fn store_for_test(
             .into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -619,3 +619,6 @@ async fn cancel_queued(
         Err(e) => state.session_error("cancel queued", e),
     }
 }
+
+#[cfg(test)]
+mod tests;

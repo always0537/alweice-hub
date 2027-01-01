@@ -201,3 +201,6 @@ async fn remove_in_turn(state: &SessionsState, which: Which) -> Result<Removed, 
         listing,
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -657,3 +657,36 @@ async fn a_mark_is_written_while_the_marks_are_held() {
     });
     written.await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn marks_survive_a_restart() {
+    let fx = Fixture::new();
+    fx.write_script(script(json!({"prompts": [
+        {"match": "fail", "steps": [error_end()]},
+        {"steps": [turn_done()]},
+    ]})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let pinned = fx.create(&sessions, "hi").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    sessions.set_pinned(&pinned, true).await.unwrap();
+    fx.clock.advance(5);
+    let failed = fx.create(&sessions, "fail").await;
+    until(&mut sub, "session.patch", |e| {
+        e["data"]["attention"] == "failed"
+    })
+    .await;
+    sessions.shutdown(None).await;
+    drop(sessions);
+
+    let (views, _) = fx.open().list().await.unwrap();
+    let view = |id: &str| views.iter().find(|v| v.id == id).unwrap();
+    let first = view(&pinned);
+    assert_eq!(first.state, crate::sessions::SessionState::Ended);
+    let marks = (first.pinned_at, first.last_sent_at);
+    assert_eq!(marks, (Some(START), Some(START)));
+    let second = view(&failed);
+    assert_eq!(second.attention, Some(Attention::Failed));
+    let marks = (second.pinned_at, second.last_sent_at);
+    assert_eq!(marks, (None, Some(START + 5)));
+}

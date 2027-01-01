@@ -18,22 +18,6 @@ fn auth_rows(data: &Path) -> (i64, i64) {
         .unwrap()
 }
 
-fn rejects(input: &str, message: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let out = password_set(&data, input);
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.trim_end().ends_with(message), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-    assert_eq!(auth_rows(&data).0, 0);
-}
-
-#[test]
-fn a_missing_second_entry_is_refused() {
-    rejects("abcdefgh\n", "Passwords don't match.");
-}
-
 fn login(port: u16, password: &str) -> common::Resp {
     let body = serde_json::json!({ "password": password }).to_string();
     http(

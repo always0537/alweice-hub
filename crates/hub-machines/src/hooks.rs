@@ -8,8 +8,6 @@ use tokio::sync::{Notify, Semaphore};
 use crate::events::{RELAY_GRACE, RELAY_PONG_TIMEOUT};
 use crate::machines::START_WAIT;
 use crate::machines::add::INSTALL_BASE;
-use crate::messages::MAIL_WAIT;
-use crate::messages::requests::REQUEST_WAIT;
 
 #[derive(Debug, Clone, Default)]
 pub struct Hooks {
@@ -29,10 +27,6 @@ pub struct Hooks {
     pub relay_grace: Option<Duration>,
     #[cfg(feature = "test-hooks")]
     pub relay_pong_timeout: Option<Duration>,
-    #[cfg(feature = "test-hooks")]
-    pub mail_wait: Option<Duration>,
-    #[cfg(feature = "test-hooks")]
-    pub request_wait: Option<Duration>,
     #[cfg(feature = "test-hooks")]
     pub carry_on_hold: Option<Arc<Notify>>,
 }
@@ -96,22 +90,6 @@ impl Hooks {
             return timeout;
         }
         RELAY_PONG_TIMEOUT
-    }
-
-    pub fn mail_wait(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(wait) = self.mail_wait {
-            return wait;
-        }
-        MAIL_WAIT
-    }
-
-    pub fn request_wait(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(wait) = self.request_wait {
-            return wait;
-        }
-        REQUEST_WAIT
     }
 
     pub fn carry_on_hold(&self) -> Option<Arc<Notify>> {

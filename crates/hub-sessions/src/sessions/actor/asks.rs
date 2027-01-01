@@ -160,3 +160,6 @@ impl Actor {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

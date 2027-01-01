@@ -12,9 +12,10 @@ use serde::Serialize;
 use tokio::sync::{Notify, OwnedMutexGuard};
 
 use super::agents::{Places, ctx};
+use super::git::Git as GitCommands;
 use super::list::in_store;
 use super::package;
-use super::project_git::{Exclude, Repo, line_of};
+use super::project_git::{Exclude, line_of};
 use super::project_place::{AccountFolders, Place, shared};
 use super::projects::{self, ProjectPlugins, Switches, blocking};
 use super::removals;
@@ -307,15 +308,13 @@ impl Subject {
         Ok(tried.collect())
     }
 
-    fn repo(&self) -> Result<Option<Repo<'_>>, ProjectProblem> {
+    fn git(&self) -> Result<Option<&dyn GitCommands>, ProjectProblem> {
         if !self.place.is_repo() {
             return Ok(None);
         }
-        let git = self.inner.settings.git.as_deref().map(|git| git.program());
-        Ok(Some(Repo {
-            git: git.ok_or_else(|| ProjectProblem::failed(GIT_NOT_FOUND))?,
-            root: self.place.root(),
-        }))
+        let git = self.inner.settings.git.as_deref();
+        git.ok_or_else(|| ProjectProblem::failed(GIT_NOT_FOUND))
+            .map(Some)
     }
 
     async fn save(&self, written: Written) -> Result<(), String> {
@@ -402,14 +401,15 @@ impl Subject {
     }
 
     async fn ask_git(&self, turn: &Turn, plan: &Plan) -> Result<Git, ProjectProblem> {
-        let Some(repo) = self.repo()? else {
+        let Some(git) = self.git()? else {
             return Ok(Git::default());
         };
+        let root = self.place.root();
         let failed = |why: String| ProjectProblem::failed(&why);
-        let exclude = repo.exclude().await.map_err(failed)?;
+        let exclude = git.exclude(root).await.map_err(failed)?;
         let tracked = match plan.paths.is_empty() {
             true => BTreeSet::new(),
-            false => repo.tracked(&plan.paths).await.map_err(failed)?,
+            false => git.tracked(root, &plan.paths).await.map_err(failed)?,
         };
         let made = made(&plan.written);
         let lines = made.difference(&tracked).map(|path| line_of(path));
@@ -668,8 +668,8 @@ impl ProjectPlugins {
         let (is_there, plans) = looked.await??;
 
         files.extend(plans.values().flatten().flatten().cloned());
-        let tracked = match subject.repo() {
-            Ok(Some(repo)) if is_there => repo.tracked(&files).await,
+        let tracked = match subject.git() {
+            Ok(Some(git)) if is_there => git.tracked(place.root(), &files).await,
             Ok(_) => Ok(BTreeSet::new()),
             Err(ProjectProblem::Failed(why)) => Err(why),
             Err(problem) => Err(problem.code().to_string()),

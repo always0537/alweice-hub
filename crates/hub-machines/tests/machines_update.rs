@@ -48,59 +48,9 @@ fn update(a: &TestCore) {
     a.machines().update(&m1()).unwrap();
 }
 
-#[test]
-fn the_state_said_again_after_an_update_keeps_the_relay_that_runs() {
-    let (a, b) = pair();
-    b.updater.set_results(vec![Some(UpdateResult::UpToDate {
-        version: "0.0.2".into(),
-    })]);
-    let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    update(&a);
-    eventually(WITHIN, "the update ended", || {
-        a.machines().update_of(&m1()).is_some() && !a.machines().is_updating(&m1())
-    });
-    std::thread::sleep(Duration::from_secs(2));
-    let machines = a.machines();
-    a.rt.block_on(machines.disconnect(&m1(), hub_machines::machines::Reason::Disconnected));
-    let mut resyncs = 0;
-    loop {
-        let event = next(&mut socket);
-        if event["type"] == "machine.resync" && event["data"]["id"] == "m1" {
-            resyncs += 1;
-        }
-        if event["type"] == "machine.state" && event["data"]["state"] == "offline" {
-            break;
-        }
-    }
-    assert_eq!(resyncs, 1);
-}
-
 fn signed_in(c: &TestCore) -> String {
     c.set_password(live::PASSWORD);
     sign_in(c)
-}
-
-#[test]
-fn a_remote_update_is_not_forwarded() {
-    let (a, b) = pair();
-    let cookie = signed_in(&a);
-    let path = "/api/machines/m1/api/hub/update";
-    for method in ["GET", "POST"] {
-        let body = (method == "POST").then_some("{}");
-        for r in [
-            browser(&a, &cookie, method, path, body),
-            with_token(&a, method, path, body),
-        ] {
-            assert_eq!(
-                (r.status, r.code()),
-                (404, "NOT_FORWARDED".to_string()),
-                "{method}: {}",
-                r.body
-            );
-        }
-    }
-    assert_eq!(b.updater.prepares(), 0);
 }
 
 #[test]
@@ -186,36 +136,6 @@ fn a_remote_waits_for_its_agents() {
     assert_eq!(a.machines().update_of(&m1()), Some(done));
     let view = a.machines().get(&m1()).unwrap();
     assert_eq!(view.remote_version.as_deref(), Some("0.0.2"));
-}
-
-#[test]
-fn a_remote_core_started_over_as_another_version_is_read_again() {
-    let (a, mut b) = pair();
-    let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
-    assert_eq!(next(&mut socket)["type"], "hello");
-    next_of_m1(&mut socket, "machine.resync", |_| true);
-    assert_eq!(
-        a.machines().get(&m1()).unwrap().remote_version.as_deref(),
-        Some("0.0.0-test")
-    );
-    b.base_hooks_mut().version = Some("0.0.3".to_string());
-    b.token = "another-test-token-0123456789".to_string();
-    a.machines().set_token_for_test(&m1(), &b.token);
-    b.restart_on_same_port();
-    let state = next_of_m1(&mut socket, "machine.state", |_| true);
-    assert_eq!(
-        (
-            &state["state"],
-            &state["remoteVersion"],
-            &state["compatible"]
-        ),
-        (&json!("connected"), &json!("0.0.3"), &json!(true)),
-        "{state}"
-    );
-    let view = a.machines().get(&m1()).unwrap();
-    assert_eq!(view.remote_version.as_deref(), Some("0.0.3"));
-    let resp = with_token(&a, "GET", "/api/machines/m1/api/hub", None);
-    assert_eq!(resp.json()["version"], "0.0.3", "{}", resp.body);
 }
 
 fn old_remote(r: &Rig) {

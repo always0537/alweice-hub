@@ -2,8 +2,8 @@
 
 mod common;
 
+use common::TestCore;
 use common::machines::{browser, connect_to, with_token};
-use common::{JSON, TestCore};
 use serde_json::Value;
 
 fn get(c: &TestCore) -> Value {
@@ -43,22 +43,4 @@ fn only_the_token_may_say_now_or_cancel() {
         let r = with_token(&c, "POST", &forwarded, Some("{}"));
         assert_eq!((r.status, r.code().as_str()), (404, "NOT_FORWARDED"));
     }
-}
-
-#[test]
-fn a_cookie_is_refused_on_both_methods() {
-    let c = started();
-    let cookie = signed_in(&c);
-    let r = c.req(
-        "POST",
-        "/api/hub/update",
-        &[("Cookie", &cookie), JSON],
-        Some("{}"),
-    );
-    assert_eq!(r.status, 403);
-    assert_eq!(r.code(), "TOKEN_REQUIRED");
-    let r = c.req("GET", "/api/hub/update", &[("Cookie", &cookie)], None);
-    assert_eq!(r.status, 403);
-    assert_eq!(r.code(), "TOKEN_REQUIRED");
-    assert_eq!(c.updater.prepares(), 0);
 }

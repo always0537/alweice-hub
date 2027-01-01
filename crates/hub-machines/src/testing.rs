@@ -2,6 +2,7 @@ pub mod push;
 pub mod remote;
 pub mod rig;
 pub mod sessions;
+pub mod socket;
 pub mod updater;
 
 use std::sync::Arc;

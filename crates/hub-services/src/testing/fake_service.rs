@@ -224,10 +224,6 @@ impl FakeService {
         }
     }
 
-    pub fn port(&self) -> u16 {
-        self.ports[0]
-    }
-
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.shared.state)
     }
@@ -352,6 +348,10 @@ impl Drop for FakeService {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+pub fn requests(fake: &FakeService) -> usize {
+    fake.state().seen.len()
 }
 
 pub fn state_of(url: &str) -> String {

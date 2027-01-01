@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use hub_base::log::Log;
 
-use super::{Ctx, Target, Turns, hash, write};
+use super::{Ctx, Target, Turns, hash, remove, write};
 use crate::manage::Os;
 use crate::manage::protect::Protected;
+use crate::rig;
+use crate::tests::set_read_only;
 
 #[tokio::test(start_paused = true)]
 async fn a_file_has_one_turn_at_a_time_and_is_forgotten_after() {
@@ -88,4 +90,65 @@ fn a_link_and_its_file_are_one_target() {
             Err(e) => panic!("{e}"),
         }
     }
+}
+
+fn ctx_in(dir: &Path) -> Ctx {
+    let data_dir = dir.join("data");
+    fs::create_dir(&data_dir).unwrap();
+    Ctx {
+        protected: Protected::new(Os::Linux, &data_dir, None, &[]),
+        log: Log::new(&data_dir),
+        data_dir,
+        limit: 100,
+    }
+}
+
+#[test]
+fn a_link_stays_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_in(dir.path());
+    let (path, link) = (dir.path().join("a.md"), dir.path().join("link.md"));
+    fs::write(&path, "old").unwrap();
+    if !rig::link(&path, &link) {
+        return;
+    }
+    let is_link = || fs::symlink_metadata(&link).unwrap().is_symlink();
+    let target = Target::of(&link).unwrap();
+    let new = |_: Option<&[u8]>| Ok(b"new".to_vec());
+    write(&ctx, &target, Some(&hash(b"old")), None, new).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(is_link());
+    remove(&ctx, &target, &hash(b"new")).unwrap();
+    assert!(!path.exists());
+    assert!(is_link());
+}
+
+#[test]
+fn a_read_only_file_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_in(dir.path());
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("CLAUDE.md");
+    fs::write(&path, "old").unwrap();
+    set_read_only(&path, true);
+    if fs::File::options().write(true).open(&path).is_ok() {
+        eprintln!("skipped: this user can write every file");
+        return;
+    }
+    let target = Target::of(&path).unwrap();
+    let base = hash(b"old");
+    let written = write(&ctx, &target, Some(&base), None, |_| Ok(b"new".to_vec()));
+    let refused = [written.map(|_| ()), remove(&ctx, &target, &base)];
+    let there = fs::read(&path);
+    let names: Vec<_> = fs::read_dir(&folder).unwrap().collect();
+    if path.exists() {
+        set_read_only(&path, false);
+    }
+    for refused in refused {
+        let e = refused.unwrap_err();
+        assert_eq!((e.status.as_u16(), e.code), (400, "PERMISSION_DENIED"));
+    }
+    assert_eq!(there.unwrap(), b"old");
+    assert_eq!(names.len(), 1);
 }

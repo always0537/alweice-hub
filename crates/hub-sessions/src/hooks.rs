@@ -6,9 +6,9 @@ use hub_agent_base::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
 use hub_agent_base::session::script::ScriptDriver;
 
-use crate::quotas::{IDLE_EVERY, ReadOverride};
 #[cfg(feature = "test-hooks")]
-use crate::quotas::{ReadStarts, script::script_reader};
+use crate::quotas::script::script_reader;
+use crate::quotas::{IDLE_EVERY, ReadOverride};
 use crate::sessions::STOPPED_AFTER;
 use crate::sign_ins::{KEEP, LIMIT};
 use crate::variables::EVERY;
@@ -27,8 +27,6 @@ pub struct Hooks {
     pub variables_every: Option<Duration>,
     #[cfg(feature = "test-hooks")]
     pub quota_script: Option<PathBuf>,
-    #[cfg(feature = "test-hooks")]
-    pub quota_starts: Option<ReadStarts>,
     #[cfg(feature = "test-hooks")]
     pub sign_in_limit: Option<Duration>,
     #[cfg(feature = "test-hooks")]

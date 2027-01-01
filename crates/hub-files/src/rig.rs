@@ -10,20 +10,30 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use hub_base::auth::Auth;
 use hub_base::clock::ManualClock;
-use hub_base::testing::part_env;
+use hub_base::paths::PathRules;
+use hub_base::testing::{App, part_env};
 use hub_base::{BaseHooks, Db};
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tempfile::TempDir;
 
 use crate::download::encode_name;
 use crate::trash::RealVolumes;
-use crate::{Deps, Files, FilesState, Hooks, TrashSetup, store};
+use crate::{Deps, Files, FilesState, Hooks, RemoteFiles, TrashSetup, store};
 
 pub(crate) struct Rig {
-    pub tmp: tempfile::TempDir,
+    pub tmp: TempDir,
     pub clock: Arc<ManualClock>,
     pub state: FilesState,
+}
+
+fn folders() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    for folder in ["data", "home"] {
+        fs::create_dir(tmp.path().join(folder)).unwrap();
+    }
+    tmp
 }
 
 pub(crate) struct Answer {
@@ -38,18 +48,28 @@ impl Rig {
     }
 
     pub(crate) fn with_hooks(hooks: BaseHooks) -> Rig {
-        let tmp = tempfile::tempdir().unwrap();
-        for folder in ["data", "home"] {
-            fs::create_dir(tmp.path().join(folder)).unwrap();
-        }
-        Rig::over(tmp, hooks)
+        Rig::over(folders(), hooks, None)
+    }
+
+    pub(crate) fn with_remote(remote: Arc<dyn RemoteFiles>) -> Rig {
+        Rig::over(folders(), BaseHooks::default(), Some(remote))
+    }
+
+    pub(crate) fn app(&self) -> App {
+        let routes = crate::routes().with_state(self.state.clone());
+        App::new(
+            routes,
+            &self.state.auth,
+            PathRules::new(crate::rules()),
+            None,
+        )
     }
 
     pub(crate) fn restarted(self) -> Rig {
-        Rig::over(self.tmp, BaseHooks::default())
+        Rig::over(self.tmp, BaseHooks::default(), None)
     }
 
-    fn over(tmp: tempfile::TempDir, hooks: BaseHooks) -> Rig {
+    fn over(tmp: TempDir, hooks: BaseHooks, remote: Option<Arc<dyn RemoteFiles>>) -> Rig {
         let (data_dir, home) = (tmp.path().join("data"), tmp.path().join("home"));
         let db = Db::new(store::open(&data_dir).unwrap());
         let (env, clock) = part_env(&data_dir, Some(home.clone()), db.clone(), hooks);
@@ -65,7 +85,8 @@ impl Rig {
             }),
         };
         let files = Files::new(env.log.clone(), setup);
-        let state = FilesState::new(&env, Deps::for_test(&env), Hooks::default(), files);
+        let deps = remote.map_or_else(|| Deps::for_test(&env), |remote| Deps { remote });
+        let state = FilesState::new(&env, deps, Hooks::default(), files);
         Rig { tmp, clock, state }
     }
 

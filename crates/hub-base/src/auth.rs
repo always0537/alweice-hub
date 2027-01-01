@@ -25,6 +25,9 @@ use crate::lock::{Device, Locks, allowed_while_locked, read_device, state_fields
 use crate::log::Log;
 use crate::{BaseHooks, Db, random_secret};
 
+#[cfg(test)]
+mod tests;
+
 pub const STATE_PATH: &str = "/api/auth/state";
 pub const LOGIN_PATH: &str = "/api/auth/login";
 pub const LOGOUT_PATH: &str = "/api/auth/logout";

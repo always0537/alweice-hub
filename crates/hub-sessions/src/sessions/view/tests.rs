@@ -307,3 +307,19 @@ async fn view_has_background() {
         json!([a])
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_session_alone_has_no_team() {
+    use crate::sessions::live::tests::{subscribe, until_kind};
+    use crate::sessions::tests::team::Rig;
+
+    let rig = Rig::new();
+    let mut sub = subscribe(&rig.sessions).await;
+    let id = rig.create("hi").await;
+    let added = until_kind(&mut sub, "session.added").await;
+    for view in [&rig.listed(&id).await, &added.last().unwrap()["data"]] {
+        for key in ["lead", "team", "report"] {
+            assert_eq!(view.get(key), Some(&json!(null)), "{key}: {view}");
+        }
+    }
+}

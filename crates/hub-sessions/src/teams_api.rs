@@ -168,3 +168,6 @@ async fn set_team(
         Err(e) => state.session_error("set team", e),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,7 +4,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,7 +21,6 @@ pub struct Got {
     pub name: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    pub at: Instant,
 }
 
 impl Got {
@@ -38,16 +37,12 @@ impl Got {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Answer {
-    pub status: u16,
-    pub delay: Duration,
-}
+type Holds = Mutex<HashMap<String, Receiver<()>>>;
 
 pub struct PushService {
     pub base: String,
     pub got: Receiver<Got>,
-    pub answers: Arc<Mutex<HashMap<String, Answer>>>,
+    holds: Arc<Holds>,
 }
 
 impl PushService {
@@ -55,27 +50,26 @@ impl PushService {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (sent, got) = channel();
-        let answers: Arc<Mutex<HashMap<String, Answer>>> = Arc::default();
-        let to_answers = answers.clone();
+        let holds: Arc<Holds> = Arc::default();
+        let to_hold = holds.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
-                let (sent, answers) = (sent.clone(), to_answers.clone());
-                thread::spawn(move || serve_one(stream, &sent, &answers));
+                let (sent, holds) = (sent.clone(), to_hold.clone());
+                thread::spawn(move || serve_one(stream, &sent, &holds));
             }
         });
-        PushService { base, got, answers }
+        PushService { base, got, holds }
     }
 
     pub fn endpoint(&self, name: &str) -> String {
         format!("{}/push/{name}", self.base)
     }
 
-    pub fn answer(&self, name: &str, status: u16, delay: Duration) {
-        self.answers
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), Answer { status, delay });
+    pub fn hold(&self, name: &str) -> Sender<()> {
+        let (held, let_go) = channel();
+        self.holds.lock().unwrap().insert(name.to_string(), let_go);
+        held
     }
 
     pub fn next(&self) -> Got {
@@ -83,7 +77,7 @@ impl PushService {
     }
 }
 
-pub fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Mutex<HashMap<String, Answer>>) {
+fn serve_one(stream: TcpStream, sent: &Sender<Got>, holds: &Holds) {
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
@@ -112,26 +106,16 @@ pub fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Mutex<HashMap<
     if reader.read_exact(&mut body).is_err() {
         return;
     }
-    let answer = answers
-        .lock()
-        .unwrap()
-        .get(&name)
-        .copied()
-        .unwrap_or(Answer {
-            status: 201,
-            delay: Duration::ZERO,
-        });
+    let held = holds.lock().unwrap().remove(&name);
     let _ = sent.send(Got {
         name,
         headers,
         body,
-        at: Instant::now(),
     });
-    thread::sleep(answer.delay);
-    let response = format!(
-        "HTTP/1.1 {} Answer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        answer.status
-    );
+    if let Some(let_go) = held {
+        let _ = let_go.recv();
+    }
+    let response = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let _ = (&stream).write_all(response.as_bytes());
 }
 

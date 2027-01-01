@@ -45,6 +45,7 @@ hub-live = { workspace = true, features = ["testing"] }
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # The event socket of the quota tests; the version axum uses.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 

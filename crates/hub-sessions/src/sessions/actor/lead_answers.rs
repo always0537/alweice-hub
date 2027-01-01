@@ -125,3 +125,6 @@ impl Actor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

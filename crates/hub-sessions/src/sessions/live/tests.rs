@@ -1,15 +1,20 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
+
 use hub_agent_base::session::script::ScriptCall;
 use hub_agent_base::session::{
-    AgentCtx, DriverError, ExistingSession, HubCommand, Item, LiveSession, Reply, SessionDriver,
-    SessionEvent, StartSpec, Transcript,
+    AgentCtx, DriverError, ExistingSession, HubCommand, Item, LiveSession, PluginSwitches, Reply,
+    SessionDriver, SessionEvent, StartSpec, Transcript,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::{Caller, WhilePaused};
+use crate::LaunchPlugins;
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{
     Answered, Attention, CallId, NoticeKind, SessionError, SessionState, Sessions, Subscription,
@@ -5741,4 +5746,235 @@ fn a_session_deleted_while_its_resume_reads_it_does_not_start() {
         assert_eq!(resumed, Err(SessionError::SessionNotFound));
         assert_eq!(starts(&fx), 0);
     });
+}
+
+#[derive(Default)]
+struct ProjectsPlugins {
+    given: Mutex<Option<Result<PluginSwitches, String>>>,
+    asked: Mutex<Vec<(String, PathBuf)>>,
+}
+
+#[async_trait]
+impl LaunchPlugins for ProjectsPlugins {
+    async fn for_launch(&self, agent: &str, cwd: &Path) -> Result<Option<PluginSwitches>, String> {
+        let asked = (agent.to_string(), cwd.to_path_buf());
+        self.asked.lock().unwrap().push(asked);
+        self.given.lock().unwrap().clone().transpose()
+    }
+}
+
+impl ProjectsPlugins {
+    fn give(&self, on: bool) -> PluginSwitches {
+        let plugins = PluginSwitches {
+            market: "alweice-hub-test".into(),
+            hub: "01H".into(),
+            folders: "projects".into(),
+            switches: BTreeMap::from([("jira".to_string(), on)]),
+        };
+        *self.given.lock().unwrap() = Some(Ok(plugins.clone()));
+        plugins
+    }
+}
+
+fn last_start(fx: &Fixture) -> ScriptCall {
+    let calls = fx.driver.calls().into_iter().rev();
+    let mut starts = calls.filter(|c| matches!(c, ScriptCall::Start { .. }));
+    starts.next().unwrap()
+}
+
+#[tokio::test]
+async fn every_start_gets_the_projects_plugins() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let plugins = Arc::new(ProjectsPlugins::default());
+    sessions.set_launch_plugins(plugins.clone());
+    let started = |resume: Option<&str>, given: Option<&PluginSwitches>| ScriptCall::Start {
+        cwd: fx.work.clone(),
+        resume: resume.map(str::to_string),
+        dir: None,
+        agent_mcp: None,
+        plugins: given.map(|given| Box::new(given.into())),
+    };
+    let id = fx.create(&sessions, "").await;
+    assert_eq!(last_start(&fx), started(None, None));
+    assert_eq!(sessions.switches_of(&id), Some(BTreeMap::new()));
+    end_now(&sessions, &id).await;
+    assert_eq!(sessions.switches_of(&id), None);
+
+    let mut script = live(json!({}), json!({}));
+    script["history"] = json!({ AS: { "items": history_items() } });
+    fx.write_script(script);
+    for on in [false, true] {
+        let given = plugins.give(on);
+        sessions.resume(&id, None).await.unwrap();
+        assert_eq!(last_start(&fx), started(Some(AS), Some(&given)));
+        assert_eq!(sessions.switches_of(&id), Some(given.switches));
+        end_now(&sessions, &id).await;
+    }
+    let asked = (fx.ok.id.clone(), fx.work.clone());
+    assert_eq!(*plugins.asked.lock().unwrap(), vec![asked; 3]);
+}
+
+#[tokio::test]
+async fn nothing_starts_without_the_projects_plugins() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.write_script(resumable(0, &[S1]));
+    let sessions = fx.open();
+    let plugins = Arc::new(ProjectsPlugins::default());
+    sessions.set_launch_plugins(plugins.clone());
+    *plugins.given.lock().unwrap() = Some(Err("no such table".into()));
+    let before = fx.rows();
+    let why = "Couldn't apply this project's plugins: no such table";
+    let refused = Err(SessionError::AgentStartFailed(why.into()));
+    let work = fx.work_str();
+    assert_eq!(sessions.create(&fx.ok.id, &work, "").await, refused);
+    assert_eq!(sessions.resume("01A", None).await, refused);
+    let (listed, _) = sessions.list().await.unwrap();
+    let states: Vec<_> = listed.iter().map(|view| (&*view.id, view.state)).collect();
+    assert_eq!(states, [("01A", SessionState::Ended)]);
+    assert_eq!(fx.rows(), before);
+    assert_eq!(starts(&fx), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_start_has_the_list_its_hub_gave() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.write_script(resumable(0, &[S1]));
+    let (sessions, agent_mcp) =
+        open_with_agent_mcp(&fx, vec![std::sync::Arc::new(DraftTool(true))]);
+    let lists = std::sync::Arc::new(crate::sessions::returns::tests::ToolsOfAList::default());
+    agent_mcp.set_source(lists.clone());
+    let mut sub = subscribe(&sessions).await;
+    let with = |list: Option<&str>| Caller::Elsewhere {
+        launch: None,
+        tools: list.map(str::to_string),
+    };
+    let (agent, folder) = (fx.ok.id.clone(), fx.work_str());
+    let started = sessions.create_as(&agent, &folder, "", with(Some("one")));
+    started.await.unwrap();
+    let resumed = sessions.resume_as("01A", None, with(Some("two")));
+    resumed.await.unwrap();
+    sessions.end("01A").await.unwrap();
+    until_ended(&mut sub, "01A").await;
+    let from = hub_agent_base::session::MailFrom {
+        session: "01B".to_string(),
+        title: String::new(),
+        agent: String::new(),
+        machine: String::new(),
+    };
+    let mail = hub_agent_base::session::Mail::new(from, "hi".to_string());
+    let delivered = sessions.deliver_as("01A", mail, with(Some("three")));
+    delivered.await.0.unwrap();
+    let without = sessions.create_as(&agent, &folder, "", with(None));
+    without.await.unwrap();
+    let given = lists.asked.lock().unwrap().clone();
+    let expected = [Some("one"), Some("two"), Some("three"), None];
+    assert_eq!(given, expected.map(|list| list.map(str::to_string)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn items_tell_about_send_now() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let told = async |id: &str| {
+        let view = serde_json::to_value(sessions.items(id).await.unwrap()).unwrap();
+        (view["sendingNow"].clone(), view["canSendNow"].clone())
+    };
+    let mut cannot = unread_script(json!([]), json!({}));
+    cannot["live"]["start"]["canSendNow"] = json!(false);
+    let id = with_unread(&fx, &sessions, &mut sub, cannot, &["more"]).await;
+    assert_eq!(told(&id).await, (json!(false), json!(false)));
+
+    let slow = json!({"sendNow": {"reply": "hang"}, "forceSendNow": {"reply": "hang"}});
+    let slow = unread_script(json!([]), slow);
+    let id = with_unread(&fx, &sessions, &mut sub, slow, &["more"]).await;
+    assert_eq!(told(&id).await, (json!(false), json!(true)));
+    let pressed = spawn_send_now(&sessions, &id);
+    until_sending(&mut sub, true).await;
+    assert_eq!(told(&id).await, (json!(true), json!(true)));
+    sessions.end(&id).await.unwrap();
+    assert_eq!(pressed.await.unwrap(), Err(SessionError::SessionEnded));
+    until_ended(&mut sub, &id).await;
+    assert_eq!(told(&id).await, (json!(false), json!(false)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_to_the_agents_own_request() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([request("q1")]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "waiting"
+    })
+    .await;
+    let refused = async |request: &str, text: &str| {
+        let e = sessions.reply(&id, request, text).await.unwrap_err();
+        (e.status().as_u16(), e.code(), e.to_string())
+    };
+    let refusals = || -> Vec<(String, String)> {
+        let calls = fx.driver.calls().into_iter();
+        let refusal = calls.filter_map(|c| match c {
+            ScriptCall::Refuse {
+                request_id, words, ..
+            } => Some((request_id, words)),
+            _ => None,
+        });
+        refusal.collect()
+    };
+    let empty = (400, "EMPTY_PROMPT", "Type a message first.".to_string());
+    assert_eq!(refused("g1-q1", " \n").await, empty);
+    let unknown = (404, "REQUEST_NOT_FOUND", "Request not found.".to_string());
+    assert_eq!(refused("g1-q9", "Why?").await, unknown);
+    assert!(prompts_added(&fx).is_empty() && refusals().is_empty());
+
+    let mut rest = on_prompt(json!([]));
+    rest["addPrompts"] = json!([{"error": {"kind": "rejected", "message": "busy"}}]);
+    fx.write_script(live(json!({}), rest));
+    let busy = (424, "AGENT_REJECTED", "busy".to_string());
+    assert_eq!(refused("g1-q1", "Why?").await, busy);
+    assert_eq!(pending(&sessions, &id).await, ["g1-q1"]);
+    assert!(refusals().is_empty());
+
+    fx.write_script(live(json!({}), json!({})));
+    let before = fx.driver.calls().len();
+    sessions.reply(&id, "g1-q1", " Why? ").await.unwrap();
+    let calls = fx.driver.calls();
+    let [
+        ScriptCall::AddPrompt { text, .. },
+        ScriptCall::Refuse {
+            request_id, words, ..
+        },
+    ] = &calls[before..]
+    else {
+        panic!("{:?}", &calls[before..]);
+    };
+    assert_eq!((&**text, &**words), (" Why? ", " Why? "));
+    assert_eq!(request_id, "q1");
+    let events = until(&mut sub, "session.user_message", |e| {
+        e["data"]["text"] == " Why? "
+    })
+    .await;
+    let closed = data_of(&events, "session.request_closed");
+    assert_eq!(closed[0]["label"], "Replied");
+    let items = sessions.items(&id).await.unwrap();
+    let items = serde_json::to_value(items.items).unwrap();
+    let items = items.as_array().unwrap();
+    let has = |pick: &dyn Fn(&Value) -> bool| items.iter().any(pick);
+    assert!(has(&|i| i["type"] == "request" && i["label"] == "Replied"));
+    assert!(has(&|i| i["type"] == "user"
+        && i["text"] == " Why? "
+        && i["sent"] != false));
+    assert!(pending(&sessions, &id).await.is_empty());
+
+    let answered = (409, "ALREADY_ANSWERED", "Already answered.".to_string());
+    assert_eq!(refused("g1-q1", "Why?").await, answered);
+    let again = sessions.answer(&id, "g1-q1", allow("allow")).await;
+    assert_eq!(again, Err(SessionError::AlreadyAnswered));
+    assert_eq!(fx.driver.calls().len(), calls.len());
 }

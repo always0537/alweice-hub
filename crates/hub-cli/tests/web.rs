@@ -124,21 +124,6 @@ fn install_and_uninstall_while_the_core_runs() {
 }
 
 #[test]
-fn an_older_web_app_is_replaced() {
-    let i = Installed::new(None);
-    let server = release(VERSION);
-    fs::create_dir_all(i.web()).unwrap();
-    fs::write(i.web().join("index.html"), "old").unwrap();
-    fs::write(i.web().join("old.js"), "old").unwrap();
-    fs::write(i.web().join("version.txt"), "0.0.1\n").unwrap();
-    let out = i.run(&server, &["web", "install"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(version_txt(&i.web()), VERSION);
-    assert!(!i.web().join("old.js").exists());
-    assert!(i.web().join("assets").join("x.js").is_file());
-}
-
-#[test]
 fn a_checksum_mismatch_changes_nothing() {
     let i = Installed::new(None);
     let server = release(VERSION);
@@ -170,23 +155,6 @@ fn a_checksum_mismatch_changes_nothing() {
 }
 
 #[test]
-fn a_core_of_another_version_is_refused() {
-    let i = Installed::new(None);
-    let server = release("0.0.9");
-    i.start(&server);
-    common::set_test_version(&i.exe, Some("0.0.9"));
-    let out = i.run(&server, &["web", "install"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        "This CLI and the running core are different versions; run alweice-hub restart first."
-    );
-    assert!(server.requests().is_empty());
-    assert!(!i.web().exists());
-    common::set_test_version(&i.exe, None);
-}
-
-#[test]
 fn only_one_at_a_time() {
     let i = Installed::new(None);
     let server = release(VERSION);
@@ -200,24 +168,6 @@ fn only_one_at_a_time() {
             "{args:?}"
         );
     }
-    assert!(server.requests().is_empty());
-    assert!(!i.web().exists());
-}
-
-#[test]
-fn an_installed_core_of_another_version_is_refused() {
-    let i = Installed::new(None);
-    let server = release(VERSION);
-    fs::write(i.d.path().join("bin").join("VERSION"), "0.0.1\n").unwrap();
-    let out = i.run(&server, &["web", "install"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        text(&out.stderr).trim(),
-        format!(
-            "This CLI is {VERSION} but the installed Alweice Hub is 0.0.1; use the installed \
-             alweice-hub, or run the install command again first."
-        )
-    );
     assert!(server.requests().is_empty());
     assert!(!i.web().exists());
 }

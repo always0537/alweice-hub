@@ -388,3 +388,18 @@ async fn forgetting_and_stopping_drop_them() {
     assert!(rig.sign_ins.start(account).is_err());
     assert_eq!(rig.kind.calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_drops_it() {
+    let mut rig = Rig::new();
+    let (attempt, played) = rig.waiting("A").await;
+    assert!(!played.end.is_closed());
+    rig.sign_ins.cancel("A", &attempt);
+    assert_eq!(
+        rig.shown("A"),
+        json!({"agentId": "A", "attempt": attempt, "state": "cancelled", "url": null,
+               "code": null, "incomplete": false, "reason": null})
+    );
+    settle().await;
+    assert!(played.end.is_closed(), "the sign-in was not dropped");
+}

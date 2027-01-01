@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hub_base::PartEnv;
 use hub_base::store::Migration;
 use hub_folders::Folders;
-use hub_platform::pty::FakePtyHost;
+use hub_platform::pty::{FakePtyHost, Open, Opened, PtyHost, ShellInfo};
 
 pub fn migrations() -> Vec<Migration> {
     [
@@ -29,5 +29,17 @@ impl crate::Deps {
             pty: Arc::new(FakePtyHost::default()),
             folders,
         }
+    }
+}
+
+pub struct Changed<F>(pub FakePtyHost, pub F);
+
+impl<F: Fn(Opened) -> Opened + Send + Sync> PtyHost for Changed<F> {
+    fn shells(&self) -> Vec<ShellInfo> {
+        self.0.shells()
+    }
+
+    fn open(&self, o: &Open) -> std::io::Result<Opened> {
+        self.0.open(o).map(&self.1)
     }
 }

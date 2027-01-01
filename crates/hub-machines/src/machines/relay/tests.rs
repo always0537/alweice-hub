@@ -1,11 +1,21 @@
+use axum::body::Bytes;
 use hub_base::auth::sha256_hex;
+use hub_base::log::Log;
 use serde_json::json;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+use super::super::tests::{Call, Harness, harness, m1, row, status_json};
 use super::*;
 use crate::launches::Kind;
 use crate::launches::tests::launches;
 use crate::push::NoticeKind;
 use crate::push::SessionNotice;
+use crate::relays::Relays;
+use crate::service_tools::ServiceTools;
+use crate::state::tests::comes_true;
+use crate::testing::remote::{Answer, serve};
+use crate::testing::rig::route_to;
+use crate::testing::socket::{FakeSocket, FarEnd, fake_socket};
 
 fn event(id: &str, seq: u64) -> RemoteEvent {
     RemoteEvent {
@@ -327,4 +337,333 @@ fn an_open_socket_starts_the_outage_over() {
     assert!(!outage.failed(start + DOWN_FOR));
     assert!(!outage.failed(start + DOWN_FOR + Duration::from_secs(7)));
     assert!(outage.failed(start + DOWN_FOR * 2));
+}
+
+struct Fixture {
+    h: Harness,
+    relay: Relay,
+    browsers: watch::Sender<usize>,
+    _notices: UnboundedReceiver<FromRemote>,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let h = harness(vec![row("m1", 1)]);
+        let log = Log::new(h.dir.path());
+        let browsers = watch::Sender::new(0);
+        let relays = Relays::new(browsers.clone(), Duration::ZERO);
+        let services = Arc::new(ServiceTools::new(log.clone()));
+        let messages = Messages::new(log, relays, services, Duration::ZERO, Duration::ZERO);
+        let (sender, notices) = unbounded_channel();
+        let relay = Relay::start(
+            h.machines.clone(),
+            Weak::new(),
+            sender,
+            Arc::new(messages),
+            browsers.subscribe(),
+            16,
+        );
+        Fixture {
+            h,
+            relay,
+            browsers,
+            _notices: notices,
+        }
+    }
+
+    async fn up() -> Fixture {
+        let f = Fixture::new();
+        let nowhere = route_to(9, "t");
+        f.h.machines.connect_for_test(row("m1", 1), nowhere).await;
+        f
+    }
+
+    fn reads(&self, answers: impl IntoIterator<Item = Opened>) -> Reading {
+        let answers = Mutex::new(answers.into_iter().collect::<VecDeque<_>>());
+        let asked: Asked = Arc::default();
+        let (noted, relay, list) = (asked.clone(), self.relay.clone(), self.list());
+        let task = tokio::spawn(async move {
+            let open = |_: Target, since, run| {
+                locked(&noted).push((since, run, Instant::now()));
+                let answer = locked(&answers).pop_front();
+                async move {
+                    match answer {
+                        Some(answer) => answer,
+                        None => std::future::pending().await,
+                    }
+                }
+            };
+            relay.keep_reading(&m1(), &list, open).await;
+        });
+        Reading { asked, task }
+    }
+
+    fn resyncs(&self) -> usize {
+        let events = self.h.events.lock().unwrap();
+        let resync = ("machine.resync".to_string(), json!({"id": "m1"}));
+        events.iter().filter(|event| **event == resync).count()
+    }
+
+    async fn until(&self, what: &str, is_so: impl Fn() -> bool) {
+        assert!(comes_true(is_so).await, "{what}");
+    }
+
+    fn list(&self) -> Coalesced {
+        Coalesced::spawn(cache::EVERY, async || {})
+    }
+
+    fn last_state(&self) -> Value {
+        let events = self.h.events.lock().unwrap();
+        let mut states = events.iter().filter(|(kind, _)| kind == "machine.state");
+        states.next_back().unwrap().1.clone()
+    }
+
+    fn task(&self) -> Option<tokio::task::Id> {
+        let tasks = locked(&self.relay.inner.tasks);
+        tasks.get("m1").map(JoinHandle::id)
+    }
+}
+
+type Remote = FakeSocket<Message, tungstenite::Error>;
+type Opened = Result<Remote, NotOpened>;
+type Asked = Arc<Mutex<Vec<(u64, Option<String>, Instant)>>>;
+
+struct Reading {
+    asked: Asked,
+    task: JoinHandle<()>,
+}
+
+impl Reading {
+    fn asked_from(&self) -> Vec<(u64, Option<String>)> {
+        let asked = locked(&self.asked);
+        asked
+            .iter()
+            .map(|(at, run, _)| (*at, run.clone()))
+            .collect()
+    }
+
+    fn gaps(&self) -> Vec<Duration> {
+        let asked = locked(&self.asked);
+        asked.windows(2).map(|two| two[1].2 - two[0].2).collect()
+    }
+}
+
+fn saying(messages: &[String]) -> (Opened, FarEnd<Message>) {
+    let (socket, far) = fake_socket();
+    for message in messages {
+        far.says.send(Message::text(message.clone())).unwrap();
+    }
+    (Ok(socket), far)
+}
+
+fn closes(far: &FarEnd<Message>) {
+    far.says.send(Message::Close(None)).unwrap();
+}
+
+fn first_period() -> Period {
+    Period {
+        announce: true,
+        cut: Cut::default(),
+    }
+}
+
+fn hello(run: &str) -> String {
+    json!({"machine": "local", "seq": 0, "type": "hello", "session": null, "data": {"run": run}})
+        .to_string()
+}
+
+#[tokio::test]
+async fn the_state_said_again_keeps_the_relay_that_runs() {
+    let f = Fixture::new();
+    let remote = serve(|_, _| Answer::json(404, "{}")).await;
+    f.h.connect_to("m1", &remote).await;
+    let connected = f.last_state();
+    f.relay.on_state(&connected);
+    let begun = f.task();
+    assert!(begun.is_some());
+    f.relay.on_state(&connected);
+    f.relay.reconcile();
+    assert_eq!(f.task(), begun);
+
+    f.h.machines.disconnect(&m1(), Reason::Disconnected).await;
+    f.relay.on_state(&f.last_state());
+    assert_eq!(f.task(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_core_started_over_as_another_version_is_read_again() {
+    let mut f = Fixture::new();
+    let _forward = f.h.connected("m1", "hub-m1").await;
+    let (mut period, mut announced, list) = (first_period(), false, f.list());
+    for run in ["R1", "R1"] {
+        let hello = hello(run);
+        let taking = f
+            .relay
+            .take("m1", &hello, &mut period, &mut announced, &list);
+        taking.await;
+        f.h.settle().await;
+        f.h.no_more_calls();
+    }
+    let hello = hello("R2");
+    let taking = f
+        .relay
+        .take("m1", &hello, &mut period, &mut announced, &list);
+    taking.await;
+    let status = status_json(Some("hub-m1"), json!(true), false);
+    let hub = json!({"api": hub_base::API_VERSION, "version": "0.0.3", "pid": 2});
+    let hub = (200, Bytes::from(hub.to_string()));
+    f.h.after_forward_as(&status, "tok-2", hub).await;
+    f.h.settle().await;
+
+    let state = f.last_state();
+    let told = ["state", "remoteVersion", "compatible"].map(|key| state[key].clone());
+    assert_eq!(told, [json!("connected"), json!("0.0.3"), json!(true)]);
+    let view = f.h.view("m1");
+    assert_eq!(view.remote_version.as_deref(), Some("0.0.3"));
+    let Route::Up { token, .. } = f.h.machines.route(&m1()) else {
+        panic!("m1 is not up");
+    };
+    assert_eq!(token, "tok-2");
+}
+
+#[test]
+fn the_events_are_asked_for_from_where_it_was() {
+    assert_eq!(events_from(0, None), "/api/events?since=0&relay=1");
+    let again = "/api/events?since=2&run=R1&relay=1";
+    assert_eq!(events_from(2, Some("R1")), again);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_event_socket_is_opened_again_from_where_it_was() {
+    let mut f = Fixture::up().await;
+    let text = |seq: u64| {
+        json!({"machine": "local", "seq": seq, "type": "session.text", "session": "S1",
+               "data": {"n": seq}})
+        .to_string()
+    };
+    let resync = json!({"machine": "local", "seq": 5, "type": "resync", "session": null,
+                        "data": {}});
+    let (first, lost) = saying(&[hello("R1"), text(1), text(2)]);
+    closes(&lost);
+    let (second, _far) = saying(&[hello("R2"), resync.to_string()]);
+    let reading = f.reads([first, second]);
+    let runs = |run: &str| f.relay.runs().get("m1").is_some_and(|now| now == run);
+    f.until("the second socket", || runs("R2")).await;
+    f.h.settle().await;
+    let from = [(0, None), (2, Some("R1".to_string()))];
+    assert_eq!(reading.asked_from(), from);
+    assert_eq!(reading.gaps(), [RECONNECT_AFTER]);
+
+    let kinds: Vec<String> = {
+        let events = f.h.events.lock().unwrap();
+        events.iter().map(|(kind, _)| kind.clone()).collect()
+    };
+    assert_eq!(kinds, ["machine.state", "machine.resync", "machine.resync"]);
+    let old = f.relay.subscribe(&[cursor("m1", "R1", 0)]);
+    assert_eq!(old.resync, ["m1"]);
+    let current = f.relay.subscribe(&[cursor("m1", "R2", 5)]);
+    assert!(current.resync.is_empty());
+    assert_eq!(f.h.view("m1").state, MachineState::Connected);
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!((reading.asked_from().len(), f.resyncs()), (2, 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_opened_again_tells_the_viewers_again() {
+    let f = Fixture::up().await;
+    f.browsers.send_replace(1);
+    let (first, mut lost) = saying(&[hello("R1")]);
+    closes(&lost);
+    let (second, mut far) = saying(&[hello("R1")]);
+    let _reading = f.reads([first, second]);
+    let within = Duration::from_secs(60);
+    for told in [&mut lost.got, &mut far.got] {
+        let told = tokio::time::timeout(within, told.recv()).await;
+        assert_eq!(told.unwrap(), Some(viewers(1)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_incompatible_machine_is_not_relayed_nor_its_list_kept() {
+    let f = Fixture::new();
+    let incompatible = Route::Incompatible;
+    let connected = f.h.machines.connect_for_test(row("m1", 1), incompatible);
+    connected.await;
+    let state = f.last_state();
+    assert_eq!(state["state"], "connected");
+    assert_eq!(state["compatible"], false);
+    f.relay.on_state(&state);
+    f.relay.reconcile();
+    assert_eq!(f.task(), None);
+    assert!(f.relay.runs().is_empty());
+    assert_eq!(f.resyncs(), 0);
+    assert_eq!(f.h.machines.session_cache(&m1()).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_that_refuses_the_relay_takes_the_machine_offline() {
+    for (new_token, tries) in [(None, 1), (Some("new"), 2)] {
+        let f = Fixture::up().await;
+        if let Some(token) = new_token {
+            f.h.machines.set_token_for_test(&m1(), token);
+        }
+        let refused = || Err(NotOpened::Refused);
+        let reading = f.reads([refused(), refused(), refused()]);
+        let reason = || f.h.view("m1").reason;
+        f.until("m1 offline", || reason() == Some(Reason::HubMissing))
+            .await;
+        assert_eq!(reading.asked_from().len(), tries);
+        reading.task.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_core_that_stops_answering_takes_the_machine_offline() {
+    let mut f = Fixture::up().await;
+    let (socket, far) = saying(&[hello("R1")]);
+    let down = (0..60).map(|_| Err(NotOpened::Failed));
+    let reading = f.reads(std::iter::once(socket).chain(down));
+    f.until("m1 relayed", || f.relay.runs().contains_key("m1"))
+        .await;
+    let shut = Instant::now();
+    closes(&far);
+    let asked = f.h.next_within(Duration::from_secs(60)).await;
+    let Some(Call::Get { path, reply, .. }) = asked else {
+        panic!("the remote core was not asked whether it is there: {asked:?}");
+    };
+    assert_eq!(path, "/api/auth/state");
+    let elapsed = shut.elapsed();
+    assert!(
+        elapsed >= DOWN_FOR && elapsed < Duration::from_secs(15),
+        "{elapsed:?}"
+    );
+    assert_eq!(f.h.view("m1").state, MachineState::Connected);
+    reply.send(Err("refused".to_string())).unwrap();
+    reading.task.await.unwrap();
+
+    let offline = f.last_state();
+    assert_eq!(offline["state"], "offline");
+    assert_eq!(offline["reason"], "disconnected");
+    assert_eq!(f.h.machines.route(&m1()), Route::Offline);
+    f.relay.on_state(&offline);
+    assert!(!f.relay.runs().contains_key("m1"));
+}
+
+#[tokio::test]
+async fn a_request_is_not_passed_on_to_the_browsers() {
+    let f = Fixture::new();
+    let (mut period, mut announced, list) = (first_period(), false, f.list());
+    let data = json!({"id": "01JF9QZZZZZZZZZZZZZZZZZZZZ", "owner": "the label"});
+    let request = json!({"type": "hub.request", "data": data}).to_string();
+    for text in [hello("R1"), request] {
+        let taking = f
+            .relay
+            .take("m1", &text, &mut period, &mut announced, &list);
+        taking.await;
+    }
+    let seen = f.relay.subscribe(&[cursor("m1", "R1", 0)]);
+    assert!(seen.resync.is_empty() && seen.backlog.is_empty());
+    let events = f.h.events.lock().unwrap();
+    assert!(events.iter().all(|(kind, _)| kind == "machine.resync"));
 }

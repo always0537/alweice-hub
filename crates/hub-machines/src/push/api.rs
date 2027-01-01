@@ -147,3 +147,6 @@ async fn unsubscribe(
             .into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests;

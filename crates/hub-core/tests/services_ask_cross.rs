@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::messages::Hub;
-use common::services::{Call, asked, hub_with_jira, questions, set};
+use common::services::{Call, asked, hub_with_jira, set};
 use hub_services::testing::FakeService;
 use serde_json::{Value, json};
 
@@ -58,43 +58,4 @@ fn ask_first() {
     answer(&hub, &other, &request, "deny");
     assert_eq!(call.outcome(), Err(SAID_NO.to_string()));
     assert_eq!(fake.calls().len(), 3);
-}
-
-#[test]
-fn allowing_the_session_clears_the_others() {
-    let (hub, fake) = hub(None);
-    let session = hub.start("long");
-    let first = Call::start(&hub, &session, "jira_write");
-    let request = asked(&hub, &session, 1);
-    let second = Call::start(&hub, &session, "jira_write");
-    asked(&hub, &session, 2);
-    let read = Call::start(&hub, &session, "jira_read");
-    let other = asked(&hub, &session, 3);
-
-    answer(&hub, &session, &request, "allow_session");
-    assert_eq!(first.outcome(), done());
-    assert_eq!(second.outcome(), done());
-    let left = questions(&hub, &session);
-    assert_eq!(left, [(other.clone(), "Jira: jira_read".to_string())]);
-    assert_eq!(fake.calls().len(), 2);
-    answer(&hub, &session, &other, "deny");
-    assert_eq!(read.outcome(), Err(SAID_NO.to_string()));
-}
-
-#[test]
-fn allowed_after_a_resume() {
-    let (hub, fake) = hub(None);
-    let session = hub.start("long");
-    let call = Call::start(&hub, &session, "jira_write");
-    let request = asked(&hub, &session, 1);
-    answer(&hub, &session, &request, "allow_session");
-    assert_eq!(call.outcome(), done());
-
-    hub.end(&session);
-    hub.script(json!({}), json!({}), &[&session]);
-    let r = hub.post(&session, "resume", "{}");
-    assert_eq!(r.status, 200, "{}", r.body);
-    let again = Call::start(&hub, &session, "jira_write");
-    assert_eq!(again.outcome(), done());
-    assert_eq!(fake.calls().len(), 2);
 }

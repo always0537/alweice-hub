@@ -82,6 +82,14 @@ pub fn fake_remote_holding<C: MachinesCore>(
     held: fn(&Seen) -> bool,
     respond: Respond,
 ) -> FakeRemote {
+    c.rt().block_on(serve_holding(held, respond))
+}
+
+pub async fn serve(respond: impl Fn(&Seen, usize) -> Answer + Send + Sync + 'static) -> FakeRemote {
+    serve_holding(|_| false, Arc::new(respond)).await
+}
+
+pub async fn serve_holding(held: fn(&Seen) -> bool, respond: Respond) -> FakeRemote {
     let gate = Arc::new(Semaphore::new(0));
     let entry = gate.clone();
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
@@ -131,13 +139,10 @@ pub fn fake_remote_holding<C: MachinesCore>(
             resp
         }
     });
-    let port = c.rt().block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        port
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
     });
     FakeRemote {
         port,

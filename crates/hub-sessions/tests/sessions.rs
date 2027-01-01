@@ -171,13 +171,6 @@ fn running(c: &TestCore, agent_id: &str) -> String {
     r.json()["id"].as_str().unwrap().to_string()
 }
 
-fn import_body_with(agent_id: &str, agent_session_id: &str, cwd: &str, session: Value) -> String {
-    let body = import_body(agent_id, agent_session_id, cwd);
-    let mut body: Value = serde_json::from_str(&body).unwrap();
-    body["session"] = session;
-    body.to_string()
-}
-
 #[test]
 fn import_a_session() {
     let c = core();
@@ -191,44 +184,6 @@ fn import_a_session() {
     assert_eq!(v["updatedAt"], START + 30);
     assert_eq!(v["id"].as_str().unwrap().len(), 26);
     assert_eq!(without_folder(list(&c)), without_folder(vec![v]));
-}
-
-#[test]
-fn session_writes_need_sign_in_and_same_origin() {
-    let c = core();
-    let agent = add_agent(&c, None, "Work");
-    let session = imported(&c, &agent, S1);
-    let id = running(&c, &agent);
-    let before = without_folder(list(&c));
-    let body = import_body_with(&agent, S2, &work_text(&c), json!(id));
-    let writes = [
-        ("POST", "/api/sessions/import".to_string()),
-        (
-            "DELETE",
-            format!("/api/sessions/{}", session["id"].as_str().unwrap()),
-        ),
-        ("DELETE", format!("/api/agents/{agent}")),
-    ];
-    for (method, path) in &writes {
-        let body = (*method == "POST").then_some(body.as_str());
-        let r = c.req(method, path, &[JSON], body);
-        assert_eq!(r.status, 401, "{method} {path}: {}", r.body);
-        assert_eq!(r.code(), "UNAUTHORIZED");
-
-        let r = c.req(
-            method,
-            path,
-            &[JSON, ("Origin", "http://evil.example")],
-            body,
-        );
-        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
-        assert_eq!(r.code(), "CROSS_SITE");
-
-        let r = c.req(method, path, &[("Authorization", &c.bearer())], body);
-        assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
-    }
-    assert_eq!(without_folder(list(&c)), before);
-    assert_eq!(logged(&c, "live_list_existing"), 0);
 }
 
 #[test]

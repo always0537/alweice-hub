@@ -29,7 +29,7 @@ use crate::output;
 use crate::viewer::Viewer;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 

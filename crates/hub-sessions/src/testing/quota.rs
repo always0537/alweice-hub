@@ -9,8 +9,6 @@ use super::live::get;
 
 pub const QUIET: Duration = Duration::from_secs(1);
 
-pub const IDLE: Duration = Duration::from_millis(300);
-
 pub fn quota(used_bp: u64) -> Value {
     json!({"groups": [{"id": "main", "label": null, "title": null, "windows": [
         {"id": "5h", "label": "5h", "usedBp": used_bp, "resetsAt": 1_796_979_600}

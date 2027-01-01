@@ -6,6 +6,7 @@ use hub_base::testing::files_under;
 use serde_json::{Value, json};
 
 use crate::alone::Alone;
+use crate::alone::projects::key_of;
 use crate::testing::{SKILL, failures, names_in, offering, write};
 
 const KINDS: [&str; 3] = ["claude", "codex", "agy"];
@@ -171,5 +172,108 @@ async fn folders_go_with_the_plugin() {
         assert_eq!(folders_in(&alone, kind), ["jenkins"]);
     }
     assert_eq!(folders_in(&alone, ""), ["off", "on"]);
+    alone.plugins.shutdown().await;
+}
+
+fn make_old(alone: &Alone, name: &str) {
+    let folder = plugin_on(alone, name);
+    let marker = fs::read_to_string(folder.join(MARKER_FILE)).unwrap();
+    assert!(marker.contains("2027-01-15"));
+    let older = marker.replace("2027-01-15", "2026-01-15");
+    write(&folder, MARKER_FILE, &older);
+    write(&folder, "skills/a/SKILL.md", "old");
+}
+
+async fn why_jira_is_blocked(alone: &Alone, cwd: &Path) -> Value {
+    let shown = alone.view("a", cwd).await;
+    assert_eq!(shown["plugins"][1]["name"], "jira");
+    shown["plugins"][1]["blocked"].clone()
+}
+
+async fn turn_jira_on(alone: &Alone, cwd: &Path) {
+    let set = alone.set_at("a", cwd, "jira", Some(true)).await;
+    assert!(set.is_ok_and(|set| set == [("jira".to_string(), true)].into()));
+}
+
+#[tokio::test]
+async fn an_old_folder_is_made_again() {
+    let alone = with_folders().await;
+    let work = alone.new_dir("work");
+    let made = alone.fake.converted().len();
+    make_old(&alone, "jira");
+    why_jira_is_blocked(&alone, &work).await;
+    assert_ready(&alone, "jira");
+    make_old(&alone, "jira");
+    turn_jira_on(&alone, &work).await;
+    assert_ready(&alone, "jira");
+    why_jira_is_blocked(&alone, &work).await;
+    turn_jira_on(&alone, &work).await;
+    assert_eq!(alone.fake.converted().len(), made + 2);
+
+    make_old(&alone, "jira");
+    alone.fake.fail("agy", "convert", "agy cannot have it");
+    assert_eq!(why_jira_is_blocked(&alone, &work).await, Value::Null);
+    turn_jira_on(&alone, &work).await;
+    alone.plugins.shutdown().await;
+}
+
+/// Only Windows keeps a folder where it is while a file in it is open.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_folder_in_use_is_replaced_later() {
+    let alone = with_folders().await;
+    let work = alone.new_dir("work");
+    make_old(&alone, "jira");
+    let skill = plugin_on(&alone, "jira").join("skills/a/SKILL.md");
+    let open = fs::File::open(&skill).unwrap();
+    assert_eq!(why_jira_is_blocked(&alone, &work).await, Value::Null);
+    turn_jira_on(&alone, &work).await;
+    let on = format!("agy {} jira 1", key_of(&work));
+    assert_eq!(alone.switched_in_projects().await, [on]);
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "old");
+    let log = alone.log();
+    assert!(log.contains("cannot make the folder of jira"), "{log}");
+    drop(open);
+    why_jira_is_blocked(&alone, &work).await;
+    assert_ready(&alone, "jira");
+    alone.plugins.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_off_folder_is_checked_before_a_start() {
+    let alone = with_folders().await;
+    alone.add_agent("claude").await;
+    let work = alone.new_dir("work");
+    for kind in ["agy", "claude"] {
+        alone
+            .switch_in_project(kind, &key_of(&work), "jira", false)
+            .await;
+    }
+    let given = async |agent: &str| {
+        let given = alone.projects.for_launch(agent, &work).await?;
+        Ok::<_, String>(json!(given.unwrap().switches))
+    };
+    let off = Ok(json!({ "jira": false }));
+    let folder = alone.folders().join("off/jira");
+    let file = folder.join(".agents/plugins.json");
+    let missing = || fs::remove_dir_all(&folder).unwrap();
+    let of_another = || fs::write(&file, r#"{"exclude":["jirb"]}"#).unwrap();
+    let a_folder = || {
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(file.join("x")).unwrap();
+    };
+    for spoil in [&missing as &dyn Fn(), &of_another, &a_folder] {
+        spoil();
+        assert_eq!(given("a").await, off);
+        assert_ready(&alone, "jira");
+    }
+
+    fs::remove_dir_all(alone.folders().join("off")).unwrap();
+    fs::write(alone.folders().join("off"), "x").unwrap();
+    assert!(given("a").await.is_err());
+    assert_eq!(given("claude").await, off);
+    let on = "UPDATE project_switches SET is_on = 1";
+    alone.db(|c| c.execute(on, [])).await;
+    assert_eq!(given("a").await, Ok(json!({ "jira": true })));
     alone.plugins.shutdown().await;
 }

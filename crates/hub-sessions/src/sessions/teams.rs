@@ -347,3 +347,6 @@ impl Sessions {
         Ok((before, row, written))
     }
 }
+
+#[cfg(test)]
+mod tests;

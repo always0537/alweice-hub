@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use hub_base::paths::PathRules;
-use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in, wait_until};
+use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in};
 
 use super::*;
-use crate::testing::{FakeService, Reply, Step, migrations};
+use crate::testing::one_service::{OneService, end_sign_in, is_over, reached};
+use crate::testing::{FakeService, Reply, Step, migrations, tool};
 use crate::{Deps, Hooks, Service, ServiceState, ServicesState, assemble, rules};
 
 type Core = PartCore<ServicesState, Hooks>;
@@ -50,16 +51,6 @@ fn sign_out(core: &Client, cookie: &str) {
     let path = "/api/services/jira/sign-in";
     let r = browser(core, cookie, "DELETE", path, None);
     assert_eq!(r.status, 204, "{}", r.body);
-}
-
-fn end_sign_in(core: &Core, fake: &FakeService) {
-    fake.expire();
-    let ended = Reply::OAuthError("invalid_grant".to_string(), "No".to_string());
-    fake.answer_next(Step::Renew, ended);
-    core.state().services.refresh();
-    wait_until("the end of the sign-in", || {
-        state(core) == ServiceState::SignInAgain
-    });
 }
 
 fn send(core: &Core, body: Option<Value>) -> Result<Value, ServiceError> {
@@ -218,4 +209,232 @@ fn the_number_of_a_sign_in() {
     assert_eq!(number(&core), Some(0));
     end_sign_in(&core, &fake);
     assert_eq!(number(&core), None);
+}
+
+fn done() -> McpResult {
+    McpResult {
+        content: vec![json!({ "type": "text", "text": "done" })],
+        is_error: false,
+    }
+}
+
+fn no_answer<T>(reason: Reason) -> Result<T, ServiceError> {
+    Err(unreachable(reason))
+}
+
+fn refused_with<T>(status: Option<u16>, said: &str) -> Result<T, ServiceError> {
+    let said = said.to_string();
+    Err(ServiceError::Refused { status, said })
+}
+
+#[test]
+fn the_whole_list() {
+    let one = OneService::signed_in();
+    let tools: Vec<Value> = ["e", "b", "d", "a", "c"].map(tool).to_vec();
+    one.fake.set_tools(tools.clone());
+    for sse in [false, true] {
+        one.fake.sse(sse);
+        for (size, pages) in [(100, 1), (2, 3)] {
+            one.fake.page_size(size);
+            let before = one.fake.seen(Step::List).len();
+            let read = one.read_tools().unwrap();
+            assert_eq!(read, tools, "sse {sse}, pages of {size}");
+            assert_eq!(one.fake.seen(Step::List).len() - before, pages);
+        }
+    }
+}
+
+#[test]
+fn one_connection_for_many_calls() {
+    let one = OneService::signed_in();
+    let args = json!({ "issue": "A-1" });
+    let answer = one.call_with("getJiraIssue", args.clone());
+    assert_eq!(answer.unwrap(), done());
+    one.call_with("other", json!({})).unwrap();
+
+    let initialize = one.fake.seen(Step::Initialize);
+    assert_eq!(initialize.len(), 1);
+    let params = &initialize[0].body["params"];
+    assert_eq!(params["protocolVersion"], "2025-06-18");
+    assert_eq!(params["clientInfo"]["name"], "Alweice");
+    let initialized = one.fake.seen(Step::Initialized);
+    assert_eq!(initialized.len(), 1);
+    let calls = one.fake.seen(Step::Call);
+    let session = initialized[0].header("mcp-session-id").unwrap();
+    for seen in initialized.iter().chain(&calls) {
+        assert_eq!(seen.header("mcp-protocol-version"), Some("2025-06-18"));
+        assert_eq!(seen.header("mcp-session-id"), Some(session));
+    }
+    let calls = one.fake.calls();
+    assert_eq!(calls.len(), 2);
+    let first = (calls[0].tool.as_str(), &calls[0].args);
+    assert_eq!(first, ("getJiraIssue", &args));
+}
+
+#[test]
+fn an_answer_that_is_too_large() {
+    let one = OneService::signed_in();
+    let text = "a".repeat(9 * 1024 * 1024);
+    let result = json!({ "content": [{ "type": "text", "text": text }] });
+    one.fake.answer_next(Step::Call, Reply::Result(result));
+    assert_eq!(one.call().unwrap(), McpResult::too_large());
+}
+
+#[test]
+fn what_a_service_refuses() {
+    let one = OneService::signed_in();
+    let no_such_tool = Reply::RpcError("No such tool".to_string());
+    let stream = Reply::EventStream {
+        status: 403,
+        open: false,
+    };
+    for (reply, status, why) in [
+        (no_such_tool, None, "No such tool"),
+        (Reply::Status(403), Some(403), "error 403"),
+        (Reply::Status(422), Some(422), "error 422"),
+        (stream, Some(403), "error 403"),
+    ] {
+        let before = one.fake.calls().len();
+        one.fake.answer_next(Step::Call, reply);
+        assert_eq!(one.call(), refused_with(status, why));
+        assert_eq!(one.fake.calls().len(), before + 1);
+    }
+}
+
+#[test]
+fn what_was_surely_not_done() {
+    let mut one = OneService::signed_in();
+    one.core.restart();
+    one.fake.answer_next(Step::Initialize, Reply::Status(500));
+    assert_eq!(one.call(), no_answer(Reason::Status(500)));
+    let other = json!({ "protocolVersion": "1999-01-01" });
+    one.fake.answer_next(Step::Initialize, Reply::Result(other));
+    assert_eq!(one.call(), no_answer(Reason::Version));
+    assert!(one.fake.calls().is_empty());
+
+    for (sent, expected) in [
+        (false, unreachable(Reason::Failed)),
+        (true, ServiceError::Unknown),
+    ] {
+        let reason = Reason::Failed;
+        let outcome = Effect::Possible.mcp_outcome(Err(Failure { reason, sent }), Some(1));
+        assert!(matches!(outcome, Outcome::Error(e) if e == expected));
+    }
+}
+
+#[test]
+fn an_answer_that_never_comes() {
+    let one = OneService::signed_in();
+    for (step, expected) in [
+        (Step::Initialize, unreachable(Reason::Timeout)),
+        (Step::Call, ServiceError::Unknown),
+    ] {
+        let calls = one.fake.calls().len();
+        one.in_paused_time(Hooks::default(), async |services| {
+            let held = one.fake.hold(step);
+            let limit = services.0.limits.call;
+            let call = async move { services.call("jira", "x", json!({})).await };
+            let call = tokio::spawn(call);
+            let _held = reached(held).await;
+            tokio::time::advance(limit).await;
+            assert!(is_over(&call).await, "{step:?}");
+            assert_eq!(call.await.unwrap(), Err(expected), "{step:?}");
+        });
+        let more = usize::from(step == Step::Call);
+        assert_eq!(one.fake.calls().len(), calls + more, "{step:?}");
+    }
+}
+
+#[test]
+fn what_may_have_been_done() {
+    let one = OneService::signed_in();
+    let stream = Reply::EventStream {
+        status: 503,
+        open: false,
+    };
+    for (at, reply) in [
+        Reply::Status(502),
+        Reply::Redirect(302),
+        Reply::Drop,
+        Reply::Garbled,
+        Reply::Result(json!({ "neither": 1 })),
+        stream,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        one.fake.answer_next(Step::Call, reply.clone());
+        assert_eq!(one.call(), Err(ServiceError::Unknown), "{reply:?}");
+        assert_eq!(one.fake.calls().len(), at + 1, "{reply:?}");
+    }
+    assert_eq!(one.fake.elsewhere(), 0);
+}
+
+#[test]
+fn a_list_in_a_stream_that_is_refused() {
+    let one = OneService::signed_in();
+    for open in [false, true] {
+        let stream = Reply::EventStream { status: 503, open };
+        one.fake.answer_next(Step::List, stream);
+        assert_eq!(one.read_tools(), no_answer(Reason::Status(503)));
+    }
+}
+
+#[test]
+fn an_expired_connection_starts_again() {
+    let one = OneService::signed_in();
+    one.call().unwrap();
+    let stream = Reply::EventStream {
+        status: 404,
+        open: false,
+    };
+    for (again, reply) in [Reply::Status(404), stream].into_iter().enumerate() {
+        one.fake.answer_next(Step::Call, reply);
+        assert_eq!(one.call().unwrap(), done());
+        assert_eq!(one.fake.seen(Step::Initialize).len(), again + 2);
+        assert_eq!(one.fake.calls().len(), 2 * again + 3);
+    }
+
+    one.fake.answer_next(Step::Call, Reply::Status(404));
+    one.fake.answer_next(Step::Call, Reply::Status(404));
+    assert_eq!(one.call(), refused_with(Some(404), "error 404"));
+    assert_eq!(one.fake.calls().len(), 7);
+}
+
+#[test]
+fn not_connected() {
+    let one = OneService::jira();
+    assert_eq!(one.call(), Err(ServiceError::NotConnected));
+    assert_eq!(one.read_tools(), Err(ServiceError::NotConnected));
+    for step in [Step::Initialize, Step::Probe] {
+        assert!(one.fake.seen(step).is_empty(), "{step:?}");
+    }
+}
+
+#[test]
+fn one_limit_for_everything() {
+    let one = OneService::jira();
+    one.fake.tokens_last(60);
+    one.sign_in_and_list();
+    let calls = one.fake.calls().len();
+    one.in_paused_time(Hooks::default(), async |services| {
+        let limit = services.0.limits.call;
+        let steps = [Step::Renew, Step::Initialize, Step::Call];
+        let [renew, initialize, never] = steps.map(|step| one.fake.hold(step));
+        let call = async move { services.call("jira", "x", json!({})).await };
+        let call = tokio::spawn(call);
+        for held in [renew, initialize] {
+            let held = reached(held).await;
+            tokio::time::advance(limit / 4).await;
+            held.release();
+        }
+        let _never = reached(never).await;
+        let second = Duration::from_secs(1);
+        tokio::time::advance(limit / 2 - second).await;
+        assert!(!is_over(&call).await);
+        tokio::time::advance(second).await;
+        assert!(is_over(&call).await);
+        assert_eq!(call.await.unwrap(), Err(ServiceError::Unknown));
+    });
+    assert_eq!(one.fake.calls().len(), calls + 1);
 }

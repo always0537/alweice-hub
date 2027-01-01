@@ -55,8 +55,6 @@ pub struct TestCore {
     pub transfer_item_delay: Option<Duration>,
     pub quota_idle: Option<Duration>,
     pub quota_script: Option<PathBuf>,
-    #[cfg(feature = "test-hooks")]
-    pub quota_starts: Option<hub_core::server::ReadStarts>,
     pub sign_in_limit: Option<Duration>,
     pub sign_in_keep: Option<Duration>,
     pub tool_wait: Option<Duration>,
@@ -73,8 +71,6 @@ pub struct TestCore {
     pub remote_start_wait: Option<Duration>,
     pub relay_grace: Option<Duration>,
     pub relay_pong_timeout: Option<Duration>,
-    pub mail_wait: Option<Duration>,
-    pub request_wait: Option<Duration>,
     pub version: Option<String>,
     pub install_base: Option<String>,
     pub add_hub_id: Option<String>,
@@ -135,8 +131,6 @@ impl TestCore {
             transfer_item_delay: None,
             quota_idle: None,
             quota_script: None,
-            #[cfg(feature = "test-hooks")]
-            quota_starts: None,
             sign_in_limit: None,
             sign_in_keep: None,
             tool_wait: None,
@@ -153,8 +147,6 @@ impl TestCore {
             remote_start_wait: None,
             relay_grace: None,
             relay_pong_timeout: None,
-            mail_wait: None,
-            request_wait: None,
             version: None,
             install_base: None,
             add_hub_id: None,
@@ -218,7 +210,6 @@ impl TestCore {
         hooks.sessions.folders_poll = self.folders_poll;
         hooks.sessions.quota_idle = self.quota_idle;
         hooks.sessions.quota_script = self.quota_script.clone();
-        hooks.sessions.quota_starts = self.quota_starts.clone();
         hooks.sessions.sign_in_limit = self.sign_in_limit;
         hooks.sessions.sign_in_keep = self.sign_in_keep;
         hooks.sessions.tool_wait = self.tool_wait;
@@ -235,8 +226,6 @@ impl TestCore {
         hooks.machines.remote_start_wait = self.remote_start_wait;
         hooks.machines.relay_grace = self.relay_grace;
         hooks.machines.relay_pong_timeout = self.relay_pong_timeout;
-        hooks.machines.mail_wait = self.mail_wait;
-        hooks.machines.request_wait = self.request_wait;
         hooks.machines.install_base = self.install_base.clone();
         hooks.machines.add_hub_id = self.add_hub_id.clone();
         hooks.machines.ssh_programs = self.ssh_programs.clone();

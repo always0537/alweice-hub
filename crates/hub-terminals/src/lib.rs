@@ -60,7 +60,7 @@ pub async fn assemble(
     hooks: Hooks,
 ) -> Result<Part<TerminalsState>, String> {
     let terminals = Terminals::load(env, deps, hooks.clone()).await?;
-    let looking = busy::follow(&terminals, hooks.busy_every(), env.closing.clone());
+    let looking = busy::follow(&terminals, busy::EVERY, env.closing.clone());
     let sockets = Arc::new(watch::Sender::new(()));
     let state = TerminalsState {
         terminals,
