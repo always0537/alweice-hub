@@ -10,7 +10,7 @@ use crate::act::TeamSessions;
 use crate::remote::{FEATURE, RemoteSessions, Waits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Machine {
+pub struct Machine {
     pub id: String,
     pub name: String,
     pub hub: Option<String>,

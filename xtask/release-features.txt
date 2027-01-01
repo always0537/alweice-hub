@@ -57,6 +57,7 @@ constant_time_eq std
 core_detect default
 crc32fast default
 crc32fast std
+croner jiff  # croner and jiff, which tell when a schedule comes, need it
 crunchy default
 crunchy limit_128
 crypto-common rand_core  # adds traits and functions, called by nothing in alweice-hub
@@ -165,6 +166,16 @@ hyper-util tokio
 indexmap default
 indexmap std
 is_terminal_polyfill default
+jiff alloc  # croner and jiff, which tell when a schedule comes, need it
+jiff std  # croner and jiff, which tell when a schedule comes, need it
+jiff tz-system  # croner and jiff, which tell when a schedule comes, need it
+jiff tzdb-bundle-platform  # croner and jiff, which tell when a schedule comes, need it
+jiff tzdb-zoneinfo  # croner and jiff, which tell when a schedule comes, need it
+jiff-core alloc  # croner and jiff, which tell when a schedule comes, need it
+jiff-core default  # croner and jiff, which tell when a schedule comes, need it
+jiff-core std  # croner and jiff, which tell when a schedule comes, need it
+jiff-core tz-fat  # croner and jiff, which tell when a schedule comes, need it
+jiff-static default  # croner and jiff, which tell when a schedule comes, need it
 js-sys default
 js-sys std
 js-sys unsafe-eval
@@ -246,6 +257,8 @@ piper futures-io  # alacritty_terminal, which keeps the terminals' screens, need
 piper std  # alacritty_terminal, which keeps the terminals' screens, needs it
 pkcs8 alloc  # ed25519-dalek's pem uses it; nothing in alweice-hub calls it
 pkcs8 pem  # ed25519-dalek's pem uses it; nothing in alweice-hub calls it
+portable-atomic require-cas  # croner and jiff, which tell when a schedule comes, need it
+portable-atomic-util alloc  # croner and jiff, which tell when a schedule comes, need it
 ppv-lite86 simd
 ppv-lite86 std
 proc-macro2 default

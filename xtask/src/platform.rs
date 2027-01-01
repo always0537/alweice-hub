@@ -16,6 +16,7 @@ const SCANNED_CRATES: &[&str] = &[
     "crates/hub-machines",
     "crates/hub-transfers",
     "crates/hub-teams",
+    "crates/hub-schedules",
     "crates/hub-terminals",
     "crates/hub-agent",
     "crates/hub-agent-base",

@@ -6,6 +6,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use hub_base::error::ApiError;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -54,25 +55,35 @@ fn list_dir(raw: &str, home: &Path) -> Result<Listing, ListError> {
     })
 }
 
+impl FilesState {
+    async fn in_dir<T: Send + 'static>(
+        &self,
+        raw: String,
+        look: impl FnOnce(Listing) -> T + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let home = self.config.home.clone();
+        let home =
+            home.ok_or_else(|| self.internal("list folders", hub_platform::NO_HOME_MESSAGE))?;
+        // Checking the drive letter of a lost network share can take seconds.
+        let looked = tokio::task::spawn_blocking(move || list_dir(&raw, &home).map(look));
+        let looked = looked.await.map_err(|e| self.internal("list folders", e))?;
+        looked.map_err(ListError::into_api)
+    }
+
+    pub async fn check_dir(&self, raw: &str) -> Result<PathBuf, ApiError> {
+        self.in_dir(raw.to_string(), |listing| listing.path).await
+    }
+}
+
 async fn list(
     State(state): State<FilesState>,
     query: Result<Query<DirsQuery>, QueryRejection>,
 ) -> Response {
     let raw = query.ok().and_then(|Query(q)| q.path).unwrap_or_default();
-    let Some(home) = state.config.home.clone() else {
-        return state
-            .internal("list folders", hub_platform::NO_HOME_MESSAGE)
-            .into_response();
-    };
-    // Checking the drive letter of a lost network share can take seconds.
-    let answer = tokio::task::spawn_blocking(move || {
-        list_dir(&raw, &home).map(|l| (l, hub_platform::fs_roots()))
-    })
-    .await;
-    match answer {
-        Err(e) => state.internal("list folders", e).into_response(),
-        Ok(Err(e)) => e.into_api().into_response(),
-        Ok(Ok((l, roots))) => Json(json!({
+    let listed = state.in_dir(raw, |listing| (listing, hub_platform::fs_roots()));
+    match listed.await {
+        Err(e) => e.into_response(),
+        Ok((l, roots)) => Json(json!({
             "path": l.path.to_string_lossy(),
             "parent": l.parent.map(|p| p.to_string_lossy().into_owned()),
             "dirs": l.dirs,
