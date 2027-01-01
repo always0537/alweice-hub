@@ -17,6 +17,7 @@ uses = [
     "hub-machines",
     "hub-plugins",
     "hub-pulls",
+    "hub-schedules",
     "hub-services",
     "hub-sessions",
     "hub-teams",

@@ -14,6 +14,7 @@ pub fn all_migrations() -> Vec<Migration> {
         hub_machines::MIGRATIONS,
         hub_plugins::MIGRATIONS,
         hub_pulls::MIGRATIONS,
+        hub_schedules::MIGRATIONS,
         hub_services::MIGRATIONS,
         hub_sessions::MIGRATIONS,
         hub_teams::MIGRATIONS,

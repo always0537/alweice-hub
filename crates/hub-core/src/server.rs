@@ -114,6 +114,7 @@ pub struct TestHooks {
     pub folders: hub_folders::Hooks,
     pub plugins: hub_plugins::Hooks,
     pub pulls: hub_pulls::Hooks,
+    pub schedules: hub_schedules::Hooks,
     pub services: hub_services::Hooks,
     pub sessions: hub_sessions::Hooks,
     pub machines: hub_machines::Hooks,
@@ -186,6 +187,7 @@ pub struct RunningServer {
     stop_services: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_pulls: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_teams: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
+    stop_schedules: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     stop_terminals: Mutex<Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -326,11 +328,13 @@ impl RunningServer {
         let stop_services = stop_services.unwrap_or_else(|p| p.into_inner());
         let stop_teams = self.stop_teams.into_inner();
         let stop_teams = stop_teams.unwrap_or_else(|p| p.into_inner());
+        let stop_schedules = self.stop_schedules.into_inner();
+        let stop_schedules = stop_schedules.unwrap_or_else(|p| p.into_inner());
         let stop_terminals = self.stop_terminals.into_inner();
         let stop_terminals = stop_terminals.unwrap_or_else(|p| p.into_inner());
         let stop_pulls = self.stop_pulls.into_inner();
         let stop_pulls = stop_pulls.unwrap_or_else(|p| p.into_inner());
-        let (served, (), (), (), (), (), (), (), ()) = tokio::join!(
+        let (served, (), (), (), (), (), (), (), (), ()) = tokio::join!(
             tokio::time::timeout(STOP_GRACE, &mut self.task),
             stop_machines(),
             stop_sessions(),
@@ -340,6 +344,7 @@ impl RunningServer {
             stop_services(),
             stop_pulls(),
             stop_teams(),
+            stop_schedules(),
             stop_terminals()
         );
         match served {
@@ -438,6 +443,16 @@ pub async fn serve(
             machines: machines_part.state.clone(),
         },
         config.hooks.teams.clone(),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    let schedules = hub_schedules::assemble(
+        &env,
+        hub_schedules::Deps {
+            machines: machines_part.state.clone(),
+            teams: teams.state.clone(),
+        },
+        config.hooks.schedules.clone(),
     )
     .await
     .map_err(io::Error::other)?;
@@ -583,6 +598,7 @@ pub async fn serve(
         .merge(services.router)
         .merge(pulls.router)
         .merge(teams.router)
+        .merge(schedules.router)
         .merge(terminals.router)
         .merge(transfers_part.router);
     let app = router(state.clone(), parts);
@@ -621,6 +637,7 @@ pub async fn serve(
         stop_services: Mutex::new(services.stop),
         stop_pulls: Mutex::new(pulls.stop),
         stop_teams: Mutex::new(teams.stop),
+        stop_schedules: Mutex::new(schedules.stop),
         stop_terminals: Mutex::new(terminals.stop),
         task,
     })

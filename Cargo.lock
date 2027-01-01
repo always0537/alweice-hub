@@ -1212,6 +1212,7 @@ dependencies = [
  "hub-platform",
  "hub-plugins",
  "hub-pulls",
+ "hub-schedules",
  "hub-services",
  "hub-sessions",
  "hub-teams",
@@ -1385,6 +1386,17 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "workspace-hack",
+]
+
+[[package]]
+name = "hub-schedules"
+version = "0.23.0"
+dependencies = [
+ "axum",
+ "hub-base",
+ "hub-machines",
+ "hub-teams",
  "workspace-hack",
 ]
 
