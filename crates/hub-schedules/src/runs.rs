@@ -12,6 +12,7 @@ use crate::{Due, SchedulesState};
 mod carry;
 mod memory;
 pub(crate) mod outside;
+mod script;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -168,8 +169,8 @@ impl Runs {
                     let begun = this.try_to_begin(&due).await;
                     this.memory().looked_at.remove(&id);
                     this.show(&id).await;
-                    if let Some(run) = begun {
-                        Carried { runs: this, run }.begun().await;
+                    if let Some((run, here)) = begun {
+                        Carried { runs: this, run }.begun(here).await;
                     }
                 });
             }
@@ -179,7 +180,7 @@ impl Runs {
         }
     }
 
-    async fn try_to_begin(&self, due: &Due) -> Option<Run> {
+    async fn try_to_begin(&self, due: &Due) -> Option<(Run, Here)> {
         let target = &due.schedule.target;
         let here = self.outside.look(target).await;
         if self.memory().is_blocked(&due.schedule.id) {
@@ -190,7 +191,7 @@ impl Runs {
             self.hold_up(due, now).await;
             return None;
         }
-        self.begin(due).await
+        Some((self.begin(due).await?, here))
     }
 
     fn what_holds_up(&self, target: &Target, here: &Here) -> Option<Now> {
@@ -271,7 +272,10 @@ impl Runs {
         let run = self.log_failed("begin a run", begun.await)??;
         let mut memory = self.memory();
         memory.held_up.remove(&run.schedule);
-        let kept = Kept { run: run.clone() };
+        let kept = Kept {
+            run: run.clone(),
+            held_up: None,
+        };
         memory.runs.insert(run.id.clone(), kept);
         Some(run)
     }

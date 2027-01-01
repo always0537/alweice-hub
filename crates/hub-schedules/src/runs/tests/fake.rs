@@ -6,7 +6,8 @@ use hub_teams::act::{self, RunStatus, RunTo};
 
 use super::*;
 use crate::rig::{Rig, every_day_at_17, new};
-use crate::schedule::{Button, Work};
+use crate::schedule::{Button, LastCheck, Work};
+use crate::scripts::{ScriptAnswer, ScriptRequest};
 use crate::view::ScheduleView;
 use crate::{state::NewSchedule, times::When};
 
@@ -16,6 +17,9 @@ const SENTINEL: &str = "SENTINEL";
 pub(super) struct World {
     pub out_of_quota: HashSet<String>,
     pub updating: bool,
+    pub looks: usize,
+    pub scripts: VecDeque<Result<ScriptAnswer, ActError>>,
+    pub asked: Vec<ScriptRequest>,
     pub refusals: VecDeque<ActError>,
     pub started: Vec<NewRun>,
     pub records: HashMap<String, RunStatus>,
@@ -33,6 +37,9 @@ impl Fake {
             world: Mutex::new(World {
                 out_of_quota: HashSet::new(),
                 updating: false,
+                looks: 0,
+                scripts: VecDeque::new(),
+                asked: Vec::new(),
                 refusals: VecDeque::new(),
                 started: Vec::new(),
                 records: HashMap::new(),
@@ -44,6 +51,21 @@ impl Fake {
 
     pub(super) fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap()
+    }
+
+    pub(super) fn script_says(&self, answer: ScriptAnswer) {
+        self.world().scripts.push_back(Ok(answer));
+    }
+
+    pub(super) fn refuses(&self, code: &str) {
+        let refused = ActError::refused(code, "It was refused.");
+        self.world().refusals.push_back(refused);
+    }
+
+    pub(super) fn lets_go(&self) {
+        let mut world = self.world();
+        world.out_of_quota.clear();
+        world.updating = false;
     }
 
     pub(super) fn ends(&self, run: &NewRun, state: act::RunState, why: Option<&str>) {
@@ -59,6 +81,7 @@ impl Fake {
 #[async_trait]
 impl Outside for Fake {
     async fn look(&self, target: &Target) -> Here {
+        self.world().looks += 1;
         let (agent_id, cwd) = match &target.work {
             Work::Session(_) => ("A2", "/of/the/session"),
             Work::Folder(folder) => (folder.agent_id.as_str(), folder.cwd.as_str()),
@@ -77,6 +100,17 @@ impl Outside for Fake {
         self.world().updating
     }
 
+    async fn script(&self, _machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError> {
+        self.world().asked.push(ask);
+        loop {
+            let answer = self.world().scripts.pop_front();
+            if let Some(answer) = answer {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
     async fn start(&self, _machine: &str, run: NewRun) -> Result<RunStatus, ActError> {
         let mut world = self.world();
         let id = run.id.to_string();
@@ -86,6 +120,13 @@ impl Outside for Fake {
         };
         world.started.push(run);
         if let Some(refused) = world.refusals.pop_front() {
+            match &refused {
+                ActError::Refused { code, .. } if code == "QUOTA_PAUSED" => {
+                    world.out_of_quota.insert("A1".to_string());
+                }
+                ActError::Refused { code, .. } if code == "HUB_UPDATING" => world.updating = true,
+                _ => {}
+            }
             return Err(refused);
         }
         let record = world.records.entry(id.clone()).or_insert(RunStatus {
@@ -193,6 +234,14 @@ impl Hub {
         last().await.unwrap()
     }
 
+    pub(super) async fn last_check_is(&self, id: &str, state: CheckState) -> LastCheck {
+        let last = async || self.view(id).await.last_check;
+        let holds = async || last().await.is_some_and(|last| last.state == state);
+        self.until(&format!("the last check is {state:?}"), holds)
+            .await;
+        last().await.unwrap()
+    }
+
     pub(super) async fn kept(&self) -> Vec<Run> {
         let db = self.rig.env.db.clone();
         db.call(|conn| store::all(conn)).await.unwrap()
@@ -201,6 +250,12 @@ impl Hub {
     pub(super) async fn none_kept(&self) {
         self.until("no run is kept", async || self.kept().await.is_empty())
             .await;
+    }
+
+    pub(super) async fn is_looked_at_again(&self) {
+        let before = self.fake.world().looks;
+        let again = async || self.fake.world().looks > before + 2;
+        self.until("it is looked at again", again).await;
     }
 
     pub(super) async fn others_had_their_turn(&self) {

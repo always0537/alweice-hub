@@ -5,6 +5,7 @@ use crate::schedule::Now;
 
 pub(super) struct Kept {
     pub run: Run,
+    pub held_up: Option<Now>,
 }
 
 #[derive(Default)]
@@ -36,6 +37,7 @@ impl Memory {
     pub(super) fn now_of(&self, schedule: &str, is_due: bool) -> Option<Now> {
         if let Some(blocking) = self.of(schedule).find(|kept| kept.blocks()) {
             return Some(match blocking.run.stage {
+                _ if let Some(now) = blocking.held_up => now,
                 _ if is_due => Now::AfterLast,
                 Stage::Script => Now::Script,
                 Stage::Starting | Stage::Working | Stage::WaitingUser => Now::Working,

@@ -4,6 +4,7 @@ use tokio::sync::watch;
 use ulid::Ulid;
 
 use crate::schedule::Target;
+use crate::scripts::{ScriptAnswer, ScriptRequest};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Here {
@@ -18,6 +19,8 @@ pub(crate) trait Outside: Send + Sync {
     fn is_out_of_quota(&self, machine: &str, agent: &str) -> bool;
 
     fn is_updating(&self) -> bool;
+
+    async fn script(&self, machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError>;
 
     async fn start(&self, machine: &str, run: NewRun) -> Result<RunStatus, ActError>;
 

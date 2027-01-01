@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use hub_teams::act::{self, NewRun, RunSchedule, RunStatus, RunTo};
+use hub_teams::act::{self, ActError, NewRun, RunSchedule, RunStatus, RunTo};
 use ulid::Ulid;
 
+use super::outside::Here;
+use super::script::with_output;
 use super::{Run, Runs, Stage, store};
-use crate::schedule::{LastRun, Note, Outcome, Problem, RunState, Work};
+use crate::schedule::{LastRun, Note, Now, Outcome, Problem, RunState, Schedule, Work};
 
 const LATE_AFTER: i64 = 60;
 
@@ -32,6 +34,17 @@ pub(super) fn outcome_of(status: &RunStatus) -> Option<Outcome> {
     }
 }
 
+fn what_holds_up(refused: &ActError) -> Option<Now> {
+    let ActError::Refused { code, .. } = refused else {
+        return None;
+    };
+    match code.as_str() {
+        "QUOTA_PAUSED" => Some(Now::Quota),
+        "HUB_UPDATING" => Some(Now::Update),
+        _ => None,
+    }
+}
+
 impl Carried {
     pub(super) fn machine(&self) -> &str {
         &self.run.config.target.machine
@@ -50,7 +63,10 @@ impl Carried {
                 name: config.name.clone(),
                 machine: self.runs.schedules.computer_name().to_string(),
             },
-            text: config.task.clone(),
+            text: match &self.run.output {
+                Some(output) => with_output(&config.task, output),
+                None => config.task.clone(),
+            },
             to: match &config.target.work {
                 Work::Session(session) => RunTo::Session(session.clone()),
                 Work::Folder(folder) => RunTo::New {
@@ -62,26 +78,86 @@ impl Carried {
         }
     }
 
-    pub(super) async fn begun(mut self) {
+    pub(super) async fn begun(mut self, here: Here) {
+        if let Some(command) = self.run.config.script.clone() {
+            self.runs.show(&self.run.schedule).await;
+            if !self.run_script(command, here).await {
+                return;
+            }
+            self.run.stage = Stage::Starting;
+        }
         if self.hand_over().await {
             self.follow().await;
         }
     }
 
     async fn hand_over(&mut self) -> bool {
-        self.run.started_at = self.runs.now();
-        self.keep().await;
-        let run = self.to_hand_over();
-        match self.runs.outside.start(self.machine(), run).await {
-            Ok(status) => {
-                self.works_in(status.session).await;
-                true
+        loop {
+            self.run.started_at = self.runs.now();
+            self.keep().await;
+            let run = self.to_hand_over();
+            match self.runs.outside.start(self.machine(), run).await {
+                Ok(status) => {
+                    self.works_in(status.session).await;
+                    return true;
+                }
+                Err(e) => {
+                    let Some(now) = what_holds_up(&e) else {
+                        self.fail(e.to_string(), Problem::CannotStart).await;
+                        return false;
+                    };
+                    if !self.may_start_after(now).await {
+                        return false;
+                    }
+                }
             }
-            Err(e) => {
-                let why = e.to_string();
-                self.fail(why, Problem::CannotStart).await;
-                false
+        }
+    }
+
+    async fn may_start_after(&mut self, now: Now) -> bool {
+        let mut changed = self.runs.schedules.changed();
+        let mut held_up = Some(now);
+        while let Some(now) = held_up {
+            self.is_held_up(Some(now)).await;
+            tokio::select! {
+                () = self.runs.rest() => {}
+                _ = changed.changed() => {}
             }
+            if self.is_called_off().await {
+                self.leave().await;
+                return false;
+            }
+            let target = &self.run.config.target;
+            let here = self.runs.outside.look(target).await;
+            held_up = self.runs.what_holds_up(target, &here);
+        }
+        self.is_held_up(None).await;
+        true
+    }
+
+    async fn is_held_up(&self, now: Option<Now>) {
+        if let Some(kept) = self.runs.memory().runs.get_mut(&self.run.id) {
+            kept.held_up = now;
+        }
+        if now == Some(Now::Quota)
+            && let Some(Some(schedule)) = self.read_schedule().await
+        {
+            let (run, at) = (Some(self.run.id.as_str()), self.run.due_at);
+            self.runs.note_no_quota(&schedule, run, at).await;
+        }
+        self.runs.show(&self.run.schedule).await;
+    }
+
+    async fn read_schedule(&self) -> Option<Option<Schedule>> {
+        let read = self.runs.schedules.get(&self.run.schedule).await;
+        self.runs.log_failed("read the schedule of a run", read)
+    }
+
+    async fn is_called_off(&self) -> bool {
+        match self.read_schedule().await {
+            Some(Some(schedule)) => schedule.paused.is_some() && !self.run.by_hand,
+            Some(None) => true,
+            None => false,
         }
     }
 
