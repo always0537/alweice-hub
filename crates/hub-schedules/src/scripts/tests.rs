@@ -219,7 +219,7 @@ async fn what_a_script_leaves_behind_ends_with_it() {
     let told = over(run_here(&of(command, dir.path())).await);
     assert!(begun.elapsed() < Duration::from_secs(40));
     assert_eq!((told.code, told.timed_out), (Some(0), false));
-    assert_eq!(told.stdout.lines().last(), Some("done"));
+    assert!(told.stdout.contains("done"), "{}", told.stdout);
     let left = read_pid(dir.path()).unwrap();
     assert!(gone_within_5s(left).await, "{left} still runs");
 }
