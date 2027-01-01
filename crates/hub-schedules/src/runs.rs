@@ -201,10 +201,10 @@ impl Runs {
         let target = &due.schedule.target;
         let look = self.outside.look(target).await;
         match &look {
+            Look::Here(_) | Look::Offline(_) if self.memory().is_blocked(&due.schedule.id) => {
+                return None;
+            }
             Look::Here(here) => {
-                if self.memory().is_blocked(&due.schedule.id) {
-                    return None;
-                }
                 if let Some(now) = self.what_holds_up(target, here) {
                     self.hold_up(due, now).await;
                     return None;

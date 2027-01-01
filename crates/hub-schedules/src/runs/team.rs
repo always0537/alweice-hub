@@ -20,13 +20,24 @@ impl Team {
         let lead_waits = self.lead.as_ref().is_some_and(Seen::waits_for_user);
         let hears_of_workers = !self.workers.is_empty() && self.lead_still_works();
         let lead_works = !lead_waits && (!has_done_its_work || hears_of_workers);
-        if lead_works || self.opens_another || self.workers.iter().any(Seen::is_still_working) {
+        let workers = self.workers_with_reports_to_be_read();
+        if lead_works || self.opens_another || workers.iter().any(Seen::is_still_working) {
             Progress::Working
-        } else if lead_waits || self.workers.iter().any(Seen::waits_for_user) {
+        } else if lead_waits || workers.iter().any(Seen::waits_for_user) {
             Progress::WaitsForUser
         } else {
             Progress::Over
         }
+    }
+
+    fn workers_with_reports_to_be_read(&self) -> Vec<Seen> {
+        let mut workers = self.workers.clone();
+        if !self.lead.as_ref().is_some_and(is_open) {
+            for worker in &mut workers {
+                worker.session.report = None;
+            }
+        }
+        workers
     }
 
     pub(super) fn lead_still_works(&self) -> bool {
