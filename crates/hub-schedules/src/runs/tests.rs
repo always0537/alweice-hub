@@ -1422,3 +1422,20 @@ async fn background_work_stopped_for_an_update_still_puts_off_the_end() {
     hub.is_ended(&run).await;
     hub.none_kept().await;
 }
+
+#[tokio::test]
+async fn a_long_script_does_not_make_a_run_late() {
+    let hub = Hub::start().await;
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    hub.rig.clock.advance(HOUR);
+    let is_asked = async || hub.fake.world().asked.len() == 1;
+    hub.until("the script runs", is_asked).await;
+    hub.rig.clock.advance(NINE_MINUTES);
+    hub.fake.world().lost_start = Some(Arrives::Yes);
+    hub.fake.script_says(ScriptAnswer::Over(over(0, "2", "")));
+    let is_sent_again = async || hub.fake.world().started.len() > 2;
+    hub.until("it is sent again", is_sent_again).await;
+    hub.fake.world().lost_start = None;
+    let last = hub.last_run_is(&id, RunState::Working).await;
+    assert_eq!((last.at, last.late), (START + HOUR, false));
+}

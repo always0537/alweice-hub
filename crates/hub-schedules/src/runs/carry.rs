@@ -159,7 +159,11 @@ impl Carried {
     }
 
     async fn hand_over(&mut self, mut may_have_arrived: bool) -> bool {
-        self.sets_off().await;
+        match may_have_arrived {
+            true => self.sets_off().await,
+            false => self.keep().await,
+        }
+        let mut sent_since = self.runs.now();
         loop {
             let run = self.to_hand_over();
             match self.runs.outside.start(self.machine(), run).await {
@@ -176,6 +180,7 @@ impl Carried {
                         }
                         may_have_arrived = false;
                         self.sets_off().await;
+                        sent_since = self.run.started_at;
                         continue;
                     }
                     Refusal::Gone(why) => {
@@ -188,7 +193,7 @@ impl Carried {
                     }
                 },
             }
-            if self.runs.now() - self.run.started_at >= GIVE_UP_AFTER {
+            if self.runs.now() - sent_since >= GIVE_UP_AFTER {
                 self.gives_up().await;
                 return self.turns_out_to_have_begun().await;
             }
