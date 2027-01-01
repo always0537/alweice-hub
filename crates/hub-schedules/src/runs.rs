@@ -10,10 +10,12 @@ use crate::schedule::{LastRun, Note, Now, RunState, Schedule, Target};
 use crate::{Due, SchedulesState};
 
 mod carry;
+mod follow;
 mod memory;
 pub(crate) mod outside;
 mod script;
 mod store;
+pub(crate) mod team;
 #[cfg(test)]
 mod tests;
 
@@ -272,10 +274,7 @@ impl Runs {
         let run = self.log_failed("begin a run", begun.await)??;
         let mut memory = self.memory();
         memory.held_up.remove(&run.schedule);
-        let kept = Kept {
-            run: run.clone(),
-            held_up: None,
-        };
+        let kept = Kept::new(run.clone());
         memory.runs.insert(run.id.clone(), kept);
         Some(run)
     }

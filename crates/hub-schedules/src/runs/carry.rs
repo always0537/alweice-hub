@@ -3,6 +3,7 @@ use std::sync::Arc;
 use hub_teams::act::{self, ActError, NewRun, RunSchedule, RunStatus, RunTo};
 use ulid::Ulid;
 
+use super::memory::Kept;
 use super::outside::Here;
 use super::script::with_output;
 use super::{Run, Runs, Stage, store};
@@ -136,9 +137,7 @@ impl Carried {
     }
 
     async fn is_held_up(&self, now: Option<Now>) {
-        if let Some(kept) = self.runs.memory().runs.get_mut(&self.run.id) {
-            kept.held_up = now;
-        }
+        self.change_kept(|kept| kept.held_up = now);
         if now == Some(Now::Quota)
             && let Some(Some(schedule)) = self.read_schedule().await
         {
@@ -180,23 +179,6 @@ impl Carried {
         .await;
     }
 
-    async fn follow(mut self) {
-        let mut news = self.runs.outside.run_news();
-        loop {
-            let status = self.runs.outside.status(self.machine(), self.id()).await;
-            if let Some(outcome) = status.ok().as_ref().and_then(outcome_of) {
-                self.finish(outcome).await;
-                self.leave().await;
-                self.runs.outside.forget(self.machine(), self.id()).await;
-                return;
-            }
-            tokio::select! {
-                () = self.runs.rest() => {}
-                _ = news.changed() => {}
-            }
-        }
-    }
-
     pub(super) async fn fail(&mut self, why: String, problem: Problem) {
         let problem = Some(problem);
         self.finish(Outcome::Failed { why, problem }).await;
@@ -214,11 +196,13 @@ impl Carried {
         self.runs.log_failed("note how a run is", noted);
     }
 
+    pub(super) fn change_kept<T>(&self, change: impl FnOnce(&mut Kept) -> T) -> Option<T> {
+        self.runs.memory().runs.get_mut(&self.run.id).map(change)
+    }
+
     pub(super) async fn keep(&self) {
         let run = self.run.clone();
-        if let Some(kept) = self.runs.memory().runs.get_mut(&run.id) {
-            kept.run = run.clone();
-        }
+        self.change_kept(|kept| kept.run = run.clone());
         let kept = self.runs.schedules.db();
         let kept = kept.call(move |conn| store::write(conn, &run)).await;
         self.runs.log_failed("keep how far a run is", kept);

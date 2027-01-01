@@ -1,0 +1,56 @@
+use hub_teams::live::Seen;
+use hub_teams::session::SessionState;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Team {
+    pub lead: Option<Seen>,
+    pub workers: Vec<Seen>,
+    pub opens_another: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Progress {
+    Working,
+    WaitsForUser,
+    Over,
+}
+
+impl Team {
+    pub(super) fn progress(&self, has_done_its_work: bool) -> Progress {
+        let lead_waits = self.lead.as_ref().is_some_and(Seen::waits_for_user);
+        let hears_of_workers = !self.workers.is_empty() && self.lead_still_works();
+        let lead_works = !lead_waits && (!has_done_its_work || hears_of_workers);
+        if lead_works || self.opens_another || self.workers.iter().any(Seen::is_still_working) {
+            Progress::Working
+        } else if lead_waits || self.workers.iter().any(Seen::waits_for_user) {
+            Progress::WaitsForUser
+        } else {
+            Progress::Over
+        }
+    }
+
+    pub(super) fn lead_still_works(&self) -> bool {
+        self.lead.as_ref().is_some_and(Seen::is_still_working)
+    }
+
+    pub(super) fn may_be_ended(&self) -> bool {
+        let mut all = self.lead.iter().chain(&self.workers);
+        !self.lead_still_works() && all.all(|seen| !is_open(seen) || has_no_background(seen))
+    }
+
+    pub(super) fn open_workers(&self) -> impl Iterator<Item = &Seen> {
+        self.workers.iter().filter(|worker| is_open(worker))
+    }
+
+    pub(super) fn lead_has_ended(&self) -> bool {
+        self.lead.as_ref().is_some_and(|lead| !is_open(lead))
+    }
+}
+
+fn is_open(seen: &Seen) -> bool {
+    seen.session.state != SessionState::Ended
+}
+
+fn has_no_background(seen: &Seen) -> bool {
+    seen.session.background == 0 && seen.session.timers == 0
+}

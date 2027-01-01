@@ -2,6 +2,10 @@ use async_trait::async_trait;
 use hub_base::clock::Clock;
 use hub_base::store::open_partial;
 use hub_teams::act::{self, ActError, NewRun, RunSchedule, RunTo};
+use hub_teams::acting::Place;
+use hub_teams::live::Seen;
+use hub_teams::session::Session;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::rig::{DAY, HOUR, START, every_day_at_17, new};
@@ -13,6 +17,7 @@ use crate::testing::migrations;
 mod fake;
 
 use script::{Meaning, meaning, with_output};
+use team::{Progress, Team};
 
 use fake::{Hub, every_minute, in_session};
 
@@ -89,9 +94,8 @@ async fn a_schedule_runs_once_when_its_time_comes_or_when_told_to() {
     }
     hub.run_now(&id).await;
     let run = hub.started(3).await;
+    assert!(!hub.last_run_is(&id, RunState::Working).await.late);
     hub.fake.ends(&run, act::RunState::Done, None);
-    let last = hub.last_run_is(&id, RunState::Done).await;
-    assert!(!last.late);
     hub.none_kept().await;
     hub.others_had_their_turn().await;
     assert_eq!(hub.fake.world().started.len(), 3);
@@ -422,4 +426,221 @@ async fn a_run_held_up_when_it_starts_can_be_called_off() {
             assert_eq!(hub.fake.world().started.len(), 1);
         }
     }
+}
+
+fn seen(id: &str, more: Value) -> Seen {
+    let mut view = json!({"id": id, "state": "running", "turnRunning": false});
+    for (key, value) in more.as_object().unwrap() {
+        view[key] = value.clone();
+    }
+    Seen {
+        place: Place::new("local", id),
+        session: Session::read(&view).unwrap(),
+        is_online: true,
+        is_working: false,
+        is_new: false,
+        is_told_to_stop: false,
+        was_read: true,
+        last_end: None,
+        lost_hold: None,
+        is_about_to_run: false,
+    }
+}
+
+fn worker(id: &str, mut more: Value) -> Seen {
+    more["lead"] = json!({"session": "L", "hub": "H", "title": "T", "machine": "M"});
+    seen(id, more)
+}
+
+fn busy() -> Value {
+    json!({"turnRunning": true})
+}
+
+fn asking() -> Value {
+    json!({"turnRunning": true, "state": "waiting"})
+}
+
+fn asking_the_user() -> Value {
+    json!({"turnRunning": true, "state": "waiting",
+           "asks": [{"requestId": "q", "to": "user", "by": null, "note": null, "request": {},
+                     "outcome": null}]})
+}
+
+fn team(lead: Value, workers: &[Value]) -> Team {
+    let workers = workers.iter().enumerate();
+    Team {
+        lead: Some(seen("L", lead)),
+        workers: workers
+            .map(|(no, more)| worker(&format!("W{no}"), more.clone()))
+            .collect(),
+        opens_another: false,
+    }
+}
+
+fn idle() -> Value {
+    json!({})
+}
+
+#[test]
+fn a_run_is_over_once_its_work_is_done_and_no_worker_works() {
+    use Progress::{Over, WaitsForUser, Working};
+    for (is_done, lead, workers, expected) in [
+        (false, busy(), vec![], Working),
+        (false, idle(), vec![], Working),
+        (true, idle(), vec![], Over),
+        (true, busy(), vec![], Over),
+        (true, idle(), vec![busy()], Working),
+        (true, busy(), vec![idle()], Working),
+        (true, idle(), vec![idle()], Over),
+        (false, asking(), vec![], WaitsForUser),
+        (false, asking(), vec![busy()], Working),
+        (true, idle(), vec![asking_the_user()], WaitsForUser),
+        (false, busy(), vec![asking_the_user()], Working),
+        (true, idle(), vec![asking_the_user(), busy()], Working),
+    ] {
+        let team = team(lead, &workers);
+        assert_eq!(team.progress(is_done), expected, "{is_done} {team:?}");
+    }
+    let opening = Team {
+        opens_another: true,
+        ..team(idle(), &[])
+    };
+    assert_eq!(opening.progress(true), Working);
+}
+
+#[tokio::test]
+async fn how_a_run_ended_is_shown_and_its_record_is_forgotten() {
+    let hub = Hub::start().await;
+    for (count, state, why, shown) in [
+        (1, act::RunState::Done, None, RunState::Done),
+        (
+            2,
+            act::RunState::Failed,
+            Some("No such model."),
+            RunState::Failed,
+        ),
+        (3, act::RunState::Stopped, None, RunState::Stopped),
+    ] {
+        let id = hub.create(in_session("01S")).await;
+        hub.run_now(&id).await;
+        let run = hub.started(count).await;
+        hub.fake.ends(&run, state, why);
+        let last = hub.last_run_is(&id, shown).await;
+        assert_eq!(last.why.as_deref(), why);
+        assert_eq!(last.session.as_deref(), Some("01S"));
+        let is_forgotten = async || hub.fake.world().forgotten.contains(&run.id.to_string());
+        hub.until("the record is forgotten", is_forgotten).await;
+    }
+    assert!(hub.fake.world().ended.is_empty());
+}
+
+impl Hub {
+    async fn working(&self) -> (String, NewRun, String) {
+        let id = self.create(new(every_minute())).await;
+        self.rig.clock.advance(60);
+        let run = self.started(1).await;
+        self.last_run_is(&id, RunState::Working).await;
+        let session = format!("S-{}", run.id);
+        (id, run, session)
+    }
+
+    async fn is_followed_again(&self) {
+        let before = self.fake.world().teams_read;
+        let again = async || self.fake.world().teams_read > before + 2;
+        self.until("the run is looked at again", again).await;
+    }
+}
+
+#[tokio::test]
+async fn a_run_goes_on_while_a_worker_does() {
+    let hub = Hub::start().await;
+    let (id, run, session) = hub.working().await;
+    hub.fake.team_is(&session, team(idle(), &[busy()]));
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.is_followed_again().await;
+    hub.last_run_is(&id, RunState::Working).await;
+    hub.now_is(&id, Some(Now::Working)).await;
+    assert!(hub.fake.world().ended.is_empty());
+    hub.fake.team_is(&session, team(idle(), &[idle()]));
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.none_kept().await;
+    assert_eq!(hub.fake.world().ended, ["W0", &session]);
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_the_user_holds_up_no_other() {
+    for (is_done, waiting) in [
+        (false, team(asking(), &[])),
+        (true, team(idle(), &[asking_the_user()])),
+    ] {
+        let hub = Hub::start().await;
+        let (id, first, session) = hub.working().await;
+        if is_done {
+            hub.fake.team_is(&session, team(idle(), &[busy()]));
+            hub.fake.ends(&first, act::RunState::Done, None);
+        }
+        hub.fake.team_is(&session, waiting);
+        hub.now_is(&id, Some(Now::NeedsYou)).await;
+        hub.rig.clock.advance(60);
+        let second = hub.started(2).await;
+        hub.now_is(&id, Some(Now::Working)).await;
+
+        hub.fake.team_is(&session, team(idle(), &[]));
+        hub.fake
+            .ends(&first, act::RunState::Failed, Some("Too late."));
+        let is_ended = async || hub.fake.world().ended == [session.clone()];
+        hub.until("the first is ended", is_ended).await;
+        hub.is_followed_again().await;
+        let last = hub.last_run_is(&id, RunState::Working).await;
+        assert_eq!(last.run, Some(second.id.to_string()));
+        hub.fake.ends(&second, act::RunState::Done, None);
+        hub.last_run_is(&id, RunState::Done).await;
+        hub.none_kept().await;
+    }
+}
+
+#[tokio::test]
+async fn what_still_runs_in_the_background_only_puts_off_the_end() {
+    let command = json!({"background": [{"kind": "shell"}]});
+    let timer = json!({"background": [{"kind": "scheduled"}]});
+    for still_busy in [
+        team(command.clone(), &[]),
+        team(timer, &[]),
+        team(idle(), &[command]),
+        team(busy(), &[]),
+    ] {
+        let hub = Hub::start().await;
+        let (id, first, session) = hub.working().await;
+        hub.fake.team_is(&session, still_busy);
+        hub.fake.ends(&first, act::RunState::Done, None);
+        hub.last_run_is(&id, RunState::Done).await;
+        hub.now_is(&id, None).await;
+        hub.rig.clock.advance(60);
+        hub.started(2).await;
+        hub.is_followed_again().await;
+        assert!(hub.fake.world().ended.is_empty());
+        hub.fake.team_is(&session, team(idle(), &[]));
+        let is_ended = async || hub.fake.world().ended == [session.clone()];
+        hub.until("the first is ended", is_ended).await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_ended_once_and_only_if_the_run_opened_it() {
+    let hub = Hub::start().await;
+    let (id, run, session) = hub.working().await;
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.none_kept().await;
+    hub.fake.team_is(&session, team(busy(), &[]));
+    hub.fake.team_is(&session, team(idle(), &[]));
+
+    let told = hub.create(in_session("01S")).await;
+    hub.run_now(&told).await;
+    let run = hub.started(2).await;
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.last_run_is(&told, RunState::Done).await;
+    hub.none_kept().await;
+    hub.others_had_their_turn().await;
+    assert_eq!(hub.fake.world().ended, [session]);
 }

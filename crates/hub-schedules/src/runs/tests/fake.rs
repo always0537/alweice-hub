@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use hub_teams::act::{self, RunStatus, RunTo};
+use hub_teams::acting::Place;
 
+use super::team::Team;
 use super::*;
 use crate::rig::{Rig, every_day_at_17, new};
 use crate::schedule::{Button, LastCheck, Work};
@@ -24,11 +26,15 @@ pub(super) struct World {
     pub started: Vec<NewRun>,
     pub records: HashMap<String, RunStatus>,
     pub forgotten: Vec<String>,
+    pub teams: HashMap<String, Team>,
+    pub teams_read: usize,
+    pub ended: Vec<String>,
 }
 
 pub(super) struct Fake {
     world: Mutex<World>,
     news: watch::Sender<u64>,
+    changes: watch::Sender<u64>,
 }
 
 impl Fake {
@@ -44,8 +50,12 @@ impl Fake {
                 started: Vec::new(),
                 records: HashMap::new(),
                 forgotten: Vec::new(),
+                teams: HashMap::new(),
+                teams_read: 0,
+                ended: Vec::new(),
             }),
             news: watch::Sender::new(0),
+            changes: watch::Sender::new(0),
         })
     }
 
@@ -60,6 +70,11 @@ impl Fake {
     pub(super) fn refuses(&self, code: &str) {
         let refused = ActError::refused(code, "It was refused.");
         self.world().refusals.push_back(refused);
+    }
+
+    pub(super) fn team_is(&self, lead: &str, team: Team) {
+        self.world().teams.insert(lead.to_string(), team);
+        self.changes.send_modify(|changes| *changes += 1);
     }
 
     pub(super) fn lets_go(&self) {
@@ -145,6 +160,22 @@ impl Outside for Fake {
 
     async fn forget(&self, _machine: &str, id: Ulid) {
         self.world().forgotten.push(id.to_string());
+    }
+
+    async fn team(&self, lead: &Place) -> Option<Team> {
+        let mut world = self.world();
+        world.teams_read += 1;
+        let team = world.teams.get(&lead.session).cloned();
+        Some(team.unwrap_or_default())
+    }
+
+    async fn end(&self, session: &Place) -> Result<(), ActError> {
+        self.world().ended.push(session.session.clone());
+        Ok(())
+    }
+
+    fn team_changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     fn run_news(&self) -> watch::Receiver<u64> {
