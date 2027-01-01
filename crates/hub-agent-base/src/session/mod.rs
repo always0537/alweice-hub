@@ -18,7 +18,8 @@ mod tool;
 pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{
-    AgentMcpSpec, ListReply, LiveSession, PluginSwitches, Reply, StartSpec, Variables, WordsFrom,
+    AgentMcpSpec, ContextPart, ContextParts, ContextReply, ListReply, LiveSession, PluginSwitches,
+    Reply, StartSpec, Variables, WordsFrom,
 };
 pub use mail::{
     HubEvent, HubNews, LeftHow, Mail, MailFrom, MailKind, Report, ReportState, end_of_reply,
@@ -162,6 +163,7 @@ pub enum SessionEvent {
         items: Vec<BackgroundItem>,
     },
     ReplyArrived {},
+    Settled {},
     Title {
         title: String,
         #[serde(default)]
@@ -177,6 +179,7 @@ pub enum SessionEvent {
 pub enum Trigger {
     Manual,
     Auto,
+    Hub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

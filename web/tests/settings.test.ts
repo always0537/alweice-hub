@@ -484,6 +484,60 @@ describe('the machine of Agents, System prompt, Plugins and Variables', () => {
   })
 })
 
+describe('auto compact', () => {
+  const PATH = '/api/auto-compact'
+  const OF_A = `/api/machines/a${PATH}`
+  const value = () => wrapper.get('#auto-compact-default').text()
+  async function choose(label: string) {
+    await wrapper.get('#auto-compact-default').trigger('click')
+    const options = wrapper.findAll('#auto-compact-default-list [role=option]')
+    await options.find((o) => o.text() === label)!.trigger('mousedown')
+    await settle()
+  }
+
+  it('is read and changed on the machine picked', async () => {
+    await start(machine('a'))
+    answer(`GET ${OF_A}`, ok({ threshold: 50 }))
+    answer(`PUT ${OF_A}`, ok({ threshold: 0 }))
+    await openAt(() => openAgentSettings())
+    expect(value()).toBe('80%')
+    await pick('box-a')
+    expect(value()).toBe('50%')
+    await choose('Off')
+    expect(value()).toBe('Off')
+    expect(sent('PUT', OF_A).map((c) => JSON.parse(c.body!))).toEqual([{ threshold: 0 }])
+    expect(sent('PUT', PATH)).toEqual([])
+  })
+
+  it('goes back and says why when it is not saved', async () => {
+    await start()
+    answer(`PUT ${PATH}`, error(400, 'BAD_REQUEST', 'Not now.'))
+    await openAt(() => openAgentSettings())
+    await choose('20%')
+    expect(value()).toBe('80%')
+    expect(byTest('auto-compact-save-error').text()).toBe('Not now.')
+  })
+
+  it('says that an older Hub has to be updated', async () => {
+    await start()
+    answer(`GET ${PATH}`, error(404, 'NOT_FOUND', 'Not found.'))
+    await openAt(() => openAgentSettings())
+    expect(byTest('auto-compact-outdated').text()).toBe(
+      'Update the Hub on this machine to use auto compact.',
+    )
+    expect(has('auto-compact-retry')).toBe(false)
+  })
+
+  it('says why it could not be read, and tries again', async () => {
+    await start()
+    answer(`GET ${PATH}`, error(409, 'X', 'Not now.'), ok({ threshold: 30 }))
+    await openAt(() => openAgentSettings())
+    expect(byTest('auto-compact-load-error').text()).toBe('Not now.')
+    await press('auto-compact-retry')
+    expect(value()).toBe('30%')
+  })
+})
+
 describe('agents of a machine that cannot be used', () => {
   it.each<[string, Partial<MachineView>, string]>([
     ['offline', offline('a'), 'box-a is offline. Reconnect it in Machines.'],

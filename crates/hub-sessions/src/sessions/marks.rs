@@ -10,6 +10,7 @@ enum Mark {
     Attention,
     PinnedAt,
     LastSentAt,
+    AutoCompact,
 }
 
 impl Mark {
@@ -18,6 +19,7 @@ impl Mark {
             Mark::Attention => json!({ "attention": marks.attention }),
             Mark::PinnedAt => json!({ "pinnedAt": marks.pinned_at }),
             Mark::LastSentAt => json!({ "lastSentAt": marks.last_sent_at }),
+            Mark::AutoCompact => json!({ "autoCompact": marks.auto_compact }),
         }
     }
 }
@@ -122,6 +124,24 @@ impl Sessions {
             changed_or_found(conn, &key, written)
         })
         .await?;
+        self.stored_view(id).await
+    }
+
+    pub async fn set_auto_compact(
+        &self,
+        id: &str,
+        threshold: Option<u8>,
+    ) -> Result<SessionView, SessionError> {
+        let key = id.to_string();
+        self.write_mark(id, Mark::AutoCompact, move |conn| {
+            let written = db::set_auto_compact(conn, &key, threshold)?;
+            changed_or_found(conn, &key, written)
+        })
+        .await?;
+        self.stored_view(id).await
+    }
+
+    async fn stored_view(&self, id: &str) -> Result<SessionView, SessionError> {
         let key = id.to_string();
         let row = self
             .with_db(move |conn| db::find(conn, &key))

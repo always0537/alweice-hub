@@ -629,8 +629,9 @@ describe('live list', () => {
     const patchedFolder = folderOf('/w', { branch: 'new' })
     await send(ev(11, 'session.patch', 'S1', { attention: null }))
     await send(ev(12, 'session.patch', 'S1', { pinnedAt: null }))
-    await send(ev(13, 'session.patch', 'S1', { lastSentAt: 9, folder: patchedFolder }))
-    const marks = { attention: null, pinnedAt: null, lastSentAt: 9, folder: patchedFolder }
+    const last = { lastSentAt: 9, autoCompact: 70, folder: patchedFolder }
+    await send(ev(13, 'session.patch', 'S1', last))
+    const marks = { attention: null, pinnedAt: null, ...last }
 
     replaceSession(stale)
     expect(of('S1')).toMatchObject({ state: 'running', title: 'Resumed', ...marks })

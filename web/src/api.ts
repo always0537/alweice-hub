@@ -552,6 +552,7 @@ export interface Session {
   attention: 'done' | 'failed' | null
   pinnedAt: number | null
   lastSentAt: number | null
+  autoCompact?: number | null
   folder: SessionFolder
   lead: TeamMember | null
   team: Team | null
@@ -722,7 +723,7 @@ export type Item =
       by?: 'user' | 'lead'
     }
   | { type: 'notice'; text: string }
-  | { type: 'compaction'; trigger: 'manual' | 'auto'; state?: 'pending' | 'failed' }
+  | { type: 'compaction'; trigger: CompactionTrigger; state?: 'pending' | 'failed' }
 
 export interface Choice {
   id: string
@@ -776,9 +777,15 @@ export interface CommandSpec {
   runs: 'agent' | 'web'
 }
 
+export type CompactionTrigger = 'manual' | 'auto' | 'hub'
+
 export interface ContextUsage {
   used: number
   size: number
+}
+
+export interface ContextParts extends ContextUsage {
+  parts: { name: string; tokens: number }[]
 }
 
 export interface ItemsView {
@@ -996,6 +1003,31 @@ export async function setMode(id: string, mode: string, m: MachineId = 'local'):
 export async function setEffort(id: string, effort: string, m: MachineId = 'local'): Promise<string> {
   const res = await request('PUT', sessionPath(id, 'effort'), { effort }, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { effort: string }).effort
+}
+
+export async function getContextParts(id: string, m: MachineId = 'local'): Promise<ContextParts | null> {
+  const res = await request('GET', sessionPath(id, 'context'), undefined, TIMEOUT_MS, { machine: m })
+  return ((await res.json()) as { context: ContextParts | null }).context
+}
+
+export async function setAutoCompact(
+  id: string,
+  threshold: number | null,
+  m: MachineId = 'local',
+): Promise<void> {
+  const path = sessionPath(id, 'auto-compact')
+  await request('PUT', path, { threshold }, TIMEOUT_MS, { machine: m })
+}
+
+const AUTO_COMPACT_PATH = '/api/auto-compact'
+
+export async function getAutoCompactDefault(m: MachineId = 'local'): Promise<number> {
+  const res = await request('GET', AUTO_COMPACT_PATH, undefined, TIMEOUT_MS, { machine: m })
+  return ((await res.json()) as { threshold: number }).threshold
+}
+
+export async function setAutoCompactDefault(threshold: number, m: MachineId = 'local'): Promise<void> {
+  await request('PUT', AUTO_COMPACT_PATH, { threshold }, TIMEOUT_MS, { machine: m })
 }
 
 export async function endSession(id: string, m: MachineId = 'local'): Promise<void> {

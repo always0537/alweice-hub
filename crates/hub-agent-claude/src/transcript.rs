@@ -815,7 +815,7 @@ pub(super) fn transcript_items(content: &str) -> Vec<Item> {
             match boundary_trigger(entry) {
                 Some(Trigger::Manual) => waiting = Some(Trigger::Manual),
                 None => waiting = Some(Trigger::Auto),
-                Some(Trigger::Auto) => push_compaction(&mut folder, Trigger::Auto),
+                Some(trigger) => push_compaction(&mut folder, trigger),
             }
         }
         if let Some(text) = mid_turn_text(entry) {

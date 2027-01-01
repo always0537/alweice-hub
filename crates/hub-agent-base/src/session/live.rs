@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use super::{Answer, DriverError, ExistingSession, HubCommand, Prompt, SessionEvent};
@@ -77,6 +77,21 @@ pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
 pub type ListReply = tokio::sync::oneshot::Receiver<Result<Vec<ExistingSession>, DriverError>>;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextParts {
+    pub used: u64,
+    pub size: u64,
+    pub parts: Vec<ContextPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextPart {
+    pub name: String,
+    pub tokens: u64,
+}
+
+pub type ContextReply = tokio::sync::oneshot::Receiver<Result<ContextParts, DriverError>>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WordsFrom {
@@ -107,6 +122,10 @@ pub trait LiveSession: Send {
     }
 
     fn can_send_now(&self) -> bool {
+        false
+    }
+
+    fn tells_settled(&self) -> bool {
         false
     }
 
@@ -157,6 +176,10 @@ pub trait LiveSession: Send {
     }
 
     async fn list_existing(&mut self) -> Result<Option<ListReply>, DriverError> {
+        Ok(None)
+    }
+
+    async fn context_parts(&mut self) -> Result<Option<ContextReply>, DriverError> {
         Ok(None)
     }
 

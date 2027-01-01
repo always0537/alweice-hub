@@ -74,8 +74,8 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0042_terminals.sql"),
     },
     Migration {
-        number: 46,
-        sql: include_str!("../migrations/0046_machine_connect_script.sql"),
+        number: 47,
+        sql: include_str!("../migrations/0047_machine_connect_script.sql"),
     },
 ];
 

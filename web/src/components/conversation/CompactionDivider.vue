@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import type { CompactionTrigger } from '../../api'
 import { texts } from '../../texts'
 
-defineProps<{ trigger: 'manual' | 'auto' }>()
+defineProps<{ trigger: CompactionTrigger }>()
 </script>
 
 <template>
