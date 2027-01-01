@@ -90,7 +90,7 @@ pub struct TestCore {
 pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
     core.rt.block_on(
         core.agent_mcp()
-            .prepare_launch(asker(session, cwd), None, None),
+            .prepare_launch(asker(session, cwd), None, None, false),
     )
 }
 

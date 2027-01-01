@@ -10,15 +10,8 @@ use super::{
     Entry, HUB_TIMEOUT, Link, MachineId, MachineRow, MachineState, Machines, OpenError, Route,
     parse_hub, start_failed,
 };
-use crate::self_update::UpdateResult;
 
 impl Machines {
-    pub fn put_update_for_test(&self, id: &str, update: UpdateResult) {
-        if let Some(entry) = self.inner.table().entries.get_mut(id) {
-            entry.update = Some(update);
-        }
-    }
-
     pub async fn connect_for_test(&self, row: MachineRow, route: Route) {
         self.connect_with_for_test(row, route, crate::hub::FEATURES)
             .await;

@@ -555,7 +555,7 @@ impl LiveSessions {
         }
     }
 
-    pub fn changes(&self) -> watch::Receiver<u64> {
+    pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
 
@@ -619,7 +619,7 @@ impl LiveSessions {
         })
     }
 
-    pub fn is_opening_for(&self, lead: &str) -> bool {
+    pub(crate) fn is_opening_for(&self, lead: &str) -> bool {
         self.lock().opening.iter().any(|one| one.lead == lead)
     }
 

@@ -118,9 +118,6 @@ describe('what a schedule is', () => {
 
   it.each([
     ['script', 'Running its script'],
-    ['working', 'Working'],
-    ['needs_you', 'Needs you'],
-    ['after_last', 'Waiting for the last run to finish'],
     ['quota', 'Waiting for the usage limit to reset'],
     ['update', 'Waiting for the update'],
   ] as const)('what it does now: %s', async (now, words) => {
@@ -147,10 +144,11 @@ describe('what a schedule is', () => {
   })
 
   it.each<[Partial<ScheduleRun>, string[]]>([
-    [{ state: 'working' }, ['Jan 4 07:00 · Working']],
+    [{ state: 'started' }, ['Jan 4 07:00 · Started']],
     [{ state: 'done', late: true }, ['Jan 4 07:00 · Done · late']],
+    [{ state: 'done', why: 'Two reviews are answered.' }, ['Jan 4 07:00 · Done', 'Two reviews are answered.']],
+    [{ state: 'nothing', why: 'No mail.' }, ['Jan 4 07:00 · Nothing to do', 'No mail.']],
     [{ state: 'failed', why: 'No quota.' }, ['Jan 4 07:00 · Failed', 'No quota.']],
-    [{ state: 'stopped' }, ['Jan 4 07:00 · Stopped']],
     [{ state: 'not_run', why: 'Offline.' }, ['Jan 4 07:00 · Not run', 'Offline.']],
   ])('the last run: %o', async (run, lines) => {
     await opened({ lastRun: aRun(run) })
@@ -240,7 +238,7 @@ describe('its conversations', () => {
 
 describe('its buttons', () => {
   it.each([
-    ['schedule-run-now', {}, 'run', { now: 'working' as const }, 'schedule-now', 'Working'],
+    ['schedule-run-now', {}, 'run', { now: 'script' as const }, 'schedule-now', 'Running its script'],
     ['schedule-pause', {}, 'pause', { paused: { why: null } }, 'schedule-pause', 'Resume'],
     ['schedule-pause', { paused: { why: null } }, 'resume', { paused: null }, 'schedule-pause', 'Pause'],
   ])('%s of %o asks at once, and shows the answer', async (button, before, path, after, part, words) => {
@@ -257,7 +255,7 @@ describe('its buttons', () => {
     answer('POST /api/schedules/A/run', { later: event().then(() => ({ status: 200, body: aSchedule('A') })) })
     await click('schedule-run-now')
     await settle()
-    expect(text('schedule-now')).toBe('Working')
+    expect(text('schedule-now')).toBe('Running its script')
 
     async function event() {
       await Promise.resolve()
@@ -266,7 +264,7 @@ describe('its buttons', () => {
         seq: 2,
         type: 'schedule.changed',
         session: null,
-        data: aSchedule('A', { now: 'working' }),
+        data: aSchedule('A', { now: 'script' }),
       })
     }
   })

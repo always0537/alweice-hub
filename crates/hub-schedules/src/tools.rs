@@ -22,6 +22,7 @@ const CREATE: &str = "create_schedule";
 const UPDATE: &str = "update_schedule";
 const DELETE: &str = "delete_schedule";
 const CONTROL: &str = "control_schedule";
+const REPORT: &str = "report_schedule_run";
 
 const MAY_BE_DONE: &str =
     "It is not known whether that was done. Check list_schedules before you try again.";
@@ -36,6 +37,7 @@ struct ScheduleTool {
     description: &'static str,
     input_schema: Value,
     if_unanswered: &'static str,
+    only_of_schedules: bool,
     messages: Weak<Messages>,
 }
 
@@ -60,7 +62,7 @@ fn fields() -> Value {
     })
 }
 
-fn all(messages: &Weak<Messages>) -> [ScheduleTool; 5] {
+fn all(messages: &Weak<Messages>) -> [ScheduleTool; 6] {
     let schedule =
         json!({"type": "string", "description": "The id of the schedule, from list_schedules"});
     let mut to_update = fields();
@@ -70,6 +72,7 @@ fn all(messages: &Weak<Messages>) -> [ScheduleTool; 5] {
         description,
         input_schema,
         if_unanswered: MAY_BE_DONE,
+        only_of_schedules: false,
         messages: messages.clone(),
     };
     [
@@ -120,6 +123,22 @@ fn all(messages: &Weak<Messages>) -> [ScheduleTool; 5] {
                 "required": ["schedule", "action"],
             }),
         ),
+        ScheduleTool {
+            if_unanswered: NO_ANSWER,
+            only_of_schedules: true,
+            ..tool(
+                REPORT,
+                "Tell Alweice Hub how the scheduled work of this session ended. Call it once, as the last thing you do, when everything is done, also what your workers and background work do. The session is closed when your turn ends. When the user goes on with this session later, do not call it again.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "result": {"type": "string", "enum": ["done", "nothing", "failed"], "description": "\"nothing\" when there was nothing to do"},
+                        "summary": {"type": "string", "description": "One sentence: what came of it"},
+                    },
+                    "required": ["result", "summary"],
+                }),
+            )
+        },
     ]
 }
 
@@ -139,6 +158,10 @@ impl AgentTool for ScheduleTool {
 
     fn auto_allow(&self) -> bool {
         true
+    }
+
+    fn is_given(&self, ctx: &ToolContext) -> bool {
+        ctx.opened_by_schedule || !self.only_of_schedules
     }
 
     fn prepare(&self, _ctx: &ToolContext) -> Result<ToolPrep, ToolError> {
@@ -164,7 +187,7 @@ pub(crate) struct ScheduleTools(pub Weak<Inner>);
 #[async_trait]
 impl OwnerTools for ScheduleTools {
     async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {
-        if ![LIST, CREATE, UPDATE, DELETE, CONTROL].contains(&tool) {
+        if ![LIST, CREATE, UPDATE, DELETE, CONTROL, REPORT].contains(&tool) {
             return None;
         }
         let Some(inner) = self.0.upgrade() else {
@@ -176,7 +199,8 @@ impl OwnerTools for ScheduleTools {
             CREATE => state.create_for(session, args).await,
             UPDATE => state.update_for(session, args).await,
             DELETE => state.delete_for(session, args).await,
-            _ => state.control_for(session, args).await,
+            CONTROL => state.control_for(session, args).await,
+            _ => state.report_for(session, args).await,
         };
         Some(match done {
             Ok(text) => ToolOutcome::Ok(text),
@@ -304,5 +328,10 @@ impl SchedulesState {
             _ => return Err(BAD_ACTION.to_string()),
         };
         self.answer(self.press(&schedule.id, button).await)
+    }
+
+    async fn report_for(&self, session: &str, args: &Value) -> Result<String, String> {
+        let caller = in_time(self.caller(session), NO_ANSWER).await?;
+        self.take_report(caller.into_session(), args).await
     }
 }

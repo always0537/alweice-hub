@@ -19,7 +19,6 @@ mod open;
 mod order;
 mod other_machine;
 mod passing;
-mod progress;
 mod remote;
 mod reports;
 pub mod session;

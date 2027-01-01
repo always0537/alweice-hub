@@ -250,7 +250,7 @@ describe('schedules in the sidebar', () => {
   })
 
   it('a conversation says which schedule opened it, also once that is renamed or gone', async () => {
-    const schedule = { id: 'A', name: 'Daily work' }
+    const schedule = { id: 'A', name: 'Daily work', run: 'R1' }
     await show([aSchedule('A', { name: 'Daily work' })], [S1({ schedule })])
     const told = () => find('session-opened-by').attributes('data-tip')
     expect(told()).toBe('Opened by schedule Daily work')
@@ -291,7 +291,8 @@ describe('schedules in the sidebar', () => {
       { nextAt: MONDAY, lastRun: aRun('failed') },
       ['Mon 08:00', 'Failed'],
     ],
-    ['at work', { now: 'working', lastRun: aRun('working') }, ['Working', 'Working']],
+    ['in its script', { now: 'script', lastRun: aRun('started') }, ['Running its script', 'Started']],
+    ['with nothing to do', { nextAt: TODAY, lastRun: aRun('nothing') }, ['18:00', 'Nothing to do']],
     ['that is paused', { paused: { why: 'Gone' }, lastRun: aRun('done') }, ['Paused', 'Done']],
     [
       'whose script found nothing since',

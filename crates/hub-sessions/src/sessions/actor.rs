@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, HubEvent,
-    HubNews, Item, LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
+    HubNews, Item, LiveSession, Mail, MailKind, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
     RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_live::caller::new_owner;
@@ -21,7 +21,6 @@ use super::live::{Counters, END_GRACE, EndedBy, EndedInfo, Entry, Live, QuotaSto
 use super::notices::Why;
 use super::reports::{FOR_QUOTA, StoppedAs, count_of};
 use super::returns::{ReturnNote, ReturnNoteKind, Settings};
-use super::runs::RunEnd;
 use super::team_mail::{KeptWhy, MailEnd};
 use super::teams::{Now, TeamMember};
 use super::{
@@ -33,7 +32,6 @@ use crate::agent_mcp::LaunchTicket;
 pub(super) mod asks;
 pub(super) mod lead_answers;
 pub(super) mod questions;
-mod runs;
 pub(super) mod team_mail;
 
 use asks::{Ask, HandedBy};
@@ -142,7 +140,6 @@ pub(super) struct Message {
     pub sender: Sender,
     pub given: Prompt,
     pub of_team: Option<OfTeam>,
-    pub run: Option<String>,
 }
 
 pub(super) enum Sender {
@@ -159,14 +156,6 @@ impl Message {
             given: Prompt::from(mail.to_prompt().as_str()),
             sender: Sender::Session(Box::new(mail)),
             of_team: None,
-            run: None,
-        }
-    }
-
-    pub fn of_run(id: String, mail: Mail) -> Message {
-        Message {
-            run: Some(id),
-            ..Message::mail(mail)
         }
     }
 
@@ -349,8 +338,6 @@ pub(super) struct Actor {
     stop_is_leads: bool,
     end_is_leads: bool,
     reading: Vec<String>,
-    runs: Vec<String>,
-    runs_to_go_on: Vec<String>,
     left_with_agent: Vec<String>,
     to_give_again: Vec<Letter>,
     waits: Vec<Wait>,
@@ -429,8 +416,6 @@ impl Actor {
             stop_is_leads: false,
             end_is_leads: false,
             reading: Vec::new(),
-            runs: Vec::new(),
-            runs_to_go_on: Vec::new(),
             left_with_agent: Vec::new(),
             to_give_again: Vec::new(),
             waits: Vec::new(),
@@ -595,7 +580,6 @@ impl Actor {
 
     async fn go_on_from_there(&mut self, notes: Vec<ReturnNote>) {
         let sessions = self.sessions.clone();
-        let cut = sessions.runs_cut_in(&self.id).await;
         {
             let mut live = sessions.live();
             if live.shutting_down {
@@ -614,7 +598,6 @@ impl Actor {
             self.news = news
                 .filter(|_| has_its_mode)
                 .map(|news| News { news, after });
-            self.runs_come_back(cut, &returning);
             self.to_give.extend(returning.unread);
             self.to_give.extend(returning.sent_since);
             if let Some(Entry::Running(handle)) = live.entries.get_mut(&self.id) {
@@ -623,7 +606,6 @@ impl Actor {
             }
             self.show_messages(&mut live);
         }
-        self.end_runs_left_behind().await;
         self.publish_as_it_is().await;
         self.give_what_waits().await;
     }
@@ -690,7 +672,6 @@ impl Actor {
         if !allowed {
             self.news = None;
             self.nothing_left_to_tell();
-            self.end_runs_left_behind().await;
         }
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             let is_other = |note: &ReturnNote| note.kind != ReturnNoteKind::Quota;
@@ -705,7 +686,6 @@ impl Actor {
     }
 
     async fn tell_to_go_on(&mut self) {
-        self.runs_wait_to_go_on();
         let news = HubNews {
             event: HubEvent::NotUpdated,
             schedules: false,
@@ -733,7 +713,6 @@ impl Actor {
             return;
         }
         let id = queued.queue_id.clone();
-        let (run, asks_to_go_on) = (queued.run.clone(), queued.asks_to_go_on());
         let prompt = match &queued.mail {
             Some(mail) => Ok(Prompt::from(mail.to_prompt().as_str())),
             None => {
@@ -752,7 +731,6 @@ impl Actor {
             self.sessions
                 .log
                 .error(&format!("Session {}: {id} not sent: {e}", self.id));
-            self.run_not_given(run, asks_to_go_on, e).await;
         }
     }
 
@@ -1024,7 +1002,6 @@ impl Actor {
                     TurnEnd::Error { .. } => MailEnd::Failed,
                     TurnEnd::Interrupted => MailEnd::Stopped,
                 });
-                self.runs_turn_over(end).await;
                 match end {
                     TurnEnd::Done => {
                         let by_user = self.user_spoke;
@@ -1133,12 +1110,11 @@ impl Actor {
         let by_agent = reason.is_some() || !self.stopping;
         if let Some(prompt) = take(&mut self.unread, prompt_id) {
             self.show_work();
-            let (mail, runs) = (Carried::by(&prompt), self.runs_with(&prompt));
+            let mail = Carried::by(&prompt);
             if !self.comes_back(&prompt) {
                 self.drop_queued(prompt, reason);
             }
             self.no_longer_unread(prompt_id);
-            self.runs_dropped(runs, reason, by_agent).await;
             self.mail_dropped(mail, by_agent).await;
             self.send_next().await;
         } else if let Some(prompt) = take(&mut self.deferred, prompt_id) {
@@ -1158,7 +1134,6 @@ impl Actor {
         self.show_work();
         self.sessions.leave_out_of_the_list(&self.id, prompt_id);
         prompt.deferred = true;
-        self.run_deferred(&mut prompt).await;
         let mail = Carried::by(&prompt);
         self.deferred.push(prompt);
         self.publish("session.prompt_deferred", json!({"queueId": prompt_id}));
@@ -1278,7 +1253,7 @@ impl Actor {
                 let from_user = matches!(message.sender, Sender::User);
                 let sent = self.prompt(message).await;
                 if sent.is_ok() && !is_hub_news {
-                    self.sessions.user_or_session_wrote(&self.id);
+                    self.sessions.live().user_or_session_wrote(&self.id);
                 }
                 if sent.is_ok() && from_user {
                     self.forget_return_notes().await;
@@ -1292,7 +1267,7 @@ impl Actor {
                     Err(e) => Err(e),
                 };
                 if queued.is_ok() {
-                    self.sessions.user_or_session_wrote(&self.id);
+                    self.sessions.live().user_or_session_wrote(&self.id);
                 }
                 self.show_work();
                 let _ = reply.send(queued);
@@ -1319,7 +1294,7 @@ impl Actor {
             } => {
                 let sent = self.reply(&request_id, text).await;
                 if sent.is_ok() {
-                    self.sessions.user_or_session_wrote(&self.id);
+                    self.sessions.live().user_or_session_wrote(&self.id);
                     self.forget_return_notes().await;
                 }
                 self.show_work();
@@ -1606,8 +1581,7 @@ impl Actor {
     }
 
     async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
-        self.sessions.user_stopped(&self.id);
-        self.stop_runs_to_go_on().await;
+        self.sessions.live().user_stopped(&self.id);
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
             return;
@@ -1815,7 +1789,6 @@ impl Actor {
             sender: Sender::User,
             given: Prompt::from(text.as_str()),
             of_team: None,
-            run: None,
         };
         self.prompt(message).await?;
         let open = &mut self.open[index];
@@ -1938,21 +1911,21 @@ impl Actor {
             sender,
             given: mut prompt,
             of_team,
-            run,
         } = message;
         let by_user = matches!(sender, Sender::User);
         let mail = match sender {
             Sender::User | Sender::Hub => None,
             Sender::Session(mail) => Some(*mail),
         };
+        let is_scheduled = |mail: &Mail| mail.kind == Some(MailKind::Schedule);
+        let is_silent = mail.as_ref().is_some_and(is_scheduled);
         prompt.text = with_notes(&notes, &prompt.text);
         let taken = note_ids.clone();
         let queued = Queued {
             notes,
             note_ids,
             of_team,
-            is_silent: run.is_some(),
-            run,
+            is_silent,
             by_user,
             ..self.numbered(text, pictures, mail)
         };
@@ -1976,7 +1949,6 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
-            run: None,
             is_silent: false,
             by_user: false,
         }
@@ -2104,7 +2076,6 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
-            run: None,
             is_silent: false,
             by_user: false,
         };
@@ -2189,7 +2160,6 @@ impl Actor {
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
                     self.mail_waits(&queued);
-                    self.run_read(&queued).await;
                     self.held = Some(queued);
                     self.set_turn_running(true);
                     return Ok(());
@@ -2229,7 +2199,6 @@ impl Actor {
             self.sessions.sent(&self.id).await;
         }
         self.mail_read(queued).await;
-        self.run_read(queued).await;
         self.folder.push_prompt(
             &queued.text,
             queued.pictures.clone(),
@@ -2327,7 +2296,6 @@ impl Actor {
         }
         self.release_held().await;
         self.mail_turn_over(MailEnd::Failed);
-        let runs = self.all_runs();
         let mut left = std::mem::take(&mut self.unread);
         left.extend(std::mem::take(&mut self.queue));
         left.extend(std::mem::take(&mut self.to_give));
@@ -2359,13 +2327,6 @@ impl Actor {
             EndedBy::User => None,
         };
         let was_returning = self.sessions.live().is_returning(&self.id);
-        if was_returning {
-            let runs = self.sessions.runs_of_return(&self.id).await;
-            let end = RunEnd::of_return(self.ended_by);
-            self.sessions.end_runs(runs, end).await;
-        } else {
-            self.end_all_runs(runs, exit_reason.as_deref()).await;
-        }
         if self.ready && !was_returning && self.ended_by == EndedBy::Agent && exit_reason.is_some()
         {
             self.sessions

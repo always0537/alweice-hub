@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use hub_machines::machines::Route;
@@ -73,6 +74,7 @@ impl Tools {
         rig.teams.start(Arc::new(Here {
             sessions: here.to_vec(),
             agents: agents(&[("A1", "Claude"), ("A2", "Codex")], Some("A2")),
+            ..Here::default()
         }));
         let there = serve(answer_there).await;
         let machines = &rig.machines.machines;
@@ -113,12 +115,16 @@ impl Tools {
         json!(self.rig.schedules.list().await.unwrap().0)
     }
 
-    async fn listed(&self, by: &str) -> Vec<String> {
+    async fn listed(&self, by: &str) -> BTreeSet<String> {
         let listed = self.done(by, LIST, json!({})).await;
         let listed = listed["schedules"].as_array().unwrap().iter();
         let id = |one: &Value| one["id"].as_str().unwrap().to_string();
         listed.map(id).collect()
     }
+}
+
+fn set(ids: &[String]) -> BTreeSet<String> {
+    ids.iter().cloned().collect()
 }
 
 fn target(schedule: &Value) -> Value {
@@ -138,8 +144,24 @@ fn target(schedule: &Value) -> Value {
 fn the_tools_are_given_in_this_order() {
     let tools = given(&Weak::new());
     let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
-    assert_eq!(names, [LIST, CREATE, UPDATE, DELETE, CONTROL]);
+    assert_eq!(names, [LIST, CREATE, UPDATE, DELETE, CONTROL, REPORT]);
     assert!(tools.iter().all(|tool| tool.auto_allow()));
+}
+
+#[test]
+fn only_a_session_a_schedule_opened_is_given_the_report() {
+    for opened_by_schedule in [false, true] {
+        let ctx = ToolContext {
+            session: "S".to_string(),
+            cwd: "/work".into(),
+            data_dir: "/data".into(),
+            opened_by_schedule,
+        };
+        for tool in given(&Weak::new()) {
+            let expected = opened_by_schedule || tool.name() != REPORT;
+            assert_eq!(tool.is_given(&ctx), expected, "{}", tool.name());
+        }
+    }
 }
 
 #[tokio::test]
@@ -489,11 +511,11 @@ async fn a_worker_only_reaches_its_own_team() {
     others.push(tools.create("Z", waking("me")).await);
     others.push(tools.create("L", in_folder()).await);
 
-    assert_eq!(tools.listed("W").await, own);
-    assert_eq!(tools.listed("P").await, own);
-    assert_eq!(tools.listed("Z").await, others[1..2]);
+    assert_eq!(tools.listed("W").await, set(&own));
+    assert_eq!(tools.listed("P").await, set(&own));
+    assert_eq!(tools.listed("Z").await, set(&others[1..2]));
     let everything = [own.clone(), others.clone()].concat();
-    assert_eq!(tools.listed("L").await, everything);
+    assert_eq!(tools.listed("L").await, set(&everything));
 
     let before = tools.stored().await;
     for id in others.iter().map(String::as_str).chain(["gone"]) {
@@ -521,7 +543,7 @@ async fn a_worker_only_reaches_its_own_team() {
         let deleted = tools.call("W", DELETE, json!({"schedule": id})).await;
         assert_eq!(deleted, Ok("Deleted.".to_string()));
     }
-    assert_eq!(tools.listed("L").await, others);
+    assert_eq!(tools.listed("L").await, set(&others));
 }
 
 #[tokio::test]

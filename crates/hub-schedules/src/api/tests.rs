@@ -50,7 +50,7 @@ async fn the_list_has_every_schedule_and_the_number_of_the_last_event() {
     let once = rig.schedules.create(of_a_session()).await.unwrap().id;
     rig.run(&once, "01A").await;
     let note = Note {
-        now: Some(Some(Now::NeedsYou)),
+        now: Some(Some(Now::Script)),
         last_check: Some(LastCheck {
             at: START,
             state: CheckState::Work,
@@ -60,7 +60,7 @@ async fn the_list_has_every_schedule_and_the_number_of_the_last_event() {
             run: Some("01A".to_string()),
             at: START,
             late: true,
-            state: RunState::Working,
+            state: RunState::Started,
             why: None,
             session: Some("01S".to_string()),
         }),
@@ -88,9 +88,9 @@ async fn the_list_has_every_schedule_and_the_number_of_the_last_event() {
         "machine": "gone", "machineName": "BOX", "session": "01S", "cwd": null,
         "agentId": null, "agentName": null, "model": null,
         "script": ["uv", "run"], "scriptMinutes": 7,
-        "paused": null, "now": "needs_you",
+        "paused": null, "now": "script",
         "lastCheck": {"at": START, "state": "work", "why": null},
-        "lastRun": {"at": START, "late": true, "state": "working", "why": null, "session": "01S"},
+        "lastRun": {"at": START, "late": true, "state": "started", "why": null, "session": "01S"},
     });
     assert_eq!(of_id(&once), expected);
     assert_eq!(listed["schedules"].as_array().unwrap().len(), 2);
@@ -159,14 +159,18 @@ async fn every_change_is_told_with_the_whole_schedule() {
     rig.schedules.edit(&id, edit).await.unwrap();
     rig.assert_told_the_change(&cookie).await;
     assert!(rig.begin(&id, "01A").await);
-    let working = Note {
-        now: Some(Some(Now::Working)),
+    let in_the_script = Note {
+        now: Some(Some(Now::Script)),
         ..Note::default()
     };
-    rig.schedules.note(&id, working).await.unwrap();
+    rig.schedules.note(&id, in_the_script).await.unwrap();
     rig.assert_told_the_change(&cookie).await;
-    let stopped = Outcome::Stopped;
-    rig.schedules.finish(&id, "01A", stopped).await.unwrap();
+    let started = Outcome::Started {
+        at: START,
+        late: false,
+        session: "01S".to_string(),
+    };
+    rig.schedules.finish(&id, "01A", started).await.unwrap();
     rig.assert_told_the_change(&cookie).await;
     rig.schedules.pause(&id, "Gone.").await.unwrap();
     rig.assert_told_the_change(&cookie).await;

@@ -11,7 +11,10 @@ const CLAUDE_REQUESTS: &str = include_str!("../../../tests/fixtures/mcp/claude_r
 async fn launched() -> (Alone, LaunchTicket) {
     let alone = Alone::start().await;
     let asker = asker("S1", &alone.data());
-    let ticket = alone.state.agent_mcp.prepare_launch(asker, None, None);
+    let ticket = alone
+        .state
+        .agent_mcp
+        .prepare_launch(asker, None, None, false);
     let ticket = ticket.await;
     (alone, ticket)
 }

@@ -20,7 +20,7 @@ use ulid::Ulid;
 
 use crate::runs;
 use crate::runs::this_hub::ThisHub;
-use crate::schedule::{Button, Kept, Note, Now, Outcome, Runs, Schedule, Target};
+use crate::schedule::{Button, Kept, Note, Now, Outcome, Report, Runs, Schedule, Target};
 use crate::scripts::Scripts;
 use crate::times::When;
 use crate::tools::{self, ScheduleTools};
@@ -147,6 +147,7 @@ impl Inner {
     fn tell(&self, schedule: &Schedule, kept: Kept) {
         match kept {
             Kept::Changed => self.publish(CHANGED, json!(self.view(schedule))),
+            Kept::Untouched => {}
             Kept::Removed => {
                 self.now().remove(&schedule.id);
                 self.publish(REMOVED, json!({ "id": schedule.id }));
@@ -167,8 +168,6 @@ impl SchedulesState {
             teams: deps.teams.clone(),
             scripts: scripts.clone(),
             notices: deps.notices,
-            log: env.log.clone(),
-            news: watch::Sender::new(0),
         };
         SchedulesState(Arc::new(Inner {
             db: env.db.clone(),
@@ -191,15 +190,6 @@ impl SchedulesState {
 
     pub fn start(&self) {
         let (this_hub, closing) = (self.0.this_hub.clone(), self.0.closing.clone());
-        let mut closes = closing.clone();
-        let listening = this_hub.clone().listen();
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = closes.wait_for(|closing| *closing) => {}
-                () = listening => {}
-            }
-        });
         tokio::spawn(runs::Runs::new(self.clone(), this_hub, closing).run());
     }
 
@@ -226,6 +216,10 @@ impl SchedulesState {
 
     pub(crate) fn log(&self) -> &Log {
         &self.0.log
+    }
+
+    pub(crate) fn closing(&self) -> watch::Receiver<bool> {
+        self.0.closing.clone()
     }
 
     pub(crate) fn clock_now(&self) -> i64 {
@@ -275,6 +269,7 @@ impl SchedulesState {
             let (kept, told) = act(&inner, &mut schedule);
             match kept {
                 Kept::Changed => store::write(&tx, &schedule)?,
+                Kept::Untouched => {}
                 Kept::Removed => store::remove(&tx, &id)?,
             }
             tx.commit()?;
@@ -446,6 +441,13 @@ impl SchedulesState {
             (finished.kept, finished.is_news)
         });
         Ok(finished.await?.is_some_and(|(_, is_news)| is_news))
+    }
+
+    pub(crate) async fn report(&self, schedule: &str, report: Report) -> Result<(), String> {
+        let reported = self.act(schedule, move |inner, schedule| {
+            (schedule.report(report, inner.clock.now()), ())
+        });
+        reported.await.map(drop)
     }
 
     pub async fn pause(&self, schedule: &str, why: &str) -> Result<bool, String> {

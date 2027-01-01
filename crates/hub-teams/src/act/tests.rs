@@ -1,7 +1,6 @@
-use axum::http::Method;
 use hub_base::testing::part_env;
 use hub_base::{BaseHooks, Db};
-use hub_live::testing::{RUN_STATUS, RUN_TO_NEW, RUN_TO_SESSION};
+use hub_live::testing::{RUN_STARTED, RUN_TO_NEW, RUN_TO_SESSION};
 use hub_machines::hub::{FEATURES, SCHEDULES};
 use hub_machines::machines::Route;
 use hub_machines::machines::forward::Launching;
@@ -10,9 +9,9 @@ use hub_machines::testing::rig::{route_to, test_row};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use super::{ActError, NewRun, RunSchedule, RunState, RunStatus, RunTo};
+use super::{ActError, NewRun, RunSchedule, RunTo, StartedRun};
 use crate::fake::{HERE, HUB_HERE, HUB_THERE, THERE, World, with};
-use crate::remote::{of_run, to_start_run};
+use crate::remote::to_start_run;
 use crate::{Deps, Hooks, TeamsState};
 
 const ID: &str = "01KE0000000000000000000001";
@@ -50,12 +49,10 @@ fn to_session(session: &str) -> NewRun {
     run(RunTo::Session(session.to_string()))
 }
 
-fn working() -> RunStatus {
-    RunStatus {
+fn started() -> StartedRun {
+    StartedRun {
         id: ID.to_string(),
         session: "01JSESSION".to_string(),
-        state: RunState::Working,
-        why: None,
     }
 }
 
@@ -92,13 +89,8 @@ impl Remote {
             .await;
     }
 
-    async fn every_action(&self) -> [Option<ActError>; 3] {
-        let acting = self.teams.acting();
-        [
-            acting.start_run("b", to_new()).await.err(),
-            acting.run("b", id()).await.err(),
-            acting.forget_run("b", id()).await.err(),
-        ]
+    async fn start_run(&self) -> Result<StartedRun, ActError> {
+        self.teams.acting().start_run("b", to_new()).await
     }
 }
 
@@ -121,54 +113,19 @@ async fn a_run_goes_out_as_the_other_hub_reads_it() {
         assert_eq!(asking.launching, Some(Launching::Start));
         assert_eq!(asking.body, Some(read(example)));
     }
-    for (method, body) in [(Method::GET, None), (Method::DELETE, Some(json!({})))] {
-        let asking = of_run(id(), method);
-        assert_eq!((asking.session, asking.launching), (None, None));
-        assert_eq!(asking.body, body);
-    }
-    for (name, state) in [
-        ("working", RunState::Working),
-        ("done", RunState::Done),
-        ("failed", RunState::Failed),
-        ("stopped", RunState::Stopped),
-        ("cut_off", RunState::CutOff),
-    ] {
-        assert_eq!(
-            serde_json::from_value::<RunState>(json!(name)).unwrap(),
-            state
-        );
-    }
-
     let hub = Remote::new().await;
-    let remote = serve(|seen, _| match seen.method.as_str() {
-        "DELETE" => Answer {
-            status: 204,
-            headers: Vec::new(),
-            body: String::new(),
-        },
-        _ => Answer::json(200, RUN_STATUS),
-    })
-    .await;
+    let remote = serve(|_, _| Answer::json(200, RUN_STARTED)).await;
     hub.connect(route_to(remote.port, &remote.token), FEATURES)
         .await;
-    let acting = hub.teams.acting();
-    assert_eq!(acting.start_run("b", to_new()).await, Ok(working()));
-    assert_eq!(acting.run("b", id()).await, Ok(working()));
-    assert_eq!(acting.forget_run("b", id()).await, Ok(()));
+    assert_eq!(hub.start_run().await, Ok(started()));
     let asked = of_runs(&remote);
-    let sent = asked
-        .iter()
-        .map(|(method, path, _)| (method.as_str(), path.as_str()));
-    let one = format!("/api/session-runs/{ID}");
+    assert_eq!(asked.len(), 1);
+    let (method, path, body) = &asked[0];
     assert_eq!(
-        sent.collect::<Vec<_>>(),
-        [
-            ("POST", "/api/session-runs"),
-            ("GET", &one),
-            ("DELETE", &one)
-        ]
+        (method.as_str(), path.as_str()),
+        ("POST", "/api/session-runs")
     );
-    assert_eq!(read(&asked[0].2), read(RUN_TO_NEW));
+    assert_eq!(read(body), read(RUN_TO_NEW));
 
     let world = World::known(&[], &[]).await;
     for (run, example) in [
@@ -178,9 +135,6 @@ async fn a_run_goes_out_as_the_other_hub_reads_it() {
         world.acting.start_run(HERE, run).await.unwrap();
         assert_eq!(json!(world.here.runs().last()), read(example));
     }
-    world.acting.forget_run(HERE, id()).await.unwrap();
-    let unknown = ActError::refused("RUN_NOT_FOUND", "Run not found.");
-    assert_eq!(world.acting.run(HERE, id()).await, Err(unknown));
 }
 
 #[tokio::test]
@@ -195,26 +149,17 @@ async fn a_machine_that_takes_no_runs() {
         .collect();
     hub.connect(route(), &older).await;
     let update = ActError::refused("UPDATE_NEEDED", "Update Alweice Hub on box-b first.");
-    for refused in hub.every_action().await {
-        assert_eq!(refused, Some(update.clone()));
-    }
+    assert_eq!(hub.start_run().await, Err(update));
     assert!(of_runs(&remote).is_empty());
 
     hub.connect(route(), FEATURES).await;
-    for refused in hub.every_action().await {
-        assert_eq!(refused, Some(ActError::Unknown));
-    }
+    assert_eq!(hub.start_run().await, Err(ActError::Unknown));
     assert!(!of_runs(&remote).is_empty());
 
     let hub = Remote::new().await;
     hub.connect(Route::Offline, FEATURES).await;
     let machine = "box-b".to_string();
-    for refused in hub.every_action().await {
-        let offline = ActError::Offline {
-            machine: machine.clone(),
-        };
-        assert_eq!(refused, Some(offline));
-    }
+    assert_eq!(hub.start_run().await, Err(ActError::Offline { machine }));
 }
 
 #[tokio::test]

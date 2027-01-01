@@ -21,6 +21,12 @@ pub struct Team {
     pub elsewhere: Vec<Member>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OpenedBySchedule {
+    pub id: String,
+    pub run: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Reports {
     pub no: i64,
@@ -74,16 +80,13 @@ pub struct Session {
     pub state: SessionState,
     pub turn_running: bool,
     pub background: usize,
-    pub timers: usize,
-    pub returning: bool,
-    pub held_by_quota: bool,
-    pub goes_on_later: bool,
     pub owner: Option<String>,
     pub lead: Option<Member>,
     pub team: Option<Team>,
     pub report: Option<Reports>,
     pub unread: BTreeMap<String, i64>,
     pub asks: Vec<Ask>,
+    pub schedule: Option<OpenedBySchedule>,
 }
 
 fn read<T: for<'a> Deserialize<'a>>(value: &Value) -> Option<T> {
@@ -95,16 +98,9 @@ fn each<T: for<'a> Deserialize<'a>>(values: &Value) -> Vec<T> {
     values.filter_map(read).collect()
 }
 
-fn background_and_timers(items: &Value) -> (usize, usize) {
-    let items: Vec<&Value> = items.as_array().into_iter().flatten().collect();
-    let timers = items.iter().filter(|item| item["kind"] == "scheduled");
-    let timers = timers.count();
-    (items.len() - timers, timers)
-}
-
-fn says_quota(notes: &Value) -> bool {
-    let mut notes = notes.as_array().into_iter().flatten();
-    notes.any(|note| note["kind"] == "quota")
+fn running_background(items: &Value) -> usize {
+    let items = items.as_array().into_iter().flatten();
+    items.filter(|item| item["kind"] != "scheduled").count()
 }
 
 impl Session {
@@ -138,18 +134,14 @@ impl Session {
                 "updatedAt" => self.updated_at = read(value).unwrap_or_default(),
                 "state" => self.state = read(value).unwrap_or_default(),
                 "turnRunning" => self.turn_running = read(value).unwrap_or_default(),
-                "background" => {
-                    (self.background, self.timers) = background_and_timers(value);
-                }
-                "returning" => self.returning = read(value).unwrap_or_default(),
-                "goesOnLater" => self.goes_on_later = read(value).unwrap_or_default(),
-                "returnNotes" => self.held_by_quota = says_quota(value),
+                "background" => self.background = running_background(value),
                 "owner" => self.owner = read(value),
                 "lead" => self.lead = read(value),
                 "team" => self.team = read(value),
                 "report" => self.report = read(value),
                 "unread" => self.unread = read(value).unwrap_or_default(),
                 "asks" => self.asks = each(value),
+                "schedule" => self.schedule = read(value),
                 _ => {}
             }
         }

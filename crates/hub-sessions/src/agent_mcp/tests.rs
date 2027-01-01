@@ -12,6 +12,7 @@ struct FakeTool {
     name: &'static str,
     auto_allow: bool,
     has_guide: bool,
+    only_of_schedules: bool,
     prepare: Result<PathBuf, String>,
     outcome: Mutex<ToolOutcome>,
     prepared: Mutex<Vec<ToolContext>>,
@@ -24,6 +25,7 @@ impl FakeTool {
             name,
             auto_allow: true,
             has_guide: true,
+            only_of_schedules: false,
             prepare: Ok(PathBuf::from(format!("/drafts/{name}"))),
             outcome: Mutex::new(ToolOutcome::Ok("done".to_string())),
             prepared: Mutex::default(),
@@ -52,6 +54,10 @@ impl AgentTool for FakeTool {
 
     fn auto_allow(&self) -> bool {
         self.auto_allow
+    }
+
+    fn is_given(&self, ctx: &ToolContext) -> bool {
+        ctx.opened_by_schedule || !self.only_of_schedules
     }
 
     fn prepare(&self, ctx: &ToolContext) -> Result<ToolPrep, ToolError> {
@@ -112,6 +118,7 @@ fn ctx(s: &Setup, session: &str) -> ToolContext {
         session: session.to_string(),
         cwd: s.cwd.clone(),
         data_dir: s.data.clone(),
+        opened_by_schedule: false,
     }
 }
 
@@ -127,7 +134,7 @@ fn prepare_launch_gives_a_ticket() {
         fake.auto_allow = auto_allow;
         let fake = Arc::new(fake);
         let m = mcp(&s, vec![fake.clone()]);
-        let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+        let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
 
         assert_eq!(ticket.key.len(), 64);
         assert!(
@@ -171,9 +178,9 @@ fn prepare_launch_gives_a_ticket() {
 fn an_old_ticket_does_not_revoke_a_new_one() {
     let s = setup();
     let m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
-    let first = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let first = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     std::fs::write(&first.guide_file, "written by the first launch").unwrap();
-    let second = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let second = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     assert_ne!(first.key, second.key);
 
     drop(first);
@@ -198,7 +205,7 @@ fn a_tool_that_fails_to_prepare_is_left_out() {
         vec![Arc::new(broken), Arc::new(FakeTool::new("fake_tool"))],
     );
     let before = log_text(&s.log).lines().count();
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
 
     assert_eq!(ticket.tools, vec!["fake_tool".to_string()]);
     assert_eq!(ticket.auto_allow, vec!["fake_tool".to_string()]);
@@ -229,7 +236,7 @@ fn a_tool_without_a_guide_part_is_mounted_without_one() {
         &s,
         vec![Arc::new(quiet), Arc::new(FakeTool::new("fake_tool"))],
     );
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
 
     assert_eq!(
         ticket.tools,
@@ -251,7 +258,7 @@ fn a_tool_without_a_guide_part_is_mounted_without_one() {
     let mut quiet = FakeTool::new("quiet_tool");
     quiet.has_guide = false;
     let m = mcp(&s, vec![Arc::new(quiet)]);
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     assert_eq!(ticket.tools, vec!["quiet_tool".to_string()]);
     assert_eq!(ticket.guide_text, format!("{GUIDE_HEADER}\n"));
     assert_eq!(
@@ -266,7 +273,7 @@ fn a_guide_that_cannot_be_written_mounts_nothing() {
     let m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
     std::fs::write(s.data.join("agent-guides"), "in the way").unwrap();
     let before = log_text(&s.log).lines().count();
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
 
     assert!(ticket.tools.is_empty());
     assert!(ticket.extra_dirs.is_empty());
@@ -292,7 +299,7 @@ fn new_removes_old_guides() {
 fn no_tools_mount_nothing() {
     let s = setup();
     let m = mcp(&s, Vec::new());
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
 
     assert!(ticket.tools.is_empty());
     assert!(ticket.extra_dirs.is_empty());
@@ -322,7 +329,7 @@ fn tools_are_listed_and_called() {
     let mut broken = FakeTool::new("broken_tool");
     broken.prepare = Err("no drafts folder".to_string());
     let m = mcp(&s, vec![fake.clone(), Arc::new(broken)]);
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     let key = Some(ticket.key.as_str());
 
     let (status, body) = block_on(m.answer(key, &request("tools/list", json!({}))));
@@ -372,7 +379,7 @@ fn tools_are_listed_and_called() {
     }
 
     let ping = request("ping", json!({}));
-    let second = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let second = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     assert_eq!(block_on(m.answer(key, &ping)).0, 401);
     assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
     drop(ticket);
@@ -450,7 +457,7 @@ fn the_tools_of_a_source_are_listed_last() {
     let mut asks = FakeTool::new("fake_tool");
     asks.auto_allow = false;
     let (m, _) = with_source(&s, vec![Arc::new(asks)]);
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     assert_eq!(ticket.tools, ["fake_tool", "jira_plain", "jira_full"]);
     assert_eq!(ticket.auto_allow, ["jira_plain", "jira_full"]);
 
@@ -481,7 +488,7 @@ fn the_tools_of_a_source_are_listed_last() {
 fn the_tools_of_a_source_are_called() {
     let s = setup();
     let (m, source) = with_source(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     let call = |name: &str| {
         let body = request("tools/call", json!({"name": name, "arguments": {"a": [1]}}));
         let (status, body) = block_on(m.answer(Some(&ticket.key), &body));
@@ -515,7 +522,7 @@ fn the_tools_of_a_source_are_called() {
 fn the_tools_of_a_source_need_no_other() {
     let s = setup();
     let (m, _) = with_source(&s, Vec::new());
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     assert_eq!(ticket.tools, ["jira_plain", "jira_full"]);
     assert_eq!(ticket.guide_text, format!("{GUIDE_HEADER}\n"));
     assert!(ticket.guide_file.is_file());
@@ -523,15 +530,53 @@ fn the_tools_of_a_source_need_no_other() {
 
     std::fs::remove_dir_all(s.data.join(GUIDES_DIR)).unwrap();
     std::fs::write(s.data.join(GUIDES_DIR), "in the way").unwrap();
-    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let ticket = block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     assert!(ticket.tools.is_empty() && ticket.auto_allow.is_empty());
+}
+
+#[test]
+fn a_tool_that_is_not_given_is_as_if_it_was_not_there() {
+    for opened_by_schedule in [false, true] {
+        let s = setup();
+        let report = Arc::new(FakeTool {
+            only_of_schedules: true,
+            ..FakeTool::new("report")
+        });
+        let tools: Vec<Arc<dyn AgentTool>> = vec![Arc::new(FakeTool::new("a")), report.clone()];
+        let m = mcp(&s, tools);
+        let launched = m.prepare_launch(asker("S1", &s.cwd), None, None, opened_by_schedule);
+        let ticket = block_on(launched);
+        let expected = match opened_by_schedule {
+            true => vec!["a", "report"],
+            false => vec!["a"],
+        };
+        assert_eq!(ticket.tools, expected);
+        assert_eq!(ticket.auto_allow, expected);
+        let guide = ticket.guide_text.contains("## report");
+        assert_eq!(guide, opened_by_schedule);
+        let ask = |method: &str, params: Value| {
+            let body = request(method, params);
+            let answer = block_on(m.answer(Some(&ticket.key), &body));
+            answer.1.unwrap()["result"].take()
+        };
+        let listed = ask("tools/list", json!({}));
+        assert_eq!(listed["tools"].as_array().unwrap().len(), expected.len());
+        let called = ask("tools/call", json!({"name": "report"}));
+        let told = match opened_by_schedule {
+            true => "done",
+            false => "Unknown tool: report",
+        };
+        assert_eq!(called["content"][0]["text"], told);
+        let calls = report.calls.lock().unwrap().len();
+        assert_eq!(calls, usize::from(opened_by_schedule));
+    }
 }
 
 #[test]
 fn a_session_keeps_the_tools_of_its_start() {
     let s = setup();
     let (m, source) = with_source(&s, Vec::new());
-    let start = || block_on(m.prepare_launch(asker("S1", &s.cwd), None, None));
+    let start = || block_on(m.prepare_launch(asker("S1", &s.cwd), None, None, false));
     let ask = |ticket: &LaunchTicket, method: &str, params: Value| {
         let body = request(method, params);
         let answer = m.answer(Some(&ticket.key), &body);
@@ -571,7 +616,9 @@ async fn a_picture_is_shown_while_the_owner_of_the_session_is_away() {
     let (m, owner) = with_source(&s, vec![Arc::new(pictures)]);
     let away = ToolOutcome::Err("The owner is not connected.".to_string());
     *owner.answer.lock().unwrap() = away.clone();
-    let ticket = m.prepare_launch(asker("S1", &s.cwd), None, None).await;
+    let ticket = m
+        .prepare_launch(asker("S1", &s.cwd), None, None, false)
+        .await;
     let launch = m.launch_of(&ticket.key).unwrap();
 
     assert_eq!(m.call(&launch, "jira_plain", json!({})).await, away);

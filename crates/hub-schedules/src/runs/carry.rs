@@ -1,22 +1,17 @@
 use std::sync::Arc;
 
-use hub_teams::act::{self, ActError, NewRun, RunSchedule, RunStatus, RunTo};
+use hub_teams::act::{ActError, NewRun, RunSchedule, RunTo};
 use ulid::Ulid;
 
 use super::memory::Kept;
 use super::outside::{AGENT_GONE, Look, SESSION_GONE};
-use super::script::{RESTARTED, with_output};
+use super::script::{RESTARTED, text_of};
 use super::{Run, Runs, Stage, store};
-use crate::schedule::{LastRun, Note, Now, Outcome, Problem, RunState, Schedule, Work};
+use crate::schedule::{Note, Now, Outcome, Problem, Schedule, Work};
 
 const LATE_AFTER: i64 = 60;
 
 pub(super) const GIVE_UP_AFTER: i64 = 9 * 60;
-
-const RUN_NOT_FOUND: &str = "RUN_NOT_FOUND";
-
-const AGENT_FAILED: &str = "The agent stopped with an error.";
-const CUT_OFF: &str = "The Hub stopped while it worked.";
 
 pub(super) struct Carried {
     pub(super) runs: Arc<Runs>,
@@ -28,30 +23,6 @@ enum Refusal {
     HoldsUp(Now),
     Gone(String),
     Fails(Problem),
-}
-
-pub(super) fn is_no_such_run(e: &ActError) -> bool {
-    matches!(e, ActError::Refused { code, .. } if code == RUN_NOT_FOUND)
-}
-
-pub(super) fn cut_off() -> Outcome {
-    Outcome::Failed {
-        why: CUT_OFF.to_string(),
-        problem: Some(Problem::CutOff),
-    }
-}
-
-pub(super) fn outcome_of(status: &RunStatus) -> Option<Outcome> {
-    match status.state {
-        act::RunState::Working => None,
-        act::RunState::Done => Some(Outcome::Done),
-        act::RunState::Stopped => Some(Outcome::Stopped),
-        act::RunState::Failed => Some(Outcome::Failed {
-            why: status.why.clone().unwrap_or(AGENT_FAILED.to_string()),
-            problem: None,
-        }),
-        act::RunState::CutOff => Some(cut_off()),
-    }
 }
 
 impl Carried {
@@ -76,6 +47,7 @@ impl Carried {
             "CWD_NOT_FOUND" => Refusal::Gone(self.folder_gone(message)),
             "SESSION_NOT_FOUND" => Refusal::Gone(SESSION_GONE.to_string()),
             "AGENT_NOT_FOUND" => Refusal::Gone(AGENT_GONE.to_string()),
+            "RUN_CUT_OFF" => Refusal::Fails(Problem::CutOff),
             _ => Refusal::Fails(Problem::CannotStart),
         }
     }
@@ -105,10 +77,11 @@ impl Carried {
                 name: config.name.clone(),
                 machine: self.runs.schedules.computer_name().to_string(),
             },
-            text: match &self.run.output {
-                Some(output) => with_output(&config.task, output),
-                None => config.task.clone(),
-            },
+            text: text_of(
+                &config.task,
+                self.run.output.as_deref(),
+                matches!(config.target.work, Work::Folder(_)),
+            ),
             to: match &config.target.work {
                 Work::Session(session) => RunTo::Session(session.clone()),
                 Work::Folder(folder) => RunTo::New {
@@ -133,23 +106,16 @@ impl Carried {
             }
             self.run.stage = Stage::Starting;
         }
-        if self.hand_over(false).await {
-            self.follow().await;
-        }
+        self.hand_over(false).await;
     }
 
     pub(super) async fn go_on(mut self) {
-        let is_handed_over = match self.run.stage {
+        match self.run.stage {
             Stage::Script => {
                 let why = RESTARTED.to_string();
-                return self.script_failed(why, Problem::CutOff).await;
+                self.script_failed(why, Problem::CutOff).await;
             }
-            Stage::Starting if self.run.given_up => self.turns_out_to_have_begun().await,
             Stage::Starting => self.hand_over(true).await,
-            Stage::Working | Stage::WaitingUser => true,
-        };
-        if is_handed_over {
-            self.follow().await;
         }
     }
 
@@ -158,7 +124,7 @@ impl Carried {
         self.keep().await;
     }
 
-    async fn hand_over(&mut self, mut may_have_arrived: bool) -> bool {
+    async fn hand_over(&mut self, mut may_have_arrived: bool) {
         match may_have_arrived {
             true => self.sets_off().await,
             false => self.keep().await,
@@ -167,35 +133,25 @@ impl Carried {
         loop {
             let run = self.to_hand_over();
             match self.runs.outside.start(self.machine(), run).await {
-                Ok(status) => {
-                    self.works_in(status.session).await;
-                    return true;
-                }
+                Ok(started) => return self.has_started(started.session).await,
                 Err(ActError::Unknown) => may_have_arrived = true,
                 Err(ActError::Offline { .. }) if may_have_arrived => {}
                 Err(e) => match self.what_it_means(&e) {
                     Refusal::HoldsUp(now) => {
                         if !self.may_start_after(now).await {
-                            return false;
+                            return;
                         }
                         may_have_arrived = false;
                         self.sets_off().await;
                         sent_since = self.run.started_at;
                         continue;
                     }
-                    Refusal::Gone(why) => {
-                        self.target_is_gone(why).await;
-                        return false;
-                    }
-                    Refusal::Fails(problem) => {
-                        self.fail(e.to_string(), problem).await;
-                        return false;
-                    }
+                    Refusal::Gone(why) => return self.target_is_gone(why).await,
+                    Refusal::Fails(problem) => return self.fail(e.to_string(), problem).await,
                 },
             }
             if self.runs.now() - sent_since >= GIVE_UP_AFTER {
-                self.gives_up().await;
-                return self.turns_out_to_have_begun().await;
+                return self.fail(self.no_answer(), Problem::Offline).await;
             }
             self.runs.rest().await;
         }
@@ -203,37 +159,6 @@ impl Carried {
 
     pub(super) fn no_answer(&self) -> String {
         format!("{} did not answer.", self.run.config.target.machine_name)
-    }
-
-    async fn gives_up(&mut self) {
-        let why = self.no_answer();
-        let problem = Some(Problem::Offline);
-        self.finish(Outcome::Failed { why, problem }).await;
-        self.run.given_up = true;
-        self.keep().await;
-        self.runs.wake.notify_one();
-    }
-
-    async fn turns_out_to_have_begun(&mut self) -> bool {
-        let outside = self.runs.outside.clone();
-        let mut news = outside.run_news();
-        loop {
-            match outside.status(self.machine(), self.id()).await {
-                Ok(status) => {
-                    self.works_in(status.session).await;
-                    return true;
-                }
-                Err(e) if is_no_such_run(&e) || !outside.is_known(self.machine()) => {
-                    self.leave().await;
-                    return false;
-                }
-                Err(_) => {}
-            }
-            tokio::select! {
-                () = self.runs.rest() => {}
-                _ = news.changed() => {}
-            }
-        }
     }
 
     async fn may_start_after(&mut self, now: Now) -> bool {
@@ -299,27 +224,18 @@ impl Carried {
         }
     }
 
-    async fn works_in(&mut self, session: String) {
-        self.run.session = Some(session.clone());
-        self.run.stage = Stage::Working;
-        self.keep().await;
-        let working = LastRun {
-            run: Some(self.run.id.clone()),
-            at: self.run.started_at,
-            late: self.run.started_at - self.run.due_at > LATE_AFTER,
-            state: RunState::Working,
-            why: None,
-            session: Some(session),
-        };
-        self.note(Note {
-            last_run: Some(working),
-            ..Note::default()
+    async fn has_started(&mut self, session: String) {
+        let at = self.run.started_at;
+        self.finish(Outcome::Started {
+            at,
+            late: at - self.run.due_at > LATE_AFTER,
+            session,
         })
         .await;
+        self.leave().await;
     }
 
     pub(super) async fn fail(&mut self, why: String, problem: Problem) {
-        let problem = Some(problem);
         self.finish(Outcome::Failed { why, problem }).await;
         self.leave().await;
     }
@@ -328,7 +244,7 @@ impl Carried {
         let pauses = self.pause(&why).await;
         let is_news = self.note_end(Outcome::Failed {
             why,
-            problem: Some(Problem::TargetGone),
+            problem: Problem::TargetGone,
         });
         if is_news.await || pauses {
             self.tell();

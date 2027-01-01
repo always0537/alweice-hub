@@ -69,7 +69,14 @@ fn rule(notice: &SessionNotice, standing: Standing) -> Ruling {
 }
 
 fn goes_on(worker: &Seen) -> bool {
-    worker.is_still_working() || worker.waits_for_user()
+    let session = &worker.session;
+    if session.report.is_some_and(|report| report.read < report.no) {
+        return true;
+    }
+    let asks = || session.asks.iter().any(|ask| ask.outcome.is_none());
+    session.state != SessionState::Ended
+        && !worker.is_told_to_stop
+        && (worker.is_new || worker.is_about_to_run || session.turn_running || asks())
 }
 
 fn workers_of<'a>(everyone: &'a [Seen], lead: &'a str) -> impl Iterator<Item = &'a Seen> {

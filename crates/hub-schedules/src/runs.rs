@@ -11,12 +11,10 @@ use crate::schedule::{LastRun, Note, Now, RunState, Schedule, Target};
 use crate::{Due, SchedulesState};
 
 mod carry;
-mod follow;
 mod memory;
 pub(crate) mod outside;
 mod script;
 mod store;
-pub(crate) mod team;
 #[cfg(test)]
 mod tests;
 pub(crate) mod this_hub;
@@ -40,8 +38,6 @@ pub(crate) struct Config {
 pub(crate) enum Stage {
     Script,
     Starting,
-    Working,
-    WaitingUser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,11 +47,9 @@ pub(crate) struct Run {
     pub config: Config,
     pub stage: Stage,
     pub output: Option<String>,
-    pub session: Option<String>,
     pub due_at: i64,
     pub by_hand: bool,
     pub started_at: i64,
-    pub given_up: bool,
 }
 
 impl From<&Schedule> for Config {
@@ -198,12 +192,12 @@ impl Runs {
     }
 
     async fn try_to_begin(&self, due: &Due) -> Option<(Run, Look)> {
+        if self.memory().is_blocked(&due.schedule.id) {
+            return None;
+        }
         let target = &due.schedule.target;
         let look = self.outside.look(target).await;
         match &look {
-            Look::Here(_) | Look::Offline(_) if self.memory().is_blocked(&due.schedule.id) => {
-                return None;
-            }
             Look::Here(here) => {
                 if let Some(now) = self.what_holds_up(target, here) {
                     self.hold_up(due, now).await;
@@ -283,11 +277,9 @@ impl Runs {
                 },
                 schedule: id,
                 output: None,
-                session: None,
                 due_at: waiting.since,
                 by_hand: waiting.by_user,
                 started_at: now,
-                given_up: false,
             };
             store::write(&tx, &run)?;
             if !schedules.begin(&tx, &run.schedule, &run.id)? {

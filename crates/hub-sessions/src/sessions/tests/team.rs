@@ -313,7 +313,8 @@ impl Rig {
     pub(crate) async fn restart(&mut self) {
         let db = Db::new(self.fx.conn());
         let home = Some(self.fx.home.clone());
-        let (env, _) = part_env(&self.fx.data, home, db, BaseHooks::default());
+        let (mut env, _) = part_env(&self.fx.data, home, db, BaseHooks::default());
+        env.clock = self.fx.clock.clone();
         let deps = Deps::for_test(&env).await;
         let part = crate::assemble(&env, deps, Hooks::default()).await;
         (part.unwrap().stop)().await;

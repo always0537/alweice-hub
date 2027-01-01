@@ -233,16 +233,10 @@ async fn a_page_gives_no_run_to_another_machine() {
     let route = route_to(remote.port, &remote.token);
     machines.connect_for_test(test_row("b"), route).await;
 
-    for (method, path) in [
-        ("POST", "session-runs"),
-        ("GET", "session-runs/01KE0000000000000000000001"),
-        ("DELETE", "session-runs/01KE0000000000000000000001"),
-    ] {
-        let path = format!("/api/machines/b/api/{path}");
-        let headers = [("Cookie", cookie.as_str()), JSON];
-        let r = app.req(method, &path, &headers, "{}").await;
-        assert_eq!((r.status, r.code().as_str()), (404, "NOT_FORWARDED"));
-    }
+    let path = "/api/machines/b/api/session-runs";
+    let headers = [("Cookie", cookie.as_str()), JSON];
+    let r = app.req("POST", path, &headers, "{}").await;
+    assert_eq!((r.status, r.code().as_str()), (404, "NOT_FORWARDED"));
     let asked = remote.seen().into_iter().map(|seen| seen.path);
     let of_runs: Vec<String> = asked.filter(|path| path.contains("session-runs")).collect();
     assert_eq!(of_runs, Vec::<String>::new());

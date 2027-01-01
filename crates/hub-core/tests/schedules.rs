@@ -11,6 +11,7 @@ use hub_core::clock::Clock;
 use serde_json::{Value, json};
 
 const TASK: &str = "Run the daily-work skill.";
+const REPORT: &str = "report_schedule_run";
 
 fn hub() -> Hub {
     hub_with(|c| c.schedules_look = Some(Duration::from_millis(20)))
@@ -42,11 +43,22 @@ impl Hub {
 #[test]
 fn a_schedule_runs_and_ends_by_itself() {
     let hub = hub();
+    let once = json!([{"id": "allow", "label": "Allow", "role": "once"}]);
+    let asked = json!({"requestId": "q1", "kind": "permission", "title": "git push",
+                       "body": null, "options": once});
+    let rules = json!({
+        "prompts": [
+            {"match": TASK, "steps": [ev("request", asked)]},
+            {"steps": [turn_done()]},
+        ],
+        "answers": [{"steps": [turn_done()]}],
+    });
+    hub.script(json!({}), rules, &[]);
     let by = hub.start("hi");
     hub.schedule_every_minute(&by);
     hub.c.clock.advance(60);
-    wait_until("the run to be done", || {
-        hub.schedule()["lastRun"]["state"] == "done"
+    wait_until("the run to have started", || {
+        hub.schedule()["lastRun"]["state"] == "started"
     });
     let sessions = hub.sessions();
     let opened: Vec<&Value> = sessions
@@ -58,10 +70,29 @@ fn a_schedule_runs_and_ends_by_itself() {
     assert_eq!(hub.schedule()["lastRun"]["session"], opened["id"]);
     let given = hub.given(opened);
     assert!(given.len() == 1 && given[0].1.contains(TASK), "{given:?}");
+    assert!(given[0].1.contains(REPORT), "{given:?}");
+
+    wait_until("the turn to wait", || {
+        hub.listed(opened)["state"] == "waiting"
+    });
+    let report = json!({"result": "done", "summary": "Two reviews are answered."});
+    let told = hub.tool(opened, REPORT, report);
+    let noted = "Noted. This session is closed when your turn ends.";
+    assert_eq!(told, Ok(noted.to_string()));
+    let last = hub.schedule()["lastRun"].take();
+    assert_eq!(last["state"], "done");
+    assert_eq!(last["why"], "Two reviews are answered.");
+    assert_eq!(hub.listed(opened)["state"], "waiting");
+
+    let items = hub.page("GET", &format!("/api/sessions/{}/items", id(opened)), "");
+    let request = items.json()["pending"][0]["requestId"].take();
+    let request = format!("requests/{}", request.as_str().expect("a request"));
+    let answered = hub.post(opened, &request, r#"{"optionId": "allow"}"#);
+    assert_eq!(answered.status, 204, "{}", answered.body);
     wait_until("the session to end", || {
         hub.listed(opened)["state"] == "ended"
     });
-    assert_eq!(hub.listed(&by)["state"], "running", "{}", id(&by));
+    assert_eq!(hub.listed(&by)["state"], "running");
 }
 
 #[test]
