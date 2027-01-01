@@ -34,14 +34,14 @@ pub(crate) fn routes() -> Router<SessionsState> {
         .merge(worker::routes())
 }
 
-fn with_token(caller: &Caller) -> Result<(), ApiError> {
+pub(crate) fn with_token(caller: &Caller) -> Result<(), ApiError> {
     match caller {
         Caller::Here => Err(ApiError::token_required()),
         Caller::Elsewhere { .. } => Ok(()),
     }
 }
 
-fn body_of(
+pub(crate) fn body_of(
     caller: &Caller,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Map<String, Value>, ApiError> {
@@ -51,7 +51,7 @@ fn body_of(
     Ok(body)
 }
 
-fn field<T: DeserializeOwned>(
+pub(crate) fn field<T: DeserializeOwned>(
     body: &Map<String, Value>,
     key: &str,
     shape: impl Into<String>,
