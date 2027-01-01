@@ -500,3 +500,30 @@ fn path_rules_match_the_rules_before_hub_base() {
         );
     }
 }
+
+#[test]
+fn only_picture_pages_take_a_view_pass() {
+    let rules = path_rules();
+    let takes = |path: &str| {
+        (
+            rules.takes_view_pass(path),
+            rules.takes_view_pass(&format!("/api/machines/m1{path}")),
+        )
+    };
+    assert_eq!(takes("/api/pictures/p1/view"), (true, true));
+    for path in [
+        "/api/pictures/p1",
+        "/api/pictures/p1/view/",
+        "/api/pictures/p1/view/x",
+        "/api/files/raw",
+        "/api/attachments/x.png",
+        "/api/sessions",
+        "/api/events",
+        "/api/view-pass",
+        "/api/machines/m2/api/pictures/p1/view",
+    ] {
+        let here = path.starts_with("/api/machines/");
+        assert_eq!(takes(path), (here, false), "{path}");
+    }
+    assert!(!rules.takes_view_pass("/api/machines//api/pictures/p1/view"));
+}

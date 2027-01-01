@@ -23,6 +23,7 @@ use crate::ids::new_hex_id;
 use crate::lock::device::device_name;
 use crate::lock::{Device, Locks, allowed_while_locked, read_device, state_fields, user_agent};
 use crate::log::Log;
+use crate::view_pass::ViewPasses;
 use crate::{BaseHooks, Db, random_secret};
 
 #[cfg(test)]
@@ -191,6 +192,7 @@ pub struct AuthState {
     pub log: Log,
     pub hooks: BaseHooks,
     pub locks: Arc<Locks>,
+    pub view_passes: Arc<ViewPasses>,
     login_limiter: Arc<tokio::sync::Mutex<LoginLimiter>>,
 }
 
@@ -211,6 +213,7 @@ impl AuthState {
             log,
             hooks,
             locks: Arc::default(),
+            view_passes: Arc::default(),
             login_limiter: Arc::default(),
         }
     }

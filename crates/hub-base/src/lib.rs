@@ -19,6 +19,7 @@ pub mod stop;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod view_pass;
 pub mod web;
 
 use base64::Engine;
