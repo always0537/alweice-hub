@@ -21,7 +21,7 @@ pub(crate) mod this_hub;
 
 use carry::Carried;
 use memory::{Kept, Memory};
-use outside::{Here, Look, Outside};
+use outside::{Away, Here, Look, Outside};
 
 const QUOTA: &str = "Quota";
 
@@ -196,7 +196,10 @@ impl Runs {
             return None;
         }
         let target = &due.schedule.target;
-        let look = self.outside.look(target).await;
+        let look = match self.outside.look(target).await {
+            Look::Offline(away) => self.reach_or_wait(due, away).await?,
+            look => look,
+        };
         match &look {
             Look::Here(here) => {
                 if let Some(now) = self.what_holds_up(target, here) {
@@ -216,6 +219,28 @@ impl Runs {
         Some((self.begin(due).await?, look))
     }
 
+    async fn reach_or_wait(&self, due: &Due, mut away: Away) -> Option<Look> {
+        let (id, target) = (&due.schedule.id, &due.schedule.target);
+        self.memory().held_up.insert(id.clone(), Now::Offline);
+        self.show(id).await;
+        if !away.runs_another_version && self.schedules.is_first_try_to_reach(id) {
+            self.outside.reach(&target.machine).await;
+            match self.outside.look(target).await {
+                Look::Offline(still_away) => away = still_away,
+                look => return Some(look),
+            }
+        }
+        let noted = self
+            .schedules
+            .waits_for_its_machine(&due.schedule, away.why());
+        let noted = self.log_failed("note that a schedule waits", noted.await);
+        if noted == Some(true) {
+            let waits_for = Some(away.machine.as_str());
+            self.outside.tell(id, &due.schedule.name, waits_for);
+        }
+        None
+    }
+
     fn what_holds_up(&self, target: &Target, here: &Here) -> Option<Now> {
         let (machine, agent) = (&target.machine, &here.agent_id);
         let until = self.outside.out_of_quota_until(machine, agent);
@@ -232,7 +257,8 @@ impl Runs {
         let id = &due.schedule.id;
         self.memory().held_up.insert(id.clone(), now);
         if now == Now::Quota {
-            self.note_no_quota(&due.schedule, None, due.since).await;
+            let run = due.schedule.run_to_go_on_with();
+            self.note_no_quota(&due.schedule, run, due.since).await;
         }
     }
 
@@ -265,18 +291,22 @@ impl Runs {
             let Some(schedule) = schedule.filter(|schedule| schedule.target == target) else {
                 return Ok(None);
             };
-            let Some(waiting) = schedule.waiting else {
+            let Some(waiting) = schedule.waiting.clone() else {
                 return Ok(None);
             };
+            let (run, output) = match waiting.again {
+                Some(again) => (again.run, again.output),
+                None => (Ulid::new().to_string(), None),
+            };
             let run = Run {
-                id: Ulid::new().to_string(),
+                id: run,
                 config: Config::from(&schedule),
-                stage: match schedule.script {
-                    Some(_) => Stage::Script,
-                    None => Stage::Starting,
+                stage: match (&schedule.script, &output) {
+                    (Some(_), None) => Stage::Script,
+                    (Some(_), Some(_)) | (None, _) => Stage::Starting,
                 },
                 schedule: id,
-                output: None,
+                output,
                 due_at: waiting.since,
                 by_hand: waiting.by_user,
                 started_at: now,

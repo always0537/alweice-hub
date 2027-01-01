@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use hub_teams::act::{RunTo, StartedRun};
 
+use super::outside::Away;
 use super::*;
 use crate::rig::{Rig, every_day_at_17, new};
 use crate::schedule::{Button, LastCheck, Work};
@@ -20,6 +21,11 @@ pub(super) struct World {
     pub lost_start: bool,
     pub sights: HashMap<String, Look>,
     pub told: Vec<String>,
+    pub told_to_wait_for: Vec<String>,
+    pub reached: Vec<String>,
+    pub still_reaching: bool,
+    pub comes_back: bool,
+    pub goes_away: bool,
     pub looks: usize,
     pub scripts: VecDeque<Result<ScriptAnswer, ActError>>,
     pub asked: Vec<ScriptRequest>,
@@ -40,6 +46,11 @@ impl Fake {
                 lost_start: false,
                 sights: HashMap::new(),
                 told: Vec::new(),
+                told_to_wait_for: Vec::new(),
+                reached: Vec::new(),
+                still_reaching: false,
+                comes_back: false,
+                goes_away: false,
                 looks: 0,
                 scripts: VecDeque::new(),
                 asked: Vec::new(),
@@ -69,6 +80,27 @@ impl Fake {
     }
 }
 
+pub(super) fn box_offline() -> Look {
+    Look::Offline(Away {
+        machine: "box".to_string(),
+        runs_another_version: false,
+    })
+}
+
+pub(super) fn offline() -> ActError {
+    ActError::Offline {
+        machine: "box".to_string(),
+    }
+}
+
+impl World {
+    fn note_answer(&mut self, machine: &str, why: &ActError) {
+        if self.goes_away && *why == offline() {
+            self.sights.insert(machine.to_string(), box_offline());
+        }
+    }
+}
+
 #[async_trait]
 impl Outside for Fake {
     async fn look(&self, target: &Target) -> Look {
@@ -93,8 +125,22 @@ impl Outside for Fake {
         }
     }
 
-    fn tell(&self, schedule: &str, _name: &str) {
-        self.world().told.push(schedule.to_string());
+    async fn reach(&self, machine: &str) {
+        self.world().reached.push(machine.to_string());
+        while self.world().still_reaching {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let mut world = self.world();
+        if world.comes_back {
+            world.sights.remove(machine);
+        }
+    }
+
+    fn tell(&self, schedule: &str, _name: &str, waits_for: Option<&str>) {
+        let mut world = self.world();
+        world.told.push(schedule.to_string());
+        let waits_for = waits_for.map(str::to_string);
+        world.told_to_wait_for.extend(waits_for);
     }
 
     fn out_of_quota_until(&self, _machine: &str, agent: &str) -> Option<i64> {
@@ -105,18 +151,21 @@ impl Outside for Fake {
         self.world().updating
     }
 
-    async fn script(&self, _machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError> {
+    async fn script(&self, machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError> {
         self.world().asked.push(ask);
         loop {
             let answer = self.world().scripts.pop_front();
             if let Some(answer) = answer {
+                if let Err(why) = &answer {
+                    self.world().note_answer(machine, why);
+                }
                 return answer;
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 
-    async fn start(&self, _machine: &str, run: NewRun) -> Result<StartedRun, ActError> {
+    async fn start(&self, machine: &str, run: NewRun) -> Result<StartedRun, ActError> {
         let mut world = self.world();
         let id = run.id.to_string();
         let session = match &run.to {
@@ -125,6 +174,7 @@ impl Outside for Fake {
         };
         world.started.push(run);
         if let Some(refused) = world.refusals.pop_front() {
+            world.note_answer(machine, &refused);
             match &refused {
                 ActError::Refused { code, .. } if code == "QUOTA_PAUSED" => {
                     world.out_of_quota.insert("A1".to_string(), i64::MAX);

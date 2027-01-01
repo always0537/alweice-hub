@@ -15,11 +15,29 @@ pub(crate) struct Here {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Away {
+    pub machine: String,
+    pub runs_another_version: bool,
+}
+
+impl Away {
+    pub(super) fn why(&self) -> String {
+        let machine = &self.machine;
+        match self.runs_another_version {
+            true => {
+                format!("{machine} runs another version of Alweice Hub. Update it first.")
+            }
+            false => format!("{machine} is offline."),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Look {
     Here(Here),
     NotReadYet,
     Gone(String),
-    Offline(String),
+    Offline(Away),
 }
 
 #[async_trait]
@@ -28,7 +46,9 @@ pub(crate) trait Outside: Send + Sync {
 
     async fn is_read(&self, machine: &str);
 
-    fn tell(&self, schedule: &str, name: &str);
+    async fn reach(&self, machine: &str);
+
+    fn tell(&self, schedule: &str, name: &str, waits_for: Option<&str>);
 
     fn out_of_quota_until(&self, machine: &str, agent: &str) -> Option<i64>;
 

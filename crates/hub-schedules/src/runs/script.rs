@@ -87,12 +87,12 @@ impl Carried {
             seconds: u64::from(minutes) * SECONDS_A_MINUTE,
             ask: false,
         };
-        let (mut heard_at, mut may_have_arrived) = (self.runs.now(), false);
+        let mut heard_at = self.runs.now();
         loop {
             let asked = self.runs.outside.script(self.machine(), request.clone());
             match asked.await {
                 Ok(ScriptAnswer::Running) => {
-                    (request.ask, may_have_arrived) = (true, true);
+                    request.ask = true;
                     heard_at = self.runs.now();
                     continue;
                 }
@@ -115,16 +115,15 @@ impl Carried {
                         .await;
                     return false;
                 }
-                Err(ActError::Unknown) => may_have_arrived = true,
-                Err(ActError::Offline { .. }) if may_have_arrived => {}
-                Err(e) => {
-                    let problem = match e {
-                        ActError::Offline { .. } => Problem::Offline,
-                        ActError::Refused { .. } | ActError::Unknown => Problem::CannotStart,
-                    };
-                    self.fail(e.to_string(), problem).await;
+                Err(ActError::Refused { message, .. }) => {
+                    self.fail(message, Problem::CannotStart).await;
                     return false;
                 }
+                Err(ActError::Offline { .. }) if !request.ask => {
+                    self.wait_again().await;
+                    return false;
+                }
+                Err(ActError::Offline { .. } | ActError::Unknown) => {}
             }
             if self.runs.now() - heard_at >= GIVE_UP_AFTER {
                 self.script_failed(self.no_answer(), Problem::Offline).await;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -18,8 +18,8 @@ use serde_json::json;
 use tokio::sync::watch;
 use ulid::Ulid;
 
-use crate::runs;
 use crate::runs::this_hub::ThisHub;
+use crate::runs::{self, Run};
 use crate::schedule::{Button, Kept, Note, Now, Outcome, Report, Runs, Schedule, Target};
 use crate::scripts::Scripts;
 use crate::times::When;
@@ -48,6 +48,7 @@ pub(crate) struct Inner {
     closing: watch::Receiver<bool>,
     hooks: Hooks,
     now: Mutex<HashMap<String, Now>>,
+    tried_to_reach: Mutex<HashSet<String>>,
     changes: watch::Sender<u64>,
 }
 
@@ -94,10 +95,10 @@ impl Edit {
             schedule.come_at(when, counts_from);
         }
         if let Some(target) = self.target {
-            schedule.target = target;
+            schedule.aim_at(target);
         }
         if let Some(script) = self.script {
-            schedule.script = script;
+            schedule.check_with(script);
         }
         if let Some(minutes) = self.script_minutes {
             schedule.script_minutes = minutes;
@@ -120,6 +121,15 @@ impl Inner {
 
     fn now(&self) -> MutexGuard<'_, HashMap<String, Now>> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tried_to_reach(&self) -> MutexGuard<'_, HashSet<String>> {
+        let tried = self.tried_to_reach.lock();
+        tried.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn may_reach_again(&self, schedule: &str) {
+        self.tried_to_reach().remove(schedule);
     }
 
     fn view(&self, schedule: &Schedule) -> ScheduleView {
@@ -184,6 +194,7 @@ impl SchedulesState {
             computer_name: env.config.computer_name.clone(),
             hooks,
             now: Mutex::default(),
+            tried_to_reach: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
     }
@@ -339,8 +350,12 @@ impl SchedulesState {
     }
 
     pub(crate) async fn edit(&self, id: &str, edit: Edit) -> Result<Option<ScheduleView>, String> {
-        let edited = self.act_and_wake(id, move |_, schedule| {
+        let edited = self.act_and_wake(id, move |inner, schedule| {
+            let before = (schedule.when.clone(), schedule.target.clone());
             edit.make(schedule);
+            if before != (schedule.when.clone(), schedule.target.clone()) {
+                inner.may_reach_again(&schedule.id);
+            }
             Kept::Changed
         });
         edited.await
@@ -357,7 +372,14 @@ impl SchedulesState {
         button: Button,
     ) -> Result<Option<ScheduleView>, String> {
         let pressed = self.act_and_wake(id, move |inner, schedule| {
+            let waits_for_its_machine = inner.now().get(&schedule.id) == Some(&Now::Offline);
             schedule.press(button, inner.clock.now(), &inner.zone());
+            if button == Button::Pause && waits_for_its_machine {
+                schedule.waiting = None;
+            }
+            if button != Button::Resume {
+                inner.may_reach_again(&schedule.id);
+            }
             Kept::Changed
         });
         pressed.await
@@ -378,15 +400,18 @@ impl SchedulesState {
                 if has_come {
                     come.push(schedule.clone());
                 }
-                if let Some(waiting) = schedule.waiting {
+                let waiting = schedule.waiting.as_ref();
+                if let Some((since, by_user)) = waiting.map(|one| (one.since, one.by_user)) {
                     due.push(Due {
                         schedule,
-                        since: waiting.since,
-                        by_user: waiting.by_user,
+                        since,
+                        by_user,
                     });
                 }
             }
             tx.commit()?;
+            let still_waits = |id: &String| due.iter().any(|due| due.schedule.id == *id);
+            inner.tried_to_reach().retain(still_waits);
             for schedule in &come {
                 inner.tell(schedule, Kept::Changed);
             }
@@ -403,8 +428,40 @@ impl SchedulesState {
         let has_begun = schedule.begin(run, self.0.clock.now(), &self.0.zone());
         if has_begun {
             store::write(conn, &schedule)?;
+            self.0.may_reach_again(&schedule.id);
         }
         Ok(has_begun)
+    }
+
+    pub(crate) fn wait_again(&self, conn: &Connection, run: &Run) -> rusqlite::Result<bool> {
+        let Some(mut schedule) = store::one(conn, &run.schedule)? else {
+            return Ok(false);
+        };
+        let waits = schedule.wait_again(run);
+        if waits {
+            store::write(conn, &schedule)?;
+        }
+        Ok(waits)
+    }
+
+    pub(crate) fn is_first_try_to_reach(&self, schedule: &str) -> bool {
+        self.0.tried_to_reach().insert(schedule.to_string())
+    }
+
+    pub(crate) async fn waits_for_its_machine(
+        &self,
+        of: &Schedule,
+        why: String,
+    ) -> Result<bool, String> {
+        let target = of.target.clone();
+        let noted = self.act(&of.id, move |_, schedule| {
+            if schedule.target != target {
+                return (Kept::Untouched, false);
+            }
+            let noted = schedule.waits_for_its_machine(&why);
+            (noted.kept, noted.is_news)
+        });
+        Ok(noted.await?.is_some_and(|(_, is_news)| is_news))
     }
 
     pub async fn note(&self, schedule: &str, note: Note) -> Result<(), String> {
