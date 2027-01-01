@@ -109,6 +109,7 @@ impl MachinesState {
         notes: &Arc<dyn SessionNotes>,
         notices: UnboundedReceiver<Notice>,
         plugins: UnboundedReceiver<Value>,
+        schedules: UnboundedReceiver<Value>,
     ) {
         let mut remote = self
             .remote_notices
@@ -122,6 +123,7 @@ impl MachinesState {
         let inputs = notifier::Inputs {
             remote,
             plugins,
+            schedules,
             on_behalf,
             gate: self.notice_gate.get().cloned(),
             machines: (*self.machines).clone(),

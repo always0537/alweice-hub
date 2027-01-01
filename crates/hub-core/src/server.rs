@@ -484,9 +484,10 @@ pub async fn serve(
     }));
     let (notes, notices) = notices_for_push(&sessions, notices);
     let (plugin_notices_tx, plugin_notices) = tokio::sync::mpsc::unbounded_channel();
+    let (_, schedule_notices) = tokio::sync::mpsc::unbounded_channel();
     machines_part
         .state
-        .set_notes(&notes, notices, plugin_notices);
+        .set_notes(&notes, notices, plugin_notices, schedule_notices);
     let plugins = plugins::assemble(
         &env,
         plugins::Deps {
