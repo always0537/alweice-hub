@@ -55,8 +55,6 @@ pub struct TestCore {
     pub transfer_item_delay: Option<Duration>,
     pub quota_idle: Option<Duration>,
     pub quota_script: Option<PathBuf>,
-    #[cfg(feature = "test-hooks")]
-    pub quota_starts: Option<hub_core::server::ReadStarts>,
     pub sign_in_limit: Option<Duration>,
     pub sign_in_keep: Option<Duration>,
     pub tool_wait: Option<Duration>,
@@ -133,8 +131,6 @@ impl TestCore {
             transfer_item_delay: None,
             quota_idle: None,
             quota_script: None,
-            #[cfg(feature = "test-hooks")]
-            quota_starts: None,
             sign_in_limit: None,
             sign_in_keep: None,
             tool_wait: None,
@@ -214,7 +210,6 @@ impl TestCore {
         hooks.sessions.folders_poll = self.folders_poll;
         hooks.sessions.quota_idle = self.quota_idle;
         hooks.sessions.quota_script = self.quota_script.clone();
-        hooks.sessions.quota_starts = self.quota_starts.clone();
         hooks.sessions.sign_in_limit = self.sign_in_limit;
         hooks.sessions.sign_in_keep = self.sign_in_keep;
         hooks.sessions.tool_wait = self.tool_wait;

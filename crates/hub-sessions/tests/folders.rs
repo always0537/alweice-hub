@@ -111,45 +111,6 @@ fn wait_for(c: &TestCore, what: &str, mut check: impl FnMut() -> bool) {
     }
 }
 
-fn keys(v: &Value) -> Vec<&str> {
-    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    keys
-}
-
-#[test]
-fn folder_has_its_shape() {
-    let (c, agent) = polling();
-    let plain = start_in(&c, &agent, &work(&c));
-    let r = place(&c).join("r");
-    repo(&r);
-    let in_repo = start_in(&c, &agent, &r);
-    wait_for(&c, "the repo", || folder(&c, &in_repo)["kind"] == "main");
-
-    for session in list(&c) {
-        let f = &session["folder"];
-        assert_eq!(
-            keys(f),
-            [
-                "branch", "gitError", "head", "key", "kind", "missing", "repo", "subpath"
-            ],
-            "{f}"
-        );
-        let cwd = session["cwd"].as_str().unwrap();
-        assert_eq!(f["key"], hub_platform::dir_key(Path::new(cwd)));
-    }
-    let f = folder(&c, &in_repo);
-    assert_eq!(keys(&f["repo"]), ["key", "name", "root"]);
-    assert_eq!(f["repo"]["name"], "r");
-    assert_eq!(f["branch"], "main");
-    assert_eq!(f["missing"], false);
-    assert_eq!(f["gitError"], Value::Null);
-    wait_for(&c, "the plain folder", || {
-        folder(&c, &plain)["kind"] == "plain"
-    });
-    assert_eq!(folder(&c, &plain)["repo"], Value::Null);
-}
-
 #[test]
 fn sessions_get_their_folders() {
     let (c, agent) = polling();

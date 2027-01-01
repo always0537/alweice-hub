@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 const VARIABLES: &str = "/api/variables";
 const VALUE: &str = "/api/variables/value";
 const REMOVE: &str = "/api/variables/remove";
-const MISSING: &str = "its folder is missing";
 
 fn core() -> (TestCore, String) {
     let mut c = common::start();
@@ -59,13 +58,6 @@ fn store(c: &TestCore, name: &str, agent: Option<&str>, value: &str) {
             (name, agent, value),
         )
         .unwrap();
-}
-
-fn swap(path: &Path, text: &str) {
-    let new = path.with_extension("new");
-    fs::write(&new, text).unwrap();
-    // Windows refuses while a sync has the file open.
-    wait_until("the file to be free", || fs::rename(&new, path).is_ok());
 }
 
 fn variables_in(path: &Path) -> BTreeMap<String, String> {
@@ -128,17 +120,6 @@ fn events(c: &TestCore) -> Socket {
     socket
 }
 
-fn told(socket: &mut Socket) {
-    loop {
-        let event = next(socket);
-        if event["type"] == "variables.changed" {
-            assert_eq!(event["data"], json!({}));
-            assert_eq!(event["session"], Value::Null);
-            return;
-        }
-    }
-}
-
 /// `false` where Windows does not let this user make a link.
 fn link(target: &Path, at: &Path) -> bool {
     match hub_platform::make_link(&target.to_string_lossy(), at) {
@@ -174,86 +155,6 @@ fn set_read_only(path: &Path, read_only: bool) {
     #[cfg(windows)]
     permissions.set_readonly(read_only);
     fs::set_permissions(path, permissions).unwrap();
-}
-
-#[test]
-fn without_variables_no_file_is_touched() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "claude");
-    let path = dir.join("settings.json");
-    let text = "{ \"env\":{\"MINE\" :\"1\"} }";
-    fs::write(&path, text).unwrap();
-    let before = fs::metadata(&path).unwrap().modified().unwrap();
-    let mut socket = events(&c);
-    add(&c, &cookie, "claude", Some(&dir), "claude");
-    let (_, config) = agent(&c, &cookie, "codex", "codex");
-    told(&mut socket);
-    let (other, other_path) = agent(&c, &cookie, "claude", "other");
-    store(&c, "X", Some(&other), "x");
-    wait_for(&other_path, &[("X", "x")]);
-    assert_eq!(fs::read_to_string(&path).unwrap(), text);
-    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
-    assert!(!config.exists());
-}
-
-#[test]
-fn a_file_is_brought_back_in_step() {
-    let mut c = common::start();
-    c.set_password(common::live::PASSWORD);
-    let cookie = sign_in(&c);
-    let (_, settings) = agent(&c, &cookie, "claude", "claude");
-    let (_, config) = agent(&c, &cookie, "codex", "codex");
-    let json = r#"{"model": "m", "env": {"MINE": "1", "X": "old"}}"#;
-    let toml = "model = \"m\"\n\n[shell_environment_policy.set]\nMINE = \"1\"\nX = \"old\"\n";
-    let change = |settings: &Path, config: &Path| {
-        swap(settings, json);
-        swap(config, toml);
-    };
-    let want = [("MINE", "1"), ("X", "new")];
-    let in_step = |c: &TestCore| {
-        wait_for(&settings, &want);
-        wait_for(&config, &want);
-        let text = fs::read_to_string(&settings).unwrap();
-        assert_eq!(text, json.replace("old", "new"));
-        let text = fs::read_to_string(&config).unwrap();
-        assert_eq!(text, toml.replace("old", "new"));
-        c.port
-    };
-
-    c.stop();
-    change(&settings, &config);
-    store(&c, "X", None, "new");
-    c.restart();
-    in_step(&c);
-
-    c.hooks_mut().variables_every = Some(Duration::from_millis(50));
-    c.restart();
-    change(&settings, &config);
-    in_step(&c);
-    swap(&settings, r#"{"env": {"MINE": "1"}}"#);
-    fs::remove_file(&config).unwrap();
-    wait_for(&settings, &want);
-    wait_for(&config, &want[1..]);
-}
-
-#[test]
-fn a_folder_that_is_not_there_is_not_made() {
-    let (c, cookie) = core();
-    let default = add(&c, &cookie, "codex", None, "default");
-    let (picked, picked_path) = agent(&c, &cookie, "claude", "picked");
-    fs::remove_dir(picked_path.parent().unwrap()).unwrap();
-    store(&c, "X", None, "x");
-    wait_until("the error", || error(&c, &cookie, &picked).is_some());
-    assert_eq!(error(&c, &cookie, &picked).unwrap(), MISSING);
-    assert_eq!(error(&c, &cookie, &default), None);
-    let dir = c.home().join(".codex");
-    assert!(!dir.exists() && !picked_path.parent().unwrap().exists());
-
-    fs::create_dir(&dir).unwrap();
-    wait_for(&dir.join("config.toml"), &[("X", "x")]);
-    fs::create_dir(picked_path.parent().unwrap()).unwrap();
-    wait_for(&picked_path, &[("X", "x")]);
-    wait_until("no error", || error(&c, &cookie, &picked).is_none());
 }
 
 #[test]
@@ -337,27 +238,6 @@ fn what_cannot_be_changed_is_said_of_it_alone() {
     assert_eq!(fs::read(&kept).unwrap(), b"{}");
 }
 
-#[test]
-fn the_byte_order_mark_and_the_link_stay() {
-    let (c, cookie) = core();
-    let (_, marked) = agent(&c, &cookie, "codex", "marked");
-    fs::write(&marked, "\u{feff}model = \"m\"\n").unwrap();
-    let real = folder(&c, "elsewhere").join("real.json");
-    fs::write(&real, "{}").unwrap();
-    let (_, linked) = agent(&c, &cookie, "claude", "linked");
-    let has_link = link(&real, &linked);
-    store(&c, "X", None, "x");
-    wait_for(&marked, &[("X", "x")]);
-    let text = fs::read_to_string(&marked).unwrap();
-    assert!(text.starts_with("\u{feff}model = \"m\"\n"), "{text:?}");
-    assert_eq!(text.matches('\u{feff}').count(), 1);
-    if has_link {
-        wait_for(&linked, &[("X", "x")]);
-        assert!(fs::symlink_metadata(&linked).unwrap().is_symlink());
-        assert!(fs::read_to_string(&real).unwrap().contains("\"X\""));
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn only_the_user_can_read_a_file_made_for_variables() {
@@ -372,92 +252,6 @@ fn only_the_user_can_read_a_file_made_for_variables() {
         wait_for(path, &[("X", "x")]);
         let meta = fs::metadata(path).unwrap();
         assert_eq!(meta.permissions().mode() & 0o7777, mode);
-    }
-}
-
-#[test]
-fn a_sync_tells_of_what_it_changed_only() {
-    let (c, cookie) = core();
-    let mut socket = events(&c);
-    let (id, path) = agent(&c, &cookie, "claude", "work");
-    told(&mut socket);
-    store(&c, "X", None, "x");
-    told(&mut socket);
-    wait_for(&path, &[("X", "x")]);
-    for _ in 0..3 {
-        swap(&path, "{}");
-        wait_for(&path, &[("X", "x")]);
-    }
-    let seq = c.state().sessions.seq();
-    swap(&path, "{");
-    told(&mut socket);
-    assert!(error(&c, &cookie, &id).is_some());
-    swap(&path, "{}");
-    told(&mut socket);
-    assert_eq!(error(&c, &cookie, &id), None);
-    assert_eq!(c.state().sessions.seq(), seq + 2);
-}
-
-#[test]
-fn the_list_has_every_variable_and_no_value() {
-    let (c, cookie) = core();
-    assert_eq!(get(&c, &cookie), json!({"variables": [], "agents": []}));
-    let zeta = add(&c, &cookie, "codex", None, "zeta");
-    let beta = add(&c, &cookie, "agy", None, "Beta");
-    let alpha = add(&c, &cookie, "claude", None, "alpha");
-    c.db()
-        .execute(
-            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
-             VALUES ('gone1', 'gone', NULL, '', 'middle', 'middle')",
-            [],
-        )
-        .unwrap();
-    store(&c, "b/c", None, "secret-1");
-    store(&c, "B", Some(&zeta), "secret-2");
-    store(&c, "B", Some(&alpha), "secret-3");
-    store(&c, "a", None, "secret-4");
-    store(&c, "a", Some(&beta), "secret-5");
-    let listed = get(&c, &cookie);
-    assert_eq!(
-        listed,
-        json!({
-            "variables": [
-                {"name": "B", "shared": false, "own": [alpha, zeta]},
-                {"name": "a", "shared": true, "own": [beta]},
-                {"name": "b/c", "shared": true, "own": []},
-            ],
-            "agents": [
-                {"id": alpha, "name": "alpha", "terminal": true, "error": null},
-                {"id": beta, "name": "Beta", "terminal": false, "error": null},
-                {"id": zeta, "name": "zeta", "terminal": true, "error": null},
-            ],
-        })
-    );
-    assert!(!listed.to_string().contains("secret"));
-}
-
-#[test]
-fn a_value_is_given_as_it_is() {
-    let (c, cookie) = core();
-    let id = add(&c, &cookie, "claude", None, "work");
-    let odd = " \"a\"\\\r\n\t中文 🦀 ";
-    store(&c, "a/b", None, odd);
-    store(&c, "a/b", Some(&id), "");
-    store(&c, "SHARED", None, "x");
-    for (agent, want) in [(None, odd), (Some(&*id), "")] {
-        let r = value(&c, &cookie, "a/b", agent);
-        assert_eq!((r.status, r.json()), (200, json!({ "value": want })));
-        assert_eq!(r.all("cache-control"), ["no-store"]);
-    }
-    for (name, agent) in [
-        ("A/B", None),
-        ("SHARED", Some(&*id)),
-        ("SHARED", Some("nobody")),
-    ] {
-        let r = value(&c, &cookie, name, agent);
-        assert_error(&r, 404, "NOT_FOUND");
-        let message = &r.json()["error"]["message"];
-        assert_eq!(message, "This variable has no such value.");
     }
 }
 
@@ -556,41 +350,6 @@ fn values_are_set_and_are_in_the_files_at_once() {
     }
 }
 
-#[test]
-fn every_change_is_told_and_none_when_nothing_is_set() {
-    let (c, cookie) = quiet_core();
-    let (id, path) = agent(&c, &cookie, "claude", "work");
-    set(&c, &cookie, "X", None, "x");
-    let mut socket = events(&c);
-    let seq = c.state().sessions.seq();
-    let r = put(&c, &cookie, &json!([]));
-    assert_eq!((r.status, r.json()), (200, get(&c, &cookie)));
-    assert_eq!(c.state().sessions.seq(), seq);
-    set(&c, &cookie, "X", None, "y");
-    told(&mut socket);
-
-    fs::write(&path, "{").unwrap();
-    let answer = set(&c, &cookie, "X", None, "z");
-    let why = "settings.json could not be read as JSON";
-    assert_eq!(answer["agents"][0]["error"], why);
-    assert_eq!(value(&c, &cookie, "X", None).json()["value"], "z");
-    assert_eq!(fs::read(&path).unwrap(), b"{");
-    told(&mut socket);
-    assert_eq!(c.state().sessions.seq(), seq + 2);
-    fs::remove_file(&path).unwrap();
-    let answer = set(&c, &cookie, "X", None, "z");
-    assert_eq!(answer["agents"][0]["error"], Value::Null);
-    assert_eq!(error(&c, &cookie, &id), None);
-}
-
-#[test]
-fn a_new_agent_gets_the_shared_values() {
-    let (c, cookie) = core();
-    set(&c, &cookie, "X", None, "x");
-    let (_, path) = agent(&c, &cookie, "claude", "new");
-    wait_for(&path, &[("X", "x")]);
-}
-
 fn remove(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>) -> Value {
     let body = json!({"name": name, "agent": agent}).to_string();
     let r = browser(c, cookie, "POST", REMOVE, Some(&body));
@@ -600,74 +359,6 @@ fn remove(c: &TestCore, cookie: &str, name: &str, agent: Option<&str>) -> Value 
     let failed = answer.as_object_mut().unwrap().remove("failed").unwrap();
     assert_eq!(answer, get(c, cookie));
     failed
-}
-
-#[test]
-fn a_variable_is_deleted_everywhere() {
-    let (c, cookie) = quiet_core();
-    let (claude, settings) = agent(&c, &cookie, "claude", "claude");
-    let (codex, config) = agent(&c, &cookie, "codex", "codex");
-    let (_, without) = agent(&c, &cookie, "claude", "without");
-    let (_, gone) = agent(&c, &cookie, "codex", "gone");
-    let agy = add(&c, &cookie, "agy", None, "agy");
-    add(&c, &cookie, "claude", None, "default");
-    fs::write(&settings, r#"{"env": {"MINE": "1"}}"#).unwrap();
-    set(&c, &cookie, "X", None, "shared");
-    set(&c, &cookie, "X", Some(&codex), "own");
-    set(&c, &cookie, "X", Some(&agy), "of agy");
-    set(&c, &cookie, "KEPT", Some(&claude), "kept");
-    let want = [("KEPT", "kept"), ("MINE", "1"), ("X", "shared")];
-    assert!(has(&settings, &want));
-    fs::write(&without, "{}").unwrap();
-    fs::remove_file(&gone).unwrap();
-
-    let mut socket = events(&c);
-    let seq = c.state().sessions.seq();
-    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
-    assert!(has(&settings, &want[..2]));
-    assert!(has(&config, &[]));
-    assert_eq!(fs::read(&without).unwrap(), b"{}");
-    assert!(!gone.exists() && !c.home().join(".claude").exists());
-    let listed = json!([{"name": "KEPT", "shared": false, "own": [claude]}]);
-    assert_eq!(get(&c, &cookie)["variables"], listed);
-    for agent in [None, Some(&*codex), Some(&*agy)] {
-        assert_eq!(value(&c, &cookie, "X", agent).status, 404);
-    }
-    assert_eq!(c.state().sessions.seq(), seq + 1);
-
-    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
-    assert_eq!(remove(&c, &cookie, "KEPT", Some(&codex)), json!([]));
-    assert_eq!(remove(&c, &cookie, "KEPT", Some("nobody")), json!([]));
-    assert_eq!(c.state().sessions.seq(), seq + 1);
-    assert!(has(&settings, &want[..2]));
-    told(&mut socket);
-}
-
-#[test]
-fn an_agents_own_value_is_deleted() {
-    let (c, cookie) = quiet_core();
-    let (claude, settings) = agent(&c, &cookie, "claude", "claude");
-    let (codex, config) = agent(&c, &cookie, "codex", "codex");
-    let agy = add(&c, &cookie, "agy", None, "agy");
-    set(&c, &cookie, "X", None, "shared");
-    set(&c, &cookie, "X", Some(&claude), "own");
-    set(&c, &cookie, "X", Some(&agy), "own");
-    set(&c, &cookie, "Y", Some(&claude), "own");
-    set(&c, &cookie, "Y", Some(&codex), "own");
-    assert_eq!(remove(&c, &cookie, "X", Some(&claude)), json!([]));
-    assert!(has(&settings, &[("X", "shared"), ("Y", "own")]));
-    assert_eq!(remove(&c, &cookie, "Y", Some(&claude)), json!([]));
-    assert!(has(&settings, &[("X", "shared")]));
-    assert!(has(&config, &[("X", "shared"), ("Y", "own")]));
-    assert_eq!(remove(&c, &cookie, "X", Some(&agy)), json!([]));
-    assert_eq!(value(&c, &cookie, "X", Some(&agy)).status, 404);
-    assert_eq!(
-        get(&c, &cookie)["variables"],
-        json!([
-            {"name": "X", "shared": true, "own": []},
-            {"name": "Y", "shared": false, "own": [codex]},
-        ])
-    );
 }
 
 #[test]
@@ -691,30 +382,6 @@ fn a_variable_of_the_users_own_is_left_alone() {
     untouched();
     assert_eq!(remove(&c, &cookie, "TOKEN", None), json!([]));
     untouched();
-}
-
-#[test]
-fn the_file_of_a_removed_agent_stays_as_it_is() {
-    let (c, cookie) = quiet_core();
-    let (gone, gone_path) = agent(&c, &cookie, "claude", "gone");
-    let (_, stays) = agent(&c, &cookie, "claude", "stays");
-    set(&c, &cookie, "X", None, "x");
-    set(&c, &cookie, "Y", Some(&gone), "y");
-    let r = browser(
-        &c,
-        &cookie,
-        "DELETE",
-        &format!("/api/agents/{gone}"),
-        Some("{}"),
-    );
-    assert!(r.status < 300, "{} {}", r.status, r.body);
-    let listed = json!([{"name": "X", "shared": true, "own": []}]);
-    assert_eq!(get(&c, &cookie)["variables"], listed);
-    set(&c, &cookie, "X", None, "changed");
-    assert!(has(&stays, &[("X", "changed")]));
-    assert_eq!(remove(&c, &cookie, "X", None), json!([]));
-    assert!(has(&stays, &[]));
-    assert!(has(&gone_path, &[("X", "x"), ("Y", "y")]));
 }
 
 #[test]

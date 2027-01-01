@@ -360,3 +360,6 @@ async fn sync_once(state: &SessionsState) -> Result<(), String> {
     turn.sync().await?;
     turn.tell(false).await.map(|_| ())
 }
+
+#[cfg(test)]
+mod tests;

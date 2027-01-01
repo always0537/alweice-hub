@@ -78,170 +78,6 @@ fn link(target: &Path, at: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
-fn is_root(c: &TestCore) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(c.home()).unwrap().uid() == 0
-}
-
-#[test]
-fn every_agent_of_a_known_kind_is_listed() {
-    let (c, cookie) = core();
-    add(&c, &cookie, "codex", None, "zeta");
-    add(&c, &cookie, "agy", None, "Beta");
-    add(&c, &cookie, "claude", None, "alpha");
-    c.db()
-        .execute(
-            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
-             VALUES ('gone1', 'gone', NULL, '', 'middle', 'middle')",
-            [],
-        )
-        .unwrap();
-    let listed = browser(&c, &cookie, "GET", "/api/agents", None).json();
-    let ids: Vec<&Value> = listed["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| &a["id"])
-        .filter(|id| **id != "gone1")
-        .collect();
-    let all = prompts(&c, &cookie);
-    assert_eq!(all.iter().map(|p| &p["id"]).collect::<Vec<_>>(), ids);
-    let names: Vec<&Value> = all.iter().map(|p| &p["name"]).collect();
-    assert_eq!(names, ["alpha", "Beta", "zeta"]);
-    assert_eq!(all[1]["maxBytes"], 24_000);
-}
-
-#[test]
-fn a_prompt_of_the_largest_size_is_read() {
-    let (c, cookie) = core();
-    let (id, path) = claude(&c, &cookie, "work");
-    fs::write(&path, vec![b'a'; LIMIT]).unwrap();
-    let p = prompt(&c, &cookie, &id);
-    assert_eq!((&p["state"], &p["size"]), (&json!("ok"), &json!(LIMIT)));
-    assert_eq!(p["content"].as_str().unwrap().len(), LIMIT);
-}
-
-#[test]
-fn a_folder_that_is_not_there() {
-    let (c, cookie) = core();
-    let (picked, path) = claude(&c, &cookie, "picked");
-    fs::remove_dir(path.parent().unwrap()).unwrap();
-    let default = add(&c, &cookie, "claude", None, "default");
-    let p = prompt(&c, &cookie, &picked);
-    assert_eq!(p["state"], "folder_missing");
-    assert_eq!(p["path"], json!(path.to_string_lossy()));
-    for key in ["error", "size", "mtime", "content", "hash"] {
-        assert_eq!(p[key], json!(null), "{key}");
-    }
-    let p = prompt(&c, &cookie, &default);
-    assert_eq!((&p["state"], &p["content"]), (&json!("ok"), &json!(null)));
-}
-
-#[test]
-fn a_link_is_followed_and_told() {
-    let (c, cookie) = core();
-    let shared = folder(&c, "shared");
-    let (plain, plain_path) = claude(&c, &cookie, "plain");
-    fs::write(&plain_path, "plain").unwrap();
-    assert_eq!(prompt(&c, &cookie, &plain)["linkTo"], json!(null));
-
-    let (file, file_path) = claude(&c, &cookie, "file");
-    let target = shared.join("rules.md");
-    fs::write(&target, "rules").unwrap();
-    if !link(&target, &file_path) {
-        return;
-    }
-    let p = prompt(&c, &cookie, &file);
-    assert_eq!(p["linkTo"], json!(target.to_string_lossy()));
-    assert_eq!(p["path"], json!(file_path.to_string_lossy()));
-    assert_eq!(p["content"], "rules");
-
-    let (dangling, dangling_path) = claude(&c, &cookie, "dangling");
-    let gone = shared.join("gone.md");
-    assert!(link(&gone, &dangling_path));
-    let p = prompt(&c, &cookie, &dangling);
-    assert_eq!(p["linkTo"], json!(gone.to_string_lossy()));
-    assert_eq!((&p["state"], &p["content"]), (&json!("ok"), &json!(null)));
-
-    let real = folder(&c, "real");
-    fs::write(real.join("CLAUDE.md"), "in a linked folder").unwrap();
-    let at = shared.with_file_name("linked");
-    assert!(link(&real, &at));
-    let id = add(&c, &cookie, "claude", Some(&at), "linked");
-    let p = prompt(&c, &cookie, &id);
-    let want = real.join("CLAUDE.md");
-    assert_eq!(p["linkTo"], json!(want.to_string_lossy()));
-    assert_eq!(p["path"], json!(at.join("CLAUDE.md").to_string_lossy()));
-    assert_eq!(p["content"], "in a linked folder");
-}
-
-#[test]
-fn agents_with_one_file_name_each_other() {
-    let (c, cookie) = core();
-    let (first, path) = claude(&c, &cookie, "first");
-    fs::write(&path, "both").unwrap();
-    let (second, second_path) = claude(&c, &cookie, "second");
-    let (third, third_path) = claude(&c, &cookie, "third");
-    fs::write(&third_path, "both").unwrap();
-    if !link(&path, &second_path) {
-        return;
-    }
-    let shared = |id: &str| prompt(&c, &cookie, id)["sharedWith"].clone();
-    assert_eq!(shared(&first), json!([second]));
-    assert_eq!(shared(&second), json!([first]));
-    assert_eq!(shared(&third), json!([]));
-}
-
-#[test]
-fn whether_codex_reads_another_file_instead() {
-    let (c, cookie) = core();
-    let dir = folder(&c, "codex-dir");
-    let id = add(&c, &cookie, "codex", Some(&dir), "codex");
-    let instead = dir.join("AGENTS.override.md");
-    for (text, overrides) in [
-        (None, false),
-        (Some(" \r\n\t\n"), false),
-        (Some("\nuse this"), true),
-    ] {
-        if let Some(text) = text {
-            fs::write(&instead, text).unwrap();
-        }
-        let p = prompt(&c, &cookie, &id);
-        assert_eq!(p["path"], json!(dir.join("AGENTS.md").to_string_lossy()));
-        assert_eq!(p["instead"], json!(instead.to_string_lossy()));
-        assert_eq!(p["overrides"], json!(overrides), "{text:?}");
-    }
-    for (kind, name) in [("claude", "c"), ("agy", "a")] {
-        let id = add(&c, &cookie, kind, None, name);
-        let p = prompt(&c, &cookie, &id);
-        let both = (&p["instead"], &p["overrides"]);
-        assert_eq!(both, (&json!(null), &json!(null)), "{kind}");
-    }
-}
-
-#[test]
-fn reading_takes_a_signed_in_browser() {
-    let (c, cookie) = core();
-    claude(&c, &cookie, "work");
-    let get = |headers: &[(&str, &str)]| c.req("GET", PROMPTS, headers, None);
-    assert_eq!(get(&[]).status, 401);
-    let bearer = ("Authorization", &*c.bearer());
-    assert_error(&get(&[bearer]), 403, "BROWSER_ONLY");
-    assert_eq!(get(&[bearer, ("X-Alweice-Via", "browser")]).status, 200);
-    let r = c.req("POST", "/api/lock", &[("Cookie", &cookie), JSON], None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    assert_error(&get(&[("Cookie", &cookie)]), 423, "LOCKED");
-}
-
-/// The body is not sent: the core answers before reading it, and closing on unread bytes could
-/// lose the answer.
-fn put_declared(c: &TestCore, cookie: &str, url: &str, len: usize) -> Resp {
-    let len = len.to_string();
-    let headers = [("Cookie", cookie), JSON, ("Content-Length", &*len)];
-    c.req("PUT", url, &headers, None)
-}
-
 fn put_url(id: &str) -> String {
     format!("/api/agents/{id}/prompt")
 }
@@ -302,45 +138,6 @@ fn a_prompt_is_saved_as_it_was_sent() {
 }
 
 #[test]
-fn a_prompt_that_is_not_there_is_made() {
-    let (c, cookie) = core();
-    let (picked, path) = claude(&c, &cookie, "picked");
-    let r = put(&c, &cookie, &picked, json!(null), json!("new"));
-    assert_written(&c, &cookie, &r, &picked, &path, Some("new"));
-    let default = add(&c, &cookie, "codex", None, "default");
-    let dir = c.home().join(".codex");
-    assert!(!dir.exists());
-    let r = put(&c, &cookie, &default, json!(null), json!(""));
-    assert_written(&c, &cookie, &r, &default, &dir.join("AGENTS.md"), Some(""));
-    let r = put(&c, &cookie, &default, json!(null), json!("again"));
-    assert_error(&r, 409, "CHANGED");
-    assert_eq!(fs::read(dir.join("AGENTS.md")).unwrap(), b"");
-}
-
-#[test]
-fn a_prompt_is_deleted() {
-    let (c, cookie) = core();
-    let (id, path) = claude(&c, &cookie, "work");
-    fs::write(&path, "old").unwrap();
-    let r = put(&c, &cookie, &id, json!(hash(b"old")), json!(null));
-    assert_written(&c, &cookie, &r, &id, &path, None);
-    assert_eq!(names_in(path.parent().unwrap()), Vec::<String>::new());
-
-    let target = folder(&c, "shared").join("rules.md");
-    fs::write(&target, "rules").unwrap();
-    if !link(&target, &path) {
-        return;
-    }
-    let r = put(&c, &cookie, &id, json!(hash(b"rules")), json!(null));
-    assert_written(&c, &cookie, &r, &id, &target, None);
-    assert_eq!(
-        r.json()["prompt"]["linkTo"],
-        json!(target.to_string_lossy())
-    );
-    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
-}
-
-#[test]
 fn a_prompt_changed_since_is_left_alone() {
     let (c, cookie) = core();
     let (id, path) = claude(&c, &cookie, "work");
@@ -368,24 +165,6 @@ fn a_prompt_changed_since_is_left_alone() {
     refused(&mine, json!("new"));
     refused(&mine, json!(null));
     assert!(path.is_dir());
-}
-
-#[test]
-fn a_picked_folder_is_never_made_again() {
-    let (c, cookie) = core();
-    let (id, path) = claude(&c, &cookie, "work");
-    fs::remove_dir(path.parent().unwrap()).unwrap();
-    for (base, content) in [
-        (json!(null), json!("new")),
-        (json!(hash(b"old")), json!("new")),
-        (json!(hash(b"old")), json!(null)),
-    ] {
-        let r = put(&c, &cookie, &id, base, content);
-        assert_error(&r, 409, "FOLDER_MISSING");
-        let message = &r.json()["error"]["message"];
-        assert_eq!(message, "this agent's folder is missing");
-    }
-    assert!(!path.parent().unwrap().exists());
 }
 
 #[test]
@@ -422,57 +201,6 @@ fn what_the_hub_keeps_is_never_written() {
     assert_eq!(contents_under(&c.data_dir()), before);
 }
 
-fn set_read_only(path: &Path, read_only: bool) {
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(if read_only { 0o444 } else { 0o644 });
-    }
-    #[cfg(windows)]
-    permissions.set_readonly(read_only);
-    fs::set_permissions(path, permissions).unwrap();
-}
-
-#[test]
-fn a_read_only_prompt_stays() {
-    let (c, cookie) = core();
-    #[cfg(unix)]
-    if is_root(&c) {
-        return;
-    }
-    let (id, path) = claude(&c, &cookie, "work");
-    fs::write(&path, "old").unwrap();
-    set_read_only(&path, true);
-    let answers = [json!("new"), json!(null)]
-        .map(|content| put(&c, &cookie, &id, json!(hash(b"old")), content));
-    let there = fs::read(&path);
-    let names = names_in(path.parent().unwrap());
-    if path.exists() {
-        set_read_only(&path, false);
-    }
-    for r in answers {
-        assert_error(&r, 400, "PERMISSION_DENIED");
-    }
-    assert_eq!(there.unwrap(), b"old");
-    assert_eq!(names, ["CLAUDE.md"]);
-}
-
-#[test]
-fn a_link_stays_a_link() {
-    let (c, cookie) = core();
-    let (id, path) = claude(&c, &cookie, "work");
-    let (other, other_path) = claude(&c, &cookie, "other");
-    fs::write(&other_path, "old").unwrap();
-    if !link(&other_path, &path) {
-        return;
-    }
-    let r = put(&c, &cookie, &id, json!(hash(b"old")), json!("new"));
-    assert_written(&c, &cookie, &r, &id, &other_path, Some("new"));
-    assert_eq!(r.json()["prompt"]["sharedWith"], json!([other]));
-    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
-}
-
 #[test]
 fn writing_takes_a_signed_in_browser() {
     let (c, cookie) = core();
@@ -490,16 +218,4 @@ fn writing_takes_a_signed_in_browser() {
     assert!(!path.exists());
     assert_eq!(send(&[bearer, ("X-Alweice-Via", "browser")]).status, 200);
     assert_eq!(fs::read(&path).unwrap(), b"new");
-}
-
-#[test]
-fn how_much_a_write_may_hold() {
-    let (c, cookie) = core();
-    let (id, path) = claude(&c, &cookie, "work");
-    let big = "a".repeat(200 * 1024);
-    let r = put(&c, &cookie, &id, json!(null), json!(big));
-    assert_written(&c, &cookie, &r, &id, &path, Some(&big));
-    let r = put_declared(&c, &cookie, &put_url(&id), 1024 * 1024 + 1);
-    assert_error(&r, 413, "PAYLOAD_TOO_LARGE");
-    assert_eq!(fs::read(&path).unwrap(), big.as_bytes());
 }

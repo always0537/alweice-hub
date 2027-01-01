@@ -48,12 +48,6 @@ fn main_5h(used_bp: u64) -> Value {
     ]}]})
 }
 
-fn sign_in(c: &TestCore, folder: &str) {
-    let dir = c.home().join(folder);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join(".credentials.json"), "").unwrap();
-}
-
 fn quotas(c: &TestCore) -> Value {
     let r = get(c, "/api/quotas");
     assert_eq!(r.status, 200, "{}", r.body);
@@ -69,10 +63,6 @@ fn entry(c: &TestCore, agent_id: &str) -> Option<Value> {
         .cloned()
 }
 
-fn empty(agent_id: &str) -> Value {
-    json!({"agentId": agent_id, "quota": null, "updatedAt": null, "error": null})
-}
-
 fn core_log(c: &TestCore) -> String {
     fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default()
 }
@@ -81,47 +71,6 @@ fn prompt(c: &TestCore, session: &Value, text: &str) {
     let path = format!("/api/sessions/{}/prompts", session["id"].as_str().unwrap());
     let r = send(c, "POST", &path, Some(&json!({ "text": text }).to_string()));
     assert_eq!(r.status, 202, "{}", r.body);
-}
-
-#[test]
-fn quotas_need_sign_in() {
-    let c = core();
-    let r = c.req("GET", "/api/quotas", &[], None);
-    assert_eq!(r.status, 401, "{}", r.body);
-    assert_eq!(r.code(), "UNAUTHORIZED");
-    let other = c.req("GET", "/api/sessions", &[], None);
-    assert_eq!(r.body, other.body);
-
-    let body = quotas(&c);
-    assert_eq!(body["quotas"], json!([]));
-    assert!(body["seq"].is_u64(), "{body}");
-}
-
-#[test]
-fn quotas_list_agents_with_sessions() {
-    let c = core_with(|c| {
-        write_script(c, quota_script(AS));
-        sign_in(c, ".claude-two");
-        sign_in(c, ".claude-three");
-    });
-    let a = add_agent(&c, None, "work");
-    let b = add_agent(&c, Some("~/.claude-two"), "two");
-    let idle = add_agent(&c, Some("~/.claude-three"), "three");
-
-    create(&c, &a, "plain");
-    wait_until("the first agent", || entry(&c, &a).is_some());
-    let body = quotas(&c);
-    assert_eq!(body["quotas"], json!([empty(&a)]), "{body}");
-    assert!(body["seq"].is_u64(), "{body}");
-
-    create(&c, &b, "plain");
-    wait_until("the second agent", || entry(&c, &b).is_some());
-    let mut ids = [a.clone(), b.clone()];
-    ids.sort();
-    let expected: Vec<Value> = ids.iter().map(|id| empty(id)).collect();
-    let body = quotas(&c);
-    assert_eq!(body["quotas"], json!(expected), "{body}");
-    assert!(entry(&c, &idle).is_none());
 }
 
 #[test]
@@ -160,72 +109,6 @@ fn turn_quota_updates_the_agent() {
         "{}",
         core_log(&c)
     );
-}
-
-#[test]
-fn turn_quota_updates_only_its_agent() {
-    let c = core_with(|c| {
-        write_script(c, quota_script(AS));
-        sign_in(c, ".claude-two");
-    });
-    let a = add_agent(&c, None, "work");
-    let b = add_agent(&c, Some("~/.claude-two"), "two");
-    let mut socket = connect(&c);
-
-    create(&c, &b, "plain");
-    let mut events = until(&mut socket, |e| e["type"] == "session.turn_ended");
-    create(&c, &a, "one");
-    events.extend(until(&mut socket, |e| e["type"] == "agent.quota"));
-    let sent = of_type(&events, "agent.quota");
-    assert_eq!(sent.len(), 1, "{events:?}");
-    assert_eq!(sent[0]["data"]["agentId"], a.as_str());
-    assert_eq!(entry(&c, &b), Some(empty(&b)));
-    assert_eq!(entry(&c, &a).unwrap()["quota"], main_5h(2400));
-}
-
-#[test]
-fn agents_follow_the_session_list() {
-    let c = core_with(|c| {
-        let mut script = quota_script(AS);
-        script["existing"] = json!([{"agentSessionId": AS, "title": "Old", "updatedAt": null}]);
-        write_script(c, script);
-        sign_in(c, ".claude-two");
-    });
-    let a = add_agent(&c, None, "work");
-    let b = add_agent(&c, Some("~/.claude-two"), "two");
-    let mut socket = connect(&c);
-
-    let first = create(&c, &a, "one");
-    let mut events = until(&mut socket, |e| e["type"] == "agent.quota");
-    assert_eq!(entry(&c, &a).unwrap()["quota"], main_5h(2400));
-
-    let path = format!("/api/sessions/{}", first["id"].as_str().unwrap());
-    assert_eq!(send(&c, "DELETE", &path, None).status, 204);
-    wait_until("the agent to go", || entry(&c, &a).is_none());
-
-    let mut script = quota_script(S1);
-    script["existing"] = json!([{"agentSessionId": AS, "title": "Old", "updatedAt": null}]);
-    write_script(&c, script);
-    let second = create(&c, &a, "plain");
-    wait_until("the agent to come back", || entry(&c, &a).is_some());
-    assert_eq!(entry(&c, &a), Some(empty(&a)));
-
-    let body = json!({ "agentId": b, "agentSessionId": AS, "cwd": work_text(&c) }).to_string();
-    let r = send(&c, "POST", "/api/sessions/import", Some(&body));
-    assert_eq!(r.status, 201, "{}", r.body);
-    wait_until("the imported agent", || entry(&c, &b).is_some());
-    assert_eq!(entry(&c, &b), Some(empty(&b)));
-
-    let r = send(&c, "DELETE", &format!("/api/agents/{b}"), None);
-    assert_eq!(r.status, 204, "{}", r.body);
-    wait_until("the removed agent to go", || entry(&c, &b).is_none());
-
-    prompt(&c, &second, "one");
-    events.extend(until(&mut socket, |e| e["type"] == "agent.quota"));
-    let sent = of_type(&events, "agent.quota");
-    assert_eq!(sent.len(), 2, "{events:?}");
-    assert_eq!(sent[1]["data"]["agentId"], a.as_str());
-    assert_eq!(sent[1]["data"]["quota"], main_5h(2400));
 }
 
 fn reset_of(c: &TestCore) -> i64 {

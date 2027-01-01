@@ -965,3 +965,29 @@ async fn the_projects_are_those_with_conversations() {
     folders.untrack(&session("in repo"));
     assert_eq!(now(), (vec![], 4));
 }
+
+#[test]
+fn what_a_folder_looks_like() {
+    let known = main_known("main");
+    let view = serde_json::to_value(known.view("k")).unwrap();
+    let want = serde_json::json!({
+        "key": "k",
+        "kind": "main",
+        "repo": {"key": "k", "name": "r", "root": "/r"},
+        "subpath": "web",
+        "branch": "main",
+        "head": null,
+        "gitError": null,
+        "missing": false,
+    });
+    assert_eq!(view, want);
+    let plain = Known {
+        kind: FolderKind::Plain,
+        ..Known::unknown()
+    };
+    let view = serde_json::to_value(plain.view("p")).unwrap();
+    assert_eq!(
+        (&view["kind"], &view["repo"]),
+        (&"plain".into(), &serde_json::Value::Null)
+    );
+}

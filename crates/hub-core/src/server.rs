@@ -61,8 +61,6 @@ use crate::sign_ins::SignIns;
 use crate::team_sessions::SessionsHere;
 use crate::transfers::TransfersState;
 use crate::web::WebFiles;
-#[cfg(feature = "test-hooks")]
-pub use hub_sessions::quotas::{ReadStart, ReadStarts};
 use hub_sessions::sessions::Installing;
 
 /// Windows allows about 5 s after the console window is closed.
