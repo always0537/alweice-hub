@@ -61,13 +61,7 @@ impl Given {
                 has_once.then_some(()).ok_or(NOT_ONCE)
             }
             Given::Answers(_) if !is_question => Err(NOT_A_QUESTION),
-            Given::Answers(answers) => {
-                let answer = Answer::Answers {
-                    answers: answers.clone(),
-                    own: BTreeMap::new(),
-                };
-                request.check(&answer).map_err(|_| BAD_ANSWERS)
-            }
+            Given::Answers(answers) => request.check(&picked(answers)).map_err(|_| BAD_ANSWERS),
         }
     }
 
@@ -77,24 +71,18 @@ impl Given {
             Given::Deny(_) => ("Lead denied", request.map(|request| request.title.clone())),
             Given::Answers(answers) => (
                 "Lead answered",
-                request.map(|request| labels(request, answers)),
+                request.map(|request| request.answer_label(&picked(answers))),
             ),
         };
         about.map_or_else(|| said.to_string(), |about| format!("{said}: {about}"))
     }
 }
 
-fn labels(request: &Request, answers: &BTreeMap<String, Vec<String>>) -> String {
-    let of_questions = request.questions.iter().map(|question| {
-        let picked = answers.get(&question.id).into_iter().flatten();
-        let labels = picked.filter_map(|id| {
-            let mut options = question.options.iter();
-            let option = options.find(|option| option.id == *id)?;
-            Some(option.label.as_str())
-        });
-        labels.collect::<Vec<_>>().join(", ")
-    });
-    of_questions.collect::<Vec<_>>().join("; ")
+fn picked(answers: &BTreeMap<String, Vec<String>>) -> Answer {
+    Answer::Answers {
+        answers: answers.clone(),
+        own: BTreeMap::new(),
+    }
 }
 
 pub(crate) fn request_id(args: &Value) -> Result<&str, String> {

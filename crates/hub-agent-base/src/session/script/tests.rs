@@ -775,7 +775,7 @@ async fn script_answer_closes_the_request_with_its_label() {
         SessionEvent::RequestClosed {
             request_id: "q2".into(),
             outcome: RequestOutcome::Answered,
-            label: Some("b.rs; c.rs".into()),
+            label: Some("1. b.rs\n2. c.rs".into()),
             by: None,
         }
     );
