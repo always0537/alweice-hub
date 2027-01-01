@@ -10,6 +10,8 @@ import type {
   SessionFolder,
   Terminal,
 } from '../src/api'
+import markColor from '../src/assets/alweice-mark-small.svg'
+import markWhite from '../src/assets/alweice-mark-white.svg'
 import MachineRow from '../src/components/sidebar/MachineRow.vue'
 import MachineSection from '../src/components/sidebar/MachineSection.vue'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
@@ -606,14 +608,14 @@ describe('sidebar', () => {
     await mountSidebar('/', [sessionOf('S1')])
     const theme = useTheme()
     const logo = () => byTest('brand-logo')
-    expect(logo().attributes('src')).toContain('alweice-mark-white')
+    expect(logo().attributes('src')).toBe(markWhite)
     expect(logo().attributes('alt')).toBe('')
     theme.value = 'light'
     await settle()
-    expect(logo().attributes('src')).toContain('alweice-mark-small')
+    expect(logo().attributes('src')).toBe(markColor)
     theme.value = 'monokai'
     await settle()
-    expect(logo().attributes('src')).toContain('alweice-mark-white')
+    expect(logo().attributes('src')).toBe(markWhite)
   })
 
   it('lock now button', async () => {

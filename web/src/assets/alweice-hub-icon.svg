@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Alweice Hub">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="64" x2="64" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D0B12"/>
+      <stop offset="100%" stop-color="#3E1423"/>
+    </linearGradient>
+    <linearGradient id="fg" x1="14" y1="50" x2="50" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF3B5C"/>
+      <stop offset="52%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#FDBA74"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="0.9" y="0.9" width="62.2" height="62.2" rx="14.2" fill="none" stroke="#FB7185" stroke-opacity="0.30" stroke-width="1.8"/>
+  <path fill="url(#fg)" d="M 32 13 L 49 34.5 L 38.5 34.5 L 38.5 28.5 C 38.5 24.8 35.6 22 32 22 C 28.4 22 25.5 24.8 25.5 28.5 L 25.5 34.5 L 15 34.5 Z"/>
+  <path fill="url(#fg)" d="M 15 38.5 L 21.8 38.5 L 25.5 44.8 L 32 37.5 L 38.5 44.8 L 42.2 38.5 L 49 38.5 L 41 51 L 32 42.5 L 23 51 Z"/>
+</svg>
