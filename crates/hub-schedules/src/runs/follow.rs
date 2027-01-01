@@ -20,7 +20,7 @@ impl Carried {
         let every = self.runs.look_every;
         let mut ticks = interval_at(Instant::now() + every, every);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut settles_at = was_out_of_sight.then(|| Instant::now() + every);
+        let (mut is_back, mut settles_at) = (was_out_of_sight, None);
         loop {
             if is_to_ask && outcome.is_none() {
                 let status = outside.status(self.machine(), self.id()).await;
@@ -36,9 +36,11 @@ impl Carried {
             let team = outside.team(&self.place()).await;
             let team = team.filter(|team| !team.comes_back());
             if team.as_ref().is_none_or(Team::has_stopped_for_now) {
+                (is_back, settles_at) = (true, None);
+            } else if std::mem::take(&mut is_back) {
                 settles_at = Some(Instant::now() + every);
             }
-            let has_settled = settles_at.is_none_or(|at| at <= Instant::now());
+            let has_settled = settles_at.is_none_or(|at: Instant| at <= Instant::now());
             if let Some(team) = team
                 && (has_settled || team.progress(outcome.is_some()) != Progress::Over)
                 && self.is_through_with(&team, outcome.as_ref()).await

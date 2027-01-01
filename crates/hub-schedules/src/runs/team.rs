@@ -81,7 +81,7 @@ fn has_more_to_do(seen: &Seen) -> bool {
     seen.is_still_working() || (goes_on_later(seen) && !seen.waits_for_user())
 }
 
-fn is_open(seen: &Seen) -> bool {
+pub(super) fn is_open(seen: &Seen) -> bool {
     seen.session.state != SessionState::Ended
 }
 

@@ -17,7 +17,7 @@ use tokio::time::timeout;
 use ulid::Ulid;
 
 use super::outside::{AGENT_GONE, Here, Look, MACHINE_GONE, Outside, SESSION_GONE};
-use super::team::Team;
+use super::team::{Team, is_open};
 use crate::schedule::{InFolder, Target, Work};
 use crate::scripts::{ScriptAnswer, ScriptRequest, Scripts};
 
@@ -178,11 +178,12 @@ impl Outside for ThisHub {
         let of_lead = |led_by: Option<&str>| led_by == Some(lead.session.as_str());
         let mut workers = live.all();
         workers.retain(|seen| of_lead(seen.session.led_by()));
-        let is_old = |seen: &Seen| {
-            let may_have_changed = seen.is_online || !seen.was_read;
-            may_have_changed && !live.is_whole(&seen.place.machine)
+        let is_in_between = |seen: &Seen| {
+            let machine = &seen.place.machine;
+            let is_read_again = seen.is_online && !live.is_whole(machine);
+            is_open(seen) && (is_read_again || self.machines.machines.is_followed(machine))
         };
-        if workers.iter().any(is_old) {
+        if workers.iter().any(is_in_between) {
             return None;
         }
         Some(Team {
