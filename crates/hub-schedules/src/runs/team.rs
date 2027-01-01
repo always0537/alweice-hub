@@ -12,56 +12,41 @@ pub(crate) struct Team {
 pub(super) enum Progress {
     Working,
     WaitsForUser,
-    Over,
+    Quiet,
 }
 
 impl Team {
     pub(super) fn progress(&self, has_done_its_work: bool) -> Progress {
+        let open = self.open_sessions();
         let lead_waits = self.lead.as_ref().is_some_and(Seen::waits_for_user);
-        let hears_of_workers = !self.workers.is_empty() && self.lead_still_works();
-        let lead_goes_on = self.lead.as_ref().is_some_and(goes_on_later);
-        let lead_works = !lead_waits && (!has_done_its_work || hears_of_workers || lead_goes_on);
-        let workers = self.workers_with_reports_to_be_read();
-        if lead_works || self.opens_another || workers.iter().any(has_more_to_do) {
+        let has_work_left = !has_done_its_work && !lead_waits;
+        if has_work_left || self.opens_another || open.iter().any(has_more_to_do) {
             Progress::Working
-        } else if lead_waits || workers.iter().any(Seen::waits_for_user) {
+        } else if open.iter().any(Seen::waits_for_user) {
             Progress::WaitsForUser
         } else {
-            Progress::Over
+            Progress::Quiet
         }
     }
 
-    pub(super) fn comes_back(&self) -> bool {
-        let mut open = self
-            .lead
-            .iter()
-            .chain(&self.workers)
-            .filter(|seen| is_open(seen));
-        open.any(|seen| seen.session.returning || seen.session.held_by_quota)
-    }
-
-    pub(super) fn has_stopped_for_now(&self) -> bool {
-        let mut all = self.lead.iter().chain(&self.workers);
-        all.any(goes_on_later)
-    }
-
-    fn workers_with_reports_to_be_read(&self) -> Vec<Seen> {
-        let mut workers = self.workers.clone();
-        if !self.lead.as_ref().is_some_and(is_open) {
+    fn open_sessions(&self) -> Vec<Seen> {
+        let lead = self.lead.clone().filter(is_open);
+        let mut workers: Vec<Seen> = self.open_workers().cloned().collect();
+        if lead.is_none() {
             for worker in &mut workers {
                 worker.session.report = None;
             }
         }
-        workers
+        lead.into_iter().chain(workers).collect()
     }
 
-    pub(super) fn lead_still_works(&self) -> bool {
-        self.lead.as_ref().is_some_and(Seen::is_still_working)
+    pub(super) fn has_workers(&self) -> bool {
+        self.opens_another || !self.workers.is_empty()
     }
 
-    pub(super) fn may_be_ended(&self) -> bool {
-        let mut all = self.lead.iter().chain(&self.workers);
-        !self.lead_still_works() && all.all(|seen| !is_open(seen) || has_no_background(seen))
+    pub(super) fn has_background(&self) -> bool {
+        let mut open = self.open_sessions().into_iter();
+        open.any(|seen| seen.session.background > 0 || seen.session.timers > 0)
     }
 
     pub(super) fn open_workers(&self) -> impl Iterator<Item = &Seen> {
@@ -73,18 +58,12 @@ impl Team {
     }
 }
 
-fn goes_on_later(seen: &Seen) -> bool {
-    is_open(seen) && seen.session.goes_on_later
-}
-
 fn has_more_to_do(seen: &Seen) -> bool {
-    seen.is_still_working() || (goes_on_later(seen) && !seen.waits_for_user())
+    let session = &seen.session;
+    let goes_on_later = session.goes_on_later && !seen.waits_for_user();
+    seen.is_still_working() || session.returning || session.held_by_quota || goes_on_later
 }
 
 pub(super) fn is_open(seen: &Seen) -> bool {
     seen.session.state != SessionState::Ended
-}
-
-fn has_no_background(seen: &Seen) -> bool {
-    seen.session.background == 0 && seen.session.timers == 0
 }

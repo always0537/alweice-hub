@@ -1,5 +1,5 @@
 use hub_teams::acting::Place;
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
 
 use super::Stage;
 use super::carry::{Carried, cut_off, is_no_such_run, outcome_of};
@@ -13,14 +13,14 @@ impl Carried {
         Place::new(self.machine(), session)
     }
 
-    pub(super) async fn follow(mut self, was_out_of_sight: bool) {
+    pub(super) async fn follow(mut self) {
         let outside = self.runs.outside.clone();
         let (mut news, mut changes) = (outside.run_news(), outside.team_changes());
         let (mut outcome, mut is_to_ask) = (None, true);
         let every = self.runs.look_every;
         let mut ticks = interval_at(Instant::now() + every, every);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut is_back, mut settles_at) = (was_out_of_sight, None);
+        let mut quiet_since: Option<Instant> = None;
         loop {
             if is_to_ask && outcome.is_none() {
                 let status = outside.status(self.machine(), self.id()).await;
@@ -34,24 +34,32 @@ impl Carried {
                 return self.has_lost_its_machine().await;
             }
             let team = outside.team(&self.place()).await;
-            let team = team.filter(|team| !team.comes_back());
-            if team.as_ref().is_none_or(Team::has_stopped_for_now) {
-                (is_back, settles_at) = (true, None);
-            } else if std::mem::take(&mut is_back) {
-                settles_at = Some(Instant::now() + every);
-            }
-            let has_settled = settles_at.is_none_or(|at: Instant| at <= Instant::now());
-            if let Some(team) = team
-                && (has_settled || team.progress(outcome.is_some()) != Progress::Over)
-                && self.is_through_with(&team, outcome.as_ref()).await
+            let progress = team.as_ref().map(|team| team.progress(outcome.is_some()));
+            let is_quiet = progress == Some(Progress::Quiet);
+            quiet_since = is_quiet.then(|| quiet_since.unwrap_or_else(Instant::now));
+            let is_quiet_for_long = quiet_since.is_some_and(|since| since.elapsed() >= every);
+            if let (Some(team), Some(outcome)) = (&team, &outcome)
+                && (is_quiet_for_long || !team.has_workers())
             {
-                self.leave().await;
-                return outside.forget(self.machine(), self.id()).await;
+                self.is_over(outcome).await;
+                if self.has_nothing_to_end() || (is_quiet_for_long && !team.has_background()) {
+                    self.end_what_it_opened(team).await;
+                    self.leave().await;
+                    return outside.forget(self.machine(), self.id()).await;
+                }
             }
+            if let Some(progress) = progress {
+                self.waits_for_user(progress == Progress::WaitsForUser)
+                    .await;
+            }
+            let quiet_for_long_at = quiet_since.filter(|_| !is_quiet_for_long);
+            let quiet_for_long_at = quiet_for_long_at.map(|since| since + every);
             tokio::select! {
                 _ = ticks.tick() => is_to_ask = true,
                 _ = news.changed() => is_to_ask = true,
                 _ = changes.changed() => {}
+                () = sleep_until(quiet_for_long_at.unwrap_or_else(Instant::now)),
+                    if quiet_for_long_at.is_some() => {}
             }
         }
     }
@@ -60,19 +68,6 @@ impl Carried {
         match self.change_kept(|kept| kept.is_over) {
             Some(true) => self.leave().await,
             _ => self.target_is_gone(MACHINE_GONE.to_string()).await,
-        }
-    }
-
-    async fn is_through_with(&mut self, team: &Team, outcome: Option<&Outcome>) -> bool {
-        let progress = team.progress(outcome.is_some());
-        self.waits_for_user(progress == Progress::WaitsForUser)
-            .await;
-        match (progress, outcome) {
-            (Progress::Over, Some(outcome)) => {
-                self.is_over(outcome).await;
-                self.has_ended_what_it_opened(team).await
-            }
-            _ => false,
         }
     }
 
@@ -97,17 +92,16 @@ impl Carried {
         }
         self.finish(outcome.clone()).await;
         self.change_kept(|kept| kept.is_over = true);
+        self.holds_up_no_more().await;
     }
 
-    async fn has_ended_what_it_opened(&mut self, team: &Team) -> bool {
-        if let Work::Session(_) = self.run.config.target.work {
-            return true;
-        }
-        if !team.may_be_ended() {
-            if self.run.stage != Stage::WaitingUser {
-                self.holds_up_no_more().await;
-            }
-            return false;
+    fn has_nothing_to_end(&self) -> bool {
+        matches!(self.run.config.target.work, Work::Session(_))
+    }
+
+    async fn end_what_it_opened(&self, team: &Team) {
+        if self.has_nothing_to_end() {
+            return;
         }
         for worker in team.open_workers() {
             self.end(&worker.place).await;
@@ -115,7 +109,6 @@ impl Carried {
         if !team.lead_has_ended() {
             self.end(&self.place()).await;
         }
-        true
     }
 
     async fn end(&self, session: &Place) {
