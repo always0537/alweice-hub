@@ -204,3 +204,22 @@ describe('a message of the Hub', () => {
     theMail()
   })
 })
+
+describe('a message of a schedule', () => {
+  const mail: Mail = {
+    kind: 'schedule',
+    from: { session: '', title: 'Daily work', agent: '', machine: '' },
+    text: TEXT,
+  }
+
+  it('names the schedule while it is queued, and once it was read', async () => {
+    await openS1()
+    await send(6, 'prompt_queued', { queueId: 'p1', text: TEXT, mail })
+    expect(theMail('From schedule Daily work').find('[data-test=queued]').exists()).toBe(true)
+
+    await send(7, 'user_message', { queueId: 'p1', text: TEXT, mail })
+    const read = theMail('From schedule Daily work')
+    expect(read.find('[data-test=queued]').exists()).toBe(false)
+    expect(read.findAll('b, strong, li')).toHaveLength(0)
+  })
+})

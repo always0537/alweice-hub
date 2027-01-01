@@ -26,6 +26,7 @@ import {
 } from '../src/workspace/tabs'
 import {
   answer,
+  aSchedule,
   calls,
   DEVICE,
   error,
@@ -1062,5 +1063,148 @@ describe('the plugins of a machine (PRD-67)', () => {
     sw.send({ type: 'alweice-open-plugins', machine: 'gone' })
     await settled()
     expect(pluginsOn()).toBe('this computer')
+  })
+})
+
+describe('a schedule from a notice', () => {
+  let app: ReturnType<typeof mount> | null = null
+  let r: Router
+
+  const listOf = (...ids: string[]) => ({
+    status: 200,
+    body: { schedules: ids.map((id) => aSchedule(id)), seq: 0 },
+  })
+
+  beforeEach(() => {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/schedules', listOf('A', 'B'))
+  })
+  afterEach(() => {
+    app?.unmount()
+    app = null
+    ui.dialog = 'none'
+  })
+
+  const settled = async () => {
+    for (let i = 0; i < 10; i++) await flushPromises()
+  }
+  async function load(path: string) {
+    const sw = fakeContainer(async () => fakeRegistration())
+    install(sw)
+    registerServiceWorker()
+    const history = createMemoryHistory()
+    history.replace(path)
+    r = makeRouter(history)
+    scoped(() => startSwBridge(r))
+    app = mount(App, { global: { plugins: [r] }, attachTo: document.body })
+    await settled()
+    return sw
+  }
+  const title = () => {
+    const dialog = app!.find('[data-test=schedule-dialog]')
+    return dialog.exists() ? dialog.get('h2').text() : null
+  }
+  const click = (sw: Container, schedule: unknown) =>
+    sw.send({ type: 'alweice-open-schedule', schedule })
+  async function unlock() {
+    answer('POST /api/unlock', { status: 204 })
+    await app!.get('[data-test=lock-password]').setValue('pw')
+    await app!.get('[data-test=lock-screen] form').trigger('submit')
+    await settled()
+  }
+
+  it('opens, and its group unfolds', async () => {
+    const sw = await load('/')
+    expect(app!.find('[data-test=schedule]').exists()).toBe(false)
+    click(sw, 'A')
+    await settled()
+    expect(title()).toBe('Schedule A')
+    expect(app!.findAll('[data-test=schedule]')).toHaveLength(2)
+  })
+
+  it('opens from an address, and only that goes', async () => {
+    await load('/?schedule=B&x=1#h')
+    expect(title()).toBe('Schedule B')
+    expect(r.currentRoute.value.fullPath).toBe('/?x=1#h')
+  })
+
+  it.each(['/?schedule=GONE', '/?schedule', '/?schedule=A&schedule=B'])(
+    'opens nothing for %s',
+    async (path) => {
+      await load(path)
+      expect(ui.dialog).toBe('none')
+      expect(r.currentRoute.value.fullPath).toBe('/')
+    },
+  )
+
+  it('opens one it has not heard of yet', async () => {
+    const sw = await load('/')
+    answer('GET /api/schedules', listOf('A', 'B', 'C'))
+    click(sw, 'C')
+    await settled()
+    expect(title()).toBe('Schedule C')
+  })
+
+  it.each([
+    ['another read takes over', 'resync', 'pending' as const],
+    ['that read fails', 'schedule.changed', error(500, 'INTERNAL', 'Broken.')],
+  ])('opens one it has not heard of yet, also when %s', async (_, type, first) => {
+    const sw = await load('/')
+    answer('GET /api/schedules', first, listOf('A', 'B', 'C'))
+    click(sw, 'C')
+    await settled()
+    expect(ui.dialog).toBe('none')
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 1,
+      type,
+      session: null,
+      data: aSchedule('A'),
+    })
+    await settled()
+    expect(title()).toBe('Schedule C')
+  })
+
+  it('looks again at a second click, when it could not at the first', async () => {
+    const sw = await load('/')
+    answer('GET /api/schedules', error(500, 'INTERNAL', 'Broken.'), listOf('A', 'B', 'C'))
+    click(sw, 'C')
+    await settled()
+    expect(ui.dialog).toBe('none')
+    click(sw, 'C')
+    await settled()
+    expect(title()).toBe('Schedule C')
+  })
+
+  it('waits until the page is unlocked', async () => {
+    const sw = await load('/')
+    lockNow()
+    await settled()
+    click(sw, 'A')
+    await settled()
+    expect(ui.dialog).toBe('none')
+    await unlock()
+    expect(title()).toBe('Schedule A')
+  })
+
+  it('is left to the main window', async () => {
+    const sw = await load('/')
+    identity.me!.value = { group: 'g', id: 'w', main: false }
+    click(sw, 'A')
+    await settled()
+    identity.me!.value = { group: 'g', id: 'main', main: true }
+    await settled()
+    expect(ui.dialog).toBe('none')
+    click(sw, 'B')
+    await settled()
+    expect(title()).toBe('Schedule B')
+  })
+
+  it('ignores a message that is not as agreed', async () => {
+    const sw = await load('/')
+    click(sw, 7)
+    sw.send({ type: 'alweice-open-schedule', schedule: 'A' }, null)
+    await settled()
+    expect(ui.dialog).toBe('none')
   })
 })

@@ -692,7 +692,7 @@ export type Report = ReportState & {
 }
 
 export interface Mail {
-  kind?: 'lead' | 'task' | 'report' | 'hub'
+  kind?: 'lead' | 'task' | 'report' | 'hub' | 'schedule'
   hub?: HubNews
   from: MailPeer
   lead?: MailPeer

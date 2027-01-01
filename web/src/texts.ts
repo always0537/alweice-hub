@@ -1421,6 +1421,7 @@ export const texts = {
   everyMonthAt: (day: number, time: string) => `Day ${day} of every month ${time}`,
   onceAt: (day: string, time: string) => `Once, ${day} ${time}`,
   schedules: (count: number) => `Schedules (${count})`,
+  mailFromSchedule: (name: string) => `From schedule ${name}`,
   openedBySchedule: (name: string) => `Opened by schedule ${name}`,
   scheduleClock: (name: string, next: string) => (next === '' ? name : `${name} · ${next}`),
   schedulePaused: 'Paused',

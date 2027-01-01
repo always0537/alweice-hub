@@ -23,6 +23,7 @@ export const schedulesState = reactive({
   list: null as Schedule[] | null,
   isReading: false,
   hasTried: false,
+  reads: 0,
 })
 
 const listSeq = ref<number | null>(null)
@@ -95,6 +96,7 @@ export async function readSchedules(): Promise<void> {
     if (reading !== mine) return
     schedulesState.list = schedules
     listSeq.value = seq
+    schedulesState.reads++
     mine.missed.forEach(apply)
   } catch {
     if (reading === mine) isReadOwed = true

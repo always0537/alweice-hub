@@ -1,17 +1,25 @@
-import { getCurrentScope, onScopeDispose, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { MachineId } from './api'
 import { openTransfers, transfersView } from './files/transfersView'
 import { lockState } from './lock'
 import { machinesState } from './machines'
 import { noticeTag, sessionPath } from './paths'
+import { readSchedules, scheduleOf, schedulesState } from './schedules'
 import { selectedMachine, selectedSessionId } from './selected'
 import { session } from './session'
 import { isShown, reloadSessions, sessionsOf, shownSessions } from './sessions'
-import { openPlugins } from './ui'
+import { openPlugins, openSchedule } from './ui'
 import { me } from './windows/me'
 import { isViewShown, showRight } from './workspace/rightView'
 import { closeGoneSession, tabKey, tabs } from './workspace/tabs'
+
+interface AskedSchedule {
+  id: string
+  readsBefore: number
+}
+
+const askedSchedule = ref<AskedSchedule | null>(null)
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
 
@@ -45,7 +53,12 @@ function fromOwnWorker(source: unknown): boolean {
 function listen(router: Router, sw: ServiceWorkerContainer): void {
   const onMessage = (e: MessageEvent) => {
     if (!fromOwnWorker(e.source)) return
-    const data = e.data as { type?: unknown; session?: unknown; machine?: unknown } | null
+    const data = e.data as {
+      type?: unknown
+      session?: unknown
+      machine?: unknown
+      schedule?: unknown
+    } | null
     if (typeof data !== 'object' || data === null) return
     if (data.type === 'alweice-viewing-transfers?') {
       e.ports[0]?.postMessage({
@@ -65,6 +78,10 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
     const machine: MachineId = typeof data.machine === 'string' ? data.machine : 'local'
     if (data.type === 'alweice-open-plugins') {
       if (session.phase !== 'ready' || session.signedIn) openPlugins(machine)
+      return
+    }
+    if (data.type === 'alweice-open-schedule') {
+      askForSchedule(data.schedule)
       return
     }
     if (typeof data.session !== 'string') return
@@ -160,6 +177,47 @@ function openAskedPlugins(router: Router): void {
   )
 }
 
+function askForSchedule(id: unknown): void {
+  const isMain = me.value?.main ?? true
+  const isSignedOut = session.phase === 'ready' && !session.signedIn
+  if (typeof id !== 'string' || !isMain || isSignedOut) return
+  askedSchedule.value = { id, readsBefore: schedulesState.reads }
+}
+
+function lookForAsked(): 'listed' | 'unknown' | 'gone' | null {
+  const asked = askedSchedule.value
+  if (asked === null || schedulesState.list === null) return null
+  if (scheduleOf(asked.id) !== null) return 'listed'
+  return schedulesState.reads > asked.readsBefore ? 'gone' : 'unknown'
+}
+
+function openAskedSchedule(router: Router): void {
+  watch(
+    () =>
+      session.phase === 'ready' &&
+      session.signedIn &&
+      'schedule' in router.currentRoute.value.query,
+    async (asked) => {
+      if (!asked) return
+      const route = router.currentRoute.value
+      const { schedule, ...query } = route.query
+      await router.replace({ path: route.path, query, hash: route.hash })
+      askForSchedule(schedule)
+    },
+    { immediate: true },
+  )
+  watch([lookForAsked, askedSchedule], ([found]) => {
+    if (found === null) return
+    if (found === 'unknown') {
+      if (!schedulesState.isReading) void readSchedules()
+      return
+    }
+    const { id } = askedSchedule.value!
+    askedSchedule.value = null
+    if (found === 'listed') openSchedule(id)
+  })
+}
+
 async function closeNotices(tag: string): Promise<void> {
   try {
     const reg = await registration()
@@ -184,5 +242,6 @@ export function startSwBridge(router: Router): void {
   if (sw !== undefined) listen(router, sw)
   settleFromNotification(router)
   openAskedPlugins(router)
+  openAskedSchedule(router)
   closeNoticesOnOpen()
 }
