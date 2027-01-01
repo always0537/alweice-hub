@@ -1,2 +1,344 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use hub_base::bus::Bus;
+use hub_base::clock::Clock;
+use hub_base::{Db, PartEnv};
+use hub_machines::machines::Machines;
+use hub_machines::machines::datalink::LOCAL;
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, TransactionBehavior};
+use serde_json::json;
+use tokio::sync::watch;
+use ulid::Ulid;
+
+use crate::schedule::{Button, Kept, Note, Now, Outcome, Runs, Schedule, Target};
+use crate::times::When;
+use crate::view::{Around, ScheduleView};
+use crate::{Deps, Hooks, store};
+
+#[cfg(test)]
+mod tests;
+
+const CHANGED: &str = "schedule.changed";
+const REMOVED: &str = "schedule.removed";
+
+pub(crate) struct Inner {
+    db: Db,
+    clock: Arc<dyn Clock>,
+    bus: Weak<Bus>,
+    machines: Arc<Machines>,
+    computer_name: String,
+    hooks: Hooks,
+    now: Mutex<HashMap<String, Now>>,
+    changes: watch::Sender<u64>,
+}
+
 #[derive(Clone)]
-pub struct SchedulesState {}
+pub struct SchedulesState(pub(crate) Arc<Inner>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    pub schedule: Schedule,
+    pub since: i64,
+    pub by_user: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewSchedule {
+    pub name: String,
+    pub task: String,
+    pub when: When,
+    pub target: Target,
+    pub script: Option<Vec<String>>,
+    pub script_minutes: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub name: Option<String>,
+    pub task: Option<String>,
+    pub when: Option<When>,
+    pub target: Option<Target>,
+    pub script: Option<Option<Vec<String>>>,
+    pub script_minutes: Option<u32>,
+}
+
+impl Edit {
+    fn make(self, schedule: &mut Schedule, now: i64) {
+        if let Some(name) = self.name {
+            schedule.name = name;
+        }
+        if let Some(task) = self.task {
+            schedule.task = task;
+        }
+        if let Some(when) = self.when {
+            schedule.come_at(when, now);
+        }
+        if let Some(target) = self.target {
+            schedule.target = target;
+        }
+        if let Some(script) = self.script {
+            schedule.script = script;
+        }
+        if let Some(minutes) = self.script_minutes {
+            schedule.script_minutes = minutes;
+        }
+    }
+}
+
+#[must_use = "nothing may wait to run any more"]
+pub fn begin(conn: &Connection, schedule: &str, run: &str) -> rusqlite::Result<bool> {
+    let Some(before) = store::one(conn, schedule)? else {
+        return Ok(false);
+    };
+    if before.waiting.is_none() {
+        return Ok(false);
+    }
+    let begun = Schedule {
+        waiting: None,
+        runs: Runs {
+            newest: Some(run.to_string()),
+            is_for_this_time: true,
+            ..before.runs
+        },
+        ..before
+    };
+    store::write(conn, &begun)?;
+    Ok(true)
+}
+
+impl Inner {
+    fn zone(&self) -> TimeZone {
+        self.hooks.zone()
+    }
+
+    fn now(&self) -> MutexGuard<'_, HashMap<String, Now>> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn view(&self, schedule: &Schedule) -> ScheduleView {
+        let machine = &schedule.target.machine;
+        let machine_name = if machine == LOCAL {
+            Some(self.computer_name.clone())
+        } else {
+            self.machines.get(machine).map(|machine| machine.name)
+        };
+        let around = Around {
+            at: self.clock.now(),
+            zone: &self.zone(),
+            now: self.now().get(&schedule.id).copied(),
+            machine_name,
+        };
+        ScheduleView::of(schedule, around)
+    }
+
+    fn publish(&self, kind: &str, data: serde_json::Value) {
+        if let Some(bus) = self.bus.upgrade() {
+            bus.publish(kind, None, data);
+        }
+    }
+
+    fn tell(&self, schedule: &Schedule, kept: Kept) {
+        match kept {
+            Kept::Changed => self.publish(CHANGED, json!(self.view(schedule))),
+            Kept::Removed => {
+                self.now().remove(&schedule.id);
+                self.publish(REMOVED, json!({ "id": schedule.id }));
+            }
+        }
+    }
+
+    fn wake(&self) {
+        self.changes.send_modify(|changes| *changes += 1);
+    }
+}
+
+impl SchedulesState {
+    pub(crate) fn new(env: &PartEnv, deps: &Deps, hooks: Hooks) -> SchedulesState {
+        SchedulesState(Arc::new(Inner {
+            db: env.db.clone(),
+            clock: env.clock.clone(),
+            bus: Arc::downgrade(&env.bus),
+            machines: deps.machines.machines.clone(),
+            computer_name: env.config.computer_name.clone(),
+            hooks,
+            now: Mutex::default(),
+            changes: watch::Sender::new(0),
+        }))
+    }
+
+    async fn act<T: Send + 'static>(
+        &self,
+        id: &str,
+        act: impl FnOnce(&Inner, &mut Schedule) -> (Kept, T) + Send + 'static,
+    ) -> Result<Option<(ScheduleView, T)>, String> {
+        let (inner, id) = (self.0.clone(), id.to_string());
+        let acted = self.0.db.call(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(mut schedule) = store::one(&tx, &id)? else {
+                return Ok(None);
+            };
+            let (kept, told) = act(&inner, &mut schedule);
+            match kept {
+                Kept::Changed => store::write(&tx, &schedule)?,
+                Kept::Removed => store::remove(&tx, &id)?,
+            }
+            tx.commit()?;
+            inner.tell(&schedule, kept);
+            Ok(Some((inner.view(&schedule), told)))
+        });
+        acted.await
+    }
+
+    async fn act_and_wake(
+        &self,
+        id: &str,
+        act: impl FnOnce(&Inner, &mut Schedule) -> Kept + Send + 'static,
+    ) -> Result<Option<ScheduleView>, String> {
+        let acted = self.act(id, |inner, schedule| (act(inner, schedule), ()));
+        let acted = acted.await?;
+        if acted.is_some() {
+            self.0.wake();
+        }
+        Ok(acted.map(|(view, ())| view))
+    }
+
+    pub(crate) async fn list(&self) -> Result<(Vec<ScheduleView>, u64), String> {
+        let inner = self.0.clone();
+        let listed = self.0.db.call(move |conn| {
+            let all = store::all(conn)?;
+            let seq = inner.bus.upgrade().map_or(0, |bus| bus.seq());
+            Ok((all.iter().map(|one| inner.view(one)).collect(), seq))
+        });
+        listed.await
+    }
+
+    pub(crate) async fn create(&self, new: NewSchedule) -> Result<ScheduleView, String> {
+        let schedule = Schedule {
+            id: Ulid::new().to_string(),
+            name: new.name,
+            task: new.task,
+            when: new.when,
+            target: new.target,
+            script: new.script,
+            script_minutes: new.script_minutes,
+            checked_until: self.0.clock.now(),
+            paused: None,
+            waiting: None,
+            last_check: None,
+            runs: Runs::default(),
+            last_problem: None,
+        };
+        let inner = self.0.clone();
+        let created = self.0.db.call(move |conn| {
+            store::write(conn, &schedule)?;
+            inner.tell(&schedule, Kept::Changed);
+            Ok(inner.view(&schedule))
+        });
+        let created = created.await?;
+        self.0.wake();
+        Ok(created)
+    }
+
+    pub(crate) async fn edit(&self, id: &str, edit: Edit) -> Result<Option<ScheduleView>, String> {
+        let edited = self.act_and_wake(id, move |inner, schedule| {
+            edit.make(schedule, inner.clock.now());
+            Kept::Changed
+        });
+        edited.await
+    }
+
+    pub(crate) async fn delete(&self, id: &str) -> Result<bool, String> {
+        let deleted = self.act_and_wake(id, |_, _| Kept::Removed).await?;
+        Ok(deleted.is_some())
+    }
+
+    pub(crate) async fn press(
+        &self,
+        id: &str,
+        button: Button,
+    ) -> Result<Option<ScheduleView>, String> {
+        let pressed = self.act_and_wake(id, move |inner, schedule| {
+            schedule.press(button, inner.clock.now(), &inner.zone());
+            Kept::Changed
+        });
+        pressed.await
+    }
+
+    pub async fn due(&self, now: i64) -> Result<Vec<Due>, String> {
+        let inner = self.0.clone();
+        let looked = self.0.db.call(move |conn| {
+            let zone = inner.zone();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (mut due, mut come) = (Vec::new(), Vec::new());
+            for before in store::all(&tx)? {
+                let mut schedule = before.clone();
+                schedule.look(now, &zone);
+                if schedule.checked_until != before.checked_until {
+                    store::write(&tx, &schedule)?;
+                }
+                if schedule.waiting != before.waiting {
+                    come.push(schedule.clone());
+                }
+                if let Some(waiting) = schedule.waiting {
+                    due.push(Due {
+                        schedule,
+                        since: waiting.since,
+                        by_user: waiting.by_user,
+                    });
+                }
+            }
+            tx.commit()?;
+            for schedule in &come {
+                inner.tell(schedule, Kept::Changed);
+            }
+            Ok(due)
+        });
+        looked.await
+    }
+
+    pub async fn note(&self, schedule: &str, note: Note) -> Result<(), String> {
+        let noted = self.act(schedule, move |inner, schedule| {
+            schedule.note(note.last_check, note.last_run);
+            match note.now {
+                Some(Some(now)) => drop(inner.now().insert(schedule.id.clone(), now)),
+                Some(None) => drop(inner.now().remove(&schedule.id)),
+                None => {}
+            }
+            (Kept::Changed, ())
+        });
+        noted.await.map(drop)
+    }
+
+    pub async fn get(&self, schedule: &str) -> Result<Option<Schedule>, String> {
+        let id = schedule.to_string();
+        self.0.db.call(move |conn| store::one(conn, &id)).await
+    }
+
+    pub async fn finish(
+        &self,
+        schedule: &str,
+        run: &str,
+        outcome: Outcome,
+    ) -> Result<bool, String> {
+        let run = run.to_string();
+        let finished = self.act(schedule, move |inner, schedule| {
+            let finished = schedule.finish(&run, &outcome, inner.clock.now());
+            (finished.kept, finished.is_news)
+        });
+        Ok(finished.await?.is_some_and(|(_, is_news)| is_news))
+    }
+
+    pub async fn pause(&self, schedule: &str, why: &str) -> Result<bool, String> {
+        let why = why.to_string();
+        let paused = self.act(schedule, move |_, schedule| {
+            (Kept::Changed, schedule.pause_for(&why))
+        });
+        Ok(paused.await?.is_some_and(|(_, is_news)| is_news))
+    }
+
+    pub fn changed(&self) -> watch::Receiver<u64> {
+        self.0.changes.subscribe()
+    }
+}

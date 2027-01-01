@@ -1406,8 +1406,15 @@ dependencies = [
  "croner",
  "hub-base",
  "hub-machines",
+ "hub-mask",
  "hub-teams",
  "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ulid",
  "workspace-hack",
 ]
 
