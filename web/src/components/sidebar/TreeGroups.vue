@@ -9,6 +9,7 @@ import StatusMark from '../ui/StatusMark.vue'
 import CardList from './CardList.vue'
 import GroupRow from './GroupRow.vue'
 import type { Card, GroupBy, Project, StatusGroup, StillRunning, Tree } from './model'
+import SchedulesFold from './SchedulesFold.vue'
 
 const { tree, groupBy, machine } = defineProps<{
   tree: Tree
@@ -75,6 +76,7 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
         v-if="p.single"
         :cards="p.single.cards"
         :terminals="p.single.terminals"
+        :schedules="p.single.schedules"
         :machine="machine"
         :selected="selected"
         :now="now"
@@ -104,6 +106,7 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
           v-if="!ws.collapsed"
           :cards="ws.cards"
           :terminals="ws.terminals"
+          :schedules="ws.schedules"
           :machine="machine"
           :selected="selected"
           :now="now"
@@ -168,6 +171,14 @@ const statusGroups = computed(() => (groupBy === 'status' ? (tree.groups as Stat
       :selected="selected"
       :now="now"
       @still-running="(terminal) => emit('stillRunning', terminal)"
+    />
+  </section>
+
+  <section v-if="tree.scheduleGroup" class="mt-1.5" data-test="schedule-group">
+    <SchedulesFold
+      :group="tree.scheduleGroup"
+      :now="now"
+      @toggle="emit('toggle', tree.scheduleGroup.key)"
     />
   </section>
 </template>

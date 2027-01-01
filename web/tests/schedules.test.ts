@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MachineView, Schedule, ScheduleRun, Session } from '../src/api'
 import { lockNow, lockState } from '../src/lock'
 import { resetSchedules, schedulesState } from '../src/schedules'
 import { momentText, whenText } from '../src/scheduleTimes'
+import { closeDialog, ui } from '../src/ui'
+import { tabs } from '../src/workspace/tabs'
 import {
   answer,
   aSchedule,
@@ -10,10 +13,12 @@ import {
   lastSocket,
   later,
   open,
+  sessionOf,
   settle,
   signOut,
   state,
   useFakeCore,
+  wrapper,
 } from './harness'
 
 useFakeCore()
@@ -45,6 +50,14 @@ async function openWith(...lists: Parameters<typeof answer>[1][]) {
   lastSocket().serverOpen()
   await send('hello', 0, { run: 'R' })
 }
+
+const aRun = (state: ScheduleRun['state']): ScheduleRun => ({
+  at: 100,
+  late: false,
+  state,
+  why: null,
+  session: null,
+})
 
 describe('following the schedules of the Hub', () => {
   it('reads them once signed in, and follows the events', async () => {
@@ -175,5 +188,158 @@ describe('a moment', () => {
   it('has a date when it was before today', () => {
     expect(textAt(2027, 0, 5, 7, 0)).toBe('07:00')
     expect(textAt(2027, 0, 4, 7, 0)).toBe('Jan 4 07:00')
+  })
+})
+
+describe('schedules in the sidebar', () => {
+  const NOW = new Date(2027, 0, 5, 12, 0)
+  const secondsAt = (day: number, hour: number) => new Date(2027, 0, day, hour).getTime() / 1000
+  const TODAY = secondsAt(5, 18)
+  const MONDAY = secondsAt(11, 8)
+  const VIEW = 'alweice-hub-sidebar-view'
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
+  afterEach(() => {
+    vi.useRealTimers()
+    closeDialog()
+  })
+
+  const listed = (sessions: Session[], over: object = {}) => ({
+    status: 200,
+    body: { sessions, seq: 1, run: 'R', ...over },
+  })
+  async function show(schedules: Schedule[], sessions: Session[] = []) {
+    answer('GET /api/sessions', listed(sessions))
+    await openWith(listOf(1, ...schedules))
+  }
+  const find = (name: string) => wrapper.find(`[data-test=${name}]`)
+  const textsOf = (name: string) => wrapper.findAll(`[data-test=${name}]`).map((n) => n.text())
+  const unfold = () => wrapper.get('[data-test=schedules-toggle]').trigger('click')
+  const S1 = (over: Partial<Session> = {}) => sessionOf('S1', { state: 'running', ...over })
+  const ofS1 = (id: string, over: Partial<Schedule> = {}) => aSchedule(id, { session: 'S1', ...over })
+
+  it.each<[string, Schedule[], string]>([
+    ['the next time', [ofS1('A', { nextAt: TODAY })], '18:00'],
+    ['that it is paused', [ofS1('A', { nextAt: null, paused: { why: null } })], 'Paused'],
+    [
+      'the first of two',
+      [ofS1('A', { nextAt: MONDAY }), ofS1('B', { nextAt: TODAY })],
+      '18:00 +1',
+    ],
+  ])('the card of a conversation has a clock with %s', async (_, schedules, words) => {
+    const background = [{ id: 'b', kind: 'shell' as const, description: '', startedAt: null }]
+    await show(schedules, [S1({ background })])
+    expect(textsOf('session-clock')).toEqual([words])
+    expect(textsOf('background-count')).toEqual(['1'])
+    expect(find('schedules-toggle').exists()).toBe(false)
+  })
+
+  it('a conversation without a schedule has no clock', async () => {
+    await show([aSchedule('A', { session: 'S1', machine: 'm1' })], [S1()])
+    expect(find('session').exists()).toBe(true)
+    expect(find('session-clock').exists()).toBe(false)
+  })
+
+  it('the clock opens the first schedule, not the conversation', async () => {
+    await show([ofS1('A', { nextAt: MONDAY }), ofS1('B', { nextAt: TODAY })], [S1()])
+    const clock = find('session-clock')
+    expect(clock.element.closest('a')).toBeNull()
+    await clock.trigger('click')
+    expect([ui.dialog, ui.schedule]).toEqual(['schedule', 'B'])
+    expect(tabs.value).toEqual([])
+  })
+
+  it('a conversation says which schedule opened it, also once that is renamed or gone', async () => {
+    const schedule = { id: 'A', name: 'Daily work' }
+    await show([aSchedule('A', { name: 'Daily work' })], [S1({ schedule })])
+    const told = () => find('session-opened-by').attributes('data-tip')
+    expect(told()).toBe('Opened by schedule Daily work')
+    const title = find('session-title').element
+    const mark = find('session-opened-by').element
+    expect(mark.compareDocumentPosition(title)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+
+    await send('schedule.changed', 2, aSchedule('A', { name: 'Morning' }))
+    expect(told()).toBe('Opened by schedule Daily work')
+    await send('schedule.removed', 3, { id: 'A' })
+    expect(told()).toBe('Opened by schedule Daily work')
+  })
+
+  it('a folder has them in its first row, folded until it is opened', async () => {
+    await show([aSchedule('A', { name: 'One' }), aSchedule('B', { name: 'Two' })], [S1()])
+    expect(textsOf('schedules-toggle')).toEqual(['Schedules (2)'])
+    expect(find('card-list').element.firstElementChild!.contains(find('schedules-toggle').element)).toBe(true)
+    expect(find('schedule').exists()).toBe(false)
+    await unfold()
+    expect(textsOf('schedule-name')).toEqual(['One', 'Two'])
+    expect(JSON.parse(localStorage.getItem(VIEW)!)).toMatchObject({ expanded: ['sc:/w'] })
+
+    await find('project-toggle').trigger('click')
+    expect(textsOf('group-count')).toEqual(['1'])
+  })
+
+  it('a folder without conversations is not told to have none', async () => {
+    await show([aSchedule('A', { cwd: 'F:\\work\\assistant' })])
+    expect(textsOf('project-name')).toEqual(['assistant'])
+    expect(textsOf('schedules-toggle')).toEqual(['Schedules (1)'])
+    expect(find('sidebar-no-sessions').exists()).toBe(false)
+  })
+
+  it.each<[string, Partial<Schedule>, string[]]>([
+    ['not run yet', { nextAt: TODAY }, ['18:00', 'Not yet']],
+    [
+      'that failed',
+      { nextAt: MONDAY, lastRun: aRun('failed') },
+      ['Mon 08:00', 'Failed'],
+    ],
+    ['at work', { now: 'working', lastRun: aRun('working') }, ['Working', 'Working']],
+    ['that is paused', { paused: { why: 'Gone' }, lastRun: aRun('done') }, ['Paused', 'Done']],
+    [
+      'whose script found nothing since',
+      { nextAt: TODAY, lastRun: aRun('done'), lastCheck: { at: 200, state: 'nothing', why: null } },
+      ['18:00', 'Nothing to do'],
+    ],
+    [
+      'whose script found work',
+      { nextAt: TODAY, lastRun: aRun('done'), lastCheck: { at: 200, state: 'work', why: null } },
+      ['18:00', 'Done'],
+    ],
+  ])('a row of one %s', async (_, over, words) => {
+    await show([aSchedule('A', over)])
+    await unfold()
+    expect([...textsOf('schedule-next'), ...textsOf('schedule-last')]).toEqual(words)
+  })
+
+  it('one whose conversation is gone is at the bottom, and opens', async () => {
+    await show([aSchedule('A', { session: 'gone' })], [S1()])
+    const group = wrapper.get('[data-test=schedule-group]')
+    await group.get('[data-test=schedules-toggle]').trigger('click')
+    await group.get('[data-test=schedule]').trigger('click')
+    expect([ui.dialog, ui.schedule]).toEqual(['schedule', 'A'])
+  })
+
+  it('those of an offline machine are under it, and dimmed', async () => {
+    const machine: MachineView = {
+      id: 'm1',
+      name: 'box',
+      target: 'wc@box',
+      os: 'linux',
+      state: 'offline',
+      reason: null,
+      actions: [],
+      warnings: [],
+      compatible: true,
+      remoteVersion: '0.8.0',
+      remoteApi: 1,
+    }
+    answer('GET /api/machines', { status: 200, body: { machines: [machine], configHosts: [] } })
+    answer('GET /api/machines/m1/api/sessions', listed([S1()], { offline: true }))
+    answer('GET /api/machines/m1/api/agents', error(503, 'MACHINE_OFFLINE', 'offline'))
+    await show([aSchedule('A', { machine: 'm1' }), aSchedule('B')])
+    const there = wrapper.get('[data-machine=m1]')
+    await there.get('[data-test=schedules-toggle]').trigger('click')
+    const row = there.get('[data-test=schedule]')
+    expect(row.text()).toContain('Schedule A')
+    expect(row.element.closest('li')!.dataset.offline).toBe('true')
+    expect(there.get('[data-test=session]').element.closest('li')!.dataset.offline).toBe('true')
   })
 })
