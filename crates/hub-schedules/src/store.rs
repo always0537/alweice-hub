@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::schedule::{Paused, Schedule, Target, Work};
+use crate::schedule::{InFolder, Paused, Schedule, Target, Work};
 use crate::times::When;
 
 #[cfg(test)]
@@ -35,12 +35,12 @@ fn read(row: &Row) -> rusqlite::Result<Schedule> {
     };
     let work = match row.get("session")? {
         Some(session) => Work::Session(session),
-        None => Work::Folder {
+        None => Work::Folder(InFolder {
             cwd: row.get("cwd")?,
             agent_id: row.get("agent_id")?,
             agent_name: row.get("agent_name")?,
             model: row.get("model")?,
-        },
+        }),
     };
     let is_paused: bool = row.get("paused")?;
     let why = row.get("paused_why")?;
@@ -83,12 +83,7 @@ pub(crate) fn write(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<
     let target = &schedule.target;
     let (session, folder) = match &target.work {
         Work::Session(session) => (Some(session), None),
-        Work::Folder {
-            cwd,
-            agent_id,
-            agent_name,
-            model,
-        } => (None, Some((cwd, agent_id, agent_name, model))),
+        Work::Folder(folder) => (None, Some(folder)),
     };
     let paused = schedule.paused.as_ref();
     conn.execute(
@@ -109,10 +104,10 @@ pub(crate) fn write(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<
             ":machine": target.machine,
             ":machine_name": target.machine_name,
             ":session": session,
-            ":cwd": folder.map(|(cwd, ..)| cwd),
-            ":agent_id": folder.map(|(_, id, ..)| id),
-            ":agent_name": folder.map(|(_, _, name, _)| name),
-            ":model": folder.and_then(|(.., model)| model.as_ref()),
+            ":cwd": folder.map(|folder| &folder.cwd),
+            ":agent_id": folder.map(|folder| &folder.agent_id),
+            ":agent_name": folder.map(|folder| &folder.agent_name),
+            ":model": folder.and_then(|folder| folder.model.as_ref()),
             ":script": json_or_none(schedule.script.as_ref())?,
             ":script_minutes": schedule.script_minutes,
             ":checked_until": schedule.checked_until,

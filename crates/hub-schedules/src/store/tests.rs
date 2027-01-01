@@ -1,7 +1,7 @@
 use hub_base::store::open_partial;
 
 use super::*;
-use crate::schedule::{CheckState, LastCheck, LastRun, Problem, RunState, Runs, Waiting};
+use crate::schedule::{CheckState, InFolder, LastCheck, LastRun, Problem, RunState, Runs, Waiting};
 use crate::testing::migrations;
 
 fn of_a_folder() -> Schedule {
@@ -13,12 +13,12 @@ fn of_a_folder() -> Schedule {
         target: Target {
             machine: "m1".to_string(),
             machine_name: "BOX".to_string(),
-            work: Work::Folder {
+            work: Work::Folder(InFolder {
                 cwd: "F:\\work".to_string(),
                 agent_id: "A1".to_string(),
                 agent_name: "Claude".to_string(),
                 model: Some("big".to_string()),
-            },
+            }),
         },
         script: Some(vec!["uv".to_string(), "run \"it\"".to_string()]),
         script_minutes: 7,

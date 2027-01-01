@@ -29,6 +29,7 @@ workspace-hack.workspace = true
 [dev-dependencies]
 hub-base = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 # No code uses workspace-hack, and the lint cannot leave out one dependency.
 [lints.cargo]

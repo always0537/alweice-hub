@@ -48,15 +48,15 @@ impl Rig {
         schedule.paused.map(|paused| paused.why)
     }
 
+    fn at(&self, when: When) -> Edit {
+        Edit {
+            when: Some((when, self.clock.now())),
+            ..Edit::default()
+        }
+    }
+
     async fn edit(&self, id: &str, edit: Edit) -> ScheduleView {
         self.schedules.edit(id, edit).await.unwrap().unwrap()
-    }
-}
-
-fn at(when: When) -> Edit {
-    Edit {
-        when: Some(when),
-        ..Edit::default()
     }
 }
 
@@ -110,7 +110,7 @@ async fn another_time_counts_from_now_on() {
     rig.clock.advance(2 * HOUR);
     assert_eq!(rig.waits().await, [(AT_17, false)]);
 
-    let edited = rig.edit(&id, at(When::Cron("0 16 * * *".to_string())));
+    let edited = rig.edit(&id, rig.at(When::Cron("0 16 * * *".to_string())));
     assert_eq!(edited.await.next_at, Some(START + DAY));
     assert_eq!(rig.waits().await, []);
     rig.clock.advance(DAY);
@@ -122,7 +122,7 @@ async fn the_same_time_given_again_changes_nothing() {
     let rig = Rig::start().await;
     let id = rig.create(every_day_at_17()).await;
     rig.clock.advance(2 * HOUR);
-    rig.edit(&id, at(every_day_at_17())).await;
+    rig.edit(&id, rig.at(every_day_at_17())).await;
     assert_eq!(rig.waits().await, [(AT_17, false)]);
 }
 
@@ -402,7 +402,7 @@ async fn a_single_time_moved_while_it_runs_still_comes() {
         assert_eq!(rig.waits().await.len(), 1);
         assert!(rig.begin(&id, "01A").await);
         let tomorrow = When::At("2027-01-16T17:00".to_string());
-        rig.edit(&id, at(tomorrow)).await;
+        rig.edit(&id, rig.at(tomorrow)).await;
         rig.finish(&id, "01A", outcome).await;
         assert_eq!(rig.waits().await, []);
         rig.clock.advance(DAY);

@@ -6,9 +6,11 @@ use hub_base::clock::Clock;
 use hub_base::error::{self, ApiError};
 use hub_base::log::Log;
 use hub_base::{Db, PartEnv};
+use hub_live::tool::AgentTool;
 use hub_machines::machines::Machines;
 use hub_machines::machines::datalink::LOCAL;
-use hub_machines::messages::OwnerTools;
+use hub_machines::messages::{Asker, Messages, OwnerTools};
+use hub_teams::{Machine, TeamsState};
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::json;
@@ -17,9 +19,9 @@ use ulid::Ulid;
 
 use crate::schedule::{Button, Kept, Note, Now, Outcome, Runs, Schedule, Target};
 use crate::times::When;
-use crate::tools::ScheduleTools;
+use crate::tools::{self, ScheduleTools};
 use crate::view::{Around, ScheduleView};
-use crate::{Deps, Hooks, store};
+use crate::{Deps, FoldersHere, Hooks, folders, store};
 
 #[cfg(test)]
 mod tests;
@@ -29,10 +31,13 @@ const REMOVED: &str = "schedule.removed";
 
 pub(crate) struct Inner {
     db: Db,
-    clock: Arc<dyn Clock>,
+    pub(crate) clock: Arc<dyn Clock>,
     log: Log,
     bus: Weak<Bus>,
     machines: Arc<Machines>,
+    asker: Asker,
+    pub(crate) teams: TeamsState,
+    folders: Arc<dyn FoldersHere>,
     computer_name: String,
     hooks: Hooks,
     now: Mutex<HashMap<String, Now>>,
@@ -57,28 +62,29 @@ pub(crate) struct NewSchedule {
     pub target: Target,
     pub script: Option<Vec<String>>,
     pub script_minutes: u32,
+    pub counts_from: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Edit {
     pub name: Option<String>,
     pub task: Option<String>,
-    pub when: Option<When>,
+    pub when: Option<(When, i64)>,
     pub target: Option<Target>,
     pub script: Option<Option<Vec<String>>>,
     pub script_minutes: Option<u32>,
 }
 
 impl Edit {
-    fn make(self, schedule: &mut Schedule, now: i64) {
+    fn make(self, schedule: &mut Schedule) {
         if let Some(name) = self.name {
             schedule.name = name;
         }
         if let Some(task) = self.task {
             schedule.task = task;
         }
-        if let Some(when) = self.when {
-            schedule.come_at(when, now);
+        if let Some((when, counts_from)) = self.when {
+            schedule.come_at(when, counts_from);
         }
         if let Some(target) = self.target {
             schedule.target = target;
@@ -114,8 +120,16 @@ pub fn begin(conn: &Connection, schedule: &str, run: &str) -> rusqlite::Result<b
 }
 
 impl Inner {
-    fn zone(&self) -> TimeZone {
+    pub(crate) fn zone(&self) -> TimeZone {
         self.hooks.zone()
+    }
+
+    pub(crate) async fn check_folder(
+        &self,
+        machine: &Machine,
+        folder: &str,
+    ) -> Result<String, String> {
+        folders::check(&*self.folders, &self.asker, machine, folder).await
     }
 
     fn now(&self) -> MutexGuard<'_, HashMap<String, Now>> {
@@ -160,18 +174,25 @@ impl Inner {
 }
 
 impl SchedulesState {
-    pub(crate) fn new(env: &PartEnv, deps: &Deps, hooks: Hooks) -> SchedulesState {
+    pub(crate) fn new(env: &PartEnv, deps: Deps, hooks: Hooks) -> SchedulesState {
         SchedulesState(Arc::new(Inner {
             db: env.db.clone(),
             clock: env.clock.clone(),
             log: env.log.clone(),
             bus: Arc::downgrade(&env.bus),
             machines: deps.machines.machines.clone(),
+            asker: deps.machines.asker(),
+            teams: deps.teams,
+            folders: deps.folders,
             computer_name: env.config.computer_name.clone(),
             hooks,
             now: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
+    }
+
+    pub fn tools(&self, messages: &Arc<Messages>) -> Vec<Arc<dyn AgentTool>> {
+        tools::given(&Arc::downgrade(messages))
     }
 
     pub fn owner_tools(&self) -> Arc<dyn OwnerTools> {
@@ -219,11 +240,19 @@ impl SchedulesState {
     }
 
     pub(crate) async fn list(&self) -> Result<(Vec<ScheduleView>, u64), String> {
+        self.list_where(|_| true).await
+    }
+
+    pub(crate) async fn list_where(
+        &self,
+        is_wanted: impl Fn(&Schedule) -> bool + Send + 'static,
+    ) -> Result<(Vec<ScheduleView>, u64), String> {
         let inner = self.0.clone();
         let listed = self.0.db.call(move |conn| {
             let all = store::all(conn)?;
-            let seq = inner.bus.upgrade().map_or(0, |bus| bus.seq());
-            Ok((all.iter().map(|one| inner.view(one)).collect(), seq))
+            let wanted = all.iter().filter(|schedule| is_wanted(schedule));
+            let views = wanted.map(|schedule| inner.view(schedule)).collect();
+            Ok((views, inner.bus.upgrade().map_or(0, |bus| bus.seq())))
         });
         listed.await
     }
@@ -237,7 +266,7 @@ impl SchedulesState {
             target: new.target,
             script: new.script,
             script_minutes: new.script_minutes,
-            checked_until: self.0.clock.now(),
+            checked_until: new.counts_from,
             paused: None,
             waiting: None,
             last_check: None,
@@ -256,8 +285,8 @@ impl SchedulesState {
     }
 
     pub(crate) async fn edit(&self, id: &str, edit: Edit) -> Result<Option<ScheduleView>, String> {
-        let edited = self.act_and_wake(id, move |inner, schedule| {
-            edit.make(schedule, inner.clock.now());
+        let edited = self.act_and_wake(id, move |_, schedule| {
+            edit.make(schedule);
             Kept::Changed
         });
         edited.await

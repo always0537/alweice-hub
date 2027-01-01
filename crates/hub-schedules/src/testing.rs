@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use hub_base::PartEnv;
 use hub_base::store::Migration;
 
-use crate::Deps;
+use crate::{Deps, FoldersHere};
 
 pub fn migrations() -> Vec<Migration> {
     [
@@ -11,6 +14,24 @@ pub fn migrations() -> Vec<Migration> {
         crate::MIGRATIONS,
     ]
     .concat()
+}
+
+#[derive(Default)]
+pub struct FakeFolders {
+    pub never_answers: bool,
+}
+
+#[async_trait]
+impl FoldersHere for FakeFolders {
+    async fn check(&self, folder: &str) -> Result<String, String> {
+        if self.never_answers {
+            std::future::pending::<()>().await;
+        }
+        match folder.contains("missing") {
+            true => Err("That folder does not exist.".to_string()),
+            false => Ok(folder.trim_end_matches('/').to_string()),
+        }
+    }
 }
 
 impl Deps {
@@ -23,6 +44,10 @@ impl Deps {
         };
         let teams = hub_teams::assemble(env, teams, Default::default());
         let teams = teams.await.unwrap_or_else(|e| panic!("{e}")).state;
-        Deps { machines, teams }
+        Deps {
+            machines,
+            teams,
+            folders: Arc::new(FakeFolders::default()),
+        }
     }
 }

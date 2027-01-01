@@ -7,14 +7,17 @@ use crate::times::When;
 const WAS_STOPPED: &str = "The run was stopped.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFolder {
+    pub cwd: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
     Session(String),
-    Folder {
-        cwd: String,
-        agent_id: String,
-        agent_name: String,
-        model: Option<String>,
-    },
+    Folder(InFolder),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

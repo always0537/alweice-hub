@@ -67,20 +67,19 @@ impl ScheduleView {
             When::Cron(cron) => (Some(cron), None),
             When::At(at) => (None, Some(at)),
         };
-        let (mut session, mut cwd, mut agent_id) = (None, None, None);
-        let (mut agent_name, mut model) = (None, None);
-        match schedule.target.work.clone() {
-            Work::Session(id) => session = Some(id),
-            Work::Folder {
-                cwd: folder,
-                agent_id: id,
-                agent_name: name,
-                model: of_agent,
-            } => {
-                (cwd, agent_id, agent_name) = (Some(folder), Some(id), Some(name));
-                model = of_agent;
-            }
-        }
+        let (session, folder) = match schedule.target.work.clone() {
+            Work::Session(session) => (Some(session), None),
+            Work::Folder(folder) => (None, Some(folder)),
+        };
+        let (cwd, agent_id, agent_name, model) = match folder {
+            Some(at) => (
+                Some(at.cwd),
+                Some(at.agent_id),
+                Some(at.agent_name),
+                at.model,
+            ),
+            None => (None, None, None, None),
+        };
         let next_at = match schedule.paused {
             Some(_) => None,
             None => schedule.when.next(around.at, around.zone),

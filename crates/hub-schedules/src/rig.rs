@@ -6,12 +6,15 @@ use hub_base::paths::PathRules;
 use hub_base::store::open_partial;
 use hub_base::testing::{App, part_env};
 use hub_base::{BaseHooks, Db, PartEnv};
+use hub_machines::MachinesState;
+use hub_teams::TeamsState;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
-use crate::schedule::{Button, Target, Work};
+use crate::schedule::{Button, InFolder, Target, Work};
 use crate::state::NewSchedule;
-use crate::testing::migrations;
+use crate::testing::{FakeFolders, migrations};
 use crate::times::When;
 use crate::view::ScheduleView;
 use crate::{Deps, Due, Hooks, SchedulesState};
@@ -22,10 +25,13 @@ pub(crate) const DAY: i64 = 24 * HOUR;
 
 pub(crate) struct Rig {
     _dir: tempfile::TempDir,
+    _stays_open: watch::Sender<bool>,
     pub env: PartEnv,
     pub clock: Arc<ManualClock>,
     pub app: App,
     pub schedules: SchedulesState,
+    pub machines: MachinesState,
+    pub teams: TeamsState,
     events: Subscription,
 }
 
@@ -45,25 +51,36 @@ pub(crate) fn new(when: When) -> NewSchedule {
         target: Target {
             machine: "local".to_string(),
             machine_name: "OFFICE-PC".to_string(),
-            work: Work::Folder {
+            work: Work::Folder(InFolder {
                 cwd: "/srv".to_string(),
                 agent_id: "A1".to_string(),
                 agent_name: "Work".to_string(),
                 model: None,
-            },
+            }),
         },
         script: None,
         script_minutes: 5,
+        counts_from: START,
     }
 }
 
 impl Rig {
     pub(crate) async fn start() -> Rig {
+        Rig::with(FakeFolders::default()).await
+    }
+
+    pub(crate) async fn with(folders: FakeFolders) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let conn = open_partial(dir.path(), &migrations()).unwrap();
         let (mut env, clock) = part_env(dir.path(), None, Db::new(conn), BaseHooks::default());
+        let (stays_open, closing) = watch::channel(false);
+        env.closing = closing;
         env.config.computer_name = "OFFICE-PC".to_string();
-        let deps = Deps::for_test(&env).await;
+        let deps = Deps {
+            folders: Arc::new(folders),
+            ..Deps::for_test(&env).await
+        };
+        let (machines, teams) = (deps.machines.clone(), deps.teams.clone());
         let hooks = Hooks {
             zone: Some(TimeZone::get("Asia/Taipei").unwrap()),
         };
@@ -73,10 +90,13 @@ impl Rig {
         assert_eq!(events.next().await.unwrap().kind, "hello");
         Rig {
             _dir: dir,
+            _stays_open: stays_open,
             env,
             clock,
             app,
             schedules: part.state,
+            machines,
+            teams,
             events,
         }
     }

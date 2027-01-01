@@ -33,7 +33,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::adapters::{
-    AgentParts, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines,
+    AgentParts, FoldersToCheck, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines,
     ServicesForPulls, SessionMails, SessionsToStop, ToolsOfServices, changes_of_both,
     notices_for_push,
 };
@@ -451,6 +451,7 @@ pub async fn serve(
         hub_schedules::Deps {
             machines: machines_part.state.clone(),
             teams: teams.state.clone(),
+            folders: Arc::new(FoldersToCheck(files.state.clone())),
         },
         config.hooks.schedules.clone(),
     )
@@ -464,6 +465,7 @@ pub async fn serve(
         Arc::new(SendMessage(messages.clone())),
     ];
     tools.extend(teams.state.tools(&messages));
+    tools.extend(schedules.state.tools(&messages));
     let sessions_part = hub_sessions::assemble(
         &env,
         hub_sessions::Deps {

@@ -60,7 +60,7 @@ uses = ["hub-cli", "hub-files", "hub-machines"]
 runs_the_executable = "the container runs the built alweice-hub"
 
 [mcp_cross]
-uses = ["hub-machines", "hub-sessions", "hub-teams"]
+uses = ["hub-machines", "hub-schedules", "hub-sessions", "hub-teams"]
 
 [passkey]
 uses = ["hub-base", "hub-sessions"]
@@ -97,10 +97,10 @@ runs_the_executable = "the container runs the built alweice-hub"
 uses = ["hub-machines", "hub-services", "hub-sessions", "hub-teams"]
 
 [services_cross]
-uses = ["hub-machines", "hub-services", "hub-sessions", "hub-teams"]
+uses = ["hub-machines", "hub-schedules", "hub-services", "hub-sessions", "hub-teams"]
 
 [services_remote]
-uses = ["hub-agents", "hub-machines", "hub-services", "hub-sessions", "hub-teams"]
+uses = ["hub-agents", "hub-machines", "hub-schedules", "hub-services", "hub-sessions", "hub-teams"]
 
 [services_switches_cross]
 uses = ["hub-agents", "hub-folders", "hub-services", "hub-sessions", "hub-teams"]

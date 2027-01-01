@@ -1,4 +1,6 @@
 mod api;
+mod caller;
+mod folders;
 mod hooks;
 #[cfg(test)]
 mod rig;
@@ -10,6 +12,9 @@ pub mod testing;
 pub mod times;
 mod tools;
 mod view;
+mod wish;
+
+use std::sync::Arc;
 
 use hub_base::paths::PathMatch::{Exact, Prefix};
 use hub_base::paths::{Forward, PathRule};
@@ -18,6 +23,7 @@ use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
 use hub_teams::TeamsState;
 
+pub use folders::FoldersHere;
 pub use hooks::Hooks;
 pub use state::{Due, SchedulesState, begin};
 
@@ -38,6 +44,7 @@ pub fn rules() -> Vec<PathRule> {
 pub struct Deps {
     pub machines: MachinesState,
     pub teams: TeamsState,
+    pub folders: Arc<dyn FoldersHere>,
 }
 
 pub async fn assemble(
@@ -45,7 +52,7 @@ pub async fn assemble(
     deps: Deps,
     hooks: Hooks,
 ) -> Result<Part<SchedulesState>, String> {
-    let state = SchedulesState::new(env, &deps, hooks);
+    let state = SchedulesState::new(env, deps, hooks);
     Ok(Part {
         router: api::routes().with_state(state.clone()),
         state,

@@ -38,7 +38,10 @@ use check::Hub;
 use hubs::OtherHubs;
 
 pub use hooks::Hooks;
+pub use hubs::Machine;
+pub use open::{NOT_KNOWN, TOOL_WAIT, agent_id, offline, text_of};
 pub use remote::Waits;
+pub use sight::{Around, sees};
 pub use state::TeamsState;
 
 pub const MIGRATIONS: &[Migration] = &[];

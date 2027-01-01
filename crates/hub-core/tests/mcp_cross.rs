@@ -63,6 +63,11 @@ fn mcp_answers_what_claude_and_agy_send() {
                         "end_worker",
                         "answer_worker",
                         "ask_user",
+                        "list_schedules",
+                        "create_schedule",
+                        "update_schedule",
+                        "delete_schedule",
+                        "control_schedule",
                     ];
                     assert_eq!(names, expected);
                 }
