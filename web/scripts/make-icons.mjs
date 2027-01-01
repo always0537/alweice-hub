@@ -3,18 +3,18 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
 
 const here = (path) => new URL(path, import.meta.url)
-const color = readFileSync(here('../src/assets/alweice-mark-small.svg'), 'utf8')
+const color = readFileSync(here('../src/assets/alweice-hub-icon.svg'), 'utf8')
+const badge = readFileSync(here('../src/assets/alweice-hub-badge.svg'), 'utf8')
 const white = readFileSync(here('../src/assets/alweice-mark-white.svg'), 'utf8')
-// The same as --bg of monokai in src/style.css and the color in manifest.webmanifest.
-const BG = '#272822'
+const BG = '#1D0B12'
 
 // A maskable icon must keep the mark inside the safe zone, and iPhones fill a transparent
 // apple-touch-icon with black.
 const icons = [
   { file: 'icon-192.png', size: 192, svg: color, scale: 1, bg: null },
   { file: 'icon-512.png', size: 512, svg: color, scale: 1, bg: null },
-  { file: 'icon-maskable-512.png', size: 512, svg: color, scale: 0.7, bg: BG },
-  { file: 'apple-touch-icon.png', size: 180, svg: color, scale: 0.7, bg: BG },
+  { file: 'icon-maskable-512.png', size: 512, svg: badge, scale: 1, bg: BG },
+  { file: 'apple-touch-icon.png', size: 180, svg: badge, scale: 1, bg: BG },
   // Android's status bar uses only the alpha: a white mark on nothing.
   { file: 'badge-96.png', size: 96, svg: white, scale: 1, bg: null },
 ]
