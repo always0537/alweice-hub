@@ -218,6 +218,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_opaque_origin_is_refused() {
+        let post = [("content-type", "application/json")];
+        let socket = [("upgrade", "websocket")];
+        for (method, path, more) in [
+            (Method::POST, "/api/x", post),
+            (Method::GET, "/api/events", socket),
+        ] {
+            let mut h = headers(&[("host", "127.0.0.1:7801"), ("origin", "null")]);
+            h.extend(headers(&more));
+            let refused = check_request(&method, path, &h, PORT, &[]).unwrap_err();
+            assert_eq!(
+                (refused.status.as_u16(), refused.code),
+                (403, "CROSS_SITE"),
+                "{method} {path}"
+            );
+        }
+    }
+
     fn upload_headers(mark: Option<&str>, origin: &str) -> HeaderMap {
         let mut pairs = vec![
             ("host", "127.0.0.1:7801"),

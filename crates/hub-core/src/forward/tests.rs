@@ -197,6 +197,10 @@ fn a_policy_is_the_one_this_core_gives_its_own() {
         picture.contains("frame-ancestors http://hub.example https://hub.example"),
         "{picture}"
     );
+    assert!(
+        picture.contains("connect-src https: wss: data: blob:"),
+        "{picture}"
+    );
     assert!(policy("files/raw").contains("img-src http://hub.example https://hub.example"));
     assert_eq!(policy("attachments/x.png"), "sandbox; default-src 'none'");
     for other in ["hub", "pictures/x", "pictures/x/view/y", "files/raw/x", "x"] {

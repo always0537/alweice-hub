@@ -218,8 +218,10 @@ const f = document.getElementById('f');
 r.form = 'blocked';
 f.addEventListener('submit', (e) => { r.form = e.defaultPrevented ? 'blocked' : 'ok' });
 try { f.requestSubmit() } catch (e) { r.form = 'blocked' }
-fetch('/api/sessions').then(() => 'ok', () => 'blocked').then((v) => {
-  r.fetch = v;
+const ask = (options) => fetch('/api/sessions', options).then(() => 'ok', () => 'blocked');
+Promise.all([ask(), ask({ credentials: 'include' })]).then(([plain, withCookie]) => {
+  r.fetch = plain;
+  r.fetchWithCookie = withCookie;
   document.getElementById('out').textContent = JSON.stringify(r);
 });
 </script></body>`
@@ -239,6 +241,7 @@ fetch('/api/sessions').then(() => 'ok', () => 'blocked').then((v) => {
     rtcType: 'undefined',
     form: 'blocked',
     fetch: 'blocked',
+    fetchWithCookie: 'blocked',
   })
 
   await inside.getByRole('link', { name: 'Away' }).click()
