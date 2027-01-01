@@ -7,7 +7,7 @@ use tower::ServiceExt;
 use super::{JSON, PASSWORD, Resp};
 use crate::paths::PathRules;
 use crate::web::layers;
-use crate::{AuthState, auth, lock};
+use crate::{AuthState, auth, lock, view_pass};
 
 #[derive(Clone)]
 pub struct App {
@@ -20,7 +20,8 @@ impl App {
     pub fn new(routes: Router, auth: &AuthState, rules: PathRules, web: Option<Router>) -> App {
         let routes = routes
             .merge(auth::routes(auth.clone()))
-            .merge(lock::routes(auth.clone()));
+            .merge(lock::routes(auth.clone()))
+            .merge(view_pass::routes(auth.clone(), rules.clone()));
         App {
             router: layers(routes, auth.clone(), rules, false, web),
             port: auth.port,

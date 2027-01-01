@@ -56,6 +56,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "sessions/01J/mail",
         "sessions/01J/mail/",
         "sessions//mail",
+        "view-pass",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }

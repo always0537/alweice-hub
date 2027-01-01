@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
-import { ApiError, getPicture, machinePath, type ToolItem } from '../../api'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { ApiError, getPicture, getViewPass, machinePath, reasonOf, type ToolItem } from '../../api'
 import { eventsState } from '../../events'
 import { texts } from '../../texts'
+import { touchPrimary } from '../../touch'
 import PictureEnlarged from './PictureEnlarged.vue'
 import PictureFrame from './PictureFrame.vue'
 import ToolCard from './ToolCard.vue'
@@ -99,6 +100,60 @@ const failedTool = computed<ToolItem>(() => ({
   output: state.value.kind === 'failed' ? state.value.message : null,
 }))
 
+const KEEP_BLOCKED_MS = 100_000
+
+const onTouch = touchPrimary()
+const pagePath = computed(() =>
+  machinePath(machine.value, `/api/pictures/${encodeURIComponent(id.value)}/view`),
+)
+const opening = ref(false)
+const openNote = ref<string | null>(null)
+let blocked: { url: string; until: number } | null = null
+let unmounted = false
+onBeforeUnmount(() => (unmounted = true))
+
+function setOpenNote(note: string | null) {
+  if (note !== openNote.value) void relayout(() => (openNote.value = note))
+}
+
+function openTab(page: { url: string; until: number }) {
+  // With `noopener` among the features, window.open returns null even when the tab opened.
+  const tab = window.open(page.url, '_blank')
+  if (tab) tab.opener = null
+  blocked = tab ? null : page
+  setOpenNote(tab ? null : texts.pictureOpenAgain)
+}
+
+const canOpen = () => !unmounted && state.value.kind === 'present'
+
+async function askForPage() {
+  if ((await getPicture(id.value, machine.value)) === 'expired') {
+    if (canOpen()) void relayout(() => (state.value = { kind: 'expired' }))
+    return
+  }
+  if (!canOpen()) return
+  const path = pagePath.value
+  const pass = await getViewPass(path)
+  if (canOpen()) openTab({ url: `${path}?pass=${pass}`, until: Date.now() + KEEP_BLOCKED_MS })
+}
+
+async function openWithPass() {
+  if (opening.value) return
+  if (blocked && Date.now() < blocked.until) {
+    openTab(blocked)
+    return
+  }
+  blocked = null
+  opening.value = true
+  try {
+    await askForPage()
+  } catch (e) {
+    setOpenNote(reasonOf(e))
+  } finally {
+    opening.value = false
+  }
+}
+
 async function closeEnlarged() {
   if (!enlarged.value) return
   enlarged.value = false
@@ -135,8 +190,18 @@ const action =
             data-test="picture-enlarge"
             @click="enlarged = true"
           >{{ texts.pictureEnlarge }}</button>
+          <button
+            v-if="onTouch"
+            type="button"
+            :class="action"
+            class="disabled:opacity-40"
+            :disabled="opening"
+            data-test="picture-open"
+            @click="openWithPass"
+          >{{ texts.pictureOpenInNewTab }}</button>
           <a
-            :href="machinePath(machine, `/api/pictures/${encodeURIComponent(id)}/view`)"
+            v-else
+            :href="pagePath"
             target="_blank"
             rel="noopener noreferrer"
             :class="action"
@@ -144,6 +209,12 @@ const action =
           >{{ texts.pictureOpenInNewTab }}</a>
         </template>
       </div>
+      <p
+        v-if="openNote !== null && state.kind === 'present'"
+        class="border-b border-line px-3 py-2 text-[13.5px] text-fg-2"
+        role="status"
+        data-test="picture-open-note"
+      >{{ openNote }}</p>
       <div
         v-if="state.kind === 'expired'"
         class="flex flex-col gap-1 px-3 py-2.5 text-[13.5px]"
