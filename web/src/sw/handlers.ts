@@ -282,6 +282,22 @@ function hubUpdateNotice(push: Fields): Notice | undefined {
   }
 }
 
+function scheduleNotice(push: Fields): Notice | undefined {
+  const { schedule, name } = push
+  if (!isText(schedule) || !isText(name) || name === '') return undefined
+  return {
+    title: name,
+    options: {
+      body: texts.pushKind.failed,
+      ...ICONS,
+      tag: `schedule-${schedule}`,
+      renotify: true,
+      data: { schedule },
+    },
+    ask: null,
+  }
+}
+
 /** Something it cannot read still shows a notice: browsers want one for every push. */
 export function noticeFor(data: unknown): Notice {
   const push = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>
@@ -307,6 +323,10 @@ export function noticeFor(data: unknown): Notice {
   }
   if (push.v === 1 && push.kind === 'hub-update') {
     const notice = hubUpdateNotice(push)
+    if (notice !== undefined) return notice
+  }
+  if (push.v === 1 && push.kind === 'schedule') {
+    const notice = scheduleNotice(push)
     if (notice !== undefined) return notice
   }
   const { session, title } = push
@@ -423,7 +443,11 @@ export function onPush(
   event.waitUntil(showPush(scope, readPush(event.data), newChannel))
 }
 
-type Target = Ask | { kind: 'plugins'; machine: MachineId } | { kind: 'hub' }
+type Target =
+  | Ask
+  | { kind: 'plugins'; machine: MachineId }
+  | { kind: 'hub' }
+  | { kind: 'schedule'; schedule: string }
 type OpenTo = Target | null
 
 interface Where {
@@ -467,6 +491,8 @@ function addressOf(open: OpenTo): string {
       return '/?transfers'
     case 'plugins':
       return `/?plugins=${encodeURIComponent(open.machine)}`
+    case 'schedule':
+      return `/?schedule=${encodeURIComponent(open.schedule)}`
     default:
       return '/'
   }
@@ -480,6 +506,8 @@ function messageFor(open: Target): object | null {
       return { type: 'alweice-open-transfers' }
     case 'plugins':
       return { type: 'alweice-open-plugins', machine: open.machine }
+    case 'schedule':
+      return { type: 'alweice-open-schedule', schedule: open.schedule }
     case 'hub':
       return null
   }
@@ -508,6 +536,7 @@ interface NoticeData {
   transfers?: unknown
   plugins?: unknown
   hub?: unknown
+  schedule?: unknown
 }
 
 function targetOf(data: NoticeData | null): OpenTo {
@@ -516,6 +545,7 @@ function targetOf(data: NoticeData | null): OpenTo {
   if (data.transfers === true) return { kind: 'transfers' }
   if (data.plugins === true) return { kind: 'plugins', machine }
   if (data.hub === true) return { kind: 'hub' }
+  if (typeof data.schedule === 'string') return { kind: 'schedule', schedule: data.schedule }
   return typeof data.session === 'string' ? { kind: 'session', session: data.session, machine } : null
 }
 
