@@ -215,6 +215,11 @@ impl SchedulesState {
         Arc::new(ScheduleTools(Arc::downgrade(&self.0)))
     }
 
+    #[cfg(test)]
+    pub(crate) fn this_hub(&self) -> &ThisHub {
+        &self.0.this_hub
+    }
+
     pub(crate) fn db(&self) -> &Db {
         &self.0.db
     }

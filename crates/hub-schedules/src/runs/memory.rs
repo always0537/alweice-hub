@@ -6,7 +6,7 @@ use crate::schedule::Now;
 pub(super) struct Kept {
     pub run: Run,
     pub held_up: Option<Now>,
-    pub waits_for_user: bool,
+    pub waits_for_user: Option<bool>,
     pub is_over: bool,
 }
 
@@ -20,8 +20,8 @@ pub(super) struct Memory {
 impl Kept {
     pub(super) fn new(run: Run) -> Kept {
         Kept {
-            waits_for_user: run.stage == Stage::WaitingUser,
             run,
+            waits_for_user: None,
             held_up: None,
             is_over: false,
         }
@@ -56,10 +56,14 @@ impl Memory {
         }
         let held_up = self.held_up.get(schedule).copied();
         held_up.filter(|_| is_due).or_else(|| {
-            let mut goes_on = self.of(schedule).filter(|kept| !kept.is_over);
-            let first = goes_on.next()?;
-            let waits = first.waits_for_user || goes_on.any(|kept| kept.waits_for_user);
-            Some(if waits { Now::NeedsYou } else { Now::Working })
+            let goes_on = self.of(schedule).filter(|kept| !kept.is_over);
+            let waits = goes_on.filter_map(|kept| kept.waits_for_user);
+            let needs_you = waits.reduce(|one, other| one || other)?;
+            Some(if needs_you {
+                Now::NeedsYou
+            } else {
+                Now::Working
+            })
         })
     }
 }

@@ -1113,3 +1113,55 @@ async fn a_run_that_cannot_be_written_down_does_not_begin_yet() {
     hub.started(1).await;
     hub.last_run_is(&id, RunState::Working).await;
 }
+
+#[tokio::test]
+async fn a_run_whose_machine_is_removed_holds_up_nothing() {
+    for is_over in [false, true] {
+        let hub = Hub::start().await;
+        let (id, run, session) = hub.working_on(on_the_box(new(every_minute()))).await;
+        let still = match is_over {
+            true => team(json!({"background": [{"kind": "shell"}]}), &[]),
+            false => team(idle(), &[busy()]),
+        };
+        hub.fake.team_is(&session, still);
+        hub.fake.ends(&run, act::RunState::Done, None);
+        if is_over {
+            hub.last_run_is(&id, RunState::Done).await;
+        }
+        hub.is_followed_again().await;
+        let edit = Edit {
+            target: Some(new(every_minute()).target),
+            ..Edit::default()
+        };
+        hub.rig.schedules.edit(&id, edit).await.unwrap().unwrap();
+        hub.sees(Some(Look::Gone("The machine is gone.".to_string())));
+        hub.none_kept().await;
+        let expected = match is_over {
+            true => RunState::Done,
+            false => RunState::Failed,
+        };
+        hub.last_run_is(&id, expected).await;
+        hub.rig.clock.advance(60);
+        hub.started(2).await;
+    }
+}
+
+#[tokio::test]
+async fn a_restart_does_not_say_the_user_is_needed_before_it_knows() {
+    let mut hub = Hub::start().await;
+    let (id, run, session) = hub.working().await;
+    let background = team(json!({"background": [{"kind": "shell"}]}), &[]);
+    hub.fake.team_is(&session, background);
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.now_is(&id, None).await;
+    let waits = async || hub.kept().await[0].stage == Stage::WaitingUser;
+    hub.until("it only waits to be ended", waits).await;
+    hub.fake.world().is_out_of_reach = true;
+    hub.fake.world().updating = true;
+    hub.restart().await;
+    hub.rig.clock.advance(60);
+    hub.now_is(&id, Some(Now::Update)).await;
+    hub.rig.press(&id, Button::Pause).await;
+    hub.now_is(&id, None).await;
+}

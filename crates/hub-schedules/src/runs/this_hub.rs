@@ -9,6 +9,7 @@ use hub_machines::machines::datalink::LOCAL;
 use hub_teams::TeamsState;
 use hub_teams::act::{ActError, NewRun, RunStatus};
 use hub_teams::acting::Place;
+use hub_teams::live::{LiveSessions, Seen};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
@@ -22,6 +23,9 @@ use crate::scripts::{ScriptAnswer, ScriptRequest, Scripts};
 
 const RUN_ENDED: &str = "session.run";
 const MACHINE_MOVED: &str = "machine.state";
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) struct ThisHub {
     pub machines: MachinesState,
@@ -124,9 +128,7 @@ impl Outside for ThisHub {
     async fn is_read(&self, machine: &str) {
         self.first_try(machine).await;
         self.teams.caught_up().await;
-        let is_settled = |live: &hub_teams::live::LiveSessions| {
-            live.is_whole(machine) || !live.is_online(machine)
-        };
+        let is_settled = |live: &LiveSessions| live.is_whole(machine) || !live.is_online(machine);
         self.teams.live().wait_until(is_settled).await;
     }
 
@@ -176,6 +178,10 @@ impl Outside for ThisHub {
         let of_lead = |led_by: Option<&str>| led_by == Some(lead.session.as_str());
         let mut workers = live.all();
         workers.retain(|seen| of_lead(seen.session.led_by()));
+        let is_old = |seen: &Seen| seen.is_online && !live.is_whole(&seen.place.machine);
+        if workers.iter().any(is_old) {
+            return None;
+        }
         Some(Team {
             lead: live.get(lead),
             workers,

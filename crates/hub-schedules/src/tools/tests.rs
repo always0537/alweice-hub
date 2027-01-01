@@ -8,7 +8,7 @@ use super::*;
 use crate::rig::{DAY, HOUR, Rig, START, row};
 use crate::testing::FakeFolders;
 
-mod fake;
+pub(crate) mod fake;
 
 use fake::{Here, agents, session};
 

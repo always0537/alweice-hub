@@ -19,14 +19,14 @@ impl Carried {
         loop {
             if is_to_ask && outcome.is_none() {
                 let status = outside.status(self.machine(), self.id()).await;
-                if status.is_err() && !outside.is_known(self.machine()) {
-                    return self.target_is_gone(MACHINE_GONE.to_string()).await;
-                }
                 is_to_ask = status.is_err();
                 outcome = match status {
                     Ok(status) => outcome_of(&status),
                     Err(e) => is_no_such_run(&e).then(cut_off),
                 };
+            }
+            if !outside.is_known(self.machine()) {
+                return self.has_lost_its_machine().await;
             }
             if let Some(team) = outside.team(&self.place()).await
                 && self.is_through_with(&team, outcome.as_ref()).await
@@ -39,6 +39,13 @@ impl Carried {
                 _ = news.changed() => is_to_ask = true,
                 _ = changes.changed() => {}
             }
+        }
+    }
+
+    async fn has_lost_its_machine(mut self) {
+        match self.change_kept(|kept| kept.is_over) {
+            Some(true) => self.leave().await,
+            _ => self.target_is_gone(MACHINE_GONE.to_string()).await,
         }
     }
 
@@ -56,10 +63,10 @@ impl Carried {
     }
 
     async fn waits_for_user(&mut self, waits: bool) {
-        let was = self.change_kept(|kept| std::mem::replace(&mut kept.waits_for_user, waits));
+        let was = self.change_kept(|kept| kept.waits_for_user.replace(waits));
         if waits && self.run.stage != Stage::WaitingUser {
             self.holds_up_no_more().await;
-        } else if was != Some(waits) {
+        } else if was != Some(Some(waits)) {
             self.runs.show(&self.run.schedule).await;
         }
     }

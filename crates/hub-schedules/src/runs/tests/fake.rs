@@ -208,6 +208,9 @@ impl Outside for Fake {
     async fn team(&self, lead: &Place) -> Option<Team> {
         let mut world = self.world();
         world.teams_read += 1;
+        if world.is_out_of_reach || matches!(world.sights.get(&lead.machine), Some(Look::Gone(_))) {
+            return None;
+        }
         let team = world.teams.get(&lead.session).cloned();
         Some(team.unwrap_or_default())
     }

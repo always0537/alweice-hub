@@ -7,19 +7,19 @@ use hub_teams::session::{HandedBy, Member, Session, Team};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-pub(super) struct Here {
+pub(crate) struct Here {
     pub sessions: Vec<Value>,
     pub agents: Value,
 }
 
-pub(super) fn session(id: &str, lead: Option<&str>) -> Value {
+pub(crate) fn session(id: &str, lead: Option<&str>) -> Value {
     let lead = lead.map(|lead| json!({"session": lead, "hub": "H", "title": "T", "machine": "M"}));
     json!({"id": id, "agentId": "A1", "agentName": "Work", "title": id, "cwd": "/srv",
            "updatedAt": 1, "state": "ended", "turnRunning": false, "background": [],
            "owner": null, "lead": lead, "team": null, "report": null, "asks": []})
 }
 
-pub(super) fn agents(names: &[(&str, &str)], default: Option<&str>) -> Value {
+pub(crate) fn agents(names: &[(&str, &str)], default: Option<&str>) -> Value {
     let agent = |(id, name): &(&str, &str)| json!({"id": id, "name": name, "kindName": "CLI", "status": "ok"});
     let agents: Vec<Value> = names.iter().map(agent).collect();
     json!({"agents": agents, "defaultAgentId": default})
