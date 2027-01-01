@@ -1,7 +1,6 @@
 //! A sandboxed frame has an opaque origin and sends no cookie, so a token in the address
 //! stands in for the sign-in.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 use axum::body::{Body, Bytes};
@@ -15,6 +14,7 @@ use hub_base::auth::Auth;
 use hub_base::body::{object, string_field};
 use hub_base::error::ApiError;
 use hub_base::lock::browser_sign_in;
+use hub_base::short_lived::ShortLived;
 use serde::Deserialize;
 use serde_json::json;
 use tokio_util::io::ReaderStream;
@@ -80,72 +80,40 @@ pub(crate) enum NotKept {
 struct Entry {
     grant: Grant,
     text: Option<Bytes>,
-    issued_seq: u64,
-    expires_at: i64,
 }
 
-#[derive(Default)]
-struct Table {
-    next_seq: u64,
-    entries: HashMap<String, Entry>,
-}
+pub(crate) struct ViewTokens(Mutex<ShortLived<Entry>>);
 
-#[derive(Default)]
-pub(crate) struct ViewTokens(Mutex<Table>);
+impl Default for ViewTokens {
+    fn default() -> ViewTokens {
+        ViewTokens(Mutex::new(ShortLived::new(TOKEN_LIFE_SECS, MAX_TOKENS)))
+    }
+}
 
 impl ViewTokens {
-    fn table(&self) -> std::sync::MutexGuard<'_, Table> {
+    fn table(&self) -> std::sync::MutexGuard<'_, ShortLived<Entry>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn issue(&self, grant: Grant, now: i64) -> String {
-        let token = hub_base::ids::new_hex_id();
-        let mut table = self.table();
-        table.entries.retain(|_, e| e.expires_at > now);
-        while table.entries.len() >= MAX_TOKENS {
-            let Some(oldest) = table
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.issued_seq)
-                .map(|(t, _)| t.clone())
-            else {
-                break;
-            };
-            table.entries.remove(&oldest);
-        }
-        let issued_seq = table.next_seq;
-        table.next_seq += 1;
-        table.entries.insert(
-            token.clone(),
-            Entry {
-                grant,
-                text: None,
-                issued_seq,
-                expires_at: now + TOKEN_LIFE_SECS,
-            },
-        );
-        token
+        self.table().issue(Entry { grant, text: None }, now)
     }
 
     pub(crate) fn renew(&self, token: &str, id_hash: &str, now: i64) -> bool {
         let mut table = self.table();
-        match table.entries.get_mut(token) {
-            Some(e) if e.expires_at > now && e.grant.id_hash == id_hash => {
-                e.expires_at = now + TOKEN_LIFE_SECS;
-                true
-            }
-            _ => false,
+        let owned = table
+            .get(token, now)
+            .is_some_and(|e| e.grant.id_hash == id_hash);
+        if owned {
+            table.start_again(token, now);
         }
+        owned
     }
 
     pub(crate) fn get(&self, token: &str, now: i64) -> Option<Grant> {
-        self.table()
-            .entries
-            .get(token)
-            .filter(|e| e.expires_at > now)
-            .map(|e| e.grant.clone())
+        self.table().get(token, now).map(|e| e.grant.clone())
     }
 
     pub(crate) fn keep_text(
@@ -157,16 +125,14 @@ impl ViewTokens {
         now: i64,
     ) -> Result<(), NotKept> {
         let mut table = self.table();
-        table.entries.retain(|_, e| e.expires_at > now);
+        table.drop_expired(now);
         let others: usize = table
-            .entries
             .iter()
-            .filter(|(t, _)| t.as_str() != token)
+            .filter(|(t, _)| *t != token)
             .filter_map(|(_, e)| e.text.as_ref().map(Bytes::len))
             .sum();
         let entry = table
-            .entries
-            .get_mut(token)
+            .get_mut(token, now)
             .filter(|e| e.grant.id_hash == id_hash)
             .ok_or(NotKept::Gone)?;
         if others.saturating_add(text.len()) > limit {
@@ -178,9 +144,8 @@ impl ViewTokens {
 
     pub(crate) fn text(&self, token: &str, path: &str, now: i64) -> Option<Bytes> {
         self.table()
-            .entries
-            .get(token)
-            .filter(|e| e.expires_at > now && e.grant.path == path)
+            .get(token, now)
+            .filter(|e| e.grant.path == path)
             .and_then(|e| e.text.clone())
     }
 }
