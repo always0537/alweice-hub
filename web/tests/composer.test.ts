@@ -1,4 +1,4 @@
-import { COMPACT, RESUME, setTouchPrimary } from './harness'
+import { COMPACT, RESUME, sessionOf, setTouchPrimary } from './harness'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import Composer from '../src/components/conversation/Composer.vue'
@@ -28,6 +28,7 @@ const EFFORTS = [
 function mountComposer(over: Record<string, unknown> = {}) {
   composer = mount(Composer, {
     props: {
+      session: sessionOf('S1', { state: 'running' }),
       modelValue: '',
       turnRunning: false,
       canSend: true,

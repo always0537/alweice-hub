@@ -1,4 +1,4 @@
-import './harness'
+import { sessionOf } from './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { ContextUsage } from '../src/api'
@@ -11,7 +11,7 @@ afterEach(() => {
 })
 
 function mountMeter(usage: ContextUsage | null) {
-  meter = mount(ContextMeter, { props: { usage }, attachTo: document.body })
+  meter = mount(ContextMeter, { props: { usage, session: sessionOf('S1') }, attachTo: document.body })
   return meter
 }
 
@@ -25,8 +25,9 @@ describe('context meter', () => {
     mountMeter({ used: 46210, size: 200000 })
     expect(outer().attributes('data-tip')).toBe('46k / 200k tokens')
     expect(outer().attributes('aria-label')).toBe('46k / 200k tokens')
-    expect(outer().attributes('tabindex')).toBe('0')
-    expect(outer().attributes('role')).toBe('img')
+    expect(outer().element.tagName).toBe('BUTTON')
+    expect(outer().attributes('aria-haspopup')).toBe('dialog')
+    expect(outer().attributes('aria-expanded')).toBe('false')
     expect(outer().attributes('data-find')).toBeUndefined()
     expect(percent().text()).toBe('Ctx 23%')
     for (const name of ['rounded-full', 'border', 'border-line', 'bg-sunken', 'text-muted']) {

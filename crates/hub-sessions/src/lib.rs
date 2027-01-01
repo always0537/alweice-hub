@@ -1,5 +1,6 @@
 pub mod agent_mcp;
 pub mod attachments;
+mod auto_compact_api;
 mod errors;
 mod hooks;
 mod launch_plugins;
@@ -92,6 +93,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 43,
         sql: include_str!("../migrations/0043_session_runs.sql"),
+    },
+    Migration {
+        number: 46,
+        sql: include_str!("../migrations/0046_auto_compact.sql"),
     },
 ];
 
@@ -219,6 +224,7 @@ fn routes() -> Router<SessionsState> {
     Router::new()
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(sessions_api::routes())
+        .merge(auto_compact_api::routes())
         .merge(teams_api::routes())
         .merge(runs_api::routes())
         .merge(quotas::api::routes())

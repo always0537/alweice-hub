@@ -7,8 +7,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, Item, LiveSession,
-    PluginSwitches, Prompt, Renamed, SessionDriver, SessionEvent, StartSpec, Transcript, WordsFrom,
+    AgentCtx, AgentMcpSpec, Answer, Choice, ContextParts, DriverError, ExistingSession, Item,
+    LiveSession, PluginSwitches, Prompt, Renamed, SessionDriver, SessionEvent, StartSpec,
+    Transcript, WordsFrom,
 };
 
 mod live;
@@ -104,6 +105,9 @@ pub enum ScriptCall {
         title: String,
     },
     LiveListExisting {
+        agent_session_id: String,
+    },
+    ContextParts {
         agent_session_id: String,
     },
     Close {
@@ -282,6 +286,7 @@ struct LiveScript {
     set_effort: SwitchScript,
     rename: LiveRenameScript,
     list_existing: LiveListScript,
+    context_parts: ContextScript,
     close: CloseScript,
 }
 
@@ -299,6 +304,7 @@ struct StartScript {
     efforts: Vec<Choice>,
     effort: Option<String>,
     can_send_now: bool,
+    tells_settled: bool,
     events: Vec<ScriptStep>,
 }
 
@@ -455,6 +461,14 @@ struct LiveListScript {
     message: String,
     delay_ms: u64,
     existing: Vec<ExistingSession>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ContextScript {
+    reply: OptionalReply,
+    message: String,
+    context: Option<ContextParts>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -702,6 +716,7 @@ impl SessionDriver for ScriptDriver {
             script.log,
             agent_session_id,
             start.can_send_now,
+            start.tells_settled,
             steps,
         )))
     }

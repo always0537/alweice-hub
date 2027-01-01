@@ -348,3 +348,27 @@ fn chat_writes_need_sign_in_and_same_origin() {
     );
     assert!(list(&c).is_empty());
 }
+
+#[test]
+fn a_full_conversation_is_compacted_by_the_hub() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let used = ev("usage", json!({"used": 50, "size": 100}));
+    write_script(
+        &c,
+        live(
+            json!({"agentSessionId": null}),
+            on_prompt(json!([used, turn_done()])),
+        ),
+    );
+    let half = json!({"threshold": 50}).to_string();
+    let r = send(&c, "PUT", "/api/auto-compact", Some(&half));
+    assert_eq!((r.status, r.json()["threshold"].as_i64()), (200, Some(50)));
+    let id = id_of(&create(&c, &agent, "go"));
+    let compacted = json!({"type": "compaction", "trigger": "hub"});
+    wait_until("the compaction", || {
+        let shown = items(&c, &id)["items"].as_array().unwrap().clone();
+        shown.contains(&compacted)
+    });
+    assert!(!items(&c, &id).to_string().contains("/compact"));
+}

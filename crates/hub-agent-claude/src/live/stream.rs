@@ -378,6 +378,7 @@ impl ClaudeLive {
             });
         }
         self.take_compaction(message);
+        self.take_state(message);
         if message.get("subtype").and_then(Value::as_str) != Some("init") {
             return;
         }
@@ -412,6 +413,21 @@ impl ClaudeLive {
             .to_string();
         if current != Some(model.as_str()) {
             self.model_changed(model, Asker::Nobody);
+        }
+    }
+
+    /// ported from claude-agent-sdk 0.2.205 _internal/query.py _on_session_state (which message, and
+    /// that `idle` means nothing more runs)
+    ///
+    /// Claude Code 2.1.358 sends no `idle` between a `result` and a turn of its own that follows.
+    fn take_state(&mut self, message: &Value) {
+        let field = |key: &str| message.get(key).and_then(Value::as_str);
+        if field("subtype") != Some("session_state_changed") {
+            return;
+        }
+        self.tells_state = true;
+        if field("state") == Some("idle") {
+            self.queue.push_back(SessionEvent::Settled {});
         }
     }
 

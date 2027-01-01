@@ -1381,6 +1381,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
           v-else-if="view !== null && talks"
           ref="composer"
           v-model="text"
+          :session="current"
           :turn-running="turnRunning"
           :can-send="canSend"
           :stopping="stopping"

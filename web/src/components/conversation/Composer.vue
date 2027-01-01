@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // What is copied from Word comes with a picture of it: with text in it, only the text is pasted.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
-import type { Choice, CommandSpec, ContextUsage } from '../../api'
+import type { Choice, CommandSpec, ContextUsage, Session } from '../../api'
 import { parseWebCommand } from '../../commands'
 import type { EarlierList, EarlierRow } from '../../earlier'
 import type { PendingPicture } from '../../pendingPictures'
@@ -15,6 +15,7 @@ import EarlierMenu from './EarlierMenu.vue'
 import SlashMenu from './SlashMenu.vue'
 
 const props = defineProps<{
+  session: Session
   turnRunning: boolean
   canSend: boolean
   stopping: boolean
@@ -352,7 +353,7 @@ const plain =
           <slot name="more" />
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
-          <ContextMeter v-if="usage" :usage="usage" />
+          <ContextMeter v-if="usage" :key="session.id" :usage="usage" :session="session" />
           <button
             type="button"
             :class="plain"

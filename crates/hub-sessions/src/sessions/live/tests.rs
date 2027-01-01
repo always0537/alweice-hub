@@ -3871,7 +3871,7 @@ fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn data_of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+pub(crate) fn data_of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events
         .iter()
         .filter(|e| e["type"] == kind)

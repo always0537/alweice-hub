@@ -540,6 +540,7 @@ describe('texts', () => {
     expect(texts.compacting).toBe('Compacting conversation…')
     expect(texts.compacted('manual')).toBe('Conversation compacted · manual')
     expect(texts.compacted('auto')).toBe('Conversation compacted · auto')
+    expect(texts.compacted('hub')).toBe('Conversation compacted · auto by the Hub')
   })
 
   it('command entry texts say what PRD-21 says', () => {

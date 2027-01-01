@@ -269,7 +269,7 @@ impl Side {
         if event.is_new && kept.last_end.is_none_or(|end| end.seq < event.seq) {
             kept.last_end = Some(TurnEnd {
                 seq: event.seq,
-                is_told: event.data["reason"] != "interrupted",
+                is_told: event.data["reason"] != "interrupted" && event.data["byHub"] != true,
             });
         }
     }

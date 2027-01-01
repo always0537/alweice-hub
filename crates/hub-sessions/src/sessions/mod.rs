@@ -25,6 +25,7 @@ use hub_base::log::Log;
 use hub_folders::{FolderView, Folders, Follower};
 
 mod actor;
+mod auto_compact;
 mod bus;
 mod db;
 mod leaving;
@@ -96,6 +97,7 @@ pub struct SessionView {
     pub attention: Option<Attention>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
+    pub auto_compact: Option<u8>,
     /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
     pub returning: bool,

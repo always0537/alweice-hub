@@ -194,6 +194,7 @@ impl Folder {
             | SessionEvent::Quota { .. }
             | SessionEvent::Background { .. }
             | SessionEvent::ReplyArrived {}
+            | SessionEvent::Settled {}
             | SessionEvent::Title { .. }
             | SessionEvent::PromptTaken { .. }
             | SessionEvent::PromptDropped { .. }
