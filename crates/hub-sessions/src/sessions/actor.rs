@@ -140,6 +140,7 @@ pub(super) struct Message {
     pub sender: Sender,
     pub given: Prompt,
     pub of_team: Option<OfTeam>,
+    pub run: Option<String>,
 }
 
 pub(super) enum Sender {
@@ -156,6 +157,14 @@ impl Message {
             given: Prompt::from(mail.to_prompt().as_str()),
             sender: Sender::Session(Box::new(mail)),
             of_team: None,
+            run: None,
+        }
+    }
+
+    pub fn of_run(id: String, mail: Mail) -> Message {
+        Message {
+            run: Some(id),
+            ..Message::mail(mail)
         }
     }
 
@@ -1789,6 +1798,7 @@ impl Actor {
             sender: Sender::User,
             given: Prompt::from(text.as_str()),
             of_team: None,
+            run: None,
         };
         self.prompt(message).await?;
         let open = &mut self.open[index];
@@ -1911,6 +1921,7 @@ impl Actor {
             sender,
             given: mut prompt,
             of_team,
+            run,
         } = message;
         let by_user = matches!(sender, Sender::User);
         let mail = match sender {
@@ -1923,6 +1934,8 @@ impl Actor {
             notes,
             note_ids,
             of_team,
+            is_silent: run.is_some(),
+            run,
             by_user,
             ..self.numbered(text, pictures, mail)
         };
@@ -1946,18 +1959,22 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            run: None,
+            is_silent: false,
             by_user: false,
         }
     }
 
     async fn give(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
-        self.publish("session.prompt_queued", shown(&queued));
+        if !queued.is_silent {
+            self.publish("session.prompt_queued", shown(&queued));
+        }
         self.deliver(queued, prompt).await
     }
 
     async fn deliver(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         self.start_handing(&queued);
-        if gives_title(&queued) {
+        if gives_title(&queued) && !queued.is_silent {
             self.title_if_untitled(&queued.text).await;
         }
         if let Some(over) = self.stopped_first(&queued) {
@@ -1971,6 +1988,7 @@ impl Actor {
         match added {
             Ok(()) => {
                 self.mail_waits(&queued);
+                let queued = self.show_taken(queued).await;
                 self.unread.push(queued);
                 Ok(())
             }
@@ -1983,6 +2001,16 @@ impl Actor {
                 Err(self.command_error(e))
             }
         }
+    }
+
+    async fn show_taken(&mut self, mut queued: Queued) -> Queued {
+        if std::mem::take(&mut queued.is_silent) {
+            self.publish("session.prompt_queued", shown(&queued));
+            if gives_title(&queued) {
+                self.title_if_untitled(&queued.text).await;
+            }
+        }
+        queued
     }
 
     fn start_handing(&mut self, queued: &Queued) {
@@ -2059,6 +2087,8 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            run: None,
+            is_silent: false,
             by_user: false,
         };
         if self.turn_running || !self.unread.is_empty() || !self.queue.is_empty() {
@@ -2138,6 +2168,7 @@ impl Actor {
                 self.show_work();
                 self.sessions
                     .leave_out_of_the_list(&self.id, &queued.queue_id);
+                let queued = self.show_taken(queued).await;
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
                     self.mail_waits(&queued);
@@ -2191,6 +2222,9 @@ impl Actor {
     }
 
     fn drop_queued(&mut self, queued: Queued, reason: Option<&str>) {
+        if queued.is_silent {
+            return;
+        }
         let mut data = json!({"queueId": queued.queue_id});
         if let Some(reason) = reason {
             data["reason"] = json!(reason);

@@ -23,6 +23,11 @@ impl<K, V> Default for Once<K, V> {
 }
 
 impl<K: Eq + Hash, V: Clone + Send + Sync + 'static> Once<K, V> {
+    pub fn forget(&self, key: &K) {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.remove(key);
+    }
+
     pub async fn once<F>(&self, key: K, run: impl FnOnce() -> F) -> Option<V>
     where
         F: Future<Output = V> + Send + 'static,

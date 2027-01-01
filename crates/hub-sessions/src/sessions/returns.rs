@@ -571,6 +571,8 @@ impl Sessions {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            run: None,
+            is_silent: false,
             by_user: true,
         };
         self.publish("session.prompt_queued", Some(id), shown(&queued));

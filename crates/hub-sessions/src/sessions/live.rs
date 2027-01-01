@@ -644,6 +644,7 @@ impl Sessions {
             sender: Sender::User,
             given: Prompt::from(text),
             of_team: None,
+            run: None,
         };
         let prompt = Command::Prompt { message, reply };
         if commands.send(prompt).is_ok()
@@ -768,14 +769,22 @@ impl Sessions {
             pictures: pictures.to_vec(),
             sender,
             of_team: None,
+            run: None,
         };
         self.ask(id, |reply| Command::Prompt { message, reply })
             .await
     }
 
     pub(super) async fn prompt_mail(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
+        self.give_message(id, Message::mail(mail)).await
+    }
+
+    pub(super) async fn give_message(
+        &self,
+        id: &str,
+        message: Message,
+    ) -> Result<(), SessionError> {
         self.refuse_paused_session(id)?;
-        let message = Message::mail(mail);
         self.ask(id, |reply| Command::Prompt { message, reply })
             .await
             .map(|_| ())

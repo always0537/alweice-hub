@@ -329,6 +329,12 @@ fn errors_have_their_codes_and_messages() {
             "Another Hub runs this team now.",
         ),
         (
+            SessionError::HubUpdating,
+            409,
+            "HUB_UPDATING",
+            "Alweice Hub is about to update. New work waits until that is over.",
+        ),
+        (
             SessionError::RunNotFound,
             404,
             "RUN_NOT_FOUND",

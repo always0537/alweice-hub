@@ -56,7 +56,7 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
 pub use returns::{Installing, ReturnNote, ReturnNoteKind};
-pub use runs::{RunState, RunView, ScheduleName};
+pub use runs::{NewRun, RunSchedule, RunState, RunTo, RunView, ScheduleName, StartedRun};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -162,6 +162,10 @@ pub struct Queued {
     pub note_ids: Vec<String>,
     #[serde(skip)]
     pub of_team: Option<actor::team_mail::OfTeam>,
+    #[serde(skip)]
+    pub run: Option<String>,
+    #[serde(skip)]
+    pub is_silent: bool,
     #[serde(skip)]
     pub by_user: bool,
 }
@@ -283,6 +287,7 @@ pub enum SessionError {
     NoSuchReport,
     NotAWorker,
     UserOnly,
+    HubUpdating,
     RunNotFound,
     Internal(String),
 }
@@ -327,6 +332,7 @@ impl SessionError {
             SessionError::TeamTaken => "TEAM_TAKEN",
             SessionError::NotAWorker => "NOT_A_WORKER",
             SessionError::UserOnly => "USER_ONLY",
+            SessionError::HubUpdating => "HUB_UPDATING",
             SessionError::RunNotFound => "RUN_NOT_FOUND",
             SessionError::Internal(_) => "INTERNAL",
         }
@@ -356,6 +362,7 @@ impl SessionError {
             | SessionError::TeamTaken
             | SessionError::NotAWorker
             | SessionError::UserOnly
+            | SessionError::HubUpdating
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -443,6 +450,9 @@ impl fmt::Display for SessionError {
             SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
             SessionError::NotAWorker => f.write_str("This session is not a worker."),
             SessionError::UserOnly => f.write_str("Only the user can answer this."),
+            SessionError::HubUpdating => f.write_str(
+                "Alweice Hub is about to update. New work waits until that is over.",
+            ),
             SessionError::RunNotFound => f.write_str("Run not found."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
@@ -494,6 +504,7 @@ pub struct Sessions {
     list_updates: Arc<Mutex<JoinSet<()>>>,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
+    runs_given: Arc<runs::RunsGiven>,
 }
 
 impl Sessions {
@@ -553,6 +564,7 @@ impl Sessions {
             list_updates: Arc::default(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
+            runs_given: Arc::default(),
         }
     }
 
