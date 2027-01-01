@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -24,13 +25,14 @@ impl End {
         self.kept.drain(..too_many);
     }
 
-    pub(super) async fn read_from(&mut self, pipe: Option<impl AsyncRead + Unpin>) {
+    pub(super) async fn read_from(end: &Mutex<End>, pipe: Option<impl AsyncRead + Unpin>) {
         let Some(mut pipe) = pipe else { return };
         let mut chunk = [0u8; 8192];
         while let Ok(read) = pipe.read(&mut chunk).await
             && read > 0
         {
-            self.add(&chunk[..read]);
+            let mut end = end.lock().unwrap_or_else(PoisonError::into_inner);
+            end.add(&chunk[..read]);
         }
     }
 

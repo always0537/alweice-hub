@@ -17,6 +17,8 @@ mod profile;
 pub mod pty;
 #[cfg(feature = "process")]
 mod run_once;
+#[cfg(feature = "process")]
+pub mod script;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -204,6 +206,10 @@ pub struct ProcessGroup(os::ProcessGroup);
 impl ProcessGroup {
     pub fn kill(&self) {
         self.0.kill();
+    }
+
+    pub fn release(self) {
+        self.0.release();
     }
 }
 
