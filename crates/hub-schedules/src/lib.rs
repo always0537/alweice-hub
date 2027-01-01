@@ -54,9 +54,10 @@ pub async fn assemble(
     hooks: Hooks,
 ) -> Result<Part<SchedulesState>, String> {
     let state = SchedulesState::new(env, deps, hooks);
+    let scripts = state.scripts().clone();
     Ok(Part {
         router: api::routes().with_state(state.clone()),
+        stop: Box::new(move || Box::pin(async move { scripts.stop().await })),
         state,
-        stop: Box::new(|| Box::pin(async {})),
     })
 }

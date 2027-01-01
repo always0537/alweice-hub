@@ -1,12 +1,16 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use hub_agent_base::session::Variables;
 use hub_platform::{HostOs, find_executable, host_os};
 use serde_json::json;
 
 use super::end::{End, KEPT};
+use super::kept::{NotHere, Runner};
 use super::*;
+use crate::rig::Rig;
 
 fn of(command: Vec<String>, cwd: &Path) -> ScriptRequest {
     ScriptRequest {
@@ -44,11 +48,13 @@ fn in_shell(windows: &str, linux: &str) -> Vec<String> {
     command.into_iter().map(str::to_string).collect()
 }
 
-fn leaves_one_behind() -> Vec<String> {
+fn starts_another_and(windows: &str, linux: &str) -> Vec<String> {
     in_shell(
-        "$p = Start-Process ping -ArgumentList '-n','61','127.0.0.1' -NoNewWindow -PassThru; \
-         Set-Content -Encoding ascii -Path pid -Value $p.Id; Write-Output done",
-        "sleep 60 & echo $! > pid; echo done",
+        &format!(
+            "$p = Start-Process ping -ArgumentList '-n','61','127.0.0.1' -NoNewWindow -PassThru; \
+             Set-Content -Encoding ascii -Path pid -Value $p.Id; {windows}"
+        ),
+        &format!("sleep 60 & echo $! > pid; {linux}"),
     )
 }
 
@@ -201,8 +207,9 @@ async fn what_the_system_says_of_a_file_it_cannot_run_is_told() {
 #[tokio::test]
 async fn what_a_script_leaves_behind_ends_with_it() {
     let dir = tempfile::tempdir().unwrap();
+    let command = starts_another_and("'done'", "echo done");
     let begun = Instant::now();
-    let told = over(run_here(&of(leaves_one_behind(), dir.path())).await);
+    let told = over(run_here(&of(command, dir.path())).await);
     assert!(begun.elapsed() < Duration::from_secs(40));
     assert_eq!((told.code, told.timed_out), (Some(0), false));
     assert_eq!(told.stdout.lines().last(), Some("done"));
@@ -237,4 +244,166 @@ fn answers_are_told_in_json() {
         serde_json::from_value::<Vec<ScriptAnswer>>(told).unwrap(),
         answers
     );
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Takes {
+    time: Duration,
+    runs: AtomicUsize,
+}
+
+fn done() -> ScriptAnswer {
+    ScriptAnswer::Over(Over {
+        code: Some(0),
+        stdout: "news".to_string(),
+        stderr: String::new(),
+        timed_out: false,
+    })
+}
+
+#[async_trait]
+impl Runner for Takes {
+    async fn run(&self, _request: &ScriptRequest) -> ScriptAnswer {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.time).await;
+        done()
+    }
+}
+
+fn taking(time: Duration, hooks: &Hooks) -> (Arc<Takes>, KeptRuns) {
+    let takes = Arc::new(Takes {
+        time,
+        ..Takes::default()
+    });
+    (takes.clone(), KeptRuns::new(takes, hooks.script_wait()))
+}
+
+impl Takes {
+    fn count(&self) -> usize {
+        self.runs.load(Ordering::SeqCst)
+    }
+}
+
+fn first() -> ScriptRequest {
+    of(vec!["poll".to_string()], Path::new("/srv"))
+}
+
+fn again() -> ScriptRequest {
+    ScriptRequest {
+        ask: true,
+        ..first()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_script_runs_on_and_is_asked_about_again() {
+    let hooks = Hooks {
+        script_wait: Some(Duration::from_secs(1)),
+        ..Hooks::default()
+    };
+    let (takes, runs) = taking(Duration::from_millis(1500), &hooks);
+    assert_eq!(runs.ask(first()).await, Ok(ScriptAnswer::Running));
+    assert_eq!(runs.ask(again()).await, Ok(done()));
+    assert_eq!(runs.ask(first()).await, Ok(done()));
+    assert_eq!(takes.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_script_runs_on_when_nobody_waits_for_it() {
+    let (takes, runs) = taking(Duration::from_secs(5), &Hooks::default());
+    let left = tokio::time::timeout(Duration::from_secs(1), runs.ask(first())).await;
+    assert!(left.is_err());
+    assert_eq!(runs.ask(again()).await, Ok(done()));
+    assert_eq!(takes.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_script_asked_for_twice_at_once_runs_once() {
+    let (takes, runs) = taking(Duration::from_secs(1), &Hooks::default());
+    let both = tokio::join!(runs.ask(first()), runs.ask(first()));
+    assert_eq!(both, (Ok(done()), Ok(done())));
+    assert_eq!(takes.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_became_of_a_script_is_kept_for_ten_minutes_after_its_end() {
+    let (takes, runs) = taking(11 * MINUTE, &Hooks::default());
+    let begun = tokio::time::Instant::now();
+    assert_eq!(runs.ask(first()).await, Ok(ScriptAnswer::Running));
+    assert_eq!(begun.elapsed(), Duration::from_secs(20));
+    let end = begun + 11 * MINUTE;
+    for after in [1, 9] {
+        tokio::time::sleep_until(end + after * MINUTE).await;
+        assert_eq!(runs.ask(again()).await, Ok(done()), "{after} minutes");
+    }
+    tokio::time::sleep_until(end + 11 * MINUTE).await;
+    assert_eq!(runs.ask(again()).await, Err(NotHere));
+    assert_eq!(takes.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn asking_about_a_script_nobody_started_starts_nothing() {
+    let (takes, runs) = taking(Duration::ZERO, &Hooks::default());
+    assert_eq!(runs.ask(again()).await, Err(NotHere));
+    assert_eq!(runs.ask(first()).await, Ok(done()));
+    assert_eq!(takes.count(), 1);
+}
+
+struct Given(Result<Variables, String>);
+
+#[async_trait]
+impl AgentVariables for Given {
+    async fn of(&self, _agent: &str) -> Result<Variables, String> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_script_does_not_run_without_the_variables_of_its_agent() {
+    for why in ["The Hub is still starting.", "no such table"] {
+        let rig = Rig::start().await;
+        if why == "no such table" {
+            let unread = Given(Err(why.to_string()));
+            rig.schedules.scripts().set_variables(Arc::new(unread));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let request = of(in_shell("'news'", "echo news"), dir.path());
+        let answer = rig.schedules.scripts().0.runs.ask(request).await.unwrap();
+        let other = (NotStartedCode::Other, why.to_string());
+        assert_eq!(not_started(answer), other);
+    }
+}
+
+#[tokio::test]
+async fn a_script_ends_when_the_hub_stops() {
+    let rig = Rig::start().await;
+    let scripts = rig.schedules.scripts().clone();
+    scripts.set_variables(Arc::new(Given(Ok(Variables::default()))));
+    let dir = tempfile::tempdir().unwrap();
+    let command = starts_another_and("Start-Sleep -Seconds 60", "sleep 60");
+    let request = of(command, dir.path());
+    let asking = {
+        let (scripts, request) = (scripts.clone(), request.clone());
+        tokio::spawn(async move { scripts.0.runs.ask(request).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let other = loop {
+        if let Some(pid) = read_pid(dir.path()) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the script never started");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let begun = Instant::now();
+    (rig.stop)().await;
+    assert!(begun.elapsed() < Duration::from_secs(2));
+    assert!(gone_within_5s(other).await, "{other} still runs");
+    assert_eq!(asking.await.unwrap(), Err(NotHere));
+    let late = ScriptRequest {
+        id: "01B".to_string(),
+        ..request
+    };
+    assert_eq!(scripts.0.runs.ask(late).await, Err(NotHere));
 }

@@ -1,3 +1,4 @@
+use std::pin::Pin;
 use std::sync::Arc;
 
 use hub_base::bus::{Bus, Subscription};
@@ -23,6 +24,8 @@ pub(crate) const START: i64 = hub_base::testing::START;
 pub(crate) const HOUR: i64 = 3600;
 pub(crate) const DAY: i64 = 24 * HOUR;
 
+pub(crate) type Stop = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
 pub(crate) struct Rig {
     _dir: tempfile::TempDir,
     _stays_open: watch::Sender<bool>,
@@ -33,6 +36,7 @@ pub(crate) struct Rig {
     pub machines: MachinesState,
     pub teams: TeamsState,
     events: Subscription,
+    pub stop: Stop,
 }
 
 pub(crate) fn every_day_at_17() -> When {
@@ -83,6 +87,7 @@ impl Rig {
         let (machines, teams) = (deps.machines.clone(), deps.teams.clone());
         let hooks = Hooks {
             zone: Some(TimeZone::get("Asia/Taipei").unwrap()),
+            ..Hooks::default()
         };
         let part = crate::assemble(&env, deps, hooks).await.unwrap();
         let app = App::new(part.router, &env.auth, PathRules::new(crate::rules()), None);
@@ -98,6 +103,7 @@ impl Rig {
             machines,
             teams,
             events,
+            stop: part.stop,
         }
     }
 
