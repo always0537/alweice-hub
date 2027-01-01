@@ -4,6 +4,7 @@ mod folders;
 mod hooks;
 #[cfg(test)]
 mod rig;
+mod runs;
 pub mod schedule;
 pub mod scripts;
 mod state;
@@ -23,15 +24,23 @@ use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
 use hub_teams::TeamsState;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 
 pub use folders::FoldersHere;
 pub use hooks::Hooks;
 pub use state::{Due, SchedulesState};
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    number: 44,
-    sql: include_str!("../migrations/0044_schedules.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 44,
+        sql: include_str!("../migrations/0044_schedules.sql"),
+    },
+    Migration {
+        number: 45,
+        sql: include_str!("../migrations/0045_schedule_runs.sql"),
+    },
+];
 
 pub fn rules() -> Vec<PathRule> {
     let refused = |path| PathRule {
@@ -55,6 +64,7 @@ pub struct Deps {
     pub machines: MachinesState,
     pub teams: TeamsState,
     pub folders: Arc<dyn FoldersHere>,
+    pub notices: UnboundedSender<Value>,
 }
 
 pub async fn assemble(

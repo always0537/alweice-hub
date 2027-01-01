@@ -15,7 +15,7 @@ use crate::view::ScheduleView;
 use crate::wish::Wish;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const LIST: &str = "list_schedules";
 const CREATE: &str = "create_schedule";

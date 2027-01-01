@@ -451,12 +451,14 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
+    let (schedule_notices_tx, schedule_notices) = tokio::sync::mpsc::unbounded_channel();
     let schedules = hub_schedules::assemble(
         &env,
         hub_schedules::Deps {
             machines: machines_part.state.clone(),
             teams: teams.state.clone(),
             folders: Arc::new(FoldersToCheck(files.state.clone())),
+            notices: schedule_notices_tx,
         },
         config.hooks.schedules.clone(),
     )
@@ -513,7 +515,6 @@ pub async fn serve(
     }));
     let (notes, notices) = notices_for_push(&sessions, notices);
     let (plugin_notices_tx, plugin_notices) = tokio::sync::mpsc::unbounded_channel();
-    let (_, schedule_notices) = tokio::sync::mpsc::unbounded_channel();
     machines_part
         .state
         .set_notes(&notes, notices, plugin_notices, schedule_notices);
@@ -628,6 +629,7 @@ pub async fn serve(
     state.transfers.start_up().await;
     state.machines_part.follow();
     sessions.bring_back();
+    schedules.state.start();
     Ok(RunningServer {
         addr,
         web_found,

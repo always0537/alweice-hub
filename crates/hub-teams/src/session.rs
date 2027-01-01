@@ -74,6 +74,10 @@ pub struct Session {
     pub state: SessionState,
     pub turn_running: bool,
     pub background: usize,
+    pub timers: usize,
+    pub returning: bool,
+    pub held_by_quota: bool,
+    pub goes_on_later: bool,
     pub owner: Option<String>,
     pub lead: Option<Member>,
     pub team: Option<Team>,
@@ -91,9 +95,16 @@ fn each<T: for<'a> Deserialize<'a>>(values: &Value) -> Vec<T> {
     values.filter_map(read).collect()
 }
 
-fn running_background(items: &Value) -> usize {
-    let items = items.as_array().into_iter().flatten();
-    items.filter(|item| item["kind"] != "scheduled").count()
+fn background_and_timers(items: &Value) -> (usize, usize) {
+    let items: Vec<&Value> = items.as_array().into_iter().flatten().collect();
+    let timers = items.iter().filter(|item| item["kind"] == "scheduled");
+    let timers = timers.count();
+    (items.len() - timers, timers)
+}
+
+fn says_quota(notes: &Value) -> bool {
+    let mut notes = notes.as_array().into_iter().flatten();
+    notes.any(|note| note["kind"] == "quota")
 }
 
 impl Session {
@@ -127,7 +138,12 @@ impl Session {
                 "updatedAt" => self.updated_at = read(value).unwrap_or_default(),
                 "state" => self.state = read(value).unwrap_or_default(),
                 "turnRunning" => self.turn_running = read(value).unwrap_or_default(),
-                "background" => self.background = running_background(value),
+                "background" => {
+                    (self.background, self.timers) = background_and_timers(value);
+                }
+                "returning" => self.returning = read(value).unwrap_or_default(),
+                "goesOnLater" => self.goes_on_later = read(value).unwrap_or_default(),
+                "returnNotes" => self.held_by_quota = says_quota(value),
                 "owner" => self.owner = read(value),
                 "lead" => self.lead = read(value),
                 "team" => self.team = read(value),

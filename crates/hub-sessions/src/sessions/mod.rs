@@ -99,6 +99,7 @@ pub struct SessionView {
     /// `self` for this Hub's own, else the SHA-256 of the launch: the launch itself is a secret.
     pub owner: Option<String>,
     pub returning: bool,
+    pub goes_on_later: bool,
     pub return_notes: Vec<ReturnNote>,
     pub folder: FolderView,
     pub lead: Option<TeamMember>,

@@ -80,6 +80,7 @@ pub struct TestCore {
     #[cfg(feature = "test-hooks")]
     pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
     pub team_waits: Option<hub_teams::Waits>,
+    pub schedules_look: Option<Duration>,
     #[cfg(feature = "test-hooks")]
     pub services: Option<Vec<hub_services::Service>>,
     pub updater: Arc<updater::FakeUpdater>,
@@ -156,6 +157,7 @@ impl TestCore {
             #[cfg(feature = "test-hooks")]
             carry_on_hold: None,
             team_waits: None,
+            schedules_look: None,
             #[cfg(feature = "test-hooks")]
             services: None,
             updater: Arc::default(),
@@ -231,6 +233,7 @@ impl TestCore {
         hooks.machines.ssh_programs = self.ssh_programs.clone();
         hooks.machines.add_hold = self.add_hold.clone();
         hooks.machines.carry_on_hold = self.carry_on_hold.clone();
+        hooks.schedules.look_every = self.schedules_look;
         hooks.services.services = self.services.clone();
         hooks.teams.waits = self.team_waits;
         hooks.transfers.transfer_item_delay = self.transfer_item_delay;

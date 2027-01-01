@@ -9,7 +9,7 @@ use crate::times::When;
 #[cfg(test)]
 mod tests;
 
-fn as_json(value: &impl Serialize) -> rusqlite::Result<String> {
+pub(crate) fn as_json(value: &impl Serialize) -> rusqlite::Result<String> {
     serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 

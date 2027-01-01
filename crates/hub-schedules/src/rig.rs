@@ -1,5 +1,6 @@
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hub_base::bus::{Bus, Subscription};
 use hub_base::clock::{Clock, ManualClock};
@@ -111,6 +112,7 @@ impl Rig {
         let (machines, teams) = (deps.machines.clone(), deps.teams.clone());
         let hooks = Hooks {
             zone: Some(TimeZone::get("Asia/Taipei").unwrap()),
+            look_every: Some(Duration::from_millis(10)),
             ..Hooks::default()
         };
         let part = crate::assemble(&env, deps, hooks).await.unwrap();

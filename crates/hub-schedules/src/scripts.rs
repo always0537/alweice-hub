@@ -33,7 +33,7 @@ const PATH: &str = "/api/schedule-scripts";
 
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
-const NOT_FOUND: &str = "SCRIPT_NOT_FOUND";
+pub(crate) const NOT_FOUND: &str = "SCRIPT_NOT_FOUND";
 const NOT_HERE: &str = "This script is not running here.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

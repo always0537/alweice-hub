@@ -92,7 +92,7 @@ impl Actor {
         let words = reason.as_ref().map(|mail| mail.text.clone());
         if let Some(reason) = reason {
             self.prompt(Message::mail(*reason)).await?;
-            self.sessions.live().user_or_session_wrote(&self.id);
+            self.sessions.user_or_session_wrote(&self.id);
         }
         let words = words.unwrap_or_default();
         let refused = self
