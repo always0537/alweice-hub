@@ -1,3 +1,4 @@
+mod api;
 mod hooks;
 #[cfg(test)]
 mod rig;
@@ -9,8 +10,8 @@ pub mod testing;
 pub mod times;
 mod view;
 
-use axum::Router;
-use hub_base::paths::PathRule;
+use hub_base::paths::PathMatch::{Exact, Prefix};
+use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
@@ -25,7 +26,12 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 pub fn rules() -> Vec<PathRule> {
-    Vec::new()
+    [Exact("/api/schedules"), Prefix("/api/schedules/")]
+        .map(|path| PathRule {
+            forward: Forward::Refused,
+            ..PathRule::new(path)
+        })
+        .to_vec()
 }
 
 pub struct Deps {
@@ -38,9 +44,10 @@ pub async fn assemble(
     deps: Deps,
     hooks: Hooks,
 ) -> Result<Part<SchedulesState>, String> {
+    let state = SchedulesState::new(env, &deps, hooks);
     Ok(Part {
-        router: Router::new(),
-        state: SchedulesState::new(env, &deps, hooks),
+        router: api::routes().with_state(state.clone()),
+        state,
         stop: Box::new(|| Box::pin(async {})),
     })
 }

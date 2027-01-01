@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use hub_base::bus::{Bus, Subscription};
 use hub_base::clock::{Clock, ManualClock};
+use hub_base::paths::PathRules;
 use hub_base::store::open_partial;
-use hub_base::testing::part_env;
+use hub_base::testing::{App, part_env};
 use hub_base::{BaseHooks, Db, PartEnv};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -23,6 +24,7 @@ pub(crate) struct Rig {
     _dir: tempfile::TempDir,
     pub env: PartEnv,
     pub clock: Arc<ManualClock>,
+    pub app: App,
     pub schedules: SchedulesState,
     events: Subscription,
 }
@@ -66,12 +68,14 @@ impl Rig {
             zone: Some(TimeZone::get("Asia/Taipei").unwrap()),
         };
         let part = crate::assemble(&env, deps, hooks).await.unwrap();
+        let app = App::new(part.router, &env.auth, PathRules::new(crate::rules()), None);
         let mut events = env.bus.subscribe(0, None);
         assert_eq!(events.next().await.unwrap().kind, "hello");
         Rig {
             _dir: dir,
             env,
             clock,
+            app,
             schedules: part.state,
             events,
         }

@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
+use hub_base::error::{self, ApiError};
+use hub_base::log::Log;
 use hub_base::{Db, PartEnv};
 use hub_machines::machines::Machines;
 use hub_machines::machines::datalink::LOCAL;
@@ -26,6 +28,7 @@ const REMOVED: &str = "schedule.removed";
 pub(crate) struct Inner {
     db: Db,
     clock: Arc<dyn Clock>,
+    log: Log,
     bus: Weak<Bus>,
     machines: Arc<Machines>,
     computer_name: String,
@@ -159,6 +162,7 @@ impl SchedulesState {
         SchedulesState(Arc::new(Inner {
             db: env.db.clone(),
             clock: env.clock.clone(),
+            log: env.log.clone(),
             bus: Arc::downgrade(&env.bus),
             machines: deps.machines.machines.clone(),
             computer_name: env.config.computer_name.clone(),
@@ -166,6 +170,10 @@ impl SchedulesState {
             now: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
+    }
+
+    pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {
+        error::internal(&self.0.log, context, err)
     }
 
     async fn act<T: Send + 'static>(
