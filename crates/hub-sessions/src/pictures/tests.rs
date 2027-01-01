@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::RenderHtml;
-use super::check::first_external;
+use super::check::{Refused, first_external};
 use crate::agent_mcp::{AgentTool, ToolContext, ToolOutcome};
 use crate::store;
 use hub_base::Db;
@@ -13,41 +13,47 @@ use hub_base::clock::ManualClock;
 
 const NOW: i64 = 1_800_000_000;
 
-const OUTSIDE: &str = "Use /picture-lib/mermaid@11/mermaid.min.js or \
-/picture-lib/chart.js@4/chart.umd.min.js, or put it inline (data: URLs).";
-
-const DESCRIPTION: &str = "Show a self-contained .html file as a picture in the Alweice Hub \
-conversation. Write the file in your drafts folder (its path is in the Alweice Hub guide in your \
-instructions), then call this with its path and a short title. The picture is saved when you call \
-this; to change it, edit the file and call this again (the earlier picture stays as it was).
+const DESCRIPTION: &str = "Show an .html file as a picture in the Alweice Hub conversation. Write \
+the file in your drafts folder (its path is in the Alweice Hub guide in your instructions), then \
+call this with its path and a short title. The picture is saved when you call this; to change it, \
+edit the file and call this again (the earlier picture stays as it was).
 
 Where it shows: where you call this. Text you wrote before the call is above it, text after the call
 is below. Write a one-line lead-in first, call this, then explain the picture.
 
-Rules (files that break the first three are refused with the reason):
-- Nothing may be loaded from outside: no http(s) or relative URLs in src, href of <link> or SVG
-  <image>/<use>, url() or @import. Use data: URLs for images and fonts.
-- Built-in libraries: <script src=\"/picture-lib/mermaid@11/mermaid.min.js\"></script> (global `mermaid`; call
-  mermaid.initialize({startOnLoad: true, flowchart: {useMaxWidth: false}, sequence: {useMaxWidth: false},
-  state: {useMaxWidth: false}, class: {useMaxWidth: false}, er: {useMaxWidth: false}, gantt: {useMaxWidth:
-  false}})) and <script src=\"/picture-lib/chart.js@4/chart.umd.min.js\"></script> (global `Chart`). Anything
-  else must be inline.
-- Mermaid otherwise shrinks a diagram to the width it is given, which makes its text unreadable on a
-  phone. Also add .mermaid svg{max-width:none !important} to your CSS, put the diagram in
-  <div style=\"overflow-x:auto\">, and never put it in a flex row. Keep diagrams narrow (top-down, at most
-  two boxes side by side, short labels) so they seldom need to scroll.
-- At most 1 MB. Scripts run, but the picture cannot reach the network or Alweice Hub, links do not
-  open, and clicks cannot reply to you.
-- Width: about 732 px on a desktop and about 330 px on a phone. Use fluid widths (%, max-width,
-  flex-wrap, grid with auto-fit), never a fixed width wider than the screen. At 320 px the whole
-  picture must be readable without scrolling sideways; only an inherently wide diagram (for example
-  a long sequence diagram) may scroll sideways inside itself.
-- Text at least 14 px. On narrow screens stack things vertically: Mermaid flowcharts top-down
-  (flowchart TD), comparisons as one block per option instead of a wide table.
+The design is up to you. The page runs its scripts, may load scripts, styles, fonts, images and
+<iframe> pages from any CDN or site over https://, and may get data with fetch or a wss:// WebSocket.
+
+Rules (files that break the first two are refused with the reason):
+- One .html file, at most 1 MB.
+- What it loads has a full https:// address or is inline (data: URLs): no http://, //host or relative
+  URLs in src, href of <link> or SVG <image>/<use>, url() or @import. For another page use <iframe>,
+  not <object> or <embed>.
+- Put scripts at the end of <body>, or load them with defer and start your own code on
+  DOMContentLoaded: when a CDN is slow, the rest of the picture then shows first.
+- Never put passwords, tokens or other secrets in a picture: the code it loads can read them and send
+  them away.
+- localStorage and cookies are not available; reading them throws an exception. The picture cannot
+  reach Alweice Hub, links do not open, forms are not sent, and clicks cannot reply to you.
+- Height follows the content: never size anything with vh or 100%-of-viewport heights.
 - Set your own background and text colours on <body>; the conversation may use a dark or a light
-  theme. Include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">.
-- Height follows the content: never size anything with vh or 100%-of-viewport heights; keep it
-  compact.";
+  theme.
+
+Two libraries that work well:
+- Mermaid: <script src=\"https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js\"></script> (global
+  `mermaid`; call mermaid.initialize({startOnLoad: true, flowchart: {useMaxWidth: false}, sequence:
+  {useMaxWidth: false}, state: {useMaxWidth: false}, class: {useMaxWidth: false}, er: {useMaxWidth:
+  false}, gantt: {useMaxWidth: false}})). Without useMaxWidth: false it shrinks a diagram to the width
+  it is given, which makes its text unreadable on a phone. Also add .mermaid svg{max-width:none
+  !important} to your CSS, put the diagram in <div style=\"overflow-x:auto\">, and never put it in a flex
+  row.
+- Chart.js: <script src=\"https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js\"></script>
+  (global `Chart`).
+
+Suggestion: the user often reads on a phone, where the picture is about 330 px wide (about 732 px on a
+desktop), so make it easy to read there too. Fluid widths, text of at least 14 px, things stacked
+instead of side by side and narrow top-down diagrams usually do it. Include <meta name=\"viewport\"
+content=\"width=device-width, initial-scale=1\">.";
 
 const GUIDE: &str = "## Drawing pictures (render_html)
 
@@ -59,108 +65,137 @@ Your drafts folder is {drafts}: write the picture's .html file there (not in the
 then call render_html with its path. The rules the file must follow are in render_html's
 description.";
 
+const PLACES: [&str; 13] = [
+    r#"<script src="{url}"></script>"#,
+    r#"<img src="{url}">"#,
+    r#"<img srcset="{url} 1x, data:image/png;base64,AA 2x">"#,
+    r#"<img srcset="data:image/png;base64,AA 1x, {url} 2x">"#,
+    r#"<video poster="{url}"></video>"#,
+    r#"<link rel="stylesheet" href="{url}">"#,
+    r#"<svg><image href="{url}"/></svg>"#,
+    r#"<svg><use xlink:href="{url}"/></svg>"#,
+    r#"<iframe src="{url}"></iframe>"#,
+    "<style>a{background:url({url})}</style>",
+    r#"<div style="background:url('{url}')"></div>"#,
+    r#"<style>@import "{url}";</style>"#,
+    "<style>@import url({url});</style>",
+];
+
+fn address(url: &str) -> Option<Refused> {
+    Some(Refused::Address(url.to_string()))
+}
+
 #[test]
 fn external_resources_are_found() {
     let cases = [
         (
-            r#"<script src="https://cdn.example/x.js"></script>"#,
-            "https://cdn.example/x.js",
+            r#"<script src="http://cdn.example/x.js"></script>"#,
+            "http://cdn.example/x.js",
         ),
-        ("<img src=https://y/b.png>", "https://y/b.png"),
-        (r#"<img srcset="a.png 1x, https://z/c.png 2x">"#, "a.png"),
+        ("<img src=http://y/b.png>", "http://y/b.png"),
+        (r#"<img srcset="a.png 1x, http://z/c.png 2x">"#, "a.png"),
         (
-            r#"<img srcset="data:image/png;base64,AA 1x, https://z/c.png 2x">"#,
-            "https://z/c.png",
+            r#"<img srcset="data:image/png;base64,AA 1x, http://z/c.png 2x">"#,
+            "http://z/c.png",
         ),
         (
-            r#"<video poster="https://p/q.png"></video>"#,
-            "https://p/q.png",
+            r#"<img srcset="https://z/a.png 1x, http://z/d.png 2x">"#,
+            "http://z/d.png",
         ),
-        (r#"<object data="https://o/x"></object>"#, "https://o/x"),
         (
-            r#"<link rel="stylesheet" href="https://s/x.css">"#,
-            "https://s/x.css",
+            r#"<video poster="http://p/q.png"></video>"#,
+            "http://p/q.png",
+        ),
+        (
+            r#"<link rel="stylesheet" href="http://s/x.css">"#,
+            "http://s/x.css",
         ),
         (r#"<link rel="icon" href="x.ico">"#, "x.ico"),
-        (r#"<svg><image href="https://i/x"/></svg>"#, "https://i/x"),
+        (r#"<svg><image href="http://i/x"/></svg>"#, "http://i/x"),
         (
-            r#"<svg><use xlink:href="https://u/x#a"/></svg>"#,
-            "https://u/x#a",
+            r#"<svg><use xlink:href="http://u/x#a"/></svg>"#,
+            "http://u/x#a",
         ),
-        (r#"<svg><feImage href="https://f/x"/></svg>"#, "https://f/x"),
+        (r#"<svg><feImage href="http://f/x"/></svg>"#, "http://f/x"),
         (
-            r#"<style>@import url("https://w/d.css")</style>"#,
-            "https://w/d.css",
+            r#"<style>@import url("http://w/d.css")</style>"#,
+            "http://w/d.css",
         ),
+        ("<style>@import 'http://w/e.css';</style>", "http://w/e.css"),
         (
-            "<style>@import 'https://w/e.css';</style>",
-            "https://w/e.css",
+            "<style>@import/* c */\"http://w/f.css\";</style>",
+            "http://w/f.css",
         ),
+        ("<style>a{background:url(http://v/x)}</style>", "http://v/x"),
         (
-            "<style>@import/* c */\"https://w/f.css\";</style>",
-            "https://w/f.css",
-        ),
-        (
-            "<style>a{background:url(https://v/x)}</style>",
-            "https://v/x",
+            r"<style>a{background:u\72l(http://v/y)}</style>",
+            "http://v/y",
         ),
         (
-            r"<style>a{background:u\72l(https://v/y)}</style>",
-            "https://v/y",
+            r#"<div style="background:url(&quot;http://s/e&quot;)"></div>"#,
+            "http://s/e",
         ),
-        (
-            r#"<div style="background:url(&quot;https://s/e&quot;)"></div>"#,
-            "https://s/e",
-        ),
-        (r#"<img src="&#104;ttps://x/a.png">"#, "https://x/a.png"),
-        (r#"<img src="&#x68;ttps://x/b.png">"#, "https://x/b.png"),
+        (r#"<img src="&#104;ttp://x/a.png">"#, "http://x/a.png"),
+        (r#"<img src="&#x68;ttp://x/b.png">"#, "http://x/b.png"),
         (
             r#"<iframe src="//evil.example/x"></iframe>"#,
             "//evil.example/x",
         ),
-        (r#"<embed src="x.swf">"#, "x.swf"),
         (r#"<audio src="a.mp3"></audio>"#, "a.mp3"),
         (
-            r#"<video><source src="https://m/x.mp4"></video>"#,
-            "https://m/x.mp4",
+            r#"<video><source src="http://m/x.mp4"></video>"#,
+            "http://m/x.mp4",
         ),
         (r#"<video><track src="t.vtt"></video>"#, "t.vtt"),
         (
-            "<style>@font-face{src:url(https://f/x.woff2)}</style>",
-            "https://f/x.woff2",
+            "<style>@font-face{src:url(http://f/x.woff2)}</style>",
+            "http://f/x.woff2",
         ),
         (
-            r#"<style>a{background:url("https://a/b(1).png")}</style>"#,
-            "https://a/b(1).png",
+            r#"<style>a{background:url("http://a/b(1).png")}</style>"#,
+            "http://a/b(1).png",
         ),
         (r#"<img src="&nbsp;data:x">"#, "&nbsp;data:x"),
         (
-            r#"<img src="https://one/a.png"><img src="https://two/b.png">"#,
-            "https://one/a.png",
+            r#"<img src="http://one/a.png"><img src="http://two/b.png">"#,
+            "http://one/a.png",
         ),
         (
-            r#"<style>a{background:url(https://one/a)}</style><img src="https://two/b">"#,
-            "https://one/a",
+            r#"<style>a{background:url(http://one/a)}</style><img src="http://two/b">"#,
+            "http://one/a",
+        ),
+        (
+            r#"<img src="https://one/a.png"><img src="b.png"><img src="http://two/c.png">"#,
+            "b.png",
         ),
     ];
     for (html, url) in cases {
-        assert_eq!(first_external(html).as_deref(), Some(url), "{html}");
+        assert_eq!(first_external(html), address(url), "{html}");
+    }
+    for place in PLACES {
+        for url in [
+            "http://host/x",
+            "//host/x",
+            "a.png",
+            "/x.js",
+            "ftp://host/x",
+        ] {
+            let html = place.replace("{url}", url);
+            assert_eq!(first_external(&html), address(url), "{html}");
+        }
     }
     let long = format!(
-        "<style>{}a{{background:url(https://v/long)}}</style>",
+        "<style>{}a{{background:url(http://v/long)}}</style>",
         "b{color:red}".repeat(2000)
     );
-    assert_eq!(first_external(&long).as_deref(), Some("https://v/long"));
-    let ambiguous = r#"<select><xmp>x</xmp></select><img src="https://x/y.png">"#;
+    assert_eq!(first_external(&long), address("http://v/long"));
+    let ambiguous = r#"<select><xmp>x</xmp></select><img src="http://x/y.png">"#;
     assert_eq!(super::check::scan(ambiguous, true), (None, false));
-    assert_eq!(
-        first_external(ambiguous).as_deref(),
-        Some("https://x/y.png")
-    );
+    assert_eq!(first_external(ambiguous), address("http://x/y.png"));
 }
 
 #[test]
-fn inline_and_built_in_resources_pass() {
+fn https_and_inline_resources_pass() {
     let cases = [
         r#"<script src="/picture-lib/mermaid@11/mermaid.min.js"></script>"#,
         r#"<script src="/picture-lib/chart.js@4/chart.umd.min.js"></script>"#,
@@ -176,11 +211,38 @@ fn inline_and_built_in_resources_pass() {
         r#"<div style="background:url(&quot;data:image/png;base64,AA&quot;)"></div>"#,
         r#"<img src=" DATA:image/png;base64,AA ">"#,
         "<!DOCTYPE html><html><head><title>x</title></head><body><h1>Hi</h1></body></html>",
-        "<script>document.body.append('https://not/loaded')</script>\
+        "<script>new WebSocket('wss://live/x'); document.body.append('http://not/loaded')</script>\
          <style>body{color:red}</style><p>x</p>",
+        r#"<img src="&#104;ttps://x/a.png">"#,
+        r#"<img src="&#x68;ttps&#58;//x/b.png">"#,
+        r"<style>a{background:u\72l(https://v/y)}</style>",
+        r#"<div style="background:url(&quot;https://s/e&quot;)"></div>"#,
     ];
     for html in cases {
         assert_eq!(first_external(html), None, "{html}");
+    }
+    for place in PLACES {
+        for url in ["https://host/x", "HTTPS://Host/x", " https://host/x "] {
+            let html = place.replace("{url}", url);
+            assert_eq!(first_external(&html), None, "{html}");
+        }
+    }
+}
+
+#[test]
+fn an_object_with_an_outside_address_is_refused() {
+    for place in [
+        r#"<object data="{url}"></object>"#,
+        r#"<OBJECT DATA="{url}"></OBJECT>"#,
+        r#"<embed src="{url}">"#,
+    ] {
+        for url in ["https://o/x", "http://o/x", "//o/x", "x.swf"] {
+            let html = place.replace("{url}", url);
+            let refused = Some(Refused::Embedded(url.to_string()));
+            assert_eq!(first_external(&html), refused, "{html}");
+        }
+        let inline = place.replace("{url}", "data:image/svg+xml,%3Csvg%3E");
+        assert_eq!(first_external(&inline), None, "{inline}");
     }
 }
 
@@ -498,10 +560,21 @@ async fn render_html_refuses_bad_files() {
     ));
 
     let cdn = drafts.join("cdn.html");
-    write(&cdn, r#"<script src="https://cdn.example/x.js"></script>"#);
+    write(&cdn, r#"<script src="http://cdn.example/x.js"></script>"#);
     cases.push((
         json!({"path": p(&cdn)}),
-        format!("Pictures cannot load anything from outside: https://cdn.example/x.js. {OUTSIDE}"),
+        "Pictures can only load https:// and data: URLs: http://cdn.example/x.js. \
+         Use the full https:// address, or put it inline."
+            .into(),
+    ));
+
+    let embed = drafts.join("embed.html");
+    write(&embed, r#"<embed src="https://cdn.example/x.pdf">"#);
+    cases.push((
+        json!({"path": p(&embed)}),
+        "Pictures cannot use <object> or <embed> with an outside address: \
+         https://cdn.example/x.pdf. Use <iframe> or <img>."
+            .into(),
     ));
 
     for (args, message) in cases {

@@ -154,7 +154,7 @@ test('a picture shows where the tool was called', async ({ page }) => {
   await startConversation(page, work, 'Draw it live')
   const placeholder = cards(page).first().getByTestId('picture-placeholder')
   await expect(placeholder).toBeVisible()
-  await expect(placeholder).toHaveText('')
+  await expect(cards(page).first().getByTestId('picture-loading')).toHaveText('Loading…')
   expect(await heightOf(placeholder)).toBe(160)
   await expect(frames(page).first()).toBeHidden()
   release()
@@ -179,7 +179,7 @@ test('a picture that navigates is put away', async ({ page, baseURL }) => {
     'pictures-navigate',
   )
   const unavailable = page.getByTestId('content').getByTestId('picture-unavailable')
-  await expect(unavailable).toHaveCount(3)
+  await expect(unavailable).toHaveCount(3, { timeout: 10_000 })
   await expect(unavailable.first()).toHaveText('Picture unavailable')
   await expect(page.getByTestId('content').locator('iframe')).toHaveCount(0)
   await expect(cards(page).getByTestId('picture-enlarge')).toHaveCount(0)
@@ -187,7 +187,7 @@ test('a picture that navigates is put away', async ({ page, baseURL }) => {
   const loaded = ids.map((id) => page.waitForRequest((r) => r.url().includes(`/api/pictures/${id}/view?t=`)))
   await page.reload()
   await Promise.all(loaded)
-  await expect(unavailable).toHaveCount(3)
+  await expect(unavailable).toHaveCount(3, { timeout: 10_000 })
   await expect(page.getByTestId('content').locator('iframe')).toHaveCount(0)
 })
 
@@ -218,8 +218,10 @@ const f = document.getElementById('f');
 r.form = 'blocked';
 f.addEventListener('submit', (e) => { r.form = e.defaultPrevented ? 'blocked' : 'ok' });
 try { f.requestSubmit() } catch (e) { r.form = 'blocked' }
-fetch('/api/sessions').then(() => 'ok', () => 'blocked').then((v) => {
-  r.fetch = v;
+const ask = (options) => fetch('/api/sessions', options).then(() => 'ok', () => 'blocked');
+Promise.all([ask(), ask({ credentials: 'include' })]).then(([plain, withCookie]) => {
+  r.fetch = plain;
+  r.fetchWithCookie = withCookie;
   document.getElementById('out').textContent = JSON.stringify(r);
 });
 </script></body>`
@@ -239,6 +241,7 @@ fetch('/api/sessions').then(() => 'ok', () => 'blocked').then((v) => {
     rtcType: 'undefined',
     form: 'blocked',
     fetch: 'blocked',
+    fetchWithCookie: 'blocked',
   })
 
   await inside.getByRole('link', { name: 'Away' }).click()

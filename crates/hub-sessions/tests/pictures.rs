@@ -32,11 +32,10 @@ const TOKEN: &str = "Abc123Abc123Abc123";
 
 fn picture_csp(host: &str) -> String {
     format!(
-        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
-         http://{host}/picture-lib/ https://{host}/picture-lib/; style-src 'unsafe-inline'; \
-         img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; \
-         frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; \
-         frame-ancestors http://{host} https://{host}"
+        "sandbox allow-scripts; default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
+         script-src https: data: blob: 'unsafe-inline' 'unsafe-eval' http://{host}/picture-lib/ \
+         https://{host}/picture-lib/; connect-src https: wss: data: blob:; object-src 'none'; \
+         form-action 'none'; base-uri 'none'; frame-ancestors http://{host} https://{host}"
     )
 }
 

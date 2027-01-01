@@ -10,10 +10,11 @@ const HOST: &str = "127.0.0.1:7801";
 const K64: usize = 65_536;
 const M1: usize = 1_048_576;
 
-const PICTURE_PAGE: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
+const PICTURE_PAGE: &str = "sandbox allow-scripts; \
+     default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
+     script-src https: data: blob: 'unsafe-inline' 'unsafe-eval' \
      http://127.0.0.1:7801/picture-lib/ https://127.0.0.1:7801/picture-lib/; \
-     style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
-     connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; \
+     connect-src https: wss: data: blob:; object-src 'none'; form-action 'none'; \
      base-uri 'none'; frame-ancestors http://127.0.0.1:7801 https://127.0.0.1:7801";
 const RAW_FILE: &str = "sandbox; default-src 'none'; img-src http://127.0.0.1:7801 \
      https://127.0.0.1:7801 data:; style-src 'unsafe-inline'";

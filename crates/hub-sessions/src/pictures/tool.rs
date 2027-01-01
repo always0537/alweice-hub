@@ -7,7 +7,7 @@ use hub_agent_base::agent_mcp::{RENDER_HTML, picture_shown};
 use serde_json::{Value, json};
 
 use super::DRAFTS_DIR;
-use super::check::first_external;
+use super::check::{Refused, first_external};
 use crate::agent_mcp::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use hub_base::Db;
 use hub_base::clock::Clock;
@@ -16,38 +16,47 @@ const MAX_BYTES: u64 = 1_048_576;
 
 const MAX_TITLE_CHARS: usize = 200;
 
-const DESCRIPTION: &str = "Show a self-contained .html file as a picture in the Alweice Hub \
-conversation. Write the file in your drafts folder (its path is in the Alweice Hub guide in your \
-instructions), then call this with its path and a short title. The picture is saved when you call \
-this; to change it, edit the file and call this again (the earlier picture stays as it was).
+const DESCRIPTION: &str = "Show an .html file as a picture in the Alweice Hub conversation. Write \
+the file in your drafts folder (its path is in the Alweice Hub guide in your instructions), then \
+call this with its path and a short title. The picture is saved when you call this; to change it, \
+edit the file and call this again (the earlier picture stays as it was).
 
 Where it shows: where you call this. Text you wrote before the call is above it, text after the call
 is below. Write a one-line lead-in first, call this, then explain the picture.
 
-Rules (files that break the first three are refused with the reason):
-- Nothing may be loaded from outside: no http(s) or relative URLs in src, href of <link> or SVG
-  <image>/<use>, url() or @import. Use data: URLs for images and fonts.
-- Built-in libraries: <script src=\"/picture-lib/mermaid@11/mermaid.min.js\"></script> (global `mermaid`; call
-  mermaid.initialize({startOnLoad: true, flowchart: {useMaxWidth: false}, sequence: {useMaxWidth: false},
-  state: {useMaxWidth: false}, class: {useMaxWidth: false}, er: {useMaxWidth: false}, gantt: {useMaxWidth:
-  false}})) and <script src=\"/picture-lib/chart.js@4/chart.umd.min.js\"></script> (global `Chart`). Anything
-  else must be inline.
-- Mermaid otherwise shrinks a diagram to the width it is given, which makes its text unreadable on a
-  phone. Also add .mermaid svg{max-width:none !important} to your CSS, put the diagram in
-  <div style=\"overflow-x:auto\">, and never put it in a flex row. Keep diagrams narrow (top-down, at most
-  two boxes side by side, short labels) so they seldom need to scroll.
-- At most 1 MB. Scripts run, but the picture cannot reach the network or Alweice Hub, links do not
-  open, and clicks cannot reply to you.
-- Width: about 732 px on a desktop and about 330 px on a phone. Use fluid widths (%, max-width,
-  flex-wrap, grid with auto-fit), never a fixed width wider than the screen. At 320 px the whole
-  picture must be readable without scrolling sideways; only an inherently wide diagram (for example
-  a long sequence diagram) may scroll sideways inside itself.
-- Text at least 14 px. On narrow screens stack things vertically: Mermaid flowcharts top-down
-  (flowchart TD), comparisons as one block per option instead of a wide table.
+The design is up to you. The page runs its scripts, may load scripts, styles, fonts, images and
+<iframe> pages from any CDN or site over https://, and may get data with fetch or a wss:// WebSocket.
+
+Rules (files that break the first two are refused with the reason):
+- One .html file, at most 1 MB.
+- What it loads has a full https:// address or is inline (data: URLs): no http://, //host or relative
+  URLs in src, href of <link> or SVG <image>/<use>, url() or @import. For another page use <iframe>,
+  not <object> or <embed>.
+- Put scripts at the end of <body>, or load them with defer and start your own code on
+  DOMContentLoaded: when a CDN is slow, the rest of the picture then shows first.
+- Never put passwords, tokens or other secrets in a picture: the code it loads can read them and send
+  them away.
+- localStorage and cookies are not available; reading them throws an exception. The picture cannot
+  reach Alweice Hub, links do not open, forms are not sent, and clicks cannot reply to you.
+- Height follows the content: never size anything with vh or 100%-of-viewport heights.
 - Set your own background and text colours on <body>; the conversation may use a dark or a light
-  theme. Include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">.
-- Height follows the content: never size anything with vh or 100%-of-viewport heights; keep it
-  compact.";
+  theme.
+
+Two libraries that work well:
+- Mermaid: <script src=\"https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js\"></script> (global
+  `mermaid`; call mermaid.initialize({startOnLoad: true, flowchart: {useMaxWidth: false}, sequence:
+  {useMaxWidth: false}, state: {useMaxWidth: false}, class: {useMaxWidth: false}, er: {useMaxWidth:
+  false}, gantt: {useMaxWidth: false}})). Without useMaxWidth: false it shrinks a diagram to the width
+  it is given, which makes its text unreadable on a phone. Also add .mermaid svg{max-width:none
+  !important} to your CSS, put the diagram in <div style=\"overflow-x:auto\">, and never put it in a flex
+  row.
+- Chart.js: <script src=\"https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js\"></script>
+  (global `Chart`).
+
+Suggestion: the user often reads on a phone, where the picture is about 330 px wide (about 732 px on a
+desktop), so make it easy to read there too. Fluid widths, text of at least 14 px, things stacked
+instead of side by side and narrow top-down diagrams usually do it. Include <meta name=\"viewport\"
+content=\"width=device-width, initial-scale=1\">.";
 
 const GUIDE: &str = "## Drawing pictures (render_html)
 
@@ -235,14 +244,17 @@ fn check_file(path: &str, cwd: &Path, drafts: &Path) -> Result<Vec<u8>, String> 
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Err(format!("The file is not UTF-8 text: {path}"));
     };
-    if let Some(url) = first_external(text) {
-        return Err(format!(
-            "Pictures cannot load anything from outside: {url}. Use \
-             /picture-lib/mermaid@11/mermaid.min.js or /picture-lib/chart.js@4/chart.umd.min.js, \
-             or put it inline (data: URLs)."
-        ));
+    match first_external(text) {
+        None => Ok(bytes),
+        Some(Refused::Address(url)) => Err(format!(
+            "Pictures can only load https:// and data: URLs: {url}. Use the full https:// \
+             address, or put it inline."
+        )),
+        Some(Refused::Embedded(url)) => Err(format!(
+            "Pictures cannot use <object> or <embed> with an outside address: {url}. Use \
+             <iframe> or <img>."
+        )),
     }
-    Ok(bytes)
 }
 
 fn clean_drafts_top(drafts: &Path) {

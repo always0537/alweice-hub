@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import type { Item, Session } from '../src/api'
 import { session as hub } from '../src/session'
 import { sessionsState } from '../src/sessions'
@@ -107,8 +108,6 @@ describe('picture card', () => {
     expect(pictureCalls().map((c) => `${c.method} ${c.path}`)).toEqual([`GET /api/pictures/${ID}`])
     expect(byTest('picture-card').exists()).toBe(true)
     expect(byTest('picture-placeholder').exists()).toBe(true)
-    expect(byTest('picture-placeholder').text()).toBe('')
-    expect(byTest('picture-placeholder').element.children).toHaveLength(0)
     expect(byTest('picture-title').text()).toBe('Flow')
     expect(byTest('picture-frame').exists()).toBe(false)
     expect(byTest('picture-enlarge').exists()).toBe(false)
@@ -143,7 +142,6 @@ describe('picture card', () => {
     answer(`GET /api/pictures/${ID}`, 'network-error')
     await openS1([u(), pic()])
     expect(byTest('picture-placeholder').exists()).toBe(true)
-    expect(byTest('picture-placeholder').text()).toBe('')
     expect(byTest('picture-frame').exists()).toBe(false)
     expect(byTest('tool').exists()).toBe(false)
     expect(wrapper.text()).not.toContain("Can't reach")
@@ -397,5 +395,61 @@ describe('picture card on a phone', () => {
     await press()
     expect(opened).toHaveLength(1)
     expect(note().exists()).toBe(false)
+  })
+})
+
+describe('a picture that takes long', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function after(ms: number) {
+    vi.advanceTimersByTime(ms)
+    await nextTick()
+  }
+
+  async function loadAndAnswer(frame: HTMLIFrameElement) {
+    const token = new URL(frame.getAttribute('src')!, 'http://hub.test').searchParams.get('t')
+    frame.dispatchEvent(new Event('load'))
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'alweice-picture', ready: token },
+        source: frame.contentWindow,
+      }),
+    )
+    await settle()
+  }
+
+  it('a slow picture says it is loading', async () => {
+    answer(`GET /api/pictures/${ID}`, { status: 200, body: { id: ID } })
+    await openS1([u(), pic()])
+    await after(999)
+    expect(byTest('picture-placeholder').exists()).toBe(true)
+    expect(byTest('picture-loading').exists()).toBe(false)
+    await after(1)
+    expect(byTest('picture-loading').text()).toBe('Loading…')
+    expect(byTest('picture-loading').element.closest('[aria-hidden=true]')).toBeNull()
+    expect(byTest('picture-placeholder').element.parentElement!.style.height).toBe('160px')
+    await loadAndAnswer(byTest('picture-frame').element as HTMLIFrameElement)
+    expect(byTest('picture-placeholder').exists()).toBe(false)
+    expect(byTest('picture-loading').exists()).toBe(false)
+  })
+
+  it('an enlarged picture says it is loading', async () => {
+    answer(`GET /api/pictures/${ID}`, { status: 200, body: { id: ID } })
+    await openS1([u(), pic()])
+    await loadAndAnswer(byTest('picture-frame').element as HTMLIFrameElement)
+    await byTest('picture-enlarge').trigger('click')
+    const enlarged = () => wrapper.get('[data-test=picture-enlarged]')
+    const loading = () => enlarged().find('[data-test=picture-loading]')
+    await after(999)
+    expect(loading().exists()).toBe(false)
+    await after(1)
+    expect(loading().text()).toBe('Loading…')
+    await loadAndAnswer(enlarged().get('iframe').element as HTMLIFrameElement)
+    expect(loading().exists()).toBe(false)
   })
 })
