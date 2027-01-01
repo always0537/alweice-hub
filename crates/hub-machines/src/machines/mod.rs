@@ -43,7 +43,7 @@ use reach::{Attempt, Cause, Try};
 pub use reach::{Needs, RECONNECT_EVERY};
 use remote::RemoteKind;
 pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
-pub(crate) use script::{RunsHere, ScriptRunner, load_scripts};
+pub(crate) use script::{RunsHere, ScriptRunner, load_scripts, search_path};
 pub use script::{ScriptState, ScriptVariables};
 pub use update::UpdateRefused;
 pub(crate) use update::{NotPressed, update_data};

@@ -3,7 +3,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use hub_base::auth::Auth;
@@ -15,7 +15,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::probes::Probed;
-use super::{MachineId, Reason};
+use super::{MachineId, Needs, Reason, script};
 use crate::MachinesState;
 use crate::errors;
 use crate::self_update::ALREADY_UPDATING;
@@ -29,6 +29,7 @@ pub const CONNECT_PATH: &str = "/api/machines/{id}/connect";
 pub const HOST_KEY_PROBE_PATH: &str = "/api/machines/{id}/host-key/probe";
 pub const HOST_KEY_PATH: &str = "/api/machines/{id}/host-key";
 pub const TRUST_BUILD_PATH: &str = "/api/machines/{id}/trust-build";
+pub const SCRIPT_PATH: &str = "/api/machines/{id}/script";
 
 const NAME_MAX_CHARS: usize = 40;
 
@@ -40,6 +41,7 @@ pub(crate) fn routes() -> Router<MachinesState> {
         .route(HOST_KEY_PROBE_PATH, post(check_host_key))
         .route(HOST_KEY_PATH, post(accept_host_key))
         .route(TRUST_BUILD_PATH, post(trust_build))
+        .route(SCRIPT_PATH, get(connect_script).put(set_connect_script))
         .merge(super::add::routes())
 }
 
@@ -193,10 +195,72 @@ async fn connect(
     tokio::spawn(async move {
         match password {
             Some(password) => machines.connect_with_password(&id, password).await,
-            None => machines.connect(&id).await,
+            None => {
+                machines.reach(&id, Needs::User).await;
+            }
         }
     });
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
+fn told_script(state: &MachinesState, id: &MachineId) -> Response {
+    match state.machines.connect_script(id) {
+        Some(script) => ([(header::CACHE_CONTROL, "no-store")], Json(script)).into_response(),
+        None => ApiError::machine_not_found().into_response(),
+    }
+}
+
+async fn connect_script(
+    State(state): State<MachinesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<MachineId>,
+) -> Response {
+    match browser_sign_in(auth) {
+        Ok(_) => told_script(&state, &id),
+        Err(resp) => resp,
+    }
+}
+
+fn new_script(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
+    match object(body)?.remove("script") {
+        Some(Value::String(script)) => Ok(script),
+        Some(Value::Null) => Ok(String::new()),
+        _ => Err(ApiError::bad_request(
+            "\"script\" must be a string or null.",
+        )),
+    }
+}
+
+async fn set_connect_script(
+    State(state): State<MachinesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<MachineId>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let raw = match new_script(body) {
+        Ok(raw) => raw,
+        Err(e) => return e.into_response(),
+    };
+    if state.machines.row(&id).is_none() {
+        return ApiError::machine_not_found().into_response();
+    }
+    let search_path = script::search_path(&state.config);
+    let checking = move || script::checked(&raw, search_path.as_deref());
+    let script = match tokio::task::spawn_blocking(checking).await {
+        Ok(Ok(script)) => script,
+        Ok(Err(why)) => return errors::invalid_script(why).into_response(),
+        Err(e) => return state.internal("check a script", e).into_response(),
+    };
+    match script::store_script(&state.db, &id, script.clone()).await {
+        Ok(0) => return ApiError::machine_not_found().into_response(),
+        Ok(_) => {}
+        Err(e) => return state.internal("store a script", e).into_response(),
+    }
+    state.machines.set_connect_script(&id, script);
+    told_script(&state, &id)
 }
 
 pub(super) fn probe_failed(state: &MachinesState, what: &str, e: SshError) -> ApiError {

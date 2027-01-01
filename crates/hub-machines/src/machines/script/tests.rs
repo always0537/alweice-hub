@@ -29,6 +29,69 @@ fn a_quotation_mark_that_is_not_closed_is_told() {
     }
 }
 
+fn check(raw: &str) -> Result<Option<String>, String> {
+    checked(raw, std::env::var_os("PATH").as_deref())
+}
+
+#[test]
+fn a_script_is_kept_without_the_spaces_around_it() {
+    let kept = format!("  {}  ", script());
+    assert_eq!(check(&kept), Ok(Some(script().to_string())));
+    for empty in ["", "   ", "\n"] {
+        assert_eq!(check(empty), Ok(None), "{empty:?}");
+    }
+}
+
+#[test]
+fn a_script_that_cannot_run_says_why() {
+    let (shell, _) = script().split_once(' ').unwrap();
+    let longest = format!("{shell} {}", "字".repeat(MAX_CHARS - shell.len() - 1));
+    assert_eq!(check(&longest), Ok(Some(longest.clone())));
+    let of_length = "A connection script is at most 4096 characters.";
+    assert_eq!(check(&format!("{longest}a")), Err(of_length.to_string()));
+
+    let of_line = "A connection script is one line, without control characters.";
+    for raw in ["sh a\nsh b", "sh\ta", "sh \u{7}"] {
+        assert_eq!(check(raw), Err(of_line.to_string()), "{raw:?}");
+    }
+    let unclosed = format!("{shell} \"a");
+    assert_eq!(check(&unclosed), Err(NOT_CLOSED.to_string()));
+    let unknown = check("no-such-program a").unwrap_err();
+    assert!(unknown.starts_with("There is no program named \"no-such-program\"."));
+}
+
+#[test]
+fn a_script_that_needs_another_program_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("vpn.ps1");
+    std::fs::write(&file, "").unwrap();
+    let why = check(&format!("\"{}\"", file.display())).unwrap_err();
+    assert!(why.contains("can't be started by itself"), "{why}");
+}
+
+#[tokio::test]
+async fn a_stored_script_is_there_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::store::open(dir.path()).unwrap();
+    for id in ["m1", "m2"] {
+        conn.execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, dedupe_key, os, created_at)
+             VALUES (?1, ?1, 'box', ?1, ?1, 'linux', 1)",
+            [id],
+        )
+        .unwrap();
+    }
+    let db = Db::new(conn);
+    let (m1, script) = ("m1".to_string(), "sh vpn.sh".to_string());
+    let stored = store_script(&db, &m1, Some(script.clone())).await;
+    assert_eq!(stored, Ok(1));
+    let kept = HashMap::from([(m1.clone(), script)]);
+    assert_eq!(load_scripts(&db).await, Ok(kept));
+    assert_eq!(store_script(&db, &m1, None).await, Ok(1));
+    assert_eq!(load_scripts(&db).await, Ok(HashMap::new()));
+    assert_eq!(store_script(&db, &"gone".to_string(), None).await, Ok(0));
+}
+
 struct Given(Result<BTreeMap<String, String>, String>);
 
 #[async_trait]

@@ -114,9 +114,8 @@ pub async fn assemble(
         let rows = machines::load(&env.db).await?;
         let followed = machines::load_followed(&env.db).await?;
         let connect_scripts = machines::load_scripts(&env.db).await?;
-        let search_path = config.search_path.clone();
         let runs_here = machines::RunsHere {
-            search_path: search_path.or_else(|| std::env::var_os("PATH")),
+            search_path: machines::search_path(config),
             variables: Arc::clone(&script_variables),
         };
         let ssh = hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());

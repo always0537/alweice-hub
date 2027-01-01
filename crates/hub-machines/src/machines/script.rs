@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use hub_base::Db;
-use hub_platform::script::{Leftovers, NotStarted, Script, run_script};
+use hub_base::{CoreConfig, Db};
+use hub_platform::script::{Leftovers, NotStarted, Script, find_program, run_script};
+use rusqlite::params;
 use serde::Serialize;
 use serde_json::json;
 
@@ -13,6 +14,8 @@ use super::{Entry, Inner, MachineId, Machines};
 
 #[cfg(test)]
 mod tests;
+
+const MAX_CHARS: usize = 4096;
 
 const LIMIT: Duration = Duration::from_secs(2 * 60);
 
@@ -60,13 +63,38 @@ impl ScriptRunner for RunsHere {
         let ended = run_script(script, self.search_path.as_deref(), |cmd| {
             cmd.envs(variables);
         });
-        match ended.await {
-            Ok(ended) => ended.failure(LIMIT).map_or(Ok(()), Err),
-            Err(
-                NotStarted::NoFolder(why) | NotStarted::NoProgram(why) | NotStarted::Other(why),
-            ) => Err(why),
-        }
+        let ended = ended.await.map_err(reason)?;
+        ended.failure(LIMIT).map_or(Ok(()), Err)
     }
+}
+
+fn reason(not_started: NotStarted) -> String {
+    match not_started {
+        NotStarted::NoFolder(why) | NotStarted::NoProgram(why) | NotStarted::Other(why) => why,
+    }
+}
+
+pub(crate) fn search_path(config: &CoreConfig) -> Option<OsString> {
+    let given = config.search_path.clone();
+    given.or_else(|| std::env::var_os("PATH"))
+}
+
+pub(super) fn checked(raw: &str, search_path: Option<&OsStr>) -> Result<Option<String>, String> {
+    let script = raw.trim();
+    if script.chars().count() > MAX_CHARS {
+        return Err(format!(
+            "A connection script is at most {MAX_CHARS} characters."
+        ));
+    }
+    if script.contains(char::is_control) {
+        return Err("A connection script is one line, without control characters.".to_string());
+    }
+    let command = command_of(script)?;
+    let Some(program) = command.first() else {
+        return Ok(None);
+    };
+    find_program(program, search_path).map_err(reason)?;
+    Ok(Some(script.to_string()))
 }
 
 pub(super) fn command_of(script: &str) -> Result<Vec<String>, String> {
@@ -99,6 +127,27 @@ pub(crate) async fn load_scripts(db: &Db) -> Result<HashMap<MachineId, String>, 
     .await
 }
 
+pub(super) async fn store_script(
+    db: &Db,
+    id: &MachineId,
+    script: Option<String>,
+) -> Result<usize, String> {
+    let id = id.clone();
+    db.call(move |conn| {
+        conn.execute(
+            "UPDATE machines SET connect_script = ?1 WHERE id = ?2",
+            params![script, id],
+        )
+    })
+    .await
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct ConnectScript {
+    pub script: Option<String>,
+    pub error: Option<String>,
+}
+
 impl Entry {
     pub(super) fn script_state(&self) -> Option<ScriptState> {
         if self.attempt.as_ref().is_some_and(|a| a.runs_script) {
@@ -128,6 +177,15 @@ impl Inner {
 }
 
 impl Machines {
+    pub(super) fn connect_script(&self, id: &MachineId) -> Option<ConnectScript> {
+        let table = self.inner.table();
+        let entry = table.entries.get(id)?;
+        Some(ConnectScript {
+            script: entry.script.clone(),
+            error: entry.script_error.clone(),
+        })
+    }
+
     pub fn set_connect_script(&self, id: &MachineId, script: Option<String>) {
         let mut table = self.inner.table();
         if let Some(entry) = table.entries.get_mut(id) {
