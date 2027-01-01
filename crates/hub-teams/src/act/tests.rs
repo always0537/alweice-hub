@@ -121,9 +121,10 @@ async fn a_run_goes_out_as_the_other_hub_reads_it() {
         assert_eq!(asking.launching, Some(Launching::Start));
         assert_eq!(asking.body, Some(read(example)));
     }
-    for method in [Method::GET, Method::DELETE] {
+    for (method, body) in [(Method::GET, None), (Method::DELETE, Some(json!({})))] {
         let asking = of_run(id(), method);
         assert_eq!((asking.session, asking.launching), (None, None));
+        assert_eq!(asking.body, body);
     }
     for (name, state) in [
         ("working", RunState::Working),

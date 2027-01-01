@@ -73,7 +73,8 @@ pub(crate) fn to_start_run(run: &NewRun) -> Asking {
 }
 
 pub(crate) fn of_run(id: Ulid, method: Method) -> Asking {
-    asking(method, format!("/api/session-runs/{id}"), None)
+    let body = (method != Method::GET).then(|| json!({}));
+    asking(method, format!("/api/session-runs/{id}"), body)
 }
 
 fn view(answer: &Value) -> Result<Session, ActError> {
