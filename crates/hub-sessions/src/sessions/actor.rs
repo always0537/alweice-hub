@@ -30,11 +30,13 @@ use super::{
 use crate::agent_mcp::LaunchTicket;
 
 pub(super) mod asks;
+mod auto_compact;
 pub(super) mod lead_answers;
 pub(super) mod questions;
 pub(super) mod team_mail;
 
 use asks::{Ask, HandedBy};
+use auto_compact::COMPACT;
 use lead_answers::{LeadAnswer, LeadSaid};
 use questions::{Answered, Question, ToolCommand, Unused};
 use team_mail::{Carried, Letter, OfTeam};
@@ -317,6 +319,7 @@ pub(super) struct Actor {
     handing: Option<Queued>,
     turn_running: bool,
     compacting: bool,
+    hub_compacts: bool,
     sending: Option<Sending>,
     sendings: u64,
     stops: usize,
@@ -395,6 +398,7 @@ impl Actor {
             handing: None,
             turn_running: false,
             compacting: false,
+            hub_compacts: false,
             sending: None,
             sendings: 0,
             stops: 0,
@@ -915,18 +919,34 @@ impl Actor {
     }
 
     fn forward(&self, event: &SessionEvent) {
-        let Ok(value) = serde_json::to_value(event) else {
-            return;
-        };
+        if let Some((kind, data)) = self.as_shown(event) {
+            self.publish(&kind, data);
+        }
+    }
+
+    fn forward_turn_end(&self, event: &SessionEvent, by_hub: bool) {
+        if let Some((kind, mut data)) = self.as_shown(event) {
+            if by_hub {
+                data["byHub"] = json!(true);
+            }
+            self.publish(&kind, data);
+        }
+    }
+
+    fn as_shown(&self, event: &SessionEvent) -> Option<(String, Value)> {
+        let value = serde_json::to_value(event).ok()?;
         let kind = value["type"].as_str().unwrap_or_default().to_string();
         let mut data = value.get("data").cloned().unwrap_or_else(|| json!({}));
         if let Some(id) = data.get("requestId").and_then(Value::as_str) {
             data["requestId"] = json!(self.shown_id(id));
         }
-        self.publish(&format!("session.{kind}"), data);
+        Some((format!("session.{kind}"), data))
     }
 
     async fn on_event(&mut self, event: SessionEvent) {
+        let Some(event) = self.in_a_compaction_of_the_hub(event) else {
+            return;
+        };
         if let SessionEvent::TurnEnded(_) = event {
             self.release_held().await;
         }
@@ -988,6 +1008,8 @@ impl Actor {
                 self.set_turn_running(true);
             }
             SessionEvent::TurnEnded(end) => {
+                let by_hub = std::mem::take(&mut self.hub_compacts) && *end != TurnEnd::Interrupted;
+                let was_compaction = self.in_flight.contains(COMPACT.name());
                 let in_background = !self.background.is_empty();
                 let (stay, over) = std::mem::take(&mut self.open)
                     .into_iter()
@@ -996,37 +1018,27 @@ impl Actor {
                 for open in over {
                     self.cancel(&open.request.request_id);
                 }
-                self.forward(&event);
+                self.forward_turn_end(&event, by_hub);
                 self.mail_turn_over(match end {
                     TurnEnd::Done => MailEnd::Done,
                     TurnEnd::Error { .. } => MailEnd::Failed,
                     TurnEnd::Interrupted => MailEnd::Stopped,
                 });
-                match end {
-                    TurnEnd::Done => {
-                        let by_user = self.user_spoke;
-                        self.sessions.result_to_see(&self.id, by_user).await;
-                    }
-                    TurnEnd::Error { .. } => {
-                        self.sessions
-                            .attention_failed(&self.id, self.why_failed())
-                            .await;
-                    }
-                    TurnEnd::Interrupted => {}
+                if by_hub {
+                    self.stop_is_leads = false;
+                } else {
+                    self.tell_turn_over(end).await;
                 }
                 self.user_spoke = false;
-                self.count_stop(match end {
-                    TurnEnd::Done => StoppedAs::Done,
-                    TurnEnd::Error { message } => StoppedAs::Failed(message.clone()),
-                    TurnEnd::Interrupted => StoppedAs::Interrupted,
-                })
-                .await;
                 self.set_turn_running(false);
                 self.compacting = false;
                 self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch().await;
+                if *end == TurnEnd::Done && !was_compaction {
+                    self.compact_if_full().await;
+                }
                 self.give_again_after(end).await;
                 self.send_next().await;
             }
@@ -1088,6 +1100,24 @@ impl Actor {
             SessionEvent::PromptDeferred { prompt_id } => self.on_deferred(prompt_id).await,
             _ => self.forward(&event),
         }
+    }
+
+    async fn tell_turn_over(&mut self, end: &TurnEnd) {
+        let stopped = match end {
+            TurnEnd::Done => {
+                let by_user = self.user_spoke;
+                self.sessions.result_to_see(&self.id, by_user).await;
+                StoppedAs::Done
+            }
+            TurnEnd::Error { message } => {
+                self.sessions
+                    .attention_failed(&self.id, self.why_failed())
+                    .await;
+                StoppedAs::Failed(message.clone())
+            }
+            TurnEnd::Interrupted => StoppedAs::Interrupted,
+        };
+        self.count_stop(stopped).await;
     }
 
     async fn on_taken(&mut self, prompt_id: &str, mid_turn: bool) {

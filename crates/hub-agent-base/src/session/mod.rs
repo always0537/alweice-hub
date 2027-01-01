@@ -177,6 +177,7 @@ pub enum SessionEvent {
 pub enum Trigger {
     Manual,
     Auto,
+    Hub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
