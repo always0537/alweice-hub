@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use hub_teams::act::{ActError, NewRun, RunSchedule, RunTo};
+use rusqlite::TransactionBehavior;
 use ulid::Ulid;
 
 use super::memory::Kept;
@@ -34,13 +35,7 @@ impl Carried {
         Carried { runs, run, cwd }
     }
 
-    fn what_it_means(&self, refused: &ActError) -> Refusal {
-        let (code, message) = match refused {
-            ActError::Refused { code, message } => (code.as_str(), message),
-            ActError::Offline { .. } | ActError::Unknown => {
-                return Refusal::Fails(Problem::Offline);
-            }
-        };
+    fn what_it_means(&self, code: &str, message: &str) -> Refusal {
         match code {
             "QUOTA_PAUSED" => Refusal::HoldsUp(Now::Quota),
             "HUB_UPDATING" => Refusal::HoldsUp(Now::Update),
@@ -99,7 +94,9 @@ impl Carried {
             return;
         };
         self.cwd = Some(here.cwd.clone());
-        if let Some(command) = self.run.config.script.clone() {
+        if self.run.stage == Stage::Script
+            && let Some(command) = self.run.config.script.clone()
+        {
             self.runs.show(&self.run.schedule).await;
             if !self.run_script(command, here).await {
                 return;
@@ -124,8 +121,8 @@ impl Carried {
         self.keep().await;
     }
 
-    async fn hand_over(&mut self, mut may_have_arrived: bool) {
-        match may_have_arrived {
+    async fn hand_over(&mut self, is_sent_again: bool) {
+        match is_sent_again {
             true => self.sets_off().await,
             false => self.keep().await,
         }
@@ -134,21 +131,22 @@ impl Carried {
             let run = self.to_hand_over();
             match self.runs.outside.start(self.machine(), run).await {
                 Ok(started) => return self.has_started(started.session).await,
-                Err(ActError::Unknown) => may_have_arrived = true,
-                Err(ActError::Offline { .. }) if may_have_arrived => {}
-                Err(e) => match self.what_it_means(&e) {
-                    Refusal::HoldsUp(now) => {
-                        if !self.may_start_after(now).await {
-                            return;
+                Err(ActError::Unknown) => {}
+                Err(ActError::Offline { .. }) => return self.wait_again().await,
+                Err(ActError::Refused { code, message }) => {
+                    match self.what_it_means(&code, &message) {
+                        Refusal::HoldsUp(now) => {
+                            if !self.may_start_after(now).await {
+                                return;
+                            }
+                            self.sets_off().await;
+                            sent_since = self.run.started_at;
+                            continue;
                         }
-                        may_have_arrived = false;
-                        self.sets_off().await;
-                        sent_since = self.run.started_at;
-                        continue;
+                        Refusal::Gone(why) => return self.target_is_gone(why).await,
+                        Refusal::Fails(problem) => return self.fail(message, problem).await,
                     }
-                    Refusal::Gone(why) => return self.target_is_gone(why).await,
-                    Refusal::Fails(problem) => return self.fail(e.to_string(), problem).await,
-                },
+                }
             }
             if self.runs.now() - sent_since >= GIVE_UP_AFTER {
                 return self.fail(self.no_answer(), Problem::Offline).await;
@@ -192,10 +190,7 @@ impl Carried {
         match look {
             Look::Here(_) | Look::NotReadYet => return true,
             Look::Gone(why) => self.target_is_gone(why).await,
-            Look::Offline(machine) => {
-                let e = ActError::Offline { machine };
-                self.fail(e.to_string(), Problem::Offline).await;
-            }
+            Look::Offline(_) => self.wait_again().await,
         }
         false
     }
@@ -275,7 +270,7 @@ impl Carried {
 
     fn tell(&self) {
         let (schedule, name) = (&self.run.schedule, &self.run.config.name);
-        self.runs.outside.tell(schedule, name);
+        self.runs.outside.tell(schedule, name, None);
     }
 
     pub(super) async fn note(&self, note: Note) {
@@ -294,6 +289,33 @@ impl Carried {
         let kept = kept.call(move |conn| store::write(conn, &run)).await;
         self.runs.log_failed("keep how far a run is", kept);
         self.runs.show(&self.run.schedule).await;
+    }
+
+    pub(super) async fn wait_again(&self) {
+        let put_back = || {
+            let (run, schedules) = (self.run.clone(), self.runs.schedules.clone());
+            let db = self.runs.schedules.db();
+            async move {
+                db.call(move |conn| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    store::remove(&tx, &run.id)?;
+                    let waits = schedules.wait_again(&tx, &run)?;
+                    tx.commit()?;
+                    Ok(waits)
+                })
+                .await
+            }
+        };
+        let waits = self.runs.surely("let a run wait again", put_back).await;
+        let schedule = &self.run.schedule;
+        {
+            let mut memory = self.runs.memory();
+            memory.runs.remove(&self.run.id);
+            if waits {
+                memory.held_up.insert(schedule.clone(), Now::Offline);
+            }
+        }
+        self.runs.show(schedule).await;
     }
 
     pub(super) async fn leave(&self) {

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Weak;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use hub_agent_base::agent_mcp::{
@@ -8,7 +9,7 @@ use hub_agent_base::agent_mcp::{
 use hub_live::caller::OWN;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
-use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Sight};
+use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Reached, Sight};
 use serde_json::Value;
 
 use crate::letters::{InTeam, in_team};
@@ -120,8 +121,15 @@ impl Sight for TeamSight {
         Ok(seen.filter_map(|seen| around.in_sight(seen, by)).collect())
     }
 
-    async fn send(&self, to: &str, mail: &Mail) -> Option<Handed> {
-        self.0.upgrade()?.send(to, mail).await
+    async fn reach(&self, machine: &str, within: Duration) -> Reached {
+        match self.0.upgrade() {
+            Some(teams) => teams.reach(machine, Some(within)).await,
+            None => Reached::Offline,
+        }
+    }
+
+    async fn send(&self, to: &str, mail: &Mail, within: Duration) -> Option<Handed> {
+        self.0.upgrade()?.send(to, mail, within).await
     }
 
     async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {

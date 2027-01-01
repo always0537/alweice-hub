@@ -1509,7 +1509,7 @@ export function terminalSocketUrl(m: MachineId, id: string): string {
   return `${scheme}//${location.host}${machinePath(m, terminalAt(id, '/socket'))}`
 }
 
-export type ScheduleNow = 'script' | 'quota' | 'update'
+export type ScheduleNow = 'script' | 'quota' | 'update' | 'offline'
 
 export interface ScheduleCheck {
   at: number

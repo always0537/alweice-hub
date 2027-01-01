@@ -2,6 +2,7 @@ use hub_mask::{mask, mask_within};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
+use crate::runs::{Config, Run};
 use crate::times::When;
 
 const MAX_SUMMARY: usize = 300;
@@ -32,10 +33,28 @@ pub struct Paused {
     pub why: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Again {
+    pub run: String,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub since: i64,
     pub by_user: bool,
+    #[serde(default)]
+    pub again: Option<Again>,
+}
+
+impl Waiting {
+    fn since(since: i64) -> Waiting {
+        Waiting {
+            since,
+            by_user: false,
+            again: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +107,7 @@ pub enum Problem {
     Offline,
     CannotStart,
     CutOff,
+    Waiting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +130,7 @@ pub enum Now {
     Script,
     Quota,
     Update,
+    Offline,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -228,10 +249,7 @@ impl Schedule {
         let come = self.when.next(self.checked_until, zone);
         let come = come.filter(|at| *at <= now);
         if let Some(since) = come {
-            self.waiting.get_or_insert(Waiting {
-                since,
-                by_user: false,
-            });
+            self.waiting.get_or_insert(Waiting::since(since));
         }
         self.checked_until = now;
         come.is_some()
@@ -240,23 +258,18 @@ impl Schedule {
     pub(crate) fn press(&mut self, button: Button, now: i64, zone: &TimeZone) {
         match button {
             Button::Run => {
-                let since = self.waiting.map_or(now, |waiting| waiting.since);
-                self.waiting = Some(Waiting {
-                    since,
-                    by_user: true,
-                });
+                let waiting = self.waiting.get_or_insert(Waiting::since(now));
+                waiting.by_user = true;
             }
             Button::Pause => {
                 self.paused.get_or_insert(Paused { why: None });
                 self.forget_the_time();
+                self.forget_it_waited();
             }
             Button::Resume if self.paused.take().is_some() => {
                 self.checked_until = now;
                 if self.is_over(now, zone) {
-                    self.waiting.get_or_insert(Waiting {
-                        since: now,
-                        by_user: false,
-                    });
+                    self.waiting.get_or_insert(Waiting::since(now));
                 }
             }
             Button::Resume => {}
@@ -285,8 +298,92 @@ impl Schedule {
         self.forget_the_time();
     }
 
+    pub(crate) fn run_to_go_on_with(&self) -> Option<&str> {
+        let again = self.waiting.as_ref()?.again.as_ref()?;
+        Some(&again.run)
+    }
+
+    pub(crate) fn aim_at(&mut self, target: Target) {
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        self.forget_the_run_to_go_on_with();
+        self.forget_it_waited();
+    }
+
+    pub(crate) fn check_with(&mut self, script: Option<Vec<String>>) {
+        if script == self.script {
+            return;
+        }
+        self.script = script;
+        self.forget_the_run_to_go_on_with();
+    }
+
+    fn forget_the_run_to_go_on_with(&mut self) {
+        if let Some(waiting) = &mut self.waiting {
+            waiting.again = None;
+        }
+    }
+
+    fn forget_it_waited(&mut self) {
+        self.last_problem
+            .take_if(|problem| *problem == Problem::Waiting);
+    }
+
     fn forget_the_time(&mut self) {
-        self.waiting = self.waiting.filter(|waiting| waiting.by_user);
+        self.waiting.take_if(|waiting| !waiting.by_user);
+    }
+
+    pub(crate) fn wait_again(&mut self, run: &Run) -> bool {
+        if self.paused.is_some() && !run.by_hand {
+            return false;
+        }
+        let Config { target, script, .. } = &run.config;
+        let goes_on = self.target == *target && self.script == *script;
+        let meanwhile = self.waiting.take();
+        let (since, by_user) = meanwhile.map_or((run.due_at, false), |meanwhile| {
+            (meanwhile.since.min(run.due_at), meanwhile.by_user)
+        });
+        self.waiting = Some(Waiting {
+            since,
+            by_user: by_user || run.by_hand,
+            again: goes_on.then(|| Again {
+                run: run.id.clone(),
+                output: run.output.clone(),
+            }),
+        });
+        true
+    }
+
+    pub(crate) fn waits_for_its_machine(&mut self, why: &str) -> Finished {
+        let Some(at) = self.waiting.as_ref().map(|waiting| waiting.since) else {
+            return Finished {
+                kept: Kept::Untouched,
+                is_news: false,
+            };
+        };
+        let run = self.run_to_go_on_with().map(str::to_string);
+        let shown_before = self.runs.clone();
+        self.runs.show(LastRun {
+            run,
+            at,
+            late: false,
+            state: RunState::NotRun,
+            why: Some(why.to_string()),
+            session: None,
+        });
+        let before = self.last_problem.replace(Problem::Waiting);
+        let is_news = before != Some(Problem::Waiting);
+        let is_changed = is_news || self.runs != shown_before;
+        Finished {
+            kept: if is_changed {
+                Kept::Changed
+            } else {
+                Kept::Untouched
+            },
+            is_news,
+        }
     }
 
     fn is_over(&self, now: i64, zone: &TimeZone) -> bool {

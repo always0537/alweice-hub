@@ -8,7 +8,7 @@ use tokio::time::{Instant, timeout};
 
 use super::{ScriptAnswer, ScriptRequest};
 
-const KEPT: Duration = Duration::from_secs(10 * 60);
+const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 
 const STOP_GRACE: Duration = Duration::from_secs(2);
 

@@ -11,10 +11,13 @@ use crate::state::{Edit, NewSchedule};
 use crate::testing::migrations;
 
 mod fake;
+mod waiting;
 
 use script::{Meaning, meaning, text_of};
 
-use fake::{Hub, every_minute, every_minute_in_session, in_session, on_the_box};
+use fake::{
+    Hub, box_offline, every_minute, every_minute_in_session, in_session, offline, on_the_box,
+};
 
 fn in_folder() -> Target {
     Target {
@@ -598,27 +601,23 @@ async fn a_machine_not_read_yet_is_waited_for_and_holds_up_no_other() {
 
 #[tokio::test]
 async fn a_run_that_cannot_start_fails_and_does_not_pause() {
-    for (code, why) in [
-        (None, "box is offline."),
-        (Some("STARTED_ELSEWHERE"), "It was refused."),
-        (Some("TEAM_RUN_ELSEWHERE"), "It was refused."),
-        (Some("UPDATE_NEEDED"), "It was refused."),
-        (Some("RUN_CUT_OFF"), "It was refused."),
+    for code in [
+        "STARTED_ELSEWHERE",
+        "TEAM_RUN_ELSEWHERE",
+        "UPDATE_NEEDED",
+        "RUN_CUT_OFF",
     ] {
         let hub = Hub::start().await;
         let id = hub.create(on_the_box(new(every_minute()))).await;
-        match code {
-            Some(code) => hub.fake.refuses(code),
-            None => hub.sees(Some(Look::Offline("box".to_string()))),
-        }
+        hub.fake.refuses(code);
         hub.rig.clock.advance(60);
         let last = hub.last_run_is(&id, RunState::Failed).await;
-        assert_eq!(last.why.as_deref(), Some(why));
+        assert_eq!(last.why.as_deref(), Some("It was refused."));
         hub.none_kept().await;
         hub.others_had_their_turn().await;
         assert_eq!(hub.view(&id).await.paused, None);
         assert_eq!(hub.fake.world().told, [id]);
-        assert_eq!(hub.fake.world().started.len(), usize::from(code.is_some()));
+        assert_eq!(hub.fake.world().started.len(), 1);
     }
 }
 
@@ -653,11 +652,11 @@ async fn a_schedule_for_one_time_goes_once_it_has_started() {
     hub.started(2).await;
     is_gone(&hub, &id).await;
 
-    hub.sees(Some(Look::Offline("box".to_string())));
+    hub.sees(Some(box_offline()));
     let offline = hub.create(on_the_box(new(once_at_17()))).await;
-    hub.is_paused(&offline, "box is offline.").await;
+    hub.last_run_is(&offline, RunState::NotRun).await;
+    assert_eq!(hub.view(&offline).await.paused, None);
     hub.sees(None);
-    hub.run_now(&offline).await;
     hub.started(3).await;
     is_gone(&hub, &offline).await;
 }
@@ -722,39 +721,28 @@ async fn a_start_that_is_never_answered_fails_and_is_over() {
 
 #[tokio::test]
 async fn a_script_without_an_answer_is_asked_for_again() {
-    let offline = || {
-        let machine = "box".to_string();
-        Err(ActError::Offline { machine })
-    };
     let hub = Hub::start().await;
     let id = hub.create(with_script(new(every_day_at_17()))).await;
     hub.fake.world().scripts.extend([
         Err(ActError::Unknown),
-        offline(),
         Ok(ScriptAnswer::Running),
-        offline(),
+        Err(offline()),
         Ok(ScriptAnswer::Over(over(0, "2", ""))),
     ]);
     hub.run_now(&id).await;
     let run = hub.started(1).await;
     let asked = hub.fake.world().asked.clone();
     let asks: Vec<bool> = asked.iter().map(|asked| asked.ask).collect();
-    assert_eq!(asks, [false, false, false, true, true]);
+    assert_eq!(asks, [false, false, true, true]);
     assert!(asked.iter().all(|asked| asked.id == run.id.to_string()));
 
-    for (answer, why) in [
-        (offline(), "box is offline."),
-        (
-            Err(ActError::refused("SCRIPT_NOT_FOUND", "Not here.")),
-            "The Hub restarted while the script ran.",
-        ),
-    ] {
-        let id = hub.create(with_script(new(every_day_at_17()))).await;
-        hub.fake.world().scripts.push_back(answer);
-        hub.run_now(&id).await;
-        let last = hub.last_run_is(&id, RunState::Failed).await;
-        assert_eq!(last.why.as_deref(), Some(why));
-    }
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    let not_found = ActError::refused("SCRIPT_NOT_FOUND", "Not here.");
+    hub.fake.world().scripts.push_back(Err(not_found));
+    hub.run_now(&id).await;
+    let last = hub.last_run_is(&id, RunState::Failed).await;
+    let why = "The Hub restarted while the script ran.";
+    assert_eq!(last.why.as_deref(), Some(why));
 
     let id = hub.create(with_script(new(every_day_at_17()))).await;
     let asked = hub.fake.world().asked.len();

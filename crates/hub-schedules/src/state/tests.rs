@@ -525,3 +525,17 @@ async fn only_what_people_and_agents_change_wakes_the_runs() {
     rig.schedules.delete(&id).await.unwrap();
     assert!(woken());
 }
+
+#[tokio::test]
+async fn a_try_to_reach_counts_only_while_the_schedule_waits() {
+    let rig = Rig::start().await;
+    let id = rig.create(every_day_at_17()).await;
+    rig.press(&id, Button::Run).await;
+    assert!(rig.schedules.is_first_try_to_reach(&id));
+    assert_eq!(rig.due().await.len(), 1);
+    assert!(!rig.schedules.is_first_try_to_reach(&id));
+    assert!(rig.begin(&id, "01R").await);
+    assert!(rig.schedules.is_first_try_to_reach(&id));
+    assert!(rig.due().await.is_empty());
+    assert!(rig.schedules.is_first_try_to_reach(&id));
+}

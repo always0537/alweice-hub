@@ -5,6 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::live::{call_names, ev, turn_done, wait_until, work_text};
+use common::machines::connect_hub;
 use common::messages::{Hub, hub_with, id};
 use common::quota::entry;
 use hub_core::clock::Clock;
@@ -121,4 +122,40 @@ fn a_schedule_waits_for_the_quota() {
     assert_eq!(hub.schedule()["lastRun"]["state"], "not_run");
     let after = (hub.starts(), hub.prompts(), hub.sessions().len());
     assert_eq!(after, before);
+}
+
+#[test]
+fn a_schedule_waits_for_its_machine_and_runs_once_it_is_back() {
+    let no_ssh = || ("no-ssh".into(), "no-ssh-keygen".into());
+    let mut a = hub_with(|c| {
+        c.schedules_look = Some(Duration::from_millis(20));
+        c.ssh_programs = Some(no_ssh());
+    });
+    let b = hub_with(|_| {});
+    connect_hub(&a.c, "b", &b.c);
+    let by = a.start("hi");
+    let machines = a.page("GET", "/api/machines", "").json();
+    let args = json!({"name": "Daily work", "task": TASK, "cron": "* * * * *",
+                      "machine": machines["machines"][0]["name"], "folder": work_text(&b.c),
+                      "agent": "Work"});
+    a.tool(&by, "create_schedule", args).unwrap();
+
+    a.c.restart();
+    a.cookie = common::sign_in(&a.c);
+    a.c.clock.advance(60);
+    wait_until("the schedule to wait", || {
+        let schedule = a.schedule();
+        schedule["now"] == "offline" && schedule["lastRun"]["state"] == "not_run"
+    });
+    assert_eq!(a.schedule()["paused"], Value::Null);
+    assert!(b.sessions().is_empty());
+
+    connect_hub(&a.c, "b", &b.c);
+    wait_until("the run to have started", || {
+        a.schedule()["lastRun"]["state"] == "started"
+    });
+    let opened = b.sessions();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(a.schedule()["lastRun"]["session"], opened[0]["id"]);
+    assert_eq!(a.schedule()["now"], Value::Null);
 }

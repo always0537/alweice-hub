@@ -14,6 +14,7 @@ use std::time::Duration;
 use hub_live::tool::ToolOutcome;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::time::Instant;
 use ulid::Ulid;
 
 use hub_base::error::ApiError;
@@ -25,7 +26,7 @@ pub use owner_tools::OwnerTools;
 pub use remote::{Asker, Asking, Unasked};
 pub use requests::REQUEST_WAIT;
 use requests::{Answer, Requests, Unanswered};
-pub use sight::{Handed, InSight, Reach, Sight};
+pub use sight::{Handed, InSight, Reach, Reached, Sight};
 pub use tool::{ListSessions, SendMessage};
 
 use crate::machines::{MachineId, Machines};
@@ -35,6 +36,8 @@ use crate::service_tools::ServiceTools;
 pub(crate) type Received = Once<Ulid, Delivered>;
 
 pub(crate) const MAIL_WAIT: Duration = Duration::from_secs(60);
+pub const REACH_WAIT: Duration = Duration::from_secs(50);
+const SEND_MESSAGE_WAIT: Duration = REQUEST_WAIT.saturating_sub(Duration::from_secs(5));
 
 const LIST_SESSIONS: &str = "list_sessions";
 const SEND_MESSAGE: &str = "send_message";
@@ -42,6 +45,8 @@ const SEND_MESSAGE: &str = "send_message";
 const DELIVERED: &str = "Delivered to the session.";
 const DELIVERED_IN_TEAM: &str = "Delivered. list_sessions shows \"unread\" until it has read it.";
 const MACHINE_OFFLINE: &str = "the session's machine is offline.";
+const STILL_CONNECTING: &str =
+    "Alweice Hub is still connecting to the session's machine. Try again in a minute.";
 const TEAM_RUN_ELSEWHERE: &str = "That session's team is run by another Hub.";
 const UNKNOWN: &str =
     "It is not known whether the message was delivered. Do not send it again without checking.";
@@ -99,6 +104,11 @@ struct List {
 
 fn not_delivered(why: &str) -> ToolOutcome {
     ToolOutcome::Err(format!("Not delivered: {why}"))
+}
+
+fn offline_machine_of<'a>(listed: &'a [Listed], session: &str) -> Option<&'a MachineId> {
+    let there = listed.iter().find(|s| s.id == session);
+    there.filter(|s| s.state == OFFLINE)?.on.as_ref()
 }
 
 impl Messages {
@@ -271,7 +281,17 @@ impl Messages {
     }
 
     async fn deliver(&self, by: &str, to: &str, text: &str) -> Result<ToolOutcome, InboxError> {
-        let listed = self.listed(by).await?;
+        let until = Instant::now() + SEND_MESSAGE_WAIT;
+        let sending_wait = || self.mail_wait.min(until - Instant::now());
+        let sight = self.sight()?;
+        let mut listed = self.listed(by).await?;
+        if let Some(machine) = offline_machine_of(&listed, to) {
+            match sight.reach(machine, REACH_WAIT).await {
+                Reached::Up => listed = self.listed(by).await?,
+                Reached::Offline => return Ok(not_delivered(MACHINE_OFFLINE)),
+                Reached::StillTrying => return Ok(not_delivered(STILL_CONNECTING)),
+            }
+        }
         let Some(there) = listed.iter().find(|s| s.id == to) else {
             return Ok(not_delivered("no such session in list_sessions."));
         };
@@ -295,7 +315,7 @@ impl Messages {
             },
             text: text.to_string(),
         };
-        if let Some(handed) = self.sight()?.send(to, &mail).await {
+        if let Some(handed) = sight.send(to, &mail, sending_wait()).await {
             return Ok(match handed {
                 Handed::Delivered => ToolOutcome::Ok(DELIVERED_IN_TEAM.to_string()),
                 Handed::Refused(why) => not_delivered(&why),
@@ -305,7 +325,7 @@ impl Messages {
         }
         if let (Some(machine), Some(machines)) = (on, self.machines.get()) {
             let asker = Asker::new(machines.clone(), self.services.clone());
-            return remote::hand_over(asker, machine, to, mail, self.mail_wait).await;
+            return remote::hand_over(asker, machine, to, mail, sending_wait()).await;
         }
         self.inbox()?.deliver(to, mail).await?;
         Ok(ToolOutcome::Ok(DELIVERED.to_string()))

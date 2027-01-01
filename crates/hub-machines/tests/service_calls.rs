@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -13,7 +14,7 @@ use common::machines::{connect_route, route_to};
 use common::{JSON, TestCore, wait_until};
 use hub_base::auth::sha256_hex;
 use hub_live::tool::{Approved, Called, Decision, GivenService, Place, ToolOutcome};
-use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Sight};
+use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Reached, Sight};
 use hub_machines::service_tools::ServiceCalls;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -274,7 +275,11 @@ impl Sight for FakeSight {
         }])
     }
 
-    async fn send(&self, _to: &str, _mail: &Mail) -> Option<Handed> {
+    async fn reach(&self, _machine: &str, _within: Duration) -> Reached {
+        Reached::Offline
+    }
+
+    async fn send(&self, _to: &str, _mail: &Mail, _within: Duration) -> Option<Handed> {
         None
     }
 

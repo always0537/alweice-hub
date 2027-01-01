@@ -1261,6 +1261,7 @@ export const texts = {
     state === null ? name : `${name} · ${state}`,
   pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
   pushFailedFor: { quota: 'Failed · usage limit' },
+  pushScheduleWaits: (machine: string) => `Waiting for ${machine}`,
   pushKindOn: (kind: string, machine: string) => `${kind} · ${machine}`,
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',
@@ -1440,6 +1441,7 @@ export const texts = {
     script: 'Running its script',
     quota: 'Waiting for the usage limit to reset',
     update: 'Waiting for the update',
+    offline: 'Waiting for the machine',
   },
   scheduleCheck: { nothing: 'Nothing to do', work: 'Found work', failed: 'Failed' },
   scheduleRun: {

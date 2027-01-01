@@ -39,6 +39,13 @@ fn here(cwd: &str) -> Look {
     })
 }
 
+fn away(machine: &str, runs_another_version: bool) -> Look {
+    Look::Offline(Away {
+        machine: machine.to_string(),
+        runs_another_version,
+    })
+}
+
 fn gone(why: &str) -> Look {
     Look::Gone(why.to_string())
 }
@@ -57,6 +64,10 @@ async fn a_target_is_gone_only_if_what_was_read_lacks_it() {
     machines.connect_for_test(row("m1", "box"), route).await;
     let asleep = row("m2", "laptop");
     machines.connect_for_test(asleep, Route::Offline).await;
+    let other_version = row("m4", "old-box");
+    machines
+        .connect_for_test(other_version, Route::Incompatible)
+        .await;
     until_read(&rig, LOCAL).await;
     for (target, expected) in [
         (in_session(LOCAL, "S"), here("/srv")),
@@ -64,7 +75,8 @@ async fn a_target_is_gone_only_if_what_was_read_lacks_it() {
         (with_agent("A1"), here("/work")),
         (with_agent("A9"), gone("The agent is gone.")),
         (in_session("m1", "S"), Look::NotReadYet),
-        (in_session("m2", "S"), Look::Offline("laptop".to_string())),
+        (in_session("m2", "S"), away("laptop", false)),
+        (in_session("m4", "S"), away("old-box", true)),
         (in_session("m3", "S"), gone("The machine is gone.")),
     ] {
         let look = rig.schedules.this_hub().look(&target).await;

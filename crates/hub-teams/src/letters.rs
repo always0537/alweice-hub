@@ -2,18 +2,17 @@ use std::time::Duration;
 
 use hub_agent_base::session::{self, MailKind};
 use hub_machines::messages::{Handed, Mail};
+use tokio::time::{Instant, timeout_at};
 use ulid::Ulid;
 
 use crate::act::{ActError, TeamMail};
 use crate::acting::Place;
-use crate::open::{RESEND_AFTER, TOOL_WAIT};
+use crate::open::RESEND_AFTER;
 use crate::session::Session;
 use crate::state::Inner;
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) const SEND_WAIT: Duration = TOOL_WAIT.saturating_sub(Duration::from_secs(10));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InTeam {
@@ -33,7 +32,8 @@ pub(crate) fn in_team(by: &Session, other: &Session) -> Option<InTeam> {
 }
 
 impl Inner {
-    pub(crate) async fn send(&self, to: &str, mail: &Mail) -> Option<Handed> {
+    pub(crate) async fn send(&self, to: &str, mail: &Mail, within: Duration) -> Option<Handed> {
+        let until = Instant::now() + within;
         let around = self.around().await.ok()?;
         let to = around.find(to)?;
         let by = around.find(&mail.from.session)?;
@@ -48,7 +48,7 @@ impl Inner {
             wake: true,
             start: true,
         };
-        let sent = tokio::time::timeout(SEND_WAIT, self.hand(&to.place, mail)).await;
+        let sent = timeout_at(until, self.hand(&to.place, mail)).await;
         Some(sent.unwrap_or(Handed::Unknown))
     }
 

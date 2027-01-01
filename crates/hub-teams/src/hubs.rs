@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use hub_machines::machines::relay::{Relay, RemoteEvent, RemoteSubscription};
-use hub_machines::machines::{MachineState, MachineView, Machines};
+use hub_machines::machines::{MachineState, MachineView, Machines, Needs};
 use hub_machines::messages::Asker;
 
 use crate::act::TeamSessions;
@@ -47,6 +47,8 @@ impl Feed for RemoteSubscription {
 pub(crate) trait Hubs: Send + Sync {
     fn machines(&self) -> Vec<Machine>;
 
+    async fn reach(&self, machine: &str) -> bool;
+
     fn on(&self, machine: &str) -> Arc<dyn TeamSessions>;
 
     fn feed(&self) -> Box<dyn Feed>;
@@ -75,6 +77,11 @@ impl Hubs for OtherHubs {
                 Machine::of(machine, row.and_then(|row| row.remote_hub_id))
             })
             .collect()
+    }
+
+    async fn reach(&self, machine: &str) -> bool {
+        let machine = machine.to_string();
+        self.machines.reach(&machine, Needs::Hub).await
     }
 
     fn on(&self, machine: &str) -> Arc<dyn TeamSessions> {
