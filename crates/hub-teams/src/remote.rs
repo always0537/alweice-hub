@@ -6,11 +6,10 @@ use hub_machines::machines::forward::Launching;
 use hub_machines::messages::Asking;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use ulid::Ulid;
 
 use crate::act::{
-    ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
-    RunStatus, RunTo, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report, RunTo,
+    StartedRun, TeamMail, TeamSessions,
 };
 use crate::other_machine::OtherMachine;
 use crate::session::{HandedBy, Member, Session, Team};
@@ -70,11 +69,6 @@ pub(crate) fn to_start_run(run: &NewRun) -> Asking {
         launching: Some(Launching::Start),
         ..asking(Method::POST, path, Some(json!(run)))
     }
-}
-
-pub(crate) fn of_run(id: Ulid, method: Method) -> Asking {
-    let body = (method != Method::GET).then(|| json!({}));
-    asking(method, format!("/api/session-runs/{id}"), body)
 }
 
 fn view(answer: &Value) -> Result<Session, ActError> {
@@ -245,16 +239,7 @@ impl TeamSessions for RemoteSessions {
         self.ask(asking).await.map(|_| ())
     }
 
-    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError> {
+    async fn start_run(&self, run: NewRun) -> Result<StartedRun, ActError> {
         as_told(self.ask_one_with(RUNS, to_start_run(&run)).await?)
-    }
-
-    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError> {
-        as_told(self.ask_one_with(RUNS, of_run(id, Method::GET)).await?)
-    }
-
-    async fn forget_run(&self, id: Ulid) -> Result<(), ActError> {
-        let asking = of_run(id, Method::DELETE);
-        self.ask_one_with(RUNS, asking).await.map(|_| ())
     }
 }

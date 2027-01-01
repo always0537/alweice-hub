@@ -50,8 +50,6 @@ struct Unread {
     mail: Option<Mail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command: Option<UnreadCommand>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    run: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,7 +68,6 @@ impl From<&Queued> for Unread {
                 name: command.name().to_string(),
                 args: command.args().map(str::to_string),
             }),
-            run: queued.run.clone(),
         }
     }
 }
@@ -92,7 +89,6 @@ impl Unread {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
-            run: self.run,
             is_silent: false,
             by_user,
         })

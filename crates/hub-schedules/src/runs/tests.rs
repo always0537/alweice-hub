@@ -572,6 +572,7 @@ async fn a_run_that_cannot_start_fails_and_does_not_pause() {
         (Some("STARTED_ELSEWHERE"), "It was refused."),
         (Some("TEAM_RUN_ELSEWHERE"), "It was refused."),
         (Some("UPDATE_NEEDED"), "It was refused."),
+        (Some("RUN_CUT_OFF"), "It was refused."),
     ] {
         let hub = Hub::start().await;
         let id = hub.create(on_the_box(new(every_minute()))).await;

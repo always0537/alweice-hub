@@ -1,11 +1,10 @@
 use async_trait::async_trait;
 use hub_teams::act::{
     ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
-    RunStatus, TeamMail, TeamSessions,
+    StartedRun, TeamMail, TeamSessions,
 };
 use hub_teams::session::{HandedBy, Member, Session, Team};
 use serde_json::{Value, json};
-use ulid::Ulid;
 
 pub(crate) struct Here {
     pub sessions: Vec<Value>,
@@ -116,15 +115,7 @@ impl TeamSessions for Here {
         not_faked()
     }
 
-    async fn start_run(&self, _run: NewRun) -> Result<RunStatus, ActError> {
-        not_faked()
-    }
-
-    async fn run(&self, _run: Ulid) -> Result<RunStatus, ActError> {
-        not_faked()
-    }
-
-    async fn forget_run(&self, _run: Ulid) -> Result<(), ActError> {
+    async fn start_run(&self, _run: NewRun) -> Result<StartedRun, ActError> {
         not_faked()
     }
 }

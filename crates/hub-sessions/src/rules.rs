@@ -49,7 +49,7 @@ pub fn rules() -> Vec<PathRule> {
     rules.extend(
         [
             SegmentsThenAny(&["api", "team-sessions"]),
-            SegmentsThenAny(&["api", "session-runs"]),
+            Exact("/api/session-runs"),
             SegmentsThenAny(&["api", "sessions", "*", "team"]),
         ]
         .map(|path| PathRule {

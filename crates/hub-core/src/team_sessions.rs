@@ -7,14 +7,13 @@ use hub_base::log::Log;
 use hub_sessions::sessions::{self, Caller, SessionError, SessionView, Sessions};
 use hub_sessions::sessions_api::session_name;
 use hub_teams::act::{
-    ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
-    RunStatus, RunTo, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report, RunTo,
+    StartedRun, TeamMail, TeamSessions,
 };
 use hub_teams::session::{HandedBy, Member, Session, Team};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use ulid::Ulid;
 
 use crate::adapters::AgentParts;
 use crate::agents::{AgentChanges, ChangeError};
@@ -251,7 +250,7 @@ impl TeamSessions for SessionsHere {
         }
     }
 
-    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError> {
+    async fn start_run(&self, run: NewRun) -> Result<StartedRun, ActError> {
         let name = session_name(&run.schedule.name).map_err(refused)?;
         let new = sessions::NewRun {
             id: run.id,
@@ -265,13 +264,5 @@ impl TeamSessions for SessionsHere {
         };
         let started = self.sessions()?.start_run(new, Caller::Here).await;
         self.told(started.run)
-    }
-
-    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError> {
-        self.told(self.sessions()?.run_status(&id.to_string()).await)
-    }
-
-    async fn forget_run(&self, id: Ulid) -> Result<(), ActError> {
-        self.done(self.sessions()?.forget_run(&id.to_string()).await)
     }
 }

@@ -47,6 +47,7 @@ impl Carried {
             "CWD_NOT_FOUND" => Refusal::Gone(self.folder_gone(message)),
             "SESSION_NOT_FOUND" => Refusal::Gone(SESSION_GONE.to_string()),
             "AGENT_NOT_FOUND" => Refusal::Gone(AGENT_GONE.to_string()),
+            "RUN_CUT_OFF" => Refusal::Fails(Problem::CutOff),
             _ => Refusal::Fails(Problem::CannotStart),
         }
     }

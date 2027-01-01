@@ -234,7 +234,6 @@ impl Sessions {
                 state: handle.state,
                 turn_running: handle.turn_running,
                 background: handle.background.clone(),
-                goes_on_later: handle.stopping.is_followed_by_more(),
                 return_notes: handle.return_notes.clone(),
                 ..Now::started_by(&handle.owner)
             },
@@ -650,7 +649,6 @@ impl Sessions {
             sender: Sender::User,
             given: Prompt::from(text),
             of_team: None,
-            run: None,
         };
         let prompt = Command::Prompt { message, reply };
         if commands.send(prompt).is_ok()
@@ -720,7 +718,6 @@ impl Sessions {
         {
             view.owner = Some(handle.owner.label());
             view.return_notes.clone_from(&handle.return_notes);
-            view.goes_on_later = handle.stopping.is_followed_by_more();
             view.asks.clone_from(&handle.asks);
             handle.names = Names {
                 title: view.title.clone(),
@@ -776,7 +773,6 @@ impl Sessions {
             pictures: pictures.to_vec(),
             sender,
             of_team: None,
-            run: None,
         };
         self.ask(id, |reply| Command::Prompt { message, reply })
             .await

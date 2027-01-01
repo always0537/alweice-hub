@@ -2,10 +2,9 @@ use std::sync::{Arc, OnceLock};
 
 use hub_machines::machines::datalink::LOCAL;
 use serde::{Deserialize, Serialize};
-use ulid::Ulid;
 
 use crate::act::{
-    ActError, Agents, LeadAnswer, MailStatus, NewRun, NewWorker, Report, RunStatus, RunTo,
+    ActError, Agents, LeadAnswer, MailStatus, NewRun, NewWorker, Report, RunTo, StartedRun,
     TeamMail, TeamSessions, check_texts,
 };
 use crate::follow::Follower;
@@ -195,7 +194,7 @@ impl Acting {
         self.see(machine, removed, |()| {})
     }
 
-    pub async fn start_run(&self, machine: &str, run: NewRun) -> Result<RunStatus, ActError> {
+    pub async fn start_run(&self, machine: &str, run: NewRun) -> Result<StartedRun, ActError> {
         check_texts(&run)?;
         let side = self.on(machine)?;
         if let RunTo::Session(session) = &run.to {
@@ -203,14 +202,6 @@ impl Acting {
                 .await?;
         }
         self.see(machine, side.start_run(run).await, |_| {})
-    }
-
-    pub async fn run(&self, machine: &str, id: Ulid) -> Result<RunStatus, ActError> {
-        self.on(machine)?.run(id).await
-    }
-
-    pub async fn forget_run(&self, machine: &str, id: Ulid) -> Result<(), ActError> {
-        self.on(machine)?.forget_run(id).await
     }
 
     async fn refuse_run_elsewhere(&self, place: &Place) -> Result<(), ActError> {

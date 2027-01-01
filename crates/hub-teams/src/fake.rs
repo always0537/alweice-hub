@@ -9,11 +9,10 @@ use hub_machines::machines::relay::RemoteEvent;
 use hub_machines::push::SessionNotice;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, broadcast, watch};
-use ulid::Ulid;
 
 use crate::act::{
     ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewRun, NewWorker, Quotas,
-    Report, RequestClosed, RunState, RunStatus, RunTo, TeamMail, TeamSessions,
+    Report, RequestClosed, RunTo, StartedRun, TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
@@ -68,7 +67,7 @@ pub(crate) struct FakeSide {
     agents: Mutex<Value>,
     opened: Mutex<Vec<(NewWorker, Value)>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
-    runs: Mutex<Vec<(NewRun, RunStatus)>>,
+    runs: Mutex<Vec<NewRun>>,
     mail_state: Mutex<MailState>,
     mail_states: Mutex<HashMap<String, MailState>>,
     calls: Mutex<Vec<String>>,
@@ -156,8 +155,7 @@ impl FakeSide {
     }
 
     pub(crate) fn runs(&self) -> Vec<NewRun> {
-        let runs = self.runs.lock().unwrap();
-        runs.iter().map(|(run, _)| run.clone()).collect()
+        self.runs.lock().unwrap().clone()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -392,34 +390,15 @@ impl TeamSessions for FakeSide {
         self.called(format!("remove_agent {agent}")).await
     }
 
-    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError> {
+    async fn start_run(&self, run: NewRun) -> Result<StartedRun, ActError> {
         self.called(format!("start_run {}", run.id)).await?;
         let session = match &run.to {
             RunTo::Session(session) => session.clone(),
             RunTo::New { .. } => format!("S-{}", self.machine),
         };
-        let status = RunStatus {
-            id: run.id.to_string(),
-            session,
-            state: RunState::Working,
-            why: None,
-        };
-        self.runs.lock().unwrap().push((run, status.clone()));
-        Ok(status)
-    }
-
-    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError> {
-        self.called(format!("run {id}")).await?;
-        let runs = self.runs.lock().unwrap();
-        let known = runs.iter().find(|(run, _)| run.id == id);
-        let status = known.map(|(_, status)| status.clone());
-        status.ok_or_else(|| ActError::refused("RUN_NOT_FOUND", "Run not found."))
-    }
-
-    async fn forget_run(&self, id: Ulid) -> Result<(), ActError> {
-        self.called(format!("forget_run {id}")).await?;
-        self.runs.lock().unwrap().retain(|(run, _)| run.id != id);
-        Ok(())
+        let id = run.id.to_string();
+        self.runs.lock().unwrap().push(run);
+        Ok(StartedRun { id, session })
     }
 }
 

@@ -171,7 +171,7 @@ pub async fn assemble(
         .map_err(|e| e.to_string())?;
     sessions.expect_returns(data_dir).await;
     sessions.count_cut_off_workers().await;
-    sessions.end_cut_off_runs().await;
+    sessions.forget_old_runs().await;
     let sign_ins = {
         let weak = Arc::downgrade(&sessions);
         SignIns::new(

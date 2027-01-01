@@ -25,9 +25,7 @@ pub const RUN_TO_SESSION: &str = r#"{
     "to": {"session": "01JSESSION"}
 }"#;
 
-pub const RUN_STATUS: &str = r#"{
+pub const RUN_STARTED: &str = r#"{
     "id": "01KE0000000000000000000001",
-    "session": "01JSESSION",
-    "state": "working",
-    "why": null
+    "session": "01JSESSION"
 }"#;

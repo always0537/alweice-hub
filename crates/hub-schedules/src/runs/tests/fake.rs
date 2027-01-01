@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, Weak};
 use std::time::Instant;
 
-use hub_teams::act::{self, RunStatus, RunTo};
+use hub_teams::act::{RunTo, StartedRun};
 
 use super::*;
 use crate::rig::{Rig, every_day_at_17, new};
@@ -116,7 +116,7 @@ impl Outside for Fake {
         }
     }
 
-    async fn start(&self, _machine: &str, run: NewRun) -> Result<RunStatus, ActError> {
+    async fn start(&self, _machine: &str, run: NewRun) -> Result<StartedRun, ActError> {
         let mut world = self.world();
         let id = run.id.to_string();
         let session = match &run.to {
@@ -137,12 +137,7 @@ impl Outside for Fake {
         if world.lost_start {
             return Err(ActError::Unknown);
         }
-        Ok(RunStatus {
-            id,
-            session,
-            state: act::RunState::Working,
-            why: None,
-        })
+        Ok(StartedRun { id, session })
     }
 }
 

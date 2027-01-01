@@ -1,9 +1,8 @@
 use axum::body::Bytes;
+use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use hub_base::body::string_field;
 use hub_base::error::ApiError;
@@ -15,17 +14,14 @@ use ulid::Ulid;
 use crate::SessionsState;
 use crate::sessions::{Caller, NewRun, RunSchedule, RunTo};
 use crate::sessions_api::session_name;
-use crate::teams_api::{body_of, field, with_token};
+use crate::teams_api::{body_of, field};
 
 const RUNS_PATH: &str = "/api/session-runs";
-const RUN_PATH: &str = "/api/session-runs/{id}";
 
 const TO_SHAPE: &str = "\"to\" must have either the string \"session\", or the strings \"agentId\" and \"cwd\" and \"model\", a string or null.";
 
 pub(crate) fn routes() -> Router<SessionsState> {
-    Router::new()
-        .route(RUNS_PATH, post(start))
-        .route(RUN_PATH, get(status).delete(forget))
+    Router::new().route(RUNS_PATH, post(start))
 }
 
 #[derive(Deserialize)]
@@ -104,34 +100,6 @@ async fn start(
         Err(e) => state.session_error("start run", e),
     };
     (launch_header(&started.session, started.launch), answer).into_response()
-}
-
-async fn status(
-    State(state): State<SessionsState>,
-    caller: Caller,
-    Path(id): Path<String>,
-) -> Response {
-    if let Err(e) = with_token(&caller) {
-        return e.into_response();
-    }
-    match state.sessions.run_status(&id).await {
-        Ok(run) => Json(run).into_response(),
-        Err(e) => state.session_error("read run", e),
-    }
-}
-
-async fn forget(
-    State(state): State<SessionsState>,
-    caller: Caller,
-    Path(id): Path<String>,
-) -> Response {
-    if let Err(e) = with_token(&caller) {
-        return e.into_response();
-    }
-    match state.sessions.forget_run(&id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => state.session_error("forget run", e),
-    }
 }
 
 #[cfg(test)]

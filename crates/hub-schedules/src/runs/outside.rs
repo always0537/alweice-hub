@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use hub_teams::act::{ActError, NewRun, RunStatus};
+use hub_teams::act::{ActError, NewRun, StartedRun};
 
 use crate::schedule::Target;
 use crate::scripts::{ScriptAnswer, ScriptRequest};
@@ -36,5 +36,5 @@ pub(crate) trait Outside: Send + Sync {
 
     async fn script(&self, machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError>;
 
-    async fn start(&self, machine: &str, run: NewRun) -> Result<RunStatus, ActError>;
+    async fn start(&self, machine: &str, run: NewRun) -> Result<StartedRun, ActError>;
 }

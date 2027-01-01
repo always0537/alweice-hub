@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::STOPPED_AFTER;
 use crate::sessions::live::tests::{
     background, bg_item, delay, ev, exited, live, on_prompt, request, subscribe, sync, turn_done,
-    until, until_kind,
+    until_kind,
 };
 use crate::sessions::tests::team::{
     COMPUTER, Rig, mail_of, nearly_full, new_script, plain_mail, wait_until,
@@ -562,32 +562,4 @@ async fn one_held_back_is_not_told_to_go_on() {
     assert_eq!(rig.told(&id).await, ["#busy", "stop"]);
     let log = rig.fx.log_text();
     assert!(log.contains(&format!("Session {id} was not told NotUpdated")));
-}
-
-#[tokio::test(start_paused = true)]
-async fn one_asked_to_stop_says_that_it_goes_on_later() {
-    let rig = rig_that_waits(STOPPED_AFTER);
-    let idle = rig.create("hi").await;
-    rig.has_attention(&idle).await;
-    let ids = [rig.start_busy("#busy").await, rig.start_busy("#busy").await];
-    let [goes_on, stopped] = &ids;
-    let mut sub = subscribe(&rig.sessions).await;
-    let said = async |id: &str| rig.listed(id).await["goesOnLater"].clone();
-    rig.sessions.ask_to_stop().await;
-    for (id, later) in [(&idle, false), (goes_on, true), (stopped, true)] {
-        assert_eq!(said(id).await, later);
-    }
-    let later = json!({"goesOnLater": true});
-    until(&mut sub, "session.patch", |patch| patch["data"] == later).await;
-
-    rig.stop(stopped).await;
-    assert_eq!(said(stopped).await, false);
-    rig.answers(goes_on, "allow").await;
-    rig.until_it_waits_for(&[]).await;
-    assert_eq!(said(goes_on).await, true);
-
-    rig.sessions.go_on().await;
-    rig.wait_told(goes_on, &["#busy", "stop", "not_updated"])
-        .await;
-    assert_eq!(said(goes_on).await, false);
 }

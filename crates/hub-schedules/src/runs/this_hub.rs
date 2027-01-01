@@ -5,7 +5,7 @@ use hub_machines::MachinesState;
 use hub_machines::machines::Route;
 use hub_machines::machines::datalink::LOCAL;
 use hub_teams::TeamsState;
-use hub_teams::act::{ActError, NewRun, RunStatus};
+use hub_teams::act::{ActError, NewRun, StartedRun};
 use hub_teams::acting::Place;
 use hub_teams::live::LiveSessions;
 use serde_json::{Value, json};
@@ -116,7 +116,7 @@ impl Outside for ThisHub {
         self.scripts.ask(machine, ask).await
     }
 
-    async fn start(&self, machine: &str, run: NewRun) -> Result<RunStatus, ActError> {
+    async fn start(&self, machine: &str, run: NewRun) -> Result<StartedRun, ActError> {
         self.teams.acting().start_run(machine, run).await
     }
 }

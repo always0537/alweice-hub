@@ -2520,21 +2520,14 @@ mod tests {
 
         let add = |session: &str| {
             conn.execute(
-                "INSERT INTO session_runs (id, session, started_at) VALUES ('01R', ?1, 9)",
+                "INSERT INTO session_runs (id, session, given, started_at) VALUES ('01R', ?1, 0, 9)",
                 [session],
             )
         };
         add("01A").unwrap();
         assert!(add("01B").is_err());
         conn.execute("DELETE FROM sessions", []).unwrap();
-        let of_run = "SELECT session, state, why, is_read, ended_at FROM session_runs";
-        let run: (String, String, Option<String>, bool, Option<i64>) = conn
-            .query_row(of_run, [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
-            .unwrap();
-        let started = ("01A".to_string(), "working".to_string(), None, false, None);
-        assert_eq!(run, started);
+        assert_eq!(count_rows(&conn, "session_runs"), 1);
     }
 
     #[test]
@@ -2599,10 +2592,10 @@ mod tests {
                 [id, stage],
             )
         };
-        for stage in ["script", "starting", "working", "waiting_user"] {
+        for stage in ["script", "starting"] {
             add(stage, stage).unwrap();
         }
-        assert!(add("other", "done").is_err());
+        assert!(add("other", "working").is_err());
     }
 
     fn count_rows(conn: &Connection, table: &str) -> i64 {
