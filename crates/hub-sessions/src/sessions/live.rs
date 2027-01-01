@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use hub_agent_base::AgentEnv;
 use hub_agent_base::session::{
-    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, DriverError, ExistingSession, HubCommand,
-    LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED, Variables,
-    picture_media_type, title_without_attachments, with_pictures,
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, ContextParts, DriverError, ExistingSession,
+    HubCommand, LiveSession, MAX_PICTURES, Mail, PluginSwitches, Prompt, StartSpec, UNSUPPORTED,
+    Variables, picture_media_type, title_without_attachments, with_pictures,
 };
 use hub_base::stop::StopReason;
 use hub_folders::Follower;
@@ -834,6 +834,10 @@ impl Sessions {
     pub async fn command(&self, id: &str, cmd: HubCommand) -> Result<String, SessionError> {
         self.refuse_paused_session(id)?;
         self.ask(id, |reply| Command::Run { cmd, reply }).await
+    }
+
+    pub async fn context_parts(&self, id: &str) -> Result<Option<ContextParts>, SessionError> {
+        self.ask(id, |reply| Command::Context { reply }).await
     }
 
     pub async fn cancel_queued(&self, id: &str, queue_id: &str) -> Result<(), SessionError> {

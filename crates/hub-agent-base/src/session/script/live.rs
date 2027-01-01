@@ -12,11 +12,13 @@ use super::{
 };
 use crate::session::command::text_of;
 use crate::session::{
-    Answer, Choice, DriverError, ExistingSession, HubCommand, ListReply, LiveSession, Prompt,
-    REPLIED, Reply, Request, RequestOutcome, SessionEvent, Trigger, TurnEnd, WordsFrom,
+    Answer, Choice, ContextParts, ContextReply, DriverError, ExistingSession, HubCommand,
+    ListReply, LiveSession, Prompt, REPLIED, Reply, Request, RequestOutcome, SessionEvent, Trigger,
+    TurnEnd, WordsFrom,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
+type ContextSender = oneshot::Sender<Result<ContextParts, DriverError>>;
 type ListSender = oneshot::Sender<Result<Vec<ExistingSession>, DriverError>>;
 
 pub(super) enum Step {
@@ -95,6 +97,7 @@ pub(super) struct ScriptLive {
     stopping: bool,
     hung: Vec<ReplySender>,
     hung_lists: Vec<ListSender>,
+    hung_contexts: Vec<ContextSender>,
     ended: bool,
 }
 
@@ -124,6 +127,7 @@ impl ScriptLive {
             stopping: false,
             hung: Vec::new(),
             hung_lists: Vec::new(),
+            hung_contexts: Vec::new(),
             ended: false,
         }
     }
@@ -378,6 +382,7 @@ impl ScriptLive {
         self.steps.clear();
         self.hung.clear();
         self.hung_lists.clear();
+        self.hung_contexts.clear();
         self.steps
             .push_back(Step::Event(SessionEvent::Exited { reason }));
     }
@@ -488,6 +493,7 @@ impl ScriptLive {
                 self.deferred.clear();
                 self.hung.clear();
                 self.hung_lists.clear();
+                self.hung_contexts.clear();
                 self.open_requests.clear();
                 self.closing.clear();
                 self.turn_running = false;
@@ -947,6 +953,31 @@ impl LiveSession for ScriptLive {
                 .push_back(Step::Delay(Duration::from_millis(script.delay_ms)));
         }
         self.steps.push_back(Step::List { sender, result });
+        Ok(Some(receiver))
+    }
+
+    async fn context_parts(&mut self) -> Result<Option<ContextReply>, DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self
+            .command(ScriptCall::ContextParts {
+                agent_session_id: self.id(),
+            })?
+            .context_parts;
+        let (sender, receiver) = oneshot::channel();
+        let answer = match script.reply {
+            OptionalReply::NotSupported => return Ok(None),
+            OptionalReply::Ok => script
+                .context
+                .ok_or_else(|| DriverError::Protocol("the script has no context".to_string())),
+            OptionalReply::Reject => Err(DriverError::Rejected(script.message)),
+            OptionalReply::Hang => {
+                self.hung_contexts.push(sender);
+                return Ok(Some(receiver));
+            }
+        };
+        let _ = sender.send(answer);
         Ok(Some(receiver))
     }
 

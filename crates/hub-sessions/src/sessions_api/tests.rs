@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::sessions::tests::app::{By, TOKEN_ALONE, bearer};
-use crate::sessions::tests::team::Rig;
+use crate::sessions::tests::team::{Rig, new_script};
 use crate::testing::alone::Alone;
 
 #[tokio::test(start_paused = true)]
@@ -47,6 +47,44 @@ async fn the_list_comes_with_its_number_and_run() {
     let run = sessions.run();
     let listed = json!({"sessions": [], "seq": 1, "run": run});
     assert_eq!(answer.json(), listed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_fills_the_context_is_told() {
+    let rig = Rig::new();
+    let app = rig.app().await;
+    let cookie = rig.sign_in(&app).await;
+    let page = By::Page(&cookie);
+    let filled = json!({"used": 300, "size": 1000, "parts": [
+        {"name": "Messages", "tokens": 200}, {"name": "Skills", "tokens": 100}]});
+    let empty = json!({"used": 300, "size": 1000, "parts": []});
+    let id = rig.quiet().await;
+    let path = CONTEXT_PATH.replace("{id}", &id);
+    for (script, told) in [
+        (json!({"reply": "ok", "context": filled}), &filled),
+        (json!({"reply": "ok", "context": empty}), &Value::Null),
+        (json!({"reply": "not_supported"}), &Value::Null),
+    ] {
+        rig.write_script(new_script(json!({ "contextParts": script })));
+        let r = app.ask(page, "GET", &path, None).await;
+        assert_eq!((r.status, r.json()), (200, json!({ "context": told })));
+    }
+    for (script, message) in [
+        (json!({"reply": "reject", "message": "not now"}), "not now"),
+        (
+            json!({"reply": "hang"}),
+            "no reply about the context within 8s",
+        ),
+    ] {
+        rig.write_script(new_script(json!({ "contextParts": script })));
+        let r = app.ask(page, "GET", &path, None).await;
+        assert_error(&r, 424, "AGENT_ERROR", message);
+    }
+    let r = app.ask(TOKEN_ALONE, "GET", &path, None).await;
+    assert_eq!((r.status, r.code().as_str()), (409, "STARTED_ELSEWHERE"));
+    rig.end(&id).await;
+    let r = app.ask(page, "GET", &path, None).await;
+    assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
 }
 
 #[tokio::test]

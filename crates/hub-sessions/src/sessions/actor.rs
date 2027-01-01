@@ -7,9 +7,9 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
-    Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, HubEvent,
-    HubNews, Item, LiveSession, Mail, MailKind, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
-    RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
+    Answer, BackgroundItem, Choice, ContextParts, DriverError, ExistingSession, Folder, HubCommand,
+    HubEvent, HubNews, Item, LiveSession, Mail, MailKind, PICTURE_TITLE, Prompt, REPLIED, Reply,
+    Request, RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_live::caller::new_owner;
 use serde_json::{Value, json};
@@ -109,6 +109,9 @@ pub(super) enum Command {
     ListExisting {
         reply: ListSender,
     },
+    Context {
+        reply: ContextSender,
+    },
     TakeOver {
         caller: Caller,
         reply: oneshot::Sender<Result<(SessionView, Option<Launch>), SessionError>>,
@@ -185,6 +188,7 @@ impl Message {
 }
 
 type ListSender = oneshot::Sender<Option<Vec<ExistingSession>>>;
+type ContextSender = oneshot::Sender<Result<Option<ContextParts>, SessionError>>;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -202,6 +206,7 @@ enum Over {
         ListSender,
         Option<Result<Vec<ExistingSession>, DriverError>>,
     ),
+    Context(ContextSender, Option<Result<ContextParts, DriverError>>),
 }
 
 async fn answer_of<T>(
@@ -493,6 +498,9 @@ impl Actor {
                 Over::Reply(then, result) => self.on_reply(then, result),
                 Over::List(reply, result) => {
                     let _ = reply.send(self.listed(result));
+                }
+                Over::Context(reply, result) => {
+                    let _ = reply.send(context_told(result));
                 }
             },
             () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
@@ -1336,6 +1344,7 @@ impl Actor {
             Command::SetEffort { effort, reply } => self.set_effort(effort, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
             Command::ListExisting { reply } => self.list_existing(reply).await,
+            Command::Context { reply } => self.tell_context(reply).await,
             Command::TakeOver { caller, reply } => {
                 let _ = reply.send(self.take_over(&caller).await);
             }
@@ -1552,6 +1561,20 @@ impl Actor {
         }
     }
 
+    async fn tell_context(&mut self, reply: ContextSender) {
+        match self.live.context_parts().await {
+            Ok(None) => {
+                let _ = reply.send(Ok(None));
+            }
+            Ok(Some(answer)) => self.waits.push(Box::pin(async move {
+                Over::Context(reply, answer_of(answer).await)
+            })),
+            Err(e) => {
+                let _ = reply.send(Err(agent_error(e)));
+            }
+        }
+    }
+
     fn listed(
         &self,
         result: Option<Result<Vec<ExistingSession>, DriverError>>,
@@ -1632,7 +1655,7 @@ impl Actor {
                 self.wait(answer, Then::Interrupt(reply));
             }
             Err(e) => {
-                let _ = reply.send(Err(interrupt_error(e)));
+                let _ = reply.send(Err(agent_error(e)));
             }
         }
     }
@@ -1683,7 +1706,7 @@ impl Actor {
             return;
         }
         if force {
-            self.end_send_now(Err(interrupt_error(err)));
+            self.end_send_now(Err(agent_error(err)));
         } else if let Some(sending) = &mut self.sending
             && let Some(force_at) = &mut sending.force_at
         {
@@ -1760,7 +1783,7 @@ impl Actor {
         match self.live.stop_task(&task_id).await {
             Ok(answer) => self.wait(answer, Then::StopTask(reply)),
             Err(e) => {
-                let _ = reply.send(Err(interrupt_error(e)));
+                let _ = reply.send(Err(agent_error(e)));
             }
         }
     }
@@ -1863,7 +1886,7 @@ impl Actor {
                     Some(Err(e)) => {
                         self.stopping = false;
                         self.stop_is_leads = false;
-                        Err(interrupt_error(e))
+                        Err(agent_error(e))
                     }
                 };
                 let _ = reply.send(result);
@@ -1874,7 +1897,7 @@ impl Actor {
                         "no reply to stop within 8s".to_string(),
                     )),
                     Some(Ok(())) => Ok(()),
-                    Some(Err(e)) => Err(interrupt_error(e)),
+                    Some(Err(e)) => Err(agent_error(e)),
                 };
                 let _ = reply.send(result);
             }
@@ -2420,7 +2443,19 @@ pub(super) fn live_rename_outcome(
     }
 }
 
-fn interrupt_error(err: DriverError) -> SessionError {
+fn context_told(
+    result: Option<Result<ContextParts, DriverError>>,
+) -> Result<Option<ContextParts>, SessionError> {
+    match result {
+        None => Err(SessionError::AgentError(
+            "no reply about the context within 8s".to_string(),
+        )),
+        Some(Ok(context)) => Ok(Some(context).filter(|context| !context.parts.is_empty())),
+        Some(Err(e)) => Err(agent_error(e)),
+    }
+}
+
+fn agent_error(err: DriverError) -> SessionError {
     match err {
         DriverError::Exited => SessionError::SessionEnded,
         DriverError::Rejected(reason) | DriverError::Protocol(reason) => {
