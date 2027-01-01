@@ -283,12 +283,12 @@ function hubUpdateNotice(push: Fields): Notice | undefined {
 }
 
 function scheduleNotice(push: Fields): Notice | undefined {
-  const { schedule, name } = push
+  const { schedule, name, waitsFor } = push
   if (!isText(schedule) || !isText(name) || name === '') return undefined
   return {
     title: name,
     options: {
-      body: texts.pushKind.failed,
+      body: isText(waitsFor) ? texts.pushScheduleWaits(waitsFor) : texts.pushKind.failed,
       ...ICONS,
       tag: `schedule-${schedule}`,
       renotify: true,

@@ -120,6 +120,7 @@ describe('what a schedule is', () => {
     ['script', 'Running its script'],
     ['quota', 'Waiting for the usage limit to reset'],
     ['update', 'Waiting for the update'],
+    ['offline', 'Waiting for the machine'],
   ] as const)('what it does now: %s', async (now, words) => {
     await opened({ now })
     expect(text('schedule-now')).toBe(words)

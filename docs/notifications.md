@@ -22,7 +22,9 @@ There is one switch per device. Once on, the device gets all of these:
 - **Hub updates**: an update of Alweice Hub that you started in the web app is done, or didn't
   work and why, on this computer or on another machine. Clicking it opens the Hub.
 - **Schedules**: a schedule could not start this time, or its check went wrong. It shows the name of
-  the schedule and `Failed`. You hear of the same problem only once. Click it to see why.
+  the schedule and `Failed`. You hear of the same problem only once. Click it to see why. When its
+  machine is offline and can't be connected, it shows `Waiting for` and the name of the machine, once:
+  the schedule runs when the machine is back.
 
 Conversations that work for another one, its workers, notify only in a few cases (see
 [Teams](#teams)).
