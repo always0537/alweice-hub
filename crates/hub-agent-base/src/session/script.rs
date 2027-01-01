@@ -304,6 +304,7 @@ struct StartScript {
     efforts: Vec<Choice>,
     effort: Option<String>,
     can_send_now: bool,
+    tells_settled: bool,
     events: Vec<ScriptStep>,
 }
 
@@ -715,6 +716,7 @@ impl SessionDriver for ScriptDriver {
             script.log,
             agent_session_id,
             start.can_send_now,
+            start.tells_settled,
             steps,
         )))
     }

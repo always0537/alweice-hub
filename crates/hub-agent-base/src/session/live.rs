@@ -125,6 +125,10 @@ pub trait LiveSession: Send {
         false
     }
 
+    fn tells_settled(&self) -> bool {
+        false
+    }
+
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
         Err(DriverError::Rejected(format!(
             "{} is not supported",

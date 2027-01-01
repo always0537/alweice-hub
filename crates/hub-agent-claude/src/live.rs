@@ -265,6 +265,7 @@ pub(super) struct ClaudeLive {
     manual: Option<Manual>,
     auto_running: bool,
     usage_after_result: bool,
+    tells_state: bool,
     unread: VecDeque<unread::Unread>,
     /// A CLI that never says of a prompt that it was read is too old to.
     tells_reads: bool,
@@ -306,6 +307,7 @@ impl ClaudeLive {
             manual: None,
             auto_running: false,
             usage_after_result: false,
+            tells_state: false,
             unread: VecDeque::new(),
             tells_reads: false,
             step_stop: unread::StepStop::No,
@@ -959,6 +961,10 @@ impl LiveSession for ClaudeLive {
 
     fn can_send_now(&self) -> bool {
         true
+    }
+
+    fn tells_settled(&self) -> bool {
+        self.tells_state
     }
 
     /// Claude Code runs a user message `/compact` as its own command.

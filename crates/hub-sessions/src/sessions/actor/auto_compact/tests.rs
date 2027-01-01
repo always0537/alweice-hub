@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::sessions::live::tests::{
-    data_of, delay, ev, kinds, ready_now, subscribe, sync, turn_done, until, until_kind,
+    data_of, delay, ev, kinds, live, ready_now, subscribe, sync, turn_done, until, until_kind,
 };
 use crate::sessions::tests::team::{Rig, nearly_full, new_script, said, turn_failed};
 use crate::sessions::{Notice, NoticeKind, Sessions, Subscription, Usage};
@@ -50,6 +50,77 @@ async fn compactions_after(rest: Value, text: &str) -> usize {
     let id = rig.create(text).await;
     until_settled(&rig, &mut sub, &id).await;
     compactions(&rig)
+}
+
+fn settled() -> Value {
+    ev("settled", json!({}))
+}
+
+fn rig_that_settles(prompts: Value) -> (Rig, UnboundedReceiver<Notice>) {
+    let (notices, told) = tokio::sync::mpsc::unbounded_channel();
+    let rig = Rig::with(|sessions: Sessions| sessions.with_notices(notices));
+    let start = json!({"agentSessionId": null, "tellsSettled": true});
+    rig.write_script(live(start, json!({ "prompts": prompts })));
+    (rig, told)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_tells_when_it_settled_is_compacted_then() {
+    let steps = json!([used(90), turn_done(), delay(1000), settled()]);
+    let (rig, _told) = rig_that_settles(json!([{ "steps": steps }]));
+    let mut sub = subscribe(&rig.sessions).await;
+    let id = rig.create("go").await;
+    until_settled(&rig, &mut sub, &id).await;
+    assert_eq!(compactions(&rig), 0);
+    let events = until_kind(&mut sub, "session.compact_started").await;
+    assert!(!kinds(&events).contains(&"session.settled"));
+    until_settled(&rig, &mut sub, &id).await;
+    assert_eq!(compactions(&rig), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_the_agent_goes_on_with_is_told_before_the_compaction() {
+    let steps = json!([
+        used(90),
+        said("Waiting"),
+        turn_done(),
+        ev("turn_started", json!({})),
+        said("Tests passed"),
+        turn_done(),
+        delay(1000),
+        settled(),
+    ]);
+    let (rig, mut told) = rig_that_settles(json!([{ "steps": steps }]));
+    let mut sub = subscribe(&rig.sessions).await;
+    let id = rig.create("go").await;
+    until_settled(&rig, &mut sub, &id).await;
+    let own_turn = until_settled(&rig, &mut sub, &id).await;
+    assert_eq!(own_turn.last().unwrap()["data"], json!({"reason": "done"}));
+    assert_eq!(
+        data_of(&own_turn, "session.text")[0]["delta"],
+        "Tests passed"
+    );
+    assert_eq!(kinds_of(&mut told), [NoticeKind::Done, NoticeKind::Done]);
+    assert_eq!(compactions(&rig), 0);
+    until_kind(&mut sub, "session.compact_started").await;
+    until_settled(&rig, &mut sub, &id).await;
+    assert_eq!(compactions(&rig), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_before_it_settled_puts_the_check_off() {
+    let (rig, _told) = rig_that_settles(json!([
+        {"match": "go", "steps": [used(90), turn_done()]},
+        {"steps": [settled(), delay(1000), turn_done(), delay(1000), settled()]},
+    ]));
+    let mut sub = subscribe(&rig.sessions).await;
+    let id = rig.create("go").await;
+    until_settled(&rig, &mut sub, &id).await;
+    rig.tell(&id, "more").await;
+    until_settled(&rig, &mut sub, &id).await;
+    assert_eq!(compactions(&rig), 0);
+    until_kind(&mut sub, "session.compact_started").await;
+    assert_eq!(compactions(&rig), 1);
 }
 
 #[test]

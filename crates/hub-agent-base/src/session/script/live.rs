@@ -86,6 +86,7 @@ pub(super) struct ScriptLive {
     log: Option<PathBuf>,
     agent_session_id: String,
     can_send_now: bool,
+    tells_settled: bool,
     efforts: Vec<Choice>,
     steps: VecDeque<Step>,
     unread: Vec<Unread>,
@@ -108,6 +109,7 @@ impl ScriptLive {
         log: Option<PathBuf>,
         agent_session_id: String,
         can_send_now: bool,
+        tells_settled: bool,
         steps: VecDeque<Step>,
     ) -> ScriptLive {
         ScriptLive {
@@ -116,6 +118,7 @@ impl ScriptLive {
             log,
             agent_session_id,
             can_send_now,
+            tells_settled,
             efforts: Vec::new(),
             steps,
             unread: Vec::new(),
@@ -733,6 +736,10 @@ impl LiveSession for ScriptLive {
 
     fn can_send_now(&self) -> bool {
         self.can_send_now
+    }
+
+    fn tells_settled(&self) -> bool {
+        self.tells_settled
     }
 
     async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {

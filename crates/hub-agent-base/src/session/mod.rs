@@ -163,6 +163,7 @@ pub enum SessionEvent {
         items: Vec<BackgroundItem>,
     },
     ReplyArrived {},
+    Settled {},
     Title {
         title: String,
         #[serde(default)]

@@ -325,6 +325,7 @@ pub(super) struct Actor {
     turn_running: bool,
     compacting: bool,
     hub_compacts: bool,
+    checks_when_settled: bool,
     sending: Option<Sending>,
     sendings: u64,
     stops: usize,
@@ -404,6 +405,7 @@ impl Actor {
             turn_running: false,
             compacting: false,
             hub_compacts: false,
+            checks_when_settled: false,
             sending: None,
             sendings: 0,
             stops: 0,
@@ -820,6 +822,7 @@ impl Actor {
         self.turn_running = running;
         if running {
             self.stopping = false;
+            self.checks_when_settled = false;
         }
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.turn_running = running;
@@ -1045,7 +1048,7 @@ impl Actor {
                 self.update_state();
                 self.touch().await;
                 if *end == TurnEnd::Done && !was_compaction {
-                    self.compact_if_full().await;
+                    self.compact_once_settled().await;
                 }
                 self.give_again_after(end).await;
                 self.send_next().await;
@@ -1087,6 +1090,11 @@ impl Actor {
                 );
             }
             SessionEvent::Background { items } => self.set_background(items.clone()),
+            SessionEvent::Settled {} => {
+                if std::mem::take(&mut self.checks_when_settled) {
+                    self.compact_if_full().await;
+                }
+            }
             // A reply the agent sent between turns.
             SessionEvent::ReplyArrived {} => {
                 self.stopped_at = None;

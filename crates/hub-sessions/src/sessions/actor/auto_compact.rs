@@ -28,6 +28,14 @@ impl Actor {
         }
     }
 
+    pub(super) async fn compact_once_settled(&mut self) {
+        if self.live.tells_settled() {
+            self.checks_when_settled = true;
+        } else {
+            self.compact_if_full().await;
+        }
+    }
+
     pub(super) async fn compact_if_full(&mut self) {
         let Some(usage) = self.usage.filter(|_| self.may_compact_by_itself()) else {
             return;
