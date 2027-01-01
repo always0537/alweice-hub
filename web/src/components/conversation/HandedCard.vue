@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, provide } from 'vue'
+import { asked } from '../../asked'
 import type { Handed } from './handed'
 import HandedHead from './HandedHead.vue'
 import { machineKey } from './machine'
@@ -30,16 +31,18 @@ provide(
       data-test="handed-over"
     >
       <HandedHead :handed="handed" :searched="searched" />
-      <div v-if="handed.result !== null" class="flex items-center gap-3">
+      <div v-if="handed.result !== null" class="flex min-w-0 flex-col gap-1">
         <span
           v-if="handed.request"
-          class="min-w-0 flex-1 break-words text-fg-2"
+          class="min-w-0 break-words whitespace-pre-wrap text-fg-2"
           data-test="handed-title"
-          >{{ handed.request.asked.title }}</span
+          >{{ asked(handed.request.asked) }}</span
         >
-        <span class="font-medium break-words text-fg" data-test="handed-result">{{
-          handed.result
-        }}</span>
+        <span
+          class="min-w-0 font-medium break-words whitespace-pre-wrap text-fg"
+          data-test="handed-result"
+          >{{ handed.result }}</span
+        >
       </div>
     </section>
   </div>
