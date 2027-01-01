@@ -37,6 +37,7 @@ import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
 import TeamFailures from '../ui/TeamFailures.vue'
 import WorkersChoice from '../ui/WorkersChoice.vue'
+import AutoCompact from './AutoCompact.vue'
 import SignInSteps from './SignInSteps.vue'
 
 const { machine, isHidden = false } = defineProps<{ machine: MachineId; isHidden?: boolean }>()
@@ -640,6 +641,8 @@ const heading = 'flex-1 text-[13px] font-semibold'
         </li>
       </ul>
     </section>
+
+    <AutoCompact :machine="machine" />
   </div>
   <!-- Never hidden with the rest: open but not shown, it would keep the whole page inert. -->
   <FolderPicker

@@ -26,6 +26,7 @@ pub const SESSIONS_PATH: &str = "/api/sessions";
 pub const IMPORT_PATH: &str = "/api/sessions/import";
 pub const SESSION_PATH: &str = "/api/sessions/{id}";
 pub const ITEMS_PATH: &str = "/api/sessions/{id}/items";
+pub const CONTEXT_PATH: &str = "/api/sessions/{id}/context";
 pub const EXISTING_PATH: &str = "/api/agents/{id}/existing-sessions";
 pub const RECENT_FOLDERS_PATH: &str = "/api/agents/{id}/recent-folders";
 pub const PROMPTS_PATH: &str = "/api/sessions/{id}/prompts";
@@ -53,6 +54,7 @@ pub(crate) fn routes() -> Router<SessionsState> {
         .route(IMPORT_PATH, post(import))
         .route(SESSION_PATH, delete(remove))
         .route(ITEMS_PATH, get(items))
+        .route(CONTEXT_PATH, get(context))
         .route(EXISTING_PATH, get(existing))
         .route(RECENT_FOLDERS_PATH, get(recent_folders))
         .route(PROMPTS_PATH, post(prompt))
@@ -152,6 +154,20 @@ async fn items(State(state): State<SessionsState>, Path(id): Path<String>) -> Re
     match state.sessions.items(&id).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => state.session_error("open session", e),
+    }
+}
+
+async fn context(
+    State(state): State<SessionsState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(refused) = may_talk(&state, &id, &caller).await {
+        return refused;
+    }
+    match state.sessions.context_parts(&id).await {
+        Ok(context) => Json(json!({ "context": context })).into_response(),
+        Err(e) => state.session_error("read context", e),
     }
 }
 

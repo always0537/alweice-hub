@@ -27,6 +27,7 @@ pub(super) struct Row {
     pub attention: Option<String>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
+    pub auto_compact: Option<u8>,
     pub lead: Option<TeamMember>,
     pub team: Option<Team>,
     pub report: Option<Reports>,
@@ -45,7 +46,7 @@ const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_se
             SELECT sender, count(*) AS unread FROM team_mail
             WHERE session = s.id AND json_extract(mail, '$.kind') IS NOT 'report'
             GROUP BY sender) m),
-        s.schedule
+        s.schedule, s.auto_compact
     FROM sessions s JOIN agents a ON a.id = s.agent_id
     LEFT JOIN workers w ON w.session = s.id
     LEFT JOIN teams t ON t.lead = s.id";
@@ -88,6 +89,7 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         attention: r.get(9)?,
         pinned_at: r.get(10)?,
         last_sent_at: r.get(11)?,
+        auto_compact: r.get(23)?,
         lead,
         team,
         report,
@@ -387,18 +389,21 @@ pub(super) struct Marks {
     pub attention: Option<String>,
     pub pinned_at: Option<i64>,
     pub last_sent_at: Option<i64>,
+    pub auto_compact: Option<u8>,
 }
 
 fn write_marks(
     conn: &Connection,
-    sql: &str,
+    update: &str,
     params: impl rusqlite::Params,
 ) -> Result<Option<Marks>, SessionError> {
-    conn.query_row(sql, params, |r| {
+    let returning = "RETURNING attention, pinned_at, last_sent_at, auto_compact";
+    conn.query_row(&format!("{update} {returning}"), params, |r| {
         Ok(Marks {
             attention: r.get(0)?,
             pinned_at: r.get(1)?,
             last_sent_at: r.get(2)?,
+            auto_compact: r.get(3)?,
         })
     })
     .optional()
@@ -426,7 +431,7 @@ pub(super) fn mark_done(
         &tx,
         "UPDATE sessions
          SET attention = CASE WHEN attention = 'failed' THEN 'failed' ELSE 'done' END
-         WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
+         WHERE id = ?1",
         [id],
     )?;
     tx.commit().map_err(internal)?;
@@ -437,7 +442,7 @@ pub(super) fn mark_failed(conn: &Connection, id: &str) -> Result<Option<Marks>, 
     write_marks(
         conn,
         "UPDATE sessions SET attention = 'failed'
-         WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
+         WHERE id = ?1",
         [id],
     )
 }
@@ -450,7 +455,7 @@ pub(super) fn note_sent(
     write_marks(
         conn,
         "UPDATE sessions SET last_sent_at = ?2
-         WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
+         WHERE id = ?1",
         params![id, now],
     )
 }
@@ -459,7 +464,7 @@ pub(super) fn pin(conn: &Connection, id: &str, now: i64) -> Result<Option<Marks>
     write_marks(
         conn,
         "UPDATE sessions SET pinned_at = COALESCE(pinned_at, ?2)
-         WHERE id = ?1 AND pinned_at IS NULL RETURNING attention, pinned_at, last_sent_at",
+         WHERE id = ?1 AND pinned_at IS NULL",
         params![id, now],
     )
 }
@@ -468,8 +473,21 @@ pub(super) fn unpin(conn: &Connection, id: &str) -> Result<Option<Marks>, Sessio
     write_marks(
         conn,
         "UPDATE sessions SET pinned_at = NULL
-         WHERE id = ?1 AND pinned_at IS NOT NULL RETURNING attention, pinned_at, last_sent_at",
+         WHERE id = ?1 AND pinned_at IS NOT NULL",
         [id],
+    )
+}
+
+pub(super) fn set_auto_compact(
+    conn: &Connection,
+    id: &str,
+    threshold: Option<u8>,
+) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions SET auto_compact = ?2
+         WHERE id = ?1 AND auto_compact IS NOT ?2",
+        params![id, threshold],
     )
 }
 
@@ -477,7 +495,7 @@ pub(super) fn clear_attention(conn: &Connection, id: &str) -> Result<Option<Mark
     write_marks(
         conn,
         "UPDATE sessions SET attention = NULL
-         WHERE id = ?1 AND attention IS NOT NULL RETURNING attention, pinned_at, last_sent_at",
+         WHERE id = ?1 AND attention IS NOT NULL",
         [id],
     )
 }

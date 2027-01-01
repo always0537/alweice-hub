@@ -7,9 +7,9 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
-    Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, HubEvent,
-    HubNews, Item, LiveSession, Mail, MailKind, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
-    RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
+    Answer, BackgroundItem, Choice, ContextParts, DriverError, ExistingSession, Folder, HubCommand,
+    HubEvent, HubNews, Item, LiveSession, Mail, MailKind, PICTURE_TITLE, Prompt, REPLIED, Reply,
+    Request, RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_live::caller::new_owner;
 use serde_json::{Value, json};
@@ -30,11 +30,13 @@ use super::{
 use crate::agent_mcp::LaunchTicket;
 
 pub(super) mod asks;
+mod auto_compact;
 pub(super) mod lead_answers;
 pub(super) mod questions;
 pub(super) mod team_mail;
 
 use asks::{Ask, HandedBy};
+use auto_compact::COMPACT;
 use lead_answers::{LeadAnswer, LeadSaid};
 use questions::{Answered, Question, ToolCommand, Unused};
 use team_mail::{Carried, Letter, OfTeam};
@@ -106,6 +108,9 @@ pub(super) enum Command {
     },
     ListExisting {
         reply: ListSender,
+    },
+    Context {
+        reply: ContextSender,
     },
     TakeOver {
         caller: Caller,
@@ -183,6 +188,7 @@ impl Message {
 }
 
 type ListSender = oneshot::Sender<Option<Vec<ExistingSession>>>;
+type ContextSender = oneshot::Sender<Result<Option<ContextParts>, SessionError>>;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -200,6 +206,7 @@ enum Over {
         ListSender,
         Option<Result<Vec<ExistingSession>, DriverError>>,
     ),
+    Context(ContextSender, Option<Result<ContextParts, DriverError>>),
 }
 
 async fn answer_of<T>(
@@ -317,6 +324,8 @@ pub(super) struct Actor {
     handing: Option<Queued>,
     turn_running: bool,
     compacting: bool,
+    hub_compacts: bool,
+    checks_when_settled: bool,
     sending: Option<Sending>,
     sendings: u64,
     stops: usize,
@@ -395,6 +404,8 @@ impl Actor {
             handing: None,
             turn_running: false,
             compacting: false,
+            hub_compacts: false,
+            checks_when_settled: false,
             sending: None,
             sendings: 0,
             stops: 0,
@@ -489,6 +500,9 @@ impl Actor {
                 Over::Reply(then, result) => self.on_reply(then, result),
                 Over::List(reply, result) => {
                     let _ = reply.send(self.listed(result));
+                }
+                Over::Context(reply, result) => {
+                    let _ = reply.send(context_told(result));
                 }
             },
             () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
@@ -808,6 +822,7 @@ impl Actor {
         self.turn_running = running;
         if running {
             self.stopping = false;
+            self.checks_when_settled = false;
         }
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.turn_running = running;
@@ -915,18 +930,34 @@ impl Actor {
     }
 
     fn forward(&self, event: &SessionEvent) {
-        let Ok(value) = serde_json::to_value(event) else {
-            return;
-        };
+        if let Some((kind, data)) = self.as_shown(event) {
+            self.publish(&kind, data);
+        }
+    }
+
+    fn forward_turn_end(&self, event: &SessionEvent, by_hub: bool) {
+        if let Some((kind, mut data)) = self.as_shown(event) {
+            if by_hub {
+                data["byHub"] = json!(true);
+            }
+            self.publish(&kind, data);
+        }
+    }
+
+    fn as_shown(&self, event: &SessionEvent) -> Option<(String, Value)> {
+        let value = serde_json::to_value(event).ok()?;
         let kind = value["type"].as_str().unwrap_or_default().to_string();
         let mut data = value.get("data").cloned().unwrap_or_else(|| json!({}));
         if let Some(id) = data.get("requestId").and_then(Value::as_str) {
             data["requestId"] = json!(self.shown_id(id));
         }
-        self.publish(&format!("session.{kind}"), data);
+        Some((format!("session.{kind}"), data))
     }
 
     async fn on_event(&mut self, event: SessionEvent) {
+        let Some(event) = self.in_a_compaction_of_the_hub(event) else {
+            return;
+        };
         if let SessionEvent::TurnEnded(_) = event {
             self.release_held().await;
         }
@@ -988,6 +1019,8 @@ impl Actor {
                 self.set_turn_running(true);
             }
             SessionEvent::TurnEnded(end) => {
+                let by_hub = std::mem::take(&mut self.hub_compacts) && *end != TurnEnd::Interrupted;
+                let was_compaction = self.in_flight.contains(COMPACT.name());
                 let in_background = !self.background.is_empty();
                 let (stay, over) = std::mem::take(&mut self.open)
                     .into_iter()
@@ -996,37 +1029,27 @@ impl Actor {
                 for open in over {
                     self.cancel(&open.request.request_id);
                 }
-                self.forward(&event);
+                self.forward_turn_end(&event, by_hub);
                 self.mail_turn_over(match end {
                     TurnEnd::Done => MailEnd::Done,
                     TurnEnd::Error { .. } => MailEnd::Failed,
                     TurnEnd::Interrupted => MailEnd::Stopped,
                 });
-                match end {
-                    TurnEnd::Done => {
-                        let by_user = self.user_spoke;
-                        self.sessions.result_to_see(&self.id, by_user).await;
-                    }
-                    TurnEnd::Error { .. } => {
-                        self.sessions
-                            .attention_failed(&self.id, self.why_failed())
-                            .await;
-                    }
-                    TurnEnd::Interrupted => {}
+                if by_hub {
+                    self.stop_is_leads = false;
+                } else {
+                    self.tell_turn_over(end).await;
                 }
                 self.user_spoke = false;
-                self.count_stop(match end {
-                    TurnEnd::Done => StoppedAs::Done,
-                    TurnEnd::Error { message } => StoppedAs::Failed(message.clone()),
-                    TurnEnd::Interrupted => StoppedAs::Interrupted,
-                })
-                .await;
                 self.set_turn_running(false);
                 self.compacting = false;
                 self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch().await;
+                if *end == TurnEnd::Done && !was_compaction {
+                    self.compact_once_settled().await;
+                }
                 self.give_again_after(end).await;
                 self.send_next().await;
             }
@@ -1067,6 +1090,11 @@ impl Actor {
                 );
             }
             SessionEvent::Background { items } => self.set_background(items.clone()),
+            SessionEvent::Settled {} => {
+                if std::mem::take(&mut self.checks_when_settled) {
+                    self.compact_if_full().await;
+                }
+            }
             // A reply the agent sent between turns.
             SessionEvent::ReplyArrived {} => {
                 self.stopped_at = None;
@@ -1088,6 +1116,24 @@ impl Actor {
             SessionEvent::PromptDeferred { prompt_id } => self.on_deferred(prompt_id).await,
             _ => self.forward(&event),
         }
+    }
+
+    async fn tell_turn_over(&mut self, end: &TurnEnd) {
+        let stopped = match end {
+            TurnEnd::Done => {
+                let by_user = self.user_spoke;
+                self.sessions.result_to_see(&self.id, by_user).await;
+                StoppedAs::Done
+            }
+            TurnEnd::Error { message } => {
+                self.sessions
+                    .attention_failed(&self.id, self.why_failed())
+                    .await;
+                StoppedAs::Failed(message.clone())
+            }
+            TurnEnd::Interrupted => StoppedAs::Interrupted,
+        };
+        self.count_stop(stopped).await;
     }
 
     async fn on_taken(&mut self, prompt_id: &str, mid_turn: bool) {
@@ -1306,6 +1352,7 @@ impl Actor {
             Command::SetEffort { effort, reply } => self.set_effort(effort, reply).await,
             Command::Rename { title, reply } => self.rename(title, reply).await,
             Command::ListExisting { reply } => self.list_existing(reply).await,
+            Command::Context { reply } => self.tell_context(reply).await,
             Command::TakeOver { caller, reply } => {
                 let _ = reply.send(self.take_over(&caller).await);
             }
@@ -1522,6 +1569,20 @@ impl Actor {
         }
     }
 
+    async fn tell_context(&mut self, reply: ContextSender) {
+        match self.live.context_parts().await {
+            Ok(None) => {
+                let _ = reply.send(Ok(None));
+            }
+            Ok(Some(answer)) => self.waits.push(Box::pin(async move {
+                Over::Context(reply, answer_of(answer).await)
+            })),
+            Err(e) => {
+                let _ = reply.send(Err(agent_error(e)));
+            }
+        }
+    }
+
     fn listed(
         &self,
         result: Option<Result<Vec<ExistingSession>, DriverError>>,
@@ -1602,7 +1663,7 @@ impl Actor {
                 self.wait(answer, Then::Interrupt(reply));
             }
             Err(e) => {
-                let _ = reply.send(Err(interrupt_error(e)));
+                let _ = reply.send(Err(agent_error(e)));
             }
         }
     }
@@ -1653,7 +1714,7 @@ impl Actor {
             return;
         }
         if force {
-            self.end_send_now(Err(interrupt_error(err)));
+            self.end_send_now(Err(agent_error(err)));
         } else if let Some(sending) = &mut self.sending
             && let Some(force_at) = &mut sending.force_at
         {
@@ -1730,7 +1791,7 @@ impl Actor {
         match self.live.stop_task(&task_id).await {
             Ok(answer) => self.wait(answer, Then::StopTask(reply)),
             Err(e) => {
-                let _ = reply.send(Err(interrupt_error(e)));
+                let _ = reply.send(Err(agent_error(e)));
             }
         }
     }
@@ -1833,7 +1894,7 @@ impl Actor {
                     Some(Err(e)) => {
                         self.stopping = false;
                         self.stop_is_leads = false;
-                        Err(interrupt_error(e))
+                        Err(agent_error(e))
                     }
                 };
                 let _ = reply.send(result);
@@ -1844,7 +1905,7 @@ impl Actor {
                         "no reply to stop within 8s".to_string(),
                     )),
                     Some(Ok(())) => Ok(()),
-                    Some(Err(e)) => Err(interrupt_error(e)),
+                    Some(Err(e)) => Err(agent_error(e)),
                 };
                 let _ = reply.send(result);
             }
@@ -2390,7 +2451,19 @@ pub(super) fn live_rename_outcome(
     }
 }
 
-fn interrupt_error(err: DriverError) -> SessionError {
+fn context_told(
+    result: Option<Result<ContextParts, DriverError>>,
+) -> Result<Option<ContextParts>, SessionError> {
+    match result {
+        None => Err(SessionError::AgentError(
+            "no reply about the context within 8s".to_string(),
+        )),
+        Some(Ok(context)) => Ok(Some(context).filter(|context| !context.parts.is_empty())),
+        Some(Err(e)) => Err(agent_error(e)),
+    }
+}
+
+fn agent_error(err: DriverError) -> SessionError {
     match err {
         DriverError::Exited => SessionError::SessionEnded,
         DriverError::Rejected(reason) | DriverError::Protocol(reason) => {

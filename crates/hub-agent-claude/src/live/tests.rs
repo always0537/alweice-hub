@@ -9,10 +9,10 @@ use hub_agent_base::adapters::testing::{
     plugin_switches, tree, with_two_pictures, write_project_settings,
 };
 use hub_agent_base::session::{
-    AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, OptionRole, PluginSwitches, Prompt, Reply, SessionDriver, SessionEvent, StartSpec,
-    StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, Trigger, TurnEnd, Variables,
-    WordsFrom, fold, valid_session_id,
+    AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, ContextParts, DriverError,
+    HubCommand, Item, LiveSession, OptionRole, PluginSwitches, Prompt, Reply, SessionDriver,
+    SessionEvent, StartSpec, StdioProcess, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos,
+    Trigger, TurnEnd, Variables, WordsFrom, fold, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentKind};
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
@@ -2270,6 +2270,23 @@ async fn one_turn(live: &mut Box<dyn LiveSession>) {
 }
 
 #[tokio::test]
+async fn live_tells_when_nothing_more_runs() {
+    let state = |state: &str| {
+        json!({"type": "system", "subtype": "session_state_changed", "state": state}).to_string()
+    };
+    let result = json!({"type": "result", "subtype": "success", "is_error": false}).to_string();
+    let fake = Fake::new();
+    let lines = vec![state("running"), result, state("idle")];
+    claude_on(&fake, vec![("go.".to_string(), lines)]);
+    let mut live = started(&fake).await;
+    assert!(!live.tells_settled());
+    one_turn(&mut live).await;
+    assert!(live.tells_settled());
+    assert_eq!(live.next_event().await, Some(SessionEvent::Settled {}));
+    no_event(&mut live).await;
+}
+
+#[tokio::test]
 async fn live_title_after_each_turn() {
     let result = json!({"type": "result", "subtype": "success", "is_error": false});
     let fake = Fake::new();
@@ -3525,6 +3542,7 @@ async fn live_own_turns_start() {
     live.prompt(&Prompt::from("go.")).await.unwrap();
     let events = turns(&mut live, 4).await;
     assert_eq!(turn_marks(&events), done_turns(4));
+    assert_eq!(live.next_event().await, Some(SessionEvent::Settled {}));
     no_event(&mut live).await;
 }
 
@@ -3607,6 +3625,22 @@ async fn live_own_turn_can_be_interrupted() {
 async fn live_prompt_racing_an_own_turn() {
     let (_, second, _) = race().await;
     assert_eq!(turn_marks(&second), done_turns(3));
+}
+
+#[tokio::test]
+async fn live_is_not_settled_while_an_own_turn_is_due() {
+    let (_, second, _) = race().await;
+    let ends: Vec<bool> = second
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::TurnEnded(_) => Some(false),
+            SessionEvent::Settled {} => Some(true),
+            _ => None,
+        })
+        .collect();
+    let after_the_first_turn = [true];
+    assert_eq!(ends[..1], after_the_first_turn);
+    assert_eq!(ends[1..], [false, false, true, false]);
 }
 
 const ON_STOP: &str = "\"subtype\":\"stop_task\"";
@@ -4300,6 +4334,77 @@ async fn live_usage_after_a_manual_compaction() {
             "user",
             "get_context_usage"
         ]
+    );
+}
+
+async fn context_told(answer: String) -> Result<ContextParts, DriverError> {
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![
+            usage_after_compaction_rule(vec![answer]),
+            usage_rule_with("claude-haiku-5-5", 0, 1_000_000),
+        ],
+    );
+    let mut live = started(&fake).await;
+    live.next_event().await;
+    let mut answer = live.context_parts().await.unwrap().expect("a reply");
+    tokio::select! {
+        event = live.next_event() => panic!("{event:?}"),
+        told = &mut answer => told.unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn live_context_parts_are_what_is_used_the_largest_first() {
+    let category = |name: &str, tokens: u64, kind: &str| json!({"name": name, "tokens": tokens, "color": "inactive", "kind": kind});
+    let told = context_told(success_of(json!({
+        "categories": [
+            category("System prompt", 2946, "used"),
+            category("System tools", 24010, "used"),
+            category("System tools (deferred)", 16116, "deferred"),
+            category("Memory files", 0, "used"),
+            category("Messages", 12856, "used"),
+            category("Autocompact buffer", 33000, "buffer"),
+            category("Free space", 927_188, "free"),
+        ],
+        "totalTokens": 39812, "maxTokens": 967_000, "rawMaxTokens": 1_000_000,
+    })))
+    .await
+    .unwrap();
+    assert_eq!((told.used, told.size), (39812, 1_000_000));
+    let parts: Vec<(&str, u64)> = told
+        .parts
+        .iter()
+        .map(|part| (part.name.as_str(), part.tokens))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            ("System tools", 24010),
+            ("Messages", 12856),
+            ("System prompt", 2946),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_context_parts_of_an_older_claude_code_are_none() {
+    let told = context_told(success_of(json!({
+        "categories": [{"name": "Messages", "tokens": 12856, "color": "inactive"}],
+        "totalTokens": 39812, "maxTokens": 967_000, "rawMaxTokens": 1_000_000,
+    })))
+    .await;
+    assert_eq!(told.unwrap().parts, []);
+}
+
+#[tokio::test]
+async fn live_context_parts_say_why_not() {
+    let refused = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "no"}});
+    assert_eq!(
+        context_told(templated(&refused)).await,
+        Err(DriverError::Rejected("no".to_string()))
     );
 }
 

@@ -1,4 +1,4 @@
-import type { BackgroundKind, MachineState, MachineView, MachineWarning } from './api'
+import type { BackgroundKind, CompactionTrigger, MachineState, MachineView, MachineWarning } from './api'
 import type { Summary, SummaryKind } from './components/conversation/turns'
 
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
@@ -583,6 +583,17 @@ export const texts = {
   stopping: 'Stopping…',
   contextPercent: (n: number) => `Ctx ${n}%`,
   contextTokens: (used: string, size: string) => `${used} / ${size} tokens`,
+  context: 'Context',
+  contextUsed: (used: string, size: string, percent: number) =>
+    `${used} of ${size} tokens · ${percent}%`,
+  contextUnknown: (agentName: string) => `${agentName} doesn't say what fills its context.`,
+  couldntReadContext: "Couldn't read what fills the context.",
+  autoCompact: 'Auto compact',
+  autoCompactAbout:
+    'When a turn is done and a conversation has used this much of its context, the Hub compacts it. Each conversation can have its own setting.',
+  autoCompactOutdated: 'Update the Hub on this machine to use auto compact.',
+  autoCompactAt: (threshold: number) => (threshold === 0 ? 'Off' : `${threshold}%`),
+  autoCompactDefault: (threshold: string) => (threshold === '' ? 'Default' : `Default (${threshold})`),
   couldntStop: (why: string) => `Couldn't stop: ${why}`,
   queued: 'Queued',
   sendNow: 'Send now',
@@ -795,7 +806,8 @@ export const texts = {
     ].join('\n'),
   agentWorking: 'Working…',
   compacting: 'Compacting conversation…',
-  compacted: (trigger: 'manual' | 'auto') => `Conversation compacted · ${trigger}`,
+  compacted: (trigger: CompactionTrigger) =>
+    `Conversation compacted · ${trigger === 'hub' ? 'auto by the Hub' : trigger}`,
   noContent: 'This conversation has no content.',
   conversationUnavailable: "This conversation's history is no longer available.",
   messagePlaceholder: 'Type a message',

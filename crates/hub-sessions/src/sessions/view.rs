@@ -203,6 +203,7 @@ impl Row {
             attention: self.attention.as_deref().and_then(Attention::from_db),
             pinned_at: self.pinned_at,
             last_sent_at: self.last_sent_at,
+            auto_compact: self.auto_compact,
             owner: now.owner,
             returning: now.returning,
             return_notes: now.return_notes,

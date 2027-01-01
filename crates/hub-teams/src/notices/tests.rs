@@ -405,10 +405,13 @@ async fn a_lead_that_is_not_idle_lets_nothing_go() {
 }
 
 async fn after_a_turn_that_ended(reason: &str) -> Ship {
+    after_a_turn_that_ended_with(json!({ "reason": reason })).await
+}
+
+async fn after_a_turn_that_ended_with(ended: Value) -> Ship {
     let ship = Ship::read(&[lead(true), worker("W", quiet())], &[]).await;
     ship.turn("L", true).await;
-    ship.world
-        .say_here("session.turn_ended", "L", json!({"reason": reason}));
+    ship.world.say_here("session.turn_ended", "L", ended);
     ship.turn("L", false).await;
     ship
 }
@@ -431,10 +434,16 @@ async fn the_notice_of_a_turn_stands_for_the_held_one() {
 
 #[tokio::test(start_paused = true)]
 async fn a_turn_without_a_notice_lets_the_held_one_go() {
-    let ship = after_a_turn_that_ended("interrupted").await;
-    assert_eq!(ship.let_go(), [done_let_go()]);
-    assert!(ship.sends(done_let_go()).await);
-    assert!(!ship.sends(done_let_go()).await);
+    for ended in [
+        json!({"reason": "interrupted"}),
+        json!({"reason": "done", "byHub": true}),
+        json!({"reason": "error", "message": "Too long", "byHub": true}),
+    ] {
+        let ship = after_a_turn_that_ended_with(ended).await;
+        assert_eq!(ship.let_go(), [done_let_go()]);
+        assert!(ship.sends(done_let_go()).await);
+        assert!(!ship.sends(done_let_go()).await);
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use hub_agent_base::AgentKind;
 use hub_agent_base::agent_mcp::{SERVER_NAME, TOOL_TIMEOUT};
 use hub_agent_base::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
-    PluginSwitches, Prompt, REPLIED, Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess,
-    Trigger, WordsFrom, command, valid_session_id,
+    AgentCtx, AgentMcpSpec, Answer, Choice, ContextPart, ContextParts, ContextReply, DriverError,
+    HubCommand, LineOrExit, LiveSession, PluginSwitches, Prompt, REPLIED, Reply, RequestOutcome,
+    SessionEvent, StartSpec, StdioProcess, Trigger, WordsFrom, command, valid_session_id,
 };
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -205,6 +205,7 @@ enum Pending {
     StopStep(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     Rename(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     Usage,
+    ContextParts(tokio::sync::oneshot::Sender<Result<ContextParts, DriverError>>),
     Effort(
         tokio::sync::oneshot::Sender<Result<(), DriverError>>,
         String,
@@ -264,6 +265,7 @@ pub(super) struct ClaudeLive {
     manual: Option<Manual>,
     auto_running: bool,
     usage_after_result: bool,
+    tells_state: bool,
     unread: VecDeque<unread::Unread>,
     /// A CLI that never says of a prompt that it was read is too old to.
     tells_reads: bool,
@@ -305,6 +307,7 @@ impl ClaudeLive {
             manual: None,
             auto_running: false,
             usage_after_result: false,
+            tells_state: false,
             unread: VecDeque::new(),
             tells_reads: false,
             step_stop: unread::StepStop::No,
@@ -530,6 +533,10 @@ impl ClaudeLive {
                     self.queue.push_back(SessionEvent::Usage { used, size });
                 }
             }
+            Pending::ContextParts(reply) => {
+                let data = response.get("response").unwrap_or(&Value::Null);
+                let _ = reply.send(result.and_then(|()| context_parts_of(data)));
+            }
             Pending::Effort(reply, effort) => {
                 if ok {
                     // Claude Code answers so to any value, also one it does not know.
@@ -750,6 +757,29 @@ fn starting_usage(data: &Value) -> Option<(u64, u64)> {
     Some((used, size))
 }
 
+/// ported from claude-agent-sdk 0.2.205 types.py ContextUsageResponse (categories) and
+/// ContextUsageCategory (name, tokens), the answer of client.py get_context_usage
+///
+/// `kind` is not in those types: Claude Code 2.1.358 was seen to send it.
+fn context_parts_of(data: &Value) -> Result<ContextParts, DriverError> {
+    let (used, size) = starting_usage(data)
+        .ok_or_else(|| DriverError::Protocol("no totals of the context".to_string()))?;
+    let categories = data.get("categories").and_then(Value::as_array);
+    let mut parts: Vec<ContextPart> = categories
+        .into_iter()
+        .flatten()
+        .filter(|category| category["kind"] == "used")
+        .filter_map(|category| {
+            Some(ContextPart {
+                name: category["name"].as_str()?.to_string(),
+                tokens: category["tokens"].as_u64().filter(|tokens| *tokens > 0)?,
+            })
+        })
+        .collect();
+    parts.sort_by_key(|part| std::cmp::Reverse(part.tokens));
+    Ok(ContextParts { used, size, parts })
+}
+
 const USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn pick_model(models: &[Model], id: &str) -> String {
@@ -933,6 +963,10 @@ impl LiveSession for ClaudeLive {
         true
     }
 
+    fn tells_settled(&self) -> bool {
+        self.tells_state
+    }
+
     /// Claude Code runs a user message `/compact` as its own command.
     ///
     /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query
@@ -1081,6 +1115,16 @@ impl LiveSession for ClaudeLive {
             "session_id": self.session_id,
         });
         self.send_pending(request, Pending::Rename).await.map(Some)
+    }
+
+    /// ported from claude-agent-sdk 0.2.205 client.py get_context_usage (the request; the wait for
+    /// its answer is the caller's)
+    async fn context_parts(&mut self) -> Result<Option<ContextReply>, DriverError> {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let request = json!({"subtype": "get_context_usage"});
+        let id = self.send_request(request).await?;
+        self.pending.insert(id, Pending::ContextParts(reply));
+        Ok(Some(receiver))
     }
 
     async fn close(&mut self) {
