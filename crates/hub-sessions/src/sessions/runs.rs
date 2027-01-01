@@ -3,6 +3,7 @@ use hub_live::caller::new_owner;
 use hub_live::once::Once;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use ulid::Ulid;
 
 use super::actor::Message;
@@ -27,6 +28,16 @@ pub enum RunState {
 }
 
 impl RunState {
+    fn to_db(self) -> &'static str {
+        match self {
+            RunState::Working => "working",
+            RunState::Done => "done",
+            RunState::Failed => "failed",
+            RunState::Stopped => "stopped",
+            RunState::CutOff => "cut_off",
+        }
+    }
+
     fn from_db(value: &str) -> RunState {
         match value {
             "working" => RunState::Working,
@@ -44,6 +55,33 @@ pub struct RunView {
     pub session: String,
     pub state: RunState,
     pub why: Option<String>,
+}
+
+const NOT_TAKEN: &str = "The agent did not take it.";
+
+pub(super) struct RunEnd {
+    state: RunState,
+    why: Option<String>,
+}
+
+impl RunEnd {
+    pub(super) const DONE: RunEnd = RunEnd::of(RunState::Done);
+    pub(super) const STOPPED: RunEnd = RunEnd::of(RunState::Stopped);
+
+    const fn of(state: RunState) -> RunEnd {
+        RunEnd { state, why: None }
+    }
+
+    pub(super) fn failed(why: Option<String>) -> RunEnd {
+        RunEnd {
+            why,
+            ..RunEnd::of(RunState::Failed)
+        }
+    }
+
+    pub(super) fn not_taken(reason: Option<&str>) -> RunEnd {
+        RunEnd::failed(Some(reason.unwrap_or(NOT_TAKEN).to_string()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +151,26 @@ fn add(conn: &Connection, id: &str, session: &str, now: i64) -> Result<(), Sessi
     )
     .map_err(internal)?;
     Ok(())
+}
+
+fn end(
+    conn: &Connection,
+    ids: &[String],
+    end: &RunEnd,
+    now: i64,
+) -> Result<Vec<RunView>, SessionError> {
+    let mut stmt = conn
+        .prepare(
+            "UPDATE session_runs SET state = ?2, why = ?3, ended_at = ?4
+             WHERE state = 'working' AND id IN (SELECT value FROM json_each(?1))
+             RETURNING id, session, state, why",
+        )
+        .map_err(internal)?;
+    let ids = json!(ids).to_string();
+    stmt.query_map(params![ids, end.state.to_db(), end.why, now], view_of)
+        .map_err(internal)?
+        .collect::<rusqlite::Result<Vec<RunView>>>()
+        .map_err(internal)
 }
 
 fn delete(conn: &Connection, id: &str) -> Result<bool, SessionError> {
@@ -225,6 +283,36 @@ impl Sessions {
             self.take_back_run(&id).await;
         }
         given
+    }
+
+    pub(super) async fn note_run_read(&self, id: &str) {
+        let key = id.to_string();
+        let noted = self.with_db(move |conn| {
+            conn.execute("UPDATE session_runs SET is_read = 1 WHERE id = ?1", [key])
+                .map_err(internal)
+        });
+        if let Err(e) = noted.await {
+            self.log
+                .error(&format!("Couldn't note that run {id} was read: {e}"));
+        }
+    }
+
+    pub(super) async fn end_runs(&self, ids: impl IntoIterator<Item = String>, how: RunEnd) {
+        let ids: Vec<String> = ids.into_iter().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let now = self.clock.now();
+        match self.with_db(move |conn| end(conn, &ids, &how, now)).await {
+            Ok(ended) => {
+                for run in ended {
+                    self.publish("session.run", Some(&run.session), json!(run));
+                }
+            }
+            Err(e) => self
+                .log
+                .error(&format!("Couldn't note how runs ended: {e}")),
+        }
     }
 
     async fn take_back_run(&self, id: &str) {

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use hub_agent_base::session::split_mail;
 use hub_live::caller::Owner;
 use serde_json::{Value, json};
@@ -5,9 +7,11 @@ use ulid::Ulid;
 
 use super::{NewRun, RunSchedule, RunState, RunTo, RunView, ScheduleName, StartedRun};
 use crate::sessions::live::Opening;
-use crate::sessions::live::tests::{live, on_prompt, request};
-use crate::sessions::tests::team::{Rig, nearly_full, new_script};
-use crate::sessions::{Caller, SessionError};
+use crate::sessions::live::tests::{
+    delay, ev, exited, live, on_prompt, ready_now, request, subscribe, sync, turn_done, until_kind,
+};
+use crate::sessions::tests::team::{Rig, nearly_full, new_script, turn_failed};
+use crate::sessions::{Caller, SessionError, Subscription};
 
 const TEXT: &str = "Run the daily-work skill.\nAll of it.";
 const FROM_ANOTHER_HUB: Caller = Caller::Elsewhere {
@@ -78,7 +82,9 @@ impl Rig {
         assert_eq!(refused.code(), code);
         let unknown = Err(SessionError::RunNotFound);
         assert_eq!(self.state_of_run(run).await, unknown, "{code}");
-        let ids = |list: &[Value]| list.iter().map(|one| one["id"].clone()).collect::<Vec<_>>();
+        let ids = |list: &[Value]| -> BTreeSet<String> {
+            list.iter().map(|one| one["id"].to_string()).collect()
+        };
         assert_eq!(ids(&self.list().await), ids(&sessions), "{code}");
         assert_eq!(self.mails_kept(), 0, "{code}");
         if code != "AGENT_REJECTED" {
@@ -381,4 +387,177 @@ async fn a_run_that_is_not_there() {
     assert_eq!(rig.sessions.forget_run(&id).await, Ok(()));
     assert_eq!(rig.state_of_run(&run).await, Err(unknown.clone()));
     assert_eq!(rig.sessions.forget_run(&id).await, Err(unknown));
+}
+
+impl Rig {
+    async fn assert_ends(&self, sub: &mut Subscription, run: &NewRun, state: &str, why: Value) {
+        let event = until_kind(sub, "session.run").await.pop().unwrap();
+        let view = self.state_of_run(run).await.unwrap();
+        let id = run.id.to_string();
+        let ended = json!({"id": id, "session": view.session, "state": state, "why": why});
+        assert_eq!(
+            (&event["data"], &event["session"]),
+            (&ended, &ended["session"])
+        );
+        assert_eq!(json!(view), ended);
+    }
+
+    async fn assert_tells_no_more(&self, sub: &mut Subscription) {
+        let (views, _) = self.sessions.list().await.unwrap();
+        for view in views {
+            if self.sessions.settle(&view.id).await.is_some() {
+                sync(&self.sessions, &view.id).await;
+            }
+        }
+        let after = ready_now(sub).await;
+        assert!(after.iter().all(|event| event["type"] != "session.run"));
+    }
+
+    async fn given_mid_turn(&self, script: Value) -> (String, NewRun) {
+        self.write_script(new_script(script));
+        let id = self.create("a turn").await;
+        self.wait_busy(&id).await;
+        let run = self.run_to_session(&id);
+        let started = self.start(&run).await.unwrap();
+        assert_eq!(started.state, RunState::Working);
+        (id, run)
+    }
+}
+
+fn dropped(reason: Value) -> Value {
+    ev(
+        "prompt_dropped",
+        json!({"promptId": "p2", "reason": reason}),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn how_a_run_ends() {
+    for (steps, state, why) in [
+        (json!([turn_done()]), "done", Value::Null),
+        (json!([turn_failed("boom")]), "failed", json!("boom")),
+        (json!([exited(json!("gone"))]), "failed", json!("gone")),
+    ] {
+        let rig = Rig::new();
+        rig.write_script(new_script(on_prompt(steps)));
+        let mut sub = subscribe(&rig.sessions).await;
+        let run = rig.run_to_new();
+        rig.start(&run).await.unwrap();
+        rig.assert_ends(&mut sub, &run, state, why).await;
+        rig.assert_tells_no_more(&mut sub).await;
+    }
+
+    let rig = Rig::new();
+    rig.write_script(new_script(on_prompt(json!([nearly_full()]))));
+    let mut sub = subscribe(&rig.sessions).await;
+    let run = rig.run_to_new();
+    let session = rig.start(&run).await.unwrap().session;
+    rig.wait_ended(&session).await;
+    let why = rig.listed(&session).await["exitReason"].take();
+    assert!(why.is_string());
+    rig.assert_ends(&mut sub, &run, "failed", why).await;
+    rig.assert_tells_no_more(&mut sub).await;
+
+    for how in ["stop", "end", "delete"] {
+        let rig = Rig::new();
+        rig.write_script(never_done());
+        let mut sub = subscribe(&rig.sessions).await;
+        let run = rig.run_to_new();
+        let session = rig.start(&run).await.unwrap().session;
+        rig.wait_busy(&session).await;
+        match how {
+            "stop" => rig.stop(&session).await,
+            "end" => rig.end(&session).await,
+            _ => rig.sessions.delete(&session).await.unwrap(),
+        }
+        rig.assert_ends(&mut sub, &run, "stopped", Value::Null)
+            .await;
+        rig.assert_tells_no_more(&mut sub).await;
+    }
+
+    for (reason, why) in [
+        (json!("too long"), "too long"),
+        (Value::Null, "The agent did not take it."),
+    ] {
+        let rig = Rig::new();
+        let steps = json!([delay(1000), dropped(reason), turn_done()]);
+        let mut script = on_prompt(steps);
+        script["addPrompts"] = json!([{"read": "never"}]);
+        let mut sub = subscribe(&rig.sessions).await;
+        let (_, run) = rig.given_mid_turn(script).await;
+        rig.assert_ends(&mut sub, &run, "failed", json!(why)).await;
+        rig.assert_tells_no_more(&mut sub).await;
+    }
+
+    for unread in ["drop", "defer"] {
+        let rig = Rig::new();
+        let script = json!({
+            "prompts": [{"match": "a turn", "steps": []}, {"steps": [turn_done()]}],
+            "addPrompts": [{"read": "never"}],
+            "interrupt": {"unread": unread},
+        });
+        let mut sub = subscribe(&rig.sessions).await;
+        let (id, run) = rig.given_mid_turn(script).await;
+        rig.stop(&id).await;
+        rig.assert_ends(&mut sub, &run, "stopped", Value::Null)
+            .await;
+        rig.wait_idle(&id).await;
+        rig.tell(&id, "next").await;
+        rig.wait_idle(&id).await;
+        rig.assert_tells_no_more(&mut sub).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_put_off_without_a_stop_is_still_to_be_read() {
+    let rig = Rig::new();
+    let put_off = ev("prompt_deferred", json!({"promptId": "p2"}));
+    let steps = json!([delay(1000), put_off, turn_failed("boom")]);
+    let script = json!({
+        "prompts": [{"match": "a turn", "steps": steps}, {"steps": [turn_done()]}],
+        "addPrompts": [{"read": "never"}],
+    });
+    let mut sub = subscribe(&rig.sessions).await;
+    let (id, run) = rig.given_mid_turn(script).await;
+    rig.wait_idle(&id).await;
+    rig.assert_tells_no_more(&mut sub).await;
+    rig.tell(&id, "next").await;
+    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_turn_that_read_it_counts() {
+    let rig = Rig::new();
+    let script = json!({
+        "prompts": [{"steps": [delay(1000), turn_done()]}],
+        "addPrompts": [{"read": "turn", "steps": [delay(1000), turn_done()]}],
+    });
+    let mut sub = subscribe(&rig.sessions).await;
+    let (_, run) = rig.given_mid_turn(script).await;
+    let first = until_kind(&mut sub, "session.turn_ended").await;
+    assert!(first.iter().all(|event| event["type"] != "session.run"));
+    let working = rig.state_of_run(&run).await.unwrap();
+    assert_eq!(working.state, RunState::Working);
+    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_of_a_worker_is_reported() {
+    let rig = Rig::new();
+    let worker = rig.worker().await;
+    rig.write_resumable(&worker, new_script(on_prompt(json!([turn_done()]))))
+        .await;
+    rig.end(&worker).await;
+    let before = rig.listed(&worker).await["report"].take();
+    let mut sub = subscribe(&rig.sessions).await;
+    let run = rig.run_to_session(&worker);
+    rig.start(&run).await.unwrap();
+    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+    let no = before["no"].as_i64().unwrap() + 1;
+    let report = rig.wait_report(&worker, no).await;
+    assert_eq!(
+        (&report["read"], &report["state"]),
+        (&before["read"], &json!("done"))
+    );
+    assert_eq!(rig.times_given(), 1);
 }

@@ -32,6 +32,7 @@ use crate::agent_mcp::LaunchTicket;
 pub(super) mod asks;
 pub(super) mod lead_answers;
 pub(super) mod questions;
+mod runs;
 pub(super) mod team_mail;
 
 use asks::{Ask, HandedBy};
@@ -347,6 +348,7 @@ pub(super) struct Actor {
     stop_is_leads: bool,
     end_is_leads: bool,
     reading: Vec<String>,
+    runs: Vec<String>,
     left_with_agent: Vec<String>,
     to_give_again: Vec<Letter>,
     waits: Vec<Wait>,
@@ -425,6 +427,7 @@ impl Actor {
             stop_is_leads: false,
             end_is_leads: false,
             reading: Vec::new(),
+            runs: Vec::new(),
             left_with_agent: Vec::new(),
             to_give_again: Vec::new(),
             waits: Vec::new(),
@@ -1011,6 +1014,7 @@ impl Actor {
                     TurnEnd::Error { .. } => MailEnd::Failed,
                     TurnEnd::Interrupted => MailEnd::Stopped,
                 });
+                self.runs_turn_over(end).await;
                 match end {
                     TurnEnd::Done => {
                         let by_user = self.user_spoke;
@@ -1119,16 +1123,18 @@ impl Actor {
         let by_agent = reason.is_some() || !self.stopping;
         if let Some(prompt) = take(&mut self.unread, prompt_id) {
             self.show_work();
-            let mail = Carried::by(&prompt);
+            let (mail, run) = (Carried::by(&prompt), prompt.run.clone());
             if !self.comes_back(&prompt) {
                 self.drop_queued(prompt, reason);
             }
             self.no_longer_unread(prompt_id);
+            self.run_dropped(run, reason, by_agent).await;
             self.mail_dropped(mail, by_agent).await;
             self.send_next().await;
         } else if let Some(prompt) = take(&mut self.deferred, prompt_id) {
-            let mail = Carried::by(&prompt);
+            let (mail, run) = (Carried::by(&prompt), prompt.run.clone());
             self.drop_queued(prompt, reason);
+            self.run_dropped(run, reason, by_agent).await;
             self.mail_dropped(mail, by_agent).await;
             if self.deferred.is_empty() {
                 self.release_held().await;
@@ -1143,6 +1149,7 @@ impl Actor {
         self.show_work();
         self.sessions.leave_out_of_the_list(&self.id, prompt_id);
         prompt.deferred = true;
+        self.run_deferred(&mut prompt).await;
         let mail = Carried::by(&prompt);
         self.deferred.push(prompt);
         self.publish("session.prompt_deferred", json!({"queueId": prompt_id}));
@@ -1591,6 +1598,7 @@ impl Actor {
 
     async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
         self.sessions.live().user_stopped(&self.id);
+        self.stop_deferred_runs().await;
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
             return;
@@ -2172,6 +2180,7 @@ impl Actor {
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
                     self.mail_waits(&queued);
+                    self.run_read(&queued).await;
                     self.held = Some(queued);
                     self.set_turn_running(true);
                     return Ok(());
@@ -2211,6 +2220,7 @@ impl Actor {
             self.sessions.sent(&self.id).await;
         }
         self.mail_read(queued).await;
+        self.run_read(queued).await;
         self.folder.push_prompt(
             &queued.text,
             queued.pictures.clone(),
@@ -2308,6 +2318,7 @@ impl Actor {
         }
         self.release_held().await;
         self.mail_turn_over(MailEnd::Failed);
+        let runs = self.all_runs();
         let mut left = std::mem::take(&mut self.unread);
         left.extend(std::mem::take(&mut self.queue));
         left.extend(std::mem::take(&mut self.to_give));
@@ -2338,6 +2349,7 @@ impl Actor {
                 .or(reason),
             EndedBy::User => None,
         };
+        self.end_all_runs(runs, exit_reason.as_deref()).await;
         let was_returning = self.sessions.live().is_returning(&self.id);
         if self.ready && !was_returning && self.ended_by == EndedBy::Agent && exit_reason.is_some()
         {
