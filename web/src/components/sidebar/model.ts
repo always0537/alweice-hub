@@ -1,4 +1,4 @@
-import type { MachineId, Session, SessionFolder, Terminal } from '../../api'
+import type { MachineId, Schedule, Session, SessionFolder, Terminal } from '../../api'
 import { baseName, parentName } from '../../paths'
 import {
   isAtWork,
@@ -16,6 +16,7 @@ export interface Prefs {
   groupBy: GroupBy
   sortBy: SortBy
   collapsed: string[]
+  expanded: string[]
 }
 export interface Filter {
   query: string
@@ -53,6 +54,11 @@ export interface Team {
   count: number
   working: number
 }
+export interface ScheduleGroup {
+  key: string
+  schedules: Schedule[]
+  collapsed: boolean
+}
 export interface Workspace {
   key: string
   icon: 'main' | 'worktree' | 'folder'
@@ -63,6 +69,7 @@ export interface Workspace {
   newIn: string
   cards: Card[]
   terminals: TerminalCard[]
+  schedules: ScheduleGroup | null
   collapsed: boolean
   count: number
   worst: SessionStatus | null
@@ -104,11 +111,13 @@ interface Groups {
   pinned: Pinned | null
   groups: Project[] | StatusGroup[]
   terminalGroup: TerminalGroup | null
+  scheduleGroup: ScheduleGroup | null
 }
 export interface Tree extends Groups {
   order: string[]
   keysOf: Record<string, string[]>
   keysOfTerminals: Record<string, string[]>
+  keysOfSchedules: Record<string, string[]>
 }
 
 type Listed = Session | Terminal
@@ -119,7 +128,10 @@ interface Section {
 
 const PINNED_KEY = 'pinned'
 const TERMINALS_KEY = 'terminals'
+const SCHEDULES_KEY = 'sc:'
+const ONLY_SCHEDULES_KEY = 'sp:'
 const NO_FILTER: Filter = { query: '' }
+const NO_SCHEDULES: PlacedSchedules = { inFolders: [], withoutPlace: [] }
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 function idTime(id: string): number {
@@ -308,10 +320,17 @@ function sectionsBy(
   return [...sections.values()].sort((a, b) => compare(headOf(a), headOf(b)))
 }
 
+interface PlacedSchedules {
+  inFolders: Schedule[]
+  withoutPlace: Schedule[]
+}
+
 interface Context extends Section {
+  schedules: PlacedSchedules
   prefs: Prefs
   compare: Compare
   collapsed: Set<string>
+  expanded: Set<string>
   hints: Map<string, string | null>
   prefix: string
 }
@@ -322,6 +341,28 @@ function countAndWorst({ cards, terminals }: Section): {
 } {
   const all = cards.flatMap(withWorkers)
   return { count: all.length + terminals.length, worst: worstOf(all) }
+}
+
+const byName = (a: Schedule, b: Schedule) =>
+  a.name.localeCompare(b.name) || a.id.localeCompare(b.id)
+
+function scheduleGroupOf(
+  schedules: Schedule[],
+  ctx: Pick<Context, 'expanded' | 'prefix'>,
+  folder = '',
+): ScheduleGroup | null {
+  if (schedules.length === 0) return null
+  const key = ctx.prefix + SCHEDULES_KEY + folder
+  return { key, schedules: [...schedules].sort(byName), collapsed: !ctx.expanded.has(key) }
+}
+
+function schedulesIn({ cards, terminals }: Section, folder: string, ctx: Context): Schedule[] {
+  const sessions = cards
+    .flatMap((lead) => withWorkers(lead).filter((c) => c.machine === lead.machine))
+    .map((c) => c.session)
+  const here = [...sessions, ...terminals.map((t) => t.terminal)]
+  const cwds = new Set(here.filter((x) => x.folder.key === folder).map((x) => x.cwd))
+  return ctx.schedules.inFolders.filter((s) => cwds.has(s.cwd ?? ''))
 }
 
 function workspaceOf(section: Section, ctx: Context): Workspace {
@@ -344,6 +385,7 @@ function workspaceOf(section: Section, ctx: Context): Workspace {
     missing: f.missing,
     newIn: s.cwd,
     ...section,
+    schedules: scheduleGroupOf(schedulesIn(section, f.key, ctx), ctx, f.key),
     collapsed: ctx.collapsed.has(key),
     ...countAndWorst(section),
   }
@@ -373,6 +415,49 @@ function projectsOf(section: Section, ctx: Context): Project[] {
       ...countAndWorst(mine),
     }
   })
+}
+
+function projectOfSchedules(
+  cwd: string,
+  schedules: Schedule[],
+  isNameShared: boolean,
+  ctx: Context,
+): Project {
+  const key = ctx.prefix + ONLY_SCHEDULES_KEY + cwd
+  const name = baseName(cwd)
+  const collapsed = ctx.collapsed.has(key)
+  const empty = { cards: [], terminals: [], collapsed, count: 0, worst: null }
+  const single: Workspace = {
+    key,
+    icon: 'folder',
+    label: name,
+    tip: cwd,
+    gitUnreadable: false,
+    missing: false,
+    newIn: cwd,
+    ...empty,
+    schedules: scheduleGroupOf(schedules, ctx, cwd),
+  }
+  const hint = isNameShared ? parentName(cwd) : null
+  return { key, name, hint, single, title: name, tip: cwd, workspaces: [], ...empty }
+}
+
+const workspacesIn = ({ single, workspaces }: Project) => (single ? [single] : workspaces)
+
+function projectsOfSchedules(projects: Project[], ctx: Context): Project[] {
+  const listed = new Set(
+    projects.flatMap(workspacesIn).flatMap((w) => w.schedules?.schedules.map((s) => s.id) ?? []),
+  )
+  const byCwd = new Map<string, Schedule[]>()
+  for (const s of ctx.schedules.inFolders) {
+    if (listed.has(s.id) || s.cwd === null) continue
+    byCwd.set(s.cwd, [...(byCwd.get(s.cwd) ?? []), s])
+  }
+  const names = [...projects.map((p) => p.name), ...[...byCwd.keys()].map(baseName)]
+  const isShared = (name: string) => names.filter((other) => other === name).length > 1
+  return [...byCwd]
+    .map(([cwd, mine]) => projectOfSchedules(cwd, mine, isShared(baseName(cwd)), ctx))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key))
 }
 
 function statusGroupsOf(cards: Card[], ctx: Context): StatusGroup[] {
@@ -414,7 +499,10 @@ function pinnedOf(section: Section, ctx: Context): Pinned | null {
   }
 }
 
-function layout(ctx: Context, filter: Filter): Groups {
+function layout(whole: Context, filter: Filter): Groups {
+  const isSearch = filter.query.trim() !== ''
+  const ctx = isSearch ? { ...whole, schedules: NO_SCHEDULES } : whole
+  const { inFolders, withoutPlace } = ctx.schedules
   const cards = found(ctx.cards, filter)
   const terminals = foundTerminals(ctx.terminals, filter)
   const isPinned = (x: Listed) => x.pinnedAt !== null
@@ -430,10 +518,20 @@ function layout(ctx: Context, filter: Filter): Groups {
     terminals: terminals.filter((t) => !isPinned(t.terminal)),
   }
   if (ctx.prefs.groupBy === 'project') {
-    return { pinned, groups: projectsOf(rest, ctx), terminalGroup: null }
+    const projects = projectsOf(rest, ctx)
+    return {
+      pinned,
+      groups: [...projects, ...projectsOfSchedules(projects, ctx)],
+      terminalGroup: null,
+      scheduleGroup: scheduleGroupOf(withoutPlace, ctx),
+    }
   }
-  const terminalGroup = terminalGroupOf(rest.terminals, ctx)
-  return { pinned, groups: statusGroupsOf(rest.cards, ctx), terminalGroup }
+  return {
+    pinned,
+    groups: statusGroupsOf(rest.cards, ctx),
+    terminalGroup: terminalGroupOf(rest.terminals, ctx),
+    scheduleGroup: scheduleGroupOf([...inFolders, ...withoutPlace], ctx),
+  }
 }
 
 function walkTeams(cards: Card[], keys: string[]): [Card, string[]][] {
@@ -467,6 +565,20 @@ const walkTerminals = (groups: Groups): [TerminalCard, string[]][] =>
     terminals.map((t): [TerminalCard, string[]] => [t, keys]),
   )
 
+function keysOfSchedulesIn({ groups, scheduleGroup }: Groups): Record<string, string[]> {
+  const found: Record<string, string[]> = {}
+  const take = (group: ScheduleGroup | null, keys: string[]) => {
+    for (const s of group?.schedules ?? []) found[s.id] = [...keys, group!.key]
+  }
+  for (const g of groups) {
+    if ('status' in g) continue
+    take(g.single?.schedules ?? null, [g.key])
+    for (const w of g.workspaces) take(w.schedules, [g.key, w.key])
+  }
+  take(scheduleGroup, [])
+  return found
+}
+
 function hintsOf(all: Listed[]): Map<string, string | null> {
   const byName = new Map<string, Map<string, string | null>>()
   for (const s of all) {
@@ -481,6 +593,15 @@ function hintsOf(all: Listed[]): Map<string, string | null> {
   }
   return hints
 }
+
+function bodyOf(key: string): string {
+  return key.slice(machinePrefixOf(key).length)
+}
+
+export const startsCollapsed = (key: string): boolean => bodyOf(key).startsWith(SCHEDULES_KEY)
+
+const isOfSchedules = (key: string): boolean =>
+  startsCollapsed(key) || bodyOf(key).startsWith(ONLY_SCHEDULES_KEY)
 
 /** This machine's keys have no prefix: those saved before there were other machines have none. */
 export function keyPrefix(m: MachineId): string {
@@ -499,6 +620,7 @@ export function buildTree(
   machine: MachineId = 'local',
   workersOf: ReadonlyMap<string, Card[]> = new Map(),
   terminals: readonly Terminal[] = [],
+  schedules: PlacedSchedules = NO_SCHEDULES,
 ): Tree {
   const compare = comparer(prefs.sortBy)
   const inOrder = (cards: Card[]) => [...cards].sort((a, b) => compare(a.session, b.session))
@@ -512,9 +634,11 @@ export function buildTree(
   const ctx: Context = {
     cards: inOrder(cards),
     terminals: [...terminals].sort(compare).map((t) => terminalCardOf(machine, t)),
+    schedules,
     prefs,
     compare,
     collapsed,
+    expanded: new Set(prefs.expanded),
     hints: hintsOf([...sessions, ...terminals]),
     prefix,
   }
@@ -531,6 +655,7 @@ export function buildTree(
     keysOfTerminals: Object.fromEntries(
       walkTerminals(all).map(([{ terminal }, keys]) => [terminal.id, keys]),
     ),
+    keysOfSchedules: keysOfSchedulesIn(all),
   }
 }
 
@@ -571,6 +696,28 @@ function rostersOf(
   return rosters
 }
 
+function placeSchedules(
+  schedules: readonly Schedule[],
+  order: readonly MachineId[],
+  listOf: (m: MachineId) => Session[] | null,
+  machinesKnown: boolean,
+): Map<MachineId, PlacedSchedules> {
+  const placed = new Map<MachineId, PlacedSchedules>()
+  for (const m of order) placed.set(m, { inFolders: [], withoutPlace: [] })
+  for (const s of schedules) {
+    const there = placed.get(s.machine)
+    if (!there) {
+      if (machinesKnown) placed.get('local')?.withoutPlace.push(s)
+      continue
+    }
+    const sessions = listOf(s.machine)
+    if (sessions === null) continue
+    if (s.session === null) there.inFolders.push(s)
+    else if (!sessions.some(({ id }) => id === s.session)) there.withoutPlace.push(s)
+  }
+  return placed
+}
+
 export interface MachineTree {
   machine: MachineId
   tree: Tree
@@ -587,14 +734,26 @@ export function buildMachines(
   filter: Filter,
   collapsedMachines: readonly MachineId[],
   terminalsIn: (m: MachineId) => Terminal[] | null = () => null,
+  schedules: readonly Schedule[] = [],
+  machinesKnown = true,
 ): MachineTree[] {
+  const placed = placeSchedules(schedules, order, listOf, machinesKnown)
   const lists = order.map((machine) => ({ machine, sessions: listOf(machine) ?? [] }))
   const isShown = (m: MachineId, id: string) =>
     shown?.some((s) => s.machine === m && s.id === id) ?? false
   return rostersOf(lists, isShown).map(({ machine, sessions, workersOf }) => {
     const here = new Set(shown?.filter((s) => s.machine === machine).map((s) => s.id))
     const terminals = terminalsIn(machine) ?? []
-    const tree = buildTree(sessions, here, prefs, filter, machine, workersOf, terminals)
+    const tree = buildTree(
+      sessions,
+      here,
+      prefs,
+      filter,
+      machine,
+      workersOf,
+      terminals,
+      placed.get(machine),
+    )
     const cards = walk(tree).map(([c]) => c)
     return {
       machine,
@@ -630,6 +789,14 @@ export function placeOf(
   return null
 }
 
+export function placeOfSchedule(machines: readonly MachineTree[], id: string): Place | null {
+  for (const { machine, tree } of machines) {
+    const groups = tree.keysOfSchedules[id]
+    if (groups) return { machine, groups, team: null }
+  }
+  return null
+}
+
 export function keysStillThere(
   collapsed: readonly string[],
   lists: readonly {
@@ -638,6 +805,7 @@ export function keysStillThere(
     terminals: Terminal[] | null
   }[],
   machinesKnown: boolean,
+  schedules: readonly Schedule[] | null = [],
 ): Set<string> {
   const present = new Set<string>()
   const unknown = new Set<string>()
@@ -651,22 +819,42 @@ export function keysStillThere(
     if (sessions !== null) read.push({ machine, sessions })
     terminalsIn.set(machine, terminals ?? [])
   }
+  const placed = placeSchedules(
+    schedules ?? [],
+    lists.map(({ machine }) => machine),
+    (m) => lists.find(({ machine }) => machine === m)?.sessions ?? null,
+    machinesKnown,
+  )
   const workersMayCome = read.length < lists.length || !machinesKnown
   for (const { machine, sessions, workersOf } of rostersOf(read, () => false)) {
     const prefix = keyPrefix(machine)
     present.add(prefix + PINNED_KEY)
     present.add(prefix + TERMINALS_KEY)
     for (const s of STATUS_ORDER) present.add(`${prefix}st:${s}`)
-    const byProject: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [] }
+    const byProject: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] }
     const terminals = terminalsIn.get(machine)
-    const tree = buildTree(sessions, null, byProject, NO_FILTER, machine, workersOf, terminals)
-    const inUse = [...Object.values(tree.keysOf), ...Object.values(tree.keysOfTerminals)]
+    const here = placed.get(machine)
+    const tree = buildTree(
+      sessions,
+      null,
+      byProject,
+      NO_FILTER,
+      machine,
+      workersOf,
+      terminals,
+      here,
+    )
+    const { keysOf, keysOfTerminals, keysOfSchedules } = tree
+    const inUse = [keysOf, keysOfTerminals, keysOfSchedules].flatMap((keys) => Object.values(keys))
+    if (here && here.inFolders.length > 0) present.add(prefix + SCHEDULES_KEY)
     for (const k of inUse.flat()) present.add(k)
     if (workersMayCome) for (const s of sessions) present.add(teamKey(prefix, s.id))
   }
   for (const k of collapsed) {
     const prefix = machinePrefixOf(k)
-    if (unknown.has(prefix) || (!machinesKnown && !prefixes.has(prefix))) present.add(k)
+    const isMachineUnknown = unknown.has(prefix) || (!machinesKnown && !prefixes.has(prefix))
+    const mayHaveSchedules = isOfSchedules(k) && (schedules === null || !machinesKnown)
+    if (isMachineUnknown || mayHaveSchedules) present.add(k)
   }
   return present
 }

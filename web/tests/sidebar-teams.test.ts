@@ -51,7 +51,7 @@ const BACKGROUND: Partial<Session> = {
   background: [{ id: 'b1', kind: 'shell', description: '', startedAt: null }],
 }
 
-const P: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [] }
+const P: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] }
 const S: Prefs = { ...P, groupBy: 'status' }
 const ALL: Filter = { query: '' }
 
