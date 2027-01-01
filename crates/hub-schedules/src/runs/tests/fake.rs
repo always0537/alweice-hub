@@ -19,6 +19,8 @@ const SENTINEL: &str = "SENTINEL";
 pub(super) struct World {
     pub out_of_quota: HashSet<String>,
     pub updating: bool,
+    pub sights: HashMap<String, Look>,
+    pub told: Vec<String>,
     pub looks: usize,
     pub scripts: VecDeque<Result<ScriptAnswer, ActError>>,
     pub asked: Vec<ScriptRequest>,
@@ -43,6 +45,8 @@ impl Fake {
             world: Mutex::new(World {
                 out_of_quota: HashSet::new(),
                 updating: false,
+                sights: HashMap::new(),
+                told: Vec::new(),
                 looks: 0,
                 scripts: VecDeque::new(),
                 asked: Vec::new(),
@@ -95,16 +99,34 @@ impl Fake {
 
 #[async_trait]
 impl Outside for Fake {
-    async fn look(&self, target: &Target) -> Here {
-        self.world().looks += 1;
+    async fn look(&self, target: &Target) -> Look {
+        let mut world = self.world();
+        world.looks += 1;
+        if let Some(sight) = world.sights.get(&target.machine) {
+            return sight.clone();
+        }
         let (agent_id, cwd) = match &target.work {
             Work::Session(_) => ("A2", "/of/the/session"),
             Work::Folder(folder) => (folder.agent_id.as_str(), folder.cwd.as_str()),
         };
-        Here {
+        Look::Here(Here {
             agent_id: agent_id.to_string(),
             cwd: cwd.to_string(),
+        })
+    }
+
+    async fn is_read(&self, machine: &str) {
+        while self.world().sights.get(machine) == Some(&Look::NotReadYet) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
+    }
+
+    fn is_known(&self, machine: &str) -> bool {
+        !matches!(self.world().sights.get(machine), Some(Look::Gone(_)))
+    }
+
+    fn tell(&self, schedule: &str, _name: &str) {
+        self.world().told.push(schedule.to_string());
     }
 
     fn is_out_of_quota(&self, _machine: &str, agent: &str) -> bool {
@@ -191,6 +213,17 @@ pub(super) struct Hub {
 
 pub(super) fn every_minute() -> When {
     When::Cron("* * * * *".to_string())
+}
+
+pub(super) fn on_the_box(schedule: NewSchedule) -> NewSchedule {
+    NewSchedule {
+        target: Target {
+            machine: "m1".to_string(),
+            machine_name: "box".to_string(),
+            ..schedule.target.clone()
+        },
+        ..schedule
+    }
 }
 
 pub(super) fn in_session(session: &str) -> NewSchedule {

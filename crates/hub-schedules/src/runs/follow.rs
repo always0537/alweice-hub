@@ -2,6 +2,7 @@ use hub_teams::acting::Place;
 
 use super::Stage;
 use super::carry::{Carried, outcome_of};
+use super::outside::MACHINE_GONE;
 use super::team::{Progress, Team};
 use crate::schedule::{Outcome, Work};
 
@@ -18,6 +19,9 @@ impl Carried {
         loop {
             if is_to_ask && outcome.is_none() {
                 let status = outside.status(self.machine(), self.id()).await;
+                if status.is_err() && !outside.is_known(self.machine()) {
+                    return self.target_is_gone(MACHINE_GONE.to_string()).await;
+                }
                 is_to_ask = status.is_err();
                 outcome = status.ok().as_ref().and_then(outcome_of);
             }

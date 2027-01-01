@@ -4,6 +4,7 @@ use std::time::Duration;
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
+use tokio::time::timeout;
 use ulid::Ulid;
 
 use crate::schedule::{LastRun, Note, Now, RunState, Schedule, Target};
@@ -21,7 +22,7 @@ mod tests;
 
 use carry::Carried;
 use memory::{Kept, Memory};
-use outside::{Here, Outside};
+use outside::{Here, Look, Outside};
 
 const QUOTA: &str = "Quota";
 
@@ -171,8 +172,8 @@ impl Runs {
                     let begun = this.try_to_begin(&due).await;
                     this.memory().looked_at.remove(&id);
                     this.show(&id).await;
-                    if let Some((run, here)) = begun {
-                        Carried { runs: this, run }.begun(here).await;
+                    if let Some((run, look)) = begun {
+                        Carried::new(this, run).begun(look).await;
                     }
                 });
             }
@@ -182,18 +183,29 @@ impl Runs {
         }
     }
 
-    async fn try_to_begin(&self, due: &Due) -> Option<(Run, Here)> {
+    async fn try_to_begin(&self, due: &Due) -> Option<(Run, Look)> {
         let target = &due.schedule.target;
-        let here = self.outside.look(target).await;
-        if self.memory().is_blocked(&due.schedule.id) {
-            return None;
+        let look = self.outside.look(target).await;
+        match &look {
+            Look::Here(here) => {
+                if self.memory().is_blocked(&due.schedule.id) {
+                    return None;
+                }
+                if let Some(now) = self.what_holds_up(target, here) {
+                    self.hold_up(due, now).await;
+                    return None;
+                }
+            }
+            Look::NotReadYet => {
+                let is_read = self.outside.is_read(&target.machine);
+                if timeout(self.look_every, is_read).await.is_ok() {
+                    self.wake.notify_one();
+                }
+                return None;
+            }
+            Look::Gone(_) | Look::Offline(_) => {}
         }
-        let holds_up = self.what_holds_up(target, &here);
-        if let Some(now) = holds_up {
-            self.hold_up(due, now).await;
-            return None;
-        }
-        Some((self.begin(due).await?, here))
+        Some((self.begin(due).await?, look))
     }
 
     fn what_holds_up(&self, target: &Target, here: &Here) -> Option<Now> {

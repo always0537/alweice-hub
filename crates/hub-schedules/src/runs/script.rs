@@ -3,7 +3,7 @@ use hub_base::paths::MAX_TEXT;
 use super::carry::Carried;
 use super::outside::Here;
 use crate::schedule::{CheckState, LastCheck, Note, Outcome, Problem};
-use crate::scripts::{NOT_FOUND, Over, ScriptAnswer, ScriptRequest};
+use crate::scripts::{NOT_FOUND, NotStartedCode, Over, ScriptAnswer, ScriptRequest};
 use hub_teams::act::ActError;
 
 const OF_THE_SCRIPT: &str =
@@ -82,6 +82,14 @@ impl Carried {
             match asked.await {
                 Ok(ScriptAnswer::Running) => request.ask = true,
                 Ok(ScriptAnswer::Over(over)) => return self.is_work(meaning(over, minutes)).await,
+                Ok(ScriptAnswer::NotStarted(not_started))
+                    if not_started.code == NotStartedCode::CwdNotFound =>
+                {
+                    let why = self.folder_gone(&not_started.why);
+                    self.note_check(CheckState::Failed, Some(why.clone())).await;
+                    self.target_is_gone(why).await;
+                    return false;
+                }
                 Ok(ScriptAnswer::NotStarted(not_started)) => {
                     self.script_failed(not_started.why, Problem::ScriptFailed)
                         .await;
@@ -93,7 +101,11 @@ impl Carried {
                     return false;
                 }
                 Err(e) => {
-                    self.fail(e.to_string(), Problem::CannotStart).await;
+                    let problem = match e {
+                        ActError::Offline { .. } => Problem::Offline,
+                        ActError::Refused { .. } | ActError::Unknown => Problem::CannotStart,
+                    };
+                    self.fail(e.to_string(), problem).await;
                     return false;
                 }
             }

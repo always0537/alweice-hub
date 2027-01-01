@@ -4,7 +4,7 @@ use hub_teams::act::{self, ActError, NewRun, RunSchedule, RunStatus, RunTo};
 use ulid::Ulid;
 
 use super::memory::Kept;
-use super::outside::Here;
+use super::outside::{AGENT_GONE, Look, SESSION_GONE};
 use super::script::with_output;
 use super::{Run, Runs, Stage, store};
 use crate::schedule::{LastRun, Note, Now, Outcome, Problem, RunState, Schedule, Work};
@@ -17,6 +17,13 @@ const CUT_OFF: &str = "The Hub stopped while it worked.";
 pub(super) struct Carried {
     pub(super) runs: Arc<Runs>,
     pub(super) run: Run,
+    cwd: Option<String>,
+}
+
+enum Refusal {
+    HoldsUp(Now),
+    Gone(String),
+    Fails(Problem),
 }
 
 pub(super) fn outcome_of(status: &RunStatus) -> Option<Outcome> {
@@ -35,18 +42,39 @@ pub(super) fn outcome_of(status: &RunStatus) -> Option<Outcome> {
     }
 }
 
-fn what_holds_up(refused: &ActError) -> Option<Now> {
-    let ActError::Refused { code, .. } = refused else {
-        return None;
-    };
-    match code.as_str() {
-        "QUOTA_PAUSED" => Some(Now::Quota),
-        "HUB_UPDATING" => Some(Now::Update),
-        _ => None,
-    }
-}
-
 impl Carried {
+    pub(super) fn new(runs: Arc<Runs>, run: Run) -> Carried {
+        let cwd = match &run.config.target.work {
+            Work::Folder(folder) => Some(folder.cwd.clone()),
+            Work::Session(_) => None,
+        };
+        Carried { runs, run, cwd }
+    }
+
+    fn what_it_means(&self, refused: &ActError) -> Refusal {
+        let (code, message) = match refused {
+            ActError::Refused { code, message } => (code.as_str(), message),
+            ActError::Offline { .. } => return Refusal::Fails(Problem::Offline),
+            ActError::Unknown => return Refusal::Fails(Problem::CannotStart),
+        };
+        match code {
+            "QUOTA_PAUSED" => Refusal::HoldsUp(Now::Quota),
+            "HUB_UPDATING" => Refusal::HoldsUp(Now::Update),
+            "CWD_NOT_FOUND" => Refusal::Gone(self.folder_gone(message)),
+            "SESSION_NOT_FOUND" => Refusal::Gone(SESSION_GONE.to_string()),
+            "AGENT_NOT_FOUND" => Refusal::Gone(AGENT_GONE.to_string()),
+            _ => Refusal::Fails(Problem::CannotStart),
+        }
+    }
+
+    pub(super) fn folder_gone(&self, told: &str) -> String {
+        let cwd = self.cwd.as_ref();
+        cwd.map_or_else(
+            || told.to_string(),
+            |cwd| format!("The folder is gone: {cwd}"),
+        )
+    }
+
     pub(super) fn machine(&self) -> &str {
         &self.run.config.target.machine
     }
@@ -79,7 +107,12 @@ impl Carried {
         }
     }
 
-    pub(super) async fn begun(mut self, here: Here) {
+    pub(super) async fn begun(mut self, look: Look) {
+        let here = match look {
+            Look::Here(here) => here,
+            other => return drop(self.is_there(other).await),
+        };
+        self.cwd = Some(here.cwd.clone());
         if let Some(command) = self.run.config.script.clone() {
             self.runs.show(&self.run.schedule).await;
             if !self.run_script(command, here).await {
@@ -102,15 +135,21 @@ impl Carried {
                     self.works_in(status.session).await;
                     return true;
                 }
-                Err(e) => {
-                    let Some(now) = what_holds_up(&e) else {
-                        self.fail(e.to_string(), Problem::CannotStart).await;
-                        return false;
-                    };
-                    if !self.may_start_after(now).await {
+                Err(e) => match self.what_it_means(&e) {
+                    Refusal::HoldsUp(now) => {
+                        if !self.may_start_after(now).await {
+                            return false;
+                        }
+                    }
+                    Refusal::Gone(why) => {
+                        self.target_is_gone(why).await;
                         return false;
                     }
-                }
+                    Refusal::Fails(problem) => {
+                        self.fail(e.to_string(), problem).await;
+                        return false;
+                    }
+                },
             }
         }
     }
@@ -129,11 +168,29 @@ impl Carried {
                 return false;
             }
             let target = &self.run.config.target;
-            let here = self.runs.outside.look(target).await;
-            held_up = self.runs.what_holds_up(target, &here);
+            match self.runs.outside.look(target).await {
+                Look::Here(here) => held_up = self.runs.what_holds_up(target, &here),
+                other => {
+                    if !self.is_there(other).await {
+                        return false;
+                    }
+                }
+            }
         }
         self.is_held_up(None).await;
         true
+    }
+
+    async fn is_there(&mut self, look: Look) -> bool {
+        match look {
+            Look::Here(_) | Look::NotReadYet => return true,
+            Look::Gone(why) => self.target_is_gone(why).await,
+            Look::Offline(machine) => {
+                let e = ActError::Offline { machine };
+                self.fail(e.to_string(), Problem::Offline).await;
+            }
+        }
+        false
     }
 
     async fn is_held_up(&self, now: Option<Now>) {
@@ -185,10 +242,42 @@ impl Carried {
         self.leave().await;
     }
 
+    pub(super) async fn target_is_gone(&mut self, why: String) {
+        let pauses = self.pause(&why).await;
+        let is_news = self.note_end(Outcome::Failed {
+            why,
+            problem: Some(Problem::TargetGone),
+        });
+        if is_news.await || pauses {
+            self.tell();
+        }
+        self.leave().await;
+    }
+
+    async fn pause(&self, why: &str) -> bool {
+        let schedule = self.read_schedule().await.flatten();
+        if !schedule.is_some_and(|now| now.target == self.run.config.target) {
+            return false;
+        }
+        let pause = || self.runs.schedules.pause(&self.run.schedule, why);
+        self.runs.surely("pause a schedule", pause).await
+    }
+
     pub(super) async fn finish(&mut self, outcome: Outcome) {
+        if self.note_end(outcome).await {
+            self.tell();
+        }
+    }
+
+    async fn note_end(&self, outcome: Outcome) -> bool {
         let (schedules, run) = (&self.runs.schedules, &self.run);
         let finish = || schedules.finish(&run.schedule, &run.id, outcome.clone());
-        self.runs.surely("note how a run ended", finish).await;
+        self.runs.surely("note how a run ended", finish).await
+    }
+
+    fn tell(&self) {
+        let (schedule, name) = (&self.run.schedule, &self.run.config.name);
+        self.runs.outside.tell(schedule, name);
     }
 
     pub(super) async fn note(&self, note: Note) {

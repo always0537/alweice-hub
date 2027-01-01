@@ -8,10 +8,10 @@ use hub_teams::session::Session;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::rig::{DAY, HOUR, START, every_day_at_17, new};
+use crate::rig::{DAY, HOUR, START, every_day_at_17, new, once_at_17};
 use crate::schedule::{Button, CheckState, InFolder, Work};
 use crate::scripts::{NotStarted, NotStartedCode, Over, ScriptAnswer};
-use crate::state::NewSchedule;
+use crate::state::{Edit, NewSchedule};
 use crate::testing::migrations;
 
 mod fake;
@@ -19,7 +19,7 @@ mod fake;
 use script::{Meaning, meaning, with_output};
 use team::{Progress, Team};
 
-use fake::{Hub, every_minute, in_session};
+use fake::{Hub, every_minute, in_session, on_the_box};
 
 fn in_folder() -> Target {
     Target {
@@ -536,7 +536,11 @@ async fn how_a_run_ended_is_shown_and_its_record_is_forgotten() {
 
 impl Hub {
     async fn working(&self) -> (String, NewRun, String) {
-        let id = self.create(new(every_minute())).await;
+        self.working_on(new(every_minute())).await
+    }
+
+    async fn working_on(&self, schedule: NewSchedule) -> (String, NewRun, String) {
+        let id = self.create(schedule).await;
         self.rig.clock.advance(60);
         let run = self.started(1).await;
         self.last_run_is(&id, RunState::Working).await;
@@ -643,4 +647,192 @@ async fn a_session_is_ended_once_and_only_if_the_run_opened_it() {
     hub.none_kept().await;
     hub.others_had_their_turn().await;
     assert_eq!(hub.fake.world().ended, [session]);
+}
+
+impl Hub {
+    async fn is_paused(&self, id: &str, why: &str) {
+        let paused = async || {
+            let paused = self.view(id).await.paused;
+            paused.and_then(|paused| paused.why).as_deref() == Some(why)
+        };
+        self.until("the schedule is paused", paused).await;
+        self.none_kept().await;
+    }
+
+    fn sees(&self, look: Option<Look>) {
+        let mut world = self.fake.world();
+        match look {
+            Some(look) => drop(world.sights.insert("m1".to_string(), look)),
+            None => drop(world.sights.remove("m1")),
+        }
+    }
+
+    fn told(&self) -> usize {
+        self.fake.world().told.len()
+    }
+}
+
+#[tokio::test]
+async fn a_schedule_whose_target_is_gone_is_paused_and_told_once() {
+    for (gone, refusal, why) in [
+        (None, Some("CWD_NOT_FOUND"), "The folder is gone: /srv"),
+        (None, Some("SESSION_NOT_FOUND"), "The conversation is gone."),
+        (None, Some("AGENT_NOT_FOUND"), "The agent is gone."),
+        (Some("The machine is gone."), None, "The machine is gone."),
+        (Some("The agent is gone."), None, "The agent is gone."),
+    ] {
+        let hub = Hub::start().await;
+        let id = hub.create(on_the_box(new(every_minute()))).await;
+        hub.sees(gone.map(|why| Look::Gone(why.to_string())));
+        if let Some(code) = refusal {
+            hub.fake.refuses(code);
+        }
+        hub.rig.clock.advance(60);
+        hub.is_paused(&id, why).await;
+        let last = hub.last_run_is(&id, RunState::Failed).await;
+        assert_eq!(last.why.as_deref(), Some(why));
+        hub.rig.clock.advance(60);
+        hub.others_had_their_turn().await;
+        assert_eq!(hub.fake.world().told, std::slice::from_ref(&id));
+
+        let before = hub.fake.world().started.len();
+        hub.sees(None);
+        hub.rig.press(&id, Button::Resume).await;
+        hub.rig.clock.advance(60);
+        hub.started(before + 1).await;
+        assert_eq!(hub.told(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_script_without_its_folder_pauses_the_schedule() {
+    let hub = Hub::start().await;
+    let id = hub.create(with_script(in_session("01S"))).await;
+    hub.run_now(&id).await;
+    hub.fake.script_says(ScriptAnswer::NotStarted(NotStarted {
+        code: NotStartedCode::CwdNotFound,
+        why: "It isn't a folder.".to_string(),
+    }));
+    hub.is_paused(&id, "The folder is gone: /of/the/session")
+        .await;
+    hub.last_check_is(&id, CheckState::Failed).await;
+    assert_eq!(hub.told(), 1);
+}
+
+#[tokio::test]
+async fn a_target_changed_meanwhile_does_not_pause_for_the_old_one() {
+    let hub = Hub::start().await;
+    let (id, _, _) = hub.working_on(on_the_box(new(every_minute()))).await;
+    let target = new(every_minute()).target;
+    let edit = Edit {
+        target: Some(target),
+        ..Edit::default()
+    };
+    hub.rig.schedules.edit(&id, edit).await.unwrap().unwrap();
+    hub.fake.world().records.clear();
+    hub.sees(Some(Look::Gone("The machine is gone.".to_string())));
+    let last = hub.last_run_is(&id, RunState::Failed).await;
+    assert_eq!(last.why.as_deref(), Some("The machine is gone."));
+    assert_eq!(hub.view(&id).await.paused, None);
+    assert_eq!(hub.told(), 1);
+}
+
+#[tokio::test]
+async fn a_machine_not_read_yet_is_waited_for_and_holds_up_no_other() {
+    let hub = Hub::start().await;
+    hub.sees(Some(Look::NotReadYet));
+    let id = hub.create(on_the_box(new(every_minute()))).await;
+    let here = hub.create(new(every_minute())).await;
+    hub.rig.clock.advance(60);
+    let other = hub.started(1).await;
+    assert_eq!(other.schedule.id, here);
+    hub.others_had_their_turn().await;
+    let view = hub.view(&id).await;
+    assert_eq!((view.paused, view.last_run), (None, None));
+    assert_eq!(hub.told(), 0);
+    hub.sees(None);
+    let run = hub.started(2).await;
+    assert_eq!(run.schedule.id, id);
+    hub.others_had_their_turn().await;
+    assert_eq!(hub.fake.world().started.len(), 2);
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_start_fails_and_does_not_pause() {
+    for (code, why) in [
+        (None, "box is offline."),
+        (Some("STARTED_ELSEWHERE"), "It was refused."),
+        (Some("TEAM_RUN_ELSEWHERE"), "It was refused."),
+        (Some("UPDATE_NEEDED"), "It was refused."),
+    ] {
+        let hub = Hub::start().await;
+        let id = hub.create(on_the_box(new(every_minute()))).await;
+        match code {
+            Some(code) => hub.fake.refuses(code),
+            None => hub.sees(Some(Look::Offline("box".to_string()))),
+        }
+        hub.rig.clock.advance(60);
+        let last = hub.last_run_is(&id, RunState::Failed).await;
+        assert_eq!(last.why.as_deref(), Some(why));
+        hub.none_kept().await;
+        hub.others_had_their_turn().await;
+        assert_eq!(hub.view(&id).await.paused, None);
+        assert_eq!(hub.fake.world().told, [id]);
+        assert_eq!(hub.fake.world().started.len(), usize::from(code.is_some()));
+    }
+}
+
+#[tokio::test]
+async fn a_problem_is_told_once_until_a_run_goes_well() {
+    let hub = Hub::start().await;
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    let mut asked = 0;
+    for (code, told) in [(3, 1), (4, 1), (3, 1), (0, 1), (3, 2)] {
+        hub.run_now(&id).await;
+        asked += 1;
+        let is_asked = async || hub.fake.world().asked.len() == asked;
+        hub.until("the script runs", is_asked).await;
+        hub.fake.script_says(ScriptAnswer::Over(over(code, "", "")));
+        hub.none_kept().await;
+        assert_eq!(hub.told(), told, "{code}");
+    }
+
+    let id = hub.create(new(every_day_at_17())).await;
+    hub.run_now(&id).await;
+    let run = hub.started(1).await;
+    hub.fake
+        .ends(&run, act::RunState::Failed, Some("No such model."));
+    hub.last_run_is(&id, RunState::Failed).await;
+    hub.none_kept().await;
+    assert_eq!(hub.told(), 2, "the session tells this itself");
+}
+
+#[tokio::test]
+async fn a_schedule_for_one_time_goes_once_it_has_gone_well() {
+    let is_gone = async |hub: &Hub, id: &str| {
+        let is_gone = async || hub.rig.view(id).await.is_none();
+        hub.until("the schedule is gone", is_gone).await;
+    };
+    let hub = Hub::start().await;
+    let id = hub.create(on_the_box(new(once_at_17()))).await;
+    hub.rig.clock.advance(HOUR);
+    let run = hub.started(1).await;
+    hub.fake.ends(&run, act::RunState::Done, None);
+    is_gone(&hub, &id).await;
+
+    let stopped = hub.create(on_the_box(new(once_at_17()))).await;
+    hub.run_now(&stopped).await;
+    let run = hub.started(2).await;
+    hub.fake.ends(&run, act::RunState::Stopped, None);
+    hub.is_paused(&stopped, "The run was stopped.").await;
+
+    hub.sees(Some(Look::Offline("box".to_string())));
+    let offline = hub.create(on_the_box(new(once_at_17()))).await;
+    hub.run_now(&offline).await;
+    hub.is_paused(&offline, "box is offline.").await;
+    hub.sees(None);
+    hub.run_now(&offline).await;
+    let run = hub.started(3).await;
+    hub.fake.ends(&run, act::RunState::Done, None);
+    is_gone(&hub, &offline).await;
 }
