@@ -219,6 +219,7 @@ fn answers_are_told_in_json() {
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 struct Takes {
@@ -300,17 +301,19 @@ async fn a_script_asked_for_twice_at_once_runs_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn what_became_of_a_script_is_kept_for_ten_minutes_after_its_end() {
+async fn what_became_of_a_script_is_kept_for_a_day_after_its_end() {
     let (takes, runs) = taking(11 * MINUTE, &Hooks::default());
     let begun = tokio::time::Instant::now();
     assert_eq!(runs.ask(first()).await, Ok(ScriptAnswer::Running));
     assert_eq!(begun.elapsed(), Duration::from_secs(20));
     let end = begun + 11 * MINUTE;
-    for after in [1, 9] {
-        tokio::time::sleep_until(end + after * MINUTE).await;
-        assert_eq!(runs.ask(again()).await, Ok(done()), "{after} minutes");
+    for after in [1, 12, 23] {
+        tokio::time::sleep_until(end + after * HOUR).await;
+        for request in [first(), again()] {
+            assert_eq!(runs.ask(request).await, Ok(done()), "{after} hours");
+        }
     }
-    tokio::time::sleep_until(end + 11 * MINUTE).await;
+    tokio::time::sleep_until(end + 25 * HOUR).await;
     assert_eq!(runs.ask(again()).await, Err(NotHere));
     assert_eq!(takes.count(), 1);
 }
