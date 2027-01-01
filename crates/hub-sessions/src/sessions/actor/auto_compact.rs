@@ -43,7 +43,7 @@ impl Actor {
     }
 
     fn may_compact_by_itself(&self) -> bool {
-        let is_stopping = {
+        let is_hub_stopping = {
             let live = self.sessions.live();
             live.asked_to_stop || live.shutting_down
         };
@@ -51,7 +51,8 @@ impl Actor {
             self.waits_for_quota || self.sessions.refuse_paused(&self.agent_id).is_err();
         let mut background = self.background.iter();
         !self.ending
-            && !is_stopping
+            && !self.stopping
+            && !is_hub_stopping
             && !is_paused
             && self.open.is_empty()
             && background.all(|item| item.kind == BackgroundKind::Scheduled)

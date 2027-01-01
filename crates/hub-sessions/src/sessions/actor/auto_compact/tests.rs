@@ -168,6 +168,21 @@ async fn a_hub_about_to_stop_compacts_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stop_that_comes_too_late_holds_the_compaction_back() {
+    let rig = rig_of(json!({
+        "prompts": [{"steps": [used(90)]}],
+        "interrupt": {"endTurn": false, "steps": [turn_done()]},
+    }));
+    let mut sub = subscribe(&rig.sessions).await;
+    let id = rig.create("go").await;
+    until_kind(&mut sub, "session.usage").await;
+    rig.stop(&id).await;
+    let events = until_settled(&rig, &mut sub, &id).await;
+    assert_eq!(events.last().unwrap()["data"], json!({"reason": "done"}));
+    assert_eq!(compactions(&rig), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_queued_compaction_of_the_user_is_the_one_that_runs() {
     let rig = rig_of(on_go(json!([used(90), delay(1000), turn_done()])));
     let mut sub = subscribe(&rig.sessions).await;
