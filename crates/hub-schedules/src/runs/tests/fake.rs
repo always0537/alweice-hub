@@ -143,7 +143,7 @@ impl Outside for Fake {
         self.world().out_of_quota.get(agent).copied()
     }
 
-    fn is_updating(&self) -> bool {
+    fn is_updating(&self, _machine: &str) -> bool {
         self.world().updating
     }
 

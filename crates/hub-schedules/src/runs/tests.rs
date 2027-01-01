@@ -1310,3 +1310,37 @@ async fn a_team_back_a_moment_ago_may_still_be_about_to_go_on() {
     hub.last_run_is(&id, RunState::Working).await;
     assert!(hub.fake.world().ended.is_empty());
 }
+
+#[tokio::test]
+async fn workers_asked_to_stop_for_an_update_are_not_done() {
+    let hub = Hub::start().await;
+    let (id, run, session) = hub.working().await;
+    hub.fake.team_is(&session, team(idle(), &[busy()]));
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.is_followed_again().await;
+    hub.fake.world().updating = true;
+    hub.fake.team_is(&session, team(idle(), &[idle()]));
+    hub.is_followed_again().await;
+    hub.last_run_is(&id, RunState::Working).await;
+    assert!(hub.fake.world().ended.is_empty());
+
+    hub.fake.team_is(&session, team(idle(), &[busy()]));
+    hub.fake.lets_go();
+    hub.is_followed_again().await;
+    assert!(hub.fake.world().ended.is_empty());
+    hub.fake.team_is(&session, team(idle(), &[idle()]));
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.none_kept().await;
+    assert_eq!(hub.fake.world().ended, ["W0", &session]);
+}
+
+#[tokio::test]
+async fn a_run_without_workers_is_over_although_the_hub_is_to_be_updated() {
+    let hub = Hub::start().await;
+    let (id, run, session) = hub.working().await;
+    hub.fake.world().updating = true;
+    hub.fake.team_is(&session, team(idle(), &[]));
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.is_ended(&run).await;
+}

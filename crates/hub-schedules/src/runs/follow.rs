@@ -34,7 +34,8 @@ impl Carried {
                 return self.has_lost_its_machine().await;
             }
             let team = outside.team(&self.place()).await;
-            let team = team.filter(|team| !team.comes_back());
+            let is_updating = |machine: &str| outside.is_updating(machine);
+            let team = team.filter(|team| !team.comes_back() && !team.is_to_stop_for(is_updating));
             if team.is_none() {
                 settles_at = Some(Instant::now() + every);
             }

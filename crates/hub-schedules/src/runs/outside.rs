@@ -38,7 +38,7 @@ pub(crate) trait Outside: Send + Sync {
 
     fn out_of_quota_until(&self, machine: &str, agent: &str) -> Option<i64>;
 
-    fn is_updating(&self) -> bool;
+    fn is_updating(&self, machine: &str) -> bool;
 
     async fn script(&self, machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError>;
 

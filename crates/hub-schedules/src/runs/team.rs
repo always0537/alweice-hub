@@ -39,6 +39,15 @@ impl Team {
         open.any(|seen| seen.session.returning || seen.session.held_by_quota)
     }
 
+    pub(super) fn is_to_stop_for(&self, is_updating: impl Fn(&str) -> bool) -> bool {
+        let mut open = self
+            .lead
+            .iter()
+            .chain(&self.workers)
+            .filter(|seen| is_open(seen));
+        !self.workers.is_empty() && open.any(|seen| is_updating(&seen.place.machine))
+    }
+
     fn workers_with_reports_to_be_read(&self) -> Vec<Seen> {
         let mut workers = self.workers.clone();
         if !self.lead.as_ref().is_some_and(is_open) {

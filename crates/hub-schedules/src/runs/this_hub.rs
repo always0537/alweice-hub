@@ -146,8 +146,8 @@ impl Outside for ThisHub {
         paused.map(|paused| paused.until)
     }
 
-    fn is_updating(&self) -> bool {
-        self.machines.is_updating()
+    fn is_updating(&self, machine: &str) -> bool {
+        self.machines.is_updating(machine)
     }
 
     async fn script(&self, machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError> {
