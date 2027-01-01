@@ -1,12 +1,14 @@
+use std::pin::Pin;
 use std::sync::Arc;
 
 use hub_base::bus::{Bus, Subscription};
 use hub_base::clock::{Clock, ManualClock};
 use hub_base::paths::PathRules;
 use hub_base::store::open_partial;
-use hub_base::testing::{App, part_env};
+use hub_base::testing::{App, PASSWORD, part_env};
 use hub_base::{BaseHooks, Db, PartEnv};
 use hub_machines::MachinesState;
+use hub_machines::machines::MachineRow;
 use hub_teams::TeamsState;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -23,6 +25,8 @@ pub(crate) const START: i64 = hub_base::testing::START;
 pub(crate) const HOUR: i64 = 3600;
 pub(crate) const DAY: i64 = 24 * HOUR;
 
+pub(crate) type Stop = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
 pub(crate) struct Rig {
     _dir: tempfile::TempDir,
     _stays_open: watch::Sender<bool>,
@@ -33,6 +37,7 @@ pub(crate) struct Rig {
     pub machines: MachinesState,
     pub teams: TeamsState,
     events: Subscription,
+    pub stop: Stop,
 }
 
 pub(crate) fn every_day_at_17() -> When {
@@ -64,6 +69,29 @@ pub(crate) fn new(when: When) -> NewSchedule {
     }
 }
 
+pub(crate) fn row(id: &str, name: &str) -> MachineRow {
+    MachineRow {
+        id: id.to_string(),
+        name: name.to_string(),
+        target: format!("me@{name}"),
+        host_key_alias: format!("alweice-{id}"),
+        remote_hub_id: Some(format!("hub-{id}")),
+        dedupe_key: format!("hub-{id}"),
+        os: "linux".to_string(),
+        created_at: 1,
+        trusted_build: None,
+    }
+}
+
+pub(crate) async fn sign_in(env: &PartEnv, app: &App) -> String {
+    let set = |conn: &mut rusqlite::Connection| {
+        hub_base::auth::set_password(conn, PASSWORD).unwrap();
+        Ok(())
+    };
+    env.db.call(set).await.unwrap();
+    app.sign_in().await
+}
+
 impl Rig {
     pub(crate) async fn start() -> Rig {
         Rig::with(FakeFolders::default()).await
@@ -83,6 +111,7 @@ impl Rig {
         let (machines, teams) = (deps.machines.clone(), deps.teams.clone());
         let hooks = Hooks {
             zone: Some(TimeZone::get("Asia/Taipei").unwrap()),
+            ..Hooks::default()
         };
         let part = crate::assemble(&env, deps, hooks).await.unwrap();
         let app = App::new(part.router, &env.auth, PathRules::new(crate::rules()), None);
@@ -98,6 +127,7 @@ impl Rig {
             machines,
             teams,
             events,
+            stop: part.stop,
         }
     }
 

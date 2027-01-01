@@ -252,6 +252,13 @@ fn path_rules_match_the_rules_before_hub_base() {
             Refused,
             None,
         ),
+        (
+            "/api/schedule-scripts",
+            (M1, K64),
+            (false, false),
+            Refused,
+            None,
+        ),
         ("/api/auth", (K64, K64), (false, false), Refused, None),
         ("/api/auth/state", (K64, K64), (false, false), Refused, None),
         ("/api/activity", (K64, K64), (false, false), Refused, None),

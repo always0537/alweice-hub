@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use ulid::Ulid;
 
 use crate::schedule::{Button, Kept, Note, Now, Outcome, Runs, Schedule, Target};
+use crate::scripts::Scripts;
 use crate::times::When;
 use crate::tools::{self, ScheduleTools};
 use crate::view::{Around, ScheduleView};
@@ -38,6 +39,7 @@ pub(crate) struct Inner {
     asker: Asker,
     pub(crate) teams: TeamsState,
     folders: Arc<dyn FoldersHere>,
+    scripts: Scripts,
     computer_name: String,
     hooks: Hooks,
     now: Mutex<HashMap<String, Now>>,
@@ -163,11 +165,16 @@ impl SchedulesState {
             asker: deps.machines.asker(),
             teams: deps.teams,
             folders: deps.folders,
+            scripts: Scripts::new(env, &deps.machines, &hooks),
             computer_name: env.config.computer_name.clone(),
             hooks,
             now: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
+    }
+
+    pub fn scripts(&self) -> &Scripts {
+        &self.0.scripts
     }
 
     pub fn tools(&self, messages: &Arc<Messages>) -> Vec<Arc<dyn AgentTool>> {

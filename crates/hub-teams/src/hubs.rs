@@ -7,6 +7,7 @@ use hub_machines::machines::{MachineState, MachineView, Machines};
 use hub_machines::messages::Asker;
 
 use crate::act::TeamSessions;
+use crate::other_machine::OtherMachine;
 use crate::remote::{FEATURE, RemoteSessions, Waits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +79,8 @@ impl Hubs for OtherHubs {
 
     fn on(&self, machine: &str) -> Arc<dyn TeamSessions> {
         let (asker, machines) = (self.asker.clone(), self.machines.clone());
-        Arc::new(RemoteSessions::new(asker, machines, machine, self.waits))
+        let machine = OtherMachine::new(asker, machines, machine);
+        Arc::new(RemoteSessions::new(machine, self.waits))
     }
 
     fn feed(&self) -> Box<dyn Feed> {
