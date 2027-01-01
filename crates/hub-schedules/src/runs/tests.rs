@@ -494,13 +494,17 @@ fn unread_and(mut more: Value) -> Value {
     more
 }
 
+fn quiet_and_read() -> Value {
+    json!({"report": {"no": 1, "read": 1}})
+}
+
 fn unread() -> Value {
     unread_and(idle())
 }
 
 #[test]
 fn a_team_is_quiet_once_its_work_is_done_and_no_one_has_more_to_do() {
-    use Progress::{Quiet, WaitsForUser, Working};
+    use Progress::{OnlyUnread, Quiet, WaitsForUser, Working};
     for (is_done, lead, workers, expected) in [
         (false, busy(), vec![], Working),
         (false, idle(), vec![], Working),
@@ -514,9 +518,18 @@ fn a_team_is_quiet_once_its_work_is_done_and_no_one_has_more_to_do() {
         (true, idle(), vec![asking_the_user()], WaitsForUser),
         (false, busy(), vec![asking_the_user()], Working),
         (true, idle(), vec![asking_the_user(), busy()], Working),
-        (true, idle(), vec![unread()], Working),
+        (true, idle(), vec![unread()], OnlyUnread),
+        (false, busy(), vec![unread()], Working),
+        (true, busy(), vec![unread()], Working),
+        (true, idle(), vec![unread(), busy()], Working),
+        (
+            true,
+            idle(),
+            vec![unread(), asking_the_user()],
+            WaitsForUser,
+        ),
         (true, ended(), vec![unread()], Quiet),
-        (true, idle(), vec![unread_and(ended())], Quiet),
+        (true, idle(), vec![unread_and(ended())], OnlyUnread),
         (true, idle(), vec![coming_back()], Working),
         (true, coming_back(), vec![], Working),
         (true, idle(), vec![held_by_quota()], Working),
@@ -545,6 +558,11 @@ fn a_team_is_quiet_once_its_work_is_done_and_no_one_has_more_to_do() {
     ] {
         let team = team(lead, &workers);
         assert_eq!(team.progress(is_done), expected, "{is_done} {team:?}");
+    }
+    for (worker, expected) in [(unread(), OnlyUnread), (unread_and(ended()), Quiet)] {
+        let mut team = team(idle(), &[worker]);
+        team.workers[0].is_online = false;
+        assert_eq!(team.progress(true), expected, "{team:?}");
     }
     let opening = Team {
         opens_another: true,
@@ -871,14 +889,12 @@ async fn a_schedule_for_one_time_goes_once_it_has_gone_well() {
     is_gone(&hub, &id).await;
 
     let stopped = hub.create(on_the_box(new(once_at_17()))).await;
-    hub.run_now(&stopped).await;
     let run = hub.started(2).await;
     hub.fake.ends(&run, act::RunState::Stopped, None);
     hub.is_paused(&stopped, "The run was stopped.").await;
 
     hub.sees(Some(Look::Offline("box".to_string())));
     let offline = hub.create(on_the_box(new(once_at_17()))).await;
-    hub.run_now(&offline).await;
     hub.is_paused(&offline, "box is offline.").await;
     hub.sees(None);
     hub.run_now(&offline).await;
@@ -921,6 +937,12 @@ impl Hub {
 
     fn is_back(&self) {
         self.fake.world().is_out_of_reach = false;
+    }
+
+    async fn is_ended_with_its_workers(&self, run: &NewRun) {
+        let ended = ["W0".to_string(), format!("S-{}", run.id)];
+        let is_ended = async || self.fake.world().ended == ended;
+        self.until("the team is ended", is_ended).await;
     }
 
     async fn is_ended(&self, run: &NewRun) {
@@ -1327,6 +1349,7 @@ async fn a_team_has_to_be_quiet_for_a_whole_look_again_after_each_sign_of_work()
         Some(coming_back()),
         Some(stopped_for_now()),
         Some(asking_the_user()),
+        Some(unread()),
         None,
     ] {
         let mut hub = Hub::start().await;
@@ -1438,4 +1461,60 @@ async fn a_long_script_does_not_make_a_run_late() {
     hub.fake.world().lost_start = None;
     let last = hub.last_run_is(&id, RunState::Working).await;
     assert_eq!((last.at, last.late), (START + HOUR, false));
+}
+
+#[tokio::test]
+async fn a_result_the_lead_was_not_given_needs_the_user_until_it_is_read() {
+    for left in [unread(), unread_and(ended())] {
+        let hub = Hub::start().await;
+        let (id, first, session) = hub.working().await;
+        hub.fake.team_is(&session, team(idle(), &[busy()]));
+        hub.fake.ends(&first, act::RunState::Done, None);
+        hub.fake
+            .team_is(&session, team(idle(), std::slice::from_ref(&left)));
+        hub.now_is(&id, Some(Now::NeedsYou)).await;
+        hub.is_followed_again().await;
+        hub.last_run_is(&id, RunState::Working).await;
+        assert!(hub.fake.world().ended.is_empty());
+        assert_eq!(hub.told(), 0);
+
+        hub.fake.team_is(&session, team(busy(), &[left]));
+        hub.now_is(&id, Some(Now::Working)).await;
+        hub.fake
+            .team_is(&session, team(idle(), &[quiet_and_read()]));
+        hub.last_run_is(&id, RunState::Done).await;
+        hub.is_ended_with_its_workers(&first).await;
+    }
+}
+
+#[tokio::test]
+async fn a_result_left_unread_does_not_hold_up_the_next_run() {
+    let hub = Hub::start().await;
+    let (id, first, session) = hub.working().await;
+    hub.fake.team_is(&session, team(idle(), &[unread()]));
+    hub.fake.ends(&first, act::RunState::Done, None);
+    hub.now_is(&id, Some(Now::NeedsYou)).await;
+    hub.rig.clock.advance(60);
+    let second = hub.started(2).await;
+    let is_shown = async || {
+        let schedule = hub.rig.schedules.get(&id).await.unwrap().unwrap();
+        schedule.last_run().unwrap().run == Some(second.id.to_string())
+    };
+    hub.until("the second run is shown", is_shown).await;
+}
+
+#[tokio::test]
+async fn a_result_that_waits_a_moment_for_its_lead_still_counts_as_work() {
+    let mut hub = Hub::start().await;
+    hub.look_every = Some(Duration::from_secs(3600));
+    hub.restart().await;
+    let id = hub.create(new(every_day_at_17())).await;
+    hub.run_now(&id).await;
+    let run = hub.started(1).await;
+    let session = format!("S-{}", run.id);
+    hub.fake.team_is(&session, team(idle(), &[unread()]));
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.is_followed_again_once().await;
+    hub.others_had_their_turn().await;
+    hub.now_is(&id, Some(Now::Working)).await;
 }

@@ -12,6 +12,7 @@ pub(crate) struct Team {
 pub(super) enum Progress {
     Working,
     WaitsForUser,
+    OnlyUnread,
     Quiet,
 }
 
@@ -24,6 +25,8 @@ impl Team {
             Progress::Working
         } else if open.iter().any(Seen::waits_for_user) {
             Progress::WaitsForUser
+        } else if self.has_unread_reports() {
+            Progress::OnlyUnread
         } else {
             Progress::Quiet
         }
@@ -32,12 +35,17 @@ impl Team {
     fn open_sessions(&self) -> Vec<Seen> {
         let lead = self.lead.clone().filter(is_open);
         let mut workers: Vec<Seen> = self.open_workers().cloned().collect();
-        if lead.is_none() {
-            for worker in &mut workers {
-                worker.session.report = None;
-            }
+        for worker in &mut workers {
+            worker.session.report = None;
         }
         lead.into_iter().chain(workers).collect()
+    }
+
+    fn has_unread_reports(&self) -> bool {
+        let may_be_heard_of = |worker: &&Seen| is_open(worker) || worker.is_online;
+        let workers = self.workers.iter().filter(may_be_heard_of);
+        let mut reports = workers.filter_map(|worker| worker.session.report);
+        self.lead.as_ref().is_some_and(is_open) && reports.any(|report| report.read < report.no)
     }
 
     pub(super) fn has_workers(&self) -> bool {

@@ -20,7 +20,7 @@ impl Carried {
         let every = self.runs.look_every;
         let mut ticks = interval_at(Instant::now() + every, every);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut quiet_since: Option<Instant> = None;
+        let (mut before, mut since) = (None, Instant::now());
         loop {
             if is_to_ask && outcome.is_none() {
                 let status = outside.status(self.machine(), self.id()).await;
@@ -35,9 +35,11 @@ impl Carried {
             }
             let team = outside.team(&self.place()).await;
             let progress = team.as_ref().map(|team| team.progress(outcome.is_some()));
-            let is_quiet = progress == Some(Progress::Quiet);
-            quiet_since = is_quiet.then(|| quiet_since.unwrap_or_else(Instant::now));
-            let is_quiet_for_long = quiet_since.is_some_and(|since| since.elapsed() >= every);
+            if progress != before {
+                (before, since) = (progress, Instant::now());
+            }
+            let is_for_long = since.elapsed() >= every;
+            let is_quiet_for_long = is_for_long && progress == Some(Progress::Quiet);
             if let (Some(team), Some(outcome)) = (&team, &outcome)
                 && (is_quiet_for_long || !team.has_workers())
             {
@@ -49,17 +51,15 @@ impl Carried {
                 }
             }
             if let Some(progress) = progress {
-                self.waits_for_user(progress == Progress::WaitsForUser)
+                let is_left_unread = is_for_long && progress == Progress::OnlyUnread;
+                self.waits_for_user(is_left_unread || progress == Progress::WaitsForUser)
                     .await;
             }
-            let quiet_for_long_at = quiet_since.filter(|_| !is_quiet_for_long);
-            let quiet_for_long_at = quiet_for_long_at.map(|since| since + every);
             tokio::select! {
                 _ = ticks.tick() => is_to_ask = true,
                 _ = news.changed() => is_to_ask = true,
                 _ = changes.changed() => {}
-                () = sleep_until(quiet_for_long_at.unwrap_or_else(Instant::now)),
-                    if quiet_for_long_at.is_some() => {}
+                () = sleep_until(since + every), if !is_for_long => {}
             }
         }
     }
