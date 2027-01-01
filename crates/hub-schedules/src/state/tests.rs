@@ -88,6 +88,38 @@ async fn times_that_were_missed_wait_as_one() {
 }
 
 #[tokio::test]
+async fn a_time_that_comes_while_one_waits_is_told_with_the_next() {
+    let mut rig = Rig::start().await;
+    let id = rig.create(When::Cron("*/30 * * * *".to_string())).await;
+    rig.told().await;
+    for periods in 1..=3 {
+        rig.clock.advance(HOUR / 2);
+        assert_eq!(rig.waits().await, [(START + HOUR / 2, false)]);
+        let now = json!(rig.view(&id).await.unwrap());
+        assert_eq!(now["nextAt"], START + HOUR / 2 * (periods + 1));
+        assert_eq!(rig.told().await, [("schedule.changed".to_string(), now)]);
+    }
+}
+
+#[tokio::test]
+async fn a_note_that_is_not_kept_is_not_shown() {
+    let mut rig = Rig::start().await;
+    let id = rig.create(every_day_at_17()).await;
+    rig.told().await;
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON schedules
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    let refused = rig.env.db.call(move |conn| conn.execute_batch(refuse));
+    refused.await.unwrap();
+    let note = Note {
+        now: Some(Some(Now::Working)),
+        ..Note::default()
+    };
+    assert!(rig.schedules.note(&id, note).await.is_err());
+    assert_eq!(rig.view(&id).await.unwrap().now, None);
+    assert_eq!(rig.told().await, []);
+}
+
+#[tokio::test]
 async fn a_paused_schedule_does_not_come() {
     let rig = Rig::start().await;
     let id = rig.create(every_day_at_17()).await;

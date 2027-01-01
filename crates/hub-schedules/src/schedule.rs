@@ -195,18 +195,20 @@ impl Schedule {
         self.runs.shown.as_ref()
     }
 
-    pub(crate) fn look(&mut self, now: i64, zone: &TimeZone) {
+    pub(crate) fn look(&mut self, now: i64, zone: &TimeZone) -> bool {
         if self.paused.is_some() {
-            return;
+            return false;
         }
         let come = self.when.next(self.checked_until, zone);
-        if let Some(since) = come.filter(|at| *at <= now) {
+        let come = come.filter(|at| *at <= now);
+        if let Some(since) = come {
             self.waiting.get_or_insert(Waiting {
                 since,
                 by_user: false,
             });
         }
         self.checked_until = now;
+        come.is_some()
     }
 
     pub(crate) fn press(&mut self, button: Button, now: i64, zone: &TimeZone) {

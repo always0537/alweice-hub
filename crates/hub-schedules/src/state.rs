@@ -187,6 +187,15 @@ impl SchedulesState {
         id: &str,
         act: impl FnOnce(&Inner, &mut Schedule) -> (Kept, T) + Send + 'static,
     ) -> Result<Option<(ScheduleView, T)>, String> {
+        self.act_then(id, act, |_| {}).await
+    }
+
+    async fn act_then<T: Send + 'static>(
+        &self,
+        id: &str,
+        act: impl FnOnce(&Inner, &mut Schedule) -> (Kept, T) + Send + 'static,
+        once_kept: impl FnOnce(&Inner) + Send + 'static,
+    ) -> Result<Option<(ScheduleView, T)>, String> {
         let (inner, id) = (self.0.clone(), id.to_string());
         let acted = self.0.db.call(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -199,6 +208,7 @@ impl SchedulesState {
                 Kept::Removed => store::remove(&tx, &id)?,
             }
             tx.commit()?;
+            once_kept(&inner);
             inner.tell(&schedule, kept);
             Ok(Some((inner.view(&schedule), told)))
         });
@@ -296,11 +306,11 @@ impl SchedulesState {
             let (mut due, mut come) = (Vec::new(), Vec::new());
             for before in store::all(&tx)? {
                 let mut schedule = before.clone();
-                schedule.look(now, &zone);
+                let has_come = schedule.look(now, &zone);
                 if schedule.checked_until != before.checked_until {
                     store::write(&tx, &schedule)?;
                 }
-                if schedule.waiting != before.waiting {
+                if has_come {
                     come.push(schedule.clone());
                 }
                 if let Some(waiting) = schedule.waiting {
@@ -333,15 +343,19 @@ impl SchedulesState {
     }
 
     pub async fn note(&self, schedule: &str, note: Note) -> Result<(), String> {
-        let noted = self.act(schedule, move |inner, schedule| {
-            schedule.note(note.last_check, note.last_run);
-            match note.now {
-                Some(Some(now)) => drop(inner.now().insert(schedule.id.clone(), now)),
-                Some(None) => drop(inner.now().remove(&schedule.id)),
+        let (id, now) = (schedule.to_string(), note.now);
+        let noted = self.act_then(
+            schedule,
+            move |_, schedule| {
+                schedule.note(note.last_check, note.last_run);
+                (Kept::Changed, ())
+            },
+            move |inner| match now {
+                Some(Some(now)) => drop(inner.now().insert(id, now)),
+                Some(None) => drop(inner.now().remove(&id)),
                 None => {}
-            }
-            (Kept::Changed, ())
-        });
+            },
+        );
         noted.await.map(drop)
     }
 
