@@ -96,6 +96,13 @@ fn path_rules_match_the_rules_before_hub_base() {
         ),
         ("/api/teams/move", (K64, K64), (false, false), Refused, None),
         (
+            "/api/machines/x/script",
+            (K64, K64),
+            (false, false),
+            Refused,
+            None,
+        ),
+        (
             "/api/sessions/s1/teams",
             (K64, K64),
             (false, false),

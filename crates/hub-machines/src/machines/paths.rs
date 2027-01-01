@@ -46,6 +46,7 @@ fn refused() -> impl Iterator<Item = PathRule> {
         Prefix("/api/service-changes/"),
         Prefix("/api/devices"),
         SegmentsThenAny(&["api", "sessions", "*", "mail"]),
+        SegmentsThenAny(&["api", "machines", "*", "script"]),
     ]
     .into_iter()
     .map(|path| PathRule {

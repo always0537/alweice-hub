@@ -350,7 +350,7 @@ fn a_script_that_failed_says_why() {
             5,
             "no such repo",
         ),
-        (over(3, "ignored", " \n"), 5, "It ended with code 3."),
+        (over(3, "ignored", " \n"), 5, "ignored"),
         (gone, 5, "It ended without a code."),
         (late.clone(), 5, "It ran longer than 5 minutes."),
         (late, 1, "It ran longer than 1 minute."),

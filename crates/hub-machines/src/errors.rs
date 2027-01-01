@@ -90,6 +90,10 @@ pub(crate) fn invalid_name() -> ApiError {
     )
 }
 
+pub(crate) fn invalid_script(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "INVALID_SCRIPT", message)
+}
+
 pub(crate) fn probe_expired() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,

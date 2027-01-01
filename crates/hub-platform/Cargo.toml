@@ -8,8 +8,7 @@ publish = false
 [features]
 # FakePlatform and the `testing` helpers (fake CLIs), for tests of this and other crates.
 fake = []
-# spawn_grouped and run_once, for the CLIs other crates run.
-process = ["tokio/process", "tokio/io-util", "tokio/time"]
+process = ["tokio/process", "tokio/io-util", "tokio/rt", "tokio/time"]
 
 [dependencies]
 tokio = { workspace = true, features = ["signal", "sync", "macros"] }

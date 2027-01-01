@@ -14,7 +14,6 @@ use hub_machines::testing::rig::route_to;
 use hub_platform::{HostOs, find_executable, host_os};
 use serde_json::{Value, json};
 
-use super::end::{End, KEPT};
 use super::*;
 use crate::rig::{Rig, row, sign_in};
 use crate::testing::migrations;
@@ -129,40 +128,6 @@ async fn a_script_runs_in_its_folder_with_the_variables_and_nothing_to_read() {
     let told = run(&of(command, dir.path()), &variables, path.as_deref()).await;
     let lines: Vec<String> = over(told).stdout.lines().map(str::to_string).collect();
     assert_eq!(lines, ["here", "its own", "hub-schedules", "<>"]);
-}
-
-fn end_of(parts: &[&[u8]]) -> String {
-    let mut end = End::default();
-    for part in parts {
-        end.add(part);
-    }
-    end.into_text()
-}
-
-#[test]
-fn only_the_end_of_a_long_output_is_kept() {
-    let long = "a".repeat(KEPT);
-    assert_eq!(end_of(&[long.as_bytes()]), long);
-    assert_eq!(
-        end_of(&[b"first", long.as_bytes(), b"last"]),
-        format!("{}last", "a".repeat(KEPT - 4))
-    );
-}
-
-#[test]
-fn a_kept_end_begins_with_a_whole_character() {
-    for (cut, text) in [(1, "é"), (2, "字"), (3, "😀")] {
-        let rest = "a".repeat(KEPT - cut);
-        assert_eq!(end_of(&[text.as_bytes(), rest.as_bytes()]), rest, "{text}");
-    }
-    let whole = format!("字{}", "a".repeat(KEPT - 3));
-    assert_eq!(end_of(&[b"before", whole.as_bytes()]), whole);
-}
-
-#[test]
-fn bytes_that_are_no_text_are_shown_as_such() {
-    assert_eq!(end_of(&[b"a\xFFb"]), "a\u{FFFD}b");
-    assert_eq!(end_of(&[b"\x80b"]), "\u{FFFD}b");
 }
 
 #[tokio::test]

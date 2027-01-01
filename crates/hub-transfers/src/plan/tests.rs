@@ -30,6 +30,7 @@ fn view(id: &str, os: &str) -> MachineView {
             .map(|f| f.to_string())
             .collect(),
         held_build: None,
+        script: None,
     }
 }
 

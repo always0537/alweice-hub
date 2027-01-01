@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use hub_base::paths::MAX_TEXT;
+use hub_platform::script::Ended;
 
 use super::carry::{Carried, GIVE_UP_AFTER};
 use super::outside::Here;
@@ -25,25 +28,13 @@ pub(super) enum Meaning {
 }
 
 pub(super) fn meaning(over: Over, minutes: u32) -> Meaning {
-    if over.timed_out {
-        let minutes = match minutes {
-            1 => "1 minute".to_string(),
-            minutes => format!("{minutes} minutes"),
-        };
-        return Meaning::Failed(format!("It ran longer than {minutes}."));
+    let ended = Ended::from(over);
+    let limit = Duration::from_secs(u64::from(minutes) * SECONDS_A_MINUTE);
+    match ended.failure(limit) {
+        Some(why) => Meaning::Failed(why),
+        None if ended.stdout.trim().is_empty() => Meaning::Nothing,
+        None => Meaning::Work(ended.stdout),
     }
-    if over.code == Some(0) {
-        return match over.stdout.trim().is_empty() {
-            true => Meaning::Nothing,
-            false => Meaning::Work(over.stdout),
-        };
-    }
-    let mut lines = over.stderr.lines().rev().map(str::trim);
-    let last = lines.find(|line| !line.is_empty()).map(str::to_string);
-    Meaning::Failed(last.unwrap_or_else(|| match over.code {
-        Some(code) => format!("It ended with code {code}."),
-        None => "It ended without a code.".to_string(),
-    }))
 }
 
 fn end_of(text: &str, bytes: usize) -> &str {

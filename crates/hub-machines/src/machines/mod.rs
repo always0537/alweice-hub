@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::launches::Launches;
@@ -28,16 +29,22 @@ pub mod datalink;
 pub mod forward;
 pub(crate) mod paths;
 pub(crate) mod probes;
+mod reach;
 pub mod relay;
 mod remote;
 mod rules;
+mod script;
 mod socket;
 #[cfg(feature = "test-hooks")]
 mod testing;
 mod update;
 
+use reach::{Attempt, Cause, Try};
+pub use reach::{Needs, RECONNECT_EVERY};
 use remote::RemoteKind;
 pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
+pub(crate) use script::{RunsHere, ScriptRunner, load_scripts, search_path};
+pub use script::{ScriptState, ScriptVariables};
 pub use update::UpdateRefused;
 pub(crate) use update::{NotPressed, update_data};
 
@@ -108,6 +115,7 @@ pub struct MachineView {
     pub features: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_build: Option<String>,
+    pub script: Option<ScriptState>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -139,6 +147,10 @@ pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OpenError {
+    NotReached {
+        reason: Reason,
+        detail: String,
+    },
     Offline {
         reason: Reason,
         detail: String,
@@ -159,6 +171,16 @@ fn ssh_failed(e: SshError) -> OpenError {
     OpenError::Offline {
         reason: rules::reason_of(&e),
         detail: e.to_string(),
+    }
+}
+
+fn first_command_failed(e: SshError) -> OpenError {
+    match e {
+        SshError::Unreachable | SshError::Timeout => OpenError::NotReached {
+            reason: rules::reason_of(&e),
+            detail: e.to_string(),
+        },
+        e => ssh_failed(e),
     }
 }
 
@@ -273,6 +295,13 @@ struct Entry {
     update: Option<UpdateResult>,
     update_lost: bool,
     rereads: u64,
+    attempt: Option<Attempt>,
+    script: Option<String>,
+    script_edits: u64,
+    script_error: Option<String>,
+    script_failed_at: Option<Instant>,
+    told_script: Option<ScriptState>,
+    one_script: Arc<tokio::sync::Mutex<()>>,
     #[cfg(feature = "test-hooks")]
     for_test: bool,
 }
@@ -294,6 +323,13 @@ impl Entry {
             update: None,
             update_lost: false,
             rereads: 0,
+            attempt: None,
+            script: None,
+            script_edits: 0,
+            script_error: None,
+            script_failed_at: None,
+            told_script: None,
+            one_script: Arc::default(),
             #[cfg(feature = "test-hooks")]
             for_test: false,
         }
@@ -320,6 +356,7 @@ impl Entry {
             remote_api: self.remote_api,
             features: self.features.clone(),
             held_build: self.held_build.clone(),
+            script: self.script_state(),
         }
     }
 
@@ -334,6 +371,7 @@ impl Entry {
     }
 
     fn go_offline(&mut self, reason: Reason) -> Option<Link> {
+        self.end_attempt();
         self.state = MachineState::Offline;
         self.reason = Some(reason);
         self.held_build = None;
@@ -379,6 +417,7 @@ struct Table {
     #[cfg(feature = "test-hooks")]
     next_tokens: HashMap<MachineId, String>,
     data_serial: u64,
+    is_closed: bool,
 }
 
 impl Table {
@@ -415,6 +454,7 @@ struct Inner {
     changes: watch::Sender<()>,
     clock: Arc<dyn Clock>,
     update_ended: UpdateEnded,
+    script_runner: Arc<dyn ScriptRunner>,
 }
 
 impl Inner {
@@ -521,6 +561,8 @@ pub(crate) struct Setup {
     pub start_wait: Duration,
     pub data_links: bool,
     pub releases: Option<Arc<dyn Updater>>,
+    pub connect_scripts: HashMap<MachineId, String>,
+    pub script_runner: Arc<dyn ScriptRunner>,
 }
 
 pub(crate) async fn load(db: &Db) -> Result<Vec<MachineRow>, String> {
@@ -557,10 +599,13 @@ pub(crate) async fn load_followed(db: &Db) -> Result<Vec<MachineId>, String> {
 }
 
 impl Machines {
-    pub(crate) fn new(rows: Vec<MachineRow>, setup: Setup) -> Machines {
-        let entry_of = |row: MachineRow| Entry {
-            update_lost: setup.followed.contains(&row.id),
-            ..Entry::new(row)
+    pub(crate) fn new(rows: Vec<MachineRow>, mut setup: Setup) -> Machines {
+        let mut entry_of = |row: MachineRow| {
+            let mut entry = Entry::new(row);
+            entry.update_lost = setup.followed.contains(&entry.row.id);
+            entry.script = setup.connect_scripts.remove(&entry.row.id);
+            entry.told_script = entry.script_state();
+            entry
         };
         let entries = rows.into_iter().map(|row| (row.id.clone(), entry_of(row)));
         let table = Table {
@@ -584,6 +629,7 @@ impl Machines {
                 changes: watch::Sender::default(),
                 clock: setup.clock,
                 update_ended: setup.update_ended,
+                script_runner: setup.script_runner,
             }),
         }
     }
@@ -659,20 +705,12 @@ impl Machines {
         }
     }
 
-    pub async fn connect(&self, id: &MachineId) {
-        let Some((row, generation)) = self.begin(id) else {
-            return;
-        };
-        let (machines, id) = (self.clone(), id.clone());
-        let steps = async move { machines.steps(&id, row, generation).await };
-        let _ = tokio::spawn(steps).await;
-    }
-
     pub(crate) async fn connect_with_password(&self, id: &MachineId, password: Secret) {
-        let Some((row, generation)) = self.begin(id) else {
+        let Try::Begun(begun) = self.begin(id, Cause::Connect) else {
             return;
         };
-        let installed = match pinned_of(&row) {
+        let (row, generation) = (&begun.row, begun.generation);
+        let installed = match pinned_of(row) {
             Ok(p) => {
                 let os = rules::remote_os(&row.os);
                 self.inner.ssh.install_key(&p, password, &os).await
@@ -681,65 +719,10 @@ impl Machines {
         };
         match installed {
             Ok(()) if self.inner.is_current(id, generation) => {
-                self.steps(id, row, generation).await;
+                self.steps(id, begun).await;
             }
             Ok(()) => {}
             Err(e) => self.fail(id, generation, ssh_failed(e)),
-        }
-    }
-
-    fn begin(&self, id: &MachineId) -> Option<(MachineRow, u64)> {
-        let mut table = self.inner.table();
-        let generation = table.next_generation();
-        match table.entries.get_mut(id) {
-            Some(entry) if entry.state == MachineState::Offline => {
-                entry.generation = generation;
-                entry.state = MachineState::Connecting;
-                entry.reason = None;
-                entry.held_build = None;
-                entry.warnings.clear();
-                self.inner.emit(entry);
-                Some((entry.row.clone(), generation))
-            }
-            _ => None,
-        }
-    }
-
-    fn fail(&self, id: &MachineId, generation: u64, e: OpenError) {
-        let (reason, held, detail) = match e {
-            OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail } => {
-                (reason, None, detail)
-            }
-            OpenError::Unofficial { build, detail, .. } => {
-                (Reason::Unofficial, Some(build), detail)
-            }
-            OpenError::Abandoned => return,
-        };
-        let mut table = self.inner.table();
-        if let Some(entry) = table.entries.get_mut(id)
-            && entry.generation == generation
-        {
-            self.inner.log.info(&format!(
-                "Couldn't connect to machine {}: {detail}",
-                entry.row.name
-            ));
-            drop(entry.go_offline(reason));
-            entry.held_build = held;
-            self.inner.emit(entry);
-        }
-    }
-
-    async fn steps(&self, id: &MachineId, row: MachineRow, generation: u64) {
-        let inner = Arc::clone(&self.inner);
-        let wanted_id = id.clone();
-        let wanted = move || inner.is_current(&wanted_id, generation);
-        let opened = match pinned_of(&row) {
-            Ok(p) => self.open_while(&p, &row, &wanted).await,
-            Err(e) => Err(ssh_failed(e)),
-        };
-        match opened {
-            Ok(opened) => self.attach_as(id, opened, Some(generation)).await,
-            Err(e) => self.fail(id, generation, e),
         }
     }
 
@@ -767,6 +750,7 @@ impl Machines {
             if changed {
                 self.inner.emit(entry);
             }
+            self.inner.tell_script(entry);
             link
         };
         if let Some(link) = link {
@@ -916,10 +900,11 @@ impl Machines {
     pub fn remove(&self, id: &MachineId) {
         let removed = self.inner.table().entries.remove(id);
         self.inner.changes.send_replace(());
-        if let Some(Entry {
-            link: Some(link), ..
-        }) = removed
-        {
+        let Some(mut entry) = removed else {
+            return;
+        };
+        entry.end_attempt();
+        if let Some(link) = entry.link {
             link.stop();
         }
     }
@@ -945,12 +930,14 @@ impl Machines {
     pub async fn shutdown(&self) {
         let links: Vec<Link> = {
             let mut table = self.inner.table();
+            table.is_closed = true;
             let generation = table.next_generation();
             table
                 .entries
                 .values_mut()
                 .filter_map(|e| {
                     e.generation = generation;
+                    e.end_attempt();
                     e.forget_running_update();
                     e.link.take()
                 })
@@ -963,6 +950,7 @@ impl Machines {
         for end in ending {
             let _ = end.await;
         }
+        self.scripts_end().await;
     }
 
     pub(crate) async fn open(&self, p: &Pinned, os: &str) -> Result<Opened, OpenError> {
@@ -992,7 +980,8 @@ impl Machines {
     ) -> Result<Opened, OpenError> {
         let kind = RemoteKind::of(&row.os);
         let remote = &self.inner.remote;
-        let first = remote.exec(p, &kind.status()).await.map_err(ssh_failed)?;
+        let first = remote.exec(p, &kind.status()).await;
+        let first = first.map_err(first_command_failed)?;
         still(wanted)?;
         let port = rules::parse_status(&first.stdout)
             .and_then(|s| s.port)
@@ -1267,7 +1256,11 @@ impl Machines {
                 }
                 return;
             }
-            Err(e @ (OpenError::Offline { .. } | OpenError::NotChecked { .. })) => {
+            Err(
+                e @ (OpenError::NotReached { .. }
+                | OpenError::Offline { .. }
+                | OpenError::NotChecked { .. }),
+            ) => {
                 if let OpenError::NotChecked { .. } = &e {
                     self.warn_unchecked(id, generation, ticket);
                 }
@@ -1386,6 +1379,8 @@ impl Machines {
         entry.remote_api = Some(api);
         entry.features = features;
         entry.forget_running_update();
+        entry.end_attempt();
+        entry.forget_script_failure();
         #[cfg(feature = "test-hooks")]
         {
             entry.for_test = false;
@@ -1402,6 +1397,7 @@ impl Machines {
             data,
         });
         self.inner.emit(entry);
+        self.inner.tell_script(entry);
         None
     }
 }

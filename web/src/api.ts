@@ -1152,6 +1152,7 @@ export interface MachineView {
   remoteApi: number | null
   features?: string[]
   heldBuild?: string
+  script?: 'set' | 'running' | 'failed' | null
 }
 
 export interface HubInfo {
@@ -1265,6 +1266,21 @@ export async function removeMachine(id: string): Promise<void> {
 
 export async function connectMachine(id: string, password?: string): Promise<void> {
   await request('POST', machineAt(id, '/connect'), password === undefined ? {} : { password })
+}
+
+export interface ConnectScript {
+  script: string | null
+  error: string | null
+}
+
+export async function getConnectScript(id: string): Promise<ConnectScript> {
+  const res = await request('GET', machineAt(id, '/script'))
+  return (await res.json()) as ConnectScript
+}
+
+export async function setConnectScript(id: string, script: string): Promise<ConnectScript> {
+  const res = await request('PUT', machineAt(id, '/script'), { script })
+  return (await res.json()) as ConnectScript
 }
 
 export interface HostKeyProbe {

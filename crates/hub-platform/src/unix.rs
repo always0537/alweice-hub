@@ -148,6 +148,14 @@ fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+#[cfg(feature = "process")]
+pub(crate) const SCRIPT_STARTER: &str = "sh";
+
+#[cfg(feature = "process")]
+pub(crate) fn can_be_started(program: &Path) -> bool {
+    is_executable_file(program)
+}
+
 pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path_env)
         .filter(|dir| dir.is_absolute())
@@ -215,6 +223,9 @@ impl ProcessGroup {
         // SAFETY: plain kill(2) on the group the child leads; a group that is gone is ESRCH.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
+
+    #[cfg(feature = "process")]
+    pub(crate) fn release(self) {}
 }
 
 /// Does not reap the child: a zombie's pid (also its group's id) is not given to another

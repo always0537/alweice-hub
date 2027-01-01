@@ -6,8 +6,8 @@ use hub_ssh::Ssh;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::events::{RELAY_GRACE, RELAY_PONG_TIMEOUT};
-use crate::machines::START_WAIT;
 use crate::machines::add::INSTALL_BASE;
+use crate::machines::{RECONNECT_EVERY, START_WAIT};
 
 #[derive(Debug, Clone, Default)]
 pub struct Hooks {
@@ -29,6 +29,8 @@ pub struct Hooks {
     pub relay_pong_timeout: Option<Duration>,
     #[cfg(feature = "test-hooks")]
     pub carry_on_hold: Option<Arc<Notify>>,
+    #[cfg(feature = "test-hooks")]
+    pub reconnect_every: Option<Duration>,
 }
 
 impl Hooks {
@@ -52,6 +54,14 @@ impl Hooks {
             return wait;
         }
         START_WAIT
+    }
+
+    pub fn reconnect_every(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.reconnect_every {
+            return every;
+        }
+        RECONNECT_EVERY
     }
 
     pub fn install_base(&self) -> &str {

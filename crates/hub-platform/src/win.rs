@@ -29,9 +29,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
@@ -226,6 +226,17 @@ pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+#[cfg(feature = "process")]
+pub(crate) const SCRIPT_STARTER: &str = "powershell -File";
+
+#[cfg(feature = "process")]
+pub(crate) fn can_be_started(program: &Path) -> bool {
+    let is_program = program
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"));
+    is_program || is_batch_file(program)
+}
+
 fn is_batch_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -327,20 +338,25 @@ impl ProcessGroup {
     fn for_handle(process: RawHandle) -> io::Result<ProcessGroup> {
         // SAFETY: no attributes, no name; the handle is owned by the returned value.
         let job = ProcessGroup(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
+        job.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        // SAFETY: both handles are open; the caller keeps the process's open for this call.
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(process))? };
+        Ok(job)
+    }
+
+    fn set_limits(&self, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.BasicLimitInformation.LimitFlags = flags;
         // SAFETY: `info` is the struct this information class expects, with its size.
         unsafe {
             SetInformationJobObject(
-                job.0,
+                self.0,
                 JobObjectExtendedLimitInformation,
                 (&raw const info).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )?
         };
-        // SAFETY: both handles are open; the caller keeps the process's open for this call.
-        unsafe { AssignProcessToJobObject(job.0, HANDLE(process))? };
-        Ok(job)
+        Ok(())
     }
 
     #[cfg(feature = "process")]
@@ -362,6 +378,11 @@ impl ProcessGroup {
     pub(crate) fn kill(&self) {
         // SAFETY: the handle is open until drop.
         let _ = unsafe { TerminateJobObject(self.0, 1) };
+    }
+
+    #[cfg(feature = "process")]
+    pub(crate) fn release(self) {
+        let _ = self.set_limits(JOB_OBJECT_LIMIT::default());
     }
 }
 

@@ -34,8 +34,8 @@ use tokio::task::JoinHandle;
 
 use crate::adapters::{
     AgentParts, FoldersToCheck, MachineFiles, PluginSessions, PluginsOfLaunch, ServicesForMachines,
-    ServicesForPulls, SessionMails, SessionsToStop, ToolsOfServices, VariablesOfAgents,
-    changes_of_both, notices_for_push,
+    ServicesForPulls, SessionMails, SessionsToStop, ToolsOfServices, VariablesForScripts,
+    VariablesOfAgents, changes_of_both, notices_for_push,
 };
 use crate::agent_mcp::AgentMcp;
 use crate::agents;
@@ -502,6 +502,12 @@ pub async fn serve(
         .state
         .scripts()
         .set_variables(Arc::new(VariablesOfAgents(Arc::downgrade(&sessions))));
+    machines_part
+        .state
+        .set_script_variables(Arc::new(VariablesForScripts {
+            agents: agent_parts.clone(),
+            sessions: Arc::downgrade(&sessions),
+        }));
     let inbox = SessionMails(Arc::downgrade(&sessions));
     machines_part.state.set_inbox(Arc::new(inbox));
     let to_stop = SessionsToStop(Arc::downgrade(&sessions));
