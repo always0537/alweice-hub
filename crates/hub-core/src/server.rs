@@ -456,6 +456,9 @@ pub async fn serve(
     )
     .await
     .map_err(io::Error::other)?;
+    machines_part
+        .state
+        .set_owner_tools(schedules.state.owner_tools());
     let mut tools: Vec<Arc<dyn AgentTool>> = vec![
         Arc::new(ListSessions(messages.clone())),
         Arc::new(SendMessage(messages.clone())),

@@ -8,6 +8,7 @@ use hub_base::log::Log;
 use hub_base::{Db, PartEnv};
 use hub_machines::machines::Machines;
 use hub_machines::machines::datalink::LOCAL;
+use hub_machines::messages::OwnerTools;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::json;
@@ -16,6 +17,7 @@ use ulid::Ulid;
 
 use crate::schedule::{Button, Kept, Note, Now, Outcome, Runs, Schedule, Target};
 use crate::times::When;
+use crate::tools::ScheduleTools;
 use crate::view::{Around, ScheduleView};
 use crate::{Deps, Hooks, store};
 
@@ -170,6 +172,10 @@ impl SchedulesState {
             now: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
+    }
+
+    pub fn owner_tools(&self) -> Arc<dyn OwnerTools> {
+        Arc::new(ScheduleTools(Arc::downgrade(&self.0)))
     }
 
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {

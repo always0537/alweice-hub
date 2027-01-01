@@ -17,7 +17,7 @@ use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
-use crate::messages::{Asker, Messages, Received, SessionInbox, Sight};
+use crate::messages::{Asker, Messages, OwnerTools, Received, SessionInbox, Sight};
 use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, NoticeGate, Push, SessionNotes, SessionNotice};
 use crate::relays::Relays;
@@ -73,6 +73,10 @@ impl MachinesState {
 
     pub fn set_sight(&self, sight: Arc<dyn Sight>) {
         self.messages.set_sight(sight);
+    }
+
+    pub fn set_owner_tools(&self, tools: Arc<dyn OwnerTools>) {
+        self.messages.set_owner_tools(tools);
     }
 
     pub fn set_sessions_for_update(&self, sessions: Arc<dyn SessionsForUpdate>) {

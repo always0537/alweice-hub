@@ -71,8 +71,19 @@ impl Sight for FakeSight {
         self.handed.clone()
     }
 
-    async fn call(&self, _session: &str, _tool: &str, _args: &Value) -> Option<ToolOutcome> {
-        None
+    async fn call(&self, _session: &str, tool: &str, _args: &Value) -> Option<ToolOutcome> {
+        let done = || ToolOutcome::Ok("By the team.".to_string());
+        ["of_the_team", "of_both"].contains(&tool).then(done)
+    }
+}
+
+struct FakeOwnerTools;
+
+#[async_trait]
+impl OwnerTools for FakeOwnerTools {
+    async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome> {
+        let done = || ToolOutcome::Ok(format!("{tool} by {session}: {args}"));
+        ["of_the_owner", "of_both"].contains(&tool).then(done)
     }
 }
 
@@ -350,6 +361,26 @@ async fn the_tools_need_the_hub_that_owns_the_session() {
         "Not delivered: the Hub that started this session is not connected.".to_string();
     assert_eq!(sent.await, ToolOutcome::Err(not_delivered));
     assert!(inbox.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_tool_the_team_does_not_know_goes_to_the_second_part() {
+    let fixture = Fixture::seeing(vec![in_sight("S", 1)], None);
+    let call = async |tool: &'static str| {
+        let args = json!({"a": 1});
+        fixture.messages.call("S", tool, args, NO_ANSWER).await
+    };
+    let ok = |text: &str| ToolOutcome::Ok(text.to_string());
+    let unknown = |tool: &str| ToolOutcome::Err(format!("Unknown tool: {tool}"));
+    assert_eq!(call("of_the_team").await, ok("By the team."));
+    assert_eq!(call("of_the_owner").await, unknown("of_the_owner"));
+
+    fixture.messages.set_owner_tools(Arc::new(FakeOwnerTools));
+    assert_eq!(call("of_the_team").await, ok("By the team."));
+    assert_eq!(call("of_both").await, ok("By the team."));
+    let by_the_owner = ok("of_the_owner by S: {\"a\":1}");
+    assert_eq!(call("of_the_owner").await, by_the_owner);
+    assert_eq!(call("of_nobody").await, unknown("of_nobody"));
 }
 
 fn told(outcome: ToolOutcome) -> String {

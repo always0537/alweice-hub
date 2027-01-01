@@ -8,6 +8,7 @@ mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod times;
+mod tools;
 mod view;
 
 use hub_base::paths::PathMatch::{Exact, Prefix};

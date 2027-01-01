@@ -10,9 +10,11 @@ test-hooks = ["hub-base/test-hooks", "hub-machines/test-hooks", "hub-teams/test-
 testing = ["test-hooks", "hub-base/testing", "hub-machines/testing", "hub-teams/testing"]
 
 [dependencies]
+async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 croner = { version = "5.1.3", default-features = false, features = ["jiff"] }
 hub-base.workspace = true
+hub-live.workspace = true
 hub-machines.workspace = true
 hub-mask.workspace = true
 hub-teams.workspace = true

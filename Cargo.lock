@@ -1402,9 +1402,11 @@ dependencies = [
 name = "hub-schedules"
 version = "0.23.0"
 dependencies = [
+ "async-trait",
  "axum",
  "croner",
  "hub-base",
+ "hub-live",
  "hub-machines",
  "hub-mask",
  "hub-teams",
