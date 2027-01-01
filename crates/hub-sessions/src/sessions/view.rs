@@ -19,6 +19,7 @@ pub(super) struct Now {
     pub exit_reason: Option<String>,
     pub owner: Option<String>,
     pub returning: bool,
+    pub goes_on_later: bool,
     pub return_notes: Vec<ReturnNote>,
 }
 
@@ -31,6 +32,7 @@ impl Now {
             exit_reason: None,
             owner: Some(owner.label()),
             returning: false,
+            goes_on_later: false,
             return_notes: Vec::new(),
         }
     }
@@ -43,6 +45,7 @@ impl Now {
             exit_reason,
             owner: None,
             returning: false,
+            goes_on_later: false,
             return_notes: Vec::new(),
         }
     }
@@ -205,6 +208,7 @@ impl Row {
             last_sent_at: self.last_sent_at,
             owner: now.owner,
             returning: now.returning,
+            goes_on_later: now.goes_on_later,
             return_notes: now.return_notes,
             folder: facts.folder.clone(),
             lead: self.lead.clone(),

@@ -49,7 +49,7 @@ impl Actor {
 
     pub(super) fn runs_wait_to_go_on(&mut self) {
         self.runs_to_go_on.append(&mut self.runs);
-        self.sessions.live().is_told_to_go_on(&self.id);
+        self.sessions.is_told_to_go_on(&self.id);
     }
 
     pub(super) fn runs_come_back(&mut self, cut: Vec<String>, returning: &Returning) {

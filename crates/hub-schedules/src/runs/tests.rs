@@ -1311,6 +1311,28 @@ async fn a_team_back_a_moment_ago_may_still_be_about_to_go_on() {
     assert!(hub.fake.world().ended.is_empty());
 }
 
+fn stopped_for_now() -> Value {
+    json!({"goesOnLater": true})
+}
+
+#[test]
+fn one_that_goes_on_later_has_more_to_do_unless_it_waits_for_the_user() {
+    let mut asks = asking_the_user();
+    asks["goesOnLater"] = json!(true);
+    let mut has_ended = ended();
+    has_ended["goesOnLater"] = json!(true);
+    for (lead, workers, expected) in [
+        (idle(), vec![stopped_for_now()], Progress::Working),
+        (stopped_for_now(), vec![], Progress::Working),
+        (idle(), vec![asks.clone()], Progress::WaitsForUser),
+        (idle(), vec![asks, stopped_for_now()], Progress::Working),
+        (idle(), vec![has_ended], Progress::Over),
+    ] {
+        let team = team(lead, &workers);
+        assert_eq!(team.progress(true), expected, "{team:?}");
+    }
+}
+
 #[tokio::test]
 async fn workers_asked_to_stop_for_an_update_are_not_done() {
     let hub = Hub::start().await;
@@ -1318,16 +1340,12 @@ async fn workers_asked_to_stop_for_an_update_are_not_done() {
     hub.fake.team_is(&session, team(idle(), &[busy()]));
     hub.fake.ends(&run, act::RunState::Done, None);
     hub.is_followed_again().await;
-    hub.fake.world().updating = true;
-    hub.fake.team_is(&session, team(idle(), &[idle()]));
-    hub.is_followed_again().await;
-    hub.last_run_is(&id, RunState::Working).await;
-    assert!(hub.fake.world().ended.is_empty());
-
-    hub.fake.team_is(&session, team(idle(), &[busy()]));
-    hub.fake.lets_go();
-    hub.is_followed_again().await;
-    assert!(hub.fake.world().ended.is_empty());
+    for now in [stopped_for_now(), busy()] {
+        hub.fake.team_is(&session, team(idle(), &[now]));
+        hub.is_followed_again().await;
+        hub.last_run_is(&id, RunState::Working).await;
+        assert!(hub.fake.world().ended.is_empty());
+    }
     hub.fake.team_is(&session, team(idle(), &[idle()]));
     hub.last_run_is(&id, RunState::Done).await;
     hub.none_kept().await;
@@ -1335,12 +1353,19 @@ async fn workers_asked_to_stop_for_an_update_are_not_done() {
 }
 
 #[tokio::test]
-async fn a_run_without_workers_is_over_although_the_hub_is_to_be_updated() {
+async fn background_work_stopped_for_an_update_still_puts_off_the_end() {
     let hub = Hub::start().await;
     let (id, run, session) = hub.working().await;
-    hub.fake.world().updating = true;
-    hub.fake.team_is(&session, team(idle(), &[]));
+    let shell = json!({"background": [{"kind": "shell"}]});
+    hub.fake.team_is(&session, team(shell.clone(), &[]));
     hub.fake.ends(&run, act::RunState::Done, None);
     hub.last_run_is(&id, RunState::Done).await;
+    for now in [stopped_for_now(), coming_back(), shell] {
+        hub.fake.team_is(&session, team(now, &[]));
+        hub.is_followed_again().await;
+        assert!(hub.fake.world().ended.is_empty());
+    }
+    hub.fake.team_is(&session, team(idle(), &[]));
     hub.is_ended(&run).await;
+    hub.none_kept().await;
 }

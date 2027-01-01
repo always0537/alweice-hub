@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use hub_agent_base::session::{BackgroundKind, HubEvent, HubNews, Item, Mail};
 use hub_live::still_working::StillWorking;
+use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
 use super::actor::{Command, Message};
@@ -135,34 +136,46 @@ impl Live {
         self.publish_waiting();
     }
 
-    pub(super) fn user_stopped(&mut self, id: &str) {
-        if let Some(handle) = self.running(id) {
-            handle.stopping.by_user = handle.stopping.asked;
-        }
-        self.wait_no_longer_for(id);
-    }
-
-    pub(super) fn is_told_to_go_on(&mut self, id: &str) {
-        if let Some(handle) = self.running(id) {
-            handle.stopping.goes_on = false;
-        }
-    }
-
     pub(super) fn stopping_of(&self, id: &str) -> Stopping {
         match self.entries.get(id) {
             Some(Entry::Running(handle)) => handle.stopping.clone(),
             _ => Stopping::default(),
         }
     }
-
-    pub(super) fn user_or_session_wrote(&mut self, id: &str) {
-        if let Some(handle) = self.running(id) {
-            handle.stopping.by_user = false;
-        }
-    }
 }
 
 impl Sessions {
+    fn change_stopping(&self, live: &mut Live, id: &str, change: impl FnOnce(&mut Stopping)) {
+        let Some(handle) = live.running(id) else {
+            return;
+        };
+        let before = handle.stopping.is_followed_by_more();
+        change(&mut handle.stopping);
+        self.tell_if_it_goes_on(id, before, &handle.stopping);
+    }
+
+    fn tell_if_it_goes_on(&self, id: &str, before: bool, now: &Stopping) {
+        let goes_on_later = now.is_followed_by_more();
+        if goes_on_later != before {
+            let patch = json!({ "goesOnLater": goes_on_later });
+            self.publish("session.patch", Some(id), patch);
+        }
+    }
+
+    pub(super) fn user_stopped(&self, id: &str) {
+        let mut live = self.live();
+        self.change_stopping(&mut live, id, |stopping| stopping.by_user = stopping.asked);
+        live.wait_no_longer_for(id);
+    }
+
+    pub(super) fn is_told_to_go_on(&self, id: &str) {
+        self.change_stopping(&mut self.live(), id, |stopping| stopping.goes_on = false);
+    }
+
+    pub(super) fn user_or_session_wrote(&self, id: &str) {
+        self.change_stopping(&mut self.live(), id, |stopping| stopping.by_user = false);
+    }
+
     pub async fn ask_to_stop(&self) {
         self.read_names().await;
         let mut live = self.live();
@@ -175,12 +188,14 @@ impl Sessions {
                 && !handle.ending
                 && let Some(work) = handle.work()
             {
+                let before = handle.stopping.is_followed_by_more();
                 handle.stopping = Stopping {
                     asked: true,
                     by_user: false,
                     goes_on: false,
                     waited_for: Some(work),
                 };
+                self.tell_if_it_goes_on(id, before, &handle.stopping);
                 self.tell(id, handle, HubEvent::Stop);
             }
         }

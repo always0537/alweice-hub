@@ -77,6 +77,7 @@ pub struct Session {
     pub timers: usize,
     pub returning: bool,
     pub held_by_quota: bool,
+    pub goes_on_later: bool,
     pub owner: Option<String>,
     pub lead: Option<Member>,
     pub team: Option<Team>,
@@ -141,6 +142,7 @@ impl Session {
                     (self.background, self.timers) = background_and_timers(value);
                 }
                 "returning" => self.returning = read(value).unwrap_or_default(),
+                "goesOnLater" => self.goes_on_later = read(value).unwrap_or_default(),
                 "returnNotes" => self.held_by_quota = says_quota(value),
                 "owner" => self.owner = read(value),
                 "lead" => self.lead = read(value),

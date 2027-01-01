@@ -64,5 +64,7 @@ fn a_session_that_comes_back_says_so_and_what_holds_it_up() {
     session.change(&json!({"returning": false, "returnNotes": notes}));
     assert!(!session.returning && session.held_by_quota);
     session.change(&json!({"returnNotes": [{"kind": "model"}]}));
-    assert!(!session.held_by_quota);
+    assert!(!session.held_by_quota && !session.goes_on_later);
+    session.change(&json!({"goesOnLater": true}));
+    assert!(session.goes_on_later);
 }

@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hub_machines::machines::datalink::LOCAL;
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -228,7 +227,7 @@ impl Runs {
         let until = self.outside.out_of_quota_until(machine, agent);
         if until.is_some_and(|until| until > self.now()) {
             Some(Now::Quota)
-        } else if self.outside.is_updating(LOCAL) {
+        } else if self.outside.is_updating() {
             Some(Now::Update)
         } else {
             None

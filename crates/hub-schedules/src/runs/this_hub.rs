@@ -146,8 +146,8 @@ impl Outside for ThisHub {
         paused.map(|paused| paused.until)
     }
 
-    fn is_updating(&self, machine: &str) -> bool {
-        self.machines.is_updating(machine)
+    fn is_updating(&self) -> bool {
+        self.machines.is_updating()
     }
 
     async fn script(&self, machine: &str, ask: ScriptRequest) -> Result<ScriptAnswer, ActError> {
@@ -178,7 +178,10 @@ impl Outside for ThisHub {
         let of_lead = |led_by: Option<&str>| led_by == Some(lead.session.as_str());
         let mut workers = live.all();
         workers.retain(|seen| of_lead(seen.session.led_by()));
-        let is_old = |seen: &Seen| seen.is_online && !live.is_whole(&seen.place.machine);
+        let is_old = |seen: &Seen| {
+            let may_have_changed = seen.is_online || !seen.was_read;
+            may_have_changed && !live.is_whole(&seen.place.machine)
+        };
         if workers.iter().any(is_old) {
             return None;
         }

@@ -15,7 +15,6 @@ use crate::Hooks;
 use crate::machines::Machines;
 use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
-use crate::machines::datalink::LOCAL;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::messages::{Asker, Messages, OwnerTools, Received, SessionInbox, Sight};
@@ -84,11 +83,8 @@ impl MachinesState {
         self.self_update.set_sessions(sessions);
     }
 
-    pub fn is_updating(&self, machine: &str) -> bool {
-        match machine {
-            LOCAL => self.self_update.is_followed(),
-            machine => self.machines.is_followed(&machine.to_string()),
-        }
+    pub fn is_updating(&self) -> bool {
+        self.self_update.is_followed()
     }
 
     pub fn hub_stops(&self) {

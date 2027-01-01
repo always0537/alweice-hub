@@ -19,9 +19,10 @@ impl Team {
     pub(super) fn progress(&self, has_done_its_work: bool) -> Progress {
         let lead_waits = self.lead.as_ref().is_some_and(Seen::waits_for_user);
         let hears_of_workers = !self.workers.is_empty() && self.lead_still_works();
-        let lead_works = !lead_waits && (!has_done_its_work || hears_of_workers);
+        let lead_goes_on = self.lead.as_ref().is_some_and(goes_on_later);
+        let lead_works = !lead_waits && (!has_done_its_work || hears_of_workers || lead_goes_on);
         let workers = self.workers_with_reports_to_be_read();
-        if lead_works || self.opens_another || workers.iter().any(Seen::is_still_working) {
+        if lead_works || self.opens_another || workers.iter().any(has_more_to_do) {
             Progress::Working
         } else if lead_waits || workers.iter().any(Seen::waits_for_user) {
             Progress::WaitsForUser
@@ -39,13 +40,9 @@ impl Team {
         open.any(|seen| seen.session.returning || seen.session.held_by_quota)
     }
 
-    pub(super) fn is_to_stop_for(&self, is_updating: impl Fn(&str) -> bool) -> bool {
-        let mut open = self
-            .lead
-            .iter()
-            .chain(&self.workers)
-            .filter(|seen| is_open(seen));
-        !self.workers.is_empty() && open.any(|seen| is_updating(&seen.place.machine))
+    pub(super) fn has_stopped_for_now(&self) -> bool {
+        let mut all = self.lead.iter().chain(&self.workers);
+        all.any(goes_on_later)
     }
 
     fn workers_with_reports_to_be_read(&self) -> Vec<Seen> {
@@ -74,6 +71,14 @@ impl Team {
     pub(super) fn lead_has_ended(&self) -> bool {
         self.lead.as_ref().is_some_and(|lead| !is_open(lead))
     }
+}
+
+fn goes_on_later(seen: &Seen) -> bool {
+    is_open(seen) && seen.session.goes_on_later
+}
+
+fn has_more_to_do(seen: &Seen) -> bool {
+    seen.is_still_working() || (goes_on_later(seen) && !seen.waits_for_user())
 }
 
 fn is_open(seen: &Seen) -> bool {

@@ -845,16 +845,12 @@ async fn a_machine_of_the_batch_whose_remote_core_kept_no_result_stays_without_o
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_machine_is_updating_from_the_moment_its_sessions_are_to_stop() {
+async fn this_hub_is_updating_from_the_moment_it_waits() {
     let f = Fixture::behind().await;
-    let updating = || ["local", "m1", "m2"].map(|machine| f.state.is_updating(machine));
-    assert_eq!(updating(), [false, false, false]);
-    f.put_remote("m1", a_wait());
-    assert_eq!(updating(), [false, true, false]);
-    f.put_remote("m1", UpdateResult::Canceled);
+    assert!(!f.state.is_updating());
     assert_eq!(f.post(json!({"local": true})).await.0, 202);
     f.until_it_waits().await;
-    assert_eq!(updating(), [true, false, false]);
+    assert!(f.state.is_updating());
     f.state.self_update.press(Button::Cancel).unwrap();
-    assert_eq!(updating(), [false, false, false]);
+    assert!(!f.state.is_updating());
 }

@@ -1278,7 +1278,7 @@ impl Actor {
                 let from_user = matches!(message.sender, Sender::User);
                 let sent = self.prompt(message).await;
                 if sent.is_ok() && !is_hub_news {
-                    self.sessions.live().user_or_session_wrote(&self.id);
+                    self.sessions.user_or_session_wrote(&self.id);
                 }
                 if sent.is_ok() && from_user {
                     self.forget_return_notes().await;
@@ -1292,7 +1292,7 @@ impl Actor {
                     Err(e) => Err(e),
                 };
                 if queued.is_ok() {
-                    self.sessions.live().user_or_session_wrote(&self.id);
+                    self.sessions.user_or_session_wrote(&self.id);
                 }
                 self.show_work();
                 let _ = reply.send(queued);
@@ -1319,7 +1319,7 @@ impl Actor {
             } => {
                 let sent = self.reply(&request_id, text).await;
                 if sent.is_ok() {
-                    self.sessions.live().user_or_session_wrote(&self.id);
+                    self.sessions.user_or_session_wrote(&self.id);
                     self.forget_return_notes().await;
                 }
                 self.show_work();
@@ -1606,7 +1606,7 @@ impl Actor {
     }
 
     async fn interrupt(&mut self, by_lead: bool, reply: oneshot::Sender<Result<(), SessionError>>) {
-        self.sessions.live().user_stopped(&self.id);
+        self.sessions.user_stopped(&self.id);
         self.stop_runs_to_go_on().await;
         if !self.turn_running && self.unread.is_empty() && self.queue.is_empty() {
             let _ = reply.send(Ok(()));
