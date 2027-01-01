@@ -2,7 +2,9 @@
 #
 #   verify   the tag's form, that it is on master, and that it equals the Cargo workspace and
 #            web/package.json versions
-#   checks   everything a PR runs (ci.yml)
+#   checks   every test (ci.yml), unless a run of CI already passed all of them for this content:
+#            that of the pull request of a PRD, or of a `*-runs` branch. Only the version may
+#            differ from what that run tested.
 #   build    the executable on each target's own runner, smoke-tested
 #   web      alweice-web.tar.gz
 #   publish  the GitHub Release: a draft until every file is on it, then published; latest only
@@ -37,7 +39,12 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
+      tested: ${{ steps.tested.outputs.run }}
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
     steps:
@@ -60,14 +67,47 @@ jobs:
           fi
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Run that already passed every test
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: |
+          set -euo pipefail
+          same=("$COMMIT")
+          if [ "$(cargo xtask release only-new-version --since "$COMMIT^")" = true ]; then
+            same+=("$(git rev-parse "$COMMIT^")")
+          fi
+          for commit in "${same[@]}"; do
+            tree=$(git rev-parse "$commit^{tree}")
+            heads=$(gh api "repos/$GH_REPO/commits/$commit/pulls" --jq ".[] | select(.merge_commit_sha == \"$commit\" and .base.ref == \"master\") | .head.sha")
+            for head in $heads; do
+              if [ "$(gh api "repos/$GH_REPO/git/commits/$head" --jq .tree.sha)" != "$tree" ]; then
+                continue
+              fi
+              run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$head&status=success" --jq "[.workflow_runs[] | select(.head_repository.full_name == \"$GH_REPO\") | select((.event == \"pull_request\" and (.head_branch | startswith(\"prd/\"))) or (.event == \"push\" and (.head_branch | endswith(\"-runs\")))) | .html_url] | first // empty")
+              if [ -n "$run" ]; then
+                echo "::notice::Every test already passed for this content: $run"
+                echo "run=$run" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          done
+          echo "::notice::No run passed every test for this content; running them now."
 
   checks:
     needs: verify
+    if: needs.verify.outputs.tested == ''
     uses: ./.github/workflows/ci.yml
 
   build:
     name: build-${{ matrix.target }}
     needs: [verify, checks]
+    # Without a status function, a job is skipped when one before it was: checks may be.
+    if: >-
+      !cancelled() && needs.verify.result == 'success'
+      && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +166,9 @@ jobs:
 
   web:
     needs: [verify, checks]
+    if: >-
+      !cancelled() && needs.verify.result == 'success'
+      && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -155,6 +198,8 @@ jobs:
 
   publish:
     needs: [verify, checks, build, web]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.web.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -278,7 +323,9 @@ jobs:
 
   pages:
     needs: publish
-    if: needs.publish.outputs.latest == 'true'
+    if: >-
+      !cancelled() && needs.publish.result == 'success'
+      && needs.publish.outputs.latest == 'true'
     # One deployment at a time across all tags, so the latest check below and the deployment
     # cannot interleave with another tag's.
     concurrency:

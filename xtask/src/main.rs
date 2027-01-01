@@ -81,6 +81,8 @@ Release (used by .github/workflows/release.yml; versions are x.y.z, without v):
                   alweice-web.tar.gz from the built web/dist, with version.txt
   release verify --tag <vX.Y.Z>
                   The tag's form, and that it equals the workspace and web/package.json
+  release only-new-version --since <commit>
+                  true when nothing but the version changed since the commit, else false
   release is-latest --version <x.y.z> --published-json <file>
                   true when larger than every published vX.Y.Z Release (gh release list
                   --json tagName), else false

@@ -11,7 +11,7 @@ use hub_client::release::signing_message;
 use hub_client::version::Version;
 use sha2::{Digest, Sha256};
 
-use crate::{repo_root, version};
+use crate::{changes::new_version, repo_root, version};
 
 pub const SUMS_FILE: &str = "SHA256SUMS";
 
@@ -189,6 +189,7 @@ fn options<'a>(
 
 pub const USAGE: &str = "Usage:
   cargo xtask release verify --tag <vX.Y.Z>
+  cargo xtask release only-new-version --since <commit>
   cargo xtask release is-latest --version <x.y.z> --published-json <file>
   cargo xtask release sha256sums <folder>
   cargo xtask release sign --version <x.y.z> <SHA256SUMS>
@@ -207,6 +208,14 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             };
             let version = verify_tag(tag, &repo_root())?;
             println!("Tag {tag} matches the workspace and web/package.json ({version})");
+            Ok(())
+        }
+        "only-new-version" => {
+            let (v, extra) = options(rest, &["--since"])?;
+            let (Some(rev), []) = (v[0], extra.as_slice()) else {
+                return Err(USAGE.to_string());
+            };
+            println!("{}", new_version::is_all_since(&repo_root(), rev)?);
             Ok(())
         }
         "is-latest" => {

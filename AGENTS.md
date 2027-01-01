@@ -69,7 +69,10 @@ The PR of a SPEC goes into the branch of its PRD (`prd/<NN>`); one PR then merge
 of it on Linux, on Windows only its OS-related tests (`HUB_TEST_OS_ONLY`: those of `hub-platform` and
 those tagged `runs_the_executable`). The PR of a whole PRD, a `*-runs` branch and a release run every
 test on both, so an error that only Windows has shows up there; to check Windows earlier, push
-`<branch>-runs`. `*-runs` does not match a name with a `/`, so push the branch of a whole PRD under a
+`<branch>-runs`. A release runs no test when such a run already passed for the same content, and a
+pull request that changes only the version runs none either (fmt and `check-*` still run); after a
+small fix in `master`, push the commit of the new version as `<branch>-runs` before its tag, or the
+release runs every test itself. `*-runs` does not match a name with a `/`, so push the branch of a whole PRD under a
 name without one, for example `prd66-runs`.
 `crates/hub-core/tests/basic.rs` starts the whole server and runs for every change to the product, so
 only short flows belong in it. `cargo xtask check-tags` (part of `cargo xtask ci`) fails on a test
