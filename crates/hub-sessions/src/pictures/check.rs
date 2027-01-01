@@ -4,9 +4,17 @@ use lol_html::{HtmlRewriter, Settings, element, text};
 
 const PICTURE_LIB: &str = "/picture-lib/";
 
+const HTTPS: &str = "https://";
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Refused {
+    Address(String),
+    Embedded(String),
+}
+
 /// In strict mode lol_html gives up on the rare markup whose parsing depends on the tree around
 /// it. The non-strict mode guesses, so what comes after that markup is checked too.
-pub(crate) fn first_external(html: &str) -> Option<String> {
+pub(crate) fn first_external(html: &str) -> Option<Refused> {
     let (found, finished) = scan(html, true);
     if found.is_some() || finished {
         return found;
@@ -14,10 +22,10 @@ pub(crate) fn first_external(html: &str) -> Option<String> {
     scan(html, false).0
 }
 
-pub(super) fn scan(html: &str, strict: bool) -> (Option<String>, bool) {
-    let found: RefCell<Option<String>> = RefCell::new(None);
+pub(super) fn scan(html: &str, strict: bool) -> (Option<Refused>, bool) {
+    let found: RefCell<Option<Refused>> = RefCell::new(None);
     let style = RefCell::new(String::new());
-    let note = |value: Option<String>| {
+    let note = |value: Option<Refused>| {
         let mut found = found.borrow_mut();
         if found.is_none() {
             *found = value;
@@ -31,10 +39,11 @@ pub(super) fn scan(html: &str, strict: bool) -> (Option<String>, bool) {
                 let name = attr.name();
                 let value = decode_entities(&attr.value());
                 let checked = match name.to_ascii_lowercase().as_str() {
+                    "src" if tag.eq_ignore_ascii_case("embed") => embedded_url(&value),
+                    "data" if tag.eq_ignore_ascii_case("object") => embedded_url(&value),
                     "src" | "poster" => external_url(&value),
                     "srcset" => srcset_urls(&value).find_map(|u| external_url(&u)),
                     "style" => first_external_css(&value),
-                    "data" if tag.eq_ignore_ascii_case("object") => external_url(&value),
                     "href" if tag.eq_ignore_ascii_case("link") || is_svg_ref(&tag) => {
                         external_url(&value)
                     }
@@ -70,14 +79,27 @@ fn is_svg_ref(tag: &str) -> bool {
         .any(|t| tag.eq_ignore_ascii_case(t))
 }
 
-fn external_url(value: &str) -> Option<String> {
+fn external_url(value: &str) -> Option<Refused> {
     let value = clean(value);
-    let lower = value.to_ascii_lowercase();
-    let allowed = lower.starts_with("data:")
-        || lower.starts_with("blob:")
-        || value.starts_with('#')
-        || value.starts_with(PICTURE_LIB);
-    (!allowed).then_some(value)
+    let allowed = starts_with_ignore_case(&value, HTTPS) || is_inline_or_built_in(&value);
+    (!allowed).then_some(Refused::Address(value))
+}
+
+fn embedded_url(value: &str) -> Option<Refused> {
+    let value = clean(value);
+    (!is_inline_or_built_in(&value)).then_some(Refused::Embedded(value))
+}
+
+fn is_inline_or_built_in(url: &str) -> bool {
+    starts_with_ignore_case(url, "data:")
+        || starts_with_ignore_case(url, "blob:")
+        || url.starts_with('#')
+        || url.starts_with(PICTURE_LIB)
+}
+
+fn starts_with_ignore_case(url: &str, prefix: &str) -> bool {
+    url.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 /// Browsers drop the ASCII whitespace and control characters around a URL and every tab, CR and
@@ -118,7 +140,7 @@ fn srcset_urls(value: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-fn first_external_css(css: &str) -> Option<String> {
+fn first_external_css(css: &str) -> Option<Refused> {
     let css = decode_css_escapes(css);
     let lower = css.to_ascii_lowercase();
     let mut i = 0;

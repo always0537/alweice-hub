@@ -7,7 +7,7 @@ use hub_agent_base::agent_mcp::{RENDER_HTML, picture_shown};
 use serde_json::{Value, json};
 
 use super::DRAFTS_DIR;
-use super::check::first_external;
+use super::check::{Refused, first_external};
 use crate::agent_mcp::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use hub_base::Db;
 use hub_base::clock::Clock;
@@ -235,14 +235,17 @@ fn check_file(path: &str, cwd: &Path, drafts: &Path) -> Result<Vec<u8>, String> 
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Err(format!("The file is not UTF-8 text: {path}"));
     };
-    if let Some(url) = first_external(text) {
-        return Err(format!(
-            "Pictures cannot load anything from outside: {url}. Use \
-             /picture-lib/mermaid@11/mermaid.min.js or /picture-lib/chart.js@4/chart.umd.min.js, \
-             or put it inline (data: URLs)."
-        ));
+    match first_external(text) {
+        None => Ok(bytes),
+        Some(Refused::Address(url)) => Err(format!(
+            "Pictures can only load https:// and data: URLs: {url}. Use the full https:// \
+             address, or put it inline."
+        )),
+        Some(Refused::Embedded(url)) => Err(format!(
+            "Pictures cannot use <object> or <embed> with an outside address: {url}. Use \
+             <iframe> or <img>."
+        )),
     }
-    Ok(bytes)
 }
 
 fn clean_drafts_top(drafts: &Path) {
