@@ -12,6 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import ProjectPlugins from './components/dialogs/ProjectPlugins.vue'
+import ScheduleDialog from './components/dialogs/ScheduleDialog.vue'
 import Settings from './components/dialogs/Settings.vue'
 import TeamTasks from './components/dialogs/TeamTasks.vue'
 import CloseQuestion from './components/files/CloseQuestion.vue'
@@ -223,6 +224,11 @@ onMounted(async () => {
       :key="`${ui.machine}/${ui.session}`"
       :machine="ui.machine"
       :session-id="ui.session"
+      @close="closeDialog()"
+    />
+    <ScheduleDialog
+      v-else-if="ui.dialog === 'schedule' && ui.schedule !== null"
+      :id="ui.schedule"
       @close="closeDialog()"
     />
     <TeamTasks />

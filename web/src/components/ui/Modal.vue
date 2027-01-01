@@ -10,12 +10,14 @@ const {
   wide = false,
   panes = false,
   bare = false,
+  fullOnNarrow = false,
   onEscape,
 } = defineProps<{
   title: string
   wide?: boolean
   panes?: boolean
   bare?: boolean
+  fullOnNarrow?: boolean
   onEscape?: () => boolean
 }>()
 const emit = defineEmits<{ close: [] }>()
@@ -93,9 +95,11 @@ function onBackdrop(e: MouseEvent) {
   <dialog
     ref="dialog"
     class="m-auto w-[min(var(--w),calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-line bg-surface p-0 text-fg shadow-drawer open:flex backdrop:bg-scrim"
-    :class="
-      bare ? 'h-dvh max-h-dvh' : ['max-h-[min(720px,90dvh)]', panes && 'h-[min(720px,90dvh)]']
-    "
+    :class="[
+      bare ? 'h-dvh max-h-dvh' : ['max-h-[min(720px,90dvh)]', panes && 'h-[min(720px,90dvh)]'],
+      fullOnNarrow &&
+        'max-md:m-0 max-md:h-dvh max-md:max-h-dvh max-md:w-screen max-md:max-w-none max-md:rounded-none max-md:border-0',
+    ]"
     :style="{ '--w': panes ? '880px' : wide ? '760px' : '480px' }"
     role="dialog"
     :aria-labelledby="bare ? undefined : titleId"
@@ -106,7 +110,7 @@ function onBackdrop(e: MouseEvent) {
     @click="onBackdrop"
   >
     <header v-if="!bare" class="flex items-center gap-2 border-b border-line py-3 pr-3 pl-5">
-      <h2 :id="titleId" class="flex-1 text-[15px] font-semibold">{{ title }}</h2>
+      <h2 :id="titleId" class="min-w-0 flex-1 text-[15px] font-semibold break-words">{{ title }}</h2>
       <button
         ref="close"
         type="button"
