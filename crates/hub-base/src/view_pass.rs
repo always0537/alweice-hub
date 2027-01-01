@@ -3,6 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
+use axum::http::{HeaderName, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
@@ -22,6 +23,34 @@ pub const VIEW_PASS_PATH: &str = "/api/view-pass";
 
 const LIFE_SECS: i64 = 120;
 const MAX_PASSES: usize = 50;
+
+const EXPIRED: &str = r#"<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Link expired</title><p style="font:16px sans-serif">This link has expired. Open the picture again from the conversation.</p>"#;
+
+const EXPIRED_HEADERS: [(HeaderName, &str); 5] = [
+    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+    (
+        header::CONTENT_SECURITY_POLICY,
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    ),
+    (header::CACHE_CONTROL, "no-store"),
+    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    (header::REFERRER_POLICY, "no-referrer"),
+];
+
+pub(crate) fn expired_page() -> Response {
+    (StatusCode::FORBIDDEN, EXPIRED_HEADERS, EXPIRED).into_response()
+}
+
+pub(crate) fn pass_of<'a>(rules: &PathRules, method: &Method, uri: &'a Uri) -> Option<&'a str> {
+    if method != Method::GET || !rules.takes_view_pass(uri.path()) {
+        return None;
+    }
+    uri.query()?
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+        .find(|(key, _)| *key == "pass")
+        .map(|(_, pass)| pass)
+}
 
 struct Grant {
     id_hash: String,
