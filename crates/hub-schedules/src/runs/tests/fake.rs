@@ -234,6 +234,7 @@ pub(super) struct Hub {
     pub fake: Arc<Fake>,
     stops: watch::Sender<bool>,
     runs: Weak<Runs>,
+    pub look_every: Option<Duration>,
 }
 
 pub(super) fn every_minute() -> When {
@@ -269,6 +270,7 @@ impl Hub {
             fake: Fake::new(),
             stops: watch::Sender::new(false),
             runs: Weak::new(),
+            look_every: None,
         };
         hub.run();
         hub
@@ -276,7 +278,10 @@ impl Hub {
 
     fn run(&mut self) {
         let schedules = self.rig.schedules.clone();
-        let runs = Runs::new(schedules, self.fake.clone(), self.stops.subscribe());
+        let mut runs = Runs::new(schedules, self.fake.clone(), self.stops.subscribe());
+        if let Some(every) = self.look_every {
+            Arc::get_mut(&mut runs).unwrap().look_every = every;
+        }
         self.runs = Arc::downgrade(&runs);
         tokio::spawn(runs.run());
     }

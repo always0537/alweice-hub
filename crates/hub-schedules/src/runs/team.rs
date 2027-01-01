@@ -30,6 +30,15 @@ impl Team {
         }
     }
 
+    pub(super) fn comes_back(&self) -> bool {
+        let mut open = self
+            .lead
+            .iter()
+            .chain(&self.workers)
+            .filter(|seen| is_open(seen));
+        open.any(|seen| seen.session.returning || seen.session.held_by_quota)
+    }
+
     fn workers_with_reports_to_be_read(&self) -> Vec<Seen> {
         let mut workers = self.workers.clone();
         if !self.lead.as_ref().is_some_and(is_open) {

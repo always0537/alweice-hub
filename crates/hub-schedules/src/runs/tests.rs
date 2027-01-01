@@ -1248,3 +1248,65 @@ async fn what_comes_while_the_last_run_is_out_of_reach_waits_for_it() {
     assert_eq!(hub.fake.world().started.len(), 2);
     assert_eq!(hub.told(), 0);
 }
+
+fn coming_back() -> Value {
+    json!({"returning": true})
+}
+
+fn held_by_quota() -> Value {
+    json!({"returnNotes": [{"kind": "quota", "name": "", "why": ""}]})
+}
+
+#[tokio::test]
+async fn a_team_that_comes_back_after_a_restart_is_not_ended_before_it_goes_on() {
+    for back in [
+        team(coming_back(), &[coming_back()]),
+        team(idle(), &[coming_back()]),
+        team(idle(), &[held_by_quota()]),
+        team(coming_back(), &[]),
+    ] {
+        let mut hub = Hub::start().await;
+        let (id, run, session) = hub.working().await;
+        hub.fake.team_is(&session, team(idle(), &[busy()]));
+        hub.fake.ends(&run, act::RunState::Done, None);
+        hub.is_followed_again().await;
+        hub.fake.world().is_out_of_reach = true;
+        hub.fake.team_is(&session, back);
+        hub.restart().await;
+        hub.is_back();
+        hub.is_followed_again().await;
+        hub.last_run_is(&id, RunState::Working).await;
+        assert!(hub.fake.world().ended.is_empty());
+
+        hub.fake.team_is(&session, team(idle(), &[busy()]));
+        hub.is_followed_again().await;
+        assert!(hub.fake.world().ended.is_empty());
+        hub.fake.team_is(&session, team(idle(), &[idle()]));
+        hub.last_run_is(&id, RunState::Done).await;
+        hub.none_kept().await;
+        assert_eq!(hub.fake.world().ended, ["W0", &session]);
+    }
+}
+
+#[tokio::test]
+async fn a_team_back_a_moment_ago_may_still_be_about_to_go_on() {
+    let mut hub = Hub::start().await;
+    let (id, run, session) = hub.working().await;
+    hub.fake.team_is(&session, team(idle(), &[busy()]));
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.is_followed_again().await;
+    hub.look_every = Some(Duration::from_secs(3600));
+    hub.fake.world().is_out_of_reach = true;
+    hub.fake.team_is(&session, team(idle(), &[coming_back()]));
+    hub.restart().await;
+    hub.is_back();
+    for now in [coming_back(), idle(), idle()] {
+        let before = hub.fake.world().teams_read;
+        hub.fake.team_is(&session, team(idle(), &[now]));
+        let is_read = async || hub.fake.world().teams_read > before;
+        hub.until("the team is looked at", is_read).await;
+    }
+    hub.others_had_their_turn().await;
+    hub.last_run_is(&id, RunState::Working).await;
+    assert!(hub.fake.world().ended.is_empty());
+}

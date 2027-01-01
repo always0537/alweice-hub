@@ -1,4 +1,5 @@
 use hub_teams::acting::Place;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use super::Stage;
 use super::carry::{Carried, cut_off, is_no_such_run, outcome_of};
@@ -12,10 +13,14 @@ impl Carried {
         Place::new(self.machine(), session)
     }
 
-    pub(super) async fn follow(mut self) {
+    pub(super) async fn follow(mut self, was_out_of_sight: bool) {
         let outside = self.runs.outside.clone();
         let (mut news, mut changes) = (outside.run_news(), outside.team_changes());
         let (mut outcome, mut is_to_ask) = (None, true);
+        let every = self.runs.look_every;
+        let mut ticks = interval_at(Instant::now() + every, every);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut settles_at = was_out_of_sight.then(|| Instant::now() + every);
         loop {
             if is_to_ask && outcome.is_none() {
                 let status = outside.status(self.machine(), self.id()).await;
@@ -28,14 +33,21 @@ impl Carried {
             if !outside.is_known(self.machine()) {
                 return self.has_lost_its_machine().await;
             }
-            if let Some(team) = outside.team(&self.place()).await
+            let team = outside.team(&self.place()).await;
+            let team = team.filter(|team| !team.comes_back());
+            if team.is_none() {
+                settles_at = Some(Instant::now() + every);
+            }
+            let has_settled = settles_at.is_none_or(|at| at <= Instant::now());
+            if let Some(team) = team
+                && (has_settled || team.progress(outcome.is_some()) != Progress::Over)
                 && self.is_through_with(&team, outcome.as_ref()).await
             {
                 self.leave().await;
                 return outside.forget(self.machine(), self.id()).await;
             }
             tokio::select! {
-                () = self.runs.rest() => is_to_ask = true,
+                _ = ticks.tick() => is_to_ask = true,
                 _ = news.changed() => is_to_ask = true,
                 _ = changes.changed() => {}
             }

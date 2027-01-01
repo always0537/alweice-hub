@@ -53,3 +53,16 @@ fn a_patch_changes_only_what_it_names() {
     expected.report = None;
     assert_eq!(session, expected);
 }
+
+#[test]
+fn a_session_that_comes_back_says_so_and_what_holds_it_up() {
+    let mut session = Session::read(&whole()).unwrap();
+    assert!(!session.returning && !session.held_by_quota);
+    session.change(&json!({"returning": true}));
+    assert!(session.returning);
+    let notes = json!([{"kind": "mode", "name": "", "why": ""}, {"kind": "quota"}]);
+    session.change(&json!({"returning": false, "returnNotes": notes}));
+    assert!(!session.returning && session.held_by_quota);
+    session.change(&json!({"returnNotes": [{"kind": "model"}]}));
+    assert!(!session.held_by_quota);
+}

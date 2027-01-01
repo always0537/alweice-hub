@@ -75,6 +75,8 @@ pub struct Session {
     pub turn_running: bool,
     pub background: usize,
     pub timers: usize,
+    pub returning: bool,
+    pub held_by_quota: bool,
     pub owner: Option<String>,
     pub lead: Option<Member>,
     pub team: Option<Team>,
@@ -97,6 +99,11 @@ fn background_and_timers(items: &Value) -> (usize, usize) {
     let timers = items.iter().filter(|item| item["kind"] == "scheduled");
     let timers = timers.count();
     (items.len() - timers, timers)
+}
+
+fn says_quota(notes: &Value) -> bool {
+    let mut notes = notes.as_array().into_iter().flatten();
+    notes.any(|note| note["kind"] == "quota")
 }
 
 impl Session {
@@ -133,6 +140,8 @@ impl Session {
                 "background" => {
                     (self.background, self.timers) = background_and_timers(value);
                 }
+                "returning" => self.returning = read(value).unwrap_or_default(),
+                "returnNotes" => self.held_by_quota = says_quota(value),
                 "owner" => self.owner = read(value),
                 "lead" => self.lead = read(value),
                 "team" => self.team = read(value),

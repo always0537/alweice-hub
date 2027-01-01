@@ -134,7 +134,8 @@ impl Carried {
             self.run.stage = Stage::Starting;
         }
         if self.hand_over(false).await {
-            self.follow().await;
+            let was_out_of_sight = self.run.given_up;
+            self.follow(was_out_of_sight).await;
         }
     }
 
@@ -149,7 +150,7 @@ impl Carried {
             Stage::Working | Stage::WaitingUser => true,
         };
         if is_handed_over {
-            self.follow().await;
+            self.follow(true).await;
         }
     }
 
