@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
 import { type SettingsSection, ui } from '../../ui'
@@ -34,6 +34,15 @@ function show(section: SettingsSection, e: MouseEvent) {
   ;(e.currentTarget as HTMLElement).focus()
   ui.section = section
 }
+
+const navEl = useTemplateRef<HTMLElement>('nav')
+function showCurrent() {
+  navEl.value
+    ?.querySelector('[aria-current=page]')
+    ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+}
+onMounted(showCurrent)
+watch(() => ui.section, showCurrent, { flush: 'post' })
 
 const promptEl = useTemplateRef<InstanceType<typeof SystemPrompt>>('prompt')
 const isBig = ref(false)
@@ -78,22 +87,24 @@ watch(
   >
     <nav
       v-show="!isBig"
+      ref="nav"
       :aria-label="texts.settings"
-      class="scroll-thin flex gap-1 border-line p-2 max-md:flex-wrap max-md:gap-x-0.5 max-md:border-b max-md:px-1 md:w-[180px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-r"
-      :class="ui.section === 'systemPrompt' ? 'max-md:overflow-y-auto' : 'max-md:shrink-0'"
+      class="scroll-thin flex gap-1 border-line p-2 max-md:gap-0 max-md:overflow-x-auto max-md:border-b max-md:px-0.5 md:w-[180px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-r"
+      :class="{ 'max-md:shrink-0': ui.section !== 'systemPrompt' }"
     >
       <button
         v-for="{ id, label, icon } in SECTIONS"
         :key="id"
         type="button"
-        class="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-sunken hover:text-fg max-md:gap-1 max-md:px-1"
+        class="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-sunken hover:text-fg max-md:relative max-md:h-9 max-md:w-10 max-md:justify-center max-md:px-0"
         :class="ui.section === id ? 'bg-sunken font-medium text-fg' : 'text-muted'"
+        :title="label"
         :aria-current="ui.section === id ? 'page' : undefined"
         :data-test="`settings-nav-${id}`"
         @click="show(id, $event)"
       >
         <Icon :name="icon" />
-        {{ label }}
+        <span class="max-md:sr-only">{{ label }}</span>
       </button>
     </nav>
     <div
