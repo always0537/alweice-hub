@@ -11,6 +11,7 @@ use crate::ci::cargo_command;
 use crate::repo_root;
 use crate::tags::{self, Tag, Tags};
 
+pub mod new_version;
 mod settings;
 
 use settings::ChangedSettings;
@@ -57,6 +58,18 @@ impl Selection {
             all: true,
             reasons: format!("testing everything: {why}"),
             workspace: Workspace::default(),
+        }
+    }
+
+    fn nothing(why: String, workspace: &Workspace) -> Selection {
+        Selection {
+            rust: Rust::None,
+            vitest: Vitest::None,
+            e2e: false,
+            real_os: false,
+            all: false,
+            reasons: why,
+            workspace: workspace.clone(),
         }
     }
 
@@ -483,15 +496,7 @@ pub fn select(
 ) -> Selection {
     let changed: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
     if changed.is_empty() {
-        return Selection {
-            rust: Rust::None,
-            vitest: Vitest::None,
-            e2e: false,
-            real_os: false,
-            all: false,
-            reasons: format!("no changes since {base_label}"),
-            workspace: workspace.clone(),
-        };
+        return Selection::nothing(format!("no changes since {base_label}"), workspace);
     }
 
     let mut scopes = BTreeSet::new();
@@ -878,6 +883,10 @@ fn since(root: &Path, base: Base, ci: bool) -> Result<Selection, String> {
     };
     let workspace = Workspace::read(root)?;
     let changed = merge_paths(diff_paths(&diff), status);
+    if new_version::is_all(root, &rev, &changed)? {
+        let why = "changed: only the version → no tests".to_string();
+        return Ok(Selection::nothing(why, &workspace));
+    }
     Ok(select(
         &changed,
         &workspace,
