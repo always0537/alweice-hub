@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use hub_base::bus::Bus;
 use hub_base::clock::Clock;
@@ -183,6 +184,34 @@ impl SchedulesState {
 
     pub fn owner_tools(&self) -> Arc<dyn OwnerTools> {
         Arc::new(ScheduleTools(Arc::downgrade(&self.0)))
+    }
+
+    pub(crate) fn db(&self) -> &Db {
+        &self.0.db
+    }
+
+    pub(crate) fn log(&self) -> &Log {
+        &self.0.log
+    }
+
+    pub(crate) fn clock_now(&self) -> i64 {
+        self.0.clock.now()
+    }
+
+    pub(crate) fn look_every(&self) -> Duration {
+        self.0.hooks.look_every()
+    }
+
+    pub(crate) fn computer_name(&self) -> &str {
+        &self.0.computer_name
+    }
+
+    pub(crate) fn now_of(&self, schedule: &str) -> Option<Now> {
+        self.0.now().get(schedule).copied()
+    }
+
+    pub(crate) fn with_something_now(&self) -> Vec<String> {
+        self.0.now().keys().cloned().collect()
     }
 
     pub(crate) fn internal(&self, context: &str, err: impl std::fmt::Display) -> ApiError {

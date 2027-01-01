@@ -1,8 +1,26 @@
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Notify, watch};
+use ulid::Ulid;
 
-use crate::schedule::{Schedule, Target};
+use crate::schedule::{LastRun, Note, Now, RunState, Schedule, Target};
+use crate::{Due, SchedulesState};
 
-pub(crate) mod store;
+mod carry;
+mod memory;
+pub(crate) mod outside;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use carry::Carried;
+use memory::{Kept, Memory};
+use outside::{Here, Outside};
+
+const QUOTA: &str = "Quota";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Config {
@@ -47,5 +65,236 @@ impl From<&Schedule> for Config {
     }
 }
 
-#[cfg(test)]
-mod tests;
+pub(crate) struct Runs {
+    schedules: SchedulesState,
+    outside: Arc<dyn Outside>,
+    look_every: Duration,
+    closing: watch::Receiver<bool>,
+    memory: Mutex<Memory>,
+    showing: tokio::sync::Mutex<()>,
+    wake: Notify,
+}
+
+impl Runs {
+    pub(crate) fn new(
+        schedules: SchedulesState,
+        outside: Arc<dyn Outside>,
+        closing: watch::Receiver<bool>,
+    ) -> Arc<Runs> {
+        Arc::new(Runs {
+            look_every: schedules.look_every(),
+            schedules,
+            outside,
+            closing,
+            memory: Mutex::default(),
+            showing: tokio::sync::Mutex::default(),
+            wake: Notify::new(),
+        })
+    }
+
+    fn memory(&self) -> MutexGuard<'_, Memory> {
+        self.memory.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn now(&self) -> i64 {
+        self.schedules.clock_now()
+    }
+
+    async fn rest(&self) {
+        tokio::time::sleep(self.look_every).await;
+    }
+
+    fn log_failed<T>(&self, doing: &str, done: Result<T, String>) -> Option<T> {
+        let why = |e: &String| {
+            self.schedules
+                .log()
+                .error(&format!("Couldn't {doing}: {e}"))
+        };
+        done.inspect_err(why).ok()
+    }
+
+    async fn surely<T, F>(&self, doing: &str, act: impl Fn() -> F) -> T
+    where
+        F: Future<Output = Result<T, String>>,
+    {
+        loop {
+            if let Some(done) = self.log_failed(doing, act().await) {
+                return done;
+            }
+            self.rest().await;
+        }
+    }
+
+    pub(crate) async fn run(self: Arc<Self>) {
+        let mut closing = self.closing.clone();
+        tokio::select! {
+            biased;
+            _ = closing.wait_for(|closing| *closing) => {}
+            () = self.look_again_and_again() => {}
+        }
+    }
+
+    async fn look_again_and_again(self: &Arc<Self>) {
+        let mut changed = self.schedules.changed();
+        loop {
+            self.look().await;
+            tokio::select! {
+                () = self.rest() => {}
+                () = self.wake.notified() => {}
+                _ = changed.changed() => {}
+            }
+        }
+    }
+
+    fn spawn(self: &Arc<Self>, doing: impl Future<Output = ()> + Send + 'static) {
+        let mut closing = self.closing.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = closing.wait_for(|closing| *closing) => {}
+                () = doing => {}
+            }
+        });
+    }
+
+    async fn look(self: &Arc<Self>) {
+        let due = self.schedules.due(self.now()).await;
+        let due = self.log_failed("read which schedules are due", due);
+        for due in due.unwrap_or_default() {
+            let id = due.schedule.id.clone();
+            if self.memory().looked_at.insert(id.clone()) {
+                let this = self.clone();
+                self.spawn(async move {
+                    let begun = this.try_to_begin(&due).await;
+                    this.memory().looked_at.remove(&id);
+                    this.show(&id).await;
+                    if let Some(run) = begun {
+                        Carried { runs: this, run }.begun().await;
+                    }
+                });
+            }
+        }
+        for schedule in self.schedules.with_something_now() {
+            self.show(&schedule).await;
+        }
+    }
+
+    async fn try_to_begin(&self, due: &Due) -> Option<Run> {
+        let target = &due.schedule.target;
+        let here = self.outside.look(target).await;
+        if self.memory().is_blocked(&due.schedule.id) {
+            return None;
+        }
+        let holds_up = self.what_holds_up(target, &here);
+        if let Some(now) = holds_up {
+            self.hold_up(due, now).await;
+            return None;
+        }
+        self.begin(due).await
+    }
+
+    fn what_holds_up(&self, target: &Target, here: &Here) -> Option<Now> {
+        if self
+            .outside
+            .is_out_of_quota(&target.machine, &here.agent_id)
+        {
+            Some(Now::Quota)
+        } else if self.outside.is_updating() {
+            Some(Now::Update)
+        } else {
+            None
+        }
+    }
+
+    async fn hold_up(&self, due: &Due, now: Now) {
+        let id = &due.schedule.id;
+        self.memory().held_up.insert(id.clone(), now);
+        if now == Now::Quota {
+            self.note_no_quota(&due.schedule, None, due.since).await;
+        }
+    }
+
+    async fn note_no_quota(&self, schedule: &Schedule, run: Option<&str>, at: i64) {
+        let not_run = LastRun {
+            run: run.map(str::to_string),
+            at,
+            late: false,
+            state: RunState::NotRun,
+            why: Some(QUOTA.to_string()),
+            session: None,
+        };
+        if schedule.last_run() == Some(&not_run) {
+            return;
+        }
+        let note = Note {
+            last_run: Some(not_run),
+            ..Note::default()
+        };
+        let noted = self.schedules.note(&schedule.id, note).await;
+        self.log_failed("note that a schedule did not run", noted);
+    }
+
+    async fn begin(&self, due: &Due) -> Option<Run> {
+        let (id, target) = (due.schedule.id.clone(), due.schedule.target.clone());
+        let (schedules, now) = (self.schedules.clone(), self.now());
+        let begun = self.schedules.db().call(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let schedule = crate::store::one(&tx, &id)?;
+            let Some(schedule) = schedule.filter(|schedule| schedule.target == target) else {
+                return Ok(None);
+            };
+            let Some(waiting) = schedule.waiting else {
+                return Ok(None);
+            };
+            let run = Run {
+                id: Ulid::new().to_string(),
+                config: Config::from(&schedule),
+                stage: match schedule.script {
+                    Some(_) => Stage::Script,
+                    None => Stage::Starting,
+                },
+                schedule: id,
+                output: None,
+                session: None,
+                due_at: waiting.since,
+                by_hand: waiting.by_user,
+                started_at: now,
+                given_up: false,
+            };
+            store::write(&tx, &run)?;
+            if !schedules.begin(&tx, &run.schedule, &run.id)? {
+                return Ok(None);
+            }
+            tx.commit()?;
+            Ok(Some(run))
+        });
+        let run = self.log_failed("begin a run", begun.await)??;
+        let mut memory = self.memory();
+        memory.held_up.remove(&run.schedule);
+        let kept = Kept { run: run.clone() };
+        memory.runs.insert(run.id.clone(), kept);
+        Some(run)
+    }
+
+    async fn show(&self, schedule: &str) {
+        let _one_at_a_time = self.showing.lock().await;
+        let read = self.schedules.get(schedule).await;
+        let Some(known) = self.log_failed("read a schedule", read) else {
+            return;
+        };
+        let Some(known) = known else {
+            self.memory().held_up.remove(schedule);
+            return;
+        };
+        let now = self.memory().now_of(schedule, known.waiting.is_some());
+        if self.schedules.now_of(schedule) == now {
+            return;
+        }
+        let note = Note {
+            now: Some(now),
+            ..Note::default()
+        };
+        let noted = self.schedules.note(schedule, note).await;
+        self.log_failed("note what a schedule does now", noted);
+    }
+}
