@@ -74,6 +74,7 @@ impl Tools {
         rig.teams.start(Arc::new(Here {
             sessions: here.to_vec(),
             agents: agents(&[("A1", "Claude"), ("A2", "Codex")], Some("A2")),
+            ..Here::default()
         }));
         let there = serve(answer_there).await;
         let machines = &rig.machines.machines;
@@ -143,8 +144,24 @@ fn target(schedule: &Value) -> Value {
 fn the_tools_are_given_in_this_order() {
     let tools = given(&Weak::new());
     let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
-    assert_eq!(names, [LIST, CREATE, UPDATE, DELETE, CONTROL]);
+    assert_eq!(names, [LIST, CREATE, UPDATE, DELETE, CONTROL, REPORT]);
     assert!(tools.iter().all(|tool| tool.auto_allow()));
+}
+
+#[test]
+fn only_a_session_a_schedule_opened_is_given_the_report() {
+    for opened_by_schedule in [false, true] {
+        let ctx = ToolContext {
+            session: "S".to_string(),
+            cwd: "/work".into(),
+            data_dir: "/data".into(),
+            opened_by_schedule,
+        };
+        for tool in given(&Weak::new()) {
+            let expected = opened_by_schedule || tool.name() != REPORT;
+            assert_eq!(tool.is_given(&ctx), expected, "{}", tool.name());
+        }
+    }
 }
 
 #[tokio::test]

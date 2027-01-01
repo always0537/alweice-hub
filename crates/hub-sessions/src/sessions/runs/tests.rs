@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use hub_agent_base::session::script::ScriptCall;
 use hub_agent_base::session::split_mail;
 use hub_live::caller::Owner;
 use rusqlite::OptionalExtension;
@@ -7,6 +9,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::{NewRun, RunSchedule, RunTo, RunView, ScheduleName, StartedRun};
+use crate::agent_mcp::{AgentMcp, AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 use crate::sessions::live::Opening;
 use crate::sessions::live::tests::{live, on_prompt, request, turn_done};
 use crate::sessions::tests::START;
@@ -414,6 +417,81 @@ async fn a_run_of_a_worker_is_reported() {
         (&before["read"], &json!("done"))
     );
     assert_eq!(rig.times_given(), 1);
+}
+
+struct ReportTool;
+
+#[async_trait::async_trait]
+impl AgentTool for ReportTool {
+    fn name(&self) -> &'static str {
+        "report"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reports."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    fn auto_allow(&self) -> bool {
+        true
+    }
+
+    fn is_given(&self, ctx: &ToolContext) -> bool {
+        ctx.opened_by_schedule
+    }
+
+    fn prepare(&self, _ctx: &ToolContext) -> Result<ToolPrep, ToolError> {
+        Ok(ToolPrep {
+            extra_dirs: Vec::new(),
+            guide: None,
+        })
+    }
+
+    async fn call(&self, _ctx: &ToolContext, _args: Value) -> ToolOutcome {
+        ToolOutcome::Ok(String::new())
+    }
+}
+
+impl Rig {
+    fn last_was_given_the_report(&self) -> bool {
+        let starts = self.fx.driver.calls().into_iter().rev();
+        let mut mcps = starts.filter_map(|call| match call {
+            ScriptCall::Start { agent_mcp, .. } => Some(agent_mcp),
+            _ => None,
+        });
+        let given = mcps.next().unwrap();
+        given.is_some_and(|mcp| mcp.auto_allow == ["report"])
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_session_a_schedule_opened_gets_its_tools() {
+    let mut rig = Rig::new();
+    let (data, log) = (rig.fx.data.clone(), hub_base::log::Log::new(&rig.fx.data));
+    let tools: Vec<Arc<dyn AgentTool>> = vec![Arc::new(ReportTool)];
+    let mcp = AgentMcp::new(data, 7801, "0".to_string(), log, tools);
+    rig.sessions = Arc::new(rig.fx.open().with_agent_mcp(Arc::new(mcp)));
+    let by_user = rig.create("hi").await;
+    assert!(!rig.last_was_given_the_report());
+    rig.wait_idle(&by_user).await;
+    rig.worker().await;
+    assert!(!rig.last_was_given_the_report());
+
+    rig.write_script(never_done());
+    let opened = rig.start(&rig.run_to_new()).await.unwrap().session;
+    assert!(rig.last_was_given_the_report());
+
+    for (id, expected) in [(&by_user, false), (&opened, true)] {
+        rig.write_resumable(id, never_done()).await;
+        rig.end(id).await;
+        let starts = rig.calls_named("start").len();
+        rig.start(&rig.run_to_session(id)).await.unwrap();
+        assert_eq!(rig.calls_named("start").len(), starts + 1);
+        assert_eq!(rig.last_was_given_the_report(), expected);
+    }
 }
 
 #[tokio::test(start_paused = true)]

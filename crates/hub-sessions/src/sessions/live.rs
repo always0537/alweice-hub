@@ -569,7 +569,13 @@ impl Sessions {
             .register_start(&id, &agent.id, owner, false, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         let launch = self
-            .prepare_launch(&guard, &agent.id, &agent.kind, &folder)
+            .prepare_launch(
+                &guard,
+                &agent.id,
+                &agent.kind,
+                &folder,
+                opening.schedule.is_some(),
+            )
             .await;
         let spec = StartSpec {
             cwd: folder.clone(),
@@ -1237,7 +1243,13 @@ impl Sessions {
         let env = self.env()?;
         let cwd = PathBuf::from(&row.cwd);
         let launch = self
-            .prepare_launch(guard, &row.agent_id, &row.kind, &cwd)
+            .prepare_launch(
+                guard,
+                &row.agent_id,
+                &row.kind,
+                &cwd,
+                row.schedule.is_some(),
+            )
             .await;
         let spec = StartSpec {
             cwd,
@@ -1309,6 +1321,7 @@ impl Sessions {
         agent: &str,
         kind: &str,
         cwd: &Path,
+        opened_by_schedule: bool,
     ) -> Option<LaunchTicket> {
         let agent_mcp = self.agent_mcp.as_ref()?;
         let of_kind = || self.kinds.find(kind)?.tool_wait();
@@ -1320,7 +1333,8 @@ impl Sessions {
             cwd: cwd.to_path_buf(),
         };
         let from = guard.owner.tools();
-        Some(agent_mcp.prepare_launch(asker, tool_wait, from).await)
+        let ticket = agent_mcp.prepare_launch(asker, tool_wait, from, opened_by_schedule);
+        Some(ticket.await)
     }
 
     fn still_wanted(&self, agent_id: &str, removing: SessionError) -> Result<(), SessionError> {

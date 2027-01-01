@@ -5,7 +5,7 @@ use ulid::Ulid;
 
 use super::memory::Kept;
 use super::outside::{AGENT_GONE, Look, SESSION_GONE};
-use super::script::{RESTARTED, with_output};
+use super::script::{RESTARTED, text_of};
 use super::{Run, Runs, Stage, store};
 use crate::schedule::{Note, Now, Outcome, Problem, Schedule, Work};
 
@@ -77,10 +77,11 @@ impl Carried {
                 name: config.name.clone(),
                 machine: self.runs.schedules.computer_name().to_string(),
             },
-            text: match &self.run.output {
-                Some(output) => with_output(&config.task, output),
-                None => config.task.clone(),
-            },
+            text: text_of(
+                &config.task,
+                self.run.output.as_deref(),
+                matches!(config.target.work, Work::Folder(_)),
+            ),
             to: match &config.target.work {
                 Work::Session(session) => RunTo::Session(session.clone()),
                 Work::Folder(folder) => RunTo::New {

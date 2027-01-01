@@ -49,6 +49,7 @@ async fn a_target_is_gone_only_if_what_was_read_lacks_it() {
     rig.teams.start(Arc::new(Sessions {
         sessions: vec![session("S", None)],
         agents: agents(&[("A1", "Claude")], None),
+        ..Sessions::default()
     }));
     let there = serve(never_lists).await;
     let machines = &rig.machines.machines;

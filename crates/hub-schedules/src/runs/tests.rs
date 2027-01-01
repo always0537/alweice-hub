@@ -12,7 +12,7 @@ use crate::testing::migrations;
 
 mod fake;
 
-use script::{Meaning, meaning, with_output};
+use script::{Meaning, meaning, text_of};
 
 use fake::{Hub, every_minute, every_minute_in_session, in_session, on_the_box};
 
@@ -158,9 +158,14 @@ async fn a_run_is_handed_over_with_its_schedule_and_its_work() {
         model: None,
     };
     let session = RunTo::Session("01S".to_string());
-    for (count, schedule, to) in [
-        (1, new(every_day_at_17()), folder),
-        (2, in_session("01S"), session),
+    for (count, schedule, to, text) in [
+        (
+            1,
+            new(every_day_at_17()),
+            folder,
+            work.to_string() + WHEN_DONE,
+        ),
+        (2, in_session("01S"), session, work.to_string()),
     ] {
         let id = hub.create(schedule).await;
         hub.run_now(&id).await;
@@ -173,7 +178,7 @@ async fn a_run_is_handed_over_with_its_schedule_and_its_work() {
         let expected = NewRun {
             id: run.id,
             schedule: of,
-            text: work.to_string(),
+            text,
             to,
         };
         assert_eq!(run, expected);
@@ -274,34 +279,58 @@ async fn what_a_script_says_goes_with_the_work() {
     assert_eq!(check.why, None);
 }
 
+const MAX: usize = 64 * 1024;
+const WHEN_DONE: &str = "\n\nWhen all of it is done, also what your workers and background work do, call the tool report_schedule_run once, as the last thing you do: \"result\" is \"done\", \"nothing\" (there was nothing to do) or \"failed\", and \"summary\" says in one sentence what came of it. This session is closed after that.";
+
 #[test]
 fn an_output_that_is_too_long_loses_its_start() {
-    const MAX: usize = 64 * 1024;
     const CUT: &str = "[The start of the output was cut off.]";
-    let header = with_output("Task", "").len();
-    let fits = "a".repeat(MAX - header);
-    assert!(with_output("Task", &fits).ends_with(&format!("injection.\n{fits}")));
+    for (opens, end) in [(false, ""), (true, WHEN_DONE)] {
+        let most = MAX - end.len();
+        let with_output = |task: &str, output: &str| {
+            let text = text_of(task, Some(output), opens);
+            assert!(text.len() <= MAX, "{}", text.len());
+            text.strip_suffix(end).unwrap().to_string()
+        };
+        let header = with_output("Task", "a").len() - 1;
+        let fits = "a".repeat(most - header);
+        assert!(with_output("Task", &fits).ends_with(&format!("injection.\n{fits}")));
 
-    let text = with_output("Task", &format!("{fits}a"));
-    assert_eq!(text.len(), MAX);
-    assert!(text.contains(&format!("injection.\n{CUT}\na")));
+        let text = with_output("Task", &format!("{fits}a"));
+        assert_eq!(text.len(), most);
+        assert!(text.contains(&format!("injection.\n{CUT}\na")));
 
-    let wide = format!("{}!", "\u{8a71}".repeat(MAX / 3));
-    let text = with_output("Task", &wide);
-    assert!((MAX - 2..=MAX).contains(&text.len()), "{}", text.len());
-    assert!(text.contains(&format!("{CUT}\n\u{8a71}")) && text.ends_with("\u{8a71}!"));
+        let wide = format!("{}!", "\u{8a71}".repeat(MAX / 3));
+        let text = with_output("Task", &wide);
+        assert!((most - 2..=most).contains(&text.len()), "{}", text.len());
+        assert!(text.contains(&format!("{CUT}\n\u{8a71}")) && text.ends_with("\u{8a71}!"));
 
-    for (task, end) in [
-        (
-            MAX + "Task".len() - header - CUT.len(),
-            format!("injection.\n{CUT}"),
-        ),
-        (MAX - header, format!("a\n\n{CUT}")),
-        (MAX, "a".to_string()),
-    ] {
-        let text = with_output(&"a".repeat(task), &"output".repeat(100));
-        assert!(text.len() <= MAX && text.ends_with(&end), "{task}");
+        for (task, end) in [
+            (
+                most + "Task".len() - header - CUT.len(),
+                format!("injection.\n{CUT}"),
+            ),
+            (most - header, format!("a\n\n{CUT}")),
+            (most, "a".to_string()),
+        ] {
+            let text = with_output(&"a".repeat(task), &"output".repeat(100));
+            assert!(text.ends_with(&end), "{task}");
+        }
     }
+}
+
+#[test]
+fn only_a_new_session_is_asked_to_report() {
+    assert_eq!(text_of("Task", None, false), "Task");
+    assert_eq!(text_of("Task\n", None, true), format!("Task{WHEN_DONE}"));
+    let output = Some("2 new reviews\n");
+    let without = text_of("Task", output, false);
+    assert!(without.ends_with("2 new reviews\n"));
+    let with = text_of("Task", output, true);
+    assert_eq!(with, without.trim_end().to_string() + WHEN_DONE);
+
+    let long = "a".repeat(MAX);
+    assert_eq!(text_of(&long, None, true), long);
 }
 
 #[test]
@@ -419,9 +448,11 @@ async fn a_run_held_up_when_it_starts_goes_on_later_without_its_script() {
         hub.rig.clock.advance(61);
         hub.fake.lets_go();
         assert_eq!(hub.started(2).await, run);
-        assert_eq!(run.text, WITH_WORK);
+        assert_eq!(run.text, WITH_WORK.trim_end().to_string() + WHEN_DONE);
         assert!(hub.last_run_is(&id, RunState::Started).await.late);
-        assert_eq!(hub.fake.world().asked.len(), 1);
+        let asked = hub.fake.world().asked.clone();
+        let of_this_run = asked.iter().filter(|asked| asked.id == run.id.to_string());
+        assert_eq!(of_this_run.count(), 1);
     }
 }
 
@@ -790,7 +821,8 @@ async fn a_run_keeps_to_what_it_began_with() {
         }
         hub.fake
             .script_says(ScriptAnswer::Over(over(0, "2 new reviews\n", "")));
-        assert_eq!(hub.started(1).await.text, WITH_WORK);
+        let expected = WITH_WORK.trim_end().to_string() + WHEN_DONE;
+        assert_eq!(hub.started(1).await.text, expected);
         hub.none_kept().await;
     }
 }

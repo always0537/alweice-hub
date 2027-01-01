@@ -2,6 +2,7 @@ mod api;
 mod caller;
 mod folders;
 mod hooks;
+mod report;
 #[cfg(test)]
 mod rig;
 mod runs;

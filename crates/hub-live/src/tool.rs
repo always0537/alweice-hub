@@ -14,6 +14,9 @@ pub trait AgentTool: Send + Sync {
     fn description(&self) -> &'static str;
     fn input_schema(&self) -> serde_json::Value;
     fn auto_allow(&self) -> bool;
+    fn is_given(&self, _ctx: &ToolContext) -> bool {
+        true
+    }
     fn prepare(&self, ctx: &ToolContext) -> Result<ToolPrep, ToolError>;
     async fn call(&self, ctx: &ToolContext, args: serde_json::Value) -> ToolOutcome;
 }
@@ -23,6 +26,7 @@ pub struct ToolContext {
     pub session: String,
     pub cwd: PathBuf,
     pub data_dir: PathBuf,
+    pub opened_by_schedule: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

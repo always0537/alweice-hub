@@ -21,6 +21,12 @@ pub struct Team {
     pub elsewhere: Vec<Member>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OpenedBySchedule {
+    pub id: String,
+    pub run: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Reports {
     pub no: i64,
@@ -80,6 +86,7 @@ pub struct Session {
     pub report: Option<Reports>,
     pub unread: BTreeMap<String, i64>,
     pub asks: Vec<Ask>,
+    pub schedule: Option<OpenedBySchedule>,
 }
 
 fn read<T: for<'a> Deserialize<'a>>(value: &Value) -> Option<T> {
@@ -134,6 +141,7 @@ impl Session {
                 "report" => self.report = read(value),
                 "unread" => self.unread = read(value).unwrap_or_default(),
                 "asks" => self.asks = each(value),
+                "schedule" => self.schedule = read(value),
                 _ => {}
             }
         }

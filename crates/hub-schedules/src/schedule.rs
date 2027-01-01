@@ -1,8 +1,10 @@
-use hub_mask::mask;
+use hub_mask::{mask, mask_within};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::times::When;
+
+const MAX_SUMMARY: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFolder {
@@ -55,6 +57,8 @@ pub struct LastCheck {
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
     Started,
+    Done,
+    Nothing,
     Failed,
     NotRun,
 }
@@ -115,6 +119,14 @@ pub struct Note {
     pub last_run: Option<LastRun>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub run: String,
+    pub session: String,
+    pub result: RunState,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Run,
@@ -142,6 +154,7 @@ pub struct Schedule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
     Changed,
+    Untouched,
     Removed,
 }
 
@@ -156,8 +169,37 @@ impl Runs {
         if last.run.is_none() {
             self.newest = None;
         }
-        let why = last.why.as_deref().map(mask);
-        self.shown = Some(LastRun { why, ..last });
+        let is_told_of = |shown: &LastRun| {
+            shown.session.is_some() && last.run.is_some() && shown.run == last.run
+        };
+        self.shown = Some(match self.shown.take().filter(is_told_of) {
+            Some(told) => LastRun {
+                at: last.at,
+                late: last.late,
+                ..told
+            },
+            None => LastRun {
+                why: last.why.as_deref().map(mask),
+                ..last
+            },
+        });
+    }
+
+    fn report(&mut self, report: Report, now: i64) -> bool {
+        let run = Some(report.run);
+        let shown = self.shown.as_ref().filter(|shown| shown.run == run);
+        if shown.is_none() && self.newest != run {
+            return false;
+        }
+        self.shown = Some(LastRun {
+            at: shown.map_or(now, |shown| shown.at),
+            late: shown.is_some_and(|shown| shown.late),
+            run,
+            state: report.result,
+            why: Some(mask_within(&report.summary, MAX_SUMMARY)),
+            session: Some(report.session),
+        });
+        true
     }
 
     fn show_failed(&mut self, run: &str, why: &str, now: i64) {
@@ -268,6 +310,13 @@ impl Schedule {
         }
         if let Some(run) = last_run {
             self.runs.show(run);
+        }
+    }
+
+    pub(crate) fn report(&mut self, report: Report, now: i64) -> Kept {
+        match self.runs.report(report, now) {
+            true => Kept::Changed,
+            false => Kept::Untouched,
         }
     }
 

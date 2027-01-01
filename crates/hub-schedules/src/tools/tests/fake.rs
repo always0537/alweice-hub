@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use hub_teams::act::{
     ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
@@ -6,9 +8,11 @@ use hub_teams::act::{
 use hub_teams::session::{HandedBy, Member, Session, Team};
 use serde_json::{Value, json};
 
+#[derive(Default)]
 pub(crate) struct Here {
     pub sessions: Vec<Value>,
     pub agents: Value,
+    pub ended: Mutex<Vec<String>>,
 }
 
 pub(crate) fn session(id: &str, lead: Option<&str>) -> Value {
@@ -76,8 +80,9 @@ impl TeamSessions for Here {
         not_faked()
     }
 
-    async fn end(&self, _session: &str) -> Result<(), ActError> {
-        not_faked()
+    async fn end(&self, session: &str) -> Result<(), ActError> {
+        self.ended.lock().unwrap().push(session.to_string());
+        Ok(())
     }
 
     async fn ask_user(

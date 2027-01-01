@@ -44,6 +44,10 @@ impl Caller {
         Ok(Caller { around, me })
     }
 
+    pub(crate) fn into_session(self) -> Seen {
+        self.me
+    }
+
     fn is_worker(&self) -> bool {
         self.me.session.lead.is_some()
     }

@@ -57,7 +57,7 @@ impl AgentChanges for SessionsChanges {
 pub fn launch(core: &TestCore, session: &str, cwd: &Path) -> LaunchTicket {
     let agent_mcp = &core.state().agent_mcp;
     core.rt
-        .block_on(agent_mcp.prepare_launch(asker(session, cwd), None, None))
+        .block_on(agent_mcp.prepare_launch(asker(session, cwd), None, None, false))
 }
 
 pub fn start() -> TestCore {
