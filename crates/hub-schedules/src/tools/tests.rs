@@ -424,6 +424,25 @@ async fn a_change_leaves_the_rest_as_it_was() {
 }
 
 #[tokio::test]
+async fn another_agent_does_not_get_the_model_of_the_one_before() {
+    let tools = Tools::start().await;
+    let args = with(&in_folder(), json!({"model": "big"}));
+    let id = tools.create("L", args).await;
+    let update = async |change: Value| {
+        let args = with(&change, json!({"schedule": id}));
+        target(&tools.done("L", UPDATE, args).await)
+    };
+    let of_codex =
+        |model: Value| json!(["local", "OFFICE-PC", null, "/work", "A2", "Codex", model]);
+    let changed = update(json!({"agent": "Codex"})).await;
+    assert_eq!(changed, of_codex(Value::Null));
+    let changed = update(json!({"agent": "Codex", "model": "small"})).await;
+    assert_eq!(changed, of_codex(json!("small")));
+    let changed = update(json!({"folder": "/work"})).await;
+    assert_eq!(changed, of_codex(json!("small")));
+}
+
+#[tokio::test]
 async fn a_paused_schedule_stays_paused_when_it_is_changed() {
     let tools = Tools::start().await;
     let id = tools.create("L", in_folder()).await;

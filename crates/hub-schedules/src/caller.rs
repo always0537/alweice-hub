@@ -129,7 +129,8 @@ impl Caller {
             }
         };
         let cwd = of.check_folder(&machine, folder).await?;
-        let kept_model = kept.and_then(|(_, kept)| kept.model.clone());
+        let kept_model = kept.filter(|_| wish.agent.is_none());
+        let kept_model = kept_model.and_then(|(_, kept)| kept.model.clone());
         Ok(Target {
             machine: machine.id,
             machine_name: machine.name,

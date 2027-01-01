@@ -92,7 +92,7 @@ fn all(messages: &Weak<Messages>) -> [ScheduleTool; 5] {
         ),
         tool(
             UPDATE,
-            "Change a schedule of Alweice Hub. Give only what is to change. \"cron\" takes the place of \"at\", and \"session\" that of \"folder\", and the other way round. \"script\": null takes the script away. A model belongs to an agent: when you change the agent, give the model too. A paused schedule stays paused until you resume it with control_schedule.",
+            "Change a schedule of Alweice Hub. Give only what is to change. \"cron\" takes the place of \"at\", and \"session\" that of \"folder\", and the other way round. \"script\": null takes the script away. When you give \"agent\" without \"model\", the schedule goes back to the model a new session of that agent gets. A paused schedule stays paused until you resume it with control_schedule.",
             json!({
                 "type": "object",
                 "properties": to_update,
