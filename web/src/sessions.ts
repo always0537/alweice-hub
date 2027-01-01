@@ -588,6 +588,7 @@ function filled(s: Session): Session {
     report: s.report ?? null,
     unread: s.unread ?? {},
     asks: s.asks ?? [],
+    schedule: s.schedule ?? null,
   }
 }
 
@@ -631,6 +632,7 @@ const PATCHABLE: Record<Exclude<keyof Session, 'id'>, true> = {
   report: true,
   unread: true,
   asks: true,
+  schedule: true,
 }
 const PATCH_KEYS = Object.keys(PATCHABLE) as (keyof Session)[]
 
@@ -656,6 +658,7 @@ function withMarksOf(s: Session, old: Session): Session {
     report: old.report,
     unread: old.unread,
     asks: old.asks,
+    schedule: old.schedule,
   }
 }
 

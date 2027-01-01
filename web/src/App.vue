@@ -46,6 +46,7 @@ import { connectAgain, resetNotifications } from './notifications'
 import { resetPulls, startPulls } from './pulls'
 import { startRemoteClock } from './remoteClock'
 import { resetRestarts } from './restart'
+import { startSchedules } from './schedules'
 import { finishSignIn, resetServices } from './services'
 import { session } from './session'
 import { watchSignIn } from './sessions'
@@ -110,6 +111,7 @@ watch(
 )
 watch(sides, (now) => now?.fit(null), { flush: 'post' })
 startPulls()
+startSchedules()
 startRemoteClock()
 startRetarget()
 startPathLinks()
