@@ -166,10 +166,11 @@ mod on_behalf {
         notices: UnboundedSender<Notice>,
         remote: UnboundedSender<FromRemote>,
         on_behalf: UnboundedSender<SessionNotice>,
-        _plugins: UnboundedSender<Value>,
+        plugins: UnboundedSender<Value>,
+        schedules: UnboundedSender<Value>,
         _notes: Arc<dyn SessionNotes>,
         bus: Arc<Bus>,
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
     }
 
     impl Fixture {
@@ -200,10 +201,12 @@ mod on_behalf {
             let (notices, notices_rx) = unbounded_channel();
             let (remote, remote_rx) = unbounded_channel();
             let (plugins, plugins_rx) = unbounded_channel();
+            let (schedules, schedules_rx) = unbounded_channel();
             let (on_behalf, on_behalf_rx) = unbounded_channel();
             let inputs = Inputs {
                 remote: remote_rx,
                 plugins: plugins_rx,
+                schedules: schedules_rx,
                 on_behalf: on_behalf_rx,
                 gate: Some(gate),
                 machines,
@@ -216,10 +219,11 @@ mod on_behalf {
                 notices,
                 remote,
                 on_behalf,
-                _plugins: plugins,
+                plugins,
+                schedules,
                 _notes: notes,
                 bus,
-                _dir: dir,
+                dir,
             }
         }
 
@@ -303,6 +307,53 @@ mod on_behalf {
         let topic = payload::topic("LEAD");
         assert_eq!(got.header("Topic"), Some(topic.as_str()));
     }
+
+    fn daily_work() -> Value {
+        json!({ "schedule": "01J", "name": "Daily work" })
+    }
+
+    fn pushed_daily_work() -> Value {
+        json!({ "v": 1, "kind": "schedule", "schedule": "01J", "name": "Daily work" })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_schedules_problem_is_pushed_without_an_event() {
+        let f = Fixture::new(Arc::default()).await;
+        let mut told = f.bus.subscribe(0, None);
+        f.schedules.send(daily_work()).unwrap();
+        assert_eq!(f.pushed(), pushed_daily_work());
+
+        f.plugins.send(plugin_notice()).unwrap();
+        assert_eq!(f.pushed()["kind"], "plugins");
+        let done = Notice {
+            session: "S".to_string(),
+            kind: NoticeKind::Done,
+            owner: None,
+            own: true,
+            by_user: false,
+            again: false,
+            quota_until: None,
+        };
+        f.notices.send(done).unwrap();
+        assert_eq!(f.pushed()["title"], "title of S");
+        for expected in ["hello", PLUGINS_NOTICE, "session.notice"] {
+            assert_eq!(told.next().await.unwrap().kind, expected);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_schedules_problem_it_cannot_read_is_only_logged() {
+        let f = Fixture::new(Arc::default()).await;
+        f.schedules.send(json!({ "name": "Daily work" })).unwrap();
+        let odd_name = json!({ "schedule": "01J", "name": ["Daily work"] });
+        f.schedules.send(odd_name).unwrap();
+        f.schedules.send(daily_work()).unwrap();
+        assert_eq!(f.pushed(), pushed_daily_work());
+        let log = std::fs::read_to_string(f.dir.path().join("logs").join("core.log")).unwrap();
+        let dropped = "Dropped a schedule notice: it can't be read.";
+        assert_eq!(log.matches(dropped).count(), 2, "{log}");
+    }
+
     #[tokio::test]
     async fn a_notice_is_told_with_its_owner() {
         let f = Fixture::new(Arc::default()).await;
