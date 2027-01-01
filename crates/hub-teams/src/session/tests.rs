@@ -22,7 +22,7 @@ fn a_view_is_read_with_what_teams_need() {
     let session = Session::read(&whole()).unwrap();
     assert_eq!(session.id, "01MB");
     assert_eq!(session.state, SessionState::Waiting);
-    assert_eq!(session.background, 1);
+    assert_eq!((session.background, session.timers), (1, 1));
     assert_eq!(session.lead.unwrap().session, "01MA");
     assert_eq!(session.report, Some(Reports { no: 4, read: 3 }));
     assert_eq!(session.unread["01MA"], 1);

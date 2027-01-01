@@ -266,6 +266,77 @@ async fn a_team_goes_on_while_a_worker_has_something_to_do_or_to_say() {
     assert!(sent, "another Hub runs this team");
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Is {
+    Working,
+    WaitingForTheUser,
+    Quiet,
+}
+
+fn now(ship: &Ship, place: &Place) -> Is {
+    let seen = ship.world.live.get(place).unwrap();
+    match (seen.is_still_working(), seen.waits_for_user()) {
+        (true, false) => Is::Working,
+        (false, true) => Is::WaitingForTheUser,
+        (false, false) => Is::Quiet,
+        (true, true) => panic!("both at once: {seen:?}"),
+    }
+}
+
+fn asks(to: &str, outcome: &Value) -> Value {
+    json!({"turnRunning": true, "state": "waiting",
+           "asks": [{"requestId": "q1", "to": to, "by": null, "note": null, "request": {},
+                     "outcome": outcome}]})
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_that_works_is_told_from_one_that_waits_for_the_user() {
+    let unread = |mut more: Value| {
+        more["report"] = json!({"no": 3, "read": 2});
+        more
+    };
+    let ended = |mut more: Value| {
+        more["state"] = json!("ended");
+        more
+    };
+    let answered = json!({"label": "Allow", "by": "user"});
+    let background = json!({"background": [{"kind": "command"}, {"kind": "scheduled"}]});
+    for (more, expected) in [
+        (unread(json!({})), Is::Working),
+        (unread(ended(json!({}))), Is::Working),
+        (unread(asks("user", &Value::Null)), Is::Working),
+        (ended(asks("user", &Value::Null)), Is::Quiet),
+        (ended(asks("lead", &Value::Null)), Is::Quiet),
+        (asks("lead", &Value::Null), Is::Working),
+        (asks("user", &Value::Null), Is::WaitingForTheUser),
+        (asks("user", &answered), Is::Working),
+        (json!({"turnRunning": true}), Is::Working),
+        (quiet(), Is::Quiet),
+        (background, Is::Quiet),
+    ] {
+        let ship = Ship::read(&[lead(false), worker("W", more.clone())], &[]).await;
+        assert_eq!(now(&ship, &Place::new(HERE, "W")), expected, "{more}");
+    }
+    let waiting = with("S", json!({"state": "waiting", "turnRunning": true}));
+    let running = with("R", json!({"turnRunning": true}));
+    let ship = Ship::read(&[waiting, running], &[]).await;
+    let waits = now(&ship, &Place::new(HERE, "S"));
+    assert_eq!(waits, Is::WaitingForTheUser);
+    assert_eq!(now(&ship, &Place::new(HERE, "R")), Is::Working);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_worker_works_and_one_told_to_stop_neither_works_nor_waits() {
+    let waiting = worker("W", asks("user", &Value::Null));
+    let ship = Ship::read(&[lead(false), waiting], &[]).await;
+    let (asking, new) = (Place::new(HERE, "W"), Place::new(THERE, "N"));
+    ship.world.live.told_to_stop(&asking);
+    assert_eq!(now(&ship, &asking), Is::Quiet);
+    let opened = Session::read(&worker("N", json!({}))).unwrap();
+    ship.world.live.opened(THERE, opened);
+    assert_eq!(now(&ship, &new), Is::Working);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_new_worker_counts_and_one_told_to_stop_does_not() {
     let running = worker("W", json!({"turnRunning": true}));
