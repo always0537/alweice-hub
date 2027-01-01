@@ -17,13 +17,13 @@ const {
   machine = 'local',
   unusable = false,
 } = defineProps<{
-  kind: 'project' | 'workspace' | 'status-group' | 'terminal-group' | 'pinned'
+  kind: 'project' | 'workspace' | 'status-group' | 'terminal-group' | 'schedules' | 'pinned'
   label: string
   hint?: string | null
   tip?: string
   workspace: Workspace | null
   collapsed: boolean
-  count: number
+  count: number | null
   worst: SessionStatus | null
   machine?: MachineId
   unusable?: boolean
@@ -37,6 +37,7 @@ const LABEL_TESTS = {
   workspace: 'workspace-label',
   'status-group': 'status-group-label',
   'terminal-group': 'terminal-group-label',
+  schedules: 'schedules-label',
   pinned: 'pinned-label',
 } as const
 const labelTest = computed(() => LABEL_TESTS[kind])
@@ -95,6 +96,7 @@ const newInText = computed(() =>
       </template>
       <template v-if="collapsed">
         <span
+          v-if="count !== null"
           class="shrink-0 font-mono text-[11px] font-normal text-rail-faint"
           data-test="group-count"
           >{{ count }}</span

@@ -45,7 +45,7 @@ const {
   draggable?: boolean
 }>()
 const emit = defineEmits<{ open: []; close: []; drag: [DragEvent] }>()
-defineSlots<{ line(): unknown; corner?(): unknown; default?(): unknown }>()
+defineSlots<{ mark?(): unknown; line(): unknown; corner?(): unknown; default?(): unknown }>()
 
 function open(e: MouseEvent) {
   if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
@@ -113,6 +113,7 @@ const onHover =
     >
       <span class="flex w-full items-center gap-2">
         <StatusMark :status="status" />
+        <slot name="mark" />
         <span class="min-w-0 flex-1 truncate" :class="titleClass" :data-test="`${kind}-title`">{{
           title
         }}</span>

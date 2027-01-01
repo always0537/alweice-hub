@@ -7,6 +7,7 @@ export type UiDialog =
   | 'newConversation'
   | 'passkeyPrompt'
   | 'projectPlugins'
+  | 'schedule'
 
 export type SettingsSection =
   | 'thisDevice'
@@ -36,6 +37,7 @@ export const ui = reactive({
   preset: null as NewPreset | null,
   machine: 'local' as MachineId,
   session: null as string | null,
+  schedule: null as string | null,
   query: '',
   inputFocus: null as string | null,
   machinesOpts: null as MachinesOpts | null,
@@ -91,12 +93,19 @@ export function openProjectPlugins(m: MachineId, id: string, query = ''): void {
   ui.inputFocus = `${m}/${id}`
 }
 
+export function openSchedule(id: string): void {
+  ui.dialog = 'schedule'
+  ui.schedule = id
+  ui.preset = null
+}
+
 export function closeDialog(): void {
   ui.dialog = 'none'
   ui.section = 'thisDevice'
   ui.preset = null
   ui.machine = 'local'
   ui.session = null
+  ui.schedule = null
   ui.query = ''
   ui.machinesOpts = null
 }
