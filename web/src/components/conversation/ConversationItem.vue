@@ -49,6 +49,7 @@ const decision = computed(() =>
 )
 
 const small = 'text-[12px] text-faint'
+const wrapped = 'min-w-0 break-words whitespace-pre-wrap'
 
 type Shown = ToolItem & { picture: { id: string; path: string; title: string | null } }
 const picture = computed<Shown | null>(() => {
@@ -113,13 +114,13 @@ const picture = computed<Shown | null>(() => {
     </p>
     <div
       v-else-if="item.type === 'request'"
-      class="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px]"
+      class="flex min-w-0 flex-col gap-1 rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px]"
       :data-kind="item.kind"
       data-test="answered-request"
     >
-      <span class="min-w-0 flex-1 break-words whitespace-pre-wrap text-fg-2" data-test="request-title" :data-find="item.label === null ? undefined : ''">{{ item.title }}</span>
-      <span v-if="item.label !== null" class="shrink-0 font-medium text-fg" data-test="request-label" data-find>{{ item.label }}</span>
-      <span v-else :class="['shrink-0', small]" data-test="request-cancelled">{{ texts.cancelled }}</span>
+      <span :class="[wrapped, 'text-fg-2']" data-test="request-title" :data-find="item.label === null ? undefined : ''">{{ item.title }}</span>
+      <span v-if="item.label !== null" :class="[wrapped, 'font-medium text-fg']" data-test="request-label" data-find>{{ item.label }}</span>
+      <span v-else :class="[wrapped, small]" data-test="request-cancelled">{{ texts.cancelled }}</span>
     </div>
     <ThinkingRow
       v-else-if="item.type === 'thinking'"

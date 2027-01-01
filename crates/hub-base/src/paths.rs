@@ -72,6 +72,7 @@ pub struct PathRule {
     pub upload: Upload,
     pub forward: Forward,
     pub socket: bool,
+    pub view_pass: bool,
 }
 
 impl PathRule {
@@ -83,6 +84,7 @@ impl PathRule {
             upload: Upload::No,
             forward: Forward::Allowed,
             socket: false,
+            view_pass: false,
         }
     }
 }
@@ -138,6 +140,16 @@ impl PathRules {
 
     pub fn is_socket(&self, path: &str) -> bool {
         self.of(path).any(|rule| rule.socket)
+    }
+
+    pub fn takes_view_pass(&self, path: &str) -> bool {
+        let marked = |path: &str| self.of(path).any(|rule| rule.view_pass);
+        let forwarded = || {
+            raw_rest(path).is_some_and(|rest| {
+                !path.starts_with("/api/machines//") && marked(&format!("/api/{rest}"))
+            })
+        };
+        marked(path) || forwarded()
     }
 }
 

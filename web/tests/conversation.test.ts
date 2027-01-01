@@ -36,6 +36,20 @@ describe('conversation', () => {
     expect(view.items).toEqual([{ ...item, by: 'lead' }])
   })
 
+  it.each([
+    ['answered', 'question', '1. Blue\n2. L', '1. Which color?\n2. What size?'],
+    ['cancelled', 'question', null, '1. Which color?\n2. What size?'],
+    ['answered', 'permission', 'Allow once', 'Pick'],
+  ])('a closed question keeps what was asked: %s %s', (outcome, kind, label, title) => {
+    const view = viewOf()
+    const texts = kind === 'question' ? ['Which color?', 'What size?'] : []
+    const questions = texts.map((text, i) => ({ id: `${i}`, text, options: [], multi: false }))
+    const request = { requestId: 'r1', kind, title: 'Pick', body: null, options: [], questions }
+    applyEvent(view, ev('request', request))
+    applyEvent(view, ev('request_closed', { requestId: 'r1', outcome, label }))
+    expect(view.items).toEqual([{ type: 'request', kind, title, label }])
+  })
+
   it('tool events fold like the core', () => {
     const view = viewOf()
     const diff = { path: 'src/main.rs', oldText: 'fn a() {}\n', newText: 'fn b() {}\n' }

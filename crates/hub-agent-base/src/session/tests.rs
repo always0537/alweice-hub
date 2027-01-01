@@ -924,6 +924,51 @@ fn folder_turns_closed_requests_into_items() {
 }
 
 #[test]
+fn a_closed_question_keeps_what_was_asked() {
+    use RequestKind::{Permission, Question};
+    let one: &[&str] = &["Which color?"];
+    let two: &[&str] = &["Which color?", "What size?"];
+    let numbered = "1. Which color?\n2. What size?";
+    for (kind, texts, label, title) in [
+        (Question, one, Some("Blue"), "Which color?"),
+        (Question, two, Some("1. Blue\n2. L"), numbered),
+        (Question, two, None, numbered),
+        (Question, &[""], Some("Blue"), "Pick"),
+        (Permission, &[], Some("Allow once"), "Pick"),
+    ] {
+        let question = |(i, text): (usize, &&str)| super::Question {
+            id: i.to_string(),
+            text: text.to_string(),
+            options: vec![],
+            multi: false,
+            own: true,
+        };
+        let outcome = match label {
+            Some(_) => RequestOutcome::Answered,
+            None => RequestOutcome::Cancelled,
+        };
+        let items = fold(&[
+            SessionEvent::Request(Request {
+                request_id: "q1".into(),
+                kind,
+                title: "Pick".into(),
+                body: None,
+                options: vec![],
+                questions: texts.iter().enumerate().map(question).collect(),
+            }),
+            closed("q1", outcome, label),
+        ]);
+        let want = Item::Request {
+            kind,
+            title: title.into(),
+            label: label.map(str::to_string),
+            by: None,
+        };
+        assert_eq!(items, [want]);
+    }
+}
+
+#[test]
 fn folder_turns_turn_ends_into_notices() {
     let items = fold(&[
         SessionEvent::TurnEnded(TurnEnd::Done),

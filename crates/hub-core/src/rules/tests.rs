@@ -10,10 +10,11 @@ const HOST: &str = "127.0.0.1:7801";
 const K64: usize = 65_536;
 const M1: usize = 1_048_576;
 
-const PICTURE_PAGE: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
+const PICTURE_PAGE: &str = "sandbox allow-scripts; \
+     default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
+     script-src https: data: blob: 'unsafe-inline' 'unsafe-eval' \
      http://127.0.0.1:7801/picture-lib/ https://127.0.0.1:7801/picture-lib/; \
-     style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
-     connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; \
+     connect-src https: wss: data: blob:; object-src 'none'; form-action 'none'; \
      base-uri 'none'; frame-ancestors http://127.0.0.1:7801 https://127.0.0.1:7801";
 const RAW_FILE: &str = "sandbox; default-src 'none'; img-src http://127.0.0.1:7801 \
      https://127.0.0.1:7801 data:; style-src 'unsafe-inline'";
@@ -499,4 +500,31 @@ fn path_rules_match_the_rules_before_hub_base() {
             "{path}"
         );
     }
+}
+
+#[test]
+fn only_picture_pages_take_a_view_pass() {
+    let rules = path_rules();
+    let takes = |path: &str| {
+        (
+            rules.takes_view_pass(path),
+            rules.takes_view_pass(&format!("/api/machines/m1{path}")),
+        )
+    };
+    assert_eq!(takes("/api/pictures/p1/view"), (true, true));
+    for path in [
+        "/api/pictures/p1",
+        "/api/pictures/p1/view/",
+        "/api/pictures/p1/view/x",
+        "/api/files/raw",
+        "/api/attachments/x.png",
+        "/api/sessions",
+        "/api/events",
+        "/api/view-pass",
+        "/api/machines/m2/api/pictures/p1/view",
+    ] {
+        let here = path.starts_with("/api/machines/");
+        assert_eq!(takes(path), (here, false), "{path}");
+    }
+    assert!(!rules.takes_view_pass("/api/machines//api/pictures/p1/view"));
 }

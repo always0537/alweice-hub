@@ -1491,7 +1491,7 @@ async fn live_answers_questions() {
         Some(SessionEvent::RequestClosed {
             request_id: "q2".to_string(),
             outcome: hub_agent_base::session::RequestOutcome::Answered,
-            label: Some("A, B; L".to_string()),
+            label: Some("1. A, B\n2. L".to_string()),
             by: None,
         })
     );
@@ -1510,7 +1510,7 @@ async fn live_answers_questions() {
         Some(SessionEvent::RequestClosed {
             request_id: "q2".to_string(),
             outcome: hub_agent_base::session::RequestOutcome::Answered,
-            label: Some("B,  C, D ; M".to_string()),
+            label: Some("1. B,  C, D \n2. M".to_string()),
             by: None,
         })
     );

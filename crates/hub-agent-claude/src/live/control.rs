@@ -126,7 +126,7 @@ pub(super) fn refused(asked: &Asked, words: &str, from: WordsFrom) -> Value {
     let message = match (from, asked.by_subagent) {
         (WordsFrom::User, false) => return not_answered(),
         (WordsFrom::User, true) => format!("The user did not allow this and replied: {words}"),
-        (WordsFrom::Lead, _) if words.is_empty() => denied(asked.kind).to_string(),
+        (WordsFrom::Lead, _) if words.is_empty() => denied(asked.request.kind).to_string(),
         (WordsFrom::Lead, false) => {
             "Your lead, which decides for the user, did not allow this and sent you a message."
                 .to_string()
@@ -148,16 +148,15 @@ fn denied(kind: RequestKind) -> &'static str {
 #[derive(Debug, Clone)]
 pub(super) struct Asked {
     pub request_id: Value,
-    pub kind: RequestKind,
+    pub request: Request,
     pub input: Value,
     pub suggestions: Vec<Value>,
-    pub options: Vec<RequestOption>,
     pub by_subagent: bool,
 }
 
 pub(super) enum Incoming {
     Answer(Value),
-    Ask(Box<(Request, Asked)>),
+    Ask(Box<Asked>),
     Nothing,
 }
 
@@ -176,7 +175,7 @@ pub(super) fn incoming(message: &Value) -> Incoming {
         return Incoming::Nothing;
     };
     match ask(request_id, request) {
-        Ok((asked, request)) => Incoming::Ask(Box::new((request, asked))),
+        Ok(asked) => Incoming::Ask(Box::new(asked)),
         Err(text) => Incoming::Answer(error(request_id, &text)),
     }
 }
@@ -264,7 +263,7 @@ fn option(id: &str, label: &str, role: Option<OptionRole>) -> RequestOption {
 /// the callback: the order the fields are read in, a missing one answered with its `KeyError` text)
 ///
 /// `AskUserQuestion` takes its answers in `updatedInput`, as Claude Code's documentation says.
-fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> {
+fn ask(request_id: &Value, request: &Value) -> Result<Asked, String> {
     let input = request.get("input").ok_or_else(|| key_error("input"))?;
     let suggestions: Vec<Value> = match request.get("permission_suggestions") {
         Some(Value::Array(list)) => list.clone(),
@@ -337,23 +336,20 @@ fn ask(request_id: &Value, request: &Value) -> Result<(Asked, Request), String> 
             (RequestKind::Permission, None, options, Vec::new())
         }
     };
-    let asked = Asked {
+    Ok(Asked {
         request_id: request_id.clone(),
-        kind,
+        request: Request {
+            request_id: id_text(request_id),
+            kind,
+            title,
+            body,
+            options,
+            questions,
+        },
         input: input.clone(),
         suggestions,
-        options: options.clone(),
         by_subagent: request.get("agent_id").is_some_and(py_truthy),
-    };
-    let request = Request {
-        request_id: id_text(request_id),
-        kind,
-        title,
-        body,
-        options,
-        questions,
-    };
-    Ok((asked, request))
+    })
 }
 
 /// ported from claude-agent-sdk 0.2.190 types.py PermissionUpdate.from_dict and to_dict, and
@@ -400,19 +396,17 @@ fn permission_update_to_wire(suggestion: &Value) -> Option<Value> {
 
 /// ported from claude-agent-sdk 0.2.205 _internal/permissions.py answer_permission_request (the
 /// `PermissionResultAllow` and `PermissionResultDeny` shapes)
-pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, String), String> {
-    match (asked.kind, answer) {
+pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<Value, String> {
+    let request = &asked.request;
+    match (request.kind, answer) {
         (RequestKind::Permission | RequestKind::Plan, Answer::Option { option_id }) => {
-            let label = asked
-                .options
-                .iter()
-                .find(|o| o.id == *option_id)
-                .map(|o| o.label.clone())
-                .ok_or_else(|| format!("no option {option_id}"))?;
+            if !request.options.iter().any(|o| o.id == *option_id) {
+                return Err(format!("no option {option_id}"));
+            }
             let response = match option_id.as_str() {
                 "allow" => json!({"behavior": "allow", "updatedInput": asked.input}),
                 "deny" => {
-                    json!({"behavior": "deny", "message": denied(asked.kind)})
+                    json!({"behavior": "deny", "message": denied(request.kind)})
                 }
                 id => {
                     let suggestion = id
@@ -427,12 +421,11 @@ pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, 
                     response
                 }
             };
-            Ok((response, label))
+            Ok(response)
         }
         (RequestKind::Question, Answer::Answers { answers, own }) => {
             let questions = asked.input.get("questions").cloned().unwrap_or(Value::Null);
             let mut by_text = serde_json::Map::new();
-            let mut labels = Vec::new();
             for (i, question) in questions.as_array().into_iter().flatten().enumerate() {
                 let options = question.get("options").and_then(Value::as_array);
                 let id = i.to_string();
@@ -452,14 +445,12 @@ pub(super) fn answer_response(asked: &Asked, answer: &Answer) -> Result<(Value, 
                 picked.extend(own.get(&id).cloned());
                 let joined = picked.join(", ");
                 let text = question.get("question").map(shown).unwrap_or_default();
-                by_text.insert(text, Value::String(joined.clone()));
-                labels.push(joined);
+                by_text.insert(text, Value::String(joined));
             }
-            let response = json!({
+            Ok(json!({
                 "behavior": "allow",
                 "updatedInput": {"questions": questions, "answers": by_text},
-            });
-            Ok((response, labels.join("; ")))
+            }))
         }
         _ => Err("the answer does not fit the request".to_string()),
     }

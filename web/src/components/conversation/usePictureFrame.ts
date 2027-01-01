@@ -2,12 +2,15 @@ import { onBeforeUnmount, ref, type Ref } from 'vue'
 import { machinePath, type MachineId } from '../../api'
 import {
   arrivedAt,
+  ASK_AGAIN_MS,
   closesView,
   HeightGovernor,
+  LOADING_TEXT_MS,
   NavigationWatch,
   newToken,
   PING,
   readMessage,
+  SLOW_LOAD_MS,
 } from './picture'
 
 export interface PictureFrameOptions {
@@ -22,6 +25,13 @@ export interface PictureFrameOptions {
   onClose?: () => void
 }
 
+export function useLoadingText(): Ref<boolean> {
+  const due = ref(false)
+  const timer = setTimeout(() => (due.value = true), LOADING_TEXT_MS)
+  onBeforeUnmount(() => clearTimeout(timer))
+  return due
+}
+
 export function usePictureFrame(options: PictureFrameOptions) {
   const token = newToken()
   const path = `/api/pictures/${encodeURIComponent(options.id)}/view?t=${token}`
@@ -32,6 +42,7 @@ export function usePictureFrame(options: PictureFrameOptions) {
   const governor = new HeightGovernor(options.max, now)
   let readyTimer: ReturnType<typeof setTimeout> | undefined
   let heightTimer: ReturnType<typeof setTimeout> | undefined
+  let askTimer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
 
   function stop() {
@@ -40,6 +51,20 @@ export function usePictureFrame(options: PictureFrameOptions) {
     window.removeEventListener('message', onMessage)
     clearTimeout(readyTimer)
     clearTimeout(heightTimer)
+    clearTimeout(askTimer)
+  }
+
+  function ping() {
+    try {
+      options.frame.value?.contentWindow?.postMessage(PING, '*')
+    } catch {
+    }
+  }
+
+  function askWhileLoading() {
+    watch.onAsk(now())
+    ping()
+    askTimer = setTimeout(askWhileLoading, ASK_AGAIN_MS)
   }
 
   function check() {
@@ -91,6 +116,7 @@ export function usePictureFrame(options: PictureFrameOptions) {
     if (message.kind === 'ready') {
       if (!watch.onReady(arrivedAt(e.timeStamp, now()))) return
       clearTimeout(readyTimer)
+      clearTimeout(askTimer)
       if (!ready.value) {
         ready.value = true
         options.onReady()
@@ -106,17 +132,16 @@ export function usePictureFrame(options: PictureFrameOptions) {
 
   function onLoad() {
     if (stopped) return
+    clearTimeout(askTimer)
     watch.onLoad(now())
     check()
     if (stopped) return
-    try {
-      options.frame.value?.contentWindow?.postMessage(PING, '*')
-    } catch {
-    }
+    ping()
     waitForReady()
   }
 
   window.addEventListener('message', onMessage)
+  askTimer = setTimeout(askWhileLoading, SLOW_LOAD_MS)
   onBeforeUnmount(stop)
 
   return { src, ready, onLoad, stop }
