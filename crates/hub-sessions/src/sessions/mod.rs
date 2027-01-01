@@ -37,6 +37,7 @@ mod recent;
 mod rename;
 mod reports;
 mod returns;
+mod runs;
 mod stopping;
 mod team_mail;
 mod teams;
@@ -55,6 +56,7 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
 pub use returns::{Installing, ReturnNote, ReturnNoteKind};
+pub use runs::{RunState, RunView, ScheduleName};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -104,6 +106,7 @@ pub struct SessionView {
     pub report: Option<Reports>,
     pub unread: BTreeMap<String, i64>,
     pub asks: Vec<Ask>,
+    pub schedule: Option<ScheduleName>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -280,6 +283,7 @@ pub enum SessionError {
     NoSuchReport,
     NotAWorker,
     UserOnly,
+    RunNotFound,
     Internal(String),
 }
 
@@ -323,6 +327,7 @@ impl SessionError {
             SessionError::TeamTaken => "TEAM_TAKEN",
             SessionError::NotAWorker => "NOT_A_WORKER",
             SessionError::UserOnly => "USER_ONLY",
+            SessionError::RunNotFound => "RUN_NOT_FOUND",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -334,7 +339,8 @@ impl SessionError {
             | SessionError::RemoveAgentNotFound
             | SessionError::SessionNotInFolder
             | SessionError::RequestNotFound
-            | SessionError::NotQueued => StatusCode::NOT_FOUND,
+            | SessionError::NotQueued
+            | SessionError::RunNotFound => StatusCode::NOT_FOUND,
             SessionError::AgentUnavailable(_)
             | SessionError::AlreadyAdded
             | SessionError::SessionEnded
@@ -437,6 +443,7 @@ impl fmt::Display for SessionError {
             SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
             SessionError::NotAWorker => f.write_str("This session is not a worker."),
             SessionError::UserOnly => f.write_str("Only the user can answer this."),
+            SessionError::RunNotFound => f.write_str("Run not found."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)
@@ -818,6 +825,7 @@ impl Sessions {
             title_by_user: false,
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
             lead: None,
+            schedule: None,
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
         let view = self.view(row).await?;

@@ -212,6 +212,7 @@ impl Row {
             report: self.report,
             unread: self.unread.clone(),
             asks: Vec::new(),
+            schedule: self.schedule.clone(),
         }
     }
 }

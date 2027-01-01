@@ -226,6 +226,7 @@ impl Sessions {
             title_by_user: worker.title.is_some(),
             title: worker.title.unwrap_or_else(|| title_of(&task.text)),
             lead: Some(worker.lead),
+            schedule: None,
             has_prompt: true,
         };
         let (view, _) = self.open_new(opening, owner).await?;

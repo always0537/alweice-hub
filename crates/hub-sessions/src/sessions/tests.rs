@@ -329,6 +329,12 @@ fn errors_have_their_codes_and_messages() {
             "Another Hub runs this team now.",
         ),
         (
+            SessionError::RunNotFound,
+            404,
+            "RUN_NOT_FOUND",
+            "Run not found.",
+        ),
+        (
             SessionError::Internal("disk I/O error".into()),
             500,
             "INTERNAL",
@@ -427,6 +433,7 @@ async fn list_is_newest_first() {
             report: None,
             unread: BTreeMap::new(),
             asks: Vec::new(),
+            schedule: None,
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -688,6 +695,7 @@ async fn import_adds_a_row() {
             report: None,
             unread: BTreeMap::new(),
             asks: Vec::new(),
+            schedule: None,
         }
     );
     assert_eq!(

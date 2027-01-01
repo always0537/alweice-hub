@@ -88,6 +88,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 39,
         sql: include_str!("../migrations/0039_session_returns.sql"),
     },
+    Migration {
+        number: 43,
+        sql: include_str!("../migrations/0043_session_runs.sql"),
+    },
 ];
 
 pub struct Deps {

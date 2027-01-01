@@ -30,6 +30,7 @@ fn insert(
         title_by_user: false,
         updated_at: START,
         lead: None,
+        schedule: None,
     };
     db::insert(conn, &new).map(|_| ())
 }

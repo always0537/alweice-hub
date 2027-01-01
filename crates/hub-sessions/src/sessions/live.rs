@@ -23,6 +23,7 @@ use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
 use super::leaving::Leaving;
 use super::returns::{Parked, ReturnNote, Returning, Settings, Unfinished};
+use super::runs::ScheduleName;
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
@@ -150,6 +151,7 @@ pub(super) struct Opening<'a> {
     pub title: String,
     pub title_by_user: bool,
     pub lead: Option<TeamMember>,
+    pub schedule: Option<ScheduleName>,
     pub has_prompt: bool,
 }
 
@@ -587,6 +589,7 @@ impl Sessions {
             title_by_user: opening.title_by_user,
             updated_at: self.clock.now(),
             lead: opening.lead,
+            schedule: opening.schedule,
         };
         let row = match self.with_db(move |conn| db::insert(conn, &new)).await {
             Ok(row) => row,
@@ -627,6 +630,7 @@ impl Sessions {
             },
             title_by_user: false,
             lead: None,
+            schedule: None,
             has_prompt,
         };
         let (view, commands) = self.open_new(opening, owner).await?;
