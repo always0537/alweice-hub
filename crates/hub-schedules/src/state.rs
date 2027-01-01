@@ -98,27 +98,6 @@ impl Edit {
     }
 }
 
-#[must_use = "nothing may wait to run any more"]
-pub fn begin(conn: &Connection, schedule: &str, run: &str) -> rusqlite::Result<bool> {
-    let Some(before) = store::one(conn, schedule)? else {
-        return Ok(false);
-    };
-    if before.waiting.is_none() {
-        return Ok(false);
-    }
-    let begun = Schedule {
-        waiting: None,
-        runs: Runs {
-            newest: Some(run.to_string()),
-            is_for_this_time: true,
-            ..before.runs
-        },
-        ..before
-    };
-    store::write(conn, &begun)?;
-    Ok(true)
-}
-
 impl Inner {
     pub(crate) fn zone(&self) -> TimeZone {
         self.hooks.zone()
@@ -339,6 +318,18 @@ impl SchedulesState {
             Ok(due)
         });
         looked.await
+    }
+
+    #[must_use = "nothing may wait to run any more"]
+    pub fn begin(&self, conn: &Connection, schedule: &str, run: &str) -> rusqlite::Result<bool> {
+        let Some(mut schedule) = store::one(conn, schedule)? else {
+            return Ok(false);
+        };
+        let has_begun = schedule.begin(run, self.0.clock.now(), &self.0.zone());
+        if has_begun {
+            store::write(conn, &schedule)?;
+        }
+        Ok(has_begun)
     }
 
     pub async fn note(&self, schedule: &str, note: Note) -> Result<(), String> {

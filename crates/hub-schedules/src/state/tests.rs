@@ -394,6 +394,86 @@ async fn a_single_time_that_failed_stays_until_it_is_done() {
 }
 
 #[tokio::test]
+async fn a_run_before_the_single_time_is_one_more() {
+    for outcome in [
+        Outcome::Done,
+        Outcome::Nothing,
+        Outcome::Stopped,
+        failed(Problem::CannotStart),
+    ] {
+        let rig = Rig::start().await;
+        let id = rig.create(once_at_17()).await;
+        rig.run(&id, "01A").await;
+        rig.finish(&id, "01A", outcome).await;
+        assert_eq!(rig.paused(&id).await, None);
+        assert_eq!(rig.view(&id).await.unwrap().next_at, Some(AT_17));
+        assert_eq!(rig.waits().await, []);
+
+        rig.clock.advance(HOUR);
+        assert_eq!(rig.waits().await, [(AT_17, false)]);
+        assert!(rig.begin(&id, "01B").await);
+        rig.finish(&id, "01B", Outcome::Done).await;
+        assert_eq!(rig.schedule(&id).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_single_time_that_comes_during_an_earlier_run_still_runs() {
+    for outcome in [Outcome::Done, failed(Problem::CutOff)] {
+        for ends_before_it_is_seen in [true, false] {
+            let rig = Rig::start().await;
+            let id = rig.create(once_at_17()).await;
+            rig.run(&id, "01A").await;
+            rig.clock.advance(HOUR);
+            if !ends_before_it_is_seen {
+                assert_eq!(rig.waits().await, [(AT_17, false)]);
+            }
+            rig.finish(&id, "01A", outcome.clone()).await;
+            assert_eq!(rig.paused(&id).await, None);
+            assert_eq!(rig.waits().await, [(AT_17, false)]);
+
+            assert!(rig.begin(&id, "01B").await);
+            rig.finish(&id, "01A", outcome.clone()).await;
+            assert_eq!(rig.paused(&id).await, None);
+            rig.finish(&id, "01B", Outcome::Done).await;
+            assert_eq!(rig.schedule(&id).await, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_run_asked_for_early_that_begins_at_the_single_time_is_the_run_of_it() {
+    for is_seen_first in [true, false] {
+        let rig = Rig::start().await;
+        let id = rig.create(once_at_17()).await;
+        rig.press(&id, Button::Run).await;
+        rig.clock.advance(HOUR);
+        if is_seen_first {
+            assert_eq!(rig.waits().await, [(START, true)]);
+        }
+        assert!(rig.begin(&id, "01A").await);
+        rig.clock.advance(60);
+        assert_eq!(rig.waits().await, []);
+        rig.finish(&id, "01A", Outcome::Stopped).await;
+        assert!(rig.paused(&id).await.is_some());
+
+        rig.run(&id, "01B").await;
+        rig.finish(&id, "01B", Outcome::Done).await;
+        assert_eq!(rig.schedule(&id).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_run_before_the_single_time_leaves_the_pause_of_the_user() {
+    let rig = Rig::start().await;
+    let id = rig.create(once_at_17()).await;
+    rig.press(&id, Button::Pause).await;
+    rig.run(&id, "01A").await;
+    rig.finish(&id, "01A", failed(Problem::CannotStart)).await;
+    assert_eq!(rig.paused(&id).await, Some(None));
+}
+
+#[tokio::test]
 async fn a_single_time_moved_while_it_runs_still_comes() {
     for outcome in [Outcome::Done, Outcome::Stopped] {
         let rig = Rig::start().await;

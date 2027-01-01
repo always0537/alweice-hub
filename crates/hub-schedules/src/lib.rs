@@ -25,7 +25,7 @@ use hub_teams::TeamsState;
 
 pub use folders::FoldersHere;
 pub use hooks::Hooks;
-pub use state::{Due, SchedulesState, begin};
+pub use state::{Due, SchedulesState};
 
 pub const MIGRATIONS: &[Migration] = &[Migration {
     number: 44,

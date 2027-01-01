@@ -224,8 +224,7 @@ impl Schedule {
             }
             Button::Resume if self.paused.take().is_some() => {
                 self.checked_until = now;
-                let is_over = self.comes_once() && self.when.next(now, zone).is_none();
-                if is_over {
+                if self.is_over(now, zone) {
                     self.waiting.get_or_insert(Waiting {
                         since: now,
                         by_user: false,
@@ -234,6 +233,18 @@ impl Schedule {
             }
             Button::Resume => {}
         }
+    }
+
+    pub(crate) fn begin(&mut self, run: &str, now: i64, zone: &TimeZone) -> bool {
+        if self.waiting.take().is_none() {
+            return false;
+        }
+        self.runs.newest = Some(run.to_string());
+        self.runs.is_for_this_time = self.is_over(now, zone);
+        if self.runs.is_for_this_time {
+            self.checked_until = now;
+        }
+        true
     }
 
     pub(crate) fn come_at(&mut self, when: When, now: i64) {
@@ -250,8 +261,8 @@ impl Schedule {
         self.waiting = self.waiting.filter(|waiting| waiting.by_user);
     }
 
-    fn comes_once(&self) -> bool {
-        matches!(self.when, When::At(_))
+    fn is_over(&self, now: i64, zone: &TimeZone) -> bool {
+        matches!(self.when, When::At(_)) && self.when.next(now, zone).is_none()
     }
 
     pub(crate) fn pause_for(&mut self, why: &str) -> bool {
@@ -276,7 +287,7 @@ impl Schedule {
 
     pub(crate) fn finish(&mut self, run: &str, outcome: &Outcome, now: i64) -> Finished {
         let is_newest = self.runs.newest.as_deref() == Some(run);
-        let ends_it = self.comes_once() && is_newest && self.runs.is_for_this_time;
+        let ends_it = is_newest && self.runs.is_for_this_time;
         let (state, why) = match outcome {
             Outcome::Nothing => (None, None),
             Outcome::Done => (Some(RunState::Done), None),

@@ -124,7 +124,11 @@ impl Rig {
 
     pub(crate) async fn begin(&self, id: &str, run: &str) -> bool {
         let (id, run) = (id.to_string(), run.to_string());
-        let begun = self.env.db.call(move |conn| crate::begin(conn, &id, &run));
+        let schedules = self.schedules.clone();
+        let begun = self
+            .env
+            .db
+            .call(move |conn| schedules.begin(conn, &id, &run));
         begun.await.unwrap()
     }
 
