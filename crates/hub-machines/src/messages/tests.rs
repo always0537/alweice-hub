@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use hub_live::caller::Caller;
@@ -67,13 +68,77 @@ impl Sight for FakeSight {
         Ok(self.seen.clone())
     }
 
-    async fn send(&self, _to: &str, _mail: &Mail) -> Option<Handed> {
+    async fn reach(&self, _machine: &str, _within: Duration) -> Reached {
+        Reached::Offline
+    }
+
+    async fn send(&self, _to: &str, _mail: &Mail, _within: Duration) -> Option<Handed> {
         self.handed.clone()
     }
 
     async fn call(&self, _session: &str, tool: &str, _args: &Value) -> Option<ToolOutcome> {
         let done = || ToolOutcome::Ok("By the team.".to_string());
         ["of_the_team", "of_both"].contains(&tool).then(done)
+    }
+}
+
+pub(crate) struct FarSight {
+    pub(crate) reached: Reached,
+    pub(crate) takes: Duration,
+    pub(crate) handed: Option<Handed>,
+    is_up: AtomicBool,
+    asked_for: Mutex<Vec<String>>,
+}
+
+impl FarSight {
+    pub(crate) fn new(reached: Reached, takes: Duration, handed: Option<Handed>) -> Arc<FarSight> {
+        Arc::new(FarSight {
+            reached,
+            takes,
+            handed,
+            is_up: AtomicBool::new(false),
+            asked_for: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn asked_for(&self) -> Vec<String> {
+        self.asked_for.lock().unwrap().clone()
+    }
+
+    fn note(&self, asked: String) {
+        self.asked_for.lock().unwrap().push(asked);
+    }
+}
+
+#[async_trait]
+impl Sight for FarSight {
+    async fn seen_by(&self, _session: &str) -> Result<Vec<InSight>, InboxError> {
+        let far = InSight {
+            reach: match self.is_up.load(Ordering::SeqCst) {
+                true => Reach::Running,
+                false => Reach::Offline,
+            },
+            on: Some("m1".to_string()),
+            ..in_sight("FAR", 1)
+        };
+        Ok(vec![in_sight("ME", 2), far])
+    }
+
+    async fn reach(&self, machine: &str, within: Duration) -> Reached {
+        self.note(format!("reach {machine} within {}", within.as_secs()));
+        tokio::time::sleep(self.takes).await;
+        let is_up = self.reached == Reached::Up;
+        self.is_up.store(is_up, Ordering::SeqCst);
+        self.reached
+    }
+
+    async fn send(&self, to: &str, _mail: &Mail, within: Duration) -> Option<Handed> {
+        self.note(format!("send {to} within {}", within.as_secs()));
+        self.handed.clone()
+    }
+
+    async fn call(&self, _session: &str, _tool: &str, _args: &Value) -> Option<ToolOutcome> {
+        None
     }
 }
 
@@ -112,12 +177,16 @@ pub(crate) struct Hub {
 
 impl Hub {
     pub(crate) async fn seeing(seen: Vec<InSight>) -> Hub {
+        let handed = None;
+        Hub::with(Arc::new(FakeSight { seen, handed })).await
+    }
+
+    pub(crate) async fn with(sight: Arc<dyn Sight>) -> Hub {
         let h = harness(vec![row("m1", 1)]);
         let state = state_with(&h, Arc::default()).await;
         let inbox: Arc<FakeInbox> = Arc::default();
         state.set_inbox(inbox.clone());
-        let handed = None;
-        state.set_sight(Arc::new(FakeSight { seen, handed }));
+        state.set_sight(sight);
         Hub { h, state, inbox }
     }
 
@@ -141,9 +210,12 @@ impl Fixture {
     }
 
     fn seeing(seen: Vec<InSight>, handed: Option<Handed>) -> Fixture {
+        Fixture::with(Arc::new(FakeSight { seen, handed }))
+    }
+
+    fn with(sight: Arc<dyn Sight>) -> Fixture {
         let fixture = Fixture::owned_by(None);
-        let sight = FakeSight { seen, handed };
-        fixture.messages.set_sight(Arc::new(sight));
+        fixture.messages.set_sight(sight);
         fixture
     }
 
@@ -564,4 +636,34 @@ async fn a_message_only_goes_where_it_can_arrive() {
     assert_eq!(send("OLD").await, delivered);
     let mail = ("OLD".to_string(), "hi".to_string());
     assert_eq!(fixture.inbox.delivered(), [mail]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_machine_of_an_offline_session_is_connected_first() {
+    let offline = "Not delivered: the session's machine is offline.";
+    let connecting = "Not delivered: Alweice Hub is still connecting to the session's machine. \
+         Try again in a minute.";
+    let ok = |text: &str| ToolOutcome::Ok(text.to_string());
+    let err = |text: &str| ToolOutcome::Err(text.to_string());
+    let in_team = "Delivered. list_sessions shows \"unread\" until it has read it.";
+    for (handed, delivered) in [
+        (None, "Delivered to the session."),
+        (Some(Handed::Delivered), in_team),
+    ] {
+        for (reached, takes, told, given) in [
+            (Reached::Up, 5, ok(delivered), Some(60)),
+            (Reached::Up, 50, ok(delivered), Some(20)),
+            (Reached::Offline, 5, err(offline), None),
+            (Reached::StillTrying, 50, err(connecting), None),
+        ] {
+            let sight = FarSight::new(reached, Duration::from_secs(takes), handed.clone());
+            let fixture = Fixture::with(sight.clone());
+            let args = json!({"session": "FAR", "text": "hi"});
+            let sent = fixture.messages.call("ME", SEND_MESSAGE, args, UNKNOWN);
+            assert_eq!(sent.await, told, "{reached:?}");
+            let mut asked_for = vec!["reach m1 within 50".to_string()];
+            asked_for.extend(given.map(|within| format!("send FAR within {within}")));
+            assert_eq!(sight.asked_for(), asked_for);
+        }
+    }
 }

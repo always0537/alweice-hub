@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{Arc, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
@@ -11,15 +12,16 @@ use crate::act::ActError;
 use crate::acting::Place;
 use crate::answers::{MAY_BE_DECIDED, request_id};
 use crate::handing::Handing;
-use crate::letters::SEND_WAIT;
 use crate::live::{LiveSessions, Seen};
-use crate::open::{RESEND_AFTER, text_of};
+use crate::open::{RESEND_AFTER, TOOL_WAIT, text_of};
 use crate::order::Pair;
 use crate::session::{HandedBy, WaitsFor};
 use crate::state::Inner;
 
 #[cfg(test)]
 mod tests;
+
+const ANSWER_WAIT: Duration = TOOL_WAIT.saturating_sub(Duration::from_secs(10));
 
 const ASKED: &str = "The user is asked now. The answer goes straight to the worker, and you will \
      be told the outcome.";
@@ -113,7 +115,7 @@ impl Inner {
             this.passing().remove(&passing.key());
             let _ = told.send(passed);
         });
-        match tokio::time::timeout(SEND_WAIT, answer).await {
+        match tokio::time::timeout(ANSWER_WAIT, answer).await {
             Ok(Ok(passed)) => passed.map(|()| ASKED),
             Ok(Err(_)) | Err(_) => Err(KEEPS_TRYING.to_string()),
         }

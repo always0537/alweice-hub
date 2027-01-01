@@ -33,5 +33,6 @@ async fn the_agents_of_every_machine_that_is_online_are_listed() {
     let there = json!({"machine": "dev-box", "agents": [listed("Work", true, true)]});
     assert_eq!(list().await, json!({"machines": [here, there]}));
     world.hubs.set_machine(false);
-    assert_eq!(list().await, json!({"machines": [here]}));
+    let away = json!({"machine": "dev-box", "agents": [], "online": false});
+    assert_eq!(list().await, json!({"machines": [here, away]}));
 }

@@ -407,6 +407,8 @@ pub(crate) struct FakeHubs {
     there: Arc<FakeSide>,
     events: broadcast::Sender<Arc<RemoteEvent>>,
     last_lists: Mutex<HashMap<String, String>>,
+    asked_to_reach: Mutex<Vec<String>>,
+    reached: watch::Sender<Option<bool>>,
 }
 
 struct FakeFeed(broadcast::Receiver<Arc<RemoteEvent>>);
@@ -422,6 +424,14 @@ impl Feed for FakeFeed {
 impl Hubs for FakeHubs {
     fn machines(&self) -> Vec<Machine> {
         self.machines.lock().unwrap().clone()
+    }
+
+    async fn reach(&self, machine: &str) -> bool {
+        let asked = || self.asked_to_reach.lock().unwrap();
+        asked().push(machine.to_string());
+        let mut reached = self.reached.subscribe();
+        let reached = reached.wait_for(Option::is_some).await.unwrap();
+        reached.unwrap()
     }
 
     fn on(&self, _machine: &str) -> Arc<dyn TeamSessions> {
@@ -511,6 +521,8 @@ impl World {
             there: there.clone(),
             events: broadcast::channel(CAPACITY).0,
             last_lists: Mutex::default(),
+            asked_to_reach: Mutex::default(),
+            reached: watch::Sender::new(Some(false)),
         });
         hubs.set_machine(false);
         before(&here, &there, &hubs);
@@ -651,6 +663,21 @@ impl World {
         self.wait("the machine to be forgotten", is_gone).await;
     }
 
+    pub(crate) async fn lose_the_machine(&self) {
+        self.disconnect();
+        self.wait("the machine to go", |live| !live.is_online(THERE))
+            .await;
+        self.hubs.keep_connecting();
+    }
+
+    pub(crate) async fn come_back_once_asked(&self) {
+        while self.hubs.asked_to_reach().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        self.connect();
+        self.hubs.reached.send_replace(Some(true));
+    }
+
     fn say_state(&self, state: &str) {
         let data = json!({"id": THERE, "state": state, "compatible": true});
         self.bus.publish("machine.state", None, data);
@@ -693,6 +720,24 @@ impl World {
 }
 
 impl FakeHubs {
+    pub(crate) fn keep_connecting(&self) {
+        self.reached.send_replace(None);
+    }
+
+    pub(crate) fn asked_to_reach(&self) -> Vec<String> {
+        self.asked_to_reach.lock().unwrap().clone()
+    }
+
+    pub(crate) fn add_offline_machine(&self, id: &str, name: &str) {
+        self.machines.lock().unwrap().push(Machine {
+            id: id.to_string(),
+            name: name.to_string(),
+            hub: Some(format!("hub-{id}")),
+            is_online: false,
+            has_teams: true,
+        });
+    }
+
     pub(crate) fn set_machine(&self, is_online: bool) {
         *self.machines.lock().unwrap() = vec![Machine {
             id: THERE.to_string(),

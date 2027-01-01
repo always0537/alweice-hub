@@ -1,12 +1,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::http::StatusCode;
+use tokio::time::Instant;
 
 use super::*;
 use crate::machines::tests::{m1, row};
 use crate::machines::{Reason, Route};
-use crate::messages::tests::{Hub, LAUNCH, in_sight};
-use crate::messages::{InSight, MailFrom, Reach};
+use crate::messages::tests::{FarSight, Hub, LAUNCH, in_sight};
+use crate::messages::{InSight, MailFrom, Reach, Reached};
 use crate::state::tests::comes_true;
 use crate::testing::remote::{Answer as Reply, FakeRemote, Seen, serve, serve_holding};
 use crate::testing::rig::{free_port, route_to};
@@ -199,4 +200,15 @@ async fn an_answer_lost_with_the_relay_is_handed_in_later() {
     assert_eq!(answers(), [done, done]);
     let once = ("MING".to_string(), "hi".to_string());
     assert_eq!(hub.inbox.delivered(), [once]);
+}
+
+#[tokio::test]
+async fn connecting_and_handing_over_take_70_seconds_at_most() {
+    let hub = Hub::with(FarSight::new(Reached::Up, Duration::from_secs(50), None)).await;
+    let launches = hub.h.machines.launches();
+    let _another_mail_goes_first = launches.turn(&m1(), "FAR").await;
+    tokio::time::pause();
+    let asked = Instant::now();
+    assert_eq!(hub.send("ME", "FAR").await, err(MAY_BE_THERE));
+    assert_eq!(asked.elapsed().as_secs(), 70);
 }
