@@ -46,7 +46,12 @@ impl TeamsState {
     pub(crate) fn new(env: &PartEnv, own: Hub, hubs: Arc<dyn Hubs>, tell: Tell) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
-        let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
+        let acting = Arc::new(Acting::new(
+            &own.id,
+            hubs.clone(),
+            live.clone(),
+            follower.clone(),
+        ));
         let turns = Arc::<Turns>::default();
         let changes = Arc::new(TeamChanges {
             own: own.clone(),

@@ -70,7 +70,7 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(
             tables(&conn),
             vec![
@@ -106,6 +106,7 @@ mod tests {
                 "service_sign_ins",
                 "service_tools",
                 "session_returns",
+                "session_runs",
                 "sessions",
                 "started",
                 "team_elsewhere",
@@ -138,7 +139,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -185,7 +186,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -235,6 +236,7 @@ mod tests {
             ("last_sent_at", "INTEGER", false, false),
             ("title_by_user", "INTEGER", true, false),
             ("last_report_no", "INTEGER", true, false),
+            ("schedule", "TEXT", false, false),
         ];
         assert_eq!(
             columns,
@@ -268,7 +270,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -295,7 +297,7 @@ mod tests {
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         let index: i64 = conn
             .query_row(
@@ -356,7 +358,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -371,7 +373,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -459,7 +461,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -478,7 +480,7 @@ mod tests {
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -507,6 +509,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "folders",
                 "hub_meta",
                 "machines",
@@ -597,7 +600,7 @@ mod tests {
         assert!(!before.contains(&"pictures".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -626,6 +629,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "hub_meta",
                 "machines",
                 "pictures",
@@ -659,7 +663,7 @@ mod tests {
     fn store_login_sessions_have_device_columns() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut stmt = conn
             .prepare(
                 "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('login_sessions')
@@ -725,7 +729,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         type Row = (
             String,
             i64,
@@ -850,7 +854,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
         assert_eq!(columns(&conn, "push_vapid"), vapid);
         assert_eq!(indexes(&conn), index);
@@ -885,7 +889,7 @@ mod tests {
         assert!(!before.contains(&"push_subscriptions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -914,6 +918,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "hub_meta",
                 "machines",
                 "push_subscriptions",
@@ -976,7 +981,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1005,6 +1010,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "hub_meta",
                 "machines",
                 "recent_folders",
@@ -1044,7 +1050,7 @@ mod tests {
     fn migrates_to_hub_meta() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(hub_meta_rows(&conn), 1);
         let id = hub_id(&conn).unwrap().unwrap();
         ulid::Ulid::from_string(&id).unwrap();
@@ -1065,7 +1071,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1094,6 +1100,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "hub_meta",
                 "machines",
                 "recent_folders",
@@ -1162,7 +1169,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn), expected);
         insert_machine(&conn, "m1", "hub-a").unwrap();
         assert!(insert_machine(&conn, "m2", "hub-a").is_err());
@@ -1182,7 +1189,7 @@ mod tests {
         assert!(!before.contains(&"machines".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1211,6 +1218,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "machines",
                 "recent_folders",
                 "trash_items",
@@ -1275,7 +1283,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn), expected);
         insert_recent_folder(&conn, "a1", "/w").unwrap();
         assert!(insert_recent_folder(&conn, "a1", "/w").is_err());
@@ -1296,7 +1304,7 @@ mod tests {
         assert!(!before.contains(&"recent_folders".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1325,6 +1333,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "recent_folders",
                 "trash_items",
                 "trash_roots",
@@ -1371,7 +1380,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn), expected);
         insert(&conn, "/home/wc/.alweice-trash-x").unwrap();
         assert!(insert(&conn, "/home/wc/.alweice-trash-x").is_err());
@@ -1391,7 +1400,7 @@ mod tests {
         assert!(!before.contains(&"trash_roots".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1420,6 +1429,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "trash_roots",
                 "trash_items",
                 "transfer_placed",
@@ -1484,7 +1494,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn), expected);
         assert_eq!(at_index(&conn), vec!["at".to_string()]);
         drop(conn);
@@ -1507,7 +1517,7 @@ mod tests {
         assert!(!before.contains(&"trash_items".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1536,6 +1546,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "trash_items",
                 "transfer_placed",
                 "transfers",
@@ -1586,7 +1597,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -1609,7 +1620,7 @@ mod tests {
         assert!(!before.contains(&"transfer_placed".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1638,6 +1649,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "transfer_placed",
                 "transfers",
                 "transfer_items",
@@ -1740,7 +1752,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         check(&conn);
         drop(conn);
 
@@ -1762,7 +1774,7 @@ mod tests {
         assert!(!before.contains(&"transfers".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1791,6 +1803,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "transfers",
                 "transfer_items",
                 "transfer_discards",
@@ -1856,7 +1869,7 @@ mod tests {
         assert!(!before.contains(&"file_roots".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1885,6 +1898,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "terminal_folders",
                 "terminal_settings",
                 "terminals",
@@ -1987,7 +2001,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2015,6 +2029,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "terminal_folders",
                 "terminal_settings",
                 "terminals",
@@ -2051,7 +2066,7 @@ mod tests {
         assert!(!before.contains(&"project_switches".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2077,6 +2092,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "terminal_folders",
                 "terminal_settings",
                 "terminals",
@@ -2110,7 +2126,7 @@ mod tests {
         assert!(!before.contains(&"plugin_pending".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2136,6 +2152,7 @@ mod tests {
                 "workers",
                 "started",
                 "session_returns",
+                "session_runs",
                 "terminal_folders",
                 "terminal_settings",
                 "terminals",
@@ -2162,7 +2179,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         assert_eq!(count_rows(&conn, "started"), 0);
         assert_eq!(count_rows(&conn, "machines"), 2);
 
@@ -2216,7 +2233,7 @@ mod tests {
         assert!(!before.contains(&"plugin_settings".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2240,6 +2257,7 @@ mod tests {
                 "teams",
                 "workers",
                 "session_returns",
+                "session_runs",
                 "terminal_folders",
                 "terminal_settings",
                 "terminals",
@@ -2280,7 +2298,7 @@ mod tests {
         assert!(!before.contains(&"plugin_removals".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
+        assert_eq!(version(&conn).unwrap(), 43);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2303,6 +2321,7 @@ mod tests {
                 "teams",
                 "workers",
                 "session_returns",
+                "session_runs",
                 "terminal_folders",
                 "terminal_settings",
                 "terminals",
@@ -2407,8 +2426,14 @@ mod tests {
         drop(conn);
 
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 42);
-        before.extend(["machine_updates", "service_lists", "session_returns"].map(str::to_string));
+        assert_eq!(version(&conn).unwrap(), 43);
+        let added = [
+            "machine_updates",
+            "service_lists",
+            "session_returns",
+            "session_runs",
+        ];
+        before.extend(added.map(str::to_string));
         before.sort();
         assert_eq!(tables(&conn), before);
         assert_eq!(count_rows(&conn, "sessions"), 2);
@@ -2428,6 +2453,49 @@ mod tests {
         conn.execute("DELETE FROM sessions WHERE id = '01A'", [])
             .unwrap();
         assert_eq!(count_rows(&conn, "session_returns"), 1);
+    }
+
+    #[test]
+    fn session_runs_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..42]).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+             VALUES ('01A', 'a1', 's1', '/w', 'One', 7)",
+            [],
+        )
+        .unwrap();
+        let mut before = tables(&conn);
+        drop(conn);
+
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 43);
+        before.push("session_runs".to_string());
+        before.sort();
+        assert_eq!(tables(&conn), before);
+        let of_session = "SELECT title, schedule FROM sessions WHERE id = '01A'";
+        let row: (String, Option<String>) = conn
+            .query_row(of_session, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(row, ("One".to_string(), None));
+
+        let add = |session: &str| {
+            conn.execute(
+                "INSERT INTO session_runs (id, session, started_at) VALUES ('01R', ?1, 9)",
+                [session],
+            )
+        };
+        add("01A").unwrap();
+        assert!(add("01B").is_err());
+        conn.execute("DELETE FROM sessions", []).unwrap();
+        let of_run = "SELECT session, state, why, is_read, ended_at FROM session_runs";
+        let run: (String, String, Option<String>, bool, Option<i64>) = conn
+            .query_row(of_run, [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap();
+        let started = ("01A".to_string(), "working".to_string(), None, false, None);
+        assert_eq!(run, started);
     }
 
     fn count_rows(conn: &Connection, table: &str) -> i64 {

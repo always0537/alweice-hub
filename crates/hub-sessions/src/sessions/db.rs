@@ -9,6 +9,7 @@ use super::SessionError;
 use super::leaving::{Leaving, leaving_leads_here};
 use super::recent;
 use super::rename::normalize;
+use super::runs::ScheduleName;
 use super::team_mail::Unread;
 use super::teams::{self, Now, Reports, Team, TeamMember};
 
@@ -30,6 +31,7 @@ pub(super) struct Row {
     pub team: Option<Team>,
     pub report: Option<Reports>,
     pub unread: Unread,
+    pub schedule: Option<ScheduleName>,
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,
@@ -42,7 +44,8 @@ const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_se
         (SELECT json_group_object(m.sender, m.unread) FROM (
             SELECT sender, count(*) AS unread FROM team_mail
             WHERE session = s.id AND json_extract(mail, '$.kind') IS NOT 'report'
-            GROUP BY sender) m)
+            GROUP BY sender) m),
+        s.schedule
     FROM sessions s JOIN agents a ON a.id = s.agent_id
     LEFT JOIN workers w ON w.session = s.id
     LEFT JOIN teams t ON t.lead = s.id";
@@ -71,6 +74,7 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         });
     }
     let unread: String = r.get(21)?;
+    let schedule: Option<String> = r.get(22)?;
     Ok(Row {
         id: r.get(0)?,
         agent_id: r.get(1)?,
@@ -89,6 +93,10 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         report,
         unread: serde_json::from_str(&unread)
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(21, Type::Text, e.into()))?,
+        schedule: schedule
+            .map(|schedule| serde_json::from_str(&schedule))
+            .transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(22, Type::Text, e.into()))?,
     })
 }
 
@@ -223,6 +231,7 @@ pub(super) struct NewSession {
     pub title_by_user: bool,
     pub updated_at: i64,
     pub lead: Option<TeamMember>,
+    pub schedule: Option<ScheduleName>,
 }
 
 pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, SessionError> {
@@ -239,9 +248,11 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
     if !agent_exists {
         return Err(SessionError::AgentNotFound);
     }
+    let schedule = new.schedule.as_ref().map(serde_json::to_string);
     let result = tx.execute(
-        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, title_by_user, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, title_by_user,
+             updated_at, schedule)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             new.id,
             new.agent_id,
@@ -249,7 +260,8 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
             new.cwd,
             new.title,
             new.title_by_user,
-            new.updated_at
+            new.updated_at,
+            schedule.transpose().map_err(internal)?,
         ],
     );
     match result {

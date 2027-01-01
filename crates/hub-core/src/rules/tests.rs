@@ -86,6 +86,20 @@ fn path_rules_match_the_rules_before_hub_base() {
             Refused,
             None,
         ),
+        (
+            "/api/session-runs",
+            (M1, K64),
+            (false, false),
+            Refused,
+            None,
+        ),
+        (
+            "/api/session-runs/x",
+            (M1, K64),
+            (false, false),
+            Refused,
+            None,
+        ),
         ("/api/teams/move", (K64, K64), (false, false), Refused, None),
         (
             "/api/sessions/s1/teams",

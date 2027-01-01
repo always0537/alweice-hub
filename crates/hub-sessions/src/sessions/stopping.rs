@@ -20,7 +20,18 @@ pub(super) struct Names {
 pub(super) struct Stopping {
     asked: bool,
     by_user: bool,
+    goes_on: bool,
     waited_for: Option<Work>,
+}
+
+impl Stopping {
+    pub(super) fn is_asked(&self) -> bool {
+        self.asked
+    }
+
+    pub(super) fn is_followed_by_more(&self) -> bool {
+        self.goes_on || (self.asked && !self.by_user)
+    }
 }
 
 #[derive(Clone)]
@@ -131,6 +142,19 @@ impl Live {
         self.wait_no_longer_for(id);
     }
 
+    pub(super) fn is_told_to_go_on(&mut self, id: &str) {
+        if let Some(handle) = self.running(id) {
+            handle.stopping.goes_on = false;
+        }
+    }
+
+    pub(super) fn stopping_of(&self, id: &str) -> Stopping {
+        match self.entries.get(id) {
+            Some(Entry::Running(handle)) => handle.stopping.clone(),
+            _ => Stopping::default(),
+        }
+    }
+
     pub(super) fn user_or_session_wrote(&mut self, id: &str) {
         if let Some(handle) = self.running(id) {
             handle.stopping.by_user = false;
@@ -154,6 +178,7 @@ impl Sessions {
                 handle.stopping = Stopping {
                     asked: true,
                     by_user: false,
+                    goes_on: false,
                     waited_for: Some(work),
                 };
                 self.tell(id, handle, HubEvent::Stop);
@@ -174,6 +199,7 @@ impl Sessions {
                 let stopping = std::mem::take(&mut handle.stopping);
                 if stopping.asked && !stopping.by_user && !handle.ending {
                     handle.has_to_be_told();
+                    handle.stopping.goes_on = true;
                     let _ = handle.commands.send(Command::GoOn);
                     if let Err(e) = self.refuse_paused(&handle.agent_id) {
                         let event = HubEvent::NotUpdated;

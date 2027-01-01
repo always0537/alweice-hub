@@ -7,13 +7,14 @@ use hub_base::log::Log;
 use hub_sessions::sessions::{self, Caller, SessionError, SessionView, Sessions};
 use hub_sessions::sessions_api::session_name;
 use hub_teams::act::{
-    ActError, Agents, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail,
-    TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
+    RunStatus, RunTo, TeamMail, TeamSessions,
 };
 use hub_teams::session::{HandedBy, Member, Session, Team};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use ulid::Ulid;
 
 use crate::adapters::AgentParts;
 use crate::agents::{AgentChanges, ChangeError};
@@ -52,6 +53,21 @@ fn lead_answer(answer: LeadAnswer) -> sessions::LeadAnswer {
             kind: Some(MailKind::Lead),
             ..Mail::new(from, reason)
         }))),
+    }
+}
+
+fn run_to(to: RunTo) -> sessions::RunTo {
+    match to {
+        RunTo::Session(session) => sessions::RunTo::Session(session),
+        RunTo::New {
+            agent_id,
+            cwd,
+            model,
+        } => sessions::RunTo::New {
+            agent_id,
+            cwd,
+            model,
+        },
     }
 }
 
@@ -233,5 +249,29 @@ impl TeamSessions for SessionsHere {
                 Err(refused(internal(&self.log, "remove agent", detail)))
             }
         }
+    }
+
+    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError> {
+        let name = session_name(&run.schedule.name).map_err(refused)?;
+        let new = sessions::NewRun {
+            id: run.id,
+            schedule: sessions::RunSchedule {
+                id: run.schedule.id,
+                name,
+                machine: run.schedule.machine,
+            },
+            text: run.text,
+            to: run_to(run.to),
+        };
+        let started = self.sessions()?.start_run(new, Caller::Here).await;
+        self.told(started.run)
+    }
+
+    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError> {
+        self.told(self.sessions()?.run_status(&id.to_string()).await)
+    }
+
+    async fn forget_run(&self, id: Ulid) -> Result<(), ActError> {
+        self.done(self.sessions()?.forget_run(&id.to_string()).await)
     }
 }

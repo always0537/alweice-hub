@@ -7,14 +7,16 @@ use hub_machines::machines::{MachineView, Machines, Route};
 use hub_machines::messages::{Asker, Asking, Unasked};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use ulid::Ulid;
 
 use crate::act::{
-    ActError, Agents, LeadAnswer, Listing, MailStatus, NewWorker, Quotas, Report, TeamMail,
-    TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
+    RunStatus, RunTo, TeamMail, TeamSessions,
 };
 use crate::session::{HandedBy, Member, Session, Team};
 
 pub(crate) const FEATURE: &str = hub_machines::hub::SESSION_TEAMS;
+const RUNS: &str = hub_machines::hub::SCHEDULES;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
@@ -57,6 +59,23 @@ fn of_session(session: &str, method: Method, rest: &str, body: Option<Value>) ->
 
 fn of_team(session: &str, method: Method, what: &str, body: Option<Value>) -> Asking {
     of_session(session, method, &format!("/team{what}"), body)
+}
+
+pub(crate) fn to_start_run(run: &NewRun) -> Asking {
+    let session = match &run.to {
+        RunTo::Session(session) => session.clone(),
+        RunTo::New { .. } => run.id.to_string(),
+    };
+    let path = "/api/session-runs".to_string();
+    Asking {
+        session: Some(session),
+        launching: Some(Launching::Start),
+        ..asking(Method::POST, path, Some(json!(run)))
+    }
+}
+
+pub(crate) fn of_run(id: Ulid, method: Method) -> Asking {
+    asking(method, format!("/api/session-runs/{id}"), None)
 }
 
 fn read_answer(status: StatusCode, body: &[u8]) -> Result<Value, ActError> {
@@ -128,8 +147,12 @@ impl RemoteSessions {
     }
 
     async fn ask_team(&self, asking: Asking) -> Result<Value, ActError> {
+        self.ask_one_with(FEATURE, asking).await
+    }
+
+    async fn ask_one_with(&self, feature: &str, asking: Asking) -> Result<Value, ActError> {
         let machine = self.in_reach()?;
-        if !machine.features.iter().any(|feature| feature == FEATURE) {
+        if !machine.features.iter().any(|one| one == feature) {
             return Err(ActError::refused(
                 "UPDATE_NEEDED",
                 format!("Update Alweice Hub on {} first.", machine.name),
@@ -266,5 +289,18 @@ impl TeamSessions for RemoteSessions {
             Some(json!({})),
         );
         self.ask(asking).await.map(|_| ())
+    }
+
+    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError> {
+        as_told(self.ask_one_with(RUNS, to_start_run(&run)).await?)
+    }
+
+    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError> {
+        as_told(self.ask_one_with(RUNS, of_run(id, Method::GET)).await?)
+    }
+
+    async fn forget_run(&self, id: Ulid) -> Result<(), ActError> {
+        let asking = of_run(id, Method::DELETE);
+        self.ask_one_with(RUNS, asking).await.map(|_| ())
     }
 }

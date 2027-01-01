@@ -24,6 +24,10 @@ const LEAD: &str = "Lead: ";
 const TASK_NOTE: &str =
     "When a turn of yours ends, the Hub reports it to your lead. You do not need to send it.";
 
+const SCHEDULE_HEAD: &str =
+    "[Alweice Hub] This is a scheduled task the user's Hub starts at set times.";
+const SCHEDULE_NOTE: &str = "Do it as your own work.";
+
 const REPORT_HEAD: &str =
     "[Alweice Hub] This is a report about one of your workers, written by the Hub.";
 const REPORT: &str = "Report: ";
@@ -58,7 +62,14 @@ const UNANSWERED: &str = "The question you asked the user got no answer because 
      That is neither a yes nor a no. If you still need the answer, ask again.";
 
 const NAME: &str = "[Alweice Hub] ";
-const HEADS: [&str; 5] = [HEAD, LEAD_HEAD, TASK_HEAD, REPORT_HEAD, HUB_HEAD];
+const HEADS: [&str; 6] = [
+    HEAD,
+    LEAD_HEAD,
+    TASK_HEAD,
+    SCHEDULE_HEAD,
+    REPORT_HEAD,
+    HUB_HEAD,
+];
 
 const NOTES_HEAD: &str = "[Alweice Hub] These messages came before the one at the end.";
 const LENGTHS: &str = "Lengths: ";
@@ -81,6 +92,7 @@ pub struct MailFrom {
 pub enum MailKind {
     Lead,
     Task,
+    Schedule,
     Report,
     Hub,
 }
@@ -264,6 +276,23 @@ impl Mail {
         }
     }
 
+    pub fn from_schedule(
+        name: impl Into<String>,
+        machine: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Mail {
+        let from = MailFrom {
+            session: String::new(),
+            title: name.into(),
+            agent: String::new(),
+            machine: machine.into(),
+        };
+        Mail {
+            kind: Some(MailKind::Schedule),
+            ..Mail::new(from, text)
+        }
+    }
+
     pub fn to_prompt(&self) -> String {
         if let (Some(MailKind::Hub), Some(news)) = (self.kind, &self.hub) {
             let event = format!("{EVENT}{}", json(news));
@@ -278,6 +307,9 @@ impl Mail {
             (Some(MailKind::Task), Some(lead), _) => {
                 let lead = json(lead);
                 format!("{TASK_HEAD}\n{OPENED_BY}{from}\n{LEAD}{lead}\n{TASK_NOTE}")
+            }
+            (Some(MailKind::Schedule), ..) => {
+                format!("{SCHEDULE_HEAD}\n{FROM}{from}\n{SCHEDULE_NOTE}")
             }
             (Some(MailKind::Report), _, Some(report)) => {
                 let line = json(&ReportLine {
@@ -418,6 +450,14 @@ impl Lines<'_> {
                 Mail {
                     kind: Some(MailKind::Task),
                     lead: Some(lead),
+                    ..Mail::new(from, "")
+                }
+            }
+            SCHEDULE_HEAD => {
+                let from = self.json(FROM)?;
+                self.fixed(SCHEDULE_NOTE)?;
+                Mail {
+                    kind: Some(MailKind::Schedule),
                     ..Mail::new(from, "")
                 }
             }

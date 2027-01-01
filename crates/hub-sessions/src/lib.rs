@@ -7,6 +7,7 @@ pub mod pictures;
 pub mod prompts;
 pub mod quotas;
 mod rules;
+mod runs_api;
 pub mod sessions;
 pub mod sessions_api;
 pub mod sign_ins;
@@ -88,6 +89,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 39,
         sql: include_str!("../migrations/0039_session_returns.sql"),
     },
+    Migration {
+        number: 43,
+        sql: include_str!("../migrations/0043_session_runs.sql"),
+    },
 ];
 
 pub struct Deps {
@@ -166,6 +171,7 @@ pub async fn assemble(
         .map_err(|e| e.to_string())?;
     sessions.expect_returns(data_dir).await;
     sessions.count_cut_off_workers().await;
+    sessions.end_cut_off_runs().await;
     let sign_ins = {
         let weak = Arc::downgrade(&sessions);
         SignIns::new(
@@ -214,6 +220,7 @@ fn routes() -> Router<SessionsState> {
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(sessions_api::routes())
         .merge(teams_api::routes())
+        .merge(runs_api::routes())
         .merge(quotas::api::routes())
         .merge(pictures::api::routes())
         .merge(attachments::api::routes())

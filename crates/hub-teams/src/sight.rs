@@ -17,7 +17,7 @@ use crate::order::Order;
 use crate::session::Session;
 use crate::state::Inner;
 
-mod run_elsewhere;
+pub(crate) mod run_elsewhere;
 #[cfg(test)]
 mod tests;
 

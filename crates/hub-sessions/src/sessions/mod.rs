@@ -8,8 +8,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hub_agent_base::registry::{self, Record};
 use hub_agent_base::session::{
-    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, MAX_PICTURES,
-    Mail, Request, SessionDriver, UNSUPPORTED, valid_session_id,
+    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, HubEvent, Item,
+    MAX_PICTURES, Mail, Request, SessionDriver, UNSUPPORTED, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 use rusqlite::Connection;
@@ -37,6 +37,7 @@ mod recent;
 mod rename;
 mod reports;
 mod returns;
+mod runs;
 mod stopping;
 mod team_mail;
 mod teams;
@@ -55,6 +56,7 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
 pub use returns::{Installing, ReturnNote, ReturnNoteKind};
+pub use runs::{NewRun, RunSchedule, RunState, RunTo, RunView, ScheduleName, StartedRun};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -104,6 +106,7 @@ pub struct SessionView {
     pub report: Option<Reports>,
     pub unread: BTreeMap<String, i64>,
     pub asks: Vec<Ask>,
+    pub schedule: Option<ScheduleName>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -160,12 +163,21 @@ pub struct Queued {
     #[serde(skip)]
     pub of_team: Option<actor::team_mail::OfTeam>,
     #[serde(skip)]
+    pub run: Option<String>,
+    #[serde(skip)]
+    pub is_silent: bool,
+    #[serde(skip)]
     pub by_user: bool,
 }
 
 impl Queued {
     fn is_from_hub(&self) -> bool {
         self.mail.as_ref().is_some_and(|mail| mail.hub.is_some())
+    }
+
+    fn asks_to_go_on(&self) -> bool {
+        let news = self.mail.as_ref().and_then(|mail| mail.hub.as_ref());
+        news.is_some_and(|news| news.event != HubEvent::Stop && !news.idle)
     }
 }
 fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {
@@ -280,6 +292,8 @@ pub enum SessionError {
     NoSuchReport,
     NotAWorker,
     UserOnly,
+    HubUpdating,
+    RunNotFound,
     Internal(String),
 }
 
@@ -323,6 +337,8 @@ impl SessionError {
             SessionError::TeamTaken => "TEAM_TAKEN",
             SessionError::NotAWorker => "NOT_A_WORKER",
             SessionError::UserOnly => "USER_ONLY",
+            SessionError::HubUpdating => "HUB_UPDATING",
+            SessionError::RunNotFound => "RUN_NOT_FOUND",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -334,7 +350,8 @@ impl SessionError {
             | SessionError::RemoveAgentNotFound
             | SessionError::SessionNotInFolder
             | SessionError::RequestNotFound
-            | SessionError::NotQueued => StatusCode::NOT_FOUND,
+            | SessionError::NotQueued
+            | SessionError::RunNotFound => StatusCode::NOT_FOUND,
             SessionError::AgentUnavailable(_)
             | SessionError::AlreadyAdded
             | SessionError::SessionEnded
@@ -350,6 +367,7 @@ impl SessionError {
             | SessionError::TeamTaken
             | SessionError::NotAWorker
             | SessionError::UserOnly
+            | SessionError::HubUpdating
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -437,6 +455,10 @@ impl fmt::Display for SessionError {
             SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
             SessionError::NotAWorker => f.write_str("This session is not a worker."),
             SessionError::UserOnly => f.write_str("Only the user can answer this."),
+            SessionError::HubUpdating => f.write_str(
+                "Alweice Hub is about to update. New work waits until that is over.",
+            ),
+            SessionError::RunNotFound => f.write_str("Run not found."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)
@@ -487,6 +509,7 @@ pub struct Sessions {
     list_updates: Arc<Mutex<JoinSet<()>>>,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
+    runs_given: Arc<runs::RunsGiven>,
 }
 
 impl Sessions {
@@ -546,6 +569,7 @@ impl Sessions {
             list_updates: Arc::default(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
+            runs_given: Arc::default(),
         }
     }
 
@@ -818,6 +842,7 @@ impl Sessions {
             title_by_user: false,
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
             lead: None,
+            schedule: None,
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
         let view = self.view(row).await?;
