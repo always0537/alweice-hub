@@ -132,10 +132,8 @@ impl Folder {
                 }
             }
             SessionEvent::Request(request) => {
-                self.open_requests.insert(
-                    request.request_id.clone(),
-                    (request.kind, request.title.clone()),
-                );
+                self.open_requests
+                    .insert(request.request_id.clone(), (request.kind, request.asked()));
             }
             SessionEvent::RequestClosed {
                 request_id,

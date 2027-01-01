@@ -1737,6 +1737,39 @@ async fn live_own_words_answer_a_question() {
 }
 
 #[tokio::test]
+async fn live_numbers_the_answers_of_two_questions() {
+    let fake = Fake::new();
+    let question = |id: &str, labels: [&str; 2]| {
+        json!({"id": id, "question": "Which?", "isOther": true,
+               "options": [{"label": labels[0]}, {"label": labels[1]}]})
+    };
+    let params = json!({"questions": [question("color", ["Red", "Blue"]),
+                                      question("size", ["S", "L"])]});
+    let mut lines = turn_begins("t1");
+    lines.push(asks(0, "item/tool/requestUserInput", params));
+    let (mut live, cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt(&Prompt::from("x")).await.unwrap();
+    until_request(&mut live).await;
+    let answer = Answer::Answers {
+        answers: [("color".to_string(), vec!["Blue".to_string()])].into(),
+        own: [("size".to_string(), "Extra large".to_string())].into(),
+    };
+    live.answer("c0", answer).await.unwrap();
+    assert_eq!(
+        answer_to(&cli, 0).await["result"],
+        json!({"answers": {"color": {"answers": ["Blue"]}, "size": {"answers": ["Extra large"]}}})
+    );
+    assert_eq!(
+        live.next_event().await,
+        Some(closed(
+            "c0",
+            RequestOutcome::Answered,
+            Some("1. Blue\n2. Extra large")
+        ))
+    );
+}
+
+#[tokio::test]
 async fn live_refuses_requests() {
     let fake = Fake::new();
     let question = |id: &str| json!({"id": id, "question": "Which?", "options": [{"label": "A"}]});

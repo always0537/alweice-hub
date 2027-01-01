@@ -273,6 +273,23 @@ describe('a question that is over', () => {
     expect(part(inTool(), 'handed-title').text()).toBe('git push')
   })
 
+  const size = { id: '1', text: 'What size?', multi: false, options: [{ id: '0', label: 'S' }] }
+  const two: Request = { ...colour, questions: [...colour.questions!, size] }
+  const numbered = '1. Which colour?\n2. What size?'
+  it.each([
+    ['answered', two, '1. Blue\n2. S', numbered, '1. Blue\n2. S'],
+    ['cancelled', two, null, numbered, 'Cancelled'],
+    ['allowed', push, 'Allow once', 'git push', 'Allow once'],
+  ])('an answered question shows what was asked: %s', async (_, request, label, title, words) => {
+    await openLead({ worker: workerOf([askOf({ request })]) })
+    await asksAre([askOf({ request, outcome: { label, by: label === null ? null : 'user' } })])
+    isOver()
+    const parts = ['handed-title', 'handed-result'].map((name) => part(inTool(), name))
+    expect(parts.map((p) => p.element.textContent)).toEqual([title, words])
+    for (const p of parts) expect(p.classes()).toContain('whitespace-pre-wrap')
+    expect(parts[0]!.element.parentElement!.classList).toContain('flex-col')
+  })
+
   it('as the worker ended is no longer needed', async () => {
     await openLead({ worker: workerOf([askOf()]) })
     const ended = workerOf([], { state: 'ended' })

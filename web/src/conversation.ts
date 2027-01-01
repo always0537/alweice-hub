@@ -1,4 +1,5 @@
 import type { Item, ItemsView, Mail, Request, Session, ToolItem } from './api'
+import { asked } from './asked'
 import type { SessionEvent } from './events'
 import { texts } from './texts'
 
@@ -71,7 +72,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       items.push({
         type: 'request',
         kind: request.kind,
-        title: request.title,
+        title: asked(request),
         label: d.outcome === 'answered' ? (d.label ?? null) : null,
         ...(d.by ? { by: d.by } : {}),
       })

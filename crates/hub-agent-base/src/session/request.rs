@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub id: String,
@@ -113,7 +116,47 @@ pub const REPLIED: &str = "Replied";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadAnswer;
 
+fn label_of(options: &[RequestOption], id: &str) -> String {
+    options
+        .iter()
+        .find(|option| option.id == id)
+        .map_or_else(|| id.to_string(), |option| option.label.clone())
+}
+
+fn numbered_when_many(texts: Vec<String>) -> String {
+    if texts.len() < 2 {
+        return texts.concat();
+    }
+    let lines = (1..).zip(texts).map(|(n, text)| format!("{n}. {text}"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 impl Request {
+    pub fn asked(&self) -> String {
+        let has_text = self.questions.iter().any(|q| !q.text.trim().is_empty());
+        if self.kind != RequestKind::Question || !has_text {
+            return self.title.clone();
+        }
+        numbered_when_many(self.questions.iter().map(|q| q.text.clone()).collect())
+    }
+
+    pub fn answer_label(&self, answer: &Answer) -> String {
+        match answer {
+            Answer::Option { option_id } => label_of(&self.options, option_id),
+            Answer::Answers { answers, own } => {
+                let of_question = |question: &Question| {
+                    let picked = answers.get(&question.id).into_iter().flatten();
+                    picked
+                        .map(|id| label_of(&question.options, id))
+                        .chain(own.get(&question.id).cloned())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                numbered_when_many(self.questions.iter().map(of_question).collect())
+            }
+        }
+    }
+
     pub fn check(&self, answer: &Answer) -> Result<(), BadAnswer> {
         match (self.kind, answer) {
             (RequestKind::Permission | RequestKind::Plan, Answer::Option { option_id }) => {
