@@ -4,7 +4,10 @@
 export const MIN_HEIGHT_PX = 80
 export const MAX_HEIGHT_PART = 0.8
 export const PLACEHOLDER_PX = 160
-export const READY_WAIT_MS = 300
+export const READY_WAIT_MS = 3000
+export const SLOW_LOAD_MS = 10_000
+export const ASK_AGAIN_MS = 1000
+export const LOADING_TEXT_MS = 1000
 export const HEIGHTS_PER_SECOND = 20
 export const GROWTH_LOOP_STEPS = 10
 export const GROWTH_TOLERANCE_PX = 2
@@ -63,14 +66,20 @@ export function arrivedAt(timeStamp: unknown, now: number): number {
 export const PING = Object.freeze({ type: 'alweice-picture-ping' })
 
 /**
- * A `ready` before the `load` does not count: a page can send it and navigate at once (meta
- * refresh, a script in `<head>`), and the only `load` is then that of the page it went to.
+ * A `ready` before the `load` counts only as the answer to a question: a page can send one and
+ * navigate at once (meta refresh, a script in `<head>`), and the only `load` is then that of the
+ * page it went to.
  */
 export class NavigationWatch {
   private loads = 0
   private loadedAt = 0
+  private askedAt: number | null = null
   private ready = false
   private navigated = false
+
+  onAsk(now: number): void {
+    this.askedAt ??= now
+  }
 
   onLoad(now: number): void {
     this.loads += 1
@@ -79,7 +88,8 @@ export class NavigationWatch {
   }
 
   onReady(at: number): boolean {
-    if (this.check(at) === 'navigated' || this.loads !== 1) return false
+    if (this.check(at) === 'navigated') return false
+    if (this.loads === 0 && (this.askedAt === null || at < this.askedAt)) return false
     this.ready = true
     return true
   }

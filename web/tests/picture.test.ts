@@ -146,15 +146,15 @@ describe('picture frame', () => {
   })
 
   it('navigation is detected', () => {
-    expect(READY_WAIT_MS).toBe(300)
+    expect(READY_WAIT_MS).toBe(3000)
 
     const late = new NavigationWatch()
     late.onLoad(1000)
-    expect(late.deadline()).toBe(1300)
-    expect(late.check(1299)).toBe('ok')
-    expect(late.check(1300)).toBe('navigated')
-    expect(late.onReady(1350)).toBe(false)
-    expect(late.check(1400)).toBe('navigated')
+    expect(late.deadline()).toBe(4000)
+    expect(late.check(3999)).toBe('ok')
+    expect(late.check(4000)).toBe('navigated')
+    expect(late.onReady(4050)).toBe(false)
+    expect(late.check(4100)).toBe('navigated')
 
     const after = new NavigationWatch()
     after.onLoad(1000)
@@ -166,9 +166,9 @@ describe('picture frame', () => {
     expect(before.onReady(900)).toBe(false)
     expect(before.check(950)).toBe('ok')
     before.onLoad(1000)
-    expect(before.deadline()).toBe(1300)
-    expect(before.check(1299)).toBe('ok')
-    expect(before.check(1300)).toBe('navigated')
+    expect(before.deadline()).toBe(4000)
+    expect(before.check(3999)).toBe('ok')
+    expect(before.check(4000)).toBe('navigated')
 
     const both = new NavigationWatch()
     both.onReady(900)

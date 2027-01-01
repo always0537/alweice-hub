@@ -10,6 +10,7 @@ import ToolCard from './ToolCard.vue'
 import { MAX_HEIGHT_PART, PLACEHOLDER_PX } from './picture'
 import { useMachine } from './machine'
 import { pictureScrollKey } from './scroll'
+import { useLoadingText } from './usePictureFrame'
 
 const props = defineProps<{
   tool: ToolItem & { picture: { id: string; path: string; title: string | null } }
@@ -40,6 +41,7 @@ function max(): number {
 }
 
 const ready = ref(false)
+const loadingText = useLoadingText()
 const frameHeight = ref(PLACEHOLDER_PX)
 const enlarged = ref(false)
 
@@ -230,6 +232,11 @@ const action =
           aria-hidden="true"
           data-test="picture-placeholder"
         />
+        <p
+          v-if="!ready && loadingText"
+          class="absolute inset-0 grid place-items-center text-[13.5px] text-muted"
+          data-test="picture-loading"
+        >{{ texts.loading }}</p>
         <PictureFrame
           v-if="state.kind === 'present'"
           :id="id"

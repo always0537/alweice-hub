@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import { machineKey } from '../src/components/conversation/machine'
 import PictureFrame from '../src/components/conversation/PictureFrame.vue'
-import { PING, READY_WAIT_MS } from '../src/components/conversation/picture'
+import { ASK_AGAIN_MS, PING, READY_WAIT_MS, SLOW_LOAD_MS } from '../src/components/conversation/picture'
 
 // jsdom's `URL` does not resolve `file:` URLs.
 const fs = (await import('node:fs' as string)) as {
@@ -23,9 +23,9 @@ function frame() {
   const win = iframe.contentWindow!
   const token = new URL(iframe.getAttribute('src')!, 'http://hub.test').searchParams.get('t')!
   const posted = vi.spyOn(win, 'postMessage').mockImplementation(() => {})
-  const ready = () =>
+  const ready = (t = token) =>
     window.dispatchEvent(
-      new MessageEvent('message', { data: { type: 'alweice-picture', ready: token }, source: win }),
+      new MessageEvent('message', { data: { type: 'alweice-picture', ready: t }, source: win }),
     )
   const load = () => iframe.dispatchEvent(new Event('load'))
   return { wrapper, posted, ready, load }
@@ -63,6 +63,86 @@ describe('picture frame wiring', () => {
     vi.advanceTimersByTime(1)
     expect(f.wrapper.emitted('navigated')).toHaveLength(1)
     expect(f.wrapper.emitted('ready')).toBeUndefined()
+  })
+
+  it('a page still loading after ten seconds is asked and shown', () => {
+    expect(SLOW_LOAD_MS).toBe(10_000)
+    expect(ASK_AGAIN_MS).toBe(1000)
+    const f = frame()
+    vi.advanceTimersByTime(9999)
+    expect(f.posted).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(f.posted.mock.calls).toEqual([[PING, '*']])
+    expect(f.wrapper.emitted('ready')).toBeUndefined()
+    vi.advanceTimersByTime(999)
+    expect(f.posted).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(f.posted).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(1000)
+    expect(f.posted).toHaveBeenCalledTimes(3)
+    f.ready()
+    expect(f.wrapper.emitted('ready')).toHaveLength(1)
+    vi.advanceTimersByTime(20_000)
+    expect(f.posted).toHaveBeenCalledTimes(3)
+    expect(f.wrapper.emitted('navigated')).toBeUndefined()
+  })
+
+  describe('a page shown early is still watched', () => {
+    function shownEarly() {
+      const f = frame()
+      vi.advanceTimersByTime(SLOW_LOAD_MS)
+      f.ready()
+      expect(f.wrapper.emitted('ready')).toHaveLength(1)
+      vi.advanceTimersByTime(5000)
+      return f
+    }
+
+    it('only the answer to the question shows it', () => {
+      const f = frame()
+      vi.advanceTimersByTime(SLOW_LOAD_MS - 1)
+      f.ready()
+      vi.advanceTimersByTime(1)
+      f.ready('B'.repeat(32))
+      expect(f.wrapper.emitted('ready')).toBeUndefined()
+      f.ready()
+      expect(f.wrapper.emitted('ready')).toHaveLength(1)
+    })
+
+    it('a load that is answered keeps it', () => {
+      const f = shownEarly()
+      f.load()
+      f.ready()
+      vi.advanceTimersByTime(READY_WAIT_MS * 2)
+      expect(f.wrapper.emitted('ready')).toHaveLength(1)
+      expect(f.wrapper.emitted('navigated')).toBeUndefined()
+    })
+
+    it('a load that is not answered puts it away', () => {
+      const f = shownEarly()
+      f.load()
+      vi.advanceTimersByTime(READY_WAIT_MS - 1)
+      expect(f.wrapper.emitted('navigated')).toBeUndefined()
+      vi.advanceTimersByTime(1)
+      expect(f.wrapper.emitted('navigated')).toHaveLength(1)
+    })
+
+    it('a load ends the questions', () => {
+      const f = frame()
+      vi.advanceTimersByTime(SLOW_LOAD_MS - 1)
+      f.load()
+      f.ready()
+      vi.advanceTimersByTime(5000)
+      expect(f.posted).toHaveBeenCalledTimes(1)
+    })
+
+    it('a frame taken away asks no more', () => {
+      const f = frame()
+      vi.advanceTimersByTime(SLOW_LOAD_MS)
+      expect(f.posted).toHaveBeenCalledTimes(1)
+      f.wrapper.unmount()
+      vi.advanceTimersByTime(5000)
+      expect(f.posted).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('a wait that ends a little early by performance.now waits on', () => {
