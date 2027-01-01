@@ -272,6 +272,13 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { problem: null } }
   }
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/auto-compact$/.test(path)
+  ) {
+    reply = { status: 200, body: { threshold: 80 } }
+  }
   if (reply === undefined && method === 'GET' && path === '/api/transfers') {
     reply = { status: 200, body: { transfers: [] } }
   }
@@ -614,6 +621,7 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
     attention: null,
     pinnedAt: null,
     lastSentAt: null,
+    autoCompact: null,
     folder: {
       key: cwd,
       kind: 'unknown',

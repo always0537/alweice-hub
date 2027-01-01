@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Item, ItemsView, QueuedPrompt, ToolTodos } from '../src/api'
+import type { CompactionTrigger, Item, ItemsView, QueuedPrompt, ToolTodos } from '../src/api'
 import { applyEvent, compactionBusy } from '../src/conversation'
 import { texts } from '../src/texts'
 import type { SessionEvent } from '../src/events'
@@ -319,7 +319,7 @@ describe('messages sent while the agent works (PRD-49)', () => {
 })
 
 describe('compaction (PRD-21)', () => {
-  const C = (trigger: 'manual' | 'auto', state?: 'pending' | 'failed'): Item =>
+  const C = (trigger: CompactionTrigger, state?: 'pending' | 'failed'): Item =>
     state === undefined ? { type: 'compaction', trigger } : { type: 'compaction', trigger, state }
 
   it('compaction events fold like the core', () => {
@@ -329,6 +329,10 @@ describe('compaction (PRD-21)', () => {
     applyEvent(view, ev('compact_ended', { ok: true }))
     expect(view.items).toEqual([C('manual')])
     expect('state' in view.items[0]!).toBe(false)
+
+    const byHub = viewOf()
+    applyEvent(byHub, ev('compact_started', { trigger: 'hub' }))
+    expect(byHub.items).toEqual([C('hub', 'pending')])
 
     const failed = viewOf()
     applyEvent(failed, ev('compact_started', { trigger: 'manual' }))
@@ -413,6 +417,7 @@ describe('compaction (PRD-21)', () => {
     expect(busy([], [{ queueId: 'p1', text: '/compact' }])).toBe(false)
     expect(busy([C('manual', 'pending')])).toBe(true)
     expect(busy([C('auto', 'pending')])).toBe(false)
+    expect(busy([C('hub', 'pending')])).toBe(true)
     expect(busy([C('manual', 'failed')])).toBe(false)
     expect(busy([C('manual')])).toBe(false)
     expect(busy([])).toBe(false)

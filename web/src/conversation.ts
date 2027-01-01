@@ -84,7 +84,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
     case 'session.compact_started':
       items.push({
         type: 'compaction',
-        trigger: d.trigger === 'auto' ? 'auto' : 'manual',
+        trigger: d.trigger === 'auto' || d.trigger === 'hub' ? d.trigger : 'manual',
         state: 'pending',
       })
       break
@@ -187,7 +187,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
 export function compactionBusy(view: ItemsView): boolean {
   return (
     view.queued.some((q) => q.command?.name === 'compact') ||
-    view.items.some((i) => i.type === 'compaction' && i.trigger === 'manual' && i.state === 'pending')
+    view.items.some((i) => i.type === 'compaction' && i.trigger !== 'auto' && i.state === 'pending')
   )
 }
 
