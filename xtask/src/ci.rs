@@ -142,7 +142,7 @@ fn built_tests(
     if needs_the_executable {
         let of_cli = built.entry("hub-cli".to_string()).or_default();
         if of_cli.is_empty() {
-            of_cli.push("cli".to_string());
+            of_cli.extend(workspace.tests_of("hub-cli").first().cloned());
         }
     }
     built
