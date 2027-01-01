@@ -286,7 +286,9 @@ impl TransferClient {
 #[cfg(feature = "testing")]
 impl TransferClient {
     pub fn for_test(base: &str) -> TransferClient {
-        use super::{Entry, Link, MachineRow, Setup, SshRemote, http_client};
+        use std::collections::HashMap;
+
+        use super::{Entry, Link, MachineRow, RunsHere, Setup, SshRemote, http_client};
         use crate::self_update::UpdateResult;
         let dir = std::env::temp_dir();
         let ssh = hub_ssh::Ssh::new(dir.clone(), dir.join("askpass"));
@@ -310,6 +312,8 @@ impl TransferClient {
                 start_wait: std::time::Duration::from_secs(1),
                 data_links: false,
                 releases: None,
+                connect_scripts: HashMap::new(),
+                script_runner: Arc::new(RunsHere::default()),
             },
         );
         let id: MachineId = "m1".to_string();

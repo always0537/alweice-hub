@@ -12,11 +12,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use crate::Hooks;
-use crate::machines::Machines;
 use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
+use crate::machines::{Machines, ScriptVariables};
 use crate::messages::{Asker, Messages, OwnerTools, Received, SessionInbox, Sight};
 use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, NoticeGate, Push, SessionNotes, SessionNotice};
@@ -52,6 +52,7 @@ pub struct MachinesState {
     pub(crate) on_behalf: Arc<OnceLock<UnboundedSender<SessionNotice>>>,
     pub(crate) notice_gate: Arc<OnceLock<Arc<dyn NoticeGate>>>,
     pub machines: Arc<Machines>,
+    pub(crate) script_variables: Arc<OnceLock<Arc<dyn ScriptVariables>>>,
     pub datalinks: DataLinks,
     pub(crate) relay: Relay,
     pub(crate) probes: Arc<Probes>,
@@ -140,8 +141,14 @@ impl MachinesState {
         notifier::spawn(notes, self.push.clone(), notices, inputs);
     }
 
+    pub fn set_script_variables(&self, variables: Arc<dyn ScriptVariables>) {
+        let _ = self.script_variables.set(variables);
+    }
+
     pub fn connect(&self) {
         self.machines.connect_all();
+        let every = self.hooks.reconnect_every();
+        self.machines.keep_reconnecting(every, self.closing.clone());
     }
 
     pub fn follow(&self) {

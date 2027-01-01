@@ -27,7 +27,7 @@ use crate::error::ApiError;
 use crate::files::view::PathStyle;
 use crate::files::{FilesState, RemoteFiles};
 use crate::machines::forward::forward_get;
-use crate::machines::{Machines, Route};
+use crate::machines::{Machines, Route, ScriptVariables};
 use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, SessionInbox};
 use crate::plugins::projects::ProjectPlugins;
 use crate::plugins::{PlaceError, SessionPlaces};
@@ -94,6 +94,26 @@ impl AgentVariables for VariablesOfAgents {
     async fn of(&self, agent: &str) -> Result<Variables, String> {
         let sessions = self.0.upgrade().ok_or("The Hub is stopping.")?;
         sessions.variables_of(agent).await
+    }
+}
+
+pub(crate) struct VariablesForScripts {
+    pub agents: Arc<AgentParts>,
+    pub sessions: Weak<Sessions>,
+}
+
+#[async_trait]
+impl ScriptVariables for VariablesForScripts {
+    async fn of_the_default_agent(&self) -> Result<BTreeMap<String, String>, String> {
+        const STOPPING: &str = "The Hub is stopping.";
+        let agents = self.agents.agents().ok_or(STOPPING)?;
+        let default = agents.default_id().await;
+        let default = default.map_err(|_| "The default agent can't be read.")?;
+        let Some(agent) = default else {
+            return Ok(BTreeMap::new());
+        };
+        let sessions = self.sessions.upgrade().ok_or(STOPPING)?;
+        Ok(sessions.variables_of(&agent).await?.0)
     }
 }
 

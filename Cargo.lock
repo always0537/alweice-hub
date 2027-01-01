@@ -1324,6 +1324,7 @@ dependencies = [
  "hub-client",
  "hub-http",
  "hub-live",
+ "hub-mask",
  "hub-platform",
  "hub-ssh",
  "hyper-util",

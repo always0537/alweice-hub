@@ -19,6 +19,7 @@ fn machine(id: &str, name: &str) -> MachineView {
         remote_api: None,
         features: Vec::new(),
         held_build: None,
+        script: None,
     }
 }
 

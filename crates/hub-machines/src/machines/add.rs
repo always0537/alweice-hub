@@ -419,9 +419,9 @@ fn reason_error(reason: Reason) -> ApiError {
 
 fn open_error(e: OpenError) -> ApiError {
     match e {
-        OpenError::Offline { reason, .. } | OpenError::NotChecked { reason, .. } => {
-            reason_error(reason)
-        }
+        OpenError::NotReached { reason, .. }
+        | OpenError::Offline { reason, .. }
+        | OpenError::NotChecked { reason, .. } => reason_error(reason),
         OpenError::Unofficial { .. } => errors::unofficial_hub(),
         OpenError::Abandoned => errors::unreachable(),
     }
@@ -802,7 +802,9 @@ impl Job {
                 hub_id
             }
             Err(e) => {
-                if let OpenError::Offline { detail, .. } | OpenError::NotChecked { detail, .. } = &e
+                if let OpenError::NotReached { detail, .. }
+                | OpenError::Offline { detail, .. }
+                | OpenError::NotChecked { detail, .. } = &e
                 {
                     self.log_failure("reaching the remote hub", detail);
                 }
