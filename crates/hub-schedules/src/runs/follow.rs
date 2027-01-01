@@ -1,7 +1,7 @@
 use hub_teams::acting::Place;
 
 use super::Stage;
-use super::carry::{Carried, outcome_of};
+use super::carry::{Carried, cut_off, is_no_such_run, outcome_of};
 use super::outside::MACHINE_GONE;
 use super::team::{Progress, Team};
 use crate::schedule::{Outcome, Work};
@@ -23,7 +23,10 @@ impl Carried {
                     return self.target_is_gone(MACHINE_GONE.to_string()).await;
                 }
                 is_to_ask = status.is_err();
-                outcome = status.ok().as_ref().and_then(outcome_of);
+                outcome = match status {
+                    Ok(status) => outcome_of(&status),
+                    Err(e) => is_no_such_run(&e).then(cut_off),
+                };
             }
             if let Some(team) = outside.team(&self.place()).await
                 && self.is_through_with(&team, outcome.as_ref()).await

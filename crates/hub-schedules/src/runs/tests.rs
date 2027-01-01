@@ -19,7 +19,7 @@ mod fake;
 use script::{Meaning, meaning, with_output};
 use team::{Progress, Team};
 
-use fake::{Hub, every_minute, in_session, on_the_box};
+use fake::{Arrives, Hub, every_minute, in_session, on_the_box};
 
 fn in_folder() -> Target {
     Target {
@@ -158,16 +158,18 @@ async fn what_comes_during_a_run_runs_once_after_it() {
 async fn an_agent_out_of_quota_runs_once_after_it_is_reset() {
     let hub = Hub::start().await;
     let id = hub.create(new(every_minute())).await;
-    hub.fake.world().out_of_quota.insert("A1".to_string());
+    let resets_at = START + 60 + 61;
+    let paused = ("A1".to_string(), resets_at);
+    hub.fake.world().out_of_quota.extend([paused]);
     hub.rig.clock.advance(60);
     let not_run = hub.last_run_is(&id, RunState::NotRun).await;
     assert_eq!(not_run.why.as_deref(), Some("Quota"));
     assert_eq!((not_run.at, not_run.run), (START + 60, None));
     hub.now_is(&id, Some(Now::Quota)).await;
-    hub.rig.clock.advance(61);
+    hub.rig.clock.advance(60);
     hub.others_had_their_turn().await;
     assert!(hub.fake.world().started.is_empty());
-    hub.fake.world().out_of_quota.clear();
+    hub.rig.clock.advance(1);
     let run = hub.started(1).await;
     assert!(hub.last_run_is(&id, RunState::Working).await.late);
     hub.fake.ends(&run, act::RunState::Done, None);
@@ -835,4 +837,280 @@ async fn a_schedule_for_one_time_goes_once_it_has_gone_well() {
     let run = hub.started(3).await;
     hub.fake.ends(&run, act::RunState::Done, None);
     is_gone(&hub, &offline).await;
+}
+
+const NINE_MINUTES: i64 = 9 * 60;
+
+impl Hub {
+    async fn is_sent(&self) -> NewRun {
+        let is_sent = async || !self.fake.world().started.is_empty();
+        self.until("a run is sent", is_sent).await;
+        self.fake.world().started[0].clone()
+    }
+
+    async fn given_up(&self, arrives: Arrives) -> (String, NewRun) {
+        let id = self.create(new(every_day_at_17())).await;
+        {
+            let mut world = self.fake.world();
+            world.lost_start = Some(arrives);
+            world.is_out_of_reach = true;
+        }
+        self.run_now(&id).await;
+        let run = self.is_sent().await;
+        self.rig.clock.advance(NINE_MINUTES);
+        let last = self.last_run_is(&id, RunState::Failed).await;
+        assert_eq!(last.why.as_deref(), Some("OFFICE-PC did not answer."));
+        let is_kept = async || self.kept().await.iter().any(|run| run.given_up);
+        self.until("it is asked about later", is_kept).await;
+        assert_eq!(self.told(), 1);
+        let mut world = self.fake.world();
+        assert!(world.started.iter().all(|sent| *sent == run));
+        world.lost_start = None;
+        world.started.clear();
+        drop(world);
+        (id, run)
+    }
+
+    fn is_back(&self) {
+        self.fake.world().is_out_of_reach = false;
+    }
+
+    async fn is_ended(&self, run: &NewRun) {
+        let session = format!("S-{}", run.id);
+        let is_ended = async || self.fake.world().ended == [session.clone()];
+        self.until("the session is ended", is_ended).await;
+    }
+}
+
+#[tokio::test]
+async fn a_start_without_an_answer_is_sent_again_under_the_same_id() {
+    for arrives in [Arrives::Yes, Arrives::No] {
+        let hub = Hub::start().await;
+        let id = hub.create(new(every_day_at_17())).await;
+        hub.fake.world().lost_start = Some(arrives);
+        hub.run_now(&id).await;
+        let run = hub.is_sent().await;
+        hub.rig.clock.advance(NINE_MINUTES - 1);
+        let is_sent_again = async || hub.fake.world().started.len() > 3;
+        hub.until("it is sent again", is_sent_again).await;
+        hub.fake.world().lost_start = None;
+        hub.last_run_is(&id, RunState::Working).await;
+        hub.fake.ends(&run, act::RunState::Done, None);
+        hub.last_run_is(&id, RunState::Done).await;
+        assert!(hub.fake.world().started.iter().all(|sent| *sent == run));
+        assert_eq!(hub.fake.world().records.len(), 1);
+        assert_eq!(hub.told(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_run_given_up_is_shown_as_it_turns_out() {
+    let hub = Hub::start().await;
+    let (id, _) = hub.given_up(Arrives::No).await;
+    hub.is_back();
+    hub.none_kept().await;
+    hub.last_run_is(&id, RunState::Failed).await;
+
+    let hub = Hub::start().await;
+    let (id, run) = hub.given_up(Arrives::Yes).await;
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.is_back();
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.is_ended(&run).await;
+
+    let hub = Hub::start().await;
+    let (id, run) = hub.given_up(Arrives::Yes).await;
+    hub.is_back();
+    hub.last_run_is(&id, RunState::Working).await;
+    assert!(hub.fake.world().ended.is_empty());
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.is_ended(&run).await;
+    hub.none_kept().await;
+    assert_eq!(hub.told(), 1);
+}
+
+#[tokio::test]
+async fn a_run_given_up_does_not_hold_up_the_next_and_is_not_shown_over_it() {
+    let hub = Hub::start().await;
+    let (id, first) = hub.given_up(Arrives::Yes).await;
+    hub.run_now(&id).await;
+    let second = hub.started(1).await;
+    assert_ne!(second.id, first.id);
+    hub.is_back();
+    hub.fake.ends(&first, act::RunState::Stopped, None);
+    hub.is_ended(&first).await;
+    hub.is_followed_again().await;
+    let last = hub.last_run_is(&id, RunState::Working).await;
+    assert_eq!(last.run, Some(second.id.to_string()));
+    hub.fake.ends(&second, act::RunState::Done, None);
+    hub.last_run_is(&id, RunState::Done).await;
+}
+
+#[tokio::test]
+async fn a_script_without_an_answer_is_asked_for_again() {
+    let offline = || {
+        let machine = "box".to_string();
+        Err(ActError::Offline { machine })
+    };
+    let hub = Hub::start().await;
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    hub.fake.world().scripts.extend([
+        Err(ActError::Unknown),
+        offline(),
+        Ok(ScriptAnswer::Running),
+        offline(),
+        Ok(ScriptAnswer::Over(over(0, "2", ""))),
+    ]);
+    hub.run_now(&id).await;
+    let run = hub.started(1).await;
+    let asked = hub.fake.world().asked.clone();
+    let asks: Vec<bool> = asked.iter().map(|asked| asked.ask).collect();
+    assert_eq!(asks, [false, false, false, true, true]);
+    assert!(asked.iter().all(|asked| asked.id == run.id.to_string()));
+
+    for (answer, why) in [
+        (offline(), "box is offline."),
+        (
+            Err(ActError::refused("SCRIPT_NOT_FOUND", "Not here.")),
+            "The Hub restarted while the script ran.",
+        ),
+    ] {
+        let id = hub.create(with_script(new(every_day_at_17()))).await;
+        hub.fake.world().scripts.push_back(answer);
+        hub.run_now(&id).await;
+        let last = hub.last_run_is(&id, RunState::Failed).await;
+        assert_eq!(last.why.as_deref(), Some(why));
+    }
+
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    let asked = hub.fake.world().asked.len();
+    hub.run_now(&id).await;
+    let is_asked = async || hub.fake.world().asked.len() == asked + 1;
+    hub.until("the script runs", is_asked).await;
+    hub.rig.clock.advance(NINE_MINUTES);
+    hub.fake.world().scripts.push_back(Err(ActError::Unknown));
+    let last = hub.last_run_is(&id, RunState::Failed).await;
+    assert_eq!(last.why.as_deref(), Some("OFFICE-PC did not answer."));
+    assert_eq!(hub.fake.world().asked.len(), asked + 1);
+}
+
+#[tokio::test]
+async fn a_script_cut_off_by_a_restart_fails_and_does_not_run_again() {
+    let mut hub = Hub::start().await;
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    hub.run_now(&id).await;
+    let is_asked = async || hub.fake.world().asked.len() == 1;
+    hub.until("the script runs", is_asked).await;
+    hub.restart().await;
+    let last = hub.last_run_is(&id, RunState::Failed).await;
+    let why = Some("The Hub restarted while the script ran.");
+    assert_eq!(last.why.as_deref(), why);
+    let check = hub.last_check_is(&id, CheckState::Failed).await;
+    assert_eq!(check.why.as_deref(), why);
+    hub.none_kept().await;
+    assert_eq!(hub.fake.world().asked.len(), 1);
+    assert_eq!(hub.told(), 1);
+}
+
+#[tokio::test]
+async fn a_run_goes_on_after_a_restart() {
+    let mut hub = Hub::start().await;
+    let id = hub.create(new(every_day_at_17())).await;
+    hub.fake.world().lost_start = Some(Arrives::Yes);
+    hub.run_now(&id).await;
+    let run = hub.is_sent().await;
+    hub.restart().await;
+    hub.fake.world().lost_start = None;
+    hub.last_run_is(&id, RunState::Working).await;
+    let sent = hub.fake.world().started.clone();
+    assert!(sent.iter().all(|sent| *sent == run));
+
+    let session = format!("S-{}", run.id);
+    hub.restart().await;
+    hub.fake.team_is(&session, team(asking(), &[]));
+    hub.now_is(&id, Some(Now::NeedsYou)).await;
+    hub.restart().await;
+    hub.is_followed_again().await;
+    hub.now_is(&id, Some(Now::NeedsYou)).await;
+    hub.fake.team_is(&session, team(idle(), &[]));
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.last_run_is(&id, RunState::Done).await;
+    hub.is_ended(&run).await;
+    assert_eq!(hub.fake.world().started.len(), sent.len());
+}
+
+#[tokio::test]
+async fn a_run_cut_off_fails_and_is_told() {
+    for is_forgotten in [false, true] {
+        let hub = Hub::start().await;
+        let (id, run, _) = hub.working().await;
+        match is_forgotten {
+            true => hub.fake.world().records.clear(),
+            false => hub.fake.ends(&run, act::RunState::CutOff, None),
+        }
+        let last = hub.last_run_is(&id, RunState::Failed).await;
+        let why = "The Hub stopped while it worked.";
+        assert_eq!(last.why.as_deref(), Some(why));
+        hub.none_kept().await;
+        assert_eq!(hub.told(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_run_on_a_machine_that_went_offline_is_waited_for() {
+    let hub = Hub::start().await;
+    let (id, run, _) = hub.working().await;
+    hub.fake.world().is_out_of_reach = true;
+    hub.fake.ends(&run, act::RunState::Done, None);
+    hub.rig.clock.advance(DAY);
+    hub.is_followed_again().await;
+    hub.last_run_is(&id, RunState::Working).await;
+    assert_eq!(hub.told(), 0);
+    hub.is_back();
+    hub.last_run_is(&id, RunState::Done).await;
+}
+
+#[tokio::test]
+async fn a_run_keeps_to_what_it_began_with() {
+    let hub = Hub::start().await;
+    let (_, deleted, _) = {
+        let working = hub.working().await;
+        assert!(hub.rig.schedules.delete(&working.0).await.unwrap());
+        working
+    };
+    hub.fake.ends(&deleted, act::RunState::Done, None);
+    hub.is_ended(&deleted).await;
+    hub.none_kept().await;
+
+    let id = hub.create(with_script(new(every_day_at_17()))).await;
+    hub.run_now(&id).await;
+    hub.now_is(&id, Some(Now::Script)).await;
+    let edit = Edit {
+        task: Some("Something else.".to_string()),
+        ..Edit::default()
+    };
+    hub.rig.schedules.edit(&id, edit).await.unwrap().unwrap();
+    hub.fake
+        .script_says(ScriptAnswer::Over(over(0, "2 new reviews\n", "")));
+    assert_eq!(hub.started(2).await.text, WITH_WORK);
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_be_written_down_does_not_begin_yet() {
+    let hub = Hub::start().await;
+    let sql = |sql: &'static str| {
+        let db = hub.rig.env.db.clone();
+        async move { db.call(move |conn| conn.execute_batch(sql)).await.unwrap() }
+    };
+    sql("CREATE TRIGGER full BEFORE INSERT ON schedule_runs
+         BEGIN SELECT RAISE(ABORT, 'The disk is full.'); END")
+    .await;
+    let id = hub.create(new(every_day_at_17())).await;
+    hub.run_now(&id).await;
+    hub.is_looked_at_again().await;
+    assert!(hub.fake.world().started.is_empty());
+    sql("DROP TRIGGER full").await;
+    hub.started(1).await;
+    hub.last_run_is(&id, RunState::Working).await;
 }

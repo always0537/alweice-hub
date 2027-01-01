@@ -1,6 +1,6 @@
 use hub_base::paths::MAX_TEXT;
 
-use super::carry::Carried;
+use super::carry::{Carried, GIVE_UP_AFTER};
 use super::outside::Here;
 use crate::schedule::{CheckState, LastCheck, Note, Outcome, Problem};
 use crate::scripts::{NOT_FOUND, NotStartedCode, Over, ScriptAnswer, ScriptRequest};
@@ -77,10 +77,15 @@ impl Carried {
             seconds: u64::from(minutes) * SECONDS_A_MINUTE,
             ask: false,
         };
+        let (mut heard_at, mut may_have_arrived) = (self.runs.now(), false);
         loop {
             let asked = self.runs.outside.script(self.machine(), request.clone());
             match asked.await {
-                Ok(ScriptAnswer::Running) => request.ask = true,
+                Ok(ScriptAnswer::Running) => {
+                    (request.ask, may_have_arrived) = (true, true);
+                    heard_at = self.runs.now();
+                    continue;
+                }
                 Ok(ScriptAnswer::Over(over)) => return self.is_work(meaning(over, minutes)).await,
                 Ok(ScriptAnswer::NotStarted(not_started))
                     if not_started.code == NotStartedCode::CwdNotFound =>
@@ -100,6 +105,8 @@ impl Carried {
                         .await;
                     return false;
                 }
+                Err(ActError::Unknown) => may_have_arrived = true,
+                Err(ActError::Offline { .. }) if may_have_arrived => {}
                 Err(e) => {
                     let problem = match e {
                         ActError::Offline { .. } => Problem::Offline,
@@ -109,6 +116,11 @@ impl Carried {
                     return false;
                 }
             }
+            if self.runs.now() - heard_at >= GIVE_UP_AFTER {
+                self.script_failed(self.no_answer(), Problem::Offline).await;
+                return false;
+            }
+            self.runs.rest().await;
         }
     }
 

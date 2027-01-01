@@ -19,6 +19,7 @@ mod store;
 pub(crate) mod team;
 #[cfg(test)]
 mod tests;
+pub(crate) mod this_hub;
 
 use carry::Carried;
 use memory::{Kept, Memory};
@@ -140,6 +141,7 @@ impl Runs {
 
     async fn look_again_and_again(self: &Arc<Self>) {
         let mut changed = self.schedules.changed();
+        self.go_on_with_the_kept().await;
         loop {
             self.look().await;
             tokio::select! {
@@ -147,6 +149,18 @@ impl Runs {
                 () = self.wake.notified() => {}
                 _ = changed.changed() => {}
             }
+        }
+    }
+
+    async fn go_on_with_the_kept(self: &Arc<Self>) {
+        let read = || self.schedules.db().call(|conn| store::all(conn));
+        let kept = self.surely("read the runs that are not over", read).await;
+        for run in &kept {
+            let (id, kept) = (run.id.clone(), Kept::new(run.clone()));
+            self.memory().runs.insert(id, kept);
+        }
+        for run in kept {
+            self.spawn(Carried::new(self.clone(), run).go_on());
         }
     }
 
@@ -209,10 +223,9 @@ impl Runs {
     }
 
     fn what_holds_up(&self, target: &Target, here: &Here) -> Option<Now> {
-        if self
-            .outside
-            .is_out_of_quota(&target.machine, &here.agent_id)
-        {
+        let (machine, agent) = (&target.machine, &here.agent_id);
+        let until = self.outside.out_of_quota_until(machine, agent);
+        if until.is_some_and(|until| until > self.now()) {
             Some(Now::Quota)
         } else if self.outside.is_updating() {
             Some(Now::Update)

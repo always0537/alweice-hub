@@ -24,6 +24,8 @@ use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
 use hub_teams::TeamsState;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 
 pub use folders::FoldersHere;
 pub use hooks::Hooks;
@@ -62,6 +64,7 @@ pub struct Deps {
     pub machines: MachinesState,
     pub teams: TeamsState,
     pub folders: Arc<dyn FoldersHere>,
+    pub notices: UnboundedSender<Value>,
 }
 
 pub async fn assemble(

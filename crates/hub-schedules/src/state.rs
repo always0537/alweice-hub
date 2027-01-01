@@ -18,6 +18,8 @@ use serde_json::json;
 use tokio::sync::watch;
 use ulid::Ulid;
 
+use crate::runs;
+use crate::runs::this_hub::ThisHub;
 use crate::schedule::{Button, Kept, Note, Now, Outcome, Runs, Schedule, Target};
 use crate::scripts::Scripts;
 use crate::times::When;
@@ -42,6 +44,8 @@ pub(crate) struct Inner {
     folders: Arc<dyn FoldersHere>,
     scripts: Scripts,
     computer_name: String,
+    this_hub: Arc<ThisHub>,
+    closing: watch::Receiver<bool>,
     hooks: Hooks,
     now: Mutex<HashMap<String, Now>>,
     changes: watch::Sender<u64>,
@@ -157,6 +161,15 @@ impl Inner {
 
 impl SchedulesState {
     pub(crate) fn new(env: &PartEnv, deps: Deps, hooks: Hooks) -> SchedulesState {
+        let scripts = Scripts::new(env, &deps.machines, &hooks);
+        let this_hub = ThisHub {
+            machines: deps.machines.clone(),
+            teams: deps.teams.clone(),
+            scripts: scripts.clone(),
+            notices: deps.notices,
+            log: env.log.clone(),
+            news: watch::Sender::new(0),
+        };
         SchedulesState(Arc::new(Inner {
             db: env.db.clone(),
             clock: env.clock.clone(),
@@ -166,12 +179,28 @@ impl SchedulesState {
             asker: deps.machines.asker(),
             teams: deps.teams,
             folders: deps.folders,
-            scripts: Scripts::new(env, &deps.machines, &hooks),
+            scripts,
+            this_hub: Arc::new(this_hub),
+            closing: env.closing.clone(),
             computer_name: env.config.computer_name.clone(),
             hooks,
             now: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
+    }
+
+    pub fn start(&self) {
+        let (this_hub, closing) = (self.0.this_hub.clone(), self.0.closing.clone());
+        let mut closes = closing.clone();
+        let listening = this_hub.clone().listen();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = closes.wait_for(|closing| *closing) => {}
+                () = listening => {}
+            }
+        });
+        tokio::spawn(runs::Runs::new(self.clone(), this_hub, closing).run());
     }
 
     pub fn scripts(&self) -> &Scripts {

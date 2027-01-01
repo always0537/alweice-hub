@@ -5,11 +5,15 @@ use ulid::Ulid;
 
 use super::memory::Kept;
 use super::outside::{AGENT_GONE, Look, SESSION_GONE};
-use super::script::with_output;
+use super::script::{RESTARTED, with_output};
 use super::{Run, Runs, Stage, store};
 use crate::schedule::{LastRun, Note, Now, Outcome, Problem, RunState, Schedule, Work};
 
 const LATE_AFTER: i64 = 60;
+
+pub(super) const GIVE_UP_AFTER: i64 = 9 * 60;
+
+const RUN_NOT_FOUND: &str = "RUN_NOT_FOUND";
 
 const AGENT_FAILED: &str = "The agent stopped with an error.";
 const CUT_OFF: &str = "The Hub stopped while it worked.";
@@ -26,6 +30,17 @@ enum Refusal {
     Fails(Problem),
 }
 
+pub(super) fn is_no_such_run(e: &ActError) -> bool {
+    matches!(e, ActError::Refused { code, .. } if code == RUN_NOT_FOUND)
+}
+
+pub(super) fn cut_off() -> Outcome {
+    Outcome::Failed {
+        why: CUT_OFF.to_string(),
+        problem: Some(Problem::CutOff),
+    }
+}
+
 pub(super) fn outcome_of(status: &RunStatus) -> Option<Outcome> {
     match status.state {
         act::RunState::Working => None,
@@ -35,10 +50,7 @@ pub(super) fn outcome_of(status: &RunStatus) -> Option<Outcome> {
             why: status.why.clone().unwrap_or(AGENT_FAILED.to_string()),
             problem: None,
         }),
-        act::RunState::CutOff => Some(Outcome::Failed {
-            why: CUT_OFF.to_string(),
-            problem: Some(Problem::CutOff),
-        }),
+        act::RunState::CutOff => Some(cut_off()),
     }
 }
 
@@ -54,8 +66,9 @@ impl Carried {
     fn what_it_means(&self, refused: &ActError) -> Refusal {
         let (code, message) = match refused {
             ActError::Refused { code, message } => (code.as_str(), message),
-            ActError::Offline { .. } => return Refusal::Fails(Problem::Offline),
-            ActError::Unknown => return Refusal::Fails(Problem::CannotStart),
+            ActError::Offline { .. } | ActError::Unknown => {
+                return Refusal::Fails(Problem::Offline);
+            }
         };
         match code {
             "QUOTA_PAUSED" => Refusal::HoldsUp(Now::Quota),
@@ -108,9 +121,9 @@ impl Carried {
     }
 
     pub(super) async fn begun(mut self, look: Look) {
-        let here = match look {
-            Look::Here(here) => here,
-            other => return drop(self.is_there(other).await),
+        let Look::Here(here) = look else {
+            self.is_there(look).await;
+            return;
         };
         self.cwd = Some(here.cwd.clone());
         if let Some(command) = self.run.config.script.clone() {
@@ -120,26 +133,50 @@ impl Carried {
             }
             self.run.stage = Stage::Starting;
         }
-        if self.hand_over().await {
+        if self.hand_over(false).await {
             self.follow().await;
         }
     }
 
-    async fn hand_over(&mut self) -> bool {
+    pub(super) async fn go_on(mut self) {
+        let is_handed_over = match self.run.stage {
+            Stage::Script => {
+                let why = RESTARTED.to_string();
+                return self.script_failed(why, Problem::CutOff).await;
+            }
+            Stage::Starting if self.run.given_up => self.turns_out_to_have_begun().await,
+            Stage::Starting => self.hand_over(true).await,
+            Stage::Working | Stage::WaitingUser => true,
+        };
+        if is_handed_over {
+            self.follow().await;
+        }
+    }
+
+    async fn sets_off(&mut self) {
+        self.run.started_at = self.runs.now();
+        self.keep().await;
+    }
+
+    async fn hand_over(&mut self, mut may_have_arrived: bool) -> bool {
+        self.sets_off().await;
         loop {
-            self.run.started_at = self.runs.now();
-            self.keep().await;
             let run = self.to_hand_over();
             match self.runs.outside.start(self.machine(), run).await {
                 Ok(status) => {
                     self.works_in(status.session).await;
                     return true;
                 }
+                Err(ActError::Unknown) => may_have_arrived = true,
+                Err(ActError::Offline { .. }) if may_have_arrived => {}
                 Err(e) => match self.what_it_means(&e) {
                     Refusal::HoldsUp(now) => {
                         if !self.may_start_after(now).await {
                             return false;
                         }
+                        may_have_arrived = false;
+                        self.sets_off().await;
+                        continue;
                     }
                     Refusal::Gone(why) => {
                         self.target_is_gone(why).await;
@@ -150,6 +187,46 @@ impl Carried {
                         return false;
                     }
                 },
+            }
+            if self.runs.now() - self.run.started_at >= GIVE_UP_AFTER {
+                self.gives_up().await;
+                return self.turns_out_to_have_begun().await;
+            }
+            self.runs.rest().await;
+        }
+    }
+
+    pub(super) fn no_answer(&self) -> String {
+        format!("{} did not answer.", self.run.config.target.machine_name)
+    }
+
+    async fn gives_up(&mut self) {
+        let why = self.no_answer();
+        let problem = Some(Problem::Offline);
+        self.finish(Outcome::Failed { why, problem }).await;
+        self.run.given_up = true;
+        self.keep().await;
+        self.runs.wake.notify_one();
+    }
+
+    async fn turns_out_to_have_begun(&mut self) -> bool {
+        let outside = self.runs.outside.clone();
+        let mut news = outside.run_news();
+        loop {
+            match outside.status(self.machine(), self.id()).await {
+                Ok(status) => {
+                    self.works_in(status.session).await;
+                    return true;
+                }
+                Err(e) if is_no_such_run(&e) || !outside.is_known(self.machine()) => {
+                    self.leave().await;
+                    return false;
+                }
+                Err(_) => {}
+            }
+            tokio::select! {
+                () = self.runs.rest() => {}
+                _ = news.changed() => {}
             }
         }
     }

@@ -36,7 +36,7 @@ pub(crate) trait Outside: Send + Sync {
 
     fn tell(&self, schedule: &str, name: &str);
 
-    fn is_out_of_quota(&self, machine: &str, agent: &str) -> bool;
+    fn out_of_quota_until(&self, machine: &str, agent: &str) -> Option<i64>;
 
     fn is_updating(&self) -> bool;
 

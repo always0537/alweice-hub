@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, Weak};
 use std::time::Instant;
 
 use hub_teams::act::{self, RunStatus, RunTo};
@@ -16,9 +16,17 @@ use crate::{state::NewSchedule, times::When};
 const WITHIN: Duration = Duration::from_secs(20);
 const SENTINEL: &str = "SENTINEL";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Arrives {
+    Yes,
+    No,
+}
+
 pub(super) struct World {
-    pub out_of_quota: HashSet<String>,
+    pub out_of_quota: HashMap<String, i64>,
     pub updating: bool,
+    pub lost_start: Option<Arrives>,
+    pub is_out_of_reach: bool,
     pub sights: HashMap<String, Look>,
     pub told: Vec<String>,
     pub looks: usize,
@@ -43,8 +51,10 @@ impl Fake {
     fn new() -> Arc<Fake> {
         Arc::new(Fake {
             world: Mutex::new(World {
-                out_of_quota: HashSet::new(),
+                out_of_quota: HashMap::new(),
                 updating: false,
+                lost_start: None,
+                is_out_of_reach: false,
                 sights: HashMap::new(),
                 told: Vec::new(),
                 looks: 0,
@@ -129,8 +139,8 @@ impl Outside for Fake {
         self.world().told.push(schedule.to_string());
     }
 
-    fn is_out_of_quota(&self, _machine: &str, agent: &str) -> bool {
-        self.world().out_of_quota.contains(agent)
+    fn out_of_quota_until(&self, _machine: &str, agent: &str) -> Option<i64> {
+        self.world().out_of_quota.get(agent).copied()
     }
 
     fn is_updating(&self) -> bool {
@@ -159,23 +169,34 @@ impl Outside for Fake {
         if let Some(refused) = world.refusals.pop_front() {
             match &refused {
                 ActError::Refused { code, .. } if code == "QUOTA_PAUSED" => {
-                    world.out_of_quota.insert("A1".to_string());
+                    world.out_of_quota.insert("A1".to_string(), i64::MAX);
                 }
                 ActError::Refused { code, .. } if code == "HUB_UPDATING" => world.updating = true,
                 _ => {}
             }
             return Err(refused);
         }
+        if world.lost_start == Some(Arrives::No) {
+            return Err(ActError::Unknown);
+        }
+        let is_lost = world.lost_start.is_some();
         let record = world.records.entry(id.clone()).or_insert(RunStatus {
             id,
             session,
             state: act::RunState::Working,
             why: None,
         });
-        Ok(record.clone())
+        match is_lost {
+            true => Err(ActError::Unknown),
+            false => Ok(record.clone()),
+        }
     }
 
     async fn status(&self, _machine: &str, id: Ulid) -> Result<RunStatus, ActError> {
+        if self.world().is_out_of_reach {
+            let machine = "OFFICE-PC".to_string();
+            return Err(ActError::Offline { machine });
+        }
         let record = self.world().records.get(&id.to_string()).cloned();
         record.ok_or_else(|| ActError::refused("RUN_NOT_FOUND", "Run not found."))
     }
@@ -209,6 +230,7 @@ pub(super) struct Hub {
     pub rig: Rig,
     pub fake: Arc<Fake>,
     stops: watch::Sender<bool>,
+    runs: Weak<Runs>,
 }
 
 pub(super) fn every_minute() -> When {
@@ -239,19 +261,29 @@ pub(super) fn in_session(session: &str) -> NewSchedule {
 
 impl Hub {
     pub(super) async fn start() -> Hub {
-        let hub = Hub {
+        let mut hub = Hub {
             rig: Rig::start().await,
             fake: Fake::new(),
             stops: watch::Sender::new(false),
+            runs: Weak::new(),
         };
         hub.run();
         hub
     }
 
-    fn run(&self) {
+    fn run(&mut self) {
         let schedules = self.rig.schedules.clone();
         let runs = Runs::new(schedules, self.fake.clone(), self.stops.subscribe());
+        self.runs = Arc::downgrade(&runs);
         tokio::spawn(runs.run());
+    }
+
+    pub(super) async fn restart(&mut self) {
+        self.stops.send_replace(true);
+        let has_stopped = async || self.runs.strong_count() == 0;
+        self.until("the runs stop", has_stopped).await;
+        self.stops = watch::Sender::new(false);
+        self.run();
     }
 
     pub(super) async fn until(&self, what: &str, holds: impl AsyncFn() -> bool) {

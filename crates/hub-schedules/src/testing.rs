@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use hub_base::PartEnv;
 use hub_base::store::Migration;
+use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{Deps, FoldersHere};
 
@@ -48,6 +49,7 @@ impl Deps {
             machines,
             teams,
             folders: Arc::new(FakeFolders::default()),
+            notices: unbounded_channel().0,
         }
     }
 }

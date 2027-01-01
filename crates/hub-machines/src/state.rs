@@ -83,6 +83,10 @@ impl MachinesState {
         self.self_update.set_sessions(sessions);
     }
 
+    pub fn is_updating(&self) -> bool {
+        self.self_update.is_followed()
+    }
+
     pub fn hub_stops(&self) {
         self.self_update.hub_stops();
     }
