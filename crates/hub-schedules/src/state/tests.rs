@@ -7,25 +7,26 @@ const AT_17: i64 = START + HOUR;
 fn failed(problem: Problem) -> Outcome {
     Outcome::Failed {
         why: "It went wrong.".to_string(),
-        problem: Some(problem),
+        problem,
     }
 }
 
-fn shown(run: Option<&str>, state: RunState, session: &str) -> LastRun {
+fn started(session: &str) -> Outcome {
+    Outcome::Started {
+        at: START,
+        late: false,
+        session: session.to_string(),
+    }
+}
+
+fn quota(run: Option<&str>) -> LastRun {
     LastRun {
         run: run.map(str::to_string),
         at: START,
         late: false,
-        state,
-        why: None,
-        session: Some(session.to_string()),
-    }
-}
-
-fn a_run(run: &str, session: &str) -> Note {
-    Note {
-        last_run: Some(shown(Some(run), RunState::Working, session)),
-        ..Note::default()
+        state: RunState::NotRun,
+        why: Some("Quota".to_string()),
+        session: None,
     }
 }
 
@@ -111,7 +112,7 @@ async fn a_note_that_is_not_kept_is_not_shown() {
     let refused = rig.env.db.call(move |conn| conn.execute_batch(refuse));
     refused.await.unwrap();
     let note = Note {
-        now: Some(Some(Now::Working)),
+        now: Some(Some(Now::Script)),
         ..Note::default()
     };
     assert!(rig.schedules.note(&id, note).await.is_err());
@@ -253,30 +254,19 @@ async fn a_schedule_is_read_as_it_is_now() {
 async fn a_run_the_quota_held_back_is_noted_and_still_waits() {
     let rig = Rig::start().await;
     let id = rig.create(every_day_at_17()).await;
-    rig.run(&id, "01A").await;
-    rig.schedules.note(&id, a_run("01A", "S1")).await.unwrap();
     rig.press(&id, Button::Run).await;
-
-    let held_back = LastRun {
-        why: Some("Quota".to_string()),
-        session: None,
-        ..shown(None, RunState::NotRun, "")
-    };
     let note = Note {
         now: Some(Some(Now::Quota)),
-        last_run: Some(held_back.clone()),
+        last_run: Some(quota(None)),
         ..Note::default()
     };
     rig.schedules.note(&id, note).await.unwrap();
-    assert_eq!(rig.last_run(&id).await, held_back);
+    assert_eq!(rig.last_run(&id).await, quota(None));
     assert_eq!(rig.waits().await, [(START, true)]);
 
-    rig.finish(&id, "01A", Outcome::Done).await;
-    assert_eq!(rig.last_run(&id).await, held_back);
-
     assert!(rig.begin(&id, "01B").await);
-    rig.finish(&id, "01B", Outcome::Done).await;
-    assert_eq!(rig.last_run(&id).await.state, RunState::Done);
+    rig.finish(&id, "01B", started("S1")).await;
+    assert_eq!(rig.last_run(&id).await.state, RunState::Started);
 }
 
 #[tokio::test]
@@ -290,92 +280,51 @@ async fn a_note_changes_only_what_it_gives() {
         why: None,
     };
     let note = Note {
-        now: Some(Some(Now::Working)),
+        now: Some(Some(Now::Script)),
         last_check: Some(check.clone()),
-        ..a_run("01A", "S1")
+        last_run: Some(quota(Some("01A"))),
     };
     rig.schedules.note(&id, note).await.unwrap();
     rig.schedules.note(&id, Note::default()).await.unwrap();
-    assert_eq!(rig.view(&id).await.unwrap().now, Some(Now::Working));
+    assert_eq!(rig.view(&id).await.unwrap().now, Some(Now::Script));
     let over = Note {
         now: Some(None),
         ..Note::default()
     };
     rig.schedules.note(&id, over).await.unwrap();
     assert_eq!(rig.view(&id).await.unwrap().now, None);
-    assert_eq!(rig.last_run(&id).await.session.as_deref(), Some("S1"));
+    assert_eq!(rig.last_run(&id).await, quota(Some("01A")));
     let schedule = rig.schedule(&id).await.unwrap();
     assert_eq!(schedule.last_check, Some(check));
 }
 
 #[tokio::test]
-async fn an_earlier_run_that_ends_later_does_not_hide_the_newer_one() {
-    let rig = Rig::start().await;
-    let id = rig.create(every_day_at_17()).await;
-    let (earlier, newer) = ("01B-of-a-clock-ahead", "01A-of-a-clock-set-back");
-    rig.run(&id, earlier).await;
-    rig.schedules.note(&id, a_run(earlier, "S1")).await.unwrap();
-    rig.run(&id, newer).await;
-    rig.schedules.note(&id, a_run(newer, "S2")).await.unwrap();
-
-    rig.schedules.note(&id, a_run(earlier, "S1")).await.unwrap();
-    rig.finish(&id, earlier, Outcome::Done).await;
-    let working = shown(Some(newer), RunState::Working, "S2");
-    assert_eq!(rig.last_run(&id).await, working);
-    rig.finish(&id, newer, Outcome::Stopped).await;
-    let stopped = shown(Some(newer), RunState::Stopped, "S2");
-    assert_eq!(rig.last_run(&id).await, stopped);
-}
-
-#[tokio::test]
-async fn a_newer_run_with_nothing_to_do_leaves_the_last_one_to_end() {
+async fn a_newer_run_with_nothing_to_do_leaves_the_last_one_shown() {
     let rig = Rig::start().await;
     let id = rig.create(every_day_at_17()).await;
     rig.run(&id, "01A").await;
-    rig.schedules.note(&id, a_run("01A", "S1")).await.unwrap();
+    rig.finish(&id, "01A", started("S1")).await;
+    let last = rig.last_run(&id).await;
+    assert_eq!(last.state, RunState::Started);
+    assert_eq!(last.session.as_deref(), Some("S1"));
     rig.run(&id, "01B").await;
     rig.finish(&id, "01B", Outcome::Nothing).await;
-    let working = shown(Some("01A"), RunState::Working, "S1");
-    assert_eq!(rig.last_run(&id).await, working);
+    assert_eq!(rig.last_run(&id).await, last);
     let check = rig.schedule(&id).await.unwrap().last_check.unwrap();
     assert_eq!((check.at, check.state), (START, CheckState::Nothing));
-
-    rig.finish(&id, "01A", Outcome::Done).await;
-    let done = shown(Some("01A"), RunState::Done, "S1");
-    assert_eq!(rig.last_run(&id).await, done);
-}
-
-#[tokio::test]
-async fn a_run_can_be_finished_again_with_what_is_known_later() {
-    let rig = Rig::start().await;
-    let id = rig.create(every_day_at_17()).await;
-    rig.run(&id, "01A").await;
-    assert!(rig.finish(&id, "01A", failed(Problem::CutOff)).await);
-    let last = rig.last_run(&id).await;
-    assert_eq!(last.state, RunState::Failed);
-    assert_eq!(last.why.as_deref(), Some("It went wrong."));
-    assert!(!rig.finish(&id, "01A", Outcome::Done).await);
-    let last = rig.last_run(&id).await;
-    assert_eq!((last.state, last.why), (RunState::Done, None));
 }
 
 #[tokio::test]
 async fn the_same_problem_is_told_once() {
     let rig = Rig::start().await;
     let id = rig.create(every_day_at_17()).await;
-    let of_the_session = Outcome::Failed {
-        why: "It went wrong.".to_string(),
-        problem: None,
-    };
     for (outcome, is_told) in [
         (failed(Problem::ScriptFailed), true),
         (failed(Problem::ScriptFailed), false),
         (failed(Problem::ScriptFailed), false),
-        (Outcome::Done, false),
+        (started("S1"), false),
         (failed(Problem::ScriptFailed), true),
         (failed(Problem::Offline), true),
-        (Outcome::Stopped, false),
-        (of_the_session, false),
         (failed(Problem::Offline), false),
         (Outcome::Nothing, false),
         (failed(Problem::Offline), true),
@@ -389,7 +338,7 @@ async fn the_same_problem_is_told_once() {
 
 #[tokio::test]
 async fn a_single_time_is_gone_once_it_is_done() {
-    for outcome in [Outcome::Done, Outcome::Nothing] {
+    for outcome in [started("S1"), Outcome::Nothing] {
         let mut rig = Rig::start().await;
         let id = rig.create(once_at_17()).await;
         rig.clock.advance(HOUR);
@@ -405,32 +354,27 @@ async fn a_single_time_is_gone_once_it_is_done() {
 
 #[tokio::test]
 async fn a_single_time_that_failed_stays_until_it_is_done() {
-    for (outcome, why) in [
-        (failed(Problem::CannotStart), "It went wrong."),
-        (Outcome::Stopped, "The run was stopped."),
-    ] {
-        let rig = Rig::start().await;
-        let id = rig.create(once_at_17()).await;
-        rig.clock.advance(HOUR);
-        assert_eq!(rig.waits().await.len(), 1);
-        assert!(rig.begin(&id, "01A").await);
-        rig.finish(&id, "01A", outcome).await;
-        assert_eq!(rig.paused(&id).await, Some(Some(why.to_string())));
-        rig.clock.advance(DAY);
-        assert_eq!(rig.waits().await, []);
+    let rig = Rig::start().await;
+    let id = rig.create(once_at_17()).await;
+    rig.clock.advance(HOUR);
+    assert_eq!(rig.waits().await.len(), 1);
+    assert!(rig.begin(&id, "01A").await);
+    rig.finish(&id, "01A", failed(Problem::CannotStart)).await;
+    let why = "It went wrong.".to_string();
+    assert_eq!(rig.paused(&id).await, Some(Some(why)));
+    rig.clock.advance(DAY);
+    assert_eq!(rig.waits().await, []);
 
-        rig.run(&id, "01B").await;
-        rig.finish(&id, "01B", Outcome::Done).await;
-        assert_eq!(rig.schedule(&id).await, None);
-    }
+    rig.run(&id, "01B").await;
+    rig.finish(&id, "01B", started("S1")).await;
+    assert_eq!(rig.schedule(&id).await, None);
 }
 
 #[tokio::test]
 async fn a_run_before_the_single_time_is_one_more() {
     for outcome in [
-        Outcome::Done,
+        started("S1"),
         Outcome::Nothing,
-        Outcome::Stopped,
         failed(Problem::CannotStart),
     ] {
         let rig = Rig::start().await;
@@ -444,14 +388,14 @@ async fn a_run_before_the_single_time_is_one_more() {
         rig.clock.advance(HOUR);
         assert_eq!(rig.waits().await, [(AT_17, false)]);
         assert!(rig.begin(&id, "01B").await);
-        rig.finish(&id, "01B", Outcome::Done).await;
+        rig.finish(&id, "01B", started("S1")).await;
         assert_eq!(rig.schedule(&id).await, None);
     }
 }
 
 #[tokio::test]
 async fn a_single_time_that_comes_during_an_earlier_run_still_runs() {
-    for outcome in [Outcome::Done, failed(Problem::CutOff)] {
+    for outcome in [started("S1"), failed(Problem::CutOff)] {
         for ends_before_it_is_seen in [true, false] {
             let rig = Rig::start().await;
             let id = rig.create(once_at_17()).await;
@@ -465,9 +409,7 @@ async fn a_single_time_that_comes_during_an_earlier_run_still_runs() {
             assert_eq!(rig.waits().await, [(AT_17, false)]);
 
             assert!(rig.begin(&id, "01B").await);
-            rig.finish(&id, "01A", outcome.clone()).await;
-            assert_eq!(rig.paused(&id).await, None);
-            rig.finish(&id, "01B", Outcome::Done).await;
+            rig.finish(&id, "01B", started("S2")).await;
             assert_eq!(rig.schedule(&id).await, None);
         }
     }
@@ -486,11 +428,11 @@ async fn a_run_asked_for_early_that_begins_at_the_single_time_is_the_run_of_it()
         assert!(rig.begin(&id, "01A").await);
         rig.clock.advance(60);
         assert_eq!(rig.waits().await, []);
-        rig.finish(&id, "01A", Outcome::Stopped).await;
+        rig.finish(&id, "01A", failed(Problem::Offline)).await;
         assert!(rig.paused(&id).await.is_some());
 
         rig.run(&id, "01B").await;
-        rig.finish(&id, "01B", Outcome::Done).await;
+        rig.finish(&id, "01B", started("S1")).await;
         assert_eq!(rig.schedule(&id).await, None);
     }
 }
@@ -507,7 +449,7 @@ async fn a_run_before_the_single_time_leaves_the_pause_of_the_user() {
 
 #[tokio::test]
 async fn a_single_time_moved_while_it_runs_still_comes() {
-    for outcome in [Outcome::Done, Outcome::Stopped] {
+    for outcome in [started("S1"), failed(Problem::Offline)] {
         let rig = Rig::start().await;
         let id = rig.create(once_at_17()).await;
         rig.clock.advance(HOUR);
@@ -548,7 +490,7 @@ async fn why_is_masked_before_it_is_kept() {
         }),
         last_run: Some(LastRun {
             why,
-            ..shown(Some("01A"), RunState::Failed, "S1")
+            ..quota(Some("01A"))
         }),
         ..Note::default()
     };
@@ -577,8 +519,8 @@ async fn only_what_people_and_agents_change_wakes_the_runs() {
         assert!(woken(), "{button:?}");
     }
     assert!(rig.begin(&id, "01A").await);
-    rig.schedules.note(&id, a_run("01A", "S1")).await.unwrap();
-    rig.finish(&id, "01A", Outcome::Done).await;
+    rig.schedules.note(&id, Note::default()).await.unwrap();
+    rig.finish(&id, "01A", started("S1")).await;
     assert!(!woken());
     rig.schedules.delete(&id).await.unwrap();
     assert!(woken());

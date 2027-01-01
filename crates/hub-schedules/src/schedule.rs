@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::times::When;
 
-const WAS_STOPPED: &str = "The run was stopped.";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFolder {
     pub cwd: String,
@@ -56,10 +54,8 @@ pub struct LastCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
-    Working,
-    Done,
+    Started,
     Failed,
-    Stopped,
     NotRun,
 }
 
@@ -93,11 +89,14 @@ pub enum Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Nothing,
-    Done,
-    Stopped,
+    Started {
+        at: i64,
+        late: bool,
+        session: String,
+    },
     Failed {
         why: String,
-        problem: Option<Problem>,
+        problem: Problem,
     },
 }
 
@@ -105,9 +104,6 @@ pub enum Outcome {
 #[serde(rename_all = "snake_case")]
 pub enum Now {
     Script,
-    Working,
-    NeedsYou,
-    AfterLast,
     Quota,
     Update,
 }
@@ -156,36 +152,24 @@ pub(crate) struct Finished {
 }
 
 impl Runs {
-    fn is_older(&self, run: &str) -> bool {
-        let is_shown = self.shown.as_ref().and_then(|shown| shown.run.as_deref()) == Some(run);
-        !is_shown && self.newest.as_deref() != Some(run)
-    }
-
     fn show(&mut self, last: LastRun) {
-        match &last.run {
-            Some(run) if self.is_older(run) => return,
-            Some(_) => {}
-            None => self.newest = None,
+        if last.run.is_none() {
+            self.newest = None;
         }
         let why = last.why.as_deref().map(mask);
         self.shown = Some(LastRun { why, ..last });
     }
 
-    fn end(&mut self, run: &str, state: RunState, why: Option<&str>, now: i64) {
-        let begun = self.shown.clone();
-        let begun = begun.filter(|shown| shown.run.as_deref() == Some(run));
-        let begun = begun.unwrap_or_else(|| LastRun {
-            run: Some(run.to_string()),
-            at: now,
-            late: false,
-            state,
-            why: None,
-            session: None,
-        });
+    fn show_failed(&mut self, run: &str, why: &str, now: i64) {
+        let held_up = self.shown.as_ref();
+        let held_up = held_up.filter(|shown| shown.run.as_deref() == Some(run));
         self.show(LastRun {
-            state,
-            why: why.map(str::to_string),
-            ..begun
+            run: Some(run.to_string()),
+            at: held_up.map_or(now, |shown| shown.at),
+            late: false,
+            state: RunState::Failed,
+            why: Some(why.to_string()),
+            session: None,
         });
     }
 }
@@ -288,32 +272,30 @@ impl Schedule {
     }
 
     pub(crate) fn finish(&mut self, run: &str, outcome: &Outcome, now: i64) -> Finished {
-        let is_newest = self.runs.newest.as_deref() == Some(run);
-        let ends_it = is_newest && self.runs.is_for_this_time;
-        let (state, why) = match outcome {
-            Outcome::Nothing => (None, None),
-            Outcome::Done => (Some(RunState::Done), None),
-            Outcome::Stopped => (Some(RunState::Stopped), None),
-            Outcome::Failed { why, .. } => (Some(RunState::Failed), Some(why.as_str())),
-        };
-        match state {
-            Some(state) => self.runs.end(run, state, why, now),
-            None => {
+        match outcome {
+            Outcome::Nothing => {
                 self.last_check = Some(LastCheck {
                     at: now,
                     state: CheckState::Nothing,
                     why: None,
                 });
             }
+            Outcome::Started { at, late, session } => self.runs.show(LastRun {
+                run: Some(run.to_string()),
+                at: *at,
+                late: *late,
+                state: RunState::Started,
+                why: None,
+                session: Some(session.clone()),
+            }),
+            Outcome::Failed { why, .. } => self.runs.show_failed(run, why, now),
         }
         let is_news = self.remember_problem(outcome);
         let mut kept = Kept::Changed;
-        if ends_it {
+        if self.runs.is_for_this_time {
             match outcome {
-                Outcome::Nothing | Outcome::Done => kept = Kept::Removed,
-                Outcome::Stopped | Outcome::Failed { .. } => {
-                    self.pause_for(why.unwrap_or(WAS_STOPPED));
-                }
+                Outcome::Nothing | Outcome::Started { .. } => kept = Kept::Removed,
+                Outcome::Failed { why, .. } => drop(self.pause_for(why)),
             }
         }
         Finished { kept, is_news }
@@ -321,11 +303,10 @@ impl Schedule {
 
     fn remember_problem(&mut self, outcome: &Outcome) -> bool {
         let before = self.last_problem;
-        match outcome {
-            Outcome::Nothing | Outcome::Done => self.last_problem = None,
-            Outcome::Failed { problem, .. } => self.last_problem = problem.or(before),
-            Outcome::Stopped => {}
-        }
+        self.last_problem = match outcome {
+            Outcome::Nothing | Outcome::Started { .. } => None,
+            Outcome::Failed { problem, .. } => Some(*problem),
+        };
         self.last_problem.is_some() && self.last_problem != before
     }
 }

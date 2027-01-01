@@ -167,8 +167,6 @@ impl SchedulesState {
             teams: deps.teams.clone(),
             scripts: scripts.clone(),
             notices: deps.notices,
-            log: env.log.clone(),
-            news: watch::Sender::new(0),
         };
         SchedulesState(Arc::new(Inner {
             db: env.db.clone(),
@@ -191,15 +189,6 @@ impl SchedulesState {
 
     pub fn start(&self) {
         let (this_hub, closing) = (self.0.this_hub.clone(), self.0.closing.clone());
-        let mut closes = closing.clone();
-        let listening = this_hub.clone().listen();
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = closes.wait_for(|closing| *closing) => {}
-                () = listening => {}
-            }
-        });
         tokio::spawn(runs::Runs::new(self.clone(), this_hub, closing).run());
     }
 

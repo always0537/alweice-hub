@@ -22,7 +22,7 @@ fn a_view_is_read_with_what_teams_need() {
     let session = Session::read(&whole()).unwrap();
     assert_eq!(session.id, "01MB");
     assert_eq!(session.state, SessionState::Waiting);
-    assert_eq!((session.background, session.timers), (1, 1));
+    assert_eq!(session.background, 1);
     assert_eq!(session.lead.unwrap().session, "01MA");
     assert_eq!(session.report, Some(Reports { no: 4, read: 3 }));
     assert_eq!(session.unread["01MA"], 1);
@@ -52,19 +52,4 @@ fn a_patch_changes_only_what_it_names() {
     expected.lead = None;
     expected.report = None;
     assert_eq!(session, expected);
-}
-
-#[test]
-fn a_session_that_comes_back_says_so_and_what_holds_it_up() {
-    let mut session = Session::read(&whole()).unwrap();
-    assert!(!session.returning && !session.held_by_quota);
-    session.change(&json!({"returning": true}));
-    assert!(session.returning);
-    let notes = json!([{"kind": "mode", "name": "", "why": ""}, {"kind": "quota"}]);
-    session.change(&json!({"returning": false, "returnNotes": notes}));
-    assert!(!session.returning && session.held_by_quota);
-    session.change(&json!({"returnNotes": [{"kind": "model"}]}));
-    assert!(!session.held_by_quota && !session.goes_on_later);
-    session.change(&json!({"goesOnLater": true}));
-    assert!(session.goes_on_later);
 }

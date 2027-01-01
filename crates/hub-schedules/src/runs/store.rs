@@ -9,8 +9,6 @@ impl Stage {
         match self {
             Stage::Script => "script",
             Stage::Starting => "starting",
-            Stage::Working => "working",
-            Stage::WaitingUser => "waiting_user",
         }
     }
 }
@@ -20,8 +18,6 @@ impl FromSql for Stage {
         match value.as_str()? {
             "script" => Ok(Stage::Script),
             "starting" => Ok(Stage::Starting),
-            "working" => Ok(Stage::Working),
-            "waiting_user" => Ok(Stage::WaitingUser),
             _ => Err(FromSqlError::InvalidType),
         }
     }
@@ -40,11 +36,9 @@ fn read(row: &Row) -> rusqlite::Result<Run> {
         config: row.get("config")?,
         stage: row.get("stage")?,
         output: row.get("output")?,
-        session: row.get("session")?,
         due_at: row.get("due_at")?,
         by_hand: row.get("by_hand")?,
         started_at: row.get("started_at")?,
-        given_up: row.get("given_up")?,
     })
 }
 
@@ -56,21 +50,18 @@ pub(crate) fn all(conn: &Connection) -> rusqlite::Result<Vec<Run>> {
 pub(crate) fn write(conn: &Connection, run: &Run) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO schedule_runs
-             (id, schedule, config, stage, output, session, due_at, by_hand, started_at, given_up)
+             (id, schedule, config, stage, output, due_at, by_hand, started_at)
          VALUES
-             (:id, :schedule, :config, :stage, :output, :session, :due_at, :by_hand, :started_at,
-              :given_up)",
+             (:id, :schedule, :config, :stage, :output, :due_at, :by_hand, :started_at)",
         named_params! {
             ":id": run.id,
             ":schedule": run.schedule,
             ":config": as_json(&run.config)?,
             ":stage": run.stage.to_db(),
             ":output": run.output,
-            ":session": run.session,
             ":due_at": run.due_at,
             ":by_hand": run.by_hand,
             ":started_at": run.started_at,
-            ":given_up": run.given_up,
         },
     )?;
     Ok(())
