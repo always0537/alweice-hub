@@ -8,7 +8,6 @@ publish = false
 [features]
 # FakePlatform and the `testing` helpers (fake CLIs), for tests of this and other crates.
 fake = []
-# spawn_grouped, run_once and script, for the CLIs and scripts other crates run.
 process = ["tokio/process", "tokio/io-util", "tokio/rt", "tokio/time"]
 
 [dependencies]
