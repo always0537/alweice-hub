@@ -4,6 +4,7 @@ mod folders;
 mod hooks;
 #[cfg(test)]
 mod rig;
+mod runs;
 pub mod schedule;
 pub mod scripts;
 mod state;
@@ -28,10 +29,16 @@ pub use folders::FoldersHere;
 pub use hooks::Hooks;
 pub use state::{Due, SchedulesState};
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    number: 44,
-    sql: include_str!("../migrations/0044_schedules.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 44,
+        sql: include_str!("../migrations/0044_schedules.sql"),
+    },
+    Migration {
+        number: 45,
+        sql: include_str!("../migrations/0045_schedule_runs.sql"),
+    },
+];
 
 pub fn rules() -> Vec<PathRule> {
     let refused = |path| PathRule {
