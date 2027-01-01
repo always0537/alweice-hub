@@ -9,10 +9,11 @@ use hub_machines::machines::relay::RemoteEvent;
 use hub_machines::push::SessionNotice;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, broadcast, watch};
+use ulid::Ulid;
 
 use crate::act::{
-    ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
-    RequestClosed, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewRun, NewWorker, Quotas,
+    Report, RequestClosed, RunState, RunStatus, RunTo, TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
@@ -67,6 +68,7 @@ pub(crate) struct FakeSide {
     agents: Mutex<Value>,
     opened: Mutex<Vec<(NewWorker, Value)>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
+    runs: Mutex<Vec<(NewRun, RunStatus)>>,
     mail_state: Mutex<MailState>,
     mail_states: Mutex<HashMap<String, MailState>>,
     calls: Mutex<Vec<String>>,
@@ -86,6 +88,7 @@ impl FakeSide {
             agents: Mutex::new(json!({"agents": [agent("A1", "Work")], "defaultAgentId": "A1"})),
             opened: Mutex::default(),
             mails: Mutex::default(),
+            runs: Mutex::default(),
             mail_state: Mutex::new(MailState::Waiting),
             mail_states: Mutex::default(),
             calls: Mutex::default(),
@@ -150,6 +153,11 @@ impl FakeSide {
 
     pub(crate) fn mails(&self) -> Vec<(String, TeamMail)> {
         self.mails.lock().unwrap().clone()
+    }
+
+    pub(crate) fn runs(&self) -> Vec<NewRun> {
+        let runs = self.runs.lock().unwrap();
+        runs.iter().map(|(run, _)| run.clone()).collect()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -383,6 +391,36 @@ impl TeamSessions for FakeSide {
     async fn remove_agent(&self, agent: &str) -> Result<(), ActError> {
         self.called(format!("remove_agent {agent}")).await
     }
+
+    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError> {
+        self.called(format!("start_run {}", run.id)).await?;
+        let session = match &run.to {
+            RunTo::Session(session) => session.clone(),
+            RunTo::New { .. } => format!("S-{}", self.machine),
+        };
+        let status = RunStatus {
+            id: run.id.to_string(),
+            session,
+            state: RunState::Working,
+            why: None,
+        };
+        self.runs.lock().unwrap().push((run, status.clone()));
+        Ok(status)
+    }
+
+    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError> {
+        self.called(format!("run {id}")).await?;
+        let runs = self.runs.lock().unwrap();
+        let known = runs.iter().find(|(run, _)| run.id == id);
+        let status = known.map(|(_, status)| status.clone());
+        status.ok_or_else(|| ActError::refused("RUN_NOT_FOUND", "Run not found."))
+    }
+
+    async fn forget_run(&self, id: Ulid) -> Result<(), ActError> {
+        self.called(format!("forget_run {id}")).await?;
+        self.runs.lock().unwrap().retain(|(run, _)| run.id != id);
+        Ok(())
+    }
 }
 
 pub(crate) struct FakeHubs {
@@ -499,7 +537,12 @@ impl World {
         before(&here, &there, &hubs);
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
-        let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
+        let acting = Arc::new(Acting::new(
+            HUB_HERE,
+            hubs.clone(),
+            live.clone(),
+            follower.clone(),
+        ));
         acting.set_here(here.clone());
         let (closing, closing_rx) = watch::channel(false);
         let duties = Arc::new(Given::default());

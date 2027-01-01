@@ -134,6 +134,52 @@ pub struct NewWorker {
     pub model: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunSchedule {
+    pub id: String,
+    pub name: String,
+    pub machine: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum RunTo {
+    #[serde(rename = "session")]
+    Session(String),
+    #[serde(untagged, rename_all = "camelCase")]
+    New {
+        agent_id: String,
+        cwd: String,
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewRun {
+    #[serde(serialize_with = "as_text")]
+    pub id: Ulid,
+    pub schedule: RunSchedule,
+    pub text: String,
+    pub to: RunTo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Working,
+    Done,
+    Failed,
+    Stopped,
+    CutOff,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunStatus {
+    pub id: String,
+    pub session: String,
+    pub state: RunState,
+    pub why: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -261,9 +307,18 @@ pub trait TeamSessions: Send + Sync {
     async fn remove(&self, session: &str) -> Result<(), ActError>;
 
     async fn remove_agent(&self, agent: &str) -> Result<(), ActError>;
+
+    async fn start_run(&self, run: NewRun) -> Result<RunStatus, ActError>;
+
+    async fn run(&self, id: Ulid) -> Result<RunStatus, ActError>;
+
+    async fn forget_run(&self, id: Ulid) -> Result<(), ActError>;
 }
 
 pub(crate) fn check_texts(sent: &impl Serialize) -> Result<(), ActError> {
     let checked = body::check_texts([&json!(sent)]);
     checked.map_err(|e| ActError::refused(e.code, e.message))
 }
+
+#[cfg(test)]
+mod tests;
