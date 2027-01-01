@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use common::machines::{
     CONNECT_WITHIN, Rig, browser, eventually, free_port, listens, rig, with_token,
 };
-use common::{Resp, Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
+use common::{JSON, Resp, Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
 use hub_machines::machines::{MachineState, Reason};
+use hub_platform::{HostOs, find_executable};
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -207,6 +208,64 @@ fn removing_connecting_and_host_keys_take_a_browser() {
         std::fs::read_to_string(known_hosts(&c)).unwrap(),
         format!("{KEY_OTHER}\n{KEY_M}\n")
     );
+}
+
+const SCRIPT: &str = "/api/machines/m/script";
+
+fn failing_script() -> String {
+    let (shell, ends) = match hub_platform::host_os() {
+        HostOs::Windows => ("cmd", r#"/d /c "echo no menu& exit 3""#),
+        HostOs::Linux => ("sh", r#"-c "echo no menu; exit 3""#),
+    };
+    let shell = find_executable(shell, std::env::var_os("PATH").as_deref()).unwrap();
+    format!("\"{}\" {ends}", shell.display())
+}
+
+#[test]
+fn a_connection_script_and_its_error_are_for_a_browser_only() {
+    let c = core_with_machine();
+    c.set_password(common::live::PASSWORD);
+    let body = json!({ "script": failing_script() }).to_string();
+    for (method, body) in [("GET", None), ("PUT", Some(body.as_str()))] {
+        let signed_out = c.req(method, SCRIPT, &[JSON], body);
+        assert_eq!(signed_out.status, 401, "{method}: {}", signed_out.body);
+        let by_token = with_token(&c, method, SCRIPT, body);
+        let refused = (by_token.status, by_token.code());
+        assert_eq!(refused, (403, "BROWSER_ONLY".into()), "{method}");
+    }
+    assert_eq!(listed(&c, "m").unwrap()["script"], Value::Null);
+
+    let cookie = sign_in(&c);
+    let set = browser(&c, &cookie, "PUT", SCRIPT, Some(&body));
+    let kept = json!({"script": failing_script(), "error": null});
+    assert_eq!((set.status, set.json()), (200, kept), "{}", set.body);
+    let connect = "/api/machines/m/connect";
+    let asked = browser(&c, &cookie, "POST", connect, Some("{}"));
+    assert_eq!(asked.status, 202, "{}", asked.body);
+    eventually(CONNECT_WITHIN, "the script failed", || {
+        listed(&c, "m").unwrap()["script"] == "failed"
+    });
+    let told = browser(&c, &cookie, "GET", SCRIPT, None);
+    let failed = json!({"script": failing_script(), "error": "no menu"});
+    assert_eq!((told.status, told.json()), (200, failed));
+    assert_eq!(told.header("cache-control"), Some("no-store"));
+
+    let events = json!(events_until(&c, "machine.script"));
+    for seen in [machines(&c), events] {
+        let seen = seen.to_string();
+        assert!(
+            !seen.contains("no menu") && !seen.contains("exit 3"),
+            "{seen}"
+        );
+    }
+
+    let locked = browser(&c, &cookie, "POST", "/api/lock", Some("{}"));
+    assert!(locked.status < 300, "{}", locked.body);
+    for (method, body) in [("GET", None), ("PUT", Some(r#"{"script":null}"#))] {
+        let refused = browser(&c, &cookie, method, SCRIPT, body);
+        assert_eq!(refused.status, 423, "{method}: {}", refused.body);
+    }
+    assert_eq!(listed(&c, "m").unwrap()["script"], "failed");
 }
 
 const OTHER_KEY: &str =

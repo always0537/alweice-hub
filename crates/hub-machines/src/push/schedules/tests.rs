@@ -4,8 +4,11 @@ use crate::push::crypto::MAX_PAYLOAD;
 const ID: &str = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
 
 fn pushed(schedule: &str, name: &str) -> (Value, String) {
-    let data = json!({ "schedule": schedule, "name": name });
-    let (body, topic) = ScheduleNotice::read(&data).unwrap().push();
+    push_of(&json!({ "schedule": schedule, "name": name, "waitsFor": null }))
+}
+
+fn push_of(data: &Value) -> (Value, String) {
+    let (body, topic) = ScheduleNotice::read(data).unwrap().push();
     assert!(body.len() <= MAX_PAYLOAD, "{} bytes", body.len());
     (serde_json::from_slice(&body).unwrap(), topic)
 }
@@ -20,6 +23,21 @@ fn says_which_schedule() {
     assert_eq!(topic, payload::topic(&format!("schedule-{ID}")));
     assert_eq!(pushed(ID, "Renamed").1, topic);
     assert_ne!(pushed("01K", "Daily work").1, topic);
+}
+
+#[test]
+fn says_which_machine_it_waits_for() {
+    let waiting = |machine: &str| {
+        push_of(&json!({ "schedule": ID, "name": "Daily work", "waitsFor": machine }))
+    };
+    let (body, topic) = waiting("wc-41");
+    assert_eq!(
+        body,
+        json!({ "v": 1, "kind": "schedule", "schedule": ID, "name": "Daily work",
+                "waitsFor": "wc-41" })
+    );
+    assert_eq!(topic, pushed(ID, "Daily work").1);
+    assert_eq!(waiting(&"é".repeat(300)).0["waitsFor"], "é".repeat(64));
 }
 
 #[test]

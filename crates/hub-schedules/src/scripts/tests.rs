@@ -14,7 +14,6 @@ use hub_machines::testing::rig::route_to;
 use hub_platform::{HostOs, find_executable, host_os};
 use serde_json::{Value, json};
 
-use super::end::{End, KEPT};
 use super::*;
 use crate::rig::{Rig, row, sign_in};
 use crate::testing::migrations;
@@ -131,40 +130,6 @@ async fn a_script_runs_in_its_folder_with_the_variables_and_nothing_to_read() {
     assert_eq!(lines, ["here", "its own", "hub-schedules", "<>"]);
 }
 
-fn end_of(parts: &[&[u8]]) -> String {
-    let mut end = End::default();
-    for part in parts {
-        end.add(part);
-    }
-    end.into_text()
-}
-
-#[test]
-fn only_the_end_of_a_long_output_is_kept() {
-    let long = "a".repeat(KEPT);
-    assert_eq!(end_of(&[long.as_bytes()]), long);
-    assert_eq!(
-        end_of(&[b"first", long.as_bytes(), b"last"]),
-        format!("{}last", "a".repeat(KEPT - 4))
-    );
-}
-
-#[test]
-fn a_kept_end_begins_with_a_whole_character() {
-    for (cut, text) in [(1, "é"), (2, "字"), (3, "😀")] {
-        let rest = "a".repeat(KEPT - cut);
-        assert_eq!(end_of(&[text.as_bytes(), rest.as_bytes()]), rest, "{text}");
-    }
-    let whole = format!("字{}", "a".repeat(KEPT - 3));
-    assert_eq!(end_of(&[b"before", whole.as_bytes()]), whole);
-}
-
-#[test]
-fn bytes_that_are_no_text_are_shown_as_such() {
-    assert_eq!(end_of(&[b"a\xFFb"]), "a\u{FFFD}b");
-    assert_eq!(end_of(&[b"\x80b"]), "\u{FFFD}b");
-}
-
 #[tokio::test]
 async fn a_folder_that_is_not_there_starts_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -254,6 +219,7 @@ fn answers_are_told_in_json() {
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 struct Takes {
@@ -335,17 +301,19 @@ async fn a_script_asked_for_twice_at_once_runs_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn what_became_of_a_script_is_kept_for_ten_minutes_after_its_end() {
+async fn what_became_of_a_script_is_kept_for_a_day_after_its_end() {
     let (takes, runs) = taking(11 * MINUTE, &Hooks::default());
     let begun = tokio::time::Instant::now();
     assert_eq!(runs.ask(first()).await, Ok(ScriptAnswer::Running));
     assert_eq!(begun.elapsed(), Duration::from_secs(20));
     let end = begun + 11 * MINUTE;
-    for after in [1, 9] {
-        tokio::time::sleep_until(end + after * MINUTE).await;
-        assert_eq!(runs.ask(again()).await, Ok(done()), "{after} minutes");
+    for after in [1, 12, 23] {
+        tokio::time::sleep_until(end + after * HOUR).await;
+        for request in [first(), again()] {
+            assert_eq!(runs.ask(request).await, Ok(done()), "{after} hours");
+        }
     }
-    tokio::time::sleep_until(end + 11 * MINUTE).await;
+    tokio::time::sleep_until(end + 25 * HOUR).await;
     assert_eq!(runs.ask(again()).await, Err(NotHere));
     assert_eq!(takes.count(), 1);
 }

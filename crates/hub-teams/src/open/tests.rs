@@ -610,3 +610,41 @@ async fn a_first_worker_that_could_not_be_taken_back_still_reports() {
     teams.world.connect();
     until_reported(&teams, &teams.world.there).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_is_offline_is_connected_first() {
+    let teams = Teams::of(&[lead()], &[]).await;
+    teams.world.lose_the_machine().await;
+    let (told, ()) = tokio::join!(
+        teams.call("L", far_away()),
+        teams.world.come_back_once_asked()
+    );
+    assert_eq!(told, started("W-m1"));
+    assert_eq!(teams.world.hubs.asked_to_reach(), [THERE]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_connected_for_an_order_that_cannot_be_done() {
+    let teams = Teams::of(&[lead()], &[]).await;
+    teams.world.lose_the_machine().await;
+    let args = json!({"task": "Fix", "machine": "dev-box"});
+    let why = teams.refused("L", args).await;
+    assert_eq!(why, "Say which folder on dev-box.");
+    assert!(teams.world.hubs.asked_to_reach().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_machines_of_the_lead_and_of_the_worker_are_connected_at_once() {
+    let worker = with("W", json!({"title": "Tests", "lead": lead_member()}));
+    let teams = Teams::of(&[worker], &[lead()]).await;
+    teams.world.lose_the_machine().await;
+    teams.world.hubs.add_offline_machine("m2", "gpu-box");
+    let begun = Instant::now();
+    let args = json!({"task": "Fix", "machine": "gpu-box", "folder": "/srv"});
+    let why = teams.refused("W", args).await;
+    let connecting = "Alweice Hub is still connecting to dev-box. Nothing was started. \
+         Try again in a minute.";
+    assert_eq!(why, connecting);
+    assert_eq!(teams.world.hubs.asked_to_reach(), [THERE, "m2"]);
+    assert_eq!(begun.elapsed(), Duration::from_secs(50));
+}

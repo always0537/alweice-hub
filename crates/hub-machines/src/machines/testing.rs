@@ -86,6 +86,7 @@ impl Machines {
             entry.remote_version = Some("0.0.0-test".to_string());
             entry.features = features.iter().map(|f| f.to_string()).collect();
             entry.forget_running_update();
+            entry.end_attempt();
             entry.for_test = true;
             self.inner.emit(entry);
             old

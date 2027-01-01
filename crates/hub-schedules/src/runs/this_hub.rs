@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::timeout;
 
-use super::outside::{AGENT_GONE, Here, Look, MACHINE_GONE, Outside, SESSION_GONE};
+use super::outside::{AGENT_GONE, Away, Here, Look, MACHINE_GONE, Outside, SESSION_GONE};
 use crate::schedule::{InFolder, Target, Work};
 use crate::scripts::{ScriptAnswer, ScriptRequest, Scripts};
 
@@ -31,9 +31,21 @@ impl ThisHub {
         machine == LOCAL || self.machines.machines.get(&machine.to_string()).is_some()
     }
 
-    fn is_up(&self, machine: &str) -> bool {
-        let route = || self.machines.machines.route(&machine.to_string());
-        machine == LOCAL || matches!(route(), Route::Up { .. })
+    fn away(&self, target: &Target) -> Option<Away> {
+        if target.machine == LOCAL {
+            return None;
+        }
+        let machines = &self.machines.machines;
+        let runs_another_version = match machines.route(&target.machine) {
+            Route::Up { .. } => return None,
+            Route::Incompatible => true,
+            Route::Offline => false,
+        };
+        let view = machines.get(&target.machine);
+        Some(Away {
+            machine: view.map_or_else(|| target.machine_name.clone(), |view| view.name),
+            runs_another_version,
+        })
     }
 
     async fn first_try(&self, machine: &str) {
@@ -50,7 +62,10 @@ impl ThisHub {
             Ok(known) if known.agents.iter().all(|one| one.id != folder.agent_id) => {
                 Look::Gone(AGENT_GONE.to_string())
             }
-            Err(ActError::Offline { machine }) => Look::Offline(machine),
+            Err(ActError::Offline { machine }) => Look::Offline(Away {
+                machine,
+                runs_another_version: false,
+            }),
             Ok(_) | Err(ActError::Refused { .. } | ActError::Unknown) => here,
         }
     }
@@ -70,10 +85,8 @@ impl Outside for ThisHub {
             return Look::NotReadYet;
         }
         self.teams.caught_up().await;
-        if !self.is_up(machine) {
-            let view = self.machines.machines.get(&target.machine);
-            let name = view.map_or_else(|| target.machine_name.clone(), |view| view.name);
-            return Look::Offline(name);
+        if let Some(away) = self.away(target) {
+            return Look::Offline(away);
         }
         let live = self.teams.live();
         if !live.is_whole(machine) {
@@ -98,8 +111,12 @@ impl Outside for ThisHub {
         self.teams.live().wait_until(is_settled).await;
     }
 
-    fn tell(&self, schedule: &str, name: &str) {
-        let notice = json!({ "schedule": schedule, "name": name });
+    async fn reach(&self, machine: &str) {
+        self.teams.reach(machine, None).await;
+    }
+
+    fn tell(&self, schedule: &str, name: &str, waits_for: Option<&str>) {
+        let notice = json!({ "schedule": schedule, "name": name, "waitsFor": waits_for });
         let _ = self.notices.send(notice);
     }
 

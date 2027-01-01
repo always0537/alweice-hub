@@ -4,11 +4,13 @@ import {
   acceptHostKey,
   ApiError,
   connectMachine,
+  getConnectScript,
   probeHostKey,
   redeployMachine,
   trustBuild,
   removeMachine,
   renameMachine,
+  setConnectScript,
   type HostKeyProbe,
   type MachineId,
   type MachineView,
@@ -69,7 +71,7 @@ function sayFailed(id: string, e: unknown) {
   if (message !== null) errors[id] = message
 }
 
-type Panel = { id: string; kind: 'remove' | 'password' | 'hostKey' | 'trust' }
+type Panel = { id: string; kind: 'remove' | 'password' | 'hostKey' | 'trust' | 'script' }
 const panel = ref<Panel | null>(null)
 const isOpen = (id: string, kind: Panel['kind']) =>
   panel.value?.id === id && panel.value.kind === kind
@@ -200,6 +202,75 @@ async function submitPassword(m: MachineView) {
     passwordBusy.value = false
   }
 }
+
+const script = reactive({ isLoaded: false, isSaving: false, text: '', error: '' })
+const scriptInput = ref<HTMLInputElement[]>([])
+const scriptExample = computed(
+  () => texts.connectionScriptExample[machinesState.localOs ?? 'windows'],
+)
+
+let scriptOpening = 0
+
+async function startScript(m: MachineView) {
+  openPanel(m.id, 'script')
+  const mine = ++scriptOpening
+  const stillShown = () => mine === scriptOpening && isOpen(m.id, 'script')
+  Object.assign(script, { isLoaded: false, isSaving: false, text: '', error: '' })
+  try {
+    const kept = await getConnectScript(m.id)
+    if (!stillShown()) return
+    script.text = kept.script ?? ''
+    script.isLoaded = true
+    await nextTick()
+    scriptInput.value[0]?.focus()
+  } catch (e) {
+    if (stillShown()) script.error = failure(e) ?? ''
+  }
+}
+
+async function saveScript(m: MachineView) {
+  if (!script.isLoaded || script.isSaving) return
+  const mine = scriptOpening
+  const stillShown = () => mine === scriptOpening && isOpen(m.id, 'script')
+  script.isSaving = true
+  script.error = ''
+  try {
+    await setConnectScript(m.id, script.text)
+    if (stillShown()) closePanel()
+  } catch (e) {
+    if (stillShown()) script.error = failure(e) ?? ''
+  } finally {
+    if (stillShown()) script.isSaving = false
+  }
+}
+
+const scriptErrors = reactive<Record<string, string>>({})
+const failedScripts = computed(() =>
+  ui.section === 'machines'
+    ? machines.value.filter((m) => m.script === 'failed').map((m) => m.id)
+    : [],
+)
+
+async function readScriptError(id: string) {
+  delete scriptErrors[id]
+  try {
+    const { error } = await getConnectScript(id)
+    if (error !== null) scriptErrors[id] = error
+  } catch {
+    return
+  }
+}
+
+watch(
+  failedScripts,
+  (now, before = []) => {
+    for (const id of now) if (!before.includes(id)) void readScriptError(id)
+  },
+  { immediate: true },
+)
+
+const stateTextOf = (m: MachineView) =>
+  m.script === 'running' ? texts.connectionScriptRunning : texts.machineState[m.state]
 
 const hostKey = ref<{ busy: boolean; probe: HostKeyProbe | null; error: string } | null>(null)
 
@@ -498,7 +569,7 @@ const input =
               {{ m.name }}
             </button>
             <p class="flex flex-wrap items-center gap-x-1 text-xs text-muted">
-              <span data-test="machine-state">{{ texts.machineState[m.state] }}</span>
+              <span data-test="machine-state">{{ stateTextOf(m) }}</span>
               <template v-if="m.state === 'offline' && reasonOf(m)">
                 <span aria-hidden="true">·</span>
                 <span data-test="machine-reason">{{ reasonOf(m) }}</span>
@@ -538,6 +609,13 @@ const input =
             data-test="machine-warning"
           >
             {{ text }}
+          </p>
+          <p
+            v-if="m.script === 'failed'"
+            class="text-xs break-words text-error"
+            data-test="machine-script-failed"
+          >
+            {{ texts.connectionScriptFailed(scriptErrors[m.id]) }}
           </p>
           <p v-if="errors[m.id]" class="text-xs text-error" role="alert" data-test="machine-error">
             {{ errors[m.id] }}
@@ -606,6 +684,9 @@ const input =
               @click="askTrust(m)"
             >
               {{ texts.trustBuild }}
+            </Btn>
+            <Btn size="sm" variant="quiet" data-test="machine-script" @click="startScript(m)">
+              {{ texts.connectionScript }}
             </Btn>
             <Btn
               size="sm"
@@ -692,6 +773,55 @@ const input =
                 data-test="machine-password-submit"
               >
                 {{ texts.reconnect }}
+              </Btn>
+            </div>
+          </form>
+          <form
+            v-if="isOpen(m.id, 'script')"
+            class="flex flex-col gap-1.5 rounded-lg border border-line bg-sunken px-3 py-2.5"
+            data-test="machine-script-form"
+            @submit.prevent="saveScript(m)"
+          >
+            <label :for="`machine-script-${m.id}`" class="text-xs font-medium text-muted">
+              {{ texts.connectionScript }}
+            </label>
+            <input
+              :id="`machine-script-${m.id}`"
+              ref="scriptInput"
+              v-model="script.text"
+              type="text"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              :placeholder="scriptExample"
+              :disabled="!script.isLoaded"
+              :class="[input, 'font-mono']"
+              data-test="machine-script-input"
+              @keydown.esc.stop.prevent="closePanel"
+            />
+            <p class="text-xs text-muted" data-test="machine-script-help">
+              {{ texts.connectionScriptHelp }}
+            </p>
+            <p
+              v-if="script.error"
+              class="text-xs break-words text-error"
+              role="alert"
+              data-test="machine-script-error"
+            >
+              {{ script.error }}
+            </p>
+            <div class="flex justify-end gap-2">
+              <Btn size="sm" variant="quiet" data-test="machine-script-cancel" @click="closePanel">
+                {{ texts.cancel }}
+              </Btn>
+              <Btn
+                type="submit"
+                size="sm"
+                variant="primary"
+                :disabled="!script.isLoaded || script.isSaving"
+                data-test="machine-script-save"
+              >
+                {{ texts.save }}
               </Btn>
             </div>
           </form>

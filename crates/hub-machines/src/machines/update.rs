@@ -696,7 +696,9 @@ impl Machines {
             }
             Err(OpenError::Abandoned) => false,
             Err(
-                OpenError::Offline { reason, detail } | OpenError::NotChecked { reason, detail },
+                OpenError::NotReached { reason, detail }
+                | OpenError::Offline { reason, detail }
+                | OpenError::NotChecked { reason, detail },
             ) => {
                 self.inner.log.info(&format!(
                     "Couldn't connect to machine {} again after its update: {detail}",

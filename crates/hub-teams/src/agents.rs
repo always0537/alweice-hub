@@ -19,10 +19,16 @@ struct ListedAgent {
     usable: bool,
 }
 
+fn is_true(holds: &bool) -> bool {
+    *holds
+}
+
 #[derive(Serialize)]
 struct ListedMachine {
     machine: String,
     agents: Vec<ListedAgent>,
+    #[serde(skip_serializing_if = "is_true")]
+    online: bool,
 }
 
 #[derive(Serialize)]
@@ -46,18 +52,27 @@ impl Inner {
     pub(crate) async fn list_agents(&self) -> ToolOutcome {
         let mut asked = Vec::new();
         for machine in self.machines() {
-            if machine.is_online {
-                let (acting, id) = (self.acting.clone(), machine.id.clone());
-                let agents = tokio::spawn(async move { acting.agents(&id).await });
-                asked.push((machine.id, machine.name, agents));
-            }
+            let (acting, id) = (self.acting.clone(), machine.id.clone());
+            let asking = machine
+                .is_online
+                .then(|| tokio::spawn(async move { acting.agents(&id).await }));
+            asked.push((machine.id, machine.name, asking));
         }
         let mut machines = Vec::new();
-        for (id, machine, asked) in asked {
-            match asked.await.unwrap_or(Err(ActError::Unknown)) {
+        for (id, machine, asking) in asked {
+            let Some(asking) = asking else {
+                machines.push(ListedMachine {
+                    machine,
+                    agents: Vec::new(),
+                    online: false,
+                });
+                continue;
+            };
+            match asking.await.unwrap_or(Err(ActError::Unknown)) {
                 Ok(known) => machines.push(ListedMachine {
                     agents: listed(&self.live, &id, known),
                     machine,
+                    online: true,
                 }),
                 Err(why) if id == LOCAL => return ToolOutcome::Err(why.to_string()),
                 Err(_) => {}

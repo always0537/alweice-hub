@@ -41,7 +41,7 @@ fn all(messages: &Weak<Messages>) -> [TeamTool; 6] {
     [
         TeamTool {
             name: LIST_AGENTS,
-            description: "List the agents a worker can run on: every connected machine with its agents, by name and kind. \"default\": true marks the agent create_worker takes when you name none, \"usable\": false one that is not signed in, not installed, or held back by its quota.",
+            description: "List the agents a worker can run on: every machine with its agents, by name and kind. \"default\": true marks the agent create_worker takes when you name none, \"usable\": false one that is not signed in, not installed, or held back by its quota. \"online\": false marks a machine that is not connected now; create_worker connects it first.",
             input_schema: json!({"type": "object", "properties": {}}),
             if_unanswered: NO_ANSWER,
             messages: messages.clone(),

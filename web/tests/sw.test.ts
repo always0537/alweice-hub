@@ -995,6 +995,11 @@ describe('a push about a schedule', () => {
     ])
   })
 
+  it('says which machine it waits for', async () => {
+    const [title, options] = await shown({ ...problem, waitsFor: 'wc-41' })
+    expect([title, options.body]).toEqual(['Daily work', 'Waiting for wc-41'])
+  })
+
   it.each<[string, unknown]>([
     ['another version of the push', { ...problem, v: 2 }],
     ['an empty name', { ...problem, name: '' }],

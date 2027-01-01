@@ -188,6 +188,16 @@ export const texts = {
   acceptHostKey: 'Accept the new key',
   checkingMachine: 'Checking…',
   trustBuild: 'Connect anyway',
+  connectionScript: 'Connection script',
+  connectionScriptExample: {
+    windows: 'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\scripts\\vpn.ps1"',
+    linux: 'sh /home/me/vpn.sh',
+  },
+  connectionScriptHelp:
+    "Runs on this computer when a schedule, an agent or Reconnect needs this machine and it can't be reached. Then Alweice Hub connects again. One program with its arguments; no shell reads it. It starts in your home folder, gets the variables of this computer's default agent, and may take 2 minutes. Empty: no script. Saving doesn't run it: press Reconnect to try it.",
+  connectionScriptRunning: 'Running its connection script…',
+  connectionScriptFailed: (error: string | undefined) =>
+    error ? `Its connection script failed: ${error}` : 'Its connection script failed.',
   trustBuildWarning:
     "The Alweice Hub program running on this machine isn't an official release. It may be damaged, or someone may have replaced it. Connect only if you put it there yourself; otherwise install Alweice Hub on that machine again.",
   removeMachineConfirm: (name: string) =>
@@ -1263,6 +1273,7 @@ export const texts = {
     state === null ? name : `${name} · ${state}`,
   pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
   pushFailedFor: { quota: 'Failed · usage limit' },
+  pushScheduleWaits: (machine: string) => `Waiting for ${machine}`,
   pushKindOn: (kind: string, machine: string) => `${kind} · ${machine}`,
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',
@@ -1442,6 +1453,7 @@ export const texts = {
     script: 'Running its script',
     quota: 'Waiting for the usage limit to reset',
     update: 'Waiting for the update',
+    offline: 'Waiting for the machine',
   },
   scheduleCheck: { nothing: 'Nothing to do', work: 'Found work', failed: 'Failed' },
   scheduleRun: {

@@ -22,6 +22,7 @@ fn only_a_connected_and_compatible_machine_is_in_reach() {
             remote_api: None,
             features: Vec::new(),
             held_build: None,
+            script: None,
         };
         let machine = Machine::of(view, None);
         assert_eq!(machine.is_online, is_online, "{state:?} {compatible}");

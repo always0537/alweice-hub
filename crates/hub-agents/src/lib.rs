@@ -167,6 +167,13 @@ impl AgentsState {
         Ok(json!({ "agents": agents, "defaultAgentId": default_id }))
     }
 
+    pub async fn default_id(&self) -> Result<Option<String>, Response> {
+        self.with_db("read the default agent", |c| {
+            default_agent(c, &registry::records(c)?)
+        })
+        .await
+    }
+
     pub async fn show_one(&self, env: AgentEnv, record: Record) -> Result<Agent, Response> {
         let kinds = self.kinds.clone();
         self.off_db("check agents", move || {

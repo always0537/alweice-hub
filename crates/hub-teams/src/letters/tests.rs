@@ -34,7 +34,7 @@ fn mail(from: &str) -> Mail {
 async fn send(world: &World, from: &str, to: &str) -> Option<Handed> {
     let teams = world.teams();
     let sight = TeamSight(Arc::downgrade(&teams));
-    sight.send(to, &mail(from)).await
+    sight.send(to, &mail(from), Duration::from_secs(60)).await
 }
 
 async fn marks(world: &World, by: &str) -> Vec<(String, bool, bool, i64)> {

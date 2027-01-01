@@ -73,6 +73,10 @@ pub const MIGRATIONS: &[Migration] = &[
         number: 42,
         sql: include_str!("../migrations/0042_terminals.sql"),
     },
+    Migration {
+        number: 47,
+        sql: include_str!("../migrations/0047_machine_connect_script.sql"),
+    },
 ];
 
 pub struct Deps {
@@ -105,9 +109,15 @@ pub async fn assemble(
         env.log.clone(),
         env.clock.clone(),
     ));
+    let script_variables = Arc::default();
     let machines = {
         let rows = machines::load(&env.db).await?;
         let followed = machines::load_followed(&env.db).await?;
+        let connect_scripts = machines::load_scripts(&env.db).await?;
+        let runs_here = machines::RunsHere {
+            search_path: machines::search_path(config),
+            variables: Arc::clone(&script_variables),
+        };
         let ssh = hooks.ssh(config.data_dir.clone(), config.askpass_exe.clone());
         let bus = Arc::downgrade(&env.bus);
         let http = machines::http_client();
@@ -133,6 +143,8 @@ pub async fn assemble(
                 start_wait: hooks.remote_start_wait(),
                 data_links: true,
                 releases: Some(deps.updater.clone()),
+                connect_scripts,
+                script_runner: Arc::new(runs_here),
             },
         ))
     };
@@ -179,6 +191,7 @@ pub async fn assemble(
         on_behalf: Arc::default(),
         notice_gate: Arc::default(),
         machines,
+        script_variables,
         datalinks,
         relay,
         probes: Arc::new(Probes::new(env.clock.clone())),

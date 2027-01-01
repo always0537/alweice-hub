@@ -23,7 +23,7 @@ impl AgentTool for ListSessions {
     }
 
     fn description(&self) -> &'static str {
-        "List the Alweice Hub sessions you can send a message to with send_message: id, title, agent, machine, folder and state. \"you\": true marks this session. An ended session is started again when you send it a message."
+        "List the Alweice Hub sessions you can send a message to with send_message: id, title, agent, machine, folder and state. \"you\": true marks this session. An ended session is started again when you send it a message. The machine of an \"offline\" session is connected first when you send it a message."
     }
 
     fn input_schema(&self) -> Value {

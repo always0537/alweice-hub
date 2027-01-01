@@ -410,6 +410,7 @@ const MACHINE_STATE_KEYS = [
   'remoteApi',
   'features',
   'heldBuild',
+  'script',
 ] as const
 
 const REFRESH_UPDATES_MS = 1000
@@ -468,6 +469,11 @@ function onMachine(e: MachineEvent) {
       st.incompatible = next.compatible === false
       followMachine(e.id, st.offline)
       noteMachineStates(false)
+      return
+    }
+    case 'machine.script': {
+      const script = (e.data?.script ?? null) as MachineView['script']
+      machinesState.list = machinesState.list.map((x) => (x.id === e.id ? { ...x, script } : x))
       return
     }
     case 'machine.added': {

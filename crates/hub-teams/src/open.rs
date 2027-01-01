@@ -1,10 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use hub_base::paths::MAX_TEXT;
 use hub_live::tool::ToolOutcome;
 use hub_machines::machines::datalink::LOCAL;
-use hub_machines::messages::REQUEST_WAIT;
+use hub_machines::messages::{REACH_WAIT, REQUEST_WAIT, Reached};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use ulid::Ulid;
@@ -108,9 +109,24 @@ pub fn agent_id(known: Agents, name: Option<&str>, machine: &str) -> Result<Stri
     }
 }
 
+fn still_connecting(machine: &Machine) -> String {
+    format!(
+        "Alweice Hub is still connecting to {}. Nothing was started. Try again in a minute.",
+        machine.name
+    )
+}
+
 pub fn offline(machine: &Machine) -> String {
     let machine = machine.name.clone();
     ActError::Offline { machine }.to_string()
+}
+
+struct Places<'a> {
+    by: &'a Seen,
+    lead: &'a Seen,
+    leads_machine: Machine,
+    machine: Machine,
+    folder: String,
 }
 
 impl Inner {
@@ -173,13 +189,17 @@ impl Inner {
 
     async fn open(&self, by: &str, order: Order) -> Result<String, String> {
         let around = self.around().await.map_err(|e| e.to_string())?;
-        let by = around.find(by).ok_or(NOT_KNOWN)?;
-        let lead = self.lead_for(&around, by)?;
-        let leads_machine = self.machine(&lead.place.machine)?;
-        let machine = match &order.machine {
-            Some(name) => self.machine_named(name)?,
-            None => self.machine(&by.place.machine)?,
-        };
+        let needed = self.places(&around, by, &order)?;
+        self.connect([&needed.leads_machine, &needed.machine])
+            .await?;
+        let around = self.around().await.map_err(|e| e.to_string())?;
+        let Places {
+            by,
+            lead,
+            leads_machine,
+            machine,
+            folder,
+        } = self.places(&around, by, &order)?;
         for needed in [&leads_machine, &machine] {
             if !needed.is_online {
                 return Err(offline(needed));
@@ -188,11 +208,6 @@ impl Inner {
                 return Err(format!("Update Alweice Hub on {} first.", needed.name));
             }
         }
-        let folder = match order.folder {
-            Some(folder) => folder,
-            None if machine.id == by.place.machine => by.session.cwd.clone(),
-            None => return Err(format!("Say which folder on {}.", machine.name)),
-        };
         let agents = self.acting.agents(&machine.id).await;
         let agents = agents.map_err(|e| e.to_string())?;
         let everyone = self.changes.everyone();
@@ -218,6 +233,47 @@ impl Inner {
             Err(_) => self.settle_later(&lead.place, opening),
         }
         opened
+    }
+
+    fn places<'a>(
+        &self,
+        around: &'a Around,
+        by: &str,
+        order: &Order,
+    ) -> Result<Places<'a>, String> {
+        let by = around.find(by).ok_or(NOT_KNOWN)?;
+        let lead = self.lead_for(around, by)?;
+        let leads_machine = self.machine(&lead.place.machine)?;
+        let machine = match &order.machine {
+            Some(name) => self.machine_named(name)?,
+            None => self.machine(&by.place.machine)?,
+        };
+        let folder = match &order.folder {
+            Some(folder) => folder.clone(),
+            None if machine.id == by.place.machine => by.session.cwd.clone(),
+            None => return Err(format!("Say which folder on {}.", machine.name)),
+        };
+        Ok(Places {
+            by,
+            lead,
+            leads_machine,
+            machine,
+            folder,
+        })
+    }
+
+    async fn connect(&self, machines: [&Machine; 2]) -> Result<(), String> {
+        let offline = machines.into_iter().filter(|machine| !machine.is_online);
+        let reaching = offline.map(async |machine| {
+            let reached = self.reach(&machine.id, Some(REACH_WAIT)).await;
+            (machine, reached)
+        });
+        let reached = join_all(reaching).await.into_iter();
+        let mut still_trying = reached.filter(|(_, reached)| *reached == Reached::StillTrying);
+        match still_trying.next() {
+            Some((machine, _)) => Err(still_connecting(machine)),
+            None => Ok(()),
+        }
     }
 
     async fn open_for(

@@ -344,6 +344,26 @@ impl Remote for FakeRemote {
     }
 }
 
+pub(crate) struct ScriptRun {
+    pub(crate) script: String,
+    pub(crate) reply: oneshot::Sender<Result<(), String>>,
+}
+
+struct FakeScripts {
+    runs: mpsc::UnboundedSender<ScriptRun>,
+}
+
+#[async_trait::async_trait]
+impl ScriptRunner for FakeScripts {
+    async fn run(&self, script: &str) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        let script = script.to_string();
+        let run = ScriptRun { script, reply };
+        assert!(self.runs.send(run).is_ok(), "the test is listening");
+        answer.await.expect("the test answers")
+    }
+}
+
 struct FakeForward {
     port: u16,
     end: Option<oneshot::Receiver<SshError>>,
@@ -429,6 +449,7 @@ pub(crate) fn hub_json(api: u32) -> Answer {
 pub(crate) struct Harness {
     pub(crate) machines: Machines,
     pub(crate) calls: mpsc::UnboundedReceiver<Call>,
+    pub(crate) scripts: mpsc::UnboundedReceiver<ScriptRun>,
     pub(crate) events: Arc<Mutex<Vec<(String, Value)>>>,
     pub(crate) db: Db,
     pub(crate) dir: Arc<tempfile::TempDir>,
@@ -552,6 +573,7 @@ fn harness_on(
     releases: Option<Arc<dyn Updater>>,
 ) -> Harness {
     let (calls_tx, calls) = mpsc::unbounded_channel();
+    let (runs_tx, scripts) = mpsc::unbounded_channel();
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let clock = Arc::new(ManualClock::new(START));
@@ -580,11 +602,14 @@ fn harness_on(
             start_wait: START_WAIT,
             data_links,
             releases,
+            connect_scripts: HashMap::new(),
+            script_runner: Arc::new(FakeScripts { runs: runs_tx }),
         },
     );
     Harness {
         machines,
         calls,
+        scripts,
         events,
         db,
         dir,
@@ -789,7 +814,8 @@ async fn connect_goes_connecting_then_connected() {
         serde_json::to_value(h.view("m1")).unwrap(),
         json!({"id": "m1", "name": "box-m1", "target": "wc@box.example", "os": "linux",
                "state": "offline", "reason": null, "actions": [], "warnings": [],
-               "compatible": true, "remoteVersion": null, "remoteApi": null, "features": []})
+               "compatible": true, "remoteVersion": null, "remoteApi": null, "features": [],
+               "script": null})
     );
     h.connected("m1", "hub-m1").await;
     assert_eq!(
@@ -801,7 +827,7 @@ async fn connect_goes_connecting_then_connected() {
         events[1].1,
         json!({"id": "m1", "state": "connected", "reason": null, "actions": [], "warnings": [],
                "compatible": true, "remoteVersion": "0.8.0", "remoteApi": API_VERSION,
-               "features": []})
+               "features": [], "script": null})
     );
     assert_eq!(
         h.machines.route(&"m1".to_string()),

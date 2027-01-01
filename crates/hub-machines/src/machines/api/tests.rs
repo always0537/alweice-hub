@@ -65,3 +65,13 @@ fn a_reconnect_password_must_be_a_non_empty_string() {
     assert!(read("{}").unwrap().is_none());
     assert!(read(r#"{"password":"p"}"#).unwrap().is_some());
 }
+
+#[test]
+fn a_script_is_a_string_or_null() {
+    let read = |body: &'static str| new_script(Ok(Bytes::from_static(body.as_bytes())));
+    assert_eq!(read(r#"{"script":" a "}"#).unwrap(), " a ");
+    assert_eq!(read(r#"{"script":null}"#).unwrap(), "");
+    for body in ["{}", r#"{"script":5}"#, r#"{"script":["a"]}"#, "[]", "x"] {
+        assert_eq!(read(body).unwrap_err().code, "BAD_REQUEST", "{body}");
+    }
+}

@@ -164,17 +164,20 @@ pub(super) async fn hand_over(
 ) -> Result<ToolOutcome, InboxError> {
     let to = to.to_string();
     let task = tokio::spawn(async move {
-        let _turn = asker.machines.launches().turn(&machine, &to).await;
         let asking = Asking {
             path: format!("/api/sessions/{to}/mail"),
             body: Some(
                 json!({"id": Ulid::new().to_string(), "from": mail.from, "text": mail.text}),
             ),
-            session: Some(to),
+            session: Some(to.clone()),
             launching: Some(Launching::Start),
             method: Method::POST,
         };
-        match tokio::time::timeout(wait, asker.send(&machine, asking)).await {
+        let sending = async {
+            let _turn = asker.machines.launches().turn(&machine, &to).await;
+            asker.send(&machine, asking).await
+        };
+        match tokio::time::timeout(wait, sending).await {
             Ok(answer) => outcome(answer),
             Err(_) => ToolOutcome::Err(UNKNOWN.to_string()),
         }

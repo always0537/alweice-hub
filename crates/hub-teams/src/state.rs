@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use hub_base::PartEnv;
 use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_live::tool::AgentTool;
-use hub_machines::messages::{InboxError, Messages, Sight};
+use hub_machines::messages::{InboxError, Messages, Reached, Sight};
 use hub_machines::push::NoticeGate;
 use tokio::sync::{Notify, watch};
 
@@ -133,6 +134,10 @@ impl TeamsState {
 
     pub(crate) fn notice_gate(&self) -> Arc<dyn NoticeGate> {
         Arc::new(TeamGate(Arc::downgrade(&self.0)))
+    }
+
+    pub async fn reach(&self, machine: &str, within: Option<Duration>) -> Reached {
+        self.0.reach(machine, within).await
     }
 
     pub async fn caught_up(&self) {

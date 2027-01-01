@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub(crate) mod api;
-mod end;
 mod here;
 mod kept;
 mod run;

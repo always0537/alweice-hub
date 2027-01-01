@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use hub_live::tool::ToolOutcome;
 use serde_json::Value;
@@ -36,11 +38,20 @@ pub enum Handed {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    Up,
+    Offline,
+    StillTrying,
+}
+
 #[async_trait]
 pub trait Sight: Send + Sync {
     async fn seen_by(&self, session: &str) -> Result<Vec<InSight>, InboxError>;
 
-    async fn send(&self, to: &str, mail: &Mail) -> Option<Handed>;
+    async fn reach(&self, machine: &str, within: Duration) -> Reached;
+
+    async fn send(&self, to: &str, mail: &Mail, within: Duration) -> Option<Handed>;
 
     async fn call(&self, session: &str, tool: &str, args: &Value) -> Option<ToolOutcome>;
 }
