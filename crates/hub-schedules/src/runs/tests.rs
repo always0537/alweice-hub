@@ -788,11 +788,10 @@ async fn a_run_that_cannot_start_fails_and_does_not_pause() {
 async fn a_problem_is_told_once_until_a_run_goes_well() {
     let hub = Hub::start().await;
     let id = hub.create(with_script(new(every_day_at_17()))).await;
-    let mut asked = 0;
     for (code, told) in [(3, 1), (4, 1), (3, 1), (0, 1), (3, 2)] {
+        let before = hub.fake.world().asked.len();
         hub.run_now(&id).await;
-        asked += 1;
-        let is_asked = async || hub.fake.world().asked.len() == asked;
+        let is_asked = async || hub.fake.world().asked.len() > before;
         hub.until("the script runs", is_asked).await;
         hub.fake.script_says(ScriptAnswer::Over(over(code, "", "")));
         hub.none_kept().await;
