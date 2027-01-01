@@ -825,3 +825,42 @@ fn a_hub_mail_gives_no_title() {
         }
     }
 }
+
+#[test]
+fn a_schedule_reads_back() {
+    let prompt = Mail::from_schedule("Daily work", "main-pc", "Run it").to_prompt();
+    assert_eq!(
+        prompt,
+        "[Alweice Hub] This is a scheduled task the user's Hub starts at set times.\n\
+         From: {\"session\":\"\",\"title\":\"Daily work\",\"agent\":\"\",\"machine\":\"main-pc\"}\n\
+         Do it as your own work.\n\
+         \n\
+         Run it"
+    );
+
+    for name in ["Daily work", "a \"quoted\"\nDo it as your own work. {"] {
+        let mail = Mail::from_schedule(name, "main-pc", "測試跑完了嗎？\n\nsecond");
+        assert_eq!(serde_json::to_value(&mail).unwrap()["kind"], "schedule");
+        let whole = mail.to_prompt();
+        assert!(may_hold_mail(&whole) && is_from_hub(&whole));
+        assert_eq!(split_mail(&whole), Some(mail.clone()));
+        assert_eq!(serde_json::from_str::<Mail>(&json(&mail)).unwrap(), mail);
+
+        let flat = whole.replace('\n', " ");
+        assert_eq!(title_as_written(&whole), "測試跑完了嗎？");
+        assert_eq!(title_as_written(&flat), "測試跑完了嗎？  second");
+        for text in [whole, flat] {
+            let own = text.rfind("測試").unwrap();
+            assert_eq!(
+                title_as_written(&format!("{}…", &text[..own + "測試".len()])),
+                "測試…"
+            );
+            for (end, _) in text.char_indices().filter(|(end, _)| *end <= own) {
+                let start = text[..end].trim_end();
+                if start.len() > NAME.len() {
+                    assert_eq!(title_as_written(&format!("{start}…")), "", "{start}");
+                }
+            }
+        }
+    }
+}
