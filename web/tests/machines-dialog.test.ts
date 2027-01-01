@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { MachineView, UpdateResult } from '../src/api'
 import { openEdit } from '../src/files/edit/edits'
+import { machinesState } from '../src/machines'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { openMachines as openMachinesAt, ui } from '../src/ui'
@@ -941,5 +942,133 @@ describe('machines dialog: versions and updates (PRD35-S5)', () => {
     expect(localRow().get('[data-test=machine-local-result]').text()).toBe('Updating…')
     expect(wrapper.get('[data-test=machine-update-all]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-test=machine-update-all-wait]').text()).toBe(wait)
+  })
+})
+
+describe('the connection script of a machine (PRD-83)', () => {
+  const VPN = 'sh /home/me/vpn.sh'
+  const kept = (script: string | null, error: string | null = null) => ok({ script, error })
+  const button = (id: string) => row(id).get('[data-test=machine-script]')
+  const field = () => wrapper.get<HTMLInputElement>('[data-test=machine-script-input]')
+  const save = () => wrapper.get<HTMLButtonElement>('[data-test=machine-script-save]')
+  const form = () => wrapper.find('[data-test=machine-script-form]')
+  const saved = () =>
+    calls.filter((c) => c.method === 'PUT').map((c) => [c.path, JSON.parse(c.body ?? '')])
+
+  async function openScript(id: string) {
+    await button(id).trigger('click')
+    await settle()
+  }
+
+  async function submit(text: string) {
+    await field().setValue(text)
+    await form().trigger('submit')
+    await settle()
+  }
+
+  it('is set, changed and cleared', async () => {
+    await openMachines([machine('a')])
+    answer('GET /api/machines/a/script', kept(null), kept(VPN))
+    answer('PUT /api/machines/a/script', kept(VPN), kept(null))
+    await openScript('a')
+    expect(field().element.value).toBe('')
+    expect(field().attributes()).toMatchObject({
+      spellcheck: 'false',
+      autocapitalize: 'off',
+      autocomplete: 'off',
+    })
+    expect(wrapper.get('[data-test=machine-script-help]').text()).toBe(texts.connectionScriptHelp)
+    await submit(VPN)
+    expect(form().exists()).toBe(false)
+
+    await openScript('a')
+    expect(field().element.value).toBe(VPN)
+    await submit('')
+    expect(form().exists()).toBe(false)
+    expect(saved()).toEqual([
+      ['/api/machines/a/script', { script: VPN }],
+      ['/api/machines/a/script', { script: '' }],
+    ])
+  })
+
+  it('shows an example for the system of this computer', async () => {
+    await openMachines([machine('a')])
+    answer('GET /api/machines/a/script', kept(null))
+    await openScript('a')
+    machinesState.localOs = 'windows'
+    await settle()
+    expect(field().attributes('placeholder')).toBe(
+      'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\scripts\\vpn.ps1"',
+    )
+    machinesState.localOs = 'linux'
+    await settle()
+    expect(field().attributes('placeholder')).toBe('sh /home/me/vpn.sh')
+  })
+
+  it('cannot be saved before it is read', async () => {
+    await openMachines([machine('a')])
+    answer('GET /api/machines/a/script', 'pending')
+    await openScript('a')
+    expect([field().element.disabled, save().element.disabled]).toEqual([true, true])
+    await form().trigger('submit')
+    await settle()
+    expect(saved()).toEqual([])
+  })
+
+  it('says why it is not saved and keeps the text', async () => {
+    await openMachines([machine('a'), machine('b')])
+    answer('GET /api/machines/a/script', kept(null))
+    answer('GET /api/machines/b/script', kept(VPN))
+    answer(
+      'PUT /api/machines/a/script',
+      error(400, 'INVALID_SCRIPT', 'A quotation mark is not closed.'),
+    )
+    await openScript('a')
+    await submit('sh "vpn')
+    expect(wrapper.get('[data-test=machine-script-error]').text()).toBe(
+      'A quotation mark is not closed.',
+    )
+    expect([field().element.value, save().element.disabled]).toEqual(['sh "vpn', false])
+
+    await openScript('b')
+    expect(wrapper.findAll('[data-test=machine-script-form]')).toHaveLength(1)
+    expect(field().element.value).toBe(VPN)
+    expect(wrapper.find('[data-test=machine-script-error]').exists()).toBe(false)
+    await wrapper.get('[data-test=machine-script-cancel]').trigger('click')
+    expect(form().exists()).toBe(false)
+  })
+
+  it('says that it runs, and why it failed', async () => {
+    await openMachines([machine('a', { state: 'connecting', script: 'set' })])
+    const stateText = () => row('a').get('[data-test=machine-state]').text()
+    const failed = () => row('a').find('[data-test=machine-script-failed]')
+    expect(stateText()).toBe('Connecting…')
+    await send('machine.script', { id: 'a', script: 'running' })
+    expect(stateText()).toBe('Running its connection script…')
+    expect(failed().exists()).toBe(false)
+
+    answer(
+      'GET /api/machines/a/script',
+      kept(VPN, 'no menu'),
+      error(404, 'MACHINE_NOT_FOUND', 'That machine is gone.'),
+    )
+    await send('machine.script', { id: 'a', script: 'failed' })
+    expect(stateText()).toBe('Connecting…')
+    expect(failed().text()).toBe('Its connection script failed: no menu')
+
+    await send('machine.script', { id: 'a', script: 'running' })
+    await send('machine.script', { id: 'a', script: 'failed' })
+    expect(failed().text()).toBe('Its connection script failed.')
+    await send('machine.script', { id: 'a', script: null })
+    expect(failed().exists()).toBe(false)
+  })
+
+  it('reads why it failed when the page opens', async () => {
+    answer('GET /api/machines/a/script', kept(VPN, 'no menu'))
+    await openMachines([machine('a', { state: 'offline', script: 'failed' }), machine('b')])
+    expect(row('a').get('[data-test=machine-script-failed]').text()).toBe(
+      'Its connection script failed: no menu',
+    )
+    expect(calls.filter((c) => c.path.endsWith('/script'))).toHaveLength(1)
   })
 })
