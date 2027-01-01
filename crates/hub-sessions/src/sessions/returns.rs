@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use super::actor::{number_of, shown};
 use super::live::{EndedBy, EndedInfo, Entry, Handle, Live, StartGuard, StartedAgain};
+use super::runs::RunEnd;
 use crate::quotas::Quotas;
 
 use super::{Queued, SessionError, SessionState, Sessions, db};
@@ -601,6 +602,7 @@ impl Sessions {
         exit_reason: Option<String>,
     ) -> bool {
         let view = self.ended_view(id, exit_reason.clone()).await;
+        let runs = self.runs_of_return(id).await;
         {
             let mut live = self.live();
             if live.shutting_down {
@@ -623,6 +625,7 @@ impl Sessions {
                 self.publish("session.updated", Some(id), data);
             }
         }
+        self.end_runs(runs, RunEnd::of_return(by)).await;
         self.forget_return(id).await;
         true
     }

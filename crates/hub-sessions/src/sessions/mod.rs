@@ -8,8 +8,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hub_agent_base::registry::{self, Record};
 use hub_agent_base::session::{
-    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, MAX_PICTURES,
-    Mail, Request, SessionDriver, UNSUPPORTED, valid_session_id,
+    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, HubEvent, Item,
+    MAX_PICTURES, Mail, Request, SessionDriver, UNSUPPORTED, valid_session_id,
 };
 use hub_agent_base::{AgentEnv, AgentError, Kinds, Status};
 use rusqlite::Connection;
@@ -173,6 +173,11 @@ pub struct Queued {
 impl Queued {
     fn is_from_hub(&self) -> bool {
         self.mail.as_ref().is_some_and(|mail| mail.hub.is_some())
+    }
+
+    fn asks_to_go_on(&self) -> bool {
+        let news = self.mail.as_ref().and_then(|mail| mail.hub.as_ref());
+        news.is_some_and(|news| news.event != HubEvent::Stop && !news.idle)
     }
 }
 fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {

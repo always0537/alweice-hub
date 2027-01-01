@@ -8,7 +8,7 @@ use ulid::Ulid;
 
 use super::actor::Message;
 use super::db::internal;
-use super::live::Opening;
+use super::live::{EndedBy, Opening};
 use super::{Caller, Launch, SessionError, Sessions};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +57,8 @@ pub struct RunView {
     pub why: Option<String>,
 }
 
+const KEPT_SECS: i64 = 30 * 24 * 60 * 60;
+
 const NOT_TAKEN: &str = "The agent did not take it.";
 
 pub(super) struct RunEnd {
@@ -67,6 +69,14 @@ pub(super) struct RunEnd {
 impl RunEnd {
     pub(super) const DONE: RunEnd = RunEnd::of(RunState::Done);
     pub(super) const STOPPED: RunEnd = RunEnd::of(RunState::Stopped);
+    pub(super) const CUT_OFF: RunEnd = RunEnd::of(RunState::CutOff);
+
+    pub(super) fn of_return(ended_by: EndedBy) -> RunEnd {
+        match ended_by {
+            EndedBy::User => RunEnd::STOPPED,
+            EndedBy::Agent => RunEnd::CUT_OFF,
+        }
+    }
 
     const fn of(state: RunState) -> RunEnd {
         RunEnd { state, why: None }
@@ -144,7 +154,17 @@ fn find(conn: &Connection, id: &str) -> Result<Option<RunView>, SessionError> {
     .map_err(internal)
 }
 
+fn forget_old(conn: &Connection, now: i64) -> Result<(), SessionError> {
+    conn.execute(
+        "DELETE FROM session_runs WHERE ended_at < ?1",
+        [now - KEPT_SECS],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
 fn add(conn: &Connection, id: &str, session: &str, now: i64) -> Result<(), SessionError> {
+    forget_old(conn, now)?;
     conn.execute(
         "INSERT INTO session_runs (id, session, started_at) VALUES (?1, ?2, ?3)",
         params![id, session, now],
@@ -171,6 +191,38 @@ fn end(
         .map_err(internal)?
         .collect::<rusqlite::Result<Vec<RunView>>>()
         .map_err(internal)
+}
+
+fn ids(
+    conn: &Connection,
+    of: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<String>, SessionError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT id FROM session_runs WHERE state = 'working' AND {of}"
+        ))
+        .map_err(internal)?;
+    stmt.query_map(params, |r| r.get(0))
+        .map_err(internal)?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(internal)
+}
+
+fn end_cut_off(
+    conn: &Connection,
+    returning: &[String],
+    unread: &[String],
+    now: i64,
+) -> Result<Vec<RunView>, SessionError> {
+    let cut_off = ids(
+        conn,
+        "NOT (session IN (SELECT value FROM json_each(?1))
+              AND (is_read = 1 OR id IN (SELECT value FROM json_each(?2))))",
+        [json!(returning).to_string(), json!(unread).to_string()],
+    )?;
+    forget_old(conn, now)?;
+    end(conn, &cut_off, &RunEnd::CUT_OFF, now)
 }
 
 fn delete(conn: &Connection, id: &str) -> Result<bool, SessionError> {
@@ -299,11 +351,50 @@ impl Sessions {
 
     pub(super) async fn end_runs(&self, ids: impl IntoIterator<Item = String>, how: RunEnd) {
         let ids: Vec<String> = ids.into_iter().collect();
-        if ids.is_empty() {
+        if ids.is_empty() || self.live().shutting_down {
             return;
         }
         let now = self.clock.now();
-        match self.with_db(move |conn| end(conn, &ids, &how, now)).await {
+        let ended = self.with_db(move |conn| end(conn, &ids, &how, now)).await;
+        self.tell_ended(ended);
+    }
+
+    pub(crate) async fn end_cut_off_runs(&self) {
+        let (returning, unread) = {
+            let live = self.live();
+            let returning: Vec<String> = live.returning.keys().cloned().collect();
+            let messages = live.returning.values().flat_map(|one| one.messages());
+            let unread: Vec<String> = messages.filter_map(|one| one.run.clone()).collect();
+            (returning, unread)
+        };
+        let now = self.clock.now();
+        let ended = self
+            .with_db(move |conn| end_cut_off(conn, &returning, &unread, now))
+            .await;
+        self.tell_ended(ended);
+    }
+
+    pub(super) async fn runs_cut_in(&self, session: &str) -> Vec<String> {
+        let key = session.to_string();
+        let cut = self.with_db(move |conn| ids(conn, "session = ?1 AND is_read = 1", [key]));
+        cut.await.unwrap_or_else(|e| {
+            self.log
+                .error(&format!("Couldn't read the runs of session {session}: {e}"));
+            Vec::new()
+        })
+    }
+
+    pub(super) async fn runs_of_return(&self, session: &str) -> Vec<String> {
+        let mut runs = self.runs_cut_in(session).await;
+        let live = self.live();
+        let messages = live.returning.get(session).into_iter();
+        let messages = messages.flat_map(|one| one.messages());
+        runs.extend(messages.filter_map(|one| one.run.clone()));
+        runs
+    }
+
+    fn tell_ended(&self, ended: Result<Vec<RunView>, SessionError>) {
+        match ended {
             Ok(ended) => {
                 for run in ended {
                     self.publish("session.run", Some(&run.session), json!(run));

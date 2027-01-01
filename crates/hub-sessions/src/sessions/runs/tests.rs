@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use hub_agent_base::session::split_mail;
+use hub_base::stop::StopReason;
 use hub_live::caller::Owner;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -10,7 +12,8 @@ use crate::sessions::live::Opening;
 use crate::sessions::live::tests::{
     delay, ev, exited, live, on_prompt, ready_now, request, subscribe, sync, turn_done, until_kind,
 };
-use crate::sessions::tests::team::{Rig, nearly_full, new_script, turn_failed};
+use crate::sessions::tests::START;
+use crate::sessions::tests::team::{Rig, nearly_full, new_script, turn_failed, wait_until};
 use crate::sessions::{Caller, SessionError, Subscription};
 
 const TEXT: &str = "Run the daily-work skill.\nAll of it.";
@@ -560,4 +563,246 @@ async fn a_run_of_a_worker_is_reported() {
         (&before["read"], &json!("done"))
     );
     assert_eq!(rig.times_given(), 1);
+}
+
+const STOP: &str = r#""event":"stop""#;
+const NOT_UPDATED: &str = r#""event":"not_updated""#;
+const RESTARTED: &str = r#""event":"restarted""#;
+const RESTART: Option<StopReason> = Some(StopReason::Restart);
+
+fn held_until_allowed() -> Value {
+    json!({
+        "prompts": [
+            {"match": STOP, "steps": [turn_done()]},
+            {"steps": [request("q1")]},
+        ],
+        "addPrompts": [
+            {"match": STOP, "read": "turn", "steps": [turn_done()]},
+            {"read": "turn", "steps": [request("q2")]},
+        ],
+        "answers": [{"steps": [turn_done()]}],
+    })
+}
+
+impl Rig {
+    async fn allow_it(&self, id: &str) {
+        let request = self.wait_request(id).await;
+        self.answer(id, &request, "allow").await.unwrap();
+    }
+
+    async fn assert_works(&self, run: &NewRun) {
+        let view = self.state_of_run(run).await.unwrap();
+        assert_eq!((view.state, view.why), (RunState::Working, None));
+    }
+
+    async fn wait_for_news(&self, event: &str) {
+        wait_until("the news", async || {
+            let calls = self.calls();
+            calls.iter().any(|call| {
+                call["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(event))
+            })
+        })
+        .await;
+    }
+
+    async fn held_run(&self) -> (String, NewRun) {
+        self.write_script(new_script(held_until_allowed()));
+        let run = self.run_to_new();
+        let id = self.start(&run).await.unwrap().session;
+        self.wait_request(&id).await;
+        (id, run)
+    }
+
+    async fn wound_up_run(&self) -> (String, NewRun) {
+        let (id, run) = self.held_run().await;
+        self.sessions.ask_to_stop().await;
+        self.allow_it(&id).await;
+        wait_until("the end of the wind-up", async || {
+            self.sessions.waiting().borrow().is_empty()
+        })
+        .await;
+        self.assert_works(&run).await;
+        (id, run)
+    }
+
+    async fn stop_for(&mut self, reason: Option<StopReason>) {
+        self.sessions.shutdown(reason).await;
+        let sessions = self.fx.open();
+        sessions.expect_returns(&self.fx.data).await;
+        sessions.end_cut_off_runs().await;
+        self.sessions = Arc::new(sessions);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_does_not_end_a_run() {
+    let mut rig = Rig::new();
+    let (id, run) = rig.wound_up_run().await;
+    rig.write_resumable(&id, new_script(held_until_allowed()))
+        .await;
+    rig.stop_for(RESTART).await;
+    rig.assert_works(&run).await;
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.bring_back();
+    rig.wait_request(&id).await;
+    rig.assert_works(&run).await;
+    rig.allow_it(&id).await;
+    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+    assert_eq!(rig.times_given(), 1);
+
+    let rig = Rig::new();
+    let (id, run) = rig.wound_up_run().await;
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.go_on().await;
+    rig.wait_request(&id).await;
+    rig.assert_works(&run).await;
+    rig.allow_it(&id).await;
+    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+
+    let rig = Rig::new();
+    let (id, run) = rig.held_run().await;
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.ask_to_stop().await;
+    rig.sessions.go_on().await;
+    rig.allow_it(&id).await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    rig.assert_works(&run).await;
+    rig.assert_ends(&mut sub, &run, "done", Value::Null).await;
+    rig.wait_for_news(NOT_UPDATED).await;
+
+    let rig = Rig::new();
+    let (id, run) = rig.wound_up_run().await;
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.stop(&id).await;
+    rig.assert_ends(&mut sub, &run, "stopped", Value::Null)
+        .await;
+    rig.sessions.go_on().await;
+    rig.assert_tells_no_more(&mut sub).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unread_run_comes_after_the_restart() {
+    let mut rig = Rig::new();
+    let (id, read) = rig.held_run().await;
+    let unread = rig.run_to_session(&id);
+    rig.start(&unread).await.unwrap();
+    rig.write_resumable(&id, new_script(held_until_allowed()))
+        .await;
+    rig.stop_for(RESTART).await;
+    for run in [&read, &unread] {
+        rig.assert_works(run).await;
+    }
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.bring_back();
+    rig.wait_for_news(RESTARTED).await;
+    assert_eq!(rig.times_given(), 3);
+    rig.assert_works(&unread).await;
+    rig.allow_it(&id).await;
+    rig.assert_ends(&mut sub, &unread, "done", Value::Null)
+        .await;
+    rig.assert_works(&read).await;
+    rig.allow_it(&id).await;
+    rig.assert_ends(&mut sub, &read, "done", Value::Null).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_was_cut_off() {
+    let mut rig = Rig::new();
+    let (_, run) = rig.held_run().await;
+    rig.stop_for(None).await;
+    let cut_off = (RunState::CutOff, None);
+    let state_of = async |rig: &Rig, run: &NewRun| {
+        let view = rig.state_of_run(run).await.unwrap();
+        (view.state, view.why)
+    };
+    assert_eq!(state_of(&rig, &run).await, cut_off);
+
+    let mut rig = Rig::new();
+    let (id, run) = rig.held_run().await;
+    let of_agent = rig.listed(&id).await["agentSessionId"].clone();
+    let broken = json!({"error": {"kind": "spawn", "message": "x"}});
+    let mut script = live(broken, json!({}));
+    script["history"][of_agent.as_str().unwrap()] =
+        json!({"items": [], "title": "", "updatedAt": null});
+    rig.write_script(script);
+    rig.stop_for(RESTART).await;
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.bring_back();
+    rig.assert_ends(&mut sub, &run, "cut_off", Value::Null)
+        .await;
+
+    let mut rig = Rig::new();
+    let (id, run) = rig.held_run().await;
+    rig.sessions.set_mode(&id, "auto").await.unwrap();
+    sync(&rig.sessions, &id).await;
+    let mut script = held_until_allowed();
+    script["setMode"] = json!({"reply": "reject", "message": "no"});
+    rig.write_resumable(&id, new_script(script)).await;
+    rig.stop_for(RESTART).await;
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.sessions.bring_back();
+    rig.assert_ends(&mut sub, &run, "cut_off", Value::Null)
+        .await;
+    assert_eq!(rig.listed(&id).await["state"], "running");
+
+    let rig = Rig::new();
+    let (id, run) = rig.wound_up_run().await;
+    rig.fill_the_quota().await;
+    rig.sessions.go_on().await;
+    wait_until("it to be held back", async || {
+        rig.listed(&id).await["returnNotes"][0]["kind"] == "quota"
+    })
+    .await;
+    rig.assert_works(&run).await;
+    rig.fx.clock.advance(3601);
+    let mut sub = subscribe(&rig.sessions).await;
+    rig.tell(&id, "mine").await;
+    rig.assert_ends(&mut sub, &run, "cut_off", Value::Null)
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_one_that_is_coming_back_stops_its_runs() {
+    let mut rig = Rig::new();
+    let (id, read) = rig.held_run().await;
+    let unread = rig.run_to_session(&id);
+    rig.start(&unread).await.unwrap();
+    rig.stop_for(RESTART).await;
+    rig.sessions.end(&id).await.unwrap();
+    for run in [&read, &unread] {
+        let view = rig.state_of_run(run).await.unwrap();
+        assert_eq!((view.state, view.why), (RunState::Stopped, None));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_runs_go() {
+    let rig = Rig::new();
+    let day = 24 * 60 * 60;
+    let add = |id: &str, state: &str, ended_at: Option<i64>| {
+        let sql = "INSERT INTO session_runs (id, session, state, started_at, ended_at)
+                   VALUES (?1, '01S', ?2, ?3, ?4)";
+        let row = rusqlite::params![id, state, START - 40 * day, ended_at];
+        rig.fx.conn().execute(sql, row).unwrap();
+    };
+    let left = || -> Vec<String> {
+        let conn = rig.fx.conn();
+        let mut stmt = conn
+            .prepare("SELECT id FROM session_runs ORDER BY id")
+            .unwrap();
+        let ids = stmt.query_map([], |r| r.get(0)).unwrap();
+        ids.map(Result::unwrap).collect()
+    };
+    add("old", "done", Some(START - 30 * day - 1));
+    add("working", "working", None);
+    add("yesterday", "failed", Some(START - day));
+    rig.sessions.end_cut_off_runs().await;
+    assert_eq!(left(), ["working", "yesterday"]);
+
+    add("old", "done", Some(START - 30 * day - 1));
+    let run = rig.run_to_new();
+    rig.start(&run).await.unwrap();
+    assert_eq!(left(), [&run.id.to_string(), "working", "yesterday"]);
 }
