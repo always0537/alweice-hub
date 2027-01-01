@@ -564,6 +564,7 @@ export interface Session {
 export interface OpenedBy {
   id: string
   name: string
+  run: string
 }
 
 export interface ReturnNote {
@@ -1492,7 +1493,7 @@ export function terminalSocketUrl(m: MachineId, id: string): string {
   return `${scheme}//${location.host}${machinePath(m, terminalAt(id, '/socket'))}`
 }
 
-export type ScheduleNow = 'script' | 'working' | 'needs_you' | 'after_last' | 'quota' | 'update'
+export type ScheduleNow = 'script' | 'quota' | 'update'
 
 export interface ScheduleCheck {
   at: number
@@ -1503,7 +1504,7 @@ export interface ScheduleCheck {
 export interface ScheduleRun {
   at: number
   late: boolean
-  state: 'working' | 'done' | 'failed' | 'stopped' | 'not_run'
+  state: 'started' | 'done' | 'nothing' | 'failed' | 'not_run'
   why: string | null
   session: string | null
 }
