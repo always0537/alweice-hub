@@ -1,6 +1,9 @@
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use tokio::process::Command;
 
 use super::end::{End, KEPT};
 use super::{Ended, Leftovers, NotStarted, Script, find_program, run_script};
@@ -140,6 +143,40 @@ fn starts_another_and(_windows: &str, linux: &str) -> Vec<String> {
     ["sh", "-c", &script].map(str::to_string).to_vec()
 }
 
+const HELPER_ENV: &str = "HUB_TEST_HELPER";
+
+fn leaves_the_helper() -> Vec<String> {
+    let this = std::env::current_exe().unwrap().display().to_string();
+    let helper = [
+        "script::tests::helper_left_behind",
+        "--exact",
+        "--nocapture",
+    ];
+    let command: Vec<&str> = match host_os() {
+        HostOs::Windows => [&["cmd", "/d", "/c", "start", "/b", &this][..], &helper].concat(),
+        HostOs::Linux => [&["sh", "-c", "\"$@\" &", "sh", &this][..], &helper].concat(),
+    };
+    command.into_iter().map(str::to_string).collect()
+}
+
+#[test]
+fn helper_left_behind() {
+    if std::env::var(HELPER_ENV).as_deref() != Ok("left") {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !Path::new("go").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for _ in 0..5 {
+        if writeln!(std::io::stdout(), "later").is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write("printed", "").unwrap();
+}
+
 async fn run(command: &[String], cwd: &Path) -> Ended {
     let script = Script {
         command,
@@ -148,7 +185,11 @@ async fn run(command: &[String], cwd: &Path) -> Ended {
         leftovers: Leftovers::Keep,
     };
     let path = std::env::var_os("PATH");
-    run_script(script, path.as_deref(), |_| {}).await.unwrap()
+    let as_helper = |cmd: &mut Command| {
+        cmd.env(HELPER_ENV, "left");
+    };
+    let ended = run_script(script, path.as_deref(), as_helper).await;
+    ended.unwrap()
 }
 
 async fn until(what: &str, is_so: impl Fn() -> bool) {
@@ -203,4 +244,14 @@ async fn a_script_nobody_waits_for_any_more_leaves_nothing() {
         () = until("the script never started", || pid.exists()) => {}
     }
     the_other_is_gone(dir.path()).await;
+}
+
+#[tokio::test]
+async fn what_a_successful_script_leaves_can_still_print() {
+    let dir = tempfile::tempdir().unwrap();
+    let ended = run(&leaves_the_helper(), dir.path()).await;
+    std::fs::write(dir.path().join("go"), "").unwrap();
+    assert_eq!((ended.code, ended.timed_out), (Some(0), false));
+    let printed = dir.path().join("printed");
+    until("what was left could not print", || printed.exists()).await;
 }
