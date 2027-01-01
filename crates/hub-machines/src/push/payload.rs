@@ -61,14 +61,18 @@ pub fn transfer_notice(
     body.to_string().into_bytes()
 }
 
+pub(super) const NAME_CHARS: usize = 64;
 const VERSION_CHARS: usize = 64;
 const MESSAGE_CHARS: usize = 200;
+
+pub(super) fn cut(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
+}
 
 pub(crate) fn update_notice(
     machine: Option<(&str, &str)>,
     result: &UpdateResult,
 ) -> Option<Vec<u8>> {
-    let cut = |text: &str, most| text.chars().take(most).collect::<String>();
     let machine = machine.map(|(id, name)| json!({ "id": id, "name": name }));
     let mut body = json!({ "v": 1, "kind": "hub-update", "machine": machine });
     match result {

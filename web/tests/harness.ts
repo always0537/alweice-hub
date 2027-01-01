@@ -8,6 +8,7 @@ import {
   type AuthState,
   type CommandSpec,
   type DeviceInfo,
+  type Schedule,
   type Session,
   type Terminal,
 } from '../src/api'
@@ -25,6 +26,7 @@ import { resetTransfers } from '../src/files/transfers'
 import { clearPromptDrafts } from '../src/promptDrafts'
 import { resetPulls } from '../src/pulls'
 import { resetPrompts } from '../src/prompts'
+import { resetSchedules } from '../src/schedules'
 import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer, type SettingsSection } from '../src/ui'
 
@@ -322,6 +324,9 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   }
   if (reply === undefined && method === 'POST' && path === '/api/pulls/refresh') {
     reply = { status: 202, body: {} }
+  }
+  if (reply === undefined && method === 'GET' && path === '/api/schedules') {
+    reply = { status: 200, body: { schedules: [], seq: 0 } }
   }
   if (reply === undefined && method === 'GET' && path === '/api/plugins/hub') {
     const list = { git: true, agents: [], marketplaces: [], plugins: [], projects: [], jobs: [] }
@@ -624,6 +629,7 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
     report: null,
     unread: {},
     asks: [],
+    schedule: null,
     ...over,
   }
 }
@@ -646,6 +652,29 @@ export const aTerminal = (id: string, over: Partial<Terminal> = {}): Terminal =>
     ...over,
   }
 }
+
+export const aSchedule = (id: string, over: Partial<Schedule> = {}): Schedule => ({
+  id,
+  name: `Schedule ${id}`,
+  task: 'Run the daily-work skill.',
+  cron: '0 7 * * *',
+  at: null,
+  nextAt: 1765000000,
+  machine: 'local',
+  machineName: 'main-pc',
+  session: null,
+  cwd: over.session ? null : '/w',
+  agentId: over.session ? null : 'A1',
+  agentName: over.session ? null : 'work',
+  model: null,
+  script: null,
+  scriptMinutes: 5,
+  paused: null,
+  now: null,
+  lastCheck: null,
+  lastRun: null,
+  ...over,
+})
 
 export const COMPACT: CommandSpec = {
   name: 'compact',
@@ -726,6 +755,7 @@ export function useFakeCore() {
     resetSignIns()
     resetServices()
     resetPulls()
+    resetSchedules()
     stopWaiting()
     hideToast()
     closeDialog()

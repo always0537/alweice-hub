@@ -13,11 +13,12 @@ import {
 import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { machineOf, machinesState, machineUnusable } from '../../machines'
+import { isFirstReadGoing, scheduleOf, schedulesState } from '../../schedules'
 import { sessionsOf, sessionsState, shownSessions } from '../../sessions'
 import { knownTerminals } from '../../terminals'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
-import { openNewConversation, openSettings } from '../../ui'
+import { openNewConversation, openSettings, ui } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
@@ -26,7 +27,14 @@ import Icon from '../ui/Icon.vue'
 import DeleteConversation from './DeleteConversation.vue'
 import { useMachinePrefs } from './machinePrefs'
 import MachineSection from './MachineSection.vue'
-import { buildMachines, keysStillThere, placeOf, type Place, type StillRunning } from './model'
+import {
+  buildMachines,
+  keysStillThere,
+  placeOf,
+  placeOfSchedule,
+  type Place,
+  type StillRunning,
+} from './model'
 import { usePrefs } from './prefs'
 import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
@@ -59,6 +67,8 @@ const machines = computed(() =>
     { query: query.value },
     machinePrefs.collapsed.value,
     knownTerminals,
+    schedulesState.list ?? [],
+    machinesState.loaded,
   ),
 )
 const tree = computed(() => machines.value[0]!.tree)
@@ -73,7 +83,17 @@ const EMPTY: Record<Empty, { test: string; text: string }> = {
   none: { test: 'sidebar-no-sessions', text: texts.sidebarNoConversations },
 }
 
+const hasSchedules = (m: MachineId) => {
+  const listed = machines.value.find((x) => x.machine === m)
+  return listed !== undefined && Object.keys(listed.tree.keysOfSchedules).length > 0
+}
+
 function emptyOf(m: MachineId): Empty | null {
+  const empty = emptyOfConversations(m)
+  return empty === 'none' && hasSchedules(m) ? null : empty
+}
+
+function emptyOfConversations(m: MachineId): Empty | null {
   const st = sessionsOf(m)
   if ((st.sessions?.length ?? 0) > 0 || (knownTerminals(m)?.length ?? 0) > 0) return null
   if (m === 'local') {
@@ -92,7 +112,13 @@ watch(
       sessions: sessionsOf(m).sessions,
       terminals: knownTerminals(m),
     }))
-    const present = keysStillThere(prefs.value.collapsed, lists, machinesState.loaded)
+    const { collapsed, expanded } = prefs.value
+    const present = keysStillThere(
+      [...collapsed, ...expanded],
+      lists,
+      machinesState.loaded,
+      schedulesState.list,
+    )
     return [...present].sort().join('\n')
   },
   (present) => {
@@ -131,6 +157,25 @@ watch(
     if (place === null || place.team === null) return
     openGroups(place)
     expand([place.team])
+  },
+  { immediate: true },
+)
+
+function placeOfOpenSchedule(): Place | null {
+  const schedule = ui.dialog === 'schedule' ? scheduleOf(ui.schedule ?? '') : null
+  if (schedule === null) return null
+  const { id, machine, session } = schedule
+  const own = placeOfSchedule(machines.value, id)
+  if (own !== null || session === null) return own
+  return placeOf(machines.value, { kind: 'session', machine, id: session })
+}
+watch(
+  () => JSON.stringify([ui.schedule, placeOfOpenSchedule()]),
+  () => {
+    const place = placeOfOpenSchedule()
+    if (place === null) return
+    openGroups(place)
+    if (place.team !== null) expand([place.team])
   },
   { immediate: true },
 )
@@ -268,7 +313,14 @@ const footBtn =
     </div>
 
     <div class="scroll-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
-      <template v-if="!layered">
+      <p
+        v-if="isFirstReadGoing()"
+        class="px-2 py-2 text-[12.5px] text-rail-faint"
+        :data-test="EMPTY.loading.test"
+      >
+        {{ EMPTY.loading.text }}
+      </p>
+      <template v-else-if="!layered">
         <p
           v-if="emptyOf('local')"
           class="px-2 py-2 text-[12.5px] text-rail-faint"

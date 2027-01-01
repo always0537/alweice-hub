@@ -134,6 +134,40 @@ pub struct NewWorker {
     pub model: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunSchedule {
+    pub id: String,
+    pub name: String,
+    pub machine: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum RunTo {
+    #[serde(rename = "session")]
+    Session(String),
+    #[serde(untagged, rename_all = "camelCase")]
+    New {
+        agent_id: String,
+        cwd: String,
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewRun {
+    #[serde(serialize_with = "as_text")]
+    pub id: Ulid,
+    pub schedule: RunSchedule,
+    pub text: String,
+    pub to: RunTo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StartedRun {
+    pub id: String,
+    pub session: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -261,9 +295,14 @@ pub trait TeamSessions: Send + Sync {
     async fn remove(&self, session: &str) -> Result<(), ActError>;
 
     async fn remove_agent(&self, agent: &str) -> Result<(), ActError>;
+
+    async fn start_run(&self, run: NewRun) -> Result<StartedRun, ActError>;
 }
 
 pub(crate) fn check_texts(sent: &impl Serialize) -> Result<(), ActError> {
     let checked = body::check_texts([&json!(sent)]);
     checked.map_err(|e| ActError::refused(e.code, e.message))
 }
+
+#[cfg(test)]
+mod tests;

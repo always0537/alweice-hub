@@ -973,6 +973,67 @@ describe('a click on a notice about plugins (PRD-67)', () => {
   })
 })
 
+describe('a push about a schedule', () => {
+  const problem = { v: 1, kind: 'schedule', schedule: '01J', name: 'Daily work' }
+  const shown = async (content: unknown) => {
+    const scope = scopeWith([])
+    await push(scope, content)
+    expect(scope.registration.showNotification).toHaveBeenCalledOnce()
+    return scope.registration.showNotification.mock.calls[0]!
+  }
+
+  it('says which one failed', async () => {
+    expect(await shown(problem)).toEqual([
+      'Daily work',
+      {
+        body: 'Failed',
+        ...ICONS,
+        tag: 'schedule-01J',
+        renotify: true,
+        data: { schedule: '01J' },
+      },
+    ])
+  })
+
+  it.each<[string, unknown]>([
+    ['another version of the push', { ...problem, v: 2 }],
+    ['an empty name', { ...problem, name: '' }],
+    ['a name that is no text', { ...problem, name: 7 }],
+    ['a schedule that is no text', { ...problem, schedule: 7 }],
+  ])("shows something for what it can't read: %s", async (_name, content) => {
+    const [title, options] = await shown(content)
+    expect([title, options.body]).toEqual(['Alweice Hub', 'Something changed in Alweice Hub.'])
+  })
+
+  it('a click brings the most recent main window to the schedule', async () => {
+    const windows = [windowOf('A', false, true), windowOf('B', true), windowOf('A', true, true)]
+    const scope = scopeWith(windows)
+    const close = await click(scope, { schedule: '01J' })
+    expect(close).toHaveBeenCalledOnce()
+    expect(windows.map((w) => w.focus.mock.calls.length)).toEqual([0, 1, 0])
+    expect(windows.map(sent)).toEqual([
+      [],
+      [{ type: 'alweice-open-schedule', schedule: '01J' }],
+      [],
+    ])
+    expect(scope.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('a click opens a window when there is no main one, and the id is only ever a value', async () => {
+    const detached = windowOf('A', false)
+    for (const [windows, schedule, address] of [
+      [[], '01J', '/?schedule=01J'],
+      [[detached], '01J', '/?schedule=01J'],
+      [[], 'a&b=/#', '/?schedule=a%26b%3D%2F%23'],
+    ] as const) {
+      const scope = scopeWith([...windows])
+      await click(scope, { schedule })
+      expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith(address)
+    }
+    expect(detached.focus).not.toHaveBeenCalled()
+  })
+})
+
 describe('which window a click on a notice goes to (PRD-42)', () => {
   const OPEN = { type: 'alweice-open', session: 'S1', machine: 'local' }
 

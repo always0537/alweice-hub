@@ -843,3 +843,14 @@ async fn a_machine_of_the_batch_whose_remote_core_kept_no_result_stays_without_o
     assert_eq!(f.h.view("m1").state, MachineState::Connected);
     assert!(f.batch().2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn this_hub_is_updating_from_the_moment_it_waits() {
+    let f = Fixture::behind().await;
+    assert!(!f.state.is_updating());
+    assert_eq!(f.post(json!({"local": true})).await.0, 202);
+    f.until_it_waits().await;
+    assert!(f.state.is_updating());
+    f.state.self_update.press(Button::Cancel).unwrap();
+    assert!(!f.state.is_updating());
+}

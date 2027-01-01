@@ -5,6 +5,10 @@ pub const MESSAGE_CHARS: usize = 160;
 
 /// Keeps secrets and terminal control sequences out of what is shown and logged.
 pub fn mask(text: &str) -> String {
+    mask_within(text, MESSAGE_CHARS)
+}
+
+pub fn mask_within(text: &str, most: usize) -> String {
     let plain = strip_controls(text);
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = redact_userinfo(&line);
@@ -14,7 +18,7 @@ pub fn mask(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let line = redact_tokens(&line);
-    truncate(&line)
+    truncate(&line, most)
 }
 
 const ESC: char = '\u{1b}';
@@ -150,10 +154,10 @@ fn redact_tokens(line: &str) -> String {
     out
 }
 
-fn truncate(line: &str) -> String {
-    if line.chars().count() <= MESSAGE_CHARS {
+fn truncate(line: &str, most: usize) -> String {
+    if line.chars().count() <= most {
         return line.to_string();
     }
-    let head: String = line.chars().take(MESSAGE_CHARS - 1).collect();
+    let head: String = line.chars().take(most - 1).collect();
     format!("{}…", head.trim_end())
 }

@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, broadcast, watch};
 
 use crate::act::{
-    ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewWorker, Quotas, Report,
-    RequestClosed, TeamMail, TeamSessions,
+    ActError, Agents, LeadAnswer, Listing, MailState, MailStatus, NewRun, NewWorker, Quotas,
+    Report, RequestClosed, RunTo, StartedRun, TeamMail, TeamSessions,
 };
 use crate::acting::{Acting, Place};
 use crate::changes::{TeamChanges, duties};
@@ -67,6 +67,7 @@ pub(crate) struct FakeSide {
     agents: Mutex<Value>,
     opened: Mutex<Vec<(NewWorker, Value)>>,
     mails: Mutex<Vec<(String, TeamMail)>>,
+    runs: Mutex<Vec<NewRun>>,
     mail_state: Mutex<MailState>,
     mail_states: Mutex<HashMap<String, MailState>>,
     calls: Mutex<Vec<String>>,
@@ -86,6 +87,7 @@ impl FakeSide {
             agents: Mutex::new(json!({"agents": [agent("A1", "Work")], "defaultAgentId": "A1"})),
             opened: Mutex::default(),
             mails: Mutex::default(),
+            runs: Mutex::default(),
             mail_state: Mutex::new(MailState::Waiting),
             mail_states: Mutex::default(),
             calls: Mutex::default(),
@@ -150,6 +152,10 @@ impl FakeSide {
 
     pub(crate) fn mails(&self) -> Vec<(String, TeamMail)> {
         self.mails.lock().unwrap().clone()
+    }
+
+    pub(crate) fn runs(&self) -> Vec<NewRun> {
+        self.runs.lock().unwrap().clone()
     }
 
     pub(crate) fn lists_begun(&self) -> watch::Receiver<usize> {
@@ -383,6 +389,17 @@ impl TeamSessions for FakeSide {
     async fn remove_agent(&self, agent: &str) -> Result<(), ActError> {
         self.called(format!("remove_agent {agent}")).await
     }
+
+    async fn start_run(&self, run: NewRun) -> Result<StartedRun, ActError> {
+        self.called(format!("start_run {}", run.id)).await?;
+        let session = match &run.to {
+            RunTo::Session(session) => session.clone(),
+            RunTo::New { .. } => format!("S-{}", self.machine),
+        };
+        let id = run.id.to_string();
+        self.runs.lock().unwrap().push(run);
+        Ok(StartedRun { id, session })
+    }
 }
 
 pub(crate) struct FakeHubs {
@@ -499,7 +516,12 @@ impl World {
         before(&here, &there, &hubs);
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
-        let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
+        let acting = Arc::new(Acting::new(
+            HUB_HERE,
+            hubs.clone(),
+            live.clone(),
+            follower.clone(),
+        ));
         acting.set_here(here.clone());
         let (closing, closing_rx) = watch::channel(false);
         let duties = Arc::new(Given::default());

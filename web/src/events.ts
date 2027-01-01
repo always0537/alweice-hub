@@ -50,6 +50,7 @@ export const RECONNECT_MS = 1000
 
 export const eventsState = reactive({
   reconnecting: false,
+  since: null as number | null,
 })
 
 const sessionListeners = new Set<(e: SessionEvent) => void>()
@@ -107,6 +108,7 @@ export function startEvents(
   stopEvents()
   running = true
   lastSeq = since
+  eventsState.since = since
   run = runId
   cursors.clear()
   for (const [id, c] of Object.entries(machines)) {
@@ -120,6 +122,7 @@ export function stopEvents(): void {
   connected = false
   epoch++
   eventsState.reconnecting = false
+  eventsState.since = null
   clearTimeout(retry)
   const old = socket
   socket = null
@@ -222,6 +225,7 @@ function receive(message: Message) {
       return
     case 'resync':
       lastSeq = message.seq
+      eventsState.since = message.seq
       for (const listener of [...resyncListeners]) listener()
       return
   }

@@ -21,12 +21,12 @@ describe('usePrefs', () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem')
 
     const p = usePrefs()
-    expect(p.prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [] })
+    expect(p.prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] })
     p.setGroupBy('status')
     p.setSortBy('lastSent')
     p.toggle('pj:a')
     expect(localStorage.getItem(KEY)).toBe(
-      '{"groupBy":"status","sortBy":"lastSent","collapsed":["pj:a"]}',
+      '{"groupBy":"status","sortBy":"lastSent","collapsed":["pj:a"],"expanded":[]}',
     )
 
     const again = usePrefs()
@@ -34,6 +34,7 @@ describe('usePrefs', () => {
       groupBy: 'status',
       sortBy: 'lastSent',
       collapsed: ['pj:a'],
+      expanded: [],
     })
 
     again.toggle('ws:b')
@@ -50,13 +51,14 @@ describe('usePrefs', () => {
 
   it('bad data and the old key', () => {
     localStorage.setItem(KEY, 'not json')
-    expect(usePrefs().prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [] })
+    expect(usePrefs().prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] })
 
     localStorage.setItem(KEY, '{"groupBy":"x","sortBy":"lastSent","collapsed":["a",3,null]}')
     expect(usePrefs().prefs.value).toEqual({
       groupBy: 'project',
       sortBy: 'lastSent',
       collapsed: ['a'],
+      expanded: [],
     })
 
     for (const saved of ['{"groupBy":"status","collapsed":"pj:a"}', '{"collapsed":{"0":"a"}}']) {
@@ -65,7 +67,7 @@ describe('usePrefs', () => {
     }
     for (const saved of ['null', '[]', '"status"', '7']) {
       localStorage.setItem(KEY, saved)
-      expect(usePrefs().prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [] })
+      expect(usePrefs().prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] })
     }
 
     localStorage.removeItem(KEY)
@@ -80,7 +82,7 @@ describe('usePrefs', () => {
     const p = usePrefs()
     p.toggle('pj:a')
     p.setGroupBy('status')
-    expect(p.prefs.value).toEqual({ groupBy: 'status', sortBy: 'added', collapsed: ['pj:a'] })
+    expect(p.prefs.value).toEqual({ groupBy: 'status', sortBy: 'added', collapsed: ['pj:a'], expanded: [] })
   })
 
   it('expand and keepOnly', () => {
@@ -115,6 +117,19 @@ describe('usePrefs', () => {
     expect(usePrefs().prefs.value.collapsed).toEqual(['tm:L1', 'm:a:tm:L2'])
     p.keepOnly(new Set(['m:a:tm:L2']))
     expect(usePrefs().prefs.value.collapsed).toEqual(['m:a:tm:L2'])
+  })
+
+  it('schedules start folded, so those unfolded are kept', () => {
+    localStorage.setItem(KEY, '{"groupBy":"project","sortBy":"added","collapsed":["pj:a"]}')
+    const p = usePrefs()
+    expect(p.prefs.value.expanded).toEqual([])
+    p.toggle('sc:/w')
+    p.expand(['pj:a', 'm:a:sc:', 'sc:/w'])
+    expect(usePrefs().prefs.value).toMatchObject({ collapsed: [], expanded: ['sc:/w', 'm:a:sc:'] })
+    p.toggle('sc:/w')
+    expect(usePrefs().prefs.value).toMatchObject({ collapsed: [], expanded: ['m:a:sc:'] })
+    p.keepOnly(new Set(['sc:/w']))
+    expect(usePrefs().prefs.value.expanded).toEqual([])
   })
 })
 

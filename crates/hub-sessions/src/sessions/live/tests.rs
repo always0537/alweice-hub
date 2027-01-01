@@ -5423,6 +5423,27 @@ async fn an_agent_starts_with_its_variables_of_that_moment() {
     assert_eq!(starts[2].resume.as_deref(), Some(S1));
 }
 
+#[tokio::test]
+async fn the_variables_of_an_agent_are_told_without_those_of_a_session() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    for (name, agent) in [("X", None), ("Y", Some(&fx.ok.id)), ("Z", Some(&fx.off.id))] {
+        fx.conn()
+            .execute(
+                "INSERT INTO agent_variables (name, agent_id, value) VALUES (?1, ?2, 'v')",
+                (name, agent),
+            )
+            .unwrap();
+    }
+    let told = sessions.variables_of(&fx.ok.id).await.unwrap();
+    let names: Vec<&String> = told.0.keys().collect();
+    assert_eq!(names, ["X", "Y"]);
+
+    fx.conn().execute("DROP TABLE agent_variables", []).unwrap();
+    let why = "Couldn't read this agent's variables: no such table: agent_variables";
+    assert_eq!(sessions.variables_of(&fx.ok.id).await, Err(why.to_string()));
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_agent_knows_its_hub() {
     let fx = Fixture::new();

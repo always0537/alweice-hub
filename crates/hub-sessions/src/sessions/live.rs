@@ -23,6 +23,7 @@ use super::actor::lead_answers::LeadAnswer;
 use super::actor::{self, Command, Message, Sender, Snapshot, said_by_user};
 use super::leaving::Leaving;
 use super::returns::{Parked, ReturnNote, Returning, Settings, Unfinished};
+use super::runs::ScheduleName;
 use super::stopping::{Names, Stopping};
 use super::team_mail::Followed;
 use super::teams::TeamMember;
@@ -150,6 +151,7 @@ pub(super) struct Opening<'a> {
     pub title: String,
     pub title_by_user: bool,
     pub lead: Option<TeamMember>,
+    pub schedule: Option<ScheduleName>,
     pub has_prompt: bool,
 }
 
@@ -441,6 +443,11 @@ impl Sessions {
         Ok(values.map_err(DriverError::Variables)?.of(agent_id))
     }
 
+    pub async fn variables_of(&self, agent_id: &str) -> Result<Variables, String> {
+        let variables = self.variables_for(agent_id).await;
+        variables.map_err(|e| driver_reason(&e))
+    }
+
     pub fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
         match self.live().entries.get(id) {
             Some(Entry::Running(handle)) => Some(handle.switches.clone()),
@@ -562,7 +569,13 @@ impl Sessions {
             .register_start(&id, &agent.id, owner, false, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         let launch = self
-            .prepare_launch(&guard, &agent.id, &agent.kind, &folder)
+            .prepare_launch(
+                &guard,
+                &agent.id,
+                &agent.kind,
+                &folder,
+                opening.schedule.is_some(),
+            )
             .await;
         let spec = StartSpec {
             cwd: folder.clone(),
@@ -587,6 +600,7 @@ impl Sessions {
             title_by_user: opening.title_by_user,
             updated_at: self.clock.now(),
             lead: opening.lead,
+            schedule: opening.schedule,
         };
         let row = match self.with_db(move |conn| db::insert(conn, &new)).await {
             Ok(row) => row,
@@ -627,6 +641,7 @@ impl Sessions {
             },
             title_by_user: false,
             lead: None,
+            schedule: None,
             has_prompt,
         };
         let (view, commands) = self.open_new(opening, owner).await?;
@@ -770,8 +785,15 @@ impl Sessions {
     }
 
     pub(super) async fn prompt_mail(&self, id: &str, mail: Mail) -> Result<(), SessionError> {
+        self.give_message(id, Message::mail(mail)).await
+    }
+
+    pub(super) async fn give_message(
+        &self,
+        id: &str,
+        message: Message,
+    ) -> Result<(), SessionError> {
         self.refuse_paused_session(id)?;
-        let message = Message::mail(mail);
         self.ask(id, |reply| Command::Prompt { message, reply })
             .await
             .map(|_| ())
@@ -1221,7 +1243,13 @@ impl Sessions {
         let env = self.env()?;
         let cwd = PathBuf::from(&row.cwd);
         let launch = self
-            .prepare_launch(guard, &row.agent_id, &row.kind, &cwd)
+            .prepare_launch(
+                guard,
+                &row.agent_id,
+                &row.kind,
+                &cwd,
+                row.schedule.is_some(),
+            )
             .await;
         let spec = StartSpec {
             cwd,
@@ -1293,6 +1321,7 @@ impl Sessions {
         agent: &str,
         kind: &str,
         cwd: &Path,
+        opened_by_schedule: bool,
     ) -> Option<LaunchTicket> {
         let agent_mcp = self.agent_mcp.as_ref()?;
         let of_kind = || self.kinds.find(kind)?.tool_wait();
@@ -1304,7 +1333,8 @@ impl Sessions {
             cwd: cwd.to_path_buf(),
         };
         let from = guard.owner.tools();
-        Some(agent_mcp.prepare_launch(asker, tool_wait, from).await)
+        let ticket = agent_mcp.prepare_launch(asker, tool_wait, from, opened_by_schedule);
+        Some(ticket.await)
     }
 
     fn still_wanted(&self, agent_id: &str, removing: SessionError) -> Result<(), SessionError> {

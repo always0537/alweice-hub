@@ -4,13 +4,14 @@ use hub_machines::machines::datalink::LOCAL;
 use serde::{Deserialize, Serialize};
 
 use crate::act::{
-    ActError, Agents, LeadAnswer, MailStatus, NewWorker, Report, TeamMail, TeamSessions,
-    check_texts,
+    ActError, Agents, LeadAnswer, MailStatus, NewRun, NewWorker, Report, RunTo, StartedRun,
+    TeamMail, TeamSessions, check_texts,
 };
 use crate::follow::Follower;
 use crate::hubs::Hubs;
 use crate::live::LiveSessions;
-use crate::session::{HandedBy, Member, Session, Team};
+use crate::session::{HandedBy, Member, Session, SessionState, Team};
+use crate::sight::run_elsewhere::RunElsewhere;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Place {
@@ -29,6 +30,7 @@ impl Place {
 }
 
 pub struct Acting {
+    own_hub: String,
     here: OnceLock<Arc<dyn TeamSessions>>,
     hubs: Arc<dyn Hubs>,
     live: Arc<LiveSessions>,
@@ -36,8 +38,14 @@ pub struct Acting {
 }
 
 impl Acting {
-    pub(crate) fn new(hubs: Arc<dyn Hubs>, live: Arc<LiveSessions>, follower: Follower) -> Acting {
+    pub(crate) fn new(
+        own_hub: &str,
+        hubs: Arc<dyn Hubs>,
+        live: Arc<LiveSessions>,
+        follower: Follower,
+    ) -> Acting {
         Acting {
+            own_hub: own_hub.to_string(),
             here: OnceLock::new(),
             hubs,
             live,
@@ -184,5 +192,30 @@ impl Acting {
     pub async fn remove_agent(&self, machine: &str, agent: &str) -> Result<(), ActError> {
         let removed = self.on(machine)?.remove_agent(agent).await;
         self.see(machine, removed, |()| {})
+    }
+
+    pub async fn start_run(&self, machine: &str, run: NewRun) -> Result<StartedRun, ActError> {
+        check_texts(&run)?;
+        let side = self.on(machine)?;
+        if let RunTo::Session(session) = &run.to {
+            self.refuse_run_elsewhere(&Place::new(machine, session))
+                .await?;
+        }
+        self.see(machine, side.start_run(run).await, |_| {})
+    }
+
+    async fn refuse_run_elsewhere(&self, place: &Place) -> Result<(), ActError> {
+        self.follower.caught_up().await;
+        let Some(seen) = self.live.get(place) else {
+            return Ok(());
+        };
+        let run_elsewhere = RunElsewhere::among(&self.live.all(), &self.own_hub);
+        if seen.session.state == SessionState::Ended && run_elsewhere.has(&seen.session) {
+            return Err(ActError::refused(
+                "TEAM_RUN_ELSEWHERE",
+                "That session's team is run by another Hub.",
+            ));
+        }
+        Ok(())
     }
 }

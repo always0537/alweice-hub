@@ -53,3 +53,15 @@ fn a_patch_changes_only_what_it_names() {
     expected.report = None;
     assert_eq!(session, expected);
 }
+
+#[test]
+fn a_session_says_which_run_of_a_schedule_opened_it() {
+    let mut view = whole();
+    assert_eq!(Session::read(&view).unwrap().schedule, None);
+    view["schedule"] = json!({"id": "01S", "name": "Daily work", "run": "01R"});
+    let expected = OpenedBySchedule {
+        id: "01S".to_string(),
+        run: "01R".to_string(),
+    };
+    assert_eq!(Session::read(&view).unwrap().schedule, Some(expected));
+}

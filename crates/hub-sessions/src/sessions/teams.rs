@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::sync::{MutexGuard, oneshot};
 use ulid::Ulid;
 
-use super::actor::Command;
+use super::actor::{Command, Message};
 use super::db::{self, Row, internal};
 use super::live::{Entry, Opening, title_of, wait_ended};
 use super::{Caller, Launch, SessionError, SessionView, Sessions};
@@ -187,14 +187,8 @@ impl Sessions {
         let start = || async move {
             let owner = new_owner(&caller);
             let launch = owner.launch();
-            let id = Ulid::new().to_string();
-            match this.start_with_task(&id, worker, owner).await {
-                Ok(view) => Ok((view, launch)),
-                Err(e) => {
-                    this.remove_failed_worker(&id).await;
-                    Err(e)
-                }
-            }
+            let view = this.start_with_task(worker, owner).await?;
+            Ok((view, launch))
         };
         let started = self.workers_started.once(request, start).await;
         started.unwrap_or_else(|| Err(internal("starting a worker failed")))
@@ -202,7 +196,6 @@ impl Sessions {
 
     async fn start_with_task(
         &self,
-        id: &str,
         worker: NewWorker,
         owner: Owner,
     ) -> Result<SessionView, SessionError> {
@@ -220,28 +213,55 @@ impl Sessions {
             ..Mail::new(worker.opened_by, worker.task)
         };
         let opening = Opening {
-            id: id.to_string(),
+            id: Ulid::new().to_string(),
             agent_id: &worker.agent_id,
             cwd: &worker.cwd,
             title_by_user: worker.title.is_some(),
             title: worker.title.unwrap_or_else(|| title_of(&task.text)),
             lead: Some(worker.lead),
+            schedule: None,
             has_prompt: true,
         };
+        self.open_to_work(opening, worker.model, Message::mail(task), owner)
+            .await
+    }
+
+    pub(super) async fn open_to_work(
+        &self,
+        opening: Opening<'_>,
+        model: Option<String>,
+        work: Message,
+        owner: Owner,
+    ) -> Result<SessionView, SessionError> {
+        let id = opening.id.clone();
+        let opened = self.open_and_give(opening, model, work, owner).await;
+        if opened.is_err() {
+            self.remove_failed(&id).await;
+        }
+        opened
+    }
+
+    async fn open_and_give(
+        &self,
+        opening: Opening<'_>,
+        model: Option<String>,
+        work: Message,
+        owner: Owner,
+    ) -> Result<SessionView, SessionError> {
         let (view, _) = self.open_new(opening, owner).await?;
-        if let Some(id_or_name) = worker.model {
-            self.ask(id, |reply| Command::PickModel { id_or_name, reply })
+        if let Some(id_or_name) = model {
+            self.ask(&view.id, |reply| Command::PickModel { id_or_name, reply })
                 .await?;
         }
-        self.prompt_mail(id, task).await?;
+        self.give_message(&view.id, work).await?;
         Ok(view)
     }
 
-    async fn remove_failed_worker(&self, id: &str) {
+    async fn remove_failed(&self, id: &str) {
         match self.delete_untold(id).await {
             Ok(_) | Err(SessionError::SessionNotFound) => {}
             Err(e) => self.log.error(&format!(
-                "Couldn't remove worker {id}, which failed to start: {e}"
+                "Couldn't remove session {id}, which failed to start: {e}"
             )),
         }
     }

@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use hub_agent_base::session::command::{spec_of, text_of};
 use hub_agent_base::session::{
     Answer, BackgroundItem, Choice, DriverError, ExistingSession, Folder, HubCommand, HubEvent,
-    HubNews, Item, LiveSession, Mail, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
+    HubNews, Item, LiveSession, Mail, MailKind, PICTURE_TITLE, Prompt, REPLIED, Reply, Request,
     RequestOutcome, SessionEvent, TurnEnd, WordsFrom, with_notes,
 };
 use hub_live::caller::new_owner;
@@ -1917,12 +1917,15 @@ impl Actor {
             Sender::User | Sender::Hub => None,
             Sender::Session(mail) => Some(*mail),
         };
+        let is_scheduled = |mail: &Mail| mail.kind == Some(MailKind::Schedule);
+        let is_silent = mail.as_ref().is_some_and(is_scheduled);
         prompt.text = with_notes(&notes, &prompt.text);
         let taken = note_ids.clone();
         let queued = Queued {
             notes,
             note_ids,
             of_team,
+            is_silent,
             by_user,
             ..self.numbered(text, pictures, mail)
         };
@@ -1946,18 +1949,21 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            is_silent: false,
             by_user: false,
         }
     }
 
     async fn give(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
-        self.publish("session.prompt_queued", shown(&queued));
+        if !queued.is_silent {
+            self.publish("session.prompt_queued", shown(&queued));
+        }
         self.deliver(queued, prompt).await
     }
 
     async fn deliver(&mut self, queued: Queued, prompt: &Prompt) -> Result<(), SessionError> {
         self.start_handing(&queued);
-        if gives_title(&queued) {
+        if gives_title(&queued) && !queued.is_silent {
             self.title_if_untitled(&queued.text).await;
         }
         if let Some(over) = self.stopped_first(&queued) {
@@ -1971,6 +1977,7 @@ impl Actor {
         match added {
             Ok(()) => {
                 self.mail_waits(&queued);
+                let queued = self.show_taken(queued).await;
                 self.unread.push(queued);
                 Ok(())
             }
@@ -1983,6 +1990,16 @@ impl Actor {
                 Err(self.command_error(e))
             }
         }
+    }
+
+    async fn show_taken(&mut self, mut queued: Queued) -> Queued {
+        if std::mem::take(&mut queued.is_silent) {
+            self.publish("session.prompt_queued", shown(&queued));
+            if gives_title(&queued) {
+                self.title_if_untitled(&queued.text).await;
+            }
+        }
+        queued
     }
 
     fn start_handing(&mut self, queued: &Queued) {
@@ -2059,6 +2076,7 @@ impl Actor {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            is_silent: false,
             by_user: false,
         };
         if self.turn_running || !self.unread.is_empty() || !self.queue.is_empty() {
@@ -2138,6 +2156,7 @@ impl Actor {
                 self.show_work();
                 self.sessions
                     .leave_out_of_the_list(&self.id, &queued.queue_id);
+                let queued = self.show_taken(queued).await;
                 // A command does not make the agent read the deferred prompts.
                 if queued.command.is_none() && !self.deferred.is_empty() {
                     self.mail_waits(&queued);
@@ -2191,6 +2210,9 @@ impl Actor {
     }
 
     fn drop_queued(&mut self, queued: Queued, reason: Option<&str>) {
+        if queued.is_silent {
+            return;
+        }
         let mut data = json!({"queueId": queued.queue_id});
         if let Some(reason) = reason {
             data["reason"] = json!(reason);

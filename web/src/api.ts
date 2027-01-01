@@ -558,6 +558,13 @@ export interface Session {
   report: Reports | null
   unread: Record<string, number>
   asks: Ask[]
+  schedule: OpenedBy | null
+}
+
+export interface OpenedBy {
+  id: string
+  name: string
+  run: string
 }
 
 export interface ReturnNote {
@@ -686,7 +693,7 @@ export type Report = ReportState & {
 }
 
 export interface Mail {
-  kind?: 'lead' | 'task' | 'report' | 'hub'
+  kind?: 'lead' | 'task' | 'report' | 'hub' | 'schedule'
   hub?: HubNews
   from: MailPeer
   lead?: MailPeer
@@ -1484,4 +1491,67 @@ export async function deleteTerminal(m: MachineId, id: string, force: boolean): 
 export function terminalSocketUrl(m: MachineId, id: string): string {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${scheme}//${location.host}${machinePath(m, terminalAt(id, '/socket'))}`
+}
+
+export type ScheduleNow = 'script' | 'quota' | 'update'
+
+export interface ScheduleCheck {
+  at: number
+  state: 'nothing' | 'work' | 'failed'
+  why: string | null
+}
+
+export interface ScheduleRun {
+  at: number
+  late: boolean
+  state: 'started' | 'done' | 'nothing' | 'failed' | 'not_run'
+  why: string | null
+  session: string | null
+}
+
+export interface Schedule {
+  id: string
+  name: string
+  task: string
+  cron: string | null
+  at: string | null
+  nextAt: number | null
+  machine: MachineId
+  machineName: string
+  session: string | null
+  cwd: string | null
+  agentId: string | null
+  agentName: string | null
+  model: string | null
+  script: string[] | null
+  scriptMinutes: number
+  paused: { why: string | null } | null
+  now: ScheduleNow | null
+  lastCheck: ScheduleCheck | null
+  lastRun: ScheduleRun | null
+}
+
+export interface ScheduleList {
+  schedules: Schedule[]
+  seq: number
+}
+
+export type ScheduleButton = 'run' | 'pause' | 'resume'
+
+const SCHEDULE_ASK = { quiet: true, apiErrors: true }
+
+const scheduleAt = (id: string, rest = '') => `/api/schedules/${encodeURIComponent(id)}${rest}`
+
+export async function listSchedules(): Promise<ScheduleList> {
+  const res = await request('GET', '/api/schedules', undefined, TIMEOUT_MS, SCHEDULE_ASK)
+  return (await res.json()) as ScheduleList
+}
+
+export async function pressSchedule(id: string, button: ScheduleButton): Promise<Schedule> {
+  const res = await request('POST', scheduleAt(id, `/${button}`), {}, TIMEOUT_MS, SCHEDULE_ASK)
+  return (await res.json()) as Schedule
+}
+
+export async function deleteSchedule(id: string): Promise<void> {
+  await request('DELETE', scheduleAt(id), undefined, TIMEOUT_MS, SCHEDULE_ASK)
 }

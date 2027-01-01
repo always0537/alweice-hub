@@ -24,6 +24,9 @@ ulid = "1.2.1"
 workspace-hack.workspace = true
 
 [dev-dependencies]
+hub-base = { workspace = true, features = ["testing"] }
+hub-live = { workspace = true, features = ["testing"] }
+hub-machines = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

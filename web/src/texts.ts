@@ -37,6 +37,16 @@ const inWords = (words: string[]) =>
 
 const withCount = (what: string, n: number | null) => (n === null ? what : `${what} (${n})`)
 
+const WEEKDAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+]
+
 export const texts = {
   appName: 'Alweice Hub',
   loading: 'Loading…',
@@ -1395,4 +1405,57 @@ export const texts = {
   variableNotDeleted: (why: string) => `Couldn't delete it: ${why}`,
   variableNotDeletedFrom: (agent: string, why: string) =>
     `Couldn't delete it from ${agent}: ${why}`,
+  everyMinute: 'Every minute',
+  everyMinutes: (minutes: number) => `Every ${minutes} minutes`,
+  everyHour: 'Every hour',
+  everyHourAt: (minute: string) => `Every hour at :${minute}`,
+  everyDayAt: (time: string) => `Every day ${time}`,
+  weekdaysAt: (time: string) => `Weekdays ${time}`,
+  everyWeekdayAt: (days: number[], time: string) => {
+    const [only, ...others] = days
+    const names =
+      others.length === 0
+        ? WEEKDAY_NAMES[only!]
+        : days.map((day) => WEEKDAY_NAMES[day]!.slice(0, 3)).join(', ')
+    return `Every ${names} ${time}`
+  },
+  everyMonthAt: (day: number, time: string) => `Day ${day} of every month ${time}`,
+  onceAt: (day: string, time: string) => `Once, ${day} ${time}`,
+  schedules: (count: number) => `Schedules (${count})`,
+  mailFromSchedule: (name: string) => `From schedule ${name}`,
+  openedBySchedule: (name: string) => `Opened by schedule ${name}`,
+  scheduleClock: (name: string, next: string) => (next === '' ? name : `${name} · ${next}`),
+  schedulePaused: 'Paused',
+  scheduleNow: {
+    script: 'Running its script',
+    quota: 'Waiting for the usage limit to reset',
+    update: 'Waiting for the update',
+  },
+  scheduleCheck: { nothing: 'Nothing to do', work: 'Found work', failed: 'Failed' },
+  scheduleRun: {
+    started: 'Started',
+    done: 'Done',
+    nothing: 'Nothing to do',
+    failed: 'Failed',
+    not_run: 'Not run',
+  },
+  scheduleNotYet: 'Not yet',
+  scheduleWhen: 'When',
+  scheduleFor: 'For',
+  scheduleScript: 'Script',
+  scheduleTask: 'Task',
+  scheduleLastCheck: 'Last check',
+  scheduleLastRun: 'Last run',
+  scheduleNext: (moment: string) => `Next: ${moment}`,
+  scheduleStopsAfter: (minutes: number) =>
+    `Stops after ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`,
+  scheduleLate: 'late',
+  scheduleConversationGone: 'A conversation that was removed',
+  otherSchedules: 'Other schedules of this conversation',
+  runScheduleNow: 'Run now',
+  pauseSchedule: 'Pause',
+  resumeSchedule: 'Resume',
+  deleteSchedule: 'Delete',
+  deleteScheduleConfirm: 'Delete this schedule?',
+  deleteScheduleNote: "It won't run again. Conversations it opened stay.",
 } as const

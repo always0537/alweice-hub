@@ -3,12 +3,10 @@
 use serde_json::{Value, json};
 
 use super::crypto::MAX_PAYLOAD;
-use super::payload;
+use super::payload::{self, NAME_CHARS, cut};
 
 #[cfg(test)]
 mod tests;
-
-const NAME_CHARS: usize = 64;
 
 const REASON_CHARS: usize = 200;
 
@@ -171,8 +169,4 @@ fn reason(reason: &Value) -> Option<String> {
 fn word(word: &Value) -> Option<String> {
     let word = word.as_str()?;
     (word.chars().count() <= NAME_CHARS).then(|| word.to_string())
-}
-
-fn cut(text: &str, most: usize) -> String {
-    text.chars().take(most).collect()
 }

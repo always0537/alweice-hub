@@ -6,6 +6,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
 use super::plugins::PluginNotice;
+use super::schedules::ScheduleNotice;
 use super::{Notice, NoticeGate, Push, SessionNotes, SessionNotice, payload};
 use crate::machines::{MachineId, MachineView, Machines};
 
@@ -106,6 +107,7 @@ pub(crate) fn remote_plugins_push(
 pub(crate) struct Inputs {
     pub remote: UnboundedReceiver<FromRemote>,
     pub plugins: UnboundedReceiver<Value>,
+    pub schedules: UnboundedReceiver<Value>,
     pub on_behalf: UnboundedReceiver<SessionNotice>,
     pub gate: Option<Arc<dyn NoticeGate>>,
     pub machines: Machines,
@@ -126,6 +128,7 @@ enum Next {
     Notice(Notice),
     Remote(FromRemote),
     Plugins(Value),
+    Schedule(Value),
     OnBehalf(SessionNotice),
 }
 
@@ -139,6 +142,7 @@ async fn run(
     let Inputs {
         mut remote,
         mut plugins,
+        mut schedules,
         mut on_behalf,
         gate,
         machines,
@@ -157,6 +161,7 @@ async fn run(
             },
             Some(notice) = remote.recv() => Next::Remote(notice),
             Some(notice) = plugins.recv() => Next::Plugins(notice),
+            Some(notice) = schedules.recv() => Next::Schedule(notice),
             Some(notice) = on_behalf.recv() => Next::OnBehalf(notice),
             _ = stopping.wait_for(|stopping| *stopping) => return,
         };
@@ -186,6 +191,18 @@ async fn run(
                 drop(bus);
                 let (body, topic) = notice.push(None);
                 send(&push, body, topic).await;
+                continue;
+            }
+            Next::Schedule(data) => {
+                match ScheduleNotice::read(&data) {
+                    Some(notice) => {
+                        let (body, topic) = notice.push();
+                        send(&push, body, topic).await;
+                    }
+                    None => push
+                        .log
+                        .error("Dropped a schedule notice: it can't be read."),
+                }
                 continue;
             }
         };

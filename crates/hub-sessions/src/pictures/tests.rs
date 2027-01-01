@@ -272,6 +272,7 @@ impl Env {
             session: "S1".to_string(),
             cwd: work,
             data_dir: data,
+            opened_by_schedule: false,
         };
         Env {
             tmp,
@@ -684,7 +685,7 @@ async fn cleanup_drops_old_drafts() {
         Vec::new(),
     );
     let _c = mcp
-        .prepare_launch(hub_live::testing::asker("C", tmp.path()), None, None)
+        .prepare_launch(hub_live::testing::asker("C", tmp.path()), None, None, false)
         .await;
     super::cleanup_once(&db, &clock, &data, &mcp.active_sessions())
         .await

@@ -37,6 +37,7 @@ mod recent;
 mod rename;
 mod reports;
 mod returns;
+mod runs;
 mod stopping;
 mod team_mail;
 mod teams;
@@ -55,6 +56,7 @@ pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 pub use reports::ReportView;
 pub use returns::{Installing, ReturnNote, ReturnNoteKind};
+pub use runs::{NewRun, RunSchedule, RunTo, RunView, ScheduleName, StartedRun};
 pub use team_mail::{KeptWhy, MailEnd, MailState, MailStatus, TeamDelivered, TeamMail};
 pub use teams::{NewWorker, Reports, Team, TeamMember};
 
@@ -104,6 +106,7 @@ pub struct SessionView {
     pub report: Option<Reports>,
     pub unread: BTreeMap<String, i64>,
     pub asks: Vec<Ask>,
+    pub schedule: Option<ScheduleName>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -159,6 +162,8 @@ pub struct Queued {
     pub note_ids: Vec<String>,
     #[serde(skip)]
     pub of_team: Option<actor::team_mail::OfTeam>,
+    #[serde(skip)]
+    pub is_silent: bool,
     #[serde(skip)]
     pub by_user: bool,
 }
@@ -280,6 +285,8 @@ pub enum SessionError {
     NoSuchReport,
     NotAWorker,
     UserOnly,
+    HubUpdating,
+    RunCutOff,
     Internal(String),
 }
 
@@ -323,6 +330,8 @@ impl SessionError {
             SessionError::TeamTaken => "TEAM_TAKEN",
             SessionError::NotAWorker => "NOT_A_WORKER",
             SessionError::UserOnly => "USER_ONLY",
+            SessionError::HubUpdating => "HUB_UPDATING",
+            SessionError::RunCutOff => "RUN_CUT_OFF",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -350,6 +359,8 @@ impl SessionError {
             | SessionError::TeamTaken
             | SessionError::NotAWorker
             | SessionError::UserOnly
+            | SessionError::HubUpdating
+            | SessionError::RunCutOff
             | SessionError::PictureGone => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
@@ -437,6 +448,12 @@ impl fmt::Display for SessionError {
             SessionError::NoSuchReport => f.write_str("There is no report with that number yet."),
             SessionError::NotAWorker => f.write_str("This session is not a worker."),
             SessionError::UserOnly => f.write_str("Only the user can answer this."),
+            SessionError::HubUpdating => f.write_str(
+                "Alweice Hub is about to update. New work waits until that is over.",
+            ),
+            SessionError::RunCutOff => {
+                f.write_str("Alweice Hub stopped while it started this.")
+            },
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)
@@ -487,6 +504,7 @@ pub struct Sessions {
     list_updates: Arc<Mutex<JoinSet<()>>>,
     stopped_after: Duration,
     workers_started: Arc<teams::WorkersStarted>,
+    runs_given: Arc<runs::RunsGiven>,
 }
 
 impl Sessions {
@@ -546,6 +564,7 @@ impl Sessions {
             list_updates: Arc::default(),
             stopped_after: STOPPED_AFTER,
             workers_started: Arc::default(),
+            runs_given: Arc::default(),
         }
     }
 
@@ -818,6 +837,7 @@ impl Sessions {
             title_by_user: false,
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
             lead: None,
+            schedule: None,
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
         let view = self.view(row).await?;

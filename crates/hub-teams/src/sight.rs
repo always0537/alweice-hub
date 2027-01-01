@@ -17,7 +17,7 @@ use crate::order::Order;
 use crate::session::Session;
 use crate::state::Inner;
 
-mod run_elsewhere;
+pub(crate) mod run_elsewhere;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +25,7 @@ use run_elsewhere::RunElsewhere;
 
 pub(crate) struct TeamSight(pub Weak<Inner>);
 
-pub(crate) fn sees(by: Option<&Session>, other: &Session) -> bool {
+pub fn sees(by: Option<&Session>, other: &Session) -> bool {
     let of_other = other.led_by();
     let Some(by) = by else {
         return of_other.is_none();
@@ -47,14 +47,14 @@ pub(crate) fn is_own(seen: &Seen, launched: Option<&HashMap<String, String>>) ->
     launched.and_then(|launched| launched.get(&session.id)) == Some(owner)
 }
 
-pub(crate) struct Around {
+pub struct Around {
     pub names: HashMap<String, String>,
     pub own: Vec<Seen>,
     run_elsewhere: RunElsewhere,
 }
 
 impl Around {
-    pub(crate) fn find(&self, session: &str) -> Option<&Seen> {
+    pub fn find(&self, session: &str) -> Option<&Seen> {
         self.own.iter().find(|seen| seen.session.id == session)
     }
 

@@ -23,5 +23,6 @@ export function shownText({ text, mail }: { text: string; mail?: Mail }): string
 
 export function sourceOf({ kind, from }: Mail): string {
   if (kind === 'hub') return texts.mailFromHub(from.machine)
+  if (kind === 'schedule') return texts.mailFromSchedule(from.title)
   return texts.mailFrom(from.title.trim() || texts.untitledConversation, from.agent, from.machine)
 }

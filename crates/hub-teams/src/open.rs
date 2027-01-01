@@ -20,7 +20,7 @@ use crate::state::Inner;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const TOOL_WAIT: Duration = REQUEST_WAIT.saturating_sub(Duration::from_secs(5));
+pub const TOOL_WAIT: Duration = REQUEST_WAIT.saturating_sub(Duration::from_secs(5));
 const STARTS_REMEMBERED_FOR: Duration = Duration::from_secs(10 * 60);
 const RESEND_FOR: Duration = STARTS_REMEMBERED_FOR.saturating_sub(Duration::from_secs(60));
 pub(crate) const RESEND_AFTER: Duration = Duration::from_secs(1);
@@ -29,7 +29,7 @@ pub(crate) const MAY_BE_STARTING: &str =
     "It may still be starting. Check list_sessions before you try again.";
 const STARTED: &str =
     "It has started. You will get a report when it stops; you do not need to check.";
-const NOT_KNOWN: &str = "This session is not in the list of the Hub that runs its team.";
+pub const NOT_KNOWN: &str = "This session is not in the list of the Hub that runs its team.";
 pub(crate) const LEAD_NOT_KNOWN: &str =
     "Your lead is not in the list of the Hub that runs your team.";
 pub(crate) const TAKEN: &str = "Another Hub runs this team now.";
@@ -43,7 +43,7 @@ struct Order {
     model: Option<String>,
 }
 
-pub(crate) fn text_of(args: &Value, key: &str) -> Result<Option<String>, String> {
+pub fn text_of(args: &Value, key: &str) -> Result<Option<String>, String> {
     let text = match &args[key] {
         Value::Null => return Ok(None),
         Value::String(text) => text,
@@ -86,7 +86,7 @@ fn named<T>(all: impl IntoIterator<Item = T>, name: &str, name_of: fn(&T) -> &st
     }
 }
 
-fn agent_id(known: Agents, name: Option<&str>, machine: &str) -> Result<String, String> {
+pub fn agent_id(known: Agents, name: Option<&str>, machine: &str) -> Result<String, String> {
     let names: Vec<&str> = known.agents.iter().map(|agent| &*agent.name).collect();
     if names.is_empty() {
         return Err(format!("{machine} has no agents."));
@@ -108,7 +108,7 @@ fn agent_id(known: Agents, name: Option<&str>, machine: &str) -> Result<String, 
     }
 }
 
-fn offline(machine: &Machine) -> String {
+pub fn offline(machine: &Machine) -> String {
     let machine = machine.name.clone();
     ActError::Offline { machine }.to_string()
 }
@@ -127,13 +127,13 @@ impl Inner {
         machines
     }
 
-    fn machine(&self, id: &str) -> Result<Machine, String> {
+    pub(crate) fn machine(&self, id: &str) -> Result<Machine, String> {
         let mut machines = self.machines().into_iter();
         let machine = machines.find(|machine| machine.id == id);
         machine.ok_or_else(|| "The machine is no longer there.".to_string())
     }
 
-    fn machine_named(&self, name: &str) -> Result<Machine, String> {
+    pub(crate) fn machine_named(&self, name: &str) -> Result<Machine, String> {
         let machines = self.machines();
         let names: Vec<&str> = machines.iter().map(|machine| &*machine.name).collect();
         let names = names.join(", ");

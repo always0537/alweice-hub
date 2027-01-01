@@ -4,6 +4,7 @@ mod notices;
 pub mod notifier;
 pub mod payload;
 mod plugins;
+mod schedules;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 pub(crate) mod updates;

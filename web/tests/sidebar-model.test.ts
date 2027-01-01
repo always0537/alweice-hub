@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { Session, SessionFolder, Terminal } from '../src/api'
+import type { Schedule, Session, SessionFolder, Terminal } from '../src/api'
 import {
   buildMachines,
   buildTree,
   keysStillThere,
   placeOf,
+  placeOfSchedule,
   type Filter,
   type Prefs,
   type Project,
@@ -12,7 +13,7 @@ import {
   type TerminalCard,
   type Tree,
 } from '../src/components/sidebar/model'
-import { aTerminal, sessionOf } from './harness'
+import { aSchedule, aTerminal, sessionOf } from './harness'
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const BASE_MS = 1_765_000_000_000
@@ -66,8 +67,8 @@ function plainFolder(cwd: string, kind: 'plain' | 'unknown' = 'plain'): SessionF
 const s = (n: number, folder: SessionFolder, over: Partial<Session> = {}): Session =>
   sessionOf(ulid(n), { cwd: folder.key, folder, state: 'running', ...over })
 
-const P: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [] }
-const S: Prefs = { groupBy: 'status', sortBy: 'added', collapsed: [] }
+const P: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] }
+const S: Prefs = { groupBy: 'status', sortBy: 'added', collapsed: [], expanded: [] }
 const ALL: Filter = { query: '' }
 
 const projects = (sessions: Session[], prefs = P, filter = ALL, open: string | null = null) =>
@@ -712,5 +713,188 @@ describe('terminals', () => {
     expect(groupsOf('terminal')).toEqual(['m:a:pj:/home/me/notes'])
     expect(groupsOf('terminal', S)).toEqual(['m:a:terminals'])
     expect(groupsOf('session')).toEqual(['m:a:pj:R1'])
+  })
+})
+
+describe('schedules', () => {
+  const inFolder = (id: string, cwd: string, over: Partial<Schedule> = {}) =>
+    aSchedule(id, { cwd, ...over })
+  const ofSession = (id: string, session: string, over: Partial<Schedule> = {}) =>
+    aSchedule(id, { session, ...over })
+  const terminal = (n: number, folder: SessionFolder) =>
+    aTerminal(ulid(n), { cwd: folder.key, folder })
+
+  interface Given {
+    lists?: Record<string, Session[] | null>
+    terminals?: Terminal[]
+    prefs?: Prefs
+    filter?: Filter
+    machinesKnown?: boolean
+  }
+  const build = (schedules: Schedule[], given: Given = {}) => {
+    const { lists = { local: [] }, terminals = [], prefs = P, filter = ALL } = given
+    return buildMachines(
+      Object.keys(lists),
+      (m) => lists[m] ?? null,
+      null,
+      prefs,
+      filter,
+      [],
+      (m) => (m === 'local' ? terminals : []),
+      schedules,
+      given.machinesKnown,
+    )
+  }
+  const treeOf = (schedules: Schedule[], given: Given = {}) => build(schedules, given)[0]!.tree
+  const projectsIn = (tree: Tree) => tree.groups as Project[]
+  const idsIn = (group: { schedules: Schedule[] } | null) => group?.schedules.map((x) => x.id)
+
+  it('are folded in the folder they work in', () => {
+    const schedules = [inFolder('B', NOTES.key), inFolder('A', NOTES.key)]
+    const [notes, tool] = projectsIn(
+      treeOf(schedules, { lists: { local: [s(2, NOTES), s(1, OTHER)] } }),
+    )
+    expect(notes!.single!.schedules).toMatchObject({ key: 'sc:/home/me/notes', collapsed: true })
+    expect(idsIn(notes!.single!.schedules)).toEqual(['A', 'B'])
+    expect(notes).toMatchObject({ count: 1, worst: 'idle' })
+    expect(tool!.single!.schedules).toBeNull()
+  })
+
+  it('go to the workspace of their repo', () => {
+    const [app, ...rest] = projectsIn(
+      treeOf([inFolder('A', WT1.key)], { lists: { local: [s(2, MAIN), s(1, WT1)] } }),
+    )
+    expect(rest).toEqual([])
+    expect(app!.workspaces.map((w) => [w.label, idsIn(w.schedules)])).toEqual([
+      ['main', undefined],
+      ['feat-x', ['A']],
+    ])
+  })
+
+  it('find a folder that has only terminals', () => {
+    const [notes, ...rest] = projectsIn(
+      treeOf([inFolder('A', NOTES.key)], { terminals: [terminal(1, NOTES)] }),
+    )
+    expect(rest).toEqual([])
+    expect(idsIn(notes!.single!.schedules)).toEqual(['A'])
+  })
+
+  it('make a group of a folder that has nothing else, below the others and by name', () => {
+    const schedules = [
+      inFolder('A', 'F:\\work\\zoo'),
+      inFolder('B', 'F:\\work\\ant'),
+      inFolder('C', 'F:\\home\\zoo'),
+    ]
+    const groups = projectsIn(treeOf(schedules, { lists: { local: [s(1, OTHER)] } }))
+    expect(groups.map((p) => [p.title, p.hint])).toEqual([
+      ['tool · master', null],
+      ['ant', null],
+      ['zoo', 'home'],
+      ['zoo', 'work'],
+    ])
+    expect(groups[1]).toMatchObject({ collapsed: false, count: 0, worst: null, tip: 'F:\\work\\ant' })
+    expect(groups[1]!.single).toMatchObject({ cards: [], terminals: [], newIn: 'F:\\work\\ant' })
+    expect(idsIn(groups[1]!.single!.schedules)).toEqual(['B'])
+  })
+
+  it('do not go to the folder of a lead whose worker is in theirs', () => {
+    const lead = s(3, MAIN)
+    const worker = s(2, NOTES, {
+      lead: { session: ulid(3), hub: 'H', title: '', machine: '' },
+    })
+    const groups = projectsIn(
+      treeOf([inFolder('A', NOTES.key)], { lists: { local: [lead, worker] } }),
+    )
+    expect(groups.map((p) => [p.name, idsIn(p.single!.schedules)])).toEqual([
+      ['app', undefined],
+      ['notes', ['A']],
+    ])
+  })
+
+  it('are one group at the bottom by status, without those of a conversation', () => {
+    const tree = treeOf([inFolder('A', NOTES.key), ofSession('B', ulid(1))], {
+      lists: { local: [s(1, NOTES)] },
+      terminals: [terminal(2, NOTES)],
+      prefs: S,
+    })
+    expect(tree.terminalGroup?.count).toBe(1)
+    expect(tree.scheduleGroup).toMatchObject({ key: 'sc:', collapsed: true })
+    expect(idsIn(tree.scheduleGroup)).toEqual(['A'])
+  })
+
+  it.each([
+    ['project', P],
+    ['status', S],
+  ])('stay in sight when what they work on is gone, by %s', (_, prefs) => {
+    const lists = { local: [s(1, NOTES)], a: [s(2, NOTES)] }
+    const schedules = [
+      ofSession('A', ulid(9), { machine: 'a' }),
+      ofSession('B', ulid(1), { machine: 'gone' }),
+      inFolder('C', NOTES.key, { machine: 'gone' }),
+      ofSession('D', ulid(1)),
+    ]
+    const [local, a] = build(schedules, { lists, prefs }).map((x) => x.tree.scheduleGroup)
+    expect(idsIn(local!)).toEqual(['B', 'C'])
+    expect(a).toMatchObject({ key: 'm:a:sc:' })
+    expect(idsIn(a!)).toEqual(['A'])
+  })
+
+  it('have no group at the bottom by project while all have their place', () => {
+    const schedules = [inFolder('A', NOTES.key), ofSession('B', ulid(1))]
+    expect(treeOf(schedules, { lists: { local: [s(1, NOTES)] } }).scheduleGroup).toBeNull()
+  })
+
+  it('are not taken for lost before the lists are read', () => {
+    const schedules = [
+      ofSession('A', ulid(9), { machine: 'a' }),
+      inFolder('B', NOTES.key, { machine: 'b' }),
+    ]
+    const early = build(schedules, { lists: { local: [], a: null }, machinesKnown: false })
+    for (const { tree } of early) expect(tree.keysOfSchedules).toEqual({})
+    const known = build(schedules, { lists: { local: [], a: [] } })
+    expect(known.map((x) => idsIn(x.tree.scheduleGroup))).toEqual([['B'], ['A']])
+  })
+
+  it('are not shown in a search', () => {
+    const given = { lists: { local: [s(1, NOTES)] }, filter: { query: 'notes' } }
+    const schedules = [inFolder('A', NOTES.key), inFolder('B', '/x/notes'), ofSession('C', 'gone')]
+    const tree = treeOf(schedules, given)
+    expect(projectsIn(tree).map((p) => p.single!.schedules)).toEqual([null])
+    expect(tree.scheduleGroup).toBeNull()
+  })
+
+  it('are found where they are', () => {
+    const schedules = [inFolder('A', WT1.key), inFolder('B', '/x/y'), ofSession('C', 'gone')]
+    const lists = { local: [s(2, MAIN), s(1, WT1)] }
+    const groupsOf = (id: string, prefs = P) =>
+      placeOfSchedule(build(schedules, { lists, prefs }), id)?.groups
+    expect(groupsOf('A')).toEqual(['pj:R1', 'ws:/w/app-feat-x', 'sc:/w/app-feat-x'])
+    expect(groupsOf('B')).toEqual(['sp:/x/y', 'sc:/x/y'])
+    expect(groupsOf('C')).toEqual(['sc:'])
+    expect(groupsOf('A', S)).toEqual(['sc:'])
+    expect(groupsOf('D')).toBeUndefined()
+  })
+
+  it('are unfolded when that was remembered', () => {
+    const prefs = { ...P, expanded: ['sc:/home/me/notes'] }
+    const [notes] = projectsIn(treeOf([inFolder('A', NOTES.key)], { prefs }))
+    expect(notes!.single!.schedules!.collapsed).toBe(false)
+  })
+
+  it('keep what was unfolded until they are gone', () => {
+    const keys = ['sc:/x/y', 'sp:/x/y', 'sc:', 'm:a:sc:', 'm:b:sc:/x/y']
+    const lists = [
+      { machine: 'local', sessions: [], terminals: [] },
+      { machine: 'a', sessions: [], terminals: [] },
+    ]
+    const kept = (schedules: Schedule[] | null, machinesKnown = true) => {
+      const there = keysStillThere(keys, lists, machinesKnown, schedules)
+      return keys.filter((k) => there.has(k))
+    }
+    expect(kept(null)).toEqual(keys)
+    expect(kept([inFolder('A', '/x/y')])).toEqual(['sc:/x/y', 'sp:/x/y', 'sc:'])
+    expect(kept([ofSession('A', 'gone', { machine: 'a' })])).toEqual(['m:a:sc:'])
+    expect(kept([], false)).toEqual(keys)
+    expect(kept([])).toEqual([])
   })
 })

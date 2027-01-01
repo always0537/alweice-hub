@@ -1,6 +1,6 @@
 // `alweice-hub-folders`, the old list of collapsed folders, is deleted once read.
 import { ref, type Ref } from 'vue'
-import type { GroupBy, Prefs, SortBy } from './model'
+import { startsCollapsed, type GroupBy, type Prefs, type SortBy } from './model'
 
 const STORAGE_KEY = 'alweice-hub-sidebar-view'
 const OLD_KEY = 'alweice-hub-folders'
@@ -9,8 +9,11 @@ const GROUP_BYS: readonly GroupBy[] = ['project', 'status']
 const SORT_BYS: readonly SortBy[] = ['added', 'lastSent']
 
 function defaults(): Prefs {
-  return { groupBy: 'project', sortBy: 'added', collapsed: [] }
+  return { groupBy: 'project', sortBy: 'added', collapsed: [], expanded: [] }
 }
+
+const textsIn = (saved: unknown): string[] =>
+  Array.isArray(saved) ? saved.filter((k): k is string => typeof k === 'string') : []
 
 function readSaved(): Prefs {
   try {
@@ -31,18 +34,14 @@ function readSaved(): Prefs {
   const prefs = defaults()
   if (GROUP_BYS.includes(fields.groupBy as GroupBy)) prefs.groupBy = fields.groupBy as GroupBy
   if (SORT_BYS.includes(fields.sortBy as SortBy)) prefs.sortBy = fields.sortBy as SortBy
-  if (Array.isArray(fields.collapsed)) {
-    prefs.collapsed = fields.collapsed.filter((k): k is string => typeof k === 'string')
-  }
+  prefs.collapsed = textsIn(fields.collapsed)
+  prefs.expanded = textsIn(fields.expanded)
   return prefs
 }
 
-function save(prefs: Prefs) {
+function save({ groupBy, sortBy, collapsed, expanded }: Prefs) {
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ groupBy: prefs.groupBy, sortBy: prefs.sortBy, collapsed: prefs.collapsed }),
-    )
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ groupBy, sortBy, collapsed, expanded }))
   } catch {
     // Storage unavailable (private mode, quota).
   }
@@ -62,7 +61,14 @@ export function usePrefs(): {
     prefs.value = next
     save(next)
   }
-  const setCollapsed = (collapsed: string[]) => set({ ...prefs.value, collapsed })
+  function setKeys(collapsed: string[], expanded: string[]) {
+    const now = prefs.value
+    const isSame =
+      collapsed.length === now.collapsed.length && expanded.length === now.expanded.length
+    if (!isSame) set({ ...now, collapsed, expanded })
+  }
+  const toggled = (keys: string[], key: string) =>
+    keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]
 
   return {
     prefs,
@@ -73,18 +79,22 @@ export function usePrefs(): {
       if (sortBy !== prefs.value.sortBy) set({ ...prefs.value, sortBy })
     },
     toggle: (key) => {
-      const { collapsed } = prefs.value
-      setCollapsed(
-        collapsed.includes(key) ? collapsed.filter((k) => k !== key) : [...collapsed, key],
-      )
+      const { collapsed, expanded } = prefs.value
+      if (startsCollapsed(key)) setKeys(collapsed, toggled(expanded, key))
+      else setKeys(toggled(collapsed, key), expanded)
     },
     expand: (keys) => {
-      const kept = prefs.value.collapsed.filter((k) => !keys.includes(k))
-      if (kept.length !== prefs.value.collapsed.length) setCollapsed(kept)
+      const { collapsed, expanded } = prefs.value
+      const opened = keys.filter((k) => startsCollapsed(k) && !expanded.includes(k))
+      setKeys(
+        collapsed.filter((k) => !keys.includes(k)),
+        [...expanded, ...opened],
+      )
     },
     keepOnly: (present) => {
-      const kept = prefs.value.collapsed.filter((k) => present.has(k))
-      if (kept.length !== prefs.value.collapsed.length) setCollapsed(kept)
+      const { collapsed, expanded } = prefs.value
+      const kept = (keys: string[]) => keys.filter((k) => present.has(k))
+      setKeys(kept(collapsed), kept(expanded))
     },
   }
 }

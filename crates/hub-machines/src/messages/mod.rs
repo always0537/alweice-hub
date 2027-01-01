@@ -1,5 +1,6 @@
 mod inbox;
 pub(crate) mod mail;
+mod owner_tools;
 mod remote;
 pub(crate) mod requests;
 mod services;
@@ -20,6 +21,7 @@ use hub_base::log::Log;
 use hub_base::paths::MAX_TEXT;
 use hub_live::once::Once;
 pub use inbox::{Delivered, InboxError, Mail, MailFrom, SessionInbox};
+pub use owner_tools::OwnerTools;
 pub use remote::{Asker, Asking, Unasked};
 pub use requests::REQUEST_WAIT;
 use requests::{Answer, Requests, Unanswered};
@@ -56,6 +58,7 @@ pub struct Messages {
     inbox: OnceLock<Arc<dyn SessionInbox>>,
     machines: OnceLock<Machines>,
     sight: OnceLock<Arc<dyn Sight>>,
+    owner_tools: OnceLock<Arc<dyn OwnerTools>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +118,7 @@ impl Messages {
             inbox: OnceLock::new(),
             machines: OnceLock::new(),
             sight: OnceLock::new(),
+            owner_tools: OnceLock::new(),
         }
     }
 
@@ -128,6 +132,10 @@ impl Messages {
 
     pub(crate) fn set_sight(&self, sight: Arc<dyn Sight>) {
         let _ = self.sight.set(sight);
+    }
+
+    pub(crate) fn set_owner_tools(&self, tools: Arc<dyn OwnerTools>) {
+        let _ = self.owner_tools.set(tools);
     }
 
     fn sight(&self) -> Result<&Arc<dyn Sight>, InboxError> {
@@ -181,11 +189,17 @@ impl Messages {
             LIST_SESSIONS => self.list(by).await,
             SEND_MESSAGE => self.send(by, args).await,
             _ => {
-                let done = match self.sight() {
-                    Ok(sight) => sight.call(by, tool, args).await,
-                    Err(_) => None,
-                };
-                done.unwrap_or_else(|| ToolOutcome::Err(format!("Unknown tool: {tool}")))
+                if let Ok(sight) = self.sight()
+                    && let Some(done) = sight.call(by, tool, args).await
+                {
+                    return done;
+                }
+                if let Some(tools) = self.owner_tools.get()
+                    && let Some(done) = tools.call(by, tool, args).await
+                {
+                    return done;
+                }
+                ToolOutcome::Err(format!("Unknown tool: {tool}"))
             }
         }
     }

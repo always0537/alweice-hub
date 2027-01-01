@@ -120,6 +120,7 @@ impl AgentMcp {
         asker: Asker,
         tool_wait: Option<Duration>,
         from: Option<&str>,
+        opened_by_schedule: bool,
     ) -> LaunchTicket {
         let session = asker.session.as_str();
         let key = new_key();
@@ -128,11 +129,12 @@ impl AgentMcp {
             session: session.to_string(),
             cwd: asker.cwd.clone(),
             data_dir: self.data_dir.clone(),
+            opened_by_schedule,
         };
         let mut mounted = Vec::new();
         let mut guide = String::from(GUIDE_HEADER);
         let mut extra_dirs = Vec::new();
-        for tool in &self.tools {
+        for tool in self.tools.iter().filter(|tool| tool.is_given(&ctx)) {
             match tool.prepare(&ctx) {
                 Ok(prep) => {
                     if let Some(part) = &prep.guide {

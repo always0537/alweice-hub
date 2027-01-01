@@ -17,7 +17,7 @@ use crate::machines::add::Jobs;
 use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
-use crate::messages::{Asker, Messages, Received, SessionInbox, Sight};
+use crate::messages::{Asker, Messages, OwnerTools, Received, SessionInbox, Sight};
 use crate::push::notifier::{self, FromRemote};
 use crate::push::{Notice, NoticeGate, Push, SessionNotes, SessionNotice};
 use crate::relays::Relays;
@@ -75,8 +75,16 @@ impl MachinesState {
         self.messages.set_sight(sight);
     }
 
+    pub fn set_owner_tools(&self, tools: Arc<dyn OwnerTools>) {
+        self.messages.set_owner_tools(tools);
+    }
+
     pub fn set_sessions_for_update(&self, sessions: Arc<dyn SessionsForUpdate>) {
         self.self_update.set_sessions(sessions);
+    }
+
+    pub fn is_updating(&self) -> bool {
+        self.self_update.is_followed()
     }
 
     pub fn hub_stops(&self) {
@@ -109,6 +117,7 @@ impl MachinesState {
         notes: &Arc<dyn SessionNotes>,
         notices: UnboundedReceiver<Notice>,
         plugins: UnboundedReceiver<Value>,
+        schedules: UnboundedReceiver<Value>,
     ) {
         let mut remote = self
             .remote_notices
@@ -122,6 +131,7 @@ impl MachinesState {
         let inputs = notifier::Inputs {
             remote,
             plugins,
+            schedules,
             on_behalf,
             gate: self.notice_gate.get().cloned(),
             machines: (*self.machines).clone(),

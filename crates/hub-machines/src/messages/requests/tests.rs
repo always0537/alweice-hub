@@ -63,6 +63,7 @@ impl Hub {
             session: "S".to_string(),
             cwd: self.h.dir.path().to_path_buf(),
             data_dir: self.h.dir.path().to_path_buf(),
+            opened_by_schedule: false,
         };
         tokio::spawn(async move { tool.call(&ctx, args).await })
     }

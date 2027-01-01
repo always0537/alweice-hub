@@ -1,4 +1,4 @@
-use super::{MESSAGE_CHARS, mask};
+use super::{MESSAGE_CHARS, mask, mask_within};
 
 #[test]
 fn mask_rules() {
@@ -28,6 +28,14 @@ fn mask_rules() {
     assert_eq!(chars.len(), MESSAGE_CHARS);
     assert_eq!(chars.last(), Some(&'…'));
     assert_ne!(chars[chars.len() - 2], ' ');
+}
+
+#[test]
+fn a_text_can_be_given_more_room() {
+    let text = format!("me@example.com {}", "\u{8a71}".repeat(400));
+    let masked = mask_within(&text, 300);
+    assert_eq!(masked.chars().count(), 300);
+    assert!(masked.starts_with("[email] \u{8a71}"));
 }
 
 #[test]

@@ -37,6 +37,7 @@ import { isViewShown, showRight } from '../src/workspace/rightView'
 import { activeTab, openDiff, startTabs } from '../src/workspace/tabs'
 import {
   answer,
+  aSchedule,
   aTerminal,
   calls,
   error,
@@ -2355,5 +2356,48 @@ describe('terminal cards', () => {
       await settle()
       expect(card().get('[data-test=close-error]').text()).toBe('box-a is offline.')
     })
+  })
+})
+
+describe('the first time the sidebar is drawn', () => {
+  const listOfSchedules = { status: 200, body: { schedules: [aSchedule('A')], seq: 1 } }
+  const has = (name: string) => wrapper.find(`[data-test=${name}]`).exists()
+  const openApp = async (schedules: Parameters<typeof answer>[1]) => {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/sessions', okList([sessionOf('S1')]))
+    answer('GET /api/schedules', schedules)
+    await open('/')
+  }
+
+  it('waits for the conversations and the schedules', async () => {
+    const schedules = later()
+    await openApp(schedules.reply)
+    expect([has('sessions-loading'), has('session')]).toEqual([true, false])
+    schedules.give(listOfSchedules)
+    await settleApp()
+    expect([has('sessions-loading'), has('session'), has('schedules-toggle')]).toEqual([
+      false,
+      true,
+      true,
+    ])
+  })
+
+  it('shows the conversations when the schedules could not be read', async () => {
+    await openApp(error(500, 'INTERNAL', 'Broken.'))
+    expect([has('sessions-loading'), has('session')]).toEqual([false, true])
+  })
+
+  it('goes on showing them while the schedules are read again', async () => {
+    await openApp(error(500, 'INTERNAL', 'Broken.'))
+    answer('GET /api/schedules', 'pending')
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 2,
+      type: 'schedule.changed',
+      session: null,
+      data: aSchedule('A'),
+    })
+    await settleApp()
+    expect([has('sessions-loading'), has('session')]).toEqual([false, true])
   })
 })

@@ -567,7 +567,7 @@ impl LiveSessions {
         self.team_changes.send_modify(|times| *times += 1);
     }
 
-    pub(crate) fn is_whole(&self, machine: &str) -> bool {
+    pub fn is_whole(&self, machine: &str) -> bool {
         let live = self.lock();
         let side = live.machines.get(machine);
         side.is_some_and(|side| side.whole_since.is_some())

@@ -190,7 +190,7 @@ fn workspace() -> Workspace {
         ),
         package("hub-agent-base", "lib", &[], &["fake", "testing"]),
         package("hub-core", "lib", &["http", "basic"], &["test-hooks"]),
-        package("hub-cli", "bin", &["real_os", "cli"], &["test-hooks"]),
+        package("hub-cli", "bin", &["real_os", "password"], &["test-hooks"]),
     ];
     let members: Vec<_> = packages.iter().map(|p| p["id"].clone()).collect();
     let metadata = serde_json::json!({"workspace_members": members, "packages": packages});
@@ -236,7 +236,7 @@ fn selected_build_args() {
             ("hub-cli", Pick::All),
         ]),
         "test --no-run -p hub-agent-base -p hub-cli -p hub-core -p hub-platform -p xtask \
-         --lib --bins --test cli --test real_os --test http --test user_path --features \
+         --lib --bins --test password --test real_os --test http --test user_path --features \
          hub-agent-base/fake,hub-agent-base/testing,hub-cli/test-hooks,hub-core/test-hooks,\
          hub-platform/fake"
     );
@@ -278,10 +278,10 @@ fn binaries_filter_by_binary_id() {
     assert_eq!(
         filterset(&picks(&[
             ("hub-core", binaries(&["basic", "http"])),
-            ("hub-cli", binaries(&["cli"])),
+            ("hub-cli", binaries(&["password"])),
             ("hub-mask", Pick::All),
         ])),
-        "binary_id(hub-cli::cli) | binary_id(hub-core::basic) | binary_id(hub-core::http) | \
+        "binary_id(hub-cli::password) | binary_id(hub-core::basic) | binary_id(hub-core::http) | \
          package(hub-mask)"
     );
 }
@@ -291,7 +291,7 @@ fn the_executable_is_built_with_one_cli_test() {
     let crates = picks(&[("hub-core", binaries(&["http"]))]);
     assert_eq!(
         super::selected_build_args(&crates, &workspace()).join(" "),
-        "test --no-run -p hub-cli -p hub-core --lib --bins --test cli --test http --features \
+        "test --no-run -p hub-cli -p hub-core --lib --bins --test password --test http --features \
          hub-cli/test-hooks,hub-core/test-hooks"
     );
     let part = Part {
@@ -330,7 +330,7 @@ fn executable_tests_build_the_executable() {
         "-p",
         "hub-cli",
         "--test",
-        "cli",
+        "password",
         "--features",
         "hub-cli/test-hooks,hub-core/test-hooks",
     ];
@@ -353,7 +353,7 @@ fn executable_tests_build_the_executable() {
 fn ignored_tests_alone_are_left_to_the_real_os_step() {
     let found = empty_binaries::Found {
         only_ignored: ["hub-cli::real_os".to_string()].into(),
-        none_ignored: ["hub-cli::cli".to_string()].into(),
+        none_ignored: ["hub-cli::password".to_string()].into(),
     };
     let nothing_to_run = |step: RustTests, crates: &[(&str, Pick)]| {
         let part = Part {
@@ -363,7 +363,7 @@ fn ignored_tests_alone_are_left_to_the_real_os_step() {
         step.nothing_to_run(&part, &found)
     };
     let real_os = [("hub-cli", binaries(&["real_os"]))];
-    let cli = [("hub-cli", binaries(&["cli"]))];
+    let cli = [("hub-cli", binaries(&["password"]))];
     let only = Some("only #[ignore] tests selected");
     assert_eq!(nothing_to_run(RustTests::workspace(), &real_os), only);
     assert_eq!(nothing_to_run(RustTests::workspace(), &cli), None);
@@ -371,20 +371,23 @@ fn ignored_tests_alone_are_left_to_the_real_os_step() {
     assert_eq!(nothing_to_run(RustTests::real_os(), &cli), no);
     assert_eq!(nothing_to_run(RustTests::real_os(), &real_os), None);
     for crates in [
-        &[("hub-cli", binaries(&["cli", "real_os"]))][..],
+        &[("hub-cli", binaries(&["password", "real_os"]))][..],
         &[("hub-cli", Pick::All)],
     ] {
         assert_eq!(nothing_to_run(RustTests::workspace(), crates), None);
         assert_eq!(nothing_to_run(RustTests::real_os(), crates), None);
     }
     let unit_tests = |test: &str| [("hub-cli", Pick::UnitTestsAnd(vec![test.to_string()]))];
-    for test in ["cli", "real_os"] {
+    for test in ["password", "real_os"] {
         assert_eq!(
             nothing_to_run(RustTests::workspace(), &unit_tests(test)),
             None
         );
     }
-    assert_eq!(nothing_to_run(RustTests::real_os(), &unit_tests("cli")), no);
+    assert_eq!(
+        nothing_to_run(RustTests::real_os(), &unit_tests("password")),
+        no
+    );
     assert_eq!(
         nothing_to_run(RustTests::real_os(), &unit_tests("real_os")),
         None
@@ -416,7 +419,7 @@ fn real_os_builds_only_its_two_crates() {
     let build = super::selected_build_args(&part.build, &workspace());
     assert_eq!(
         build.join(" "),
-        "test --no-run -p hub-cli -p hub-platform --lib --bins --test cli --test real_os \
+        "test --no-run -p hub-cli -p hub-platform --lib --bins --test password --test real_os \
          --test user_path --features hub-cli/test-hooks,hub-platform/fake"
     );
     let run = tests.part_run_args(&part, &workspace(), 2, &ci_env());

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use hub_agent::quota::mask;
-use hub_agent::session::{self, PluginSwitches};
+use hub_agent::session::{self, PluginSwitches, Variables};
 use hub_base::log::Log;
 use hub_folders::Folders;
 use hub_live::still_working::StillWorking;
@@ -14,6 +14,8 @@ use hub_live::tool::{Approved, Asker, Called, Decision, GivenService, Place, Too
 use hub_machines::self_update::SessionsForUpdate;
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
 use hub_pulls::CallError;
+use hub_schedules::FoldersHere;
+use hub_schedules::scripts::AgentVariables;
 use hub_services::{ServiceError, Services};
 use hub_sessions::LaunchPlugins;
 use serde_json::{Value, json};
@@ -22,8 +24,8 @@ use tokio::sync::watch;
 
 use crate::agents::{AgentChanges, AgentsState, ChangeError};
 use crate::error::ApiError;
-use crate::files::RemoteFiles;
 use crate::files::view::PathStyle;
+use crate::files::{FilesState, RemoteFiles};
 use crate::machines::forward::forward_get;
 use crate::machines::{Machines, Route};
 use crate::messages::{Delivered, InboxError, Mail, MailFrom, Messages, SessionInbox};
@@ -71,6 +73,27 @@ impl RemoteFiles for MachineFiles {
             }
             Err(refused) => refused,
         }
+    }
+}
+
+pub(crate) struct FoldersToCheck(pub FilesState);
+
+#[async_trait]
+impl FoldersHere for FoldersToCheck {
+    async fn check(&self, folder: &str) -> Result<String, String> {
+        let checked = self.0.check_dir(folder).await;
+        let folder = checked.map_err(|e| e.message)?;
+        Ok(folder.to_string_lossy().into_owned())
+    }
+}
+
+pub(crate) struct VariablesOfAgents(pub Weak<Sessions>);
+
+#[async_trait]
+impl AgentVariables for VariablesOfAgents {
+    async fn of(&self, agent: &str) -> Result<Variables, String> {
+        let sessions = self.0.upgrade().ok_or("The Hub is stopping.")?;
+        sessions.variables_of(agent).await
     }
 }
 

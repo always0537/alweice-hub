@@ -1,7 +1,13 @@
 use axum::http::HeaderValue;
+use hub_base::testing::{App, JSON, PASSWORD, part_env};
+use hub_base::{BaseHooks, Db};
+use hub_machines::testing::remote::{Answer, serve};
+use hub_machines::testing::rig::{route_to, test_row};
 
 use super::OPAQUE;
+use crate::auth::set_password;
 use crate::rules::path_rules;
+use crate::store;
 
 fn is_forwarded(rest: &str) -> bool {
     super::is_forwarded(path_rules(), rest)
@@ -206,4 +212,37 @@ fn a_policy_is_the_one_this_core_gives_its_own() {
     for other in ["hub", "pictures/x", "pictures/x/view/y", "files/raw/x", "x"] {
         assert_eq!(policy(other), OPAQUE.to_str().unwrap(), "{other}");
     }
+}
+
+#[tokio::test]
+async fn a_page_gives_no_run_to_another_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::new(store::open(dir.path()).unwrap());
+    set_password(&mut store::open(dir.path()).unwrap(), PASSWORD).unwrap();
+    let (env, _) = part_env(dir.path(), None, db, BaseHooks::default());
+    let deps = hub_machines::Deps {
+        rules: path_rules().clone(),
+        ..hub_machines::Deps::for_test(&env)
+    };
+    let part = hub_machines::assemble(&env, deps, hub_machines::Hooks::default());
+    let part = part.await.unwrap();
+    let app = App::new(part.router, &env.auth, path_rules().clone(), None);
+    let cookie = app.sign_in().await;
+    let remote = serve(|_, _| Answer::json(200, "{}")).await;
+    let machines = &part.state.machines;
+    let route = route_to(remote.port, &remote.token);
+    machines.connect_for_test(test_row("b"), route).await;
+
+    let path = "/api/machines/b/api/session-runs";
+    let headers = [("Cookie", cookie.as_str()), JSON];
+    let r = app.req("POST", path, &headers, "{}").await;
+    assert_eq!((r.status, r.code().as_str()), (404, "NOT_FORWARDED"));
+    let asked = remote.seen().into_iter().map(|seen| seen.path);
+    let of_runs: Vec<String> = asked.filter(|path| path.contains("session-runs")).collect();
+    assert_eq!(of_runs, Vec::<String>::new());
+    let r = app
+        .as_browser("GET", "/api/machines/b/api/sessions/s1/items", &cookie)
+        .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(remote.seen_at("/api/sessions/s1/items").len(), 1);
 }

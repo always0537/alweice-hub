@@ -1,9 +1,10 @@
 # Notifications
 
 The Hub can show a system notification on your phone or computer when a conversation needs you,
-is done, or has failed, when the Hub has updated plugins by itself or couldn't, and when an update
-of the Hub you started has ended, also while the Hub's page is closed. Each device is turned on by itself; this page says how, what it needs, and
-why a device may stop getting them.
+is done, or has failed, when the Hub has updated plugins by itself or couldn't, when an update
+of the Hub you started has ended, and when a schedule could not run, also while the Hub's page is
+closed. Each device is turned on by itself; this page says how, what it needs, and why a device may
+stop getting them.
 
 ## Turn them on or off
 
@@ -20,6 +21,8 @@ There is one switch per device. Once on, the device gets all of these:
 - **Plugins**: the Hub updated plugins by itself, or couldn't (see [Plugin updates](#plugin-updates)).
 - **Hub updates**: an update of Alweice Hub that you started in the web app is done, or didn't
   work and why, on this computer or on another machine. Clicking it opens the Hub.
+- **Schedules**: a schedule could not start this time, or its check went wrong. It shows the name of
+  the schedule and `Failed`. You hear of the same problem only once. Click it to see why.
 
 Conversations that work for another one, its workers, notify only in a few cases (see
 [Teams](#teams)).
@@ -190,7 +193,8 @@ itself: there is no need to turn them on again.
 ## While a device is offline
 
 The push service keeps a device's notifications for up to 24 hours. When the device comes back
-online, it gets only the newest notification of each conversation, but every one about plugins.
+online, it gets only the newest notification of each conversation and of each schedule, but every one
+about plugins.
 
 ## Turn them on in one place per computer
 

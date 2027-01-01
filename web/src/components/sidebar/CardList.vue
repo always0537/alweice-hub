@@ -2,13 +2,20 @@
 import type { MachineId } from '../../api'
 import { texts } from '../../texts'
 import type { ListedTab } from '../../workspace/tabs'
-import type { Card, StillRunning, TerminalCard as TerminalCardData } from './model'
+import type {
+  Card,
+  ScheduleGroup,
+  StillRunning,
+  TerminalCard as TerminalCardData,
+} from './model'
+import SchedulesFold from './SchedulesFold.vue'
 import TeamCards from './TeamCards.vue'
 import TerminalCard from './TerminalCard.vue'
 
 defineProps<{
   cards: Card[]
   terminals: TerminalCardData[]
+  schedules?: ScheduleGroup | null
   undivided?: boolean
   machine: MachineId
   selected: ListedTab | null
@@ -30,6 +37,9 @@ function tellRunning({ machine, terminal: { id, name } }: TerminalCardData, prog
     class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
     data-test="card-list"
   >
+    <li v-if="schedules">
+      <SchedulesFold :group="schedules" :now="now" @toggle="emit('toggle', schedules.key)" />
+    </li>
     <TeamCards
       v-for="c in cards"
       :key="c.session.id"

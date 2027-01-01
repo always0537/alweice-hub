@@ -89,6 +89,7 @@ impl Unread {
             notes: Vec::new(),
             note_ids: Vec::new(),
             of_team: None,
+            is_silent: false,
             by_user,
         })
     }

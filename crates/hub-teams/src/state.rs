@@ -5,7 +5,7 @@ use hub_base::PartEnv;
 use hub_base::bus::Bus;
 use hub_base::log::Log;
 use hub_live::tool::AgentTool;
-use hub_machines::messages::{Messages, Sight};
+use hub_machines::messages::{InboxError, Messages, Sight};
 use hub_machines::push::NoticeGate;
 use tokio::sync::{Notify, watch};
 
@@ -15,10 +15,10 @@ use crate::changes::{TeamChanges, duties};
 use crate::check::{Check, Hub};
 use crate::decisions::Decisions;
 use crate::follow::{Follower, FollowerInbox, Following};
-use crate::hubs::Hubs;
+use crate::hubs::{Hubs, Machine};
 use crate::live::LiveSessions;
 use crate::notices::{Notices, TeamGate, Tell};
-use crate::sight::TeamSight;
+use crate::sight::{Around, TeamSight};
 use crate::tools;
 use crate::turns::Turns;
 
@@ -46,7 +46,12 @@ impl TeamsState {
     pub(crate) fn new(env: &PartEnv, own: Hub, hubs: Arc<dyn Hubs>, tell: Tell) -> TeamsState {
         let live = Arc::new(LiveSessions::default());
         let (follower, inbox) = Follower::new();
-        let acting = Arc::new(Acting::new(hubs.clone(), live.clone(), follower.clone()));
+        let acting = Arc::new(Acting::new(
+            &own.id,
+            hubs.clone(),
+            live.clone(),
+            follower.clone(),
+        ));
         let turns = Arc::<Turns>::default();
         let changes = Arc::new(TeamChanges {
             own: own.clone(),
@@ -96,6 +101,18 @@ impl TeamsState {
 
     pub fn live(&self) -> &LiveSessions {
         &self.0.live
+    }
+
+    pub fn machine(&self, id: &str) -> Result<Machine, String> {
+        self.0.machine(id)
+    }
+
+    pub fn machine_named(&self, name: &str) -> Result<Machine, String> {
+        self.0.machine_named(name)
+    }
+
+    pub async fn around(&self) -> Result<Around, InboxError> {
+        self.0.around().await
     }
 
     pub(crate) fn changes(&self) -> Arc<TeamChanges> {
