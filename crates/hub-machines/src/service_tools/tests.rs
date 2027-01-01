@@ -153,6 +153,17 @@ async fn a_busy_database_does_not_hold_up_the_stop() {
 }
 
 #[test]
+fn a_write_that_gets_the_database_too_late_keeps_nothing() {
+    let machine = Machine::new();
+    let lists = [("one".to_string(), "{}".to_string())];
+    let write = |deadline| write_lists(&mut machine.conn(), &lists, deadline);
+    assert!(write(Instant::now()).is_err());
+    assert_eq!(machine.kept(), 0);
+    write(Instant::now() + Duration::from_secs(60)).unwrap();
+    assert_eq!(machine.kept(), 1);
+}
+
+#[test]
 fn a_session_of_another_hub_gets_none() {
     let dir = tempfile::tempdir().unwrap();
     let log = Log::new(dir.path());

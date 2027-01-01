@@ -54,13 +54,21 @@ fn write_lists(
     deadline: Instant,
 ) -> rusqlite::Result<()> {
     conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
-    let written = replace_lists(conn, lists);
+    let written = replace_lists(conn, lists, deadline);
     conn.busy_timeout(BUSY_TIMEOUT)?;
     written
 }
 
-fn replace_lists(conn: &mut Connection, lists: &[(String, String)]) -> rusqlite::Result<()> {
+fn replace_lists(
+    conn: &mut Connection,
+    lists: &[(String, String)],
+    deadline: Instant,
+) -> rusqlite::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if Instant::now() >= deadline {
+        let busy = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
+        return Err(rusqlite::Error::SqliteFailure(busy, None));
+    }
     tx.execute("DELETE FROM service_lists", [])?;
     for (number, body) in lists {
         tx.execute(
