@@ -1,7 +1,7 @@
-use hub_base::testing::{PASSWORD, assert_error};
+use hub_base::testing::assert_error;
 use serde_json::{Value, json};
 
-use crate::rig::{DAY, HOUR, Rig, START, every_day_at_17, new, once_at_17};
+use crate::rig::{DAY, HOUR, Rig, START, every_day_at_17, new, once_at_17, sign_in};
 use crate::schedule::{CheckState, LastCheck, LastRun, Note, Now, Outcome, RunState, Target, Work};
 use crate::state::{Edit, NewSchedule};
 
@@ -9,12 +9,7 @@ const BUTTONS: [&str; 3] = ["run", "pause", "resume"];
 
 impl Rig {
     async fn sign_in(&self) -> String {
-        let set = |conn: &mut rusqlite::Connection| {
-            hub_base::auth::set_password(conn, PASSWORD).unwrap();
-            Ok(())
-        };
-        self.env.db.call(set).await.unwrap();
-        self.app.sign_in().await
+        sign_in(&self.env, &self.app).await
     }
 
     async fn listed(&self, cookie: &str) -> Value {

@@ -5,9 +5,10 @@ use hub_base::bus::{Bus, Subscription};
 use hub_base::clock::{Clock, ManualClock};
 use hub_base::paths::PathRules;
 use hub_base::store::open_partial;
-use hub_base::testing::{App, part_env};
+use hub_base::testing::{App, PASSWORD, part_env};
 use hub_base::{BaseHooks, Db, PartEnv};
 use hub_machines::MachinesState;
+use hub_machines::machines::MachineRow;
 use hub_teams::TeamsState;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -66,6 +67,29 @@ pub(crate) fn new(when: When) -> NewSchedule {
         script_minutes: 5,
         counts_from: START,
     }
+}
+
+pub(crate) fn row(id: &str, name: &str) -> MachineRow {
+    MachineRow {
+        id: id.to_string(),
+        name: name.to_string(),
+        target: format!("me@{name}"),
+        host_key_alias: format!("alweice-{id}"),
+        remote_hub_id: Some(format!("hub-{id}")),
+        dedupe_key: format!("hub-{id}"),
+        os: "linux".to_string(),
+        created_at: 1,
+        trusted_build: None,
+    }
+}
+
+pub(crate) async fn sign_in(env: &PartEnv, app: &App) -> String {
+    let set = |conn: &mut rusqlite::Connection| {
+        hub_base::auth::set_password(conn, PASSWORD).unwrap();
+        Ok(())
+    };
+    env.db.call(set).await.unwrap();
+    app.sign_in().await
 }
 
 impl Rig {

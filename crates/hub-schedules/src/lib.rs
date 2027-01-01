@@ -17,8 +17,8 @@ mod wish;
 
 use std::sync::Arc;
 
-use hub_base::paths::PathMatch::{Exact, Prefix};
-use hub_base::paths::{Forward, PathRule};
+use hub_base::paths::PathMatch::{Exact, Prefix, SegmentsThenAny};
+use hub_base::paths::{Forward, Limit, MESSAGE_BODY_LIMIT, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 use hub_machines::MachinesState;
@@ -34,12 +34,21 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 pub fn rules() -> Vec<PathRule> {
-    [Exact("/api/schedules"), Prefix("/api/schedules/")]
-        .map(|path| PathRule {
-            forward: Forward::Refused,
-            ..PathRule::new(path)
-        })
-        .to_vec()
+    let refused = |path| PathRule {
+        forward: Forward::Refused,
+        ..PathRule::new(path)
+    };
+    vec![
+        refused(Exact("/api/schedules")),
+        refused(Prefix("/api/schedules/")),
+        PathRule {
+            limit: Some(Limit {
+                bytes: MESSAGE_BODY_LIMIT,
+                forwarded: false,
+            }),
+            ..refused(SegmentsThenAny(&["api", "schedule-scripts"]))
+        },
+    ]
 }
 
 pub struct Deps {
@@ -56,7 +65,9 @@ pub async fn assemble(
     let state = SchedulesState::new(env, deps, hooks);
     let scripts = state.scripts().clone();
     Ok(Part {
-        router: api::routes().with_state(state.clone()),
+        router: api::routes()
+            .with_state(state.clone())
+            .merge(scripts::api::routes().with_state(scripts.clone())),
         stop: Box::new(move || Box::pin(async move { scripts.stop().await })),
         state,
     })

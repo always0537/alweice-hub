@@ -443,6 +443,11 @@ impl Sessions {
         Ok(values.map_err(DriverError::Variables)?.of(agent_id))
     }
 
+    pub async fn variables_of(&self, agent_id: &str) -> Result<Variables, String> {
+        let variables = self.variables_for(agent_id).await;
+        variables.map_err(|e| driver_reason(&e))
+    }
+
     pub fn switches_of(&self, id: &str) -> Option<BTreeMap<String, bool>> {
         match self.live().entries.get(id) {
             Some(Entry::Running(handle)) => Some(handle.switches.clone()),

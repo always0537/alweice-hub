@@ -1,10 +1,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::{Method, StatusCode};
+use axum::http::Method;
 use hub_machines::machines::forward::Launching;
-use hub_machines::machines::{MachineView, Machines, Route};
-use hub_machines::messages::{Asker, Asking, Unasked};
+use hub_machines::messages::Asking;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -13,6 +12,7 @@ use crate::act::{
     ActError, Agents, LeadAnswer, Listing, MailStatus, NewRun, NewWorker, Quotas, Report,
     RunStatus, RunTo, TeamMail, TeamSessions,
 };
+use crate::other_machine::OtherMachine;
 use crate::session::{HandedBy, Member, Session, Team};
 
 pub(crate) const FEATURE: &str = hub_machines::hub::SESSION_TEAMS;
@@ -34,9 +34,7 @@ impl Default for Waits {
 }
 
 pub(crate) struct RemoteSessions {
-    asker: Asker,
-    machines: Machines,
-    id: String,
+    machine: OtherMachine,
     waits: Waits,
 }
 
@@ -78,21 +76,6 @@ pub(crate) fn of_run(id: Ulid, method: Method) -> Asking {
     asking(method, format!("/api/session-runs/{id}"), None)
 }
 
-fn read_answer(status: StatusCode, body: &[u8]) -> Result<Value, ActError> {
-    let body: Value = serde_json::from_slice(body).unwrap_or_default();
-    if status.is_success() {
-        return Ok(body);
-    }
-    let error = &body["error"];
-    Err(match (error["code"].as_str(), error["message"].as_str()) {
-        (Some(code), Some(message)) => ActError::refused(code, message),
-        _ => ActError::refused(
-            "UNEXPECTED_ANSWER",
-            format!("The session's machine answered {status}."),
-        ),
-    })
-}
-
 fn view(answer: &Value) -> Result<Session, ActError> {
     Session::read(answer).ok_or(ActError::Unknown)
 }
@@ -102,48 +85,24 @@ fn as_told<T: DeserializeOwned>(answer: Value) -> Result<T, ActError> {
 }
 
 impl RemoteSessions {
-    pub(crate) fn new(asker: Asker, machines: Machines, id: &str, waits: Waits) -> RemoteSessions {
-        RemoteSessions {
-            asker,
-            machines,
-            id: id.to_string(),
-            waits,
-        }
+    pub(crate) fn new(machine: OtherMachine, waits: Waits) -> RemoteSessions {
+        RemoteSessions { machine, waits }
     }
 
-    fn offline(&self) -> ActError {
-        let view = self.machines.get(&self.id);
-        ActError::Offline {
-            machine: view.map_or_else(|| self.id.clone(), |view| view.name),
-        }
-    }
-
-    fn in_reach(&self) -> Result<MachineView, ActError> {
-        let view = self.machines.get(&self.id);
-        match self.machines.route(&self.id) {
-            Route::Up { .. } => view.ok_or_else(|| self.offline()),
-            Route::Offline | Route::Incompatible => Err(self.offline()),
+    fn wait_for(&self, asking: &Asking) -> Duration {
+        match asking.launching {
+            Some(Launching::Start) => self.waits.to_start,
+            Some(Launching::TakeOver) | None => self.waits.others,
         }
     }
 
     async fn read_from(&self, path: &str) -> Result<Value, ActError> {
-        self.in_reach()?;
-        let text = self.machines.read_from(&self.id, path).await;
-        let text = text.ok_or(ActError::Unknown)?;
-        serde_json::from_str(&text).map_err(|_| ActError::Unknown)
+        self.machine.read_from(path).await
     }
 
     async fn ask(&self, asking: Asking) -> Result<Value, ActError> {
-        self.in_reach()?;
-        let wait = match asking.launching {
-            Some(Launching::Start) => self.waits.to_start,
-            Some(Launching::TakeOver) | None => self.waits.others,
-        };
-        match self.asker.ask(&self.id, asking, wait).await {
-            Ok((status, body)) => read_answer(status, &body),
-            Err(Unasked::Offline) => Err(self.offline()),
-            Err(Unasked::Unknown) => Err(ActError::Unknown),
-        }
+        let wait = self.wait_for(&asking);
+        self.machine.ask(asking, wait).await
     }
 
     async fn ask_team(&self, asking: Asking) -> Result<Value, ActError> {
@@ -151,14 +110,8 @@ impl RemoteSessions {
     }
 
     async fn ask_one_with(&self, feature: &str, asking: Asking) -> Result<Value, ActError> {
-        let machine = self.in_reach()?;
-        if !machine.features.iter().any(|one| one == feature) {
-            return Err(ActError::refused(
-                "UPDATE_NEEDED",
-                format!("Update Alweice Hub on {} first.", machine.name),
-            ));
-        }
-        self.ask(asking).await
+        let wait = self.wait_for(&asking);
+        self.machine.ask_with(feature, asking, wait).await
     }
 
     async fn tell_team(&self, session: &str, what: &str, body: Value) -> Result<(), ActError> {

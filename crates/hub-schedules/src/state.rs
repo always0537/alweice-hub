@@ -165,7 +165,7 @@ impl SchedulesState {
             asker: deps.machines.asker(),
             teams: deps.teams,
             folders: deps.folders,
-            scripts: Scripts::new(env, &hooks),
+            scripts: Scripts::new(env, &deps.machines, &hooks),
             computer_name: env.config.computer_name.clone(),
             hooks,
             now: Mutex::default(),

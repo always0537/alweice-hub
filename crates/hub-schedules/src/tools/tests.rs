@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant};
 
-use hub_machines::machines::{MachineRow, Route};
+use hub_machines::machines::Route;
 use hub_machines::testing::remote::{Answer, FakeRemote, Seen, serve};
 use hub_machines::testing::rig::route_to;
 
 use super::*;
-use crate::rig::{DAY, HOUR, Rig, START};
+use crate::rig::{DAY, HOUR, Rig, START, row};
 use crate::testing::FakeFolders;
 
 mod fake;
@@ -15,20 +15,6 @@ use fake::{Here, agents, session};
 struct Tools {
     rig: Rig,
     there: FakeRemote,
-}
-
-fn row(id: &str, name: &str) -> MachineRow {
-    MachineRow {
-        id: id.to_string(),
-        name: name.to_string(),
-        target: format!("me@{name}"),
-        host_key_alias: format!("alweice-{id}"),
-        remote_hub_id: Some(format!("hub-{id}")),
-        dedupe_key: format!("hub-{id}"),
-        os: "linux".to_string(),
-        created_at: 1,
-        trusted_build: None,
-    }
 }
 
 fn answer_there(seen: &Seen, _before: usize) -> Answer {
