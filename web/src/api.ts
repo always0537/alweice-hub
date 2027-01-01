@@ -1103,6 +1103,14 @@ export async function getPicture(id: string, m: MachineId = 'local'): Promise<'p
   return isKept(`/api/pictures/${encodeURIComponent(id)}`, m)
 }
 
+export async function getViewPass(path: string): Promise<string> {
+  const res = await request('POST', '/api/view-pass', { path }, TIMEOUT_MS, {
+    quiet: true,
+    apiErrors: true,
+  })
+  return ((await res.json()) as { pass: string }).pass
+}
+
 export const sentPicturePath = (id: string) => `/api/attachments/${encodeURIComponent(id)}`
 
 export async function getSentPicture(

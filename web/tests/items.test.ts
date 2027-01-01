@@ -266,6 +266,23 @@ describe('items', () => {
     expect(queued.find('[data-test=deferred]').exists()).toBe(false)
   })
 
+  it.each([
+    ['question', '1. Which color?\n2. What size?', '1. Blue\n2. Extra large', 'request-label'],
+    ['question', '1. Which color?\n2. What size?', null, 'request-cancelled'],
+    ['permission', 'Run ls', 'Allow once', 'request-label'],
+    ['question', 'Which color?', 'x'.repeat(2000), 'request-label'],
+  ] as const)('an answered question is above its answer: %s %j', (kind, title, label, below) => {
+    const box = item({ type: 'request', kind, title, label }).get('[data-test=answered-request]')
+    expect(box.classes()).toEqual(expect.arrayContaining(['flex', 'flex-col', 'min-w-0']))
+    const parts = [...box.element.children]
+    expect(parts.map((part) => part.getAttribute('data-test'))).toEqual(['request-title', below])
+    expect(parts.map((part) => part.textContent)).toEqual([title, label ?? 'Cancelled'])
+    for (const part of parts) {
+      const wraps = ['min-w-0', 'break-words', 'whitespace-pre-wrap']
+      expect([...part.classList]).toEqual(expect.arrayContaining(wraps))
+    }
+  })
+
   it('a deferred message says when it is read, not Queued', () => {
     const w = track(
       mount(QueuedItem, {

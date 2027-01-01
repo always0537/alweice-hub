@@ -16,7 +16,7 @@ use crate::log::Log;
 use crate::paths::PathRules;
 use crate::store::{Migration, open_partial};
 use crate::web::layers;
-use crate::{AuthState, BaseHooks, CoreConfig, Db, Part, PartEnv, auth, lock};
+use crate::{AuthState, BaseHooks, CoreConfig, Db, Part, PartEnv, auth, lock, view_pass};
 
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -163,7 +163,8 @@ where
         }
         let routes = routes
             .merge(auth::routes(auth.clone()))
-            .merge(lock::routes(auth.clone()));
+            .merge(lock::routes(auth.clone()))
+            .merge(view_pass::routes(auth.clone(), self.rules.clone()));
         let hang = self.base_hooks.hang();
         let app = layers(routes, auth, self.rules.clone(), hang, None);
         let (stop_server, stopped) = oneshot::channel::<()>();

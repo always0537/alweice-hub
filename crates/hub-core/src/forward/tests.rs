@@ -62,6 +62,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "sessions/01J/mail",
         "sessions/01J/mail/",
         "sessions//mail",
+        "view-pass",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }
@@ -200,6 +201,10 @@ fn a_policy_is_the_one_this_core_gives_its_own() {
     assert!(picture.starts_with("sandbox allow-scripts;"), "{picture}");
     assert!(
         picture.contains("frame-ancestors http://hub.example https://hub.example"),
+        "{picture}"
+    );
+    assert!(
+        picture.contains("connect-src https: wss: data: blob:"),
         "{picture}"
     );
     assert!(policy("files/raw").contains("img-src http://hub.example https://hub.example"));

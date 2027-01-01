@@ -449,8 +449,8 @@ impl ClaudeLive {
                 match control::incoming(line) {
                     control::Incoming::Answer(reply) => self.outbox.push_back(reply),
                     control::Incoming::Ask(asked) => {
-                        let (request, asked) = *asked;
-                        self.requests.insert(request.request_id.clone(), asked);
+                        let request = asked.request.clone();
+                        self.requests.insert(request.request_id.clone(), *asked);
                         self.queue.push_back(SessionEvent::Request(request));
                     }
                     control::Incoming::Nothing => {}
@@ -992,8 +992,8 @@ impl LiveSession for ClaudeLive {
                 "no pending request {request_id}"
             )));
         };
-        let (response, label) =
-            control::answer_response(asked, &answer).map_err(DriverError::Protocol)?;
+        let response = control::answer_response(asked, &answer).map_err(DriverError::Protocol)?;
+        let label = asked.request.answer_label(&answer);
         let line = control::success(&asked.request_id, response);
         self.process.send_line(&line).await?;
         self.requests.remove(request_id);

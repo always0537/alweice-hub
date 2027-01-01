@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { API_VERSION, type Agent, type Device, type MachineView } from '../src/api'
 import { lockNow, markUnlocked } from '../src/lock'
 import { session } from '../src/session'
@@ -187,6 +187,27 @@ describe('the parts', () => {
       expect(document.activeElement).toBe(byTest(`settings-nav-${section}`).element)
       expect(wrapper.get('dialog').element).toBe(el)
     }
+  })
+
+  it('each part has its name as a tip', async () => {
+    await start()
+    await openAt(() => openSettings())
+    const buttons = wrapper.findAll('nav[aria-label=Settings] button')
+    expect(buttons).toHaveLength(8)
+    for (const b of buttons) expect(b.attributes('title')).toBe(b.text())
+  })
+
+  it('the current part is scrolled into view', async () => {
+    await start()
+    const scrolled: unknown[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, to) {
+      scrolled.push([(this as HTMLElement).dataset.test, to])
+    })
+    const nearest = { block: 'nearest', inline: 'nearest' }
+    await openAt(() => openMachines())
+    expect(scrolled).toEqual([['settings-nav-machines', nearest]])
+    await go('agents')
+    expect(scrolled.slice(1)).toEqual([['settings-nav-agents', nearest]])
   })
 
   it('start at their top', async () => {

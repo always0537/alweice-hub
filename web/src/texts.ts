@@ -1134,6 +1134,7 @@ export const texts = {
   pictureUnavailable: 'Picture unavailable',
   pictureEnlarge: 'Enlarge',
   pictureOpenInNewTab: 'Open in new tab',
+  pictureOpenAgain: 'Tap Open in new tab again.',
   pictureNumber: (n: number) => `Picture ${n}`,
   addPictures: 'Add pictures',
   removePicture: 'Remove picture',

@@ -120,38 +120,6 @@ fn request_id(id: &Value) -> String {
     }
 }
 
-fn answer_label(request: &Request, answer: &Answer) -> String {
-    match answer {
-        Answer::Option { option_id } => request
-            .options
-            .iter()
-            .find(|option| option.id == *option_id)
-            .map(|option| option.label.clone())
-            .unwrap_or_else(|| option_id.clone()),
-        Answer::Answers { answers, own } => request
-            .questions
-            .iter()
-            .map(|question| {
-                let labels: Vec<&str> = answers
-                    .get(&question.id)
-                    .into_iter()
-                    .flatten()
-                    .map(|id| {
-                        question
-                            .options
-                            .iter()
-                            .find(|option| option.id == *id)
-                            .map_or(id.as_str(), |option| option.label.as_str())
-                    })
-                    .chain(own.get(&question.id).map(String::as_str))
-                    .collect();
-                labels.join(", ")
-            })
-            .collect::<Vec<_>>()
-            .join("; "),
-    }
-}
-
 enum Out {
     Line(Value),
     Request {
@@ -1553,7 +1521,7 @@ impl LiveSession for CodexLive {
         let at = self.asked_at(request_id)?;
         let asked = &self.requests[at];
         let result = requests::to_result(&asked.method, &asked.params, &answer);
-        let label = answer_label(&asked.request, &answer);
+        let label = asked.request.answer_label(&answer);
         self.respond(at, result, label).await
     }
 

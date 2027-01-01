@@ -503,33 +503,6 @@ fn without_turn_end(mut steps: Vec<Step>) -> Vec<Step> {
     steps
 }
 
-fn answer_label(request: &Request, answer: &Answer) -> String {
-    let label_of = |options: &[crate::session::RequestOption], id: &str| {
-        options
-            .iter()
-            .find(|option| option.id == id)
-            .map_or_else(|| id.to_string(), |option| option.label.clone())
-    };
-    match answer {
-        Answer::Option { option_id } => label_of(&request.options, option_id),
-        Answer::Answers { answers, own } => request
-            .questions
-            .iter()
-            .map(|question| {
-                answers
-                    .get(&question.id)
-                    .into_iter()
-                    .flatten()
-                    .map(|id| label_of(&question.options, id))
-                    .chain(own.get(&question.id).cloned())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .collect::<Vec<_>>()
-            .join("; "),
-    }
-}
-
 #[async_trait::async_trait]
 impl LiveSession for ScriptLive {
     fn agent_session_id(&self) -> &str {
@@ -866,7 +839,7 @@ impl LiveSession for ScriptLive {
             request_id: request_id.to_string(),
             answer: answer.clone(),
         })?;
-        let label = answer_label(self.waiting_request(request_id)?, &answer);
+        let label = self.waiting_request(request_id)?.answer_label(&answer);
         self.close_answered(request_id, label);
         let text = serde_json::to_string(&answer).unwrap_or_default();
         if let Some(steps) = first_match(script.answers, &text) {

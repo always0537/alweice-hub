@@ -23,6 +23,8 @@ use crate::ids::new_hex_id;
 use crate::lock::device::device_name;
 use crate::lock::{Device, Locks, allowed_while_locked, read_device, state_fields, user_agent};
 use crate::log::Log;
+use crate::paths::PathRules;
+use crate::view_pass::{ViewPasses, expired_page, pass_of};
 use crate::{BaseHooks, Db, random_secret};
 
 #[cfg(test)]
@@ -191,6 +193,7 @@ pub struct AuthState {
     pub log: Log,
     pub hooks: BaseHooks,
     pub locks: Arc<Locks>,
+    pub view_passes: Arc<ViewPasses>,
     login_limiter: Arc<tokio::sync::Mutex<LoginLimiter>>,
 }
 
@@ -211,6 +214,7 @@ impl AuthState {
             log,
             hooks,
             locks: Arc::default(),
+            view_passes: Arc::default(),
             login_limiter: Arc::default(),
         }
     }
@@ -237,6 +241,18 @@ impl AuthState {
         let key = id_hash.to_string();
         let row = self.db.call(move |c| sign_in_row(c, &key)).await?;
         Ok(row.is_some_and(|(expires_at, _)| expires_at > now))
+    }
+
+    async fn passed_sign_in(&self, pass: &str, path: &str) -> Result<Option<String>, ApiError> {
+        let now = self.config.clock.now();
+        let Some(id_hash) = self.view_passes.sign_in_for(pass, path, now) else {
+            return Ok(None);
+        };
+        let alive = self
+            .sign_in_alive(&id_hash)
+            .await
+            .map_err(|e| self.internal("read sign-in", e))?;
+        Ok(alive.then_some(id_hash))
     }
 
     async fn session(&self, headers: &HeaderMap) -> Result<Option<Session>, ApiError> {
@@ -296,7 +312,11 @@ fn with_refresh(mut resp: Response, port: u16, session: &Session) -> Response {
     resp
 }
 
-pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next: Next) -> Response {
+pub(crate) async fn gate(
+    State((state, rules)): State<(AuthState, PathRules)>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let path = req.uri().path();
     if !is_api_path(path) || path == STATE_PATH || path == LOGIN_PATH {
         return next.run(req).await;
@@ -310,10 +330,25 @@ pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next:
         Ok(None) => return ApiError::no_password().into_response(),
         Ok(Some(_)) => {}
     }
+    let pass = pass_of(&rules, req.method(), req.uri());
+    if let Some(pass) = pass {
+        match state.passed_sign_in(pass, req.uri().path()).await {
+            Err(e) => return e.into_response(),
+            Ok(Some(id_hash)) => {
+                req.extensions_mut().insert(Auth::Cookie { id_hash });
+                return next.run(req).await;
+            }
+            Ok(None) => {}
+        }
+    }
+    let refused = |error: ApiError| match pass {
+        Some(_) => expired_page(),
+        None => error.into_response(),
+    };
     match state.session(req.headers()).await {
         Err(e) => e.into_response(),
         Ok(None) => {
-            let mut resp = ApiError::unauthorized().into_response();
+            let mut resp = refused(ApiError::unauthorized());
             if let Some(value) = cookie_value(req.headers(), state.port) {
                 state.locks.remove(&sha256_hex(&value));
                 resp.headers_mut()
@@ -328,7 +363,7 @@ pub(crate) async fn gate(State(state): State<AuthState>, mut req: Request, next:
                 .is_locked(&session.id_hash, now, state.lock_after_secs())
                 && !allowed_while_locked(req.method(), req.uri().path())
             {
-                let resp = ApiError::locked().into_response();
+                let resp = refused(ApiError::locked());
                 return with_refresh(resp, state.port, &session);
             }
             req.extensions_mut().insert(Auth::Cookie {

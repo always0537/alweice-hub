@@ -111,7 +111,7 @@ async fn each_answer_reaches_the_worker_and_says_what_was_decided() {
         (
             question(),
             json!({"answers": picked}),
-            "Lead answered: Blue; S, M",
+            "Lead answered: 1. Blue\n2. S, M",
             json!({"Answers": picked}),
         ),
         (question(), deny, "Lead denied: Which one?", refuse("")),

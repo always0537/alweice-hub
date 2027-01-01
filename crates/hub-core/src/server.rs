@@ -61,6 +61,7 @@ use crate::sign_ins::SignIns;
 use crate::team_sessions::SessionsHere;
 use crate::transfers::TransfersState;
 use crate::web::WebFiles;
+use hub_base::view_pass;
 use hub_sessions::sessions::Installing;
 
 /// Windows allows about 5 s after the console window is closed.
@@ -156,7 +157,11 @@ pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
         .merge(passkey::routes(state.env.auth.clone()))
         .merge(parts)
         .merge(auth::routes(state.env.auth.clone()))
-        .merge(lock::routes(state.env.auth.clone()));
+        .merge(lock::routes(state.env.auth.clone()))
+        .merge(view_pass::routes(
+            state.env.auth.clone(),
+            state.rules.clone(),
+        ));
     let auth = state.env.auth.clone();
     let hang = state.config.hooks.base.hang();
     let rules = state.rules.clone();

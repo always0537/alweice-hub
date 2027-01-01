@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 
 use hub_base::paths::PathMatch::{Exact, Prefix};
 use hub_base::paths::{Forward, PathRule, PathRules};
+use hub_base::view_pass::VIEW_PASS_PATH;
 
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,7 @@ fn refused() -> Vec<PathRule> {
         Exact("/api/passkey"),
         Prefix("/api/passkey/"),
         Prefix("/api/unlock"),
+        Exact(VIEW_PASS_PATH),
     ]
     .map(|path| PathRule {
         forward: Forward::Refused,

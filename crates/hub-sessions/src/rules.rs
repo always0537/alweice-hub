@@ -21,6 +21,7 @@ pub fn rules() -> Vec<PathRule> {
         },
         PathRule {
             policy: Some(pictures::api::policy),
+            view_pass: true,
             ..PathRule::new(Segments(&["api", "pictures", "*", "view"]))
         },
         PathRule {
