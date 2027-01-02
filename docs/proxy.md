@@ -1,7 +1,23 @@
-# Opening Alweice Hub from another computer: safety and troubleshooting
+# Open the Hub from another device
 
-The steps are in the README, under "Open from another computer". This page is what to keep in
-mind, and what to do when it does not open.
+The Hub listens only on its own computer (`127.0.0.1`). To open it from a phone or another computer, run a reverse proxy on the Hub's computer and tell the Hub the address of the proxy.
+
+With Tailscale, follow the steps in the [README](../README.md#use-it-on-your-phone).
+
+With [Caddy](https://caddyserver.com/), for example on the computer's address in your local network:
+
+```
+http://192.168.1.103:8080 {
+    reverse_proxy 127.0.0.1:7800
+}
+```
+
+```sh
+alweice-hub config add proxy-origins http://192.168.1.103:8080
+alweice-hub restart
+```
+
+Use your own port instead of 7800 if you picked another one.
 
 ## Safety
 
