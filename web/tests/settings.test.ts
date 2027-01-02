@@ -34,7 +34,7 @@ const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
   compatible: true,
   remoteVersion: '0.14.0',
   remoteApi: 1,
-  features: ['files', 'plugins', 'plugin-settings', 'service-tools'],
+  features: ['files', 'plugins', 'plugin-settings', 'service-accounts'],
   ...over,
 })
 const offline = (id: string, over: Partial<MachineView> = {}) =>

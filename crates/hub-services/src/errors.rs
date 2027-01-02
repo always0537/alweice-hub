@@ -114,6 +114,8 @@ pub(crate) enum SignInError {
     WrongClientIdOrSecret,
     Slow,
     Cancelled,
+    Over,
+    SamePerson(String),
     AnotherAddress,
     Database(String),
 }
@@ -157,6 +159,11 @@ impl SignInError {
                 "SIGN_IN_CANCELLED",
                 "You did not finish signing in. Try again when you are ready.",
             ),
+            SignInError::Over => over(),
+            SignInError::SamePerson(account) => conflict(format!(
+                "This is the same {name} account as {account}. Sign out on {name}'s own site, then \
+                 connect again."
+            )),
             SignInError::Database(_) => ApiError::internal(),
             SignInError::Refused(why) => failed(not_accepted(name, why)),
             SignInError::AnotherAddress => {

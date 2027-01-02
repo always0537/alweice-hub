@@ -27,9 +27,27 @@ pub(crate) struct Reading {
 }
 
 #[derive(Default)]
-struct Shown {
-    sites: Option<Vec<String>>,
-    account: Option<String>,
+pub(crate) struct Shown {
+    pub(crate) sites: Option<Vec<String>>,
+    pub(crate) signed_in_as: Option<String>,
+    pub(crate) identity: Option<String>,
+}
+
+impl Shown {
+    pub(crate) fn added_to(self, sign_in: SignIn) -> SignIn {
+        SignIn {
+            sites: self.sites.or(sign_in.sites),
+            signed_in_as: self.signed_in_as.or(sign_in.signed_in_as),
+            identity: self.identity.or(sign_in.identity),
+            ..sign_in
+        }
+    }
+}
+
+#[derive(Default)]
+struct Answers {
+    kept: BTreeMap<String, Value>,
+    given: Vec<(String, Value, Option<Value>)>,
 }
 
 impl Services {
@@ -41,11 +59,11 @@ impl Services {
                 name: slot.service.name.clone(),
             })
         };
-        self.0.slots.iter().filter_map(tools).collect()
+        self.slots().iter().filter_map(tools).collect()
     }
 
     pub fn refresh(&self) {
-        self.0.slots.iter().for_each(|slot| self.read_again(slot));
+        self.slots().iter().for_each(|slot| self.read_again(slot));
     }
 
     pub(crate) fn read_again(&self, slot: &Arc<Slot>) {
@@ -94,14 +112,12 @@ impl Services {
                     Ok((tools, shown)) => {
                         let old = current.tools.unwrap_or_default();
                         services.note_unusable(&service, &old, &tools);
-                        SignIn {
+                        shown.added_to(SignIn {
                             tools: Some(Arc::new(tools)),
                             listed_at: Some(now),
                             list_problem: None,
-                            sites: shown.sites.or(current.sites),
-                            account: shown.account.or(current.account),
                             ..current
-                        }
+                        })
                     }
                     Err(problem) => SignIn {
                         list_problem: Some(problem),
@@ -138,24 +154,36 @@ impl Services {
         }
     }
 
-    async fn look(&self, slot: &Arc<Slot>, sign_in: &SignIn, deadline: Instant) -> Shown {
+    pub(crate) async fn look(
+        &self,
+        slot: &Arc<Slot>,
+        sign_in: &SignIn,
+        deadline: Instant,
+    ) -> Shown {
         let mut shown = Shown::default();
-        let mut kept = BTreeMap::new();
+        let mut answers = Answers::default();
         let service = &slot.service;
-        if sign_in.sites.is_some() && sign_in.account.is_some() {
+        let lacks_identity = service.identity.is_some() && sign_in.identity.is_none();
+        if sign_in.sites.is_some() && sign_in.signed_in_as.is_some() && !lacks_identity {
             return shown;
         }
         if let Some(lookup) = &service.sites {
-            let sites = self.look_up(slot, lookup, &mut kept, deadline).await;
+            let sites = self.look_up(slot, lookup, &mut answers, deadline).await;
             let bare = |site: String| site.trim_start_matches("https://").to_string();
             let sites: Vec<_> = sites.into_iter().map(bare).collect();
             shown.sites = (!sites.is_empty()).then_some(sites);
         }
-        if let Some(lookup) = &service.account
-            && sign_in.account.is_none()
+        if let Some(lookup) = &service.identity
+            && lacks_identity
         {
-            let accounts = self.look_up(slot, lookup, &mut kept, deadline).await;
-            shown.account = accounts.iter().find_map(|account| first_line(account));
+            let people = self.look_up(slot, lookup, &mut answers, deadline).await;
+            shown.identity = people.iter().find_map(|person| first_line(person));
+        }
+        if let Some(lookup) = &service.account
+            && sign_in.signed_in_as.is_none()
+        {
+            let accounts = self.look_up(slot, lookup, &mut answers, deadline).await;
+            shown.signed_in_as = accounts.iter().find_map(|account| first_line(account));
         }
         shown
     }
@@ -164,19 +192,21 @@ impl Services {
         &self,
         slot: &Arc<Slot>,
         lookup: &Lookup,
-        kept: &mut BTreeMap<String, Value>,
+        answers: &mut Answers,
         deadline: Instant,
     ) -> Vec<String> {
-        let Some(args) = filled(&lookup.args, kept) else {
+        let Some(args) = filled(&lookup.args, &answers.kept) else {
             return Vec::new();
         };
-        let answer = self.call_by(slot, &lookup.tool, args, deadline).await;
-        let Some(answer) = answer.ok().as_ref().and_then(data) else {
+        let Some(answer) = self
+            .asked_once(slot, &lookup.tool, args, answers, deadline)
+            .await
+        else {
             return Vec::new();
         };
         for (name, pointer) in &lookup.keep {
             if let Some(value) = pick(&answer, pointer).first() {
-                kept.insert(name.clone(), (*value).clone());
+                answers.kept.insert(name.clone(), (*value).clone());
             }
         }
         let shown = pick(&answer, &lookup.show).into_iter();
@@ -185,6 +215,25 @@ impl Services {
             .filter(|text| !text.is_empty())
             .map(str::to_string)
             .collect()
+    }
+
+    async fn asked_once(
+        &self,
+        slot: &Arc<Slot>,
+        tool: &str,
+        args: Value,
+        answers: &mut Answers,
+        deadline: Instant,
+    ) -> Option<Value> {
+        let mut given = answers.given.iter();
+        if let Some((_, _, answer)) = given.find(|(t, a, _)| t == tool && *a == args) {
+            return answer.clone();
+        }
+        let answer = self.call_by(slot, tool, args.clone(), deadline).await;
+        let answer = answer.ok().as_ref().and_then(data);
+        let given = (tool.to_string(), args, answer.clone());
+        answers.given.push(given);
+        answer
     }
 }
 

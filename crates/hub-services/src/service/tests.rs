@@ -22,6 +22,11 @@ fn a_service_reads_from_json() {
             "tool": "getJiraCurrentUser",
             "args": { "cloudId": "{cloudId}" },
             "show": "/data/displayName"
+        },
+        "identity": {
+            "tool": "getJiraCurrentUser",
+            "args": { "cloudId": "{cloudId}" },
+            "show": "/data/accountId"
         }
     }))
     .unwrap();
@@ -42,7 +47,8 @@ fn bitbucket_reads_from_json() {
             "offline_access", "read:me", "read:account", "read:bitbucket:agent-interface",
             "write:bitbucket:agent-interface"
         ],
-        "sites": { "tool": "listBitbucketWorkspaces", "show": "/data/values/*/slug" }
+        "sites": { "tool": "listBitbucketWorkspaces", "show": "/data/values/*/slug" },
+        "identity": { "tool": "atlassianUserInfo", "show": "/data/accountId" }
     }))
     .unwrap();
     assert_eq!(read, bitbucket());
@@ -72,6 +78,11 @@ fn slack_reads_from_json() {
                 "response_format": "concise"
             },
             "show": "/result"
+        },
+        "identity": {
+            "tool": "slack_read_user_profile",
+            "args": { "response_format": "detailed" },
+            "show": "/result"
         }
     }))
     .unwrap();
@@ -90,7 +101,8 @@ fn github_reads_from_json() {
         "appSecret": true,
         "revokeGrantUrl": "https://api.github.com/applications/{clientId}/grant",
         "scopes": ["offline_access"],
-        "account": { "tool": "get_me", "show": "/login" }
+        "account": { "tool": "get_me", "show": "/login" },
+        "identity": { "tool": "get_me", "show": "/login" }
     }))
     .unwrap();
     assert_eq!(read, github());
@@ -107,6 +119,7 @@ fn a_service_may_lack_most_fields() {
         (Some("There."), None)
     );
     assert!(!read.app_secret && read.revoke_grant_url.is_none());
-    assert!(read.scopes.is_empty() && read.sites.is_none() && read.account.is_none());
+    assert!(read.scopes.is_empty() && read.sites.is_none());
+    assert!(read.account.is_none() && read.identity.is_none());
     assert!(read.api.is_none() && read.tool_prefix.is_none() && read.sign_in_hint.is_none());
 }

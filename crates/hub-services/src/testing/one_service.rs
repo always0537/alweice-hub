@@ -14,7 +14,8 @@ use crate::service::Service;
 use crate::services::{Services, Slot, lock};
 use crate::settings::NotSet;
 use crate::sign_in::Returned;
-use crate::status::{ServiceState, ServiceStatus};
+use crate::status::{AccountStatus, ServiceState};
+use crate::store;
 use crate::{Hooks, ServicesState};
 
 pub(crate) const CLIENT_SECRET: &str = "fake+secret/1&2=3";
@@ -88,7 +89,7 @@ impl OneService {
     }
 
     pub(crate) fn slot(&self) -> Arc<Slot> {
-        self.services().0.slots[0].clone()
+        self.services().slots().remove(0)
     }
 
     pub(crate) fn kept_app(&self) -> Option<OwnApp> {
@@ -112,7 +113,7 @@ impl OneService {
         self.connect_to(&self.slot(), origin)
     }
 
-    fn connect_to(&self, slot: &Slot, origin: &str) -> Result<String, SignInError> {
+    pub(crate) fn connect_to(&self, slot: &Arc<Slot>, origin: &str) -> Result<String, SignInError> {
         let services = self.services();
         let connect = services.connect(slot, origin, BROWSER.to_string());
         self.core.rt.block_on(connect)
@@ -144,18 +145,27 @@ impl OneService {
         self.wait_until_listed(&self.slot());
     }
 
+    pub(crate) fn add_account(&mut self, service: &str, name: &str) -> Arc<Slot> {
+        let account = store::add_account(&self.core.db(), service, name, "", false).unwrap();
+        self.core.restart();
+        self.services().slot(&account.id).unwrap()
+    }
+
     pub(crate) fn sign_in_to(&self, id: &str, fake: &FakeService) {
-        let slot = self.services().slot(id).unwrap();
-        let url = self.connect_to(&slot, ORIGIN).unwrap();
+        self.sign_in_slot(&self.services().first_slot(id).unwrap(), fake);
+    }
+
+    pub(crate) fn sign_in_slot(&self, slot: &Arc<Slot>, fake: &FakeService) {
+        let url = self.connect_to(slot, ORIGIN).unwrap();
         let code = Returned::Code(Secret(fake.authorize(&url)));
         self.come_back_with(&url, None, code).unwrap();
-        self.wait_until_listed(&slot);
+        self.wait_until_listed(slot);
     }
 
     fn wait_until_listed(&self, slot: &Slot) {
         wait_until("the tools and the account", || {
             let sign_in = slot.sign_in().unwrap();
-            sign_in.listed_at.is_some() && sign_in.account.is_some()
+            sign_in.listed_at.is_some() && sign_in.signed_in_as.is_some()
         });
         wait_until_the_change_is_told(&self.services());
     }
@@ -175,21 +185,24 @@ impl OneService {
 
     pub(crate) fn call_with(&self, tool: &str, args: Value) -> Result<McpResult, ServiceError> {
         let services = self.services();
-        self.core.rt.block_on(services.call("jira", tool, args))
+        self.core
+            .rt
+            .block_on(services.call(&self.slot().id, tool, args))
     }
 
     pub(crate) fn call_apart(&self) -> JoinHandle<Result<McpResult, ServiceError>> {
         let services = self.services();
-        let call = async move { services.call("jira", "x", json!({})).await };
+        let account = self.slot().id.clone();
+        let call = async move { services.call(&account, "x", json!({})).await };
         self.core.rt.spawn(call)
     }
 
     pub(crate) fn read_tools(&self) -> Result<Vec<Value>, ServiceError> {
         let services = self.services();
-        self.core.rt.block_on(services.read_tools("jira"))
+        self.core.rt.block_on(services.read_tools(&self.slot().id))
     }
 
-    pub(crate) fn status(&self) -> ServiceStatus {
+    pub(crate) fn status(&self) -> AccountStatus {
         self.services().status().remove(0)
     }
 
@@ -200,8 +213,11 @@ impl OneService {
     }
 
     pub(crate) fn kept_refresh_token(&self) -> Option<String> {
-        let sql = "SELECT refresh_token FROM service_sign_ins WHERE service = 'jira'";
-        let read = self.core.db().query_row(sql, [], |row| row.get(0));
+        let sql = "SELECT refresh_token FROM service_sign_ins WHERE account_id = ?1";
+        let read = self
+            .core
+            .db()
+            .query_row(sql, [&self.slot().id], |row| row.get(0));
         read.ok().flatten()
     }
 
@@ -246,6 +262,11 @@ pub(crate) fn end_sign_in(core: &PartCore<ServicesState, Hooks>, fake: &FakeServ
         services.status()[0].state == ServiceState::SignInAgain
     });
     wait_until_the_change_is_told(services);
+}
+
+pub(crate) fn end_now(slot: &Slot) {
+    let sign_in = &mut lock(&slot.known).sign_in;
+    sign_in.as_mut().unwrap().access_token = None;
 }
 
 fn wait_until_the_change_is_told(services: &Services) {

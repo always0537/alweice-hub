@@ -1,7 +1,7 @@
 use hub_base::random_secret;
 use serde_json::{Value, json};
 
-use super::fake_service::{Out, Seen, State, Step};
+use super::fake_service::{Out, Person, Seen, State, Step};
 
 pub(super) struct Mcp {
     pub(super) tools: Vec<Value>,
@@ -75,6 +75,7 @@ impl State {
         if !token_of(seen).is_some_and(|token| self.is_valid(token)) {
             return Out::Challenge(None);
         }
+        let person = token_of(seen).and_then(|token| self.person_with(token));
         let mcp = &mut self.mcp;
         if step != Step::Initialize {
             let session = seen.header("mcp-session-id").unwrap_or_default();
@@ -115,10 +116,14 @@ impl State {
                 text(&json!({ "data": { "resources": [site] } }).to_string())
             }
             Step::Account if params["arguments"]["cloudId"] == CLOUD_ID => {
+                let person = person.unwrap_or_else(|| Person {
+                    id: "1".to_string(),
+                    name: mcp.account.clone(),
+                });
                 let user = json!({
-                    "accountId": "1",
+                    "accountId": person.id,
                     "accountType": "atlassian",
-                    "displayName": mcp.account,
+                    "displayName": person.name,
                     "emailAddress": "me@example.com",
                     "active": true,
                 });

@@ -5,16 +5,20 @@ mod common;
 use common::*;
 use serde_json::json;
 
-const ROUTES: [(&str, &str); 3] = [
-    ("POST", "/api/services/jira/connect"),
-    ("POST", "/api/services/callback"),
-    ("DELETE", "/api/services/jira/sign-in"),
-];
+fn routes(core: &TestCore) -> [(&'static str, String); 3] {
+    let of_account = |rest: &str| format!("/api/services/accounts/{}/{rest}", account(core));
+    [
+        ("POST", of_account("connect")),
+        ("POST", "/api/services/callback".to_string()),
+        ("DELETE", of_account("sign-in")),
+    ]
+}
 
 #[test]
 fn only_a_browser_signed_in_here() {
     let (core, cookie, fake) = start_with_jira();
-    for (method, path) in ROUTES {
+    let routes = routes(&core);
+    for (method, path) in &routes {
         let r = core.req(method, path, &[JSON], Some("{}"));
         assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
         let bearer = core.bearer();
@@ -27,7 +31,7 @@ fn only_a_browser_signed_in_here() {
     }
     let r = browser(&core, &cookie, "POST", "/api/lock", Some("{}"));
     assert_eq!(r.status, 204, "{}", r.body);
-    for (method, path) in ROUTES {
+    for (method, path) in &routes {
         let r = browser(&core, &cookie, method, path, Some("{}"));
         assert_error(&r, 423, "LOCKED", "The Hub is locked.");
     }
@@ -41,7 +45,10 @@ fn signing_in_is_kept() {
     let (mut core, cookie, fake) = start_with_jira();
     let url = page(&core, &cookie);
     let r = come_back(&core, &cookie, &fake, &url);
-    assert_eq!((r.status, r.json()), (200, json!({ "service": "jira" })));
+    assert_eq!(
+        (r.status, r.json()),
+        (200, json!({ "service": "jira", "account": account(&core) }))
+    );
     let form = &fake.seen(Step::Exchange)[0].body;
     assert_eq!(form["code_verifier"].as_str().unwrap().len(), 43);
     let back = format!("{}/services/callback", origin(&core));

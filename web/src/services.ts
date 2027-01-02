@@ -17,7 +17,7 @@ export interface ServiceTool {
 }
 
 export interface ServiceSwitches {
-  off: string[]
+  agents: Record<string, boolean>
   projects: Record<string, Record<string, boolean>>
 }
 
@@ -26,20 +26,29 @@ export type SwitchPlace = { machine: MachineId } & (
   | { project: string; kind: string }
 )
 
-export interface Service {
+export interface Account {
   id: string
   name: string
   about: string
-  signInHint: string | null
+  startsOn: boolean
   app: { hint: string; clientId: string | null; hasSecret: boolean | null } | null
   state: 'off' | 'connected' | 'signInAgain'
   problem: string | null
-  account: string | null
+  signedInAs: string | null
   sites: string[]
   listedAt: number | null
   listProblem: string | null
   tools: ServiceTool[]
   switches: Partial<Record<MachineId, ServiceSwitches>>
+}
+
+export interface Service {
+  id: string
+  name: string
+  about: string
+  signInHint: string | null
+  canAdd: boolean
+  accounts: Account[]
 }
 
 interface Change {
@@ -49,7 +58,7 @@ interface Change {
 
 interface Problem {
   text: string
-  until: Service['state'] | null
+  until: Account['state'] | null
   at: string | null
 }
 
@@ -59,7 +68,7 @@ const fresh = () => ({
   changes: new Map<string, Change>(),
   problems: new Map<string, Problem>(),
   busy: new Set<string>(),
-  signingIn: null as { service: string } | null,
+  signingIn: null as { account: string } | null,
 })
 
 export const UNKNOWN = ''
@@ -78,28 +87,30 @@ export function whyOf(e: unknown): string {
   return e instanceof ApiError ? reasonOf(e) : texts.hubUnreachable
 }
 
-const serviceOf = (id: string) => servicesState.list?.find((s) => s.id === id)
+const accounts = () => (servicesState.list ?? []).flatMap((service) => service.accounts)
+
+export const accountOf = (id: string) => accounts().find((account) => account.id === id)
 
 function dropOvercome() {
-  const { list, problems } = servicesState
-  for (const { id, state } of list ?? []) {
+  const { problems } = servicesState
+  for (const { id, state } of accounts()) {
     if (problems.get(id)?.until === state) problems.delete(id)
   }
 }
 
-function failed(service: string, e: unknown, until: Problem['until']) {
-  servicesState.problems.set(service, { text: whyOf(e), until, at: null })
+function failed(account: string, e: unknown, until: Problem['until']) {
+  servicesState.problems.set(account, { text: whyOf(e), until, at: null })
   dropOvercome()
 }
 
 const placeOf = (machine: MachineId, project: string | null) => JSON.stringify([machine, project])
 
 export function problemOf(
-  service: string,
+  account: string,
   machine: MachineId,
   project: string | null,
 ): string | null {
-  const problem = servicesState.problems.get(service)
+  const problem = servicesState.problems.get(account)
   if (!problem) return null
   return problem.at === null || problem.at === placeOf(machine, project) ? problem.text : null
 }
@@ -119,9 +130,12 @@ export async function loadServices(): Promise<void> {
   shown = asked
   servicesState.loadProblem = problem
   if (!list) return
-  servicesState.list = list.map((s) =>
-    asked < (answered.get(s.id) ?? 0) ? (serviceOf(s.id) ?? s) : s,
-  )
+  const newer = (account: Account) =>
+    asked < (answered.get(account.id) ?? 0) ? (accountOf(account.id) ?? account) : account
+  servicesState.list = list.map((service) => ({
+    ...service,
+    accounts: service.accounts.map(newer),
+  }))
   dropOvercome()
 }
 
@@ -132,16 +146,16 @@ export async function refreshServices(): Promise<void> {
   }
 }
 
-const toolKey = (service: string, tool: string) => JSON.stringify([service, tool])
+const toolKey = (account: string, tool: string) => JSON.stringify([account, tool])
 
-export function settingOf(service: string, tool: ServiceTool): ToolSetting {
-  const change = servicesState.changes.get(toolKey(service, tool.name))
+export function settingOf(account: string, tool: ServiceTool): ToolSetting {
+  const change = servicesState.changes.get(toolKey(account, tool.name))
   return change ? (change.value as ToolSetting) : tool.setting
 }
 
-export function setTools(service: string, tools: string[], setting: ToolSetting): Promise<void> {
-  return change(service, {
-    keys: tools.map((tool) => toolKey(service, tool)),
+export function setTools(account: string, tools: string[], setting: ToolSetting): Promise<void> {
+  return change(account, {
+    keys: tools.map((tool) => toolKey(account, tool)),
     value: setting,
     path: 'tools',
     body: { set: Object.fromEntries(tools.map((tool) => [tool, setting])) },
@@ -151,28 +165,28 @@ export function setTools(service: string, tools: string[], setting: ToolSetting)
         tool.setting = from.tools.find((t) => t.name === tool.name)?.setting ?? tool.setting
       }
     },
-    failed: (e) => failed(service, e, null),
+    failed: (e) => failed(account, e, null),
   })
 }
 
-const switchKey = (service: string, place: SwitchPlace) =>
+const switchKey = (account: string, place: SwitchPlace) =>
   JSON.stringify(
     'agent' in place
-      ? [service, place.machine, place.agent]
-      : [service, place.machine, place.project, place.kind],
+      ? [account, place.machine, place.agent]
+      : [account, place.machine, place.project, place.kind],
   )
 
-function readSwitch({ switches }: Service, place: SwitchPlace): boolean | null {
+function readSwitch({ switches, startsOn }: Account, place: SwitchPlace): boolean | null {
   const here = switches[place.machine]
-  if ('agent' in place) return !here?.off.includes(place.agent)
+  if ('agent' in place) return here?.agents[place.agent] ?? startsOn
   return here?.projects[place.project]?.[place.kind] ?? null
 }
 
-function writeSwitch({ switches }: Service, place: SwitchPlace, on: boolean | null) {
-  const here = (switches[place.machine] ??= { off: [], projects: {} })
+function writeSwitch({ switches, startsOn }: Account, place: SwitchPlace, on: boolean | null) {
+  const here = (switches[place.machine] ??= { agents: {}, projects: {} })
   if ('agent' in place) {
-    here.off = here.off.filter((id) => id !== place.agent)
-    if (on === false) here.off.push(place.agent)
+    if (on === null || on === startsOn) delete here.agents[place.agent]
+    else here.agents[place.agent] = on
     return
   }
   const kinds = (here.projects[place.project] ??= {})
@@ -180,17 +194,17 @@ function writeSwitch({ switches }: Service, place: SwitchPlace, on: boolean | nu
   else kinds[place.kind] = on
 }
 
-export function switchOf(service: Service, place: SwitchPlace): boolean | null {
-  const change = servicesState.changes.get(switchKey(service.id, place))
-  return change ? (change.value as boolean | null) : readSwitch(service, place)
+export function switchOf(account: Account, place: SwitchPlace): boolean | null {
+  const change = servicesState.changes.get(switchKey(account.id, place))
+  return change ? (change.value as boolean | null) : readSwitch(account, place)
 }
 
-export const isSwitching = (service: string, place: SwitchPlace) =>
-  servicesState.changes.has(switchKey(service, place))
+export const isSwitching = (account: string, place: SwitchPlace) =>
+  servicesState.changes.has(switchKey(account, place))
 
-export function setSwitch(service: string, place: SwitchPlace, on: boolean | null): Promise<void> {
-  return change(service, {
-    keys: [switchKey(service, place)],
+export function setSwitch(account: string, place: SwitchPlace, on: boolean | null): Promise<void> {
+  return change(account, {
+    keys: [switchKey(account, place)],
     value: on,
     path: 'switches',
     body: { ...place, on },
@@ -198,7 +212,7 @@ export function setSwitch(service: string, place: SwitchPlace, on: boolean | nul
     failed(e) {
       const at = placeOf(place.machine, 'project' in place ? place.project : null)
       const text = texts.projectPluginNotSaved(whyOf(e))
-      servicesState.problems.set(service, { text, until: null, at })
+      servicesState.problems.set(account, { text, until: null, at })
     },
   })
 }
@@ -208,23 +222,23 @@ interface Changed {
   value: Change['value']
   path: 'tools' | 'switches'
   body: unknown
-  copy: (from: Service, to: Service) => void
+  copy: (from: Account, to: Account) => void
   failed: (e: unknown) => void
 }
 
-function change(service: string, { keys, value, path, body, copy, failed }: Changed) {
+function change(account: string, { keys, value, path, body, copy, failed }: Changed) {
   const { changes, problems } = servicesState
   const put = ++ticks
   const mine = epoch
   for (const key of keys) changes.set(key, { value, put })
-  problems.delete(service)
+  problems.delete(account)
   const send = async () => {
     if (mine !== epoch) return
     const asked = ++ticks
     try {
-      const at = `/api/services/${encodeURIComponent(service)}/${path}`
+      const at = `/api/services/accounts/${encodeURIComponent(account)}/${path}`
       const res = await request('PUT', at, body, TIMEOUT_MS, REASONED)
-      const now = (await res.json()) as Service
+      const now = (await res.json()) as Account
       if (mine === epoch) takeSet(now, copy, asked)
     } catch (e) {
       const isLast = keys.some((key) => changes.get(key)?.put === put)
@@ -232,22 +246,23 @@ function change(service: string, { keys, value, path, body, copy, failed }: Chan
     }
     for (const key of keys) if (changes.get(key)?.put === put) changes.delete(key)
   }
-  const done = (queues.get(service) ?? Promise.resolve()).then(send)
-  queues.set(service, done)
+  const done = (queues.get(account) ?? Promise.resolve()).then(send)
+  queues.set(account, done)
   return done
 }
 
-function takeSet(now: Service, copy: Changed['copy'], asked: number) {
-  const list = servicesState.list
-  const at = list?.findIndex((s) => s.id === now.id) ?? -1
-  if (!list || at < 0) return
+function takeSet(now: Account, copy: Changed['copy'], asked: number) {
+  const isNow = ({ id }: Account) => id === now.id
+  const service = servicesState.list?.find((service) => service.accounts.some(isNow))
+  if (!service) return
+  const at = service.accounts.findIndex(isNow)
   answered.set(now.id, ++ticks)
   if (asked > shown) {
-    list[at] = now
+    service.accounts[at] = now
     dropOvercome()
     return
   }
-  copy(now, list[at]!)
+  copy(now, service.accounts[at]!)
 }
 
 /** The page's own address, and leaving it; a test replaces them (jsdom cannot). */
@@ -289,66 +304,66 @@ export interface EnteredApp {
   clientSecret?: string
 }
 
-async function saveApp(service: string, entered: EnteredApp) {
+async function saveApp(account: string, entered: EnteredApp) {
   const mine = epoch
-  const path = `/api/services/${encodeURIComponent(service)}/app`
+  const path = `/api/services/accounts/${encodeURIComponent(account)}/app`
   const res = await request('PUT', path, entered, TIMEOUT_MS, REASONED)
-  const { app } = (await res.json()) as Service
-  const shownService = serviceOf(service)
-  if (mine === epoch && shownService) shownService.app = app
+  const { app } = (await res.json()) as Account
+  const shownAccount = accountOf(account)
+  if (mine === epoch && shownAccount) shownAccount.app = app
 }
 
 export async function connectService(
-  service: string,
+  account: string,
   entered?: EnteredApp,
   onSaved?: () => void,
 ): Promise<void> {
   const { busy, problems } = servicesState
-  if (busy.has(service)) return
+  if (busy.has(account)) return
   const mine = epoch
-  busy.add(service)
-  problems.delete(service)
+  busy.add(account)
+  problems.delete(account)
   problems.delete(UNKNOWN)
   let url: string
   try {
     const isNew =
-      entered?.clientId !== serviceOf(service)?.app?.clientId || entered?.clientSecret !== undefined
+      entered?.clientId !== accountOf(account)?.app?.clientId || entered?.clientSecret !== undefined
     if (entered && isNew) {
-      await saveApp(service, entered)
+      await saveApp(account, entered)
       if (mine !== epoch) return
       onSaved?.()
     }
-    const path = `/api/services/${encodeURIComponent(service)}/connect`
+    const path = `/api/services/accounts/${encodeURIComponent(account)}/connect`
     const res = await request('POST', path, {}, SLOW_TIMEOUT_MS, REASONED)
     url = ((await res.json()) as { url: string }).url
   } catch (e) {
     if (mine !== epoch) return
-    busy.delete(service)
-    failed(service, e, 'connected')
+    busy.delete(account)
+    failed(account, e, 'connected')
     return
   }
   if (mine !== epoch) return
   try {
-    sessionStorage.setItem(SIGNING_IN_KEY, service)
+    sessionStorage.setItem(SIGNING_IN_KEY, account)
   } catch {
   }
-  whenNotLeft(() => busy.delete(service))
+  whenNotLeft(() => busy.delete(account))
   browser.open(url)
 }
 
-export async function disconnectService(service: string): Promise<void> {
+export async function disconnectService(account: string): Promise<void> {
   const { busy, problems } = servicesState
-  if (busy.has(service)) return
+  if (busy.has(account)) return
   const mine = epoch
-  busy.add(service)
-  problems.delete(service)
+  busy.add(account)
+  problems.delete(account)
   try {
-    const path = `/api/services/${encodeURIComponent(service)}/sign-in`
+    const path = `/api/services/accounts/${encodeURIComponent(account)}/sign-in`
     await request('DELETE', path, undefined, SLOW_TIMEOUT_MS, REASONED)
   } catch (e) {
-    if (mine === epoch) failed(service, e, 'off')
+    if (mine === epoch) failed(account, e, 'off')
   }
-  if (mine === epoch) busy.delete(service)
+  if (mine === epoch) busy.delete(account)
 }
 
 type Answer = { state: string; iss?: string } & ({ code: string } | { error: string; errorDescription?: string })
@@ -371,9 +386,9 @@ export function keepAnswer(query: Record<string, unknown>): void {
 
 function takeSigningIn(): string {
   try {
-    const service = sessionStorage.getItem(SIGNING_IN_KEY)
+    const account = sessionStorage.getItem(SIGNING_IN_KEY)
     sessionStorage.removeItem(SIGNING_IN_KEY)
-    return service ?? UNKNOWN
+    return account ?? UNKNOWN
   } catch {
     return UNKNOWN
   }
@@ -387,15 +402,15 @@ export function finishSignIn(): boolean {
   return true
 }
 
-async function sendAnswer(answer: Answer, service: string) {
+async function sendAnswer(answer: Answer, account: string) {
   const mine = epoch
-  servicesState.signingIn = { service }
+  servicesState.signingIn = { account }
   try {
     await request('POST', '/api/services/callback', answer, SLOW_TIMEOUT_MS, REASONED)
     if (mine === epoch) await loadServices()
   } catch (e) {
     if (mine !== epoch) return
-    if (!(e instanceof ApiError && e.code === 'SIGN_IN_CANCELLED')) failed(service, e, 'connected')
+    if (!(e instanceof ApiError && e.code === 'SIGN_IN_CANCELLED')) failed(account, e, 'connected')
   }
   if (mine === epoch) servicesState.signingIn = null
 }

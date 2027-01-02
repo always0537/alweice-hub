@@ -6,7 +6,7 @@ use common::live::PASSWORD;
 use common::{TestCore, next, sign_in, try_connect};
 use hub_base::testing::{browser, wait_until};
 use hub_pulls::testing::answer_with;
-use hub_services::testing::{FakeService, Reply, Step};
+use hub_services::testing::{FakeService, Reply, Step, first_account};
 use serde_json::{Value, json};
 
 const SERVICE: &str = "bitbucket";
@@ -69,7 +69,8 @@ fn with_the_sign_in_of_services() {
         (&json!("5842fd26aaaa"), &json!("passed"), &json!("yes"))
     );
 
-    let path = format!("/api/services/{SERVICE}/sign-in");
+    let account = first_account(&c, &cookie, SERVICE);
+    let path = format!("/api/services/accounts/{account}/sign-in");
     let r = browser(&c, &cookie, "DELETE", &path, None);
     assert_eq!(r.status, 204, "{}", r.body);
     let nothing = json!({ "updating": false, "hosts": [], "pulls": [] });

@@ -12,11 +12,11 @@ fn place(agent: &str, kind: &str, project: Option<&str>) -> Place {
 
 #[test]
 fn the_project_goes_first() {
-    let set = |off: &[&str], projects: &[(&str, &str, bool)]| {
-        let mut switches = ServiceSwitches {
-            off: off.iter().map(|agent| agent.to_string()).collect(),
-            ..ServiceSwitches::default()
-        };
+    let set = |starts_on: bool, agents: &[(&str, bool)], projects: &[(&str, &str, bool)]| {
+        let mut switches = ServiceSwitches::starting(starts_on);
+        for (agent, on) in agents {
+            switches.agents.insert(agent.to_string(), *on);
+        }
         for (project, kind, on) in projects {
             let kinds = switches.projects.entry(project.to_string()).or_default();
             kinds.insert(kind.to_string(), *on);
@@ -24,23 +24,28 @@ fn the_project_goes_first() {
         switches
     };
     let here = place("a", "claude", Some("p"));
-    let on = [("p", "claude", true)];
-    let off = [("p", "claude", false)];
-    let of_another = [("p", "codex", false), ("q", "claude", false)];
-    for (switches, expected) in [
-        (set(&[], &[]), true),
-        (set(&["a"], &[]), false),
-        (set(&["b"], &[]), true),
-        (set(&["a"], &on), true),
-        (set(&[], &off), false),
-        (set(&[], &of_another), true),
-        (set(&["a"], &[("p", "codex", true)]), false),
-    ] {
-        assert_eq!(switches.is_on(&here), expected, "{switches:?}");
-    }
     let nowhere = place("a", "claude", None);
-    assert!(set(&[], &off).is_on(&nowhere));
-    assert!(!set(&["a"], &on).is_on(&nowhere));
+    for starts_on in [true, false] {
+        for turned in [true, false] {
+            let agent = [("a", turned)];
+            let of_another = [("p", "codex", turned), ("q", "claude", turned)];
+            for (agents, projects, expected) in [
+                (&[][..], &[][..], starts_on),
+                (&agent, &[], turned),
+                (&[("b", turned)], &[], starts_on),
+                (&agent, &[("p", "claude", !turned)], !turned),
+                (&[], &[("p", "claude", turned)], turned),
+                (&[], &of_another, starts_on),
+                (&agent, &[("p", "codex", !turned)], turned),
+            ] {
+                let switches = set(starts_on, agents, projects);
+                assert_eq!(switches.is_on(&here), expected, "{switches:?}");
+            }
+            let of_project = [("p", "claude", !turned)];
+            assert_eq!(set(starts_on, &[], &of_project).is_on(&nowhere), starts_on);
+            assert_eq!(set(starts_on, &agent, &of_project).is_on(&nowhere), turned);
+        }
+    }
 }
 
 #[test]
@@ -53,9 +58,10 @@ fn switches_as_json() {
         assert_eq!(serde_json::from_value::<Place>(text).unwrap(), place);
     }
 
-    let empty = json!({ "off": [], "projects": {} });
+    let empty = json!({ "startsOn": true, "agents": {}, "projects": {} });
     let some = json!({
-        "off": ["01AGENT", "01OTHER"],
+        "startsOn": false,
+        "agents": { "01AGENT": true, "01OTHER": false },
         "projects": { "d:\\work\\.git": { "claude": false, "codex": true } },
     });
     for text in [empty, some] {

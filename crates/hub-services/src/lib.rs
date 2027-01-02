@@ -1,3 +1,4 @@
+mod accounts;
 mod api;
 mod app;
 mod client;
@@ -10,6 +11,7 @@ mod mcp;
 mod names;
 mod oauth;
 mod renewal;
+mod same_person;
 mod secret;
 mod service;
 mod services;
@@ -25,6 +27,7 @@ use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 
+pub use accounts::SignedInAccount;
 pub use app::ServiceApp;
 pub use errors::{Reason, ServiceError};
 pub use hooks::Hooks;
@@ -33,7 +36,7 @@ pub use mcp::McpResult;
 pub use service::{Lookup, Service};
 pub use services::Services;
 pub use settings::{NotSet, Setting};
-pub use status::{ServiceState, ServiceStatus};
+pub use status::{AccountStatus, ServiceState};
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -51,6 +54,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 38,
         sql: include_str!("../migrations/0038_service_app_secret.sql"),
+    },
+    Migration {
+        number: 48,
+        sql: include_str!("../migrations/0048_service_accounts.sql"),
     },
 ];
 

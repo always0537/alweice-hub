@@ -2,9 +2,9 @@ use hub_base::testing::{PASSWORD, PartCore, sign_in, wait_until};
 use serde_json::json;
 
 use super::*;
-use crate::testing::one_service::OneService;
+use crate::testing::one_service::{OneService, end_now};
 use crate::testing::{FakeService, Step, requests, start, tool};
-use crate::{Hooks, Service, ServicesState};
+use crate::{Hooks, Service, ServicesState, SignedInAccount};
 
 fn place() -> Place {
     Place {
@@ -12,6 +12,10 @@ fn place() -> Place {
         kind: "claude".to_string(),
         project: Some("p1".to_string()),
     }
+}
+
+fn jira(core: &PartCore<ServicesState, Hooks>) -> String {
+    core.state().services.first_account("jira").unwrap()
 }
 
 fn asking() -> (PartCore<ServicesState, Hooks>, String, FakeService) {
@@ -26,7 +30,8 @@ fn asking() -> (PartCore<ServicesState, Hooks>, String, FakeService) {
     let cookie = sign_in(&core);
     fake.sign_in(&core, &cookie);
     let ask = BTreeMap::from([("write".to_string(), Setting::Ask)]);
-    let set = core.state().services.set_tools("jira", ask);
+    let jira = jira(&core);
+    let set = core.state().services.set_tools(&jira, ask);
     core.rt.block_on(set).unwrap();
     (core, cookie, fake)
 }
@@ -36,7 +41,7 @@ fn an_answer_is_not_for_another_sign_in() {
     let (mut core, cookie, fake) = asking();
     let services = core.state().services.clone();
 
-    let slot = services.slot("jira").unwrap();
+    let slot = services.first_slot("jira").unwrap();
     let number = || slot.sign_in().unwrap().number;
     let asked_with = number();
     fake.sign_in(&core, &cookie);
@@ -60,7 +65,7 @@ fn an_answer_is_not_for_another_sign_in() {
     let after = services.decide("local", "s1", &place(), "jira_write");
     assert_eq!(after, Decision::Ask);
 
-    let slot = services.slot("jira").unwrap();
+    let slot = services.first_slot("jira").unwrap();
     let number = slot.sign_in().unwrap().number;
     let kept = services.allow(&slot, number, allowed.clone());
     core.rt.block_on(kept).unwrap();
@@ -77,12 +82,13 @@ fn off_while_the_permission_is_kept() {
     let args = json!({});
     let approved = Some(Approved::Session);
     let call = services.call_as("local", "s1", &place, "jira_write", args, approved);
+    let jira = jira(&core);
     let off = Switch::Project {
         project: "p1".to_string(),
         kind: "claude".to_string(),
         on: Some(false),
     };
-    let turn_off = services.set_switch("jira", "local".to_string(), off);
+    let turn_off = services.set_switch(&jira, "local".to_string(), off);
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -100,7 +106,7 @@ fn off_while_the_permission_is_kept() {
     let off = "The user turned Jira off for this session in Alweice Hub.";
     assert_eq!(answer, Called::Done(ToolOutcome::Err(off.to_string())));
     assert!(fake.calls().is_empty());
-    let slot = services.slot("jira").unwrap();
+    let slot = services.first_slot("jira").unwrap();
     assert_eq!(lock(&slot.known).allowed.len(), 1);
 }
 
@@ -128,10 +134,11 @@ fn off_for_an_agent_whatever_was_approved() {
     let (core, _, fake) = asking();
     let services = core.state().services.clone();
     let place = place();
+    let jira = jira(&core);
     let turn = |on: bool| {
         let agent = place.agent.clone();
         let switch = Switch::Agent { agent, on };
-        let set = services.set_switch("jira", "local".to_string(), switch);
+        let set = services.set_switch(&jira, "local".to_string(), switch);
         core.rt.block_on(set).unwrap();
     };
     let call = |approved| {
@@ -188,7 +195,8 @@ fn with_each_setting() -> OneService {
 fn try_set(one: &OneService, service: &str, tools: &[(&str, Setting)]) -> Result<(), NotSet> {
     let set = tools.iter().map(|(tool, to)| (tool.to_string(), *to));
     let services = one.services();
-    let set = services.set_tools(service, set.collect());
+    let account = services.first_account(service).unwrap_or_default();
+    let set = services.set_tools(&account, set.collect());
     one.core.rt.block_on(set)
 }
 
@@ -198,7 +206,8 @@ fn set(one: &OneService, tools: &[(&str, Setting)]) {
 
 fn turn_on_machine(one: &OneService, machine: &str, switch: Switch) {
     let services = one.services();
-    let set = services.set_switch("jira", machine.to_string(), switch);
+    let account = one.slot().id.clone();
+    let set = services.set_switch(&account, machine.to_string(), switch);
     one.core.rt.block_on(set).unwrap();
 }
 
@@ -494,7 +503,7 @@ fn only_what_is_there_can_be_set() {
     set(&one, &[("b", Setting::Ask)]);
     let off = Setting::Off;
     let no_tool = |name: &str| Err(NotSet::NoTool(name.to_string()));
-    assert_eq!(try_set(&one, "nope", &[("a", off)]), Err(NotSet::NoService));
+    assert_eq!(try_set(&one, "nope", &[("a", off)]), Err(NotSet::NoAccount));
     for name in ["nope", "jira_a"] {
         assert_eq!(try_set(&one, "jira", &[(name, off)]), no_tool(name));
     }
@@ -658,7 +667,7 @@ fn two_services_do_not_touch_each_other() {
     for fake in [&one.fake, &wiki] {
         set_list(fake, &["off", "ask", "allow"]);
     }
-    let slots = ["jira", "wiki"].map(|id| one.services().slot(id).unwrap());
+    let slots = ["jira", "wiki"].map(|id| one.services().first_slot(id).unwrap());
     let [jira_shown, wiki_shown] = slots.each_ref().map(|slot| || view(slot));
     let jira_off = jira_shown();
     one.sign_in_to("wiki", &wiki);
@@ -746,10 +755,10 @@ fn setting_the_switches() {
     assert_eq!(switches(&one), json!({}));
 
     turn_agent(&one, "b", false);
-    let expected = local(json!({ "off": ["b"], "projects": {} }));
+    let expected = local(json!({ "agents": { "b": false }, "projects": {} }));
     assert_eq!(switches(&one), expected);
     turn_agent(&one, "a", false);
-    let expected = local(json!({ "off": ["a", "b"], "projects": {} }));
+    let expected = local(json!({ "agents": { "a": false, "b": false }, "projects": {} }));
     assert_eq!(switches(&one), expected);
     turn_agent(&one, "b", true);
     turn_agent(&one, "a", true);
@@ -770,7 +779,7 @@ fn setting_the_switches() {
         ("codex", None, json!({ "claude": false })),
     ] {
         turn_project(&one, kind, on);
-        let expected = local(json!({ "off": [], "projects": { "p1": kinds } }));
+        let expected = local(json!({ "agents": {}, "projects": { "p1": kinds } }));
         assert_eq!(switches(&one), expected);
     }
 
@@ -779,7 +788,7 @@ fn setting_the_switches() {
         on: false,
     };
     turn_on_machine(&one, "m1", off);
-    let there = json!({ "off": ["a"], "projects": {} });
+    let there = json!({ "agents": { "a": false }, "projects": {} });
     assert_eq!(switches(&one)["m1"], there);
     turn_project(&one, "claude", None);
     assert_eq!(switches(&one), json!({ "m1": there }));
@@ -795,8 +804,8 @@ fn the_switches_stay() {
     turn_project(&one, "claude", Some(true));
     turn_on_machine(&one, "m1", of_project("codex", Some(false)));
     let expected = json!({
-        "local": { "off": ["a1"], "projects": { "p1": { "claude": true } } },
-        "m1": { "off": [], "projects": { "p1": { "codex": false } } },
+        "local": { "agents": { "a1": false }, "projects": { "p1": { "claude": true } } },
+        "m1": { "agents": {}, "projects": { "p1": { "codex": false } } },
     });
     assert_eq!(switches(&one), expected);
 
@@ -845,8 +854,9 @@ fn a_change_of_a_switch_is_told() {
 fn off_for_an_agent_there() {
     let (core, _, fake) = asking();
     let services = core.state().services.clone();
+    let jira = jira(&core);
     let turn = |switch: Switch| {
-        let set = services.set_switch("jira", "b".to_string(), switch);
+        let set = services.set_switch(&jira, "b".to_string(), switch);
         core.rt.block_on(set).unwrap();
     };
     let is_on = |machine: &str, place: &Place| {
@@ -898,4 +908,138 @@ fn off_for_an_agent_there() {
     assert!(is_on("b", &another_kind));
     assert!(is_on("local", &place()));
     assert!(fake.calls().is_empty());
+}
+
+fn with_two_of_each() -> (OneService, FakeService, [Arc<Slot>; 4]) {
+    let (mut one, wiki) = with_wiki();
+    for service in ["jira", "wiki"] {
+        one.add_account(service, "second");
+    }
+    let slots = one.services().slots().try_into().ok().unwrap();
+    (one, wiki, slots)
+}
+
+fn tools_off(slot: &Slot) {
+    let mut known = lock(&slot.known);
+    let names = known.list().to_vec().into_iter();
+    let off = names.map(|tool| (tool["name"].as_str().unwrap().to_string(), Setting::Off));
+    known.settings = off.collect();
+}
+
+#[test]
+fn which_accounts_are_given() {
+    let (one, wiki, slots) = with_two_of_each();
+    let given = || {
+        let given = one.services().given("local").into_iter();
+        let given = given.map(|given| {
+            let has_tools = !given.tools.is_empty();
+            (
+                given.service,
+                given.account.name,
+                given.account.id,
+                has_tools,
+            )
+        });
+        given.collect::<Vec<_>>()
+    };
+    let expected = |at: usize, name: &str, has_tools: bool| {
+        let slot = &slots[at];
+        let (service, name) = (slot.service.id.clone(), name.to_string());
+        (service, name, slot.id.clone(), has_tools)
+    };
+    assert_eq!(given(), []);
+    for at in [3, 1, 0, 2] {
+        let person = at.to_string();
+        let fake = if at < 2 { &one.fake } else { &wiki };
+        fake.set_person(&person, "Mei Lin");
+        one.sign_in_slot(&slots[at], fake);
+    }
+    let of_wiki = [expected(2, "main", true), expected(3, "second", true)];
+    let of_jira = [expected(0, "main", true), expected(1, "second", true)];
+    assert_eq!(given(), [of_jira, of_wiki.clone()].concat());
+
+    one.sign_out();
+    end_now(&slots[1]);
+    tools_off(&slots[2]);
+    let [_, second] = of_wiki;
+    let left = [
+        expected(1, "second", true),
+        expected(2, "main", false),
+        second,
+    ];
+    assert_eq!(given(), left);
+
+    let jira = one.services().given("local").remove(0);
+    assert_eq!(
+        (jira.service_name.as_str(), jira.about.as_str()),
+        ("Jira", "")
+    );
+    assert!(!jira.switches.starts_on);
+}
+
+#[test]
+fn which_accounts_have_a_sign_in() {
+    let mut one = OneService::signed_in();
+    let sign_ins = |one: &OneService| one.services().sign_ins("jira");
+    let signed_in = |slot: &Slot, name: Option<&str>| SignedInAccount {
+        id: slot.id.clone(),
+        name: name.map(str::to_string),
+        number: slot.sign_in().unwrap().number,
+    };
+    assert_eq!(sign_ins(&one), [signed_in(&one.slot(), None)]);
+
+    let second = one.add_account("jira", "second");
+    let first = one.slot();
+    assert_eq!(sign_ins(&one), [signed_in(&first, Some("main"))]);
+    one.fake.set_person("2", "Ana Diaz");
+    one.sign_in_slot(&second, &one.fake);
+    let both = [
+        signed_in(&first, Some("main")),
+        signed_in(&second, Some("second")),
+    ];
+    assert_eq!(sign_ins(&one), both);
+    end_now(&first);
+    assert_eq!(sign_ins(&one), both[1..]);
+    assert_eq!(one.services().sign_ins("nope"), []);
+}
+
+#[test]
+fn an_agent_is_kept_when_it_differs_from_the_start() {
+    let mut one = OneService::jira();
+    let id = one.add_account("jira", "second").id.clone();
+    for (slot, starts_on) in [(one.slot().id.clone(), true), (id, false)] {
+        let turn = |one: &OneService, agent: &str, on: bool| {
+            let (services, agent) = (one.services(), agent.to_string());
+            let switch = Switch::Agent { agent, on };
+            let set = services.set_switch(&slot, "local".to_string(), switch);
+            one.core.rt.block_on(set).unwrap();
+        };
+        let kept = |one: &OneService| {
+            lock(&one.services().slot(&slot).unwrap().known)
+                .switches
+                .clone()
+        };
+        turn(&one, "a1", starts_on);
+        assert_eq!(kept(&one), BTreeMap::new());
+        turn(&one, "a1", !starts_on);
+        turn(&one, "a2", !starts_on);
+        turn(&one, "a2", starts_on);
+        let expected = ServiceSwitches {
+            agents: [("a1".to_string(), !starts_on)].into(),
+            ..ServiceSwitches::starting(starts_on)
+        };
+        let expected = BTreeMap::from([("local".to_string(), expected)]);
+        for _ in 0..2 {
+            assert_eq!(kept(&one), expected);
+            one.core.restart();
+        }
+        let is_on = |agent: &str| {
+            let place = Place {
+                agent: agent.to_string(),
+                ..place()
+            };
+            lock(&one.services().slot(&slot).unwrap().known).is_on("local", &place)
+        };
+        assert_eq!(["a1", "a2"].map(is_on), [!starts_on, starts_on]);
+    }
 }

@@ -5,21 +5,21 @@ import { texts } from '../../texts'
 import InfoTip from '../ui/InfoTip.vue'
 import ToolSettings from './ToolSettings.vue'
 
-const { service, group, tools } = defineProps<{
-  service: string
+const { account, group, tools } = defineProps<{
+  account: string
   group: 'read' | 'write'
   tools: ServiceTool[]
 }>()
 
 const common = computed(() => {
-  const settings = new Set(tools.map((tool) => settingOf(service, tool)))
+  const settings = new Set(tools.map((tool) => settingOf(account, tool)))
   return settings.size === 1 ? [...settings][0]! : null
 })
 const nameOf = (tool: ServiceTool) => tool.title ?? tool.name
 
 function set(changed: ServiceTool[], setting: ToolSetting) {
   const names = changed.map((tool) => tool.name)
-  void setTools(service, names, setting)
+  void setTools(account, names, setting)
 }
 
 const row = 'flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2'
@@ -52,7 +52,7 @@ const row = 'flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2'
         </div>
         <ToolSettings
           :label="nameOf(tool)"
-          :value="settingOf(service, tool)"
+          :value="settingOf(account, tool)"
           @change="set([tool], $event)"
         />
       </li>

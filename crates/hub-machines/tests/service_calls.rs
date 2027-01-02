@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use common::machines::{connect_route, route_to};
 use common::{JSON, TestCore, wait_until};
 use hub_base::auth::sha256_hex;
-use hub_live::tool::{Approved, Called, Decision, GivenService, Place, ToolOutcome};
+use hub_live::tool::{Approved, Called, Decision, GivenAccount, Place, ToolOutcome};
 use hub_machines::messages::{Handed, InSight, InboxError, Mail, Reach, Reached, Sight};
 use hub_machines::service_tools::ServiceCalls;
 use serde_json::{Value, json};
@@ -38,7 +38,7 @@ impl FakeCalls {
 
 #[async_trait::async_trait]
 impl ServiceCalls for FakeCalls {
-    fn tools(&self, _: &str) -> Vec<GivenService> {
+    fn tools(&self, _: &str) -> Vec<GivenAccount> {
         Vec::new()
     }
 

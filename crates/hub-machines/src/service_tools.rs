@@ -15,7 +15,7 @@ use hub_base::log::Log;
 use hub_base::store::BUSY_TIMEOUT;
 use hub_base::{Db, auth};
 use hub_live::caller::Caller;
-use hub_live::tool::{Approved, Called, Decision, GivenService, Place};
+use hub_live::tool::{Approved, Called, Decision, GivenAccount, Place};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,7 +35,7 @@ const WRITE_LIMIT: Duration = Duration::from_secs(1);
 
 const SEND_WAIT: Duration = Duration::from_secs(15);
 
-pub(crate) const FEATURE: &str = "service-tools";
+pub(crate) const FEATURE: &str = "service-accounts";
 
 pub(crate) fn routes() -> Router<MachinesState> {
     Router::new()
@@ -45,7 +45,7 @@ pub(crate) fn routes() -> Router<MachinesState> {
 
 #[derive(Serialize, Deserialize)]
 struct List {
-    services: Vec<GivenService>,
+    services: Vec<GivenAccount>,
 }
 
 fn write_lists(
@@ -93,7 +93,7 @@ fn take_lists(conn: &mut Connection) -> rusqlite::Result<Vec<(String, String)>> 
 
 #[async_trait::async_trait]
 pub trait ServiceCalls: Send + Sync {
-    fn tools(&self, machine: &str) -> Vec<GivenService>;
+    fn tools(&self, machine: &str) -> Vec<GivenAccount>;
     async fn call(
         &self,
         machine: &str,
@@ -110,7 +110,7 @@ pub trait ServiceCalls: Send + Sync {
 pub struct ServiceTools {
     log: Log,
     calls: OnceLock<Arc<dyn ServiceCalls>>,
-    lists: Mutex<VecDeque<(String, Arc<Vec<GivenService>>)>>,
+    lists: Mutex<VecDeque<(String, Arc<Vec<GivenAccount>>)>>,
     changes: watch::Sender<u64>,
 }
 
@@ -210,7 +210,7 @@ impl ServiceTools {
         self.changes.send_modify(|changes| *changes += 1);
     }
 
-    fn keep(&self, number: String, services: Vec<GivenService>) {
+    fn keep(&self, number: String, services: Vec<GivenAccount>) {
         let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         lists.retain(|(known, _)| *known != number);
         if lists.len() == KEPT {
@@ -262,7 +262,7 @@ impl ServiceTools {
         }
     }
 
-    pub fn given(&self, session: &str, from: Option<&str>) -> Arc<Vec<GivenService>> {
+    pub fn given(&self, session: &str, from: Option<&str>) -> Arc<Vec<GivenAccount>> {
         let Some(number) = from else {
             return Arc::default();
         };
@@ -275,7 +275,7 @@ impl ServiceTools {
         })
     }
 
-    fn list(&self, number: &str) -> Option<Arc<Vec<GivenService>>> {
+    fn list(&self, number: &str) -> Option<Arc<Vec<GivenAccount>>> {
         let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         let at = lists.iter().position(|(known, _)| known == number)?;
         let used = lists.remove(at)?;

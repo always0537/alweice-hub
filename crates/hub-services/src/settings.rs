@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use hub_live::tool::{
-    Approved, Called, Decision, GivenService, Place, ServiceSwitches, ToolDef, ToolOutcome,
+    AccountRef, Approved, Called, Decision, GivenAccount, Place, ServiceSwitches, ToolDef,
+    ToolOutcome,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::accounts::Account;
 use crate::app::OwnApp;
 use crate::errors::ServiceError;
 use crate::mcp::McpResult;
@@ -38,6 +40,7 @@ pub(crate) struct Allowed {
 
 #[derive(Default)]
 pub(crate) struct Known {
+    pub(crate) account: Account,
     pub(crate) sign_in: Option<SignIn>,
     pub(crate) app: Option<OwnApp>,
     pub(crate) settings: HashMap<String, Setting>,
@@ -55,9 +58,14 @@ impl Known {
         self.settings.get(tool).copied().unwrap_or(Setting::Allow)
     }
 
-    fn is_on(&self, machine: &str, place: &Place) -> bool {
+    pub(crate) fn is_on(&self, machine: &str, place: &Place) -> bool {
         let switches = self.switches.get(machine);
-        switches.is_none_or(|switches| switches.is_on(place))
+        switches.map_or(self.account.starts_on, |switches| switches.is_on(place))
+    }
+
+    fn switches_on(&self, machine: &str) -> ServiceSwitches {
+        let switches = self.switches.get(machine).cloned();
+        switches.unwrap_or_else(|| ServiceSwitches::starting(self.account.starts_on))
     }
 
     pub(crate) fn list(&self) -> &[Value] {
@@ -82,11 +90,11 @@ pub(crate) enum Switch {
 impl Switch {
     fn apply(&self, switches: &mut ServiceSwitches) {
         match self {
-            Switch::Agent { agent, on: true } => {
-                switches.off.remove(agent);
+            Switch::Agent { agent, on } if *on == switches.starts_on => {
+                switches.agents.remove(agent);
             }
-            Switch::Agent { agent, on: false } => {
-                switches.off.insert(agent.clone());
+            Switch::Agent { agent, on } => {
+                switches.agents.insert(agent.clone(), *on);
             }
             Switch::Project { project, kind, on } => {
                 let kinds = switches.projects.entry(project.clone()).or_default();
@@ -104,7 +112,9 @@ impl Switch {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotSet {
-    NoService,
+    NoAccount,
+    SameName,
+    LastAccount,
     NoTool(String),
     Connected,
     NoClientSecret,
@@ -141,24 +151,31 @@ impl Services {
                 Vec::new()
             }
         };
-        self.0.slots.iter().flat_map(tools).collect()
+        self.first_slots().iter().flat_map(tools).collect()
     }
 
-    pub fn given(&self, machine: &str) -> Vec<GivenService> {
+    pub fn given(&self, machine: &str) -> Vec<GivenAccount> {
         self.refresh();
         let given = |slot: &Arc<Slot>| {
             let known = lock(&slot.known);
             known.sign_in.as_ref()?;
-            Some(GivenService {
+            Some(GivenAccount {
+                service: slot.service.id.clone(),
+                service_name: slot.service.name.clone(),
+                account: AccountRef {
+                    id: slot.id.clone(),
+                    name: known.account.name.clone(),
+                },
+                about: known.account.about.clone(),
                 tools: usable(slot, &known),
-                switches: known.switches.get(machine).cloned().unwrap_or_default(),
+                switches: known.switches_on(machine),
             })
         };
-        self.0.slots.iter().filter_map(given).collect()
+        self.slots().iter().filter_map(given).collect()
     }
 
     pub fn has_project_switches(&self, machine: &str) -> bool {
-        self.0.slots.iter().any(|slot| {
+        self.slots().iter().any(|slot| {
             let known = lock(&slot.known);
             let switches = known.switches.get(machine);
             switches.is_some_and(|switches| !switches.projects.is_empty())
@@ -200,7 +217,7 @@ impl Services {
             Verdict::Refused(why) => return Called::Done(ToolOutcome::Err(why)),
         };
         let service = &slot.service;
-        Called::Done(match self.call(&service.id, &tool, args).await {
+        Called::Done(match self.call(&slot.id, &tool, args).await {
             Ok(McpResult { content, is_error }) => ToolOutcome::Mcp { content, is_error },
             Err(e) => ToolOutcome::Err(e.message(&service.name)),
         })
@@ -231,7 +248,7 @@ impl Services {
         approved: bool,
     ) -> Verdict {
         let unknown = || Verdict::Refused(format!("Unknown tool: {name}"));
-        let mut slots = self.0.slots.iter();
+        let mut slots = self.first_slots().into_iter();
         let Some(slot) = slots.find(|slot| has_prefix(slot.service.agent_prefix(), name)) else {
             return unknown();
         };
@@ -284,7 +301,7 @@ impl Services {
                     return Ok(());
                 }
             }
-            store::allow(c, &slot.service.id, &allowed)?;
+            store::allow(c, &slot.id, &allowed)?;
             lock(&slot.known).allowed.insert(allowed);
             services.note_change();
             Ok(())
@@ -294,12 +311,12 @@ impl Services {
 
     pub async fn set_tools(
         &self,
-        service: &str,
+        account: &str,
         mut set: BTreeMap<String, Setting>,
     ) -> Result<(), NotSet> {
-        let slot = self.slot(service).ok_or(NotSet::NoService)?;
-        let services = self.clone();
-        let done = self.0.db.call(move |c| {
+        let slot = self.slot(account).ok_or(NotSet::NoAccount)?;
+        let (services, of) = (self.clone(), slot.clone());
+        let done = self.write(&of, move |c| {
             {
                 let known = lock(&slot.known);
                 let has = |name: &String| known.list().iter().any(|tool| tool["name"] == **name);
@@ -313,8 +330,8 @@ impl Services {
             }
             let tx = c.transaction()?;
             for (tool, setting) in &set {
-                store::save_setting(&tx, &slot.service.id, tool, *setting)?;
-                store::clear_allowed_tool(&tx, &slot.service.id, tool)?;
+                store::save_setting(&tx, &slot.id, tool, *setting)?;
+                store::clear_allowed_tool(&tx, &slot.id, tool)?;
             }
             tx.commit()?;
             {
@@ -326,29 +343,28 @@ impl Services {
             services.tell();
             Ok(Ok(()))
         });
-        done.await.unwrap_or_else(|e| Err(NotSet::Database(e)))
+        done.await
     }
 
     pub(crate) async fn set_switch(
         &self,
-        service: &str,
+        account: &str,
         machine: String,
         switch: Switch,
     ) -> Result<(), NotSet> {
-        let slot = self.slot(service).ok_or(NotSet::NoService)?;
-        let services = self.clone();
-        let done = self.0.db.call(move |c| {
-            let before = lock(&slot.known).switches.get(&machine).cloned();
-            let before = before.unwrap_or_default();
+        let slot = self.slot(account).ok_or(NotSet::NoAccount)?;
+        let (services, of) = (self.clone(), slot.clone());
+        let done = self.write(&of, move |c| {
+            let before = lock(&slot.known).switches_on(&machine);
             let mut after = before.clone();
             switch.apply(&mut after);
             if after == before {
-                return Ok(());
+                return Ok(Ok(()));
             }
-            store::save_switch(c, &slot.service.id, &machine, &switch)?;
+            store::save_switch(c, &slot.id, &machine, &switch, before.starts_on)?;
             {
                 let switches = &mut lock(&slot.known).switches;
-                if after == ServiceSwitches::default() {
+                if after == ServiceSwitches::starting(after.starts_on) {
                     switches.remove(&machine);
                 } else {
                     switches.insert(machine, after);
@@ -356,9 +372,9 @@ impl Services {
             }
             services.note_change();
             services.tell();
-            Ok(())
+            Ok(Ok(()))
         });
-        done.await.map_err(NotSet::Database)
+        done.await
     }
 
     pub(crate) fn tell(&self) {

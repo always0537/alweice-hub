@@ -5,7 +5,7 @@ use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in};
 
 use super::*;
 use crate::testing::one_service::{OneService, end_sign_in, is_over, reached};
-use crate::testing::{FakeService, Reply, Step, migrations, tool};
+use crate::testing::{FakeService, Reply, Step, first_account, migrations, tool};
 use crate::{Deps, Hooks, Service, ServiceState, ServicesState, assemble, rules};
 
 type Core = PartCore<ServicesState, Hooks>;
@@ -38,9 +38,14 @@ fn signed_in(hooks: Hooks) -> (Core, String, FakeService) {
     (core, cookie, fake)
 }
 
+fn account(core: &Core) -> String {
+    core.state().services.first_account("jira").unwrap()
+}
+
 fn call(core: &Core) -> Result<McpResult, ServiceError> {
     let services = &core.state().services;
-    core.rt.block_on(services.call("jira", "x", json!({})))
+    core.rt
+        .block_on(services.call(&account(core), "x", json!({})))
 }
 
 fn state(core: &Core) -> ServiceState {
@@ -48,18 +53,25 @@ fn state(core: &Core) -> ServiceState {
 }
 
 fn sign_out(core: &Client, cookie: &str) {
-    let path = "/api/services/jira/sign-in";
-    let r = browser(core, cookie, "DELETE", path, None);
+    let account = first_account(core, cookie, "jira");
+    let path = format!("/api/services/accounts/{account}/sign-in");
+    let r = browser(core, cookie, "DELETE", &path, None);
     assert_eq!(r.status, 204, "{}", r.body);
 }
 
 fn send(core: &Core, body: Option<Value>) -> Result<Value, ServiceError> {
-    core.rt
-        .block_on(core.state().services.send("jira", PULLS, body))
+    let services = &core.state().services;
+    core.rt.block_on(services.send(&account(core), PULLS, body))
 }
 
 fn number(core: &Core) -> Option<u64> {
-    core.state().services.sign_in_number("jira")
+    let sign_ins = core.state().services.sign_ins("jira");
+    assert!(
+        sign_ins
+            .iter()
+            .all(|sign_in| sign_in.id == account(core) && sign_in.name.is_none())
+    );
+    sign_ins.first().map(|sign_in| sign_in.number)
 }
 
 fn refusal(status: u16) -> Result<Value, ServiceError> {
@@ -194,8 +206,8 @@ fn the_number_of_a_sign_in() {
     assert_eq!(fake.seen(Step::Renew).len(), 1);
     assert_eq!(number(&core), first);
     let body = json!({ "set": { "getJiraIssue": "off" } }).to_string();
-    let path = "/api/services/jira/tools";
-    let r = browser(&core, &cookie, "PUT", path, Some(&body));
+    let path = format!("/api/services/accounts/{}/tools", account(&core));
+    let r = browser(&core, &cookie, "PUT", &path, Some(&body));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(number(&core), first);
 
@@ -333,7 +345,8 @@ fn an_answer_that_never_comes() {
         one.in_paused_time(Hooks::default(), async |services| {
             let held = one.fake.hold(step);
             let limit = services.0.limits.call;
-            let call = async move { services.call("jira", "x", json!({})).await };
+            let account = services.first_account("jira").unwrap();
+            let call = async move { services.call(&account, "x", json!({})).await };
             let call = tokio::spawn(call);
             let _held = reached(held).await;
             tokio::time::advance(limit).await;
@@ -421,7 +434,8 @@ fn one_limit_for_everything() {
         let limit = services.0.limits.call;
         let steps = [Step::Renew, Step::Initialize, Step::Call];
         let [renew, initialize, never] = steps.map(|step| one.fake.hold(step));
-        let call = async move { services.call("jira", "x", json!({})).await };
+        let account = services.first_account("jira").unwrap();
+        let call = async move { services.call(&account, "x", json!({})).await };
         let call = tokio::spawn(call);
         for held in [renew, initialize] {
             let held = reached(held).await;

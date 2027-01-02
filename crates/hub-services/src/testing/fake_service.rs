@@ -114,7 +114,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Clone)]
+pub(super) struct Person {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
 struct Grant {
+    person: Option<Person>,
     client_id: String,
     redirect_uri: String,
     challenge: String,
@@ -130,6 +137,8 @@ pub(super) struct State {
     codes: HashMap<String, Grant>,
     access: HashSet<String>,
     refresh: HashSet<String>,
+    person: Option<Person>,
+    people: HashMap<String, Person>,
     newest_access: String,
     newest_refresh: String,
     lasts: Option<i64>,
@@ -233,13 +242,14 @@ impl FakeService {
         assert_eq!(page, format!("{}/authorize", self.shared.base));
         let query = fields(query);
         let field = |name: &str| query[name].as_str().unwrap().to_string();
+        let mut state = self.state();
         let grant = Grant {
+            person: state.person.clone(),
             client_id: field("client_id"),
             redirect_uri: field("redirect_uri"),
             challenge: field("code_challenge"),
         };
         let code = random_secret();
-        let mut state = self.state();
         state.secrets.push(code.clone());
         state.codes.insert(code.clone(), grant);
         code
@@ -249,8 +259,12 @@ impl FakeService {
         self.sign_in_to(&self.service().id, core, cookie);
     }
 
-    pub fn sign_in_to(&self, id: &str, core: &Client, cookie: &str) {
-        let path = format!("/api/services/{id}/connect");
+    pub fn sign_in_to(&self, service: &str, core: &Client, cookie: &str) {
+        self.sign_in_account(&first_account(core, cookie, service), core, cookie);
+    }
+
+    pub fn sign_in_account(&self, account: &str, core: &Client, cookie: &str) {
+        let path = format!("/api/services/accounts/{account}/connect");
         let r = browser(core, cookie, "POST", &path, Some("{}"));
         assert_eq!(r.status, 200, "{}", r.body);
         let url = r.json()["url"].as_str().unwrap().to_string();
@@ -258,12 +272,12 @@ impl FakeService {
         let r = browser(core, cookie, "POST", "/api/services/callback", Some(&body));
         assert_eq!(r.status, 200, "{}", r.body);
         wait_until("the tools and the account", || {
-            let r = browser(core, cookie, "GET", "/api/services", None);
-            assert_eq!(r.status, 200, "{}", r.body);
-            let all = r.json();
-            let mut services = all["services"].as_array().unwrap().iter();
-            let now = services.find(|s| s["id"] == id).unwrap();
-            now["listedAt"].is_i64() && now["account"].is_string()
+            let services = services(core, cookie);
+            let mut accounts = services
+                .iter()
+                .flat_map(|s| s["accounts"].as_array().unwrap());
+            let now = accounts.find(|now| now["id"] == account).unwrap();
+            now["listedAt"].is_i64() && now["signedInAs"].is_string()
         });
     }
 
@@ -298,6 +312,11 @@ impl FakeService {
         let mut state = self.state();
         state.mcp.account = name.to_string();
         state.mcp.site = site.to_string();
+    }
+
+    pub fn set_person(&self, id: &str, name: &str) {
+        let (id, name) = (id.to_string(), name.to_string());
+        self.state().person = Some(Person { id, name });
     }
 
     pub fn hold(&self, step: Step) -> Held {
@@ -352,6 +371,18 @@ impl Drop for FakeService {
 
 pub fn requests(fake: &FakeService) -> usize {
     fake.state().seen.len()
+}
+
+fn services(core: &Client, cookie: &str) -> Vec<Value> {
+    let r = browser(core, cookie, "GET", "/api/services", None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["services"].as_array().unwrap().clone()
+}
+
+pub fn first_account(core: &Client, cookie: &str, service: &str) -> String {
+    let services = services(core, cookie);
+    let service = services.iter().find(|s| s["id"] == service).unwrap();
+    service["accounts"][0]["id"].as_str().unwrap().to_string()
 }
 
 pub fn state_of(url: &str) -> String {
@@ -592,7 +623,8 @@ impl Shared {
             Step::Renew => {
                 let old = seen.body["refresh_token"].as_str().unwrap_or_default();
                 if state.refresh.remove(old) {
-                    state.tokens()
+                    let person = state.people.get(old).cloned();
+                    state.tokens(person)
                 } else {
                     no_grant()
                 }
@@ -648,6 +680,10 @@ impl Step {
 }
 
 impl State {
+    pub(super) fn person_with(&self, access: &str) -> Option<Person> {
+        self.people.get(access).cloned()
+    }
+
     pub(super) fn is_valid(&self, access: &str) -> bool {
         self.access.contains(access)
     }
@@ -656,17 +692,24 @@ impl State {
         let code = form["code"].as_str().unwrap_or_default();
         let verifier = form["code_verifier"].as_str().unwrap_or_default();
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
-        let valid = self.codes.remove(code).is_some_and(|grant| {
+        let grant = self.codes.remove(code).filter(|grant| {
             form["client_id"] == grant.client_id
                 && form["redirect_uri"] == grant.redirect_uri
                 && form["resource"] == resource
                 && challenge == grant.challenge
         });
-        if valid { self.tokens() } else { no_grant() }
+        match grant {
+            Some(grant) => self.tokens(grant.person),
+            None => no_grant(),
+        }
     }
 
-    fn tokens(&mut self) -> Out {
+    fn tokens(&mut self, person: Option<Person>) -> Out {
         let (access, refresh) = (random_secret(), random_secret());
+        if let Some(person) = person {
+            let of_person = [&access, &refresh].map(|token| (token.clone(), person.clone()));
+            self.people.extend(of_person);
+        }
         self.secrets.extend([access.clone(), refresh.clone()]);
         self.access.insert(access.clone());
         self.refresh.insert(refresh.clone());

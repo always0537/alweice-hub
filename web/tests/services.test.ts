@@ -3,6 +3,7 @@ import type { MachineView } from '../src/api'
 import { lockNow, markUnlocked, resetLock } from '../src/lock'
 import type { HubAgent, PluginProject } from '../src/plugins'
 import {
+  type Account,
   browser,
   resetServices,
   type Service,
@@ -41,25 +42,26 @@ const tool = (name: string, over: Partial<ServiceTool> = {}): ServiceTool => ({
   unusable: null,
   ...over,
 })
-const OFF: Service = {
-  id: 'jira',
-  name: 'Jira',
-  about: 'Read and change Jira issues',
-  signInHint: null,
+const ID = '4f0c'
+const OFF: Account = {
+  id: ID,
+  name: 'main',
+  about: '',
+  startsOn: true,
   app: null,
   state: 'off',
   problem: null,
-  account: null,
+  signedInAs: null,
   sites: [],
   listedAt: null,
   listProblem: null,
   tools: [],
   switches: {},
 }
-const connected = (over: Partial<Service> = {}): Service => ({
+const connected = (over: Partial<Account> = {}): Account => ({
   ...OFF,
   state: 'connected',
-  account: 'me@example.com',
+  signedInAs: 'me@example.com',
   sites: ['example.atlassian.net', 'other.atlassian.net'],
   listedAt: Math.floor(Date.now() / 1000) - 5 * 60,
   tools: [
@@ -70,7 +72,15 @@ const connected = (over: Partial<Service> = {}): Service => ({
   ],
   ...over,
 })
-const list = (...services: Service[]) => ok({ services })
+const jira = (account: Account, signInHint: string | null = null): Service => ({
+  id: 'jira',
+  name: 'Jira',
+  about: 'Read and change Jira issues',
+  signInHint,
+  canAdd: true,
+  accounts: [account],
+})
+const list = (...accounts: Account[]) => ok({ services: accounts.map((one) => jira(one)) })
 
 let seq = 0
 async function send(type: string, data: unknown = {}, machine = 'local') {
@@ -372,7 +382,7 @@ describe('the list of the tools', () => {
 })
 
 describe('what agents may do with a tool', () => {
-  const TOOLS = '/api/services/jira/tools'
+  const TOOLS = `/api/services/accounts/${ID}/tools`
   const PUT = `PUT ${TOOLS}`
   const sets = () => sent('PUT', TOOLS).map((c) => JSON.parse(c.body!))
   const group = (name: string) => card().get(`[role=group][aria-label="${name}"]`)
@@ -406,7 +416,7 @@ describe('what agents may do with a tool', () => {
     expect(pressed('Add a comment')).toEqual(['Ask first'])
     expect(sets()).toEqual([{ set: { addComment: 'ask' } }])
 
-    saving.give(ok({ ...withSettings({ addComment: 'ask' }), account: 'you@example.com' }))
+    saving.give(ok({ ...withSettings({ addComment: 'ask' }), signedInAs: 'you@example.com' }))
     await settle()
     expect(pressed('Add a comment')).toEqual(['Ask first'])
     expect(byTest('service-account').text()).toBe('Signed in as you@example.com')
@@ -532,7 +542,7 @@ describe('what agents may do with a tool', () => {
 })
 
 describe('for which agents a service is on', () => {
-  const SWITCHES = '/api/services/jira/switches'
+  const SWITCHES = `/api/services/accounts/${ID}/switches`
   const PUT = `PUT ${SWITCHES}`
   const HUB = '/api/plugins/hub'
   const AGENTS = [
@@ -555,15 +565,15 @@ describe('for which agents a service is on', () => {
   const hubReads = (m = 'local') =>
     sent('GET', m === 'local' ? HUB : `${remote(m)}/plugins/hub`).length
 
-  const switched = (over: Partial<ServiceSwitches>, rest: Partial<Service> = {}) =>
-    connected({ switches: { local: { off: [], projects: {}, ...over } }, ...rest })
+  const switched = (over: Partial<ServiceSwitches>, rest: Partial<Account> = {}) =>
+    connected({ switches: { local: { agents: {}, projects: {}, ...over } }, ...rest })
   const inWeb = (kinds: Record<string, boolean>) => switched({ projects: { [WEB]: kinds } })
 
-  async function showHub(service: Service, answers = [hub()]) {
+  async function showHub(service: Account, answers = [hub()], signInHint: string | null = null) {
     answer(`GET ${HUB}`, ...answers)
-    await show(list(service))
+    await show(ok({ services: [jira(service, signInHint)] }))
   }
-  async function showMachines(service: Service, ...machines: MachineView[]) {
+  async function showMachines(service: Account, ...machines: MachineView[]) {
     answer('GET /api/machines', ok({ machines, configHosts: [] }))
     for (const { id } of machines) {
       answer(`GET ${remote(id)}/sessions`, ok({ sessions: [], seq: 0, run: `R-${id}` }))
@@ -601,7 +611,7 @@ describe('for which agents a service is on', () => {
     expect(calls.filter((c) => c.path.startsWith('/api/plugins')).map((c) => c.path)).toEqual([HUB])
     leave()
 
-    const service = connected({ switches: { [BOX]: { off: ['B1'], projects: {} } } })
+    const service = connected({ switches: { [BOX]: { agents: { B1: false }, projects: {} } } })
     await showMachines(service, machine(BOX))
     expect(hubReads(BOX)).toBe(0)
     await press('service-tools-button')
@@ -653,7 +663,7 @@ describe('for which agents a service is on', () => {
   })
 
   it('a switch for each agent', async () => {
-    await showHub(switched({ off: ['A3'] }))
+    await showHub(switched({ agents: { A3: false } }))
     expect(shown()).toEqual({ work: true, cx: true, home: false })
     expect(card().get('[data-test=service-agents]').attributes('aria-label')).toBe(
       'Agents that can use Jira',
@@ -663,18 +673,18 @@ describe('for which agents a service is on', () => {
     await pressChip('cx')
     expect(puts()).toEqual([{ machine: 'local', agent: 'A2', on: false }])
     expect(shown()).toEqual({ work: true, cx: false, home: false })
-    saving.give(ok(switched({ off: ['A2', 'A3'] })))
+    saving.give(ok(switched({ agents: { A2: false, A3: false } })))
     await settle()
     expect(shown()).toEqual({ work: true, cx: false, home: false })
 
-    answer(PUT, ok(switched({ off: ['A2'] })))
+    answer(PUT, ok(switched({ agents: { A2: false } })))
     await pressChip('home')
     expect(puts().at(-1)).toEqual({ machine: 'local', agent: 'A3', on: true })
     expect(shown()).toEqual({ work: true, cx: false, home: true })
   })
 
   it('a switch for each kind in a project', async () => {
-    const service = switched({ off: ['A3'], projects: { [API]: { codex: false } } })
+    const service = switched({ agents: { A3: false }, projects: { [API]: { codex: false } } })
     await showHub(service)
     await press('service-tools-button')
     await pick('services-project', 'web')
@@ -712,7 +722,7 @@ describe('for which agents a service is on', () => {
   })
 
   const PLACES = [
-    { place: 'All projects', name: 'cx', off: switched({ off: ['A2'] }) },
+    { place: 'All projects', name: 'cx', off: switched({ agents: { A2: false } }) },
     { place: 'web', name: 'Codex', off: inWeb({ codex: false }) },
   ]
   async function showAt(place: string) {
@@ -769,7 +779,7 @@ describe('for which agents a service is on', () => {
     const saving = later()
     answer(PUT, saving.reply)
     await pressChip(name)
-    answer('GET /api/services', list(connected({ account: 'you@example.com' })))
+    answer('GET /api/services', list(connected({ signedInAs: 'you@example.com' })))
     await send('services.changed')
     saving.give(ok(off))
     await settle()
@@ -780,7 +790,7 @@ describe('for which agents a service is on', () => {
   it('a machine that cannot be asked', async () => {
     const machines = [
       machine('off', { state: 'offline' }),
-      machine('old', { features: ['plugins', 'plugin-settings', 'plugin-auto-update'] }),
+      machine('old', { features: ['plugins', 'plugin-settings', 'plugin-auto-update', 'service-tools'] }),
       machine('new', { compatible: false, remoteVersion: '0.9.0' }),
       machine('bad'),
     ]
@@ -845,7 +855,7 @@ describe('for which agents a service is on', () => {
       expect(hint().exists()).toBe(false)
       leave()
 
-      await showHub({ ...service, signInHint })
+      await showHub(service, [hub()], signInHint)
       expect(hint().text()).toBe(signInHint)
       const row = cardButton().element.closest('.grid')!
       expect(row.nextElementSibling).toBe(hint().element)
@@ -854,7 +864,7 @@ describe('for which agents a service is on', () => {
       leave()
     }
 
-    await showHub(connected({ signInHint }))
+    await showHub(connected(), [hub()], signInHint)
     expect(byTest('service-state').text()).toBe('Connected')
     expect(hint().exists()).toBe(false)
   })
@@ -880,7 +890,7 @@ describe('for which agents a service is on', () => {
 
 const PAGE = 'https://auth.example.com/authorize?state=S'
 const ADDRESS = '/services/callback?state=S&code=C'
-const CONNECT = '/api/services/jira/connect'
+const CONNECT = `/api/services/accounts/${ID}/connect`
 const CALLBACK = '/api/services/callback'
 const isDisabled = () => cardButton().attributes('disabled') !== undefined
 async function after(ms: number, what: () => Promise<unknown>) {
@@ -1017,7 +1027,7 @@ describe('signing in', () => {
     expect(reads()).toBe(1)
 
     answer('GET /api/services', list(connected()))
-    finishing.give(ok({ service: 'jira' }))
+    finishing.give(ok({ service: 'jira', account: ID }))
     await settle()
     expect(reads()).toBe(2)
     expect(has('service-signing-in')).toBe(false)
@@ -1030,7 +1040,7 @@ describe('signing in', () => {
     ['', {}],
     ['&iss=https%3A%2F%2Fa.example&iss=https%3A%2F%2Fb.example', {}],
   ])('coming back from the service with the issuer %j', async (query, iss) => {
-    answer(`POST ${CALLBACK}`, ok({ service: 'jira' }), ok({ service: 'jira' }))
+    answer(`POST ${CALLBACK}`, ok({ service: 'jira', account: ID }), ok({ service: 'jira', account: ID }))
     await comeBack(`/services/callback?state=S&code=C${query}`)
     expect(callbacks()).toEqual([{ state: 'S', code: 'C', ...iss }])
     leave()
@@ -1052,7 +1062,7 @@ describe('signing in', () => {
   })
 
   it('coming back while locked', async () => {
-    answer(`POST ${CALLBACK}`, ok({ service: 'jira' }))
+    answer(`POST ${CALLBACK}`, ok({ service: 'jira', account: ID }))
     await show(list(OFF))
     leave()
     answer('GET /api/auth/state', state(true, true, undefined, { locked: true }))
@@ -1123,7 +1133,7 @@ describe('signing in', () => {
   })
 
   it('disconnecting', async () => {
-    const SIGN_IN = '/api/services/jira/sign-in'
+    const SIGN_IN = `/api/services/accounts/${ID}/sign-in`
     await show(list(connected()))
     answer(`DELETE ${SIGN_IN}`, error(500, 'INTERNAL', 'The Hub could not save it.'))
     await press('service-button')
@@ -1164,9 +1174,9 @@ describe('signing in', () => {
 })
 
 describe("a service with an app of the user's own", () => {
-  const APP = '/api/services/jira/app'
+  const APP = `/api/services/accounts/${ID}/app`
   const HINT = 'In the <b>settings</b> of your app.'
-  const needsApp = (clientId: string | null, over: Partial<Service> = {}): Service => ({
+  const needsApp = (clientId: string | null, over: Partial<Account> = {}): Account => ({
     ...OFF,
     app: { hint: HINT, clientId, hasSecret: null },
     ...over,
@@ -1268,9 +1278,9 @@ describe("a service with an app of the user's own", () => {
 })
 
 describe('a service with a client secret', () => {
-  const APP = '/api/services/jira/app'
+  const APP = `/api/services/accounts/${ID}/app`
   const HINT = 'In the settings of your app.'
-  const needsSecret = (clientId: string | null, hasSecret: boolean | null): Service => ({
+  const needsSecret = (clientId: string | null, hasSecret: boolean | null): Account => ({
     ...OFF,
     app: { hint: HINT, clientId, hasSecret },
   })

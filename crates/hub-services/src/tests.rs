@@ -9,11 +9,13 @@ fn no_path_goes_to_another_machine() {
         "/api/services",
         "/api/services/refresh",
         "/api/services/callback",
-        "/api/services/jira/tools",
-        "/api/services/jira/switches",
-        "/api/services/jira/app",
-        "/api/services/jira/connect",
-        "/api/services/jira/sign-in",
+        "/api/services/accounts",
+        "/api/services/accounts/4f0c",
+        "/api/services/accounts/4f0c/tools",
+        "/api/services/accounts/4f0c/switches",
+        "/api/services/accounts/4f0c/app",
+        "/api/services/accounts/4f0c/connect",
+        "/api/services/accounts/4f0c/sign-in",
     ] {
         assert_eq!(rules.forward_of(path), Forward::Refused, "{path}");
     }

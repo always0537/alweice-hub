@@ -9,7 +9,7 @@ use common::machines::{browser, connect_to};
 use common::messages::{Hub, hub, id};
 use common::quota::until;
 use common::services::{
-    Call, asked, give, hub_with_jira, questions, repo, service_tools, set, switch, tool_list,
+    Call, asked, give, hub_with_jira, path, questions, repo, service_tools, set, switch, tool_list,
 };
 use common::{Socket, TestCore, files_under, origin, sha256, try_connect};
 use hub_services::testing::{FakeService, Reply, Step, state_of};
@@ -205,14 +205,15 @@ fn no_secret_leaves_this_hub() {
         r
     };
 
-    ask(&w.a, "DELETE", "/api/services/jira/sign-in", None);
-    let r = ask(&w.a, "POST", "/api/services/jira/connect", Some("{}"));
+    let [sign_in, connect] = ["sign-in", "connect"].map(|rest| path(&w.a, rest));
+    ask(&w.a, "DELETE", &sign_in, None);
+    let r = ask(&w.a, "POST", &connect, Some("{}"));
     let url = r.json()["url"].as_str().unwrap().to_string();
     let back = json!({"state": state_of(&url), "code": w.jira.authorize(&url)}).to_string();
     ask(&w.a, "POST", "/api/services/callback", Some(&back));
     wait_until("the tools", || {
         let r = browser(&w.a.c, &w.a.cookie, "GET", "/api/services", None);
-        r.json()["services"][0]["listedAt"].is_i64()
+        r.json()["services"][0]["accounts"][0]["listedAt"].is_i64()
     });
 
     set(&w.a, "write", "ask");
@@ -251,7 +252,7 @@ fn no_secret_leaves_this_hub() {
     let there = format!("sessions/{}/items", id(&x));
     ask(&w.a, "GET", &format!("/api/machines/b/api/{there}"), None);
     ask(&w.b, "GET", &format!("/api/{there}"), None);
-    ask(&w.a, "DELETE", "/api/services/jira/sign-in", None);
+    ask(&w.a, "DELETE", &sign_in, None);
     assert_eq!(read(&w.b, &x), err(NOT_CONNECTED));
     let revoked = || {
         w.jira

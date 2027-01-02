@@ -22,7 +22,8 @@ fn the_client_secret_is_never_told() {
         r.status
     };
     let entered = json!({ "clientId": "12.34", "clientSecret": SECRET }).to_string();
-    let r = browser(&core, &cookie, "PUT", APP, Some(&entered));
+    let app = path(&core, &cookie, "app");
+    let r = browser(&core, &cookie, "PUT", &app, Some(&entered));
     assert_eq!(note(r), 200);
     let url = page(&core, &cookie);
     fake.answer_next(Step::Exchange, Reply::Status(500));
@@ -45,7 +46,10 @@ fn the_client_secret_is_never_told() {
     });
     assert!(events(&core, &cookie) > 0);
     let all = browser(&core, &cookie, "GET", SERVICES, None);
-    assert_eq!(all.json()["services"][0]["app"]["hasSecret"], true);
+    assert_eq!(
+        all.json()["services"][0]["accounts"][0]["app"]["hasSecret"],
+        true
+    );
     assert_eq!(note(all), 200);
     said += &core_log(&core);
     assert!(!said.contains(SECRET), "{said}");

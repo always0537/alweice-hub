@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_base::auth::same_secret;
 use hub_base::random_secret;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::app::OwnApp;
 use crate::errors::{Reason, SignInError, said};
@@ -52,7 +52,7 @@ impl Services {
 
     pub(crate) async fn connect(
         &self,
-        slot: &Slot,
+        slot: &Arc<Slot>,
         origin: &str,
         id_hash: String,
     ) -> Result<String, SignInError> {
@@ -108,34 +108,33 @@ impl Services {
 
     async fn registered(
         &self,
-        slot: &Slot,
+        slot: &Arc<Slot>,
         metadata: &Metadata,
         redirect_uri: &str,
         deadline: Instant,
     ) -> Result<String, SignInError> {
-        let key = (slot.service.id.clone(), redirect_uri.to_string());
+        let key = (slot.id.clone(), redirect_uri.to_string());
         let known = self.0.db.call(move |c| store::client(c, &key.0, &key.1));
         if let Some(id) = known.await.map_err(SignInError::Database)? {
             return Ok(id);
         }
         let oauth = self.oauth(slot);
         let id = oauth.register(metadata, redirect_uri, deadline).await?;
-        let row = (
-            slot.service.id.clone(),
-            redirect_uri.to_string(),
-            id.clone(),
-        );
-        let saved = self
-            .0
-            .db
-            .call(move |c| store::save_client(c, &row.0, &row.1, &row.2));
-        saved.await.map_err(SignInError::Database)?;
-        Ok(id)
+        let (slot, row) = (slot.clone(), (redirect_uri.to_string(), id.clone()));
+        let saved = self.0.db.call(move |c| {
+            let is_kept = !slot.is_removed();
+            if is_kept {
+                store::save_client(c, &slot.id, &row.0, &row.1)?;
+            }
+            Ok(is_kept)
+        });
+        let is_kept = saved.await.map_err(SignInError::Database)?;
+        is_kept.then_some(id).ok_or(SignInError::Over)
     }
 
     pub(crate) fn returned(&self, state: &str, id_hash: &str) -> Option<(Arc<Slot>, Pending)> {
         let now = self.0.clock.now();
-        self.0.slots.iter().find_map(|slot| {
+        self.slots().iter().find_map(|slot| {
             let mut attempt = lock(&slot.attempt);
             let pending = attempt.pending.take_if(|pending| {
                 same_secret(&pending.state.0, state) && pending.id_hash == id_hash
@@ -181,6 +180,9 @@ impl Services {
         code: Secret,
     ) -> Result<(), SignInError> {
         let _turn = slot.turn.lock().await;
+        if slot.is_removed() {
+            return Err(SignInError::Over);
+        }
         let _exchange = self
             .exchange_starts()
             .ok_or(SignInError::Unreachable(Reason::Failed))?;
@@ -189,7 +191,7 @@ impl Services {
         let OwnApp {
             client_id,
             client_secret,
-        } = app;
+        } = app.clone();
         let mut fields = vec![
             ("grant_type", "authorization_code"),
             ("code", &code.0),
@@ -203,7 +205,7 @@ impl Services {
         }
         let oauth = self.oauth(slot);
         match oauth.tokens("sign in", &metadata, &fields, deadline).await {
-            Ok(tokens) => self.signed_in(slot, client_id, tokens).await,
+            Ok(tokens) => self.signed_in(slot, app, tokens, deadline).await,
             Err(NoTokens::Grant(why)) => Err(SignInError::Refused(why)),
             Err(NoTokens::Client) if client_secret.is_some() => {
                 Err(SignInError::WrongClientIdOrSecret)
@@ -218,11 +220,11 @@ impl Services {
     }
 
     async fn forget_client(&self, slot: &Slot, client_id: String) -> Result<(), SignInError> {
-        let service = slot.service.id.clone();
+        let account = slot.id.clone();
         let forgotten = self
             .0
             .db
-            .call(move |c| store::forget_client(c, &service, &client_id));
+            .call(move |c| store::forget_client(c, &account, &client_id));
         forgotten.await.map_err(SignInError::Database)
     }
 
@@ -230,31 +232,44 @@ impl Services {
     async fn signed_in(
         &self,
         slot: &Arc<Slot>,
-        client_id: String,
+        app: OwnApp,
         tokens: Tokens,
+        deadline: Instant,
     ) -> Result<(), SignInError> {
-        let number = slot.next_number();
         let now = self.0.clock.now();
+        let new = SignIn {
+            number: slot.next_number(),
+            client_id: app.client_id.clone(),
+            expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
+            access_token: Some(tokens.access),
+            refresh_token: tokens.refresh,
+            renewed_at: Some(now),
+            problem: None,
+            signed_in_as: None,
+            identity: None,
+            sites: None,
+            tools: None,
+            listed_at: None,
+            list_problem: None,
+        };
+        let check = self.check_of(&slot.service.id);
+        let check = timeout_at(deadline, check.lock_owned()).await;
+        let new = match &check {
+            Ok(_alone) => self.of_another_person(slot, app, new, deadline).await?,
+            Err(_) => new,
+        };
         let kept = self.change(slot, move |_, old| {
             let (tools, listed_at) = old
                 .map(|old| (old.tools, old.listed_at))
                 .unwrap_or_default();
             Ok(Some(SignIn {
-                number,
-                client_id,
-                expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
-                access_token: Some(tokens.access),
-                refresh_token: tokens.refresh,
-                renewed_at: Some(now),
-                problem: None,
-                account: None,
-                sites: None,
                 tools,
                 listed_at,
-                list_problem: None,
+                ..new
             }))
         });
         kept.await.map_err(SignInError::Database)?;
+        drop(check);
         self.read_again(slot);
         Ok(())
     }
