@@ -26,7 +26,7 @@ const { editing, busy, error, start, save, cancel } = useRename(
   >
     <RenameField
       v-if="editing"
-      class="h-10 w-60 rounded-md border border-line-strong bg-surface px-2 text-fg focus:border-accent focus:outline-none"
+      class="h-10 w-60 rounded-md border border-line-strong bg-surface px-2 text-fg focus-within:border-accent"
       :value="terminalOf(machine, id)?.name ?? ''"
       :placeholder="texts.terminal"
       :busy="busy"

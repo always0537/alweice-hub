@@ -138,7 +138,7 @@ const onHover =
     <slot name="corner" />
     <RenameField
       v-if="renaming"
-      class="absolute top-1.5 right-[5.125rem] left-[calc(0.625rem+1px+18px)] h-6 rounded-md border border-line-strong bg-rail-raise px-1.5 text-[13px] text-rail-fg focus:border-accent focus:outline-none"
+      class="absolute top-1.5 right-[5.125rem] left-[calc(0.625rem+1px+18px)] h-6 rounded-md border border-line-strong bg-rail-raise px-1.5 text-[13px] text-rail-fg focus-within:border-accent"
       :value="name"
       :placeholder="placeholder"
       :busy="renameBusy"

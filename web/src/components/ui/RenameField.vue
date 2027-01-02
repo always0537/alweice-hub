@@ -2,6 +2,8 @@
 import { onMounted, ref, watch } from 'vue'
 import { cleanTyped, cutToLimit, normalizeName } from '../../sessionName'
 import { texts } from '../../texts'
+import { touchPrimary } from '../../touch'
+import Icon from './Icon.vue'
 
 const { value, placeholder, busy } = defineProps<{
   value: string
@@ -11,6 +13,7 @@ const { value, placeholder, busy } = defineProps<{
 const emit = defineEmits<{ save: [title: string]; cancel: [] }>()
 
 const field = ref<HTMLInputElement>()
+const onTouch = touchPrimary()
 
 // Disabling the field can make the browser take the focus away, which must not cancel the save.
 let saving = false
@@ -52,6 +55,10 @@ function onPaste(e: ClipboardEvent) {
 function onEnter(e: KeyboardEvent) {
   if (e.isComposing) return
   e.preventDefault()
+  submit()
+}
+
+function submit() {
   if (busy || saving) return
   const name = normalizeName(field.value!.value)
   if (name === '' || name === normalizeName(value)) {
@@ -69,18 +76,34 @@ function cancel() {
 </script>
 
 <template>
-  <input
-    ref="field"
-    type="text"
-    :placeholder="placeholder"
-    :aria-label="texts.fieldName"
-    :disabled="busy"
-    autocomplete="off"
-    data-test="rename-input"
-    @input="onInput"
-    @paste="onPaste"
-    @keydown.enter="onEnter"
-    @keydown.esc.stop.prevent="cancel"
-    @blur="cancel"
-  />
+  <span class="flex items-center">
+    <input
+      ref="field"
+      type="text"
+      class="h-full min-w-0 flex-1 bg-transparent focus:outline-none"
+      :placeholder="placeholder"
+      :aria-label="texts.fieldName"
+      :disabled="busy"
+      autocomplete="off"
+      enterkeyhint="done"
+      data-test="rename-input"
+      @input="onInput"
+      @paste="onPaste"
+      @keydown.enter="onEnter"
+      @keydown.esc.stop.prevent="cancel"
+      @blur="cancel"
+    />
+    <button
+      v-if="onTouch"
+      type="button"
+      class="-mr-1 grid h-full w-8 shrink-0 place-items-center text-accent disabled:cursor-wait"
+      :aria-label="texts.save"
+      :disabled="busy"
+      data-test="rename-save"
+      @mousedown.prevent
+      @click="submit"
+    >
+      <Icon name="check" :size="16" />
+    </button>
+  </span>
 </template>

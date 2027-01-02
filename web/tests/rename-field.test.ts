@@ -1,4 +1,4 @@
-import './harness'
+import { setTouchPrimary } from './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import RenameField from '../src/components/ui/RenameField.vue'
@@ -9,6 +9,7 @@ let w: VueWrapper | undefined
 afterEach(() => {
   w?.unmount()
   w = undefined
+  setTouchPrimary(false)
 })
 
 function mountField(value: string, busy = false) {
@@ -171,6 +172,32 @@ describe('rename field', () => {
     input().setSelectionRange(250, 250)
     await type('x')
     expect(input().value).toBe('中'.repeat(200))
+  })
+
+  it('saves with a button on touch, without losing the focus first', async () => {
+    const button = () => w!.find('[data-test=rename-save]')
+
+    mountField('Fix bug')
+    expect(button().exists()).toBe(false)
+    w!.unmount()
+
+    setTouchPrimary(true)
+    mountField('Fix bug')
+    expect(input().getAttribute('enterkeyhint')).toBe('done')
+    expect(button().attributes('aria-label')).toBe('Save')
+    await type('  New name ')
+    const down = new MouseEvent('mousedown', { cancelable: true, bubbles: true })
+    button().element.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(true)
+    await button().trigger('click')
+    expect(saves()).toEqual(['New name'])
+    expect(cancels()).toBe(0)
+    w!.unmount()
+
+    mountField('Fix bug')
+    await button().trigger('click')
+    expect(saves()).toEqual([])
+    expect(cancels()).toBe(1)
   })
 
   it('disabled while busy', async () => {
